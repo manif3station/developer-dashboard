@@ -1856,9 +1856,16 @@ collectors' own summary, the per-collector macmenu opt-in being the sole
 route in, and an empty array when none opted in. On windows and ubuntu the
 top-level indicators configuration governs: entries enabled for that
 platform and present in the states become name and icon items, in
-configuration order. No indicators configuration, and any other platform,
-return an empty array. The validation is the platform's own. On windows and
-ubuntu a malformed configuration or state - a duplicate name, a non-boolean
+configuration order. No indicators configuration returns an empty array, and
+so does any other platform - but only after the configuration has been
+validated: on every non-macos platform, an unsupported one included, each
+configured entry is checked first, its name, duplicates and every known
+selector (C<macos>, C<windows> and C<ubuntu>, not only the platform asked
+for), so a malformed selector dies even where the answer would have been
+empty, and a windows or ubuntu call can die over another platform's selector.
+The indicator states are checked only once the platform is known to be
+windows or ubuntu. The validation is otherwise the platform's own.
+On windows and ubuntu a malformed configuration or state - a duplicate name, a non-boolean
 selector, a missing name or icon - dies naming it rather than standing half
 a menu. Macos is narrower: a mistyped collector, name, indicator hash or
 C<macmenu> selector still dies, but a duplicate record name is skipped after

@@ -964,8 +964,6 @@ C<< __PACKAGE__->new_from_all_folders->read_output($alias) >> for a caller
 that wants one collector's latest output without holding onto the collector
 object itself. Still returns the object as its fourth value.
 
-Construct and manage collector storage.
-
 =for comment FULL-POD-DOC START
 
 =head2 update_status
@@ -982,7 +980,7 @@ what stops concurrent workers losing each other's active-run counters. A missing
 that is not code, or a callback that does not return a hash reference dies.
 Returns the written status file path.
 
-  $collectors->update_status( 'build', sub {
+  $collector->update_status( 'build', sub {
       my ($current) = @_;
       return { %{$current}, note => 'queued' };  # the whole new status
   } );
@@ -994,7 +992,7 @@ records one execution start through C<update_status>, raising the active-run
 count by one so singleton and bounded-multiple loop modes stay accurate.
 Returns the written status file path.
 
-  $collectors->mark_run_started('build');
+  $collector->mark_run_started('build');
 
 =head2 mark_run_finished
 
@@ -1005,7 +1003,7 @@ C<exit_code> is required and must be a defined integer, so a run of unknown
 outcome can never be recorded as a success. Returns the written status file
 path.
 
-  $collectors->mark_run_finished( 'build',
+  $collector->mark_run_finished( 'build',
       exit_code => 0, stdout => $out, stderr => $err );
 
 =head2 mark_stopped
@@ -1017,7 +1015,7 @@ status file yet is left alone and the call returns undef; the command layer,
 which must record a user stop even for a never-run collector, uses
 C<record_stopped> instead. Otherwise returns the written status file path.
 
-  my $path = $collectors->mark_stopped('build');  # undef if never recorded
+  my $path = $collector->mark_stopped('build');  # undef if never recorded
 
 =head2 record_stopped
 
@@ -1026,7 +1024,7 @@ except that a collector with no status file yet gains one carrying the stop,
 so a user stop of a never-run collector is recorded exactly like any other.
 Returns the written status file path.
 
-  $collectors->record_stopped('build');
+  $collector->record_stopped('build');
 
 =head2 new_from_all_folders
 

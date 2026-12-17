@@ -789,7 +789,7 @@ removed.
 
 =head2 terminate_command_process
 
-  terminate_command_process($pid);
+  Developer::Dashboard::CommandRunner::terminate_command_process($pid);
 
 Takes a process id and ends that process and its tree, returning 1. An
 undefined, non-numeric or non-positive pid is a no-op that also returns 1.

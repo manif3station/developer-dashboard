@@ -489,8 +489,9 @@ Developer::Dashboard::CLI::Skills - lightweight skills helper dispatch
 
 =head1 SYNOPSIS
 
-  use Developer::Dashboard::CLI::Skills qw(run_skills_command);
-  run_skills_command(command => 'skills', args => \@ARGV);
+  use Developer::Dashboard::CLI::Skills ();
+  Developer::Dashboard::CLI::Skills::run_skills_command(
+      command => 'skills', args => \@ARGV );
 
 =head1 DESCRIPTION
 

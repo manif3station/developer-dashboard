@@ -1220,7 +1220,12 @@ unwinds the claim and the worker before dying with the reason - as far as
 the unwind can be confirmed. Where a rollback shutdown cannot confirm the
 worker's exit, the worker pid, its items file and the claim are left standing
 rather than cleared under a worker that may still run, and the caller
-retries C<stop> to finish it.
+retries C<stop> to finish it. Claim cleanup is not guaranteed on one further
+path: where reopening or taking the validation arbiter fails - the worker
+not yet published and its spawning marker still standing included - the
+worker is shut down and the failure dies, but the claim is not removed, even
+where that shutdown is confirmed. A later start judges the standing marker
+by its spawner, like any other.
 
 =head2 stop
 

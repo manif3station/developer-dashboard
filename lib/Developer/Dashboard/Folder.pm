@@ -327,7 +327,13 @@ accessors C<home>, C<tmp>, C<dd>, C<bookmarks>, C<configs> and C<postman>,
 aliases given to C<configure>, configured path aliases, and a non-empty
 C<DEVELOPER_DASHBOARD_PATH_E<lt>NAMEE<gt>> environment variable, with the
 name upper-cased. A resolved absolute path that does not exist yet is created
-as a side effect. C<DESTROY> returns quietly; an unknown name dies with
+as a side effect. One configured form is not a path at all: an alias stored
+for lazy creation (C<create =E<gt> 1>, with or without a mode) stands in the
+configuration as a metadata hash, and that hash reference is what comes back
+here, uncreated - this compatibility layer never unpacks it, so a caller must
+not treat the return as a directory path without checking for a reference
+first. The path registry, not this layer, owns lazy creation. C<DESTROY>
+returns quietly; an unknown name dies with
 C<Unknown folder 'name'>. The set follows configuration and the environment,
 so it is an open set.
 
