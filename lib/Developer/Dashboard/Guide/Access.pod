@@ -143,6 +143,13 @@ have that helper log out. Logging out through the Logout link, C</logout>,
 deletes the session and the helper account itself, which is why a helper
 login is a thing you issue again rather than a permanent account.
 
+C<d2 auth list-users> takes no arguments and prints the stored helper
+records as JSON, sorted by username, so it is how you see who has a
+helper login at all. The records print as stored - username and role,
+but the salt and the password hash with them - so treat that output as
+credential material: read it on the machine, and do not paste it into
+a ticket, a chat or a log.
+
 The two cross-site checks above sit at one choke point that runs before trust
 tier classification, because the loopback-admin tier authorises on the remote
 address alone: there is no cookie in that decision, so C<SameSite=Strict>

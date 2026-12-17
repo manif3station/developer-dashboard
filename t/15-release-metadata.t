@@ -1178,46 +1178,18 @@ for my $command ( Developer::Dashboard::CLI::Help::command_names() ) {
 # The known-missing register: pre-existing manual gaps, triaged by hand at
 # R497. An entry fails the moment it stops being missing or stops existing
 # in the registry, so the register can only shrink and never goes stale.
-my @KNOWN_MISSING_PATHS = (
-    'auth list-users',
-    'collector inspect',
-    'collector job',
-    'collector start',
-    'collector write-result',
-    'config show',
-    'file locate',
-    'indicator refresh-core',
-    'indicator set',
-    'page source',
-    'page urls',
-    'path cdr',
-    'path complete-cdr',
-    'path locate',
-    'shell powershell',
-    'shell pwsh',
-    'upgrade',
-);
+# Issue 517 shrank it to nothing: every built-in command path and every
+# public long option the help registry names now appears in the manual set,
+# where its subject lives, with the help catalogue staying the reference
+# for exact usage. The lists stay, empty, so a future gap has to be written
+# down here in the open - and the assertion below makes that a deliberate
+# act that fails this file, not a quiet way past the gate.
+my @KNOWN_MISSING_PATHS = ();
 
-my @KNOWN_MISSING_OPTIONS = (
-    '--color',
-    '--cwd',
-    '--docker',
-    '--endit',
-    '--indicator',
-    '--max-age',
-    '--no-color',
-    '--no-dry-run',
-    '--no-edit',
-    '--no-fix',
-    '--no-foreground',
-    '--no-no-indicators',
-    '--no-online',
-    '--no-print',
-    '--no-ssl',
-    '--online',
-    '--output',
-    '--width',
-);
+my @KNOWN_MISSING_OPTIONS = ();
+
+ok( !@KNOWN_MISSING_PATHS && !@KNOWN_MISSING_OPTIONS,
+    'the manual known-missing register is empty: the manual covers the whole registry' );
 
 my %known_missing_path   = map { $_ => 1 } @KNOWN_MISSING_PATHS;
 my %known_missing_option = map { $_ => 1 } @KNOWN_MISSING_OPTIONS;

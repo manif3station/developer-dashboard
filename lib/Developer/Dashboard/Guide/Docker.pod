@@ -216,6 +216,19 @@ than failing the run - so C<--dry-run config> is how you check a declaration
 actually landed. The only Docker prerequisite is Docker with the Compose
 plugin answering on the machine; nothing here installs either.
 
+=head2 A workspace in Docker
+
+C<d2 workspace E<lt>nameE<gt>> creates or attaches to a tmux workspace
+session on this machine; C<-d>, in long form C<--docker>, puts that
+workspace in a container instead. Docker mode uses the Compose service
+named C<workspace>, which must mount the path alias at F</workspace>,
+so the service is yours to declare and the command will not invent
+one. A stopped service is started without building by default,
+uppercase C<-C> asks for a cached build with its progress left
+visible, and a container already running is reused rather than
+replaced - so reattaching to a workspace does not quietly throw away
+the container the work is standing in.
+
 =head2 Publishing Docker Hub images
 
 The repository's master-push workflow publishes a runnable Docker image from
