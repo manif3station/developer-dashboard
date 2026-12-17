@@ -5,9 +5,9 @@
 > at the commit in the verified-at line at the top of the template,
 > which the wiki sync carries into the generated page footer. The
 > module lists, constructor counts, cycles and reference edges on
-> this page are not hand-written: `docs/coverage/enumerate-modules.pl`
-> derives them from the source, its header states the method and its
-> limits, and its output stands verbatim at the end of this page.
+> this page are a dated textual scan of the source at that commit,
+> not hand-written lists; the method and its limits stand with the
+> snapshot at the end of this page.
 > Where current behaviour is a defect, this page says so; it does not
 > present a defect as a design. Each module's own POD, indexed in
 > [API Reference](API-Reference), is the reference for that module.
@@ -161,7 +161,7 @@ Collectors and lifecycle. `Doctor` covers permissions, helper drift,
 shell bootstrap, SSL and hook results, and `Housekeeper` more than
 stale temp state; read their POD for scope. `CollectorRunner` loads
 `InternalCLI` and never calls it, and so does `RuntimeManager` - the
-generated edges mark both load-only. The runtime manager does not
+scanned edges at the end of this page mark both load-only. The runtime manager does not
 build the server only through its builder: it constructs the daemon
 directly, and its watchdog also restarts stalled loops, not only dead
 ones. `UpdateManager` is dead - no production caller; the real
@@ -252,18 +252,26 @@ not a sandbox. See [Skills](Skills).
 ## What this page does not claim
 
 No stability level, because the POD marks none; [Perl Modules](Perl-Modules)
-says what that means for your code. The generated scan is textual: a
+says what that means for your code. The scan behind the lists below is textual: a
 module name in a string counts as a reference, short names and
-objects handed in by a caller are invisible, and cycles printed are
-two-module only. Those limits are stated in the enumerator rather
-than smoothed over here.
+objects handed in by a caller are invisible, and cycles listed are
+two-module only. Those limits are stated here rather than smoothed
+over.
 
-## Generated module lists and reference edges
+## Module lists and reference edges
 
-Output of `docs/coverage/enumerate-modules.pl` at the verified
-commit, verbatim. Re-run it rather than editing this block by hand.
+A dated snapshot from a textual scan at the verified commit, not a
+live inventory: code means a file minus POD, its `__END__` or
+`__DATA__` tail and full-line comments, with strings kept, so edges
+are references, not calls. An edge exists when a full package name
+is spelled; every load-only mark below is a bare or empty `use` in
+the source at that commit. Constructors are column-0 `sub new`,
+guard users spell `require_paths_arg`, production means `lib/`,
+`bin/d2`, `app.psgi` and `share/private-cli/`, and cycles listed are
+two-module only. Re-derive the whole block from source at a named
+commit rather than hand-patching single lists.
 
-<!-- generated-modules: start -->
+<!-- module-snapshot: start -->
 - Modules: 91
 - Column-0 sub new: 30 (ActionRunner, Auth, CLI::Progress, CLI::Suggest, Collector, CollectorRunner, Config, DockerCompose, Doctor, FileRegistry, Handle, Housekeeper, IndicatorStore, IndicatorStore::Watch, PageDocument, PageResolver, PageRuntime, PageStore, PathRegistry, Prompt, RuntimeManager, SessionStore, SkillDispatcher, SkillManager, SystemMenu::Runner, UpdateManager, Web::App, Web::Server, Web::Server::Daemon, WebSocket)
 - require_paths_arg users: 7 (Collector, Doctor, FileRegistry, Housekeeper, IndicatorStore, PageStore, Prompt)
@@ -368,7 +376,7 @@ commit, verbatim. Re-run it rather than editing this block by hand.
 | WebSocket | Auth, Collector, Config, EnvAudit, EnvLoader, FileRegistry, GoRoutine, IndicatorStore, JSON, Platform, Prompt, SessionStore, SkillDispatcher, Web::App |
 | WriteSequence | none |
 | Zipper | Codec, HtmlEscape, PathRegistry, SkillDispatcher |
-<!-- generated-modules: end -->
+<!-- module-snapshot: end -->
 
 ## See also
 

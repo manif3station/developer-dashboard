@@ -1391,19 +1391,18 @@ name by name, not taken from the count.
 
 ## Issue 588 section 4: mechanical edges, dead modules
 
-- `docs/coverage/enumerate-modules.pl` now stands in the tree and
-  derives, from code minus POD and full-line comments: module count,
-  column-0 `sub new` constructors, `require_paths_arg` users, modules
-  with no production reference, two-module mutual references, and a
-  per-module reference table with bare or empty use and bare
-  require spellings marked load-only; a nonempty import list
-  counts as a reference however it is spelled, qw(...), quoted,
-  parenthesised or spread over several lines. Its header states the limits (textual scan,
-  strings count, short names and handed-in objects invisible). At
-  cdf579729 it prints 91 modules, 30 constructors, 7 guard users, and
-  no production reference for File, SKILLS and UpdateManager. Its
-  output stands verbatim in docs/wiki/Architecture.md; re-run it
-  rather than hand-patching lists.
+- The module lists and edges in docs/wiki/Architecture.md are a
+  dated textual scan at cdf579729, with method and limits stated on
+  that page: code minus POD, __END__ or __DATA__ tail and full-line
+  comments, strings kept, full package names only, column-0
+  `sub new` constructors, `require_paths_arg` users, modules with no
+  production reference, and two-module mutual references. Every
+  load-only mark in the snapshot was checked against source and is
+  a bare or empty use. At cdf579729: 91 modules, 30 constructors,
+  7 guard users, and no production reference for File, SKILLS and
+  UpdateManager. No enumerator script ships with this documentation;
+  if a standing gate is wanted it is separate pair work, and the
+  snapshot is re-derived whole at a named commit, never hand-patched.
 - Dead in production, documented as dead on the wiki pages:
   UpdateManager, CLI::SeededPages (a string match in InternalCLI is
   its only production reference; no live caller), the Prompt

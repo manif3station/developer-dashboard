@@ -19,9 +19,14 @@ Perl code stored under the saved dashboard ajax tree by the `Ajax` helper
 in a page CODE block, usually with an explicit `file => 'name.json'`,
 served at a stable endpoint such as `/ajax/name.json?type=text`. It runs
 as a real process and streams stdout and stderr to the browser as
-they happen. Extension beats shebang: `.pl` is Perl, `.ps1`, `.cmd`,
-`.bat`, `.sh` and `.bash` their own runners, `.py` Python; only
-other names check a shebang, and no shebang means Perl.
+they happen. Runner choice is not extension alone: `.pl` is always
+Perl and `.py` always Python here, but `.ps1`, `.cmd`, `.bat`, `.sh`
+and `.bash` go through `command_argv_for_path`, which checks a
+shebang first. So on Unix a saved `.sh` file with a Perl shebang
+runs with Perl; on Windows a recognised Perl, `sh` or `bash`
+shebang is honoured and any other shebang falls back to the
+extension. Other names with a shebang take that same path, and no
+shebang means Perl.
 See [Namespacing](Namespacing).
 
 ## API group

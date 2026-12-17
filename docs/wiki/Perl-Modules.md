@@ -260,8 +260,9 @@ open per child until collection.
 
 ### The constructor pattern
 
-Counted mechanically by `docs/coverage/enumerate-modules.pl` (method
-in its header): 91 modules, 30 with a column-0 `sub new`, and exactly
+Counted by the dated textual scan whose method and snapshot stand
+in [Architecture](Architecture): 91 modules, 30 with a column-0
+`sub new`, and exactly
 7 users of the shared `PathsRegistryArg` guard - `Collector`,
 `Doctor`, `FileRegistry`, `Housekeeper`, `IndicatorStore`,
 `PageStore` and `Prompt`. So there is no central constructor
