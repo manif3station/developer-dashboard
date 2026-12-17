@@ -378,9 +378,13 @@ use strict;
 use warnings;
 setpgrp( 0, 0 );
 $SIG{TERM} = 'IGNORE';
+use Time::HiRes ();
 open my $out, '>', $ARGV[0] or die $!;
 print {$out} "$$\n";
 close $out;
+open my $t, '>', $ARGV[0] . '.started' or die $!;
+print {$t} Time::HiRes::time(), "\n";
+close $t;
 sleep 60;
 FIXTURE
     close $fh;
@@ -391,10 +395,6 @@ FIXTURE
 use strict;
 use warnings;
 use Developer::Dashboard::CommandRunner ();
-use Time::HiRes ();
-open my \$sfh, '>', '$home/stop-start.txt' or die \$!;
-print {\$sfh} Time::HiRes::time(), "\\n";
-close \$sfh;
 my \@r = Developer::Dashboard::CommandRunner::run_command(
     source     => q{"$^X" "$fixture" "$pidfile" & sleep 30},
     cwd        => '$home',
@@ -413,11 +413,12 @@ DRIVER
     my $desc;
     for ( 1 .. 100 ) { $desc = _published($pidfile); last if $desc; select undef, undef, undef, 0.05; }
     ok( $desc, 'stop premise: the resistant descendant stands' );
-    # Synchronised so an armed alarm would expire inside the
-    # teardown whatever the startup speed: TERM lands 0.3
-    # seconds before the 4 second timeout, and the resistant
-    # session poll alone stands 0.5.
-    open my $sfh, '<', "$home/stop-start.txt" or die "read start: $!";
+    # Synchronised to the descendant's own start, which stands
+    # just after the alarm arms and the shell spawns, so setup
+    # time before the alarm cannot move the overlap: TERM lands
+    # about 0.3 seconds before the 4 second timeout, and the
+    # resistant session poll alone stands 0.5.
+    open my $sfh, '<', "$pidfile.started" or die "read start: $!";
     my $started = <$sfh>;
     close $sfh;
     chomp $started;
