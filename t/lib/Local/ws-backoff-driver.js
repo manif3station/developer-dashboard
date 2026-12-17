@@ -34,6 +34,7 @@ class ScriptedWS {
   close() { this.readyState = 3; }
   deliverOpen() { this.readyState = 1; if (this.onopen) this.onopen(); }
   deliverClose() { this.readyState = 3; if (this.onclose) this.onclose(); }
+  deliverError() { if (this.onerror) this.onerror(new Error('scripted')); }
 }
 
 globalThis.window = globalThis;
@@ -83,6 +84,24 @@ if (live) {
   if (entries.length === 1) resetDelay = entries[0].ms;
 }
 
+// Error followed by close, the browser's usual failure
+// shape: one failure, one timer, one delay step. The reset
+// timer fires first, so this failure is the second since
+// the open and its delay must be the second step.
+let errorCloseTimers = null;
+let errorCloseDelay = null;
+if (timers.size === 1) {
+  fireOnlyTimer();
+  const ws = sockets[sockets.length - 1];
+  if (ws) {
+    ws.deliverError();
+    ws.deliverClose();
+    errorCloseTimers = timers.size;
+    const entries = Array.from(timers.values());
+    if (entries.length === 1) errorCloseDelay = entries[0].ms;
+  }
+}
+
 process.stdout.write('OBS ' + JSON.stringify({
   endpoint: sockets.length ? sockets[0].url : null,
   constructions: sockets.length,
@@ -90,4 +109,6 @@ process.stdout.write('OBS ' + JSON.stringify({
   statesAfterFailures,
   states,
   resetDelay,
+  errorCloseTimers,
+  errorCloseDelay,
 }) + '\n');
