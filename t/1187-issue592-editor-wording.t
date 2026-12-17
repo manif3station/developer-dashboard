@@ -81,6 +81,15 @@ Ada passes 17 to 21: no first pages, no left or right directions,
 the rail carries missing sections too, and the fresh summary names
 the computed missing sections.
 
+=head1 PURPOSE
+
+Pin Ada's five corrected editor sentences in both views.
+
+=head1 WHY IT EXISTS
+
+The old sentences were false on a phone or a returning page, and
+the fresh summary hid names the code already computed.
+
 =head1 WHEN TO USE
 
 When changing editor wording.
