@@ -1495,7 +1495,6 @@ sub _run_streaming_command {
 
     my $stdout_handle;
     my $stderr_handle = gensym;
-    my $stdin_handle  = gensym;
     my $pid;
     my $stdout = '';
     my $stderr = '';
@@ -1516,10 +1515,11 @@ sub _run_streaming_command {
     # which is the empty drain 231 showed. Only those three ends are
     # flagged; the read ends and the stdin write end stay non-inheritable,
     # so the child cannot hold them open and the read ends still see end
-    # of file when the child exits. Off Windows the child is forked
+    # of file when the child exits. Off Windows the child is spawned
     # into its own process group by _spawn_streaming_child_posix
     # (issue 525), which creates the pipes there.
     my ( $stdout_write, $stderr_write, $stdin_read, $stdin_write );
+    my $streaming_fifo_dir;
     if ( $^O eq 'MSWin32' ) {
         pipe( $stdout_handle, $stdout_write )
           or die "Cannot pipe streaming stdout: $!\n";
@@ -1558,7 +1558,7 @@ sub _run_streaming_command {
             );
         }
         else {
-            ( $pid, $stdin_handle, $stdout_handle, $stderr_handle ) =
+            ( $pid, $stdout_handle, $stderr_handle, $streaming_fifo_dir ) =
               $self->_spawn_streaming_child_posix($command);
         }
     };
@@ -1568,7 +1568,15 @@ sub _run_streaming_command {
         chdir $cwd or die "Unable to chdir to $cwd for command launch: $!";
         my $ok = eval { $launcher->(); 1 };
         my $error = $@;
-        chdir $orig or die "Unable to chdir back to $orig after command launch: $!";
+        if ( !chdir $orig ) {
+            # A launch that cannot be returned from must not leave
+            # its child, or its pipes, standing behind the error.
+            my $chdir_error = $!;
+            $self->_terminate_streaming_command(
+                $pid, $^O eq 'MSWin32' ? undef : $pid );
+            remove_tree($streaming_fifo_dir) if defined $streaming_fifo_dir;
+            die "Unable to chdir back to $orig after command launch: $chdir_error";
+        }
         die $error if !$ok;
     }
     else {
@@ -1578,9 +1586,6 @@ sub _run_streaming_command {
     if ( $^O eq 'MSWin32' ) {
         close $stdin_read;
         close $stdin_write;
-    }
-    else {
-        close $stdin_handle;
     }
 
     # The child inherited the write ends through the spawn above, so
@@ -1664,8 +1669,14 @@ sub _run_streaming_command {
         # is not carried there yet and the difference stands on
         # issue 525 rather than being claimed here.
         my $status;
-        ( $timed_out, $status ) = $self->_drain_streaming_command_posix(
-            $pid, $selector, \%target_for, $timeout_ms );
+        my $drained = eval {
+            ( $timed_out, $status ) = $self->_drain_streaming_command_posix(
+                $pid, $selector, \%target_for, $timeout_ms );
+            1;
+        };
+        my $drain_error = $@;
+        remove_tree($streaming_fifo_dir) if defined $streaming_fifo_dir;
+        die $drain_error if !$drained;
         $? = $status if defined $status;
     }
     elsif ($timeout_ms) {
@@ -1698,64 +1709,74 @@ sub _run_streaming_command {
 my $STREAMING_EXIT_GRACE_SECONDS = 5;
 
 # _spawn_streaming_child_posix($command)
-# Forks one streaming child off Windows in its own process
-# group, with pipes for its three standard streams (issue
-# 525). The group is established in the child before the exec,
-# because that is the only moment it can be established
-# without a race: a parent-side setpgid after the spawn can
-# lose to the exec, and once the child dies its descendants
-# reparent and the tree is no longer nameable from the direct
-# pid alone. The group id is the child's own pid, so teardown
-# can never address the caller's group. An error pipe whose
-# write end closes on exec carries a grouping or exec failure
-# back to the parent, so a missing binary still dies at the
-# launch exactly as it did through open3, instead of returning
-# a manufactured exit code. The command is exec'd as an argv
-# list, never through a shell, as every caller passes it.
+# Spawns one streaming child off Windows in its own process
+# group, streaming its output through named pipes (issue 525).
+# The launch is GoRoutine spawn with process_group, the one
+# process primitive this codebase carries (t/246 leaves no
+# direct Perl process creation in lib): the native layer
+# establishes the group as the child is created, so the tree
+# is nameable from birth and the group id is the child's own
+# pid, which means teardown can never address the caller's
+# group. Spawn redirects are paths, so stdout and stderr are
+# FIFOs in a private temporary directory: the read ends are
+# opened here first, nonblocking so the open itself never
+# waits, and the child then opens the write ends as it starts,
+# which gives the drain live pipes with real end of file when
+# the last writer closes, exactly as anonymous pipes would.
+# Nonblocking is cleared once the child stands, so the shared
+# drain reads these handles as it reads every other pipe.
+# Stdin is the null device: the pipe this path used before was
+# closed by the parent at once, so the child always read end
+# of input, and the null device says the same. A missing
+# binary dies at the launch, as it did through open3, because
+# the native spawn reports the operating system error instead
+# of returning a manufactured exit code. The command runs as
+# an argv list, never through a shell, as every caller passes
+# it. The FIFO directory outlives the spawn and is the
+# caller's to remove once the call is decided, so no platform
+# is asked to have opened the paths by any particular instant.
 # Input: command array reference.
-# Output: child pid, stdin write handle, stdout and stderr
-# read handles.
+# Output: child pid, stdout and stderr read handles, and the
+# FIFO directory.
 sub _spawn_streaming_child_posix {
     my ( $self, $command ) = @_;
     local $?;
     require POSIX;
-    pipe( my $stdin_read,  my $stdin_write )  or die "Cannot pipe streaming stdin: $!\n";
-    pipe( my $stdout_read, my $stdout_write ) or die "Cannot pipe streaming stdout: $!\n";
-    pipe( my $stderr_read, my $stderr_write ) or die "Cannot pipe streaming stderr: $!\n";
-    pipe( my $error_read,  my $error_write )  or die "Cannot pipe streaming launch errors: $!\n";
-    my $pid = fork();
-    die "Cannot fork a streaming command: $!\n" if !defined $pid;
+    require Fcntl;
+    require Developer::Dashboard::GoRoutine;
+    my $dir = tempdir( 'dd-streaming-XXXXXX', TMPDIR => 1, CLEANUP => 0 );
+    my @handles;
+    my $pid = eval {
+        for my $name (qw(stdout stderr)) {
+            my $path = File::Spec->catfile( $dir, $name );
+            POSIX::mkfifo( $path, 0600 )
+              or die "Cannot make a streaming $name pipe: $!\n";
+            sysopen( my $handle, $path, Fcntl::O_RDONLY() | Fcntl::O_NONBLOCK() )
+              or die "Cannot open a streaming $name pipe: $!\n";
+            push @handles, $handle;
+        }
+        Developer::Dashboard::GoRoutine::spawn(
+            $command,
+            {
+                process_group => 1,
+                stdin         => File::Spec->devnull(),
+                stdout        => File::Spec->catfile( $dir, 'stdout' ),
+                stderr        => File::Spec->catfile( $dir, 'stderr' ),
+            },
+        );
+    };
     if ( !$pid ) {
-        my $launched = eval {
-            defined POSIX::setpgid( 0, 0 )
-              or die "unable to isolate the streaming child in its own process group: $!\n";
-            POSIX::dup2( fileno($stdin_read),   0 ) or die "unable to connect streaming stdin: $!\n";
-            POSIX::dup2( fileno($stdout_write), 1 ) or die "unable to connect streaming stdout: $!\n";
-            POSIX::dup2( fileno($stderr_write), 2 ) or die "unable to connect streaming stderr: $!\n";
-            exec { $command->[0] } @{$command};
-            die "$!\n";
-        };
-        syswrite( $error_write, $@ ) if !$launched;
-        POSIX::_exit(127);
+        my $error = $@ || "the streaming child could not be spawned\n";
+        close $_ for @handles;
+        remove_tree($dir);
+        die $error;
     }
-    close $stdin_read;
-    close $stdout_write;
-    close $stderr_write;
-    close $error_write;
-    my $error = '';
-    while (1) {
-        my $chunk = '';
-        my $read  = sysread( $error_read, $chunk, 4096 );
-        last if !$read;
-        $error .= $chunk;
+    for my $handle (@handles) {
+        my $flags = fcntl( $handle, Fcntl::F_GETFL(), 0 );
+        fcntl( $handle, Fcntl::F_SETFL(), $flags & ~Fcntl::O_NONBLOCK() )
+          if defined $flags;
     }
-    close $error_read;
-    if ( $error ne '' ) {
-        waitpid $pid, 0;
-        chomp $error;
-        die "Unable to exec streaming command $command->[0]: $error\n";
-    }
-    return ( $pid, $stdin_write, $stdout_read, $stderr_read );
+    return ( $pid, @handles, $dir );
 }
 
 # _drain_streaming_command_posix($pid, $selector, $target_for, $timeout_ms)
