@@ -47,9 +47,15 @@
 // and signal, one of them null, beside the output - only
 // exit_code 0 resolves), error (the stream closed with the
 // output-could-not-be-read closing line, or the closing
-// envelope declares the exit status unknown - both fields
-// present and null, no code invented; unknown is never a
-// success) or invalid (the call
+// envelope declares the exit status unknown, no code
+// invented; unknown is never a success. The server's own
+// unknown closing carries both fields null, and the bridge
+// reads unknown at that breadth and wider: either status
+// field present with no numeric code and no numeric signal,
+// a status field standing neither null nor a number, or the
+// unknown-status closing line itself. Only a closing with
+// no status fields at all, the older protocol, resolves on
+// its finished line) or invalid (the call
 // itself was malformed - no command string - and nothing was
 // subscribed) - and every rejection carries the output
 // collected before the outcome on its output property, an
@@ -798,13 +804,17 @@
     return identityBaseCommand(identity);
   }
 
-  // The two closing lines a run of the identity's command can
-  // end with, spelled exactly as the server writes them.
+  // The closing lines a run of the identity's command can
+  // end with whose words alone carry an outcome, spelled
+  // exactly as the server writes them. A failure or signal
+  // line names its number in the words, so no fixed line
+  // stands for it here; its structural fields decide it.
   function closingTexts(identity) {
     var segment = identityCommandSegment(identity);
     return {
       end: "Command '" + segment + "' finished - stream ended",
-      error: "Command '" + segment + "' finished - output could not be read, stream ended"
+      error: "Command '" + segment + "' finished - output could not be read, stream ended",
+      unknown: "Command '" + segment + "' finished - exit status could not be read, stream ended"
     };
   }
 
@@ -2460,7 +2470,8 @@
           }
           if (frame.kind === 'closing'
             || (frame.kind === undefined
-              && (line === expected.end || line === expected.error))) {
+              && (line === expected.end || line === expected.error
+                || line === expected.unknown))) {
             // The frame stands identified as the run's
             // closing by its kind. The unreadable closing
             // keeps precedence, read from the closing line
@@ -2470,13 +2481,20 @@
             // or a non-zero exit_code rejects failed, with
             // exitCode and signal carried on the error, one
             // of them null, and the output preserved; only
-            // exit_code 0 alone resolves. A closing whose
-            // fields stand present and both null declares
-            // the status unknown: that is an error, never a
+            // exit_code 0 alone resolves. Unknown is read
+            // at its real breadth (issue 548): the server
+            // sends both fields null under its unknown line,
+            // and a closing is unknown likewise when either
+            // status field stands present with no numeric
+            // code and no numeric signal, when a status
+            // field stands neither null nor a number, or
+            // when the line itself is the unknown line,
+            // fields or none. Unknown is an error, never a
             // success, and no code is invented for it. An
-            // envelope carrying no status fields at all is
-            // the older protocol, whose finished line was
-            // its whole contract, and resolves as before.
+            // envelope carrying no status fields at all
+            // under the ordinary finished line is the older
+            // protocol, whose finished line was its whole
+            // contract, and resolves as before.
             if (line === expected.error) {
               fail('error', 'D2WS.runCommand: ' + line, true);
               return;
@@ -2487,6 +2505,11 @@
               ? env.exit_code : null;
             var deathSignal = typeof env.signal === 'number'
               ? env.signal : null;
+            var malformedStatus =
+              ('exit_code' in env && env.exit_code !== null
+                && typeof env.exit_code !== 'number')
+              || ('signal' in env && env.signal !== null
+                && typeof env.signal !== 'number');
             if (deathSignal !== null
               || (exitCode !== null && exitCode !== 0)) {
               var failure = outcomeError('failed',
@@ -2495,8 +2518,9 @@
               failure.signal = deathSignal;
               settle(reject, failure, true);
             }
-            else if (exitCode === null
-              && ('exit_code' in env || 'signal' in env)) {
+            else if (line === expected.unknown || malformedStatus
+              || (exitCode === null
+                && ('exit_code' in env || 'signal' in env))) {
               fail('error', 'D2WS.runCommand: ' + line, true);
             }
             else {

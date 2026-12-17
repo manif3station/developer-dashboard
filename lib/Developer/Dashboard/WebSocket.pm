@@ -2388,6 +2388,10 @@ sub _route_subscription {
     }
     if ( $producer->{kind} eq 'collectors' ) {
         my $payload = _status_payload($state);
+        # Issue 548: a builder that yields nothing sends this
+        # tab no snapshot at all, so the next truthful tick
+        # owes everyone the whole truth, identical rows or not.
+        $producer->{owed_snapshot} = 1 if !$payload;
         if ($payload) {
             # Issue 548: the snapshot goes to the new client
             # alone, so it must not move the shared broadcast
@@ -2421,10 +2425,22 @@ sub _route_subscription {
             {
                 $payload = $producer->{last_payload};
             }
-            else {
-                $producer->{last_payload} = $payload;
-                $producer->{last_rows}    = $rows
-                  if keys %{ $producer->{subscribers} } == 1;
+            elsif ( keys %{ $producer->{subscribers} } == 1 ) {
+                $producer->{last_payload}  = $payload;
+                $producer->{last_rows}     = $rows;
+                $producer->{owed_snapshot} = 0;
+            }
+            elsif ( _rows_differ( $rows, $producer->{last_rows} ) ) {
+                # The fresh snapshot stands ahead of the baseline
+                # the open tabs hold. A row that moves back
+                # inside this tick second is byte-identical to
+                # the baseline at the tick, so a plain diff
+                # would send nothing and strand this tab on the
+                # transient row for ever. The tick therefore
+                # owes one full broadcast of the next truthful
+                # payload, whatever the diff says. The baseline
+                # and its snapshot stay unmoved until that tick.
+                $producer->{owed_snapshot} = 1;
             }
             if ($payload) {
                 _stamp_output( $producer, json_encode($payload) );
@@ -2460,6 +2476,7 @@ sub _new_collectors_producer {
         last_empty_at => undef,
         last_rows     => {},
         last_payload  => undef,
+        owed_snapshot => 0,
         last_check    => time(),
     };
 }
@@ -2759,6 +2776,24 @@ sub _payload_rows {
         $rows{$name} = json_encode( $payload->{hash}{$name} );
     }
     return \%rows;
+}
+
+# _rows_differ($rows, $baseline)
+# Whether two row maps differ in set or in any row's bytes
+# (issue 548): the question a non-lone snapshot asks of the
+# shared baseline before the tick owes everyone the whole
+# truth again.
+# Input: two name to row JSON hash references.
+# Output: true when they differ.
+sub _rows_differ {
+    my ( $rows, $baseline ) = @_;
+    return 1 if keys %{$rows} != keys %{$baseline};
+    for my $name ( keys %{$rows} ) {
+        return 1
+          if !exists $baseline->{$name}
+          || $rows->{$name} ne $baseline->{$name};
+    }
+    return 0;
 }
 
 # _new_collector_producer($cfg, $parsed)
@@ -3435,6 +3470,19 @@ sub _tick_collectors {
     # when all are deleted: it is the snapshot a tab
     # subscribing inside a later empty window is sent.
     $producer->{last_payload} = $payload;
+    # Issue 548: a snapshot that differed from the baseline
+    # (or never arrived) is owed the whole truth once, here,
+    # past the empty guard - a transient row that reverted
+    # inside the tick second diffs identical and would
+    # otherwise strand the tab that was sent it. The debt
+    # stands through guarded empty ticks and is paid by the
+    # first truthful payload.
+    if ( $producer->{owed_snapshot} ) {
+        $producer->{owed_snapshot} = 0;
+        $producer->{last_rows}     = $rows;
+        _broadcast( $state, $producer, $payload, 1 );
+        return;
+    }
     my @names_now  = sort keys %{$rows};
     my @names_last = sort keys %{ $producer->{last_rows} };
     if ( "@names_now" ne "@names_last" ) {
