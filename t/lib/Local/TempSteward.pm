@@ -297,6 +297,7 @@ sub _owner_alive {
 sub _holders {
     my ($dir) = @_;
     my %holders;
+    return _holders_darwin($dir) if $^O eq 'darwin';
     return () if !-d '/proc';
     for my $fd ( glob('/proc/[0-9]*/fd/*') ) {
         my $target = readlink $fd;
@@ -309,6 +310,40 @@ sub _holders {
         # scanned (Q claim 8, PR 336).
         $holders{$1} = _starttime($1) if $fd =~ m{/proc/(\d+)/fd/};
     }
+    delete $holders{$$};
+    return %holders;
+}
+
+# _holders_darwin($dir)
+# macOS has no /proc, so the holder scan reads lsof: every
+# process with a file open under the directory, by descriptor
+# name, excluding this process. No start time can be had, so
+# identity rides the fresh-rescan property the release already
+# relies on: a pid is killed only if a fresh scan still shows
+# it holding the directory, which a recycle cannot fake.
+# The directory is canonicalised first, because lsof names the
+# real path (/private/tmp where the caller said /tmp).
+# Input: directory path.
+# Output: hash of holder pid to undef (no captured start time).
+sub _holders_darwin {
+    my ($dir) = @_;
+    require Cwd;
+    my $real = Cwd::abs_path($dir);
+    $real = $dir if !defined $real || $real eq '';
+    return () if !-d $real;
+    my $lsof = -x '/usr/sbin/lsof' ? '/usr/sbin/lsof' : 'lsof';
+    my $fh;
+    return () if !open $fh, '-|', $lsof, '-nP', '-Fpn', '+D', $real;
+    my ( %holders, $pid );
+    while ( my $line = <$fh> ) {
+        chomp $line;
+        if ( $line =~ /\Ap(\d+)\z/ ) { $pid = $1; next }
+        next if !defined $pid || $line !~ /\An(.+)\z/;
+        my $name = $1;
+        $holders{$pid} = undef
+          if $name eq $real || $name =~ /^\Q$real\E\//;
+    }
+    close $fh;
     delete $holders{$$};
     return %holders;
 }
