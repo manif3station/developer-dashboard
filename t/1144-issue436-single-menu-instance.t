@@ -3637,7 +3637,7 @@ SKIP: {
 # stop already is, read as source in Part B's manner because
 # the native helper cannot run in a test on this platform.
 SKIP: {
-    skip 'the wedged-helper staging needs POSIX signals', 14 if $^O eq 'MSWin32';
+    skip 'the wedged-helper staging needs POSIX signals', 20 if $^O eq 'MSWin32';
 
     my $k_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     my $k_helper = File::Spec->catfile( $k_dir, 'helper.pl' );
@@ -3868,6 +3868,124 @@ K521FORK
     terminate_process( $kf_pid, 'KILL' ) if $kf_pid && process_running($kf_pid);
     terminate_process( $_, 'KILL' ) for grep { process_running($_) } @kf_children;
     _write_lock('');
+
+    # Sana's round (17 Dec 2026): a teardown that cannot see
+    # the family must not confirm it gone, a censused pid is
+    # judged by its start token before any KILL, and a census
+    # that runs out of rounds still finding members is
+    # unconfirmed, never gone. The XS blocking reap after
+    # SIGKILL stands as contracted.
+    my $ks_worker = File::Spec->catfile( $k_dir, 'deaf.pl' );
+    open my $ksf, '>', $ks_worker or die "Unable to write 521 deaf worker: $!";
+    print {$ksf} <<'K521DEAF' or die "Unable to write 521 deaf worker: $!";
+use strict;
+use warnings;
+my ($dir) = @ARGV;
+$SIG{TERM} = 'IGNORE';
+open my $fh, '>', "$dir/worker-ready" or die $!;
+print {$fh} "ready\n";
+close $fh or die $!;
+sleep 1 while 1;
+K521DEAF
+    close $ksf or die "Unable to close 521 deaf worker: $!";
+    my $ks_start = sub {
+        my $dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+        _write_lock('');
+        my $runner = _new_runner( $dir, [ $^X, $ks_worker, $dir ] );
+        my $pid = eval { $runner->start };
+        my $ready = $pid
+          && _wait_for_file( File::Spec->catfile( $dir, 'worker-ready' ), 10 );
+        return ( $runner, $pid, $ready );
+    };
+
+    # Absent table: the family is unseen, so gone is unproven.
+    {
+        my ( $runner, $pid, $ready ) = $ks_start->();
+        my $stopped;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table
+              = sub { return { table_absent => 1, rows => [] } };
+            $stopped = $ready ? eval { $runner->stop } : undef;
+        }
+        ok( $ready, 'issue 521: a TERM-deaf worker stands for the absent table (premise)' );
+        ok( !$stopped,
+            'issue 521: an absent process table never confirms the family gone' );
+        terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
+        _write_lock('');
+    }
+
+    # Start-token identity: a censused pid whose token has
+    # moved is a recycled pid, not the worker child, and the
+    # KILL must not touch the foreign process holding it.
+    {
+        my ( $runner, $pid, $ready ) = $ks_start->();
+        local $SIG{CHLD} = 'IGNORE';
+        my $foreign = spawn( [ '/bin/sleep', '60' ], {} );
+        my $reads = 0;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table = sub {
+                $reads++;
+                return { table_absent => 0, rows => [
+                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $foreign, ppid => $pid, state => 'S',
+                      start_token => ( $reads == 1 ? 'OLD' : 'NEW' ) },
+                ] };
+            };
+            local *Developer::Dashboard::GoRoutine::process_row = sub {
+                my ($want) = @_;
+                return { pid => $want, ppid => $pid, state => 'S',
+                         start_token => ( $want == $foreign ? 'NEW' : 'W1' ) };
+            };
+            eval { $runner->stop } if $ready;
+        }
+        ok( $ready && $foreign && $reads >= 1,
+            'issue 521: a recycled pid stands in the census (premise)' );
+        ok( process_running($foreign),
+            'issue 521: a pid whose start token moved is never KILLed' );
+        terminate_process( $foreign, 'KILL' ) if $foreign && process_running($foreign);
+        terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
+        _write_lock('');
+    }
+
+    # Census exhaustion: a table that reveals a new member
+    # every round past the bound leaves the family unclosed,
+    # and an unclosed family is unconfirmed.
+    {
+        my ( $runner, $pid, $ready ) = $ks_start->();
+        local $SIG{CHLD} = 'IGNORE';
+        my @sleepers = map { spawn( [ '/bin/sleep', '60' ], {} ) } 1 .. 30;
+        my $reads = 0;
+        my $stopped;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table = sub {
+                $reads++;
+                my $shown = $reads < @sleepers ? $reads : scalar @sleepers;
+                return { table_absent => 0, rows => [
+                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    map { { pid => $sleepers[$_], ppid => $pid, state => 'S',
+                            start_token => "S$_" } } 0 .. $shown - 1,
+                ] };
+            };
+            local *Developer::Dashboard::GoRoutine::process_row = sub {
+                my ($want) = @_;
+                my ($i) = grep { $sleepers[$_] == $want } 0 .. $#sleepers;
+                return { pid => $want, ppid => $pid, state => 'S',
+                         start_token => ( defined $i ? "S$i" : 'W1' ) };
+            };
+            $stopped = $ready ? eval { $runner->stop } : undef;
+        }
+        ok( $ready && $reads >= 20,
+            'issue 521: the census kept finding members to its bound (premise)' )
+          or diag "$reads census reads";
+        ok( !$stopped,
+            'issue 521: a census that runs out of rounds is unconfirmed, never gone' );
+        terminate_process( $_, 'KILL' ) for grep { process_running($_) } @sleepers;
+        terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
+        _write_lock('');
+    }
 
     # The XS half, as source: the POSIX _stop must carry no
     # unbounded blocking wait, and must escalate to KILL when
