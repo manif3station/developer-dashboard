@@ -393,10 +393,13 @@ unrendered C<[% ... %]> directives.
 
 =head2 saved_ajax_file_path
 
-Takes named C<runtime_root> and C<file> values and returns the file path inside
-that runtime's F<dashboards/ajax> tree. A missing runtime root dies, and the
-file name is validated before it is joined, so a browser-supplied name cannot
-address a path outside the ajax tree. Nothing is created.
+Takes named C<runtime_root> and C<file> values and returns the file path joined
+under that runtime's F<dashboards/ajax> tree. A missing runtime root dies, and
+the file name is validated before it is joined - relative, no parent traversal,
+a restricted character set. That is name validation only, not resolved
+filesystem containment: a symlink already inside the ajax tree can still lead
+outside it, so a caller that needs containment must assert it itself. Nothing
+is created.
 
 =head2 load_saved_ajax_code
 

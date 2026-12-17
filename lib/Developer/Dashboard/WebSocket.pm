@@ -3588,14 +3588,18 @@ closes the listener, so the port refuses connections once it returns.
 
 The bounds are constants rather than settings, because a subscriber must not be
 able to raise them. C<MAX_CLIENTS> caps the open clients, C<MAX_HANDSHAKE_BYTES>
-the bytes a client may send before it has handshaken, C<MAX_FRAME_PAYLOAD> one
+the buffered handshake bytes tolerated while the header terminator is still
+absent - it is not a cap on a complete header, since the read that brings the
+terminator can carry the head past it by up to one read - C<MAX_FRAME_PAYLOAD> one
 frame and one reassembled fragmented message, and C<MAX_OUT_BUFFER> what may queue
 for a client that is not reading, past which that client is marked overflowed
 rather than growing the server. C<INPUT_QUEUE_MAX> is the per-producer input queue
 for the send verb: a single payload over it is refused whole, and a send that
-would carry the queue past it draws the queue-full refusal. C<RECENT_LINES> is how
-much of a collector log a new subscriber is given before the follow begins, and
-C<WS_GUID> is the fixed RFC 6455 handshake GUID.
+would carry the queue past it draws the queue-full refusal. C<RECENT_LINES>
+limits the collector log history replayed to the first subscriber of a newly
+created collector producer, before the follow begins; a client joining a
+producer that already stands gets no replay. C<WS_GUID> is the fixed RFC 6455
+handshake GUID.
 
 =head1 PURPOSE
 

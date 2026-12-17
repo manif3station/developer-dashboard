@@ -114,6 +114,10 @@ in the importing source file, and exports C<d2> together with that module's publ
 functions into the requesting package. Loading the module is also what makes the
 C<env> package below available.
 
+  use Developer::Dashboard;            # d2 and the concurrency functions
+  # or, naming the exported symbol wanted:
+  use Developer::Dashboard qw(d2);
+
 =head2 d2
 
 Takes no argument and returns a runtime handle scoped to the current working
@@ -123,6 +127,10 @@ directory, so repeated calls from one directory reuse the handle instead of
 rebuilding its registry. Paths resolve in process; any other bareword method
 starts a lazy command chain that runs nothing until it is terminated with a call.
 L<Developer::Dashboard::Guide::Embedding> carries the worked form.
+
+  my $handle = d2();
+  my $paths  = $handle->paths;   # this directory's resolved path aliases
+  my $again  = d2();             # the same memoised handle, not a rebuild
 
 =head2 env-E<gt>include
 
@@ -135,6 +143,10 @@ namespaced under the skill's path, and returns an ordered array reference of the
 files loaded. It is the Perl env file counterpart of the include directive a
 plain env file can use, and L<Developer::Dashboard::Guide::EnvFiles> describes
 the resolution and namespacing in full.
+
+  # In a .env.pl file, after "use Developer::Dashboard;":
+  my $loaded = env->include('foo.bar');    # that skill's env files, in order
+  env->include('foo.bar.*');               # and every skill nested under it
 
 =head1 INTRODUCTION
 

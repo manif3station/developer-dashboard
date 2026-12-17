@@ -5587,9 +5587,11 @@ containment is refused before any C</app> route runs.
 C<login_response> executes the helper login submission. The adapter calls it
 without authorisation, since a login cannot require a session, so the cross-site
 rejection runs here directly: a foreign page must not be able to log a victim
-into an attacker-chosen helper account. C<logout_response> expires any active
-helper session and carries the same guard for the same reason, its route being
-reachable by a plain GET. C<authorized_login_redirect_response> answers a request
+into an attacker-chosen helper account. C<logout_response> carries the same
+guard, its route being reachable by a plain GET, and it does more than expire
+the session: when the session's role is helper and it names a user, that helper
+account is removed before the session is deleted, so the same account is not
+there to log in again. C<authorized_login_redirect_response> answers a request
 that reaches C</login> already authorised, with nothing left to log in to, by
 redirecting it to the dashboard home route rather than dead-ending the
 loopback-admin tier on a 404. Its arguments are unused; the target is fixed.
@@ -5657,10 +5659,13 @@ The saved-page routes, each taking the page C<id>. The first three answer the
 editor-disabled response when the editor is off. C<page_source_response> returns
 the page's raw instruction as plain text, or 404. C<page_edit_response> returns
 the editor page, or the missing-page answer. C<page_edit_post_response> takes a
-submitted instruction when one was sent, validates and saves it and renders the
-result, and otherwise falls back to the editor itself - the one route here that
-writes a saved page. C<page_action_response> also takes an C<action_id>, loads
-the page with its runtime state, prepares it, and runs that named action with
+submitted instruction when one was sent, saves it and renders the result, and
+otherwise falls back to the editor itself - the one route here that writes a
+saved page. The exception is an existing page whose source kind is skill: the
+submitted instruction is prepared and rendered, in render mode against the
+page's own app path, but never saved, so a successful response there is no
+confirmation that the edit was persisted. C<page_action_response> also takes
+an C<action_id>, loads the page with its runtime state, prepares it, and runs that named action with
 the query and body parameters merged.
 
 =head2 ajax_singleton_stop_response

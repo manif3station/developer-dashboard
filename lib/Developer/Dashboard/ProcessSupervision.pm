@@ -738,10 +738,15 @@ Developer::Dashboard::ProcessSupervision - process-supervision helpers shared by
 
 This module has no public API and says so in its names: every helper is
 underscore-named, nothing is exported by default, and a consumer imports exactly
-the ones it uses, which then arrive as methods on the importing class so call
-sites read as they always did. They are listed here because they are the module's
-whole face, and because a second copy of any one of them is the drift this module
-was made to end. Each takes the invocant its importer gives it.
+the ones it uses. Most then arrive as methods on the importing class, taking the
+invocant its importer gives them, so call sites read as they always did. Three
+do not: C<_powershell_single_quote>, C<_powershell_command> and
+C<_taskkill_command> are plain functions, called with no invocant. That matters
+most for C<_powershell_single_quote>, whose first argument is the value to
+quote, so calling it as a method would quote the invocant and ignore the value;
+the other two take no argument at all. They are listed here because they are the
+module's whole face, and because a second copy of any one of them is the drift
+this module was made to end.
 
 =over 4
 
@@ -774,9 +779,14 @@ between polls in a process with no faster loop of its own.
 
 C<_replace_state_file> replaces a state file with a prepared temporary one,
 including the Windows retry path where the destination exists and plain rename
-replacement is unavailable, so a concurrent reader sees the whole old file or the
-whole new one. C<_source_is_movable> tells a target collision from a locked
-source by renaming the source to a probe name and straight back.
+replacement is unavailable. Whole-old-or-whole-new visibility holds only where
+the first rename does the replacement on its own. The Windows fallbacks after a
+failed rename are not atomic: one unlinks the target before retrying the rename
+or handing the move to PowerShell, so a concurrent reader can find the file
+absent, and the in-place overwrite truncates the target before writing the new
+content, so a reader can find it empty or incomplete. Readers of these state
+files have to tolerate both. C<_source_is_movable> tells a target collision
+from a locked source by renaming the source to a probe name and straight back.
 C<_overwrite_state_file_in_place> rewrites the target in place when Windows denies
 delete-or-move replacement but permits a direct overwrite, returning a success
 flag and any failure text. C<_rename_path> and C<_unlink_path> are the two
@@ -798,14 +808,16 @@ for a native child that cannot inherit in-memory library changes.
 
 =item Windows commands and helpers
 
-C<_powershell_command> resolves the PowerShell executable, trying PATH under both
-spellings and then the system install path, because a Windows host commonly has it
-present where PATH does not name it. C<_taskkill_command> resolves taskkill the
-same way, a bare name handed to C<system> being resolved by CreateProcess, which
-only appends C<.exe>. C<_powershell_single_quote> escapes one value as a
-single-quoted PowerShell literal. C<_dashboard_core_helper_path> resolves the
-private core helper advertising one internal command, the command required,
-preferring the staged working copy over the shipped asset, and
+The first three here are the plain functions named above, called with no
+invocant. C<_powershell_command> resolves the PowerShell executable, trying
+PATH under both spellings and then the system install path, because a Windows
+host commonly has it present where PATH does not name it. C<_taskkill_command>
+resolves taskkill the same way, a bare name handed to C<system> being resolved
+by CreateProcess, which only appends C<.exe>. C<_powershell_single_quote>
+escapes one value as a single-quoted PowerShell literal.
+C<_dashboard_core_helper_path> resolves the private core helper advertising
+one internal command, the command required, preferring the staged working
+copy over the shipped asset, and
 C<_helper_file_supports_internal_command> answers whether a helper file implements
 a command, decided by the command name in its text.
 
@@ -816,7 +828,9 @@ a command, decided by the command name in its text.
 Hold the one definition of each low-level helper that RuntimeManager and
 CollectorRunner both need: deciding whether a pid is alive, forking and reaping
 children, reading a process's namespace and environment, replacing state
-files atomically, and resolving the PowerShell executable to invoke on Windows.
+files - by rename where that works, and by the non-atomic Windows fallbacks
+above where it does not - and resolving the PowerShell executable to invoke on
+Windows.
 
 =head1 WHY IT EXISTS
 

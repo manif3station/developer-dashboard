@@ -320,8 +320,9 @@ sub state_root {
 # Returns the runtime identity key: the 32-hex directory name of this
 # runtime's state root. Two runtimes are the same runtime exactly when
 # their keys match, so this is the identity the collector loop adoption
-# scopes on. Pure: it resolves the key without creating or hardening
-# the directory, unlike state_root.
+# scopes on. It does not create the state directory, unlike state_root,
+# but it is not read-only: resolving the runtime root can run layer
+# discovery, which ensures and hardens the selected home runtime directory.
 # Input: none.
 # Output: 32-hex-character string.
 sub state_root_key {
@@ -1564,7 +1565,8 @@ sub ls {
 # with_dir($name, $code)
 # Temporarily changes into a resolved directory while executing a callback.
 # Input: logical directory name and code reference.
-# Output: callback return value.
+# Output: the callback's return list, the callback always being called in
+# list context; a scalar caller gets that list's first value.
 sub with_dir {
     my ( $self, $name, $code ) = @_;
     my $dir = $self->resolve_dir($name);
@@ -2576,8 +2578,11 @@ project root under its older name.
 
 C<state_root_key> is the runtime identity key: the 32-hex directory name of
 this runtime's state root. Two runtimes are the same runtime exactly when their
-keys match, so it is the identity collector loop adoption scopes on, and it is
-pure - it resolves the key without creating or hardening anything.
+keys match, so it is the identity collector loop adoption scopes on. It does
+not create the state root itself, but it is not read-only either: resolving
+the runtime root can run layer discovery, and that discovery ensures the
+selected home runtime directory, creating it when missing and applying its
+hardening. A caller that must write nothing cannot use it as a pure lookup.
 C<state_base_root> is the stable base those roots live under,
 C<DEVELOPER_DASHBOARD_STATE_ROOT> when set and otherwise a per-user directory
 under the system temporary directory; it creates and hardens that directory
@@ -2590,8 +2595,8 @@ read-only act.
 Each of these takes no argument, creates its directory when missing, applies
 owner-only hardening inside a runtime layer, and returns the path. That side
 effect is the contract: a caller that only wants to know where something would
-live, or that is running somewhere it must not write, wants the pure
-computations above instead.
+live, or that is running somewhere it must not write, wants a non-creating
+path computation such as C<home_runtime_path> instead, where one exists.
 
 =over 4
 
@@ -2637,8 +2642,19 @@ Two orders run through this registry and they are not interchangeable. Lookup
 order is deepest layer first, which is how a reader finds the value that wins.
 Inheritance order is home first, which is how a reader lays values over one
 another. None of these takes an argument; each returns a list of directory
-paths, and except where said they create nothing, so a layer that carries no
-such directory still names where it would be.
+paths, and except where said the returned child directories are not created,
+so a layer that carries no such directory still names where it would be. That
+is not the same as writing nothing. Apart from C<workspace_roots> and
+C<project_roots>, which only answer what this registry was configured with,
+these discover the runtime layers or the config roots on the way, or ensure
+an explicit root where one is set, and layer discovery ensures the selected
+home runtime directory, creating it when missing and applying its hardening.
+C<auth_roots> and C<users_roots> go through the config roots, which ensure
+the configured replacement root when
+C<DEVELOPER_DASHBOARD_CONFIGS> is set, and ensure the overlay root when
+C<DEVELOPER_DASHBOARD_CONFIG_OVERLAY> is set. So, the two configured search
+roots apart, none of these is a read-only lookup a caller that must not write
+can reach for.
 
 =over 4
 
@@ -2691,7 +2707,10 @@ directory under the writable skills root, creating it. It is the install
 target, not a lookup: an uninstalled name still gets a directory.
 C<skill_roots_for> takes a skill name and an optional C<include_disabled> flag
 and returns the roots that skill actually participates from, deepest first -
-C<skill_layers> reversed - creating nothing.
+C<skill_layers> reversed. It creates no skill directory, only installed ones
+being returned, but it is not read-only: for a valid name the lookup can
+discover the runtime layers, and that discovery ensures the selected home
+runtime directory, creating it when missing and applying its hardening.
 
 =head2 nested_skill_dir_chain
 
@@ -2747,10 +2766,13 @@ C<ls> takes a logical directory name, resolves it, and returns the sorted child
 paths under it, dot entries left out, or nothing when the resolved path is not
 a directory; a directory it cannot open dies. C<with_dir> takes a logical name
 and a code reference, changes into the resolved directory, calls the code with
-that directory, and restores the previous directory before returning whatever
-the code returned, in the caller's context. The restore happens even when the
-code dies, and that error is then rethrown, so a failing callback never leaves
-the process standing somewhere else.
+that directory, and restores the previous directory before returning. The code
+is always called in list context, whatever context C<with_dir> itself was
+called in: a list-context caller gets the whole list it returned, and a scalar
+caller gets that list's first value - undef when the list was empty - not what
+the code would have returned in scalar context. The restore happens even when
+the code dies, and that error is then rethrown, so a failing callback never
+leaves the process standing somewhere else.
 
 =head2 collector_dir, indicator_dir, ensure_dir
 

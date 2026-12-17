@@ -470,9 +470,16 @@ changes nothing. Returns the invocant. The registration is in memory only.
 
 =head2 unregister_named_file
 
-Takes an alias name and drops it from both the registered and the configured
-named files, so a configured alias does not reappear on the next read. An empty
-name changes nothing. Returns the invocant.
+Takes an alias name and drops it from this registry's in-memory registered and
+configured named files. An empty name changes nothing. Returns the invocant.
+That is not a persistent removal: configured aliases are reloaded from
+configuration on read, so an alias still present there reappears on the next
+C<named_files>, and C<resolve_file> reloads it too where no in-memory
+registration stands in its place. Removing it for good means removing it from
+the configuration that supplies it, through
+L<Developer::Dashboard::Config> - for example C<remove_global_file_alias> for
+an alias stored in the writable global configuration, or C<remove_file_alias>,
+which routes a dotted skill name to the skill removal instead.
 
 =head2 all_files
 

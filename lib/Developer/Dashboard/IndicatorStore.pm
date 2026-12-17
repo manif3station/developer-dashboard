@@ -607,7 +607,9 @@ sub _disable_indicator_sync_watcher {
 # Checks whether collector-declared indicators differ from persisted state so
 # prompt helpers can skip the full sync path when nothing changed.
 # Input: array reference of collector job hash references.
-# Output: boolean true when sync_collectors would write or delete anything.
+# Output: boolean true when a declared indicator needs writing or a
+# collector-managed indicator belongs to no active job. Not a promise about
+# sync_collectors with no jobs: that returns at once and deletes nothing.
 sub collectors_need_sync {
     my ( $self, $jobs ) = @_;
     $jobs = [] if ref($jobs) ne 'ARRAY';
@@ -1466,9 +1468,13 @@ collector-managed records named C<docker>.
 
 Takes an array reference of collector job hashes and answers whether the
 collector-declared indicators differ from the persisted state, so prompt
-helpers can skip the full sync when nothing changed. True exactly when
-C<sync_collectors> would write or delete something; a non-array argument is
-read as no jobs. Nothing is written.
+helpers can skip the full sync when nothing changed. True when a declared
+indicator needs writing or a collector-managed indicator on disk names a
+collector no active job claims; a non-array argument is read as no jobs. That
+is not exactly what C<sync_collectors> would do: with no jobs at all, or a non-array argument, this
+can still answer true for a leftover collector-managed indicator, while the
+sync returns at once and deletes nothing, so an empty-job sync never clears
+those indicators. Nothing is written here.
 
 =head2 delete_indicator
 
@@ -1481,7 +1487,9 @@ a no-op. Always returns true.
 =head2 prompt_status_icon
 
 Takes one indicator hash reference and returns the plain-text prompt glyph for
-its status, or an empty string when the status carries none.
+its status. A status neither status map knows falls back to the indicator's own
+icon; the empty string is left for a missing icon, or an argument that is not a
+hash reference.
 
 =head1 PURPOSE
 

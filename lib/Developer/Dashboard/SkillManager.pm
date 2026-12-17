@@ -146,7 +146,8 @@ sub install {
 # Input: one or more Git URLs, shorthand GitHub names, owner/repo shorthands,
 # or direct local checked-out repository paths.
 # Output: hash ref with batch success status, original sources, and individual
-# install results, or an error hash that includes completed results.
+# install results; a failure error hash whose results include the earlier
+# attempts and the failed one; or, with no source left, a bare error hash.
 sub install_many {
     my ( $self, @sources ) = @_;
     @sources = grep { defined && $_ ne '' } @sources;
@@ -3557,9 +3558,11 @@ multi-skill install or a bare update-all run, one per source.
 Takes one or more skill sources - Git URLs, shorthand GitHub names, owner and
 repository shorthands, or direct local checked-out repository paths - and
 installs or reinstalls them in the order given. Returns a hash reference with
-the batch status, the original sources and the individual results. No source at
-all, or a source that fails, returns an error hash reference that still carries
-the results completed before it, so a partial batch is never reported as nothing
+the batch status, the original sources and the individual results. No source
+left after empty ones are dropped returns an error hash reference carrying the
+error alone, with no results. A source that fails stops the batch and returns
+an error hash reference whose results hold the earlier completed attempts and
+the failed attempt itself, so a partial batch is never reported as nothing
 having happened.
 
 =head2 install_from_ddfiles

@@ -319,6 +319,10 @@ the registry is built when a question is first asked, so a handle for a director
 with no runtime costs nothing until it is used. Most callers want C<d2()> from
 L<Developer::Dashboard>, which memoises one handle per directory.
 
+  my $here    = Developer::Dashboard::Handle->new;
+  my $project = Developer::Dashboard::Handle->new( cwd => $project_dir );
+  my $aliases = $project->paths;   # resolved only now, on first use
+
 =head1 PURPOSE
 
 Gives Perl code a single-line way to reach the same runtime the

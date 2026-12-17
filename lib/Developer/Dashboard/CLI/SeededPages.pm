@@ -227,7 +227,10 @@ shape if shipped pages return.
 Takes named arguments with a required C<paths> registry, and dies without one.
 Returns the F<seeded-pages.json> file path inside that registry's config root:
 the manifest recording the last shipped md5 written for each
-dashboard-managed seeded page. Nothing is created.
+dashboard-managed seeded page. The manifest file is not created, but this is
+not a read-only lookup: resolving the config root ensures that directory, so
+an absent overlay, configured or runtime config directory (and any missing
+parents) is created and its permissions secured on the way through.
 
 =head2 known_managed_page_md5s
 

@@ -2231,8 +2231,9 @@ sub _normalize_skill_route_spec {
 
 # skill_ajax_file_path($skill_name, $ajax_file)
 # Resolves one layered skill-local dashboards/ajax file in deepest-first order,
-# refusing any ajax file path whose segments fail the shared path validation so
-# a browser-supplied name can never address a file outside a skill ajax tree.
+# refusing any ajax file path whose segments fail the shared path validation.
+# That is segment validation only, not resolved containment: a symlink inside
+# the ajax tree can point outside it and the -f check follows it.
 # Input: skill repository name string and relative ajax file path.
 # Output: absolute file path string or undef when missing or invalid.
 sub skill_ajax_file_path {
@@ -2266,8 +2267,9 @@ sub skill_static_roots {
 # skill_static_file_path($skill_name, $type, $file)
 # Resolves one layered skill-local dashboards/public asset in deepest-first
 # order, refusing any asset type or file path whose segments fail the shared
-# path validation so a browser-supplied name can never address a file outside
-# a skill public tree.
+# path validation. That is segment validation only, not resolved containment:
+# a symlink inside the public tree can point outside it, so the serving caller
+# asserts containment against skill_static_roots before opening the file.
 # Input: skill repository name string, static asset type, and relative file path.
 # Output: absolute file path string or undef when missing or invalid.
 sub skill_static_file_path {
@@ -2670,8 +2672,13 @@ skill's hooks first and then replaces this helper process with the resolved
 skill command, so interactive stdin, stdout and stderr behave exactly like a
 direct invocation. On success it never returns. What it does return is an error
 hash reference: a missing skill or command name, a skill that is not installed
-or is disabled, a command the skill does not carry - each with the suggestion
-message a mistyped dotted command earns - or a hook that failed.
+or is disabled, or a command the skill does not carry, the last three with the
+suggestion message a mistyped dotted command earns. A hook that exits non-zero
+is not such an error: its status and captured output are recorded in the hook
+result state the command is handed, and the main command runs anyway. If the
+final exec itself fails, the error hash names the command path and the system
+error; on Windows there is no such return, because the command runs as a child
+and this process exits with its status.
 
 =head2 config_fragment
 
@@ -2754,9 +2761,12 @@ C<skill_ajax_file_path> takes a skill name and a relative ajax file path and
 resolves that file in the skill's layered ajax tree, deepest layer first.
 C<skill_static_file_path> takes a skill name, a static asset type and a relative
 file path and does the same for the skill's public assets. Both refuse any path
-whose segments fail the shared path validation, so a browser-supplied name can
-never address a file outside the tree it was asked in, and both return the
-absolute path of a file that exists, or undef.
+whose segments fail the shared path validation - no absolute path, no empty,
+dot or parent segment - and both return the absolute path of a file that
+exists, or undef. Segment validation is not filesystem containment: a symlink
+inside the tree can still point outside it, and the existence check follows it,
+so a caller that needs resolved containment must assert it itself, as the web
+static-file route does before serving.
 
 =head1 PURPOSE
 

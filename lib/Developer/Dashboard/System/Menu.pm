@@ -460,11 +460,16 @@ Developer::Dashboard::System::Menu - native system-menu adapter
   my $menu = menu();
   $menu->run( [
       { name => 'build', icon => 'B', hint => 'Build', detail => $text,
-        click => sub { my ($item) = @_; $item->icon('...') } },
+        click => sub {
+            my ($clicked) = @_;
+            my $item = $menu->item('build');
+            my ( $hint, $detail ) = $item->payloads;
+            $clicked->icon('...');
+        } },
   ] );
-
-  my $item = $menu->item('build');
-  my ( $hint, $detail ) = $item->payloads;
+  # run blocks until the menu stops and the item registry is gone by
+  # the time it returns, so item lookups belong in a click callback or
+  # another control path that runs while the menu is active.
 
 =head1 DESCRIPTION
 

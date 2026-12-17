@@ -274,10 +274,11 @@ sub legacy_instruction {
 # Output: instruction document string.
 sub instruction_text { return shift->canonical_instruction(@_) }
 
-# render_template($text, %context)
-# Expands simple [% key %] and [% parts.key %] placeholders from page context.
-# Input: template text plus flat and nested context values.
-# Output: rendered text string.
+# render_template(@ignored)
+# Compatibility no-op: renders nothing and ignores every argument after the
+# invocant. Template expansion belongs to Developer::Dashboard::PageRuntime.
+# Input: invocant, plus any text and context the caller still passes.
+# Output: the invocant unchanged.
 sub render_template { return shift; }
 
 # render_html(%opts)

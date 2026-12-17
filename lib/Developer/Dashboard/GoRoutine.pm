@@ -2148,10 +2148,12 @@ sub is_closed {
 }
 
 # size()
-# Number of values a receive() would return at once: the queued
-# values plus the values offered by senders currently waiting to
-# hand over (the rendezvous case), matching what the count meant
-# when the queue lived in Perl.
+# Snapshot count of the queued values plus the senders registered
+# as waiting to hand over (the rendezvous case included). Only the
+# native blocking send registers a waiting sender; a send waiting
+# on the main interpreter retries the non-blocking form and is not
+# counted, so an unbuffered channel with only that sender at it
+# can read as 0.
 sub size {
     my ($self) = @_;
     $self->_check;
@@ -3393,10 +3395,14 @@ and the act, so a sender still handles the exception C<send> throws.
 
 =head2 size
 
-Returns how many values a receive would return at once: the queued values plus
-the values offered by senders currently waiting to hand over, the rendezvous
-case included, so an unbuffered channel with a sender standing at it does not
-read as empty.
+Returns a snapshot count: the queued values plus the senders registered as
+waiting to hand over. Only the native blocking send, the worker-interpreter
+path, registers a waiting sender. A send waiting on the main interpreter does
+not: it retries a non-blocking send while servicing the dispatch, so it adds
+nothing to this count. An unbuffered channel whose only sender is standing at
+it on the main interpreter can therefore read as C<0>, and a full buffered
+channel does not count that sender either. A sender blocked in the native
+send is counted, the rendezvous case included.
 
 =head2 capacity
 

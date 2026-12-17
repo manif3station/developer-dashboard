@@ -845,7 +845,10 @@ Build and seed the built-in private helper command files.
 
 Takes named arguments with a required C<paths> registry, and dies without one.
 Returns the shared staged F<_dashboard-core> helper path under the home runtime
-helper namespace root. Nothing is created.
+helper namespace root. It stages no helper and creates neither the F<cli>
+directory nor the F<dd> namespace under it, but it is not a read-only lookup:
+resolving the home runtime root ensures that directory, so an absent home
+runtime directory is created and its permissions secured on the way through.
 
 =head2 ensure_dashboard_core
 

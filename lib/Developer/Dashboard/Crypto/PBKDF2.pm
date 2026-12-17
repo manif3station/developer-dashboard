@@ -89,6 +89,39 @@ is never a failure swallowed: a library that binds and then fails, or a native
 call that errors, dies where the operator can see it. C<native_available> answers
 the availability question alone, without deriving anything.
 
+=head1 METHODS
+
+=head2 native_available
+
+Class method taking no arguments. Answers C<1> when the shared XS extension is
+loaded, carries the native entry point, and a compatible OpenSSL C<libcrypto>
+is available to it, and C<0> otherwise. The first answer is cached for the
+life of the process, so later calls neither reload the extension nor probe the
+library again, and nothing is derived either way.
+
+  my $accelerated =
+      Developer::Dashboard::Crypto::PBKDF2->native_available;
+  warn "helper passwords will use the Perl PBKDF2\n" if !$accelerated;
+
+=head2 derive_sha256
+
+Class method taking named arguments C<password>, C<salt> and C<iterations>.
+Returns one 32-byte PBKDF2-HMAC-SHA256 block as a lowercase 64-character hex
+digest. It returns undef, leaving the caller to run its explicit Perl
+implementation, when the native path is unavailable, when the password or salt
+is undefined, a reference, or not representable as bytes, or when the
+iteration count is not a positive integer no greater than 2,147,483,647. A
+native library that binds and then fails is not folded into that undef: the
+failure dies where the operator can see it.
+
+  my $digest = Developer::Dashboard::Crypto::PBKDF2->derive_sha256(
+      password   => $candidate,
+      salt       => $record->{salt},
+      iterations => $record->{iterations},
+  );
+  $digest = $perl_pbkdf2->( $candidate, $record )
+      if !defined $digest;
+
 =head1 PURPOSE
 
 This module calls OpenSSL's one-shot PBKDF2-HMAC-SHA256 implementation through
