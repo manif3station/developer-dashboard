@@ -130,10 +130,18 @@ my $split_counter = File::Spec->catfile( $home, 'split.runs' );
 my $plain_counter = File::Spec->catfile( $home, 'plain.runs' );
 my $split_value   = File::Spec->catfile( $home, 'split-value.txt' );
 _write_file( $split_value, "SPLIT_VALUE_ONE\n" );
+# Issue 551: no shell utility in the collector command - cat
+# is not on the new Windows box's shell path (exit 127 in
+# t/1079), and the absolute paths stood unquoted. This test's
+# own Perl appends the run record and reads the value beside
+# it, both relative to the job's cwd.
+_write_file( File::Spec->catfile( $home, 'split-collector.pl' ),
+    "open my \$c, '>>', 'split.runs' or die \$!; print {\$c} \"run\n\"; close \$c; "
+      . "open my \$fh, '<', 'split-value.txt' or die \$!; local \$/; print <\$fh>;\n" );
 
 my $split_job = {
     name    => 'builds',
-    command => "echo run >> $split_counter; cat $split_value",
+    command => "\"$^X\" split-collector.pl",
     cwd     => $home,
     indicator => {
         name    => 'build.status',

@@ -150,10 +150,18 @@ my $value_file   = File::Spec->catfile( $home, 'value.json' );
 my $cpu_counter  = File::Spec->catfile( $home, 'cpu.runs' );
 my $fail_counter = File::Spec->catfile( $home, 'fail.runs' );
 _write_file( $value_file, '{"cpu":{"load":7}}' );
+# Issue 551: no shell utility in the collector command - cat
+# is not on the new Windows box's shell path (exit 127 in
+# t/1079), and the absolute paths stood unquoted. This test's
+# own Perl appends the run record and reads the value beside
+# it, both relative to the job's cwd.
+_write_file( File::Spec->catfile( $home, 'cpu-collector.pl' ),
+    "open my \$c, '>>', 'cpu.runs' or die \$!; print {\$c} \"run\n\"; close \$c; "
+      . "open my \$fh, '<', 'value.json' or die \$!; local \$/; print <\$fh>;\n" );
 
 my $cpu_job = {
     name    => 'cpu.status',
-    command => "echo run >> $cpu_counter; cat $value_file",
+    command => "\"$^X\" cpu-collector.pl",
     cwd     => $home,
     indicator =>
       { macmenu => 1, icon => '[% cpu.load %] CPU', label => 'CPU load' },
