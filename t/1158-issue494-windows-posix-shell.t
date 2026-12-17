@@ -479,6 +479,85 @@ my $assert_boundary = sub {
         'cleanup on raise: no script file is left behind when the run raises' );
 }
 
+# --- The recheck round: the runnable candidate ----------
+#
+# CodeRabbit's recheck on PR 501 (17 Dec 2026): discovery
+# can select an extensionless sh file that Windows cannot
+# launch. The candidate construction puts the bare name
+# first, ahead of every PATHEXT variant, and the first
+# regular file wins - so an extensionless text file named
+# sh, sitting beside a runnable sh.exe, is what the
+# resolution returns, and the locations are never
+# consulted. The pin simulates the platform as Windows
+# (the candidate semantics follow the simulated name, as
+# Platform's own comment records) and holds the
+# resolution to the runnable candidate: beside the
+# extensionless file, and past it to a ruled location
+# when the PATH offers nothing runnable. The staged
+# sh.exe here is the harness's fake shell script - what
+# is pinned is which candidate is selected, the only
+# half of the finding this leg can stage; the launch
+# itself is the Windows host's.
+{
+    my $winbin = File::Spec->catdir( $home, 'winbin' );
+    mkdir $winbin or die "Unable to mkdir $winbin: $!";
+    _write_file( File::Spec->catfile( $winbin, 'sh' ),
+        "a text file, not a program image\n" );
+    _write_file( File::Spec->catfile( $winbin, 'sh.exe' ),
+        $fake_sh_body );
+    chmod 0755, File::Spec->catfile( $winbin, 'sh.exe' )
+      or die "Unable to chmod the staged sh.exe: $!";
+    my $barebin = File::Spec->catdir( $home, 'barebin' );
+    mkdir $barebin or die "Unable to mkdir $barebin: $!";
+    _write_file( File::Spec->catfile( $barebin, 'sh' ),
+        "a text file, not a program image\n" );
+
+    my ( $beside, $past );
+    {
+        local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+        no warnings 'redefine';
+        local *Developer::Dashboard::CommandRunner::_windows_posix_shell_locations =
+          sub { return () };
+        use warnings 'redefine';
+        local $ENV{PATH} = $winbin;
+        $beside =
+          Developer::Dashboard::CommandRunner::_windows_posix_shell();
+    }
+    is( $beside, File::Spec->catfile( $winbin, 'sh.exe' ),
+        'runnable candidate: beside an extensionless sh, the resolution selects the runnable image' );
+    {
+        local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+        no warnings 'redefine';
+        local *Developer::Dashboard::CommandRunner::_windows_posix_shell_locations =
+          sub { return ($gitloc) };
+        use warnings 'redefine';
+        local $ENV{PATH} = $barebin;
+        $past =
+          Developer::Dashboard::CommandRunner::_windows_posix_shell();
+    }
+    like( $past // '', qr{gitloc[/\\](?:sh|bash)\.exe\z},
+        'runnable candidate: with nothing runnable on the PATH, the resolution falls through to a ruled location' );
+
+    my ( $stdout, $exit, $record );
+    my $died = 0;
+    {
+        local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+        eval {
+            my ( $o, $e, $x, $r ) = $run_windows->(
+                path      => $winbin,
+                locations => [],
+                command   => $PRINTF_CMD,
+            );
+            ( $stdout, $exit, $record ) = ( $o, $x, $r );
+            1;
+        } or $died = 1;
+    }
+    ok( !$died && defined $exit && $exit == 0 && ( $stdout // '' ) eq $JSON,
+        'runnable candidate: the run through the selected image runs the command' );
+    like( ( $record && $record->{argv}[0] ) // '', qr{sh\.exe\z},
+        'runnable candidate: the spawned shell is the runnable image' );
+}
+
 # --- The perl-inline composition ------------------------
 #
 # Two spellings, two fates, corrected in the pair loop
