@@ -250,15 +250,17 @@ sub _judge_pair {
     _judge_pair( 'guidance Tab paragraph', $md_tab, $g[4]{text}, 0 );
     # The Tab-sequence list carries items, not a text;
     # both spec forms are judged against the served
-    # list's entries, in order.
+    # list's entries as arrays, in order - joined
+    # strings would let a merged item pass with the
+    # boundaries removed (PR 503's recheck).
     my ($md_items_line) = $md =~ /^  6\. An ordered list of seven items: (.+)\.$/m;
     my @md_items = defined $md_items_line ? split( /,\s*/, $md_items_line ) : ();
-    is( join( ', ', @md_items ), join( ', ', @{ $g[5]{items} } ),
+    is_deeply( \@md_items, $g[5]{items},
         'guidance Tab sequence: the two spec forms agree' );
     my ($served_ol) = $html =~ /<ol\b[^>]*>(.*?)<\/ol>/s;
     my @served_items =
       defined $served_ol ? ( $served_ol =~ /<li[^>]*>(.*?)<\/li>/gs ) : ();
-    is( join( ', ', @served_items ), join( ', ', @{ $g[5]{items} } ),
+    is_deeply( \@served_items, $g[5]{items},
         "guidance Tab sequence: the served list carries the spec's items" );
     my ($md_close) = $md =~ /^  7\. A paragraph: "([^"]+)"/m;
     _judge_pair( 'guidance closing paragraph', $md_close, $g[6]{text}, 0 );
