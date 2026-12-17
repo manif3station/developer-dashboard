@@ -255,6 +255,9 @@ sub run_once {
     # run; the catch-up writes the indicator only, and the
     # run's release, already counted inside the failed
     # completion, is never decremented a second time here.
+    # Issue 552: an error appended after the first cap cannot
+    # push persisted or returned stderr back over it.
+    $stderr = Developer::Dashboard::CommandRunner::capped_output($stderr);
     my $committed_status;
     my $finished = eval {
         $self->{collectors}->mark_run_finished(
@@ -2524,7 +2527,7 @@ sub _run_code {
     my $timed_out = 0;
     my ( $stdout, $stderr, $exit_code ) = capture {
         local $SIG{ALRM} = sub { die "__COLLECTOR_TIMEOUT__\n" };
-        alarm( int( ( $timeout_ms + 999 ) / 1000 ) );
+        Time::HiRes::alarm( $timeout_ms / 1000 );    # issue 552: code mode keeps the same millisecond promise
         my $result = eval $code;
         if ($@) {
             if ( $@ =~ /__COLLECTOR_TIMEOUT__/ ) {

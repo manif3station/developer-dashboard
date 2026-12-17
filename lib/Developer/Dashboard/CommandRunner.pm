@@ -216,13 +216,89 @@ sub run_command {
 sub _teardown_command_group {
     my ($pid) = @_;
     return 1 if !defined $pid || $pid !~ /^\d+$/ || $pid < 2;
-    return 1 if !kill 0, -$pid;
-    kill 'TERM', -$pid;
+    if ( kill 0, -$pid ) {
+        kill 'TERM', -$pid;
+        for ( 1 .. 50 ) {
+            last if !kill 0, -$pid;
+            sleep 0.01;
+        }
+        kill 'KILL', -$pid if kill 0, -$pid;
+    }
+    # Job control survivors stand outside the group, inside the
+    # launcher session (issue 552).
+    return _teardown_command_session($pid);
+}
+
+# _session_pids($sid)
+# The processes still standing in one POSIX session. Job control
+# (set -m) puts a background job in its own process group inside
+# the launcher session, where a group teardown cannot reach it;
+# the session is the launcher's own, so its members are exactly
+# the command's survivors and no bystander outside it can match.
+# Linux reads procfs; other POSIX hosts read ps.
+# Input: session id integer.
+# Output: list of member pids, the caller never included.
+sub _session_pids {
+    my ($sid) = @_;
+    my @members;
+    if ( -d '/proc' ) {
+        for my $stat ( glob('/proc/[0-9]*/stat') ) {
+            open my $fh, '<', $stat or next;
+            my $line = <$fh>;
+            CORE::close $fh;
+            next if !defined $line;
+            # comm can carry spaces and parens; the fields after
+            # the final paren are state, ppid, pgrp, session.
+            next if $line !~ /\A(\d+) \(.*\) \S+ \d+ \d+ (\d+) /;
+            push @members, $1 if $2 == $sid;
+        }
+    }
+    else {
+        my $table = `ps -axo pid=,sess= 2>/dev/null`;
+        for my $line ( split /\n/, defined $table ? $table : '' ) {
+            push @members, $1 if $line =~ /\A\s*(\d+)\s+(\d+)\s*\z/ && $2 == $sid;
+        }
+    }
+    return grep { $_ > 1 && $_ != $$ } @members;
+}
+
+# _own_session()
+# The caller's own session id, from procfs where it stands and ps
+# elsewhere; POSIX::getsid is not a Perl POSIX macro.
+# Input: none.
+# Output: session id integer, or 0 where it cannot be read.
+sub _own_session {
+    if ( open my $fh, '<', '/proc/self/stat' ) {
+        my $line = <$fh>;
+        CORE::close $fh;
+        return $1 if defined $line && $line =~ /\A\d+ \(.*\) \S+ \d+ \d+ (\d+) /;
+    }
+    my $sess = `ps -o sess= -p $$ 2>/dev/null`;
+    return ( defined $sess && $sess =~ /(\d+)/ ) ? $1 : 0;
+}
+
+# _teardown_command_session($pid)
+# Ends the survivors of a command's own session after its group
+# teardown: TERM to each member, a bounded poll, then KILL where
+# any still stand. Refused whole where the session is the caller's
+# own, so a launcher that failed to setsid can never turn this on
+# the supervisor or its bystanders. A descendant that deliberately
+# setsid'd into a new session is the named limit.
+# Input: direct command child pid integer, or undef.
+# Output: true value.
+sub _teardown_command_session {
+    my ($pid) = @_;
+    return 1 if !defined $pid || $pid !~ /^\d+$/ || $pid < 2;
+    return 1 if $pid == _own_session();
+    my @members = _session_pids($pid);
+    return 1 if !@members;
+    kill 'TERM', @members;
     for ( 1 .. 50 ) {
-        return 1 if !kill 0, -$pid;
+        @members = grep { kill 0, $_ } @members;
+        return 1 if !@members;
         sleep 0.01;
     }
-    kill 'KILL', -$pid if kill 0, -$pid;
+    kill 'KILL', grep { kill 0, $_ } @members;
     return 1;
 }
 
@@ -711,7 +787,7 @@ sub terminate_command_process {
     kill 'KILL', -$pid;
     kill 'KILL', $pid if !$reaped;
     waitpid( $pid, 0 ) if !$reaped;
-    return 1;
+    return _teardown_command_session($pid);
 }
 
 # exit_code_from_status($status)
@@ -779,6 +855,12 @@ module's own test suite call them directly too.
 
 lib/Developer/Dashboard/CollectorRunner.pm's forwarder methods, and
 t/199-commandrunner-coverage.t.
+
+C<capped_output($text)> is the shared output cap for a caller whose
+capture stands outside C<run_command>: 1,000,000 bytes per stream,
+head and tail behind an elided marker carrying the true byte count,
+decoded text measured in UTF-8 bytes and cut at character
+boundaries, output under the cap byte exact.
 
 =head1 EXAMPLES
 
