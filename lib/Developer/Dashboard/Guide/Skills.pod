@@ -141,19 +141,29 @@ detail lines from tools such as C<brew>, C<npx npm install>, C<cpanm>, and
 C<make>, collapses automatically when the task completes, and leaves the full
 epic checklist visible while the active manifest streams.
 
-Off Windows, each external command an install runs - the clone, the
-package managers, C<cpanm>, C<make>, Docker - is judged by that
-command's own exit, never by its output pipes. The command runs in its
-own process group. When it exits, output still arriving from anything it
-started is kept for a bounded five-second grace, and pipes that close
-sooner end the step at once; then the whole group is ended, C<TERM> then
-C<KILL>. So a helper an install step leaves running cannot hang the
-install, cannot turn a finished step into a timeout, and does not survive
-the step: an install step is not a way to start a lasting daemon. A
-timeout is reported only over a command still running, and ends the whole
-group the same way. One named limit: a process that puts itself in a new
-session has left the group and is not caught, though the install still
-returns the command's true exit inside the bound. On Windows the install
+Off Windows, each streaming command an install runs - the clone, the
+package managers, the Node and Python installs, C<cpanm>, C<make>,
+Docker - is judged by that command's own exit code, never by its output
+pipes. The command runs in its own process group. When it exits, output
+still arriving from anything it started is kept for a bounded five-second
+grace, and pipes that close sooner end the step at once; then the whole
+group is ended, C<TERM> then C<KILL>. So a helper that an install step
+leaves running in the group cannot hang the install, cannot turn a
+finished step into a timeout, and does not survive the step: an install
+step is not a way to start a lasting daemon. A timeout is reported only
+over a command still running, and ends the whole group the same way.
+
+Three named limits. A process that leaves the group, whether by putting
+itself in a new session or simply in another process group, is not
+caught, though the install still returns inside the bound. A descendant
+the installer may not signal, for example one that changed user, is left
+standing and named in a warning rather than read as a clean teardown.
+And a streaming command killed by a signal before its timeout currently
+reads as exit code 0, because only the exit code is taken from its wait
+status, so a step ended that way can be accepted as successful. The
+plain commands around the install - copying a local source with
+C<rsync>, reading Git metadata, pulling on update - do not go through
+the streaming runner and get no group teardown. On Windows the streaming
 commands keep the older pipe shape, with no group teardown.
 
 Developer Dashboard does not merge the skill's C<cli/>, C<dashboards/>,
