@@ -956,8 +956,11 @@ sub _shutdown_worker {
             # retry that saw only the dead worker would
             # confirm beside a member still standing.
             my @pids;
+            my $readable = 1;
             for my $member ( @{ $self->{_closed_teardown}{family} } ) {
-                next if $self->_member_identity($member) ne 'stands';
+                my $identity = $self->_member_identity($member);
+                $readable = 0 if $identity eq 'unreadable';
+                next if $identity ne 'stands';
                 push @pids, $member->{pid};
                 terminate_process( $member->{pid}, 'KILL' )
                   if !$self->_member_gone( $member->{pid} );
@@ -965,7 +968,7 @@ sub _shutdown_worker {
             terminate_process( $pid, 'KILL' ) if process_running($pid);
             my $reaped      = $self->_reap_within( $pid, 5 );
             my $family_gone = $self->_family_gone_within( \@pids, 5 );
-            $gone = ( $reaped && $family_gone ) ? 1 : 0;
+            $gone = ( $readable && $reaped && $family_gone ) ? 1 : 0;
             $self->{_closed_teardown} = undef if $gone;
         }
         elsif ( process_running($pid) ) {
@@ -983,30 +986,34 @@ sub _shutdown_worker {
                 # and the confirmation judges the whole family,
                 # so the claim and items file clear only on a
                 # teardown that left nothing standing.
-                my ( $family, $closed ) = $self->_close_worker_family($pid);
+                my ( $family, $state ) = $self->_close_worker_family($pid);
                 my @pids;
                 my @members;
                 for my $member ( @{$family} ) {
                     my $identity = $self->_member_identity($member);
-                    $closed = 0 if $identity eq 'unreadable';
-                    if ( $identity eq 'stands' ) {
-                        push @pids,    $member->{pid};
-                        push @members, $member;
-                    }
+                    $state = 'retained'
+                      if $identity eq 'unreadable' && $state eq 'closed';
+                    push @members, $member if $identity ne 'moved';
+                    push @pids, $member->{pid} if $identity eq 'stands';
                 }
                 terminate_process( $_, 'KILL' ) for @pids;
                 terminate_process( $pid, 'KILL' ) if process_running($pid);
                 my $reaped      = $self->_reap_within( $pid, 5 );
                 my $family_gone = $self->_family_gone_within( \@pids, 5 );
-                $gone = ( $closed && $reaped && $family_gone ) ? 1 : 0;
-                # Only the unclosed family is unretryable: a
-                # closed family whose reap merely failed to
-                # confirm stays the retry the stop contract
-                # has always promised.
-                $self->{_unconfirmed_pid} = $pid if !$closed;
+                $gone
+                  = ( $state eq 'closed' && $reaped && $family_gone )
+                  ? 1
+                  : 0;
+                # Only the unclosed family is unretryable - it
+                # may hold members no census named. A closed
+                # family, and a quiet census whose only fault
+                # was an unreadable identity, stand recorded:
+                # a transient read failure must not wedge
+                # every later retry.
+                $self->{_unconfirmed_pid} = $pid if $state eq 'unclosed';
                 $self->{_closed_teardown}
                   = { pid => $pid, family => \@members }
-                  if $closed && !$gone;
+                  if $state ne 'unclosed' && !$gone;
             }
         }
         else {
@@ -1103,42 +1110,50 @@ sub _member_identity {
 # family unclosed and the teardown unconfirmed - unseen
 # and unclosed are never gone.
 # Input: runner object and the worker's process id.
-# Output: the family array reference and true only when it
-#         stands closed.
+# Output: the family array reference and its state - closed,
+#         retained (quiet, an identity unreadable) or
+#         unclosed.
 sub _close_worker_family {
     my ( $self, $pid ) = @_;
-    return ( [], 1 ) if $^O eq 'MSWin32';
+    return ( [], 'closed' ) if $^O eq 'MSWin32';
     require Time::HiRes;
-    my $closed = 1;
-    $closed = 0 if !kill( 'STOP', $pid ) && process_running($pid);
+    my $unclosed   = 0;
+    my $unreadable = 0;
+    $unclosed = 1 if !kill( 'STOP', $pid ) && process_running($pid);
     my @family;
     my %seen;
     my $quiet = 0;
     for ( 1 .. 20 ) {
         my $found = $self->_worker_descendants($pid);
-        return ( \@family, 0 ) if !defined $found;
+        return ( \@family, 'unclosed' ) if !defined $found;
         my @new = grep { !$seen{ $_->{pid} }++ } @{$found};
         if ( !@new ) {
             # Two quiet rounds, never one: a fork in flight
             # when its parent stopped can land after a single
             # quiet read, and the second round is where it is
             # named.
-            return ( \@family, $closed ) if ++$quiet >= 2;
+            return ( \@family,
+                $unclosed ? 'unclosed' : $unreadable ? 'retained' : 'closed' )
+              if ++$quiet >= 2;
             Time::HiRes::sleep(0.05);
             next;
         }
         $quiet = 0;
         for my $member (@new) {
             my $identity = $self->_member_identity($member);
-            $closed = 0 if $identity eq 'unreadable';
+            if ( $identity eq 'unreadable' ) {
+                $unreadable = 1;
+                push @family, $member;
+                next;
+            }
             next if $identity ne 'stands';
             kill 'STOP', $member->{pid};
-            $closed = 0 if !$self->_stop_confirmed( $member->{pid} );
+            $unclosed = 1 if !$self->_stop_confirmed( $member->{pid} );
             push @family, $member;
         }
         Time::HiRes::sleep(0.05);
     }
-    return ( \@family, 0 );
+    return ( \@family, 'unclosed' );
 }
 
 # _stop_confirmed($pid)
