@@ -1,0 +1,337 @@
+use strict;
+use warnings;
+
+# Issue 546: read-only no_editor must refuse every
+# user-triggered executing or mutating surface, not only
+# the editor. Ryan's scope ruling: actions, ajax and
+# socket commands are gated; page rendering is unchanged
+# and stands as a named residual.
+
+use Config ();
+use File::Path qw(make_path);
+use File::Spec;
+use File::Temp qw(tempdir);
+use FindBin qw($Bin);
+use Test::More;
+use Time::HiRes ();
+use URI::Escape qw(uri_escape);
+
+use lib File::Spec->catdir( $Bin, 'lib' );
+use Local::WebSocketProbe;
+
+use Developer::Dashboard::ActionRunner;
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::Codec qw(encode_payload);
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::IndicatorStore;
+use Developer::Dashboard::PageDocument;
+use Developer::Dashboard::PageRuntime;
+use Developer::Dashboard::PageResolver;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::Prompt;
+use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::Web::App;
+
+my $home = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home;
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+chdir $home or die "Unable to chdir to $home: $!";
+
+my $paths      = Developer::Dashboard::PathRegistry->new( home => $home );
+my $files      = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $store      = Developer::Dashboard::PageStore->new( paths => $paths );
+my $config     = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+my $indicators = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+my $auth       = Developer::Dashboard::Auth->new( files => $files, paths => $paths );
+my $sessions   = Developer::Dashboard::SessionStore->new( paths => $paths );
+my $runtime    = Developer::Dashboard::PageRuntime->new( paths => $paths );
+my $prompt     = Developer::Dashboard::Prompt->new( paths => $paths, indicators => $indicators );
+my $actions    = Developer::Dashboard::ActionRunner->new( files => $files, paths => $paths );
+
+sub _app {
+    my ($cfg) = @_;
+    return Developer::Dashboard::Web::App->new(
+        actions => $actions, auth => $auth, config => $cfg,
+        pages => $store, prompt => $prompt, runtime => $runtime,
+        resolver => Developer::Dashboard::PageResolver->new(
+            actions => $actions, config => $cfg, pages => $store, paths => $paths ),
+        sessions => $sessions,
+    );
+}
+my $app = _app($config);
+
+sub _req {
+    my ( $a, %args ) = @_;
+    my $r = $a->handle( %args, remote_addr => '127.0.0.1',
+        headers => { host => '127.0.0.1' } );
+    my $body = $r->[2];
+    if ( ref $body eq 'HASH' && ref $body->{stream} eq 'CODE' ) {
+        my $out = '';
+        $body->{stream}->( sub { $out .= $_[0] if defined $_[0] } );
+        $body = $out;
+    }
+    return ( $r->[0], defined $body ? $body : '' );
+}
+
+sub _count {
+    my ($name) = @_;
+    my $path = File::Spec->catfile( $home, $name );
+    return 0 if !-e $path;
+    open my $fh, '<:raw', $path or die "read $path: $!";
+    local $/;
+    my $bytes = <$fh>;
+    close $fh;
+    return scalar( () = ( $bytes // '' ) =~ /run/g );
+}
+
+sub _wfile {
+    my ( $path, $content, $mode ) = @_;
+    make_path( ( File::Spec->splitpath($path) )[1] );
+    open my $fh, '>', $path or die "write $path: $!";
+    print {$fh} $content;
+    close $fh or die "close $path: $!";
+    chmod( $mode, $path ) if defined $mode;
+}
+
+sub _counter_code {
+    my ( $name, $marker ) = @_;
+    return "open my \$fh, '>>', \$ENV{HOME} . '/$name' or die \$!;\n"
+      . "print {\$fh} \"run\\n\"; close \$fh;\nprint \"$marker\\n\";\n";
+}
+
+# Fixtures: a saved command action, a saved ajax handler,
+# a skill ajax handler behind both its local and custom
+# routes, and a plain page for the read controls.
+# Command actions stand on config provider pages: saved
+# instruction pages do not persist an actions list.
+$config->save_global( { providers => [ {
+    id => 'acted', title => 'Acted', body => 'acted body',
+    actions => [ {
+        id => 'go', kind => 'command',
+        command => 'echo run >> action.runs; echo ACTION_RAN',
+        cwd => $home,
+    } ],
+} ] } );
+$store->save_page( Developer::Dashboard::PageDocument->new(
+    id => 'welcome', title => 'Welcome',
+    layout => { body => '<div>welcome body</div>' },
+) );
+_wfile( File::Spec->catfile( $paths->dashboards_root, 'ajax', 'probe.txt' ),
+    _counter_code( 'ajax.runs', 'AJAX_RAN' ), 0700 );
+
+{
+    my $skill = File::Spec->catdir( $paths->skills_root, 'route-skill' );
+    _wfile( File::Spec->catfile( $skill, 'config', 'config.json' ),
+        qq|{"skill_name":"route-skill"}\n|, 0644 );
+    _wfile( File::Spec->catfile( $skill, 'dashboards', 'index' ),
+        "TITLE: Skill Index\n:--------------------------------------------------------------------------------:\nBOOKMARK: index\n:--------------------------------------------------------------------------------:\nHTML:\nSkill Index\n",
+        0644 );
+    _wfile( File::Spec->catfile( $skill, 'dashboards', 'ajax', 'bar' ),
+        _counter_code( 'skill.runs', 'SKILL_RAN' ), 0700 );
+    _wfile( File::Spec->catfile( $skill, 'config', 'routes.json' ),
+        qq|{ "/v1/route-skill/bar" : "/ajax/bar" }\n|, 0644 );
+}
+
+my $token = encode_payload( _counter_code( 'token.runs', 'TOKEN_RAN' ) );
+my $atoken = $actions->encode_action_payload(
+    page => Developer::Dashboard::PageDocument->new(
+        id => 'transient', title => 'T', layout => { body => 't' } ),
+    action => { id => 'where', kind => 'builtin', builtin => 'paths.list' },
+    source => 'transient',
+);
+
+# Each surface as one callable, so the normal control and
+# the read-only attempt are the identical request.
+my @surfaces = (
+    [ 'page action', 'action.runs', sub {
+        _req( $_[0], path => '/app/acted/action/go', method => 'POST', body => '' ) } ],
+    [ 'saved ajax file', 'ajax.runs', sub {
+        _req( $_[0], path => '/ajax/probe.txt', query => 'type=text' ) } ],
+    [ 'skill ajax route', 'skill.runs', sub {
+        _req( $_[0], path => '/ajax/route-skill/bar' ) } ],
+    [ 'custom skill ajax route', 'skill.runs', sub {
+        _req( $_[0], path => '/v1/route-skill/bar' ) } ],
+);
+
+my %normal_count;
+for my $surface (@surfaces) {
+    my ( $name, $counter, $call ) = @{$surface};
+    my $before = _count($counter);
+    my ( $code, $body ) = $call->($app);
+    ok( $code == 200 && _count($counter) == $before + 1,
+        "$name, control: normal mode executes and the side effect lands" )
+      or diag "code=$code body=$body count=" . _count($counter);
+    $normal_count{$name} = _count($counter);
+}
+
+{
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+    my ( $code, $body ) = _req( $app, path => '/ajax',
+        query => 'type=text&token=' . uri_escape($token) );
+    ok( $code == 200 && _count('token.runs') == 1,
+        'legacy ajax token, control: normal mode executes the token code' )
+      or diag "code=$code body=$body";
+    my ( $acode, $abody ) = _req( $app, path => '/action', method => 'POST',
+        query => 'atoken=' . uri_escape($atoken), body => '' );
+    ok( $acode == 200 && $abody =~ /dashboards/,
+        'transient action, control: normal mode runs the builtin action' )
+      or diag "code=$acode body=$abody";
+}
+is( ( _req( $app, path => '/ajax/singleton/stop', query => 'singleton=PROBE' ) )[0],
+    204, 'singleton stop, control: normal mode returns no content' );
+
+# Read-only: the identical requests, refused loudly with
+# the standing no-editor response and no new side effect.
+my $ro_config = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+$ro_config->save_global_web_settings( no_editor => 1 );
+my $ro = _app($ro_config);
+
+for my $surface (@surfaces) {
+    my ( $name, $counter, $call ) = @{$surface};
+    my $before = _count($counter);
+    my ( $code, $body ) = $call->($ro);
+    ok( $code == 403 && $body =~ /read-only no-editor/i
+          && _count($counter) == $before,
+        "$name: read-only refuses by name and nothing executes" )
+      or diag "code=$code body=$body count=" . _count($counter) . " before=$before";
+}
+{
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+    my ( $code, $body ) = _req( $ro, path => '/ajax',
+        query => 'type=text&token=' . uri_escape($token) );
+    ok( $code == 403 && $body =~ /read-only no-editor/i
+          && _count('token.runs') == 1,
+        'legacy ajax token: read-only refuses by name and nothing executes' )
+      or diag "code=$code body=$body count=" . _count('token.runs');
+    my ( $acode, $abody ) = _req( $ro, path => '/action', method => 'POST',
+        query => 'atoken=' . uri_escape($atoken), body => '' );
+    ok( $acode == 403 && $abody =~ /read-only no-editor/i,
+        'transient action: read-only refuses by name' )
+      or diag "code=$acode body=$abody";
+}
+{
+    my ( $code, $body ) =
+      _req( $ro, path => '/ajax/singleton/stop', query => 'singleton=PROBE' );
+    ok( $code == 403 && $body =~ /read-only no-editor/i,
+        'singleton stop: read-only refuses the mutating stop by name' )
+      or diag "code=$code body=$body";
+}
+
+# Reads stay reads.
+is( ( _req( $ro, path => '/system/status' ) )[0], 200,
+    'read-only keeps the status read' );
+is( ( _req( $ro, path => '/app/welcome' ) )[0], 200,
+    'read-only keeps page rendering' );
+is( ( _req( $ro, path => '/js/jquery.js' ) )[0], 200,
+    'read-only keeps static assets' );
+
+# WebSocket command subscription, live server both ways.
+# The read-only server is started after no_editor is set,
+# so the pin does not prescribe live config reload. A
+# refused subscription holds nothing, so the send verb
+# has no command to reach.
+SKIP: {
+    skip 'this perl is built without interpreter threads', 2
+      if !$Config::Config{useithreads};
+    require Developer::Dashboard::WebSocket;
+    my $cli = File::Spec->catdir( $paths->skill_root('wsfixture'), 'cli' );
+    _wfile( File::Spec->catfile( $cli, 'probe' ),
+        "#!$^X\nuse strict; use warnings;\n\$| = 1;\n"
+          . _counter_code( 'ws.runs', 'WS_RAN' )
+          . "select( undef, undef, undef, 10 );\n",
+        0755 );
+    $auth->add_user( username => 'ws-helper', password => 'ws-helper-password' );
+    my $session = $sessions->create( username => 'ws-helper', remote_addr => '127.0.0.1' );
+    my $cookie = 'dashboard_session=' . $session->{session_id};
+
+    my $subscribe = sub {
+        my ($no_editor) = @_;
+        my $port = Local::WebSocketProbe::free_port();
+        my $cfg = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+        $cfg->save_global_web_settings(
+            host => '127.0.0.1', websocket_port => $port, no_editor => $no_editor );
+        my $server = Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 2 );
+        $server->start;
+        my ( $sock, undef ) =
+          Local::WebSocketProbe::ws_handshake( $port, cookie => $cookie );
+        my @frames;
+        if ($sock) {
+            Local::WebSocketProbe::ws_send_text( $sock, 'ws:cmd:demo:wsfixture.probe' );
+            @frames = Local::WebSocketProbe::ws_collect_text( $sock, 4 );
+            close $sock;
+        }
+        eval { $server->stop };
+        return join "\n", @frames;
+    };
+
+    my $normal = $subscribe->(0);
+    ok( $normal =~ /WS_RAN/ && _count('ws.runs') == 1,
+        'socket command, control: normal mode runs the command' )
+      or diag "frames=$normal count=" . _count('ws.runs');
+    my $refused = $subscribe->(1);
+    ok( $refused =~ /read-only|no-editor/i && _count('ws.runs') == 1,
+        'socket command: read-only refuses by name and nothing executes' )
+      or diag "frames=$refused count=" . _count('ws.runs');
+}
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1169-issue546-readonly-gate.t - issue 546 read-only gate pins
+
+=head1 PURPOSE
+
+Pins the read-only no_editor gate over every user-triggered
+executing or mutating surface: saved page actions, the
+transient action route, legacy token ajax, saved ajax
+files, the singleton stop, skill ajax and custom skill
+ajax routes, and WebSocket command subscriptions. Each
+surface first proves it executes in normal mode, with a
+counter file or a unique answer as the side effect, and
+then proves the identical request under no_editor is
+refused by name with no new side effect. Status, rendering
+and static reads stay available.
+
+=head1 WHY IT EXISTS
+
+Investigation 537 case 73 found read-only was not
+read-only: no_editor blocked the editor, source and save
+shapes only, while action POSTs, code-executing ajax and
+socket commands still ran, so a user given a read-only
+dashboard could execute commands. Ryan ruled the scope:
+user-triggered actions, ajax and socket commands are
+gated; page rendering, which can execute configured
+blocks, is unchanged and stands as a named residual.
+
+=head1 WHEN TO USE
+
+Run when changing the no_editor gate, web route dispatch,
+ajax execution, action routing, skill routes or the
+WebSocket subscription gate.
+
+=head1 HOW TO USE
+
+prove -Iblib/lib -Iblib/arch -Ilib t/1169-issue546-readonly-gate.t
+
+=head1 WHAT USES IT
+
+The issue 546 TDD cycle: Elif's pins, the visiting pin
+attack, Yusuf's implementation, the hostile read and the
+branch proof.
+
+=head1 EXAMPLES
+
+A saved command action appends its counter in normal mode.
+Under no_editor the identical POST answers 403 with the
+standing read-only no-editor sentence and the counter does
+not move. At master every read-only refusal cell fails,
+because the surfaces still execute; every control passes.
+
+=cut
