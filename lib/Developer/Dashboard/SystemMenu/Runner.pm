@@ -965,8 +965,15 @@ sub _shutdown_worker {
                 terminate_process( $member->{pid}, 'KILL' )
                   if !$self->_member_gone( $member->{pid} );
             }
-            terminate_process( $pid, 'KILL' ) if process_running($pid);
-            my $reaped      = $self->_reap_within( $pid, 5 );
+            # Hugo L1: a collected worker is done - its pid may
+            # stand recycled by a stranger, so the retry never
+            # signals or re-reaps it.
+            my $reaped = $self->{_closed_teardown}{collected} ? 1 : 0;
+            if ( !$reaped ) {
+                terminate_process( $pid, 'KILL' ) if process_running($pid);
+                $reaped = $self->_reap_within( $pid, 5 );
+                $self->{_closed_teardown}{collected} = 1 if $reaped;
+            }
             my $family_gone = $self->_family_gone_within( \@pids, 5 );
             $gone = ( $readable && $reaped && $family_gone ) ? 1 : 0;
             $self->{_closed_teardown} = undef if $gone;
@@ -1013,7 +1020,7 @@ sub _shutdown_worker {
                 # every later retry.
                 $self->{_unconfirmed_pid} = $pid if $state eq 'unclosed';
                 $self->{_closed_teardown}
-                  = { pid => $pid, family => \@members }
+                  = { pid => $pid, family => \@members, collected => $reaped ? 1 : 0 }
                   if $state ne 'unclosed' && !$gone;
             }
         }
@@ -1122,7 +1129,8 @@ sub _close_worker_family {
     require Time::HiRes;
     my $unclosed   = 0;
     my $unreadable = 0;
-    $unclosed = 1 if !kill( 'STOP', $pid ) && process_running($pid);
+    kill 'STOP', $pid;
+    $unclosed = 1 if !$self->_stop_confirmed($pid);
     my @family;
     my %seen;
     my $quiet = 0;
@@ -1147,6 +1155,10 @@ sub _close_worker_family {
             if ( $identity eq 'unreadable' ) {
                 $unreadable = 1;
                 push @family, $member;
+                next;
+            }
+            if ( $identity eq 'gone' ) {
+                $unclosed = 1;
                 next;
             }
             next if $identity ne 'stands';

@@ -268,7 +268,11 @@ CODE:
         }
         if (!reaped) {
             kill(pid, SIGKILL);
-            while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) { }
+            for (int tries = 0; tries < 50; tries++) {
+                pid_t rc = waitpid(pid, NULL, WNOHANG);
+                if (rc == pid || (rc < 0 && errno == ECHILD)) break;
+                usleep(100000);
+            }
         }
     }
 #endif
