@@ -858,12 +858,20 @@ sub _web_state_with_endpoint {
     return $running;
 }
 
-# running_web()
+# running_web(%args)
 # Discovers the currently running managed web service if present.
-# Input: none.
+# Input: optional own_port. A caller that names it - a stop,
+# issue 479 - scopes the process-table scan below to that
+# port's serve, and a stop that can name no port at all adopts
+# nothing by scan. The recorded routes keep their authority
+# either way: a pid this runtime recorded is its own whatever
+# port it stands on, so the scoping lives in the scan itself,
+# never as a filter over the answer, where it would discard a
+# recorded serve on an unconfigured port (t/09 test 366).
+# Unscoped callers keep the established discovery.
 # Output: web state hash reference or undef.
 sub running_web {
-    my ($self) = @_;
+    my ( $self, %args ) = @_;
 
     my ( $settled, $unresolved ) = $self->_read_settled_web_state;
     my $state = $settled || {};
@@ -878,6 +886,16 @@ sub running_web {
     }
 
     for my $proc ( $self->_find_web_processes ) {
+        if ( exists $args{own_port} ) {
+
+            # Issue 479: the scanned generic answer below
+            # carries a fallback port, not the token its
+            # starter named, so the process's own command
+            # line is the evidence. A neighbour's serve is
+            # passed over, and the scan goes on to this
+            # runtime's own if it stands further down.
+            next if !$self->_web_process_for_port( $proc, $args{own_port} );
+        }
         if ( $proc->{args} =~ /^d2 web:\s+(\S+):(\d+)$/ ) {
             return {
                 %$state,
@@ -980,7 +998,6 @@ sub stop_web {
     );
     $self->_stop_websocket_companion;
     my $saved_state = $self->web_state || {};
-    my $running = $self->running_web;
     # Issue 479: a stop ends its own serve only. The sweeps
     # below used to run box-wide - every titled web and
     # every legacy starter of the same user, any home, any
@@ -988,37 +1005,19 @@ sub stop_web {
     # TERMd fresh serves inside their first seconds (cover
     # 49, four starters dead 143). The stop's own serve is
     # the one on the port its record names, or the port it
-    # is configured for; a scanned serve standing on any
-    # other port is another runtime's, and is neither
-    # adopted here nor signalled by the sweeps. A foreground
-    # serve started on an unrecorded, unconfigured port is
-    # indistinguishable from a neighbour's, so this stop
-    # leaves it standing rather than guess.
+    # is configured for, and running_web's scan is scoped to
+    # that port so a neighbour is never adopted by pid
+    # either. The recorded routes are not scoped: a pid this
+    # runtime recorded stands as its own whatever port it
+    # bound. A foreground serve started on an unrecorded,
+    # unconfigured port is indistinguishable from a
+    # neighbour's, so this stop leaves it standing rather
+    # than guess.
     my $own_port = defined $saved_state->{port}
       && $saved_state->{port} =~ /^\d+$/ && $saved_state->{port} >= 1
       ? $saved_state->{port} + 0
       : $self->_configured_web_port;
-    if ( $running && $own_port
-        && defined $running->{port} && $running->{port} =~ /^\d+$/
-        && $running->{port} != $own_port )
-    {
-        $running = undef;
-    }
-    # The scanned generic answer carries a fallback port,
-    # not the token its starter named, so a starter for
-    # another port can arrive wearing this stop's number.
-    # Its own command line is the evidence: a web-shaped
-    # process name that is not this port's serve is a
-    # neighbour's, whatever port the scan assigned it.
-    if ( $running && $own_port && defined $running->{process_name}
-        && $self->_looks_like_web_process(
-            { pid => $running->{pid} || 1, args => $running->{process_name} } )
-        && !$self->_web_process_for_port(
-            { pid => $running->{pid} || 1, args => $running->{process_name} },
-            $own_port ) )
-    {
-        $running = undef;
-    }
+    my $running = $self->running_web( own_port => $own_port );
     my $state = $running ? { %{$saved_state}, %{$running} } : $saved_state;
     my $pid = $saved_state->{pid};
     my $pid_from_state = defined $pid;
