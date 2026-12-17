@@ -1065,6 +1065,8 @@ SIGNAL_PERL
     {
         no warnings 'redefine';
         local *Developer::Dashboard::GoRoutine::spawn = sub { return 4244 };
+        local *Developer::Dashboard::Web::Server::_ssl_backend_group = sub { return 0 };
+        local *Developer::Dashboard::GoRoutine::process_exited = sub { return 1 };
         local *Developer::Dashboard::GoRoutine::process_running = sub { return 1 };
         local *Developer::Dashboard::GoRoutine::terminate_process = sub {
             push @stopped, [@_];
