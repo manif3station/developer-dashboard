@@ -1,0 +1,998 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Developer Dashboard</title>
+  <style>
+    body { margin: 0; font-family: Arial, Helvetica, sans-serif; background: #eef1f4; color: #1c2733; }
+    main { max-width: 1440px; margin: 0 auto; background: transparent; border: 0; padding: 0; }
+    .editor-stack {
+      position: relative;
+      border: 1px solid #2a2f36;
+      background: #1f2328;
+      overflow: hidden;
+    }
+    .editor-overlay,
+    .instruction-block-editor {
+      display: block;
+      width: 100%;
+      min-height: 48px;
+      box-sizing: border-box;
+      margin: 0;
+      padding: 12px 14px;
+      font-family: Menlo, Consolas, "Courier New", monospace;
+      font-size: 13px;
+      line-height: 21px;
+      white-space: pre;
+      word-break: normal;
+      overflow-wrap: normal;
+      overflow: auto;
+      tab-size: 4;
+      letter-spacing: 0;
+    }
+    .editor-overlay-viewport {
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+      pointer-events: none;
+      background: transparent;
+    }
+    .editor-overlay {
+      position: absolute;
+      top: 0;
+      left: 0;
+      min-width: 100%;
+      color: #e6edf3;
+      background: transparent;
+      unicode-bidi: plaintext;
+      direction: ltr;
+      will-change: transform;
+    }
+    .instruction-block-editor {
+      position: relative;
+      z-index: 1;
+      min-height: 48px;
+      color: transparent;
+      border: 0;
+      resize: vertical;
+      background: transparent;
+      caret-color: #f8f8f2;
+      outline: none;
+      -webkit-text-fill-color: transparent;
+      unicode-bidi: plaintext;
+      direction: ltr;
+      overflow: auto;
+      scrollbar-gutter: stable both-edges;
+    }
+    .instruction-block-editor::selection {
+      background: rgba(121, 192, 255, 0.35);
+      -webkit-text-fill-color: transparent;
+    }
+    .editor-overlay-placeholder {
+      display: block;
+      white-space: pre-wrap;
+      opacity: 0.7;
+    }
+    .instruction-source {
+      display: none;
+    }
+    .editor-blocks {
+      display: grid;
+      gap: 16px;
+    }
+    .editor-block {
+      display: grid;
+      gap: 0;
+      background: #fff;
+      border: 1px solid #d5dde5;
+    }
+    .editor-block .editor-stack {
+      margin: 12px;
+    }
+    .editor-block-label {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      color: #1c2733;
+      background: #edf2f7;
+      border-bottom: 1px solid #d5dde5;
+      padding: 10px 14px;
+      font-size: 13px;
+    }
+    .editor-block-name {
+      font: 600 12px/1.4 Menlo, Consolas, "Courier New", monospace;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .editor-block-state {
+      color: #5a6d82;
+      font-size: 13px;
+    }
+    .editor-block-missing {
+      border: 1px dashed #2273c2;
+      background: #f4f9ff;
+    }
+    .editor-block-missing .editor-block-label {
+      background: #e3eefb;
+    }
+    .editor-block-placeholder {
+      margin: 0;
+      padding: 12px 14px;
+      font: 13px/1.55 Menlo, Consolas, "Courier New", monospace;
+      color: #66788d;
+    }
+    .editor-topbar-logout {
+      color: #b9c7d6;
+      font-size: 13px;
+      margin-left: 14px;
+      text-decoration: none;
+    }
+    .editor-title-input {
+      width: 100%;
+      border: 0;
+      padding: 12px 14px;
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 15px;
+      color: #1c2733;
+      background: transparent;
+      box-sizing: border-box;
+      display: block;
+    }
+    .editor-title-area {
+      display: block;
+      width: 100%;
+      box-sizing: border-box;
+      margin: 0;
+      padding: 12px;
+      border: 0;
+      background: transparent;
+      color: #e6edf3;
+      font-family: Menlo, Consolas, "Courier New", monospace;
+      font-size: 14px;
+      line-height: 21px;
+      white-space: pre;
+      resize: vertical;
+      outline: none;
+    }
+    .tok-directive { color: #ffd866; font-weight: normal; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
+    .tok-separator { color: #5c6370; }
+    .tok-html { color: #78dce8; }
+    .tok-tag { color: #ff7ab2; }
+    .tok-attr { color: #ffcf6a; }
+    .tok-value { color: #a9dc76; }
+    .tok-css { color: #78dce8; }
+    .tok-js { color: #ab9df2; }
+    .tok-code { color: #a9dc76; }
+    .tok-perl-keyword { color: #ff7ab2; }
+    .tok-perl-var { color: #78dce8; }
+    .tok-string { color: #ffd866; }
+    .tok-comment { color: #727b84; }
+    .tok-note { color: #ff6188; }
+    a, .chrome-button {
+      color: #0b7a75;
+      margin-right: 18px;
+      text-decoration: none;
+    }
+    .chrome-button {
+      border: 0;
+      background: none;
+      padding: 0;
+      font: inherit;
+      cursor: pointer;
+    }
+    main { display: flex; flex-direction: column; }
+    .editor-topbar {
+      background: #16212e;
+      color: #fff;
+      padding: 14px 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .editor-topbar strong { font-size: 17px; }
+    .editor-topbar span { font-size: 13px; color: #b9c7d6; margin-left: 8px; }
+    .editor-topbar-actions button {
+      background: #2273c2;
+      color: #fff;
+      border: 0;
+      padding: 8px 14px;
+      margin-left: 8px;
+      border-radius: 4px;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .editor-topbar-actions .editor-topbar-preview { background: #31465c; }
+    .editor-workspace {
+      display: grid;
+      grid-template-columns: 240px minmax(0, 1fr) 270px;
+      align-items: start;
+      min-height: 640px;
+    }
+    .editor-workspace form {
+      background: #f7f9fb;
+      padding: 20px;
+      min-width: 0;
+    }
+    .editor-rail {
+      background: #1f2f42;
+      color: #d7e1ec;
+      padding: 16px 12px;
+      box-sizing: border-box;
+    }
+    .editor-rail h2 {
+      font-size: 12px;
+      margin: 4px 8px 10px;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+      color: #8fa6bd;
+    }
+    .editor-rail-entry {
+      display: block;
+      margin-bottom: 3px;
+      padding: 8px 10px;
+      border-radius: 4px;
+      color: #d7e1ec;
+      text-decoration: none;
+    }
+    .editor-rail-entry.active {
+      background: #2273c2;
+      color: #fff;
+    }
+    .editor-rail-name {
+      font-size: 14px;
+      font-family: Consolas, monospace;
+    }
+    .editor-rail-state {
+      float: right;
+      font-size: 11px;
+      background: #31465c;
+      color: #d7e1ec;
+      padding: 2px 6px;
+      border-radius: 3px;
+    }
+    .editor-rail-entry.active .editor-rail-state {
+      background: #31465c;
+      color: #fff;
+    }
+    .editor-rail-purpose {
+      display: block;
+      font-size: 12px;
+      line-height: 1.5;
+      color: #a9bccd;
+      margin-top: 2px;
+    }
+    .editor-rail-entry.active .editor-rail-purpose {
+      color: #dbeafe;
+    }
+    .editor-rail-intro {
+      font-size: 12px;
+      line-height: 1.5;
+      color: #a9bccd;
+      margin: 0 8px 12px;
+    }
+    .editor-intro {
+      background: #fff;
+      border: 1px solid #d5dde5;
+      border-left: 4px solid #2273c2;
+      padding: 14px 16px;
+      margin-bottom: 16px;
+    }
+    .editor-intro h1 {
+      font-size: 19px;
+      margin: 0 0 6px;
+    }
+    .editor-intro p {
+      margin: 0;
+      font-size: 14px;
+      line-height: 1.55;
+      color: #435468;
+    }
+    .editor-guide {
+      background: #fff;
+      border-left: 1px solid #d5dde5;
+      padding: 18px 16px;
+      font-size: 13px;
+      line-height: 1.55;
+      color: #435468;
+    }
+    .editor-guide h2 {
+      font-size: 15px;
+      margin: 0 0 10px;
+      color: #1c2733;
+    }
+    .editor-guide h3 {
+      font-size: 13px;
+      margin: 16px 0 6px;
+      color: #1c2733;
+    }
+    .editor-guide p {
+      margin: 0 0 10px;
+    }
+    .editor-guide p.editor-guide-check {
+      background: #eef6ee;
+      border: 1px solid #bcd8bc;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+      line-height: 1.5;
+    }
+    .editor-guide-alert {
+      background: #fdf0ef;
+      border: 1px solid #e0b4b0;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+      line-height: 1.5;
+    }
+    .editor-guide ol {
+      padding-left: 18px;
+      margin: 6px 0;
+    }
+    .editor-guide li {
+      margin: 0;
+    }
+    @media (max-width: 900px) {
+      .editor-workspace { grid-template-columns: minmax(0, 1fr); }
+      .editor-workspace { display: flex; flex-direction: column; }
+      .editor-workspace form { order: -1; }
+      .editor-workspace .editor-guide { order: 1; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header class="editor-topbar"><div><strong>Developer Dashboard</strong><span>- New page</span></div><div class="editor-topbar-actions"><button type="button" class="chrome-button" id="play-button" data-play-url="/?mode=render&amp;token=H4sIAOfFI2sAAwvxDPFxtVJwSS1LzckvSC1ScEkszkjKTyxK4bLSpTKw4goOcQz2sFLgAgDIaBmjdgAAAA%3D%3D">Play</button><button type="button" id="editor-save-button">Save page</button><span class="user-name-and-icon">&#128129;&#127996; root</span></div></header>
+  <div class="dd-top-chrome" style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:16px;align-items:flex-start;margin-bottom:16px;padding-bottom:12px;border-bottom:1px solid #ddd3c2">
+  <div style="min-width:0">
+    
+    
+  </div>
+  <div style="text-align:right;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0;font-family:Georgia,'Times New Roman',serif,'Segoe UI Emoji','Noto Color Emoji','Segoe UI Symbol'"><span class="user-name-and-icon">&#128129;&#127996; root</span> <span id="status-server">&#128187; <a href="http://198.19.0.2">198.19.0.2</a></span> &#128467; <span id="status-datetime">2026-12-17 11:22:15</span><br><span id="status-on-top"></span></div>
+</div>
+<script src="/js/websocket.js"></script>
+<script>
+(function() {
+  var topRows = [];
+  function renderTopStatus(items) {
+    return (items || []).map(function(row) {
+      return '<span id="status-' + row.prog + '">' + row.status + row.alias + '</span> ';
+    }).join('');
+  }
+  function paintTopStatus() {
+    var top = document.getElementById('status-on-top');
+    if (top) top.innerHTML = renderTopStatus(topRows);
+  }
+  function updateTopStatus(payload) {
+    if (!payload || !payload.array) return;
+    topRows = payload.array;
+    paintTopStatus();
+  }
+  function applyStatusRow(row) {
+    if (!row || !row.prog) return;
+    for (var i = 0; i < topRows.length; i++) {
+      if (topRows[i].prog === row.prog) { topRows[i] = row; paintTopStatus(); return; }
+    }
+    topRows.push(row);
+    paintTopStatus();
+  }
+  D2WS.connect({ port: 7531 });
+  D2WS.subscribe('ws:collectors', function(frame) {
+    var payload = frame && frame.json;
+    if (!payload) return;
+    if (payload.array) updateTopStatus(payload);
+    else applyStatusRow(payload);
+  });
+  function pad(value) {
+    return String(value).padStart(2, '0');
+  }
+  function updateDateTime() {
+    var node = document.getElementById('status-datetime');
+    if (!node) return;
+    var now = new Date();
+    node.textContent = now.getFullYear() + '-' +
+      pad(now.getMonth() + 1) + '-' +
+      pad(now.getDate()) + ' ' +
+      pad(now.getHours()) + ':' +
+      pad(now.getMinutes()) + ':' +
+      pad(now.getSeconds());
+  }
+  updateDateTime();
+  setInterval(updateDateTime, 1000);
+})();
+</script>
+
+
+  <div class="editor-workspace">
+  <nav class="editor-rail" aria-label="Page sections"><h2>Page sections - in page order</h2><p class="editor-rail-intro">Sections are emitted in this order: TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then CODE1 upward.</p><a class="editor-rail-entry active"><span class="editor-rail-name">TITLE</span> <span class="editor-rail-state">present</span><span class="editor-rail-purpose">Already on this page: Developer Dashboard</span></a><a class="editor-rail-entry"><span class="editor-rail-name">ICON</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">An icon for the page.</span></a><a class="editor-rail-entry" href="#" onclick="ddAddSection('HEAD'); return false;"><span class="editor-rail-name">HEAD</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">Browser and search settings - add it here, Tab never creates it</span></a><a class="editor-rail-entry"><span class="editor-rail-name">BOOKMARK</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">A saved link that appears on the page.</span></a><a class="editor-rail-entry"><span class="editor-rail-name">NOTE</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">A note kept with the page.</span></a><a class="editor-rail-entry"><span class="editor-rail-name">STASH</span> <span class="editor-rail-state">present and empty</span><span class="editor-rail-purpose">Already on this page, empty</span></a><a class="editor-rail-entry"><span class="editor-rail-name">HTML</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">Not on this page yet - the visible page content</span></a><a class="editor-rail-entry"><span class="editor-rail-name">CODE1</span> <span class="editor-rail-state">missing</span><span class="editor-rail-purpose">First code block, then CODE2, CODE3, CODE4 upward</span></a></nav>
+  <form method="post" action="/" id="instruction-form">
+    <input type="hidden" name="mode" id="instruction-mode" value="edit">
+    <section class="editor-intro"><h1>Start your first page - here is what you actually have</h1><p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. The missing sections are shown below in place, so you can add them in order.</p></section>
+    <textarea class="instruction-source" id="instruction-source" name="instruction" aria-label="Bookmark source" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off">TITLE: Developer Dashboard
+:--------------------------------------------------------------------------------:
+STASH: 
+</textarea>
+    <div class="editor-blocks" id="instruction-blocks"><section class="editor-block editor-block-missing" data-section="HEAD"><div class="editor-block-label"><span class="editor-block-name">HEAD</span><span class="editor-block-state">Missing - never seeded by Tab, add it from the list</span></div><p class="editor-block-placeholder">Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty.</p></section><section class="editor-block editor-block-missing" data-section="HTML"><div class="editor-block-label"><span class="editor-block-name">HTML</span><span class="editor-block-state">Missing - needed for a first page</span></div><p class="editor-block-placeholder">Add an HTML block here and write what visitors will see. Start with a heading and a short paragraph - this is the main content of the page.</p></section><section class="editor-block editor-block-missing" data-section="CODE1"><div class="editor-block-label"><span class="editor-block-name">CODE1</span><span class="editor-block-state">Missing - optional, then CODE2 upward</span></div><p class="editor-block-placeholder">Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained on the right.</p></section></div>
+  </form>
+  <aside class="editor-guide"><h2>Getting started</h2><p class="editor-guide-check"><strong>Your starting point:</strong> 2 blocks present (TITLE and STASH), the rest are not created yet.</p><p class="editor-guide-alert"><strong>HEAD is easy to miss.</strong> The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list on the left.</p><h3>How Tab works</h3><p>Tab seeds the next block in this sequence:</p><ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2</li></ol><p>Each section that is not on this page yet carries its own purpose line in the list on the left, so you can see what it is for before you add it.</p></aside>
+  </div>
+</main>
+<script>
+const ddForm = document.getElementById('instruction-form');
+const ddSource = document.getElementById('instruction-source');
+const ddMode = document.getElementById('instruction-mode');
+const ddBlocks = document.getElementById('instruction-blocks');
+const ddPlayButton = document.getElementById('play-button');
+const ddLegacySep = ':--------------------------------------------------------------------------------:';
+let ddBlockSeq = 0;
+function ddEscapeHtml(text) {
+  return String(text)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+function ddStoreToken(tokens, html) {
+  tokens.push(html);
+  return '\u001eHL' + (tokens.length - 1) + '\u001e';
+}
+function ddRestoreTokens(text, tokens) {
+  if (!Array.isArray(tokens) || !tokens.length) return text;
+  return String(text).replace(/\u001eHL(\d+)\u001e/g, function(_, index) {
+    return Object.prototype.hasOwnProperty.call(tokens, index) ? tokens[index] : '';
+  });
+}
+function ddHighlightInstruction(text) {
+  const state = { section: '', htmlMode: '' };
+  return String(text).split('\n').map((line) => ddHighlightLine(line, state)).join('\n');
+}
+function ddHighlightLine(line, state) {
+  if (line === ':--------------------------------------------------------------------------------:') {
+    return '<span class="tok-separator">' + ddEscapeHtml(line) + '</span>';
+  }
+  const match = line.match(/^([A-Za-z][A-Za-z0-9.]*:)(\s*)(.*)$/);
+  if (match) {
+    state.section = match[1].slice(0, -1).toUpperCase();
+    state.htmlMode = '';
+    return '<span class="tok-directive">' + ddEscapeHtml(match[1]) + '</span>' +
+      ddEscapeHtml(match[2]) +
+      ddHighlightSectionText(match[3], state);
+  }
+  return ddHighlightSectionText(line, state);
+}
+function ddHighlightSectionText(text, state) {
+  const section = state.section || '';
+  if (/^CODE\d+$/.test(section)) return ddHighlightPerlLine(text);
+  if (section === 'HEAD' || section === 'HTML') return ddHighlightHtmlLine(text, state);
+  if (section === 'STASH' || section === 'NOTE') return ddHighlightNoteLine(text);
+  return ddEscapeHtml(text);
+}
+function ddHighlightNoteLine(text) {
+  return ddEscapeHtml(text).replace(/(\[%[\s\S]*?%\])/g, '<span class="tok-note">$1</span>');
+}
+function ddHighlightHtmlLine(text, state) {
+  let line = text;
+  let output = '';
+  while (line.length) {
+    if (state.htmlMode === 'script') {
+      const closeAt = line.search(/<\/script\s*>/i);
+      if (closeAt >= 0) {
+        output += ddHighlightJsText(line.slice(0, closeAt));
+        const closeText = line.slice(closeAt).match(/^<\/script\s*>/i)[0];
+        output += ddHighlightMarkupText(closeText);
+        line = line.slice(closeAt + closeText.length);
+        state.htmlMode = '';
+        continue;
+      }
+      output += ddHighlightJsText(line);
+      line = '';
+      continue;
+    }
+    if (state.htmlMode === 'style') {
+      const closeAt = line.search(/<\/style\s*>/i);
+      if (closeAt >= 0) {
+        output += ddHighlightCssText(line.slice(0, closeAt));
+        const closeText = line.slice(closeAt).match(/^<\/style\s*>/i)[0];
+        output += ddHighlightMarkupText(closeText);
+        line = line.slice(closeAt + closeText.length);
+        state.htmlMode = '';
+        continue;
+      }
+      output += ddHighlightCssText(line);
+      line = '';
+      continue;
+    }
+    const openAt = line.search(/<(script|style)\b/i);
+    if (openAt >= 0) {
+      output += ddHighlightMarkupText(line.slice(0, openAt));
+      const rest = line.slice(openAt);
+      const tagMatch = rest.match(/^<(script|style)\b[\s\S]*?>/i);
+      if (!tagMatch) {
+        output += ddHighlightMarkupText(rest);
+        line = '';
+        continue;
+      }
+      const tagText = tagMatch[0];
+      output += ddHighlightMarkupText(tagText);
+      line = rest.slice(tagText.length);
+      state.htmlMode = tagMatch[1].toLowerCase() === 'script' ? 'script' : 'style';
+      continue;
+    }
+    output += ddHighlightMarkupText(line);
+    line = '';
+  }
+  return output;
+}
+function ddHighlightMarkupText(text) {
+  let html = ddEscapeHtml(text);
+  html = html.replace(/(&lt;!--[\s\S]*?--&gt;)/g, '<span class="tok-comment">$1</span>');
+  html = html.replace(/(\[%[\s\S]*?%\])/g, '<span class="tok-note">$1</span>');
+  html = html.replace(/(&lt;\/?)([A-Za-z0-9:-]+)([^&]*?)(\/?&gt;)/g, function(_, open, tag, attrs, close) {
+    let rendered = '<span class="tok-tag">' + open + tag + '</span>';
+    rendered += attrs.replace(/([A-Za-z_:][-A-Za-z0-9_:.]*)(\s*=\s*)(&quot;.*?&quot;|'.*?'|[^\s>]+)/g, function(__, name, eq, value) {
+      let valueClass = 'tok-value';
+      if (name === 'style') valueClass += ' tok-css';
+      if (name.startsWith('on')) valueClass += ' tok-js';
+      return '<span class="tok-attr">' + name + '</span>' + eq + '<span class="' + valueClass + '">' + value + '</span>';
+    });
+    rendered += '<span class="tok-tag">' + close + '</span>';
+    return rendered;
+  });
+  return html;
+}
+function ddHighlightCssText(text) {
+  let css = ddEscapeHtml(text);
+  const tokens = [];
+  css = css.replace(/\/\*[\s\S]*?\*\//g, function(match) {
+    return ddStoreToken(tokens, '<span class="tok-comment">' + match + '</span>');
+  });
+  css = css.replace(/([.#]?[A-Za-z_-][A-Za-z0-9_-]*)(\s*\{)/g, function(_, name, suffix) {
+    return ddStoreToken(tokens, '<span class="tok-css">' + name + '</span>') + suffix;
+  });
+  css = css.replace(/([A-Za-z-]+)(\s*:)/g, function(_, name, suffix) {
+    return ddStoreToken(tokens, '<span class="tok-attr">' + name + '</span>') + suffix;
+  });
+  css = css.replace(/(:\s*)([^;}{]+)/g, function(_, prefix, value) {
+    return prefix + ddStoreToken(tokens, '<span class="tok-value tok-css">' + value + '</span>');
+  });
+  return ddRestoreTokens(css, tokens);
+}
+function ddHighlightJsText(text) {
+  let js = ddEscapeHtml(text);
+  const tokens = [];
+  js = js.replace(/\/\/[^\n]*/g, function(match) {
+    return ddStoreToken(tokens, '<span class="tok-comment">' + match + '</span>');
+  });
+  js = js.replace(/('(?:\\.|[^'])*'|&quot;(?:\\.|[^&])*?&quot;)/g, function(match) {
+    return ddStoreToken(tokens, '<span class="tok-string">' + match + '</span>');
+  });
+  js = js.replace(/\b(const|let|var|function|return|if|else|for|while|class|new|await|async|try|catch|throw)\b/g, function(match) {
+    return ddStoreToken(tokens, '<span class="tok-js">' + match + '</span>');
+  });
+  return ddRestoreTokens(js, tokens);
+}
+function ddHighlightPerlLine(text) {
+  let perl = ddEscapeHtml(text);
+  const tokens = [];
+  perl = perl.replace(/(\[%[\s\S]*?%\])/g, function(match) {
+    return ddStoreToken(tokens, '<span class="tok-note">' + match + '</span>');
+  });
+  perl = perl.replace(/(^|\s)(#.*)$/g, function(_, prefix, comment) {
+    return prefix + ddStoreToken(tokens, '<span class="tok-comment">' + comment + '</span>');
+  });
+  perl = perl.replace(/('(?:\\.|[^'])*'|&quot;(?:\\.|[^&])*?&quot;)/g, function(match) {
+    return ddStoreToken(tokens, '<span class="tok-string">' + match + '</span>');
+  });
+  perl = perl.replace(/\b(my|sub|return|if|elsif|else|for|foreach|while|last|next|die|print|use|local|our|state|undef)\b/g, function(match) {
+    return ddStoreToken(tokens, '<span class="tok-perl-keyword">' + match + '</span>');
+  });
+  perl = perl.replace(/([$@%][A-Za-z_][A-Za-z0-9_]*)/g, function(match) {
+    return ddStoreToken(tokens, '<span class="tok-perl-var">' + match + '</span>');
+  });
+  return ddRestoreTokens(perl, tokens);
+}
+function ddOverlayHtml(text) {
+  const source = String(text);
+  let html = ddHighlightInstruction(source);
+  if (source.endsWith('\n')) html += ' ';
+  if (ddBlockBody(source) === ''
+    && ddDirectiveName(source.split('\n')[0] || '') === 'STASH') {
+    html += '<span class="editor-overlay-placeholder"> This block is already here and empty.</span>';
+  }
+  return html;
+}
+function ddTrimSectionText(text) {
+  return String(text).replace(/^\s+/, '').replace(/\s+$/, '');
+}
+function ddSplitInstruction(text) {
+  const source = String(text || '').replace(/\r\n/g, '\n');
+  const lines = source.split('\n');
+  const sections = [];
+  let current = [];
+  lines.forEach(function(line) {
+    if (line === ddLegacySep || /^\s*---\s*$/.test(line)) {
+      const chunk = ddTrimSectionText(current.join('\n'));
+      if (chunk) sections.push(chunk);
+      current = [];
+      return;
+    }
+    current.push(line);
+  });
+  const tail = ddTrimSectionText(current.join('\n'));
+  if (tail) sections.push(tail);
+  if (!sections.length) {
+    const fallback = ddTrimSectionText(source);
+    if (fallback) sections.push(fallback);
+  }
+  return sections;
+}
+function ddBlockBody(text) {
+  const lines = String(text || '').split('\n');
+  const first = (lines[0] || '').replace(/^([A-Za-z][A-Za-z0-9.]*)\s*:\s*/, '');
+  return ddTrimSectionText([first].concat(lines.slice(1)).join('\n'));
+}
+function ddBlockStateText(text) {
+  return ddBlockBody(text) === '' ? 'Present - empty, first line labels the block' : 'Present - first line labels the block';
+}
+function ddBlockText(block) {
+  const input = block.querySelector('.editor-title-input');
+  if (input) return 'TITLE: ' + input.value;
+  const area = block.querySelector('.editor-title-area');
+  if (area) return area.value;
+  const editor = block.querySelector('.instruction-block-editor');
+  return editor ? editor.value : '';
+}
+function ddSetBlockHead(block, text, index) {
+  const name = block.querySelector('.editor-block-name');
+  const state = block.querySelector('.editor-block-state');
+  if (name) name.textContent = ddBlockLabel(text, index);
+  if (state) state.textContent = ddBlockStateText(text);
+}
+function ddRemovePlaceholder(name) {
+  const holder = ddBlocks.querySelector('.editor-block-missing[data-section="' + name + '"]');
+  if (holder) holder.remove();
+}
+// A block is built and first synced while detached, when
+// every height reads zero, so the overlay's growth check
+// cannot run there; syncing again once the block stands in
+// the page lets the editor grow to its overlay before the
+// user sees it.
+function ddSyncBlock(block) {
+  const editor = block.querySelector('.instruction-block-editor');
+  const highlight = block.querySelector('.editor-overlay');
+  if (!editor || !highlight) return;
+  ddAutoResizeEditor(editor);
+  ddSyncEditorOverlay(editor, highlight);
+}
+function ddInsertBlockInOrder(newBlock, name) {
+  const rank = ddSectionRank(name);
+  const children = Array.prototype.slice.call(ddBlocks.children);
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    let childName = child.getAttribute('data-section') || '';
+    if (!childName) childName = ddBlockLabel(ddBlockText(child), i);
+    if (ddSectionRank(childName) > rank) {
+      ddBlocks.insertBefore(newBlock, child);
+      ddSyncBlock(newBlock);
+      return;
+    }
+  }
+  ddBlocks.appendChild(newBlock);
+  ddSyncBlock(newBlock);
+}
+function ddComposeInstruction() {
+  const blocks = Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block:not(.editor-block-missing)'))
+    .map(function(block) { return ddTrimSectionText(ddBlockText(block)); })
+    .filter(function(text) { return text !== ''; });
+  const source = blocks.length ? blocks.join('\n' + ddLegacySep + '\n') + '\n' : '';
+  ddSource.value = source;
+  return source;
+}
+function ddDirectiveName(line) {
+  const match = String(line).match(/^([A-Za-z][A-Za-z0-9.]*)\s*:/);
+  return match ? match[1].toUpperCase() : '';
+}
+function ddHighestCodeDirective(text) {
+  let highest = 0;
+  String(text).split('\n').forEach(function(line) {
+    const match = String(line).match(/^(CODE)(\d+)\s*:/i);
+    if (!match) return;
+    const number = parseInt(match[2], 10);
+    if (number > highest) highest = number;
+  });
+  return highest;
+}
+function ddNextDirectiveForContext(textBefore, fullText) {
+  const directives = {};
+  String(fullText).split('\n').forEach(function(line) {
+    const name = ddDirectiveName(line);
+    if (name) directives[name] = 1;
+  });
+  const priorLines = String(textBefore).split('\n');
+  let priorDirective = '';
+  for (let index = priorLines.length - 1; index >= 0; index -= 1) {
+    const name = ddDirectiveName(priorLines[index]);
+    if (!name) continue;
+    priorDirective = name;
+    break;
+  }
+  if (priorDirective === 'TITLE') {
+    if (!directives.BOOKMARK) return 'BOOKMARK: ';
+    return directives.HTML ? '' : 'HTML: ';
+  }
+  if (priorDirective === 'BOOKMARK') {
+    if (!directives.NOTE) return 'NOTE: ';
+    if (!directives.STASH) return 'STASH: ';
+    return directives.HTML ? '' : 'HTML: ';
+  }
+  if (priorDirective === 'NOTE' || priorDirective === 'STASH') {
+    return directives.HTML ? '' : 'HTML: ';
+  }
+  if (priorDirective === 'HTML' || /^CODE\d+$/.test(priorDirective)) {
+    return 'CODE' + (ddHighestCodeDirective(fullText) + 1) + ': ';
+  }
+  return '';
+}
+function ddApplyDirectiveAssist(editor) {
+  if (editor.selectionStart !== editor.selectionEnd) return false;
+  const caret = editor.selectionStart;
+  const value = editor.value;
+  const lineStart = value.lastIndexOf('\n', Math.max(caret - 1, 0) - 1) + 1;
+  const lineEndAt = value.indexOf('\n', caret);
+  const lineEnd = lineEndAt >= 0 ? lineEndAt : value.length;
+  const line = value.slice(lineStart, lineEnd);
+  if (line !== ':---' || caret !== lineEnd) return false;
+
+  const textBefore = value.slice(0, lineStart);
+  const textAfter = value.slice(lineEnd);
+  const nextDirective = ddNextDirectiveForContext(textBefore, value);
+  let replacement = ':--------------------------------------------------------------------------------:';
+  let nextCaret = lineStart + replacement.length;
+  if (nextDirective) {
+    replacement += '\n' + nextDirective;
+    nextCaret += 1 + nextDirective.length;
+  }
+  editor.value = textBefore + replacement + textAfter;
+  editor.setSelectionRange(nextCaret, nextCaret);
+  return true;
+}
+function ddSyncEditorOverlay(editor, highlight) {
+  if (!editor || !highlight) return;
+  highlight.style.minWidth = Math.max(editor.scrollWidth, editor.clientWidth) + 'px';
+  highlight.style.minHeight = Math.max(editor.scrollHeight, editor.clientHeight) + 'px';
+  if (highlight.scrollHeight > editor.offsetHeight) {
+    editor.style.height = highlight.scrollHeight + 'px';
+    highlight.style.minHeight = editor.style.height;
+  }
+  highlight.style.transform = 'translate(' + (-editor.scrollLeft) + 'px, ' + (-editor.scrollTop) + 'px)';
+}
+function ddAutoResizeEditor(editor) {
+  if (!editor) return;
+  editor.style.height = 'auto';
+  editor.style.height = Math.max(editor.scrollHeight, 48) + 'px';
+}
+function ddRenderEditor(editor, highlight) {
+  highlight.innerHTML = ddOverlayHtml(editor.value);
+  ddAutoResizeEditor(editor);
+  ddSyncEditorOverlay(editor, highlight);
+}
+function ddBlockLabel(text, index) {
+  const firstLine = String(text || '').split('\n')[0] || '';
+  const directive = ddDirectiveName(firstLine);
+  return directive || ('SECTION ' + (index + 1));
+}
+function ddFocusBlock(editor) {
+  editor.focus();
+  const caret = editor.value.length;
+  editor.setSelectionRange(caret, caret);
+}
+function ddCreateEditorBlock(text, index) {
+  const wrapper = document.createElement('div');
+  wrapper.className = 'editor-block';
+
+  const labelId = 'editor-block-label-' + (++ddBlockSeq);
+  const label = document.createElement('div');
+  label.className = 'editor-block-label';
+  label.id = labelId;
+  const nameSpan = document.createElement('span');
+  nameSpan.className = 'editor-block-name';
+  const stateSpan = document.createElement('span');
+  stateSpan.className = 'editor-block-state';
+  label.appendChild(nameSpan);
+  label.appendChild(stateSpan);
+  wrapper.appendChild(label);
+
+  const directive = ddDirectiveName(String(text || '').split('\n')[0] || '');
+  if (directive === 'TITLE') {
+    const titleBody = ddBlockBody(text);
+    if (titleBody.indexOf('\n') === -1) {
+      const input = document.createElement('input');
+      input.className = 'editor-title-input';
+      input.setAttribute('aria-labelledby', labelId);
+      input.value = titleBody;
+      wrapper.appendChild(input);
+      input.addEventListener('input', function() {
+        ddSetBlockHead(wrapper, ddBlockText(wrapper), index);
+        ddComposeInstruction();
+      });
+      input.addEventListener('keydown', function(event) {
+        if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+        event.preventDefault();
+        ddInsertBlockAfter(wrapper);
+      });
+    } else {
+      const stack = document.createElement('div');
+      stack.className = 'editor-stack';
+      wrapper.appendChild(stack);
+      const area = document.createElement('textarea');
+      area.className = 'editor-title-area';
+      area.setAttribute('aria-labelledby', labelId);
+      area.wrap = 'off';
+      area.spellcheck = false;
+      area.rows = String(text).split('\n').length;
+      area.value = text;
+      stack.appendChild(area);
+      area.addEventListener('input', function() {
+        ddSetBlockHead(wrapper, area.value, index);
+        ddComposeInstruction();
+      });
+      area.addEventListener('keydown', function(event) {
+        if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+        event.preventDefault();
+        ddInsertBlockAfter(wrapper);
+      });
+    }
+    ddSetBlockHead(wrapper, text, index);
+    return wrapper;
+  }
+
+  const stack = document.createElement('div');
+  stack.className = 'editor-stack';
+  wrapper.appendChild(stack);
+
+  const viewport = document.createElement('div');
+  viewport.className = 'editor-overlay-viewport';
+  viewport.setAttribute('aria-hidden', 'true');
+  stack.appendChild(viewport);
+
+  const highlight = document.createElement('pre');
+  highlight.className = 'editor-overlay';
+  viewport.appendChild(highlight);
+
+  const editor = document.createElement('textarea');
+  editor.className = 'instruction-block-editor';
+  editor.setAttribute('aria-labelledby', labelId);
+  editor.wrap = 'off';
+  editor.spellcheck = false;
+  editor.autocapitalize = 'off';
+  editor.autocomplete = 'off';
+  editor.autocorrect = 'off';
+  editor.value = text;
+  stack.appendChild(editor);
+
+  function sync() {
+    ddSetBlockHead(wrapper, editor.value, index);
+    ddComposeInstruction();
+    ddRenderEditor(editor, highlight);
+  }
+
+  editor.addEventListener('input', function() {
+    ddApplyDirectiveAssist(editor);
+    sync();
+  });
+  editor.addEventListener('scroll', function() {
+    ddSyncEditorOverlay(editor, highlight);
+  });
+  editor.addEventListener('keydown', function(event) {
+    if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+    event.preventDefault();
+    ddInsertBlockAfter(wrapper);
+  });
+
+  sync();
+  return wrapper;
+}
+function ddNextBlockSeed(afterNode) {
+  const blocks = Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block:not(.editor-block-missing)'));
+  const texts = blocks.map(function(block) { return ddBlockText(block).split('\n')[0]; });
+  const fullText = texts.join('\n' + ddLegacySep + '\n');
+  let textBefore = '';
+  if (afterNode) {
+    const index = blocks.indexOf(afterNode);
+    if (index >= 0) textBefore = texts.slice(0, index + 1).join('\n' + ddLegacySep + '\n');
+  }
+  return ddNextDirectiveForContext(textBefore, fullText);
+}
+function ddRefreshBlockLabels() {
+  Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block:not(.editor-block-missing)')).forEach(function(block, index) {
+    ddSetBlockHead(block, ddBlockText(block), index);
+  });
+}
+function ddInsertBlockAfter(currentBlock) {
+  const seed = ddNextBlockSeed(currentBlock);
+  const newBlock = ddCreateEditorBlock(seed, ddBlocks.querySelectorAll('.editor-block').length);
+  const seeded = ddDirectiveName(String(seed || '').split('\n')[0] || '');
+  if (seeded) {
+    ddInsertBlockInOrder(newBlock, seeded);
+    ddRemovePlaceholder(seeded);
+  } else if (currentBlock && currentBlock.nextSibling) {
+    ddBlocks.insertBefore(newBlock, currentBlock.nextSibling);
+  } else {
+    ddBlocks.appendChild(newBlock);
+  }
+  ddSyncBlock(newBlock);
+  ddRefreshBlockLabels();
+  ddComposeInstruction();
+  ddFocusBlock(newBlock.querySelector('.instruction-block-editor'));
+}
+function ddSectionRank(name) {
+  const order = { TITLE: 0, ICON: 1, HEAD: 2, BOOKMARK: 3, NOTE: 4, STASH: 5, HTML: 6 };
+  if (Object.prototype.hasOwnProperty.call(order, name)) return order[name];
+  const code = String(name).match(/^CODE(\d+)$/);
+  if (code) return 6 + parseInt(code[1], 10);
+  return 50;
+}
+function ddAddSection(name) {
+  const blocks = Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block:not(.editor-block-missing)'));
+  const newBlock = ddCreateEditorBlock(name + ':', blocks.length);
+  ddInsertBlockInOrder(newBlock, name);
+  ddRemovePlaceholder(name);
+  ddRefreshBlockLabels();
+  ddComposeInstruction();
+  ddFocusBlock(newBlock.querySelector('.instruction-block-editor'));
+}
+function ddLoadBlocks(text) {
+  Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block:not(.editor-block-missing)')).forEach(function(block) { block.remove(); });
+  const sections = ddSplitInstruction(text);
+  if (!sections.length) sections.push('TITLE: Untitled');
+  sections.forEach(function(section, index) {
+    ddInsertBlockInOrder(ddCreateEditorBlock(section, index), ddBlockLabel(section, index));
+  });
+  ddRefreshBlockLabels();
+  ddComposeInstruction();
+}
+ddForm.addEventListener('focusout', function() {
+  window.setTimeout(function() {
+    if (ddForm.contains(document.activeElement)) return;
+    ddMode.value = 'edit';
+    ddComposeInstruction();
+    ddForm.submit();
+  }, 0);
+});
+ddForm.addEventListener('submit', function() {
+  ddComposeInstruction();
+});
+if (ddPlayButton) {
+  ddPlayButton.addEventListener('click', function() {
+    ddMode.value = 'render';
+    ddComposeInstruction();
+    ddForm.submit();
+  });
+}
+const ddPreviewButton = document.getElementById('editor-preview-button');
+const ddSaveButton = document.getElementById('editor-save-button');
+if (ddPreviewButton) {
+  ddPreviewButton.addEventListener('click', function() {
+    ddMode.value = 'render';
+    ddComposeInstruction();
+    ddForm.submit();
+  });
+}
+if (ddSaveButton) {
+  ddSaveButton.addEventListener('click', function() {
+    ddMode.value = 'edit';
+    ddComposeInstruction();
+    ddForm.submit();
+  });
+}
+window.addEventListener('resize', function() {
+  Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block')).forEach(function(block) {
+    const editor = block.querySelector('.instruction-block-editor');
+    const highlight = block.querySelector('.editor-overlay');
+    ddAutoResizeEditor(editor);
+    ddSyncEditorOverlay(editor, highlight);
+  });
+});
+ddSource.value = "TITLE: Developer Dashboard\n:--------------------------------------------------------------------------------:\nSTASH: \n"
+;
+ddLoadBlocks(ddSource.value);
+</script>
+</body>
+</html>
