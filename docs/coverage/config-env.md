@@ -960,42 +960,23 @@ was found in the render paths read. Re-enumerate at the final master:
 tickets landing after cdf57972 will move this denominator again,
 and the lists above are what a re-enumeration re-runs.
 
-## Mechanical check, and what stays hand-adjudicated
+## What stays hand-adjudicated
 
-docs/coverage/config-enumerate.py re-derives what a scanner can
-honestly re-derive, and `--check` fails where the lists above and
-the source part company. At this head it scans 178 source files
-(lib, bin, share, xlib, native, script, integration, .github,
-app.psgi, the installers, Makefile.PL; POD, __END__ tails and
-full-line comments stripped, heredocs kept because generated
-bootstraps set real names) and finds: every heading count matching
-its list, the six supported classes summing to 207 with no
-duplicate position, no listed name without a spelling in source,
-117 strict environment names ($ENV{...} in Perl, getenv and setenv
-in C, $env: in PowerShell) with none unaccounted for, and 98
-namespaced DD_ and DEVELOPER_DASHBOARD_ spellings with none
-unaccounted for, seven C macros excluded by their #define. The one
-alias is Windows casing: the integration scripts spell PATH as
-$env:Path, one variable, not two. A new strict or namespaced
-environment name therefore cannot land silently; --check names it.
+No checker or enumerator ships with this list. This file is
+non-functional documentation; any mechanical gate over it is
+separate pair work (issue 562) and does not hold these words, and
+until such a gate exists and judges it, a new configuration key or
+environment name can land without this file changing. The list is
+kept true by re-enumeration by a person, not by a script in this
+change.
 
-What it does not derive, said plainly. Position and class are
-hand-adjudicated: a hash access does not name its receiver, so
-{body} is a page, a layout, a code block and an HTTP response
-alike, and no scanner tells authored config from state, API
-arguments or PSGI. The script prints the sweep a person
-adjudicates instead - 451 candidate hash keys in the
-config-reading modules, 358 of them no listed terminal name
-(state, arguments such as extra_loopback_hosts, which is fed by
-web.ssl_subject_alt_names and is no config key, PSGI and locals),
-and 169 candidate shell names, 67 in no list (installer locals,
-and Perl variables such as BROWSER_BINARY that only look like
-environment) - under --candidates, folded into no total.
-Environment class and read versus set are likewise by hand, since
-a child-environment hash entry is a set no $ENV pattern sees.
-Patterns have no literal spelling, so the script carries a
-hand-written table of the token evidencing each one, and spelling
-evidence for a common word (id, body, test) catches a vanished or
-invented name without proving its position. The denominator is
-therefore a hand-read list with a mechanical tripwire, not a
-generated list, and it should not be quoted as one.
+Position and class are hand-adjudicated: a hash access does not
+name its receiver, so {body} is a page, a layout, a code block and
+an HTTP response alike, and no scanner tells authored config from
+state, API arguments or PSGI. Environment class and read versus set
+are likewise by hand, since a child-environment hash entry is a set
+no $ENV pattern sees. Patterns have no literal spelling, and
+spelling evidence for a common word (id, body, test) catches a
+vanished or invented name without proving its position. The
+denominator is therefore a hand-read list, not a generated list,
+and it should not be quoted as one.

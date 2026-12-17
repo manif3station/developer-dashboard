@@ -55,7 +55,7 @@ colon-dashes-colon whole line - no `---`, no headings - so a `---` or
 heading page can show rail states the product parser would not give it.
 On save the server canonicalises a saved page and drops unknown sections
 and earlier duplicates, so what the editor showed is not always what
-lands. Write the canonical form, with ordinary unpadded CODE suffixes, and all three agree: a canonical page carrying `CODE01` is the exception, since the product parser accepts it while the rail still reports `CODE1` as missing, and adding `CODE1` beside it creates two blocks of unspecified relative order (the CODE row below). Tab seeding is
+lands. Write the canonical form, with ordinary unpadded CODE suffixes from `CODE1` upward, and all three agree. Two cases stand outside that agreement: the product parser accepts and preserves `CODE0`, but the rail starts at `CODE1` and never lists `CODE0`; and a canonical page carrying `CODE01` is accepted by the product parser while the rail still reports `CODE1` as missing, and adding `CODE1` beside it creates two blocks of unspecified relative order (the CODE row below). Tab seeding is
 narrower than a sequence: after TITLE it seeds BOOKMARK, or HTML where
 BOOKMARK stands; after BOOKMARK, NOTE, then STASH, then HTML, whichever
 is missing; after NOTE or STASH, HTML only, never STASH from NOTE; after
@@ -205,10 +205,12 @@ Rules that bite:
   [HTTP and API Routes](HTTP-API)), where the page source is saved or
   skill and the page carries an id. The URL depends on the source: a
   saved page gets `/ajax/name.json?type=text`, while a skill page
-  with no custom route is prefixed with the skill name - a skill
-  named `foo` gets `/ajax/foo/name.json?type=text`, not
-  `/ajax/name.json` - and a skill with a custom route gets that
-  route's path instead. With `data => { ... }` the supplied
+  is prefixed with the skill name - a skill named `foo` gets
+  `/ajax/foo/name.json?type=text`, not `/ajax/name.json`. The one
+  exception is a custom ajax route that targets that handler file
+  itself: then the helper uses that route's path instead, with no
+  `type` query added. A custom page route does not change the Ajax
+  URL; only a route for the handler does. With `data => { ... }` the supplied
   `code` is rendered as a template first. Omitting `code` only builds the
   URL for `dashboards/ajax/name`; nothing checks a handler exists there,
   so a missing one fails when the browser calls it, not when the page
