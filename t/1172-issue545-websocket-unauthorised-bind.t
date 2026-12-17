@@ -43,7 +43,12 @@ use Developer::Dashboard::WebSocket;
 # Case 20 is the same gate seen over time: the session is read
 # at subscribe time only, so a socket whose session is deleted
 # at logout, or expires under it, keeps its standing command
-# and its send channel for as long as the socket lives.
+# and its send channel for as long as the socket lives - and
+# its standing streams keep delivering, which is pinned beside
+# the send channel: a log tail established with a session must
+# stop when the session ends, while a still-valid socket on
+# the same producer keeps receiving, so the silence judged is
+# revocation and never a dead collector.
 #
 # Case 13 is ruled (Ryan, 17 Dec 2026): whenever a
 # forwarded-for header is present, a session is required,
@@ -224,6 +229,62 @@ sub handshake_with {
     return ( $sock, $raw );
 }
 
+# Stream revocation, judged the same way on every road: the
+# ticking collector's lines carry their own epoch second, so a
+# line born inside the revoked window can be told from one born
+# before it. The revoked socket and a still-valid control stand
+# on the same producer; data must flow to the revoked socket
+# while its session stands, no line born in the window may
+# reach it after the session ends (a dropped socket satisfies
+# that, and the drain gives one producer pass to notice), and
+# the control must receive a line born in the same window, so
+# silence can never pass on a collector that stopped ticking.
+sub _tick_times { return $_[0] =~ /tick (\d+)/g }
+sub judge_stream_revocation {
+    my (%a) = @_;
+    my ( $case, $where ) = @a{qw(case where)};
+    my $session = $sessions->create(
+        username => 'ws-helper', remote_addr => $a{remote_addr},
+        ( $case eq 'expiry' ? ( ttl_seconds => 14 ) : () ) );
+    my $sock    = $a{connect}->($session);
+    my $control = $a{control}->();
+    Local::WebSocketProbe::ws_send_text( $sock,    'ws:collector:ws.demo' );
+    Local::WebSocketProbe::ws_send_text( $control, 'ws:collector:ws.demo' );
+    my ($before) = collect( $sock, 6 );
+    like( joined($before), qr/tick \d+/,
+        "premise: the log tail flows while the session stands, before $case ($where)" );
+    if ( $case eq 'logout' ) {
+        $sessions->delete( $session->{session_id} );
+    }
+    else {
+        my $deadline = time() + 15;
+        while ( time() < $deadline
+            && $sessions->from_cookie( cookie_for($session),
+                remote_addr => $a{remote_addr} ) )
+        {
+            Time::HiRes::sleep(0.25);
+        }
+    }
+    ok( !$sessions->from_cookie( cookie_for($session),
+            remote_addr => $a{remote_addr} ),
+        "premise: the stream session stands gone after $case ($where)" );
+    collect( $sock, 1.5 );
+    my $window = time() + 1;
+    my ( $after, $closed ) = collect( $sock, 5 );
+    my @born = grep { $_ >= $window } _tick_times( joined($after) );
+    ok( !@born,
+        "issue 545: no log line born after $case reaches the revoked stream ($where)" )
+      or diag "closed=$closed ticks born in the window: @born frames: " . joined($after);
+    my ($cframes) = collect( $control, 2 );
+    my @control_born = grep { $_ >= $window } _tick_times( joined($cframes) );
+    ok( scalar @control_born,
+        "control: a still-valid socket on the same producer receives lines born in the $case window ($where)" )
+      or diag 'control frames: ' . joined($cframes);
+    close $sock;
+    close $control;
+    return;
+}
+
 # --- Control: the loopback exemption stands ----------------
 {
     my $port = Local::WebSocketProbe::free_port();
@@ -312,6 +373,63 @@ sub handshake_with {
           or diag "closed=$closed frames: $text";
         close $s2;
     }
+    # Header names are case-insensitive: a lowercase or
+    # mixed-case forwarded-for is the same header, and must not
+    # walk around a gate spelled for one casing.
+    {
+        my ($s2) = handshake_with( $port, 'x-forwarded-for: 203.0.113.7',
+            '127.0.0.1' );
+        Local::WebSocketProbe::ws_send_text( $s2, 'ws:collectors' );
+        my ($f) = collect( $s2, 3 );
+        my $text = joined($f);
+        ok( is_refusal($text),
+            'issue 545: lowercase x-forwarded-for without a session is refused, the login named' )
+          or diag "frames: $text";
+        unlike( $text, qr/"array"/,
+            'issue 545: no snapshot reaches the sessionless lowercase forwarded-for peer' );
+        close $s2;
+    }
+    {
+        my ($s2) = handshake_with( $port, 'X-fOrWaRdEd-FoR: 203.0.113.7',
+            '127.0.0.1' );
+        Local::WebSocketProbe::ws_send_text( $s2, 'ws:collectors' );
+        my ($f) = collect( $s2, 3 );
+        my $text = joined($f);
+        ok( is_refusal($text) && $text !~ /"array"/,
+            'issue 545: mixed-case forwarded-for without a session is refused with no snapshot' )
+          or diag "frames: $text";
+        close $s2;
+    }
+    {
+        my ($s2) = handshake_with( $port, 'x-forwarded-for: 203.0.113.7',
+            '127.0.0.1', cookie_for($loopback_session) );
+        Local::WebSocketProbe::ws_send_text( $s2, 'ws:collectors' );
+        my ($f) = collect( $s2, 3 );
+        like( joined($f), qr/"array"/,
+            'control: lowercase forwarded-for with a valid peer-bound session still streams' );
+        close $s2;
+    }
+
+    # Case 20 streams on loopback: the log tail itself, not
+    # only the send channel, ends with the session.
+    for my $case (qw(logout expiry)) {
+        judge_stream_revocation(
+            case        => $case,
+            where       => 'loopback forwarded-for',
+            remote_addr => '127.0.0.1',
+            connect     => sub {
+                my ($session) = @_;
+                my ($sock) = handshake_with( $port, $xff, '127.0.0.1',
+                    cookie_for($session) );
+                return $sock;
+            },
+            control => sub {
+                my ($sock) = handshake_with( $port, $xff, '127.0.0.1',
+                    cookie_for($loopback_session) );
+                return $sock;
+            },
+        );
+    }
     eval { $server->stop };
 }
 
@@ -323,7 +441,7 @@ sub handshake_with {
 # file's first run proved that). Elsewhere the cells skip by
 # name - never a pass, never a premise failure.
 SKIP: {
-    skip 'a non-loopback peer could not be presented in this environment: no non-loopback address', 21
+    skip 'a non-loopback peer could not be presented in this environment: no non-loopback address', 29
       if !$LAN;
 my $port = Local::WebSocketProbe::free_port();
 Local::WebSocketProbe::set_web_config( $config,
@@ -344,7 +462,7 @@ if ($started) {
 }
 if ( !$presented ) {
     eval { $server->stop };
-    skip 'a non-loopback peer could not be presented in this environment: the handshake drew no answer or no frame', 21;
+    skip 'a non-loopback peer could not be presented in this environment: the handshake drew no answer or no frame', 29;
 }
 ok( $started, 'premise: the server starts on the specific non-loopback address' )
   or diag $start_error;
@@ -501,6 +619,26 @@ sub lan_conn {
     close $sock;
 }
 
+# Case 20 streams on the specific bind: logout and expiry
+# each end a standing log tail, the valid control beside it
+# still receiving.
+for my $case (qw(logout expiry)) {
+    judge_stream_revocation(
+        case        => $case,
+        where       => 'specific non-loopback bind',
+        remote_addr => $LAN,
+        connect     => sub {
+            my ($session) = @_;
+            my ($sock) = lan_conn( cookie => cookie_for($session) );
+            return $sock;
+        },
+        control => sub {
+            my ($sock) = lan_conn( cookie => cookie_for($lan_session) );
+            return $sock;
+        },
+    );
+}
+
 eval { $server->stop };
 }
 eval { $runner->stop_loop('ws.demo') } if $loop_pid;
@@ -521,8 +659,11 @@ status stream and a collector log tail on a specific LAN or
 Tailscale bind included - that a forwarded-for header claiming
 loopback and a session bound to another address buy nothing,
 that a loopback peer and a valid session keep everything they
-have today, and that logout or expiry under a standing socket
-stops its input reaching the command it holds.
+have today, that a forwarded-for header requires a session in
+any casing, and that logout or expiry under a standing socket
+stops its input reaching the command it holds and stops its
+standing log tail delivering, a still-valid socket on the same
+producer receiving throughout.
 
 =head1 WHY IT EXISTS
 
@@ -569,6 +710,9 @@ naming the login and no tick line anywhere in the frames.
 A gated echo command answers before-logout, the session is
 deleted as logout deletes it, and the pin then requires that
 after-logout is never echoed and the send is refused by name
-or the socket dropped.
+or the socket dropped. A log tail on the ticking collector
+flows while its session stands; after logout, and again after
+expiry, no tick born in the revoked window may reach it, while
+the valid control beside it receives those same ticks.
 
 =cut
