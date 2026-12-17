@@ -5237,6 +5237,7 @@ sub _run_web_child {
             bound_host   => $bound_host,
             workers      => $workers + 0,
             ssl          => $ssl + 0,
+            config_root  => $self->{paths}->config_root,
         }
     );
 
@@ -5255,6 +5256,7 @@ sub _run_web_child {
                 updated_at => _now_iso8601( tz => "utc" ),
                 bound_host => $bound_host,
                 workers    => $workers + 0,
+                config_root => $self->{paths}->config_root,
             }
         );
         return 1;
@@ -5270,6 +5272,7 @@ sub _run_web_child {
             updated_at => _now_iso8601( tz => "utc" ),
             bound_host => $bound_host,
             workers    => $workers + 0,
+            config_root => $self->{paths}->config_root,
         }
     );
     return 0;
