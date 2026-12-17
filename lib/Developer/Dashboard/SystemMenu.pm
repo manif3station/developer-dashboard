@@ -1878,7 +1878,11 @@ when it starts, and a run persists its own, so in ordinary
 use the gap is the never-run collector, not the scheduled one. The hint rides the
 entry as its tooltip, and Option-clicking opens the full detail
 window while running nothing; no submenu stands on a collector
-entry, because a submenu would swallow the click.
+entry, because a submenu would swallow the click. That tooltip
+and Option-click behaviour belongs to the collector entries
+inside the root item's menu, which is where the helper shows a
+tooltip and checks Option: the D2 menu-bar item itself carries
+neither payload, and clicking it only lists the collectors.
 
 The unsupported C<windows> and C<ubuntu> selectors still stand in the code,
 and their shape is this: the method returns an ordered array reference

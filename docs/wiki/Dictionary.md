@@ -556,8 +556,10 @@ collecting, not started. Clicking lists the opted-in collectors in
 configuration order; clicking an entry runs that collector once where a
 persisted job stands for it (a never-run manual collector does nothing
 when clicked),
-resting the pointer shows the hint as a tooltip, and Option-clicking opens the
-full last captured detail while running nothing. If
+resting the pointer on a collector entry inside the menu shows the hint as a
+tooltip, and Option-clicking that entry opens the full last captured detail
+while running nothing; the menu bar item itself carries no hint or detail,
+and clicking it only lists the collectors. If
 no collector opts in, there is no item at all. See [Collectors](Collectors)
 and [Features](Features).
 

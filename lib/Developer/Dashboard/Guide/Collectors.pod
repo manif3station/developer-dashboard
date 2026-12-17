@@ -444,7 +444,10 @@ entry's, showing its full last captured detail in place of
 the first, and opening it disturbs no running collector.
 Hovering and opening the detail window never run anything
 themselves: both show the last captured result, exactly as
-it stands. The hint and the detail keep pace with the entry:
+it stands. The tooltip and the Option-click detail belong to
+the collector entries inside the menu: the D2 menu-bar item
+itself carries no hint or detail, and clicking it only lists
+the collectors. The hint and the detail keep pace with the entry:
 after a click-run they take the fresh capture at once, as
 the entry does, and whenever a newer result is captured
 while the menu stands they refresh to it.
