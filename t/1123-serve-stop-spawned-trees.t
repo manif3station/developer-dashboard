@@ -4809,6 +4809,13 @@ package main;
         _kill_pairs( [$cli_pair] ) if !$exited;
         my $settle = time() + 10;
         while ( _listener_pids($port) && time() < $settle ) { Time::HiRes::sleep(0.25); }
+        # Build 962, test 455: a survivor here must name
+        # itself, or the red cannot separate the serve's
+        # own orphaned workers from a foreign listener.
+        for my $holder ( _listener_pids($port) ) {
+            diag( sprintf 'realtime-held settle: holder pid=%d ppid=%s cmd=[%s]',
+                $holder, _ppid_of($holder) // '?', _cmdline_of($holder) );
+        }
         ok( !_listener_pids($port),
             'realtime-held staging: no serve is left standing on the web port' );
         _stop_quietly($home) if _listener_pids($port);
