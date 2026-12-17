@@ -5913,10 +5913,11 @@ require Developer::Dashboard::GoRoutine;
 Developer::Dashboard::GoRoutine->import('spawn');
 my $until = Time::HiRes::time() + 60;
 if ( $mode eq 'spawner' ) {
-    while ( Time::HiRes::time() < $until ) {
-        eval { spawn( [ $^X, $0, 'worker', $port ], {} ) };
-        Time::HiRes::sleep(0.002);
+    for ( 1 .. 30 ) {
+        eval { spawn( [ $^X, $0, q{worker}, $port ], {} ) };
+        Time::HiRes::sleep(0.01);
     }
+    Time::HiRes::sleep(60);
     POSIX::_exit(0);
 }
 if ( open my $mfh, '>', $marker ) { print {$mfh} "bound\n"; close $mfh; }
