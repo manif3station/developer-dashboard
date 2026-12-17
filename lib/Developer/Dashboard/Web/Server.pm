@@ -1035,6 +1035,27 @@ sub _ssl_backend_exited {
     return $row && ( $row->{state} // '' ) eq 'Z' ? 1 : 0;
 }
 
+# _ssl_backend_group_running($group)
+# True while a running member stands in the group, zombies
+# excluded: signal 0 answers for a group of zombies alone,
+# and a zombie takes no signal and holds nothing, so it must
+# not burn the grace or the kill wait. The table names the
+# states; membership is each row's own process group. No
+# table is no verdict, and signal 0 stands alone there.
+# Input: process group id integer.
+# Output: boolean.
+sub _ssl_backend_group_running {
+    my ($group) = @_;
+    return 0 if !$group || !kill 0, -$group;
+    my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
+    return 1 if !$table || $table->{table_absent};
+    for my $row ( @{ $table->{rows} || [] } ) {
+        next if ( $row->{state} // '' ) eq 'Z';
+        return 1 if getpgrp( $row->{pid} ) == $group;
+    }
+    return 0;
+}
+
 # _ssl_backend_group($pid)
 # The backend's own process group, verified, or 0. Verified is
 # the caller standing outside it and either the backend leading
@@ -1084,7 +1105,7 @@ sub _escalate_ssl_backend {
             Developer::Dashboard::GoRoutine::wait_process($pid);
             $reaped = 1;
         }
-        last if $reaped && ( !$group || !kill 0, -$group );
+        last if $reaped && !_ssl_backend_group_running($group);
         last if time() >= $deadline;
         select undef, undef, undef, 0.05;
     }
@@ -1092,7 +1113,7 @@ sub _escalate_ssl_backend {
     # the grace is a stranger by now and takes none, and no
     # wait stands on a process that is not ours.
     return 1 if _ssl_backend_stranger($pid);
-    if ( !$reaped || ( $group && kill 0, -$group ) ) {
+    if ( !$reaped || _ssl_backend_group_running($group) ) {
         $signal->('KILL');
         Developer::Dashboard::GoRoutine::wait_process($pid) if !$reaped;
     }
@@ -1157,6 +1178,17 @@ while (1) {
             my $row = eval { Developer::Dashboard::GoRoutine::process_row($backend_pid) };
             return $row && ( $row->{state} // '' ) eq 'Z' ? 1 : 0;
         };
+        my $group_running = sub {
+            my ($group) = @_;
+            return 0 if !$group || !kill 0, -$group;
+            my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
+            return 1 if !$table || $table->{table_absent};
+            for my $row ( @{ $table->{rows} || [] } ) {
+                next if ( $row->{state} // '' ) eq 'Z';
+                return 1 if getpgrp( $row->{pid} ) == $group;
+            }
+            return 0;
+        };
         my $stranger = 0;
         my $check_stranger = sub {
         $stranger = 0;
@@ -1216,13 +1248,13 @@ while (1) {
             my $deadline = Time::HiRes::time() + 5;
             while (1) {
                 last if $backend_exited->()
-                  && ( !$group || !kill 0, -$group );
+                  && !$group_running->($group);
                 last if Time::HiRes::time() >= $deadline;
                 select undef, undef, undef, 0.05;
             }
             if ( !$check_stranger->()
                 && ( !$backend_exited->()
-                    || ( $group && kill 0, -$group ) ) )
+                    || $group_running->($group) ) )
             {
                 $signal->('KILL');
 
@@ -1232,7 +1264,7 @@ while (1) {
                 my $landed = Time::HiRes::time() + 5;
                 while ( Time::HiRes::time() < $landed ) {
                     last if $backend_exited->()
-                      && ( !$group || !kill 0, -$group );
+                      && !$group_running->($group);
                     select undef, undef, undef, 0.05;
                 }
             }
