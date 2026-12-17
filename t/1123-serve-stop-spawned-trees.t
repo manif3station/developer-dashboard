@@ -4686,8 +4686,8 @@ WATCH
                   masters => [],
                   premises => ( $p1 && !process_exited($cli) ) ? 1 : 0 };
           } ],
-        [ 'exitmaster', 'unsettled',
-          'the CLI exited while a new master stands is unsettled, never clean',
+        [ q{exitmaster}, q{clean},
+          q{a neighbour master off both ports never blocks clean},
           sub {
               my ( $web, $ws, $tag ) = @_;
               my ( $cli, $p1 ) = $spawn_tree->( 'dead', $web, 0, "$tag-cli" );
@@ -4811,6 +4811,62 @@ WATCH
         'issue 479 settle: explained liveness held the wedged settle past the bound to the cap' );
     ok( $wedge_settle->{elapsed} < 3 * $bound + $bound,
         'issue 479 settle: the cap closed the wedged settle, so the loop judgement is never open-ended' );
+
+
+    # Issue 479, visiting hostile read: box-wide masters
+    # held dead staging to the 3x cap in silence, and a
+    # silent peer ate three seconds a status read. A dead
+    # staging - CLI exited, nothing of its own on its
+    # port - is convicted promptly whatever neighbours
+    # stand; a long wait diags a heartbeat at least once
+    # per bound, so silence never kills it without a
+    # verdict; the status read returns inside 1.5 seconds.
+    {
+        my $web    = Local::WebSocketProbe::free_port();
+        my $before = _masters();
+        my ( $n, $p1 ) = $spawn_tree->( 'master-park', $web, 300, 'dead479-n' );
+        my ( $cli, $p2 ) = $spawn_tree->( 'dead', $web, 0, 'dead479-cli' );
+        my $log = File::Spec->catfile( $lv_home, 'wscratch', 'dead479.log' );
+        my $t0  = Time::HiRes::time();
+        my $got = _await_staging( $lv_home, $log, $web, $cli, $before,
+            10, 1, sub { undef } );
+        my $elapsed = Time::HiRes::time() - $t0;
+        diag( sprintf 'issue 479 dead: elapsed=%.1fs', $elapsed );
+        ok( $p1 && $p2, 'issue 479 dead: the neighbour stood and the CLI exited' );
+        ok( !defined $got && $elapsed < 6,
+            'issue 479 dead: a dead staging is convicted promptly, not at the cap' );
+        kill 'KILL', $n;
+        eval { wait_process($n) };
+    }
+    {
+        my $web    = Local::WebSocketProbe::free_port();
+        my $before = _masters();
+        my ( $cli, $p1 ) = $spawn_tree->( 'wedge', $web, 300, 'beat479-cli' );
+        my $log = File::Spec->catfile( $lv_home, 'wscratch', 'beat479.log' );
+        my @beats;
+        {
+            no warnings 'redefine';
+            local *main::diag = sub { push @beats, $_[0] };
+            _await_staging( $lv_home, $log, $web, $cli, $before,
+                4, 1, sub { undef } );
+        }
+        ok( $p1 && @beats >= 2,
+            'issue 479 heartbeat: a long wait diags its standing at least once per bound' );
+        kill 'KILL', $cli;
+        eval { wait_process($cli) };
+    }
+    {
+        require IO::Socket::INET;
+        my $srv = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => 0,
+            Listen => 5, Proto => 'tcp' );
+        my $t0      = Time::HiRes::time();
+        my $status  = $srv ? _http_status( $srv->sockport ) : undef;
+        my $elapsed = Time::HiRes::time() - $t0;
+        ok( defined $status && !$status && $elapsed < 1.5,
+            'issue 479 status: a silent peer returns inside 1.5 seconds' );
+        close $srv if $srv;
+    }
 
     # The loop's own construction, judged from this file:
     # the mechanism removed before each attempt, both ports,
