@@ -639,15 +639,18 @@ sub cli_commands_markdown {
               . '<path...>` and `d2 of rg <rg-options> <pattern> <path...>`; '
               . 'a leading `--print` prints the matching files instead of '
               . 'opening them. Arguments after `grep` or `rg` belong to '
-              . 'that search tool, except that help after `rg` is '
-              . 'intercepted by Dashboard help routing and never '
-              . 'reaches rg; grep help is forwarded to grep.',
+              . 'that search tool, with one narrow help seam: only the '
+              . 'exact `--help` after `of grep` is delegated, `-h` there '
+              . 'is grep no-filename, a literal `help` word is the '
+              . 'pattern, and `of rg --help` dies unknown action.',
             'lib/Developer/Dashboard/CLI/OpenFile.pm',
             q{$argv[0] eq 'rg'},
         ],
         'open-file' => [
             'The same implementation as `d2 of`, so the `grep` and `rg` '
-              . 'content search forms described there work here too.',
+              . 'content search forms described there work here too, '
+              . 'except that no help form delegates: `open-file grep '
+              . '--help` and `open-file rg help` die unknown action.',
             'share/private-cli/open-file',
             'run_open_file_command',
         ],
@@ -722,9 +725,11 @@ sub cli_commands_markdown {
             [qw(api auth)],
         ],
         [   'Docker',
-            'See [Docker Compose](Docker). Arguments after the Dashboard '
-              . 'selectors in `docker compose` belong to Docker Compose '
-              . 'itself, including its own `--help`.',
+            'See [Docker Compose](Docker). The Dashboard selectors in '
+              . '`docker compose` permute and are consumed wherever they '
+              . 'stand before a `--`, after the operation word included, '
+              . 'so `up --dry-run` is the Dashboard dry run; the operation '
+              . 'arguments belong to Compose, inside a materialised command.',
             [qw(docker)],
         ],
         [   'Skills and assistants',
@@ -816,11 +821,14 @@ sub cli_commands_markdown {
             '`d2 help`, `d2 --help` and `d2 -h` - print a concise index '
               . 'of public built-in commands. `d2 help <command> '
               . '[action...]` prints the catalogue entry for one command '
-              . 'or action. Root commands and actions also accept '
-              . '`--help`, `-h`, or a trailing `help`. Example: '
+              . 'or action. Root commands and catalogue actions also '
+              . 'accept `--help`, `-h`, or a trailing `help`, but a help '
+              . 'flag after an ordinary positional dies unknown action, '
+              . 'so put the flag first or use the global form. Example: '
               . '`d2 help path` prints the path usage, actions, '
-              . 'example and exit notes; help for a command that '
-              . 'does not exist dies non-zero naming it.'
+              . 'example and exit notes; help is catalogue-only, so an '
+              . 'unknown name and a real custom or skill command both '
+              . 'die non-zero.'
         ],
         [   '_custom_command_path',
             '`d2 <custom-subcommand> [args...]` - a command from your own '
