@@ -459,25 +459,35 @@ projects the menu from the collectors themselves. The sole route in is the
 per-collector C<macmenu> opt-in in the collector's own indicator hash,
 described in the Collectors guide; the top-level indicators array plays no
 part. The projection preserves configuration order, does not start a native
-menu by itself, and is either empty, when no collector opted in and no menu
-item exists at all, or the one C<D2> summary item carrying the four counts
+menu by itself, and is either empty, when no collector opted in or every
+collector that opted in is disabled, so no menu item exists at all in either
+case, or the one C<D2> summary item carrying the four counts
 and the click list of the opted-in collectors that are not disabled. The
 private C<web-foreground> runtime supplies merged configuration and the shared
 indicator store to C<Developer::Dashboard::SystemMenu::Runner>. On macOS the
 runner starts the menu only when the projection is non-empty and keeps the
-helper active for the foreground web-service lifetime. It stops and joins the
-GoRoutine worker when the service returns or fails.
+helper active for the foreground web-service lifetime. The menu worker is a
+plain separate process, explicitly out of the GoRoutine engine, so the
+foreground web service never has to pump an engine while it blocks in its
+server loop; the runner terminates that process and waits for it to exit when
+the service returns or fails.
 
 The opt-in is a move, not a copy, and C<d2 ps1> output does not remain
 unchanged: on macOS a collector with C<macmenu> true leaves the C<d2 ps1>
-line, to save terminal space, while the menu carries it. It leaves the page
+line, to save terminal space. It leaves the page
 status strip too, except a user-stopped collector, which stays in the strip
-as it does without the opt-in. On any other platform, where no supported system menu
+as it does without the opt-in. Neither surface checks that a menu is
+actually running: the platform and the opt-in alone settle the suppression,
+so a macOS user with no foreground web service running, and therefore no
+menu, loses the collector from the C<d2 ps1> line and from the strip alike,
+apart from the user-stopped strip exception above, with no menu carrying it
+instead. On any other platform, where no supported system menu
 renders the collector, the opt-in changes nothing and the collector stays on
 the prompt line and in the strip exactly as if it had not opted in.
 
-The native System::Menu adapter starts the macOS helper in a controlled
-GoRoutine worker. Source and compile tests do not prove that a desktop shell
+The native System::Menu adapter runs inside that plain separate menu worker
+process and starts the macOS helper from there; no GoRoutine worker carries
+the menu. Source and compile tests do not prove that a desktop shell
 visibly displayed the menu; that takes verification on macOS itself. The
 macOS helper uses ARC and treats deprecated AppKit APIs as errors. The
 Windows full-suite job installs Test::Harness without Devel::Cover, which

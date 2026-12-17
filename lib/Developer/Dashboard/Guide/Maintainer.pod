@@ -93,14 +93,15 @@ API. The coverage gate also includes C<blib/arch> in its child-process
 C<PERL5LIB>, while the test suite continues loading its Perl modules from
 C<lib/>.
 
-C<Devel::Cover> is declared as a test prerequisite in the distribution
-metadata only outside Windows: C<Makefile.PL> adds it to the test
-prerequisites on every platform except C<MSWin32>, the platforms whose
-supported test toolchain can install it, and Windows runs the suite without
-coverage instrumentation. Outside Windows this lets a clean release-tarball
-test
-environment run its coverage gate tests without an undeclared manual install.
-It is not an end-user runtime dependency.
+The sources do not agree on C<Devel::Cover> as a test prerequisite, so
+read them separately rather than as one rule. At configure time,
+C<Makefile.PL> adds it to the C<TEST_REQUIRES> it passes to MakeMaker only
+when C<$^O> is not C<MSWin32>, and F<cpanfile> carries the same condition,
+so an ordinary Windows configure does not require it. F<dist.ini>, by
+contrast, lists C<Devel::Cover = 0> under C<[Prereqs / TestRequires]> with
+no platform condition at all. Neither declaration on its own says whether
+a given Windows test run installs or uses coverage instrumentation. It is
+not an end-user runtime dependency in any of them.
 
 On macOS ARM64, the same workflow installs Homebrew C<openssl@3>, verifies that
 its headers and C<libssl.dylib> are present for ARM64, and exports the formula
@@ -128,8 +129,10 @@ ships, not a supported Linux or Windows menu, and no reader should configure
 one from it. Linux also installs C<libayatana-appindicator3-dev> and
 C<libgtk-3-dev> before building the native System Menu helper the code still
 carries; these provide the pkg-config libraries and headers required
-by C<native/system_menu_helper_linux.c>. On Linux, C<Makefile.PL> checks for
-both pkg-config modules. If either is unavailable, it prints a notice and omits
+by C<native/system_menu_helper_linux.c>. On Linux, C<Makefile.PL> first
+looks for C<pkg-config> itself on C<PATH>, then checks for both pkg-config
+modules. If C<pkg-config> is absent from C<PATH>, or either module is
+unavailable, it prints a notice naming that reason and omits
 the optional helper target so CPAN testers without desktop headers can still
 build and test the distribution; invoking that helper path without its helper
 still fails clearly. Set C<DD_REQUIRE_SYSTEM_MENU_HELPER=1> to require the
@@ -144,8 +147,9 @@ F<Makefile.PL> always selects the macOS helper compiler command and
 adds the helper to C<all>, so a helper compilation failure fails the
 normal build instead of continuing without it; the shipped Windows
 helper is likewise always in C<all>. The target is omitted only on
-Linux where the pkg-config modules its shipped source needs are
-missing, and on an operating system where no helper is carried:
+Linux where C<pkg-config> itself is absent from C<PATH> or the pkg-config
+modules its shipped source needs are missing, and on an operating system
+where no helper is carried:
 there configure prints a notice, no helper rules are generated, and
 the rest of the distribution builds and tests as usual. Setting
 C<DD_REQUIRE_SYSTEM_MENU_HELPER=1> in the environment makes configure

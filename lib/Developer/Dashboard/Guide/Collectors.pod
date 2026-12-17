@@ -325,10 +325,19 @@ count as no label at all: the indicator name is never shown on
 the C<d2 ps1> line, in the menu below or in the page's top
 status strip, and without a different label those surfaces
 carry the status glyph and the icon alone, apart from any
-alias configured for the strip. A label can appear only when
-it differs from the indicator name; a label equal to the
-collector name therefore shows where the indicator carries a
-different name of its own. Configured collector indicators
+alias configured for the strip. Differing from the indicator
+name is necessary for a label to appear, not enough on every
+surface, so a label equal to the collector name, where the
+indicator carries a different name of its own, is treated
+exactly as any other real label and no further. The menu entry
+below and C<d2 ps1 --mode extended> carry a real label in
+full. The default compact C<d2 ps1> line carries the icon
+where one stands and only the label's first character where
+none does, so the full label never stands there. The page's
+top status strip shows one text value, the first non-empty of
+the configured alias, the icon and the real label, so a real
+label shows there only where neither alias nor icon stands.
+Configured collector indicators
 are seeded immediately, so prompt and page status strips
 show them before the first collector run.
 
@@ -465,14 +474,23 @@ overwrites one small diagnostic record in the runtime state
 root on each refresh cycle,
 F<system-menu-poll-heartbeat-E<lt>pidE<gt>.json>, named for
 the worker's own pid. It records the cycle's C<outcome> -
-C<advanced> when the refresh completed, C<skipped-failed>
-when it failed and skipped the beat, with the C<error> text
-when the failure carries one, or C<membership-changed> when
-the listed set changed - beside the C<cycle> count, a
+C<advanced> when the cycle's refresh computation returned a
+fresh summary, C<skipped-failed> when that computation failed
+and skipped the beat, with the C<error> text when the failure
+carries one, or C<membership-changed> when the listed set
+changed - beside the C<cycle> count, a
 C<stamp> and the worker C<pid>. A cycle that finds the
 service ended is not a refresh cycle and writes no new
 record. The write is best effort: a heartbeat that cannot
-be written never takes the menu down.
+be written never takes the menu down. C<advanced> is written
+as soon as the fresh summary stands, before that summary is
+turned into the helper's wire items and before any icon, hint
+or detail update is handed to the menu, so it proves the
+refresh computation returned, not that the cycle reached the
+menu: a failure in those later steps leaves the C<advanced>
+record standing for a cycle the menu never received. Only a
+membership change overwrites it, with C<membership-changed>,
+later in the same cycle.
 
 Before a
 collector has produced real output it appears as missing.

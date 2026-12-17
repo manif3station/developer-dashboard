@@ -954,8 +954,8 @@ for my $doc ( grep { defined && $_ ne '' } ($manual) ) {
     like( $doc, qr/install\.sh/, 'manual documents the repo bootstrap installer' );
     like( $doc, qr/cpanm --no-wget --notest Developer::Dashboard/, 'manual documents the repo bootstrap installer cpanm contract' );
     like( $doc, qr/aptfile.*apkfile.*brewfile|aptfile.*brewfile.*apkfile|apkfile.*aptfile.*brewfile|apkfile.*brewfile.*aptfile|brewfile.*aptfile.*apkfile|brewfile.*apkfile.*aptfile/is, 'manual documents the repo bootstrap package manifests' );
-    like( $doc, qr/checkout-only.*install\.sh|install\.sh.*checkout-only/is, 'manual documents install.sh as a checkout-only bootstrap script instead of an installed CPAN command' );
-    like( $doc, qr/checkout-only.*install\.ps|install\.ps.*checkout-only/is, 'manual documents install.ps1 as a checkout-only bootstrap script instead of an installed CPAN command' );
+    like( $doc, qr/install\.sh.*primary route is\s+the streamed form.*checkout or an extracted tarball\s+also works.*do not install them as global commands/is, 'manual documents install.sh as streamed primary with checkout working, not an installed CPAN command' );
+    like( $doc, qr/install\.ps1> are bootstrap helpers whose primary route is\s+the streamed form/is, 'manual documents install.ps1 as streamed primary with checkout working, not an installed CPAN command' );
     like( $doc, qr/PowerShell.*install\.ps|install\.ps.*PowerShell/is, 'manual documents install.ps1 as the Windows bootstrap entrypoint' );
     like( $doc, qr/d2 skills install/, 'manual documents skill installation' );
     like( $doc, qr/d2 skills install browser foo\/bar git\@github\.com:user\/example-skill\.git/, 'manual documents multi-source skill installation' );

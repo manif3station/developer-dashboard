@@ -173,9 +173,12 @@ Windows.
 =head2 Installation
 
 Bootstrap a blank Alpine, Debian, Ubuntu, Fedora, or macOS machine with the
-streamed installer. The streamed form needs C<curl> already present; where it
-is not, install it first with the system package manager (on Alpine,
-C<apk add curl>):
+streamed installer. The streamed form is the primary route; running
+C<./install.sh> from a checkout or an extracted tarball also works, and the
+installer then uses that checkout by default. The streamed form needs C<curl> already
+present; where it is not, install it first with the system package manager
+(on Alpine, C<apk add curl> as root, or C<sudo apk add curl> where C<sudo> is
+already available):
 
   curl https://raw.githubusercontent.com/manif3station/developer-dashboard/refs/heads/master/install.sh | sh
 
@@ -184,15 +187,19 @@ Bootstrap a blank Windows PowerShell host from a checkout or the current shell w
   powershell -ExecutionPolicy Bypass -File .\install.ps1
   irm https://raw.githubusercontent.com/manif3station/developer-dashboard/refs/heads/master/install.ps1 | iex
 
-F<install.sh> and F<install.ps1> are checkout-only bootstrap helpers. They ship
-in the source tree and release tarball so operators can run them explicitly
-from a checkout, extracted tarball, or streamed bootstrap. CPAN and C<cpanm>
-do not install them as global commands.
+F<install.sh> and F<install.ps1> are bootstrap helpers whose primary route is
+the streamed form above; running them from a checkout or an extracted tarball
+also works. They ship in the source tree and release tarball for that checkout
+route. CPAN and C<cpanm> do not install them as global commands.
 
 When the Unix-like installer is streamed through C<sh> without a checkout,
-such as C<curl ... | sh>, it uses embedded package manifests and creates a
-temporary checkout before installing. This gives the bootstrap the same source
-snapshot as the installer rather than relying on an older published release.
+such as C<curl ... | sh>, it uses embedded package manifests and, unless
+C<DD_INSTALL_CPAN_TARGET> names another target, clones the current GitHub
+C<master> head at install time into a temporary checkout before installing.
+That clone is not pinned to the copy of the installer that was streamed, so
+it is not guaranteed to be the same source snapshot; it does avoid relying
+on an older published release. Run from a checkout or extracted tarball,
+F<install.sh> instead installs that checkout by default.
 
 On Unix-like systems, the installer uses the package manifest for the host
 (Debian-family, Alpine, Fedora, or macOS) to install system prerequisites. It
@@ -207,8 +214,11 @@ installation also activates the new shell setup when possible.
 Security and release validation use a hardened Perl baseline: C<5.44>. The
 Unix bootstrap accepts an existing host Perl from C<5.40.5>
 (C<5.040005> in F<install.sh>), a bootstrap minimum stricter than the
-distribution's own C<5.40.0> floor; when it must build an isolated fallback,
-it installs C<perlbrew --notest install perl-5.44.0>.
+distribution's own C<5.40.0> floor. The isolated perlbrew fallback is
+Linux only: on Alpine, Debian, Ubuntu, or Fedora, a host Perl below that
+minimum makes it install C<perlbrew --notest install perl-5.44.0>. On macOS
+there is no such fallback; a Perl below C<5.40.5> stops the installer with
+an error naming the required minimum, so install a newer Perl first.
 The dependency set also pins C<HTTP::Tiny> to C<0.096> so the transitive
 minimum inherited through Plack cannot resolve to versions with known TLS,
 request-validation, or cross-origin redirect credential vulnerabilities. It
@@ -262,10 +272,13 @@ C<DD_INSTALL_CPAN_TARGET> is set, F<install.ps1> passes that exact value
 through to C<cpanm --notest> instead of trying to reinterpret it.
 
 When that
-override is unset in the streamed C<irm .../install.ps1 | iex> path,
-F<install.ps1> clones the current GitHub C<master> checkout into a temporary
-local tree and installs that local checkout so the bootstrap installs the same
-snapshot that shipped the installer instead of an older CPAN release.
+override is unset, including in the streamed C<irm .../install.ps1 | iex>
+path, F<install.ps1> clones the current GitHub C<master> head at install
+time into a temporary local tree and installs that clone instead of an older
+CPAN release. That clone is not pinned to the copy of the installer that
+ran, so it is not guaranteed to be the same snapshot that shipped the
+installer; to install a particular checkout or tarball, name it in
+C<DD_INSTALL_CPAN_TARGET>.
 
 The Windows smoke gate also checks that a new profile-loaded PowerShell
 session can resolve C<d2>, print C<d2 version>, run

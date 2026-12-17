@@ -1220,10 +1220,19 @@ test seam a suite sets per run so its starts contend on its own lock file and
 never the account's, and production never sets it. Then the account's passwd
 home, where a non-empty one stands, carrying
 C<.developer-dashboard-system-menu.lock>. Where no passwd home stands, the
-fallback is a fixed system path keyed by the account's uid,
-C</tmp/.developer-dashboard-system-menu-UID.lock>, so two passwd-less
-accounts on one machine resolve different locks while the same account
-resolves the one lock under any environment. The fallback never derives from
+fallback is a fixed system path keyed by the account's uid, built from
+C</tmp> and C<.developer-dashboard-system-menu-UID.lock> through
+C<File::Spec>, so two passwd-less
+accounts on one machine resolve different locks where their uids differ.
+That spelling is literal only on a Unix-style system: on Windows
+C<File::Spec> returns the rooted C<\tmp\.developer-dashboard-system-menu-UID.lock>,
+with no drive letter, so it names the C<tmp> folder at the root of the
+caller's current drive and two starts standing on different drives resolve
+different files. Nor does the same account resolve the one lock under any
+environment: a non-empty C<DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK> stands
+first and wins over the passwd home and the fallback alike, so two starts
+handed different seam values, or one handed a seam and one not, contend on
+different locks. Apart from that seam, the fallback never derives from
 the caller's temp directory, which two starts may differ in.
 
 =head2 serve_fork_safety_guard, guard_serve_entry
