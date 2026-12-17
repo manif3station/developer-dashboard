@@ -558,6 +558,217 @@ my $assert_boundary = sub {
         'runnable candidate: the spawned shell is the runnable image' );
 }
 
+# --- The second recheck round: four pins ----------------
+#
+# CodeRabbit's second recheck on PR 501 (17 Dec 2026,
+# review 6384107172) found four more, all staged true in
+# the investigation: the resolver can select the WSL
+# launcher, and the POSIX script leaks in three shapes -
+# a preparation raise after creation, a stopped run, and
+# a failed write unlinking with the handle open. The
+# pins below are written against the behaviour as it
+# stands; each names the shape it holds.
+
+# The launcher fall-through (the Major): a PATH whose
+# only shell image is the WSL launcher's shape - a
+# bash.exe standing in a System32-shaped directory -
+# must not end discovery. The launcher opens a
+# different environment and cannot read the
+# Windows-format script path the run delivers, so the
+# resolution belongs to the working shell at the ruled
+# location behind it.
+{
+    my $sys32 = File::Spec->catdir( $home, 'System32' );
+    mkdir $sys32 or die "Unable to mkdir $sys32: $!";
+    _write_file( File::Spec->catfile( $sys32, 'bash.exe' ),
+        $fake_sh_body );
+    chmod 0755, File::Spec->catfile( $sys32, 'bash.exe' )
+      or die "Unable to chmod the staged launcher: $!";
+    my $resolved;
+    {
+        local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+        no warnings 'redefine';
+        local *Developer::Dashboard::CommandRunner::_windows_posix_shell_locations =
+          sub { return ($gitloc) };
+        use warnings 'redefine';
+        local $ENV{PATH} = $sys32;
+        $resolved =
+          Developer::Dashboard::CommandRunner::_windows_posix_shell();
+    }
+    is( $resolved, File::Spec->catfile( $gitloc, 'sh.exe' ),
+        'launcher fall-through: the WSL launcher on the PATH does not end discovery - the ruled location is reached' );
+}
+
+# The guarded preparation span (4956428555): the script
+# is created ahead of the guarded capture, and a raise
+# in the span between - staged here as the chdir to a
+# job cwd that does not exist - must take the script
+# with it, the error itself still propagating.
+{
+    my $span_tmp = File::Spec->catdir( $home, 'span-tmp' );
+    mkdir $span_tmp or die "Unable to mkdir $span_tmp: $!";
+    my ( $died, $error ) = ( 0, '' );
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::CommandRunner::is_windows = sub { return 1 };
+        local *Developer::Dashboard::CommandRunner::spawn_windows_command =
+          sub {
+            my (@argv) = @_;
+            return Developer::Dashboard::GoRoutine::spawn( [@argv], {} );
+          };
+        local *Developer::Dashboard::CommandRunner::_windows_posix_shell_locations =
+          sub { return ($gitloc) };
+        use warnings 'redefine';
+        local $ENV{TMPDIR} = $span_tmp;
+        local $ENV{PATH}   = $fakebin;
+        eval {
+            Developer::Dashboard::CommandRunner::run_command(
+                source     => $PRINTF_CMD,
+                cwd        => File::Spec->catdir( $home, 'no-such-dir' ),
+                env        => {},
+                timeout_ms => 5000,
+            );
+            1;
+        } or do { $died = 1; $error = $@; };
+    }
+    ok( $died && $error =~ /Unable to chdir/,
+        'guarded span: the preparation raise still propagates' );
+    my @span_left =
+      glob( File::Spec->catfile( $span_tmp, 'dashboard-posix-command-*.sh' ) );
+    is( scalar @span_left, 0,
+        'guarded span: a raise after creation leaves no script behind' );
+}
+
+# The stopped run (4956428560): a run in flight, stopped
+# by signal as a collector stop stops it, must not
+# leave its script - the stop path takes the run's
+# temp files with it, not only the pidfile. Staged in a
+# child process, because the stop path leaves the
+# process; the child staging is a POSIX-leg
+# construction, so the block stands down on a real
+# Windows host.
+SKIP: {
+    skip 'the stopped-run staging is a POSIX-leg construction', 3
+      if $^O eq 'MSWin32';
+    my $stop_tmp = File::Spec->catdir( $home, 'stop-tmp' );
+    mkdir $stop_tmp or die "Unable to mkdir $stop_tmp: $!";
+    my $root = File::Spec->rel2abs( File::Spec->catdir( $FindBin::Bin, '..' ) );
+    my $child = File::Spec->catfile( $home, 'stopped-child.pl' );
+    _write_file( $child, <<"PERL" );
+use strict;
+use warnings;
+use lib '$root/lib';
+use lib '$root/blib/lib';
+use lib '$root/blib/arch';
+use Developer::Dashboard::CommandRunner ();
+use Developer::Dashboard::GoRoutine     ();
+open STDOUT, '>', '$home/stopped-child.out' or die \$!;
+no warnings 'redefine';
+local *Developer::Dashboard::CommandRunner::is_windows = sub { return 1 };
+local *Developer::Dashboard::CommandRunner::spawn_windows_command =
+  sub { my (\@a) = \@_; return Developer::Dashboard::GoRoutine::spawn( [\@a], {} ) };
+local *Developer::Dashboard::CommandRunner::_windows_posix_shell_locations =
+  sub { return ('$gitloc') };
+use warnings 'redefine';
+Developer::Dashboard::CommandRunner::run_command(
+    source => 'sleep 5', cwd => '$home', env => {}, timeout_ms => 30000 );
+print "run returned (not the stop path)\\n";
+PERL
+    my $child_pid = fork();
+    die "Unable to fork the stopped-run child: $!" if !defined $child_pid;
+    if ( $child_pid == 0 ) {
+        local $ENV{TMPDIR} = $stop_tmp;
+        local $ENV{PATH}   = $fakebin;
+        exec $^X, $child;
+        exit 127;
+    }
+    my $in_flight = 0;
+    for ( 1 .. 200 ) {
+        my ($seen) =
+          glob( File::Spec->catfile( $stop_tmp, 'dashboard-posix-command-*.sh' ) );
+        if ($seen) { $in_flight = 1; last; }
+        select( undef, undef, undef, 0.05 );
+    }
+    ok( $in_flight, 'stopped run: the script is in flight (premise)' );
+    kill 'TERM', $child_pid;
+    waitpid $child_pid, 0;
+    ok( 1, 'stopped run: the stopped process ended' );
+    my @stop_left =
+      glob( File::Spec->catfile( $stop_tmp, 'dashboard-posix-command-*.sh' ) );
+    is( scalar @stop_left, 0,
+        'stopped run: the stop leaves no script behind' );
+}
+
+# The write-failure close (4956428568): when the
+# writer's print fails, the partial script's handle is
+# closed before the file is unlinked - on Windows an
+# open file cannot be unlinked, so the order is the
+# whole correction. Staged in a child under a
+# file-size limit, with the unlink observed as it
+# happens; the observation needs /proc, so the block
+# stands down where that is absent.
+SKIP: {
+    skip 'the write-failure staging needs a POSIX leg with /proc', 3
+      if $^O eq 'MSWin32' || !-d '/proc/self/fd';
+    my $write_tmp = File::Spec->catdir( $home, 'write-tmp' );
+    mkdir $write_tmp or die "Unable to mkdir $write_tmp: $!";
+    my $root = File::Spec->rel2abs( File::Spec->catdir( $FindBin::Bin, '..' ) );
+    my $child = File::Spec->catfile( $home, 'write-child.pl' );
+    _write_file( $child, <<"PERL" );
+use strict;
+use warnings;
+my \$state = 'none';
+BEGIN {
+    *CORE::GLOBAL::unlink = sub {
+        my (\$file) = \@_;
+        my \$open = 0;
+        if ( opendir my \$dh, '/proc/self/fd' ) {
+            while ( my \$fd = readdir \$dh ) {
+                next if \$fd !~ /^\\d+\$/;
+                my \$target = readlink "/proc/self/fd/\$fd";
+                \$open = 1 if defined \$target && \$target eq \$file;
+            }
+            closedir \$dh;
+        }
+        \$state = \$open ? 'OPEN' : 'closed';
+        return CORE::unlink(\$file);
+    };
+}
+use lib '$root/lib';
+use lib '$root/blib/lib';
+use lib '$root/blib/arch';
+use Developer::Dashboard::CommandRunner ();
+my \$died = 0;
+eval {
+    Developer::Dashboard::CommandRunner::_windows_posix_script_file( 'x' x 100000 );
+    1;
+} or \$died = 1;
+print "died=\$died handle=\$state\\n";
+PERL
+    # The child reports over a pipe: the file-size limit
+    # binds regular files, not the pipe, so the report
+    # itself is not subject to the limit that fails the
+    # write.
+    my $report = '';
+    {
+        local $ENV{TMPDIR} = $write_tmp;
+        if ( open my $pipe, '-|', 'bash', '-c',
+            'trap "" XFSZ; ulimit -f 0; exec "$@"', 'bash', $^X, $child )
+        {
+            $report = do { local $/; <$pipe> } // '';
+            close $pipe;
+        }
+    }
+    ok( $report =~ /died=1/,
+        'write failure: the failing write still dies in the child (premise)' );
+    ok( $report =~ /handle=closed/,
+        'write failure: the handle is closed before the unlink' );
+    my @write_left =
+      glob( File::Spec->catfile( $write_tmp, 'dashboard-posix-command-*.sh' ) );
+    is( scalar @write_left, 0,
+        'write failure: no partial script is left behind' );
+}
+
 # --- The perl-inline composition ------------------------
 #
 # Two spellings, two fates, corrected in the pair loop
