@@ -280,6 +280,17 @@ sub _windows_posix_shell {
     if ( Developer::Dashboard::Platform::is_windows() ) {
         my $sep = $Config{path_sep} || ';';
         DIR: for my $dir ( split( /\Q$sep\E/, $ENV{PATH} // '' ) ) {
+            # A Windows PATH entry may carry its directory in
+            # double quotes, and File::Spec::Win32::path - the
+            # list Platform::command_in_path walks - removes
+            # those quotes before any directory is probed. This
+            # walk splits PATH itself, so it owes the same
+            # normalization, and it owes it before the launcher
+            # exclusions below, so a quoted System32 is still
+            # recognised as the launcher class. No implicit dot:
+            # an entry that is empty, or empty once unquoted, is
+            # passed over, never read as the current directory.
+            $dir =~ s/"//g;
             next if $dir eq '';
             # The WSL launcher is not a candidate: the bash.exe
             # standing in a Windows system directory - System32,
