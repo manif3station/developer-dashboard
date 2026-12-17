@@ -65,13 +65,15 @@ if ( $mode =~ /\Adescendant-(.+)\z/ ) {
         $SIG{PIPE} = 'IGNORE';
         while (1) { print "tick\n"; select undef, undef, undef, 0.05; }
     }
-    sleep 60;
+    sleep 180;
     POSIX::_exit(0);
 }
 require Developer::Dashboard::GoRoutine;
 Developer::Dashboard::GoRoutine::spawn( [ $^X, $0, "descendant-$mode", $pidfile ], {} );
 for ( 1 .. 200 ) { last if -e $pidfile; select undef, undef, undef, 0.05; }
 print "direct-line\n";
+require Time::HiRes;
+if ( open my $efh, '>', "$pidfile.exit" ) { print {$efh} Time::HiRes::time(), "\n"; close $efh; }
 if ( $mode eq 'signal' ) { kill 'TERM', $$; sleep 60; }
 exit 0 if $mode ne 'stall';
 sleep 60;
@@ -95,6 +97,7 @@ my $run = $sm->_run_streaming_command(
 my $tmp = "$result.tmp-$$";
 open my $fh, '>', $tmp or die "result: $!";
 print {$fh} "exit=$run->{exit}\ntimed_out=$run->{timed_out}\n";
+print {$fh} "return_time=", Time::HiRes::time(), "\n";
 print {$fh} "call_elapsed=", ( Time::HiRes::time() - $t0 ), "\n";
 print {$fh} "stdout_has_grace=", ( $run->{stdout} =~ /grace-line/ ? 1 : 0 ), "\n";
 print {$fh} "stdout_has_direct=", ( $run->{stdout} =~ /direct-line/ ? 1 : 0 ), "\n";
@@ -141,8 +144,11 @@ sub _run_case {
         while ( my $line = <$fh> ) { $out{$1} = $2 if $line =~ /\A([a-z_]+)=(.*)\n?\z/; }
         close $fh;
     }
+    my $exit_instant;
+    if ( open my $efh, '<', "$pidfile.exit" ) { $exit_instant = <$efh>; close $efh; chomp $exit_instant if defined $exit_instant; }
+    my $after_exit = ( defined $exit_instant && $out{return_time} ) ? $out{return_time} - $exit_instant : undef;
     return {
-        returned => $returned, elapsed => Time::HiRes::time() - $t0,
+        after_exit => $after_exit,        returned => $returned, elapsed => Time::HiRes::time() - $t0,
         descendant => $descendant, alive_at_publish => $alive_at_publish, %out,
     };
 }
@@ -166,7 +172,7 @@ sub _gone {
 {
     my $r = _run_case( 'early', 'early', 0, 20 );
     ok( $r->{descendant} && $r->{alive_at_publish}, 'early-close premise: descendant published' );
-    ok( $r->{returned} && $r->{exit} == 0 && $r->{call_elapsed} < 4,
+    ok( $r->{returned} && $r->{exit} == 0 && defined $r->{after_exit} && $r->{after_exit} < 4,
         'early-close control: no grace waited out for nothing' );
     ok( _gone( $r->{descendant} ), 'early-close: no descendant survives' );
 }
@@ -179,7 +185,7 @@ sub _gone {
 {
     my $r = _run_case( 'hang', 'hold', 0, 15 );
     ok( $r->{descendant} && $r->{alive_at_publish}, 'hang premise: descendant published' );
-    ok( $r->{returned} && $r->{exit} == 0 && !$r->{timed_out} && $r->{stdout_has_direct} && $r->{stdout_has_grace} && $r->{call_elapsed} < 12,
+    ok( $r->{returned} && $r->{exit} == 0 && !$r->{timed_out} && $r->{stdout_has_direct} && $r->{stdout_has_grace} && defined $r->{after_exit} && $r->{after_exit} >= 0.9 && $r->{after_exit} < 10,
         'unbounded: true exit inside the grace bound, grace output kept' );
     ok( _gone( $r->{descendant} ), 'unbounded: no descendant survives' );
 }
@@ -207,8 +213,8 @@ sub _gone {
 {
     my $r = _run_case( 'signal', 'signal', 0, 20 );
     ok( $r->{descendant} && $r->{alive_at_publish}, 'signal premise: descendant published alive' );
-    ok( $r->{returned} && !$r->{timed_out} && $r->{stdout_has_direct},
-        'signal death: call returns as it stands, transcript kept' );
+    ok( $r->{returned} && !$r->{timed_out} && $r->{exit} == 0 && $r->{stdout_has_direct},
+        'signal death: exit value as it stands at master, transcript kept' );
     ok( _gone( $r->{descendant} ), 'signal death: no descendant survives' );
 }
 {
