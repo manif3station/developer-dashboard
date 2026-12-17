@@ -511,7 +511,7 @@ __END__
 
 =head1 NAME
 
-t/1171-issue545-websocket-unauthorised-bind.t - pins for issue 545: the WebSocket session gate follows the peer, not the bind string, and a session that ends ends the socket's power
+t/1172-issue545-websocket-unauthorised-bind.t - pins for issue 545: the WebSocket session gate follows the peer, not the bind string, and a session that ends ends the socket's power
 
 =head1 PURPOSE
 
@@ -545,7 +545,7 @@ send verb's authorisation.
 
 =head1 HOW TO USE
 
- prove -Ilib -Iblib/lib -Iblib/arch t/1171-issue545-websocket-unauthorised-bind.t
+ prove -Ilib -Iblib/lib -Iblib/arch t/1172-issue545-websocket-unauthorised-bind.t
 
 The loopback and forwarded-for cells judge on every leg. The
 non-loopback cells skip by name where the presentation probe -
