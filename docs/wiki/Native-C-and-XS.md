@@ -23,8 +23,8 @@ That is a deliberate split, and it is the old Perl wisdom done
 properly: Perl for the shape of the product, where text, hashes and
 fast change win; C underneath for the things Perl should never be
 asked to do - start in milliseconds on every shell draw, run
-interpreters in true parallel on operating system threads, check a
-process's identity before signalling it, and
+interpreters in true parallel on operating system threads, prove a
+pid is still the process a start token was captured for, and
 speak to the kernel in its own language. No shelling out to `ps`. No
 `git branch` in the prompt. No thread module loaded by your code.
 One compiled extension, loaded once, about 200 KB on x86_64 Linux
@@ -64,8 +64,9 @@ flow was ported to C: one XSUB takes the argument list, and
 prompt to stdout itself, byte for byte, so no encoding layer can
 alter it.
 
-Inside those 4,157 lines stands, in effect, a small self-contained
-runtime:
+Inside the header's 4,157 lines - the 4,197 in the table adds the
+40-line `xlib/Ps1.xs` shim that calls it - stands, in effect, a
+small self-contained runtime:
 
 - **Its own value model** - the JSON-shaped data the flow carries,
   with Perl truthiness, Perl `eq`, and string and numeric views, so
@@ -197,10 +198,14 @@ unless the work itself is a shell command.
   every row carries a start token - procfs start ticks, or the
   macOS start time at microsecond granularity. Descendant walks run
   over those rows in C.
-- **Identity-checked signalling.** Before anything is signalled,
-  the process now holding the pid must prove it is the very process
-  the token was captured for. On Linux with pidfd (probed once, on
-  the calling process itself) the signal goes through
+- **Identity-checked signalling, where a token is held.**
+  `validate_and_signal` is that path: before it signals, the process
+  now holding the pid must prove it is the very process the token
+  was captured for. The plainer `terminate_process` signals by pid
+  with no token check, so the check is a property of the validated
+  call, not of every signal this layer can send. On Linux with
+  pidfd (probed once, on the calling process itself) the signal
+  goes through
   `pidfd_send_signal` on the descriptor the kernel pinned at open,
   so nothing that reuses the pid after that open can receive it.
   Said plainly, the token check runs before the pidfd is opened, so
@@ -389,14 +394,18 @@ shows the programs that shape makes possible.
   only per-platform program, built beside the extension - AppKit
   and Foundation on macOS, GTK 3 and AppIndicator through
   `pkg-config` on Linux, shell32, user32 and gdi32 on Windows.
-- **A missing Linux helper toolchain is not a failed install.** No
-  `pkg-config`, no GTK development packages, or an operating system
+- **A Linux helper toolchain the probe finds missing is not a
+  failed install.** No `pkg-config`, no GTK development packages, or an operating system
   with no helper at all: the build prints the reason, skips the
   optional helper, and installs the rest. Set
   `DD_REQUIRE_SYSTEM_MENU_HELPER=1` and the same condition is a hard
-  error, for builds that must not silently lose it. That skip is the
-  Linux dependency probe and unsupported operating systems only. On
-  macOS and Windows the helper is a prerequisite of the ordinary
+  error, for builds that must not silently lose it. That skip covers
+  only what the probe detects, plus unsupported operating systems:
+  if `pkg-config` finds both packages but the helper compilation
+  then fails, the helper stands as a prerequisite of the ordinary
+  build and the build fails with it. Absence is skipped; a broken
+  toolchain is not. On macOS and Windows the helper is likewise a
+  prerequisite of the ordinary
   build, so a missing helper SDK or compiler capability there can
   fail the build whether or not that variable is set.
 
