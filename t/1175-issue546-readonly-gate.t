@@ -25,6 +25,7 @@ use Developer::Dashboard::Auth;
 use Developer::Dashboard::Codec qw(encode_payload);
 use Developer::Dashboard::Config;
 use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::GoRoutine ();
 use Developer::Dashboard::IndicatorStore;
 use Developer::Dashboard::PageDocument;
 use Developer::Dashboard::PageRuntime;
@@ -668,7 +669,107 @@ SKIP: {
           && ( $files->read('web_pid') // '' ) =~ /^$$\s*\z/,
         'start_web: the mismatched state stands unchanged, never cleaned or recorded as caller scope' )
       or diag "state=" . ( $state_after // 'gone' );
+
+    # A symlink alias of the recorded directory is the
+    # same scope, not another one: the explicit choice is
+    # saved where the live listener reads it, so a string
+    # comparison must not refuse the reuse. The overlay
+    # setting rejects symlinks; the replacement setting
+    # does not.
+    SKIP: {
+        my $real = File::Spec->catdir( $home, 'real-configs' );
+        my $link = File::Spec->catdir( $home, 'link-configs' );
+        make_path($real);
+        skip 'symlinks are not available on this machine', 2
+          if !eval { symlink $real, $link };
+        my @real_stat = stat $real;
+        my @link_stat = stat $link;
+        ok( $link ne $real && @real_stat && @link_stat
+              && $real_stat[0] == $link_stat[0]
+              && $real_stat[1] == $link_stat[1],
+            'symlink premise: two spellings, one config directory' );
+        $state{config_root} = $real;
+        $manager->_write_web_state( \%state );
+        $files->write( 'web_pid', "$$\n" );
+        local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $link;
+        my $reused = eval {
+            $manager->start_web( host => '127.0.0.1', port => $port,
+                workers => 1, ssl => 0 );
+        };
+        my $link_error = $@ // '';
+        is( $reused, $$,
+            'a symlink alias of the recorded config directory still reuses the listener' )
+          or diag "error=$link_error";
+    }
     close $listener;
+
+    # Stale state must not brand a discovered listener:
+    # a listener under config A stops and leaves its state
+    # (stopped, config_root A), a foreground listener
+    # under B writes no state, and discovery spreads the
+    # saved state into the live record. Without a pid
+    # match that config_root is A's, and a start under B
+    # dies naming a directory the live listener never
+    # used. The listener is real; only the process table
+    # is narrowed to it, as t/09 does, so a parallel serve
+    # cannot stand in for it.
+    {
+        my $dead = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, '-e', 'exit 0' ], {} );
+        Developer::Dashboard::GoRoutine::wait_process($dead);
+        my $probe = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1,
+        ) or die "listen: $!";
+        my $stale_port = $probe->sockport;
+        close $probe;
+        my $child = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, '-e',
+                'use IO::Socket::INET;'
+                  . "my \$s = IO::Socket::INET->new(LocalAddr=>'127.0.0.1',"
+                  . "LocalPort=>$stale_port,Listen=>1,ReuseAddr=>1) or exit 3;"
+                  . "\$0 = 'd2 web: 127.0.0.1:$stale_port';"
+                  . 'while (1) { sleep 1 }' ],
+            {} );
+        my $accepting = 0;
+        for ( 1 .. 50 ) {
+            if ( my $c = IO::Socket::INET->new(
+                    PeerAddr => '127.0.0.1', PeerPort => $stale_port,
+                    Timeout => 1 ) )
+            {
+                close $c; $accepting = 1; last;
+            }
+            Time::HiRes::sleep(0.1);
+        }
+        $manager->_write_web_state( {
+            host => '127.0.0.1', port => $stale_port, workers => 1,
+            status => 'stopped', pid => $dead,
+            config_root => $launch_root,
+        } );
+        unlink $files->web_pid;
+        no warnings 'redefine';
+        local *Developer::Dashboard::RuntimeManager::_ps_processes = sub {
+            return ( {
+                pid  => $child,
+                uid  => $< + 0,
+                args => "d2 web: 127.0.0.1:$stale_port",
+            } );
+        };
+        my $found = $manager->running_web;
+        ok( $accepting && $child != $dead && $found
+              && $found->{pid} == $child,
+            'stale premise: a live listener is discovered over stopped state for another pid' )
+          or diag "accepting=$accepting child=$child dead=$dead";
+        my $started = eval {
+            $manager->start_web( host => '127.0.0.1', port => $stale_port,
+                workers => 1, ssl => 0 );
+        };
+        my $stale_error = $@ // '';
+        is( $started, $child,
+            'stale config_root for another pid does not refuse the discovered listener' )
+          or diag "error=$stale_error";
+        Developer::Dashboard::GoRoutine::terminate_process( $child, 'KILL' );
+        Developer::Dashboard::GoRoutine::wait_process($child);
+    }
 }
 
 done_testing();
