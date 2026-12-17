@@ -18,7 +18,7 @@ the transient URL flag. See [Pages](Pages) and [Namespacing](Namespacing).
 
 Perl code stored under the saved dashboard ajax tree by the `Ajax` helper
 in a page CODE block, usually with an explicit `file => 'name.json'`,
-served at a stable endpoint such as `/ajax/name.json?type=text`. It runs
+served at a stable endpoint such as `/ajax/name.json?type=text` for a saved page, or the skill-prefixed `/ajax/<skill>/name.json?type=text` for a skill page, unless, for a skill page only, a custom ajax route targets that handler file itself, when that route's path is used instead; a custom page route does not change the Ajax URL, and a saved page keeps its helper-generated URL even where a root custom route targets its handler, because the helper looks routes up only where a skill name stands. It runs
 as a real process and streams stdout and stderr to the browser as they
 happen. The runner is by extension and shebang: `.pl` Perl and `.py`
 Python unconditionally; `.ps1`, `.cmd`, `.bat`, `.sh` and `.bash` always
@@ -51,8 +51,12 @@ use "API key", not "access key". See [Access](Access) and
 The saved page document itself, in the original separator-line format
 with directive headers such as `TITLE:`, `STASH:`, `HEAD:`, `HTML:` and
 `CODE1:`. `BOOKMARK: some-id` names the id `/app/some-id` resolves. A
-saved bookmark whose raw content is an HTTP(S) URL redirects to that URL.
-See [Pages](Pages).
+saved bookmark whose raw content is not a document is read as a target:
+an HTTP(S) URL or a scheme-relative `//host/path` redirects, a local
+token URL is resolved in place where its check passes, and an internal
+path is dispatched inside the server as a GET with the request
+parameters merged over the target's own. See [Pages](Pages) and
+[Formats](Formats).
 
 ## Bootstrap (shell)
 
@@ -85,8 +89,8 @@ skill or sub-skill. See [Skills](Skills).
 ## CODE block
 
 A numbered Perl section of a page, `CODE` followed by any digits,
-`CODE9999:` included. `CODE0` to `CODE1000` is a legacy key list nothing
-else uses, not the limit. Earlier CODE
+`CODE9999:` included, with no cap at 1000 in either parser. `CODE0` to
+`CODE1000` is a declared legacy key list, not the limit. Earlier CODE
 blocks run before Template Toolkit rendering, so they can feed the stash
 the page body reads; returned hashes and arrays are also dumped into the
 runtime output area. See [Pages](Pages).
@@ -190,7 +194,7 @@ See [Docker](Docker).
 ## Directive
 
 The header on a page block's first line - `TITLE:`, `ICON:`, `HEAD:`,
-`BOOKMARK:`, `NOTE:`, `STASH:`, `HTML:`, `CODE` followed by any digits - which
+`BOOKMARK:`, `NOTE:`, `STASH:`, `HTML:`, `CODE` followed by any digits, with no cap at 1000 in either parser - which
 labels the block in the editor. See [Pages](Pages).
 
 ## Disabled marker
@@ -398,10 +402,10 @@ same id. See [Features](Features).
 
 ## NOTE
 
-One of the page sections, between BOOKMARK and STASH in emission order,
-shown in the editor rail only and seeded by Tab after BOOKMARK. The rail
-carries its one-line purpose; the guides do not reproduce that line, so
-no fuller definition is given here. See [Pages](Pages).
+One of the page sections, between BOOKMARK and STASH in emission order:
+the page description, and visible. A non-empty NOTE is escaped and
+rendered as a paragraph above the body, so it is not a private comment
+and not editor-rail only. See [Pages](Pages) and [Formats](Formats).
 
 ## Page
 
