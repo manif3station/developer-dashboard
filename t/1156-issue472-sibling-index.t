@@ -3592,6 +3592,47 @@ HAMMER
           . 'of the counter that issued its sequence' );
 }
 
+# --- Counter domain from the pinned root --------------
+#
+# Hostile read of 9c512b27. Reading the domain before
+# the number issues still resolves the runtime twice:
+# a layer appearing between state_root and
+# state_root_key relabels the old counter. The domain
+# must come from the root already pinned.
+
+{
+    my $sub = File::Spec->catdir( $home, 'r10-sub' );
+    make_path($sub);
+    chdir $sub or die "Unable to chdir $sub: $!";
+    my $old_domain = $paths->state_root_key;
+    my $layer = File::Spec->catdir( $sub, '.developer-dashboard' );
+    my $orig_root = \&Developer::Dashboard::PathRegistry::state_root;
+    my $armed = 1;
+    my ( $seq, $domain );
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::PathRegistry::state_root = sub {
+            my $root = $orig_root->(@_);
+            if ($armed) {
+                $armed = 0;
+                make_path($layer);
+            }
+            return $root;
+        };
+        ( $seq, $domain ) =
+          Developer::Dashboard::WriteSequence::next_write_number($paths);
+    }
+    my $new_domain = $paths->state_root_key;
+    remove_tree($layer);
+    chdir $home or die "Unable to chdir $home: $!";
+    ok( !$armed && defined $seq && $new_domain ne $old_domain,
+        'pinned domain, premise held: the layer appeared '
+          . 'between root resolution and allocation' );
+    is( $domain, $old_domain,
+        'pinned domain: the pair carries the pinned '
+          . 'counter root domain, not a second resolution' );
+}
+
 done_testing();
 
 __END__
