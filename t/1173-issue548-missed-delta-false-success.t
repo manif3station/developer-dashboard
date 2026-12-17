@@ -369,8 +369,18 @@ sub save_collectors {
     return;
 }
 sub align_tick {
-    my $now = Time::HiRes::time();
-    Time::HiRes::sleep( int($now) + ( $_[0] // 1.15 ) - $now );
+
+    # Bounded: a sleep that overshoots past the wanted edge
+    # by more than a tenth is not an alignment - the arm's
+    # measured budget would already be spent - so wait for
+    # the next tick second instead of staging doomed.
+    my $want = $_[0] // 1.15;
+    for ( 1 .. 10 ) {
+        my $now = Time::HiRes::time();
+        Time::HiRes::sleep( int($now) + $want - $now );
+        my $frac = Time::HiRes::time() - int( Time::HiRes::time() );
+        return if $frac <= ( $want - 1 ) + 0.10;
+    }
     return;
 }
 
@@ -390,6 +400,7 @@ SKIP: {
     my ( $staged, $target, $b_snapshot_new, $a_clean, $not_target,
         $clean_at_snapshot, $same_second );
     my $a_alpha = alpha_status_in(@snap);
+    my @race_attempt_log;
     for my $attempt ( 1 .. 12 ) {
         my ($b) = Local::WebSocketProbe::ws_handshake($port);
         align_tick(1.04);
@@ -420,6 +431,11 @@ SKIP: {
         $same_second = int($flip_at) == int($subscribed_at)
           && int($flip_at) == int($snapshot_at)
           && int($flip_at) == int( Time::HiRes::time() );
+        push @race_attempt_log,
+          sprintf 'attempt %d flip %.3f sub %.3f snap %.3f clean %d new %d',
+          $attempt, $flip_at - int($flip_at),
+          $subscribed_at - int($flip_at), $snapshot_at - int($flip_at),
+          $clean_at_snapshot ? 1 : 0, $b_snapshot_new ? 1 : 0;
         if ( !$b_snapshot_new || !$clean_at_snapshot || !$same_second ) {
             close $b;
             $a_alpha = alpha_status_in( recv_frames( $a, 1.2 ) ) // $a_alpha;
@@ -428,7 +444,8 @@ SKIP: {
         $staged = $b;
         last;
     }
-    ok( $staged, 'premise: the race staged inside one tick second' );
+    ok( $staged, 'premise: the race staged inside one tick second' )
+      or diag join( ' | ', @race_attempt_log );
     ok( $not_target, 'premise: alpha was not already at the target row in tab A' );
     ok( $b_snapshot_new, 'premise: tab B snapshot carries the moved row' );
     ok( $a_clean, 'premise: tab A held no frame for the moved row before B subscribed' );
@@ -655,7 +672,10 @@ SKIP: {
     my @thrown_window = recv_frames( $thrown_tab, 1.4 );
     push @a_throw_window, recv_frames( $a, 0.2 );
     ok( $throw_at_subscribe && -e $throw_flag && $subscribe_threw,
-        'premise: the subscription itself met the throwing builder, inside one tick second' );
+        'premise: the subscription itself met the throwing builder, inside one tick second' )
+      or diag sprintf 'aligned calls %d, calls now %d, frac %.3f',
+      $throw_calls_aligned, throw_call_count(),
+      Time::HiRes::time() - int( Time::HiRes::time() );
     unlink $throw_flag;
     my $thrown_converged = sub {
         my $rows = picture_rows( @thrown_window, @_ );
@@ -685,6 +705,7 @@ SKIP: {
     # a collector deleted, or all collectors deleted.
     my @standing = qw(alpha beta);
     my ( $set_staged, $added, $c_snapshot, $set_clean );
+    my @set_attempt_log;
     for my $name (qw(gamma delta epsilon zeta eta theta iota kappa)) {
         $added = $name;
         my ($c) = Local::WebSocketProbe::ws_handshake($port);
@@ -711,6 +732,11 @@ SKIP: {
           && int($changed_at) == int($subscribed_at)
           && int($changed_at) == int($snapshot_at)
           && int($changed_at) == int( Time::HiRes::time() );
+        push @set_attempt_log,
+          sprintf '%s change %.3f sub %.3f snap %.3f clean %d carried %d',
+          $name, $changed_at - int($changed_at),
+          $subscribed_at - int($changed_at), $snapshot_at - int($changed_at),
+          $set_clean ? 1 : 0, $c_snapshot ? 1 : 0;
         push @standing, $name;
         if ( !$c_snapshot || !$set_clean ) {
             close $c; recv_frames( $a, 1.2 ); next;
@@ -719,7 +745,8 @@ SKIP: {
         last;
     }
     ok( $set_staged && $c_snapshot,
-        'premise: third tab snapshot carries the new set inside the tick second' );
+        'premise: third tab snapshot carries the new set inside the tick second' )
+      or diag join( ' | ', @set_attempt_log );
     ok( $set_clean,
         'premise: tab A clean of the added collector when that snapshot landed' );
     my @set_converged = $set_staged
