@@ -694,7 +694,11 @@ sub _entry_payloads {
                 # leaves ownership unproven: withhold rather
                 # than skipping the tie and displaying a
                 # sibling capture.
-                my $capture_is_own = $bridge_record_lost ? 0 : 1;
+                my $capture_is_own =
+                  ( $bridge_record_lost
+                    || ref($record) ne 'HASH'
+                    || !defined $record->{collector_name}
+                    || $record->{collector_name} ne $filing ) ? 0 : 1;
                 my ( $judged_state, $judged_seq, $judged_domain,
                     $judged_marker );
                 if ( ref($record) eq 'HASH'
