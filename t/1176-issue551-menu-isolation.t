@@ -462,6 +462,179 @@ SKIP: {
         'under the caps: the hint keeps its standing shape' );
 }
 
+# --- Hostile read of the implementation -----------------------
+SKIP: {
+    skip 'runner lifecycle cells stage POSIX processes', 7
+      if $^O eq 'MSWin32';
+
+    # A service error is never masked by a menu failure.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        make_path($lock);
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, undef ) = _worker_command( $dir, 'standing' );
+        my $error;
+        capture {
+            eval { _runner($command)->run_with( sub { die "service boom\n" } ) };
+            $error = $@;
+        };
+        like( $error, qr/service boom/,
+            'callback death: the service error propagates whole over a '
+              . 'menu lock failure, never masked by it' );
+    }
+
+    # Spawn failure is isolated exactly as lock failure.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my $result;
+        my ( undef, $stderr ) = capture {
+            $result = eval {
+                _runner( [ File::Spec->catfile( $dir, 'no-such-worker' ) ] )
+                  ->run_with( sub { return 'served' } );
+            };
+        };
+        is( $result, 'served',
+            'spawn failure: the dashboard serves without the menu' );
+        like( $stderr, qr/menu/i,
+            'spawn failure: the loss is loud on stderr, never silent' );
+    }
+
+    # A service that yielded to a standing instance must not be
+    # left menu-less for its whole life when that instance ends:
+    # the loss would be permanent and silent for a dashboard
+    # still serving.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my $dir_a = tempdir( CLEANUP => 1 );
+        my $dir_b = tempdir( CLEANUP => 1 );
+        my ( $command_a, $entries_a ) = _worker_command( $dir_a, 'standing' );
+        my ( $command_b, $entries_b ) = _worker_command( $dir_b, 'standing' );
+        my $a = _runner($command_a);
+        my $pid_a = $a->start;
+        my $stood = $pid_a && _wait_entries( $entries_a, 1, 20 );
+        ok( $stood, 'yield premise: the first instance stands' );
+        my $took_over;
+        my $result = eval {
+            _runner($command_b)->run_with( sub {
+                $a->stop;
+                $took_over = _wait_entries( $entries_b, 1, 30 );
+                return 'served';
+            } );
+        };
+        ok( $took_over,
+            'yield: when the standing instance ends, a serving '
+              . 'dashboard that yielded stands the menu itself, '
+              . 'the loss is not permanent' );
+        is( $result, 'served', 'yield: the service result stands' );
+    }
+    # A service that ends the instant it starts: the watcher
+    # must already own its stop signal before it reports the
+    # start, or the stop TERM can kill the watcher outright
+    # and orphan the worker. Observed live in the hostile
+    # read: shutdown unconfirmed, worker standing, record
+    # and items file left.
+    {
+        my @bad;
+        for my $round ( 1 .. 8 ) {
+            my $dir = tempdir( CLEANUP => 1 );
+            my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+            local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+            my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+            my $result = eval {
+                _runner($command)->run_with( sub { return 'served' } );
+            };
+            my $error = $@;
+            my @pids = _entries($entries);
+            push @bad, $round
+              if !defined $result || $result ne 'served'
+              || !_all_gone(@pids) || !_record_clear($lock);
+            kill 'KILL', $_ for @pids;
+            diag "round $round: $error" if $error;
+        }
+        is( scalar(@bad), 0,
+            'quick ending: eight services ending at once all stop '
+              . 'their worker clean, the watcher owns its stop '
+              . 'signal before it reports the start' )
+          or diag 'bad rounds: ' . join( ', ', @bad );
+    }
+}
+
+# Reserved spelling itself taken, exact cap, and multibyte caps.
+{
+    my $config = { collectors => [
+        { name => 'D2', indicator => { macmenu => 1, icon => 'D' } },
+        { name => '__d2_dashboard_root__',
+          indicator => { macmenu => 1, icon => 'R' } },
+    ] };
+    my $items = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => $config,
+        indicators => [
+            { name => 'D2', icon => 'D', status => 'ok' },
+            { name => '__d2_dashboard_root__', icon => 'R', status => 'ok' },
+        ],
+        platform => 'macos',
+    );
+    my $wire = Developer::Dashboard::SystemMenu->wire_items($items);
+    my @names = ( $wire->[0]{name}, map { $_->{name} } @{ $wire->[0]{menu} } );
+    my %seen;
+    is( scalar( grep { $seen{$_}++ } @names ), 0,
+        'reserved taken: a collector named the reserved spelling '
+          . 'beside D2 still collides with nothing' )
+      or diag 'names: ' . join( ', ', @names );
+
+    my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $collectors = Developer::Dashboard::Collector->new(
+        files => $files, paths => $paths );
+    require Encode;
+    my $multi = Encode::encode( 'UTF-8',
+        'HEAD ' . ( "\x{4e2d}" x 1000 ) . "\n"
+          . ( "\x{6587}" x 100_000 ) . "\nTAIL\n" );
+    my $exact = 'e' x 65_536;
+    for my $case ( [ multi => $multi ], [ exact => $exact ] ) {
+        my ( $name, $text ) = @{$case};
+        $collectors->write_job( $name, {
+            name => $name, command => 'true', cwd => $home,
+            indicator => { macmenu => 1, icon => 'M' },
+        } );
+        $collectors->write_result( $name,
+            exit_code => 0, stdout => $text, stderr => '' );
+    }
+    my $items2 = Developer::Dashboard::SystemMenu->items_for_platform(
+        config => { collectors => [
+            { name => 'multi', indicator => { macmenu => 1, icon => 'M' } },
+            { name => 'exact', indicator => { macmenu => 1, icon => 'E' } },
+        ] },
+        indicators => [
+            { name => 'multi', icon => 'M', status => 'ok' },
+            { name => 'exact', icon => 'E', status => 'ok' },
+        ],
+        platform => 'macos',
+    );
+    my $wire2 = Developer::Dashboard::SystemMenu->wire_items($items2);
+    my %entry = map { $_->{name} => $_ } @{ $wire2->[0]{menu} };
+    my $valid = sub {
+        my ($v) = @_;
+        return eval { Encode::decode( 'UTF-8', $v, Encode::FB_CROAK() ); 1 }
+          ? 1 : 0;
+    };
+    ok( $valid->( $entry{multi}{detail} ),
+        'multibyte detail: the cap never splits a UTF-8 sequence, '
+          . 'so the payload decodes whole, not as mojibake' );
+    ok( $valid->( $entry{multi}{hint} ),
+        'multibyte hint: the cap never splits a UTF-8 sequence' );
+    like( $entry{multi}{detail}, qr/\Q@{[ length $multi ]}\E/,
+        'multibyte detail: the marker carries the true byte count' );
+    is( $entry{exact}{detail}, $exact,
+        'exact cap: a detail standing exactly at 64 KB is byte '
+          . 'exact, no marker' );
+}
+
 done_testing();
 
 __END__
