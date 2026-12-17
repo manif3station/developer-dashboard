@@ -477,13 +477,20 @@ _write_file( $value_file, '{"cpu":{"load":7}}' );
 # is the ambient route's provision, not the shell's - the
 # POSIX route on that host carries no cat for the shell to
 # resolve (build 932: exit 127), and a backslash path is
-# read by the shell as escapes, not as a path (exit 1).
+# read by the shell as escapes, not as a path (exit 1). The
+# read itself is the portable loop, not Bash's $(< file)
+# form: the resolver takes a PATH sh before bash, and a
+# resolved sh that is not Bash reads $(< file) as a command
+# with no name and prints nothing (PR 501's review round).
+# The loop prints the fixture's bytes unchanged under both
+# shells.
 my $rt_command;
 if ( $^O eq 'MSWin32' ) {
     my $shell_path = $value_file;
     $shell_path =~ s{\\}{/}g;
     $shell_path =~ s{\A([A-Za-z]):}{ '/' . lc $1 }e;
-    $rt_command = qq{printf '%s' "\$(< $shell_path)"};
+    $rt_command =
+      qq{while IFS= read -r line || [ -n "\$line" ]; do printf '%s' "\$line"; done < $shell_path};
 }
 else {
     $rt_command = "cat $value_file";
