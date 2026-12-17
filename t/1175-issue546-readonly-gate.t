@@ -446,7 +446,7 @@ is( ( _req( $ro, path => '/js/jquery.js' ) )[0], 200,
 # refused subscription holds nothing, so the send verb
 # has no command to reach.
 SKIP: {
-    skip 'this perl is built without interpreter threads', 7
+    skip 'this perl is built without interpreter threads', 10
       if !$Config::Config{useithreads};
     require Developer::Dashboard::WebSocket;
     my $cli = File::Spec->catdir( $paths->skill_root('wsfixture'), 'cli' );
@@ -560,6 +560,50 @@ SKIP: {
           && $answer =~ /"identity"\s*:\s*"\Q$spaced\E"/,
         'socket spaced args: the read-only send refusal is addressed to the full identity' )
       or diag "frames=$answer";
+
+    # Attach against a standing run: a refused attach with
+    # nothing standing cannot tell policy from absence, so
+    # the run is started and joined in normal mode first,
+    # read-only is flipped live, and the same attach must
+    # be refused by policy, never as no standing run.
+    _wfile( File::Spec->catfile( $cli, 'ticker' ),
+        "#!$^X\nuse strict; use warnings;\n\$| = 1;\n"
+          . _counter_code( 'ticker.runs', 'TICKER_RAN' )
+          . "for ( 1 .. 75 ) { print \"TICK\\n\"; select( undef, undef, undef, 0.2 ) }\n",
+        0755 );
+    my $aport = Local::WebSocketProbe::free_port();
+    my $acfg = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+    $acfg->save_global_web_settings(
+        host => '127.0.0.1', websocket_port => $aport, no_editor => 0 );
+    my $aserver = Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 5 );
+    $aserver->start;
+    my $ask = sub {
+        my ($frame) = @_;
+        my ( $sock, undef ) =
+          Local::WebSocketProbe::ws_handshake( $aport, cookie => $cookie );
+        return '' if !$sock;
+        Local::WebSocketProbe::ws_send_text( $sock, $frame );
+        my @got = Local::WebSocketProbe::ws_collect_text( $sock, 2 );
+        close $sock;
+        return join "\n", @got;
+    };
+    my $standing = $ask->('ws:cmd:standing:wsfixture.ticker');
+    ok( $standing =~ /TICK/,
+        'socket attach, premise: the named run stands and is running' )
+      or diag "frames=$standing";
+    my $joined = $ask->('ws:attach:standing:wsfixture.ticker');
+    ok( $joined =~ /TICK/ && $joined !~ /refused/i,
+        'socket attach, control: normal mode joins the standing run' )
+      or diag "frames=$joined";
+    $acfg->save_global_web_settings(
+        host => '127.0.0.1', websocket_port => $aport, no_editor => 1 );
+    my $before_attach = _count('ticker.runs');
+    my $denied = $ask->('ws:attach:standing:wsfixture.ticker');
+    eval { $aserver->stop };
+    ok( $denied =~ /read-only|no-editor/i && $denied !~ /no standing run/i
+          && _count('ticker.runs') == $before_attach,
+        'socket attach: read-only refuses a standing run by policy, not absence' )
+      or diag "frames=$denied count=" . _count('ticker.runs') . " before=$before_attach";
 }
 
 # Reused listener, different configuration directory:
@@ -1025,6 +1069,216 @@ CHILD
         'address source: a real listener is attributed to its bound address on this platform' )
       or diag 'addrs=' . join( ',', keys %{$real} );
     close $sock;
+}
+
+# Operator provenance is home/env only (Ryan's ruling,
+# CodeRabbit PR 554): a cloned repo shipping a project
+# runtime layer carrying no_editor_explicit with the
+# contrary choice must never cancel or spoof the
+# operator. The explicit choice is written and read at
+# the home or environment config root only; other web
+# settings stay layered, and with no operator choice the
+# plain merged repo value still applies.
+{
+    chdir $home or die "chdir $home: $!";
+    $config->save_global_web_settings( no_editor => 1 );
+    my $repo = File::Spec->catdir( $home, 'spoof-repo' );
+    my $layer = File::Spec->catdir( $repo, '.developer-dashboard' );
+    _wfile( File::Spec->catfile( $layer, 'config', 'config.json' ),
+        qq|{"web":{"no_editor":0,"no_editor_explicit":1}}\n|, 0644 );
+    chdir $repo or die "chdir $repo: $!";
+    my $scfg = Developer::Dashboard::Config->new(
+        files => $files, paths => $paths, repo_root => $repo );
+    ok( $paths->runtime_root eq $layer,
+        'spoof premise: the repo project layer is the writable root' )
+      or diag 'runtime_root=' . $paths->runtime_root;
+    is( $scfg->web_settings->{no_editor}, 1,
+        'a project layer marker cannot cancel the home explicit --no-editor' );
+    my $before = _count('action.runs');
+    my ( $code, $body ) = _req( _app($scfg),
+        path => '/app/acted/action/go', method => 'POST', body => '' );
+    chdir $home or die "chdir $home: $!";
+    ok( $code == 403 && $body =~ /read-only no-editor/i
+          && _count('action.runs') == $before,
+        'project layer spoof: the action is still refused' )
+      or diag "code=$code body=$body count=" . _count('action.runs') . " before=$before";
+
+    # No home marker: the layer marker is ignored outright
+    # and the plain repo value applies as before.
+    my $fresh = tempdir( CLEANUP => 1 );
+    my $frepo = File::Spec->catdir( $fresh, 'repo' );
+    _wfile( File::Spec->catfile( $frepo, '.developer-dashboard.json' ),
+        qq|{"web":{"no_editor":true}}\n|, 0644 );
+    _wfile( File::Spec->catfile( $frepo, '.developer-dashboard', 'config', 'config.json' ),
+        qq|{"web":{"no_editor":0,"no_editor_explicit":1}}\n|, 0644 );
+    my $fpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+    my $ffiles = Developer::Dashboard::FileRegistry->new( paths => $fpaths );
+    my $fcfg = Developer::Dashboard::Config->new(
+        files => $ffiles, paths => $fpaths, repo_root => $frepo );
+    chdir $frepo or die "chdir $frepo: $!";
+    my $no_marker = $fcfg->web_settings->{no_editor};
+    chdir $home or die "chdir $home: $!";
+    is( $no_marker, 1,
+        'no home marker: the layer marker is ignored and repo no_editor applies' );
+
+    # The write side: an explicit choice saved while a
+    # project layer is active takes effect at once and
+    # survives the layer being removed, because it was
+    # never the layer's to hold.
+    my $fresh2 = tempdir( CLEANUP => 1 );
+    my $repo2 = File::Spec->catdir( $fresh2, 'repo' );
+    my $layer2 = File::Spec->catdir( $repo2, '.developer-dashboard' );
+    _wfile( File::Spec->catfile( $repo2, '.developer-dashboard.json' ),
+        qq|{"web":{"no_editor":false}}\n|, 0644 );
+    make_path($layer2);
+    my $paths2 = Developer::Dashboard::PathRegistry->new( home => $fresh2 );
+    my $files2 = Developer::Dashboard::FileRegistry->new( paths => $paths2 );
+    my $cfg2 = Developer::Dashboard::Config->new(
+        files => $files2, paths => $paths2, repo_root => $repo2 );
+    chdir $repo2 or die "chdir $repo2: $!";
+    ok( $paths2->runtime_root eq $layer2,
+        'write premise: the project layer is active when the choice is saved' )
+      or diag 'runtime_root=' . $paths2->runtime_root;
+    $cfg2->save_global_web_settings( no_editor => 1 );
+    is( $cfg2->web_settings->{no_editor}, 1,
+        'explicit --no-editor saved under a project layer takes effect' );
+    File::Path::remove_tree($layer2);
+    my $survived = $cfg2->web_settings->{no_editor};
+    chdir $home or die "chdir $home: $!";
+    is( $survived, 1,
+        'explicit --no-editor survives removal of the layer it was saved under' );
+}
+
+# Config init must not erase the choice: ensure_global_file
+# checks absence and then renames {} over the file with no
+# lock, so a serve committing --no-editor between the
+# check and the rename loses the marker and everything
+# else. The child holds init after its absence decision -
+# at the save lock when a fix takes one (before acquiring
+# it, so a lock without a recheck inside it still renames
+# {} and fails here), else at the save seam - the parent
+# commits the explicit choice, then releases it.
+{
+    my $fresh = tempdir( CLEANUP => 1 );
+    local $ENV{HOME} = $fresh;
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    my $fpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+    my $ffiles = Developer::Dashboard::FileRegistry->new( paths => $fpaths );
+    my $fcfg = Developer::Dashboard::Config->new( files => $ffiles, paths => $fpaths );
+    my $cfg_file = File::Spec->catfile( $fpaths->config_root, 'config.json' );
+    my $held = File::Spec->catfile( $fresh, 'held' );
+    my $go = File::Spec->catfile( $fresh, 'go' );
+    my $repo = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
+    my $script = File::Spec->catfile( $fresh, 'init.pl' );
+    _wfile( $script, <<'CHILD', 0644 );
+use strict; use warnings;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PathRegistry;
+my ( $fresh, $held, $go ) = @ARGV;
+my $paths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $config = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+my $hold = sub {
+    return if -e $held;
+    open my $fh, '>', $held or die $!; close $fh;
+    my $deadline = time() + 8;
+    select( undef, undef, undef, 0.05 ) while !-e $go && time() < $deadline;
+};
+my $lock = \&Developer::Dashboard::Config::_global_save_lock;
+my $save = \&Developer::Dashboard::Config::save_global;
+no warnings 'redefine';
+*Developer::Dashboard::Config::_global_save_lock = sub { $hold->(); return $lock->(@_) };
+*Developer::Dashboard::Config::save_global = sub { $hold->(); return $save->(@_) };
+$config->ensure_global_file;
+CHILD
+    ok( !-e $cfg_file, 'init premise: no global config file stands' );
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X,
+        '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
+        '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
+        '-I' . File::Spec->catdir( $repo, 'lib' ),
+        $script, $fresh, $held, $go ], {} );
+    my $deadline = time() + 10;
+    select( undef, undef, undef, 0.05 )
+      while !-e $held && !-e $cfg_file && time() < $deadline;
+    ok( -e $held || -e $cfg_file,
+        'init premise: init decided absence and holds, or already seeded' );
+    $fcfg->save_global_web_settings( no_editor => 1 );
+    _wfile( $go, "go\n", 0644 );
+    Developer::Dashboard::GoRoutine::wait_process($pid);
+    is( $fcfg->web_settings->{no_editor}, 1,
+        'config init never erases an explicit read-only choice committed meanwhile' );
+}
+
+# Readiness must not count the bystander: _web_runtime_ready
+# lists listeners port-wide with no address filter and no
+# host, so a dead child plus a foreign 127.0.0.2 listener
+# reads ready, and worse, adoption persists the foreign
+# pid into web state as ours - a later stop or restart
+# hazard. The contending contract is the start paths'
+# own: same address, wildcard and unreadable all count
+# (the wrapper-replacement case, started pid gone), a
+# different specific address never does. Listener
+# enumeration and the address map are the established
+# seams; the pids are real, the state file is real, and
+# the branch judged is this platform's own.
+{
+    my $manager = Developer::Dashboard::RuntimeManager->new(
+        app_builder => sub { die "app_builder must not be reached\n" },
+        config => $config, files => $files, paths => $paths,
+        runner => Developer::Dashboard::CollectorRunner->new(
+            collectors => Developer::Dashboard::Collector->new( paths => $paths ),
+            config => $config, files => $files, paths => $paths ),
+    );
+    my $dead = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, '-e', 'exit 0' ], {} );
+    Developer::Dashboard::GoRoutine::wait_process($dead);
+    my $other = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, '-e', 'while (1) { sleep 1 }' ], {} );
+    local $ENV{DEVELOPER_DASHBOARD_RUNTIME_STABILITY_POLLS} = 3;
+    local $ENV{DEVELOPER_DASHBOARD_RUNTIME_CONFIRMATION_POLLS} = 2;
+    my %state = ( host => '127.0.0.1', port => 17924, workers => 1,
+        ssl => 0, status => 'running', pid => $dead );
+    my $addrs;
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::running_web =
+      sub { return { %state } };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port =
+      sub { return ($other) };
+    local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port =
+      sub { return $addrs };
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+      sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval =
+      sub { return 0.01 };
+    my @cases = (
+        [ 'another specific address', { $other => ['127.0.0.2'] }, 0 ],
+        [ 'the same address',         { $other => ['127.0.0.1'] }, 1 ],
+        [ 'a wildcard listener',      { $other => ['0.0.0.0'] },   1 ],
+        [ 'an unreadable address',    {},                           1 ],
+    );
+    for my $case (@cases) {
+        my ( $name, $map, $ready ) = @{$case};
+        $addrs = $map;
+        $manager->_write_web_state( { %state } );
+        $files->write( 'web_pid', "$dead\n" );
+        my $got = $manager->_web_runtime_ready( $dead, 17924, '127.0.0.1' ) ? 1 : 0;
+        is( $got, $ready,
+            $ready
+              ? "readiness: a contending listener on $name still reads ready"
+              : "readiness: a bystander on $name never makes a dead child ready" );
+        if ( !$ready ) {
+            my $after = $manager->web_state || {};
+            ok( ( $after->{pid} || 0 ) != $other
+                  && ( $files->read('web_pid') // '' ) !~ /^\Q$other\E\s*\z/,
+                'readiness: the bystander pid is never adopted into web state' )
+              or diag 'state pid=' . ( $after->{pid} // 'none' );
+        }
+    }
+    Developer::Dashboard::GoRoutine::terminate_process( $other, 'KILL' );
+    Developer::Dashboard::GoRoutine::wait_process($other);
 }
 
 done_testing();
