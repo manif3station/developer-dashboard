@@ -772,6 +772,22 @@ SKIP: {
     }
 }
 
+# Case-only scopes: where the filesystem keeps A and a as
+# distinct directories, differing stat identities decide,
+# never a case-folded string. On a case-insensitive
+# directory they are one directory and the cell skips.
+SKIP: {
+    my $base = tempdir( CLEANUP => 1 );
+    my $upper = File::Spec->catdir( $base, 'ScopeA' );
+    my $lower = File::Spec->catdir( $base, 'scopea' );
+    make_path($upper); make_path($lower);
+    my @a = stat $upper; my @b = stat $lower;
+    skip 'this directory is case-insensitive', 1
+      if !@a || !@b || ( $a[0] == $b[0] && $a[1] == $b[1] );
+    ok( !Developer::Dashboard::RuntimeManager::_same_config_root( $upper, $lower ),
+        'case-only distinct config directories are different scopes' );
+}
+
 done_testing();
 
 __END__
