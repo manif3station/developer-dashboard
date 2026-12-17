@@ -445,6 +445,7 @@ my @guide_meta = (
     [ 'WebSocket',   'Integrations',  'Live Streams over WebSocket',   '' ],
     [ 'Embedding',   'Integrations',  'Embedding in Perl Code',        '' ],
     [ 'FAQ',         'Help',          'Frequently Asked Questions',    'the common questions' ],
+    [ 'Errors',      'Help',          'Errors, Warnings and Exit Codes', 'every message verbatim, and the exit codes' ],
 );
 
 my $guide_dir = "$tree/lib/Developer/Dashboard/Guide";
@@ -1082,10 +1083,11 @@ $header = rewrite_repo_paths( rewrite_links($header) );
 $header =~ s/\s+\z//;
 
 my $help_note = <<'NOTE';
-There is no standalone troubleshooting document in the repository. What
-exists: the frequently asked questions above, `d2 doctor` for auditing
-and repairing the runtime, described in [Runtime Lifecycle](Runtime)
-and [First Run](First-Run), and each guide's own error presentations.
+When something is wrong: [Errors, Warnings and Exit Codes](Errors) carries
+every message verbatim with the exit codes, the frequently asked questions
+above cover the common cases, and `d2 doctor` audits and repairs the
+runtime, described in [Runtime Lifecycle](Runtime) and
+[First Run](First-Run).
 NOTE
 
 add_page(
