@@ -480,7 +480,9 @@ Load the module after the Dashboard XS bundle is built. Call C<menu> to obtain
 the process-local menu object, then call C<run> with an array reference of menu
 item definitions. Each item is a hash reference with required C<name> and
 C<icon> scalar values and optional C<click>, C<click_stay>, or nested C<menu>
-items. A nested C<menu> may be an array reference or a hash reference with
+items, and optional C<hint> and C<detail> text on a leaf entry: the
+hint shows as the entry's tooltip and Option-clicking the entry
+opens the detail, running nothing. A nested C<menu> may be an array reference or a hash reference with
 C<items> and an optional default C<click_stay> value. Names must be unique in
 the complete menu tree. A menu entry cannot define both C<menu> and C<click>.
 

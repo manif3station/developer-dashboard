@@ -93,7 +93,7 @@ full account, with the commands, options and limits.
 | Live completion | Commands, actions, flags, dotted skill commands, collectors, aliases, from the live runtime | [Prompt](Prompt) |
 | tmux status block | Workspace sessions put indicators on the first of two bottom rows, session-local options only, 15 second refresh | [Features](Features) |
 | macOS menu bar item | One D2 item, face and bucket counts, opted in per collector with `macmenu` | [Collectors](Collectors) |
-| Menu interaction | Click runs the collector once, hover shows the hint, the hint opens the full detail window, membership live | [Collectors](Collectors) |
+| Menu interaction | Click runs the collector once, the hint is the entry's tooltip, Option-click opens the full detail window and runs nothing, membership live | [Collectors](Collectors) |
 
 ## Command line and navigation
 

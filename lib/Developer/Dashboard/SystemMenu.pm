@@ -1866,7 +1866,11 @@ into the native helper's wire form: a summary item becomes the root D2 item
 carrying the face and non-zero bucket title above, with one live entry per
 listed collector whose text is the status glyph, the icon and the real
 label in full - the extended prompt's composition, not the default compact
-C<d2 ps1> line's - beside that entry's click, hint and detail.
+C<d2 ps1> line's - beside that entry's click, hint and detail. On the
+live menu the click runs that collector once, the hint rides the
+entry as its tooltip, and Option-clicking opens the full detail
+window while running nothing; no submenu stands on a collector
+entry, because a submenu would swallow the click.
 
 The unsupported C<windows> and C<ubuntu> selectors still stand in the code,
 and their shape is this: the method returns an ordered array reference

@@ -415,12 +415,6 @@ after a click-run they take the fresh capture at once, as
 the entry does, and whenever a newer result is captured
 while the menu stands they refresh to it.
 
-=begin html
-
-<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/mac-system-menu-hint.png" alt="The Builds entry highlighted in the open D2 menu, its hint showing in full beside it: the ok state, the capture time, and the last captured summary line for the builds collector." /></p>
-
-=end html
-
 A click-run that fails shows the failure on the entry in the
 same way a scheduled failure is shown, and the hint and the
 detail window carry the error summary; a failed run never

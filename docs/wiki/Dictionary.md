@@ -553,8 +553,9 @@ the subsystem logic, which lives in modules and private helpers. See
 The supported system menu is macOS only: one D2 menu bar item, never one
 per collector, its title a face and the non-empty buckets - good, done,
 collecting, not started. Clicking lists the opted-in collectors in
-configuration order; clicking an entry runs that collector once, hovering
-shows the hint, and the hint item opens the full last captured detail. If
+configuration order; clicking an entry runs that collector once, resting
+the pointer shows the hint as a tooltip, and Option-clicking opens the
+full last captured detail while running nothing. If
 no collector opts in, there is no item at all. See [Collectors](Collectors)
 and [Features](Features).
 
