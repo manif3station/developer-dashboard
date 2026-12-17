@@ -92,6 +92,21 @@ sub _spawn_backend {
     return $pid;
 }
 
+# A master that takes TERM with a worker that never does:
+# the combination the escalation names itself - the reaped
+# master must not end the grace while the worker stands.
+my $mixed_program = q{
+    my ($pids_file) = @ARGV;
+    my $worker = fork();
+    die "fork: $!" if !defined $worker;
+    if ( !$worker ) { $SIG{TERM} = 'IGNORE'; sleep 1 while 1; }
+    open my $fh, '>', $pids_file or die $!;
+    print {$fh} "backend=$$ worker=$worker backend_pgid=" . getpgrp(0)
+      . " worker_pgid=" . getpgrp($worker) . "\n";
+    close $fh;
+    sleep 1 while 1;
+};
+
 # Helper modes: this file re-invoked as a stopper or a
 # frontend, so the teardown under judgement runs in its own
 # process and the suite only ever waits with a deadline.
@@ -100,6 +115,18 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
     if ( $mode eq 'stop-group' || $mode eq 'stop-shared' ) {
         my $grouped = $mode eq 'stop-group';
         my $pid = _spawn_backend( $dir, $grouped, $grouped );
+        _spew( "$dir/stopper-pid", "stopper=$$ stopper_pgid=" . getpgrp(0) . "\n" );
+        my $t0 = Time::HiRes::time();
+        Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
+        _spew( "$dir/result",
+            sprintf "returned elapsed=%.2f stopper=%d\n", Time::HiRes::time() - $t0, $$ );
+    }
+    elsif ( $mode eq 'stop-mixed' ) {
+        my $pid = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, '-e', $mixed_program, "$dir/backend-pids" ],
+            { process_group => 1 },
+        );
+        die "mixed backend never ready" if !_wait_file( "$dir/backend-pids", 15 );
         _spew( "$dir/stopper-pid", "stopper=$$ stopper_pgid=" . getpgrp(0) . "\n" );
         my $t0 = Time::HiRes::time();
         Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
@@ -265,6 +292,23 @@ sub _run_helper {
       or diag('no result inside 25 s; hung, or the caller was taken with its group');
     ok( _wait_dead( $backend, 5 ), 'shared: the resistant backend is down' );
     _cleanup( $backend, $stopper );
+}
+
+# The mixed group: the master takes TERM, the worker never
+# does. The reaped master must not end the teardown while
+# the worker stands in the verified group.
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my $stopper = _run_helper( 'stop-mixed', $dir );
+    ok( _wait_file( "$dir/backend-pids", 20 ), 'mixed premise: master and worker stand' );
+    my ( $backend, $worker ) = _pids($dir);
+    ok( $backend && $worker && _alive($backend) && _alive($worker),
+        'mixed premise: both pids are live and recorded' );
+    ok( _wait_file( "$dir/result", 25 ), 'mixed: the teardown returns' );
+    ok( _wait_dead( $backend, 5 ), 'mixed: the master that took TERM is down' );
+    ok( _wait_dead( $worker, 5 ),
+        'mixed: the resistant worker is down too, the reap did not end it early' );
+    _cleanup( $backend, $worker, $stopper );
 }
 
 # A dead and reaped pid is a no-op, never a signal at
