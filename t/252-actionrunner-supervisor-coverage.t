@@ -69,6 +69,27 @@ sub _stop_detail {
     return ( [ map { $_->[2] } grep { $_->[0] eq 'terminate' } @{$calls} ], [@posix_signals] );
 }
 
+# _invented_pid()
+# Picks a pid that verifiably stands for no process at runtime. The stubs
+# below hand the supervisor an invented child pid, and since issue 520 the
+# POSIX teardown reads getpgrp on that pid for real and signals the group
+# where the child leads it: a fixed invented pid that happened to stand as
+# a real group leader on the box would see its whole group TERMed and
+# KILLed by a stubbed case. The search starts far above ordinary pid
+# ranges and accepts only a pid the platform reads as dead, getpgrp -1 on
+# POSIX, which answers regardless of ownership, existence on Windows,
+# where the tree kill is stubbed in every block anyway.
+# Input: none.
+# Output: a dead pid integer.
+my $_invented_next = 1_000_003;
+sub _invented_pid {
+    while (1) {
+        my $pid = $_invented_next;
+        $_invented_next += 7;
+        return $pid if $^O eq 'MSWin32' ? !kill( 0, $pid ) : getpgrp($pid) == -1;
+    }
+}
+
 for my $payload (
     '[]',
     json_encode({}),
@@ -85,7 +106,8 @@ for my $payload (
     no warnings 'redefine';
     my @calls;
     my $polls = 0;
-    local *Developer::Dashboard::GoRoutine::spawn = sub { return 4204 };
+    my $pid = _invented_pid();
+    local *Developer::Dashboard::GoRoutine::spawn = sub { return $pid };
     local *Developer::Dashboard::GoRoutine::process_exited = sub {
         ++$polls;
         select undef, undef, undef, 1.1 if $polls == 1;
@@ -97,16 +119,17 @@ for my $payload (
     is( $run->(1), 124, 'supervisor reports timeout when the child ignores TERM' );
     is_deeply( [ map { $_->[0] } @calls ], _stop_calls( 'terminate', 'terminate', 'wait' ),
         'timeout escalates from TERM to KILL before reaping a child that remains alive' );
-    is_deeply( _stop_detail( \@calls, 4204, 'TERM', 'KILL' ),
+    is_deeply( _stop_detail( \@calls, $pid, 'TERM', 'KILL' ),
         'a child that remains alive after TERM receives KILL' );
 }
 
 {
     no warnings 'redefine';
     my @calls;
+    my $pid = _invented_pid();
     local *Developer::Dashboard::GoRoutine::spawn = sub {
         push @calls, [ spawn => $_[0], $_[1] ];
-        return 4201;
+        return $pid;
     };
     local *Developer::Dashboard::GoRoutine::process_exited = sub { return 1 };
     local *Developer::Dashboard::GoRoutine::wait_process = sub { push @calls, [ wait => $_[0] ]; return 7 };
@@ -118,7 +141,8 @@ for my $payload (
 {
     no warnings 'redefine';
     my $polls = 0;
-    local *Developer::Dashboard::GoRoutine::spawn = sub { return 4206 };
+    my $pid = _invented_pid();
+    local *Developer::Dashboard::GoRoutine::spawn = sub { return $pid };
     local *Developer::Dashboard::GoRoutine::process_exited = sub { return ++$polls > 1 };
     local *Developer::Dashboard::GoRoutine::wait_process = sub { return 11 };
     is( $run->(5000), 11, 'supervisor waits for a child that exits before its deadline' );
@@ -129,7 +153,8 @@ for my $payload (
     no warnings 'redefine';
     my @calls;
     my $polls = 0;
-    local *Developer::Dashboard::GoRoutine::spawn = sub { return 4202 };
+    my $pid = _invented_pid();
+    local *Developer::Dashboard::GoRoutine::spawn = sub { return $pid };
     local *Developer::Dashboard::GoRoutine::process_exited = sub {
         ++$polls;
         select undef, undef, undef, 1.1 if $polls == 1;
@@ -141,7 +166,7 @@ for my $payload (
     is( $run->(1), 124, 'supervisor returns timeout status after its deadline' );
     is_deeply( [ map { $_->[0] } @calls ], _stop_calls( 'terminate', 'wait' ),
         'timeout sends TERM and reaps a child that exits during the grace period' );
-    is_deeply( _stop_detail( \@calls, 4202, 'TERM' ),
+    is_deeply( _stop_detail( \@calls, $pid, 'TERM' ),
         'the timeout path does not send KILL after the child exits during grace' );
 }
 
@@ -149,7 +174,8 @@ for my $payload (
     no warnings 'redefine';
     my @calls;
     my $first_poll = 1;
-    local *Developer::Dashboard::GoRoutine::spawn = sub { return 4203 };
+    my $pid = _invented_pid();
+    local *Developer::Dashboard::GoRoutine::spawn = sub { return $pid };
     local *Developer::Dashboard::GoRoutine::process_exited = sub {
         if ($first_poll) {
             $first_poll = 0;
@@ -170,7 +196,8 @@ for my $payload (
     no warnings 'redefine';
     my @calls;
     my $first_poll = 1;
-    local *Developer::Dashboard::GoRoutine::spawn = sub { return 4208 };
+    my $pid = _invented_pid();
+    local *Developer::Dashboard::GoRoutine::spawn = sub { return $pid };
     local *Developer::Dashboard::GoRoutine::process_exited = sub {
         if ($first_poll) {
             $first_poll = 0;
@@ -184,7 +211,7 @@ for my $payload (
     is( $run->(0), 0, 'supervisor stops on TERM when the command child ignores termination' );
     is_deeply( [ map { $_->[0] } @calls ], _stop_calls( 'terminate', 'terminate', 'wait' ),
         'signal handling escalates to KILL before reaping a child that remains alive' );
-    is_deeply( _stop_detail( \@calls, 4208, 'TERM', 'KILL' ),
+    is_deeply( _stop_detail( \@calls, $pid, 'TERM', 'KILL' ),
         'signal shutdown sends KILL only after the TERM grace period expires' );
 }
 
@@ -192,7 +219,8 @@ for my $payload (
     no warnings 'redefine';
     my @calls;
     my $first_poll = 1;
-    local *Developer::Dashboard::GoRoutine::spawn = sub { return 4205 };
+    my $pid = _invented_pid();
+    local *Developer::Dashboard::GoRoutine::spawn = sub { return $pid };
     local *Developer::Dashboard::GoRoutine::process_exited = sub {
         if ($first_poll) {
             $first_poll = 0;
@@ -212,7 +240,7 @@ for my $payload (
 {
     no warnings 'redefine';
     local *Developer::Dashboard::GoRoutine::process_exited = sub { return 1 };
-    ok( Developer::Dashboard::ActionRunner::_wait_background_child_exit( 4207, 0 ),
+    ok( Developer::Dashboard::ActionRunner::_wait_background_child_exit( _invented_pid(), 0 ),
         'bounded child wait reports an exit detected at its final poll' );
 }
 
