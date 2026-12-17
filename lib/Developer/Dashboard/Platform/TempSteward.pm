@@ -413,6 +413,46 @@ __END__
 
 Developer::Dashboard::Platform::TempSteward - the product-side steward for the platform layer's temporary directories
 
+=head1 SYNOPSIS
+
+  use Developer::Dashboard::Platform::TempSteward ();
+
+  my $dir = tempdir( CLEANUP => 1 );
+  Developer::Dashboard::Platform::TempSteward::register($dir);
+
+=head1 DESCRIPTION
+
+Plain functions, nothing exported. C<register> is the call a product process
+makes: it records one temporary directory in the shared registry with the calling
+process's pid, its start time and its suite scope, sweeps its own suite's
+dead-owner entries still standing, and starts that process's one steward. A
+directory that is not there is ignored, and a spawn failure never breaks the
+caller's own work. Normal-exit cleanup is unchanged - the ordinary temporary
+directory removal still happens first, and the steward's later release of the
+same path is a no-op - so registration changes nothing on the normal path and
+everything on the abnormal one.
+
+=head1 FUNCTIONS
+
+=head2 registry_root
+
+Takes no argument and returns the shared registry directory under the system
+temporary directory, the same one the harness steward established and in the same
+entry format, so either steward's sweep reads the other's entries correctly.
+Nothing is created.
+
+=head2 steward_main
+
+The steward process body, run in the child C<register> spawns and not called by
+product code. It reads its owner's pid and start time from the environment,
+validating both where they are read: a non-digit pid is treated as absent and the
+steward exits without acting, and a non-digit start time falls back to existence
+alone, so a malformed value can never manufacture a death for a live owner. It
+then polls until the owner is gone, releases that owner's registered directories,
+and returns. A directory still held when its owner dies is left standing, being
+the suite's living work rather than the dead owner's leftover; that suite's next
+registration sweep is its reaper.
+
 =head1 PURPOSE
 
 Registers the platform layer's own temporary directories with

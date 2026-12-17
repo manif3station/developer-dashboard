@@ -5558,6 +5558,122 @@ Supports: JS, CSS, JSON, XML, HTML, SVG, PNG, JPEG, GIF, WebP, ICO, and others.
 
 =for comment FULL-POD-DOC START
 
+=head2 The route methods
+
+C<handle> is the door, and the methods below are the rooms. A route adapter
+that owns its own routing calls them directly, which is why they are public, and
+why the two a login cannot protect carry their own cross-site check. Each takes
+named arguments drawn from the normalised request - C<path>, C<query>,
+C<method>, C<headers>, C<body> and C<remote_addr>, plus the route's own captured
+values where it has them - and each returns one response array reference of
+status code, content type, body and an optional headers hash reference. None of
+them writes to a socket.
+
+=head2 authorize_request, dispatch_request
+
+C<authorize_request> authenticates one browser request and seeds the per-request
+context. The cross-site rejection sits before tier classification, so one
+mechanism covers the loopback-admin shortcut, helper sessions and the machine
+API tier alike, including for an adapter that calls this method directly. It
+returns undef when the request is authorised, and otherwise the response to send
+instead: the cross-site refusal, the API refusal, the helper-access-disabled
+answer, or the login challenge. C<dispatch_request> routes one already
+authorised request to the method below that owns its path, custom skill routes
+last, and answers a plain 404 when nothing owns it. A saved-page id that fails
+containment is refused before any C</app> route runs.
+
+=head2 login_response, logout_response, authorized_login_redirect_response
+
+C<login_response> executes the helper login submission. The adapter calls it
+without authorisation, since a login cannot require a session, so the cross-site
+rejection runs here directly: a foreign page must not be able to log a victim
+into an attacker-chosen helper account. C<logout_response> expires any active
+helper session and carries the same guard for the same reason, its route being
+reachable by a plain GET. C<authorized_login_redirect_response> answers a request
+that reaches C</login> already authorised, with nothing left to log in to, by
+redirecting it to the dashboard home route rather than dead-ending the
+loopback-admin tier on a 404. Its arguments are unused; the target is fixed.
+
+=head2 root_response, apps_redirect_response, status_response
+
+C<root_response> is the C</> route: a saved index redirect, the blank editor, a
+transient instruction, or a page saved from the root, with the editor-disabled
+and transient-token refusals applied where they belong.
+C<apps_redirect_response> is the C</apps> compatibility redirect to
+C</app/index>. C<status_response> is C</system/status>, the collector and page
+status payload as JSON, reusing the cached body when the payload is unchanged.
+
+=head2 legacy_ajax_response, legacy_ajax_file_response, skill_ajax_file_response, prefixed_ajax_file_response
+
+The ajax routes, all of them behind the same allowance check, which refuses a
+request the transient rules do not permit rather than running it.
+C<legacy_ajax_response> is C</ajax> itself, driven by the query and body
+parameters. C<legacy_ajax_file_response> takes an C<ajax_file> name and runs that
+saved ajax file. C<skill_ajax_file_response> takes a C<skill_name> and an
+C<ajax_file> and runs the layered skill-local file with the child environment
+those layers provide, answering 400 for an empty skill name.
+C<prefixed_ajax_file_response> takes an C<ajax_path> and decides between them,
+preferring the longest matching skill prefix and falling back to the nested
+saved file when no skill-local handler exists. Running a handler runs a child
+process; that is the side effect these four exist for.
+
+=head2 jquery_js_response, websocket_js_response, marked_js_response, tiff_js_response, favicon_response, loading_image_response
+
+The assets the dashboard serves itself. C<jquery_js_response> and
+C<websocket_js_response> read the bundled jQuery and the D2WS browser WebSocket
+bridge from the distribution and die if the file cannot be read, since a missing
+bundled asset is a broken install and not a 404. C<marked_js_response> and
+C<tiff_js_response> are shims, not the libraries: each defines the global a saved
+page may reach for, C<marked> with a C<parse> that returns its input unchanged and
+C<Tiff> as an empty constructor, so an older page does not fail on a missing
+script. Neither renders Markdown or decodes an image. C<favicon_response>
+prefers a layered F<others/favicon.ico> override over the bundled icon.
+C<loading_image_response> answers C</loading.webp> with a 200, an image content
+type and an empty body.
+
+=head2 static_file_response, prefixed_static_file_response, skill_static_file_response
+
+C<static_file_response> takes an asset C<type> and C<file> and serves that asset
+from the dashboard public tree, the two bundled scripts routed to their own
+methods above. C<prefixed_static_file_response> takes the type and the requested
+path and prefers the longest matching skill prefix, falling back to the nested
+public asset. C<skill_static_file_response> takes a C<skill_name>, a C<type> and
+a C<file> and serves the layered skill public asset, 400 for an empty skill name.
+Every one of them passes the resolved path through the containment check before
+opening it, so a symlink or a parent component cannot walk out of the public
+tree.
+
+=head2 skill_route_response, transient_action_response
+
+C<skill_route_response> takes a C<skill_name> and a C<route> and executes a route
+an installed skill provides under its own namespace, answering 400 when either
+is empty. C<transient_action_response> is the POST C</action> route for encoded
+and token-backed actions; a token-backed action is refused outright when
+transient URL tokens are not allowed, rather than being decoded first.
+
+=head2 page_source_response, page_edit_response, page_edit_post_response, page_action_response
+
+The saved-page routes, each taking the page C<id>. The first three answer the
+editor-disabled response when the editor is off. C<page_source_response> returns
+the page's raw instruction as plain text, or 404. C<page_edit_response> returns
+the editor page, or the missing-page answer. C<page_edit_post_response> takes a
+submitted instruction when one was sent, validates and saves it and renders the
+result, and otherwise falls back to the editor itself - the one route here that
+writes a saved page. C<page_action_response> also takes an C<action_id>, loads
+the page with its runtime state, prepares it, and runs that named action with
+the query and body parameters merged.
+
+=head2 ajax_singleton_stop_response
+
+Terminates one saved-ajax singleton worker, named by the C<singleton> request
+parameter, on explicit browser page-lifecycle cleanup, and answers 204 with no
+body whether or not a worker was standing. The trust choice is deliberate: any
+caller who passes the normal auth gate, helper, admin or API tier alike, may stop
+any singleton by name, including one a different user started. Singleton names
+are page-defined identifiers, not per-user secrets, and within this tool's
+local-first, small-trusted-circle model that cross-user interference between
+authenticated helpers is accepted rather than tracked.
+
 =head1 PURPOSE
 
 This module is the main route backend for the browser application. It handles login and logout, saved and transient page render/source/edit routes, status endpoints, saved Ajax endpoints, and the auth checks that decide whether a request is local admin, helper user, API-authorized machine caller, or unauthorized outsider.

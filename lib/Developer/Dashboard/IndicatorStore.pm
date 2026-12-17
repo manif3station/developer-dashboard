@@ -1462,6 +1462,27 @@ collector-managed records named C<docker>.
 
 =for comment FULL-POD-DOC START
 
+=head2 collectors_need_sync
+
+Takes an array reference of collector job hashes and answers whether the
+collector-declared indicators differ from the persisted state, so prompt
+helpers can skip the full sync when nothing changed. True exactly when
+C<sync_collectors> would write or delete something; a non-array argument is
+read as no jobs. Nothing is written.
+
+=head2 delete_indicator
+
+Takes an indicator name and an optional array reference of roots, defaulting
+to the indicator roots in lookup order, and removes that indicator's persisted
+status file and directory under each root where present, invalidating matching
+request-local cache entries during collector synchronisation. An empty name is
+a no-op. Always returns true.
+
+=head2 prompt_status_icon
+
+Takes one indicator hash reference and returns the plain-text prompt glyph for
+its status, or an empty string when the status carries none.
+
 =head1 PURPOSE
 
 This module persists prompt and browser status indicators. It stores indicator definitions and live status updates, merges collector-managed indicators with user-managed ones, keeps TT-backed collector icon templates separate from their live rendered icon values, refreshes project/Git core state without probing Docker, retires old built-in Docker records without deleting configured collector indicators, and provides the ordered indicator data used by the prompt renderer and the browser status strip.

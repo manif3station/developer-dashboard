@@ -1273,6 +1273,35 @@ unchanged.
 
 =for comment FULL-POD-DOC START
 
+=head2 serve_platform
+
+Takes no arguments and returns the platform the serve fork-safety guard acts on,
+which in the product is C<$^O>. It is a step of its own so a suite can stand the
+platform down through the seam instead of faking the interpreter.
+
+=head2 windows_acl_can_set_owner_only
+
+Takes no arguments and answers whether this environment can set owner-only
+ACLs, the single capability the ACL-dependent tests need, so a host that cannot
+skips with a reason instead of failing. In list context it returns the verdict
+and the reason; in scalar context the verdict alone. The reason is undef when
+the environment is capable, and otherwise names the missing capability and
+C<icacls>. A non-Windows host is capable, since chmod carries the lock there.
+Test mode is checked first and outranks the C<DD_TEST_WINDOWS_ACL> simulation
+hook: with C<DD_TEST_MODE> set the lock is not applied at all, so the probe
+reports that the step will not block, in words that never claim the environment
+itself can set ACLs. The verdict never consults the CPU architecture.
+
+=head2 command_in_path_direct
+
+Takes a bare command name and resolves it from C<PATH> to a file the native
+process spawn can execute directly, or undef. On Windows only C<.exe>, C<.com>,
+C<.bat> and C<.cmd> candidates count: an extensionless POSIX script on PATH is
+not returned, because neither CreateProcess nor cmd can execute it and handing
+it to a bare C<system> call fails. A name carrying a path separator is not a
+PATH lookup at all and returns undef. On Unix it is C<command_in_path>, where
+any executable file on PATH runs.
+
 =head1 PURPOSE
 
 This module owns platform-specific command execution details. It resolves which file is runnable on the current operating system, decides how script paths should be turned into argv arrays, and smooths over Unix versus Windows command launch differences for the CLI and helper layers.

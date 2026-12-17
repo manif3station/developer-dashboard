@@ -951,6 +951,129 @@ the dashboard toolchain without installing a public top-level executable.
 
 =for comment FULL-POD-DOC START
 
+=head1 FUNCTIONS
+
+=head2 split_workspace_change_dir_args
+
+Takes an array reference of workspace command arguments, and dies on anything
+else. It separates the directory and Docker options from the remaining
+arguments so the options can appear before or after the workspace name:
+uppercase C<-C> means change directory and build a stopped Docker workspace,
+lowercase C<-c> does not build. Returns a four-element list of the cleaned
+argument array reference, the change-directory flag, the Docker-mode flag and
+the explicit Docker-build flag.
+
+=head2 registered_workspace_dir
+
+Takes a workspace name and resolves it the way the shell's C<cdr> does, through
+configured path aliases and skill folder methods. Returns the registered
+directory path, or an empty string when the name is not registered. A
+resolution failure that is not a plain unknown name is rethrown rather than
+read as absent.
+
+=head2 resolve_workspace_request
+
+Takes named arguments: an C<args> array reference and optional
+C<env_workspace> and C<env_ticket> values. The first argument wins, then the
+environment values. Returns the non-empty workspace or session name, and dies
+asking for a workspace name when none is available.
+
+=head2 resolve_ticket_request
+
+The same resolution in the older ticket terminology: C<args> first, then
+C<env_ticket>. Returns the name, or dies asking for a ticket name.
+
+=head2 workspace_environment
+
+Takes a non-empty workspace name, and dies without one, plus an optional C<cwd>
+defaulting to the current directory. Returns a hash reference of the tmux
+environment variables that travel with that session: the workspace and ticket
+references, the short C<B> binding and its C<OB> origin form, the tmux status
+flag, and the layered env values resolved at that directory, together with the
+sorted key list a later refresh uses to unset dropped keys.
+
+=head2 ticket_environment
+
+The older-terminology form of C<workspace_environment>: the same hash with the
+workspace-only reference and key-list entries removed. Dies without a name.
+
+=head2 tmux_command
+
+Takes an C<args> array reference for C<tmux>, and dies on anything else. It runs
+that one tmux command, capturing its output, and returns a hash reference with
+C<stdout>, C<stderr> and C<exit_code>. The caller's C<$?> is left as it was
+found. This is the default runner the other functions here accept an injection
+for.
+
+=head2 exec_workspace_attach
+
+Takes an C<args> array reference for C<tmux> and hands this process over to
+tmux for the attach, replacing the process image so no Perl parent is left
+waiting behind an interactive session. The arguments are required, with no
+default: a bare tmux is not an attach. It never returns on success, and dies
+when the handoff itself fails.
+
+=head2 resolve_attach_runner
+
+Takes optional C<attach> and C<tmux> code references and returns the one that
+performs the attach: an explicitly supplied attach runner, otherwise an
+injected tmux runner, otherwise the real C<exec_workspace_attach> handoff. The
+tmux fallback is deliberate. A caller that injects a tmux runner is observing
+this command instead of running it, and an observer handed a real exec would
+have its process replaced mid-test; routing the attach to the same injected
+runner makes that impossible by construction.
+
+=head2 apply_workspace_environment
+
+Takes a C<session> name, an C<env> hash reference and an optional C<tmux>
+runner, and refreshes that session's tmux environment so a resumed session
+picks up the current layered env values and dropped keys are unset. A missing
+session or a non-hash environment dies, as does a tmux refusal. Returns true.
+
+=head2 apply_workspace_status
+
+The workspace-named entry to C<apply_ticket_status>, taking and returning
+exactly what that function does.
+
+=head2 apply_ticket_status
+
+Takes a C<session> name and optional C<tmux> and C<dashboard> command
+overrides, and configures that session's status bar to show the dashboard
+indicator on top while preserving whatever status line the session already had,
+restored below the indicator. Returns C<1>, and dies on a missing session or a
+tmux configuration error.
+
+=head2 session_exists
+
+Takes a C<session> name and an optional C<tmux> runner. Returns C<1> when the
+normalised tmux session exists and C<0> when tmux answers that it does not; any
+other tmux failure dies rather than reading as absent.
+
+=head2 build_workspace_plan
+
+Takes an C<args> array reference, optional C<cwd>, C<env_workspace> and
+C<env_ticket> values and an optional C<tmux> runner, and builds the create or
+attach plan for one workspace request without running it. Returns a hash
+reference describing the logical workspace, the normalised tmux session name,
+the working directory, the environment and the tmux argument lists.
+
+=head2 build_ticket_plan
+
+The older-terminology name for C<build_workspace_plan>, argument for argument.
+
+=head2 run_workspace_command
+
+Takes an C<args> array reference plus optional C<cwd>, environment values,
+C<tmux> and attach runners, a directory resolver, a directory-change runner and
+a Docker Compose runner. Locally it creates or attaches to the tmux workspace,
+changing into the registered directory first when C<-c> asked for it; Docker
+mode instead starts the configured Compose workspace service and launches the
+same command inside it. The refusals are explicit: C<-C> without Docker mode,
+Docker mode without a directory option, an absolute path where a registered
+alias is required, an unregistered name, and a registered target that is not a
+directory all die naming the problem. Returns the local workspace plan, or the
+Docker flow's result hash reference.
+
 =head1 PURPOSE
 
 This module owns the workspace-session runtime behind C<d2 workspace>.

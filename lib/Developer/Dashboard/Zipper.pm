@@ -391,6 +391,19 @@ unrendered C<[% ... %]> directives.
 
 =for comment FULL-POD-DOC START
 
+=head2 saved_ajax_file_path
+
+Takes named C<runtime_root> and C<file> values and returns the file path inside
+that runtime's F<dashboards/ajax> tree. A missing runtime root dies, and the
+file name is validated before it is joined, so a browser-supplied name cannot
+address a path outside the ajax tree. Nothing is created.
+
+=head2 load_saved_ajax_code
+
+Takes the same C<runtime_root> and C<file> values and returns the stored code
+of that saved Ajax handler, or undef when the file does not exist. A file that
+exists and cannot be read dies rather than reading as absent.
+
 =head1 PURPOSE
 
 This module keeps the older bookmark and Ajax helper compatibility surface alive. It builds tokenised URLs, saved Ajax endpoints, and helper snippets such as C<Ajax()> while routing the actual encoding work through the modern codec module.

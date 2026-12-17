@@ -601,6 +601,37 @@ __END__
 
 Developer::Dashboard::CLI::Help - canonical command help and action metadata
 
+=head1 SYNOPSIS
+
+  my @commands = Developer::Dashboard::CLI::Help::command_names();
+  my $overview = Developer::Dashboard::CLI::Help::overview_text();
+  my $help     = Developer::Dashboard::CLI::Help::help_text('docker', 'compose');
+  my @actions  = Developer::Dashboard::CLI::Help::actions_for('path');
+  my @options  = Developer::Dashboard::CLI::Help::options_for('api', 'add');
+
+=head1 DESCRIPTION
+
+Plain functions over one command catalogue, no object and no exports. The
+catalogue is the single place a built-in command's usage, purpose, actions and
+options are written down, so the help an operator reads, the completion a shell
+offers and the dispatch a helper performs cannot describe three different
+command lines. Nothing here runs a command or touches the filesystem.
+
+=head1 FUNCTIONS
+
+=head2 command_names
+
+Takes no argument and returns the ordered list of canonical names backed by a
+managed internal CLI helper, with C<version> last, that one being answered
+without a helper of its own.
+
+=head2 aliases
+
+Takes no argument and returns a hash reference mapping each compatibility alias
+to the canonical helper name it dispatches to - the same mapping helper dispatch
+uses, not a second copy of it, so help can never offer an alias dispatch would
+refuse.
+
 =head1 PURPOSE
 
 Provides the shared command catalog used to render explicit help and to keep

@@ -727,6 +727,90 @@ __END__
 
 Developer::Dashboard::ProcessSupervision - process-supervision helpers shared by the runtime manager and the collector runner
 
+=head1 SYNOPSIS
+
+  use Developer::Dashboard::ProcessSupervision
+      qw(_pid_is_running _reap_child_process _replace_state_file);
+
+  return if !$self->_pid_is_running($pid);
+
+=head1 DESCRIPTION
+
+This module has no public API and says so in its names: every helper is
+underscore-named, nothing is exported by default, and a consumer imports exactly
+the ones it uses, which then arrive as methods on the importing class so call
+sites read as they always did. They are listed here because they are the module's
+whole face, and because a second copy of any one of them is the drift this module
+was made to end. Each takes the invocant its importer gives it.
+
+=over 4
+
+=item Liveness
+
+C<_pid_is_running> answers whether a runtime-managed pid is still alive, after
+opportunistic reaping, where a bare C<kill 0> would report a zombie as running.
+C<_process_exists> is the existence check under it, and on Windows it is not
+C<kill 0> at all: OpenProcess rounds a pid down to a multiple of four and a
+lingering process object still opens, so the handle, the real pid and the exit
+code are verified instead. C<_reap_child_process> reaps one direct child that has
+already exited and answers whether it did. C<_pid_namespace_id> reads a process's
+pid-namespace identity from procfs, or undef, and C<_same_pid_namespace> answers
+whether a pid shares this process's namespace, so a liveness answer about it can
+be trusted - true when they match or either is unknown.
+C<_read_process_env_marker> reads one environment variable from a running process
+where the platform permits it, or undef.
+
+=item The lifetime owner
+
+C<_lifetime_owner_pid> returns the pid this runtime's lifetime is tied to, opted
+into by a starter exporting C<DEVELOPER_DASHBOARD_LIFETIME_PID> before it starts
+the runtime, for starters that can be killed without ever running a stop.
+C<_lifetime_owner_is_gone> counts one poll of that owner and reports it confirmed
+dead only after two dead polls in a row, so one failed probe cannot end a healthy
+process; a live poll resets the count. C<_lifetime_owner_poll_seconds> is the gap
+between polls in a process with no faster loop of its own.
+
+=item State files
+
+C<_replace_state_file> replaces a state file with a prepared temporary one,
+including the Windows retry path where the destination exists and plain rename
+replacement is unavailable, so a concurrent reader sees the whole old file or the
+whole new one. C<_source_is_movable> tells a target collision from a locked
+source by renaming the source to a probe name and straight back.
+C<_overwrite_state_file_in_place> rewrites the target in place when Windows denies
+delete-or-move replacement but permits a direct overwrite, returning a success
+flag and any failure text. C<_rename_path> and C<_unlink_path> are the two
+filesystem calls as steps of their own, so a suite can simulate a platform failure
+without mutating the real filesystem's behaviour globally.
+
+=item Descriptors and children
+
+C<_open_file_descriptors> lists this process's descriptor numbers from procfs or
+F</dev/fd>, sorted. C<_descriptor_is_inherited_pipe> answers whether one points at
+an inherited capture or IPC endpoint a detached child should close once its stdio
+is redirected. C<_close_inherited_fds> closes those, sparing a C<keep> list and
+doing nothing under an in-process test harness when asked to preserve it, so a
+detached child cannot hold a parent's pipe open. C<_current_perl_command> resolves
+a runnable interpreter for a detached launch, including a Windows session whose
+C<$^X> points at a shim that is not there. C<_perl_library_args> builds literal
+C<-I> arguments from this interpreter's C<@INC>, relative entries made absolute,
+for a native child that cannot inherit in-memory library changes.
+
+=item Windows commands and helpers
+
+C<_powershell_command> resolves the PowerShell executable, trying PATH under both
+spellings and then the system install path, because a Windows host commonly has it
+present where PATH does not name it. C<_taskkill_command> resolves taskkill the
+same way, a bare name handed to C<system> being resolved by CreateProcess, which
+only appends C<.exe>. C<_powershell_single_quote> escapes one value as a
+single-quoted PowerShell literal. C<_dashboard_core_helper_path> resolves the
+private core helper advertising one internal command, the command required,
+preferring the staged working copy over the shipped asset, and
+C<_helper_file_supports_internal_command> answers whether a helper file implements
+a command, decided by the command name in its text.
+
+=back
+
 =head1 PURPOSE
 
 Hold the one definition of each low-level helper that RuntimeManager and

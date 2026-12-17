@@ -64,6 +64,31 @@ __END__
 
 Developer::Dashboard::Crypto::PBKDF2 - native PBKDF2 adapter
 
+=head1 SYNOPSIS
+
+  my $digest = Developer::Dashboard::Crypto::PBKDF2->derive_sha256(
+      password   => $password,
+      salt       => $salt,
+      iterations => 210_000,
+  );
+  $digest = $perl_implementation->() if !defined $digest;
+
+  my $native = Developer::Dashboard::Crypto::PBKDF2->native_available;
+
+=head1 DESCRIPTION
+
+Two class methods over the distribution's shared XS extension, and the Perl face
+is the whole face: the native entry points behind them are private and no caller
+reaches them. C<derive_sha256> returns one 32-byte block as a lowercase 64-character
+hex digest, or undef when the native path cannot serve this call - no compatible
+system crypto library, no built extension, a password or salt that is missing,
+a reference, or not representable as bytes, or an iteration count that is not a
+positive integer within the native range
+- which is the caller's signal to run its own explicit Perl implementation. Undef
+is never a failure swallowed: a library that binds and then fails, or a native
+call that errors, dies where the operator can see it. C<native_available> answers
+the availability question alone, without deriving anything.
+
 =head1 PURPOSE
 
 This module calls OpenSSL's one-shot PBKDF2-HMAC-SHA256 implementation through

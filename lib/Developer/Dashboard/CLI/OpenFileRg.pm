@@ -125,6 +125,15 @@ on the machine, the adapter dies with a clear message that ripgrep is
 not installed, rather than searching with a different tool whose
 semantics differ.
 
+=head1 FUNCTIONS
+
+=head2 rg_not_installed_message
+
+Takes no arguments and returns the newline-terminated error string reported
+when no C<rg> executable is on C<PATH>. Unlike grep, ripgrep has no native
+fallback here: the command dies with this message rather than searching with
+the wrong tool.
+
 =head1 PURPOSE
 
 This module adapts ripgrep results to the file chooser used by the

@@ -841,6 +841,33 @@ Build and seed the built-in private helper command files.
 
 =for comment FULL-POD-DOC START
 
+=head2 dashboard_core_path
+
+Takes named arguments with a required C<paths> registry, and dies without one.
+Returns the shared staged F<_dashboard-core> helper path under the home runtime
+helper namespace root. Nothing is created.
+
+=head2 ensure_dashboard_core
+
+Takes a required C<paths> registry and stages only the shared
+F<_dashboard-core> helper, creating its parent roots. Returns an array
+reference holding the core helper path when it was written, or an empty array
+reference when it was already current or staging was deliberately deferred.
+
+=head2 ensure_helper
+
+Takes a required C<paths> registry and a helper command C<name>, and stages
+that one dashboard-managed helper, plus the shared core runtime when the helper
+delegates through it, without refreshing every helper on the hot command path.
+An unsupported helper name dies. Returns an array reference of the helper file
+paths this focused sync wrote.
+
+=head2 dist_dir
+
+Takes a distribution name and returns its installed share directory, resolving
+it lazily through L<File::ShareDir> so the module does not load that machinery
+until a share root is actually asked for.
+
 =head1 PURPOSE
 
 This module owns the dashboard-managed private helper assets. It decides which built-in command names exist, stages the corresponding helper files under F<~/.developer-dashboard/cli/dd/>, and resolves the helper paths that the public C<d2> entrypoint should C<exec> into.

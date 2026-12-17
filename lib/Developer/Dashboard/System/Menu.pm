@@ -453,6 +453,48 @@ __END__
 
 Developer::Dashboard::System::Menu - native system-menu adapter
 
+=head1 SYNOPSIS
+
+  use Developer::Dashboard::System::Menu;
+
+  my $menu = menu();
+  $menu->run( [
+      { name => 'build', icon => 'B', hint => 'Build', detail => $text,
+        click => sub { my ($item) = @_; $item->icon('...') } },
+  ] );
+
+  my $item = $menu->item('build');
+  my ( $hint, $detail ) = $item->payloads;
+
+=head1 DESCRIPTION
+
+C<menu> is the one export, and it returns the process-local menu object. The
+native helper and the XS entry points behind it are private: this Perl face, the
+menu object and its item objects, is all a caller touches, and the platform
+differences live on the far side of a platform-neutral JSON protocol. Item
+definitions are validated before anything native is asked - a name and an icon
+are required, C<hint>, C<detail>, C<click>, C<click_stay> and a nested C<menu> are
+the only other settings, an unknown setting dies, names are unique across the
+whole tree, and an entry cannot carry both a submenu and a click.
+
+=head1 METHODS
+
+=head2 item
+
+Takes a menu item name and returns the live item object registered under it
+anywhere in the running menu tree, or undef when the name is undefined, unknown,
+or no menu is running. This is how code outside a click callback addresses an
+item, a worker refreshing a status item from fresh state for example.
+
+=head2 Item payloads
+
+An item's C<payloads> method reads and writes the pair the native face shows
+beside the icon. With no argument it returns the current hint and detail, either
+of which may be undef. With exactly two it stores both, sends the pair to the
+helper, and returns the item; any other count dies. Unlike the icon, the pair
+stays settable and readable for the item's whole recorded life, a removed item
+included, because it is the item's stored data as well as its native face.
+
 =head1 PURPOSE
 
 Provides the Perl-facing API for creating and controlling a native operating

@@ -583,6 +583,56 @@ __END__
 
 Developer::Dashboard::IndicatorStore::Watch - optional filesystem event adapter
 
+=head1 SYNOPSIS
+
+  my $watch = Developer::Dashboard::IndicatorStore::Watch->new;
+  if ($watch) {
+      $watch->configure( $signature, \@directories );
+      my $fresh = $watch->unchanged($signature);
+      my $why   = $watch->last_error;
+      $watch->close;
+  }
+
+=head1 DESCRIPTION
+
+An optional, nonblocking filesystem event watcher, and optional is the contract:
+C<new> returns undef where no native backend is available, and the caller falls
+back to its portable metadata and content validator instead of losing snapshot
+reuse. Linux uses inotify through the distribution's XS extension, macOS
+optionally FSEvents, and Windows wide-character directory notification through
+the same extension; the native entry points are private and this Perl face is all
+a caller sees. A backend hash may be injected instead, which is how the contract
+is tested deterministically, and a backend missing a callback its shape requires
+dies at construction. Failures in a backend that is available stay visible
+through C<last_error> rather than reading as an unchanged tree.
+
+Two constants name the bounds. C<EVENT_MASK> is the inotify mask observed, and
+C<MACOS_EVENT_READ_BOUND_US> is how long, in microseconds, one macOS poll may wait
+for events after the stream has signalled: far inside any caller's patience, and
+spent only on a signal whose events never arrive, since a delivered batch returns
+at once.
+
+=head1 METHODS
+
+=head2 event_mask
+
+Returns C<EVENT_MASK>, the unsigned inotify bit mask covering writes, attribute
+changes, creation, deletion and renames - the mutations that can invalidate a
+snapshot, and no others.
+
+=head2 last_error
+
+Returns the diagnostic for the most recent watcher setup or read failure, or
+undef when the watcher is healthy or merely observed an ordinary filesystem
+event. An event is not an error, and this is how a caller tells them apart.
+
+=head2 close
+
+Releases the active watcher descriptor and clears the inventory identity it was
+configured with, so a later C<configure> starts from nothing rather than from a
+stale signature. Returns true when no descriptor remained or it closed cleanly,
+and false, with C<last_error> populated, when the backend's closure failed.
+
 =head1 PURPOSE
 
 Provides a small, nonblocking event watcher used to validate stable indicator

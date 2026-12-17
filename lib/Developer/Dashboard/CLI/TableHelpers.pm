@@ -124,6 +124,21 @@ Provides the path-registry builder and the five table-rendering helpers that
 used to be written out identically (or near-identically) in
 C<CLI/Files.pm>, C<CLI/Paths.pm> and C<CLI/Which.pm>.
 
+=head1 FUNCTIONS
+
+=head2 mutation_table
+
+Takes named C<alias>, C<stored>, C<resolved> and C<status> strings, any of them
+omittable, and returns the formatted one-row table text an alias add or update
+prints, with Alias, Stored, Resolved and Status columns.
+
+=head2 removal_table
+
+Takes named C<alias> and C<removed> values and returns the formatted one-row
+table text an alias removal prints. A true C<removed> reads C<yes> and
+C<removed>; a false one reads C<no> and C<no-change>, so an idempotent removal
+of an alias that was never there says so instead of claiming a change.
+
 =head1 PURPOSE
 
 This module exists to give the codebase one place to build the lightweight

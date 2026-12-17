@@ -1046,6 +1046,29 @@ __END__
 
 Developer::Dashboard::SystemMenu - project indicators into an operating-system menu
 
+=head1 SYNOPSIS
+
+  my $items = Developer::Dashboard::SystemMenu->items_for_platform(
+      config     => $config,
+      indicators => \@indicator_states,
+      platform   => 'macos',
+  );
+  my $wire = Developer::Dashboard::SystemMenu->wire_items($items);
+
+=head1 DESCRIPTION
+
+Pure projection, no native framework loaded and no process started: configuration
+and indicator state in, menu data out, so the selection rules are testable on any
+machine. C<items_for_platform> takes a config hash, an indicator-state array and a
+platform name and returns the ordered entries; for C<macos>, the supported
+platform, that is either an empty array or exactly one C<D2> summary item listing
+the collectors that opted in through their own indicator hash. C<wire_items>
+translates projected items into the helper's wire form, each listed collector a
+live entry carrying its text and a click rather than greyed text.
+C<refresh_summary> recomputes a summary item against the listed collectors' live
+records, so the counts and the title move without rebuilding the menu. The runner
+that puts any of this on a screen is L<Developer::Dashboard::SystemMenu::Runner>.
+
 =head1 PURPOSE
 
 This module is the configuration and presentation boundary between the

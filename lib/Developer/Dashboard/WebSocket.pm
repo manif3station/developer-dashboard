@@ -3559,6 +3559,44 @@ __END__
 
 Developer::Dashboard::WebSocket - the dashboard's WebSocket server (item 80)
 
+=head1 SYNOPSIS
+
+  my $server = Developer::Dashboard::WebSocket->new(
+      paths        => $paths,
+      idle_seconds => 30,
+  );
+  $server->start;
+  my $port  = $server->port;
+  my $total = $server->producer_count;
+  my $one   = $server->producer_count('ws:collector:demo');
+  $server->stop;
+
+=head1 DESCRIPTION
+
+One server object on its own listener. C<new> requires the paths registry and dies
+without it, and takes optional C<idle_seconds>, C<handshake_seconds> and
+C<setup_seconds>, each a non-negative number; nothing listens until C<start>.
+C<start> binds before anything is served and either returns with the serving
+routine under way and the listener owned, or dies with the listener closed and
+nothing held, so a server that is not running never leaves a bound port behind.
+C<port> is the bound port, or undef before C<start>. C<producer_count> counts the
+standing producers, or, given a subscription string, answers C<1> when a
+producer runs for that identity and C<0> otherwise, reading the newest registry
+snapshot the serving routine published. C<stop>
+cancels the serving context, waits for the routine through the waitgroup and
+closes the listener, so the port refuses connections once it returns.
+
+The bounds are constants rather than settings, because a subscriber must not be
+able to raise them. C<MAX_CLIENTS> caps the open clients, C<MAX_HANDSHAKE_BYTES>
+the bytes a client may send before it has handshaken, C<MAX_FRAME_PAYLOAD> one
+frame and one reassembled fragmented message, and C<MAX_OUT_BUFFER> what may queue
+for a client that is not reading, past which that client is marked overflowed
+rather than growing the server. C<INPUT_QUEUE_MAX> is the per-producer input queue
+for the send verb: a single payload over it is refused whole, and a send that
+would carry the queue past it draws the queue-full refusal. C<RECENT_LINES> is how
+much of a collector log a new subscriber is given before the follow begins, and
+C<WS_GUID> is the fixed RFC 6455 handshake GUID.
+
 =head1 PURPOSE
 
 A WebSocket server for the dashboard, built from the ground up in

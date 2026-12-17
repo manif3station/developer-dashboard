@@ -458,6 +458,53 @@ directory.
 
 =for comment FULL-POD-DOC START
 
+=head2 paths
+
+Returns the L<Developer::Dashboard::PathRegistry> this registry was built on.
+
+=head2 register_named_files
+
+Takes a hash reference of alias names to file paths and registers them for
+later resolution, skipping empty names and empty paths. A non-hash argument
+changes nothing. Returns the invocant. The registration is in memory only.
+
+=head2 unregister_named_file
+
+Takes an alias name and drops it from both the registered and the configured
+named files, so a configured alias does not reappear on the next read. An empty
+name changes nothing. Returns the invocant.
+
+=head2 all_files
+
+Takes no arguments and returns a hash reference of the complete file inventory:
+the built-in logical files from C<all_file_aliases> with the named aliases laid
+over them, configured aliases loaded first, so a named alias wins a shared key.
+
+=head2 all_file_aliases
+
+Takes no arguments and returns a hash reference of the built-in logical file
+names C<d2 file list> exposes - the prompt, collector, dashboard and auth logs,
+the global config, the dashboard index, and the web pid and state files - each
+to its absolute path.
+
+=head2 locate_files
+
+Takes one or more search terms and returns the ordered list of matching files
+below the registry's current directory. No usable term returns an empty list.
+
+=head2 locate_files_under
+
+Takes a root directory and one or more search terms, and walks that root for
+files whose path matches every term, case-insensitively and literally. Returns
+the sorted list with duplicates removed, or an empty list when the root is
+missing, is not a directory, or no usable term was given.
+
+=head2 last_remove_error
+
+Returns the operating system error captured by the most recent C<remove> call
+whose unlink failed, or undef when that call removed the file or the file was
+absent.
+
 =head1 PURPOSE
 
 This module is the runtime file-system facade. It resolves the concrete files and directories under the layered runtime tree, loads and writes dashboard-managed files, and gives higher-level services a single place to ask for runtime paths and file content without rebuilding path logic themselves.

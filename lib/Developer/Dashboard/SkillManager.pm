@@ -3532,6 +3532,74 @@ refusal instead of removing or writing outside the skills tree.
 
 =for comment FULL-POD-DOC START
 
+=head1 METHODS
+
+=head2 install_progress_tasks
+
+Takes no argument and returns an array reference of the ordered progress task
+hashes, each an C<id> and a C<label>, one skill install reports against: fetching
+the source, preparing the layout, then each dependency manifest kind in turn.
+
+=head2 dependency_progress_tasks_for_skill_path
+
+Takes an installed skill root and returns only the dependency tasks that skill's
+manifest files on disk actually call for, in install order, so a board never
+shows a step that will not run.
+
+=head2 install_progress_tasks_for_sources
+
+Class method taking skill source strings in the order they will be installed,
+empty ones skipped, and returning the source-level progress tasks for a
+multi-skill install or a bare update-all run, one per source.
+
+=head2 install_many
+
+Takes one or more skill sources - Git URLs, shorthand GitHub names, owner and
+repository shorthands, or direct local checked-out repository paths - and
+installs or reinstalls them in the order given. Returns a hash reference with
+the batch status, the original sources and the individual results. No source at
+all, or a source that fails, returns an error hash reference that still carries
+the results completed before it, so a partial batch is never reported as nothing
+having happened.
+
+=head2 install_from_ddfiles
+
+Takes a directory, defaulting to the current one, and installs or reinstalls
+every source listed in its F<ddfile> and then its F<ddfile.local>, in that order,
+so a local entry can override a shared one. Returns a hash reference describing
+the manifest-driven operations, or an error hash reference when the directory
+carries neither file or a manifest's install fails.
+
+=head2 install_registered_skills
+
+Takes no argument and reinstalls or updates every source the home runtime
+F<ddfile> lists. Returns a hash reference describing the operations, or an error
+hash reference when that root registry is missing, when it lists no skills, or
+when an install fails - three different answers, because they need three
+different things from the operator.
+
+=head2 registered_skill_sources
+
+Takes no argument and returns the installable source strings the home root
+F<ddfile> lists, comments and blank lines left out, or an empty list when there
+is no such file.
+
+=head2 enable, disable, is_enabled
+
+C<enable> and C<disable> take a skill name and remove or write its disabled
+marker, disabling without uninstalling, and return a hash reference with the
+status, the enabled flag and the skill's metadata. A missing name, a skill that
+is not installed, or a marker that cannot be written or removed returns an error
+hash reference naming it. C<is_enabled> answers the boolean alone: true only for
+an installed skill carrying no disabled marker.
+
+=head2 usage
+
+Takes a skill name and returns a hash reference of that installed skill's detailed
+usage metadata, disabled skills included, since asking what a disabled skill
+offers is how an operator decides whether to enable it. A missing name or an
+uninstalled skill returns an error hash reference.
+
 =head1 PURPOSE
 
 This module installs, updates, removes, and lists d2 skills. It manages the on-disk skill roots under the active C<DD-OOP-LAYERS> chain, clones or updates Git-backed skill repos, prepares the expected directory layout, and helps the rest of the runtime locate the effective skill for one repo name from deepest layer back to home. Remote clones accept an optional branch; fresh installs try C<master> then C<main>, while reinstall keeps the currently checked-out named branch unless explicitly overridden.

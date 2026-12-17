@@ -163,6 +163,18 @@ remove provenance when the invoking process supplies the winning value.
 
 =for comment FULL-POD-DOC START
 
+=head1 METHODS
+
+=head2 record
+
+Class method taking an environment key, its scalar value and the absolute env
+file it came from, and recording that key's effective value and source after a
+layer has loaded, replacing any earlier record for the key. A missing key or
+source file dies. Returns true. The record is what the audit readers in this
+module answer from, so a later layer overriding a key is the one named, and it
+is synced back into the environment marker so a child process inherits the
+same provenance.
+
 =head1 PURPOSE
 
 This module is the runtime audit trail for env loading. Read it when you need to know which file supplied an effective environment key after the DD-OOP-LAYERS env chain and any skill-local env files have been applied.

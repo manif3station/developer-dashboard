@@ -89,6 +89,28 @@ __END__
 
 Developer::Dashboard::CLI::Source - list installed Developer Dashboard files (DD-938)
 
+=head1 SYNOPSIS
+
+  d2 source --files
+
+  my $exit = Developer::Dashboard::CLI::Source::run_source_command(
+      command => 'source',
+      args    => ['--files'],
+  );
+
+=head1 DESCRIPTION
+
+One function, C<run_source_command>, behind one command. It takes the command
+name, the remaining arguments as an array reference, an optional C<out> sink - a
+scalar reference, a filehandle, or undef for STDOUT - and an optional C<home>
+override. With C<--files> it walks the F<lib> and F<bin> directories under the
+home F<perl5> tree, prints every file found as one sorted absolute path per line,
+and returns C<0>. A missing command name or argument list, arguments that are
+not an array reference, a command that is not C<source>, an unknown option, no
+C<--files>, or no home directory each die, the usage cases with the usage line. A
+tree that is not there is simply not walked, so a machine with nothing installed
+prints nothing and still succeeds.
+
 =head1 PURPOSE
 
 Implements C<d2 source --files>, a fallback reference command for an

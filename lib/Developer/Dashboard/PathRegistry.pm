@@ -2542,6 +2542,239 @@ unblessed argument instead of dying on a method call. C<Developer::Dashboard::Fi
 and C<Developer::Dashboard::Folder> both delegate to it; each previously carried
 its own identical copy of the computation.
 
+=head2 new_from_all_folders
+
+Class method taking no arguments. It builds a registry from the public
+L<Developer::Dashboard::Folder> compatibility inventory, so a caller holding
+that older inventory gets the same registry the runtime resolves, and returns
+it.
+
+=head2 home, app_name
+
+The configured home directory and the runtime application name this registry
+was built with. Neither takes an argument and neither touches the filesystem.
+
+=head2 register_named_paths, unregister_named_path
+
+C<register_named_paths> takes a hash reference of alias-to-path mappings and
+adds them to the in-memory registry, skipping empty names; a non-hash argument
+changes nothing. C<unregister_named_path> takes one alias name and drops it
+when present. Both return the registry, and neither writes configuration: a
+saved alias is the config module's work.
+
+=head2 home_runtime_path, project_runtime_root, repo_dashboard_root
+
+Path computations that create nothing, which is why the securing helpers can
+call them without recursing into the ensuring accessors. C<home_runtime_path>
+is the selected home-backed runtime root, whether or not it exists yet.
+C<project_runtime_root> is the active project-local runtime root, and undef
+when there is no project, when the project is the home runtime itself, or when
+the project carries no runtime directory. C<repo_dashboard_root> is that same
+project root under its older name.
+
+=head2 state_root, state_root_key, state_base_root
+
+C<state_root_key> is the runtime identity key: the 32-hex directory name of
+this runtime's state root. Two runtimes are the same runtime exactly when their
+keys match, so it is the identity collector loop adoption scopes on, and it is
+pure - it resolves the key without creating or hardening anything.
+C<state_base_root> is the stable base those roots live under,
+C<DEVELOPER_DASHBOARD_STATE_ROOT> when set and otherwise a per-user directory
+under the system temporary directory; it creates and hardens that directory
+owner-only. C<state_root> joins the two, creates and hardens the directory and
+writes its runtime metadata before returning it, so asking for it is never a
+read-only act.
+
+=head2 Roots that create what they return
+
+Each of these takes no argument, creates its directory when missing, applies
+owner-only hardening inside a runtime layer, and returns the path. That side
+effect is the contract: a caller that only wants to know where something would
+live, or that is running somewhere it must not write, wants the pure
+computations above instead.
+
+=over 4
+
+=item C<logs_root>
+
+The F<logs> directory of the deepest runtime layer.
+
+=item C<dashboards_root>, C<bookmarks>, C<bookmarks_root>
+
+The saved-page root: C<DEVELOPER_DASHBOARD_BOOKMARKS> when set, otherwise the
+deepest layer's F<dashboards> directory. C<bookmarks> and C<bookmarks_root> are
+the older names for exactly that directory.
+
+=item C<cli_root>
+
+The deepest layer's F<cli> extension directory, where user commands live.
+
+=item C<skills_root>
+
+The writable F<skills> root of the deepest participating layer, so an install
+lands in the layer the caller is standing in.
+
+=item C<collectors_root>, C<indicators_root>, C<sessions_root>
+
+The F<collectors>, F<indicators> and F<sessions> directories under this
+runtime's state root, created owner-only as state directories rather than as
+runtime ones.
+
+=item C<temp_root>
+
+The deepest layer's F<tmp> directory.
+
+=item C<auth_root>, C<users_root>
+
+The F<auth> directory under the config root, and the F<users> helper-user
+storage inside it.
+
+=back
+
+=head2 Roots in lookup and inheritance order
+
+Two orders run through this registry and they are not interchangeable. Lookup
+order is deepest layer first, which is how a reader finds the value that wins.
+Inheritance order is home first, which is how a reader lays values over one
+another. None of these takes an argument; each returns a list of directory
+paths, and except where said they create nothing, so a layer that carries no
+such directory still names where it would be.
+
+=over 4
+
+=item C<dashboards_roots>, C<dashboards_layers>
+
+The saved-page roots in lookup and inheritance order. With
+C<DEVELOPER_DASHBOARD_BOOKMARKS> set both answer that one directory alone,
+created, because an explicit root replaces the layering rather than joining it.
+
+=item C<cli_roots>, C<cli_layers>
+
+The F<cli> extension roots in lookup and inheritance order.
+
+=item C<collectors_roots>, C<indicators_roots>, C<sessions_roots>
+
+The collector, indicator and session state roots of every layer in lookup
+order. These do create: each layer's state directory is ensured owner-only on
+the way past, so a reader sweeping every layer leaves the directories standing.
+
+=item C<auth_roots>, C<users_roots>
+
+The F<auth> roots under every config root in lookup order, and the F<users>
+directory inside each.
+
+=item C<runtime_local_lib_roots>
+
+Every layer's runtime-local Perl library directory in lookup order, deepest
+first, so a project layer's installed modules win over the home layer's.
+
+=item C<workspace_roots>, C<project_roots>
+
+The workspace and project search roots this registry was configured with, in
+the order given. Configuration, not discovery.
+
+=back
+
+=head2 all_path_aliases
+
+Takes no argument and returns the hash reference C<d2 path list> prints: home,
+home runtime, project runtime (undef when the project carries none), runtime,
+state, cache, logs, dashboards, bookmarks, cli, config, collectors and
+indicators, with the named aliases laid over them so a named alias wins a
+shared key. Several of those roots create their directories, so listing the
+inventory is not read-only.
+
+=head2 skill_root, skill_roots_for
+
+C<skill_root> takes a skill name, dies without one, and returns that skill's
+directory under the writable skills root, creating it. It is the install
+target, not a lookup: an uninstalled name still gets a directory.
+C<skill_roots_for> takes a skill name and an optional C<include_disabled> flag
+and returns the roots that skill actually participates from, deepest first -
+C<skill_layers> reversed - creating nothing.
+
+=head2 nested_skill_dir_chain
+
+Takes an array reference of one or more skill-name segments, such as the two a
+dotted C<foo.bar.something> alias carries, and returns the chain of on-disk
+skill directories they name, in the order given: the first segment resolved the
+normal layered way, deepest participating layer winning, and every later
+segment a single lookup inside the previous skill's own F<skills> directory,
+because a skill nested in a skill is not independently layered - it lives
+wherever its parent's tree put it. An empty list when the segments are missing
+or empty, when a segment is not one valid path segment, or when any segment is
+not an installed directory.
+
+=head2 nested_skill_entries
+
+Takes optional C<include_disabled> and C<include_config_write_location> flags
+and recursively discovers every installed skill directory reachable by walking
+F<skills> subdirectories arbitrarily deep, starting from each top-level
+installed root. Returns the entries shallowest first, each a hash reference of
+its C<segments> from the top down and its C<dir>, plus the safe config write
+target derived from that already-discovered chain when asked for, and, under
+C<include_disabled>, which entries are disabled skills or their descendants. It
+is the read-side counterpart of C<nested_skill_dir_chain>, shared so discovery
+never drifts from resolution.
+
+=head2 skill_config_write_location
+
+Takes an array reference of skill-name segments and answers where that
+skill-depth path's configuration may safely be written. A skill's own
+F<config.json> is never the write target, at any depth and whether or not that
+skill carries a F<.git>: if the alias already exists there it is left alone,
+and the value is saved to the nearest git-free parent instead, overriding the
+skill's own at read time while its file stays untouched. So the walk starts one
+level above the deepest segment and continues past any ancestor carrying a
+F<.git>. Returns a hash reference of kind C<skill> with the stopping parent
+directory and the segments still owed inside its config, or kind C<global> with
+the full segment list when no git-free parent exists, which includes every
+depth-one target by construction. Undef when the segments resolve to no
+installed chain at all.
+
+=head2 installed_skill_docker_roots, installed_skill_docker_roots_for_runtime
+
+C<installed_skill_docker_roots> returns the F<config/docker> root of every
+installed skill, in the deterministic order the installed roots come in, taking
+the same optional flags they do. C<installed_skill_docker_roots_for_runtime>
+takes one runtime root and returns only the effective skill docker roots
+belonging to that layer, or an empty list for an empty root. Neither checks
+that a skill ships a docker directory; the path is named either way.
+
+=head2 ls, with_dir
+
+C<ls> takes a logical directory name, resolves it, and returns the sorted child
+paths under it, dot entries left out, or nothing when the resolved path is not
+a directory; a directory it cannot open dies. C<with_dir> takes a logical name
+and a code reference, changes into the resolved directory, calls the code with
+that directory, and restores the previous directory before returning whatever
+the code returned, in the caller's context. The restore happens even when the
+code dies, and that error is then rethrown, so a failing callback never leaves
+the process standing somewhere else.
+
+=head2 collector_dir, indicator_dir, ensure_dir
+
+C<collector_dir> and C<indicator_dir> take a name, die without one, and return
+that collector's or indicator's directory under the state root, creating and
+hardening it. C<ensure_dir> takes any directory path and is the public form of
+the ensuring step every root above uses: create it when missing, owner-only
+from birth inside a runtime layer so there is no group-writable window, secure
+it, and return it.
+
+=head2 is_home_runtime_path, runtime_layer_root_for, is_runtime_layer_path
+
+C<is_home_runtime_path> takes a path and answers whether it lives under either
+home runtime directory, the existing ones and the selected one alike.
+C<runtime_layer_root_for> answers the wider question - which of our runtime
+layers owns a path, home or project-local - returning that layer root, or an
+empty string when none does or the path is empty. It is built from the
+non-creating sources only, never from the ensuring layer accessors, because
+those secure what they create and would call straight back into it.
+C<is_runtime_layer_path> is that answer as a boolean, and it is the predicate
+the securing helpers gate on, so a project-local layer is protected exactly as
+the home layer is. Identity is compared on the filesystem, not on spelling, so
+a symlinked route into a layer is still inside it.
+
 =head1 PURPOSE
 
 This module is the authoritative path model for the runtime. It discovers both supported runtime directory names from home to the current project, resolves standard runtime directories, manages named path aliases, and performs project and directory searches such as the regex-based narrowing used by C<cdr>.

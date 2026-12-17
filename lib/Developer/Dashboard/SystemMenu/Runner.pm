@@ -1160,6 +1160,36 @@ __END__
 
 Developer::Dashboard::SystemMenu::Runner - opt-in native indicator menu lifecycle
 
+=head1 SYNOPSIS
+
+  my $runner = Developer::Dashboard::SystemMenu::Runner->new(
+      config   => $config,
+      store    => $indicator_store,
+      platform => 'macos',
+  );
+  my $worker = $runner->start;
+  $runner->stop if $worker;
+
+  $runner->run_with( sub { $service->serve } );
+
+=head1 DESCRIPTION
+
+The lifecycle around the projection. C<new> requires a config hash reference, a
+store that can list indicators and a non-empty platform string, and dies naming
+whichever is wrong; a worker command may be supplied as an array reference.
+C<start> spawns the native menu in its own plain worker process, out of the
+GoRoutine engine, and returns undef having spawned nothing in two cases an
+operator should not read as failure: no visible configured indicators, and a live
+instance already standing, the menu being a singleton per machine. C<stop> shuts
+the worker down and clears the instance claim only when that claim still names
+this runner's own start exactly, since a takeover may already have replaced it
+with a successor's; it returns C<0> when no worker was standing, true on a
+confirmed shutdown, and undef when the worker's end could not be confirmed inside
+the bound, leaving the record for the next contender to judge rather than
+reporting a clean stop that did not happen. C<run_with> takes a code reference,
+runs that foreground service while the menu worker is active, and stops and joins
+the worker on a normal return or an exception alike.
+
 =head1 PURPOSE
 
 This module maps the configured Dashboard indicators for one operating system

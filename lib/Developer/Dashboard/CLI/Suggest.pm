@@ -361,6 +361,30 @@ names from all participating layers and returns each dotted name once.
 
 =for comment FULL-POD-DOC START
 
+=head1 METHODS
+
+=head2 top_level_candidates
+
+Takes no arguments and returns the list of top-level C<d2> command names a
+mistyped token can be matched against.
+
+=head2 top_level_suggestions
+
+Takes one mistyped command string and returns the closest top-level command
+names, best first, without any dashboard prefix. The list is empty when
+nothing is close enough.
+
+=head2 skill_commands
+
+Takes an optional skill name. With one, returns that skill's dotted command
+strings; without one, returns the dotted commands of every installed skill.
+
+=head2 skill_command_suggestions
+
+Takes a mistyped command tail and an optional skill name, and returns the
+closest dotted skill command strings, best first: within that one skill when a
+name is given, otherwise across all installed skills.
+
 =head1 PURPOSE
 
 This module centralizes typo suggestions for the public d2 switchboard and dotted skill dispatch. It gathers built-in helpers, layered custom CLI commands, and installed skill commands, then ranks the nearest matches so error messages can give users a likely correction instead of only dumping generic help text.

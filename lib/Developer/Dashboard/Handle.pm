@@ -285,6 +285,40 @@ Developer::Dashboard::Handle - in-process proxy for the dashboard/d2 CLI
 =head1 VERSION
 6.39
 
+=head1 SYNOPSIS
+
+  use Developer::Dashboard;
+
+  my $dir = d2->paths->{reports};
+  my $out = d2->collector->list->();
+  my $res = d2->run( 'example-skill.hello', '--verbose' );
+
+  my $handle = Developer::Dashboard::Handle->new( cwd => $dir );
+
+=head1 DESCRIPTION
+
+The object C<d2()> returns. C<paths> resolves in process, the same table the
+command line prints, with no subprocess. Everything else is a lazy chain: a
+bareword method name starts one, further names extend it, underscores become
+hyphens, and nothing executes until the chain is terminated with a call. An
+unterminated chain is inert in boolean, numeric and string context and says so
+when printed, so a stray debug line cannot run a command. C<run> is the verbatim
+form, taking its words as separate arguments, for a command genuinely spelled
+with an underscore. Output that is JSON comes back decoded into a Perl structure;
+a failing subcommand raises an exception carrying its error output rather than
+returning as though it had succeeded.
+
+=head1 METHODS
+
+=head2 new
+
+Takes an optional C<cwd>, defaulting to the verified current working directory,
+and returns a lazy handle scoped to it, matching the layer discovery the command
+line uses from that directory. Construction resolves nothing and starts nothing:
+the registry is built when a question is first asked, so a handle for a directory
+with no runtime costs nothing until it is used. Most callers want C<d2()> from
+L<Developer::Dashboard>, which memoises one handle per directory.
+
 =head1 PURPOSE
 
 Gives Perl code a single-line way to reach the same runtime the

@@ -852,6 +852,39 @@ ignored.
 
 =for comment FULL-POD-DOC START
 
+=head1 METHODS
+
+=head2 load_skill_cli_layers
+
+Class method taking C<skill_layers>, an array reference of skill root paths. It
+loads the env files living directly under each participating skill's F<cli>
+directory, in layer order, after the skill root env files. Returns an ordered
+array reference of the files actually loaded; C<%ENV> carries the result.
+
+=head2 load_skill_layers_into_hash
+
+Class method taking C<skill_layers> and an optional C<base_env> hash reference
+of starting values, defaulting to C<%ENV>. It loads the ordered nested skill
+env chain into an isolated temporary environment, so the caller's C<%ENV> is
+untouched, and returns a hash reference holding the loaded file list and an
+overlay hash of only the keys added or changed.
+
+=head2 inherited_key_names
+
+Class method taking a hash reference of the caller's current environment and
+returning a sorted array reference of the names safe for the inherited-key
+marker: valid shell variable names only, the marker itself excluded. Windows
+can expose hidden drive-directory entries such as C<=C:> in C<%ENV>, and those
+are not variable names and must not reach the strict loader.
+
+=head2 load_files_into_hash
+
+Class method taking C<files>, an ordered array reference of candidate env file
+paths, and an optional C<base_env>. The C<load_skill_layers_into_hash> shape
+for an explicit file list: the files load into an isolated temporary
+environment and the returned hash reference holds the loaded file list and an
+overlay of only the added or changed keys.
+
 =head1 PURPOSE
 
 This module is the ordered env-file loader for the d2 switchboard and skill dispatcher. Read it when you need to understand which env files participate, in what order they load, and how failures become explicit.

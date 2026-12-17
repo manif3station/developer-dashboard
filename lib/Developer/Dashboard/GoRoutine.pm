@@ -3352,6 +3352,59 @@ Throws: C<timeout() requires a non-negative number of seconds> when
 the value is missing, is not a number, or is out of range, in
 addition to the shared handle error above.
 
+=head1 CHANNEL HANDLE METHODS
+
+C<channel> also has an object form. C<channel()> returns a handle to an
+unbuffered channel and C<channel($n)> one buffered to C<$n> slots, a capacity
+that must be a non-negative integer or the call dies. The handle carries only
+the name of an automatically named entry in the engine registry, so a handle
+captured in a routine's closure reaches the same channel from any interpreter,
+and every operation below drops into that registry. Values cross by the same
+transport the named verbs use, and the waiting rules are the same: a wait on the
+main thread services the dispatch, a wait inside a routine stalls nothing but
+that routine. A handle that is not one dies rather than addressing some other
+channel.
+
+=head2 send
+
+Takes one value and queues it, waiting while the queue is at its slot bound, or,
+with no slots, until a receiver takes it hand to hand. Sending on a closed
+channel throws an exception. Returns the handle, so sends chain.
+
+=head2 receive
+
+Takes no argument and returns the head value, waiting while the channel is empty
+and open. A closed and drained channel answers at once: undef in scalar context,
+and undef with a false second value in list context, where a successful receive
+returns the value with a true one. That second value is how a receiver tells a
+sent undef from the end of the channel.
+
+=head2 close
+
+Closes the channel in Go's shape: receivers drain what is queued, in order, and
+then receive undef, and every routine waiting on the channel is woken. Closing a
+channel that is already closed dies. Returns the handle.
+
+=head2 is_closed
+
+Returns C<1> when the channel has been closed and C<0> while it is open. It is a
+snapshot, not a lock: another routine may close the channel between the answer
+and the act, so a sender still handles the exception C<send> throws.
+
+=head2 size
+
+Returns how many values a receive would return at once: the queued values plus
+the values offered by senders currently waiting to hand over, the rendezvous
+case included, so an unbuffered channel with a sender standing at it does not
+read as empty.
+
+=head2 capacity
+
+Returns the channel's current slot bound, its dynamic queue size. The bound can
+be raised or lowered at any time through the named C<slot> verb, so this is the
+size now, not the size the handle was created with; C<0> is the hand-to-hand
+channel.
+
 =head1 EXAMPLES
 
 Run ten routines at the same time. Each sleeps for a random time

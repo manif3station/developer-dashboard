@@ -621,6 +621,15 @@ C<d2 open-file> command paths.
 
 =for comment FULL-POD-DOC START
 
+=head1 FUNCTIONS
+
+=head2 build_path_registry
+
+Takes no arguments and returns a new L<Developer::Dashboard::PathRegistry> for
+the standalone open-file commands, with the existing F<projects>, F<src> and
+F<work> directories under C<$ENV{HOME}> as both its workspace and its project
+search roots. Directories that do not exist are left out.
+
 =head1 PURPOSE
 
 This module implements the search and resolution logic behind C<d2 of> and C<d2 open-file>. It can open direct paths, search within scopes, resolve Perl module names, resolve Java dotted class names through source trees and source archives, and rank file matches before opening or printing them.

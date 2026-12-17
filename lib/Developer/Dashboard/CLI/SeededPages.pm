@@ -213,6 +213,35 @@ or must be preserved.
 
 =for comment FULL-POD-DOC START
 
+=head1 FUNCTIONS
+
+=head2 page_for_id
+
+Takes a seeded bookmark id string. No pages are seeded by the current release,
+so there is no id it can resolve: every call dies with C<Unknown seeded page
+id> and the id it was given. It stands so the seeding call sites keep one
+shape if shipped pages return.
+
+=head2 seed_manifest_path
+
+Takes named arguments with a required C<paths> registry, and dies without one.
+Returns the F<seeded-pages.json> file path inside that registry's config root:
+the manifest recording the last shipped md5 written for each
+dashboard-managed seeded page. Nothing is created.
+
+=head2 known_managed_page_md5s
+
+Takes a seeded bookmark id and returns the md5 digests that identify shipped
+dashboard-managed copies of that page. The current release seeds no pages, so
+the list is always empty.
+
+=head2 is_known_managed_page_md5
+
+Takes named arguments C<id> and C<md5> and answers whether that digest belongs
+to a shipped dashboard-managed copy that may be refreshed automatically. With
+no seeded pages in the current release it always returns C<0>, an empty digest
+included, so no saved page is ever treated as a managed copy on this evidence.
+
 =head1 PURPOSE
 
 This module manages the manifest and refresh policy for dashboard-managed starter pages that already exist in a runtime.

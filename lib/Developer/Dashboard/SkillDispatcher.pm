@@ -2661,6 +2661,103 @@ deeper project runtime files retain final precedence.
 
 =for comment FULL-POD-DOC START
 
+=head1 METHODS
+
+=head2 exec_command
+
+Takes a skill name, a command name and the command's arguments. It streams the
+skill's hooks first and then replaces this helper process with the resolved
+skill command, so interactive stdin, stdout and stderr behave exactly like a
+direct invocation. On success it never returns. What it does return is an error
+hash reference: a missing skill or command name, a skill that is not installed
+or is disabled, a command the skill does not carry - each with the suggestion
+message a mistyped dotted command earns - or a hook that failed.
+
+=head2 config_fragment
+
+Takes a skill name and returns that installed skill's decoded configuration
+wrapped under its underscored runtime key, ready to merge. An empty name, or a
+skill with no configuration, returns an empty hash reference.
+
+=head2 command_path, command_spec
+
+Both take a skill name and a command name and resolve one command inside the
+isolated skill CLI tree, answering undef for an empty name or a command that
+does not resolve. C<command_path> returns the executable file path alone.
+C<command_spec> returns the whole specification dispatch uses: the command
+path, the skill path, the participating skill layers and the command name.
+
+=head2 command_hook_paths
+
+Takes a skill name and a command name and returns the ordered list of absolute
+hook file paths that would execute before that resolved command, across every
+participating skill layer. An empty list when the names are empty or the command
+does not resolve; a hooks directory that cannot be read dies. Nothing is run.
+
+=head2 skill_nav_pages, all_skill_nav_pages
+
+C<skill_nav_pages> takes a skill name and returns an array reference of that
+skill's navigation pages, template or bookmark, prepared before runtime state
+is applied; an empty name or a skill with no layers returns an empty array
+reference. C<all_skill_nav_pages> takes no argument and loads every installed
+skill's navigation pages in deterministic skill order. Unchanged literal raw
+fragments reuse read-only, stat-checked documents from a bounded
+per-dispatcher cache, and a native watcher can validate an aggregate snapshot
+of them; dynamic and structured pages are read and parsed for each request, so
+a page that depends on runtime state is never served stale.
+
+=head2 all_skill_nav_literal_items_html
+
+Takes an attribute-escaping code reference, and dies on anything else. It
+returns the pre-rendered list items for a watcher-validated aggregate of literal
+skill navigation fragments, an empty string included when the valid snapshot is
+empty. Undef when the pages are dynamic, non-aggregated or unavailable, which is
+the caller's signal to use the ordinary per-request renderer. A malformed cache,
+page, route id or escaper result dies rather than rendering something guessed.
+
+=head2 skill_env
+
+Takes named C<skill_name>, C<skill_path> (required; its absence dies),
+C<skill_layers> and C<command> values and
+returns the isolated environment, as a hash, that skill hooks and commands are
+run with: the skill's name, root, command and its cli, config, docker, state
+and logs roots among them. It is public so a caller outside the dispatcher, the
+WebSocket command producer in particular, builds the same base environment for a
+subscribed command instead of a second one that drifts.
+
+=head2 resolve_route_segments
+
+Takes an array reference of route path segments and an optional
+C<include_disabled> flag, and resolves the longest installed skill prefix in
+that slash-delimited tail, so a skill whose name itself carries a slash wins
+over a shorter one. Returns a hash reference of the skill name, the segments
+left over and the skill layers, or undef when no prefix is an installed skill.
+
+=head2 skill_route_spec, skill_ajax_route_spec
+
+C<skill_route_spec> takes a route kind, a skill name and a relative route target
+and returns that skill's custom route definition for the kind, normalised, or
+undef when the skill declares none or a value is empty.
+C<skill_ajax_route_spec> is the same lookup with the kind fixed to ajax.
+
+=head2 resolve_custom_route_path, resolve_ajax_route_path
+
+C<resolve_custom_route_path> takes an absolute request path and returns the
+normalised custom route specification whose canonical path or one of whose
+aliases is exactly that path, across installed skills and route kinds, or undef.
+C<resolve_ajax_route_path> returns that specification only when its kind is
+ajax, so an ajax caller can never be handed a page route.
+
+=head2 skill_ajax_file_path, skill_static_file_path
+
+C<skill_ajax_file_path> takes a skill name and a relative ajax file path and
+resolves that file in the skill's layered ajax tree, deepest layer first.
+C<skill_static_file_path> takes a skill name, a static asset type and a relative
+file path and does the same for the skill's public assets. Both refuse any path
+whose segments fail the shared path validation, so a browser-supplied name can
+never address a file outside the tree it was asked in, and both return the
+absolute path of a file that exists, or undef.
+
 =head1 PURPOSE
 
 This module executes installed skill commands and serves skill bookmark routes. It resolves a skill command path, runs any sorted hook files under C<cli/E<lt>commandE<gt>.d>, prepares the isolated skill environment, hands hook state through C<Developer::Dashboard::Runtime::Result> so oversized hook payloads spill into C<RESULT_FILE> automatically, captures stdout/stderr, and can render bookmarks under C</skill/E<lt>repoE<gt>/bookmarks/...> through the main page renderer.

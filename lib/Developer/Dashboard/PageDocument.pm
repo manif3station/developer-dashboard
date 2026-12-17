@@ -864,6 +864,22 @@ C<mode> likewise returns only the stored display mode for renderer decisions.
 
 =for comment FULL-POD-DOC START
 
+=head2 legacy_instruction
+
+Takes no arguments and serialises the document back to the older
+colon-and-separator bookmark syntax: title first, then the icon and head
+metadata when present, then the sections, joined by the separator line and
+ending with a newline. Returns that string. New writes use the canonical
+instruction text; this form exists for readers of the older shape.
+
+=head2 render_template
+
+A compatibility no-op. Whatever text and context it is handed, it returns its
+invocant unchanged and renders nothing: template expansion belongs to
+L<Developer::Dashboard::PageRuntime>, which owns the engine, the include roots
+and the runtime context. Callers wanting rendered output must go through the
+runtime, not this method.
+
 =head1 PURPOSE
 
 This module parses and normalizes dashboard bookmark instruction documents. It understands the separator-based bookmark format, extracts fields such as C<TITLE>, C<BOOKMARK>, C<STASH>, C<HEAD>, C<HTML>, and C<CODE*> blocks, and preserves the raw instruction when callers need source-stable editing behavior. C<HEAD> is trusted raw HTML inserted inside the rendered document head; never put untrusted text there.
