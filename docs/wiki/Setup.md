@@ -189,8 +189,10 @@ before the dashboard is shared, forwarded or bound wider.
   deepest writable `config/api.json`. The raw secret is stored only as a
   SHA-256 digest, so record it where the caller can read it.
 - The stream server follows the same shape: the helper session gates
-  command subscriptions on every bind and every subscription under a
-  0.0.0.0 bind, with the loopback-peer exemption. See
+  every subscription from a non-loopback peer on every bind, a specific
+  LAN or Tailscale address included, and any connection carrying a
+  forwarded-for claim even from loopback; a loopback peer with no such
+  claim is exempt, and a session that ends ends the socket's power. See
   [WebSocket](WebSocket).
 
 Gap: no guide covers putting the dashboard behind another proxy, trusting
