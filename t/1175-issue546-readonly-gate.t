@@ -31,6 +31,9 @@ use Developer::Dashboard::PageResolver;
 use Developer::Dashboard::PageStore;
 use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::Prompt;
+use Developer::Dashboard::RuntimeManager;
+use Developer::Dashboard::CollectorRunner;
+use Developer::Dashboard::Collector;
 use Developer::Dashboard::SessionStore;
 use Developer::Dashboard::Web::App;
 
@@ -554,6 +557,43 @@ SKIP: {
           && $answer =~ /"identity"\s*:\s*"\Q$spaced\E"/,
         'socket spaced args: the read-only send refusal is addressed to the full identity' )
       or diag "frames=$answer";
+}
+
+# Reused listener, different configuration directory:
+# DEVELOPER_DASHBOARD_CONFIGS replaces the config root
+# (PathRegistry config_root) but the web state is keyed
+# by runtime root alone, so the same runtime with a
+# different config directory finds the same running
+# listener. The CLI writes the explicit --no-editor
+# choice into the new directory; the running processes
+# resolve their launch environment and never read it.
+# A listener whose recorded config scope differs must
+# not satisfy the request. The state written at start
+# must therefore carry config_root in both start paths.
+{
+    my $manager = Developer::Dashboard::RuntimeManager->new(
+        app_builder => sub { die "app_builder must not be reached\n" },
+        config => $config, files => $files, paths => $paths,
+        runner => Developer::Dashboard::CollectorRunner->new(
+            collectors => Developer::Dashboard::Collector->new( paths => $paths ),
+            config => $config, files => $files, paths => $paths ),
+    );
+    my $launch_root = $paths->config_root;
+    my $state_file  = $files->web_state;
+    my $other = tempdir( CLEANUP => 1 );
+    local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $other;
+    ok( $paths->config_root ne $launch_root
+          && $files->web_state eq $state_file,
+        'reuse premise: config directory differs, web state is the same file' );
+    my %running = ( host => '127.0.0.1', port => 7890, workers => 1,
+        ssl => 0, config_root => $launch_root );
+    ok( !$manager->_running_web_satisfies_request(
+            \%running, '127.0.0.1', 7890, 1, 0 ),
+        'a listener launched under another config directory is not reused' );
+    $running{config_root} = $paths->config_root;
+    ok( $manager->_running_web_satisfies_request(
+            \%running, '127.0.0.1', 7890, 1, 0 ),
+        'control: the same config scope still reuses the listener' );
 }
 
 done_testing();
