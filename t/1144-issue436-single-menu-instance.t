@@ -3795,45 +3795,93 @@ K521WORKER
     $k_code =~ s{//[^\n]*}{}g;
     $k_code =~ s{"(?:\\.|[^"\\])*"} {""}gx;
     my ($k_posix) = $k_code =~ /unlock_helper\(\);.*?\#else\n(.*?)\#endif/s;
-    # Broad, not pid-shaped: any blocking wait in the POSIX
-    # tail is convicted, whatever variable names the helper
-    # and whatever status pointer it hands - renaming the pid
-    # cannot walk an unbounded wait past this cell.
-    unlike( $k_posix // '', qr/\bwait(?:pid)?\s*\([^,)]*(?:,[^,)]*)?,\s*0\s*\)|\bwait\s*\(/,
-        'issue 521: the POSIX helper stop carries no unbounded blocking wait' );
-    # The named idiom, brace-matched: the contract is a bounded
-    # for or while loop whose own braced body carries the
-    # WNOHANG wait on the helper pid, with the SIGKILL to that
-    # same pid standing after the loop closes - the escalation
-    # the bound exists to reach. Distance alone cannot say the
-    # wait stands inside the loop that bounds it, so the body
-    # is matched brace by brace and judged on its own text. A
-    # fix in another shape - a helper function, a deadline
-    # without a loop - is a contract change through Ryan first,
-    # never a silent pass here.
+    # The contracted idiom, one shape, through Ryan (17 Dec
+    # 2026). The POSIX stop is written to this shape; a fix in
+    # another shape is a contract change through Ryan first,
+    # never a silent pass or a silent red here:
+    #
+    #     int reaped = 0;
+    #     for (int tries = 0; tries < 50; tries++) {
+    #         pid_t rc = waitpid(pid, NULL, WNOHANG);
+    #         if (rc == pid || (rc < 0 && errno == ECHILD)) {
+    #             reaped = 1;
+    #             break;
+    #         }
+    #         usleep(100000);
+    #     }
+    #     if (!reaped) {
+    #         kill(pid, SIGKILL);
+    #         while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) { }
+    #     }
+    #
+    # Names and numbers may move; the shape may not. The loop
+    # header carries a comparison against a literal, never a
+    # word; the poll and the pause stand inside the loop's own
+    # braced body, with no loop nested in it; the grace the
+    # numbers make (tries times pause) is judged, so a tight
+    # spin and an absurd bound both red; the KILL stands in the
+    # not-reaped branch after the loop, with a reap after it.
+    # The blocking reap after SIGKILL is the one blocking wait
+    # the contract allows, and only there: every other waitpid
+    # in the POSIX tail is parsed and convicted unless it
+    # carries WNOHANG, whatever it spells its options as.
     my $k_tail = $k_posix // '';
-    my $k_idiom = 0;
-    while ( $k_tail =~ /(?:for|while)\s*\(([^)]*(?:<|deadline|tries|attempt|elapsed|bound)[^)]*)\)\s*\{/gi ) {
-        my $k_open = pos($k_tail) - 1;
-        my $k_depth = 0;
-        my $k_close;
-        for my $k_i ( $k_open .. length($k_tail) - 1 ) {
-            my $k_ch = substr( $k_tail, $k_i, 1 );
-            $k_depth++ if $k_ch eq '{';
-            $k_depth-- if $k_ch eq '}';
-            if ( $k_depth == 0 ) { $k_close = $k_i; last; }
+    my $k_braced = sub {
+        my ($open) = @_;
+        my $depth = 0;
+        for my $i ( $open .. length($k_tail) - 1 ) {
+            my $ch = substr( $k_tail, $i, 1 );
+            $depth++ if $ch eq '{';
+            $depth-- if $ch eq '}';
+            if ( $depth == 0 ) {
+                return ( substr( $k_tail, $open, $i - $open + 1 ), $i );
+            }
         }
-        next if !defined $k_close;
-        my $k_body = substr( $k_tail, $k_open, $k_close - $k_open + 1 );
-        my $k_after = substr( $k_tail, $k_close + 1 );
-        if ( $k_body =~ /waitpid\(\s*pid\s*,\s*(?:NULL|&[A-Za-z_]+)\s*,\s*WNOHANG\s*\)/
-               && $k_after =~ /kill\(\s*pid\s*,\s*SIGKILL\s*\)/ ) {
-            $k_idiom = 1;
-            last;
-        }
+        return ( undef, undef );
+    };
+    my $k_idiom   = 0;
+    my ( $k_kill_at, $k_branch_end );
+    while (
+        $k_tail =~ /for\s*\(\s*(?:int\s+)?(\w+)\s*=\s*0\s*;\s*\1\s*<\s*(\d+)\s*;\s*(?:\1\+\+|\+\+\1|\1\s*\+=\s*1)\s*\)\s*\{/g
+      )
+    {
+        my $bound = $2;
+        my ( $body, $close ) = $k_braced->( pos($k_tail) - 1 );
+        next if !defined $body;
+        next if $body =~ /\b(?:while|for)\s*\(/;
+        next
+          unless $body =~ /waitpid\(\s*pid\s*,\s*(?:NULL|&\w+)\s*,\s*WNOHANG\s*\)/;
+        my ($pause) = $body =~ /usleep\(\s*(\d+)\s*\)/;
+        next if !defined $pause;
+        my $grace = $bound * $pause / 1_000_000;
+        next unless $grace >= 1 && $grace <= 30;
+        my ($flag) = $body =~ /\b(\w+)\s*=\s*1\s*;/;
+        next if !defined $flag;
+        my $after = substr( $k_tail, $close + 1 );
+        next unless $after =~ /\A\s*if\s*\(\s*!\s*\Q$flag\E\s*\)\s*\{/;
+        my ( $branch, $branch_close ) = $k_braced->( $close + 1 + $+[0] - 1 );
+        next if !defined $branch;
+        next
+          unless $branch =~ /kill\(\s*pid\s*,\s*SIGKILL\s*\)\s*;(.*)/s
+          && $1 =~ /waitpid\(\s*pid\s*,/;
+        $k_idiom   = 1;
+        $k_kill_at     = index( $k_tail, 'SIGKILL', $close );
+        $k_branch_end  = $branch_close;
+        last;
     }
     ok( $k_idiom,
-        'issue 521: the bounded loop body itself polls the helper, KILL after it closes' );
+        'issue 521: the bounded loop body itself polls and pauses, KILL and reap in the not-reaped branch' );
+    my @k_blocking;
+    pos($k_tail) = 0;
+    while ( $k_tail =~ /\bwaitpid\s*\(([^()]*)\)/g ) {
+        my ( $args, $at ) = ( $1, $-[0] );
+        push @k_blocking, $args
+          if $args !~ /\bWNOHANG\b/
+          && !( defined $k_kill_at && $at > $k_kill_at && $at < $k_branch_end );
+    }
+    push @k_blocking, 'bare wait' if $k_tail =~ /\bwait\s*\(/;
+    is_deeply( \@k_blocking, [],
+        'issue 521: no blocking wait in the POSIX stop, the reap after SIGKILL apart' );
 }
 
 done_testing;
