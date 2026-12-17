@@ -228,7 +228,7 @@ my $state = { running => 0, events => [] };
         'remove without an active helper returns the menu object' );
     is( scalar @commands, 0, 'remove does not send a command when the helper is stopped' );
     is( $idle_menu->stop, $idle_menu, 'stop without an active helper returns the menu object' );
-    is( $stop_count, 0, 'stop does not signal a stopped helper' );
+    is( $stop_count, 1, 'stop reaches the native stop even idle, pending collection included' );
 
     my $idle_run = bless { id => 'idle-run' }, 'Developer::Dashboard::System::Menu';
     local *Developer::Dashboard::System::Menu::_start = sub {};
