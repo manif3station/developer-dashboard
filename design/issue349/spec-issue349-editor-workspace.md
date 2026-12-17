@@ -108,7 +108,7 @@ Role: guidance - the starting-point summary, the HEAD warning, and the Tab seque
   4. h3: "How Tab works".
   5. A paragraph: "Tab seeds the next block in this sequence:"
   6. An ordered list of seven items: TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1, CODE2.
-  7. A paragraph: "Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it."
+  7. A paragraph: "Each section that is not on this page yet carries its own purpose line in the list on the left, so you can see what it is for before you add it."
 
 ## Page-level properties
 
@@ -140,3 +140,5 @@ Update, composition (14 Dec 2026): this specification is the composed form of th
 Update, issue 380 (15 Dec 2026): updated to the approved after mock of the design loop pass 11 (design/issue380/after.html, branch design/issue380-after-mock). The guidance panel gains its existing-page form: the heading reads "This page" and the summary reads "On this page: 7 blocks present (TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and CODE2). ICON and HEAD are not created yet.", with the count, the present list and the missing list computed from the page as it stands. The fresh-install form's heading and summary stand untouched.
 
 Update, issue 473 (16 Dec 2026): the note strip region (Region 5) and the note_strip entry in the page-level region order are removed from both forms of this specification, restoring the issue 368 position the issue 374 correction established. Ada's autopilot pass 14 established that the strip's return to the shipped page was merge residue from the issue 349 harness merge, whose result carried the section neither parent had; Ryan ruled the return residue, not a retention, so the removal re-applies and the records align to it. This update supersedes the composition update above, which retained the strip in this specification. The conformance checker follows the specification as it stands (issue 374): with the region gone from the specification it reports nothing for the strip, and its note-strip machinery stands gated on a specification carrying the region.
+
+Update, issue 510 (17 Dec 2026): updated to the approved after design of the design autopilot pass 15. The guidance panel's Tab paragraph closing sentence reads "Each section that is not on this page yet carries its own purpose line in the list on the left, so you can see what it is for before you add it." - the issue 393 sentence claimed a purpose line for every section, and present sections say only "Already on this page", so the claim now names only the sections not on the page yet. Both views carry the one sentence; nothing else in the panel or the specification changes.
