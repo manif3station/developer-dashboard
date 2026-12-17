@@ -3273,7 +3273,7 @@ sub _editor_guide_html {
       . '<h3>How Tab works</h3>'
       . '<p>Tab seeds the next block in this sequence:</p>'
       . '<ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2</li></ol>'
-      . '<p>Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it.</p>'
+      . '<p>Each section that is not on this page yet carries its own purpose line in the list on the left, so you can see what it is for before you add it.</p>'
       . '</aside>';
 }
 
