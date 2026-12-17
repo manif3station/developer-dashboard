@@ -4997,12 +4997,8 @@ MASTER
         'issue 515 ticks: a pid standing under different start ticks is gone, never killed' );
     ok( !$run_ticks->( 200, 200 ),
         'issue 515 ticks: the same member under its captured ticks is still killed (control)' );
-    my $src = _slurp( File::Spec->catfile( $REPO, 'lib', 'Developer',
-        'Dashboard', 'RuntimeManager.pm' ) );
-    my ($helper) =
-      $src =~ /(sub _terminate_spawned_web_child \{.*?^\})/ms;
-    ok( defined $helper && $helper !~ /!defined \$ticks/,
-        'issue 515 ticks: undefined ticks never count as standing' );
+    ok( $run_ticks->( undef, undef ),
+        'issue 515 ticks: a member with no start ticks never stands and is never killed' );
 }
 }
 
