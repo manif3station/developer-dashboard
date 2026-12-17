@@ -1748,6 +1748,18 @@ sub _ssl_certificate_directory {
 # Reuses existing certificates when they already match the expected browser-safe
 # localhost/loopback profile plus any requested extra SAN names/IPs, and
 # regenerates older legacy certificates when they do not.
+# Issue 547, as ruled: an existing pair outside its validity
+# window is never one of those regenerations. The profile
+# check ends in openssl verify, which rejects an expired
+# certificate, so without this guard an expired dashboard
+# pair was replaced in silence inside server construction
+# and the websocket companion then proved the replacement -
+# a serve that should have failed by name succeeded with a
+# certificate nobody had been told about. An existing expired
+# or not yet valid pair dies loudly here, naming the
+# certificate and the road out; first-time generation when no
+# pair exists, and legacy or SAN regeneration of a pair
+# inside its window, stand unchanged.
 # Input: optional bind host string and optional hosts array reference.
 # Output: path to certificate file, or dies on error.
 sub generate_self_signed_cert {
@@ -1759,6 +1771,9 @@ sub generate_self_signed_cert {
         host  => $args{host},
         hosts => $args{hosts},
     );
+
+    _die_if_existing_ssl_pair_outside_validity( $cert_file, $key_file )
+      if -f $cert_file && -f $key_file;
 
     if (
         -f $cert_file
@@ -1850,6 +1865,34 @@ OPENSSL_CONFIG
     $paths->secure_file_permissions($key_file);
 
     return $cert_file;
+}
+
+# _die_if_existing_ssl_pair_outside_validity($cert_file, $key_file)
+# Issue 547: the validity guard in front of every regeneration
+# road. Judged with the same certificate reading the websocket
+# companion proves with, so the web and the bridge can never
+# disagree about the window. A certificate that does not parse
+# is left to the profile inspection, which already dies naming
+# it; this guard speaks only for a pair it can read.
+# Input: certificate and key file paths, both standing.
+# Output: true when the pair stands inside its window or cannot
+#         be read here; dies naming the certificate otherwise.
+sub _die_if_existing_ssl_pair_outside_validity {
+    my ( $cert_file, $key_file ) = @_;
+    require IO::Socket::SSL::Utils;
+    my $cert = eval { IO::Socket::SSL::Utils::PEM_file2cert($cert_file) };
+    return 1 if !$cert;
+    my $standing = IO::Socket::SSL::Utils::CERT_asHash($cert);
+    my $now      = time();
+    my $road_out = "remove $cert_file and $key_file to generate a new pair, "
+      . 'or replace them with a valid pair';
+    die "Dashboard SSL certificate $cert_file has expired; "
+      . "refusing to regenerate an existing pair in silence - $road_out\n"
+      if defined $standing->{not_after} && $standing->{not_after} <= $now;
+    die "Dashboard SSL certificate $cert_file is not yet valid; "
+      . "refusing to regenerate an existing pair in silence - $road_out\n"
+      if defined $standing->{not_before} && $standing->{not_before} > $now;
+    return 1;
 }
 
 # _ssl_expected_subject_alt_names(%args)
@@ -2037,7 +2080,7 @@ Pass C<< ssl => 1 >> to the new() constructor to enable HTTPS:
   );
   $server->run;
 
-Self-signed certificates are generated automatically in C<~/.developer-dashboard/certs/> and reused on subsequent runs when they already match the expected browser-safe localhost/loopback profile plus any configured SAN aliases or IP literals. Older legacy dashboard certs without the required SAN and server-auth extensions are regenerated automatically.
+Self-signed certificates are generated automatically in C<~/.developer-dashboard/certs/> and reused on subsequent runs when they already match the expected browser-safe localhost/loopback profile plus any configured SAN aliases or IP literals. Older legacy dashboard certs without the required SAN and server-auth extensions are regenerated automatically, but an existing pair outside its validity window is never regenerated in silence: an expired or not yet valid certificate fails the start naming it, and the operator removes or replaces the pair deliberately (issue 547).
 
 Both C<generate_self_signed_cert> and C<get_ssl_cert_paths> locate that directory through C<_ssl_certificate_directory>, which asks C<Developer::Dashboard::PathRegistry> for the home runtime layer. The registry resolves the home directory from C<HOME>, then C<USERPROFILE>, then C<HOMEDRIVE> plus C<HOMEPATH>, so HTTPS also starts on a Windows session, which does not export C<HOME> at all. Only an environment that names no home directory by any of those variables is an error, and it is reported as a missing home directory rather than as a missing single variable.
 
