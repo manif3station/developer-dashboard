@@ -414,32 +414,90 @@ sub serve_ssl_backend_foreground {
 # test 346 on the ARM64 leg). The family is read from the
 # process rows; without rows the child alone is taken,
 # which is the reach the abort had.
+#
+# Issue 515: one census of a running family is not the
+# family. The master can still be starting its workers,
+# or respawning one, while the census walks, and a worker
+# forked during or after it is invisible to the kill and
+# holds the web port forever once its master is gone
+# (build 962 test 455, workers ppid 1 in accept through a
+# 90-second watch). So the child is stopped before any
+# census, every member a census finds is stopped as it is
+# found, and the census repeats until it finds nobody new
+# with everyone standing stopped twice running - a fork
+# already inside the kernel when its parent was stopped
+# can land after the census that saw the parent stopped,
+# which is what the second quiet census is for. Only a
+# closed family is killed, in reverse with the child
+# last, and every member is then verified dead by pid and
+# start ticks, survivors killed again inside the bound: a
+# pid standing under different ticks is a new process and
+# is never touched. Both loops are bounded, so a member
+# wedged in the kernel delays the teardown by the bound
+# and no more.
 # Input: spawned child pid.
 # Output: the child's wait status.
 sub _terminate_spawned_web_child {
     my ( $self, $pid ) = @_;
     my @family = ($pid);
-    my $rows   = $self->_proc_tree_rows;
-    if ($rows) {
-        my %children_of;
-        for my $row ( @{$rows} ) {
-            push @{ $children_of{ $row->{ppid} } }, $row->{pid};
-        }
-        my @queue = ($pid);
-        my %seen  = ( $pid => 1 );
-        while (@queue) {
-            my $p = shift @queue;
-            for my $kid ( @{ $children_of{$p} || [] } ) {
-                next if $seen{$kid}++;
-                push @queue, $kid;
-                push @family, $kid;
+    my %ticks;
+    if ( $self->_procfs_available ) {
+        kill 'STOP', $pid;
+        my %known = ( $pid => 1 );
+        my $quiet = 0;
+        my $until = time() + 10;
+        while ( $quiet < 2 && time() < $until ) {
+            my $rows = $self->_proc_tree_rows or last;
+            my ( %children_of, %row_of );
+            for my $row ( @{$rows} ) {
+                push @{ $children_of{ $row->{ppid} } }, $row->{pid};
+                $row_of{ $row->{pid} } = $row;
             }
+            my @queue = ($pid);
+            my %seen  = ( $pid => 1 );
+            my @new;
+            while (@queue) {
+                my $p = shift @queue;
+                for my $kid ( @{ $children_of{$p} || [] } ) {
+                    next if $seen{$kid}++;
+                    push @queue, $kid;
+                    push @new, $kid if !$known{$kid}++;
+                }
+            }
+            $ticks{$_} = $row_of{$_}{ticks}
+              for grep { $row_of{$_} } @family, @new;
+            if (@new) {
+                kill 'STOP', @new;
+                push @family, @new;
+                $quiet = 0;
+            }
+            elsif ( grep { $row_of{$_} && $row_of{$_}{state} !~ /\A[TtZX]\z/ } @family ) {
+                $quiet = 0;
+            }
+            else {
+                $quiet++;
+            }
+            sleep 0.02 if $quiet < 2;
         }
     }
     for my $member ( reverse @family ) {
         Developer::Dashboard::GoRoutine::terminate_process( $member, 'KILL' );
     }
-    return Developer::Dashboard::GoRoutine::wait_process($pid);
+    my $status = Developer::Dashboard::GoRoutine::wait_process($pid);
+    my $until  = time() + 5;
+    while ( @family > 1 && time() < $until ) {
+        my $rows = $self->_proc_tree_rows or last;
+        my %row_of = map { $_->{pid} => $_ } @{$rows};
+        my @standing = grep {
+            $row_of{$_}
+              && ( !defined $ticks{$_} || $row_of{$_}{ticks} == $ticks{$_} )
+              && $row_of{$_}{state} ne 'Z'
+        } @family[ 1 .. $#family ];
+        last if !@standing;
+        Developer::Dashboard::GoRoutine::terminate_process( $_, 'KILL' ) for @standing;
+        sleep 0.05;
+    }
+    return $status;
 }
 
 # _start_web_background(%args)
