@@ -261,15 +261,16 @@ sub _child_results {
               if $target =~ /^\Q$home\E\/.* \(deleted\)\z/;
         }
     }
-    elsif ( $home && $^O eq 'darwin' && $grand_pid && _alive($grand_pid) ) {
-        # macOS has no /proc to scan; the staged holder itself is
-        # the judgement. Standing after release with the released
-        # home still in its open files is the held space, whatever
-        # lsof spells a deleted name as. A holder the release
-        # ended holds nothing.
-        my $open = qx(lsof -nP -p $grand_pid 2>/dev/null);
-        $held = 1 if defined $open && index( $open, $home ) >= 0;
-        $held = 1 if !defined $open || $open !~ /\S/;
+    elsif ( $home && $grand_pid && _alive($grand_pid) ) {
+        # No /proc to scan (macOS); the staged holder itself is
+        # the judgement, and standing is enough: by construction
+        # it holds its log open in a loop and never closes it, so
+        # a holder still alive after the release holds the
+        # deleted space. Asking lsof to name the home would be
+        # weaker - lsof spells the canonical path (/private/var
+        # where the home said /var) and a deleted name its own
+        # way, so a missed string would green a standing holder.
+        $held = 1;
     }
     ok( !$held,
         'standing: no process holds a deleted file under the released home' );
@@ -482,13 +483,16 @@ sub _child_results {
         'open my $hf, ">", "$dir/held.txt" or die $!; print {$hf} "x"; close $hf;',
         'my $sleeper = q{',
         '    $SIG{TERM} = "IGNORE";',
-        '    open my $fh, "<", $ENV{HELD} if $ENV{HELD};',
-        '    my $end = time() + 30;',
+        '    my $fh;',
+        '    if ( $ENV{HELD} ) { open $fh, "<", $ENV{HELD} or die $!; }',
+        '    open my $rf, ">", $ENV{READY} or die $!;',
+        '    print {$rf} "ready\n"; close $rf;',
+        '    my $end = time() + 60;',
         '    while ( time() < $end ) { select undef, undef, undef, 0.1; }',
         '};',
-        'my $v_free = Developer::Dashboard::GoRoutine::spawn( [ $^X, "-e", $sleeper ], { env => { %ENV, HELD => "" }, stdout => "$ENV{STAGE}/v1.out", stderr => "$ENV{STAGE}/v1.err" } );',
-        'my $v_hold = Developer::Dashboard::GoRoutine::spawn( [ $^X, "-e", $sleeper ], { env => { %ENV, HELD => "$dir/held.txt" }, stdout => "$ENV{STAGE}/v2.out", stderr => "$ENV{STAGE}/v2.err" } );',
-        'select undef, undef, undef, 0.5;',
+        'my $v_free = Developer::Dashboard::GoRoutine::spawn( [ $^X, "-e", $sleeper ], { env => { %ENV, HELD => "", READY => "$ENV{STAGE}/v1.ready" }, stdout => "$ENV{STAGE}/v1.out", stderr => "$ENV{STAGE}/v1.err" } );',
+        'my $v_hold = Developer::Dashboard::GoRoutine::spawn( [ $^X, "-e", $sleeper ], { env => { %ENV, HELD => "$dir/held.txt", READY => "$ENV{STAGE}/v2.ready" }, stdout => "$ENV{STAGE}/v2.out", stderr => "$ENV{STAGE}/v2.err" } );',
+        'for ( 1 .. 100 ) { last if -e "$ENV{STAGE}/v1.ready" && -e "$ENV{STAGE}/v2.ready"; select undef, undef, undef, 0.1; }',
         'my $orig = \&Local::TempSteward::_holders;',
         'my $calls = 0;',
         'no warnings "redefine";',
@@ -511,7 +515,7 @@ sub _child_results {
         '        }',
         '    }',
         '    $state{$name} = $alive;',
-        '    kill "KILL", $pid if $alive;',
+        '    kill "KILL", $pid;',
         '}',
         'open my $rf, ">", $ENV{RDV} or die $!;',
         'print {$rf} "free_alive=$state{free}\n";',
@@ -720,6 +724,82 @@ CHILD
         'EPERM identity: denied with no readable /proc start time reads alive, never a guessed death' );
     is( $r->{esrch}, 0,
         'EPERM identity guard: no such process reads dead whatever start time was recorded' );
+}
+
+# Pin 13: a working directory is not a held descriptor (issue
+# 587, Hugo L1). lsof +D names a process merely chdir'd into
+# the tree where the Linux /proc fd scan never sees cwd, so on
+# macOS the release would TERM and KILL a bystander whose only
+# tie to the directory is its cwd - a process Linux removes
+# the tree under and leaves standing. The contract is the
+# Linux one on every leg: release ends processes holding
+# files open under the directory, leaves a cwd-only process
+# alone, and still removes the tree. The cwd victim carries
+# the default TERM disposition on purpose: a TERM-resistant
+# victim would let a fix that spares cwd only at the kill step
+# pass while a real bystander died at the TERM. The real scan
+# is driven whole here, nothing faked: a cwd-only child, a
+# TERM-resistant descriptor holder beside it, one release.
+{
+    my $stage = File::Spec->catdir( $SCRATCH, 'c13-stage' );
+    my $code  = join( "\n",
+        'use File::Path qw(make_path);',
+        'require Developer::Dashboard::GoRoutine;',
+        'my $dir = "$ENV{STAGE}/cwd-dir"; make_path($dir);',
+        'open my $hf, ">", "$dir/held.txt" or die $!; print {$hf} "x"; close $hf;',
+        'my $sleeper = q{',
+        '    $SIG{TERM} = "IGNORE" if $ENV{RESIST};',
+        '    if ( $ENV{CHDIR_TO} ) { chdir $ENV{CHDIR_TO} or die $!; }',
+        '    my $fh;',
+        '    if ( $ENV{HELD} ) { open $fh, "<", $ENV{HELD} or die $!; }',
+        '    open my $rf, ">", $ENV{READY} or die $!;',
+        '    print {$rf} "ready\n"; close $rf;',
+        '    my $end = time() + 60;',
+        '    while ( time() < $end ) { select undef, undef, undef, 0.1; }',
+        '};',
+        'my @victims;',
+        'END { kill "KILL", @victims if @victims; }',
+        'my $v_cwd = Developer::Dashboard::GoRoutine::spawn( [ $^X, "-e", $sleeper ], { env => { %ENV, RESIST => "", HELD => "", CHDIR_TO => $dir, READY => "$ENV{STAGE}/cwd.ready" }, stdout => "$ENV{STAGE}/cwd.out", stderr => "$ENV{STAGE}/cwd.err" } );',
+        'my $v_hold = Developer::Dashboard::GoRoutine::spawn( [ $^X, "-e", $sleeper ], { env => { %ENV, RESIST => 1, HELD => "$dir/held.txt", CHDIR_TO => "", READY => "$ENV{STAGE}/hold.ready" }, stdout => "$ENV{STAGE}/hold.out", stderr => "$ENV{STAGE}/hold.err" } );',
+        '@victims = ( $v_cwd, $v_hold );',
+        'my $ready = 0;',
+        'for ( 1 .. 100 ) { $ready = ( -e "$ENV{STAGE}/cwd.ready" && -e "$ENV{STAGE}/hold.ready" ) ? 1 : 0; last if $ready; select undef, undef, undef, 0.1; }',
+        'Local::TempSteward::_release($dir);',
+        'my %state;',
+        'for my $pair ( [ cwd => $v_cwd ], [ hold => $v_hold ] ) {',
+        '    my ( $name, $pid ) = @$pair;',
+        '    my $alive = 0;',
+        '    if ( kill 0, $pid ) {',
+        '        if ( open my $sf, "<", "/proc/$pid/stat" ) {',
+        '            my $stat = <$sf>; close $sf;',
+        '            my $idx = rindex( $stat, ")" );',
+        '            my @f = split " ", substr( $stat, $idx + 1 );',
+        '            $alive = 1 if ( $f[0] // "Z" ) ne "Z";',
+        '        }',
+        '        else {',
+        '            my $st = qx(ps -o state= -p $pid 2>/dev/null);',
+        '            $alive = 1 if defined $st && $st =~ /\\S/ && $st !~ /Z/;',
+        '        }',
+        '    }',
+        '    $state{$name} = $alive;',
+        '}',
+        'my $dir_gone = -d $dir ? 0 : 1;',
+        'kill "KILL", @victims;',
+        'open my $rf, ">", $ENV{RDV} or die $!;',
+        'print {$rf} "ready=$ready\ncwd_alive=$state{cwd}\nhold_alive=$state{hold}\ndir_gone=$dir_gone\n";',
+        'close $rf;',
+    );
+    my ( $pid, $rdv ) = _spawn_steward_child( 'cwdholder', $stage, $code );
+    my $r = _child_results( $rdv, 60 );
+    _reap($pid);
+    ok( $r->{ready},
+        'cwd holder premise: the cwd-only child stands in the directory and the descriptor holder holds its file, both ready before the release' );
+    ok( $r->{cwd_alive},
+        'cwd holder: a process whose only tie to the directory is its working directory is left alone by the release' );
+    ok( defined $r->{hold_alive} && !$r->{hold_alive},
+        'cwd holder guard: the TERM-resistant descriptor holder beside it is still killed' );
+    ok( $r->{dir_gone},
+        'cwd holder: the tree is still removed under the standing cwd-only process' );
 }
 
 done_testing;
