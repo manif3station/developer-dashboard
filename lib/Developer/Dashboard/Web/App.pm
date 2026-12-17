@@ -3193,7 +3193,7 @@ sub _editor_intro_html {
     if ($blank) {
         $text =
             '<h1>Start your first page - here is what you actually have</h1>'
-          . '<p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. The missing sections are shown below in place, so you can add them in order.</p>';
+          . '<p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. HEAD, HTML and CODE1 are shown below in place, so you can add them in order. ICON, BOOKMARK and NOTE are in the list on the left.</p>';
     }
     else {
         $text =
