@@ -27,12 +27,17 @@ Developer Dashboard brings the everyday tools of local development into one plac
 
 ## Quick start
 
+Bootstrap a blank Alpine, Debian, Ubuntu, Fedora or macOS machine with the streamed installer:
+
 ```sh
-./install.sh          # macOS or Linux, from a checkout
+curl https://raw.githubusercontent.com/manif3station/developer-dashboard/refs/heads/master/install.sh | sh
 ```
 
+On Windows PowerShell, streamed, or from a checkout:
+
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1   # Windows
+irm https://raw.githubusercontent.com/manif3station/developer-dashboard/refs/heads/master/install.ps1 | iex
+powershell -ExecutionPolicy Bypass -File .\install.ps1   # from a checkout
 ```
 
 ```sh

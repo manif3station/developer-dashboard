@@ -29,12 +29,17 @@ Developer Dashboard brings the everyday tools of local development into one plac
 
 ## Quick start
 
+Bootstrap a blank Alpine, Debian, Ubuntu, Fedora or macOS machine with the streamed installer:
+
 ```sh
-./install.sh          # macOS or Linux, from a checkout
+curl https://raw.githubusercontent.com/manif3station/developer-dashboard/refs/heads/master/install.sh | sh
 ```
 
+On Windows PowerShell, streamed, or from a checkout:
+
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1   # Windows
+irm https://raw.githubusercontent.com/manif3station/developer-dashboard/refs/heads/master/install.ps1 | iex
+powershell -ExecutionPolicy Bypass -File .\install.ps1   # from a checkout
 ```
 
 ```sh
@@ -157,8 +162,10 @@ runtime and shell configuration for future sessions; a terminal-backed
 installation also activates the new shell setup when possible.
 
 Security and release validation use a hardened Perl baseline: `5.44`. The
-Unix bootstrap accepts an existing host Perl from `5.38`; when it must build
-an isolated fallback, it installs `perlbrew --notest install perl-5.44.0`.
+Unix bootstrap accepts an existing host Perl from `5.40.5`
+(`5.040005` in `install.sh`), a bootstrap minimum stricter than the
+distribution's own `5.40.0` floor; when it must build an isolated fallback,
+it installs `perlbrew --notest install perl-5.44.0`.
 The dependency set also pins `HTTP::Tiny` to `0.096` so the transitive
 minimum inherited through Plack cannot resolve to versions with known TLS,
 request-validation, or cross-origin redirect credential vulnerabilities. It

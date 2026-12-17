@@ -419,43 +419,32 @@ Persistent skill state and data
 
 Skill output logs
 
-=item B<ddfile>
-
-Optional dependent skill list installed after package managers run
-
-=item B<ddfile.local>
-
-Optional skill-private dependent skill list installed after C<ddfile> into the
-owning skill's C<skills/E<lt>repo-nameE<gt>/> tree, separate from the runtime-wide
-skill inventory
-
 =item B<aptfile>
 
 Optional Debian-family system packages installed through
 C<sudo apt-get install -y> after Dashboard checks each listed package and
 keeps only the missing packages in the install request
 
-=item B<brewfile>
+=item B<apkfile>
 
-Optional macOS Homebrew packages installed through C<brew install>
-
-=item B<wingetfile>
-
-Optional Windows packages installed through C<winget install --id ... --exact
---accept-package-agreements --accept-source-agreements --disable-interactivity>
-
-=item B<Makefile>
-
-Optional skill install workflow run before C<ddfile>, using C<make>,
-C<make test> when a C<test> or C<tests> target exists unless
-C<d2 skills install --notest> is used, C<make install>, and
-C<make clean> when a C<clean> target exists
+Optional Alpine system packages installed through
+C<sudo apk add --no-cache> after Dashboard checks each listed package and
+keeps only the missing packages in the install request
 
 =item B<dnfile>
 
 Optional Fedora system packages installed through
 C<sudo dnf install -y> after Dashboard checks each listed package and keeps
 only the missing packages in the install request
+
+=item B<wingetfile>
+
+Optional Windows packages installed through C<winget install --id ... --exact
+--accept-package-agreements --accept-source-agreements --disable-interactivity>
+
+=item B<brewfile>
+
+Optional macOS Homebrew packages installed through C<brew install>
 
 =item B<package.json>
 
@@ -477,6 +466,23 @@ Optional shared Perl dependencies installed into C<~/perl5>
 
 Optional skill-local Perl dependencies installed into
 C<E<lt>skill-rootE<gt>/perl5>
+
+=item B<Makefile>
+
+Optional skill install workflow run before C<ddfile>, using C<make>,
+C<make test> when a C<test> or C<tests> target exists unless
+C<d2 skills install --notest> is used, C<make install>, and
+C<make clean> when a C<clean> target exists
+
+=item B<ddfile>
+
+Optional dependent skill list installed after package managers run
+
+=item B<ddfile.local>
+
+Optional skill-private dependent skill list installed after C<ddfile> into the
+owning skill's C<skills/E<lt>repo-nameE<gt>/> tree, separate from the runtime-wide
+skill inventory
 
 =back
 
@@ -786,10 +792,10 @@ re-enabled
 
 To build a new skill, start with a Git repository that contains C<cli/>,
 C<config/config.json>, optional C<config/api.json>, and optional C<dashboards/>, C<dashboards/nav/>,
-C<state/>, C<logs/>, C<ddfile>, C<ddfile.local>, C<aptfile>, C<apkfile>,
-C<dnfile>,
-C<brewfile>, C<Makefile>, C<package.json>, C<requirements.txt>, C<cpanfile>, and C<cpanfile.local> files under the skill
-root.
+C<state/>, C<logs/>, C<aptfile>, C<apkfile>, C<dnfile>, C<wingetfile>,
+C<brewfile>, C<package.json>, C<requirements.txt>, C<cpanfile>,
+C<cpanfile.local>, C<Makefile>, C<ddfile>, and C<ddfile.local> files under the
+skill root.
 
 Skill commands are file-based
 commands run through the dotted

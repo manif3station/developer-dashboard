@@ -1058,8 +1058,6 @@ my @STOCK_ABSTRACT_PATTERNS = (
 # the file's abstract is unchanged and still shared, so the register can
 # only shrink as each helper gets its own abstract.
 my %KNOWN_NON_DISTINCT_ABSTRACT = (
-    'share/private-cli/of' => 'private open-file helper for Developer Dashboard',
-    'share/private-cli/open-file' => 'private open-file helper for Developer Dashboard',
 );
 
 my %abstract_owner;

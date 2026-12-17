@@ -165,10 +165,12 @@ in the rail, so what it is for can be seen before it is
 added.
 
 A saved page opens in the same workspace, with its own blocks
-in the centre and their true states in the rail. On narrow
-screens the rail and the guidance panel fold away rather
-than breaking the editor. The workspace is presentation
-only: the document model and the save behaviour are
+in the centre and their true states in the rail. At 900px
+and narrower - a phone, for example - the workspace stacks
+in one column rather than breaking the editor: the editing
+column first, then the rail, then the guidance panel, all
+three still visible, nothing folded away. The workspace is
+presentation only: the document model and the save behaviour are
 unchanged, nothing about the workspace is written into the
 saved page, and a page saved from the workspace reopens with
 the same blocks it had.

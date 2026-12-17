@@ -1209,6 +1209,49 @@ unimplemented and dies when one is called, so both accessors report undef
 instead of a fatal error whenever the current runtime cannot answer the lookup.
 Callers use them as one step of an environment-first fallback chain.
 
+=head2 system_menu_instance_lock_path
+
+Takes a numeric user id and returns the system menu's single-instance lock
+path for that account. It is the one resolver shared by both ends of the
+claim - the runner that opens the claim and the foreground worker that
+completes its record - so the two can never resolve different locks for one
+account. A non-empty C<DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK> stands first: a
+test seam a suite sets per run so its starts contend on its own lock file and
+never the account's, and production never sets it. Then the account's passwd
+home, where a non-empty one stands, carrying
+C<.developer-dashboard-system-menu.lock>. Where no passwd home stands, the
+fallback is a fixed system path keyed by the account's uid,
+C</tmp/.developer-dashboard-system-menu-UID.lock>, so two passwd-less
+accounts on one machine resolve different locks while the same account
+resolves the one lock under any environment. The fallback never derives from
+the caller's temp directory, which two starts may differ in.
+
+=head2 serve_fork_safety_guard, guard_serve_entry
+
+The macOS serve fork-safety guard. The Objective-C runtime reads
+C<OBJC_DISABLE_INITIALIZE_FORK_SAFETY> when it initialises in a process, so
+the variable establishes the protection only when it stands from the
+process's exec; setting it partway through a serving process's life cannot.
+Neither function is exported; callers use the fully qualified name.
+
+C<serve_fork_safety_guard> takes no arguments. On darwin it sets the variable
+to C<YES> when it is unset and leaves an operator's explicit value standing
+exactly as set; off darwin it does nothing. It returns a verdict hash
+reference: C<value>, the value standing after the step (undef when none
+stands), and C<set_by_guard>, true only when this call set the value.
+
+C<guard_serve_entry> takes the command word the core shifted and is consulted
+immediately after that shift. Only the three serve entries - C<serve>,
+C<web-foreground> and C<web-ssl-backend-foreground> - are serving processes:
+for any other command nothing is set and nothing re-execs. A serve entry
+whose guard step had to set the variable re-execs the core with the same
+command and arguments, so it is born under the protection; the re-execed
+process finds the variable standing and proceeds, so the re-exec happens at
+most once, and a missing C<DEVELOPER_DASHBOARD_RUNNING_HELPER> or a failed
+exec dies naming the problem rather than serving unguarded in silence. Where
+it returns, it returns the value standing after the step, or undef when none
+stands.
+
 =head2 effective_mode_octal, windows_acl_is_owner_only, windows_acl_set_owner_only
 
 Windows owner-only permissions through real ACLs. Unix mode bits do not exist

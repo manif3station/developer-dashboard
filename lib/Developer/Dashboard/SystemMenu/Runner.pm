@@ -1226,7 +1226,9 @@ An opt-in macOS configuration can select the build indicator:
         ],
     }
 
-The same runner accepts C<windows> or C<ubuntu> as its platform key. Tests may
+The supported system menu is macOS only at this time. The same runner still
+accepts C<windows> or C<ubuntu> as its platform key in code, but those keys
+are not a supported configuration route. Tests may
 pass a C<worker_command> array reference to substitute a fake worker process
 instead of the private helper; production callers omit it. A disabled
 configuration returns no worker and does not spawn a process.

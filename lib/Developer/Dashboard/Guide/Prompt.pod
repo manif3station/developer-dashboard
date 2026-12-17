@@ -32,9 +32,11 @@ branch directly from on-disk git metadata instead of shelling out to
 C<git branch>, so repeated prompt renders stay lightweight on slower hosts such
 as iSH.
 
-Working-directory lookup uses C<Cwd::getcwd> for the ordinary physical
-path; it preserves a distinct logical C<$PWD> only after confirming that both
-paths identify the same directory.
+C<d2 ps1> runs in the compiled native C engine, with no Perl fallback: an
+install whose compiled extension cannot be loaded is broken, not degraded.
+Its working-directory lookup uses the operating system's own C<getcwd> for
+the ordinary physical path; it preserves a distinct logical C<$PWD> only
+after confirming that both paths identify the same directory.
 
 If the workspace workflow seeded
 C<WORKSPACE_REF> or the older
