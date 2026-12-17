@@ -122,6 +122,24 @@ sub resolve_path {
     return "$real_dir/$leaf";
 }
 
+# One reading of a GitHub origin, shared by the wiki guard and
+# the canonical check, so the two cannot drift apart. Host,
+# owner and repository all match, in the ssh and https forms a
+# clone carries, with or without the .git suffix. HTTPS
+# userinfo carries no URL delimiter: in
+# https://example.invalid?@github.com/... the query starts at
+# the ?, so the host a fetch would reach is example.invalid
+# however the tail reads, and a fragment or backslash does the
+# same work. An ordinary user@github.com still passes.
+sub github_origin {
+    my ( $url, $repository ) = @_;
+    return $url =~ m{\A(?:
+            git\@github\.com:
+          | ssh://git\@github\.com(?::22)?/
+          | https://(?:[^\@/?#\\\s]+\@)?github\.com/
+          )manif3station/\Q$repository\E(?:\.git)?/?\z}x;
+}
+
 sub check_output {
     my $real_out = resolve_path($out);
     my $real_src = resolve_path($src);
@@ -167,11 +185,7 @@ sub check_output {
         # repository all match, in the ssh and https forms a clone
         # carries, with or without the .git suffix.
         return ( 'wiki', $real_out )
-          if $origin =~ m{\A(?:
-                git\@github\.com:
-              | ssh://git\@github\.com(?::22)?/
-              | https://(?:[^\@/]+\@)?github\.com/
-              )manif3station/developer-dashboard\.wiki(?:\.git)?/?\z}x;
+          if github_origin( $origin, 'developer-dashboard.wiki' );
     }
     opendir my $dh, $real_out or die "$real_out: $!\n";
     my @entries = sort grep { $_ ne '.' && $_ ne '..' } readdir $dh;
@@ -257,11 +271,7 @@ if ( !$allow_unpublished ) {
     my $canonical =
       defined $canonical_origin
       ? $origin_url eq $canonical_origin
-      : $origin_url =~ m{\A(?:
-            git\@github\.com:
-          | ssh://git\@github\.com(?::22)?/
-          | https://(?:[^\@/]+\@)?github\.com/
-          )manif3station/developer-dashboard(?:\.git)?/?\z}x;
+      : github_origin( $origin_url, 'developer-dashboard' );
     die "origin in $src is "
       . ( $no_origin || $origin_url eq '' ? 'missing' : $origin_url )
       . ", not the canonical repository "

@@ -102,7 +102,7 @@ plan skip_all => 'git cannot read HEAD'
       && system( 'git', '-C', $fake, '-c', 'user.email=t@example.invalid',
         '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'x' ) == 0;
   SKIP: {
-        skip 'git cannot stage a fake checkout', 50 if !$git_ok;
+        skip 'git cannot stage a fake checkout', 56 if !$git_ok;
         my $out = tempdir( CLEANUP => 1 );
 
         my ( $status, $output ) = _run( '--src', $fake, '--out', $out );
@@ -210,6 +210,22 @@ plan skip_all => 'git cannot read HEAD'
                 ),
                 qr/carries Markdown \(Stale-Page\.md\)/,
                 'a lookalike host carrying the real one as a prefix' ],
+
+            # A URL delimiter is not a username character: in
+            # https://example.invalid?@github.com/... the query
+            # starts at the ?, so the host a fetch would reach is
+            # example.invalid however the tail reads. The same
+            # for a fragment.
+            [   $clone->(
+'https://example.invalid?@github.com/manif3station/developer-dashboard.wiki.git'
+                ),
+                qr/carries Markdown \(Stale-Page\.md\)/,
+                'a query delimiter smuggling the real host past userinfo' ],
+            [   $clone->(
+'https://example.invalid#@github.com/manif3station/developer-dashboard.wiki.git'
+                ),
+                qr/carries Markdown \(Stale-Page\.md\)/,
+                'a fragment delimiter smuggling the real host past userinfo' ],
         );
         for my $case (@refused) {
             my ( $dir, $pattern, $what ) = @{$case};
@@ -259,6 +275,10 @@ plan skip_all => 'git cannot read HEAD'
 'ssh://git@github.com/manif3station/developer-dashboard.wiki.git'
                 ),
                 'a wiki clone by its ssh url origin' ],
+            [   $clone->(
+'https://user@github.com/manif3station/developer-dashboard.wiki.git'
+                ),
+                'a wiki clone whose https origin carries an ordinary user' ],
         );
         for my $case (@allowed) {
             my ( $dir, $what ) = @{$case};
@@ -347,7 +367,7 @@ plan skip_all => 'git cannot read HEAD'
           && $git->( $new, 'push', '-q', 'origin', 'master' );
     }
   SKIP: {
-        skip 'git cannot stage a behind checkout', 6 if !$ok;
+        skip 'git cannot stage a behind checkout', 10 if !$ok;
 
         # A fetch refspec that does not cover master leaves the
         # tracking ref stale under a plain fetch, and HEAD equals
@@ -371,6 +391,22 @@ plan skip_all => 'git cannot read HEAD'
         isnt( $s, 0, 'a publishing run from a fork origin dies' );
         like( $o, qr/not the canonical repository/,
             'and names the canonical repository it publishes for' );
+        # The canonical check shares the wiki guard's origin
+        # reading, delimiters included: a query or fragment
+        # before the @ makes example.invalid the host a fetch
+        # would reach, so it dies before any fetch is tried.
+        for my $delimiter ( '?', '#' ) {
+            $git->( $old, 'remote', 'set-url', 'origin',
+                    "https://example.invalid$delimiter"
+                  . '@github.com/manif3station/developer-dashboard.git' )
+              or die 'cannot stage the delimiter origin';
+            ( $s, $o ) =
+              _run( '--src', $old, '--out', tempdir( CLEANUP => 1 ) );
+            isnt( $s, 0,
+                "a publishing run from a $delimiter userinfo origin dies" );
+            like( $o, qr/not the canonical repository/,
+                "and the $delimiter origin is refused, never fetched" );
+        }
         $git->( $old, 'remote', 'set-url', 'origin', $bare )
           or die 'cannot restore the staged origin';
         ( $s, $o ) = _run( '--src', $old, '--out', tempdir( CLEANUP => 1 ),
