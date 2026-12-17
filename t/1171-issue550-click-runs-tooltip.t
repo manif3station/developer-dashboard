@@ -168,9 +168,20 @@ sub _option_branch {
         next if $open < 0;
         my $condition = substr( $text, $at, $open - $at );
         next if $condition =~ /;/;
+        # The test must be the positive one, a single bitwise
+        # & between the flags and Option. A negated, == 0,
+        # xor, ternary or || condition opens the detail on a
+        # plain click or runs on Option, and && makes the
+        # flag a constant truth - any modifier would do. Ruth's
+        # pin-check fault, 17 Dec 2026: the words alone passed
+        # every one of those.
+        my $test = $condition;
+        $test =~ s/!=\s*0//g;
+        next if $test =~ /[!~^?]/ || $test =~ /\|\|/;
+        next if $test =~ /==\s*0/ || $test =~ /\b0\s*==/;
         next
-          unless $condition =~ /modifierFlags/
-          && $condition =~ /NSEventModifierFlagOption/;
+          unless $test =~ /modifierFlags\s*\)?\s*(?<!&)&(?!&)\s*\(?\s*NSEventModifierFlagOption/
+          || $test =~ /NSEventModifierFlagOption\s*\)?\s*(?<!&)&(?!&)\s*\(?[^)]*modifierFlags/;
         my $branch = _braced( $text, $open );
         next if !defined $branch;
         my $outside = substr( $text, 0, $at )
@@ -178,6 +189,20 @@ sub _option_branch {
         return ( $branch, $outside );
     }
     return ( undef, $text );
+}
+
+sub _returns_after_detail {
+    my ($branch) = @_;
+    return 0
+      unless $branch =~ /(?:openDetailForName|presentDetailForName)/;
+    my $detail_at = $-[0];
+    while ( $branch =~ /\breturn\s*;/g ) {
+        my $at     = $-[0];
+        my $before = substr( $branch, 0, $at );
+        my $depth  = ( $before =~ tr/{// ) - ( $before =~ tr/}// );
+        return 1 if $at > $detail_at && $depth == 1;
+    }
+    return 0;
 }
 
 sub _judge {
@@ -225,7 +250,7 @@ sub _judge {
         option_detail => (
             $opt =~ /(?:openDetailForName|presentDetailForName)\s*:\s*name\b/
               && $opt =~ /detailsByName\[name\]/
-              && $opt =~ /\breturn\s*;/
+              && _returns_after_detail($opt)
               && $opt !~ /emitClick/
             ? 1 : 0
         ),
@@ -237,6 +262,7 @@ sub _judge {
         stay_option => (
             $stay_opt =~ /(?:openDetailForName|presentDetailForName)/
               && $stay_opt =~ /itemName/
+              && _returns_after_detail($stay_opt)
               && $stay_opt !~ /emitClick/
             ? 1 : 0
         ),
@@ -291,7 +317,9 @@ ok( !$v->{plain_detail},
       . 'branch - a plain click runs, it does not open detail' );
 ok( $v->{stay_option},
     'issue 550: the click-stay view takes the same Option '
-      . 'road to detail, emitting nothing' );
+      . 'road to detail and returns, emitting nothing - '
+      . 'without the return the press falls through and '
+      . 'runs the collector as well' );
 ok( $v->{stay_plain_runs},
     'guard: a plain click-stay press still emits' );
 ok( !$v->{alternate},
