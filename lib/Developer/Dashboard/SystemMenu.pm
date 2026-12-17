@@ -1865,9 +1865,13 @@ for), so a malformed selector dies even where the answer would have been
 empty, and a windows or ubuntu call can die over another platform's selector.
 The indicator states are checked only once the platform is known to be
 windows or ubuntu. The validation is otherwise the platform's own.
-On windows and ubuntu a malformed configuration or state - a duplicate name, a non-boolean
-selector, a missing name or icon - dies naming it rather than standing half
-a menu. Macos is narrower: a mistyped collector, name, indicator hash or
+On windows and ubuntu a malformed configuration or state dies naming it
+rather than standing half a menu, but the two duplicates differ. A duplicate
+configuration name is rejected outright. A duplicate state name is not
+rejected at all: each state is still checked as it is read - entry shape, a
+non-empty name, an icon that is a defined scalar - then the later state
+replaces the earlier one under that name, so the last icon given is the one
+shown. Macos is narrower: a mistyped collector, name, indicator hash or
 C<macmenu> selector still dies, but a duplicate record name is skipped after
 its first entry, and an opted-in collector with no configured or recorded
 icon stands with an empty one.
