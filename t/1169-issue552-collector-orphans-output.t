@@ -129,6 +129,15 @@ FIXTURE
     is( $exit, 0, 'resistant: the command exit stands' );
     ok( _gone_within($desc), 'resistant: the teardown escalates and the descendant is gone' );
 }
+{
+    my $pidfile = File::Spec->catfile( $home, 'timeout.pid' );
+    my ( $out, $err, $exit, $tout ) = _run( "sleep 60 & echo \$! > $pidfile; sleep 30", 500 );
+    my $desc = _published($pidfile);
+    ok( $desc, 'timeout premise: the descendant published its pid' );
+    ok( $tout, 'timeout: reported as a timeout' );
+    is( $exit, 124, 'timeout: the timeout exit stands' );
+    ok( _gone_within($desc), 'timeout: no descendant survives the teardown either' );
+}
 ok( kill( 0, $bystander ), 'a foreign process stands through every teardown' );
 
 # --- Output capped, head and tail, true count named -----------
@@ -156,6 +165,18 @@ ok( kill( 0, $bystander ), 'a foreign process stands through every teardown' );
     my ( $out, $err, $exit, $tout ) = _run(q{perl -e 'print "z" x 500000'});
     is( length($out), 500_000, 'under the cap: output is byte exact, no marker' );
     unlike( $out, qr/elided|truncated/i, 'under the cap: nothing invented' );
+}
+{
+    # The boundary exact: a million stands whole, a million and
+    # one comes back at exactly a million, marker inside it.
+    my ($whole) = _run(q{perl -e 'print "a" x 1000000'});
+    is( length($whole), 1_000_000, 'boundary: exactly the cap stands whole' );
+    unlike( $whole, qr/elided/i, 'boundary: no marker at exactly the cap' );
+    my ($capped) = _run(q{perl -e 'print "b" x 1000001'});
+    is( length($capped), 1_000_000, 'boundary: one over comes back at exactly the cap' );
+    like( $capped, qr/elided: 1000001 bytes/, 'boundary: the marker names the true count exact' );
+    my ($huge) = _run( q{perl -e 'print "c" x 3000000'}, 30_000 );
+    is( length($huge), 1_000_000, 'huge: kept length is the cap exact, not the order' );
 }
 
 # --- A sub-second timeout means what it says ------------------
@@ -232,8 +253,15 @@ first, TAIL last, and a marker naming the elision and the true
 A 200 millisecond timeout over sleep 30 returns 124 well under
 a second, where at master the alarm rounded it up.
 
+A timeout beside a background descendant returns 124 with the
+descendant gone. Exactly a million bytes stand whole with no
+marker; a million and one, and three million, come back at
+exactly a million with the true count named.
+
 Expected state: on the master this file was written against,
 the orphan, cap and sub-second cells fail and every premise,
-exit and under-cap cell passes.
+exit and under-cap cell passes. The timeout descendant already
+died there, because the timeout teardown always signalled the
+group; its pin holds that behaviour against the new endings.
 
 =cut
