@@ -64,6 +64,26 @@
 #    control connection for another user must keep streaming
 #    through it all. Live rotation is the event pinned;
 #    removal is pinned at admission and on both HTTP routes.
+#    THE DROP IS NAMED, in the vocabulary the wire already
+#    has. Every frame is a JSON envelope of identity and
+#    payload with a typed kind: output, closing, or refusal
+#    with a refusal_kind of subscription or send (issue
+#    389), and the browser client marks a subscription not
+#    live on any refusal whose kind is not send. So the
+#    sweep, before or instead of closing, sends one
+#    envelope under an identity the connection held, kind
+#    "refusal", refusal_kind "session_revoked", payload
+#    "Session revoked: the helper login is no longer valid
+#    - this connection is closed", and no command output
+#    follows it in the stream. A close frame with a reason
+#    was rejected: no client here reads a close reason,
+#    while this envelope is routed, delivered and acted on
+#    by the client as it stands. Admission keeps the
+#    standing named refusal exactly - kind refusal,
+#    refusal_kind subscription, the helper-login text,
+#    under the attempted identity - asserted on the typed
+#    fields, so a revoked session is never a silent close
+#    and never told apart from no session by a new text.
 # 5. Username reuse: the old session is dead and its logout
 #    cannot delete the replacement account. Logout ends the
 #    presented session only, keeps the account, and leaves a
@@ -72,13 +92,11 @@
 #    keeping the account reverses the old throwaway-account
 #    behaviour, so the older pins that assert logout removes
 #    the account (the web app and tier routing suites) need
-#    the ruled amendment in the same pass. A loud refusal
-#    when the session deletion itself is refused by storage
-#    is NOT pinned here, because it is not honestly
-#    stageable: permission bits do not refuse root, which
-#    some legs run as, Windows refuses by different rules,
-#    and no error shape has been ruled. It is named here so
-#    the gap is a decision, not an oversight.
+#    the ruled amendment in the same pass - the exact pins
+#    are cited under NEIGHBOURS below. A refused session
+#    deletion is pinned at (10), through the house storage
+#    seam, after permission bits and a directory at the
+#    record path were both shown to prove nothing.
 # 6. No auth output prints a salt or a password hash, in any
 #    mode. The auth command has no output modes to check:
 #    add-user, list-users and remove-user take no format
@@ -115,6 +133,95 @@
 #    everyone logs in again at upgrade. The staged record is
 #    unexpired, remote-matched and names a standing account,
 #    so only the missing epoch can refuse it.
+# 9. Revocation never fails silently. THE JUDGEMENT, used
+#    in every cell: if an operation reports success the
+#    session must be dead; if it cannot make the session
+#    dead it must say so, non-zero and in words. An unknown
+#    user is non-zero, named, and cuts nothing. A corrupt
+#    session record and a corrupt account record each fail
+#    closed at check time as an invalid session - the 401
+#    challenge, never an exception out of the request (at
+#    the baseline the corrupt session crashes the request
+#    and the corrupt account is never read, so it serves a
+#    200). A corrupt record beside the target, and a
+#    corrupt account at revoke time, draw either a dead
+#    session or a loud non-zero, never exit 0 beside a live
+#    one. A rotation whose account write storage refuses -
+#    the write an epoch bump depends on, refused at its
+#    rename - already dies in words at the baseline, so
+#    that cell is a guard, labelled one, with the old
+#    record proven standing behind the error.
+# 10. The logout deletion seam. THE CONTRACT is a
+#    disjunction on purpose: never silent success while
+#    the presented session still works. Deleting the
+#    record and failing loudly when the unlink is refused
+#    passes; making the session dead another way, by an
+#    epoch or tombstone that lands, passes; the clean 302
+#    with the cookie expired beside a live session fails.
+#    Loud is an exception out of the route, a 5xx, or a
+#    non-redirect body naming the failure. Whether the
+#    other sessions survive a FAILED logout is not pinned:
+#    an epoch fallback cutting them all is a safe answer to
+#    a store that will not delete. The seam is the house
+#    CORE::GLOBAL override (t/450, t/67), refusing one
+#    exact unlink with EACCES, the refusal itself asserted
+#    as a premise with the session live behind it.
+#    Permission bits do not refuse root, the state
+#    directory re-hardens its mode to 0700 on every lookup
+#    so a read-only sessions root repairs itself, and a
+#    directory at the record path is skipped by the store
+#    -f check so the session reads as already gone.
+# 11. Layered roots. A session and account minted while
+#    the home layer stood alone, then a project layer over
+#    them: a write-root rotation and a removal each cut
+#    the inherited session, and so does rotating a
+#    write-root account whose session record stands in the
+#    inherited root. Layering is proven by paths - two
+#    roots each, the record in the inherited one only -
+#    never assumed. A scan or tombstone of the write root
+#    alone fails these cells.
+#
+# MULTI-SESSION, throughout: one user is several browsers.
+# Three real logins each for rotation, removal and logout,
+# three users by two or three sessions for the command -
+# revoke one user cuts all of that user and nobody else,
+# --all cuts every session of every user, logout leaves
+# the other two standing, and a fresh login works after
+# every cut. Every premise proves the sessions distinct
+# and live before the event.
+#
+# NEIGHBOURS, run at a80f8f52 on this VM before these pins
+# were extended: t/03-web-app.t 560 tests PASS;
+# t/125-logout-login-tier-routing.t 42 tests PASS;
+# t/1051-websocket-command-session-gate.t and
+# t/1077-websocket-loopback-command-session.t 24 tests
+# together PASS (this VM presents no non-loopback peer, so
+# their non-loopback blocks are not exercised here). No
+# neighbour was edited. THE PINS THE LOGOUT RULING
+# REVERSES, exactly three assertions: t/03 test 551, line
+# 2588, "helper logout removes helper account"; t/125
+# test 16, line 155, "loopback logout still removes the
+# throwaway helper account"; t/125 test 28, line 208,
+# "helper logout removes the helper account". Those three
+# need the ruled amendment in the fix pass, and only those
+# three: t/101 and t/105 carry the old behaviour in
+# comments alone and assert the 302. GUARDS THAT MUST STAY
+# GREEN, and two constraints they put on the fix. The tier
+# destinations, redirect bodies, expired cookie, login
+# challenge, cross-site logout refusal and the WebSocket
+# gate with its loopback exemption and standing refusal
+# text all stand. First constraint: the neighbours mint
+# sessions through SessionStore create directly, against
+# a standing account (t/03 line 2549, t/125 lines 139 and
+# 181, t/1051 line 131, t/1077 line 206), so a session so
+# minted must still validate - the epoch is bound where
+# the record is created, not only on the login route, or
+# those suites break for a reason that is not the ruling.
+# Second: t/03 test 552 and t/125 lines 154 and 207 assert
+# logout removes the session record itself, so a fix that
+# only tombstones or epoch-bumps a normal logout must
+# amend those too, knowingly. list-users must keep naming
+# the username (t/05, t/1037, read, not run here).
 #
 # Harness: the hermetic App->handle shape of the tier routing
 # suite for HTTP (the ordinary route is the dashboard home
@@ -126,13 +233,65 @@
 # socket cells, skipping by name with an exact count where a
 # machine has no reachable non-loopback interface.
 #
-# Baseline expectation at 413db3b9: every revocation cell
-# red, every premise and guard green, the file completes.
+# Baseline at a80f8f52, measured on this VM: 123 cells, 39
+# red, 70 green, 14 skipped by name - the WebSocket set
+# after the server-start cell, this VM presenting no
+# non-loopback peer (15 socket cells in all, so a machine
+# with no threads or no interface skips 15). Every
+# revocation cell red, every premise and guard green, the
+# file completes. The socket cells were proven in a
+# scratch copy, deleted after, differing only in the peer
+# decision forced non-loopback with the logins bound to
+# the address really presented: all premises green, the
+# six revocation cells red - rotation and removal at
+# admission, the typed admission refusal, the live drop,
+# its session_revoked envelope, and the send after the
+# bound - and the control still streaming. That forcing
+# stands in no committed test.
 #
 # HOW TO USE: prove -b t/1180-issue573-session-revocation.t
 
 use strict;
 use warnings;
+
+# Storage refusal seams (the silent-fail and deletion cells
+# below). The CORE::GLOBAL overrides must exist before the
+# modules under test are compiled, so the product's own
+# unlink and rename calls resolve through them - the house
+# pattern of t/450 and t/67. A failure is injected only for
+# an exact path registered in one of these hashes, with
+# EACCES, and every other call passes through untouched.
+# This is the honest seam for a refused deletion: permission
+# bits do not refuse root, some legs run as root, the state
+# directory re-hardens its own mode to 0700 on every lookup
+# so a read-only sessions directory repairs itself, an
+# immutable attribute is not permitted in every environment,
+# and a directory staged at the session path is skipped by
+# the store's own -f check, so the session reads as already
+# gone and the cell would prove nothing. The override makes
+# the one syscall the product depends on refuse, while the
+# record stays readable and the session stays live.
+our ( %FAIL_UNLINK_573, %FAIL_RENAME_573 );
+
+BEGIN {
+    *CORE::GLOBAL::unlink = sub (@) {
+        my @refused = grep { $FAIL_UNLINK_573{$_} } @_;
+        if (@refused) {
+            my @keep = grep { !$FAIL_UNLINK_573{$_} } @_;
+            CORE::unlink(@keep) if @keep;
+            $! = 13;
+            return scalar @keep;
+        }
+        return CORE::unlink(@_);
+    };
+    *CORE::GLOBAL::rename = sub ($$) {
+        if ( $FAIL_RENAME_573{ $_[1] } ) {
+            $! = 13;
+            return 0;
+        }
+        return CORE::rename( $_[0], $_[1] );
+    };
+}
 
 use Capture::Tiny qw(capture);
 use Config ();
@@ -328,6 +487,76 @@ sub ajax {
     my ( $rt, %args ) = @_;
     my ($code) = request( $rt, path => '/ajax/revoke-probe.json', query => 'type=json', %args );
     return ( $code, marker_hits($rt) );
+}
+
+
+# many_sessions($rt, $username, $password, $count)
+# Mints several live sessions for one user by real login
+# POSTs, the way several browsers would.
+# Input: runtime, username, password, session count.
+# Output: list of cookie strings.
+sub many_sessions {
+    my ( $rt, $username, $password, $count ) = @_;
+    my @cookies;
+    for ( 1 .. $count ) {
+        my ( undef, $cookie ) = login( $rt, $username, $password );
+        push @cookies, $cookie;
+    }
+    return @cookies;
+}
+
+# distinct_live($rt, @cookies)
+# True when every cookie is present, no two are the same
+# session, and every one works on the ordinary route now.
+# Input: runtime and cookie strings.
+# Output: boolean.
+sub distinct_live {
+    my ( $rt, @cookies ) = @_;
+    my %seen;
+    for my $cookie (@cookies) {
+        return 0 if $cookie eq '' || $seen{$cookie}++;
+        return 0 if ordinary( $rt, $cookie ) != 200;
+    }
+    return 1;
+}
+
+# all_refused($rt, @cookies)
+# True when every cookie is refused on the ordinary route.
+# Input: runtime and cookie strings.
+# Output: boolean.
+sub all_refused {
+    my ( $rt, @cookies ) = @_;
+    for my $cookie (@cookies) {
+        return 0 if ordinary( $rt, $cookie ) != 401;
+    }
+    return 1;
+}
+
+# ordinary_or_crash($rt, $cookie)
+# The ordinary route, with an exception reported as a value
+# instead of ending the file, so a crash can be asserted
+# against rather than merely suffered.
+# Input: runtime and cookie.
+# Output: list of ( status or 0, exception text or empty ).
+sub ordinary_or_crash {
+    my ( $rt, $cookie ) = @_;
+    my $code  = eval { ordinary( $rt, $cookie ) };
+    my $crash = $@ || '';
+    return ( $code || 0, $crash );
+}
+
+# run_d2_cmd(@args)
+# The real d2 command in the home the process stands in.
+# Input: command arguments.
+# Output: list of ( combined output, exit code ).
+sub run_d2_cmd {
+    my (@args) = @_;
+    my $status;
+    my ( $stdout, $stderr ) = capture {
+        $status = system $^X, '-I' . File::Spec->catdir( $REPO, 'lib' ),
+          File::Spec->catfile( $REPO, 'bin', 'd2' ), @args;
+    };
+    return ( $stdout . $stderr, defined $status ? $status >> 8 : -1 );
 }
 
 # =====================================================================
@@ -640,6 +869,311 @@ sub ajax {
 }
 
 # =====================================================================
+# Multi-session, over HTTP: one user is several browsers, and a
+# cut that ends only the session it was shown ends nothing that
+# matters. Every session is a real login, every premise proves
+# all of them distinct and live before the event, and a second
+# helper stands throughout.
+# =====================================================================
+{
+    my $rt = build_runtime( tempdir( CLEANUP => 1 ) );
+    $rt->{auth}->add_user( username => 'multi_stand', password => 'multi-stand-123', role => 'helper' );
+    my @stand = many_sessions( $rt, 'multi_stand', 'multi-stand-123', 2 );
+
+    $rt->{auth}->add_user( username => 'multi_rot', password => 'multi-rot-old-123', role => 'helper' );
+    my @rot = many_sessions( $rt, 'multi_rot', 'multi-rot-old-123', 3 );
+    ok( distinct_live( $rt, @rot ) && distinct_live( $rt, @stand ),
+        'premise: three distinct rotatee sessions and two stander sessions are all live' );
+    $rt->{auth}->add_user( username => 'multi_rot', password => 'multi-rot-new-456', role => 'helper' );
+    ok( all_refused( $rt, @rot ),
+        '(1) rotation cuts ALL of the user sessions, not only one of them' );
+    ok( distinct_live( $rt, @stand ),
+        '(1) guard: both sessions of the other user stand through the rotation' );
+    my ( $fresh_code, $fresh_cookie ) = login( $rt, 'multi_rot', 'multi-rot-new-456' );
+    ok( $fresh_code == 302 && ordinary( $rt, $fresh_cookie ) == 200,
+        '(1) guard: a fresh login after the multi-session rotation works' );
+
+    $rt->{auth}->add_user( username => 'multi_rem', password => 'multi-rem-pass-123', role => 'helper' );
+    my @rem = many_sessions( $rt, 'multi_rem', 'multi-rem-pass-123', 3 );
+    ok( distinct_live( $rt, @rem ),
+        'premise: three distinct removee sessions are all live before removal' );
+    $rt->{auth}->remove_user('multi_rem');
+    ok( all_refused( $rt, @rem ),
+        '(2) removal cuts ALL of the user sessions, not only one of them' );
+
+    $rt->{auth}->add_user( username => 'multi_out', password => 'multi-out-pass-123', role => 'helper' );
+    my @out = many_sessions( $rt, 'multi_out', 'multi-out-pass-123', 3 );
+    ok( distinct_live( $rt, @out ),
+        'premise: three distinct logoutee sessions are all live before logout' );
+    request( $rt, path => '/logout', cookie => $out[0] );
+    ok( ordinary( $rt, $out[0] ) == 401 && distinct_live( $rt, @out[ 1, 2 ] ),
+        '(5) logout ends the presented session only - the other two sessions of that user stand' );
+    my ($out_again) = login( $rt, 'multi_out', 'multi-out-pass-123' );
+    is( $out_again, 302,
+        '(5) logout keeps the account with other sessions standing - the same password logs in' );
+}
+
+# =====================================================================
+# Multi-session and silent failure, over the real command:
+# revoke one user cuts all of that user and nobody else,
+# --all cuts several users holding several sessions each, an
+# unknown user cuts nothing, and a store the command cannot
+# make sense of is never answered with silent success. THE
+# SILENT-FAIL CONTRACT, one judgement used throughout: if an
+# operation reports success, the session must be dead; if it
+# cannot make the session dead, it must say so, non-zero and
+# in words. Exit 0 beside a live session is the defect.
+# =====================================================================
+{
+    my $rt = build_runtime( tempdir( CLEANUP => 1 ) );
+    $rt->{auth}->add_user( username => 'cli_a', password => 'cli-a-pass-1234', role => 'helper' );
+    $rt->{auth}->add_user( username => 'cli_b', password => 'cli-b-pass-1234', role => 'helper' );
+    $rt->{auth}->add_user( username => 'cli_c', password => 'cli-c-pass-1234', role => 'helper' );
+    my @a = many_sessions( $rt, 'cli_a', 'cli-a-pass-1234', 3 );
+    my @b = many_sessions( $rt, 'cli_b', 'cli-b-pass-1234', 2 );
+    my @c = many_sessions( $rt, 'cli_c', 'cli-c-pass-1234', 2 );
+    ok( distinct_live( $rt, @a, @b, @c ),
+        'premise: seven distinct sessions across three users are all live' );
+
+    my ( $out, $exit ) = run_d2_cmd( 'auth', 'revoke-sessions', 'cli_a' );
+    ok( $exit == 0 && $out =~ /"revoked_sessions"\s*:\s*"cli_a"/,
+        '(7) revoke-sessions <username> answers with the ruled shape for a multi-session user' )
+      or diag("exit $exit, output: $out");
+    ok( all_refused( $rt, @a ),
+        '(7) revoke-sessions <username> cuts ALL of that user sessions' );
+    ok( distinct_live( $rt, @b, @c ),
+        '(7) guard: revoke-sessions <username> cuts nobody else - both other users stand whole' );
+
+    my ( $ghost_out, $ghost_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', 'no_such_573' );
+    ok( $ghost_exit != 0 && $ghost_out =~ /no_such_573/,
+        '(7) an unknown user is a non-zero error naming that user' )
+      or diag("exit $ghost_exit, output: $ghost_out");
+    ok( distinct_live( $rt, @b, @c ),
+        '(7) guard: the refused unknown-user revoke cuts no standing session' );
+
+    my @a_fresh = many_sessions( $rt, 'cli_a', 'cli-a-pass-1234', 2 );
+    ok( distinct_live( $rt, @a_fresh, @b, @c ),
+        'premise: three users hold two live sessions each before --all' );
+    my ( $all_out, $all_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', '--all' );
+    ok( $all_exit == 0 && $all_out =~ /"revoked_sessions"\s*:\s*"all"/,
+        '(7) revoke-sessions --all answers with the ruled shape over several users' )
+      or diag("exit $all_exit, output: $all_out");
+    ok( all_refused( $rt, @a_fresh, @b, @c ),
+        '(7) --all cuts every session of every user, several users by several sessions' );
+    my ( $after_code, $after_cookie ) = login( $rt, 'cli_b', 'cli-b-pass-1234' );
+    ok( $after_code == 302 && ordinary( $rt, $after_cookie ) == 200,
+        '(7) guard: a fresh login after the multi-user --all works' );
+
+    # A corrupt record standing in the sessions store beside a
+    # live session. An epoch fix need not read it and a scanning
+    # fix may skip or refuse it; either is honest. What may
+    # never happen is exit 0 while the target session lives.
+    $rt->{auth}->add_user( username => 'cli_s1', password => 'cli-s1-pass-1234', role => 'helper' );
+    my ( undef, $s1_cookie ) = login( $rt, 'cli_s1', 'cli-s1-pass-1234' );
+    my $corrupt = File::Spec->catfile( $rt->{paths}->sessions_root, 'corrupt573.json' );
+    wfile( $corrupt, "this is not json {\n" );
+    is( ordinary( $rt, $s1_cookie ), 200,
+        'premise: the target session is live beside a corrupt record in its store' );
+    my ( $s1_out, $s1_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', 'cli_s1' );
+    my ( $s1_code, $s1_crash ) = ordinary_or_crash( $rt, $s1_cookie );
+    ok( ( $s1_exit == 0 && $s1_code == 401 && $s1_crash eq '' )
+          || ( $s1_exit != 0 && $s1_out =~ /\S/ ),
+        '(9) a corrupt store record never draws silent success - the session is dead, or the revoke says so non-zero' )
+      or diag("exit $s1_exit, route $s1_code, crash $s1_crash, output: $s1_out");
+    CORE::unlink($corrupt);
+
+    # The account record itself corrupt at revoke time: no epoch
+    # can be bumped in a record that cannot be read, so the
+    # command must refuse in words, or the session must already
+    # fail closed against the unreadable account. Never exit 0
+    # claiming a revocation beside a live session.
+    $rt->{auth}->add_user( username => 'cli_s2', password => 'cli-s2-pass-1234', role => 'helper' );
+    my ( undef, $s2_cookie ) = login( $rt, 'cli_s2', 'cli-s2-pass-1234' );
+    is( ordinary( $rt, $s2_cookie ), 200,
+        'premise: the second silent-fail session is live before its account is corrupted' );
+    wfile( File::Spec->catfile( $rt->{paths}->users_root, 'cli_s2.json' ), "not json either {\n" );
+    my ( $s2_out, $s2_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', 'cli_s2' );
+    my ( $s2_code, $s2_crash ) = ordinary_or_crash( $rt, $s2_cookie );
+    ok( !( $s2_exit == 0 && $s2_code == 200 ) && ( $s2_exit != 0 ? $s2_out =~ /\S/ : 1 ),
+        '(9) a corrupt account at revoke time is loud, or the session fails closed - never exit 0 beside a live session' )
+      or diag("exit $s2_exit, route $s2_code, crash $s2_crash, output: $s2_out");
+}
+
+# =====================================================================
+# Silent failure at check time, the refused account write, and
+# the logout deletion seam. A corrupt record is refused the
+# way an invalid session is refused - the 401 challenge, never
+# an exception out of the request and never a 200.
+# =====================================================================
+{
+    my $rt = build_runtime( tempdir( CLEANUP => 1 ) );
+    $rt->{auth}->add_user( username => 'sf_stand', password => 'sf-stand-pass-123', role => 'helper' );
+    my ( undef, $stand_cookie ) = login( $rt, 'sf_stand', 'sf-stand-pass-123' );
+
+    $rt->{auth}->add_user( username => 'sf_sess', password => 'sf-sess-pass-123', role => 'helper' );
+    my ( undef, $sess_cookie, $sess_id ) = login( $rt, 'sf_sess', 'sf-sess-pass-123' );
+    ok( ordinary( $rt, $sess_cookie ) == 200 && ordinary( $rt, $stand_cookie ) == 200,
+        'premise: the corrupt-session user is live, with a second helper standing' );
+    wfile( File::Spec->catfile( $rt->{paths}->sessions_root, "$sess_id.json" ), "broken { json\n" );
+    my ( $cs_code, $cs_crash ) = ordinary_or_crash( $rt, $sess_cookie );
+    ok( $cs_code == 401 && $cs_crash eq '',
+        '(9) a corrupt session record fails closed as an invalid session - 401, never a crash' )
+      or diag("route $cs_code, crash: $cs_crash");
+
+    $rt->{auth}->add_user( username => 'sf_acct', password => 'sf-acct-pass-123', role => 'helper' );
+    my ( undef, $acct_cookie ) = login( $rt, 'sf_acct', 'sf-acct-pass-123' );
+    is( ordinary( $rt, $acct_cookie ), 200,
+        'premise: the corrupt-account user is live before the corruption' );
+    wfile( File::Spec->catfile( $rt->{paths}->users_root, 'sf_acct.json' ), "broken { json\n" );
+    my ( $ca_code, $ca_crash ) = ordinary_or_crash( $rt, $acct_cookie );
+    ok( $ca_code == 401 && $ca_crash eq '',
+        '(9) a corrupt account record fails closed at check time - 401, never a crash, never a 200' )
+      or diag("route $ca_code, crash: $ca_crash");
+    is( ordinary( $rt, $stand_cookie ), 200,
+        '(9) guard: the standing helper is untouched by a neighbour corrupt record' );
+
+    # The account write itself refused by storage - the epoch
+    # bump a rotation depends on cannot land. The secure write
+    # renames a staging file over the record; refusing that one
+    # rename is the seam. The operation must die in words, and
+    # the old record must stand unchanged behind it: a rotation
+    # that cannot be written is never reported as done.
+    $rt->{auth}->add_user( username => 'sf_rot', password => 'sf-rot-old-1234', role => 'helper' );
+    my $rot_file = File::Spec->catfile( $rt->{paths}->users_root, 'sf_rot.json' );
+    local $FAIL_RENAME_573{$rot_file} = 1;
+    my $rot_ok = eval {
+        $rt->{auth}->add_user( username => 'sf_rot', password => 'sf-rot-new-4567', role => 'helper' );
+        1;
+    };
+    my $rot_error = $@ || '';
+    delete $FAIL_RENAME_573{$rot_file};
+    ok( !$rot_ok && $rot_error =~ /sf_rot|Unable/i,
+        '(9) guard: a rotation whose account write is refused dies in words, never silent success' )
+      or diag("ok=" . ( $rot_ok || 0 ) . ", error: $rot_error");
+    my ($old_still) = login( $rt, 'sf_rot', 'sf-rot-old-1234' );
+    is( $old_still, 302,
+        '(9) guard: the refused rotation leaves the old record standing, as its error said' );
+
+    # --- The logout deletion seam --------------------------------
+    # THE CONTRACT, a disjunction on purpose: logout must never
+    # answer silent success while the presented session still
+    # works. A fix may delete the record and fail loudly when
+    # the deletion is refused, or it may make the session dead
+    # another way (an epoch or tombstone that lands); either
+    # passes. Loud means an exception out of the route, a 5xx,
+    # or a non-redirect body naming the failure. The clean 302
+    # redirect with the cookie expired is the silent success
+    # this cell forbids beside a live session. Whether the other
+    # sessions survive a FAILED logout is not pinned: an
+    # epoch fallback that cuts them all is an honest, safe
+    # answer to a store that will not delete.
+    $rt->{auth}->add_user( username => 'sf_victim', password => 'sf-victim-pass-123', role => 'helper' );
+    my ( undef, $victim_cookie, $victim_id ) = login( $rt, 'sf_victim', 'sf-victim-pass-123' );
+    my $victim_file = File::Spec->catfile( $rt->{paths}->sessions_root, "$victim_id.json" );
+    ok( ordinary( $rt, $victim_cookie ) == 200 && -f $victim_file,
+        'premise: the deletion-seam session is live and its record stands where the store put it' );
+    local $FAIL_UNLINK_573{$victim_file} = 1;
+    my $probe_unlink = unlink $victim_file;
+    ok( !$probe_unlink && -f $victim_file && ordinary( $rt, $victim_cookie ) == 200,
+        'premise: storage really refuses this unlink, and the session is still live behind the refusal' );
+    my ( $lo_code, $lo_body ) = ( 0, '' );
+    my $lo_ok = eval {
+        ( $lo_code, $lo_body ) = request( $rt, path => '/logout', cookie => $victim_cookie );
+        1;
+    };
+    my $lo_crash = $@ || '';
+    delete $FAIL_UNLINK_573{$victim_file};
+    my ( $after_code, $after_crash ) = ordinary_or_crash( $rt, $victim_cookie );
+    my $loud = !$lo_ok
+      || $lo_code >= 500
+      || ( $lo_code != 302 && $lo_body =~ /fail|unable|error|could not/i );
+    ok( $after_code == 401 || $loud,
+        '(10) a refused logout deletion is loud, or the session is dead anyway - never a clean redirect beside a live session' )
+      or diag("logout $lo_code body [$lo_body] crash [$lo_crash], session after: $after_code $after_crash");
+}
+
+# =====================================================================
+# Layered roots (mapping seat 8). Sessions and accounts may
+# stand in an inherited layer while the running dashboard
+# writes a deeper one; a revocation that scans or tombstones
+# only the write root leaves the inherited session live. The
+# first users are minted for real while the home layer is the
+# only layer, then a project layer appears over them - the
+# way an operator roots a dashboard in a project under a home
+# that already held helper logins.
+# =====================================================================
+{
+    my $home = tempdir( CLEANUP => 1 );
+    my $rt   = build_runtime($home);
+    $rt->{auth}->add_user( username => 'lay_old',   password => 'lay-old-pass-123',   role => 'helper' );
+    $rt->{auth}->add_user( username => 'lay_gone',  password => 'lay-gone-pass-123',  role => 'helper' );
+    $rt->{auth}->add_user( username => 'lay_stand', password => 'lay-stand-pass-123', role => 'helper' );
+    my ( undef, $old_cookie,   $old_id )   = login( $rt, 'lay_old',   'lay-old-pass-123' );
+    my ( undef, $gone_cookie,  $gone_id )  = login( $rt, 'lay_gone',  'lay-gone-pass-123' );
+    my ( undef, $stand_cookie, $stand_id ) = login( $rt, 'lay_stand', 'lay-stand-pass-123' );
+
+    my $proj = File::Spec->catdir( $home, 'proj' );
+    make_path( File::Spec->catdir( $proj, '.developer-dashboard' ) );
+    $ENV{HOME} = $home;
+    chdir $proj or die "Unable to chdir to $proj: $!";
+    my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+    $rt = build_runtime( $home, $paths );
+    chdir $proj or die "Unable to chdir to $proj: $!";
+
+    my @sess_roots = $paths->sessions_roots;
+    my @user_roots = $paths->users_roots;
+    my $inherited  = $sess_roots[-1];
+    ok( @sess_roots == 2 && @user_roots == 2
+          && $paths->sessions_root eq $sess_roots[0]
+          && -f File::Spec->catfile( $inherited, "$old_id.json" )
+          && !-e File::Spec->catfile( $sess_roots[0], "$old_id.json" )
+          && -f File::Spec->catfile( $user_roots[-1], 'lay_old.json' )
+          && !-e File::Spec->catfile( $user_roots[0], 'lay_old.json' ),
+        'premise: the layers are really layered - session and account stand in the inherited root only' )
+      or diag( "sessions: @sess_roots users: @user_roots" );
+    ok( ordinary( $rt, $old_cookie ) == 200 && ordinary( $rt, $gone_cookie ) == 200
+          && ordinary( $rt, $stand_cookie ) == 200,
+        'premise: the inherited sessions are all valid under the deeper write layer' );
+
+    # Rotation writes the new record in the write root, over an
+    # inherited account and an inherited session.
+    $rt->{auth}->add_user( username => 'lay_old', password => 'lay-old-new-4567', role => 'helper' );
+    ok( -f File::Spec->catfile( $user_roots[0], 'lay_old.json' ),
+        'premise: the rotation landed in the write root, the inherited account still beneath it' );
+    is( ordinary( $rt, $old_cookie ), 401,
+        '(11) a write-root rotation cuts the inherited-layer session of an inherited account' );
+    my ( $lay_fresh, $lay_cookie ) = login( $rt, 'lay_old', 'lay-old-new-4567' );
+    ok( $lay_fresh == 302 && ordinary( $rt, $lay_cookie ) == 200,
+        '(11) guard: the rotated layered user logs in again and works' );
+
+    $rt->{auth}->remove_user('lay_gone');
+    is( ordinary( $rt, $gone_cookie ), 401,
+        '(11) removal cuts the inherited-layer session while another helper stands' );
+
+    # A write-root account whose session record stands in the
+    # inherited layer - minted by a real login, the record then
+    # standing where a dashboard rooted at the home layer would
+    # have put it, its content untouched. A scan of the write
+    # root alone never sees it.
+    $rt->{auth}->add_user( username => 'lay_write', password => 'lay-write-old-123', role => 'helper' );
+    my ( undef, $write_cookie, $write_id ) = login( $rt, 'lay_write', 'lay-write-old-123' );
+    CORE::rename( File::Spec->catfile( $sess_roots[0], "$write_id.json" ),
+        File::Spec->catfile( $inherited, "$write_id.json" ) )
+      or die "Unable to stage the inherited session record: $!";
+    ok( -f File::Spec->catfile( $inherited, "$write_id.json" )
+          && !-e File::Spec->catfile( $sess_roots[0], "$write_id.json" )
+          && -f File::Spec->catfile( $user_roots[0], 'lay_write.json' )
+          && ordinary( $rt, $write_cookie ) == 200,
+        'premise: a write-root account with its session in the inherited root, live before the event' );
+    $rt->{auth}->add_user( username => 'lay_write', password => 'lay-write-new-456', role => 'helper' );
+    is( ordinary( $rt, $write_cookie ), 401,
+        '(11) rotation cuts an inherited-layer session record of a write-root account' );
+    is( ordinary( $rt, $stand_cookie ), 200,
+        '(11) guard: the inherited stander session stands through every layered cut' );
+    chdir $REPO or die "Unable to chdir to $REPO: $!";
+}
+
+# =====================================================================
 # WebSocket: admission after rotation and removal, and the live
 # connection dropped or stopped inside the stated bound. The
 # non-loopback presentation is the session suites' own: connect
@@ -648,7 +1182,8 @@ sub ajax {
 # =====================================================================
 
 my $GATE_REFUSAL = 'Subscription refused: the helper login is required before this subscription is accepted';
-my $WS_CELLS     = 13;
+my $WS_CELLS     = 15;
+my $REVOKED_TEXT = 'Session revoked: the helper login is no longer valid - this connection is closed';
 
 # payloads_of($identity, @frames)
 # The text payloads carried for one identity, in order.
@@ -660,6 +1195,20 @@ sub payloads_of {
         push @out, $env->{payload}
           if $env && ref $env eq 'HASH' && ( $env->{identity} // '' ) eq $identity
           && defined $env->{payload} && !ref $env->{payload};
+    }
+    return @out;
+}
+
+# envelopes_of(@frames)
+# The decoded JSON envelopes among frames, in order, so a
+# refusal can be asserted on its typed fields and its place
+# in the stream, never on its text alone.
+sub envelopes_of {
+    my (@frames) = @_;
+    my @out;
+    for my $frame (@frames) {
+        my $env = eval { $JSON->decode($frame) };
+        push @out, $env if $env && ref $env eq 'HASH' && defined $env->{identity};
     }
     return @out;
 }
@@ -839,6 +1388,13 @@ sub lan_ip {
                 ok( ( grep { $_ eq $GATE_REFUSAL } payloads_of( $rot_after, @frames ) )
                       && !tick_numbers( $rot_after, @frames ),
                     '(1) rotation cuts WebSocket admission - the named refusal, no output' );
+                ok( ( grep {
+                            ( $_->{kind} // '' ) eq 'refusal'
+                              && ( $_->{refusal_kind} // '' ) eq 'subscription'
+                              && ( $_->{payload} // '' ) eq $GATE_REFUSAL
+                              && ( $_->{identity} // '' ) eq $rot_after
+                        } envelopes_of(@frames) ),
+                    '(4) a revoked session at admission draws the typed named refusal envelope, never a silent close' );
 
                 $rt->{auth}->add_user( username => 'ws_remove', password => 'ws-remove-123', role => 'helper' );
                 my ( undef, $remove_cookie ) = login( $rt, 'ws_remove', 'ws-remove-123', $lan );
@@ -892,15 +1448,40 @@ sub lan_ip {
                 # The event: the compromised password is rotated.
                 # The bound runs from the operation returning.
                 $rt->{auth}->add_user( username => 'ws_live', password => 'ws-live-new-456', role => 'helper' );
-                my ( undef, $closed ) = read_frames( $live, $WS_BOUND );
+                my ( $bound_frames, $closed ) = read_frames( $live, $WS_BOUND );
+                my @after_event = @{$bound_frames};
                 my @late_ticks;
                 if ( !$closed ) {
                     my ($quiet) = read_frames( $live, 2.5 );
+                    push @after_event, @{$quiet};
                     @late_ticks = tick_numbers( $live_id, @{$quiet} );
                 }
                 ok( $closed || !@late_ticks,
                     "(4) the live connection is dropped, or its output stopped, within $WS_BOUND seconds of rotation" )
                   or diag( 'ticks still arriving after the bound: ' . join( ',', @late_ticks ) );
+
+                # The named drop: not a silent close, not output
+                # that merely stops. One typed refusal envelope,
+                # under an identity this connection held, and no
+                # command output after it in the stream.
+                my @envelopes = envelopes_of(@after_event);
+                my ($revoked_at) = grep {
+                    ( $envelopes[$_]{kind} // '' ) eq 'refusal'
+                      && ( $envelopes[$_]{refusal_kind} // '' ) eq 'session_revoked'
+                      && ( $envelopes[$_]{payload} // '' ) eq $REVOKED_TEXT
+                      && ( $envelopes[$_]{identity} eq $live_id
+                        || $envelopes[$_]{identity} eq $echo_id )
+                } 0 .. $#envelopes;
+                my @output_after = defined $revoked_at
+                  ? grep {
+                        defined $_->{payload} && !ref $_->{payload}
+                          && $_->{payload} =~ /\A(?:tick \d+|echo: )/
+                    } @envelopes[ $revoked_at + 1 .. $#envelopes ]
+                  : ();
+                ok( defined $revoked_at && !@output_after,
+                    '(4) the live drop is named - a session_revoked refusal envelope under a held identity, no command output after it' )
+                  or diag( 'envelopes after the event: '
+                      . join( ' | ', map { ( $_->{kind} // '?' ) . '/' . ( $_->{refusal_kind} // '-' ) . ' ' . $_->{identity} } @envelopes ) );
 
                 my @echoed_after;
                 if ( !$closed && $live ) {
@@ -962,9 +1543,26 @@ password hash in any output, list-sessions carries the first 8
 characters of a session id and never the whole bearer token, and
 revoke-sessions cuts one user or, with --all, everyone, with an honest
 error for an unknown user. A legacy session record without the epoch
-fails closed on both routes. Every valid session is minted by a real
-login, so the file pins behaviour and names no mechanism the fix might
-choose.
+fails closed on both routes. Every cut is also proven over several
+sessions at once - three browsers for rotation, removal and logout,
+several users holding several sessions each for the command - because
+a cut that ends only the session it was shown ends nothing that
+matters. The live WebSocket drop is named in the vocabulary the wire
+already has: a refusal envelope with refusal_kind session_revoked
+under an identity the connection held, no command output after it,
+while admission keeps the standing typed subscription refusal, never
+a silent close. Revocation never fails silently: corrupt session and
+account records fail closed as an invalid session rather than crashing
+or serving, a store the command cannot make sense of draws either a
+dead session or a loud non-zero, a refused account write dies in
+words, and a logout whose deletion storage refuses is loud or leaves
+the session dead anyway, never a clean redirect beside a live session.
+Inherited-layer sessions and accounts are cut by a write-root rotation
+and by removal, the layering proven by paths. The header records the
+neighbouring suites run at the baseline, the exact three logout pins
+the ruling reverses, and the guards that must stay green. Every valid
+session is minted by a real login, so the file pins behaviour and names
+no mechanism the fix might choose.
 
 =head1 WHY IT EXISTS
 
@@ -1002,7 +1600,10 @@ home, and the socket cells present a non-loopback peer through the
 machine's own non-loopback interface, skipping by name with an exact
 count where a machine has none. The live-connection bound is 10
 seconds from the revoking operation returning; the sweep cadence is
-the implementation's choice inside that bound.
+the implementation's choice inside that bound. Storage refusal is
+staged through the house CORE::GLOBAL seam, one exact unlink or rename
+refused with EACCES, because permission bits do not refuse root and
+the state directory re-hardens its own mode on every lookup.
 
 =head1 WHAT USES IT
 
