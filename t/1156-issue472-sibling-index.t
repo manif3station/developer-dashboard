@@ -1424,28 +1424,37 @@ HAMMER
         close $fh or die $!;
     }
     rename $counter2, "$counter2.saved" or die $!;
-    symlink File::Spec->catfile( $blocker, 'sub', 'write-sequence' ),
-      $counter2 or die $!;
-    my $open_failed =
-      eval { Developer::Dashboard::WriteSequence::next_write_number($paths2); 1 }
-      ? 0 : 1;
-    my $preserved = -l $counter2
-      && do {
-        open my $fh, '<:raw', "$counter2.saved" or die $!;
-        my $text = do { local $/; <$fh> };
-        close $fh;
-        defined $text && $text eq "41\n";
-      };
-    unlink $counter2;
-    rename "$counter2.saved", $counter2 or die $!;
-    ok( $open_failed,
-        'counter: a standing counter whose open fails '
-          . 'fails the call - it is not treated as an '
-          . 'absent counter' );
-    ok( $preserved,
-        'counter: the standing counter\'s value is '
-          . 'preserved across the failed call - no 1 '
-          . 'is issued or stored over it' );
+    my $linked =
+      symlink File::Spec->catfile( $blocker, 'sub', 'write-sequence' ),
+      $counter2;
+  SKIP: {
+        if ( !$linked ) {
+            rename "$counter2.saved", $counter2 or die $!;
+            skip 'this host cannot create symlinks, '
+              . 'so the open-failure staging cannot '
+              . 'be built', 2;
+        }
+        my $open_failed =
+          eval { Developer::Dashboard::WriteSequence::next_write_number($paths2); 1 }
+          ? 0 : 1;
+        my $preserved = -l $counter2
+          && do {
+            open my $fh, '<:raw', "$counter2.saved" or die $!;
+            my $text = do { local $/; <$fh> };
+            close $fh;
+            defined $text && $text eq "41\n";
+          };
+        unlink $counter2;
+        rename "$counter2.saved", $counter2 or die $!;
+        ok( $open_failed,
+            'counter: a standing counter whose open fails '
+              . 'fails the call - it is not treated as an '
+              . 'absent counter' );
+        ok( $preserved,
+            'counter: the standing counter\'s value is '
+              . 'preserved across the failed call - no 1 '
+              . 'is issued or stored over it' );
+    }
     $write_counter->("garbled\n");
     my $garbled_failed =
       eval { Developer::Dashboard::WriteSequence::next_write_number($paths2); 1 }
@@ -2103,6 +2112,238 @@ HAMMER
           . 'withholds - the gate does not open for '
           . 'a capture older than the refreshed '
           . 'build\'s second' );
+}
+
+# --- A failed allocation still writes the indicator --
+#
+# Recheck Minor on PR 483 (comment 4955693471), staged
+# as holding. write_result's release runs the status
+# callback and rethrows when the capture's allocation
+# fails, but mark_run_finished sits outside run_once's
+# eval, so the terminal indicator write never runs:
+# the collector status shows the run released while
+# the indicator stands at running over a job that
+# finished executing. The failed path writes the
+# final indicator state as well, and the release is
+# counted exactly once - the catch-up writes the
+# indicator only, never a second decrement.
+
+{
+    my $job_m1 = {
+        name    => 'm1',
+        command => 'echo M1_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'm1.status', macmenu => 1, icon => 'M', label => 'M1' },
+    };
+    $store->sync_collectors( [$job_m1] );
+    $collectors->write_job( 'm1', $job_m1 );
+    my $m1_ok = eval { $runner->run_once($job_m1); 1 };
+    my ($m1_ind) =
+      grep { $_->{name} eq 'm1.status' } $store->list_indicators;
+    ok( $m1_ok && $m1_ind->{status} eq 'ok',
+        'exception path, control: an unblocked run '
+          . 'completes and its indicator stands at ok' );
+    my $lock =
+      File::Spec->catfile( $paths->state_root, 'write-sequence.lock' );
+    unlink $lock;
+    File::Path::make_path($lock);
+    my $m1_raised = eval { $runner->run_once($job_m1); 1 } ? 0 : 1;
+    my $m1_status = $collectors->read_status('m1');
+    my ($m1_ind2) =
+      grep { $_->{name} eq 'm1.status' } $store->list_indicators;
+    File::Path::remove_tree($lock);
+    ok( $m1_raised,
+        'exception path, premise held: with the '
+          . 'counter blocked, the run\'s completion '
+          . 'raises out of run_once' );
+    is( $m1_ind2->{status}, 'error',
+        'exception path: the final indicator state '
+          . 'is written on the failed path - the '
+          . 'indicator does not stand at running over '
+          . 'a finished run' );
+    ok( $m1_status->{running} == 0 && $m1_status->{active_runs} == 0,
+        'exception path: the run mark is released '
+          . 'exactly once - active_runs stands at '
+          . 'zero, not below it' );
+}
+
+# --- Membership that lands after the build -----------
+#
+# Recheck Minor on PR 483 (comment 4955693483), staged
+# as holding. The refresh fires only on empty
+# evidence and the freshness gate only on the
+# capture's stamp, so a sibling record written new
+# after the build - the capture's true owner - is
+# invisible to the judgement when the snapshot's
+# evidence is nonempty: the revalidation re-reads
+# candidates already in the list and cannot add it,
+# while a re-persisted sibling in the list follows
+# the capture and takes it. The capture stands
+# still; the membership moved. The entry resolves
+# as the live judgement resolves: it withholds.
+
+{
+    my $job_m2a = {
+        name    => 'm2',
+        command => 'echo M2A_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'm2a.status', macmenu => 1, icon => 'M', label => 'M2' },
+    };
+    my $job_m2b = {
+        name    => 'm2',
+        command => 'echo M2B_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'm2b.status', macmenu => 1, icon => 'M', label => 'M2' },
+    };
+    $store->sync_collectors( [ $job_m2a, $job_m2b ] );
+    my ($m2_a0) =
+      grep { $_->{name} eq 'm2a.status' } $store->list_indicators;
+    $store->set_indicator( 'm2a.status', %{$m2_a0}, status => 'ok' );
+    $collectors->write_job( 'm2', $job_m2b );
+    $runner->run_once($job_m2b);
+    my ($m2_b_saved) =
+      grep { $_->{name} eq 'm2b.status' } $store->list_indicators;
+    for my $root ( $paths->indicators_roots ) {
+        my $f = File::Spec->catfile( $root, 'm2b.status', 'status.json' );
+        unlink $f if -e $f;
+    }
+    $collectors->write_job( 'm2', $job_m2a );
+    my $m2_summary = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => { collectors => [ $job_m2a, $job_m2b ] },
+        indicators => [ $store->list_indicators ],
+        platform   => 'macos',
+    )->[0];
+    my $m2_builds = 0;
+    my $orig_ib3 = \&Developer::Dashboard::SystemMenu::_index_build;
+    my $m2_wire;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::SystemMenu::_index_build = sub {
+            my @result = $orig_ib3->(@_);
+            $m2_builds++;
+            if ( $m2_builds == 1 ) {
+                $store->set_indicator( 'm2b.status', %{$m2_b_saved} );
+                my ($a) =
+                  grep { $_->{name} eq 'm2a.status' }
+                  $store->list_indicators;
+                $store->set_indicator( 'm2a.status', %{$a} );
+            }
+            return @result;
+        };
+        $m2_wire =
+          Developer::Dashboard::SystemMenu->wire_items( [$m2_summary] );
+    }
+    my ( undef, $m2_capture_seq ) =
+      Developer::Dashboard::SystemMenu::_capture_generation( $collectors,
+        'm2' );
+    my %m2_seq =
+      map { $_->{name} => $_->{write_seq} } $store->list_indicators;
+    ok( $m2_capture_seq < $m2_seq{'m2b.status'}
+          && $m2_seq{'m2b.status'} < $m2_seq{'m2a.status'},
+        'membership premise held: the owner\'s '
+          . 'record and the sibling\'s re-persist '
+          . 'landed after the build, in that order, '
+          . 'both following the capture' );
+    my %m2_entry = map { $_->{name} => $_ } @{ $m2_wire->[0]{menu} };
+    is( $m2_entry{'m2a.status'}{detail}, 'No captured result yet.',
+        'membership: the entry withholds - the '
+          . 'owner\'s record, landed after the build, '
+          . 'precedes the re-persisted sibling in '
+          . 'live membership, so the capture is not '
+          . 'the sibling\'s to display' );
+    my $m2_summary2 = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => { collectors => [ $job_m2a, $job_m2b ] },
+        indicators => [ $store->list_indicators ],
+        platform   => 'macos',
+    )->[0];
+    my $m2_fresh =
+      Developer::Dashboard::SystemMenu->wire_items( [$m2_summary2] );
+    my %m2_entry2 = map { $_->{name} => $_ } @{ $m2_fresh->[0]{menu} };
+    is( $m2_entry2{'m2a.status'}{detail}, 'No captured result yet.',
+        'membership control: a fresh rebuild '
+          . 'withholds the same entry' );
+}
+
+# --- A failed settle-time re-read withholds ----------
+#
+# Recheck Minor on PR 483 (comment 4955693496), staged
+# as holding. The settle-time re-read is validated
+# only when it returns a capture; when it fails,
+# validation is skipped and the earlier read stands -
+# the read taken before the generation check, which
+# can belong to an earlier generation than the one
+# judged. Where a generation was judged, a failed
+# re-read withholds, as a mismatched one does.
+
+{
+    my $job_m3a = {
+        name    => 'm3',
+        command => 'echo M3A_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'm3a.status', macmenu => 1, icon => 'M', label => 'M3' },
+    };
+    my $job_m3b = {
+        name    => 'm3',
+        command => 'echo M3B_RUN',
+        cwd     => $home,
+        indicator =>
+          { name => 'm3b.status', macmenu => 1, icon => 'M', label => 'M3' },
+    };
+    $store->sync_collectors( [ $job_m3a, $job_m3b ] );
+    $collectors->write_job( 'm3', $job_m3a );
+    $runner->run_once($job_m3a);
+    $collectors->write_job( 'm3', $job_m3b );
+    $runner->run_once($job_m3b);
+    $collectors->write_job( 'm3', $job_m3a );
+    my $m3_summary = Developer::Dashboard::SystemMenu->items_for_platform(
+        config     => { collectors => [ $job_m3a, $job_m3b ] },
+        indicators => [ $store->list_indicators ],
+        platform   => 'macos',
+    )->[0];
+    my $m3_checked = 0;
+    my $m3_died    = 0;
+    my $orig_cg3 = \&Developer::Dashboard::SystemMenu::_capture_generation;
+    my $orig_ro3 = \&Developer::Dashboard::Collector::read_output;
+    my $m3_wire;
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::SystemMenu::_capture_generation = sub {
+            if ( !$m3_checked ) {
+                $collectors->write_job( 'm3', $job_m3a );
+                $runner->run_once($job_m3a);
+                my @result = $orig_cg3->(@_);
+                $m3_checked = 1;
+                return @result;
+            }
+            return $orig_cg3->(@_);
+        };
+        local *Developer::Dashboard::Collector::read_output = sub {
+            my ( $self, $name ) = @_;
+            if ( $name eq 'm3' && $m3_checked && !$m3_died ) {
+                $m3_died = 1;
+                die "staged re-read failure\n";
+            }
+            return $orig_ro3->(@_);
+        };
+        $m3_wire =
+          Developer::Dashboard::SystemMenu->wire_items( [$m3_summary] );
+    }
+    my $m3_standing = $collectors->read_output('m3');
+    ok( $m3_died && $m3_standing->{combined} eq "M3A_RUN\n",
+        'failed re-read, premise held: the '
+          . 'settle-time re-read died after the check '
+          . 'judged the new run under A, whose '
+          . 'capture stands' );
+    my %m3_entry = map { $_->{name} => $_ } @{ $m3_wire->[0]{menu} };
+    is( $m3_entry{'m3a.status'}{detail}, 'No captured result yet.',
+        'failed re-read: the entry withholds - a '
+          . 'generation was judged, so the earlier '
+          . 'read\'s bytes do not stand in for the '
+          . 're-read that failed' );
 }
 
 done_testing();
