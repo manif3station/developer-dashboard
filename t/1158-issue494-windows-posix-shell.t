@@ -646,7 +646,20 @@ my $assert_boundary = sub {
 # child process, because the stop path leaves the
 # process; the child staging is a POSIX-leg
 # construction, so the block stands down on a real
-# Windows host.
+# Windows host. Readiness for the stop is the run's
+# own published marker - the pidfile holding the
+# command's pid, which happens only once the command
+# is spawned and therefore after the stop handler is
+# installed; the script's existence alone precedes the
+# handler and does not establish readiness (finding
+# 4956624551 on this pin, corrected behind the round
+# it was raised in). The termination is judged on the
+# status's signal field - the child was not killed by
+# the signal itself - because the handler's dispatch
+# timing varies on this leg (mid-wait on some runs, at
+# the run's end on others, the exit code varying with
+# it), while a death by the signal is exactly the
+# unhandled stop the readiness wait excludes.
 SKIP: {
     skip 'the stopped-run staging is a POSIX-leg construction', 3
       if $^O eq 'MSWin32';
@@ -682,17 +695,20 @@ PERL
         exec $^X, $child;
         exit 127;
     }
-    my $in_flight = 0;
+    my $ready = 0;
     for ( 1 .. 200 ) {
-        my ($seen) =
-          glob( File::Spec->catfile( $stop_tmp, 'dashboard-posix-command-*.sh' ) );
-        if ($seen) { $in_flight = 1; last; }
+        my ($pidfile) =
+          grep { !/\.sh\z/ && -s $_ }
+          glob( File::Spec->catfile( $stop_tmp, 'dashboard-collector-command-*' ) );
+        if ($pidfile) { $ready = 1; last; }
         select( undef, undef, undef, 0.05 );
     }
-    ok( $in_flight, 'stopped run: the script is in flight (premise)' );
+    ok( $ready,
+        'stopped run: the running command has published its pid, so the stop handler is in force (premise)' );
     kill 'TERM', $child_pid;
     waitpid $child_pid, 0;
-    ok( 1, 'stopped run: the stopped process ended' );
+    ok( ( $? & 127 ) == 0,
+        'stopped run: the child was not killed by the signal itself - the stop was handled' );
     my @stop_left =
       glob( File::Spec->catfile( $stop_tmp, 'dashboard-posix-command-*.sh' ) );
     is( scalar @stop_left, 0,
