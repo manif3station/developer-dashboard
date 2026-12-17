@@ -938,7 +938,10 @@ sub _stop_ssl_backend {
     my ( $pid, $reaped_children ) = @_;
     return 1 if !$pid;
     return 1 if $SSL_BACKEND_REAPED{$pid};
-    return 1 if ref($reaped_children) eq 'HASH' && $reaped_children->{$pid};
+    return 1
+      if ref($reaped_children) eq 'HASH'
+      && $reaped_children->{$pid}
+      && ( is_windows() || !_ssl_backend_group($pid) );
     if ( is_windows() ) {
 
         # Windows unchanged: TERM is native termination over the
@@ -947,7 +950,7 @@ sub _stop_ssl_backend {
           if Developer::Dashboard::GoRoutine::process_running($pid);
         Developer::Dashboard::GoRoutine::wait_process($pid);
     }
-    elsif ( Developer::Dashboard::GoRoutine::process_running($pid) ) {
+    elsif ( Developer::Dashboard::GoRoutine::process_running($pid) || _ssl_backend_group($pid) ) {
         _escalate_ssl_backend($pid);
     }
     else {
@@ -955,6 +958,25 @@ sub _stop_ssl_backend {
     }
     $SSL_BACKEND_REAPED{$pid} = 1;
     return 1;
+}
+
+# _ssl_backend_group($pid)
+# The backend's own process group, verified, or 0. Verified is
+# the caller standing outside it and either the backend leading
+# it, or the backend gone while the group it led still stands -
+# a group with no leader at its id can only be that group's
+# remnants, and a reaped master does not end the teardown its
+# workers are still owed. A backend sharing any other group,
+# the caller's included, verifies nothing.
+# Input: backend pid integer.
+# Output: process group id integer, or 0.
+sub _ssl_backend_group {
+    my ($pid) = @_;
+    return 0 if getpgrp(0) == $pid;
+    return $pid if getpgrp($pid) == $pid;
+    return $pid
+      if !Developer::Dashboard::GoRoutine::process_running($pid) && kill 0, -$pid;
+    return 0;
 }
 
 # _escalate_ssl_backend($pid)
@@ -969,11 +991,11 @@ sub _stop_ssl_backend {
 # seen exited, so its zombie never reads as a live group and a
 # normal child burns no grace; workers still standing in the
 # verified group keep the grace running and take the KILL.
-# Input: live backend pid integer.
+# Input: backend pid integer, live or gone with its group standing.
 # Output: true value.
 sub _escalate_ssl_backend {
     my ($pid) = @_;
-    my $group = getpgrp($pid) == $pid && getpgrp(0) != $pid ? $pid : 0;
+    my $group  = _ssl_backend_group($pid);
     my $signal = sub {
         my ($name) = @_;
         if ($group) { kill $name, -$group }
@@ -1059,8 +1081,13 @@ while (1) {
                 select undef, undef, undef, 0.25;
             }
         }
-        elsif ( Developer::Dashboard::GoRoutine::process_running($backend_pid) ) {
-            my $group = getpgrp($backend_pid) == $backend_pid && getpgrp(0) != $backend_pid
+        elsif ( Developer::Dashboard::GoRoutine::process_running($backend_pid)
+            || ( getpgrp(0) != $backend_pid && kill 0, -$backend_pid ) )
+        {
+            my $group = getpgrp(0) != $backend_pid
+              && ( getpgrp($backend_pid) == $backend_pid
+                || ( !Developer::Dashboard::GoRoutine::process_running($backend_pid)
+                    && kill 0, -$backend_pid ) )
               ? $backend_pid : 0;
             my $signal = sub {
                 my ($name) = @_;
