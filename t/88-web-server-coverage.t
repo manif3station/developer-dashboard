@@ -2016,9 +2016,19 @@ sub Local::CompletedRoutine::kill { return 1 }
     local *Developer::Dashboard::GoRoutine::process_running = sub { push @process_events, ['running', $_[0]]; return 1 };
     local *Developer::Dashboard::GoRoutine::terminate_process = sub { push @process_events, ['terminate', @_]; return 1 };
     local *Developer::Dashboard::GoRoutine::wait_process = sub { push @process_events, ['wait', $_[0]]; return 0 };
+    local *Developer::Dashboard::GoRoutine::process_exited = sub { return 1 };
     is( Developer::Dashboard::Web::Server::_stop_ssl_backend(4242), 1, 'backend stop helper signals a known backend and waits for it' );
-    is_deeply( \@process_events, [ ['running', 4242], ['terminate', 4242, 'TERM'], ['wait', 4242] ],
-        'backend stop uses GoRoutine process inspection, termination, and wait operations' );
+
+    # Issue 527: on POSIX the verified-group check inspects the
+    # pid once more before the signal; Windows keeps the one
+    # inspection and native termination.
+    is_deeply(
+        \@process_events,
+        $^O eq 'MSWin32'
+        ? [ ['running', 4242], ['terminate', 4242, 'TERM'], ['wait', 4242] ]
+        : [ ['running', 4242], ['running', 4242], ['terminate', 4242, 'TERM'], ['wait', 4242] ],
+        'backend stop uses GoRoutine process inspection, termination, and wait operations'
+    );
     {
         local %Developer::Dashboard::Web::Server::SSL_BACKEND_REAPED = ( 4243 => 1 );
         local *Developer::Dashboard::GoRoutine::process_running = sub { die 'reaped backend must not be inspected' };
@@ -2033,8 +2043,13 @@ sub Local::CompletedRoutine::kill { return 1 }
         local *Developer::Dashboard::GoRoutine::wait_process = sub { push @not_running, ['wait', $_[0]]; return 0 };
         is( Developer::Dashboard::Web::Server::_stop_ssl_backend(4244), 1,
             'backend stop waits for a child that is no longer running without signalling it' );
-        is_deeply( \@not_running, [ ['running', 4244], ['wait', 4244] ],
-            'backend stop records liveness and wait without sending TERM' );
+        is_deeply(
+            \@not_running,
+            $^O eq 'MSWin32'
+            ? [ ['running', 4244], ['wait', 4244] ]
+            : [ ['running', 4244], ['running', 4244], ['wait', 4244] ],
+            'backend stop records liveness and wait without sending TERM'
+        );
     }
     my @signals;
     local $main::KILL_OVERRIDE = sub { push @signals, [@_]; return 1 };
