@@ -876,6 +876,112 @@ forms get no example: C<d2 source --files> is catalogued but not
 registered by the switchboard, so it answers unknown command and
 exits 1, and there is no C<d2 skills update> action.
 
+=head2 Option spellings: the Getopt::Long family
+
+The catalogue lists canonical option spellings. Underneath, almost
+every command parses with Getopt::Long defaults, so one family of
+further spellings works everywhere and is stated once here rather
+than per command: a unique abbreviation of a long name (C<--hos> for
+C<--host>), long names in any case (C<--HOST=x>), a single dash
+(C<-host>, C<-tail=3>), C<--o> and C<--t>, C<-o=json>, C<--name=value>,
+the C<--> terminator, and permutation, so options may follow
+positional arguments. Not accepted: bundling short options (C<-tf>),
+underscores (C<--dry_run>) and a joined short value (C<-ojson>).
+Abbreviations are a convenience, not a contract: a new option can
+make a once-unique prefix ambiguous, so scripts should spell options
+in full. The switchboard intercepts only exact C<--help> and C<-h>,
+so C<d2 ask --hel> reaches the ask command's own, different, usage
+text.
+
+Two exceptions. C<d2 housekeeper> and C<d2 docker compose> take no
+abbreviations and pass unknown options through silently;
+housekeeper ignores them entirely. The native C<d2 ps1> parser
+emulates the same family, including abbreviations, any case, a
+single dash, and both C<no-> and C<no_> negation.
+
+Some catalogued spellings are inert, and the catalogue now says so
+where they stand: collector stop and restart parse C<--host>,
+C<--port>, C<--workers>, C<--ssl> and C<--no-ssl> and never use them,
+and serve workers C<--host> and C<--port> act only when the web
+service is not already running. There is no C<--version> and no C<-v>
+anywhere, and no completion command beyond C<d2 complete> and
+C<d2 path complete-cdr>.
+
+=head2 Help forms, exactly
+
+C<d2 help>, C<d2 --help>, C<d2 -h>, C<d2 help --help>,
+C<d2 help E<lt>commandE<gt> [action [sub]]]>, C<d2 E<lt>cmdE<gt> help
+[path]>, a trailing C<help>, and C<--help> or C<-h> at any position
+in a command's arguments, alias targets included. Because help wins
+at any position it swallows a legitimate positional: a collector or
+page literally named help cannot be named that way, and C<d2 ask
+help> can never ask that question. Delegated exceptions: help after
+C<d2 of grep> goes to the search tool, and docker compose arguments
+after the operation word belong to Compose.
+
+=head2 The built-in grep, Compose globals and command files
+
+On Windows with no system grep, C<d2 of grep> and C<d2 open-file
+grep> run the dashboard's own parser, not a passthrough. Long
+options: C<--regexp>, C<--directories>, C<--binary-files>,
+C<--recursive>, C<--ignore-case>, C<--invert-match>, C<--word-regexp>,
+C<--line-regexp>, C<--fixed-strings>, C<--extended-regexp>,
+C<--line-number>, C<--with-filename>, C<--no-messages>, C<--quiet>,
+C<--silent> and C<--text>, with C<=value> forms where a value is
+taken. Short options C<e d r R i v w x F E n H s q a I> may be
+bundled, with C<-ePATTERN> and C<-dMODE>. Also C<-->, C<-> for
+standard input, pattern and path arguments, C<--binary-files> taking
+text, binary or without-match, and C<-d> taking read, skip or
+recurse. Any other option is reported as unsupported rather than
+searched with the wrong meaning.
+
+Before the Compose operation word, C<d2 docker compose> itself
+consumes and reorders C<-f>, C<--file>, C<--project-directory>, C<-p>,
+C<--project-name>, C<--env-file>, C<--profile>, C<--ansi>,
+C<--progress> and C<--parallel>, all value-taking with C<=> forms and
+C<-pNAME>, and C<--> starts the operation arguments. Everything after
+the operation word belongs to Compose.
+
+A directory-backed custom command runs the first of F<run>, F<run.pl>,
+F<run.ps1>, F<run.cmd>, F<run.bat>, F<run.sh> and F<run.bash> that it
+holds. An extensionless command or hook name also matches the
+suffixes F<.pl>, F<.py>, F<.js>, F<.go>, F<.java>, F<.ps1>, F<.cmd>,
+F<.bat>, F<.sh> and F<.bash>, plus C<PATHEXT> on Windows. When a skill
+ships no F<cli/version>, C<d2 E<lt>skillE<gt>.version> is answered
+natively from a raw C<VERSION=> line in the skill F<.env>, and
+otherwise prints "no version number found" and exits 0.
+
+=head2 Environment inputs and ignored arguments
+
+Inputs that change an invocation: C<WORKSPACE_REF> and C<TICKET_REF>
+for the workspace name, C<VISUAL> and C<EDITOR> for of, open-file and
+which C<--edit>, C<DEVELOPER_DASHBOARD_PROGRESS>,
+C<ANTHROPIC_API_KEY> and C<NOVA_API_KEY> for ask backends,
+C<DEVELOPER_DASHBOARD_MAIN_GATE>, C<DEVELOPER_DASHBOARD_COMMAND> and
+C<DEVELOPER_DASHBOARD_ENTRYPOINT> for the switchboard and hooks, and
+C<JAVA_HOME> and C<JDK_HOME> for Java source lookup.
+
+The complete silent list, so scripts are not surprised: an unknown or
+missing action after collector, indicator, config, auth, page or
+action is a silent no-op exiting 0; bare C<d2 docker> prints its own
+usage text and exits 0; C<d2 serve E<lt>any-wordE<gt>> ignores the
+word and serves; C<d2 version> ignores its arguments unless they ask
+for help; init, encode, decode, doctor and housekeeper ignore extra
+arguments; C<d2 path complete-cdr> with no index defaults to 0. The
+query commands join all non-file words into one query, and C<.> and
+C<$d> alone mean the whole input. C<d2 cpan> parses no options, so a
+dash-leading module name is taken verbatim. Plain C<d2 log collector>
+dies saying it is no longer supported, while an options-first form
+such as C<d2 log -t collector [name]> still runs; C<d2 collector log
+[name]> is the spelling to use.
+
+Per-command hooks live in F<cli/E<lt>cmdE<gt>/> or F<cli/E<lt>cmdE<gt>.d/>,
+and when both exist the plain directory wins. Doctor is the one
+command whose per-command hook output is not streamed, so its JSON
+stays clean. Hook standard input is F</dev/null>; per-command hooks
+get the arguments without the command word, main-gate hooks the full
+line.
+
 =head2 The main gate
 
 Before any command is resolved - including C<d2> with no command,
