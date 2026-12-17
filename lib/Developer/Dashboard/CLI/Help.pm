@@ -680,8 +680,10 @@ Takes a command name and an args array reference, dying if args is not one.
 Recognises -h, --help, a leading help word and a trailing help word, and
 returns the canonical command with the leading positionals before the help
 token taken as the action path, whether or not they name a real action, so
-a help flag after an ordinary positional is handed on as that path and
-help_text then dies unknown action. Returns an empty list when no help was
+a help flag whose first leading positional is not a catalogue action is
+handed on as that path and help_text then dies unknown action; a recognised
+action first still resolves to that action with a later ordinary positional
+behind it. Returns an empty list when no help was
 requested, when the command is missing, and at the narrow delegated seams
 named below - the exact C<d2 of grep --help>, Compose arguments no dashboard
 selector covers, and skill commands - not for every external-looking form:

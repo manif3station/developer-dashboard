@@ -396,8 +396,13 @@ read), and the core-only system menu items.
    `d2 ask help` can never ask that question; but help is not
    swallowed everywhere: `d2 collector log help -t` runs and names
    the collector help, because help is neither first, final nor a
-   flag. Known defect, not contract: a help request after an
-   ordinary positional dies instead of printing help.
+   flag. Known defect, not contract: a help request whose first
+   leading positional is not a catalogue action dies instead of
+   printing help; a recognised action first still works with a
+   later ordinary positional (`d2 collector run mycollector --help`
+   prints the run help, while putting the flag before `run` prints
+   the collector root help, so `d2 collector run --help` is the
+   action-help form).
 5. Delegated help exceptions. Only `d2 of grep` delegates, and only
    the exact token --help is special inside it: that execs the
    system grep, or prints the built-in usage where no system grep

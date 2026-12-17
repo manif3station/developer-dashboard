@@ -988,8 +988,11 @@ be a catalogue action. C<d2 collector log --help> works, but C<d2 ask
 foo --help>, C<d2 jq f.json --help>, C<d2 cpan Foo --help>, C<d2
 workspace demo --help>, C<d2 version foo --help> and C<d2 collector
 bogus --help> all die non-zero naming an unknown action, instead of
-printing help. That is a known defect, not a contract; put the flag
-before your positional, or use the global form. Options before the
+printing help. That is a known defect, not a contract. A recognised
+action first still works with a later ordinary positional: C<d2
+collector run mycollector --help> prints the run help, while putting
+the flag before C<run> prints the collector root help, so use C<d2
+collector run --help> for action help or the global form. Options before the
 flag end the path, so a flag after options alone prints the command
 help. A collector or page literally named help cannot be named in
 final position, and C<d2 ask help> can never ask that question, but
