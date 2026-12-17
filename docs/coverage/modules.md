@@ -44,8 +44,17 @@ not just a number: every unit below can be re-counted from it.
 - 14 guide PODs under lib/Developer/Dashboard/Guide/, plus CONTRIBUTING.pod
   and SECURITY.pod at the root.
 - 2,225 named Perl subs: 657 public, 1,568 underscore.
-- Public subs by POD state on this branch: **566 heading,
-  91 prose-only (uncovered), 0 absent.**
+- Public subs by POD state on this branch: **657 heading,
+  0 prose-only, 0 absent**, re-counted from code after the last 91 were
+  written up (2,225 named subs and 657 public reproduced exactly under the
+  rule above). Each of those 91 now has a =head2 entry in its own file with
+  its signature, arguments, return and error behaviour read from the code
+  body; the one shared heading is Handle's AUTOLOAD, whose entry names and
+  describes both packages' methods, and env::include already had a full
+  entry under a heading spelling no identifier scan could read, so its
+  heading is now the bare name with the env->include signature under it.
+  Heading still means named in a heading, not always its own entry: the
+  System::Menu menu/remove collision flagged above stands as flagged.
   The earlier 646 does not reproduce under any stated rule (657 less the 14
   specials is 643; less AUTOLOAD, DESTROY and import is 647) and is retired.
 - Config has 43 public subs, not 12; 12 was one grouped heading. All 43 are
@@ -366,11 +375,13 @@ websocket.js, jquery, favicon.ico, share/jenkins module lists.
   grep_repo (tools), four DEVELOPER_DASHBOARD_* env names, SKILLS format names,
   the XS headings, SeededPages states.
 
-## Prose-only residual (uncovered, in full)
+## The 91 formerly prose-only subs (now heading, in full)
 
-91 public subs are named in their file's POD body and in no heading.
-They are the open work of this surface. Reporting this surface complete while
-they stand would be false.
+These 91 public subs were named in their file's POD body and in no heading,
+and were reported uncovered while they stood. Every one now has a =head2
+signature entry in its own file, Handle's two AUTOLOAD methods sharing the
+one heading that describes both. The list stays so the close can be audited
+name by name, not taken from the count.
 
 - Developer::Dashboard::CLI::Complete::complete (lib/Developer/Dashboard/CLI/Complete.pm:21)
 - Developer::Dashboard::CLI::Files::run_files_command (lib/Developer/Dashboard/CLI/Files.pm:47)
@@ -505,36 +516,36 @@ they stand would be false.
 
 ### Developer::Dashboard::CLI::Complete (1)
 
-- complete - prose (lib/Developer/Dashboard/CLI/Complete.pm:21)
+- complete - heading (lib/Developer/Dashboard/CLI/Complete.pm:21)
 
 ### Developer::Dashboard::CLI::Files (1)
 
-- run_files_command - prose (lib/Developer/Dashboard/CLI/Files.pm:47)
+- run_files_command - heading (lib/Developer/Dashboard/CLI/Files.pm:47)
 
 ### Developer::Dashboard::CLI::Help (7)
 
 - command_names - heading (lib/Developer/Dashboard/CLI/Help.pm:314)
-- overview_text - prose (lib/Developer/Dashboard/CLI/Help.pm:322)
+- overview_text - heading (lib/Developer/Dashboard/CLI/Help.pm:322)
 - aliases - heading (lib/Developer/Dashboard/CLI/Help.pm:337)
-- actions_for - prose (lib/Developer/Dashboard/CLI/Help.pm:343)
-- options_for - prose (lib/Developer/Dashboard/CLI/Help.pm:356)
-- help_text - prose (lib/Developer/Dashboard/CLI/Help.pm:369)
-- help_request - prose (lib/Developer/Dashboard/CLI/Help.pm:392)
+- actions_for - heading (lib/Developer/Dashboard/CLI/Help.pm:343)
+- options_for - heading (lib/Developer/Dashboard/CLI/Help.pm:356)
+- help_text - heading (lib/Developer/Dashboard/CLI/Help.pm:369)
+- help_request - heading (lib/Developer/Dashboard/CLI/Help.pm:392)
 
 ### Developer::Dashboard::CLI::OpenFile (2)
 
 - build_path_registry - heading (lib/Developer/Dashboard/CLI/OpenFile.pm:42)
-- run_open_file_command - prose (lib/Developer/Dashboard/CLI/OpenFile.pm:55)
+- run_open_file_command - heading (lib/Developer/Dashboard/CLI/OpenFile.pm:55)
 
 ### Developer::Dashboard::CLI::OpenFileGrep (2)
 
-- grep_matching_files - prose (lib/Developer/Dashboard/CLI/OpenFileGrep.pm:20)
-- native_grep_usage - prose (lib/Developer/Dashboard/CLI/OpenFileGrep.pm:88)
+- grep_matching_files - heading (lib/Developer/Dashboard/CLI/OpenFileGrep.pm:20)
+- native_grep_usage - heading (lib/Developer/Dashboard/CLI/OpenFileGrep.pm:88)
 
 ### Developer::Dashboard::CLI::OpenFileRg (2)
 
 - rg_not_installed_message - heading (lib/Developer/Dashboard/CLI/OpenFileRg.pm:21)
-- rg_matching_files - prose (lib/Developer/Dashboard/CLI/OpenFileRg.pm:35)
+- rg_matching_files - heading (lib/Developer/Dashboard/CLI/OpenFileRg.pm:35)
 
 ### Developer::Dashboard::CLI::Paths (1)
 
@@ -552,11 +563,11 @@ they stand would be false.
 
 ### Developer::Dashboard::CLI::Query (1)
 
-- run_query_command - prose (lib/Developer/Dashboard/CLI/Query.pm:22)
+- run_query_command - heading (lib/Developer/Dashboard/CLI/Query.pm:22)
 
 ### Developer::Dashboard::CLI::RuntimeControl (1)
 
-- run_runtime_command - prose (lib/Developer/Dashboard/CLI/RuntimeControl.pm:21)
+- run_runtime_command - heading (lib/Developer/Dashboard/CLI/RuntimeControl.pm:21)
 
 ### Developer::Dashboard::CLI::SeededPages (5)
 
@@ -568,17 +579,17 @@ they stand would be false.
 
 ### Developer::Dashboard::CLI::Skills (1)
 
-- run_skills_command - prose (lib/Developer/Dashboard/CLI/Skills.pm:22)
+- run_skills_command - heading (lib/Developer/Dashboard/CLI/Skills.pm:22)
 
 ### Developer::Dashboard::CLI::Source (1)
 
-- run_source_command - prose (lib/Developer/Dashboard/CLI/Source.pm:19)
+- run_source_command - heading (lib/Developer/Dashboard/CLI/Source.pm:19)
 
 ### Developer::Dashboard::CLI::Suggest (7)
 
-- new - prose (lib/Developer/Dashboard/CLI/Suggest.pm:20)
-- unknown_command_message - prose (lib/Developer/Dashboard/CLI/Suggest.pm:41)
-- unknown_skill_command_message - prose (lib/Developer/Dashboard/CLI/Suggest.pm:57)
+- new - heading (lib/Developer/Dashboard/CLI/Suggest.pm:20)
+- unknown_command_message - heading (lib/Developer/Dashboard/CLI/Suggest.pm:41)
+- unknown_skill_command_message - heading (lib/Developer/Dashboard/CLI/Suggest.pm:57)
 - top_level_candidates - heading (lib/Developer/Dashboard/CLI/Suggest.pm:88)
 - top_level_suggestions - heading (lib/Developer/Dashboard/CLI/Suggest.pm:98)
 - skill_commands - heading (lib/Developer/Dashboard/CLI/Suggest.pm:108)
@@ -586,12 +597,12 @@ they stand would be false.
 
 ### Developer::Dashboard::CLI::TableHelpers (6)
 
-- build_paths - prose (lib/Developer/Dashboard/CLI/TableHelpers.pm:26)
-- aliases_table - prose (lib/Developer/Dashboard/CLI/TableHelpers.pm:41)
-- list_table - prose (lib/Developer/Dashboard/CLI/TableHelpers.pm:51)
+- build_paths - heading (lib/Developer/Dashboard/CLI/TableHelpers.pm:26)
+- aliases_table - heading (lib/Developer/Dashboard/CLI/TableHelpers.pm:41)
+- list_table - heading (lib/Developer/Dashboard/CLI/TableHelpers.pm:51)
 - mutation_table - heading (lib/Developer/Dashboard/CLI/TableHelpers.pm:61)
 - removal_table - heading (lib/Developer/Dashboard/CLI/TableHelpers.pm:73)
-- render_table - prose (lib/Developer/Dashboard/CLI/TableHelpers.pm:85)
+- render_table - heading (lib/Developer/Dashboard/CLI/TableHelpers.pm:85)
 
 ### Developer::Dashboard::CLI::Ticket (18)
 
@@ -616,11 +627,11 @@ they stand would be false.
 
 ### Developer::Dashboard::CLI::Upgrade (1)
 
-- run_upgrade - prose (lib/Developer/Dashboard/CLI/Upgrade.pm:22)
+- run_upgrade - heading (lib/Developer/Dashboard/CLI/Upgrade.pm:22)
 
 ### Developer::Dashboard::CLI::Which (1)
 
-- run_which_command - prose (lib/Developer/Dashboard/CLI/Which.pm:25)
+- run_which_command - heading (lib/Developer/Dashboard/CLI/Which.pm:25)
 
 ### Developer::Dashboard::Codec (2)
 
@@ -631,7 +642,7 @@ they stand would be false.
 
 - readfile - heading (lib/Developer/Dashboard/Collector.pm:28)
 - new - heading (lib/Developer/Dashboard/Collector.pm:39)
-- new_from_all_folders - prose (lib/Developer/Dashboard/Collector.pm:49)
+- new_from_all_folders - heading (lib/Developer/Dashboard/Collector.pm:49)
 - collector_paths - heading (lib/Developer/Dashboard/Collector.pm:61)
 - write_job - heading (lib/Developer/Dashboard/Collector.pm:80)
 - read_job - heading (lib/Developer/Dashboard/Collector.pm:90)
@@ -662,7 +673,7 @@ they stand would be false.
 
 ### Developer::Dashboard::CommandRunner (10)
 
-- run_command - prose (lib/Developer/Dashboard/CommandRunner.pm:35)
+- run_command - heading (lib/Developer/Dashboard/CommandRunner.pm:35)
 - await_windows_command - heading (lib/Developer/Dashboard/CommandRunner.pm:454)
 - spawn_windows_command - heading (lib/Developer/Dashboard/CommandRunner.pm:485)
 - record_command_pid - heading (lib/Developer/Dashboard/CommandRunner.pm:497)
@@ -670,7 +681,7 @@ they stand would be false.
 - command_pid_from_file - heading (lib/Developer/Dashboard/CommandRunner.pm:532)
 - await_command_pid - heading (lib/Developer/Dashboard/CommandRunner.pm:548)
 - forward_command_signal - heading (lib/Developer/Dashboard/CommandRunner.pm:563)
-- terminate_command_process - prose (lib/Developer/Dashboard/CommandRunner.pm:586)
+- terminate_command_process - heading (lib/Developer/Dashboard/CommandRunner.pm:586)
 - exit_code_from_status - heading (lib/Developer/Dashboard/CommandRunner.pm:643)
 
 ### Developer::Dashboard::Config (43)
@@ -743,7 +754,7 @@ they stand would be false.
 
 ### Developer::Dashboard::DirEntries (1)
 
-- sorted_dir_entries - prose (lib/Developer/Dashboard/DirEntries.pm:17)
+- sorted_dir_entries - heading (lib/Developer/Dashboard/DirEntries.pm:17)
 
 ### Developer::Dashboard::DockerCompose (9)
 
@@ -764,24 +775,24 @@ they stand would be false.
 
 ### Developer::Dashboard::EnvAudit (5)
 
-- clear - prose (lib/Developer/Dashboard/EnvAudit.pm:17)
+- clear - heading (lib/Developer/Dashboard/EnvAudit.pm:17)
 - record - heading (lib/Developer/Dashboard/EnvAudit.pm:28)
-- forget - prose (lib/Developer/Dashboard/EnvAudit.pm:46)
-- key - prose (lib/Developer/Dashboard/EnvAudit.pm:60)
-- keys - prose (lib/Developer/Dashboard/EnvAudit.pm:73)
+- forget - heading (lib/Developer/Dashboard/EnvAudit.pm:46)
+- key - heading (lib/Developer/Dashboard/EnvAudit.pm:60)
+- keys - heading (lib/Developer/Dashboard/EnvAudit.pm:73)
 
 ### Developer::Dashboard::EnvInclude (1)
 
-- include - prose (lib/Developer/Dashboard/EnvInclude.pm:24)
+- include - heading (lib/Developer/Dashboard/EnvInclude.pm:24)
 
 ### Developer::Dashboard::EnvLoader (8)
 
-- load_runtime_layers - prose (lib/Developer/Dashboard/EnvLoader.pm:27)
-- load_skill_runtime_layers - prose (lib/Developer/Dashboard/EnvLoader.pm:79)
-- load_skill_layers - prose (lib/Developer/Dashboard/EnvLoader.pm:96)
+- load_runtime_layers - heading (lib/Developer/Dashboard/EnvLoader.pm:27)
+- load_skill_runtime_layers - heading (lib/Developer/Dashboard/EnvLoader.pm:79)
+- load_skill_layers - heading (lib/Developer/Dashboard/EnvLoader.pm:96)
 - load_skill_cli_layers - heading (lib/Developer/Dashboard/EnvLoader.pm:108)
 - load_skill_layers_into_hash - heading (lib/Developer/Dashboard/EnvLoader.pm:148)
-- load_files - prose (lib/Developer/Dashboard/EnvLoader.pm:188)
+- load_files - heading (lib/Developer/Dashboard/EnvLoader.pm:188)
 - inherited_key_names - heading (lib/Developer/Dashboard/EnvLoader.pm:268)
 - load_files_into_hash - heading (lib/Developer/Dashboard/EnvLoader.pm:328)
 
@@ -804,7 +815,7 @@ they stand would be false.
 - paths - heading (lib/Developer/Dashboard/FileRegistry.pm:32)
 - register_named_files - heading (lib/Developer/Dashboard/FileRegistry.pm:38)
 - unregister_named_file - heading (lib/Developer/Dashboard/FileRegistry.pm:54)
-- named_files - prose (lib/Developer/Dashboard/FileRegistry.pm:71)
+- named_files - heading (lib/Developer/Dashboard/FileRegistry.pm:71)
 - all_files - heading (lib/Developer/Dashboard/FileRegistry.pm:90)
 - all_file_aliases - heading (lib/Developer/Dashboard/FileRegistry.pm:104)
 - locate_files - heading (lib/Developer/Dashboard/FileRegistry.pm:122)
@@ -828,7 +839,7 @@ they stand would be false.
 
 ### Developer::Dashboard::FileSlurp (1)
 
-- slurp_file - prose (lib/Developer/Dashboard/FileSlurp.pm:23)
+- slurp_file - heading (lib/Developer/Dashboard/FileSlurp.pm:23)
 
 ### Developer::Dashboard::Folder (12)
 
@@ -839,7 +850,7 @@ they stand would be false.
 - bookmarks - heading (lib/Developer/Dashboard/Folder.pm:67)
 - configs - heading (lib/Developer/Dashboard/Folder.pm:76)
 - all - heading (lib/Developer/Dashboard/Folder.pm:85)
-- postman - prose (lib/Developer/Dashboard/Folder.pm:96)
+- postman - heading (lib/Developer/Dashboard/Folder.pm:96)
 - cd - heading (lib/Developer/Dashboard/Folder.pm:154)
 - ls - heading (lib/Developer/Dashboard/Folder.pm:186)
 - locate - heading (lib/Developer/Dashboard/Folder.pm:212)
@@ -888,18 +899,18 @@ they stand would be false.
 ### Developer::Dashboard::Handle (4)
 
 - new - heading (lib/Developer/Dashboard/Handle.pm:23)
-- paths - prose (lib/Developer/Dashboard/Handle.pm:34)
-- run - prose (lib/Developer/Dashboard/Handle.pm:51)
-- AUTOLOAD - prose (lib/Developer/Dashboard/Handle.pm:109)
+- paths - heading (lib/Developer/Dashboard/Handle.pm:34)
+- run - heading (lib/Developer/Dashboard/Handle.pm:51)
+- AUTOLOAD - heading (lib/Developer/Dashboard/Handle.pm:109)
 
 ### Developer::Dashboard::Handle::Proxy (1)
 
-- AUTOLOAD - prose (lib/Developer/Dashboard/Handle.pm:198)
+- AUTOLOAD - heading (lib/Developer/Dashboard/Handle.pm:198)
 
 ### Developer::Dashboard::Housekeeper (2)
 
-- new - prose (lib/Developer/Dashboard/Housekeeper.pm:25)
-- run - prose (lib/Developer/Dashboard/Housekeeper.pm:40)
+- new - heading (lib/Developer/Dashboard/Housekeeper.pm:25)
+- run - heading (lib/Developer/Dashboard/Housekeeper.pm:40)
 
 ### Developer::Dashboard::IndicatorStore (14)
 
@@ -920,10 +931,10 @@ they stand would be false.
 
 ### Developer::Dashboard::IndicatorStore::Watch (6)
 
-- new - prose (lib/Developer/Dashboard/IndicatorStore/Watch.pm:27)
+- new - heading (lib/Developer/Dashboard/IndicatorStore/Watch.pm:27)
 - event_mask - heading (lib/Developer/Dashboard/IndicatorStore/Watch.pm:52)
-- configure - prose (lib/Developer/Dashboard/IndicatorStore/Watch.pm:61)
-- unchanged - prose (lib/Developer/Dashboard/IndicatorStore/Watch.pm:122)
+- configure - heading (lib/Developer/Dashboard/IndicatorStore/Watch.pm:61)
+- unchanged - heading (lib/Developer/Dashboard/IndicatorStore/Watch.pm:122)
 - last_error - heading (lib/Developer/Dashboard/IndicatorStore/Watch.pm:246)
 - close - heading (lib/Developer/Dashboard/IndicatorStore/Watch.pm:256)
 
@@ -947,7 +958,7 @@ they stand would be false.
 - json_normalize_booleans - heading (lib/Developer/Dashboard/JSON.pm:205)
 - json_encode_with_options - heading (lib/Developer/Dashboard/JSON.pm:246)
 - json_decode - heading (lib/Developer/Dashboard/JSON.pm:267)
-- json_decode_state - prose (lib/Developer/Dashboard/JSON.pm:290)
+- json_decode_state - heading (lib/Developer/Dashboard/JSON.pm:290)
 
 ### Developer::Dashboard::PageDocument (15)
 
@@ -1009,7 +1020,7 @@ they stand would be false.
 
 ### Developer::Dashboard::PathIdentity (1)
 
-- current_working_directory - prose (lib/Developer/Dashboard/PathIdentity.pm:20)
+- current_working_directory - heading (lib/Developer/Dashboard/PathIdentity.pm:20)
 
 ### Developer::Dashboard::PathRegistry (82)
 
@@ -1019,14 +1030,14 @@ they stand would be false.
 - app_name - heading (lib/Developer/Dashboard/PathRegistry.pm:80)
 - register_named_paths - heading (lib/Developer/Dashboard/PathRegistry.pm:86)
 - unregister_named_path - heading (lib/Developer/Dashboard/PathRegistry.pm:100)
-- named_paths - prose (lib/Developer/Dashboard/PathRegistry.pm:119)
+- named_paths - heading (lib/Developer/Dashboard/PathRegistry.pm:119)
 - runtime_root - heading (lib/Developer/Dashboard/PathRegistry.pm:140)
 - home_runtime_root - heading (lib/Developer/Dashboard/PathRegistry.pm:161)
 - home_runtime_path - heading (lib/Developer/Dashboard/PathRegistry.pm:231)
 - project_runtime_root - heading (lib/Developer/Dashboard/PathRegistry.pm:240)
-- runtime_roots - prose (lib/Developer/Dashboard/PathRegistry.pm:253)
+- runtime_roots - heading (lib/Developer/Dashboard/PathRegistry.pm:253)
 - alias_cache_key - heading (lib/Developer/Dashboard/PathRegistry.pm:269)
-- runtime_layers - prose (lib/Developer/Dashboard/PathRegistry.pm:285)
+- runtime_layers - heading (lib/Developer/Dashboard/PathRegistry.pm:285)
 - state_root - heading (lib/Developer/Dashboard/PathRegistry.pm:310)
 - state_root_key - heading (lib/Developer/Dashboard/PathRegistry.pm:328)
 - state_base_root - heading (lib/Developer/Dashboard/PathRegistry.pm:337)
@@ -1038,18 +1049,18 @@ they stand would be false.
 - dashboards_layers - heading (lib/Developer/Dashboard/PathRegistry.pm:406)
 - bookmarks - heading (lib/Developer/Dashboard/PathRegistry.pm:418)
 - bookmarks_root - heading (lib/Developer/Dashboard/PathRegistry.pm:427)
-- all_paths - prose (lib/Developer/Dashboard/PathRegistry.pm:436)
+- all_paths - heading (lib/Developer/Dashboard/PathRegistry.pm:436)
 - all_path_aliases - heading (lib/Developer/Dashboard/PathRegistry.pm:484)
 - cli_root - heading (lib/Developer/Dashboard/PathRegistry.pm:508)
 - cli_roots - heading (lib/Developer/Dashboard/PathRegistry.pm:517)
 - cli_layers - heading (lib/Developer/Dashboard/PathRegistry.pm:527)
 - skills_root - heading (lib/Developer/Dashboard/PathRegistry.pm:536)
-- skills_roots - prose (lib/Developer/Dashboard/PathRegistry.pm:546)
+- skills_roots - heading (lib/Developer/Dashboard/PathRegistry.pm:546)
 - validated_path_segments - heading (lib/Developer/Dashboard/PathRegistry.pm:574)
 - skill_root - heading (lib/Developer/Dashboard/PathRegistry.pm:590)
 - skill_layers - heading (lib/Developer/Dashboard/PathRegistry.pm:607)
 - skill_roots_for - heading (lib/Developer/Dashboard/PathRegistry.pm:660)
-- installed_skill_roots - prose (lib/Developer/Dashboard/PathRegistry.pm:705)
+- installed_skill_roots - heading (lib/Developer/Dashboard/PathRegistry.pm:705)
 - installed_skill_entries - heading (lib/Developer/Dashboard/PathRegistry.pm:730)
 - nested_skill_dir_chain - heading (lib/Developer/Dashboard/PathRegistry.pm:783)
 - nested_skill_entries - heading (lib/Developer/Dashboard/PathRegistry.pm:818)
@@ -1094,11 +1105,11 @@ they stand would be false.
 - secure_dir_permissions - heading (lib/Developer/Dashboard/PathRegistry.pm:1950)
 - secure_file_permissions - heading (lib/Developer/Dashboard/PathRegistry.pm:1993)
 - secure_path_permissions - heading (lib/Developer/Dashboard/PathRegistry.pm:2016)
-- atomic_write_secure - prose (lib/Developer/Dashboard/PathRegistry.pm:2059)
+- atomic_write_secure - heading (lib/Developer/Dashboard/PathRegistry.pm:2059)
 
 ### Developer::Dashboard::PathsRegistryArg (1)
 
-- require_paths_arg - prose (lib/Developer/Dashboard/PathsRegistryArg.pm:18)
+- require_paths_arg - heading (lib/Developer/Dashboard/PathsRegistryArg.pm:18)
 
 ### Developer::Dashboard::PerlEnv (10)
 
@@ -1140,7 +1151,7 @@ they stand would be false.
 ### Developer::Dashboard::Platform::TempSteward (3)
 
 - registry_root - heading (lib/Developer/Dashboard/Platform/TempSteward.pm:70)
-- register - prose (lib/Developer/Dashboard/Platform/TempSteward.pm:308)
+- register - heading (lib/Developer/Dashboard/Platform/TempSteward.pm:308)
 - steward_main - heading (lib/Developer/Dashboard/Platform/TempSteward.pm:371)
 
 ### Developer::Dashboard::Prompt (3)
@@ -1190,9 +1201,9 @@ they stand would be false.
 
 ### Developer::Dashboard::SeedSync (3)
 
-- content_md5 - prose (lib/Developer/Dashboard/SeedSync.pm:15)
-- same_content_md5 - prose (lib/Developer/Dashboard/SeedSync.pm:25)
-- file_matches_content_md5 - prose (lib/Developer/Dashboard/SeedSync.pm:34)
+- content_md5 - heading (lib/Developer/Dashboard/SeedSync.pm:15)
+- same_content_md5 - heading (lib/Developer/Dashboard/SeedSync.pm:25)
+- file_matches_content_md5 - heading (lib/Developer/Dashboard/SeedSync.pm:34)
 
 ### Developer::Dashboard::SessionStore (6)
 
@@ -1205,18 +1216,18 @@ they stand would be false.
 
 ### Developer::Dashboard::SkillDispatcher (24)
 
-- new - prose (lib/Developer/Dashboard/SkillDispatcher.pm:37)
+- new - heading (lib/Developer/Dashboard/SkillDispatcher.pm:37)
 - DESTROY - heading (lib/Developer/Dashboard/SkillDispatcher.pm:51)
-- dispatch - prose (lib/Developer/Dashboard/SkillDispatcher.pm:73)
+- dispatch - heading (lib/Developer/Dashboard/SkillDispatcher.pm:73)
 - exec_command - heading (lib/Developer/Dashboard/SkillDispatcher.pm:140)
-- execute_hooks - prose (lib/Developer/Dashboard/SkillDispatcher.pm:197)
-- get_skill_config - prose (lib/Developer/Dashboard/SkillDispatcher.pm:816)
+- execute_hooks - heading (lib/Developer/Dashboard/SkillDispatcher.pm:197)
+- get_skill_config - heading (lib/Developer/Dashboard/SkillDispatcher.pm:816)
 - config_fragment - heading (lib/Developer/Dashboard/SkillDispatcher.pm:845)
-- get_skill_path - prose (lib/Developer/Dashboard/SkillDispatcher.pm:857)
+- get_skill_path - heading (lib/Developer/Dashboard/SkillDispatcher.pm:857)
 - command_path - heading (lib/Developer/Dashboard/SkillDispatcher.pm:868)
 - command_spec - heading (lib/Developer/Dashboard/SkillDispatcher.pm:881)
 - command_hook_paths - heading (lib/Developer/Dashboard/SkillDispatcher.pm:892)
-- route_response - prose (lib/Developer/Dashboard/SkillDispatcher.pm:920)
+- route_response - heading (lib/Developer/Dashboard/SkillDispatcher.pm:920)
 - skill_nav_pages - heading (lib/Developer/Dashboard/SkillDispatcher.pm:959)
 - all_skill_nav_pages - heading (lib/Developer/Dashboard/SkillDispatcher.pm:1001)
 - all_skill_nav_literal_items_html - heading (lib/Developer/Dashboard/SkillDispatcher.pm:1048)
@@ -1227,36 +1238,36 @@ they stand would be false.
 - resolve_custom_route_path - heading (lib/Developer/Dashboard/SkillDispatcher.pm:1984)
 - resolve_ajax_route_path - heading (lib/Developer/Dashboard/SkillDispatcher.pm:2039)
 - skill_ajax_file_path - heading (lib/Developer/Dashboard/SkillDispatcher.pm:2239)
-- skill_static_roots - prose (lib/Developer/Dashboard/SkillDispatcher.pm:2259)
+- skill_static_roots - heading (lib/Developer/Dashboard/SkillDispatcher.pm:2259)
 - skill_static_file_path - heading (lib/Developer/Dashboard/SkillDispatcher.pm:2275)
 
 ### Developer::Dashboard::SkillManager (17)
 
-- new - prose (lib/Developer/Dashboard/SkillManager.pm:42)
+- new - heading (lib/Developer/Dashboard/SkillManager.pm:42)
 - install_progress_tasks - heading (lib/Developer/Dashboard/SkillManager.pm:67)
 - dependency_progress_tasks_for_skill_path - heading (lib/Developer/Dashboard/SkillManager.pm:92)
 - install_progress_tasks_for_sources - heading (lib/Developer/Dashboard/SkillManager.pm:104)
-- install - prose (lib/Developer/Dashboard/SkillManager.pm:125)
+- install - heading (lib/Developer/Dashboard/SkillManager.pm:125)
 - install_many - heading (lib/Developer/Dashboard/SkillManager.pm:151)
 - install_from_ddfiles - heading (lib/Developer/Dashboard/SkillManager.pm:189)
 - install_registered_skills - heading (lib/Developer/Dashboard/SkillManager.pm:230)
 - registered_skill_sources - heading (lib/Developer/Dashboard/SkillManager.pm:262)
-- uninstall - prose (lib/Developer/Dashboard/SkillManager.pm:274)
-- update - prose (lib/Developer/Dashboard/SkillManager.pm:315)
+- uninstall - heading (lib/Developer/Dashboard/SkillManager.pm:274)
+- update - heading (lib/Developer/Dashboard/SkillManager.pm:315)
 - enable - heading (lib/Developer/Dashboard/SkillManager.pm:346)
 - disable - heading (lib/Developer/Dashboard/SkillManager.pm:371)
-- list - prose (lib/Developer/Dashboard/SkillManager.pm:397)
-- get_skill_path - prose (lib/Developer/Dashboard/SkillManager.pm:413)
+- list - heading (lib/Developer/Dashboard/SkillManager.pm:397)
+- get_skill_path - heading (lib/Developer/Dashboard/SkillManager.pm:413)
 - is_enabled - heading (lib/Developer/Dashboard/SkillManager.pm:428)
 - usage - heading (lib/Developer/Dashboard/SkillManager.pm:439)
 
 ### Developer::Dashboard::System::Menu (5)
 
 - menu - heading (lib/Developer/Dashboard/System/Menu.pm:23)
-- run - prose (lib/Developer/Dashboard/System/Menu.pm:64)
+- run - heading (lib/Developer/Dashboard/System/Menu.pm:64)
 - item - heading (lib/Developer/Dashboard/System/Menu.pm:262)
 - remove - heading (lib/Developer/Dashboard/System/Menu.pm:269)
-- stop - prose (lib/Developer/Dashboard/System/Menu.pm:301)
+- stop - heading (lib/Developer/Dashboard/System/Menu.pm:301)
 
 ### Developer::Dashboard::System::Menu::Item (5)
 
@@ -1268,16 +1279,16 @@ they stand would be false.
 
 ### Developer::Dashboard::SystemMenu (3)
 
-- wire_items - prose (lib/Developer/Dashboard/SystemMenu.pm:1325)
-- refresh_summary - prose (lib/Developer/Dashboard/SystemMenu.pm:1576)
-- items_for_platform - prose (lib/Developer/Dashboard/SystemMenu.pm:1718)
+- wire_items - heading (lib/Developer/Dashboard/SystemMenu.pm:1325)
+- refresh_summary - heading (lib/Developer/Dashboard/SystemMenu.pm:1576)
+- items_for_platform - heading (lib/Developer/Dashboard/SystemMenu.pm:1718)
 
 ### Developer::Dashboard::SystemMenu::Runner (4)
 
-- new - prose (lib/Developer/Dashboard/SystemMenu/Runner.pm:31)
-- start - prose (lib/Developer/Dashboard/SystemMenu/Runner.pm:81)
-- stop - prose (lib/Developer/Dashboard/SystemMenu/Runner.pm:1029)
-- run_with - prose (lib/Developer/Dashboard/SystemMenu/Runner.pm:1102)
+- new - heading (lib/Developer/Dashboard/SystemMenu/Runner.pm:31)
+- start - heading (lib/Developer/Dashboard/SystemMenu/Runner.pm:81)
+- stop - heading (lib/Developer/Dashboard/SystemMenu/Runner.pm:1029)
+- run_with - heading (lib/Developer/Dashboard/SystemMenu/Runner.pm:1102)
 
 ### Developer::Dashboard::UpdateManager (3)
 
@@ -1354,11 +1365,11 @@ they stand would be false.
 
 ### Developer::Dashboard::WebSocket (5)
 
-- new - prose (lib/Developer/Dashboard/WebSocket.pm:64)
-- start - prose (lib/Developer/Dashboard/WebSocket.pm:111)
-- stop - prose (lib/Developer/Dashboard/WebSocket.pm:239)
-- port - prose (lib/Developer/Dashboard/WebSocket.pm:256)
-- producer_count - prose (lib/Developer/Dashboard/WebSocket.pm:270)
+- new - heading (lib/Developer/Dashboard/WebSocket.pm:64)
+- start - heading (lib/Developer/Dashboard/WebSocket.pm:111)
+- stop - heading (lib/Developer/Dashboard/WebSocket.pm:239)
+- port - heading (lib/Developer/Dashboard/WebSocket.pm:256)
+- producer_count - heading (lib/Developer/Dashboard/WebSocket.pm:270)
 
 ### Developer::Dashboard::WriteSequence (2)
 
@@ -1376,5 +1387,5 @@ they stand would be false.
 
 ### env (1)
 
-- include - prose (lib/Developer/Dashboard.pm:65)
+- include - heading (lib/Developer/Dashboard.pm:65)
 

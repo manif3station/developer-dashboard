@@ -885,6 +885,52 @@ for an explicit file list: the files load into an isolated temporary
 environment and the returned hash reference holds the loaded file list and an
 overlay of only the added or changed keys.
 
+=head2 load_runtime_layers
+
+  my $loaded = Developer::Dashboard::EnvLoader->load_runtime_layers(
+      paths => $paths, scope => $scope );
+
+Loads the runtime env files in precedence order: out-of-tree runtime roots
+first, then each plain directory layer with the runtime root under it, home
+toward the current directory, so deeper values win. Paths is required and
+dies when missing. Scope is all by default, or home or descendants to load
+only that half; any other scope dies naming it. Returns the ordered array
+reference of files actually loaded, as load_files returns it.
+
+=head2 load_skill_runtime_layers
+
+  my $loaded = Developer::Dashboard::EnvLoader->load_skill_runtime_layers(
+      paths => $paths, skill_layers => \@layers );
+
+Loads the whole environment around a skill in one call: the home runtime
+layers, then the skill roots, then the skill cli directories, then the
+descendant runtime layers, so skill values override home and the deepest
+runtime layer keeps final precedence. Paths is required; skill_layers
+defaults to none. Returns one ordered array reference of every file loaded.
+
+=head2 load_skill_layers
+
+  my $loaded = Developer::Dashboard::EnvLoader->load_skill_layers(
+      skill_layers => \@layers );
+
+Loads the env files at each participating skill root, from the home skill
+layer to the deepest effective one. Skill_layers is an array reference of
+skill root paths and defaults to none. Returns the ordered array reference
+of files loaded.
+
+=head2 load_files
+
+  my $loaded = Developer::Dashboard::EnvLoader->load_files(
+      files => \@files, sync_inc => $bool );
+
+The loader every layer form ends in. Takes an array reference of candidate
+paths, skips the undefined, the empty, repeats of one file under another
+spelling and files that do not exist, and loads the rest in order, a .env.pl
+file as Perl and anything else as a plain env file. Inherited environment
+values are protected across the load and restored even when a file dies, and
+that error then propagates. Unless sync_inc is given false, @INC is synced
+from PERL5LIB afterwards. Returns an array reference of the files loaded.
+
 =head1 PURPOSE
 
 This module is the ordered env-file loader for the d2 switchboard and skill dispatcher. Read it when you need to understand which env files participate, in what order they load, and how failures become explicit.

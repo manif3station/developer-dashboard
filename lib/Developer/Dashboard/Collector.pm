@@ -1010,6 +1010,15 @@ except that a collector with no status file yet gains one carrying the stop,
 so a user stop of a never-run collector is recorded exactly like any other.
 Returns the written status file path.
 
+=head2 new_from_all_folders
+
+  my $collector = Developer::Dashboard::Collector->new_from_all_folders;
+
+Class method, no arguments. Builds the path registry from the public folder
+inventory and returns a collector store over it, for callers that hold no
+registry of their own. Everything new would refuse, this refuses the same
+way.
+
 =head1 PURPOSE
 
 This module is the file-backed persistence layer for collectors. It knows

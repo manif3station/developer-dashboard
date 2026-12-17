@@ -743,6 +743,36 @@ code: 128 plus the signal number when the command was killed by a signal, so a
 crashed or killed run is never mistaken for a successful one, otherwise the
 child's own exit code.
 
+=head2 run_command
+
+  my ( $stdout, $stderr, $exit_code, $timed_out ) = run_command(
+      source => $command, cwd => $dir, env => \%env, timeout_ms => $ms );
+
+Runs one shell command string and captures it. Source is the command, cwd
+the directory to run in, env an optional hash reference of extra environment
+values, and timeout_ms the bound, 30000 by default. The dashboard child
+environment is layered in, PERL5OPT and HARNESS_PERL_SWITCHES are removed,
+and the caller's working directory and $? are restored whatever happens. On
+Windows a resolved POSIX shell takes the command as written, through a
+temporary script file; otherwise PowerShell runs it, an inline perl -e going
+through a temporary file so its quoting survives. Returns STDOUT, STDERR,
+the exit code and a timed-out flag: a timeout terminates the process tree
+and reports 124 on the POSIX route, and a Windows command PowerShell could
+not resolve reports 255 rather than the 0 its plumbing produced. A cwd that
+cannot be entered or restored dies, after the run's temporary files are
+removed.
+
+=head2 terminate_command_process
+
+  terminate_command_process($pid);
+
+Takes a process id and ends that process and its tree, returning 1. An
+undefined, non-numeric or non-positive pid is a no-op that also returns 1.
+On POSIX it sends TERM to the process group and the process, waits briefly,
+then KILLs what is left and reaps it. On Windows it runs taskkill over the
+tree and, for a child the spawn registry tracks, polls until that child is
+collected. The caller's $? is left as it was.
+
 =head1 PURPOSE
 
 Runs one shell command as an owned child process with captured stdout/

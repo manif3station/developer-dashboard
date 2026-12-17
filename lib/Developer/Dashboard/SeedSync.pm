@@ -73,6 +73,34 @@ This module centralizes the content-digest checks used when Developer
 Dashboard decides whether built-in helper files or shipped seeded bookmark
 files need to be rewritten.
 
+=head1 FUNCTIONS
+
+=head2 content_md5
+
+  my $hex = Developer::Dashboard::SeedSync::content_md5($content);
+
+Takes one scalar payload and returns its lowercase MD5 hex digest over the
+payload's bytes, a utf8-flagged string encoded first so the same text always
+digests the same way. Undef digests as the empty string. This is a change
+detector for seeded files, not a security digest.
+
+=head2 same_content_md5
+
+  my $same = Developer::Dashboard::SeedSync::same_content_md5( $a, $b );
+
+Takes two payloads and returns true when their content_md5 digests agree,
+undef counting as the empty string on either side.
+
+=head2 file_matches_content_md5
+
+  my $same = Developer::Dashboard::SeedSync::file_matches_content_md5(
+      $path, $content );
+
+Takes a file path and the content wanted there, and returns true when the
+file exists and its bytes digest the same as the content. An undefined or
+empty path, or one that is not a file, returns 0; a file that exists but
+cannot be read or closed dies naming it.
+
 =for comment FULL-POD-DOC START
 
 =head1 PURPOSE

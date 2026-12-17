@@ -1190,6 +1190,58 @@ reporting a clean stop that did not happen. C<run_with> takes a code reference,
 runs that foreground service while the menu worker is active, and stops and joins
 the worker on a normal return or an exception alike.
 
+=head1 METHODS
+
+=head2 new
+
+  my $runner = Developer::Dashboard::SystemMenu::Runner->new(
+      config => \%config, store => $store, platform => $platform );
+
+Builds the runner that stands the configured menu in its own worker process.
+Config must be a hash reference, store must provide list_indicators, and
+platform must be a non-empty string; each refusal dies naming the argument.
+Worker_command is an optional array reference replacing the private
+system-menu helper command, which is how tests stand in for the worker.
+Returns the runner, with nothing started.
+
+=head2 start
+
+  my $pid = $runner->start;
+
+Starts the menu worker when this platform has visible configured items,
+claiming the machine-wide menu instance first: a live instance already
+standing means this start yields, spawns nothing and returns undef, as does a
+platform with no items. The claim stands as a spawning marker before the
+spawn and is completed with the worker's own identity after it, so no crash
+leaves a worker no record names. Returns the worker process id, or undef when
+nothing stands, a worker that ended inside the claim window included. A
+runner already active dies, and a marker, record, arbiter or spawn failure
+unwinds the claim and the worker before dying with the reason.
+
+=head2 stop
+
+  my $stopped = $runner->stop;
+
+Shuts this runner's worker down and clears the instance record only when it
+still stands exactly as this runner's start left it, pid and token or
+generation together, so a successor's record is never cleared here. Returns
+0 when no worker was started, 1 when the worker is confirmed gone, and undef
+when its end could not be confirmed inside the shutdown bound, the record
+left standing for a worker that may still be running. Record keeping is best
+effort: stop is called on unwind paths and does not die on its account.
+
+=head2 run_with
+
+  my $result = $runner->run_with( sub { ... } );
+
+Takes a code reference for the foreground service, dying when given anything
+else, starts the menu, runs the callback in scalar context, and stops the
+worker on normal return and on exception alike. Returns the callback's scalar
+result. A service error propagates, carrying a shutdown failure with it when
+both happened; a worker this run started whose shutdown could not be
+confirmed dies rather than letting the result stand over it. A start that
+yielded to a standing instance started nothing, so its result stands.
+
 =head1 PURPOSE
 
 This module maps the configured Dashboard indicators for one operating system

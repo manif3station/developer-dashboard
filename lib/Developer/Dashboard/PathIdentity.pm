@@ -227,6 +227,20 @@ project already fixed in C<Developer::Dashboard::DirEntries> (DD-762),
 C<Developer::Dashboard::TextUtils> (DD-891), C<Developer::Dashboard::TimeUtils>
 (DD-894), and C<Developer::Dashboard::IsoTimestamp> (DD-904).
 
+=head1 FUNCTIONS
+
+=head2 current_working_directory
+
+  my $cwd = current_working_directory();
+
+Takes no argument and returns the current working directory as a canonical
+path string, keeping the logical PWD spelling when PWD is absolute and
+provably the same directory - by device and inode, or by canonical identity
+where those are not reliable - so a caller standing in a symlinked directory
+is not silently moved to its physical spelling. A PWD that names somewhere
+else is ignored and the physical directory returned. When getcwd itself
+fails, Cwd's cwd is the fallback, undef included.
+
 =head1 PURPOSE
 
 Give every module that needs to compare filesystem paths for identity or

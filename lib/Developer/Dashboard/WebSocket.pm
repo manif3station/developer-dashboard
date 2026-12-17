@@ -3601,6 +3601,61 @@ created collector producer, before the follow begins; a client joining a
 producer that already stands gets no replay. C<WS_GUID> is the fixed RFC 6455
 handshake GUID.
 
+=head1 METHODS
+
+=head2 new
+
+  my $server = Developer::Dashboard::WebSocket->new(
+      paths => $paths, %args );
+
+Builds a websocket server over the required paths registry, dying without
+one. Idle_seconds and handshake_seconds default to 30 and setup_seconds to
+5; each must be a non-negative number or the constructor dies naming it.
+Returns the server, not running and holding no listener; host and port come
+from the web settings at start, not from here.
+
+=head2 start
+
+  $server->start;
+
+Reads the host and websocket port from the web settings, binds the listener,
+launches the serving routine for a fresh generation, and waits for its first
+setup outcome before returning 1. A server already running returns 1 at
+once. A listener that cannot bind dies naming the host and port. A setup that
+fails, or does not answer within setup_seconds, dies with that error after
+cancelling the generation and shutting the listener down, so a failed start
+never leaves a bound port or a serving routine behind.
+
+=head2 stop
+
+  $server->stop;
+
+Cancels the running generation, waits for the serving routine to finish,
+closes the listener and forgets the producers. Returns 1, a server that is
+not running included, so stop is safe to call twice. The bound port stays
+readable through port until the next start.
+
+=head2 port
+
+  my $port = $server->port;
+
+Takes no argument and returns the port the listener bound to, which is the
+real port when the settings asked for an ephemeral one, or undef before the
+first successful start and after a failed one.
+
+=head2 producer_count
+
+  my $count = $server->producer_count;
+  my $live  = $server->producer_count($subscription);
+
+With no argument, returns how many producers are live, from the newest
+registry snapshot the serving routine published. With a subscription string,
+returns 1 when a producer runs for that subscription's identity and 0
+otherwise, an unparseable subscription included; while the server runs it
+allows a brief settle window, so a subscription routed a moment ago is
+counted rather than missed. An observability seam: it starts and stops
+nothing.
+
 =head1 PURPOSE
 
 A WebSocket server for the dashboard, built from the ground up in

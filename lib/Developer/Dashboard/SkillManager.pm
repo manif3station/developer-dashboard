@@ -3653,6 +3653,65 @@ uninstalled skill returns an error hash reference.
 
   my $usage = $manager->usage('example');
 
+=head2 new
+
+  my $manager = Developer::Dashboard::SkillManager->new(%args);
+
+Builds a skill manager. Paths is the registry to work over; without one a
+registry is built from HOME, USERPROFILE or the password entry, dying when
+no home directory can be found, with no workspace or project roots. Progress
+is an optional progress reporter, skip_tests is kept as a boolean, and
+clone_branch names the branch installs clone. Returns the manager.
+
+=head2 install
+
+  my $result = $manager->install($source);
+
+Installs one skill source - a Git address, a shorthand name or a local
+checked-out directory - into the skills root, then registers it in the home
+gitignore and, unless DEVELOPER_DASHBOARD_SKIP_SKILL_REGISTRY is set, in the
+root ddfile. Returns the install result hash reference with the registration
+details added. A missing source and every failure along the way return a
+hash reference with an error key instead of dying, the first failure being
+the one returned.
+
+=head2 uninstall
+
+  my $result = $manager->uninstall($repo_name);
+
+Removes one installed skill, disabled ones included, and unregisters its
+ddfile source. Returns a hash reference with success, the repo name, a
+message and what was unregistered. A missing name, a skill that is not
+installed, a resolved path outside every skills root - which is refused
+rather than removed - a removal that fails and a failed unregistration each
+return an error hash reference.
+
+=head2 update
+
+  my $result = $manager->update($repo_name);
+
+Pulls one installed skill's Git repository fast-forward only, then prepares
+its layout and installs its dependencies again. Returns a hash reference
+with success, the repo name, a message and the skill's metadata. A missing
+name, an uninstalled skill, a pull that fails, its STDERR carried in the
+error, and a dependency failure each return an error hash reference; a
+diverged checkout is never merged or reset here.
+
+=head2 list
+
+  my $skills = $manager->list;
+
+Takes no argument and returns an array reference of metadata hash references,
+one per installed skill, disabled skills included, in installed-root order.
+
+=head2 get_skill_path
+
+  my $dir = $manager->get_skill_path( $repo_name, %args );
+
+Takes a skill repo name and returns its installed root directory, the
+deepest layer that has it. Include_disabled true also answers for a disabled
+skill. A missing name or no such skill returns undef.
+
 =head1 PURPOSE
 
 This module installs, updates, removes, and lists d2 skills. It manages the on-disk skill roots under the active C<DD-OOP-LAYERS> chain, clones or updates Git-backed skill repos, prepares the expected directory layout, and helps the rest of the runtime locate the effective skill for one repo name from deepest layer back to home. Remote clones accept an optional branch; fresh installs try C<master> then C<main>, while reinstall keeps the currently checked-out named branch unless explicitly overridden.

@@ -315,7 +315,7 @@ Configure and resolve compatibility folders.
 =head2 AUTOLOAD
 
 Any other bareword method name is resolved as a named folder, so
-C<< Developer::Dashboard::Folder->postman >> returns a directory path string
+C<< Developer::Dashboard::Folder->some_alias >> returns a directory path string
 rather than calling a declared subroutine. Three legacy names are not
 subroutines at all: C<runtime_root> (C<dd>), C<bookmarks_root>
 (C<bookmarks>) and C<config_root> (C<configs>). After those come the fixed
@@ -326,6 +326,15 @@ name upper-cased. A resolved absolute path that does not exist yet is created
 as a side effect. C<DESTROY> returns quietly; an unknown name dies with
 C<Unknown folder 'name'>. The set follows configuration and the environment,
 so it is an open set.
+
+=head2 postman
+
+  my $dir = Developer::Dashboard::Folder->postman;
+
+Takes no argument and returns the postman directory under the configs
+directory, creating it first when it does not exist, so the path returned is
+always a directory the caller can write into. It is a declared method,
+so AUTOLOAD never sees the name.
 
 =for comment FULL-POD-DOC START
 

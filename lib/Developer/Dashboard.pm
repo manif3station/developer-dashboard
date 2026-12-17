@@ -132,7 +132,9 @@ L<Developer::Dashboard::Guide::Embedding> carries the worked form.
   my $paths  = $handle->paths;   # this directory's resolved path aliases
   my $again  = d2();             # the same memoised handle, not a rebuild
 
-=head2 env-E<gt>include
+=head2 include
+
+  my $loaded = env->include($spec);
 
 C<env> is a real second package declared in this file, because Perl resolves a
 bareword immediately before an arrow as a literal package name at parse time

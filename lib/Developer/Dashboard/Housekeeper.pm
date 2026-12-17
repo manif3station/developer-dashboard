@@ -403,6 +403,28 @@ that resolved against the process working directory. A temp directory that is
 absent yields an empty scan; one that exists and cannot be read raises an error
 rather than reporting an empty scan.
 
+=head1 METHODS
+
+=head2 new
+
+  my $keeper = Developer::Dashboard::Housekeeper->new( paths => $paths );
+
+Takes the required paths registry and returns the housekeeper over it. A
+missing registry dies.
+
+=head2 run
+
+  my $summary = $keeper->run(%args);
+
+Removes stale dashboard temp state and dashboard-owned temp files, rotates
+collector logs and sweeps expired sessions. Min_age_seconds is how old a
+thing must be before it is removed, 3600 by default, and anything that is
+not a non-negative integer dies. Now_epoch fixes the clock for the log
+rotation, and a true dry_run reports exactly what a real run would scan,
+remove and rotate without touching anything on disk. Returns a hash
+reference: ok, happened_at, the age and dry-run flag used, scanned counts by
+kind, the removed items and their count.
+
 =for comment FULL-POD-DOC START
 
 =head1 PURPOSE

@@ -253,6 +253,22 @@ actions, option flags, global help targets, dotted skill commands, and
 workspace path aliases. Commands and aliases are separated by argument
 position so dotted path names do not appear among command candidates.
 
+=head1 FUNCTIONS
+
+=head2 complete
+
+  my @candidates = complete( words => \@words, index => $index );
+
+Takes a hash: words, the array reference of command-line words typed so far,
+and index, the position being completed; both are required, and a words value
+that is not an array reference dies. Optional ticket_sessions and
+collector_names code references replace the live session and collector
+providers. Returns, in order and without duplicates, the candidates for that
+position that start with the current word: top-level and skill commands first,
+then help targets, workspace aliases and sessions, collector names, the
+docker development pair, or the command's subcommands, with the accepted
+options added when the current word starts with a hyphen. Nothing is run.
+
 =for comment FULL-POD-DOC START
 
 =head1 PURPOSE

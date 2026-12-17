@@ -111,6 +111,20 @@ C<--files>, or no home directory each die, the usage cases with the usage line. 
 tree that is not there is simply not walked, so a machine with nothing installed
 prints nothing and still succeeds.
 
+=head1 FUNCTIONS
+
+=head2 run_source_command
+
+  my $code = run_source_command( command => 'source', args => \@argv );
+
+Runs d2 source --files, the only form there is. Command and an args array
+reference are required; a command other than source, unparseable options or
+a missing --files all die with the usage text. It walks the perl5 lib and
+bin directories that exist under home (the home argument, else HOME, dying
+when neither is set) and emits every file found, sorted, one per line, to
+the optional out sink - a scalar reference, a filehandle, or STDOUT by
+default. Nothing is emitted when nothing is found. Returns 0.
+
 =head1 PURPOSE
 
 Implements C<d2 source --files>, a fallback reference command for an

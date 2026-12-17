@@ -1811,6 +1811,52 @@ C<refresh_summary> recomputes a summary item against the listed collectors' live
 records, so the counts and the title move without rebuilding the menu. The runner
 that puts any of this on a screen is L<Developer::Dashboard::SystemMenu::Runner>.
 
+=head1 METHODS
+
+=head2 wire_items
+
+  my $wire = Developer::Dashboard::SystemMenu->wire_items( \@items );
+
+Class method taking an array reference of menu items, dying when given
+anything else, and returning the plain-data form the native worker is handed.
+A summary item - one carrying counts and a menu - becomes its name, its title
+as the icon, and one entry per menu member with name, icon text, click, hint
+and detail payloads captured from the collector records. Any other item
+travels untouched.
+
+=head2 refresh_summary
+
+  my $summary = Developer::Dashboard::SystemMenu->refresh_summary(
+      $summary, \@sources, \@records, \%config );
+
+Rebuilds the D2 summary item for one refresh cycle and returns it fresh:
+name, bucket counts, the title those counts make, and the menu entries. The
+summary hash reference with its menu array, and the source records array,
+are required in shape and die when mistyped; indicator records and config
+are optional and likewise checked when given. With the current config,
+membership itself is re-projected, so a collector added, removed, toggled or
+user-stopped lands on this cycle, a timer window pausing a member before its
+run state derives. Without it, the standing entries keep their membership
+and take their derived status, and their icon and label from the records
+where a record names them. Records with no usable name are ignored.
+
+=head2 items_for_platform
+
+  my $items = Developer::Dashboard::SystemMenu->items_for_platform(
+      config => \%config, indicators => \@states, platform => $platform );
+
+Class method returning the menu items one platform should stand, as an array
+reference. Config must be a hash reference, indicators an array reference of
+states and platform a non-empty string. On macos the answer is the
+collectors' own summary, the per-collector macmenu opt-in being the sole
+route in, and an empty array when none opted in. On windows and ubuntu the
+top-level indicators configuration governs: entries enabled for that
+platform and present in the states become name and icon items, in
+configuration order. No indicators configuration, and any other platform,
+return an empty array. A malformed configuration or state - a duplicate
+name, a non-boolean selector, a missing name or icon - dies naming it rather
+than standing half a menu.
+
 =head1 PURPOSE
 
 This module is the configuration and presentation boundary between the

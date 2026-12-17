@@ -539,6 +539,14 @@ absent.
   $files->remove('notes');
   my $error = $files->last_remove_error;
 
+=head2 named_files
+
+  my $aliases = $files->named_files;
+
+Takes no argument. Loads the configured named files, lays the registry's own
+registrations over them, and returns a plain hash reference of alias name to
+path, an entry that also carries create or mode details reduced to its path.
+
 =head1 PURPOSE
 
 This module is the runtime file-system facade. It resolves the concrete files and directories under the layered runtime tree, loads and writes dashboard-managed files, and gives higher-level services a single place to ask for runtime paths and file content without rebuilding path logic themselves.

@@ -392,6 +392,34 @@ nothing is prefixed and the argument is ranked as it stands against the full
 dotted commands of every installed skill, so it must itself be the full dotted
 command: C<alpha-skill.run-tset>, not the bare tail C<run-tset>.
 
+=head2 new
+
+  my $suggest = Developer::Dashboard::CLI::Suggest->new(%args);
+
+Builds a suggester. Both arguments are optional: paths, a path registry,
+defaulting to one rooted at HOME with no workspace or project roots, and
+manager, a skill manager, defaulting to one over those paths. Returns the
+object.
+
+=head2 unknown_command_message
+
+  my $message = $suggest->unknown_command_message($command);
+
+Takes the mistyped top-level command string and returns the guidance shown
+for it: the unknown-command line, a Did you mean list of the ranked
+suggestions as full d2 forms when any are close enough, and a trailing blank
+line. Nothing is printed and nothing dies.
+
+=head2 unknown_skill_command_message
+
+  my $message = $suggest->unknown_skill_command_message( $skill, $command );
+
+Takes a skill name and the command tail that could not be resolved, and
+returns the guidance for whichever case holds: the skill is not installed
+(with dotted suggestions when any are close), the skill is disabled (with
+the enable command to run), or the command is not in that skill (with that
+skill's close commands). Returns a string in every case.
+
 =head1 PURPOSE
 
 This module centralizes typo suggestions for the public d2 switchboard and dotted skill dispatch. It gathers built-in helpers, layered custom CLI commands, and installed skill commands, then ranks the nearest matches so error messages can give users a likely correction instead of only dumping generic help text.

@@ -453,6 +453,19 @@ and returns. A directory still held when its owner dies is left standing, being
 the suite's living work rather than the dead owner's leftover; that suite's next
 registration sweep is its reaper.
 
+=head2 register
+
+  Developer::Dashboard::Platform::TempSteward::register($dir);
+
+Records one temporary directory this process owns, so the steward can
+release it when the process ends abnormally. The entry carries the path,
+this process id, its start time where the platform has one, and the scope,
+and registering also sweeps the scope and makes sure a steward stands.
+Returns nothing. It is best effort by design and never dies on the
+registry's account: an undefined argument, a path that is not a directory, a
+registry root that cannot be created and an entry that cannot be opened all
+simply register nothing.
+
 =head1 PURPOSE
 
 Registers the platform layer's own temporary directories with

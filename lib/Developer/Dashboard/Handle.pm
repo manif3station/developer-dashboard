@@ -323,6 +323,43 @@ L<Developer::Dashboard>, which memoises one handle per directory.
   my $project = Developer::Dashboard::Handle->new( cwd => $project_dir );
   my $aliases = $project->paths;   # resolved only now, on first use
 
+=head2 paths
+
+  my $aliases = $handle->paths;
+
+Takes no argument and returns this handle's resolved path aliases, the same
+inventory d2 path list prints, resolved in process from the handle's own
+registry and cached on the handle, so repeated calls return the one hash
+reference rather than resolving again.
+
+=head2 run
+
+  my $result = $handle->run( $subcommand, @args );
+
+Runs d2 with the named subcommand and the remaining arguments exactly as the
+command line would, the explicit form for anything the chained proxy cannot
+spell, an underscore command above all. A missing or empty subcommand dies.
+STDOUT is trimmed and returned decoded when it parses as JSON into a
+reference, and as the plain string otherwise, the empty string included. A
+non-zero exit dies carrying the command, the exit code and STDERR, never
+returning as if the command had succeeded. The caller's $? is left alone.
+
+=head2 AUTOLOAD
+
+  my $proxy = $handle->collector;          # the handle's AUTOLOAD
+  my $deeper = $proxy->list;               # the proxy's AUTOLOAD
+
+Two methods share this name, one in each package in this file, and neither
+is called by name. On the handle, any method the handle does not define
+starts a deferred command chain: the method name becomes the first segment,
+underscores rewritten to hyphens, the arguments are carried, and a
+Developer::Dashboard::Handle::Proxy is returned with nothing run. On the
+proxy, any further method appends one segment the same way and returns a new
+proxy, so a chain held or branched is never mutated by another call. In both
+packages DESTROY is inert and returns nothing, so an unterminated chain going
+out of scope never becomes a command. A chain runs only when it is terminated
+with a call, and then through run above.
+
 =head1 PURPOSE
 
 Gives Perl code a single-line way to reach the same runtime the

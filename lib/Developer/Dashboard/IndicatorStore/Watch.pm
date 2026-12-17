@@ -633,6 +633,42 @@ configured with, so a later C<configure> starts from nothing rather than from a
 stale signature. Returns true when no descriptor remained or it closed cleanly,
 and false, with C<last_error> populated, when the backend's closure failed.
 
+=head2 new
+
+  my $watch = Developer::Dashboard::IndicatorStore::Watch->new(%args);
+
+Builds a filesystem watcher over the native backend for this platform, or
+over the backend hash reference given, which is how tests stand in for one.
+Returns undef when the platform has no native backend, so the caller falls
+back to polling rather than failing. A backend that is not a hash reference,
+or that lacks a code reference its shape requires - configure_paths,
+unchanged and close, or initialize, add_watch and close - dies naming the
+missing piece. Nothing is watched until configure.
+
+=head2 configure
+
+  my $ok = $watch->configure( $signature, \@paths );
+
+Points the watcher at one inventory: a signature string naming that
+inventory and an array reference of directory paths, duplicates and empty or
+reference values dropped. A reference or undefined signature, or paths that
+are not an array reference, dies. Configuring the same signature over the
+same paths again is a no-op returning 1. Otherwise the old watch is closed
+and the new one built; returns 1 when it stands, and 0 with last_error set
+when the backend cannot initialise or watch a directory, the watcher left
+disabled rather than half watching.
+
+=head2 unchanged
+
+  my $same = $watch->unchanged($signature);
+
+Polls the active watch without blocking. Returns 1 only when a watch stands,
+the signature given is the one configured, and no filesystem event is queued.
+Any event, a different or missing signature, and no standing watch all
+return 0, which is the caller's signal to run its portable signature check.
+A backend error, a closed descriptor or a backend that answers nothing
+disables the watcher, records last_error and returns 0.
+
 =head1 PURPOSE
 
 Provides a small, nonblocking event watcher used to validate stable indicator

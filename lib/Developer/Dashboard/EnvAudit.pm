@@ -175,6 +175,40 @@ module answer from, so a later layer overriding a key is the one named, and it
 is synced back into the environment marker so a child process inherits the
 same provenance.
 
+=head2 clear
+
+  Developer::Dashboard::EnvAudit->clear;
+
+Drops the whole in-process audit inventory and deletes the
+DEVELOPER_DASHBOARD_ENV_AUDIT environment value that carries it to children.
+Returns 1. The environment variables themselves are not touched, only the
+record of where they came from.
+
+=head2 forget
+
+  Developer::Dashboard::EnvAudit->forget($key);
+
+Takes one environment key name, removes its audit entry, and syncs the
+inventory back to the environment, so a child process does not inherit a
+record for a key no longer claimed. Returns 1, whether or not the key was
+recorded. A missing or empty key dies.
+
+=head2 key
+
+  my $entry = Developer::Dashboard::EnvAudit->key($key);
+
+Takes one environment key name and returns a copy of its audit entry, a hash
+reference carrying the value and the env file it came from. An untracked,
+undefined or empty key returns undef.
+
+=head2 keys
+
+  my $audit = Developer::Dashboard::EnvAudit->keys;
+
+Takes no argument beyond the class and returns a deep copy of the full audit
+inventory, a hash reference keyed by environment variable name, so mutating
+the copy cannot disturb the shared state.
+
 =head1 PURPOSE
 
 This module is the runtime audit trail for env loading. Read it when you need to know which file supplied an effective environment key after the DD-OOP-LAYERS env chain and any skill-local env files have been applied.

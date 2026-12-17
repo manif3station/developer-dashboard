@@ -2809,6 +2809,83 @@ static-file route does before serving.
   my $asset = $dispatcher->skill_static_file_path(
       'example', 'css', 'site.css' );
 
+=head2 new
+
+  my $dispatcher = Developer::Dashboard::SkillDispatcher->new(%args);
+
+Takes a skill manager as manager, or builds one over the paths registry
+given when no manager is handed in, the manager's own defaults applying when
+paths is absent too. Returns the dispatcher.
+
+=head2 dispatch
+
+  my $result = $dispatcher->dispatch( $skill, $command, @args );
+
+Runs one skill command captured, hooks first. A missing skill or command
+name, a skill that is not installed or is disabled, and a command the skill
+does not provide each return a hash reference with an error key carrying the
+guidance, rather than dying; version on a skill with no version command
+falls back to the native answer. Otherwise the hooks run, the skill
+environment and env layers are loaded, and the command runs with the
+remaining arguments. Returns a hash reference of stdout and stderr with the
+hooks' output in front, the command's exit_code, and the hooks results. The
+streaming, process-replacing form is exec_command.
+
+=head2 execute_hooks
+
+  my $result = $dispatcher->execute_hooks( $skill, $command, @args );
+
+Runs the runnable hook files in the command's .d directory in every skill
+layer, sorted within a layer, each with the skill environment, the results
+so far and the previous hook's result available to it, and the command's
+arguments. Returns a hash reference with hooks and result_state, the same
+captured results keyed by hook name - a name repeated across layers keyed by
+its directory too - plus last_result when any hook ran. A missing skill or
+command, an uninstalled or disabled skill, and a skill with no layers all
+return the empty form. A hooks directory that cannot be read dies. A hook
+that fails is recorded with its exit code, not treated as this call failing.
+
+=head2 get_skill_config
+
+  my $config = $dispatcher->get_skill_config($skill);
+
+Takes a skill name and returns its config/config.json merged across its
+layers, home toward the deepest, as one hash reference. A missing name, a
+skill with no layers, a config file that cannot be opened and a decoded
+config that is not a hash all return an empty hash reference; a file that
+does not parse contributes nothing. It never dies on a skill's config.
+
+=head2 get_skill_path
+
+  my $dir = $dispatcher->get_skill_path($skill);
+
+Takes a skill name and returns the installed skill's root directory through
+the manager, enabled skills only. A missing name or a skill that is not
+installed and enabled returns undef.
+
+=head2 route_response
+
+  my $response = $dispatcher->route_response(
+      skill_name => $skill, route => $route, %rest );
+
+Answers one skill web route as an array reference of status, content type
+and body. A skill with no layers, and one whose layers provide no dashboards
+directory, answer 404 plain text naming the case. The bookmarks route alone
+answers the skill's bookmark entries as JSON, 404 when it has none; a deeper
+bookmarks route is that legacy page. Any other route is a page id, the empty
+route meaning index, and the remaining arguments travel to the page response
+untouched.
+
+=head2 skill_static_roots
+
+  my @roots = $dispatcher->skill_static_roots( $skill, $type );
+
+Takes a skill name and one static asset type, and returns the
+dashboards/public directory for that type in each of the skill's lookup
+roots, for a serving caller to assert containment against. A missing skill
+or type, and a type that is not exactly one valid path segment, return an
+empty list. The directories are named, not checked for existence.
+
 =head1 PURPOSE
 
 This module executes installed skill commands and serves skill bookmark routes. It resolves a skill command path, runs any sorted hook files under C<cli/E<lt>commandE<gt>.d>, prepares the isolated skill environment, hands hook state through C<Developer::Dashboard::Runtime::Result> so oversized hook payloads spill into C<RESULT_FILE> automatically, captures stdout/stderr, and can render bookmarks under C</skill/E<lt>repoE<gt>/bookmarks/...> through the main page renderer.

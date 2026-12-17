@@ -134,6 +134,19 @@ when no C<rg> executable is on C<PATH>. Unlike grep, ripgrep has no native
 fallback here: the command dies with this message rather than searching with
 the wrong tool.
 
+=head2 rg_matching_files
+
+  my @files = rg_matching_files( args => \@argv );
+
+Runs rg with --with-filename --line-number in front of the caller's
+arguments, as an argument list, and returns the unique files that matched,
+a binary-file match counting for its file and unresolvable lines skipped
+unless nothing resolved at all. There is no native fallback: a missing rg
+dies with the not-installed message. No arguments dies with the usage line,
+exit 1 returns an empty list, a failure above exit 1 dies after printing
+STDERR, and non-blank output where no line resolved dies naming the first
+such line.
+
 =head1 PURPOSE
 
 This module adapts ripgrep results to the file chooser used by the

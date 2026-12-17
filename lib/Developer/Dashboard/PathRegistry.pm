@@ -2871,6 +2871,77 @@ a symlinked route into a layer is still inside it.
   my $layer   = $paths->runtime_layer_root_for($candidate);
   my $inside  = $paths->is_runtime_layer_path($candidate);
 
+=head2 named_paths
+
+  my $aliases = $paths->named_paths;
+
+Takes no argument and returns a plain hash reference of the named path
+aliases registered on this registry, name to path, an entry carrying extra
+details reduced to its path. Configured aliases nobody registered are not
+read in here.
+
+=head2 runtime_roots
+
+  my @roots = $paths->runtime_roots;
+
+Takes no argument and returns the runtime layers deepest first, the exact
+reverse of runtime_layers, for lookups where the nearest layer must answer
+first.
+
+=head2 runtime_layers
+
+  my @layers = $paths->runtime_layers;
+
+Takes no argument and returns every runtime layer in inheritance order:
+roots named in the environment, the existing home layers, the home runtime
+root, then the ancestor layers toward the current directory, one entry per
+directory however many spellings reach it. Inside an operation that scoped a
+candidate snapshot the scoped list is returned; an unscoped call resolves
+the filesystem afresh.
+
+=head2 all_paths
+
+  my $inventory = $paths->all_paths;
+
+Takes no argument and returns the full path inventory as one hash reference:
+home, the home, project and deepest runtime roots, state, cache, logs,
+dashboards, bookmarks, cli, collectors, indicators and config roots, the
+current project root, and the named aliases laid over the top, so an alias
+of a standard name wins. The collectors and indicators directories are
+created under the state root if they are missing. The scan behind one call
+is shared inside it and thrown away on return, so the next call sees layers
+created or removed since.
+
+=head2 skills_roots
+
+  my @roots = $paths->skills_roots(%args);
+
+Returns the skills directory under each runtime root, deepest first. A
+runtime_roots array reference may be given to derive them from that list
+instead of this registry's own roots; any other value there is ignored. The
+directories are named, not created, and need not exist.
+
+=head2 installed_skill_roots
+
+  my @roots = $paths->installed_skill_roots(%args);
+
+Returns each installed skill's root directory once, the deepest layer that
+has it answering for the name, in inventory order. A skill carrying a
+.disabled marker is left out unless include_disabled is true, and a name
+already answered for is not reconsidered in a shallower layer, disabled or
+not.
+
+=head2 atomic_write_secure
+
+  my $file = $paths->atomic_write_secure( $tmp, $file, $content, %opts );
+
+Writes content to the staging path given, secures it - 0600, or 0700 when
+the executable option is true - and renames it onto the destination, so a
+reader sees the old file or the whole new one and never a half-written
+state. The staging path is the caller's, on the destination's filesystem if
+the rename is to be atomic. Returns the destination path. A write, close or
+rename that fails dies naming the paths and the error.
+
 =head1 PURPOSE
 
 This module is the authoritative path model for the runtime. It discovers both supported runtime directory names from home to the current project, resolves standard runtime directories, manages named path aliases, and performs project and directory searches such as the regex-based narrowing used by C<cdr>.

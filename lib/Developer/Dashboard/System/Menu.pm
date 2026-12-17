@@ -513,6 +513,28 @@ although no native face was ever told.
   $item->payloads( 'Build', 'The last build passed.' );
   # Two values store the pair, send it to the helper, and return the item.
 
+=head2 run
+
+  $menu->run( \@settings );
+
+Stands the native menu and serves it until it is stopped or the native side
+ends. Settings is a required array reference of item hash references, each
+with a name and icon and optionally a click, a code reference or plain text, or a child menu, never
+both, plus hint, detail and click_stay; an unknown key, a missing or empty
+name, a duplicate name anywhere in the tree and a menu-and-click item all die
+before anything starts. Calling run on a menu already active dies. While it
+stands, native events are dispatched to the items' handlers. Returns the
+menu object when the loop ends, every item marked removed; an error inside
+the loop stops the native side and propagates.
+
+=head2 stop
+
+  $menu->stop;
+
+Takes no argument. Marks this menu's runtime inactive, so its run loop ends,
+and stops the native side when it is running. Returns the menu object, and is
+safe on a menu that never ran.
+
 =head1 PURPOSE
 
 Provides the Perl-facing API for creating and controlling a native operating
