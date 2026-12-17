@@ -11,7 +11,9 @@ use warnings;
 # and fails by name when a unit lands undocumented:
 #
 #   1. Public subs. Every lib/**/*.pm, named sub declarations owned
-#      by the package standing at that point, heredoc bodies skipped
+#      by the package standing at that point, indented declarations
+#      included (a named sub is a package sub however it is laid
+#      out), heredoc bodies skipped
 #      (PageRuntime generates Perl programs whose subs are not its
 #      own), documented by name in that module's own POD (a heading
 #      or item, C<...>, a method, fully qualified or plain call, or
@@ -88,12 +90,28 @@ sub _slurp {
     return defined $text ? $text : '';
 }
 
+# File::Find joins descendant names with a forward slash even on
+# Windows, where the top directory it was handed carries backslashes,
+# so a discovered name can read C:\repo\lib/Developer/Dashboard.pm.
+# _path builds native names only, so an unnormalised discovered name
+# never matches a _path lookup in %module_parts and that module drops
+# out of the inventory. canonpath puts every separator in the native
+# form; the spec class is an argument so the Windows shape can be
+# probed below on any platform.
+sub _canonical_path {
+    my ( $path, $spec ) = @_;
+    return ( $spec // 'File::Spec' )->canonpath($path);
+}
+
 sub _files_under {
     my ( $dir, $pattern ) = @_;
     my @files;
     find(
         {   no_chdir => 1,
-            wanted   => sub { push @files, $File::Find::name if -f $_ && $_ =~ $pattern },
+            wanted   => sub {
+                push @files, _canonical_path($File::Find::name)
+                  if -f $_ && $_ =~ $pattern;
+            },
         },
         File::Spec->catdir( $repo, split m{/}, $dir ),
     );
@@ -124,9 +142,11 @@ sub _split_pod {
         }
         if ( !$ended && $line =~ /\A__(?:END|DATA)__\s*\z/ ) { $ended = 1; next }
         if ($ended) { push @pod, $line; next }
-        $in_pod = $line !~ /\A=cut/ ? 1 : 0 if $line =~ /\A=[a-zA-Z]/;
+        # A line opening =word is POD in Perl itself, not a guess;
+        # =cut closes the block and is itself code, so the state is
+        # settled before the line is filed, in one step.
+        $in_pod = $line =~ /\A=cut\b/ ? 0 : 1 if $line =~ /\A=[a-zA-Z]/;
         push @{ $in_pod ? \@pod : \@code }, $line;
-        $in_pod = 0 if $line =~ /\A=cut/;
         if ( $skip_heredocs && !$in_pod ) {
             while ( $line =~ /<<~?\s*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|([A-Z_]\w*))/g ) {
                 push @heredoc, $1 // $2 // $3;
@@ -182,21 +202,74 @@ sub _sub_documented {
     return 0;
 }
 
+# Public named subs in one module's code, each as [ package, name ],
+# in declaration order. Leading whitespace is allowed on both
+# declarations: layout does not make a named sub private, and an
+# unindented-only scan would let an indented undocumented sub past
+# the floor and the missing list alike. POD and heredoc bodies are
+# already out of $code (see _split_pod); a declaration-shaped line
+# inside some other multi-line string would still be counted, which
+# fails loudly here rather than passing silently.
+sub _public_subs {
+    my ($code) = @_;
+    my ( @subs, %seen );
+    my $package = '?';
+    for my $line ( split /\n/, $code ) {
+        if ( $line =~ /^\s*package\s+([\w:]+)/ ) { $package = $1; next }
+        next if $line !~ /^\s*sub\s+([A-Za-z_]\w*)/;
+        my $name = $1;
+        next if $name =~ /\A_/ || $boilerplate{$name} || $seen{"$package\0$name"}++;
+        push @subs, [ $package, $name ];
+    }
+    return @subs;
+}
+
+# Probes of the gate itself, so a selector that quietly stops seeing
+# a shape fails here instead of passing a smaller surface.
 {
-    my ( @missing, @shape, $units );
+    require File::Spec::Win32;
+    is( _canonical_path( q{C:\repo\lib/Developer/Dashboard.pm}, 'File::Spec::Win32' ),
+        File::Spec::Win32->catfile( q{C:\repo}, qw(lib Developer Dashboard.pm) ),
+        'gate probe: a Windows mixed-separator discovered path matches the _path shape' );
+
+    my $fixture = join "\n",
+      'package Probe::Outer;',
+      'sub plain { return 1 }',
+      '    sub indented { return 1 }',
+      '  package Probe::Inner;',
+      '      sub inner_indented { return 1 }',
+      '    sub _private { return 1 }',
+      '    sub DESTROY { return 1 }',
+      q{my $generated = <<'PERL';},
+      '    sub in_heredoc { return 1 }',
+      'PERL',
+      '=head1 NAME',
+      '    sub in_pod { return 1 }',
+      '=cut',
+      '    sub after_cut { return 1 }',
+      '';
+    my ($code) = _split_pod( $fixture, 1 );
+    is_deeply(
+        [ map { join '::', @$_ } _public_subs($code) ],
+        [   'Probe::Outer::plain',         'Probe::Outer::indented',
+            'Probe::Inner::inner_indented', 'Probe::Inner::after_cut',
+        ],
+        'gate probe: indented package and sub declarations are caught, '
+          . 'POD, heredoc, private and boilerplate ones are not'
+    );
+}
+
+{
+    my ( @missing, @shape );
+    my $units = 0;
     for my $path (@modules) {
         my ( $code, $pod ) = @{ $module_parts{$path} }{qw(code pod)};
         my $relative = _relative($path);
         for my $head (qw(NAME SYNOPSIS DESCRIPTION)) {
             push @shape, "$relative has no =head1 $head" if $pod !~ /^=head1 \Q$head\E\s*$/m;
         }
-        my $package = '?';
-        my %seen;
-        for my $line ( split /\n/, $code ) {
-            if ( $line =~ /^package\s+([\w:]+)/ ) { $package = $1; next }
-            next if $line !~ /^sub\s+([A-Za-z_]\w*)/;
-            my $name = $1;
-            next if $name =~ /\A_/ || $boilerplate{$name} || $seen{"$package\0$name"}++;
+        for my $sub ( _public_subs($code) ) {
+            my ( $package, $name ) = @$sub;
             $units++;
             push @missing, "${package}::$name ($relative)"
               if !_sub_documented( $name, $pod );
@@ -357,6 +430,35 @@ sub _getopt_blocks {
 
 # ---- 5. Configuration keys ------------------------------------------
 
+# One verdict per key name, however many files read it: the
+# denominator counts keys, so the missing list must count keys too,
+# with every reading file named on the one entry. A per-file entry
+# would report more undocumented keys than there are.
+sub _config_key_verdict {
+    my ( $keys, $excluded, $words ) = @_;
+    my %files;
+    for my $unit ( sort keys %$keys ) {
+        next if $excluded->{$unit};
+        my ( $file, $key ) = split /\0/, $unit;
+        $files{$key}{$file} = 1;
+    }
+    my @missing = map { "$_ (read in " . join( ', ', sort keys %{ $files{$_} } ) . ')' }
+      grep { !$words->{$_} } sort keys %files;
+    return ( scalar keys %files, \@missing );
+}
+
+is_deeply(
+    [ _config_key_verdict(
+        {   "a.pm\0shared" => 1, "b.pm\0shared" => 1,
+            "a.pm\0named"  => 1, "a.pm\0state"  => 1,
+        },
+        { "a.pm\0state" => 1 },
+        { named => 1 },
+    ) ],
+    [ 2, ['shared (read in a.pm, b.pm)'] ],
+    'gate probe: a configuration key read in two files is one unit and one missing entry'
+);
+
 {
     my @variables = qw(cfg config merged global repo web watchdog claude docker
       job entry provider action indicator collector permissions manifest
@@ -397,14 +499,8 @@ sub _getopt_blocks {
     my @stale = grep { !$keys{$_} } sort keys %excluded;
     is_deeply( \@stale, [], 'configuration keys: no stale exclusion' )
       or diag join "\n  ", '', map { s/\0/ /r } @stale;
-    my ( %units, @missing );
-    for my $unit ( sort keys %keys ) {
-        next if $excluded{$unit};
-        my ( $file, $key ) = split /\0/, $unit;
-        $units{$key} = 1;
-        push @missing, "$key (read in $file)" if !$corpus_words{$key};
-    }
-    _judge( 'configuration keys', scalar keys %units, \@missing, 80 );
+    my ( $units, $missing ) = _config_key_verdict( \%keys, \%excluded, \%corpus_words );
+    _judge( 'configuration keys', $units, $missing, 80 );
 }
 
 # ---- 6. Environment variables ---------------------------------------
