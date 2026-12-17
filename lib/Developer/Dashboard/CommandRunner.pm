@@ -300,8 +300,16 @@ sub _teardown_command_session {
         # further TERM rounds only delay the KILL.
         last if @members == $before;
     }
-    my @standing = _session_pids($pid);
-    kill 'KILL', @standing if @standing;
+    # Post-KILL the census stands until the session is empty,
+    # bounded: a member can start one last replacement between
+    # the snapshot and its KILL, and the teardown is not done
+    # while the session still holds anyone.
+    for ( 1 .. 40 ) {
+        my @standing = _session_pids($pid);
+        return 1 if !@standing;
+        kill 'KILL', @standing;
+        sleep 0.05;
+    }
     return 1;
 }
 
