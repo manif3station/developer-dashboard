@@ -905,6 +905,128 @@ CHILD
       or diag "no_editor=$settings->{no_editor} workers=$settings->{workers}";
 }
 
+# Address contention (CodeRabbit 4966873714): the foreign
+# listener verdict in both start paths judges every pid on
+# the port, with no address filter - netstat matches every
+# address, PowerShell the local port only, ss/proc likewise.
+# A foreign listener on 127.0.0.2 therefore kills a valid
+# 127.0.0.1 start it could never have taken the bind from.
+# The contending contract already stands for the companion
+# (_port_listeners_contending): same address, wildcard
+# listener, wildcard host and unreadable address all
+# contend; another specific address never does. The
+# spawned and foreign pids here are real processes, so the
+# foreign judgement is the product's own; spawn, listener
+# enumeration and the address map are the established t/09
+# seams. The address source itself is pinned separately
+# below, because _listener_addrs_for_port reads /proc only
+# today and the filter alone would judge everything
+# contending on Windows and macOS.
+{
+    my $manager = Developer::Dashboard::RuntimeManager->new(
+        app_builder => sub { die "app_builder must not be reached\n" },
+        config => $config, files => $files, paths => $paths,
+        runner => Developer::Dashboard::CollectorRunner->new(
+            collectors => Developer::Dashboard::Collector->new( paths => $paths ),
+            config => $config, files => $files, paths => $paths ),
+    );
+    my $spawned = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, '-e', 'while (1) { sleep 1 }' ], {} );
+    my $foreign = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, '-e', 'while (1) { sleep 1 }' ], {} );
+    ok( $spawned && $foreign && $spawned != $foreign
+          && grep( { $_ == $foreign }
+              $manager->_foreign_listener_pids( $spawned, $spawned, $foreign ) ),
+        'contention premise: the foreign pid is positively foreign to the spawned family' );
+    my $addrs;
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::_windows_background_web_command =
+      sub { return ('perl.exe') };
+    local *Developer::Dashboard::RuntimeManager::_background_web_command =
+      sub { return ('perl') };
+    local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command =
+      sub { return $spawned };
+    local *Developer::Dashboard::GoRoutine::spawn = sub { return $spawned };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port =
+      sub { return ( $spawned, $foreign ) };
+    local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port =
+      sub { return $addrs };
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+      sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_configured_websocket_port =
+      sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_terminate_spawned_web_child =
+      sub { return 1 };
+    my @cases = (
+        [ 'another specific address', '127.0.0.1',
+            { $spawned => ['127.0.0.1'], $foreign => ['127.0.0.2'] }, 1 ],
+        [ 'the same address', '127.0.0.1',
+            { $spawned => ['127.0.0.1'], $foreign => ['127.0.0.1'] }, 0 ],
+        [ 'a wildcard listener', '127.0.0.1',
+            { $spawned => ['127.0.0.1'], $foreign => ['0.0.0.0'] }, 0 ],
+        [ 'an unreadable address', '127.0.0.1',
+            { $spawned => ['127.0.0.1'] }, 0 ],
+        [ 'a specific listener against a wildcard host', '0.0.0.0',
+            { $spawned => ['0.0.0.0'], $foreign => ['127.0.0.2'] }, 0 ],
+    );
+    for my $case (@cases) {
+        my ( $name, $host, $map, $allowed ) = @{$case};
+        $addrs = $map;
+        my $started = eval {
+            $manager->_start_web_windows_background(
+                host => $host, port => 17923, workers => 1, ssl => 0 );
+        };
+        my $error = $@ // '';
+        if ($allowed) {
+            is( $started, $spawned,
+                "windows start: a foreign listener on $name does not kill the serve" )
+              or diag "error=$error";
+        }
+        else {
+            ok( !defined $started && $error =~ /held by process/,
+                "windows start: a foreign listener on $name still refuses loudly" )
+              or diag "started=" . ( $started // 'undef' ) . " error=$error";
+        }
+    }
+    $addrs = { $spawned => ['127.0.0.1'], $foreign => ['127.0.0.2'] };
+    my $posix = eval {
+        $manager->_start_web_background(
+            host => '127.0.0.1', port => 17923, workers => 1, ssl => 0 );
+    };
+    my $posix_error = $@ // '';
+    is( $posix, $spawned,
+        'posix start: a foreign listener on another specific address does not kill the serve' )
+      or diag "error=$posix_error";
+    Developer::Dashboard::GoRoutine::terminate_process( $_, 'KILL' )
+      for ( $spawned, $foreign );
+    Developer::Dashboard::GoRoutine::wait_process($_) for ( $spawned, $foreign );
+
+}
+{
+    # The address source on this platform: a real listener
+    # must be attributable to its bound address, or the
+    # contending filter judges every listener contending
+    # and the cells above can never pass in production.
+    # /proc supplies Linux today; netstat carries the local
+    # address on Windows and lsof on macOS, both discarded
+    # by the pid-only readers.
+    my $manager = Developer::Dashboard::RuntimeManager->new(
+        app_builder => sub { die "app_builder must not be reached\n" },
+        config => $config, files => $files, paths => $paths,
+        runner => Developer::Dashboard::CollectorRunner->new(
+            collectors => Developer::Dashboard::Collector->new( paths => $paths ),
+            config => $config, files => $files, paths => $paths ),
+    );
+    my $sock = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, ReuseAddr => 1,
+    ) or die "listen: $!";
+    my $real = $manager->_listener_addrs_for_port( $sock->sockport );
+    ok( $real->{$$} && grep( { $_ eq '127.0.0.1' } @{ $real->{$$} } ),
+        'address source: a real listener is attributed to its bound address on this platform' )
+      or diag 'addrs=' . join( ',', keys %{$real} );
+    close $sock;
+}
+
 done_testing();
 
 __END__
