@@ -330,8 +330,8 @@ my $state = { running => 0, events => [] };
     );
     is( wait_process($already_stopped_pid), 0,
         'helper process exits normally when its native helper has already stopped' );
-    ok( !-e $already_stopped_marker,
-        'END does not stop the native helper a second time after it has stopped' );
+    ok( -e $already_stopped_marker,
+        'issue 521: END reaches the native stop even when no helper reads running, so a pending collection is not stranded' );
 }
 
 my $non_singleton = Developer::Dashboard::System::Menu::menu();
