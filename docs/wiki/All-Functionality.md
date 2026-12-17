@@ -21,7 +21,7 @@ repository; no single summed feature number is claimed.
 | Perl floor handling | Distribution floor 5.40.0; Unix bootstrap accepts 5.40.5 and up, with an isolated perlbrew fallback on Linux only and a named error on macOS | [Installation](Installation) |
 | `d2 init` | Creates the runtime and reports where it lives; re-running keeps config and user pages and refreshes managed helpers | [First-Run](First-Run) |
 | Built-in provider pages | `system-status` and `project-context`, generated when resolved. No starter pages are seeded as files, and there is no shipped seeded-pages directory | [Pages](Pages) |
-| Docker Hub image | Runnable `linux/amd64` and `linux/arm64` image, entrypoint `d2`, working directory `/root`, port 7890 exposed, versioned and `latest` tags, no user build options or declared volume | [Docker](Docker) |
+| Docker image definition | Three Dockerfiles in the tree, one of them a product image (`.github/docker/Dockerfile`), its comment naming `linux/amd64` and `linux/arm64`, with a `DIST_VERSION` build argument and port 7890; `.clusterfuzzlite/Dockerfile` and `integration/blank-env/Dockerfile` are test harnesses. No workflow in this tree builds or publishes the product image, so no registry, published target or tag is claimed here | [Docker](Docker) |
 | `d2 upgrade [--dry-run]` | Explicit self-upgrade through the canonical installer; `--dry-run` prints what would run | [Upgrading-and-Diagnostics](Upgrading-and-Diagnostics) |
 | `d2 version` | Prints the version; help through `d2 version --help` | [Namespacing](Namespacing) |
 
@@ -29,7 +29,7 @@ repository; no single summed feature number is claimed.
 
 | Feature | What it does | Page |
 | --- | --- | --- |
-| Browser interface | Pages, status, editing and helper access on port 7890, loopback by default; 25 route-table entries, methods and resolutions per entry, plus the named surfaces around them, listed in `docs/coverage/routes-features.md` | [Features](Features) |
+| Browser interface | Pages, status, editing and helper access. A fresh runtime defaults to loopback `127.0.0.1:7890`, but the saved host and port then win, and every serve saves them, so a one-off wide bind persists; `serve workers N` on a stopped dashboard starts on `0.0.0.0:7890` by default, saved settings ignored - see Runtime lifecycle. 25 route-table entries, methods and resolutions per entry, plus the named surfaces around them, listed in `docs/coverage/routes-features.md` | [Features](Features) |
 | Saved pages | `page new`, `save`, `list`, `show`, `render`, `source`, `urls`; render uses the same runtime path as the browser | [Pages](Pages) |
 | Separator-line documents | TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, CODE followed by any digits, CODE9999 included | [Pages](Pages) |
 | Editor Workspace | Section rail with true states, blocks in the centre, guidance panel; stacks in one column at 900px and narrower | [Pages](Pages) |
@@ -106,7 +106,7 @@ repository; no single summed feature number is claimed.
 | Live completion | Commands, actions, flags, dotted skill commands, collectors, aliases, from the live runtime | [Prompt](Prompt) |
 | tmux status modes | `d2 ps1 --mode tmux-status`, `tmux-status-top` and `tmux-status-bottom`: the indicator strip alone, split by `--width`, runnable yourself | [Prompt-Modes](Prompt-Modes) |
 | Core indicators | Built-in `project` and `git` records from `d2 indicator refresh-core`, never prompt-visible; no built-in Docker indicator | [Prompt-Modes](Prompt-Modes) |
-| tmux status block | Workspace sessions put indicators on the first of two bottom rows, session-local options only, 15 second refresh | [Features](Features) |
+| tmux status block | Workspace sessions put indicators on the first of two bottom rows, 15 second refresh. The options are set globally on that tmux server, not session-locally, so another session inheriting them picks up the same block - a defect, named as one | [Features](Features) |
 | macOS menu bar item | One D2 item where at least one collector opts in and none where none does, face and bucket counts, opted in per collector with `macmenu` | [Collectors](Collectors) |
 | Menu interaction | Clicking a collector entry inside the menu runs it once where a persisted job stands, its hint is its tooltip, Option-clicking it opens the full detail window and runs nothing; the menu bar item itself only lists the collectors, membership live | [Collectors](Collectors) |
 
@@ -131,7 +131,7 @@ repository; no single summed feature number is claimed.
 | Java source lookup | Live sources, then local archives and caches, then a fetched Maven source jar, cached | [Namespacing](Namespacing) |
 | Data queries | `jq`, `yq`, `tomq`, `propq`, `iniq`, `csvq`, `xmlq`: dotted path or a Perl expression over `$d` | [Namespacing](Namespacing) |
 | User CLI extensions | Executable `cli/` commands in Perl, Python, JavaScript, Go, Java, shell and PowerShell forms | [Namespacing](Namespacing) |
-| Workspace | `d2 workspace <ref> [-c]`, an interactive tmux workspace; `-c -d` (or `-C -d` to build a stopped service; a running one is reused without building) puts a registered alias inside a Compose service, `-d` alone refused | [CLI-Reference](CLI-Reference) |
+| Workspace | `d2 workspace <ref> [-c]`, an interactive tmux workspace where a `tmux` binary stands - the Unix manifests bring one, the Windows installer does not; `-c -d` (or `-C -d` to build a stopped service; a running one is reused without building) puts a registered alias inside a Compose service, `-d` alone refused | [CLI-Reference](CLI-Reference) |
 | `d2 config init` and `show` | Init creates `{}` without seeding collectors; `show` prints the merged runtime configuration | [Collectors](Collectors) |
 | `d2 encode` and `decode` | Encode input as a dashboard payload token, and decode one | [CLI-Reference](CLI-Reference) |
 | `d2 cpan` | Optional Perl modules into the runtime-local tree, recorded in its cpanfile, `DBI` added for `DBD::*` | [Runtime](Runtime) |
@@ -160,18 +160,18 @@ repository; no single summed feature number is claimed.
 | Feature | What it does | Page |
 | --- | --- | --- |
 | `d2 serve` | Web service in the background with collector loops; readiness proven on its own listener | [Runtime](Runtime) |
-| Foreground, host, port, workers | `--foreground`, `--host`, `--port`, `--workers`, `serve workers N` saved as the default | [Runtime](Runtime) |
+| Foreground, host, port, workers | `--foreground`, `--host`, `--port`, `--workers`. Every serve saves the web settings - host, port, workers, SSL, editor and indicators - so a one-off wide bind persists, but `--foreground` is not saved: it holds for that run only, and a later plain `d2 serve` starts in the background again. On Windows the count is never passed to the server and does not change how the listener serves, but a background start still compares it, so a count differing from the running service's means that service is not reused and a fresh start is attempted. And `serve workers N` on a stopped dashboard starts it on `0.0.0.0:7890` by default, saved host, port and SSL ignored - a defect; use it only while running | [Runtime](Runtime) |
 | `d2 stop` and `restart` | Web and collectors together, or `web` or one collector alone; task board, table or JSON summary | [Runtime](Runtime) |
-| Clean endings | Spawned Ajax workers and stream producers end with the serve, verified before signalling, with named limits | [Runtime](Runtime) |
+| Clean endings | On POSIX spawn records are saved-Ajax only, and best-effort: a recorded Ajax worker is verified, then ended with the serve. WebSocket command producers carry no record; the companion ends them from its in-memory registry. On Windows no Ajax record is written and no recorded ending runs; a stop ends the managed processes it finds, and Job Objects cover WebSocket command producers only | [Runtime](Runtime) |
 | Logs | `log`, `logs`, `log web`, `serve logs`, collector logs; `-t`, `-f`, `--tail`, `-n`, combinable | [Runtime](Runtime) |
 | Duplicate detection | Environment marker or process title, not pid files alone; sibling pid namespaces rejected | [Runtime](Runtime) |
-| Cross-platform runtime | macOS, Linux and Windows; numeric POSIX signals, PowerShell and Strawberry Perl baseline on Windows | [Manual](Manual) |
+| Cross-platform runtime | macOS, Linux and Windows; the central stop helper and collector teardown signal by number, command, action, producer and temp-steward paths still by name, PowerShell and Strawberry Perl baseline on Windows, collector commands in a POSIX shell there where one is found, usually Git `sh` | [Manual](Manual) |
 
 ## Live streams
 
 | Feature | What it does | Page |
 | --- | --- | --- |
-| Stream server | Built-in WebSocket listener, port 7531 by default, lifecycle follows the web, nothing extra to install | [WebSocket](WebSocket) |
+| Stream server | Built-in WebSocket listener, port 7531 by default, lifecycle follows the web. Nothing extra to install, but the Perl must be built with interpreter threads: without them the companion does not start and pages serve with no streams | [WebSocket](WebSocket) |
 | Collector log stream | `ws:collector:<name>`, up to 50 recent lines for the first subscriber only, then follow, resumes when the collector restarts | [WebSocket](WebSocket) |
 | Command stream | Named and short forms, arguments forwarded, replacement under a name, whole output delivered | [WebSocket](WebSocket) |
 | Command input | `send <identity> <payload>` to a held command's stdin, 64 KiB bounded queue, named refusals for not held, takes no input, ended and a full queue | [WebSocket](WebSocket) |
