@@ -680,6 +680,47 @@ my $assert_boundary = sub {
     is( $resolve->(qq{"$quoted_wow"}),
         File::Spec->catfile( $gitloc, 'sh.exe' ),
         'quoted PATH: a quoted SysWOW64 directory is still the launcher class' );
+
+    # The combinations the normalization itself names: the
+    # space-bearing directory quotes exist for, a quoted
+    # relative entry still owing absolute resolution, and
+    # an entry empty once unquoted, which must not become
+    # an implicit current directory.
+    my $quoted_space_parent =
+      File::Spec->catdir( $quoted_root, 'Program Files' );
+    my $quoted_space = File::Spec->catdir( $quoted_space_parent, 'bin' );
+    mkdir $quoted_space_parent
+      or die "Unable to mkdir $quoted_space_parent: $!";
+    mkdir $quoted_space or die "Unable to mkdir $quoted_space: $!";
+    _write_file( File::Spec->catfile( $quoted_space, 'sh.exe' ),
+        $fake_sh_body );
+    is( $resolve->(qq{"$quoted_space"}),
+        File::Spec->catfile( $quoted_space, 'sh.exe' ),
+        'quoted PATH: a quoted space-bearing directory yields its shell' );
+
+    my $quoted_caller = File::Spec->catdir( $quoted_root, 'caller' );
+    my $quoted_relbin = File::Spec->catdir( $quoted_caller, 'relbin' );
+    mkdir $quoted_caller or die "Unable to mkdir $quoted_caller: $!";
+    mkdir $quoted_relbin or die "Unable to mkdir $quoted_relbin: $!";
+    _write_file( File::Spec->catfile( $quoted_relbin, 'sh.exe' ),
+        $fake_sh_body );
+    my $planted = File::Spec->catdir( $quoted_root, 'planted' );
+    mkdir $planted or die "Unable to mkdir $planted: $!";
+    _write_file( File::Spec->catfile( $planted, 'sh.exe' ),
+        $fake_sh_body );
+
+    my $orig_cwd = File::Spec->rel2abs( File::Spec->curdir() );
+    chdir $quoted_caller or die "Unable to chdir to $quoted_caller: $!";
+    my $relative = $resolve->(q{"relbin"});
+    chdir $planted or die "Unable to chdir to $planted: $!";
+    my $empty = $resolve->(q{""});
+    chdir $orig_cwd or die "Unable to restore cwd: $!";
+    ok( defined $relative
+          && File::Spec->file_name_is_absolute($relative)
+          && $relative =~ m{quoted-path[/\\]caller[/\\]relbin[/\\]sh\.exe\z},
+        'quoted PATH: a quoted relative entry resolves to the discovered shell absolutely' );
+    is( $empty, File::Spec->catfile( $gitloc, 'sh.exe' ),
+        'quoted PATH: an entry empty once unquoted is not the current directory' );
 }
 
 # The guarded preparation span (4956428555): the script
