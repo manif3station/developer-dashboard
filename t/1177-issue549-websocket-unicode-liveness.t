@@ -272,6 +272,10 @@ SKIP: {
     close $uskill;
 }
 
+# Let the idle window reap the echo commands before stop:
+# stopping with a command steward still standing left it
+# holding the Windows leg after every cell had passed.
+Time::HiRes::sleep(8);
 $server->stop if $server && $started;
 
 SKIP: {
@@ -358,7 +362,7 @@ SKIP: {
     open my $sf, '>', File::Spec->catfile( $udir, 'SKILL.md' ) or die $!;
     print {$sf} "# u\n"; close $sf;
     open my $ef, '>', File::Spec->catfile( $udir, 'cli', 'echo' ) or die $!;
-    print {$ef} "#!$^X\n\$| = 1;\nprint qq(args: home\\n);\nsleep 30;\n";
+    print {$ef} "#!$^X\n\$| = 1;\nprint qq(args: home\\n);\nsleep 5;\n";
     close $ef;
     chmod 0755, File::Spec->catfile( $udir, 'cli', 'echo' );
     my $uport = Local::WebSocketProbe::free_port();
@@ -380,6 +384,7 @@ SKIP: {
             'a Unicode skill under a UTF-8 home runs' )
           or diag 'uhome: ' . join( ' | ', map { ref $_ ? 'obj' : encode_utf8($_) } @uruns );
         close $uc;
+        Time::HiRes::sleep(8);
         $userver->stop;
     }
 }
