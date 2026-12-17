@@ -36,7 +36,9 @@ my $lst = d2->collector->list->(); # shells to `d2 collector list`
 ```
 
 `d2->paths` resolves in-process, the same table `d2 paths` prints:
-built-in runtime roots plus any custom alias added with `d2 path add`.
+built-in runtime roots plus any custom alias added with `d2 path add`
+(`foo` above is such an alias; an alias nobody added is simply absent
+from the table, not an error).
 Any other bareword method name starts a lazy chain that mirrors the
 CLI's own dispatch at arbitrary depth, and nothing executes until the
 chain is terminated with a call, the trailing `->()`.
@@ -106,8 +108,11 @@ env->include('foo.bar.*');    # foo.bar, plus every sub-skill nested under it
 `env` is a real second package declared inside `Developer::Dashboard`,
 not an exported sub, because Perl resolves a bareword immediately before
 `->` as a literal package name at parse time. Loading the module is what
-makes it available. See [EnvFiles](EnvFiles) for the file-native
-directive and the layer order.
+makes it available. That example assumes a skill `foo` with a nested
+`bar` is installed: a name no layer has installed is not an error, it
+loads nothing and returns an empty list of files, so check the return
+value where the skill must be there. See [EnvFiles](EnvFiles) for the
+file-native directive and the layer order.
 
 To inspect where a value came from after layered loading,
 `Developer::Dashboard::EnvAudit` records which dashboard-managed env
@@ -211,7 +216,9 @@ lifecycle is required. Worker routines are not substitutes for those
 process semantics. From the module POD, with the working directory named:
 
 ```perl
-my $workspace = '/path/to/project';
+use Developer::Dashboard::GoRoutine ();
+
+my $workspace = '.';   # any directory that exists; a missing one dies at spawn
 
 my $pid = Developer::Dashboard::GoRoutine::spawn(
     [ $^X, '-e', 'sleep 1' ],
@@ -287,6 +294,7 @@ my $prompt = Developer::Dashboard::Prompt->new(
     paths      => $paths,
     indicators => $indicators,
 );
+binmode STDOUT, ':encoding(UTF-8)';   # the prompt carries wide characters
 print $prompt->render(jobs => 1);
 ```
 
@@ -322,6 +330,10 @@ SYNOPSIS writes a job definition, so treat the first half as a write to
 the runtime, not a read:
 
 ```perl
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::Collector;
+
+my $paths = Developer::Dashboard::PathRegistry->new(home => $ENV{HOME});
 my $collector = Developer::Dashboard::Collector->new(paths => $paths);
 $collector->write_job('sample', { name => 'sample', command => 'true' });
 
@@ -347,6 +359,10 @@ roots in the home directory: owner-only directories and files, and staged
 helpers against the shipped assets.
 
 ```perl
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::Doctor;
+
+my $paths = Developer::Dashboard::PathRegistry->new(home => $ENV{HOME});
 my $doctor = Developer::Dashboard::Doctor->new(paths => $paths);
 my $report = $doctor->run;              # audit only
 my $fixed  = $doctor->run(fix => 1);   # the SYNOPSIS form: repairs as it goes
@@ -356,6 +372,9 @@ Pages as data. `PageDocument` is the common page model for saved,
 transient encoded and provider-generated pages:
 
 ```perl
+use Developer::Dashboard::PageDocument;
+
+my $text = "TITLE: Demo\n\nHTML: <p>Hello</p>\n";
 my $page = Developer::Dashboard::PageDocument->from_instruction($text);
 my $id = $page->id;
 print $page->canonical_instruction;
@@ -411,6 +430,7 @@ my @cmd = shell_command_argv('git status');
 
 use Developer::Dashboard::JSON qw(json_encode json_decode);
 use Developer::Dashboard::Codec qw(encode_payload decode_payload);
+my $text = 'a page instruction, or any other string';
 my $token = encode_payload($text);
 my $back  = decode_payload($token);
 ```
@@ -425,6 +445,10 @@ and stops it with the web service, and direct use is for tools
 that need a server bound to a chosen home's web settings:
 
 ```perl
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::WebSocket;
+
+my $paths = Developer::Dashboard::PathRegistry->new(home => $ENV{HOME});
 my $server = Developer::Dashboard::WebSocket->new(
     paths             => $paths,
     idle_seconds      => 30,    # optional; 30 is the production default
@@ -439,7 +463,10 @@ $server->stop;             # releases the listener
 
 Construction dies without the paths registry, a bind failure dies in
 `start`, and a setup that fails or does not complete within
-`setup_seconds` is a failed start with the listener closed. To consume
+`setup_seconds` is a failed start with the listener closed. Run it where
+no dashboard is already serving, or point `web.websocket_port` in that
+home's config at a free port first: the running service holds 7531 by
+default, and the second bind dies naming the address in use. To consume
 streams rather than run a server, see [WebSocket](WebSocket).
 
 ### Code inside pages and skills

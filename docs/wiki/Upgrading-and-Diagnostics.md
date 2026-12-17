@@ -65,23 +65,183 @@ command, `./.developer-dashboard/cli/update` in the current project first,
 otherwise the home runtime fallback, after any sorted hook files. It does not
 upgrade the product. See [Runtime](Runtime).
 
-## Uninstalling
+## Uninstalling and manual removal
 
-There is no product uninstall command, and no uninstall procedure is
-documented in the repository. What does exist:
+There is no product uninstall command. That is a gap in the product, not
+a design feature: `d2` has no uninstall, remove or purge action for
+itself, and nothing in the installers reverses what they wrote. The
+manual procedure below is verified against `install.sh`, `install.ps1`,
+the distribution build and the runtime path code, so each step names a
+thing those actually create. Read the "left behind" list before starting:
+some of it is your data, and some of it is shared with other software and
+should usually stay.
+
+What does exist in the product:
 
 - `d2 skills uninstall <repo-name>` removes one skill, and drops any exact
   source lines for it from the home root `ddfile` while leaving comments and
   unrelated entries untouched. `d2 skills disable <repo-name>` toggles a
   skill off without deleting its isolated runtime tree.
-- `d2 stop` stops the web service and the managed collector loops, which is
-  the clean way to leave nothing running.
+- `d2 stop` stops the web service, its WebSocket companion, the managed
+  collector loops and, on macOS, the system-menu worker, which is the
+  clean way to leave nothing running.
 
-Anything beyond that - removing the installed distribution, the
-`~/.developer-dashboard/` runtime, or the shell bootstrap lines the installer
-configured - is not a supported, documented path today, so this page does not
-invent one. Your saved pages, config and skills live in that runtime tree;
-treat deleting it as deleting your data, because it is.
+There is no service to deregister on any platform. Neither installer nor
+any command writes a launch agent, a systemd or other service unit, a
+Windows service or a scheduled task, so nothing restarts the dashboard at
+login or boot, and removal has no service step. If you wired `d2 serve`
+into your own service manager, that unit is yours and only you know where
+it stands.
+
+### 1. Stop everything, and keep what you want
+
+```sh
+d2 stop
+```
+
+Close any `d2 workspace` tmux sessions too; they are ordinary tmux
+sessions on your tmux server and survive `d2 stop`. Then copy
+`~/.developer-dashboard/` somewhere safe if there is any chance you want
+your saved pages, config, skills, helper accounts or certificates back.
+Deleting that tree deletes that data, and no step below can undo it.
+
+### 2. Remove the shell integration first
+
+Do this before deleting the program, or every new shell tries to run a
+`d2` that is gone.
+
+Linux and macOS: the installer added lines, each once, to one startup
+file - `~/.bashrc`, `~/.zshrc` or `~/.profile`, as [Setup](Setup)
+describes - and, for bash, one marked bridge block in `~/.profile`.
+Remove, by hand, in whichever of those files they stand:
+
+- the bootstrap line `eval "$(~/perl5/bin/d2 shell <shell>)"` (the path is
+  the installed `d2` as the installer found it, the shell name is yours);
+- the bridge block in `~/.profile` marked `developer-dashboard-bashrc-bridge`,
+  unless you want `~/.profile` to keep sourcing `~/.bashrc` anyway;
+- only where nothing else uses them: the `local::lib` line for `~/perl5`,
+  a perlbrew install's `PERLBREW_HOME` and `PATH` lines, and on macOS the
+  Homebrew `openssl@3` build lines (`CPPFLAGS`, `LDFLAGS`,
+  `OPENSSL_PREFIX`, `PKG_CONFIG_PATH`). Those are general Perl and build
+  settings, not dashboard-only, and other Perl work on the machine may
+  depend on them.
+
+A CPAN or `make install` install configured no shell integration, so
+there is only what you added yourself. Open a new shell and confirm it
+starts cleanly before going on.
+
+Windows: remove the whole marked block from the current user's PowerShell
+profile (`$PROFILE.CurrentUserCurrentHost`, or the file
+`DD_INSTALL_PROFILE_PATH` named at install time), from
+`# >>> Developer Dashboard bootstrap >>>` to
+`# <<< Developer Dashboard bootstrap <<<` inclusive. That block is the
+only profile edit; it also put the install root's `bin`, the Strawberry
+Perl directories and any portable Node directory on `PATH` for each
+session, so no persistent `PATH` entry was written for the dashboard
+itself. A manual install may have the smaller cache loader from
+[Setup](Setup) instead; remove that. The current user's execution policy
+is not put back: where the installer set it to `RemoteSigned` it stays
+`RemoteSigned` until you change it, with
+`Set-ExecutionPolicy -Scope CurrentUser` and the policy you want.
+
+### 3. Remove the installed distribution
+
+The installers install into a user-local Perl tree, `~/perl5` by default
+on every platform (`DD_INSTALL_ROOT` can name another on Windows; the
+Unix installer always uses `~/perl5`), contained, so the distribution and
+its CPAN dependencies sit there beside anything else you installed into
+the same tree. Do not delete `~/perl5` wholesale unless the dashboard is
+the only thing that ever used it.
+
+With `cpanm` available, its own uninstall removes the files the
+distribution's packlist names:
+
+```sh
+cpanm --uninstall -f Developer::Dashboard
+```
+
+That removes the `Developer::Dashboard` modules, the compiled XS bundle,
+the shared assets (the staged-helper sources among them), the manual
+pages and the `d2` command (`~/perl5/bin/d2`, `d2.bat` on Windows). It
+removes none of the CPAN dependencies installed alongside, and nothing in
+your runtime. Where `cpanm` or the packlist is gone, the same files by
+hand are `bin/d2` (and `d2.bat`), `lib/perl5/Developer/Dashboard.pm` and
+`lib/perl5/Developer/Dashboard/`, the architecture tree's
+`auto/Developer/Dashboard/` (the XS bundle), and
+`lib/perl5/auto/share/dist/Developer-Dashboard/`, all under the install
+root. A CPAN or `make install` install into another Perl's tree is the
+same set under that tree, and `make install` also staged private helpers
+into `~/.developer-dashboard/cli/`, which step 4 covers.
+
+Installer leftovers inside the install root, safe to remove once nothing
+uses them: on Windows `bin/cpanm`, the `bin/make.cmd` shim that delegates
+to Strawberry's GNU make, and `nodejs/` where the portable Node ZIP
+fallback was used; on Linux `bootstrap-cache/` and the `perlbrew/` tree
+with its built Perl, where the host Perl was too old. The temporary
+checkouts (`developer-dashboard-install.*` under the temp directory on
+Unix, `developer-dashboard-install` and `developer-dashboard-bootstrap`
+on Windows) are not cleaned up by the installers and can be deleted.
+
+### 4. Remove the runtime and state, if you mean it
+
+- `~/.developer-dashboard/` - the home runtime entire: config, saved
+  pages, your own commands and hooks, the staged helpers under `cli/dd/`,
+  installed skills and the `ddfile` registry, helper account records,
+  API key digests, `certs/` with the self-signed certificate and its
+  private key, the PowerShell cache files under `cache/`, logs, and the
+  runtime-local Perl modules `d2 cpan` installed. The macOS menu helper
+  needs no separate step: `system_menu_helper` is built into the
+  architecture tree's `auto/Developer/Dashboard/`, beside the XS bundle
+  step 3 removed, and runs as a worker process, with no application
+  bundle, login item or helper installed elsewhere; its lock file,
+  `~/.developer-dashboard-system-menu.lock` beside the runtime (or a
+  `.developer-dashboard-system-menu-<uid>.lock` in the temp directory
+  where no passwd home stood), can be deleted once the menu is stopped.
+- Every project layer: each `.developer-dashboard/` and `.d2/` you created
+  in a project, and any repo-local `.developer-dashboard.json`. Nothing
+  keeps a list of them; the dashboard finds them by walking down from
+  home, so only you know where they all are. Search your project trees
+  rather than assuming.
+- Hashed state under the temp tree:
+  `<tmp>/<user>/developer-dashboard/state/`, one hashed root per runtime
+  layer, holding collector and indicator state, sessions and the macOS
+  menu heartbeat. `DEVELOPER_DASHBOARD_STATE_ROOT` moves that base where
+  it is set. It is recreated on use and cleared by temp cleanup
+  eventually; delete it to leave no session records behind.
+- Docker: images, containers and volumes your Compose stacks and skill
+  dockerfiles created belong to Docker, not to this product, and nothing
+  here removes them. `docker compose down` in each stack, and your usual
+  image pruning, are yours to run.
+
+### 5. What is left behind, deliberately or otherwise
+
+After all of the above, these still stand, because they are shared,
+system-level, or nobody recorded them:
+
+- System packages the installer installed: the apt, apk, dnf or Homebrew
+  manifest in [Setup](Setup) - a compiler toolchain, git, Node.js, tmux,
+  OpenSSL and expat development libraries and the rest - and Homebrew
+  itself where the macOS installer bootstrapped it. Remove them with the
+  system package manager only where nothing else uses them.
+- On Windows, Git, Strawberry Perl and Node.js LTS where winget or the
+  official-installer fallback installed them, with whatever `PATH`
+  entries those installers wrote, and the current user's `RemoteSigned`
+  execution policy.
+- The CPAN dependencies in `~/perl5`, `local::lib` and `App::cpanminus`
+  among them, and a perlbrew Perl where one was built, unless you removed
+  the tree whole.
+- Your own additions: a service unit or login script calling `d2 serve`,
+  a certificate you trusted in an operating system or browser trust
+  store (the product never installs one there, so only a hand-added trust
+  can stand), browser cookies for the dashboard origin, shell history,
+  and any project layer your search missed.
+- Skills' own side effects: system packages, Node or Python dependencies
+  and Docker images a skill's manifests installed while it was being
+  installed. Uninstalling a skill removes its directory, not those.
+
+Verify the removal the plain way: a new shell starts without error,
+`d2` is not found, nothing listens on the web or WebSocket ports you used
+(7890 and 7531 by default), and `~/.developer-dashboard` is gone.
 
 ## Diagnostics: d2 doctor
 
