@@ -116,6 +116,18 @@ sub start_web {
     return $running->{pid}
       if $running
       && $self->_running_web_satisfies_request( $running, $host, $port, $workers, $ssl );
+    # Issue 546: a standing listener launched under another
+    # config directory dies loudly here, before any platform
+    # start path can clean its state, adopt it, or record it
+    # as this caller's scope. Other mismatches keep the
+    # standing lifecycle.
+    if ( $running && defined $running->{config_root}
+        && $running->{config_root} ne $self->{paths}->config_root )
+    {
+        die "Dashboard web service is already running under a different config directory "
+          . "($running->{config_root}); stop it before serving under "
+          . $self->{paths}->config_root . "\n";
+    }
 
     if (is_windows()) {
         return $self->_start_web_windows_background(

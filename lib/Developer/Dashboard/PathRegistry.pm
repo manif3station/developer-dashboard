@@ -381,7 +381,7 @@ sub logs_root {
 sub dashboards_root {
     my ($self) = @_;
     if ( my $dir = $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} ) {
-        return $self->_ensure_dir( $self->_expand_home($dir) );
+        return $self->_ensure_dir( File::Spec->rel2abs( $self->_expand_home($dir) ) );
     }
     return $self->_ensure_dir( File::Spec->catdir( $self->runtime_root, 'dashboards' ) );
 }
@@ -1259,7 +1259,7 @@ sub config_root {
     my $overlay = $self->_config_overlay_root;
     return $overlay if defined $overlay;
     if ( my $dir = $ENV{DEVELOPER_DASHBOARD_CONFIGS} ) {
-        return $self->_ensure_dir( $self->_expand_home($dir) );
+        return $self->_ensure_dir( File::Spec->rel2abs( $self->_expand_home($dir) ) );
     }
     return $self->_ensure_dir( File::Spec->catdir( $self->runtime_root, 'config' ) );
 }
@@ -1274,7 +1274,7 @@ sub config_roots {
     my ( $self, %args ) = @_;
     my @roots;
     if ( my $dir = $ENV{DEVELOPER_DASHBOARD_CONFIGS} ) {
-        @roots = ( $self->_ensure_dir( $self->_expand_home($dir) ) );
+        @roots = ( $self->_ensure_dir( File::Spec->rel2abs( $self->_expand_home($dir) ) ) );
     }
     else {
         my @runtime_roots = ref( $args{runtime_roots} ) eq 'ARRAY'
@@ -1315,7 +1315,7 @@ sub _config_overlay_root {
     my ($self) = @_;
     my $dir = $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
     return if !defined $dir || $dir eq '';
-    $dir = $self->_expand_home($dir);
+    $dir = File::Spec->rel2abs( $self->_expand_home($dir) );
     die "Config overlay must not be a symbolic link: $dir" if -l $dir;
     $self->_ensure_state_dir($dir);
     my @stat = $self->_config_overlay_stat($dir);
