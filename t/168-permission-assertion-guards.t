@@ -52,7 +52,16 @@ sub owner_loses {
 #          under judgement, which must itself launch the child.
 # output:  true when the whole shape stands.
 sub dropped_uid_child_guard {
-    my ( $lines, $span ) = @_;
+    my ( $lines, $span, $target ) = @_;
+
+    # The exemption covers a denial exercised in the child,
+    # never one the parent exercises itself: a parent file
+    # operation on the chmodded target in the span (open and
+    # kin, same statement) keeps its own guard, whatever
+    # child the span also launches.
+    return 0
+      if defined $target
+      && $span =~ /\b(?:open|opendir|sysopen|unlink|rename|mkdir|rmdir|truncate)\b[^;]*\Q$target\E\b/s;
 
     # The span must launch a child: the denial is staged under
     # the spawn, not in this process.
@@ -90,7 +99,20 @@ sub dropped_uid_child_guard {
                 next;
             }
             last if $line =~ /\A\Q$tag\E\s*\z/;
-            if ($dead) { $dead += ( $line =~ tr/{// ) - ( $line =~ tr/}// ); $dead = 0 if $dead < 0; next; }
+            if ($dead) {
+                # The live else/elsif of a dead if is code
+                # again: skipping it hid a call standing
+                # before the drop.
+                if ( $dead == 1 && $line =~ /\A\s*\}\s*(?:else|elsif\s*\([^)]*\))\s*\{(.*)\z/s ) {
+                    $dead = 0;
+                    $line = $1;
+                }
+                else {
+                    $dead += ( $line =~ tr/{// ) - ( $line =~ tr/}// );
+                    $dead = 0 if $dead < 0;
+                    next;
+                }
+            }
             if ( $line =~ /\bif\s*\(\s*(?:0|''|"")\s*\)\s*\{/ ) { $dead = ( $line =~ tr/{// ) - ( $line =~ tr/}// ); next; }
             if ( !defined $drop_at
                 && $line =~ /setuid\s*\(\s*([1-9][0-9]*)\s*\)\s*or\s+(?:die|croak)\b/ ) {
@@ -264,7 +286,7 @@ sub unguarded_denial_sites {
         # denial staged under a drop nobody verified, in a
         # script nothing launches, or behind the operation
         # it was meant to bite, still fails this scan.
-        next if dropped_uid_child_guard( \@lines, $span );
+        next if dropped_uid_child_guard( \@lines, $span, $target );
 
         push @findings, { line => $i + 1, mode => $mode, target => $target, lost => $lost };
     }

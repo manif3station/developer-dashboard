@@ -5287,6 +5287,50 @@ SCRIPT
     }
 }
 
+{
+    # Issue 479, CodeRabbit 4968508243, Ryan ruling: a
+    # tokenless starter is claimed only on positive candidate
+    # evidence, never on this runtime's configured port alone.
+    # Contract Daniel implements: the starter carries
+    # DEVELOPER_DASHBOARD_RUNTIME_ROOT (its runtime state root)
+    # in its INITIAL environ - set by the launcher before exec,
+    # since a post-exec $ENV write does not reach /proc - and
+    # _web_process_for_port reads it through the standing
+    # _read_process_env_marker seam. Matching marker at the
+    # configured port: claimed. Readable marker for another
+    # runtime: never claimed. No readable marker (old unmarked
+    # starter, no procfs, empty): fail safe, not claimed - no
+    # neighbour-kill path stands. That fail-safe can break the
+    # issue 384 own-starter cells in t/1123 (starter matcher
+    # about 5549, default-port window about 6696) unless own
+    # starters are marked at exec, which is why the marker is
+    # part of the same round, not a later one.
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7911 };
+    my %marker = (
+        610_101 => $paths->state_root,
+        610_102 => '/tmp/other-runtime-root',
+        610_103 => undef,
+        610_104 => '',
+    );
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        my ( undef, $pid, $key ) = @_;
+        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return $marker{$pid};
+    };
+    my $tokenless = sub { return { pid => $_[0], uid => $< + 0, args => 'd2 serve' } };
+    ok( $manager->_web_process_for_port( $tokenless->(610_101), 7911 ),
+        'issue 479 tokenless: matching runtime marker at the configured port is claimed' );
+    ok( !$manager->_web_process_for_port( $tokenless->(610_102), 7911 ),
+        'issue 479 tokenless: another runtime marker is never claimed on the configured port' );
+    ok( !$manager->_web_process_for_port( $tokenless->(610_103), 7911 ),
+        'issue 479 tokenless: unreadable evidence fails safe, not claimed' );
+    ok( !$manager->_web_process_for_port( $tokenless->(610_104), 7911 ),
+        'issue 479 tokenless: an empty marker is no evidence, not claimed' );
+    ok( !$manager->_web_process_for_port( $tokenless->(610_101), 7000 ),
+        'issue 479 tokenless: own marker still claims only the configured port' );
+}
+
 done_testing;
 
 __END__

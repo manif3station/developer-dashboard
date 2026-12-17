@@ -1302,8 +1302,10 @@ sub _collectors {
 # starved, not stopped: its processes keep burning CPU, its
 # log grows, its listener and its state record arrive, all of
 # it stretched past the fixed bounds the staging used to poll
-# against (the 120-second HTTP bound, the 30-second
-# identification window), while a launch that is truly dead
+# against (the old fixed 120-second HTTP bound, the 30-second
+# identification window; the ticket's numbered bounds now
+# stand at 30 seconds with a 90-second cap for HTTP and
+# identification alike), while a launch that is truly dead
 # shows none of it. The fingerprint below is that progress,
 # sampled from the serve's own signals: the serve log's size
 # and mtime, the home's web state record (pid, port and the
@@ -1473,20 +1475,24 @@ sub _await_staging {
         }
         Time::HiRes::sleep(0.5);
         $poll++;
+        # A heartbeat at least once per bound, never rarer than
+        # sixty seconds (issue 479, visiting hostile read),
+        # checked on EVERY poll, never only on fingerprint
+        # samples: a silent listener holds a status read up to
+        # ten seconds, so a fourth-poll check first spoke near
+        # 42 seconds against a 30-second bound. The interval
+        # is half the owed cadence, so one slow probe cannot
+        # push a beat past the bound or the sixty seconds.
+        my $beat_now = Time::HiRes::time();
+        if ( $beat_now - $last_beat >= ( $bound < 60 ? $bound : 60 ) / 2 ) {
+            $last_beat = $beat_now;
+            diag( sprintf
+                  'issue 479 staging heartbeat: port %d waiting %.0fs of a %ds bound, cap %ds',
+                $port, $beat_now - $started, $bound, 3 * $bound );
+        }
         next if $poll % $sample_every;
         my $fp  = _staging_fingerprint( $home, $log, $port, $cli, $before );
         my $now = Time::HiRes::time();
-        # A heartbeat at least once per bound, never rarer than
-        # sixty seconds (issue 479,
-        # visiting hostile read): a long wait says where it
-        # stands, so silence never ends one without a verdict
-        # in the console.
-        if ( $now - $last_beat >= ( $bound < 60 ? $bound : 60 ) ) {
-            $last_beat = $now;
-            diag( sprintf
-                  'issue 479 staging heartbeat: port %d waiting %.0fs of a %ds bound, cap %ds',
-                $port, $now - $started, $bound, 3 * $bound );
-        }
         # Dead is dead (issue 479, visiting hostile read):
         # the CLI exited and nothing stands on its port, so
         # no neighbour master's liveness may hold the wait to
@@ -1650,7 +1656,7 @@ sub _start_serve {
     my @args = ( 'serve', '--host', '127.0.0.1', '--port', $port, '--workers', $workers );
     push @args, '--foreground' if $opts{foreground};
     my $cli = _spawn_cli( $home, $log, @args );
-    my $ready = _await_serve_ready( $home, $log, $port, $cli, $before, 120 );
+    my $ready = _await_serve_ready( $home, $log, $port, $cli, $before, 30 );
     my $master;
     if ($ready) {
         # Identification polls briefly: the process-table
