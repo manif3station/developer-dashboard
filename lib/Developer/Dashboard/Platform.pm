@@ -574,7 +574,11 @@ sub shell_command_argv {
 sub _command_candidate_ok {
     my ($candidate) = @_;
     return 0 if !-f $candidate;
-    return 1 if is_windows();
+    # The real filesystem keys off the real OS, as
+    # resolve_runnable_file already rules: on real Windows under a
+    # linux simulation -x is extension-based and would lose the
+    # extensionless and .ps1 candidates the list deliberately offers.
+    return 1 if is_windows() || is_real_windows();
     return -x $candidate ? 1 : 0;
 }
 
