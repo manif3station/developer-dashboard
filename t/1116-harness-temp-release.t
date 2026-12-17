@@ -39,6 +39,13 @@ plan skip_all => 'these pins stage POSIX process deaths'
 
 my $SCRATCH = tempdir( CLEANUP => 1 );
 
+# The holder scan exists on exactly two shapes of leg: /proc
+# (Linux) and darwin lsof (issue 587). Pins that stage holders
+# through the real scan gate on this, so a POSIX leg with no
+# scan at all skips with the reason named instead of redging
+# as if a holder had survived a scan that never ran.
+my $HAS_HOLDER_SCAN = -d '/proc' || $^O eq 'darwin';
+
 my @leaked_dirs;
 my @child_pids;
 END {
@@ -474,7 +481,9 @@ sub _child_results {
 # scan - killed only if it still holds the directory (Q round 2
 # claim 1). The child stages two TERM-resistant victims under an
 # undef capture: one holding the directory, one not.
-{
+SKIP: {
+    skip 'holder scan needs /proc or darwin lsof', 3
+      if !$HAS_HOLDER_SCAN;
     my $stage = File::Spec->catdir( $SCRATCH, 'c8-stage' );
     my $code  = join( "\n",
         'use File::Path qw(make_path);',
@@ -492,7 +501,8 @@ sub _child_results {
         '};',
         'my $v_free = Developer::Dashboard::GoRoutine::spawn( [ $^X, "-e", $sleeper ], { env => { %ENV, HELD => "", READY => "$ENV{STAGE}/v1.ready" }, stdout => "$ENV{STAGE}/v1.out", stderr => "$ENV{STAGE}/v1.err" } );',
         'my $v_hold = Developer::Dashboard::GoRoutine::spawn( [ $^X, "-e", $sleeper ], { env => { %ENV, HELD => "$dir/held.txt", READY => "$ENV{STAGE}/v2.ready" }, stdout => "$ENV{STAGE}/v2.out", stderr => "$ENV{STAGE}/v2.err" } );',
-        'for ( 1 .. 100 ) { last if -e "$ENV{STAGE}/v1.ready" && -e "$ENV{STAGE}/v2.ready"; select undef, undef, undef, 0.1; }',
+        'my $ready = 0;',
+        'for ( 1 .. 300 ) { $ready = ( -e "$ENV{STAGE}/v1.ready" && -e "$ENV{STAGE}/v2.ready" ) ? 1 : 0; last if $ready; select undef, undef, undef, 0.1; }',
         'my $orig = \&Local::TempSteward::_holders;',
         'my $calls = 0;',
         'no warnings "redefine";',
@@ -517,14 +527,18 @@ sub _child_results {
         '    $state{$name} = $alive;',
         '    kill "KILL", $pid;',
         '}',
-        'open my $rf, ">", $ENV{RDV} or die $!;',
-        'print {$rf} "free_alive=$state{free}\n";',
-        'print {$rf} "hold_alive=$state{hold}\n";',
+        # Atomic rendezvous: _child_results returns on the
+        # first name=value it sees, so a file written in place
+        # can be read half-written. Write beside, rename over.
+        'open my $rf, ">", "$ENV{RDV}.tmp" or die $!;',
+        'print {$rf} "ready=$ready\nfree_alive=$state{free}\nhold_alive=$state{hold}\n";',
         'close $rf;',
+        'rename "$ENV{RDV}.tmp", $ENV{RDV} or die $!;',
     );
     my ( $pid, $rdv ) = _spawn_steward_child( 'rescan', $stage, $code );
-    my $r = _child_results( $rdv, 30 );
+    my $r = _child_results( $rdv, 60 );
     _reap($pid);
+    ok( $r->{ready}, 'kill-step rescan premise: both victims ready, TERM disposition set and file held, before the release' );
     ok( $r->{free_alive}, 'kill-step rescan: a holder with no captured start time that no longer holds the directory is left alone' );
     ok( defined $r->{hold_alive} && !$r->{hold_alive}, 'kill-step rescan: a holder with no captured start time that still holds the directory is killed' );
 }
@@ -740,7 +754,9 @@ CHILD
 # pass while a real bystander died at the TERM. The real scan
 # is driven whole here, nothing faked: a cwd-only child, a
 # TERM-resistant descriptor holder beside it, one release.
-{
+SKIP: {
+    skip 'holder scan needs /proc or darwin lsof', 4
+      if !$HAS_HOLDER_SCAN;
     my $stage = File::Spec->catdir( $SCRATCH, 'c13-stage' );
     my $code  = join( "\n",
         'use File::Path qw(make_path);',
@@ -763,7 +779,7 @@ CHILD
         'my $v_hold = Developer::Dashboard::GoRoutine::spawn( [ $^X, "-e", $sleeper ], { env => { %ENV, RESIST => 1, HELD => "$dir/held.txt", CHDIR_TO => "", READY => "$ENV{STAGE}/hold.ready" }, stdout => "$ENV{STAGE}/hold.out", stderr => "$ENV{STAGE}/hold.err" } );',
         '@victims = ( $v_cwd, $v_hold );',
         'my $ready = 0;',
-        'for ( 1 .. 100 ) { $ready = ( -e "$ENV{STAGE}/cwd.ready" && -e "$ENV{STAGE}/hold.ready" ) ? 1 : 0; last if $ready; select undef, undef, undef, 0.1; }',
+        'for ( 1 .. 300 ) { $ready = ( -e "$ENV{STAGE}/cwd.ready" && -e "$ENV{STAGE}/hold.ready" ) ? 1 : 0; last if $ready; select undef, undef, undef, 0.1; }',
         'Local::TempSteward::_release($dir);',
         'my %state;',
         'for my $pair ( [ cwd => $v_cwd ], [ hold => $v_hold ] ) {',
@@ -785,9 +801,10 @@ CHILD
         '}',
         'my $dir_gone = -d $dir ? 0 : 1;',
         'kill "KILL", @victims;',
-        'open my $rf, ">", $ENV{RDV} or die $!;',
+        'open my $rf, ">", "$ENV{RDV}.tmp" or die $!;',
         'print {$rf} "ready=$ready\ncwd_alive=$state{cwd}\nhold_alive=$state{hold}\ndir_gone=$dir_gone\n";',
         'close $rf;',
+        'rename "$ENV{RDV}.tmp", $ENV{RDV} or die $!;',
     );
     my ( $pid, $rdv ) = _spawn_steward_child( 'cwdholder', $stage, $code );
     my $r = _child_results( $rdv, 60 );
