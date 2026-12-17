@@ -190,6 +190,65 @@ ok( kill( 0, $bystander ), 'a foreign process stands through every teardown' );
     cmp_ok( $elapsed, '>=', 0.15, 'sub-second: and not fired early either' );
 }
 
+# --- Complete stdout for templates, cap on what is kept -------
+# CodeRabbit major on PR 560: capping inside the runner inserted
+# raw newlines inside a large JSON string, so an icon_template
+# collector that succeeded before the cap was rejected as invalid
+# JSON and marked error 255. Template evaluation sees the whole
+# stdout; the cap belongs to retained and persisted output only.
+{
+    require Developer::Dashboard::Collector;
+    require Developer::Dashboard::CollectorRunner;
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::IndicatorStore;
+    require Developer::Dashboard::PathRegistry;
+    local $ENV{HOME} = $home;
+    my $paths      = Developer::Dashboard::PathRegistry->new;
+    my $files      = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $collectors = Developer::Dashboard::Collector->new( paths => $paths );
+    my $indicators = Developer::Dashboard::IndicatorStore->new( paths => $paths );
+    my $runner     = Developer::Dashboard::CollectorRunner->new(
+        collectors => $collectors, files => $files,
+        indicators => $indicators, paths => $paths,
+    );
+    my $script = File::Spec->catfile( $home, 'big-json.pl' );
+    open my $fh, '>', $script or die "write $script: $!";
+    print {$fh} q{print '{"rate":42,"pad":"', 'p' x 1200000, '"}'}, "\n";
+    close $fh;
+    my $result = $runner->run_once(
+        {
+            name      => 'big.json.collector',
+            command   => qq{"$^X" "$script"},
+            cwd       => $home,
+            indicator => { name => 'big-json-ind', icon => '[% data.rate %]%' },
+        }
+    );
+    my $record = eval { $indicators->get_indicator('big-json-ind') } || {};
+    is( $record->{status}, 'ok', 'big JSON: the template saw complete stdout, no error 255' );
+    like( $record->{icon} || '', qr/42/, 'big JSON: the icon rendered from the whole document' );
+    my $output    = eval { $collectors->read_output('big.json.collector') } || {};
+    my $persisted = $output->{stdout} // '';
+    ok( length($persisted), 'big JSON premise: persisted stdout stands to be judged' );
+    cmp_ok( length($persisted), '<=', 1_000_000, 'big JSON: persisted output capped exact' );
+    like( $persisted, qr/elided/, 'big JSON: the persisted elision is named' );
+}
+
+# --- The cap is bytes, decoded text included ------------------
+{
+    require Encode;
+    binmode STDOUT, ':encoding(UTF-8)';
+    binmode STDERR, ':encoding(UTF-8)';
+    my ($out) = _run( q{perl -e 'print "\xc3\xa9" x 600000'}, 30_000 );
+    my ($small) = _run(q{perl -e 'print "\xc3\xa9" x 400000'});
+    binmode STDOUT, ':raw';
+    binmode STDERR, ':raw';
+    cmp_ok( length( Encode::encode_utf8($out) ), '<=', 1_000_000,
+        'decoded: 600,000 characters of 1,200,000 bytes cap by bytes' );
+    like( $out, qr/elided: 1200000 bytes/, 'decoded: the marker carries the true byte count' );
+    is( length($small), 400_000, 'decoded under the byte cap: unchanged characters' );
+    unlike( $small, qr/elided/i, 'decoded under the byte cap: no marker' );
+}
+
 kill 'KILL', $bystander;
 done_testing();
 
