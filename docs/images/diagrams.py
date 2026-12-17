@@ -126,6 +126,13 @@ def save(img, name):
     print(name, img.width // S, "x", img.height // S)
 
 def flow(name, title, boxes, note=None, labels=None, maxw=240 * S):
+    # One label per arrow, checked before any drawing: a short list
+    # would otherwise die as a bare IndexError part-way through, and
+    # a long one would silently drop its tail. None or empty means
+    # unlabelled arrows, as before.
+    if labels and len(labels) != len(boxes) - 1:
+        raise ValueError(
+            f"{name}: {len(labels)} labels for {len(boxes) - 1} arrows")
     load_fonts()
     probe = ImageDraw.Draw(Image.new("RGB", (10, 10)))
     sized = [box_size(probe, t, b, maxw) for t, b in boxes]
@@ -182,11 +189,16 @@ def tree(name, title, root, children):
     bw = max(s[0] for s in sized); bh = max(s[1] for s in sized)
     rs = box_size(probe, root[0], root[1], 420 * S)
     gap = 36 * S; n = len(children)
-    width = 56 * S + n * bw + (n - 1) * gap
+    # The canvas carries whichever row is wider: a root wider than
+    # its children would otherwise centre at a negative x and be
+    # silently clipped by Pillow. The narrower row centres under it.
+    children_width = 56 * S + n * bw + (n - 1) * gap
+    width = max(children_width, rs[0] + 56 * S)
     top, row = 84 * S, 84 * S + rs[1] + 90 * S
     img, d = canvas(title, width, row + bh + 30 * S)
     rx = (width - rs[0]) // 2
-    xs = [28 * S + i * (bw + gap) for i in range(n)]
+    left = 28 * S + (width - children_width) // 2
+    xs = [left + i * (bw + gap) for i in range(n)]
     for x in xs:  # lines first, boxes over their ends by design
         d.line([width // 2, top + rs[1], x + bw // 2, row], fill=EDGE, width=2 * S)
     draw_box(d, rx, top, rs[0], rs[1], rs[2], rs[3], fill="#dbe7f7")
