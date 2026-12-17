@@ -36,7 +36,27 @@ over shallower ones. See [Namespacing](Namespacing).
 | `package.json`, `requirements.txt`, `cpanfile.local`, `Makefile`, `dockerfile` | A skill root | Node, Python, skill-local Perl, make and Docker dependency steps, in that install order | [Skills](Skills) |
 | `compose.yml`, `compose.yaml`, `docker-compose.yml`, `docker-compose.yaml` | The invocation directory | The local Compose base stack, when present | [Docker](Docker) |
 | `.disabled` | A skill root | Marker file. Its presence disables the skill | [Skills](Skills) |
-| `.developer-dashboard.json` | The current project root | Repo-local JSON merged over the whole layered and skill view, so it wins where it sets a key. The same keys as `config.json`; hashes merge recursively and `collectors`, `providers` and `indicators` merge by identity. Missing, or containing `{}`, it changes nothing. A zero-byte file is not an empty configuration: it is invalid JSON, and configuration loading fails on it, as it does on any other invalid JSON here | [Runtime](Runtime) |
+| `.developer-dashboard.json` | The current project root | Repo-local JSON merged over the whole layered and skill view, so in that merged view it wins where it sets a key. How the project root is found, and the alias exception to that precedence, are in the notes below the table. The same keys as `config.json`; hashes merge recursively and `collectors`, `providers` and `indicators` merge by identity. Missing, or containing `{}`, it changes nothing. A zero-byte file is not an empty configuration: it is invalid JSON, and configuration loading fails on it, as it does on any other invalid JSON here | [Runtime](Runtime) |
+
+The project root is detected by walking up from the current directory
+and stopping at the first directory holding a `.git` **directory**. A
+`.git` file does not count, and that is what a Git worktree or a
+submodule checkout has, so neither is recognised as a project root:
+the walk carries on past it, and a `.developer-dashboard.json` sitting
+in the worktree is not loaded. If some directory above the worktree
+does hold a `.git` directory, that ancestor is taken as the root
+instead, overlay and all. There is no command-line switch to name the
+root; only a Perl caller can, by passing `repo_root` to
+`Developer::Dashboard::Config->new`. An ignored overlay in a worktree
+is this rule, not a broken file.
+
+Aliases are an exception to the repo file winning. `path_aliases` and
+`file_aliases` are read from the merged view first and the skills' own
+aliases are then laid over the top, qualified by skill name. So if
+skill `foo` defines the path alias `docs`, a `foo.docs` set in
+`.developer-dashboard.json` - or in any layered `config.json` - does
+not take effect: the skill's own value stands. An alias no skill
+defines keeps the precedence described above.
 
 Two environment variables move these locations:
 `DEVELOPER_DASHBOARD_CONFIGS` overrides the config directory and

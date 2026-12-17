@@ -1854,7 +1854,14 @@ C<indicator> metadata without discarding inherited defaults.
 The merged view is the layered C<config/config.json> files, each
 skill's own config under C<_E<lt>repo-nameE<gt>>, and last the
 repo-local F<.developer-dashboard.json> at the current project
-root, which wins where it sets a key. The domains readers take
+root, which wins where it sets a key in that merged view. The
+project root is the nearest ancestor holding a F<.git> directory, so
+a Git worktree or submodule, whose F<.git> is a file, is not
+recognised unless the caller passes C<repo_root> to C<new()>; and
+C<path_aliases()> and C<file_aliases()> lay the skills' own
+skill-qualified aliases over the merged ones, so a repo-local or
+layered alias of the same qualified name does not take effect. The
+domains readers take
 from it are C<collectors>, C<providers> and C<indicators> (arrays
 merged by C<name>, C<id> and C<name>), C<path_aliases> and
 C<file_aliases>, C<web>, C<watchdog>, C<docker> (Compose overlays,
