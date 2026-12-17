@@ -145,6 +145,7 @@ sub start {
         $wg_added = 1;
         my $cfg = {
             paths        => $self->{paths},
+            repo_root    => scalar $self->{paths}->current_project_root,
             host         => $host,
             wide_open    => $host eq '0.0.0.0' ? 1 : 0,
             windows      => is_windows() ? 1 : 0,
@@ -364,7 +365,9 @@ sub _envelope_form {
 sub _no_editor_now {
     my ($cfg) = @_;
     my $settings = eval {
-        Developer::Dashboard::Config->for_paths( $cfg->{paths} )->web_settings;
+        my $config = Developer::Dashboard::Config->for_paths( $cfg->{paths} );
+        $config->{repo_root} = $cfg->{repo_root} if $cfg->{repo_root};
+        $config->web_settings;
     };
     return 1 if ref($settings) ne 'HASH';
     return $settings->{no_editor} ? 1 : 0;

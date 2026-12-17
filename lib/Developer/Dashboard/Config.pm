@@ -195,8 +195,26 @@ sub merged {
     my $global = $self->load_global(%args);
     my $repo   = $self->load_repo;
 
-    return $global if ref($repo) eq 'HASH' && !%{$repo};
-    return $self->_merge_hashes( $global, $repo );
+    my $merged = ( ref($repo) eq 'HASH' && !%{$repo} )
+      ? $global
+      : $self->_merge_hashes( $global, $repo );
+    # Issue 546: an explicit operator editor choice stands
+    # above every layer. Its provenance is read from the
+    # writable global config itself, so no repo or skill
+    # layer can cancel or spoof it; with no explicit choice
+    # the merged view stands exactly as before.
+    my $operator = $self->_load_writable_global;
+    my $web = ref($operator) eq 'HASH' && ref( $operator->{web} ) eq 'HASH'
+      ? $operator->{web} : {};
+    if ( $web->{no_editor_explicit} ) {
+        $merged->{web} = {} if ref( $merged->{web} ) ne 'HASH';
+        $merged->{web}{no_editor}          = $web->{no_editor} ? 1 : 0;
+        $merged->{web}{no_editor_explicit} = 1;
+    }
+    elsif ( ref( $merged->{web} ) eq 'HASH' ) {
+        delete $merged->{web}{no_editor_explicit};
+    }
+    return $merged;
 }
 
 # _merge_hashes($left, $right)
@@ -1126,6 +1144,10 @@ sub save_global_web_settings {
     for my $key ( keys %{$result} ) {
         $cfg->{web}{$key} = $result->{$key};
     }
+    # Issue 546: persisting no_editor here is the explicit
+    # operator choice (the CLI passes it only when the flag
+    # was given), so record its provenance beside it.
+    $cfg->{web}{no_editor_explicit} = 1 if defined $args{no_editor};
 
     $self->save_global($cfg);
 
