@@ -1496,6 +1496,32 @@ sub _await_serve_ready {
     return $ready ? 1 : 0;
 }
 
+# One settle reading for a serve start racing a stop, the
+# ready arms the default-port loop and the issue 479 pins
+# both call. Left when a new master holds the web port, or
+# the CLI has exited with no new masters and a listener
+# surviving on either port - the CLI's exit settles the
+# attempt only when nothing of the start survives on
+# either port (CodeRabbit finding 4915493076): a worker
+# can outlive its master on the web port, and a survivor
+# on the realtime port is a leftover of the start all the
+# same. Clean when the CLI has exited with no new masters
+# and both ports clear, and unsettled otherwise - a CLI
+# standing, a foreign listener beside it, or a new master
+# standing past the CLI's exit has settled nothing yet.
+sub _serve_settle_state {
+    my ( $web_port, $ws_port, $before, $cli ) = @_;
+    my $after = _masters();
+    my @new = grep { !$before->{$_} } keys %$after;
+    my %held = map { ( $_ => 1 ) } _listener_pids($web_port);
+    return 'left' if grep { $held{$_} } @new;
+    if ( process_exited($cli) && !@new ) {
+        my %held_ws = map { ( $_ => 1 ) } _listener_pids($ws_port);
+        return ( %held || %held_ws ) ? 'left' : 'clean';
+    }
+    return 'unsettled';
+}
+
 # One identification reading: the master this launch can be
 # tied to at this moment, or undef while the process-table
 # scan and the serve's own state record are still settling.
@@ -6018,6 +6044,25 @@ package main;
     my $evidenced = 0;
     for my $try ( 1 .. 6 ) {
         _clear_port_holders( $port, $wsport );
+        # Issue 479: the mechanism removed before the
+        # attempt measures the race. The previous attempt's
+        # cleanup leaves TIME_WAIT on the reused ports, and
+        # a start whose bind waits out the kernel's timer
+        # stood unsettled 64 to 67 seconds after the stop's
+        # exit in the manufacture - the kernel's clock, not
+        # the stop's window. Both ports are waited out, the
+        # web port the serve binds and the realtime port its
+        # companion binds, the returns checked: an attempt
+        # whose ports never cleared is not run, because it
+        # would judge the timer again. The masters are
+        # snapshotted only after the waits, so nothing that
+        # arrived during them is read as this start's.
+        my $web_clear = _await_port_timewait_clear($port);
+        my $ws_clear  = _await_port_timewait_clear($wsport);
+        if ( !$web_clear || !$ws_clear ) {
+            diag "default-port start window: attempt $try not run, TIME_WAIT never cleared";
+            next;
+        }
         my $before = _masters();
         my ( $sdone, $sstatus ) = ( 0, undef );
         my $stoplog = File::Spec->catfile( $home, 'wscratch', "defstop$try.log" );
@@ -6049,32 +6094,28 @@ package main;
           && defined $sstatus && $sstatus == 0;
         $evidenced++ if $evidenced_attempt;
         # The start must settle within the bound and be
-        # judged on its listeners before any cleanup
-        # runs (CodeRabbit finding 4912607892): a start
-        # still pending at the bound is a failed
-        # attempt, not a clear port.
-        my $deadline = time() + 20;
-        my $settled  = 0;
-        while ( time() < $deadline ) {
-            my $after = _masters();
-            my @new = grep { !$before->{$_} } keys %$after;
-            my %held = map { ( $_ => 1 ) } _listener_pids($port);
-            if ( grep { $held{$_} } @new ) { $left = 1; $settled = 1; last; }
-            if ( process_exited($servecli) && !@new ) {
-                # The CLI's exit settles the attempt only
-                # when nothing of the start survives on
-                # either port (CodeRabbit finding
-                # 4915493076): a worker can outlive its
-                # master on the web port, and a survivor
-                # on the realtime port is a leftover of
-                # the start all the same.
-                my %held_ws = map { ( $_ => 1 ) } _listener_pids($wsport);
-                $left = 1 if %held || %held_ws;
-                $settled = 1;
-                last;
-            }
-            Time::HiRes::sleep(0.25);
-        }
+        # judged on its listeners before any cleanup runs
+        # (CodeRabbit finding 4912607892): a start still
+        # pending at the bound is a failed attempt, not a
+        # clear port. Issue 479: the bound is the shared
+        # two-clock judgement, not a flat clock - under load
+        # this startup cycles nanosleep retries and child
+        # waits, explained-alive and progressing while its
+        # wall time stretches past a flat bound, the same
+        # misread in kind as the staging waits. Twenty
+        # seconds with no activity and no explained liveness
+        # convicts, sixty in total closes a wedged settle,
+        # and the settle state is rechecked before either
+        # clock convicts.
+        my $settled_state = _await_staging(
+            $home, $servelog, $port, $servecli, $before, 20, 1,
+            sub {
+                my $state =
+                  _serve_settle_state( $port, $wsport, $before, $servecli );
+                return $state eq 'unsettled' ? undef : $state;
+            } );
+        my $settled = defined $settled_state ? 1 : 0;
+        $left = 1 if defined $settled_state && $settled_state eq 'left';
         if ( $evidenced_attempt && !$settled ) {
             diag "default-port start window: attempt $try did not settle within its bound";
             $left = 1;
