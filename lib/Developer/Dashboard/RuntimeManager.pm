@@ -1418,6 +1418,12 @@ sub _web_start_processes_for_port {
         my @named_ports = $rest =~ /(?:^|\s)--p(?:o(?:rt?)?)?(?:\s+|=)(\d+)(?=\s|$)/g;
         if (@named_ports) {
             next if $named_ports[-1] != $port;
+
+            # Issue 479, Hugo L1: a readable marker judges
+            # the token road here as in the name sweeps - a
+            # tokened neighbour is never torn down.
+            my $marker = $self->_runtime_marker_judgement($proc);
+            next if defined $marker && !$marker;
         }
         elsif ( $command eq 'serve' ) {
             # Issue 384, third CodeRabbit round, finding
@@ -5988,8 +5994,25 @@ sub _web_process_for_port {
     return 0 if !$proc || !defined $proc->{args};
     return 0 if !defined $port || $port !~ /^\d+$/ || $port < 1;
     my $args = $proc->{args};
-    if ( $args =~ /^d2 web:\s+\S+:(\d+)$/ ) {
-        return $1 == $port ? 1 : 0;
+
+    # Issue 479, Hugo L1: a readable runtime-root marker
+    # judges every road - another runtime's marker is
+    # never claimed whatever the port says, this
+    # runtime's is claimed on its port. A titled serve's
+    # $0 assignment usually overwrote the environ marker,
+    # so the titled road usually falls to the host
+    # comparison below; where the marker survives it wins.
+    my $marker = $self->_runtime_marker_judgement($proc);
+    return 0 if defined $marker && !$marker;
+    if ( $args =~ /^d2 web:\s+(\S+):(\d+)$/ ) {
+        my ( $host, $titled ) = ( $1, $2 );
+        return 0 if $titled != $port;
+        return 1 if defined $marker;
+        my $configured = $self->_configured_web_host;
+        return 1 if !defined $configured;
+        my %wildcard = map { $_ => 1 } qw(0.0.0.0 :: *);
+        return 1 if $wildcard{$host} || $wildcard{$configured};
+        return $host eq $configured ? 1 : 0;
     }
     return 0 if $args =~ /^d2 web:/;
     my @named = $args =~ /(?:^|\s)"?--p(?:o(?:rt?)?)?(?:"?\s+"?|=)(\d+)(?="?(?:\s|$))/g;
@@ -5997,6 +6020,22 @@ sub _web_process_for_port {
         return $named[-1] == $port ? 1 : 0;
     }
     return $self->_tokenless_own_starter( $proc, $port );
+}
+
+# _runtime_marker_judgement($proc)
+# Issue 479: 1 when the process carries this runtime's
+# readable state-root marker, 0 when it carries another
+# runtime's, undef when no marker is readable or this
+# manager cannot name its own root.
+# Input: process hash reference.
+# Output: 1, 0 or undef.
+sub _runtime_marker_judgement {
+    my ( $self, $proc ) = @_;
+    return undef if !$self->{paths} || !$proc || !$proc->{pid};
+    my $marker = $self->_read_process_env_marker( $proc->{pid},
+        'DEVELOPER_DASHBOARD_RUNTIME_ROOT' );
+    return undef if !defined $marker || $marker eq '';
+    return $marker eq $self->{paths}->state_root ? 1 : 0;
 }
 
 # _tokenless_own_starter($proc, $port)
