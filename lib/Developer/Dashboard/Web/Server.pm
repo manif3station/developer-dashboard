@@ -1031,6 +1031,12 @@ sub _ssl_backend_stranger {
 sub _ssl_backend_exited {
     my ($pid) = @_;
     return 1 if Developer::Dashboard::GoRoutine::process_exited($pid);
+    if ( $^O eq 'linux' && open my $fh, '<', "/proc/$pid/stat" ) {
+        local $/;
+        my $stat = <$fh>;
+        close $fh;
+        return defined $stat && $stat =~ /.*\) Z /s ? 1 : 0;
+    }
     my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
     return $row && ( $row->{state} // '' ) eq 'Z' ? 1 : 0;
 }
@@ -1197,6 +1203,12 @@ while (1) {
         # stranger, never signalled on this road either.
         my $backend_exited = sub {
             return 1 if Developer::Dashboard::GoRoutine::process_exited($backend_pid);
+            if ( $^O eq 'linux' && open my $fh, '<', "/proc/$backend_pid/stat" ) {
+                local $/;
+                my $stat = <$fh>;
+                close $fh;
+                return defined $stat && $stat =~ /.*\) Z /s ? 1 : 0;
+            }
             my $row = eval { Developer::Dashboard::GoRoutine::process_row($backend_pid) };
             return $row && ( $row->{state} // '' ) eq 'Z' ? 1 : 0;
         };
