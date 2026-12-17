@@ -1004,6 +1004,21 @@ sub stop_web {
     {
         $running = undef;
     }
+    # The scanned generic answer carries a fallback port,
+    # not the token its starter named, so a starter for
+    # another port can arrive wearing this stop's number.
+    # Its own command line is the evidence: a web-shaped
+    # process name that is not this port's serve is a
+    # neighbour's, whatever port the scan assigned it.
+    if ( $running && $own_port && defined $running->{process_name}
+        && $self->_looks_like_web_process(
+            { pid => $running->{pid} || 1, args => $running->{process_name} } )
+        && !$self->_web_process_for_port(
+            { pid => $running->{pid} || 1, args => $running->{process_name} },
+            $own_port ) )
+    {
+        $running = undef;
+    }
     my $state = $running ? { %{$saved_state}, %{$running} } : $saved_state;
     my $pid = $saved_state->{pid};
     my $pid_from_state = defined $pid;
