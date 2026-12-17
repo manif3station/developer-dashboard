@@ -231,6 +231,57 @@ ok( kill( 0, $bystander ), 'a foreign process stands through every teardown' );
     ok( length($persisted), 'big JSON premise: persisted stdout stands to be judged' );
     cmp_ok( length($persisted), '<=', 1_000_000, 'big JSON: persisted output capped exact' );
     like( $persisted, qr/elided/, 'big JSON: the persisted elision is named' );
+
+    # Code mode carries the same alarm and the same promise
+    # (Amazon Q on PR 560).
+    my $t0 = Time::HiRes::time();
+    $runner->run_once(
+        {
+            name       => 'code.timeout.collector',
+            code       => 'sleep 30',
+            cwd        => $home,
+            timeout_ms => 200,
+        }
+    );
+    my $elapsed = Time::HiRes::time() - $t0;
+    cmp_ok( $elapsed, '<', 0.9, 'code mode: 200 ms is not rounded up to a second' )
+      or diag "elapsed $elapsed";
+    cmp_ok( $elapsed, '>=', 0.15, 'code mode: and not fired early' );
+
+    # An error appended after the cap cannot push persisted
+    # stderr back over it (CodeRabbit on PR 560).
+    my $bad = File::Spec->catfile( $home, 'bad-json.pl' );
+    open my $bfh, '>', $bad or die "write $bad: $!";
+    print {$bfh} q{print "not json"; print STDERR "e" x 1000001}, "\n";
+    close $bfh;
+    $runner->run_once(
+        {
+            name      => 'bad.json.collector',
+            command   => qq{"$^X" "$bad"},
+            cwd       => $home,
+            indicator => { name => 'bad-json-ind', icon => '[% data.rate %]%' },
+        }
+    );
+    my $bad_record = eval { $indicators->get_indicator('bad-json-ind') } || {};
+    is( $bad_record->{status}, 'error', 're-cap premise: invalid JSON still errors' );
+    my $bad_output = eval { $collectors->read_output('bad.json.collector') } || {};
+    cmp_ok( length( $bad_output->{stderr} // '' ), '<=', 1_000_000,
+        're-cap: appended template error cannot exceed the cap' );
+    ok( length( $bad_output->{stderr} // '' ), 're-cap premise: stderr stands' );
+}
+
+# Job control puts a background job in its own group inside the
+# launcher session; the group alone does not reach it
+# (CodeRabbit on PR 560, replicated alive after exit 0).
+{
+    my $pidfile = File::Spec->catfile( $home, 'jobcontrol.pid' );
+    my ( $out, $err, $exit, $tout )
+      = _run("set -m; sleep 60 & echo \$! > $pidfile; echo done");
+    my $desc = _published($pidfile);
+    ok( $desc, 'job control premise: the job published its pid' );
+    is( $exit, 0, 'job control: the command exit stands' );
+    ok( _gone_within($desc), 'job control: no session survivor after the command' );
+    ok( kill( 0, $bystander ), 'job control: the bystander outside the session stands' );
 }
 
 # --- The cap is bytes, decoded text included ------------------
