@@ -1,4 +1,4 @@
-<!-- verified-at: 5ce23b0f2fcf8aaf55d17a8405dd276113192dcc -->
+<!-- verified-at: 413db3b919bfe2d4adf488d94d43397033caefbd -->
 # Environment Variables
 
 Documented environment variables for users, hooks, commands, skill code
@@ -30,6 +30,9 @@ highest precedence and no env file can replace them. See also
 | `DEVELOPER_DASHBOARD_STATE_ROOT` | The path registry | Moves the base directory runtime state roots are created under, instead of a per-user directory under the system temporary area. A leading home reference is expanded. Set it the same way for every command of one runtime, or the commands will not find each other's state |
 | `ANTHROPIC_API_KEY` | `d2 ask` | The Anthropic key for the Claude backend, preferred over the `claude` config domain. With no key, the local `claude` command is the fallback, and image attachments need the key |
 | `NOVA_API_KEY` | `d2 ask` | The plain bearer key the Amazon Nova backend requires. It is not an AWS credential |
+| `DEVELOPER_DASHBOARD_LIFETIME_PID` | Process supervision, the runtime manager and collector loops | Ties a runtime's lifetime to the process that started it. A starter opts in by exporting its own pid before starting the runtime; every process the runtime starts inherits it, and the web, the supervisor and the loops end themselves once that pid is seen dead, which is what a starter that can be killed without ever running a stop needs. An ordinary user never sets it, so a runtime started from a shell outlives that shell exactly as before. A value that is not a positive whole number, or that names the reading process itself, reads as no owner at all |
+| `DD_STATE_ROOT_USER` | The path registry and the native prompt engine | The username state roots are namespaced by, read first in the chain before `USER`, `LOGNAME`, `USERNAME` and the account record, with characters outside letters, digits, dot, underscore and hyphen replaced by underscores. Set it only to keep one runtime's state apart under a name of your choosing, and set it the same way for every command of that runtime, or the commands will not find each other's state |
+| `DEVELOPER_DASHBOARD_SKIP_SKILL_REGISTRY` | The skill manager | Any true value skips registering an installed skill's source in the root `ddfile`. The installer sets it itself for dependent and nested installs, which must not register; setting it yourself installs a skill without recording where it came from, so a later reinstall from the `ddfile` will not bring it back |
 
 ## Collector and runtime tunables
 
@@ -159,7 +162,7 @@ optional singleton name and request parameters, plus the skill env overlay.
 | `PROCESSOR_ARCHITEW6432` | The Windows installer | The native architecture seen from a 32-bit process, under the spelling Windows itself uses |
 | `PWD` | Path identity | An absolute logical working directory is preserved only when its device and inode match the process directory, so valid symlink paths survive and stale ones do not |
 | `TZ` | The collector runner | Set to `UTC` locally for one conversion; collector timestamps and cron otherwise use machine local time |
-| `TMPDIR` | The Unix installer | The temporary directory the installer works under |
+| `TMPDIR` | The Unix installer and the native prompt engine | The temporary directory the installer works under, and the temporary area the native engine falls back to; not the Unix installer alone |
 | `EDITOR` | The open-file chooser | The editor, after an explicit choice and `VISUAL`, before `vim` |
 | `VISUAL` | The open-file chooser | The preferred editor |
 | `JAVA_HOME` | The Java source opener | A JDK root to look for sources under |
@@ -176,16 +179,18 @@ optional singleton name and request parameters, plus the skill env overlay.
 | `PROMPT_COMMAND` | The generated bash bootstrap | The hook that refreshes the prompt |
 | `NO_COLOR` | The Unix installer | Any value turns installer colour off |
 | `ENV` | The Unix installer | Pointed at the activation file for a POSIX shell run |
+| `HARNESS_PERL_SWITCHES` | The collector runner, command runner and runtime manager | Perl switches a test harness would pass to every child Perl. Read beside `PERL5OPT` - a start under either is allowed to be slower - and deleted, with `PERL5OPT`, from the environment of collector and command children, so coverage or other harness switches never leak into the work being run |
+| `HARNESS_ACTIVE` | Process supervision | Set by a Perl test harness, never by this program. Where a caller asks to preserve the harness and this stands, inherited file descriptors are left open instead of being closed, so in-process test output keeps its pipe. No ordinary run sets it, and setting it yourself changes nothing outside that one caller |
 
 ## Third-party variables the program sets
 
 | Variable | Set where | Meaning |
 | --- | --- | --- |
-| `PERLBREW_ROOT` | `install.sh` | The perlbrew root, under the install root by default, exported and written into the shell file |
-| `PERLBREW_HOME` | `install.sh` | The perlbrew home, defaulting to that root |
+| `PERLBREW_ROOT` | `install.sh`, read first and then set | The perlbrew root. An inherited value is honoured as an override - the installer finds or installs perlbrew there - and only where none stands does it default to a directory under the install root. Either way it is exported and written into the shell file |
+| `PERLBREW_HOME` | `install.sh`, read first and then set | The perlbrew home, likewise an inherited override where one stands, defaulting to that root only where none does |
 | `CPPFLAGS` | `install.sh` on macOS | OpenSSL include flags, exported and written into the shell file |
 | `LDFLAGS` | `install.sh` on macOS | OpenSSL library flags |
-| `OPENSSL_PREFIX` | `install.sh` on macOS | The Homebrew OpenSSL prefix |
+| `OPENSSL_PREFIX` | `install.sh` on macOS; also read by the native code | The Homebrew OpenSSL prefix. The native engine reads it too, so a value left standing is where the native crypto library is looked for |
 | `PKG_CONFIG_PATH` | `install.sh` on macOS | The OpenSSL pkg-config directory |
 | `HOMEBREW_NO_AUTO_UPDATE` | `install.sh` | Stops Homebrew updating itself mid-install |
 | `HOMEBREW_NO_INSTALL_CLEANUP` | `install.sh` | Stops Homebrew cleaning up mid-install |
@@ -193,6 +198,20 @@ optional singleton name and request parameters, plus the skill env overlay.
 | `NONINTERACTIVE_TESTING` | Skill dependency installs | Tells dependency builds nobody is watching |
 | `PERL_CANARY_STABILITY_NOPROMPT` | Skill dependency installs | Suppresses the Perl canary prompt |
 | `LC_CTYPE` | The workspace container route | Set to `C.UTF-8` for the container workspace session |
+| `LC_ALL` | `install.sh` | Set to `C` for individual `sort` runs inside the installer, so list order does not depend on the host locale. Never exported to your shell |
+| `NONINTERACTIVE` | `install.sh` on macOS | Set to `1` for the Homebrew bootstrap script alone, where Homebrew is missing and the installer bootstraps it, so that script asks no questions |
+
+## Read, but dead: `_PORT`
+
+One name is read and set nowhere. `_PORT` is consulted in a legacy
+local-token check in the web app, and nothing in the program, the
+installers or the build ever sets it, so that check can only pass
+where an operator exports `_PORT` by hand. It reads as a truncated or
+leftover name and is flagged here as a probable defect, not a
+setting: do not set it, do not rely on the check it gates, and expect
+the name to be fixed or removed rather than supported. The supported
+port settings are `web.port` in the configuration reference and
+`DEVELOPER_DASHBOARD_WEB_PORT` above.
 
 ## Not environment variables
 

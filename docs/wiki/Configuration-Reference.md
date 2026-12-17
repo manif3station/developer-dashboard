@@ -1,9 +1,11 @@
-<!-- verified-at: 5ce23b0f2fcf8aaf55d17a8405dd276113192dcc -->
+<!-- verified-at: 413db3b919bfe2d4adf488d94d43397033caefbd -->
 # Configuration Reference
 
-Documented configuration keys, in tables. Keys with no documented
-user meaning are not listed. Secret values are never shown here, only
-key names.
+Documented configuration keys, in tables. Supported keys are listed
+by class; keys that hand-written config can reach today but that are
+not a supported interface are named separately at the end, as they
+behave, so nobody has to discover them by accident. Secret values are
+never shown here, only key names.
 
 See also [EnvFiles](EnvFiles), [Namespacing](Namespacing), [Runtime](Runtime),
 [Collectors](Collectors), [Access](Access), [Skills](Skills),
@@ -25,7 +27,7 @@ over shallower ones. See [Namespacing](Namespacing).
 | `config/config.json` | Every participating runtime layer | The main JSON configuration. Layers merge recursively; `collectors` and `indicators` merge by `name`, `providers` by `id`. `d2 config init` and `d2 init` create it as `{}` only when missing | [Runtime](Runtime) |
 | `config/config.json` in a skill | `<skill-root>/config/` | Skill-owned JSON, merged into the effective config under `_<repo-name>`; its `collectors`, `path_aliases` and `file_aliases` also join the shared sets, qualified by skill name | [Skills](Skills) |
 | `config/api.json` | Every runtime layer and every skill root | The saved Ajax machine-auth registry, merged home to deepest layer plus skill fragments. `d2 api` writes only the deepest writable runtime layer | [Access](Access) |
-| `config/routes.json` | Every runtime layer and every skill root | Canonical custom paths for app, Ajax, JavaScript, CSS and other public routes. Custom paths are fallback only, after the smart routes miss | [Namespacing](Namespacing) |
+| `config/routes.json` | Every runtime layer and every skill root | Canonical custom paths for app, Ajax, JavaScript, CSS and other public routes, in one of two schemas that must not be mixed in one file: flat custom paths, or the typed sections that alone can express route aliases; see the routes section below. Custom paths are fallback only, after the smart routes miss | [Namespacing](Namespacing) |
 | `config/docker/<service>/` | Runtime layers and skill roots | `compose.yml`, optional `development.compose.yml`, and the `develop.yml` and `disabled.yml` markers | [Docker](Docker) |
 | `config/auth/users/<name>.json` | The writable runtime layer's `config/` | Helper user records written by the program. Not a hand-edited schema, and no key of it is listed here | [Access](Access) |
 | `.env` and `.env.pl` | Plain directories, runtime layers, skill roots and skill `cli/` | Layered environment values. Keys are your own, apart from the skill `VERSION` below | [EnvFiles](EnvFiles) |
@@ -36,6 +38,8 @@ over shallower ones. See [Namespacing](Namespacing).
 | `package.json`, `requirements.txt`, `cpanfile.local`, `Makefile`, `dockerfile` | A skill root | Node, Python, skill-local Perl, make and Docker dependency steps, in that install order | [Skills](Skills) |
 | `compose.yml`, `compose.yaml`, `docker-compose.yml`, `docker-compose.yaml` | The invocation directory | The local Compose base stack, when present | [Docker](Docker) |
 | `.disabled` | A skill root | Marker file. Its presence disables the skill | [Skills](Skills) |
+| `go.mod` | Beside a Go source tree, or any directory above the Go source file | Go's own module marker, found by walking up from the source file. Where one stands, a Go hook or command runs with `GOCACHE` and `GOMODCACHE` pointed at `local/go-cache/build` and `local/go-cache/mod` beside that `go.mod`, so two skills never share one global cache. With no `go.mod` above the file, neither variable is set and the file runs as before. Its contents are Go's, not a schema of this program | [Skills](Skills) |
+| `config/pom.xml` | A skill layer's `config/` | A Maven module for that layer, found by walking up from a Java source file. Where one stands, the Java source is built through it (`mvn compile`, then `dependency:build-classpath`) and the resolved main class runs with the declared dependencies; with none, the file compiles standalone with `javac` as before. Its contents are Maven's, not a schema of this program | [Skills](Skills) |
 | `.developer-dashboard.json` | The current project root | Repo-local JSON merged over the whole layered and skill view, so in that merged view it wins where it sets a key. How the project root is found, and the alias exception to that precedence, are in the notes below the table. The same keys as `config.json`; hashes merge recursively and `collectors`, `providers` and `indicators` merge by identity. Missing, or containing `{}`, it changes nothing. A zero-byte file is not an empty configuration: it is invalid JSON, and configuration loading fails on it, as it does on any other invalid JSON here | [Runtime](Runtime) |
 
 The project root is detected by walking up from the current directory
@@ -147,6 +151,13 @@ A definition that is not an object, and a `files`, `modes` or `env`
 value of the wrong type, contribute nothing rather than failing the
 resolve.
 
+One key of a Compose YAML file itself is read by this program:
+top-level `services`, in the local base stack and in the resolved base
+document. It must be a mapping where it stands, and its keys are the
+service names, each checked for a usable name. Everything else in a
+Compose file - `depends_on`, images, ports and the rest - is Compose's
+own schema, passed through and never interpreted here.
+
 ## Aliases
 
 | Key | Where | Meaning documented | Page |
@@ -156,6 +167,24 @@ resolve.
 | `<alias>.path` | A metadata alias entry | The path itself, when the alias was saved with lazy creation | [Namespacing](Namespacing) |
 | `<alias>.create` | A metadata alias entry | Create the missing target on first resolution: a directory for a path alias, only the parent directory for a file alias. An alias saved without it reads back exactly as a bare string | [Namespacing](Namespacing) |
 | `<alias>.mode` | A metadata alias entry | The mode stored beside `create`; the code applies it as an octal mode to a directory it has just created | [Namespacing](Namespacing) |
+
+Beside configured aliases, 26 built-in accessor names resolve where a
+directory name is accepted - a collector `cwd`, a command action `cwd`
+and the path commands. They are values, not keys, and the set is
+closed: `home`, `runtime_root`, `home_runtime_root`,
+`home_runtime_path`, `project_runtime_root`, `state_root`,
+`state_base_root`, `cache_root`, `home_cache_root`, `logs_root`,
+`dashboards_root`, `bookmarks`, `bookmarks_root`, `cli_root`,
+`skills_root`, `collectors_root`, `indicators_root`, `sessions_root`,
+`temp_root`, `config_root`, `auth_root`, `repo_dashboard_root`,
+`users_root`, `current_project_root`, `current_working_directory` and
+`cwd`. Two are easy to miss. `home_runtime_path` is the selected home
+runtime directory as a path, without creating it; `home_runtime_root`
+is the same directory, created where missing. `repo_dashboard_root`
+is the active project's own runtime root, the same value as
+`project_runtime_root`, and nothing at all where the project carries
+no runtime layer - so a `cwd` naming it outside such a project does
+not resolve to a directory.
 
 ## collectors entries
 
@@ -267,8 +296,11 @@ when unset, replaced by the route's mode when rendered), `tags` and
 today), `state`, `layout` (whose `layout.body` is the rendered
 body), `actions`, `permissions` (below) and `meta`. `meta` is the
 runtime's own space: the resolver overwrites `meta.source_kind`, and
-keys such as a head fragment or code blocks belong to saved-page
-documents, not to hand-written config.
+no key inside `meta` is a supported hand-written setting. Some keys
+written there are nevertheless read today, because the whole object
+is passed through; they are named, unsupported, under "Effective but
+unsupported" below. A head fragment or code blocks you mean to keep
+belong in a saved-page document.
 
 An action is run by `d2 action run <page> <action>` or the saved
 page action route. The full account, with an example, is in the
@@ -285,12 +317,11 @@ Pages guide.
 | `actions[].timeout_ms` | A command action | Timeout in milliseconds, `30000` when unset or zero. A foreground run that times out records exit code 124 and a timed-out flag; a background supervisor ends its child tree at the deadline | [Pages](Pages) |
 | `actions[].background` | A command action | True starts the command under a supervisor and returns at once with the supervisor pid and start time, output going to the dashboard log. False or unset waits and returns stdout, stderr and the exit code | [Pages](Pages) |
 | `actions[].safe` | A command action | True marks the action trusted on a page that is neither saved nor provider. It buys nothing on those two, which are already trusted, and nothing at all through an encoded action token, which never runs a command | [Pages](Pages) |
+| `actions[].label` | A provider or page object | Inert. The two built-in provider actions carry one as a note (`Show paths`, `Show state`), a configured one is carried in the page hash, and nothing reads it back or renders it anywhere today. Set it only as your own note | [Pages](Pages) |
 | `permissions.allow_untrusted_actions` | A page object | With `trusted_actions`, the other route to running a command action on a page that is neither saved nor provider. Alone it allows nothing | [Pages](Pages) |
 | `permissions.trusted_actions` | A page object | Array of action ids allowed under `allow_untrusted_actions`. An id not listed is refused | [Pages](Pages) |
 
-A `label` on an action is carried in the page hash and rendered
-nowhere today; the two built-in provider actions carry one as a
-note. Command actions are trusted only where the server loaded the
+Command actions are trusted only where the server loaded the
 page itself, a saved page or a provider, apart from the two
 explicit routes above.
 
@@ -324,26 +355,86 @@ inspect and update the writable layer; see [Access](Access) and
 
 ## config/routes.json
 
-The schema is flat: public custom paths as keys.
+Two schemas stand, and one file must not mix them: a file carrying
+both flat custom-path keys and typed sections is refused by name.
+Custom paths are fallback only, after the smart routes miss, in
+either schema.
+
+### The flat schema
+
+Public custom paths as keys. A non-`version` key that does not start
+with `/` is refused, an entry object may carry only `to` and `type`,
+and two paths claiming the same target in one file are refused as a
+duplicate.
 
 | Key | Where | Meaning documented | Page |
 | --- | --- | --- | --- |
-| `/<custom-path>` | `config/routes.json`, skills included | A canonical custom path. Its value is either one smart local route string such as `/app/learn.ai`, or the object below. Targets must be `/ajax/`, `/app/`, `/js/`, `/css/` or `/others/` | [Namespacing](Namespacing) |
-| `<path>.to` | `config/routes.json` | The smart local route the custom path points at | [Namespacing](Namespacing) |
-| `<path>.type` | `config/routes.json` | Optional response type. Ajax custom routes default to `json`; `html`, `text` or a raw mime type also work. The code refuses `type` for app, js and css targets | [Namespacing](Namespacing) |
+| `/<custom-path>` | `config/routes.json`, skills included | A canonical custom path. Its value is either one smart local route string such as `/app/learn.ai`, or the object below. Targets must be `/ajax/`, `/app/`, `/js/`, `/css/` or `/others/`, with a non-empty target after the kind | [Namespacing](Namespacing) |
+| `<path>.to` | `config/routes.json` | The smart local route the custom path points at, a non-empty string | [Namespacing](Namespacing) |
+| `<path>.type` | `config/routes.json` | Optional response type, a non-empty scalar. Ajax custom routes default to `json`; `html`, `text` or a raw mime type also work. The code refuses `type` for app, js and css targets | [Namespacing](Namespacing) |
+
+A flat file may also carry `version`. It is accepted, ignored and not
+validated there - any value stands - which is not true of the typed
+schema below. A flat file cannot express route aliases at all.
+
+### The typed schema
+
+The same routes, grouped by kind, and the only schema that can give a
+route aliases. Any top-level key other than `version`, `app`, `ajax`,
+`js`, `css` and `others` is refused by name, each kind present must be
+an object, and a kind left out reads as empty.
+
+```json
+{
+  "version": 1,
+  "app": {
+    "learn.ai": { "path": "/learn", "aliases": ["/study", "/ai"] }
+  },
+  "ajax": {
+    "weather": { "path": "/weather.json", "type": "json" }
+  }
+}
+```
+
+| Key | Where | Meaning documented | Page |
+| --- | --- | --- | --- |
+| `version` | A typed `config/routes.json` | Optional; where it stands it must be `1`, and any other value is refused. Contrast the flat schema, where it is accepted and ignored | [Namespacing](Namespacing) |
+| `app` | A typed `config/routes.json` | Object of app route id to entry, below | [Namespacing](Namespacing) |
+| `ajax` | A typed `config/routes.json` | Object of saved Ajax file to entry | [Namespacing](Namespacing) |
+| `js` | A typed `config/routes.json` | Object of JavaScript file to entry | [Namespacing](Namespacing) |
+| `css` | A typed `config/routes.json` | Object of CSS file to entry | [Namespacing](Namespacing) |
+| `others` | A typed `config/routes.json` | Object of other public file to entry | [Namespacing](Namespacing) |
+| `<kind>.<target>` | A typed `config/routes.json` | One route entry, keyed by its target: a route id for `app`, an Ajax file for `ajax`, a file for the rest. The entry must be an object | [Namespacing](Namespacing) |
+| `<kind>.<target>.path` | A typed entry | Required. The canonical custom path, and it must start with `/` | [Namespacing](Namespacing) |
+| `<kind>.<target>.aliases` | A typed entry | Optional array of further custom paths for the same target, each starting with `/`; blank entries are dropped. Aliases exist only here - no flat file can express them | [Namespacing](Namespacing) |
+| `<kind>.<target>.type` | A typed entry | Optional response type, a non-empty scalar where it stands. Note the asymmetry with the flat schema: a typed entry refuses `type` only for `app`, where a flat file refuses it for app, js and css targets alike. | [Namespacing](Namespacing) |
 
 ## Environment files and skill metadata
 
-`.env` keys are your own: explicit `KEY=VALUE` lines, with leading `~`,
-`$NAME`, `${NAME:-default}` and static Perl function expansion. `.env.pl` is
-run directly and may set the environment programmatically. Values exported by
-the invoking shell have the highest precedence and no file can replace them.
-See [EnvFiles](EnvFiles).
+`.env` keys are your own: explicit `KEY=VALUE` lines, one per line.
+There is no `export` prefix - a line starting `export KEY=...` is not
+a `KEY=VALUE` line and the file is refused by file and line - and a
+key is letters, digits and underscores, not starting with a digit.
+Comment forms are a whole line starting `#`, a whole line starting
+`//`, and a `/*` to `*/` block, which may run over several lines; an
+unterminated block refuses the file. A comment is whole-line or block
+only, so a `#` inside a value is part of the value. Values expand a
+leading `~` (only before `/` or alone, and only where `HOME` stands),
+`$NAME`, `${NAME}`, `${NAME:-default}` where the name is unset or
+empty, and `${Func():-default}`, a static Perl function call with the
+same default rule. `.env.pl` is run directly and may set the
+environment programmatically. Values exported by the invoking shell
+have the highest precedence and no file can replace them, with one
+exception in kind: `PERL5LIB` is a path list, so an inherited value
+is merged with what the files set rather than replacing the file
+value outright. See [EnvFiles](EnvFiles).
 
 | Key | Where | Meaning documented | Page |
 | --- | --- | --- | --- |
 | `VERSION` | A skill root `.env` | The skill version metadata. A local skill source needs a `.env` declaring `VERSION=...` or the install is rejected, and installs report the version before and after | [Skills](Skills) |
 | `<skill>_VERSION` and other cumulative aliases | Nested skill `.env` files | When a deeper nested skill overrides a key, the parent value is preserved under its cumulative alias, such as `foo_VERSION` and `foo_bar_VERSION`, before the leaf value becomes the plain key | [EnvFiles](EnvFiles) |
+| `# include <skill.path>` | A `.env` file | A directive, not a comment, recognised before comments are stripped: it pulls that skill's own `.env` and `.env.pl` in by dotted name rather than by layer position. The values land namespaced as `<NS>__<KEY>`, the dotted path upper-cased with single underscores, so `foo.bar` setting `TOKEN` arrives as `FOO_BAR__TOKEN` and replaces nothing plain | [EnvFiles](EnvFiles) |
+| `# include <skill.path.*>` | A `.env` file | The same, for that skill plus every sub-skill nested under it. The `.env.pl` counterpart is `env->include('foo.bar')` and `env->include('foo.bar.*')` | [Embedding](Embedding) |
 
 ## Saved page directives
 
@@ -357,13 +448,68 @@ directives, in the order the editor rail emits them.
 | `HEAD:` | A saved page | Trusted raw HTML inside the rendered head element. Do not place untrusted or user-supplied text there. Tab never seeds it | [Pages](Pages) |
 | `BOOKMARK:` | A saved page | The page id. Posting a document with `BOOKMARK: some-id` through the root editor saves it so `/app/some-id` resolves at once | [Pages](Pages) |
 | `NOTE:` | A saved page | The page description | [Pages](Pages) |
+| `DESCRIPTION` | A saved page in the heading form (`=== DESCRIPTION ===`) only | The page description under its other name. The separator-line form does not recognise it - there, `NOTE:` is the only spelling - and where a heading-form page carries both, `NOTE` wins, even where `NOTE` is empty | [Pages](Pages) |
 | `STASH:` | A saved page | The page state, readable in templates as `stash` | [Pages](Pages) |
 | `HTML:` | A saved page | The body, with Template Toolkit placeholders preserved in source and edit views | [Pages](Pages) |
-| `CODE0:` to `CODE1000:` | A saved page | Code blocks, ordered numerically and run before template rendering against one shared stash. A standalone `---` line is a section break | [Pages](Pages) |
+| `CODE<n>:` | A saved page | Code blocks, ordered numerically and run before template rendering against one shared stash. A standalone `---` line is a section break. There is no cap at 1000 in either parser: any `CODE` followed by digits is accepted, in the separator form and the heading form alike, so `CODE1001:` and beyond run in numeric order like the rest. 1000 is only where the editor's own key list stops | [Pages](Pages) |
 
 The prompt has no configuration keys. `d2 ps1` is shaped by its own
 options and by the environment variables in the environment
 reference, and no `prompt` domain is read from `config.json`.
+
+## Effective but unsupported
+
+Two places pass a hand-written object through whole, so keys the
+runtime owns can be written in configuration and are read today. They
+are named here because a key that works by accident is worse than one
+refused by name: none of them is a supported interface, none is
+validated as configuration, and any of them may be refused or ignored
+in a later release without a migration. Do not build on them.
+
+A provider `page.meta` object is passed through with only
+`meta.source_kind` overwritten. Effective from hand-written config
+today: `codes`, with `codes[].body` executed as a page code block and
+`codes[].id` naming it; `head`, a raw head fragment; `icon`;
+`raw_instruction`, which wins over the canonical instruction text;
+`render_route`, `edit_route`, `source_route` and `form_action`, the
+routes the rendered page points at; `skill_path`, `skill_layers`,
+`skill_name` and `skill_route_id`, which the runtime reads as the
+page's skill identity; and `request_context`, overwritten on the web
+paths that set one. `codes`, `head` and `icon` are the three a reader
+might reasonably want supported - a generated page with code and a
+head, without a saved file - and that is a product decision still to
+be taken, not a feature: today they behave as above and are
+unsupported. The supported way to a page with code, a head or an icon
+is a saved-page document. Not effective from a provider, whatever is
+written: `source_format` and `raw_url`, which only the skill
+dispatcher paths set, and `runtime_outputs` and `runtime_errors`,
+which the runtime overwrites.
+
+A collector `indicator` object is likewise spread whole into the
+stored indicator record. Beyond the supported indicator keys above,
+downstream-read and not overwritten today: `stale`, `updated_at`,
+`stopped_at`, `terminal_capture_seq`, `terminal_capture_domain` and
+`terminal_capture_marker`. Those are state the program writes -
+freshness, times and terminal capture identity - and writing them in
+configuration forges that state until the next real run replaces it.
+Unsupported, all six.
+
+## System menu settings, in Perl
+
+The system menu a Perl program builds through
+`Developer::Dashboard::System::Menu` is an API, not a configuration
+file, and its module page is the reference; the settings are named
+here so the two surfaces are not confused. An item allows exactly
+`name` and `icon` (both required, name non-empty and unique in the
+tree), `click` or `menu` (never both), `click_stay`, `hint` and
+`detail`; any other key is refused by name. `click_stay` must be `0`
+or `1` and keeps the menu open after a click; a menu given as an
+object rather than a plain list may carry `click_stay` beside its
+`items`, as the default its items inherit. `hint` is the hover text
+and `detail` the full text behind it, both plain scalars where they
+stand. This is the programmatic menu; which collectors appear in the
+macOS menu bar is `indicator.macmenu` above, and no configuration key
+sets a hint, a detail or `click_stay`.
 
 ## What is not configuration
 
