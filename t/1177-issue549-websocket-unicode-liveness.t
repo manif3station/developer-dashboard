@@ -74,7 +74,7 @@ sub _payloads {
 }
 
 SKIP: {
-    skip 'server did not start', 12 if !$started;
+    skip 'server did not start', 14 if !$started;
 
     my ($sock) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $sock, 'ws:collector:ws.unicode' );
@@ -151,6 +151,24 @@ SKIP: {
     ok( ( grep { ( $_->{identity} // '' ) eq 'ws:collector:no-such-one' } @after ),
         'a ponging idle socket is never dropped and still answers after two bounds' );
     close $idle;
+    # Inbound: an invalid UTF-8 text frame closes with 1007, the
+    # RFC's invalid payload code; a binary frame is bytes and is
+    # never UTF-8 judged, so the stdin road stays untouched.
+    my ($bad) = Local::WebSocketProbe::ws_handshake($port);
+    Local::WebSocketProbe::ws_send_frame( $bad, opcode => 1, payload => "ws:collector:\xFF\xFE" );
+    my ( $op, $payload ) = Local::WebSocketProbe::ws_recv_frame( $bad, 5 );
+    ok( defined $op && $op == 8 && length($payload) >= 2
+          && unpack( 'n', substr( $payload, 0, 2 ) ) == 1007,
+        'an invalid inbound text frame closes with 1007' );
+    close $bad;
+
+    my ($bin) = Local::WebSocketProbe::ws_handshake($port);
+    Local::WebSocketProbe::ws_send_frame( $bin, opcode => 2, payload => "\xFF\xFE\x00\x80" );
+    Local::WebSocketProbe::ws_send_text( $bin, 'ws:collector:no-such-one' );
+    my @bin_envs = _payloads( Local::WebSocketProbe::ws_collect_text( $bin, 4 ) );
+    ok( ( grep { ( $_->{identity} // '' ) eq 'ws:collector:no-such-one' } @bin_envs ),
+        'a binary frame is never UTF-8 judged and the connection stands' );
+    close $bin;
 }
 
 $server->stop if $server && $started;
