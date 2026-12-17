@@ -256,8 +256,16 @@ sub _session_pids {
         my $table = `ps -axo pid= 2>/dev/null`;
         @pids = ( defined $table ? $table : '' ) =~ /(\d+)/g;
     }
+    # Zombies are excluded: a killed member awaiting its
+    # parent's reap holds the session id but no life, and
+    # counting it would burn the whole bounded census.
     return grep {
-        $_ > 1 && $_ != $$ && Developer::Dashboard::GoRoutine::process_session($_) == $sid
+        $_ > 1 && $_ != $$
+          && Developer::Dashboard::GoRoutine::process_session($_) == $sid
+          && do {
+            my $row = Developer::Dashboard::GoRoutine::process_row($_);
+            !$row || ( $row->{state} || '' ) ne 'Z';
+          }
     } @pids;
 }
 
