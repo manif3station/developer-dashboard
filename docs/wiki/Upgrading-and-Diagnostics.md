@@ -83,8 +83,10 @@ What does exist in the product:
   unrelated entries untouched. `d2 skills disable <repo-name>` toggles a
   skill off without deleting its isolated runtime tree.
 - `d2 stop` stops the web service, its WebSocket companion, the managed
-  collector loops and, on macOS, the system-menu worker, which is the
-  clean way to leave nothing running.
+  collector loops and, on macOS, the system-menu worker. It acts on the
+  runtime layer the current directory resolves to: collector loops are
+  recorded per layer, so a stop run from home leaves the loops a project
+  layer started still running, and step 1 below stops each layer in turn.
 
 There is no service to deregister on any platform. Neither installer nor
 any command writes a launch agent, a systemd or other service unit, a
@@ -99,6 +101,16 @@ it stands.
 d2 stop
 ```
 
+Run that from home first. Then, before deleting anything, find every
+project layer - nothing keeps a list of them, so search your project
+trees for `.developer-dashboard/` and `.d2/` now, while the dashboard
+is still there to show you where they stand - and run `d2 stop` again
+from each such project's own directory. The collector loops a layer
+started are recorded in that layer's own hashed state root, so only a
+stop that resolves to that layer sees them; a plain `d2 stop` from home
+does not stop them, and loops left running would keep running after
+steps 3 and 4 delete the installed program and their state.
+
 Close any `d2 workspace` tmux sessions too; they are ordinary tmux
 sessions on your tmux server and survive `d2 stop`. Then copy
 `~/.developer-dashboard/` somewhere safe if there is any chance you want
@@ -107,10 +119,10 @@ and do the same for any project layer whose data you want: each project's
 `.developer-dashboard/` and `.d2/` can hold project-specific
 configuration, pages and installed skills, and a repo-local
 `.developer-dashboard.json` is configuration too. Step 4 deletes those
-layers as well as the home runtime, nothing keeps a list of them, so
-search your project trees now, while the dashboard is still there to
-show you where they stand. Deleting any of those trees deletes that
-data, and no step below can undo it.
+layers as well as the home runtime, which is why the search above comes
+first: a layer the search missed is a layer neither stopped nor backed
+up. Deleting any of those trees deletes that data, and no step below
+can undo it.
 
 ### 2. Remove the shell integration first
 

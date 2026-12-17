@@ -542,8 +542,9 @@ The interactive task board: every step named as it runs, then the final
 table on stdout. Source: a real C<d2 restart> on an interactive terminal
 (a tmux pane) against a fresh demo home serving on port 17890 with two
 demo collectors, captured 17 December 2026; the pane text stands beside
-the picture as F<task-board-session.txt>, and process ids and the port
-are that run's own. By default a non-interactive run prints the table or JSON without the
+the picture in the repository, which an installed guide has no copy of,
+as L<task-board-session.txt|https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/task-board-session.txt>,
+and process ids and the port are that run's own. By default a non-interactive run prints the table or JSON without the
 board; with C<DEVELOPER_DASHBOARD_PROGRESS=1> set it prints the board
 to standard error as well, plain rather than redrawn in place and
 without colour, so a script or a log can still see every step while
