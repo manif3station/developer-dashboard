@@ -211,7 +211,7 @@ full account, with the commands, options and limits.
 | Lazy chains and `run()` | Dotted dispatch at arbitrary depth, inert until called, JSON decoded, failures raised | [Embedding](Embedding) |
 | Folder and File helpers | The same aliases `d2 paths` and `d2 files` expose, whole payloads and direct reads and writes | [Manual](Manual) |
 | GoRoutine workers | `go` and `wait_all` on native workers in cloned interpreters, routine handles, timeouts, cooperative cancellation | [Embedding](Embedding) |
-| Shared Perl data | `share` for object graphs, aliases, cycles and blessing preserved, native locking | [Embedding](Embedding) |
+| No shared state | Routines share nothing; the earlier `share` is retired and not exported, so results travel by return value and channels | [Embedding](Embedding) |
 | Channels | `channel`, exported with the GoRoutine functions; the guide names it without describing it | [Embedding](Embedding) |
 | Child processes | `spawn` without a shell, plus running, exited, wait and terminate | [Embedding](Embedding) |
 | Module reference | The `Developer::Dashboard::` modules indexed with their abstracts | [API-Reference](API-Reference) |

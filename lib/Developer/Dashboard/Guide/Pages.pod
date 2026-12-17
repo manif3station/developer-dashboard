@@ -115,9 +115,9 @@ runtime skill path. Normal dashboard bookmarks continue to resolve includes
 from their layered dashboards roots.
 
 The C<Ajax> helper renders supplied C<code> as a Template Toolkit template
-before either transient URL encoding or saved-file storage when C<data
-=E<gt> \{ ... \}> is provided. For example,
-C<Ajax( code =E<gt> 'print [% args %];', data =E<gt> \{ args =E<gt> 123 \}, ... )>
+before either transient URL encoding or saved-file storage when
+C<< data => { ... } >> is provided. For example,
+C<< Ajax( code => 'print [% args %];', data => { args => 123 }, ... ) >>
 encodes or stores C<print 123;> for the Ajax worker to execute.
 
 =head1 The Editor Workspace

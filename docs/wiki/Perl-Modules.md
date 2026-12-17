@@ -2,7 +2,7 @@
 # Perl Modules
 
 > Authored in the repository under docs/wiki. Verified from the code
-> at the verified commit named at the top of this page: the
+> at the verified commit named in the footer of this page: the
 > [Embedding](Embedding) guide, each module's own SYNOPSIS and
 > description POD, and the constructors as written. Code examples below
 > come from that POD, or from the wiring in the shipped entry points,
@@ -127,7 +127,7 @@ Caller-exported variables are not attributed to env files.
 `Developer::Dashboard::GoRoutine` is part of this distribution; callers
 do not need to install or load a separate GoRoutine distribution. For a
 single-import interface, `use Developer::Dashboard` exports `d2` and
-GoRoutine's exported functions. At the verified commit named at the top of this page those
+GoRoutine's exported functions. At the verified commit named in the footer of this page those
 are `go`, `wait_all`, `channel`, `choose`, `waitgroup`, `context`,
 `spawn`, `process_running`, `process_exited`, `wait_process`,
 `write_stdin`, `close_stdin` and `terminate_process`, and the source

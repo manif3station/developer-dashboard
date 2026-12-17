@@ -15,9 +15,11 @@
 # where it is the source tree or inside it, or a standing directory
 # that is neither empty, a wiki clone, nor marked sync output - the
 # clean step replaces every top-level Markdown file there. A publishing run is
-# clean and published by default: a dirty source tree dies, and a HEAD
-# that is not an ancestor of origin/master dies, because the footers and
-# the raw master image links would name a commit readers cannot see.
+# clean and published by default: a dirty source tree dies, origin is
+# fetched, and a HEAD that is not origin/master dies - unpublished
+# ahead, or behind and about to roll the wiki backwards - because the
+# footers and the raw master image links must name the commit readers
+# see on master.
 # The two --allow flags exist for branch work and tests only.
 #
 # Everything is generated and checked in memory first - POD errata,
@@ -172,16 +174,30 @@ if ( !$allow_dirty ) {
       if $porcelain =~ /\S/;
 }
 if ( !$allow_unpublished ) {
-    my ($has_master) = git( 'rev-parse', '--verify', '--quiet', 'origin/master' );
+
+    # Fetch first: a stale origin/master in an old checkout would
+    # happily certify HEAD and roll the published wiki backwards.
+    my ($fetched) = git( 'fetch', '-q', 'origin' );
+    die "cannot fetch origin in $src, so publication cannot be checked; "
+      . "fix the remote, or pass --allow-unpublished for branch work.\n"
+      if $fetched;
+    my ( $has_master, $master ) =
+      git( 'rev-parse', '--verify', '--quiet', 'origin/master' );
+    chomp $master;
     die "no origin/master in $src, so publication cannot be checked; "
       . "fetch first, or pass --allow-unpublished for branch work.\n"
       if $has_master;
-    my ($ancestor) =
-      git( 'merge-base', '--is-ancestor', 'HEAD', 'origin/master' );
-    die "HEAD $commit is not an ancestor of origin/master: the footers "
-      . "and raw master links would name an unpublished commit. Push and "
-      . "merge first, or pass --allow-unpublished for branch work.\n"
-      if $ancestor;
+    if ( $commit ne $master ) {
+        my ($behind) =
+          git( 'merge-base', '--is-ancestor', 'HEAD', 'origin/master' );
+        die "HEAD $commit is behind origin/master $master: publishing "
+          . "would roll the wiki backwards. Pull first, or pass "
+          . "--allow-unpublished for branch work.\n"
+          if !$behind;
+        die "HEAD $commit is not an ancestor of origin/master: the footers "
+          . "and raw master links would name an unpublished commit. Push and "
+          . "merge first, or pass --allow-unpublished for branch work.\n";
+    }
 }
 
 sub slurp {
@@ -290,10 +306,14 @@ sub rewrite_links {
 # nothing still dies in the link check.
 sub rewrite_repo_paths {
     my ($md) = @_;
+    # Lexicals before any inner match: an inner match resets the match
+    # variables, and the first form of this rewrite replaced every
+    # external link with the literal scheme it had just matched.
     $md =~ s{\]\(([^)\s#]+)(#[^)]*)?\)}{
-        $1 !~ m{\A(?:https?|mailto):} && -f "$src/$1"
-          ? "]($repo/blob/master/$1" . ( $2 // '' ) . ")"
-          : $&
+        my ( $whole, $path, $anchor ) = ( $&, $1, $2 // '' );
+        $path !~ m{\A(?:https?|mailto):} && -f "$src/$path"
+          ? "]($repo/blob/master/$path$anchor)"
+          : $whole
     }ge;
     return $md;
 }
@@ -641,8 +661,13 @@ sub cli_commands_markdown {
         '# CLI Commands', '',
         'Every built-in `d2` command and action in the help catalogue, '
           . 'plus the switchboard forms below, generated from the same '
-          . 'help catalogue that answers `d2 <command> --help`, so this '
-          . 'page and the command line cannot drift apart. Usage lines, '
+          . 'help catalogue that answers `d2 <command> --help`, so the '
+          . 'catalogue text here is the help text itself. That does not '
+          . 'prove the catalogue and the dispatch agree: a catalogued '
+          . 'form the switchboard does not run, or a dispatched form '
+          . 'nobody catalogued, would still drift, and the switchboard '
+          . 'forms below are checked only for their markers in `bin/d2`. '
+          . 'Usage lines, '
           . 'descriptions and option lists are the catalogue text. '
           . 'The switchboard, hooks and layered lookup behind these '
           . 'commands are in the [CLI Reference](CLI-Reference) and '
@@ -717,6 +742,12 @@ for my $name (@templates) {
       . "<!-- verified-at: HASH -->; name the commit it was verified "
       . "against, because the footer will not invent one.\n";
     my $verified = $1;
+    my ($is_commit) =
+      git( 'rev-parse', '--verify', '--quiet', "$verified^{commit}" );
+    die "docs/wiki/$name.md verified-at $verified is not a commit in "
+      . "this repository; name the commit a person actually verified "
+      . "it against.\n"
+      if $is_commit;
     $body =~ s/\A\s+//;
     add_page(
         $name, rewrite_repo_paths($body),
@@ -763,15 +794,18 @@ die "no modules found under $src/lib\n" unless @modules;
 my @api = (
     '# API Reference', '',
     'Module documentation lives in the POD inside each module, beside the',
-    'code it describes, and on MetaCPAN. This index links every module;',
-    'the guides are the user documentation.', '',
-    '| Module | Abstract | Source |', '| --- | --- | --- |',
+    'code it describes. This index links every module to that source,',
+    'which is current by construction; MetaCPAN carries the last release',
+    'and can lag a module added since. The guides are the user',
+    'documentation.', '',
+    '| Module | Abstract |', '| --- | --- |',
 );
 for my $rel ( sort @modules ) {
     my $text = slurp("$src/$rel");
     my ( $name, $abstract ) = ( '', '' );
-    if ( $text =~ /^=head1 NAME[ \t]*\n\n([^\n]+)/m ) {
+    if ( $text =~ /^=head1 NAME[ \t]*\n\n(.+?)(?:\n\n|\z)/ms ) {
         my $line = $1;
+        $line =~ s/\s*\n\s*/ /g;
         ( $name, $abstract ) = $line =~ /\A(.+?)\s+-\s+(.*)\z/
           ? ( $1, $2 ) : ( $line, '' );
     }
@@ -783,9 +817,8 @@ for my $rel ( sort @modules ) {
     $abstract =~ s/\|/\\|/g;
     my $link =
         $rel eq 'lib/Developer/Dashboard.pm' ? "[$name](Manual)"
-      : $name =~ /\ADeveloper::/ ? "[$name](https://metacpan.org/pod/$name)"
-      :                             $name;
-    push @api, "| $link | $abstract | [$rel]($repo/blob/master/$rel) |";
+      : "[$name]($repo/blob/master/$rel)";
+    push @api, "| $link | $abstract |";
 }
 add_page(
     'API-Reference', join( "\n", @api ),
@@ -904,6 +937,10 @@ my %slugs = map { $_ => heading_slugs( $pages{$_} ) } keys %pages;
 my @broken;
 for my $name ( sort keys %pages ) {
     my $prose = prose_only( $pages{$name} );
+    # A scheme with no slashes after it is a link a rewrite ate: the
+    # check below would see no target at all, so the soup dies here.
+    push @broken, "$name: link soup '$1'"
+      while $prose =~ /((?:https?|ftp):(?!\/\/)[^\s)]*)/g;
     my @targets = (
         $prose =~ /\]\(([^)\s]+)(?:[ \t]+"[^"]*")?\)/g,
         $prose =~ /(?:href|src)="([^"]+)"/g,

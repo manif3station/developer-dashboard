@@ -175,7 +175,9 @@ optional singleton name and request parameters, plus the skill env overlay.
 
 PSGI request keys such as `PATH_INFO`, `REMOTE_ADDR` and the `HTTP_` header
 spellings are request data, not process environment, so they are not listed.
-Shell variables local to an install script, C macros in the native helpers,
+Shell variables local to an install script and C macros in the native
+helpers are not environment a reader can set either, so they are not
+listed.
 
 Configuration keys are in the configuration reference; locations are in the
 file layout. Commands are in [CLI-Reference](CLI-Reference) and

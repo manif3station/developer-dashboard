@@ -226,10 +226,12 @@ file itself is left absent. See [Manual](Manual).
 ## GoRoutine
 
 `Developer::Dashboard::GoRoutine`, the distribution-owned XS API for
-native worker callbacks, shared Perl data and explicit child-process
-supervision: `go`, `wait_all`, `share`, `channel`, `spawn` and the
-process functions. Workers execute in cloned Perl interpreters; no
-separate GoRoutine distribution is installed. See [Embedding](Embedding).
+native worker callbacks, channels and explicit child-process
+supervision: `go`, `wait_all`, `channel`, `spawn` and the process
+functions. There is no shared state between routines; the earlier
+`share` is retired and not exported. Workers execute in cloned Perl
+interpreters; no separate GoRoutine distribution is installed. See
+[Embedding](Embedding).
 
 ## HEAD
 

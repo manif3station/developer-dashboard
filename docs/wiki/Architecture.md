@@ -2,7 +2,7 @@
 # Architecture
 
 > Authored in the repository under docs/wiki. Verified from the code
-> at the verified commit named at the top of this page: the NAME and
+> at the verified commit named in the footer of this page: the NAME and
 > DESCRIPTION POD in each module, the actual `use` and `require`
 > statements, and the object wiring in the entry points. Where the POD
 > does not state a design intention, this page does not claim one. The
@@ -228,7 +228,7 @@ collectors, Docker Compose services and Dancer2 extensions. See
 Module POD does not mark a stability or support level for individual
 modules, so this page does not invent one; [Perl Modules](Perl-Modules)
 says what that means if you are writing Perl against them. Counts and
-edges above are as read at the verified commit named at the top of this page, and lazy
+edges above are as read at the verified commit named in the footer of this page, and lazy
 `require` calls inside subroutines mean a module can be reachable at run
 time without appearing in another module's compile-time `use` list. The
 table names the edges that matter for reading the code, not every edge

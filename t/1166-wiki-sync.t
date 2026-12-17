@@ -229,6 +229,44 @@ plan skip_all => 'git cannot read HEAD' if $head !~ /\A[0-9a-f]{40}\z/;
 }
 
 
+# An old checkout must not roll the wiki backwards. A
+# publishing run fetches origin and dies when HEAD is behind
+# origin/master, however clean and published HEAD itself is.
+{
+    my $root = tempdir( CLEANUP => 1 );
+    my $bare = File::Spec->catdir( $root, 'origin.git' );
+    my $old  = File::Spec->catdir( $root, 'old' );
+    my $new  = File::Spec->catdir( $root, 'new' );
+    my $git = sub {
+        my ( $dir, @args ) = @_;
+        return system( 'git', '-C', $dir, '-c', 'user.email=t@example.invalid',
+            '-c', 'user.name=t', @args ) == 0;
+    };
+    my $ok = system( 'git', 'init', '-q', '--bare', '-b', 'master', $bare ) == 0
+      && system( 'git', 'clone', '-q', $bare, $old ) == 0;
+    if ($ok) {
+        make_path( File::Spec->catdir( $old, 'lib', 'Developer' ) );
+        open my $fh, '>',
+          File::Spec->catfile( $old, 'lib', 'Developer', 'Dashboard.pm' )
+          or die $!;
+        print {$fh} "=pod\n\n=head1 X\n\n=cut\n";
+        close $fh;
+        $ok = $git->( $old, 'add', '-A' )
+          && $git->( $old, 'commit', '-q', '-m', 'one' )
+          && $git->( $old, 'push', '-q', 'origin', 'master' )
+          && system( 'git', 'clone', '-q', $bare, $new ) == 0
+          && $git->( $new, 'commit', '-q', '--allow-empty', '-m', 'two' )
+          && $git->( $new, 'push', '-q', 'origin', 'master' );
+    }
+  SKIP: {
+        skip 'git cannot stage a behind checkout', 2 if !$ok;
+        my ( $s, $o ) = _run( '--src', $old, '--out', tempdir( CLEANUP => 1 ) );
+        isnt( $s, 0, 'a publishing run behind origin/master dies' );
+        like( $o, qr/behind origin\/master/,
+            'and the die says the checkout is behind, not merely old' );
+    }
+}
+
 # The real sync, into an output seeded the way a wiki clone
 # stands: a stale page from an earlier shape, a file that is
 # not a page, and the clone's own .git.
@@ -416,6 +454,67 @@ for my $case ( [ 'Home', $body{Home} // '' ], [ '_Sidebar', $sidebar ] ) {
         [],
         "$where links every other page"
     );
+}
+
+# External links survive the repository path rewrite whole.
+# The first rewrite let an inner match reset the match
+# variable, so every external Markdown link became the
+# literal soup "https:" and the link check, running after
+# it, saw no link at all.
+like( $body{Home} // '',
+    qr/\[MIT\]\(https:\/\/github\.com\/manif3station\/developer-dashboard\/blob\/master\/LICENSE\)/,
+    'the Home licence link survives whole' );
+my @soup;
+for my $name ( sort keys %body ) {
+    my $prose = $body{$name};
+    $prose =~ s/^```[^\n]*\n.*?^```[^\n]*$//gms;
+    $prose =~ s/^(?: {4}|\t)[^\n]*$//gm;
+    $prose =~ s/`[^`\n]*`//g;
+    push @soup, "$name: $1" while $prose =~ /((?:https?|ftp):(?!\/\/)[^\s)]*)/g;
+}
+is_deeply( \@soup, [], 'no page carries a scheme soup where a link stood' );
+ok( ( grep { /\(https:\/\// } values %body ) > 5,
+    'premise: external Markdown links stand on the pages' );
+
+# A broken Markdown image and an invented verified-at hash
+# die by name, staged on a clone of the real tree so the
+# whole sync, checks included, is what judges them.
+{
+    my $clone = File::Spec->catdir( tempdir( CLEANUP => 1 ), 'clone' );
+    my $ok = system( 'git', 'clone', '-q', '--shared', $repo, $clone ) == 0;
+  SKIP: {
+        skip 'git cannot clone the tree for template probes', 4 if !$ok;
+        my $template =
+          File::Spec->catfile( $clone, 'docs', 'wiki', 'Dictionary.md' );
+        my $original = _slurp($template);
+        my $write_template = sub {
+            open my $fh, '>:encoding(UTF-8)', $template or die $!;
+            print {$fh} $_[0];
+            close $fh;
+        };
+        $write_template->( $original
+              . "\n![missing](https://raw.githubusercontent.com/"
+              . "manif3station/developer-dashboard/master/"
+              . "docs/images/no-such-picture.png)\n" );
+        my ( $s, $o ) = _run(
+            '--src', $clone, '--out', tempdir( CLEANUP => 1 ),
+            '--allow-dirty', '--allow-unpublished',
+        );
+        isnt( $s, 0, 'a Markdown image of a missing file dies' );
+        like( $o, qr/no-such-picture\.png/,
+            'and the die names the missing picture' );
+
+        my $dead = $original;
+        $dead =~ s/\A<!-- verified-at: [0-9a-f]+ -->/<!-- verified-at: deadbeef -->/;
+        $write_template->($dead);
+        ( $s, $o ) = _run(
+            '--src', $clone, '--out', tempdir( CLEANUP => 1 ),
+            '--allow-dirty', '--allow-unpublished',
+        );
+        isnt( $s, 0, 'an invented verified-at hash dies' );
+        like( $o, qr/deadbeef.*not a commit/s,
+            'and the die names the hash that is not a commit' );
+    }
 }
 
 done_testing();
