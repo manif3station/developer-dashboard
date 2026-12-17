@@ -370,8 +370,12 @@ C<relative> returns an empty list.
 
 Takes C<paths> and C<roots> and walks each archive root in full, returning
 files whose names end in C<.jar>, C<.war>, C<src.zip> or C<source.zip>,
-case-insensitively, each exact path once. There is no pruning or depth limit,
-so a large cache tree is walked whole on every call.
+case-insensitively, each exact path once. The filter also names
+C<-sources.jar> and C<-src.jar> explicitly, but C<.jar> already covers both:
+they widen nothing and carry no priority, because the single name test only
+admits or rejects a file and archives stay in the order the walk reaches
+them. There is no pruning or depth limit, so a large cache tree is walked
+whole on every call.
 
 =head2 _java_source_archive_roots
 
