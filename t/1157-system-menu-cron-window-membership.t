@@ -34,10 +34,15 @@ use Developer::Dashboard::CronSchedule;
 # that are not the current minute (the premise asserts
 # the matcher itself says so), the firing control fires
 # this very minute, and '* * * * *' fires every minute.
-# Clause 2 - the not-started limb, no run stamps - is
-# Michael's open product call and is pinned here only as
-# it stands today, a guard that must not move under this
-# fix.
+# Clause 2 - the not-started limb, no run stamps - was
+# Michael's open product call when clause 1 was built,
+# and phase 6 pinned the shape as it stood then. His
+# ruling landed on 16 Dec 2026 (a not-yet-started cron
+# collector shows its own not-started state inside the
+# window; the pause icon is refused), superseding
+# clause 1's criterion 3 for that shape: phase 6 is
+# re-pinned to the ruling on the clause 2 branch, and
+# t/1162 carries the clause's own pins.
 #
 # The clock guard (CodeRabbit finding on PR 489, staged
 # and upheld): the expressions are built from one
@@ -251,19 +256,21 @@ _guarded( 'phase 5', ['hour'], sub {
 } );
 
 # Phase 6: the not-started shape - matching now, no run
-# stamps at all - reads paused as it stands today.
-# Clause 2 is untouched by this ticket; this pin is a
-# guard, green before and after. Its expression is
-# built from no clock field and stands outside the
-# guard.
+# stamps at all. As built for clause 1 this pin held
+# the shape at paused, a guard under criterion 3;
+# Michael's clause 2 ruling (16 Dec 2026) supersedes
+# that criterion, and the pin is re-pinned to the
+# ruling: inside the window the shape reads missing,
+# its own not-started state. Its expression is built
+# from no clock field and stands outside the guard.
 is(
     _status_for(
         name   => 'fresh.unstarted',
         cron   => '* * * * *',
         source => { running => 0 },
     ),
-    'paused',
-    'phase 6: the not-started shape reads paused, as it stands today (clause 2 guard)'
+    'missing',
+    'phase 6: the not-started shape reads missing inside its window (clause 2, as ruled)'
 );
 
 # Phase 7: a weekday-restricted schedule read on a
@@ -303,8 +310,9 @@ Pins the requirement that inside its window a cron
 collector's menu status derives from its run state at
 every minute of the window, not only at firing minutes,
 while outside its window the pause judgement behaves
-exactly as today and the not-started limb stands
-unchanged pending Michael's product decision.
+exactly as today. Phase 6 also carries the not-started
+shape, re-pinned to Michael's clause 2 ruling of
+16 Dec 2026.
 
 =head1 WHY IT EXISTS
 
@@ -352,10 +360,13 @@ reads running, and the same collector read on a day
 its weekday field excludes reads paused whatever the
 hour says.
 
-Expected state: on the master this file was written
+Expected state: on the master clause 1 was written
 against, phases 1 to 3 fail (the entry reads paused)
-and phases 4 to 7 pass. Once the refresh asks window
-membership instead of due-ness, the file passes in
-full.
+and phases 4 to 7 pass; once the refresh asks window
+membership instead of due-ness, those phases pass. On
+the clause 2 branch, phase 6 - re-pinned to the
+ruling - fails until the no-stamps limb stops
+pre-empting the derived state inside the window, and
+then the file passes in full again.
 
 =cut
