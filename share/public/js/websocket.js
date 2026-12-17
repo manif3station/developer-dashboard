@@ -1011,6 +1011,9 @@
     if (entry.tracks[declared]) return;
     var handler = function (frame) {
       if (!frame || typeof frame.raw !== 'string') return;
+      // A send refusal answers an input, not a declaration:
+      // it rolls nothing back, whatever session state drew it.
+      if (frame.kind === 'refusal' && frame.json && frame.json.refusal_kind === 'send') return;
       if (frame.kind === 'refusal'
         || (frame.kind === undefined
           && /^(Subscription|Send) refused:/.test(frame.raw))) {
@@ -1658,6 +1661,10 @@
               // its lines as successful output.
               for (var bi = 0; bi < record.shieldBuffer.length; bi++) {
                 var entry = record.shieldBuffer[bi];
+                // A buffered send denial answers an input, not
+                // the call: skipped whole, text nowhere in it.
+                if (entry.kind === 'refusal' && entry.json
+                  && entry.json.refusal_kind === 'send') continue;
                 if (entry.kind === 'refusal'
                   || (entry.kind === undefined
                     && /^(Subscription|Send) refused:/.test(entry.raw))) {
@@ -1772,6 +1779,20 @@
             if (frame.kind === 'refusal'
               || (frame.kind === undefined
                 && /^(Subscription|Send) refused:/.test(frame.raw))) {
+              // A send refusal is not a declaration failure:
+              // the watch stands, and the revocation refusal
+              // that follows settles the call by its field.
+              if (frame.kind === 'refusal' && frame.json && frame.json.refusal_kind === 'send') return;
+              // A session-ended refusal, told by its field and
+              // never by text, is terminal for the following
+              // call too: the server detached the run it
+              // follows, so nothing will ever promote it.
+              // An ordinary declaration refusal stays
+              // non-terminal, as below.
+              if (frame.json && frame.json.session_ended) {
+                handler(frame);
+                return;
+              }
               dropWatch(watch);
               noteDeclarationRefused(newIdentity);
               return;
@@ -2094,7 +2115,7 @@
               // to resolveShield. The frame is held with
               // its kind, so a refusal buffered here keeps
               // its classification for the flush.
-              record.shieldBuffer.push({ raw: frame.raw, kind: frame.kind });
+              record.shieldBuffer.push({ raw: frame.raw, kind: frame.kind, json: frame.json });
               return;
             }
             record.inheritedShield = false;
@@ -2106,6 +2127,12 @@
           // of kind 'closing', never a reading of the output
           // text. The text tests stand only for a frame
           // whose envelope carried no kind.
+          // A send refusal answers an input, not this call:
+          // failing on it marks the entry not live and the
+          // revocation refusal that follows can never reach
+          // the follower. The call settles on its run, or on
+          // the session-ended field.
+          if (frame.kind === 'refusal' && frame.json && frame.json.refusal_kind === 'send') return;
           if (frame.kind === 'refusal'
             || (frame.kind === undefined
               && /^(Subscription|Send) refused:/.test(line))) {
