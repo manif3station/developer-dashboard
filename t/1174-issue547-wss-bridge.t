@@ -565,7 +565,7 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
 
 # The bridge backoff, as behaviour over captured timers.
 SKIP: {
-    skip 'node, named prerequisite for the bridge behaviour cells, is not available on this leg', 8 if !command_in_path('node');
+    skip 'node, named prerequisite for the bridge behaviour cells, is not available on this leg', 11 if !command_in_path('node');
     my $root   = Local::WebSocketProbe::repo_root();
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-backoff-driver.js' );
     my $lib    = File::Spec->catfile( $root, 'share', 'public', 'js', 'websocket.js' );
@@ -592,6 +592,15 @@ SKIP: {
         'issue 547: error followed by close arms one reconnect timer, never two' );
     is( $obs->{errorCloseDelay} // 0, 2000,
         'issue 547: and the delay steps once, not twice for one failure' );
+    is_deeply( $obs->{lateDownReplay} // [],
+        [ 'disconnected', 'reconnecting' ],
+        'issue 547: a handler registered late, while the bridge stands down, is told disconnected first' );
+    is_deeply( $obs->{lateOpenReplay} // [],
+        [ 'reconnected' ],
+        'issue 547: after a successful open a late handler hears the standing state alone, no stale disconnected' );
+    is_deeply( $obs->{lateClosedReplay} // ['unreported'],
+        [],
+        'issue 547: after a user close a late handler hears nothing until the next state' );
     ok( ( $obs->{constructions} // 0 ) >= 9,
         'guard: the bridge keeps trying inside the cap, it does not give up' );
 }
@@ -642,7 +651,7 @@ in the fixture home, and the page as the product renders
 it in jsdom (DD_JSDOM_NODE_MODULES, the t/1124 pattern;
 without that staging the five DOM cells skip by name). The backoff cells drive the bridge library in
 Node over a scripted transport with captured timers, so no
-wall clock is waited out; without Node they skip by name as eight cells. IO::Socket::SSL
+wall clock is waited out; without Node they skip by name as eleven cells. IO::Socket::SSL
 is a product dependency, so its absence fails, never skips;
 explicit and expired pairs are staged with its Utils, so no
 openssl binary is a prerequisite on any leg.

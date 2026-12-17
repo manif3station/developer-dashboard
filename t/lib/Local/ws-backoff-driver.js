@@ -102,6 +102,31 @@ if (timers.size === 1) {
   }
 }
 
+// Late handlers. While the bridge stands down, a handler
+// registered after the failure must be told disconnected
+// first, not only the reconnecting that overwrote it in the
+// last-state record. After a successful open a late handler
+// hears the standing state alone, and after a user close it
+// hears nothing until the next state fires.
+const lateDown = [];
+lib.onstate((s) => lateDown.push(String(s)));
+const lateDownReplay = lateDown.slice();
+
+let lateOpenReplay = null;
+if (timers.size === 1) {
+  fireOnlyTimer();
+  const ws = sockets[sockets.length - 1];
+  if (ws) {
+    ws.deliverOpen();
+    const late = [];
+    lib.onstate((s) => late.push(String(s)));
+    lateOpenReplay = late.slice();
+  }
+}
+lib.close();
+const lateClosed = [];
+lib.onstate((s) => lateClosed.push(String(s)));
+
 process.stdout.write('OBS ' + JSON.stringify({
   endpoint: sockets.length ? sockets[0].url : null,
   constructions: sockets.length,
@@ -111,4 +136,7 @@ process.stdout.write('OBS ' + JSON.stringify({
   resetDelay,
   errorCloseTimers,
   errorCloseDelay,
+  lateDownReplay,
+  lateOpenReplay,
+  lateClosedReplay: lateClosed,
 }) + '\n');
