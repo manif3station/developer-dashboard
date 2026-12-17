@@ -57,8 +57,13 @@ sub _alive {
         my $stat = <$fh>;
         close $fh;
         return 0 if $stat && $stat =~ /^\d+ \(.*\) Z /;
+        return 1;
     }
-    return 1;
+    # No /proc (macOS): kill(0) alone reads a zombie alive, so
+    # the state comes from ps. Z is not alive; no line is gone.
+    my $state = qx(ps -o state= -p $pid 2>/dev/null);
+    return 0 if !defined $state || $state !~ /\S/;
+    return $state =~ /Z/ ? 0 : 1;
 }
 
 sub _wait_until {
@@ -255,6 +260,16 @@ sub _child_results {
             $held = 1
               if $target =~ /^\Q$home\E\/.* \(deleted\)\z/;
         }
+    }
+    elsif ( $home && $^O eq 'darwin' && $grand_pid && _alive($grand_pid) ) {
+        # macOS has no /proc to scan; the staged holder itself is
+        # the judgement. Standing after release with the released
+        # home still in its open files is the held space, whatever
+        # lsof spells a deleted name as. A holder the release
+        # ended holds nothing.
+        my $open = qx(lsof -nP -p $grand_pid 2>/dev/null);
+        $held = 1 if defined $open && index( $open, $home ) >= 0;
+        $held = 1 if !defined $open || $open !~ /\S/;
     }
     ok( !$held,
         'standing: no process holds a deleted file under the released home' );
@@ -490,6 +505,10 @@ sub _child_results {
         '            my @f = split " ", substr( $stat, $idx + 1 );',
         '            $alive = 1 if ( $f[0] // "Z" ) ne "Z";',
         '        }',
+        '        else {',
+        '            my $st = qx(ps -o state= -p $pid 2>/dev/null);',
+        '            $alive = 1 if defined $st && $st =~ /\\S/ && $st !~ /Z/;',
+        '        }',
         '    }',
         '    $state{$name} = $alive;',
         '    kill "KILL", $pid if $alive;',
@@ -618,9 +637,11 @@ sub _child_results {
 # time cannot be had (none recorded, or /proc unreadable as
 # under hidepid) denied still reads alive, so a live owner that
 # changed credentials is never released under itself.
-SKIP: {
-    skip 'the EPERM identity cells need /proc start times', 8
-      if !-d '/proc' || !-f "/proc/$$/stat";
+# Split for macOS, where no start time can be had: the portable
+# truth runs everywhere (signallable alive, denied alive, no such
+# process dead) and only the start-time identity cells skip.
+{
+    my $has_start = -d '/proc' && -f "/proc/$$/stat";
     my $rdv    = File::Spec->catfile( $SCRATCH, 'eperm.rdv' );
     my $stdout = File::Spec->catfile( $SCRATCH, 'eperm.out' );
     my $stderr = File::Spec->catfile( $SCRATCH, 'eperm.err' );
@@ -641,16 +662,16 @@ require Local::TempSteward;
 my $starttime = Local::TempSteward::_starttime($$);
 my $gone;
 for my $candidate ( 4194303, 4000000, 999999, 888888, 777777 ) {
-    if ( !-e "/proc/$candidate" ) { $gone = $candidate; last }
+    if ( !kill( 0, $candidate ) && $! == ESRCH ) { $gone = $candidate; last }
 }
 my %r;
 $r{starttime} = defined $starttime && $starttime =~ /\A\d+\z/ ? 1 : 0;
 $r{normal_true} = Local::TempSteward::_owner_alive( $$, $starttime );
-$r{normal_mismatch}
-  = Local::TempSteward::_owner_alive( $$, $starttime + 999999 );
+$r{normal_mismatch} = defined $starttime
+  ? Local::TempSteward::_owner_alive( $$, $starttime + 999999 ) : -1;
 $FAKE_ERRNO = EPERM;
-$r{eperm_mismatch}
-  = Local::TempSteward::_owner_alive( $$, $starttime + 999999 );
+$r{eperm_mismatch} = defined $starttime
+  ? Local::TempSteward::_owner_alive( $$, $starttime + 999999 ) : -1;
 $r{eperm_true}  = Local::TempSteward::_owner_alive( $$, $starttime );
 $r{eperm_undef} = Local::TempSteward::_owner_alive( $$, undef );
 $r{eperm_noproc}
@@ -671,16 +692,28 @@ CHILD
     push @child_pids, $pid;
     my $r = _child_results( $rdv, 30 );
     _reap($pid);
-    ok( $r->{starttime},
-        'EPERM identity premise: the staged process carries a real /proc start time' );
+    SKIP: {
+        skip 'start-time identity needs /proc', 1 if !$has_start;
+        ok( $r->{starttime},
+            'EPERM identity premise: the staged process carries a real /proc start time' );
+    }
     is( $r->{normal_true}, 1,
         'EPERM identity guard: a signallable process with the recorded start time is the owner' );
-    is( $r->{normal_mismatch}, 0,
-        'EPERM identity guard: a signallable process with another start time is a recycled pid, not the owner' );
-    is( $r->{eperm_mismatch}, 0,
-        'EPERM identity: a pid this uid may not signal, carrying another start time, is a recycled pid and reads dead' );
-    is( $r->{eperm_true}, 1,
-        'EPERM identity: a pid this uid may not signal, carrying the recorded start time, is the live owner' );
+    SKIP: {
+        skip 'start-time identity needs /proc', 1 if !$has_start;
+        is( $r->{normal_mismatch}, 0,
+            'EPERM identity guard: a signallable process with another start time is a recycled pid, not the owner' );
+    }
+    SKIP: {
+        skip 'start-time identity needs /proc', 1 if !$has_start;
+        is( $r->{eperm_mismatch}, 0,
+            'EPERM identity: a pid this uid may not signal, carrying another start time, is a recycled pid and reads dead' );
+    }
+    SKIP: {
+        skip 'start-time identity needs /proc', 1 if !$has_start;
+        is( $r->{eperm_true}, 1,
+            'EPERM identity: a pid this uid may not signal, carrying the recorded start time, is the live owner' );
+    }
     is( $r->{eperm_undef}, 1,
         'EPERM identity: denied with no recorded start time reads alive, never a guessed death' );
     is( $r->{eperm_noproc}, 1,
