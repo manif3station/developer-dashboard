@@ -4515,7 +4515,8 @@ CHILD
         my $zero  = $set_value->(0);
         my $true  = $set_value->( JSON::PP::true() );
         my $one   = $set_value->(1);
-        ok( $false == 0 && $zero == 0 && $true == 1 && $one == 1,
+        ok( $false ne 'died' && $zero ne 'died' && $true ne 'died' && $one ne 'died'
+              && $false == 0 && $zero == 0 && $true == 1 && $one == 1,
             'valid boolean guard: false, 0, true and 1 keep their exact meanings' )
           or diag "false=$false zero=$zero true=$true one=$one";
     }
@@ -4652,6 +4653,258 @@ CHILD
         ok( !$after || $after->{no_editor} == 1 || $after->{host} eq '127.0.0.1',
             'an interrupted --editor never leaves the old wide bind editable' )
           or diag "host=$after->{host} port=$after->{port} no_editor=$after->{no_editor}";
+    }
+    $ENV{HOME} = $home;
+    chdir $home or die "chdir $home: $!";
+}
+
+# Reviewer round at 1029fe28 (CodeRabbit 6412650026).
+# The major: a confirmed same-project listener on a
+# wider address under repo read-only, and a serve asking
+# for a narrower address with explicit --editor. Today
+# the CLI publishes the new bind and the editable marker
+# before RuntimeManager acts, the old listener still owns
+# its socket and reads the marker live, and the new start
+# can then fail on contention - the wider endpoint is
+# reopened even though the new bind never started. Ryan's
+# cheapest safe contract: refuse the combined opening
+# transition while the listener is live, committing
+# nothing; stop first, then serve. The endpoint is the
+# mismatch that matters, not the host spelling alone -
+# a port-only change reopens the same socket - though
+# only the narrowing history is staged, since a free
+# second port would start a real server in the red state.
+# Same-endpoint explicit choices stay ordinary, as the
+# standing own-project and symlink guards above prove,
+# so the fix may not refuse every explicit choice beside
+# a live listener. The socket this process holds is the
+# contended port, state through the product's own writer
+# naming this project and config root, the serve the real
+# CLI, and the stability polls cut so the red state fails
+# fast instead of polling a held port.
+{
+    my $sock = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, ReuseAddr => 1,
+    ) or die "listen: $!";
+    my $port  = $sock->sockport;
+    my $repo  = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
+    my $fresh = tempdir( CLEANUP => 1 );
+    my $configs = File::Spec->catdir( $fresh, 'configs' );
+    my $proj    = File::Spec->catdir( $fresh, 'proj' );
+    make_path( $configs, File::Spec->catdir( $proj, '.git' ) );
+    _wfile( File::Spec->catfile( $configs, 'config.json' ),
+        qq|{"collectors":[{"name":"housekeeper","disable":1}],|
+          . qq|"web":{"host":"0.0.0.0","port":$port,"workers":1}}\n|, 0644 );
+    _wfile( File::Spec->catfile( $proj, '.developer-dashboard.json' ),
+        qq|{"web":{"no_editor":true}}\n|, 0644 );
+    local $ENV{HOME} = $fresh;
+    local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $configs;
+    local $ENV{DEVELOPER_DASHBOARD_RUNTIME_STABILITY_POLLS} = 2;
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    my $fpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+    my $ffiles = Developer::Dashboard::FileRegistry->new( paths => $fpaths );
+    my $mkconfig = sub {
+        return Developer::Dashboard::Config->new(
+            files => $ffiles, paths => $fpaths, repo_root => $proj );
+    };
+    chdir $proj or die "chdir $proj: $!";
+    my $fconfig  = $mkconfig->();
+    my $fmanager = Developer::Dashboard::RuntimeManager->new(
+        app_builder => sub { die "app_builder must not be reached\n" },
+        config => $fconfig, files => $ffiles, paths => $fpaths,
+        runner => Developer::Dashboard::CollectorRunner->new(
+            collectors => Developer::Dashboard::Collector->new( paths => $fpaths ),
+            config => $fconfig, files => $ffiles, paths => $fpaths ),
+    );
+    $fmanager->_write_web_state( {
+        host => '0.0.0.0', port => $port, workers => 1, ssl => 0,
+        status => 'running', pid => $$,
+        config_root  => $fpaths->config_root,
+        project_root => $fmanager->_project_identity,
+    } );
+    $ffiles->write( 'web_pid', "$$\n" );
+    my $seen   = $fmanager->running_web;
+    my $before = $mkconfig->()->web_settings;
+    ok( $seen && $seen->{pid} == $$ && $seen->{host} eq '0.0.0.0'
+          && defined $seen->{project_root} && defined $seen->{config_root}
+          && $before->{no_editor} == 1 && $before->{host} eq '0.0.0.0',
+        'live wider premise: confirmed own-project listener on 0.0.0.0, repo read-only, no marker' )
+      or diag 'seen=' . ( $seen ? "$seen->{host}:$seen->{port} pid=$seen->{pid}" : 'undef' )
+      . " no_editor=$before->{no_editor} host=$before->{host}";
+    my ( $out, $err, $exit ) = capture {
+        system( $^X,
+            '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
+            '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
+            '-I' . File::Spec->catdir( $repo, 'lib' ),
+            File::Spec->catfile( $repo, 'bin', 'd2' ),
+            'serve', '--editor',
+            '--workers', 1, '--port', $port, '--host', '127.0.0.1' );
+    };
+    my $after = $mkconfig->()->web_settings;
+    ok( $exit != 0
+          && "$out$err" =~ /already running|still running|live|stop it/i
+          && "$out$err" =~ /editor|bind|address|endpoint|host/i
+          && $out !~ /"pid"\s*:/,
+        'explicit --editor to a narrower bind is refused while the wider listener is live, no success JSON' )
+      or diag "exit=$exit out=$out err=$err";
+    ok( $after->{no_editor} == 1 && $after->{host} eq '0.0.0.0'
+          && $after->{port} == $port,
+        'refused combined transition commits nothing: still read-only on the standing wide bind' )
+      or diag "no_editor=$after->{no_editor} host=$after->{host} port=$after->{port}";
+    chdir $home or die "chdir $home: $!";
+    close $sock;
+}
+
+# The rest of the same round. A top-level non-object
+# operator config fails closed on read, but JSON null
+# decodes to undef and every read-modify-write autovivifies
+# or merges it into a fresh hash with no marker, opening
+# the project nobody repaired - bind, workers, defaults
+# and alias saves all ride the one writable loader, so
+# all four are judged, and a genuinely absent file stays
+# ordinary. A saved number that rounds to zero in the
+# decoder (1e-400) is not the number 0 the operator
+# wrote and must stay closed, never an --editor; exotic
+# exact-zero spellings are deliberately unjudged, so a
+# strict token fix and a bignum fix both pass. And when
+# the policy-first closing save lands the read-only
+# marker but the layered bind write fails, the error must
+# say both halves, or the operator retries blind.
+{
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    require JSON::PP;
+    my $json  = JSON::PP->new->canonical;
+    my $bytes = sub {
+        my ($file) = @_;
+        open my $fh, '<:raw', $file or die "read $file: $!";
+        local $/;
+        my $content = <$fh>;
+        close $fh;
+        return $content // '';
+    };
+    my $stage = sub {
+        my (%opts) = @_;
+        my $fresh = tempdir( CLEANUP => 1 );
+        my $repo  = File::Spec->catdir( $fresh, 'repo' );
+        if ( $opts{layer} ) {
+            _wfile( File::Spec->catfile( $repo, '.developer-dashboard',
+                    'config', 'config.json' ), $opts{layer}, 0644 );
+        }
+        else {
+            _wfile( File::Spec->catfile( $repo, '.developer-dashboard.json' ),
+                qq|{"web":{"no_editor":false}}\n|, 0644 );
+        }
+        my $cpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+        my $ccfg   = Developer::Dashboard::Config->new(
+            files => Developer::Dashboard::FileRegistry->new( paths => $cpaths ),
+            paths => $cpaths, repo_root => $repo );
+        my $file = File::Spec->catfile(
+            $cpaths->home_runtime_path, 'config', 'config.json' );
+        $ENV{HOME} = $fresh;
+        chdir $repo or die "chdir $repo: $!";
+        return ( $fresh, $repo, $cpaths, $ccfg, $file );
+    };
+
+    for my $case (
+        [ 'bind',     sub { $_[0]->save_global_web_settings( host => '0.0.0.0', port => 17891 ) } ],
+        [ 'workers',  sub { $_[0]->save_global_web_workers(3) } ],
+        [ 'defaults', sub { $_[0]->save_global_defaults( { web => { port => 17891 } } ) } ],
+        [ 'path alias', sub { $_[0]->save_global_path_alias( 'probe', $_[1] ) } ],
+      )
+    {
+        my ( $name, $save ) = @{$case};
+        my ( $fresh, $repo, $cpaths, $ccfg, $file ) = $stage->();
+        _wfile( $file, "null\n", 0644 );
+        my $before = eval { $ccfg->web_settings };
+        ok( !$before || $before->{no_editor} == 1,
+            "top-level null $name premise: non-object operator config fails closed over repo false" );
+        my $saved = eval { $save->( $ccfg, $repo ); 1 };
+        my $error = $@ // '';
+        my $after = eval { $ccfg->web_settings };
+        ok( !$saved && $error =~ /\S/ && $bytes->($file) eq "null\n"
+              && ( !$after || $after->{no_editor} == 1 ),
+            "an unrelated $name save refuses a top-level null config loudly, bytes standing, still closed" )
+          or diag 'saved=' . ( $saved // 'undef' ) . " error=$error"
+          . ' no_editor=' . ( $after ? $after->{no_editor} : 'died' )
+          . ' operator=' . $bytes->($file);
+    }
+    {
+        my ( $fresh, $repo, $cpaths, $ccfg, $file ) = $stage->();
+        my $saved = eval {
+            $ccfg->save_global_defaults( { web => { port => 17891 } } );
+            $ccfg->save_global_path_alias( 'probe', $repo );
+            1;
+        };
+        my $error = $@ // '';
+        my $after = $ccfg->web_settings;
+        ok( $saved && -f $file && $after->{port} == 17891 && $after->{no_editor} == 0,
+            'absent file guard: defaults and alias saves still create an ordinary config' )
+          or diag "error=$error port=$after->{port} no_editor=$after->{no_editor}";
+    }
+
+    {
+        my ( $fresh, $repo, $cpaths, $ccfg, $file ) = $stage->();
+        $ccfg->save_global_web_settings( no_editor => 1 );
+        is( $ccfg->web_settings->{no_editor}, 1,
+            'rounding premise: saved --no-editor in force over repo false' );
+        my $raw_value = sub {
+            my ($token) = @_;
+            my $cfg = $json->decode( $bytes->($file) );
+            my @keys = keys %{ $cfg->{web}{no_editor_explicit} };
+            die 'premise lost: marker map is not one entry' if @keys != 1;
+            $cfg->{web}{no_editor_explicit}{ $keys[0] } = { no_editor => 'RAWTOKEN' };
+            my $text = $json->encode($cfg);
+            $text =~ s/"RAWTOKEN"/$token/ or die 'premise lost: token not placed';
+            _wfile( $file, $text . "\n", 0644 );
+            my $settings = eval { $ccfg->web_settings };
+            return $settings ? $settings->{no_editor} : 'died';
+        };
+        my $tiny = $raw_value->('1e-400');
+        ok( $tiny eq 'died' || $tiny == 1,
+            'a saved 1e-400 that rounds to zero fails closed, never an explicit --editor' )
+          or diag "1e-400 read as no_editor=$tiny";
+        my $negative = $raw_value->('-1e-400');
+        my $small    = $raw_value->('1e-10');
+        ok( ( $negative eq 'died' || $negative == 1 )
+              && ( $small eq 'died' || $small == 1 ),
+            'other non-boolean numbers stay closed too, rounded or not' )
+          or diag "negative=$negative small=$small";
+    }
+
+    {
+        my ( $fresh, $repo, $cpaths, $ccfg, $file ) = $stage->(
+            layer => qq|{"web":{"host":"127.0.0.1","port":17890,"no_editor":false}}\n| );
+        _wfile( $file, "{}\n", 0644 );
+        my $standing = $ccfg->web_settings;
+        my $orig     = \&Developer::Dashboard::Config::_write_json_atomic;
+        my $writes   = 0;
+        my $saved;
+        my $error;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::Config::_write_json_atomic = sub {
+                die "layered write boom\n" if ++$writes == 2;
+                return $orig->(@_);
+            };
+            $saved = eval {
+                $ccfg->save_global_web_settings(
+                    no_editor => 1, host => '0.0.0.0', port => 17891 );
+                1;
+            };
+            $error = $@ // '';
+        }
+        my $after = $ccfg->web_settings;
+        ok( $standing->{no_editor} == 0 && $writes == 2 && !$saved
+              && $after->{no_editor} == 1 && $after->{host} eq '127.0.0.1',
+            'policy-first premise: marker landed, layered bind write failed, read-only on the old bind' )
+          or diag "writes=$writes error=$error no_editor=$after->{no_editor} host=$after->{host}";
+        ok( $error =~ /read-only|no-editor|no_editor/i
+              && $error =~ /took effect|in force|saved|persisted|landed|standing|applied/i
+              && $error =~ /bind|layered|settings|host|port/i
+              && $error =~ /fail|did not|not save|boom|unable/i,
+            'the failed closing save reports both halves: read-only took effect, the bind settings did not save' )
+          or diag "error=$error";
     }
     $ENV{HOME} = $home;
     chdir $home or die "chdir $home: $!";
