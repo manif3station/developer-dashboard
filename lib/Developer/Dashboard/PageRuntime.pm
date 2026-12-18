@@ -6,7 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Capture::Tiny qw(capture);
-use Encode qw(decode FB_CROAK LEAVE_SRC);
+use Encode qw(decode LEAVE_SRC);
 use Developer::Dashboard::DataHelper qw(j je);
 use File::Spec;
 use File::Temp qw(tempfile);
@@ -30,9 +30,10 @@ use Developer::Dashboard::Zipper qw(Ajax acmdx zip unzip);
 
 # _captured_text($bytes)
 # Decodes one captured CODE stream back to the text the page is.
-# CODE source arrives as characters, so its handles below are
-# UTF-8 text handles and the capture is UTF-8 bytes; joined to a
-# character page undecoded it stood mojibake. Bytes that are no
+# The capture itself stands exactly as master ran it - real
+# handles, no tie (Ryan, 18 Dec 2026); the one change is this
+# decode, or UTF-8 bytes joined to a character page stood
+# mojibake. Bytes that are no
 # UTF-8 beside valid text - a subprocess printing Chinese and
 # one invalid byte - cost the valid half its spelling when the
 # whole capture stood undecoded: mojibake on the join to a
@@ -44,38 +45,6 @@ sub _captured_text {
     my ($bytes) = @_;
     return $bytes if !defined $bytes || utf8::is_utf8($bytes);
     return decode( 'UTF-8', $bytes, LEAVE_SRC );
-}
-
-# _with_flag_aware_handles($code)
-# Runs $code with STDOUT and STDERR tied flag-aware over dups of
-# the real descriptors (StreamHandle): characters leave UTF-8
-# exactly once, bytes a caller already holds stand untouched,
-# syswrite works, and a subprocess inherits the real descriptor
-# and bypasses the tie whole, its own bytes captured as written.
-# Input: code reference. Output: its return, errors re-raised.
-sub _with_flag_aware_handles {
-    my ($code) = @_;
-    open my $real_out, '>&', \*STDOUT or return $code->();
-    open my $real_err, '>&', \*STDERR or return $code->();
-    binmode $real_out, ':raw';
-    binmode $real_err, ':raw';
-    # fileno names the standard descriptor itself, never the
-    # close-on-exec dup: a subprocess inherits 1 and 2 as it
-    # always did, and a redirection or a close through the tie
-    # acts on the descriptor the rest of the process sees.
-    tie *STDOUT, 'Developer::Dashboard::PageRuntime::StreamHandle',
-      fh => $real_out, fileno => 1;
-    tie *STDERR, 'Developer::Dashboard::PageRuntime::StreamHandle',
-      fh => $real_err, fileno => 2;
-    my @result;
-    my $ok = eval { @result = $code->(); 1 };
-    my $error = $@;
-    untie *STDOUT;
-    untie *STDERR;
-    close $real_out if defined fileno($real_out);
-    close $real_err if defined fileno($real_err);
-    die $error if !$ok;
-    return @result;
 }
 
 my $SANDPIT_SEQ = 0;
@@ -642,8 +611,7 @@ sub _run_single_block {
     my ( $stdout, $stderr, $exit_code ) = capture {
         local %ENV = ( %ENV, %{$skill_env} );
         local @INC = ( $self->_code_inc_roots( $args{page} ), @INC );
-        _with_flag_aware_handles(
-            sub { @returns = $package->__run_code($wrapped_code) } );
+        @returns = $package->__run_code($wrapped_code);
         return $?;
     };
     my @errors = $package->__errors();
@@ -1720,7 +1688,6 @@ use warnings;
 use Developer::Dashboard::DataHelper qw(j je);
 use Developer::Dashboard::JSON qw(json_decode);
 use Developer::Dashboard::Zipper qw(Ajax acmdx zip unzip);
-use Developer::Dashboard::PageRuntime ();
 my $old_stdout = select STDOUT;
 $| = 1;
 select STDERR;
@@ -1792,13 +1759,8 @@ open my $fh, '<', $file or die "Unable to read $file: $!";
 local $/;
 my $code = <$fh>;
 close $fh;
-# Parameters arrive decoded and the file itself is bytes, so the
-# handles are flag-aware over the real pipes, exactly as CODE:
-# Chinese and cafe parameters leave UTF-8 once with no Wide
-# character warning in the body, raw bytes and syswrite whole,
-# a subprocess inheriting the pipe itself.
-Developer::Dashboard::PageRuntime::_with_flag_aware_handles(
-    sub { eval "{ $code }"; die $@ if $@ } );
+eval "{ $code }";
+die $@ if $@;
 PERL
 }
 

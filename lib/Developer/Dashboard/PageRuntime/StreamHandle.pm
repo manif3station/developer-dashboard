@@ -5,165 +5,40 @@ use warnings;
 
 our $VERSION = '6.59';
 
-use Encode ();
-
-# One flag-aware shape for text versus bytes, because no single
-# text handle and no single byte handle answers both: flagged
-# characters leave as UTF-8 bytes exactly once, an unflagged
-# string is bytes its caller already holds - j() JSON, raw
-# UTF-8, a binary spelling - and stands untouched. A text
-# handle double-encoded the bytes and killed syswrite outright;
-# a byte handle warned Wide character and spelled cafe a lone
-# Latin-1 byte. Each printed part is judged alone, or joining
-# first would upgrade the bytes beside the text.
-sub _bytes {
-    my ($value) = @_;
-    return '' if !defined $value;
-    # An overloaded object is its stringification, judged with
-    # the flag that string carries: judged as a reference it
-    # stood unflagged, and its Chinese died Wide character at
-    # the byte handle, leaking this file's path.
-    $value = "$value" if ref $value;
-    return utf8::is_utf8($value) ? Encode::encode( 'UTF-8', $value ) : $value;
-}
-
 # TIEHANDLE(%args)
-# Creates a tied handle over a real duped descriptor where one
-# stands (fh, with fileno the standard descriptor it stands
-# for), or forwarding to a callback where none does.
-# Input: fh and fileno, or writer code reference.
+# Creates a tied handle that forwards printed chunks to a callback.
+# Input: writer code reference.
 # Output: tied handle object hash reference.
 sub TIEHANDLE {
     my ( $class, %args ) = @_;
-    return bless {
-        writer => $args{writer},
-        fh     => $args{fh},
-        fileno => $args{fileno},
-        closed => 0,
-    }, $class;
-}
-
-# _emit($bytes)
-# One write of already-spelled bytes: a single syswrite on the
-# real descriptor, answering exactly what it took, or the
-# callback whole. Output: bytes written, or undef.
-sub _emit {
-    my ( $self, $bytes ) = @_;
-    return undef if $self->{closed};
-    return 0 if !length $bytes;
-    return syswrite( $self->{fh}, $bytes ) if $self->{fh};
-    $self->{writer}->($bytes) if $self->{writer};
-    return length $bytes;
+    return bless { writer => $args{writer} ? $args{writer} : sub { } }, $class;
 }
 
 # PRINT(@parts)
-# The whole print contract: $, between the parts and $\ after
-# them (say stands $\ at a newline for its call), each part
-# flag-judged alone, written whole past a partial syswrite.
-# Input: string parts from print. Output: true, or undef.
+# Forwards printed output chunks to the configured callback.
+# Input: string parts from print.
+# Output: true value.
 sub PRINT {
     my ( $self, @parts ) = @_;
-    my $bytes = join( _bytes($,), map { _bytes($_) } @parts ) . _bytes($\);
-    while ( length $bytes ) {
-        my $written = $self->_emit($bytes);
-        return undef if !defined $written;
-        return 1 if !$written;
-        substr( $bytes, 0, $written ) = '';
-    }
+    $self->{writer}->( join '', map { defined $_ ? $_ : '' } @parts );
     return 1;
 }
 
 # PRINTF($format, @parts)
-# Formats output and forwards it, $\ after it as a real handle
-# does. The sprintf stands under no warnings of its own: a
-# warning from this file would leak its path into the page and
-# answer a caller who asked for quiet with noise anyway.
-# Input: sprintf format plus values. Output: true, or undef.
+# Formats output and forwards it to the configured callback.
+# Input: sprintf format plus values.
+# Output: true value.
 sub PRINTF {
     my ( $self, $format, @parts ) = @_;
-    my $text = do { no warnings; sprintf( defined $format ? $format : '', @parts ) };
-    return $self->PRINT($text);
-}
-
-# WRITE($buffer, $length, $offset)
-# A plain syswrite caller, honest: one syswrite, claiming
-# exactly the bytes the descriptor took - a nonblocking pipe
-# past its buffer takes part, and claiming the whole buffer
-# lost the rest in silence. Flagged text encoded once.
-# Input: buffer, length, offset. Output: bytes written.
-sub WRITE {
-    my ( $self, $buffer, $length, $offset ) = @_;
-    $buffer = '' if !defined $buffer;
-    $buffer = "$buffer" if ref $buffer;
-    my $chunk = substr( $buffer, $offset || 0,
-        defined $length ? $length : length $buffer );
-    $chunk = '' if !defined $chunk;
-    return $self->_emit( _bytes($chunk) );
-}
-
-# OPEN(@args)
-# Redirection whole, as Capture::Tiny inside CODE asks it: the
-# new destination is opened, duped onto the standard descriptor
-# this handle stands for (so subprocesses and the tie agree),
-# and the tie writes there until the next open restores it.
-# Input: open arguments. Output: true, or undef.
-sub OPEN {
-    my ( $self, @args ) = @_;
-    my $new;
-    my $ok = @args == 1 ? open( $new, $args[0] ) : open( $new, @args );
-    return undef if !$ok;
-    binmode $new, ':raw';
-    if ( defined $self->{fileno} && defined fileno($new)
-        && fileno($new) != $self->{fileno} && $^O ne 'MSWin32' )
-    {
-        require POSIX;
-        POSIX::dup2( fileno($new), $self->{fileno} );
-    }
-    $self->{fh}     = $new;
-    $self->{closed} = 0;
+    $self->{writer}->( sprintf( defined $format ? $format : '', @parts ) );
     return 1;
 }
-
-# BINMODE($layer)
-# Bytes at the far side already, so raw, utf8 and the layer
-# bookkeeping a capture does decide nothing and stand. A layer
-# that would re-spell the bytes - :crlf, another encoding - is
-# refused visibly, never swallowed while the wire stands
-# spelled some other way than the caller asked.
-sub BINMODE {
-    my ( $self, $layer ) = @_;
-    return 1 if !defined $layer || $layer eq '';
-    return 1
-      if $layer =~ /\A(?::?(?:raw|bytes|utf8|unix|perlio|pop|encoding\(UTF-8\)))+\z/i;
-    return undef;
-}
-
-# FILENO(), TELL(), SEEK($pos,$whence), EOF()
-# The standard descriptor itself, inheritable as it always was
-# (a close-on-exec dup named here was closed at the exec), and
-# probes that answer instead of dying for being asked.
-sub FILENO { return $_[0]->{closed} ? undef : $_[0]->{fileno} }
-sub TELL   { return $_[0]->{fh} ? tell( $_[0]->{fh} ) : -1 }
-sub SEEK {
-    my ( $self, $pos, $whence ) = @_;
-    return $self->{fh} ? seek( $self->{fh}, $pos || 0, $whence || 0 ) : 0;
-}
-sub EOF { return 1 }
 
 # CLOSE()
-# A real close: the dup and the standard descriptor both go, so
-# a daemon that closed its handles holds no stream open past
-# the worker. Output: true value.
-sub CLOSE {
-    my ($self) = @_;
-    $self->{closed} = 1;
-    if ( $self->{fh} ) { close $self->{fh}; $self->{fh} = undef }
-    if ( defined $self->{fileno} && $^O ne 'MSWin32' ) {
-        require POSIX;
-        POSIX::close( $self->{fileno} );
-    }
-    return 1;
-}
+# Accepts close calls on the tied stream handle.
+# Input: none.
+# Output: true value.
+sub CLOSE { return 1 }
 
 1;
 
@@ -186,7 +61,7 @@ browser incrementally.
 
 =head1 METHODS
 
-=head2 TIEHANDLE, PRINT, PRINTF, WRITE, OPEN, BINMODE, FILENO, TELL, SEEK, EOF, CLOSE
+=head2 TIEHANDLE, PRINT, PRINTF, CLOSE
 
 Implement the tied-handle contract used by streamed bookmark Ajax execution.
 
