@@ -325,8 +325,20 @@ sub _run_helper {
         my $h = go( sub { $n++ }, { every => 0.1 } );
         go sub { channel( send => 'r635', 'ran enddrain' ) };
         _log_line( $log, channel( receive => 'r635' ) );
+
+        # The message proves only that the callback reached its
+        # send, and the receive pumped while waiting, so a slow
+        # clone can already have fired the service past any
+        # absolute threshold. wait_all joins the engine thread
+        # (the repeating service is not waited for), so worker
+        # teardown, END included the day one runs, is finished
+        # before the baseline is taken. Judgement is then
+        # progress from that baseline, never an absolute count:
+        # a globally cancelled trigger leaves main's record
+        # pending and the count standing, which reds here.
+        wait_all();
         my $before = $n;
-        _pump_until(1.5);
+        _pump_until( 5, sub { $n >= $before + 3 } );
         _log_line( $log,
                 "ENDDRAIN before=$before after=$n status="
               . $h->status );
@@ -581,9 +593,10 @@ for my $mode (qw(kill timeout)) {
     my ( $exited, $log ) = _run_mode('enddrain');
     ok( $exited, 'end drain helper completed inside its deadline' );
     like( $log, qr/^ran enddrain$/m, 'premise: the worker ran' );
-    my ($after) = $log =~ /ENDDRAIN before=\d+ after=(\d+) status=pending/;
-    ok( defined $after && $after >= 5,
-        'main repeating service stands and keeps firing after a worker finishes' );
+    my ( $before, $after ) =
+      $log =~ /ENDDRAIN before=(\d+) after=(\d+) status=pending/;
+    ok( defined $after && $after >= $before + 3,
+        'main repeating service keeps firing after worker teardown, judged from its baseline' );
 }
 
 {
