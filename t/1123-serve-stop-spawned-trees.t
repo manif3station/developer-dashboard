@@ -5905,8 +5905,14 @@ CAP479
 # serve's restart loop stages a second generation behind
 # the stop that survives holding both ports. The pin fires
 # the stop inside the window, judged as a premise on the
-# window's own markers (a new master standing, the serve's
-# state not yet naming this port as staged), and judges the
+# window's own markers. Issue 479 moved the window: a
+# foreground serve now records itself, pid and start token,
+# before it serves, so state names the port seconds before
+# any starman master stands - master-without-state can no
+# longer happen, and the old premise red on every leg while
+# outcomes stayed green. The staging window today is the
+# record standing with no new master yet (probed: state at
+# 7.7s, master and accept at 10.4s), and the cell judges the
 # settled outcome: whichever generations the stop and the
 # loop between them produced, no process of this serve is
 # left standing on either port.
@@ -5917,16 +5923,16 @@ CAP479
     my $cli = _spawn_cli( $home, $log, 'serve', '--host', '127.0.0.1',
         '--port', $port, '--workers', 4, '--foreground' );
     my $in_window = 0;
-    my $window_deadline = time() + 20;
+    my $window_deadline = time() + 60;
     while ( time() < $window_deadline ) {
         my $after = _masters();
         my @new = grep { !$before->{$_} } keys %$after;
         my $state = _web_state($home);
         my $staged = $state && $state->{pid} && $state->{port}
           && $state->{port} == $port;
-        if ( @new && !$staged ) { $in_window = 1; last; }
-        last if $staged;
-        Time::HiRes::sleep(0.05);
+        if ( $staged && !@new ) { $in_window = 1; last; }
+        last if @new;
+        Time::HiRes::sleep(0.02);
     }
     ok( $in_window,
         'staging window: the stop is fired while the first generation is still staging' );

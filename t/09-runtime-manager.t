@@ -2550,14 +2550,18 @@ END {
 }
 
 {
-    # The hostile PATH simulates pkill being unavailable. On Windows
-    # there is no pkill at all - _pkill_perl always takes the scan path
-    # - but the Windows branch kills through taskkill, which the same
-    # hostile PATH would hide, so the test would die in _send_signal
-    # instead of exercising the fallback (build #249: "Failed to stop
-    # Windows process ids 5452: 'taskkill' is not recognized").
-    # Keep PATH intact on Windows: pkill is absent there regardless.
-    local $ENV{PATH} = '/definitely-missing' if $^O ne 'MSWin32';
+    # Issue 479, proof 1216 macOS: no hostile PATH here. The
+    # system pkill road is gone, so hiding pkill proves
+    # nothing; the same PATH hid bare ps, the only start-token
+    # road on macOS (no procfs), so the marker-staged child
+    # was correctly unproven without a token and left
+    # standing. PATH stays intact on every leg.
+    # Mac limit, named: the environ marker below is
+    # seam-staged. _read_process_env_marker reads procfs
+    # only, so life on macOS never produces a marker; token-
+    # exact records are the Mac identity road, carried by
+    # the record cells elsewhere. This cell judges the gate
+    # logic and the TERM ladder, not Mac identity in life.
     my $fallback_child = _spawn_perl_fixture(
         q{$0 = 'd2 web: fallback:9999'; while (1) { sleep 0.1 }},
     );
@@ -2583,8 +2587,16 @@ END {
         'issue 479: an unmarked titled child is discovered, never signalled, with no scope' );
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
       _own_runtime_marker_reader( $paths->state_root, $fallback_child );
+    # Premise, through the very road the gate judges by: a
+    # marker without a readable start token is no proof, so
+    # a starved fixture must red here, never as a fake
+    # product fault in the termination cell below.
+    my $fallback_token = $manager->_identity_snapshot($fallback_child)->{$fallback_child};
+    ok( defined $fallback_token && $fallback_token ne '',
+        'issue 479 premise: the fallback child start token is readable' )
+      or diag "no start token for fallback child $fallback_child on $^O";
     ok( $manager->_pkill_perl( '^d2 web:', undef, { runtime_root => $paths->state_root } ),
-        'pkill fallback succeeds even when pkill is unavailable' );
+        'issue 479: the scoped process scan succeeds, no system pkill road' );
     # Proof 1137, Windows: this cell polled two seconds, then
     # KILLed the child itself and read the exit immediately.
     # The self-KILL could pass a fallback that terminated
