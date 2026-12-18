@@ -30,7 +30,9 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
+use IO::Socket::INET ();
 use JSON::PP ();
+use MIME::Base64 qw(decode_base64 encode_base64);
 use Test::More;
 use URI::Escape qw(uri_escape);
 
@@ -75,6 +77,111 @@ sub _drain {
     my $out = '';
     $body->{stream}->( sub { $out .= $_[0] if defined $_[0] } );
     return $out;
+}
+
+# The real-ack bridge. No test code spells a successful
+# acknowledgement any more: every fetch or beacon the real editor
+# script makes, in the exact wire bytes the vm encoded for it, is
+# handed over a loopback socket to a forked copy of this very
+# fixture - the same app object, the same home on disk - and the
+# app's own status, content type and body bytes come back as the
+# fetch answer. A held fetch is held before the bridge, so the
+# slow-server windows stand; when it is released it is bridged
+# and answered for real. Redirects are followed here as a
+# browser follows them, and the final url and redirected flag
+# are reported, never invented. The one deliberate mutation is
+# drop_instruction, a fault injection that loses the instruction
+# field on the way so the server answers that damaged request
+# itself. Form submits are navigations, not bridged live; the
+# capture cells replay them to the same app whole.
+sub _run_driver {
+    my ( $driver_text, $script_text, $spec ) = @_;
+    my $listen = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 16, ReuseAddr => 1,
+    ) or die "bridge listen: $!";
+    my $port = $listen->sockport;
+    my $pid  = fork();
+    die "bridge fork: $!" if !defined $pid;
+    if ( !$pid ) {
+        while ( my $client = $listen->accept ) {
+            my $head = '';
+            while ( $head !~ /\r\n\r\n/ ) {
+                my $got = sysread( $client, my $chunk, 8192 );
+                last if !$got;
+                $head .= $chunk;
+            }
+            my ( $headers, $body ) = split /\r\n\r\n/, $head, 2;
+            $body //= '';
+            my ($length) = ( $headers // '' ) =~ /content-length:\s*(\d+)/i;
+            while ( length($body) < ( $length // 0 ) ) {
+                my $got = sysread( $client, my $chunk, 65536 );
+                last if !$got;
+                $body .= $chunk;
+            }
+            my $ask = eval { JSON::PP->new->decode($body) } || {};
+            my $wire = decode_base64( $ask->{body_b64} // '' );
+            if ( $ask->{drop_instruction} ) {
+                $wire =~ s/(?:\A|&)instruction=[^&]*//;
+                $wire =~ s/\A&//;
+            }
+            my $destination = $ask->{url} // '/';
+            $destination =~ s{\Ahttps?://[^/]+}{};
+            my $method = $ask->{method} || 'GET';
+            my ( $status, $type, $answer, $redirected ) = ( 500, 'text/plain', 'bridge: no answer', 0 );
+            for my $hop ( 1 .. 6 ) {
+                my ( $path, $query ) = split /\?/, $destination, 2;
+                my $r = eval {
+                    $app->handle(
+                        path        => $path,
+                        ( defined $query ? ( query => $query ) : () ),
+                        method      => $method,
+                        ( $method eq 'GET' ? () : ( body => $wire ) ),
+                        remote_addr => '127.0.0.1',
+                        headers     => {
+                            host           => '127.0.0.1',
+                            'content-type' => $ask->{contentType} // '',
+                            'Content-Type' => $ask->{contentType} // '',
+                        },
+                    );
+                };
+                if ( !$r ) { $answer = "bridge: the app died: $@"; last }
+                ( $status, $type, $answer ) = ( $r->[0], $r->[1], _drain( $r->[2] ) // '' );
+                my $location = ( $r->[3] || {} )->{Location};
+                last if $status !~ /\A30[12378]\z/ || !$location || $location =~ m{\Ahttps?://};
+                $destination = $location;
+                $method      = 'GET';
+                $redirected  = 1;
+            }
+            my $json = JSON::PP->new->encode( {
+                status      => $status + 0,
+                contentType => $type,
+                body_b64    => encode_base64( $answer, '' ),
+                url         => $destination,
+                redirected  => $redirected,
+            } );
+            print {$client} "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+              . length($json) . "\r\nConnection: close\r\n\r\n" . $json;
+            close $client;
+        }
+        exit 0;
+    }
+    close $listen;
+    my $dir = tempdir( CLEANUP => 1 );
+    my $write = sub {
+        my ( $name, $content ) = @_;
+        my $path = File::Spec->catfile( $dir, $name );
+        open my $fh, '>', $path or die "write $path: $!";
+        print {$fh} $content;
+        close $fh or die "close $path: $!";
+        return $path;
+    };
+    my ( $out, $err, $exit ) = capture {
+        system( 'node', $write->( 'driver.js', $driver_text ), $write->( 'editor.js', $script_text ),
+            $write->( 'spec.json', JSON::PP->new->encode( { %$spec, bridge_port => $port } ) ) );
+    };
+    kill 9, $pid;
+    waitpid $pid, 0;
+    return ( $out, $err, $exit );
 }
 
 my $r = $app->handle(
@@ -122,15 +229,46 @@ my $driver = <<'JS';
 'use strict';
 const fs = require('fs');
 const vm = require('vm');
+const http = require('http');
 const script = fs.readFileSync(process.argv[2], 'utf8');
 const spec = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
-const PLAY_URL = spec.play_url || '/app/pin612-render-destination';
-const FORM_ACTION = spec.form_action || '/app/pin612/edit';
+// Both destinations come off the real served editor page; the
+// driver invents neither.
+const PLAY_URL = spec.play_url || '';
+const FORM_ACTION = spec.form_action || '';
 const MARKER = 'typed-marker-612';
 
 async function scenario(name) {
   const out = { submits: [], fetches: [], beacons: [], navigations: [], alerts: [], texts: [], errors: [], beforeunload: [], locked: 0 };
-  let now = 0, seq = 0;
+  let now = 0, seq = 0, carrierSeq = 0;
+  const bridgePending = new Set();
+  // The real server, over the loopback bridge: this exact request
+  // in, the app's own status and body bytes out. Nothing here
+  // spells an acknowledgement, decides saved, or composes a
+  // destination.
+  function bridgeRequest(method, url, body, contentType) {
+    const ask = JSON.stringify({ method, url: String(url),
+      body_b64: Buffer.from(body || '', 'utf8').toString('base64'),
+      contentType: contentType || '', drop_instruction: spec.bridge_drop_instruction ? 1 : 0 });
+    const promise = new Promise((resolve, reject) => {
+      if (!spec.bridge_port) { reject(new TypeError('no real-ack bridge')); return; }
+      const req = http.request({ host: '127.0.0.1', port: spec.bridge_port, path: '/', method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(ask) } }, res => {
+        const chunks = [];
+        res.on('data', c => chunks.push(c));
+        res.on('end', () => {
+          try { const a = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            a.body = Buffer.from(a.body_b64 || '', 'base64').toString('utf8'); resolve(a); }
+          catch (e) { reject(e); }
+        });
+      });
+      req.on('error', reject);
+      req.end(ask);
+    });
+    bridgePending.add(promise);
+    promise.then(() => bridgePending.delete(promise), () => bridgePending.delete(promise));
+    return promise;
+  }
   const timers = new Map();
   function setTimeoutStub(fn, ms) { const id = ++seq; timers.set(id, { fn, due: now + (ms || 0) }); return id; }
   function clearTimeoutStub(id) { timers.delete(id); }
@@ -146,7 +284,17 @@ async function scenario(name) {
     }
     now = end; await settle();
   }
-  async function settle() { for (let i = 0; i < 5; i++) await Promise.resolve(); }
+  async function settle() {
+    // Microtasks, then any real bridge answer already on its way
+    // (a held fetch has not been bridged yet, so held windows
+    // stand), then the microtasks that answer wakes, queued
+    // follow-up saves included.
+    for (;;) {
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      if (!bridgePending.size) return;
+      await Promise.allSettled(Array.from(bridgePending));
+    }
+  }
 
   class El {
     constructor(id) {
@@ -215,7 +363,7 @@ async function scenario(name) {
     const id = (sel.match(/#([\w-]+)/) || [])[1];
     return id ? (byId[id] || null) : null;
   };
-  form.submit = () => out.submits.push({ action: String(form.action), mode: mode.value, instruction: source.value, fields: formFields() });
+  form.submit = () => out.submits.push({ n: ++carrierSeq, action: String(form.action), mode: mode.value, instruction: source.value, fields: formFields() });
   form.requestSubmit = () => { const ev = dispatch(form, 'submit', {}); if (!ev.defaultPrevented) form.submit(); };
 
   const document = { activeElement: null, body: new El('body'), listeners: {},
@@ -306,24 +454,14 @@ async function scenario(name) {
   const heldFetches = [];
   function releaseFetches(override) { holdFetches = false; while (heldFetches.length) heldFetches.shift()(override); }
   function releaseOne(override) { if (heldFetches.length) heldFetches.shift()(override); }
-  // Harness correction, noted plainly, second time: a genuine
-  // save used to answer the editor page in shape, because that
-  // was what the route sent then. The route now answers a
-  // structured acknowledgement, so a genuine save here answers
-  // that real ack - saved 1, the id the posted instruction
-  // names (the stub page's own where it names none), and this
-  // page's play_url - or no honest client that requires the ack
-  // could ever pass the old cells. A capture cell may still hand
-  // in the real app's own answer instead (spec.fetch_answer),
-  // replayed byte for byte. The editor-shaped 200 stands only
-  // where a cell stages it as the stale answer it now is. A
-  // well-formed ack naming the wrong id is deliberately not
-  // staged: the page cannot know better than the server here.
+  // Success is never synthesised here (Maya, second tester, NOT
+  // PASS on the fake ack this replaces): an 'ok' fetch is bridged
+  // to the real app and answered with its own bytes. The synthetic
+  // answers below are fault injection only, by design - 500,
+  // rejection, 204, a redirected login, a stale editor 200,
+  // saved "0", a bare flag, a numeric play_url - each testing that
+  // the page refuses a bad answer, none of them a success path.
   const escAttr = v => String(v).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
-  function editorAnswer(instruction) {
-    const named = String(instruction || '').match(/^BOOKMARK:\s*(\S+)\s*$/m);
-    return JSON.stringify({ saved: 1, id: named ? named[1] : 'pin612', play_url: PLAY_URL });
-  }
   function staleEditorHtml() {
     return '<!DOCTYPE html>\n<html><head><title>Pin612</title></head><body>'
       + '<button type="button" class="chrome-button" id="play-button" data-play-url="' + escAttr(PLAY_URL)
@@ -349,7 +487,7 @@ async function scenario(name) {
   const fetchStub = (url, opts) => {
     const wire = wireEncode(opts && opts.body, opts && opts.headers);
     const bytes = Buffer.byteLength(wire.body, 'utf8');
-    const record = { url: String(url), method: (opts && opts.method) || 'GET', body: capped(wire.body), bytes,
+    const record = { n: ++carrierSeq, url: String(url), method: (opts && opts.method) || 'GET', body: capped(wire.body), bytes,
       keepalive: !!(opts && opts.keepalive), accepted: 1, outcome: 'held',
       contentType: wire.contentType, mode: mode.value, instruction: capped(source.value), fields: cappedFields() };
     out.fetches.push(record);
@@ -378,7 +516,20 @@ async function scenario(name) {
       // saved nothing in these stagings - a proxy, an expired
       // session, a route that never stored - so none is recorded
       // as a save the server accepted.
-      let status = 200, body = editorAnswer(record.instruction), contentType = 'application/json; charset=utf-8';
+      if (outcome === 'ok') {
+        bridgeRequest(record.method, url, wire.body, wire.contentType).then(a => {
+          record.answerStatus = a.status;
+          record.answerBody = capped(a.body);
+          record.accepted = a.status >= 200 && a.status < 300 ? 1 : 0;
+          resolve({ ok: a.status >= 200 && a.status < 300, status: a.status,
+            url: a.url || String(url), redirected: !!a.redirected,
+            headers: { get: k => String(k).toLowerCase() === 'content-type' ? a.contentType : null },
+            text: () => Promise.resolve(a.body),
+            json: () => Promise.resolve().then(() => JSON.parse(a.body)) });
+        }, e => { record.accepted = 0; record.outcome = 'bridge-error'; reject(e); });
+        return;
+      }
+      let status = 200, body = '', contentType = 'application/json; charset=utf-8';
       let answerUrl = String(url), redirected = false;
       if (outcome === '500') { status = 500; body = 'save failed'; contentType = 'text/plain; charset=utf-8'; record.accepted = 0; }
       else if (outcome === 'empty204') { status = 204; body = ''; contentType = null; record.accepted = 0; }
@@ -393,11 +544,6 @@ async function scenario(name) {
       else if (outcome === 'ack_saved_zero') { body = '{"saved":"0"}'; record.accepted = 0; }
       else if (outcome === 'ack_missing') { body = '{"saved":1}'; record.accepted = 0; }
       else if (outcome === 'ack_numeric') { body = JSON.stringify({ saved: 1, id: 'pin612', play_url: 12345 }); record.accepted = 0; }
-      else if (spec.fetch_answer) {
-        status = spec.fetch_answer.status; body = spec.fetch_answer.body || '';
-        contentType = spec.fetch_answer.contentType || null;
-        if (status < 200 || status >= 300) record.accepted = 0;
-      }
       const ok = status >= 200 && status < 300;
       resolve({ ok, status, url: answerUrl, redirected,
         headers: { get: k => String(k).toLowerCase() === 'content-type' ? contentType : null },
@@ -420,9 +566,14 @@ async function scenario(name) {
     const bytes = Buffer.byteLength(wire.body, 'utf8');
     const accepted = keepaliveInFlight + bytes <= 65536 ? 1 : 0;
     if (accepted) keepaliveInFlight += bytes;
-    out.beacons.push({ url: String(url), method: 'POST', body: capped(wire.body), bytes, accepted,
+    const record = { n: ++carrierSeq, url: String(url), method: 'POST', body: capped(wire.body), bytes, accepted,
       contentType: wire.contentType,
-      mode: mode.value, instruction: capped(source.value), fields: cappedFields() });
+      mode: mode.value, instruction: capped(source.value), fields: cappedFields() };
+    out.beacons.push(record);
+    // A queued beacon reaches the real app too, exact bytes, so
+    // the disk after a close is the server's doing, not a claim.
+    if (accepted) bridgeRequest('POST', url, wire.body, wire.contentType)
+      .then(a => { record.answerStatus = a.status; record.answerBody = capped(a.body); }, () => {});
     return !!accepted;
   } };
   const window = { setTimeout: setTimeoutStub, clearTimeout: clearTimeoutStub, listeners: {}, addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
@@ -912,6 +1063,59 @@ async function scenario(name) {
     fireBeforeUnload();
     closePage(false); await settle();
   }
+  else if (name === 'revert_during_flight_loaded' || name === 'revert_during_flight_saved') {
+    // An edit posted and unanswered, then reverted byte for byte
+    // to what loaded (or to what the server already confirmed),
+    // then the page closes. The standing text equals loaded or
+    // saved, so the close answers for nothing - and the flight
+    // landing after it resurrects the reverted edit on disk.
+    if (name === 'revert_during_flight_saved') { type(); await blurAndWait(3000); }
+    holdFetches = true;
+    if (name === 'revert_during_flight_saved') typeText(SECOND); else type();
+    await blurAndWait(3000);
+    typeText(name === 'revert_during_flight_saved' ? 'TITLE: Pin612 ' + MARKER : INITIAL);
+    fireBeforeUnload();
+    closePage(false); await settle();
+  }
+  else if (name === 'bfcache_forgets_quota') {
+    // About 40KiB keepalive posted and held, the page frozen and
+    // restored over that flight, a different 40KiB typed, then
+    // close. The held carrier still holds its share of the one
+    // budget; a restore that forgets the flight forgets the share.
+    holdFetches = true;
+    typeText('TITLE: Pin612 first-612 ' + 'x'.repeat(40000));
+    await blurAndWait(3000);
+    closePage(true); await settle();
+    document.visibilityState = 'visible'; document.hidden = false;
+    dispatch(window, 'pageshow', { persisted: true });
+    await advance(500);
+    typeText('TITLE: Pin612 newer-612 ' + 'y'.repeat(40000));
+    fireBeforeUnload();
+    closePage(false); await settle();
+  }
+  else if (name === 'enter_unedited' || name === 'enter_reverted') {
+    // Implicit Enter over a page nobody edited, and over typing
+    // reverted byte for byte: the blur posts nothing, the submit
+    // handler must not post the edit form either.
+    document.activeElement = editor;
+    dispatch(form, 'focusin', { target: editor }); dispatch(editor, 'focus', {});
+    if (name === 'enter_reverted') { typeText(SECOND); typeText(INITIAL); }
+    implicitSubmit();
+    await settle(); await advance(1000);
+  }
+  else if (name === 'warned_close_cancelled') {
+    // A held 40KiB autosave, a newer 40KiB edit, a close the
+    // warning stops - the user stays. The flight then settles for
+    // real, and with no further input the newer edit must leave:
+    // a warning that queues nothing strands it for good.
+    holdFetches = true;
+    typeText('TITLE: Pin612 first-612 ' + 'x'.repeat(40000));
+    await blurAndWait(3000);
+    typeText('TITLE: Pin612 newer-612 ' + 'y'.repeat(40000));
+    fireBeforeUnload();
+    releaseFetches(); await settle(); await advance(3000);
+    releaseFetches(); await settle();
+  }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
     type(); document.activeElement = play;
     dispatch(form, 'focusout', { relatedTarget: play, target: editor });
@@ -931,49 +1135,73 @@ async function scenario(name) {
 }
 (async () => {
   const facts = {};
-  for (const name of (spec.scenarios || ['type_then_play','no_edit','blur_first','save_failure','double_play','keyboard_enter','keyboard_space','blur_save_in_flight','held_second_press','abandoned_press','overwritten_release_timer','keyboard_after_abandoned_press','bfcache_restore','pageshow_not_persisted','press_before_cancel_timer','autosave_in_flight_then_play','save_after_autosave_then_play','save_after_autosave_then_close','blur_timer_during_fetch','close_during_fetch_reblurred','play_waiting_type_then_close','bfcache_dirty_restore','fetch_500_then_play','fetch_reject_then_close','fetch_fails_while_play_waits','fetch_fails_then_play_again','large_blur','implicit_enter_then_close','large_in_flight_close','enter_during_fetch','enter_while_play_waits','save_waiting_then_play','bfcache_old_fetch_settles','bfcache_old_settle_new_flight','edit_after_play_submit_then_close','invalid_empty204_then_close','invalid_login200_then_close','play_waits_fetch_fails_newer_edit','enter_during_navigation','queued_edit_flight_fails','pagehide_without_beacon','ack_stale_html_then_close','ack_saved_zero_then_close','ack_missing_fields_then_play','ack_numeric_play_url_then_play','no_edit_blur','type_revert_blur','cumulative_keepalive_close']))
+  for (const name of (spec.scenarios || ['type_then_play','no_edit','blur_first','save_failure','double_play','keyboard_enter','keyboard_space','blur_save_in_flight','held_second_press','abandoned_press','overwritten_release_timer','keyboard_after_abandoned_press','bfcache_restore','pageshow_not_persisted','press_before_cancel_timer','autosave_in_flight_then_play','save_after_autosave_then_play','save_after_autosave_then_close','blur_timer_during_fetch','close_during_fetch_reblurred','play_waiting_type_then_close','bfcache_dirty_restore','fetch_500_then_play','fetch_reject_then_close','fetch_fails_while_play_waits','fetch_fails_then_play_again','large_blur','implicit_enter_then_close','large_in_flight_close','enter_during_fetch','enter_while_play_waits','save_waiting_then_play','bfcache_old_fetch_settles','bfcache_old_settle_new_flight','edit_after_play_submit_then_close','invalid_empty204_then_close','invalid_login200_then_close','play_waits_fetch_fails_newer_edit','enter_during_navigation','queued_edit_flight_fails','pagehide_without_beacon','ack_stale_html_then_close','ack_saved_zero_then_close','ack_missing_fields_then_play','ack_numeric_play_url_then_play','no_edit_blur','type_revert_blur','cumulative_keepalive_close','revert_during_flight_loaded','revert_during_flight_saved','bfcache_forgets_quota','enter_unedited','enter_reverted','warned_close_cancelled']))
     facts[name] = await scenario(name);
   process.stdout.write(JSON.stringify(facts));
 })();
 JS
 
 SKIP: {
-    skip 'node is not available on this machine', 76 if !command_in_path('node');
-    skip 'the editor script was not served', 76 if !defined $script;
+    skip 'node is not available on this machine', 82 if !command_in_path('node');
+    skip 'the editor script was not served', 82 if !defined $script;
+
+    # The main batch stands on a real saved page served by the
+    # real app, its own form action, data-play-url, inputs and
+    # script bytes - the invented pin612-render-destination this
+    # replaces is gone, so every autosave below is answered by
+    # the bridge with the server's own ack and lands on this disk.
+    # The scenarios share that one page in sequence, as visits to
+    # it would; each types its own text whole before it acts.
+    my $main_sep = ':' . ( '-' x 80 ) . ':';
+    $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+        "TITLE: Pin612\n$main_sep\nBOOKMARK: pin612\n$main_sep\nHTML: <p>old-612</p>\n" ) );
+    my $main_edit = $app->handle(
+        path => '/app/pin612/edit', remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' } );
+    my $main_html = _drain( $main_edit->[2] );
+    my ($main_script) = grep { /ddPlayButton/ } ( $main_html =~ /<script>(.*?)<\/script>/gs );
+    $main_script //= $script;
+    my ( $main_form_attrs, $main_form_html ) =
+      $main_html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+    my ($main_form_action) = ( $main_form_attrs // '' ) =~ /\baction="([^"]*)"/;
+    my ($main_play_attrs)  = $main_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
+    my ($main_play_url)    = ( $main_play_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+    $main_play_url    //= '';
+    $main_form_action //= '';
+    my @main_inputs;
+    while ( ( $main_form_html // '' ) =~ /<input([^>]*)>/g ) {
+        my $attrs = $1;
+        my %input = map { $_ => ( ( $attrs =~ /\b$_="([^"]*)"/ )[0] // '' ) } qw(id name value type);
+        push @main_inputs, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+    }
 
     # Block loading needs a full DOM and is not under test; the
     # wiring under test stands before it. Remove only those two
     # load lines, keep every handler the page ships.
-    my $wiring = $script;
+    my $wiring = $main_script;
     $wiring =~ s/^ddSource\.value = .*;$//m;
     $wiring =~ s/^ddLoadBlocks\(ddSource\.value\);$//m;
 
-    my $dir = tempdir( CLEANUP => 1 );
-    my $write = sub {
-        my ( $name, $content ) = @_;
-        my $path = File::Spec->catfile( $dir, $name );
-        open my $fh, '>', $path or die "write $path: $!";
-        print {$fh} $content;
-        close $fh or die "close $path: $!";
-        return $path;
-    };
-    my $script_path = $write->( 'editor.js', $wiring );
-    my $driver_path = $write->( 'driver.js', $driver );
-    my $spec_path   = $write->( 'spec.json', JSON::PP->new->encode( { has_play_url => $has_play_url } ) );
-    my ( $out, $err, $exit ) = capture { system( 'node', $driver_path, $script_path, $spec_path ) };
+    my ( $out, $err, $exit ) = _run_driver( $driver, $wiring, {
+        has_play_url => $main_play_url ne '' ? 1 : 0,
+        play_url     => $main_play_url,
+        form_action  => $main_form_action,
+        inputs       => \@main_inputs,
+    } );
     my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
     ok( $facts, 'driver: the real served editor script ran in the vm' )
       or diag "node exit $exit: $err";
 
     SKIP: {
-        skip 'the driver produced no facts', 75 if !$facts;
+        skip 'the driver produced no facts', 81 if !$facts;
 
         my $saves = sub { my ($f) = @_; return [ @{ $f->{submits} }, @{ $f->{fetches} }, @{ $f->{beacons} } ] };
         my $render_opened = sub {
             my ($f) = @_;
             return 1 if grep { ( $_->{mode} // '' ) eq 'render' } @{ $f->{submits} };
-            return 1 if grep { /pin612-render-destination/ || m{\A/app/pin612(?:\?|\z)} } @{ $f->{navigations} };
-            return 1 if grep { ( $_->{action} // '' ) =~ /pin612-render-destination/ } @{ $f->{submits} };
+            return 1 if $main_play_url ne ''
+              && grep { /\A\Q$main_play_url\E(?:\?|\z)/ } @{ $f->{navigations} };
+            return 1 if $main_play_url ne ''
+              && grep { ( $_->{action} // '' ) =~ /\A\Q$main_play_url\E(?:\?|\z)/ } @{ $f->{submits} };
             return 0;
         };
         my $typed_saved = sub {
@@ -990,9 +1218,9 @@ SKIP: {
           or diag( JSON::PP->new->encode($t) );
         ok( !( grep { ( $_->{mode} // '' ) eq 'edit' } @{ $t->{submits} } ) || $render_opened->($t) && @{ $saves->($t) } == 1 && @{ $t->{navigations} },
             'AC1: no edit-mode submit navigates instead of the render' );
-        ok( !$has_play_url
-              || ( grep { /pin612-render-destination/ } @{ $t->{navigations} } )
-              || ( grep { ( $_->{action} // $_->{url} // '' ) =~ /pin612-render-destination/ } @{ $saves->($t) } ),
+        ok( $main_play_url eq ''
+              || ( grep { /\A\Q$main_play_url\E(?:\?|\z)/ } @{ $t->{navigations} } )
+              || ( grep { ( $_->{action} // $_->{url} // '' ) =~ /\A\Q$main_play_url\E(?:\?|\z)/ } @{ $saves->($t) } ),
             'R3: data-play-url, while carried, is the destination Play actually uses; removed, the render submit stands' );
 
         my $n = $facts->{no_edit};
@@ -1357,6 +1585,62 @@ SKIP: {
           or diag( JSON::PP->new->encode( { fetches => [ map { +{ bytes => $_->{bytes}, keepalive => $_->{keepalive}, accepted => $_->{accepted}, outcome => $_->{outcome} } } @{ $cumulative->{fetches} } ],
                 beacons => [ map { +{ bytes => $_->{bytes}, accepted => $_->{accepted} } } @{ $cumulative->{beacons} } ], beforeunload => $cumulative->{beforeunload} } ) );
 
+
+        # Play-scope hostile pins from the real-ack round. A revert
+        # during a flight is answered for by nobody, so the flight
+        # resurrects it; a bfcache restore forgets the held
+        # carrier's quota share; implicit Enter posts a page nobody
+        # edited; and a warned close the user cancels queues
+        # nothing, so the newer edit strands when the flight settles.
+        # Outcome only, and every answer these cells get is the real
+        # app's through the bridge.
+        my $carrier_after = sub {
+            my ( $f, $posted_marker, $standing ) = @_;
+            my @all = ( @{ $f->{fetches} }, @{ $f->{beacons} } );
+            my ($posted) = grep { ( $_->{instruction} // '' ) =~ /\Q$posted_marker\E/ } @all;
+            return 0 if !$posted;
+            return grep {
+                $_->{accepted} && ( $_->{n} // 0 ) > ( $posted->{n} // 0 )
+                  && ( $_->{instruction} // '' ) =~ /\Q$standing\E/
+                  && ( $_->{instruction} // '' ) !~ /\Q$posted_marker\E/
+            } @all;
+        };
+        ok( $warned->( $facts->{revert_during_flight_loaded} )
+              || $carrier_after->( $facts->{revert_during_flight_loaded}, 'typed-marker-612', 'TITLE: Pin612' ),
+            '612 revert: an edit reverted to what loaded while its autosave stands in flight is warned on close, or the standing text leaves on an accepted carrier after the posted one, never resurrected in silence' )
+          or diag( JSON::PP->new->encode( $facts->{revert_during_flight_loaded} ) );
+        ok( $warned->( $facts->{revert_during_flight_saved} )
+              || $carrier_after->( $facts->{revert_during_flight_saved}, 'second-marker-612', 'typed-marker-612' ),
+            '612 revert: the same over a confirmed save, reverted to what the server acked, is warned or carried after the flight, never overwritten by it' )
+          or diag( JSON::PP->new->encode( $facts->{revert_during_flight_saved} ) );
+
+        my $quota_bf = $facts->{bfcache_forgets_quota};
+        ok( $warned->($quota_bf)
+              || $carrying->(
+                {   submits => $quota_bf->{submits},
+                    fetches => [ grep { $_->{keepalive} } @{ $quota_bf->{fetches} } ],
+                    beacons => [ grep { $_->{accepted} } @{ $quota_bf->{beacons} } ],
+                },
+                'newer-612' ) == 1,
+            '612 quota: a bfcache restore over a held 40KiB keepalive flight still counts its share, so a newer 40KiB edit on close is warned or leaves on an accepted carrier, never refused in silence' )
+          or diag( JSON::PP->new->encode( { fetches => [ map { +{ bytes => $_->{bytes}, keepalive => $_->{keepalive}, accepted => $_->{accepted}, outcome => $_->{outcome} } } @{ $quota_bf->{fetches} } ],
+                beacons => [ map { +{ bytes => $_->{bytes}, accepted => $_->{accepted} } } @{ $quota_bf->{beacons} } ], beforeunload => $quota_bf->{beforeunload} } ) );
+
+        for my $case ( [ enter_unedited => 'a page nobody edited' ],
+            [ enter_reverted => 'typing reverted byte for byte to what loaded' ] )
+        {
+            my $entered = $facts->{ $case->[0] };
+            is( @{ $entered->{submits} } + @{ $entered->{fetches} }
+                  + @{ $entered->{beacons} } + @{ $entered->{alerts} }, 0,
+                "612 enter: implicit Enter over $case->[1] posts no edit form, fetch or beacon and alerts nothing" )
+              or diag( JSON::PP->new->encode($entered) );
+        }
+
+        is( scalar $carrying->( $facts->{warned_close_cancelled}, 'newer-612' ), 1,
+            '612 warned: a close the warning stops queues the newer edit, so when the held flight settles for real it leaves exactly once with no further input' )
+          or diag( JSON::PP->new->encode( { fetches => [ map { +{ bytes => $_->{bytes}, accepted => $_->{accepted}, outcome => $_->{outcome}, answerStatus => $_->{answerStatus} } } @{ $facts->{warned_close_cancelled}{fetches} } ],
+                beforeunload => $facts->{warned_close_cancelled}{beforeunload} } ) );
+
         ok( !( grep { @{ $facts->{$_}{errors} } } keys %$facts ),
             'no scenario throws in the page script' )
           or diag( JSON::PP->new->encode( { map { $_ => $facts->{$_}{errors} } keys %$facts } ) );
@@ -1468,10 +1752,7 @@ SKIP: {
                 inputs       => \@inputs,
                 instruction  => $instruction_for->( $id, $marker ),
             };
-            my ( $out, $err, $exit ) = capture {
-                system( 'node', $write->( 'driver.js', $driver ), $write->( 'editor.js', $page_script ),
-                    $write->( 'spec.json', JSON::PP->new->encode($spec) ) );
-            };
+            my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, $spec );
             my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
             my $played = $facts ? $facts->{capture_play} : {};
             my @submissions = ( @{ $played->{submits} || [] }, @{ $played->{fetches} || [] } );
@@ -1875,10 +2156,7 @@ CHILD
                 inputs       => \@inputs,
                 instruction  => $instruction_for->( $id, $marker ),
             };
-            my ( $out, $err, $exit ) = capture {
-                system( 'node', $write->( 'driver.js', $driver ), $write->( 'editor.js', $page_script ),
-                    $write->( 'spec.json', JSON::PP->new->encode($spec) ) );
-            };
+            my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, $spec );
             my $facts  = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
             my $closed = $facts ? $facts->{$scenario} : {};
 
@@ -1898,7 +2176,7 @@ CHILD
                         }
                     } @{ $closed->{submits} || [] } ),
                 ( map { +{ destination => $_->{url}, method => $_->{method} || 'POST',
-                            contentType => $_->{contentType} // '', body => $_->{body} // '' } }
+                            contentType => $_->{contentType} // '', body => $_->{body} // '', bridged => $_->{answerStatus} } }
                       @{ $closed->{fetches} || [] }, @{ $closed->{beacons} || [] } ),
             );
             is( scalar @posts, 1, "612 close: $label sends exactly one save of the typed edit" )
@@ -1906,6 +2184,10 @@ CHILD
 
             my @answers;
             for my $post (@posts) {
+                # A fetch or beacon already reached the real app
+                # through the bridge in its exact wire bytes; only
+                # a form-submit navigation is replayed here.
+                if ( defined $post->{bridged} ) { push @answers, $post->{bridged}; next }
                 my $destination = $post->{destination} // '';
                 $destination =~ s{\Ahttps?://[^/]+}{};
                 my ( $path, $query ) = split /\?/, $destination, 2;
@@ -1923,7 +2205,7 @@ CHILD
                 push @answers, $response ? $response->[0] : "died: $response_err";
             }
             like( eval { $store->read_saved_entry($id) } // '', qr/\Q$marker\E/,
-                "612 close: $label leaves the typed edit saved on disk, replayed in the exact wire encoding the page sent" )
+                "612 close: $label leaves the typed edit saved on disk, delivered in the exact wire encoding the page sent" )
               or diag 'posted '
               . join( ', ', map { "$_->{method} $_->{destination} as $_->{contentType}" } @posts )
               . '; answered ' . join( ', ', @answers );
@@ -2149,10 +2431,7 @@ CHILD
             instruction  => $instruction,
             %{ $extra || {} },
         };
-        my ( $out, $err, $exit ) = capture {
-            system( 'node', $write->( 'driver.js', $driver ), $write->( 'editor.js', $page_script ),
-                $write->( 'spec.json', JSON::PP->new->encode($spec) ) );
-        };
+        my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, $spec );
         my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
         return ( $facts ? $facts->{$scenario} : {}, "node exit $exit: $err" );
     };
@@ -2204,7 +2483,7 @@ CHILD
     };
 
     SKIP: {
-        skip 'node is not available on this machine', 17 if !command_in_path('node');
+        skip 'node is not available on this machine', 22 if !command_in_path('node');
 
         for my $case ( [ 'team/source', 'main-source-612' ], [ 'team/edit', 'main-edit-612' ] ) {
             my ( $id, $marker ) = @$case;
@@ -2215,7 +2494,7 @@ CHILD
               or diag $edit_err;
             my ( $played, $node_err ) = $capture->(
                 $edit ? $edit->[2] : '', 'capture_autosave_then_play', $instruction_for->( $id, $marker ) );
-            $follow->( $post_of->($_) ) for @{ $played->{fetches} || [] }, @{ $played->{beacons} || [] };
+            # Fetches and beacons were bridged to the real app live; only the navigation is followed here.
             my $destination = $destination_of->($played);
             my ( $response, $response_err ) =
               $destination ? $follow->($destination) : ( undef, 'Play went nowhere' );
@@ -2242,17 +2521,11 @@ CHILD
         my $edit_html   = $edit ? $edit->[2] : '';
         my $instruction = $instruction_for->( 'skill612/page612', 'skill-new-612' );
 
+        # The skill autosave is bridged live, so the 409 the page
+        # answers for is the real app's own, never a staged one.
         my ( $first, $first_err ) = $capture->( $edit_html, 'capture_autosave', $instruction );
-        my $real_answer;
-        for my $post ( map { $post_of->($_) } @{ $first->{fetches} || [] } ) {
-            my ($response) = $follow->($post);
-            $real_answer = { status => $response->[0], contentType => $response->[1], body => $response->[2] }
-              if $response;
-        }
-        my ( $played, $node_err ) = $capture->(
-            $edit_html, 'capture_autosave_then_play', $instruction,
-            $real_answer ? { fetch_answer => $real_answer } : {} );
-        $follow->( $post_of->($_) ) for @{ $played->{fetches} || [] }, @{ $played->{beacons} || [] };
+        my ( $played, $node_err ) = $capture->( $edit_html, 'capture_autosave_then_play', $instruction );
+        # Fetches and beacons were bridged to the real app live; only the navigation is followed here.
         my $destination = $destination_of->($played);
         my ( $response, $response_err ) =
           $destination ? $follow->($destination) : ( undef, 'Play went nowhere' );
@@ -2298,13 +2571,6 @@ CHILD
               || @{ $f->{fetches} || [] } > 1
               || @{ $f->{submits} || [] };
         };
-        my $answer_of = sub {
-            my ($post) = @_;
-            my ($response) = $follow->($post);
-            return $response
-              ? { status => $response->[0], contentType => $response->[1], body => $response->[2] }
-              : undef;
-        };
 
         {
             $store->save_page(
@@ -2312,18 +2578,15 @@ CHILD
             my ($ack_edit) = $request->( path => '/app/ack612/edit' );
             my $ack_html = $ack_edit ? $ack_edit->[2] : '';
             my $ack_instruction = $instruction_for->( 'ack612', 'ack-new-612' );
-            my ($first) = $capture->( $ack_html, 'capture_autosave', $ack_instruction );
-            my ($post) = map { $post_of->($_) } @{ $first->{fetches} || [] };
-            if ($post) {
-                # The captured autosave with its instruction lost on
-                # the way, every other field the page sent standing.
-                $post->{body} =~ s/(?:\A|&)instruction=[^&]*//;
-                $post->{body} =~ s/\A&//;
-            }
-            my $real = $post ? $answer_of->($post) : undef;
+            # Fault injection at the bridge, the one mutation it
+            # allows: the instruction field is lost on the way, every
+            # other field the page sent standing, and the real app
+            # answers that damaged request itself.
             my ( $closed, $closed_err ) = $capture->(
                 $ack_html, 'capture_autosave_then_close', $ack_instruction,
-                $real ? { fetch_answer => $real } : {} );
+                { bridge_drop_instruction => 1 } );
+            my ($post) = @{ $closed->{fetches} || [] };
+            my $real = $post && $post->{answerStatus} ? { status => $post->{answerStatus} } : undef;
             ok( $post && $not_marked_saved->($closed),
                 '612 answer: an autosave answered without its instruction ever arriving is never marked saved, the failure is shown or the edit still leaves on close' )
               or diag "$closed_err; answered "
@@ -2336,12 +2599,9 @@ CHILD
             my ($root_edit) = $request->( path => '/' );
             my $root_html = $root_edit ? $root_edit->[2] : '';
             my $transient = "TITLE: Pin612\n$sep\nHTML: <p>transient-612</p>\n";
-            my ($first) = $capture->( $root_html, 'capture_autosave', $transient );
-            my ($post) = map { $post_of->($_) } @{ $first->{fetches} || [] };
-            my $real = $post ? $answer_of->($post) : undef;
-            my ( $closed, $closed_err ) = $capture->(
-                $root_html, 'capture_autosave_then_close', $transient,
-                $real ? { fetch_answer => $real } : {} );
+            my ( $closed, $closed_err ) = $capture->( $root_html, 'capture_autosave_then_close', $transient );
+            my ($post) = @{ $closed->{fetches} || [] };
+            my $real = $post && $post->{answerStatus} ? { status => $post->{answerStatus} } : undef;
             my $persisted = grep {
                 ( eval { $store->read_saved_entry($_) } // '' ) =~ /transient-612/
             } $store->list_saved_pages;
@@ -2363,7 +2623,7 @@ CHILD
             my $coded = $instruction_for->( 'code612', 'code-new-612' )
               . "$sep\nCODE1: open my \$fh, '>', '$spelled'; print \$fh 'ran'; close \$fh;\n";
             my ($blurred) = $capture->( $code_edit ? $code_edit->[2] : '', 'capture_autosave', $coded );
-            $follow->( $post_of->($_) ) for @{ $blurred->{fetches} || [] }, @{ $blurred->{beacons} || [] };
+            # Fetches and beacons were bridged to the real app live; only the navigation is followed here.
             like( eval { $store->read_saved_entry('code612') } // '', qr/code-new-612/,
                 '612 code: the blur autosave of a page carrying CODE saves the typed content whole' );
             ok( !-e $side,
@@ -2399,6 +2659,8 @@ CHILD
                 ok( 1, '612 marker: Play adds no query marker, so an internal bookmark can forward none' );
                 ok( 1, '612 marker: and an external redirect can leak none' );
                 ok( 1, '612 marker: and no encoded spelling of one exists to leak' );
+                ok( 1, '612 marker: and no semicolon spelling of one exists to leak or swallow a parameter' );
+                ok( 1, '612 marker: in either order' );
             }
             else {
                 my $query = "$marker_query&keep612=1";
@@ -2441,7 +2703,51 @@ CHILD
                       && !( grep { my $key = $_; grep { $_ eq $key } @decoded } @keys ),
                     '612 marker: an external redirect leaks no render marker in an encoded spelling either, ordinary parameters intact' )
                   or diag "encoded $encoded location $leaked_location $leaked_err";
+                # Semicolon separators, both orders: the strip read
+                # ampersands only, so marker-first swallowed the
+                # ordinary pair whole and ordinary-first forwarded
+                # the marker to the external destination.
+                for my $case ( [ "$marker_query;keep612=1", 'marker first' ],
+                    [ "keep612=1;$marker_query", 'ordinary first' ] )
+                {
+                    my ( $semi, $semi_err ) = $request->( path => '/app/out612', query => $case->[0] );
+                    my $semi_location = $semi ? ( $semi->[3]{Location} // '' ) : '';
+                    ok( $semi && $semi->[0] == 302
+                          && $semi_location =~ /[?&;]keep612=1(?:[&;]|\z)/
+                          && !( grep { $semi_location =~ /[?&;]\Q$_\E(?:=|[&;]|\z)/ } @keys ),
+                        "612 marker: a semicolon-separated external redirect, $case->[1], drops the render marker and keeps the ordinary parameter standing" )
+                      or diag "query $case->[0] location $semi_location $semi_err";
+                }
             }
+        }
+
+
+        {
+            # Rename through BOOKMARK, end to end on the real ack:
+            # blur autosave of the renamed instruction, then Play.
+            # The destination Play uses can only be the one the
+            # server's own ack named, and following it must render
+            # the typed marker from the new bookmark on disk.
+            $store->save_page(
+                Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( 'renameold612', 'old-612' ) ) );
+            my ( $rename_edit, $rename_err ) = $request->( path => '/app/renameold612/edit' );
+            is( $rename_edit && $rename_edit->[0], 200, 'setup: the page to rename serves its editor whole' )
+              or diag $rename_err;
+            my ( $renamed, $renamed_err ) = $capture->(
+                $rename_edit ? $rename_edit->[2] : '', 'capture_autosave_then_play',
+                $instruction_for->( 'renamenew612', 'renamed-real-612' ) );
+            my $rename_destination = $destination_of->($renamed);
+            my ( $rename_response, $rename_response_err ) =
+              $rename_destination ? $follow->($rename_destination) : ( undef, 'Play went nowhere' );
+            ok( $rendered->( $rename_response, 'renamed-real-612' )
+                  && ( $rename_destination->{destination} // '' ) =~ m{/app/renamenew612(?:\?|\z)},
+                '612 rename: blur autosave of a BOOKMARK rename then Play lands the new destination the real ack named and renders the typed marker' )
+              or diag "$renamed_err; destination "
+              . ( $rename_destination ? $rename_destination->{destination} : 'none' )
+              . ' answered ' . ( $rename_response ? $rename_response->[0] : "died: $rename_response_err" )
+              . '; ack ' . join( ',', map { $_->{answerBody} // '' } @{ $renamed->{fetches} || [] } );
+            like( eval { $store->read_saved_entry('renamenew612') } // '', qr/renamed-real-612/,
+                '612 rename: the new bookmark stands on disk with the typed content' );
         }
 
         {
@@ -2953,6 +3259,41 @@ CHILD
     }
 }
 
+# Falsy id 0, Play scope: BOOKMARK cleared, and renamed to 0.
+# Perl falsiness read 0 as no id at all, so the rename was acked
+# under the old name in silence. Either honest outcome passes for
+# the rename - it lands and the ack names 0, or it is refused in
+# words - and a cleared BOOKMARK never answers a 500 or a path.
+{
+    my $sep = ':' . ( '-' x 80 ) . ':';
+    $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+        "TITLE: Pin612\n$sep\nBOOKMARK: falsy612\n$sep\nHTML: <p>old-612</p>\n" ) );
+    my $autosave = sub {
+        my ($instruction) = @_;
+        my $r = eval {
+            $app->handle(
+                path        => '/app/falsy612/edit',
+                method      => 'POST',
+                body        => 'mode=edit&dd_autosave=1&instruction=' . uri_escape($instruction),
+                remote_addr => '127.0.0.1',
+                headers     => { host => '127.0.0.1' },
+            );
+        };
+        return $r ? [ $r->[0], _drain( $r->[2] ) // '' ] : [ 500, "died: $@" ];
+    };
+    my $cleared = $autosave->("TITLE: Pin612\n$sep\nBOOKMARK:\n$sep\nHTML: <p>cleared-612</p>\n");
+    ok( $cleared->[0] < 500 && $cleared->[1] !~ /\Q$home\E/ && $cleared->[1] !~ /\.pm line \d+/,
+        '612 falsy: an autosave with BOOKMARK cleared answers no 500 and leaks no absolute path or module line' )
+      or diag "answered $cleared->[0]: $cleared->[1]";
+    my $zero = $autosave->("TITLE: Pin612\n$sep\nBOOKMARK: 0\n$sep\nHTML: <p>zero-612</p>\n");
+    my $ack  = eval { JSON::PP->new->decode( $zero->[1] ) };
+    ok( ( $zero->[0] >= 400 && $zero->[0] < 500 && $zero->[1] =~ /[A-Za-z]{3,}/ && $zero->[1] !~ /\Q$home\E/ )
+          || ( $zero->[0] >= 200 && $zero->[0] < 300 && $ack && ( $ack->{id} // '' ) eq '0'
+            && ( eval { $store->read_saved_entry('0') } // '' ) =~ /zero-612/ ),
+        '612 falsy: a rename to BOOKMARK 0 lands with the ack naming 0, or is refused in words, never acked under the old name' )
+      or diag "answered $zero->[0]: $zero->[1]";
+}
+
 done_testing();
 
 __END__
@@ -3100,6 +3441,78 @@ staging orphans no sweep ever claims; a hardlinked bookmark,
 whose other name the rename leaves stale; and legacy migration
 unlinking its own source, which wants its own ticket.
 
+=head1 REAL ACK, WHAT IS REAL AND WHAT IS STUBBED
+
+Maya's second-tester NOT PASS stood: the driver synthesised the
+successful acknowledgement (saved 1, an id regexed out of the
+instruction, an invented pin612-render-destination) and invented
+the main page's form action beside it. All of that is removed.
+Real now: the editor script bytes from the served page, the form
+action, data-play-url and inputs off that page, the app, every
+successful acknowledgement, and the disk. Each fetch or beacon
+the script makes is handed in its exact wire bytes over a loopback
+socket to a forked copy of the same fixture - same app object,
+same home - and the app's own status, content type and body come
+back, redirects followed as a browser follows them. A held fetch
+is held before the bridge; released, it is answered for real.
+Form submits are navigations, not bridged live; capture cells
+replay them whole to the same app. Stubbed, plainly: the DOM (one
+editor block carrying the instruction text, block loading lines
+removed, no layout, focus or rendering), the virtual clock, and
+the 64KiB cumulative keepalive quota model. Browser automation
+never ships and no jsdom dependency is added, so a real browser's
+focus, bfcache and beacon timing remain unproven here. Synthetic
+answers survive as fault injection only, never a success path:
+500, network rejection, abort, 204, a redirected login, a stale
+editor 200, saved "0", a bare saved flag, a numeric play_url, and
+the bridge's one mutation, an instruction field lost on the way,
+which the real app then answers itself. The skill 409 is the real
+app's. No stub computes a play_url, composes an instruction or
+decides saved; accepted on a bridged record reports only that the
+server answered 2xx. Converted cells all stayed green, so none
+was proven vacuous by the bridge - but the main batch shares one
+pin612 page in sequence, as visits would, and its stub block
+starts from fixture text, not the disk bytes.
+
+New Play-scope pins this round, red today except where said:
+revert during an in-flight autosave resurrected on close, loaded
+and saved halves (84-85); a bfcache restore forgetting the held
+keepalive quota share (86); implicit Enter unedited and reverted
+posting the edit form (87-88); a warned close cancelled never
+queueing the newer edit (89); semicolon marker strip in both
+orders (153-154); BOOKMARK 0 acked under the old name (180). A
+cleared BOOKMARK answering no 500 or leak (179) is green today.
+
+=head1 PLAY VERSUS STORAGE INVENTORY, NOTHING DELETED
+
+Test numbers after this rebuild, 180 cells. Play scope: 1-105
+(editor, state machine, ack fault injection, routes, ordinary
+POSTs), 120-128 (closing carriers), 137-158 (main path, skill,
+answer, code, marker, real rename), 172-175 (save refusals, the
+borderline group - server half of the save, kept with Play here),
+179-180 (falsy id). Storage excess: 106-119 (failed write, 240
+character staging and migration, discovery at rename, terminated
+writer, staging spellings), 129-136 (trailing dot root, long root
+basename, occupied staging name), 159-171 (read-only parent,
+staging open failure and orphans, fallback discovery, stripping
+umask modes, unreadable pages; POSIX cells skipped as root),
+176-178 (staging marker bookmark, 0000 and 0200 modes). Separable
+yes: the storage blocks stand their own roots, stores and child
+processes and share only the file's tempdir home, the first
+fixture app and store (failed write), and small instruction
+helpers each block already redefines. No cell is deleted in this
+round: the product PageStore changes stand, and deleting pins
+before the split is ruled would leave them untested.
+
+Follow-up ticket sketch, storage atomicity: move 106-119, 129-136,
+159-171 and 176-178 whole to their own test under a PageStore
+ticket, and pin there what this round names only - a staging
+marker under umask 0777 left unreadable, a BOOKMARK under a flat
+file answering 500 with a path leak, and overlong components -
+beside the existing failed write, staging home, discovery, marker,
+modes, read-only parent and umask cells, with the EXDEV and
+Windows flags above carried over unpinned.
+
 =head1 WHY IT EXISTS
 
 The form focusout timer submitted in edit mode before the Play click
@@ -3116,7 +3529,7 @@ top bar or the Play button changes.
 
     prove -lv t/1191-issue612-play-after-typing.t
 
-It serves the blank editor in a temporary home, extracts the real
+It serves real editors in a temporary home, extracts the real
 editor script and drives it in Node's vm with DOM stubs and a
 virtual clock in browser event order. No browser automation ships.
 It skips where node is not available; a skip is not a pass.
