@@ -131,7 +131,7 @@ READER
     # Same path opened per stream: offsets may overwrite, so
     # the dedup judgement is the spawn succeeding with output,
     # never both lines surviving.
-    ok( length $got, 'stderr to the same file spawns, dedup safe' );
+    like( $got, qr/err line/, 'stderr survives shared-file redirection, one handle' );
 }
 
 done_testing();
