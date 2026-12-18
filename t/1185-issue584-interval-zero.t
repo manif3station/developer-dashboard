@@ -126,6 +126,15 @@ elsif ( $case eq 'configured' ) {
     $args{job}{interval} = 0.00001;
     $args{interval}      = 0.5;
 }
+elsif ( $case eq 'infinite' ) { $args{interval} = '1e999' }
+elsif ( $case eq 'infinite_configured' ) {
+
+    # The configured side of the same spelling: the loop runs an
+    # ordinary interval, so a non-finite configured value would
+    # stand in the state record beside it if it were kept.
+    $args{job}{interval} = '1e999';
+    $args{interval}      = 0.5;
+}
 elsif ( $case eq 'rounding' ) { $args{interval} = 0.3; $args{single_tick} = 0 }
 elsif ( $case eq 'epsilon' )  { $args{interval} = 86400; $args{single_tick} = 0 }
 # 'undef' passes no interval at all.
@@ -425,6 +434,55 @@ for my $case (
         'configured exponent: no loop child left standing' );
 }
 
+# The exponent extension opened one more spelling: 1e999
+# passes the interval regex and numerifies to infinity, which
+# reads positive, so the loop would keep it, advance the next
+# due time to infinity and sleep forever after its first tick,
+# and the state record carrying a bare inf is not even valid
+# JSON, so loop_state can never read it back. A non-finite interval
+# is invalid like any other: it falls back to thirty seconds,
+# and a non-finite configured value never stands in state.
+{
+    my $huge = '1e999' + 0;
+    ok( $huge > 0 && $huge - $huge != 0,
+        'infinite interval: 1e999 numerifies non-finite yet positive (premise)' )
+      or diag("huge=$huge");
+    my $r = _run_case( 'infinite', 'issue584.infinite' );
+    ok( $r->{pid}, 'infinite interval: the loop child stands spawned (premise)' );
+    ok( $r->{exited} && defined $r->{code} && $r->{code} == 0 && $r->{elapsed} < $bound_seconds,
+        "infinite interval: single_tick returns cleanly inside $bound_seconds seconds" )
+      or diag( sprintf 'exited=%s code=%s elapsed=%.2f',
+        $r->{exited}, defined $r->{code} ? $r->{code} : 'undef', $r->{elapsed} );
+    is( $r->{ticks}, 1, 'infinite interval: exactly one tick fired at once' );
+    my $state = $r->{state} || {};
+    is( $state->{interval}, 30,
+        'infinite interval: a non-finite interval falls back to thirty seconds, never Inf in state' )
+      or diag( 'state interval='
+          . ( defined $state->{interval} ? $state->{interval} : 'undef' ) );
+    ok( $r->{pid} && !Developer::Dashboard::GoRoutine::process_running( $r->{pid} ),
+        'infinite interval: no loop child left standing' );
+
+    my $c = _run_case( 'infinite_configured', 'issue584.infinite-configured' );
+    is( $c->{ticks}, 1,
+        'infinite configured: exactly one tick fired at once on the ordinary interval' );
+    my $configured_state = $c->{state} || {};
+    ok( defined $configured_state->{interval} && $configured_state->{interval} == 0.5,
+        'infinite configured: the state record carries the interval that ran' )
+      or diag( 'state interval='
+          . ( defined $configured_state->{interval}
+            ? $configured_state->{interval}
+            : 'undef' ) );
+    ok( defined $configured_state->{interval}
+          && !defined $configured_state->{configured_interval},
+        'infinite configured: a non-finite configured interval never stands in state, and the state stands readable beside it' )
+      or diag( 'configured_interval='
+          . ( defined $configured_state->{configured_interval}
+            ? $configured_state->{configured_interval}
+            : 'undef, state unreadable' ) );
+    ok( $c->{pid} && !Developer::Dashboard::GoRoutine::process_running( $c->{pid} ),
+        'infinite configured: no loop child left standing' );
+}
+
 done_testing;
 
 __END__
@@ -455,7 +513,12 @@ those forty microseconds, never a further interval. A final
 cell carries Amazon Q's finding on the same pull request: a
 numeric configured interval in exponent form stands in the
 state record as configured_interval when the interval that
-ran differs, never dropped for its spelling.
+ran differs, never dropped for its spelling. The exponent
+spelling's other end is pinned too: 1e999 numerifies to
+infinity and reads positive, so a non-finite interval falls
+back to thirty seconds like any invalid value, and a
+non-finite configured interval never stands in the state
+record.
 
 =head1 WHY IT EXISTS
 
