@@ -281,6 +281,29 @@ use warnings;
 # manual parser in a file outside the named manual set, a computed
 # export or tag, and an env sub not named for the environment
 # escape, as the dispatch limits above already say in kind.
+# Priya self-attack, as Ruth (18 Dec 2026), mutation planted first
+# across every face: a glob installed sub (GoRoutine spawn,
+# process_running, wait_process and import stood in no denominator,
+# import undocumented by name and red below until Tim names it), a
+# class method, an async sub, a ne guard, a shared, brace led or
+# line split core section, a parenthesised leading word, a capturing
+# scope alternation, q command and alias literals, a concatenated
+# Help field, a parenthesis free or parser object GetOptions, a short
+# boolean negation, a manual -? and capturing regex, a reversed,
+# strncmp or ternary ps1 boolean, a plain deep, section slice,
+# accessor or plus configuration key, a shell expansion past its
+# operator, a product name a shell sets, SetEnvironmentVariable, a
+# Python membership test, an env arrow write, a container setting
+# (LC_CTYPE, documented; COMP_WORDS, bash supplied and excluded by
+# name), a request_path, uri, plus or ne route, and a q or spliced
+# export are fixed below with probes; an English get or delete, a
+# css fence and a prose parenthetical credit nothing; the module and
+# wiki inventories and every parser floor name decay. Limits this
+# round leaves, named and not claimed closed: a combined manual
+# short group accepted whole, an env sub implicit return, a Usage
+# row for an unlisted tool (the unlisted tool residual above), a
+# configuration key named in prose alone (the common word limit
+# above), and a qualified glob into another package.
 # dist.ini excludes docs/ from the distribution, so a tarball run
 # skips cleanly, as t/1166 does. Absence alone does not say tarball,
 # though: a Git checkout whose docs/wiki was deleted is damage, not
@@ -818,6 +841,18 @@ sub _help_catalogue_text {
             if ( defined $end ) {
                 my $inside = _token_text( substr $commands, $start, $end - $start );
                 push @texts, $inside if defined $inside;
+                # A concatenated field is one rendered text (self-attack:
+                # usage => 'd2 alpha' . ' d2 beta' printed both and only
+                # the first token was taken, false-redding the second).
+                while ( substr( $commands, $end ) =~ /\A\s*\.\s*/ ) {
+                    my $next_start = $end + $+[0];
+                    my $next_end   = _token_end( $commands, $next_start );
+                    last if !defined $next_end;
+                    my $more =
+                      _token_text( substr $commands, $next_start, $next_end - $next_start );
+                    push @texts, $more if defined $more;
+                    $end = $next_end;
+                }
                 $index = $end;
                 next;
             }
@@ -920,14 +955,22 @@ my %_code_rows_cache;
 sub _code_rows_in {
     my ($text) = @_;
     return $_code_rows_cache{$text} if exists $_code_rows_cache{$text};
-    my ( @rows, $fence, $continued );
+    my ( @rows, $fence, $continued, $style_fence );
     for my $line ( split /\n/, $text ) {
-        if ( $line =~ /\A\s*(```|~~~)/ ) {
-            $fence = ( $fence && $fence eq $1 ) ? undef : ( $fence // $1 );
+        if ( $line =~ /\A\s*(```|~~~)\s*([A-Za-z]*)/ ) {
+            if ( $fence && $fence eq $1 ) { ( $fence, $style_fence ) = ( undef, undef ) }
+            elsif ( !$fence ) {
+                $fence = $1;
+                # A style fence is CSS, not a command line (self-attack:
+                # --gate-cssvar at a css fence line start discharged an
+                # option, no CSS word or var( standing on its line).
+                $style_fence = $2 =~ /\A(?:css|scss|sass|less)\z/i ? 1 : undef;
+            }
             $continued = undef;
             next;
         }
         if ($fence) {
+            next if $style_fence;
             my $joined = defined $continued ? "$continued $line" : $line;
             if ( $joined =~ s/\\\s*\z// ) { $continued = $joined; next }
             $continued = undef;
@@ -1055,6 +1098,19 @@ ok( _is_wiki_template('docs/wiki/HTTP-API.md')
       . 'sync-wiki publishes alone, never a nested, archive, '
       . 'coverage or inventory record' );
 
+# The inventories themselves have floors (self-attack, floors
+# decay): a walk that quietly loses modules or published pages
+# shrinks every face below it, and the face floors alone would name
+# the loss only where a unit went with it.
+{
+    my $wiki = grep { _is_wiki_template( _relative($_) ) }
+      _files_under( 'docs/wiki', qr/\.md\z/ );
+    cmp_ok( scalar @modules, '>=', 91, 'inventory: the module walk still finds its modules' );
+    diag 'inventory: the module floor stands below its count, raise it' if @modules > 91;
+    cmp_ok( $wiki, '>=', 18, 'inventory: the published wiki templates still stand' );
+    diag 'inventory: the wiki floor stands below its count, raise it' if $wiki > 18;
+}
+
 # ---- 1. Public subs and module POD shape ---------------------------
 
 # Only the lifecycle name this tree actually declares. The
@@ -1083,7 +1139,10 @@ sub _sub_documented {
     return 1 if $pod =~ /C<[^>\n]*\b$n\b[^>\n]*>/;
     return 1 if $pod =~ m{L</?"?$n\b};
     return 1 if $pod =~ /(?:->|::)$n\b/;
-    return 1 if $pod =~ /\b$n\s*\(/;
+    # No space before the bracket, or an empty pair (self-attack:
+    # "the gatefoo (internal helper)" in prose is a parenthetical,
+    # not a call, and credited before this).
+    return 1 if $pod =~ /\b$n\(/ || $pod =~ /\b$n\s+\(\s*\)/;
     return 1 if $pod =~ /^\s+$n\b/m;
     return 0;
 }
@@ -1154,11 +1213,20 @@ sub _public_subs {
     while (
         $code =~ /(?:\A|^|[;{}])\s*
                   (?:package\s+([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)
-                    |(?:our\s+|[A-Za-z_]\w*:\s*)?sub\s+([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*))/gxm
+                    |(?:our\s+|async\s+|[A-Za-z_]\w*:\s*)?sub\s+([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)
+                    |method\s+([A-Za-z_]\w*)\s*(?=[{(:;])
+                    |\*([A-Za-z_]\w*)\s*=\s*(?:sub\b|\\&))/gxm
       )
     {
         if ( defined $1 ) { $package = $1; next }
-        my ( $owner, $name ) = $2 =~ /\A(?:(.+)::)?([A-Za-z_]\w*)\z/;
+        # A class method, an async sub and a glob installed sub are
+        # public faces too (self-attack: GoRoutine installs spawn,
+        # process_running, wait_process and import by glob alone, and
+        # none stood in the denominator; a lexical my sub stays out,
+        # being private, and a qualified glob into another package
+        # is that package's face, not this module's).
+        my ( $owner, $name ) =
+          ( $2 // $3 // $4 ) =~ /\A(?:(.+)::)?([A-Za-z_]\w*)\z/;
         $owner //= $package;
         next if $name =~ /\A_/ || $boilerplate{$name} || $seen{"$owner\0$name"}++;
         push @subs, [ $owner, $name ];
@@ -1396,10 +1464,12 @@ sub _public_subs {
           . 'and the visible paragraph after an unknown =comment do' );
     is_deeply( \@shape, [], 'modules: every module carries NAME, SYNOPSIS and DESCRIPTION' )
       or diag join "\n  ", '', @shape;
-    _judge( 'public subs', $units, [ sort @missing ], 654 );
+    _judge( 'public subs', $units, [ sort @missing ], 658 );
 }
 
-# Literals compared with one of the named variables, either quote
+# Literals compared with one of the named variables, eq or ne (a
+# die unless ne guard names the one action or path it accepts,
+# self-attack), either quote
 # style and either side of eq: $action eq "run" and 'run' eq $action
 # are the same dispatch, and a single-quoted forward-only scan let
 # both past (Maya attack, 18 Dec 2026).
@@ -1417,13 +1487,13 @@ sub _eq_literals {
         $found{ $single // $double } = 1;
     };
     $take->( $1, $2 )
-      while $text =~ /\$(?:$var)\b\s+eq\s+(?:'($value)'|"($value)")/g;
+      while $text =~ /\$(?:$var)\b\s+(?:eq|ne)\s+(?:'($value)'|"($value)")/g;
     $take->( $1, $2 )
-      while $text =~ /(?:'($value)'|"($value)")\s+eq\s+\$(?:$var)\b/g;
+      while $text =~ /(?:'($value)'|"($value)")\s+(?:eq|ne)\s+\$(?:$var)\b/g;
     $found{$1} = 1
-      while $text =~ /\$(?:$var)\b\s+eq\s+qq?\s*[\{\(\[<~]($value)[\}\)\]>~]/g;
+      while $text =~ /\$(?:$var)\b\s+(?:eq|ne)\s+qq?\s*[\{\(\[<~]($value)[\}\)\]>~]/g;
     $found{$1} = 1
-      while $text =~ /qq?\s*[\{\(\[<~]($value)[\}\)\]>~]\s+eq\s+\$(?:$var)\b/g;
+      while $text =~ /qq?\s*[\{\(\[<~]($value)[\}\)\]>~]\s+(?:eq|ne)\s+\$(?:$var)\b/g;
     return sort keys %found;
 }
 
@@ -1458,6 +1528,7 @@ sub _helper_names_in {
     # out of every denominator (Ruth). Whitespace still ends it, so
     # a quoted sentence in the body is no command.
     push @names, $1 // $2 while $rest =~ /'([^\s']+)'|"([^\s"]+)"/g;
+    push @names, $1 while $rest =~ /\bqq?\s*[\{\(\[<~]([^\s\}\)\]>~]+)[\}\)\]>~]/g;
     my %seen;
     return grep { !$seen{$_}++ } @names;
 }
@@ -1467,8 +1538,8 @@ sub _helper_aliases_in {
     $text = _code_without_comments($text);
     my ($body) = $text =~ /sub helper_aliases \{(.*?)\n\}/s;
     my %aliases;
-    while ( ( $body // '' ) =~ /(?:'([^\s']+)'|"([^\s"]+)"|([\w-]+))\s*=>\s*(?:'([\w-]+)'|"([\w-]+)")/g ) {
-        $aliases{ $1 // $2 // $3 } = $4 // $5;
+    while ( ( $body // '' ) =~ /(?:'([^\s']+)'|"([^\s"]+)"|([\w-]+))\s*=>\s*(?:'([\w-]+)'|"([\w-]+)"|qq?\s*[\{\(\[<~]([\w-]+)[\}\)\]>~])/g ) {
+        $aliases{ $1 // $2 // $3 } = $4 // $5 // $6;
     }
     return \%aliases;
 }
@@ -1640,22 +1711,48 @@ my %internal_commands = map { $_ => 1 } qw(
 sub _core_sections_from {
     my ($text) = @_;
     my @sections;
-    my $current = '';
+    my @current;
     my %by_command;
-    for my $line ( split /\n/, $text ) {
-        if (   $line =~ /^\s*(?:elsif|if)\s*\(\s*\$cmd\s+eq\s+(?:'([\w-]+)'|"([\w-]+)")/
-            || $line =~ /^\s*(?:elsif|if)\s*\(\s*(?:'([\w-]+)'|"([\w-]+)")\s+eq\s+\$cmd\b/ )
+    my @lines = split /\n/, $text;
+    while (@lines) {
+        my $line = shift @lines;
+        # A condition split across lines is one opener, and a closing
+        # brace before elsif opens the next section exactly as a
+        # brace on its own line does (self-attack: both shapes left a
+        # whole command section in the previous one).
+        my $condition = $line;
+        while ( $condition =~ /\A\s*\}?\s*(?:elsif|if)\s*\(/
+            && ( () = $condition =~ /\(/g ) > ( () = $condition =~ /\)/g )
+            && @lines )
         {
-            $current = $1 // $2;
-            push @sections, $by_command{$current} //= { command => $current, lines => [] }
-              if !grep { $_->{command} eq $current } @sections;
+            my $more = shift @lines;
+            $condition .= "\n$more";
+            $line      .= "\n$more";
         }
-        push @{ $by_command{$current}{lines} }, $line if $current ne '';
+        if ( $condition =~ /\A\s*\}?\s*(?:elsif|if)\s*\(/ ) {
+            # Every command the condition names, not the first: the
+            # core itself shares one section between log and logs, so
+            # a shared section's actions and options owe their names
+            # under each command that reaches them.
+            my @named;
+            push @named, $1 // $2
+              while $condition =~ /\$cmd\s+eq\s+(?:'([\w-]+)'|"([\w-]+)")/g;
+            push @named, $1 // $2
+              while $condition =~ /(?:'([\w-]+)'|"([\w-]+)")\s+eq\s+\$cmd\b/g;
+            if (@named) {
+                @current = @named;
+                for my $command (@current) {
+                    push @sections,
+                      $by_command{$command} //= { command => $command, lines => [] }
+                      if !grep { $_->{command} eq $command } @sections;
+                }
+            }
+        }
+        push @{ $by_command{$_}{lines} }, $line for @current;
     }
     $_->{text} = join "\n", @{ $_->{lines} } for @sections;
     return @sections;
 }
-
 # The core text before its first $cmd section: a GetOptions helper
 # standing there belongs to no section and left the option face
 # whole (Ruth bin/d2 and preamble).
@@ -1664,8 +1761,9 @@ sub _core_preamble_from {
     my @lines;
     for my $line ( split /\n/, $text ) {
         last
-          if $line =~ /^\s*(?:elsif|if)\s*\(\s*\$cmd\s+eq\s+['"][\w-]+['"]/
-          || $line =~ /^\s*(?:elsif|if)\s*\(\s*['"][\w-]+['"]\s+eq\s+\$cmd\b/;
+          if $line =~ /^\s*\}?\s*(?:elsif|if)\s*\(.*\$cmd\s+eq\s+['"][\w-]+['"]/
+          || $line =~ /^\s*\}?\s*(?:elsif|if)\s*\(.*['"][\w-]+['"]\s+eq\s+\$cmd\b/
+          || $line =~ /^\s*\}?\s*(?:elsif|if)\s*\(\s*\z/;
         push @lines, $line;
     }
     return join "\n", @lines;
@@ -1742,10 +1840,14 @@ sub _argv_actions_in {
     my ($text) = @_;
     $text = _code_without_comments($text);
     my %found;
+    # Spaced, parenthesised behind a defined-or default, and @ARGV
+    # are the same leading word (self-attack).
+    my $leading =
+      qr/\(?\s*\$(?:argv|ARGV)\[\s*0\s*\](?:\s*(?:\/\/|\|\|)\s*(?:''|""|q\{\}))?\s*\)?/;
     $found{ $1 // $2 } = 1
-      while $text =~ /\$argv\[0\]\s+eq\s+(?:'([\w-]+)'|"([\w-]+)")/g;
+      while $text =~ /$leading\s*(?:eq|ne)\s+(?:'([\w-]+)'|"([\w-]+)")/g;
     $found{ $1 // $2 } = 1
-      while $text =~ /(?:'([\w-]+)'|"([\w-]+)")\s+eq\s+\$argv\[0\]/g;
+      while $text =~ /(?:'([\w-]+)'|"([\w-]+)")\s+(?:eq|ne)\s*$leading/g;
     return grep { !/\A-/ } sort keys %found;
 }
 
@@ -1772,7 +1874,7 @@ sub _runtime_scopes_in {
     my %scopes = map { $_ => 1 } _eq_literals( $body, ['scope'], qr/[\w-]+/ );
     # Tied to $scope or the leading word it is taken from (Ruth): an
     # anchored $mode alternation in the same sub is no scope.
-    while ( $body =~ /(?:\$scope|\$argv\[0\])\s*[=!]~\s*\/\\A\(\?:([\w-]+(?:\|[\w-]+)*)\)\\z\//g ) {
+    while ( $body =~ /(?:\$scope|\$(?:argv|ARGV)\[\s*0\s*\])\s*[=!]~\s*(?:m|qr)?\s*[\/{]\\A(?:\(\?:|\()([\w-]+(?:\|[\w-]+)*)\)\\z[\/}]/g ) {
         $scopes{$_} = 1 for split /\|/, $1;
     }
     return sort keys %scopes;
@@ -1860,6 +1962,8 @@ is_deeply(
         cmp_ok( $parser_counts{$parser} // 0, '>=', $parser_floors{$parser},
             "CLI actions: the $parser parser still finds its dispatch "
               . "($parser_counts{$parser} literals)" );
+        diag "CLI actions: the $parser floor stands below its count, raise it"
+          if ( $parser_counts{$parser} // 0 ) > $parser_floors{$parser};
     }
     # skills _exec is the skill command runner seam, never typed by a
     # user; docker help and -h are the universal help words. Restart
@@ -1904,9 +2008,26 @@ sub _getopt_blocks {
     # pattern with a closing parenthesis truncated the hand-rolled
     # quote-only balance this replaces, hiding every specification
     # after the callback (Ruth callback truncation).
-    while ( $text =~ /\b(?:GetOptionsFromArray|_get_options_from_array|GetOptions)\s*(?=\()/g ) {
+    # The parser object and a call with no parentheses are the same
+    # specification list (self-attack: $p->getoptions(...) and
+    # GetOptions 'x=s' => $x or die stood in no block at all). A
+    # parenthesis-free call runs to its semicolon, tokens stepped
+    # over so a semicolon in a default string ends nothing.
+    while ( $text =~ /(?:\b(?:GetOptionsFromArray|_get_options_from_array|GetOptions)|->\s*getoptions(?:fromarray)?)\s*/g ) {
         my $start = pos($text);
-        my $end   = _span_end( $text, $start, 1 );
+        my $end;
+        if ( substr( $text, $start, 1 ) eq '(' ) {
+            $end = _span_end( $text, $start, 1 );
+        }
+        else {
+            $end = $start;
+            while ( $end < length $text ) {
+                my $token = _token_end( $text, $end );
+                if ( defined $token ) { $end = $token; next }
+                last if substr( $text, $end, 1 ) eq ';';
+                $end++;
+            }
+        }
         push @blocks, substr $text, $start, $end - $start;
         pos($text) = $end;
     }
@@ -1924,7 +2045,10 @@ sub _option_names_in {
             my ( $names, $kind ) = ( $1 // $3, $2 // $4 // '' );
             for my $name ( split /\|/, $names ) {
                 $options{ length($name) == 1 ? "-$name" : "--$name" } = 1;
-                $options{"--no-$name"} = 1 if $kind eq '!' && length($name) > 1;
+                # A short boolean owes --nov exactly as a long one
+                # owes --no-wide, proved against Getopt::Long itself.
+                $options{ length($name) == 1 ? "--no$name" : "--no-$name" } = 1
+                  if $kind eq '!';
             }
         }
     }
@@ -1942,26 +2066,26 @@ sub _manual_options_in {
     $text = _code_without_comments($text);
     my %found;
     $found{ $1 // $2 } = 1
-      while $text =~ /\beq\s+(?:'(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z])'|"(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z])")/g;
+      while $text =~ /\beq\s+(?:'(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z]|-\?)'|"(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z]|-\?)")/g;
     $found{ $1 // $2 } = 1
-      while $text =~ /(?:'(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z])'|"(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z])")\s+eq\b/g;
+      while $text =~ /(?:'(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z]|-\?)'|"(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z]|-\?)")\s+eq\b/g;
     # An anchored regex parser is the same manual face (Ruth Ticket
     # --name=, Paths --output=, Help and DockerCompose
     # alternations): a --name= value form, an alternation of long
     # names and an attached short, never a generic --([A-Za-z]...)
     # capture, which names no spelling.
-    while ( $text =~ /[=!]~\s*(?:m\s*)?[\/{](?:\\A|\^)--\(\?:([A-Za-z][A-Za-z0-9_-]*(?:\|[A-Za-z][A-Za-z0-9_-]*)*)\)/g ) {
+    while ( $text =~ /[=!]~\s*(?:m|qr)?\s*[\/{](?:\\A|\^)--(?:\(\?:|\()([A-Za-z][A-Za-z0-9_-]*(?:\|[A-Za-z][A-Za-z0-9_-]*)*)\)/g ) {
         $found{"--$_"} = 1 for split /\|/, $1;
     }
     $found{$1} = 1
-      while $text =~ /[=!]~\s*(?:m\s*)?[\/{](?:\\A|\^)(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z])(?:=|\\z|\$|\.)/g;
+      while $text =~ /[=!]~\s*(?:m|qr)?\s*[\/{](?:\\A|\^)(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z]|-\?)(?:=|\\z|\$|\.|\\b|\(\?:=|\(\?:\\z)/g;
     # An option table, qw(-f --file -p ...) entire, where the caller
     # says tables count: the Help catalogue tables are documentation
     # and are never passed here.
     if ($tables) {
         while ( $text =~ /\bqw\s*[\(\{\[<~]([^\)\}\]>~]*)[\)\}\]>~]/g ) {
             my @words = split ' ', $1;
-            next if !@words || grep { !/\A(?:--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z])\z/ } @words;
+            next if !@words || grep { !/\A(?:--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z]|-\?)\z/ } @words;
             $found{$_} = 1 for @words;
         }
     }
@@ -2171,9 +2295,11 @@ sub _ps1_options_in {
     # boolean whose return 3 stands on the next line or in a braced
     # block owes its negation exactly as a same-line one does.
     for my $statement ( split /;/, $kind // '' ) {
-        my @names = $statement =~ /strcmp\(\s*name\s*,\s*"([A-Za-z][A-Za-z0-9_-]*)"\s*\)/g;
+        my @names = $statement =~ /strn?cmp\(\s*name\s*,\s*"([A-Za-z][A-Za-z0-9_-]*)"/g;
+        push @names, $statement =~ /strn?cmp\(\s*"([A-Za-z][A-Za-z0-9_-]*)"\s*,\s*name\b/g;
         $options{"--$_"} = 1 for @names;
-        $options{"--no-$_"} = 1 for $statement =~ /return\s+3\b/ ? @names : ();
+        $options{"--no-$_"} = 1
+          for $statement =~ /(?:return\s+3|\?\s*3)\b/ ? @names : ();
     }
     return \%options;
 }
@@ -2230,6 +2356,8 @@ is_deeply(
     my %ps1_options = %{ _ps1_options_in( _slurp( _path('xlib/Ps1Engine.h') ) ) };
     cmp_ok( scalar keys %ps1_options, '>=', 9,
         'CLI options: the ps1 option table and its booleans still parse' );
+    diag 'CLI options: the ps1 floor stands below its count, raise it'
+      if keys %ps1_options > 9;
     $options{$_} = 1 for keys %ps1_options;
 
     my @units   = sort keys %options;
@@ -2340,7 +2468,28 @@ sub _configuration_keys_in {
               if $in =~ /\A\s*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|([A-Za-z_]\w*))\s*\z/;
         }
     }
-    $keys{$1} = 1 while $text =~ /\$(?:$variable)\{\s*['"]?([A-Za-z_]\w*)['"]?\s*\}/g;
+    # A plain hash chain at any depth and a config accessor are the
+    # same settings (self-attack: $cfg{web}{plain_deep} and
+    # $self->config->{accessor_key} stood in no denominator, the
+    # plain scan taking its first key alone).
+    for my $chain_text (
+        $text =~ /\$(?:$variable)\b\s*(\{[^{}]*\}(?:\s*(?:->\s*)?$segment)*)/g,
+        $text =~ /\$self\s*->\s*(?:config|cfg)\s*(?:\([^()]*\))?\s*->\s*($segment(?:\s*(?:->\s*)?$segment)*)/g )
+    {
+        while ( $chain_text =~ /\{([^{}]*)\}/g ) {
+            my $in = $1;
+            $keys{ $1 // $2 // $3 } = 1
+              if $in =~ /\A\s*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|([A-Za-z_]\w*))\s*\z/;
+        }
+    }
+    # A slice of a section, not the whole configuration alone.
+    while ( $text =~ /@\{\s*\$(?:$variable)\b(?:\s*(?:->\s*)?$segment)+\s*\}\s*\{([^{}]*)\}/g ) {
+        my $inside = $1;
+        if ( $inside =~ /\bqw\s*[\(\{\[<]([^\)\}\]>]*)[\)\}\]>]/ ) {
+            $keys{$_} = 1 for grep { /\A[A-Za-z_]\w*\z/ } split ' ', $1;
+        }
+        $keys{ $1 // $2 } = 1 while $inside =~ /'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"/g;
+    }
 
     # A q subscript and a qw slice are the same keys through other
     # spellings (Ruth configuration shape): $cfg->{q{new_key}} and
@@ -2376,7 +2525,7 @@ sub _configuration_keys_in {
     # $cfg->{section} //= { ... } seed the same settings a plain
     # assignment does, and the operator list this replaces saw
     # neither.
-    while ( $text =~ /\$(?:$config_var)\b(?:\s*->\s*$segment(?:\s*(?:->\s*)?$segment)*)?\s*(?:\|\|=|\/\/=|=(?![=>~]))\s*(?=\{)/g ) {
+    while ( $text =~ /\$(?:$config_var)\b(?:\s*->\s*$segment(?:\s*(?:->\s*)?$segment)*)?\s*(?:\|\|=|\/\/=|=(?![=>~]))\s*\+?\s*(?=\{)/g ) {
         push @literal_starts, pos($text);
     }
     # An assigned fallback (Ruth): $cfg = load() // { ... } seeds the
@@ -2575,8 +2724,16 @@ sub _env_names_in {
     # Comments out first: EnvLoader's comment about a file that
     # assigns $ENV{KEY} enumerated a phantom KEY no code reads, and
     # a comment could keep a stale exclusion alive (Ruth).
-    $text = _code_without_comments($text);
+    # A hash inside a shell expansion is no comment, but the comment
+    # stripper cannot know that: ${#NAME} and ${NAME#prefix} are read
+    # from the raw lines that are not comments themselves, first.
     my %names;
+    for my $raw_line ( split /\n/, $text ) {
+        next if $raw_line =~ /\A\s*#/;
+        $names{ $1 // $2 } = 1
+          while $raw_line =~ /\$\{(?:#([A-Z_][A-Z0-9_]*)|([A-Z_][A-Z0-9_]*)[#%])/g;
+    }
+    $text = _code_without_comments($text);
     # A spaced subscript is the same read (Ruth): Perl takes
     # $ENV {NAME} exactly as $ENV{NAME}, and local $ENV{NAME} was
     # already held by this scan, probed below.
@@ -2685,6 +2842,32 @@ sub _env_names_in {
     }
     while ( $text =~ /^\s*export\s+([A-Z_][A-Z0-9_]*(?:[ \t]+[A-Z_][A-Z0-9_]*)*)\s*$/gm ) {
         $names{$_} = 1 for grep { !$assigned{$_} } split ' ', $1;
+    }
+    # Self-attack shapes, each mutation-proved past the scans above:
+    # a braced shell expansion past its operator (substring, trim,
+    # length, case), a product name a shell source sets or prefixes
+    # a command with (the $ scans see reads alone), PowerShell
+    # SetEnvironmentVariable, a Python membership test, an arrow
+    # write into a named env hash ($env->{...} staying PSGI), a
+    # container -e or --env setting, and a qw spaced from its
+    # delimiter in an @ENV slice.
+    while ( $text =~ /\$\{(?:#)?([A-Z_][A-Z0-9_]*)(?:[:#%\^,\/\[]|\})/g ) {
+        $names{$1} = 1 if !$assigned{$1};
+    }
+    $names{$1} = 1
+      while $text =~ /(?:\A|^|[;\s'\"])(?:export\s+|local\s+)?((?:DD|DEVELOPER_DASHBOARD)_[A-Z0-9_]+)=/gm;
+    $names{ $1 // $2 } = 1
+      while $text =~ /SetEnvironmentVariable\s*\(\s*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)")/g;
+    $names{ $1 // $2 } = 1
+      while $text =~ /(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)")\s+(?:not\s+)?in\s+(?:os\.)?environ\b/g;
+    $names{$1} = 1
+      while $text =~ /\$[A-Za-z_]\w*_env\s*->\s*\{\s*['"]?([A-Z][A-Z0-9_]*)['"]?\s*\}/g;
+    $names{$1} = 1
+      while $text =~ /(?:'-e'|"-e"|'--env'|"--env")\s*,\s*['"]([A-Z_][A-Z0-9_]*)=/g;
+    $names{$1} = 1
+      while $text =~ /(?:\A|[\s'\"])(?:-e|--env)[= ]([A-Z_][A-Z0-9_]*)=/g;
+    while ( $text =~ /\@ENV\{\s*qw\s*[\(\{\[\<\/!|#~](.*?)[\)\}\]\>\/!|#~]\s*\}/gs ) {
+        $names{$_} = 1 for grep { /\A[A-Za-z_]\w*\z/ } split ' ', $1;
     }
     return sort keys %names;
 }
@@ -2944,12 +3127,14 @@ is_deeply(
       DD_INSTALL_DEBIAN_VERSION_ID
       DD_INSTALL_UBUNTU_VERSION_ID
       DD_TEST_ALPINE DD_TEST_DEBIAN_LIKE DD_TEST_FEDORA DD_TEST_OS
-      HARNESS_ACTIVE
+      HARNESS_ACTIVE COMP_WORDS
       DD_INSTALL_JENKINS DD_INSTALL_JENKINS_AGENT_ROOT
       DD_INSTALL_JENKINS_JAVA DD_INSTALL_JENKINS_LIST_DIR
       DD_CPAN_AUDIT_ALLOW_EXTERNAL_ROOT CPAN_AUDIT_FRESH_DAYS GIT_INDEX_FILE
       D2_FONT_DIR
     );
+    # COMP_WORDS is supplied by bash completion itself, never a
+    # setting a user makes (self-attack, its braced array read).
     # D2_FONT_DIR, flagged for Ryan rather than silently dropped: the
     # maintainer diagram scripts (script/draw-*.py) read it to find a
     # font directory, the same class as CPAN_AUDIT_FRESH_DAYS above,
@@ -2966,7 +3151,7 @@ is_deeply(
     my @units = grep { !$excluded{$_} } sort keys %variables;
     my @missing = map { "$_ (read in " . join( ', ', sort keys %{ $variables{$_} } ) . ')' }
       grep { !$corpus_code_words{$_} } @units;
-    _judge( 'environment variables', scalar @units, \@missing, 113 );
+    _judge( 'environment variables', scalar @units, \@missing, 114 );
 }
 
 # ---- 7. Routes -------------------------------------------------------
@@ -2986,7 +3171,7 @@ sub _routes_in {
     # :id[Int], stays the header limit. The at sign stands escaped:
     # unescaped before a colon Perl reads the pair as an empty array
     # and the alphabet loses both marks without a word.
-    my %routes = map { $_ => 1 } _eq_literals( $text, ['path'], qr/\/[\w\/.~\@:*?-]*/ );
+    my %routes = map { $_ => 1 } _eq_literals( $text, [qw(path request_path route_path uri)], qr/\/[\w\/.~\@:*?+-]*/ );
     # The DancerApp literal table: a route verb at statement start
     # and its quoted slash literal, joined across whitespace, so a
     # path standing on the line after its verb, or after the method
@@ -3015,7 +3200,7 @@ sub _routes_in {
     # in the list because Dancer2 offers none: its get answers get
     # and head, so a head scan would inventory a call Perl would not
     # resolve to a route.
-    while ( $text =~ /(?:\A|^|[;{}])\s*(?:get|post|put|patch|del|options|query|any)\b(?:\s*\(\s*|\s+)(?:\[[^\]]*\]\s*(?:=>|,)\s*)?(?:(?:'[^']*'|"[^"]*")\s*(?:=>|,)\s*)?(?:'(\/[\w\/.~\@:*?-]*)'|"(\/[\w\/.~\@:*?-]*)"|qq?\s*[\{\(\[<~](\/[\w\/.~\@:*?-]*)[\}\)\]>~])/gm )
+    while ( $text =~ /(?:\A|^|[;{}])\s*(?:get|post|put|patch|del|options|query|any)\b(?:\s*\(\s*|\s+)(?:\[[^\]]*\]\s*(?:=>|,)\s*)?(?:(?:'[^']*'|"[^"]*")\s*(?:=>|,)\s*)?(?:'(\/[\w\/.~\@:*?+-]*)'|"(\/[\w\/.~\@:*?+-]*)"|qq?\s*[\{\(\[<~](\/[\w\/.~\@:*?+-]*)[\}\)\]>~])/gm )
     {
         next if defined $2 && $2 =~ /(?<!\\)[\$\@][\w{]/;
         $routes{ $1 // $2 // $3 } = 1;
@@ -3045,15 +3230,18 @@ sub _route_documented {
     # false-redded by it. A URL or a host and port path credits
     # nothing: URLs are stripped per document and the digit before
     # the slash breaks the token, both probe-held.
+    # Methods in capitals alone (self-attack: the case-blind scan
+    # this replaces read "get `/tmp` cleaned", "delete `/etc` now"
+    # and "options for `/x`" as route rows, English verbs all).
     my $context =
-      qr/\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|QUERY)\b|\b(?:routes?|endpoints?|redirect\w*|HTTP|URLs?|WebSocket)\b/i;
+      qr/\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|QUERY)\b|(?i:\b(?:routes?|endpoints?|redirect\w*|HTTP|URLs?|WebSocket)\b)/;
     for my $row ( @{ _code_rows_in($text) } ) {
         my ( $segment, $line ) = @$row;
         next if $line !~ $context && $segment !~ $context;
         return 1
           if $route eq '/'
           ? $segment =~ m{(?:`/`|C</>|\A/\z|\s/[\s,;:.)\]]|\s/\z)}
-          : $segment =~ /(?<![\w\/.~@*-])\Q$route\E(?![\w\/.~@*-]|\?(?![A-Za-z_]\w*=)|:[A-Za-z_])/;
+          : $segment =~ /(?<![\w\/.~@*+-])\Q$route\E(?![\w\/.~@*+-]|\?(?![A-Za-z_]\w*=)|:[A-Za-z_])/;
     }
     return 0;
 }
@@ -3240,7 +3428,7 @@ sub _underscore_exports_in {
     # unshift( @EXPORT, ... ) export the same names push @EXPORT_OK
     # does, and the whitespace the scan required after the verb let
     # both past.
-    while ( $text =~ /(?:[\@%]EXPORT(?:_OK|_TAGS)?\s*=(?![=>~])|(?:push|unshift)\s*\(?\s*\@EXPORT(?:_OK)?\b\s*,?)/g ) {
+    while ( $text =~ /(?:[\@%]EXPORT(?:_OK|_TAGS)?\s*=(?![=>~])|(?:push|unshift|splice)\s*\(?\s*\@EXPORT(?:_OK)?\b\s*,?)/g ) {
         my $rest = substr $text, pos($text);
         my ($statement) = $rest =~ /\A([^;]*);/s;
         $statement //= $rest;
@@ -3251,6 +3439,7 @@ sub _underscore_exports_in {
         # A quoted EXPORT_TAGS key is a tag, not an exported name.
         $statement =~ s/['"][A-Za-z_]\w*['"]\s*=>//g;
         $take->( $1 // $2 ) while $statement =~ /'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"/g;
+        $take->($1) while $statement =~ /\bqq?\s*[\{\(\[<~]([A-Za-z_]\w*)[\}\)\]>~]/g;
     }
     return sort keys %names;
 }
@@ -3455,6 +3644,108 @@ is_deeply(
           . 'and a tag key is no exported name' );
 }
 
+# ---- Self-attack probes (18 Dec 2026, Priya seat as Ruth) -----------
+# Every shape below was planted as a mutation first and escaped or
+# credited before its fix; the cells hold the fixes. Named limits
+# this round leaves, in the header: a combined manual short group,
+# an env sub implicit return, a Usage row for an unlisted tool, and
+# a configuration key named in prose alone.
+{
+    is_deeply(
+        [ [ map { $_->[1] } _public_subs(
+                "package P;\n*glob_probe = sub {1};\n*alias_probe = \\&_x;\n"
+                  . "my sub lexical_probe {1}\n*Other::Pkg::foreign = sub {1};\n"
+                  . "class C { method meth_probe {} }\nasync sub async_probe {}\n" ) ],
+          _sub_documented( 'gatefoo', "The gatefoo (internal helper) runs.\n" ),
+          _sub_documented( 'gatefoo', "gatefoo() and gatefoo () run.\n" ) ],
+        [ [qw(glob_probe alias_probe meth_probe async_probe)], 0, 1 ],
+        'gate probe: a glob installed sub, a class method and an async '
+          . 'sub are units, a lexical sub and a qualified glob are not, '
+          . 'and a prose parenthetical credits no sub' );
+
+    is_deeply(
+        [ [ _actions_in( q{die if $action ne 'only_probe';}, ['action'] ) ],
+          [ map { $_->{command} } _core_sections_from( join "\n",
+                q{if ( $cmd eq 'alpha' || $cmd eq 'beta' ) { $action eq 'one' }},
+                q~} elsif ( $cmd eq 'gamma' ) { }~,
+                "elsif (\n \$cmd eq 'delta'\n) { }" ) ],
+          [ _argv_actions_in( q{if ( ($argv[0] // '') eq 'paren_probe' ) {} if ($argv[ 0 ] eq 'spaced_probe') {} if ($ARGV[0] eq 'upper_probe') {}} ) ],
+          [ _runtime_scopes_in( "sub _run_log_command {\n die if \$scope !~ /\\A(all|cap_probe)\\z/;\n die if \$scope !~ m{\\A(?:all|m_probe)\\z};\n}\n", '_run_log_command' ) ],
+          [ _helper_names_in("sub helper_names {\n return (q{qcmd_probe}, 'plaincmd');\n}\n") ],
+          [ sort keys %{ _helper_aliases_in("sub helper_aliases { return {\n qalias => q{alpha}, real => 'alpha' };\n}\n") } ],
+          _command_documented( 'beta',
+              _help_catalogue_text(q~my %COMMANDS = ( a => { usage => 'd2 alpha' . ' d2 beta' } );~) ) ],
+        [ ['only_probe'], [qw(alpha beta gamma delta)],
+          [qw(paren_probe spaced_probe upper_probe)], [qw(all cap_probe m_probe)],
+          [qw(plaincmd qcmd_probe)], [qw(qalias real)], 1 ],
+        'gate probe: a ne guard, a shared, brace led and line split '
+          . 'core section, a parenthesised, spaced and @ARGV leading '
+          . 'word, a capturing and an m scope alternation, q command '
+          . 'and alias literals and a concatenated Help field count' );
+
+    is_deeply(
+        [ [ sort keys %{ _option_names_in(
+                q{GetOptions 'noparen=s' => \$x or die; $p->getoptions( 'objectopt=s' => \$y ); }
+                  . q{$p->getoptionsfromarray( \@a, 'objectarr=s' => \$z ); GetOptions( 'v!' => \$v, 'w|wide!' => \$w );} ) } ],
+          [ _manual_options_in( join( "\n",
+                q{$a eq '-?'}, q{$a =~ /\A--(capone|captwo)\z/},
+                q{$a =~ /\A--wordbound\b/}, q{$a =~ /\A--paren(?:=|\z)/},
+                q{my %t = map {$_=>1} qw(-h -? --tablehelp);} ), 1 ) ],
+          [ sort keys %{ _ps1_options_in( join "\n",
+                q{static const char *const names[] = { "jobs" };},
+                'static int opt_name_kind(const char *name) {',
+                q{ if (strcmp("rev_probe", name)==0) return 3;},
+                q{ if (strncmp(name, "strn_probe", 4)==0) return 3;},
+                q{ return strcmp(name,"tern_probe")==0 ? 3 : 0;}, '}' ) } ],
+          [ sort keys %{ _options_named_in("```css\n:root {\n--gate-cssvar: red;\n}\n```\n") } ] ],
+        [ [qw(--no-wide --noparen --nov --now --objectarr --objectopt --wide -v -w)],
+          [qw(--capone --captwo --paren --tablehelp --wordbound -? -h)],
+          [qw(--jobs --no-rev_probe --no-strn_probe --no-tern_probe --rev_probe --strn_probe --tern_probe)],
+          [] ],
+        'gate probe: a parenthesis free and a parser object GetOptions, '
+          . 'a short boolean negation, a manual -?, a capturing, word '
+          . 'bound and parenthesised regex option, a reversed, strncmp '
+          . 'and ternary ps1 boolean count, and a css fence credits none' );
+
+    is_deeply(
+        [ [ _configuration_keys_in( join "\n",
+                q{$cfg{web}{plain_deep};}, q{my @a = @{$cfg->{web}}{qw(deep_slice)};},
+                q{$self->config->{accessor_key};}, q{$cfg = +{ plus_key => 1 };} ) ],
+          [ _env_names_in( join "\n",
+                q{echo ${GATE_SUB:0:1} ${GATE_UP^^}}, q{echo ${#GATE_LEN}},
+                q{echo ${GATE_HASH#x}}, q{export DD_SHELL_SET=1},
+                q{DD_PREFIX_SET=1 d2 log},
+                q{[Environment]::SetEnvironmentVariable("DD_PS_SET","1")},
+                q{x = "DD_PY_IN" in os.environ}, q{$child_env->{DD_ARROW_ENV}=1;},
+                q{my @c=('exec','-e','GATE_DOCKER=1','--env','GATE_DOCKER_TWO=2');},
+                q{delete @ENV{ qw (GATE_SPACED_QW) };} ) ] ],
+        [ [qw(accessor_key deep_slice plain_deep plus_key web)],
+          [qw(DD_ARROW_ENV DD_PREFIX_SET DD_PS_SET DD_PY_IN DD_SHELL_SET
+              GATE_DOCKER GATE_DOCKER_TWO GATE_HASH GATE_LEN GATE_SPACED_QW
+              GATE_SUB GATE_UP)] ],
+        'gate probe: a plain deep, section slice, accessor and plus '
+          . 'configuration key, and a shell expansion past its operator, '
+          . 'a product name set or prefixed, SetEnvironmentVariable, a '
+          . 'Python membership test, an env arrow write, a container '
+          . 'setting and a spaced qw slice are units' );
+
+    is_deeply(
+        [ [ _routes_in( join "\n",
+                q{if ($request_path eq '/req-probe'){}}, q{if ($uri eq '/uri-probe'){}},
+                q{if ($path eq '/plus+v2'){}}, q{if ($path ne '/ne-probe'){}},
+                q{get '/dancer+probe' => sub {};} ) ],
+          _route_documented( '/tmp', 'get `/tmp` cleaned up' ),
+          _route_documented( '/etc', 'delete `/etc` now' ),
+          _route_documented( '/real', '| GET | /real | x |' ),
+          [ _underscore_exports_in(
+                q{our @EXPORT_OK = (q{_q_export}, '_plain_export'); splice @EXPORT_OK, @EXPORT_OK, 0, '_splice_export';} ) ] ],
+        [ [ '/dancer+probe', '/ne-probe', '/plus+v2', '/req-probe', '/uri-probe' ],
+          0, 0, 1, [qw(_plain_export _q_export _splice_export)] ],
+        'gate probe: a request_path, uri, plus and ne route and a q and '
+          . 'spliced export are units, and an English get or delete '
+          . 'credits no route where a capital method row does' );
+}
+
 done_testing();
 
 __END__
@@ -3521,9 +3812,11 @@ exclusion fails too, so the lists cannot rot into an allowlist.
 =head1 EXPECTED STATE
 
 Not green on the base this branch stands on, and this POD does not
-claim it: at 18 Dec 2026 the one honest red is the CLI action
+claim it: at 18 Dec 2026 the honest reds are the CLI action
 "log all", whose documentation row lands in another change and
-clears on composition with it. A red face lists its gaps by name
+clears on composition with it, and Developer::Dashboard::GoRoutine::import,
+found by the glob scan in the self-attack round and undocumented by
+name until Tim names it. A red face lists its gaps by name
 for Ryan to route, never a silent allowlist. Scanner probes in the
 file keep each selector honest.
 
