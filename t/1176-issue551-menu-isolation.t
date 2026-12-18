@@ -2394,9 +2394,12 @@ WORKER
     my $wait_helpers = sub {
         my ( $file, $want ) = @_;
         my $until = Time::HiRes::time() + 20;
-        select undef, undef, undef, 0.1
-          while $helper_pids->($file) < $want && Time::HiRes::time() < $until;
-        return $helper_pids->($file);
+        my @pids = $helper_pids->($file);
+        while ( @pids < $want && Time::HiRes::time() < $until ) {
+            select undef, undef, undef, 0.1;
+            @pids = $helper_pids->($file);
+        }
+        return @pids >= $want ? 1 : 0;
     };
 
     # Normal stop: helper stopped outright, worker TERM-deaf.
@@ -3066,12 +3069,17 @@ SKIP: {
         my $dead = $monitor && _gone_inside( 10, $monitor );
         kill 'STOP', $watcher if $watcher && $watcher != $$;
         my $note = _watch_file( $tmp, 'watcher' );
+        if ( open my $pipe, '-|', '/bin/sh', '-c',
+            '"$0" -e "sleep 300" & echo $!', $^X ) {
+            $watcher = <$pipe>; chomp $watcher; close $pipe;
+            kill 'STOP', $watcher if $watcher && $watcher != $$;
+        }
         if ( $watcher && $note && open my $fh, '>', $note ) {
             print {$fh} "$watcher \n"; close $fh; $staged = $dead ? 1 : 0;
         }
         return 'served';
     } ) };
-    ok( $staged, 'empty token premise: watcher noted bare, monitor dead' );
+    ok( $staged, 'empty token premise: stranger noted bare, monitor dead' );
     ok( $watcher && Developer::Dashboard::GoRoutine::process_running($watcher)
           && ( ( eval { Developer::Dashboard::GoRoutine::process_row($watcher) } || {} )->{state} || '' ) =~ /\AT/,
         'empty token: a bare pid is never signalled on a token platform' );
@@ -3122,11 +3130,13 @@ SKIP: {
         my $stopped = $staged
           ? eval { _runner( [ $^X, '-e', '1' ] )->_stop_watcher($watch) } : undef;
         ok( $staged, 'fallback identity premise: stopped stranger, no note' );
+        kill 'CONT', $innocent if $innocent;
+        select undef, undef, undef, 0.5;
         ok( $innocent
               && Developer::Dashboard::GoRoutine::process_running($innocent)
               && ( ( eval { Developer::Dashboard::GoRoutine::process_row($innocent) }
-                    || {} )->{state} || '' ) =~ /\AT/,
-            'fallback identity: an unproven remembered pid is never signalled' )
+                    || {} )->{state} || '' ) !~ /\AZ/,
+            'fallback identity: an unproven remembered pid takes no TERM or KILL' )
           or diag "stranger $innocent was signalled, stop returned "
             . ( $stopped // 'undef' );
         kill 'KILL', $innocent if $innocent && $innocent != $$;
@@ -3160,7 +3170,13 @@ SKIP: {
                     Developer::Dashboard::GoRoutine::process_row($new) } || {} )
                     ->{state} || '' );
                 if ( $state =~ /\AT/ && _entries($entries) == $before ) {
-                    ( $caught, $replacement ) = ( 1, $new ); last;
+                    my $shutdown = _watch_file( $tmp, 'shutdown' );
+                    if ( $shutdown && open my $sf, '>', $shutdown ) {
+                        print {$sf} "0\n"; close $sf;
+                    }
+                    ( $caught, $replacement ) = ( 1, $new )
+                      if _slurp($shutdown) eq "0\n";
+                    last;
                 }
                 kill 'CONT', $new if $new != $$;
                 _wait_entries( $entries, $before + 1, 40 );
@@ -3176,6 +3192,102 @@ SKIP: {
         is( $result, 'served', 'stale race: result stands' );
         kill 'KILL', grep { $_ && $_ != $$ }
           ( $replacement, _entries($entries), _entry_parents($entries) );
+    }
+}
+
+# Q 3 and CodeRabbit 2 Major 4 Minor 3 more at b454a7740.
+# True and pinned: stale noted pid (row absent), unreadable
+# identity blocking the verified fallback behind success, KILL
+# without identity recheck, shutdown 2 discarded when the
+# watcher exits between checks. Test-side fixed above: helper
+# count in list context, TERM detection by CONT, known stale
+# zero staged. False: state-write temp leak (fresh dir, failed
+# write unlinks its tmp and never renames, so no state file
+# stands); items leak (dead line, items close by note and
+# items_file, pinned above); mixed invalid UTF-8 boundary (an
+# invalid payload has no sequences to preserve and byte
+# exactness is the ruled pin above); root rename on membership
+# change (every lookup derives the same name, consumer
+# respawns; standing membership derives identically).
+SKIP: {
+    skip 'watcher cells need POSIX', 6 if $^O eq 'MSWin32';
+    my $sleeper = sub {
+        my ($code) = @_;
+        open my $pipe, '-|', '/bin/sh', '-c', '"$0" -e "$1" & echo $!',
+          $^X, $code or return undef;
+        my $pid = <$pipe>; chomp $pid; close $pipe; return $pid;
+    };
+    my $watch_of = sub {
+        my ($dir) = @_;
+        my $w = { dir => $dir, monitor => undef,
+            map { $_ => File::Spec->catfile( $dir, $_ ) }
+              qw(state verdict worker watcher shutdown) };
+        $w->{stopping_file} = File::Spec->catfile( $dir, 'stopping' );
+        return $w;
+    };
+    my $put = sub { open my $fh, '>', $_[0] or die $!; print {$fh} $_[1]; close $fh };
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $dead = $sleeper->('sleep 300');
+        kill 'KILL', $dead; _gone_inside( 10, $dead );
+        my $note = File::Spec->catfile( $dir, 'watcher' );
+        $put->( $note, "$dead sometoken\n" );
+        ok( !defined Developer::Dashboard::SystemMenu::Runner::_noted_pid($note),
+            'stale pid: a token note with no process row names nobody' );
+    }
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $pid = $sleeper->('sleep 300');
+        kill 'STOP', $pid; select undef, undef, undef, 0.3;
+        my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+        my $w = $watch_of->($dir);
+        $w->{pid} = $pid; $w->{pid_token} = $row->{start_token};
+        $put->( $w->{watcher}, "$pid \n" );
+        my $stopped = eval { _runner( [ $^X, '-e', '1' ] )->_stop_watcher($w) };
+        ok( $row && $row->{start_token},
+            'unreadable premise: verified fallback identity captured' );
+        ok( _all_gone($pid) || !$stopped,
+            'unreadable identity: never success with the watcher standing' )
+          or diag "stop returned $stopped, watcher $pid stands";
+        kill 'KILL', $pid;
+    }
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $pid = $sleeper->('sleep 300');
+        kill 'STOP', $pid; select undef, undef, undef, 0.3;
+        my $w = $watch_of->($dir);
+        $put->( $w->{watcher}, "$pid oldtoken\n" );
+        my $real = \&Developer::Dashboard::GoRoutine::process_row;
+        my $calls = 0;
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_row = sub {
+            return { start_token => 'oldtoken', state => 'S', ppid => 1 }
+              if ++$calls == 1;
+            return $real->(@_);
+        };
+        eval { _runner( [ $^X, '-e', '1' ] )->_stop_watcher($w) };
+        kill 'CONT', $pid; select undef, undef, undef, 0.3;
+        ok( Developer::Dashboard::GoRoutine::process_running($pid),
+            'KILL recheck: identity moved after TERM, stranger never KILLed' );
+        kill 'KILL', $pid;
+    }
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $pid = $sleeper->('$SIG{TERM}="IGNORE"; sleep 300');
+        select undef, undef, undef, 0.3;
+        my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+        my $w = $watch_of->($dir);
+        $put->( $w->{watcher}, "$pid $row->{start_token}\n" );
+        $put->( $w->{shutdown}, "2\n" );
+        my $calls = 0;
+        no warnings qw(redefine once);
+        local *Developer::Dashboard::SystemMenu::Runner::process_running =
+          sub { return ++$calls <= 1 ? 1 : 0 };
+        my $stopped = eval { _runner( [ $^X, '-e', '1' ] )->_stop_watcher($w) };
+        ok( $row && $row->{start_token}, 'discarded failure premise: verdict 2 standing' );
+        is( $stopped, 0,
+            'shutdown failure: a 2 is never replaced with success on exit' );
+        kill 'KILL', $pid;
     }
 }
 
