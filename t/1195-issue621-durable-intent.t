@@ -51,7 +51,18 @@ use warnings;
 #   A closing reconciles closed: the new pair read-only,
 #   never back to editable.
 # - After reconciliation the next read is clean: no
-#   repeated warning, no intent left standing.
+#   repeated warning, no intent left standing. That is
+#   judged exactly, not by silence (Sana, final-stop
+#   intent): the tree's shape - relative files, JSON key
+#   paths and value types, path keys normalised - must
+#   equal a completed save's shape. A stop after the LAST
+#   atomic write can still leave the record standing,
+#   where clearing it is an unlink or a later step no
+#   atomic-write count sees; a whole-looking pair beside
+#   a standing record owes the named message, and a
+#   record left after reconciliation (its own file, or a
+#   key inside the operator file) reds, however silently
+#   later reads ignore it.
 # - A flagless save and a fresh explicit save arriving
 #   while an interruption stands detect it by name
 #   first, never silently overwrite the evidence.
@@ -383,6 +394,72 @@ sub _changed {
     } keys %{$after};
 }
 
+# The tree's shape, schema-free: relative files, and for
+# JSON files every key path with its value type. Root-path
+# keys normalise to one spelling (duplicates kept, so a
+# second root still counts), values themselves are not
+# compared, so generations and timestamps may differ.
+# A standing record - its own file, or a key inside the
+# operator file, cleared to null or an empty hash - is a
+# shape a completed save does not have.
+sub _tree_shape {
+    my ($fx) = @_;
+    my $files = _snapshot($fx);
+    my @shape;
+    for my $file ( sort keys %{$files} ) {
+        my $rel = $file;
+        $rel =~ s/^\Q$fx->{fresh}\E//;
+        my $decoded = eval { $json->decode( $files->{$file} ) };
+        if ( !defined $decoded ) { push @shape, "$rel unparseable"; next }
+        my @walk = ( [ '', $decoded ] );
+        while (@walk) {
+            my ( $path, $value ) = @{ pop @walk };
+            my $type = !defined $value ? 'undef'
+              : ref $value eq 'HASH'  ? 'hash'
+              : ref $value eq 'ARRAY' ? 'array'
+              : ref $value            ? 'bool'
+              :                         'scalar';
+            push @shape, "$rel $path $type";
+            if ( ref $value eq 'HASH' ) {
+                for my $key ( keys %{$value} ) {
+                    my $name = $key =~ m{[/\\]} ? '<path>' : $key;
+                    push @walk, [ "$path/$name", $value->{$key} ];
+                }
+            }
+            elsif ( ref $value eq 'ARRAY' ) {
+                push @walk, [ "$path/[]", $_ ] for @{$value};
+            }
+        }
+    }
+    return join "\n", sort @shape;
+}
+
+sub _shape_diff {
+    my ( $want, $got ) = @_;
+    my %want; $want{$_}++ for split /\n/, $want;
+    my %got;  $got{$_}++  for split /\n/, $got;
+    return join '; ',
+      ( map { "extra: $_" }   grep { ( $got{$_}  || 0 ) > ( $want{$_} || 0 ) } sort keys %got ),
+      ( map { "missing: $_" } grep { ( $want{$_} || 0 ) > ( $got{$_}  || 0 ) } sort keys %want );
+}
+
+# One corrupt-record read, exact: named, and either a
+# loud refusal or the exact old pair read-only. Any die
+# is not enough, and closed defaults are not the pair.
+sub _corrupt_exact {
+    my ( $settings, $said, $error, $want ) = @_;
+    return 0
+      if "$said$error" !~ /$named|corrupt|unreadable|malformed|invalid/i;
+    return $error ne '' if !$settings;
+    return $settings->{no_editor} == 1 && _fields_are( $settings, $want );
+}
+
+sub _tree_same {
+    my ( $one, $two ) = @_;
+    return join( "\0", sort keys %{$one} ) eq join( "\0", sort keys %{$two} )
+      && !grep { $one->{$_} ne $two->{$_} } keys %{$one};
+}
+
 sub _wait_file {
     my ( $path, $seconds ) = @_;
     my $waited = 0;
@@ -439,6 +516,7 @@ for my $direction (qw(closing opening)) {
         "$direction guard: a normal save is whole and silent, no intent left standing" )
       or diag "said=$said error=$error " . _describe($done);
     $total ||= 1;
+    my $completed_shape = _tree_shape($probe);
 
     for my $stop ( 1 .. $total ) {
         my $fx = _standing($direction);
@@ -457,9 +535,17 @@ for my $direction (qw(closing opening)) {
         # the old pair standing, and silent discard of
         # that record is the user not told. Any stop
         # before the last write that changed the tree
-        # owes a named message.
+        # owes a named message - and so does the FINAL
+        # stop where the tree's shape is not a completed
+        # save's: both writes landed but the record still
+        # stands, clearing being an unlink or later step
+        # the atomic-write count never saw. Only a stop
+        # already indistinguishable from a completed save
+        # is silent.
+        my $standing_shape = _tree_shape($fx);
         my $was_whole = _acceptable( $direction, $before, $marker_landed )
-          && !( $stop < $total && @tree_changed );
+          && !( $stop < $total && @tree_changed )
+          && $standing_shape eq $completed_shape;
         my ( $settings, $said, $error ) = _read($fx);
         ok( _acceptable( $direction, $settings, $marker_landed )
               && ( $was_whole || $said =~ $named ),
@@ -479,6 +565,10 @@ for my $direction (qw(closing opening)) {
               && _acceptable( $direction, _raw_pair($fx), $marker_landed ),
             "$direction stop $stop: the read after reconciliation is clean, nothing left standing" )
           or diag "said=$said2 error=$error2 " . _describe($again);
+        my $after_shape = _tree_shape($fx);
+        ok( $after_shape eq $completed_shape,
+            "$direction stop $stop: no intent left standing, the tree is a completed save's shape" )
+          or diag _shape_diff( $completed_shape, $after_shape );
     }
 }
 
@@ -592,8 +682,8 @@ for my $shape (qw(garbled malformed)) {
     my ( $out, $err, $exit ) = _child( $fx, 1, 'closing' );
     my $after   = _snapshot($fx);
     my @touched = _changed( $before, $after );
-    ok( $out =~ /INTERRUPTED/ && $exit != 0 && @touched >= 1,
-        "corrupt $shape premise: stopped after the first write, record discovered by diff" )
+    ok( $out =~ /INTERRUPTED/ && $exit != 0 && @touched == 1,
+        "corrupt $shape premise: stopped after the first write, exactly one record file discovered by diff" )
       or diag "exit=$exit out=$out err=$err touched=@touched";
     for my $file (@touched) {
         if ( $shape eq 'garbled' ) {
@@ -613,18 +703,16 @@ for my $shape (qw(garbled malformed)) {
             _wfile( $file, qq|{"issue621":"corrupt"}\n| );
         }
     }
+    my $corrupt_tree = _snapshot($fx);
     my ( $one, $said,  $error )  = _read($fx);
     my ( $two, $said2, $error2 ) = _read($fx);
-    my $closed = sub {
-        my ( $settings, $failure ) = @_;
-        return $settings ? $settings->{no_editor} == 1 : $failure ne '';
-    };
-    my $loud = qr/$named|corrupt|unreadable|malformed|invalid/i;
-    ok( $closed->( $one, $error ) && $closed->( $two, $error2 )
-          && ( "$said$error" =~ $loud || $error ne q{} ) && ( "$said2$error2" =~ $loud || $error2 ne q{} ),
-        "corrupt $shape intent fails closed by name on every read, never editable or silent" )
-      or diag "error=$error/$error2 one=" . _describe($one)
-      . ' two=' . _describe($two);
+    ok( _corrupt_exact( $one, $said, $error, \%narrow )
+          && _corrupt_exact( $two, $said2, $error2, \%narrow )
+          && _tree_same( $corrupt_tree, _snapshot($fx) ),
+        "corrupt $shape intent exact: named refusal or the old pair read-only on every read, evidence byte-identical" )
+      or diag "said=$said/$said2 error=$error/$error2 one=" . _describe($one)
+      . ' two=' . _describe($two)
+      . ' tree_same=' . ( _tree_same( $corrupt_tree, _snapshot($fx) ) ? 1 : 0 );
 }
 
 # Stale intent: age alone decides nothing. The record
@@ -749,15 +837,17 @@ for my $shape (qw(garbled malformed)) {
     my ( $out, $err, $exit ) = _child( $fx, 1, 'opening' );
     my @touched = _changed( $before, _snapshot($fx) );
     _wfile( $_, "not json {\n" ) for @touched;
+    my $corrupt_tree = _snapshot($fx);
     my ( $one, $said,  $error )  = _read($fx);
     my ( $two, $said2, $error2 ) = _read($fx);
-    my $loud = qr/$named|corrupt|unreadable|malformed|invalid/i;
-    my $closed = sub { $_[0] ? $_[0]->{no_editor} == 1 : $_[1] ne '' };
-    ok( $out =~ /INTERRUPTED/ && @touched >= 1
-          && $closed->( $one, $error ) && $closed->( $two, $error2 )
-          && ( "$said$error" =~ $loud || $error ne q{} ) && ( "$said2$error2" =~ $loud || $error2 ne q{} ),
-        'corrupt opening intent fails closed by name on every read, never completed' )
-      or diag "said=$said/$said2 error=$error/$error2 one=" . _describe($one);
+    ok( $out =~ /INTERRUPTED/ && @touched == 1
+          && _corrupt_exact( $one, $said, $error, \%wide )
+          && _corrupt_exact( $two, $said2, $error2, \%wide )
+          && _tree_same( $corrupt_tree, _snapshot($fx) ),
+        'corrupt opening intent exact: named refusal or the old pair read-only on every read, evidence byte-identical, never completed' )
+      or diag "said=$said/$said2 error=$error/$error2 touched=@touched one="
+      . _describe($one) . ' two=' . _describe($two)
+      . ' tree_same=' . ( _tree_same( $corrupt_tree, _snapshot($fx) ) ? 1 : 0 );
 }
 
 # Concurrent saves serialised under the existing save
@@ -912,7 +1002,13 @@ backdated over a year, unrelated keys and another root's
 marker surviving reconciliation, concurrent saves
 serialised under the save lock, and the same-file guard.
 No intent filename or schema is named: the record is
-discovered by diffing the tree around the first write.
+discovered by diffing the tree around the first write,
+and no record left standing is judged by the tree's shape
+against a completed save's, so a stop after the last
+atomic write, before an unlink clear, cannot pass by
+silence. A corrupt record must be named as corruption or
+transition, return at most the exact old pair read-only,
+and stand byte-identical afterwards.
 
 =head1 WHY IT EXISTS
 
