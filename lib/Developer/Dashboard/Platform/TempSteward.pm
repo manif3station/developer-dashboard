@@ -324,7 +324,11 @@ sub _owner_alive_windows {
     return 0 if !defined $real_pid || $real_pid != $pid;
     return 0 if defined $waited && $waited == $_WINDOWS_WAIT_OBJECT_0;
     return 1 if defined $waited && $waited == $_WINDOWS_WAIT_TIMEOUT;
-    return 0 if !defined $code;
+    # WAIT_FAILED is no verdict of its own: a real exit code
+    # still proves the end, 259 is ambiguous, and no code is
+    # no evidence - ambiguous and no evidence poll again,
+    # never a guessed death.
+    return 1 if !defined $code;
     return $code == $_WINDOWS_STILL_ACTIVE ? 1 : 0;
 }
 
