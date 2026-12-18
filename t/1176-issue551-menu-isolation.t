@@ -176,6 +176,43 @@ sub _slurp {
     return $text // '';
 }
 
+# One _watch_state_write in a child under a zero file-size
+# limit, the t/1158 shape. /dev/full staged these cells first,
+# but the Mac has no /dev/full: the symlink dangled, the open
+# failed before any print or close, and the planted symlink
+# itself stood as the temp file the cell then faulted (208
+# and 209 red on the Mac leg, 18 Dec 2026; the clobber cell
+# passed there vacuously, a failed open publishing nothing).
+# The menu is a Mac surface, so its write failures must stage
+# on the Mac, not skip by name there. A zero limit refuses
+# the bytes on every POSIX leg: a small text buffers and the
+# close fails, a megabyte fails in the print itself, so the
+# two cells stay distinct. SIGXFSZ is ignored in the shell
+# and again in the child, so the write reports its failure
+# instead of killing the writer. The child reports over a
+# pipe, which the limit does not bind; its temp file carries
+# the child's pid, so callers judge the tmp glob, never $$.
+sub _state_write_no_room {
+    my ( $path, $kind ) = @_;
+    my @inc = map { "-I$_" } grep { !ref && length } @INC;
+    my $report = '';
+    if ( open my $pipe, '-|', '/bin/sh', '-c',
+        'trap "" XFSZ; ulimit -f 0; exec "$@"', 'sh',
+        $^X, @inc, '-MDeveloper::Dashboard::SystemMenu::Runner',
+        '-e',
+        '$SIG{XFSZ} = "IGNORE";'
+          . ' my $text = $ARGV[1] eq "print" ? "x" x 1_000_000 : "x\n";'
+          . ' my $wrote = Developer::Dashboard::SystemMenu::Runner'
+          . '::_watch_state_write( $ARGV[0], $text );'
+          . ' print "wrote=$wrote\n";',
+        $path, $kind )
+    {
+        $report = do { local $/; <$pipe> } // '';
+        close $pipe;
+    }
+    return $report;
+}
+
 { package Local::Menu551DyingStore;
   sub list_indicators { die "store unreadable\n" }
 }
@@ -2688,18 +2725,13 @@ SKIP: {
     # stands for ever. Print, close and the rename Q missed.
     {
         my $dir = tempdir( CLEANUP => 1 );
-        for my $case ( [ close => "x\n" ], [ print => 'x' x 1_000_000 ] ) {
-            my ( $name, $text ) = @{$case};
-            my $path = File::Spec->catfile( $dir, $name );
-            symlink '/dev/full', "$path.tmp-$$" or die "symlink: $!";
-            my $wrote;
-            capture {
-                $wrote = Developer::Dashboard::SystemMenu::Runner::_watch_state_write(
-                    $path, $text );
-            };
-            ok( !$wrote && !-l "$path.tmp-$$" && !-e "$path.tmp-$$",
+        for my $name (qw(close print)) {
+            my $path   = File::Spec->catfile( $dir, $name );
+            my $report = _state_write_no_room( $path, $name );
+            ok( $report =~ /wrote=0/ && !glob( "$path.tmp-*" ) && !-e $path,
                 "state write: a $name failure reports false and "
-                  . 'leaves no temp file standing' );
+                  . 'leaves no temp file standing' )
+              or diag "child report: $report";
         }
         my $path = File::Spec->catdir( $dir, 'rename' );
         mkdir $path or die "mkdir: $!";
@@ -2788,11 +2820,11 @@ SKIP: {
         my $dir = tempdir( CLEANUP => 1 );
         my $path = File::Spec->catfile( $dir, 'state' );
         _write( $path, "good\n" );
-        symlink '/dev/full', "$path.tmp-$$" or die "symlink: $!";
-        my $wrote;
-        capture { $wrote = Developer::Dashboard::SystemMenu::Runner::_watch_state_write( $path, "new\n" ) };
-        ok( !$wrote && !-l $path && _slurp($path) eq "good\n",
-            'state write: a failed write never publishes over the good file' );
+        my $report = _state_write_no_room( $path, 'close' );
+        ok( $report =~ /wrote=0/ && !-l $path && _slurp($path) eq "good\n"
+              && !glob( "$path.tmp-*" ),
+            'state write: a failed write never publishes over the good file' )
+          or diag "child report: $report";
         my @warnings;
         local $SIG{__WARN__} = sub { push @warnings, @_ };
         _runner( [ $^X, '-e', '1' ] )->_end_own_orphan(
