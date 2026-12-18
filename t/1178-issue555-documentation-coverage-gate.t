@@ -27,8 +27,10 @@ use warnings;
 #      or item, C<...>, a method, fully qualified or plain call, or
 #      leading a verbatim line). Every module must also carry NAME,
 #      SYNOPSIS and DESCRIPTION. Underscore subs are private by the
-#      product's own convention and lifecycle boilerplate is not a
-#      caller face; both are named below, and import IS in.
+#      product's own convention and DESTROY is not a caller face;
+#      both are named below, and import and AUTOLOAD ARE in, an
+#      AUTOLOAD here being public dispatch (File, Folder, both
+#      Handle packages, the GoRoutine DBI proxy), not boilerplate.
 #   2. CLI commands and aliases. InternalCLI helper_names and
 #      helper_aliases plus the bin/d2 switchboard words help and
 #      version, each command named as "d2 <command>" in the Help
@@ -37,7 +39,9 @@ use warnings;
 #      there to check; each alias is named in the bin/d2 POD.
 #   3. CLI actions. Dispatch literals: $action/$sub comparisons
 #      under each $cmd section of share/private-cli/_dashboard-core,
-#      and the lib dispatchers for api, file, path and skills, each
+#      the lib dispatchers for api, file, path and skills, and the
+#      RuntimeControl scope words (log all, web and collector, and
+#      the restart and stop scopes), each
 #      named as "<command> <action>" in the Help catalogue or the
 #      bin/d2 POD. Internal foreground commands and skills _exec
 #      are excluded by name below.
@@ -87,7 +91,11 @@ use warnings;
 #      lists under docs/coverage are deliberately NOT corpus: a
 #      route added only to a coverage list is not documented). The
 #      root route must stand backticked or in C<...>, a bare slash
-#      being unfalsifiable. Regex routes ($path =~ shapes such as
+#      being unfalsifiable. A Dancer string route is a literal table
+#      entry however it captures, so a :token segment, a splat and a
+#      megasplat are in, any with no method list included; Dancer2
+#      offers no head verb (get answers get and head), so none is
+#      scanned. Regex routes ($path =~ shapes such as
 #      /app/<name>), HTTP methods, query and body parameters,
 #      headers, status codes and the WebSocket subscription grammar
 #      are a named limit: their unit lists stand in the coverage
@@ -170,6 +178,31 @@ use warnings;
 # PSGI $env->{...} fields (not environment variables), and a
 # negated or incidental visible mention, which is named, not a
 # quality grade, as above.
+# Ruth re-attack minimums (18 Dec 2026), judged: a defined-or or
+# or-assign configuration or environment literal, a parenthesised
+# export push or unshift, the RuntimeControl scope words above, a
+# quoted punctuation command or alias such as '?', Python
+# os.environ and os.getenv reads, Dancer token and splat string
+# routes, and AUTOLOAD are fixed below with probes. Nested wiki
+# credit was real and is closed by the publisher's own rule:
+# script/sync-wiki reads docs/wiki by readdir, top level only, so
+# a nested page is published nowhere and the corpus now takes the
+# top-level templates alone, INVENTORY excepted as before, which
+# also puts any nested coverage or archive record outside it.
+# Cache was judged no escaped unit, not invented into one:
+# GOCACHE and GOMODCACHE are $ENV reads already held and named in
+# the wiki, cache_root, home_cache_root and alias_cache_key are
+# public subs, the $cache variables are in-memory records, the
+# PowerShell bootstrap cache is a private core sub whose behaviour
+# Help names, and no cache command, action, option, configuration
+# key or route stands in the tree (Cache-Control is a header, a
+# limit named above). Limits this round leaves: a typed Dancer
+# token (:id[Int]) and a regex quantifier leaked into a string
+# route, a scope word validated in a shape other than the anchored
+# alternation or a $scope eq literal in its own sub, and a sub
+# documented by name in its module POD where two packages share
+# the name (Handle AUTOLOAD is one heading covering both, read and
+# true today; the check is by name per module, not per package).
 # dist.ini excludes docs/ from the distribution, so a tarball run
 # skips cleanly, as t/1166 does. Absence alone does not say tarball,
 # though: a Git checkout whose docs/wiki was deleted is damage, not
@@ -686,8 +719,22 @@ my $help = _help_catalogue_text(
     ( _split_pod( _slurp( _path('lib/Developer/Dashboard/CLI/Help.pm') ), 1 ) )[0] );
 my $core = _slurp( _path('share/private-cli/_dashboard-core') );
 
+# The wiki templates the publisher actually publishes, by relative
+# path. script/sync-wiki discovers them with readdir on docs/wiki,
+# top level only, INVENTORY.md excepted, so a nested page reaches no
+# reader: the recursive walk this replaces credited a unit named
+# only in docs/wiki/archive or a nested coverage record, text no
+# user ever sees (Ruth nested wiki credit). The gate takes the
+# publisher's own set, no wider.
+sub _is_wiki_template {
+    my ($relative) = @_;
+    return $relative =~ m{\Adocs/wiki/[^/]+\.md\z}
+      && $relative ne 'docs/wiki/INVENTORY.md' ? 1 : 0;
+}
+
 my $corpus = join "\n",
-  ( map { _slurp($_) } grep { !/INVENTORY\.md\z/ } _files_under( 'docs/wiki', qr/\.md\z/ ) ),
+  (   map { _slurp($_) }
+      grep { _is_wiki_template( _relative($_) ) } _files_under( 'docs/wiki', qr/\.md\z/ ) ),
   ( map { _slurp($_) } _files_under( 'lib', qr/\.pod\z/ ) ),
   ( map { $module_parts{$_}{pod} } @modules ),
   $bin_pod, _slurp( _path('README.md') );
@@ -726,14 +773,29 @@ sub _judge {
     return;
 }
 
+ok( _is_wiki_template('docs/wiki/HTTP-API.md')
+      && !_is_wiki_template('docs/wiki/INVENTORY.md')
+      && !_is_wiki_template('docs/wiki/archive/Old-Page.md')
+      && !_is_wiki_template('docs/wiki/coverage/INVENTORY.md')
+      && !_is_wiki_template('docs/coverage/cli.md'),
+    'gate probe: wiki credit comes from the top-level templates '
+      . 'sync-wiki publishes alone, never a nested, archive, '
+      . 'coverage or inventory record' );
+
 # ---- 1. Public subs and module POD shape ---------------------------
 
-# Only the lifecycle names this tree actually declares. The
+# Only the lifecycle name this tree actually declares. The
 # thirteen-name convention list this replaces held eleven names no
 # module declares, a stale exclusion list of exactly the kind this
 # gate fails elsewhere; a new lifecycle sub owes POD or a named
 # entry here in the same change, and the stale check below holds it.
-my %boilerplate = map { $_ => 1 } qw(DESTROY AUTOLOAD);
+# AUTOLOAD stood here and is out (Ruth): every AUTOLOAD in this tree
+# is public dispatch a caller reaches by calling what is not
+# defined, File, Folder, both Handle packages and the GoRoutine
+# DBI proxy, each carrying its own =head2 AUTOLOAD today, so the
+# gate holds the heading instead of excusing the face. DESTROY
+# stays: destruction is not a caller face.
+my %boilerplate = map { $_ => 1 } qw(DESTROY);
 
 sub _sub_documented {
     my ( $name, $pod ) = @_;
@@ -803,6 +865,7 @@ sub _public_subs {
       '      sub inner_indented { return 1 }',
       '    sub _private { return 1 }',
       '    sub DESTROY { return 1 }',
+      '    sub AUTOLOAD { return 1 }',
       q{my $generated = <<'PERL';},
       '    sub in_heredoc { return 1 }',
       'PERL',
@@ -852,7 +915,8 @@ sub _public_subs {
     is_deeply(
         [ map { join '::', @$_ } _public_subs($code) ],
         [   'Probe::Outer::plain',           'Probe::Outer::indented',
-            'Probe::Inner::inner_indented',  'Probe::Inner::after_cut',
+            'Probe::Inner::inner_indented',  'Probe::Inner::AUTOLOAD',
+            'Probe::Inner::after_cut',
             'Probe::SameLine::same_line',    'Probe::SameLine::after_close',
             'Probe::SameLine::after_statement',
             'Probe::Elsewhere::qualified',   'Probe::Versioned::versioned',
@@ -957,7 +1021,7 @@ sub _public_subs {
           . 'and the visible text after them stays' );
     is_deeply( \@shape, [], 'modules: every module carries NAME, SYNOPSIS and DESCRIPTION' )
       or diag join "\n  ", '', @shape;
-    _judge( 'public subs', $units, [ sort @missing ], 616 );
+    _judge( 'public subs', $units, [ sort @missing ], 621 );
 }
 
 # Literals compared with one of the named variables, either quote
@@ -1012,9 +1076,13 @@ sub _helper_names_in {
     }
     # A conditional platform command after the qw list is still a
     # command; the comparison word itself is not.
-    $rest =~ s/\b(?:eq|ne)\s*(?:'[\w-]+'|"[\w-]+")//g;
-    $rest =~ s/(?:'[\w-]+'|"[\w-]+")\s*\b(?:eq|ne)\b//g;
-    push @names, $1 // $2 while $rest =~ /'([\w-]+)'|"([\w-]+)"/g;
+    $rest =~ s/\b(?:eq|ne)\s*(?:'[^']*'|"[^"]*")//g;
+    $rest =~ s/(?:'[^']*'|"[^"]*")\s*\b(?:eq|ne)\b//g;
+    # A quoted name may be punctuation, '?' above all: the word
+    # alphabet this replaces left a quoted non-word command or alias
+    # out of every denominator (Ruth). Whitespace still ends it, so
+    # a quoted sentence in the body is no command.
+    push @names, $1 // $2 while $rest =~ /'([^\s']+)'|"([^\s"]+)"/g;
     my %seen;
     return grep { !$seen{$_}++ } @names;
 }
@@ -1024,7 +1092,7 @@ sub _helper_aliases_in {
     $text = _code_without_comments($text);
     my ($body) = $text =~ /sub helper_aliases \{(.*?)\n\}/s;
     my %aliases;
-    while ( ( $body // '' ) =~ /(?:'([\w-]+)'|"([\w-]+)"|([\w-]+))\s*=>\s*(?:'([\w-]+)'|"([\w-]+)")/g ) {
+    while ( ( $body // '' ) =~ /(?:'([^\s']+)'|"([^\s"]+)"|([\w-]+))\s*=>\s*(?:'([\w-]+)'|"([\w-]+)")/g ) {
         $aliases{ $1 // $2 // $3 } = $4 // $5;
     }
     return \%aliases;
@@ -1037,7 +1105,11 @@ sub _helper_aliases_in {
 # other word characters are part of a name too.
 sub _whole_name_in {
     my ( $name, $text ) = @_;
-    return $text =~ /(?<![\w-])\Q$name\E(?![\w-])/ ? 1 : 0;
+    # A name ending in punctuation, the '?' alias above all, is not
+    # named by a longer run of the same mark: d2 ?? is not d2 ?.
+    my ($tail) = $name =~ /([^\w\s])\z/;
+    my $guard = defined $tail ? '(?!' . quotemeta($tail) . ')' : '';
+    return $text =~ /(?<![\w-])\Q$name\E(?![\w-])$guard/ ? 1 : 0;
 }
 
 sub _command_documented {
@@ -1109,6 +1181,23 @@ sub _alias_documented {
         'gate probe: a q-quoted Help usage is rendered text, not discarded' );
     is_deeply( _helper_aliases_in($commented), { real => 'alpha' },
         'gate probe: commands, a commented alias resolves nothing' );
+    is_deeply(
+        [   _helper_aliases_in(
+                "sub helper_aliases { return {\n"
+                  . q~    '?' => 'help', "--help" => 'help', real => 'alpha' };~
+                  . "\n}\n" ),
+            [ _helper_names_in("sub helper_names {\n return ( '?', 'alpha' );\n}\n") ],
+        ],
+        [ { '?' => 'help', '--help' => 'help', real => 'alpha' }, [ '?', 'alpha' ] ],
+        'gate probe: a quoted punctuation alias key and command are '
+          . 'enumerated, the question mark included'
+    );
+    ok( _alias_documented( '?', 'C<?> remains an alias' )
+          && _alias_documented( '?', 'run d2 ? today' )
+          && !_alias_documented( '?', 'run d2 ?? today' )
+          && !_alias_documented( '?', 'what? some logs in prose' ),
+        'gate probe: a punctuation alias needs its own command '
+          . 'context, and a longer run of the mark names it not' );
     my $catalogue = _help_catalogue_text(
         join "\n",
         q~my %COMMANDS = ( alpha => { usage => 'd2 alpha',~,
@@ -1268,6 +1357,53 @@ is_deeply(
     'gate probe: a leading argv word is an action in either operand '
       . 'order, and an option or a comment there is not' );
 
+# The scope words one RuntimeControl sub accepts (Ruth d2 log): the
+# core log, restart and stop sections only delegate, so all, web and
+# collector stood in no denominator at all. The words are read from
+# the sub that parses them, its anchored alternation (the validation
+# in _run_log_command, the leading-word test in
+# _run_lifecycle_command) and its $scope eq literals, comments out
+# first and no other sub read, so a scope added to one parser is
+# never filed under the other parser's commands.
+sub _runtime_scopes_in {
+    my ( $text, $sub ) = @_;
+    $text = _code_without_comments($text);
+    my ($body) = $text =~ /sub \Q$sub\E \{(.*?)\n\}/s;
+    return () if !defined $body;
+    my %scopes = map { $_ => 1 } _eq_literals( $body, ['scope'], qr/[\w-]+/ );
+    while ( $body =~ /[=!]~\s*\/\\A\(\?:([\w-]+(?:\|[\w-]+)*)\)\\z\//g ) {
+        $scopes{$_} = 1 for split /\|/, $1;
+    }
+    return sort keys %scopes;
+}
+
+is_deeply(
+    [   [   _runtime_scopes_in(
+                join( "\n",
+                    'sub _run_log_command {',
+                    q{    if ( $scope eq 'collector' ) { }},
+                    q{    die _log_usage() if $scope !~ /\A(?:all|web|collector)\z/;},
+                    q{    # die if $scope !~ /\A(?:ghost)\z/;},
+                    '}',
+                    'sub _run_lifecycle_command {',
+                    q{    $scope = shift @argv if $argv[0] =~ /\A(?:web|collector)\z/;},
+                    '}',
+                ),
+                '_run_log_command'
+            )
+        ],
+        [   _runtime_scopes_in(
+                "sub _run_lifecycle_command {\n"
+                  . q{    $scope = shift @argv if $argv[0] =~ /\A(?:web|collector)\z/;}
+                  . "\n}\n",
+                '_run_lifecycle_command'
+            )
+        ],
+    ],
+    [ [qw(all collector web)], [qw(collector web)] ],
+    'gate probe: a runtime scope alternation and its eq literals are '
+      . 'read from their own sub alone, and a commented scope is none' );
+
 {
     my %actions;
     # A floor per parser, at its count today, not one floor for the
@@ -1301,21 +1437,45 @@ is_deeply(
     for my $command (qw(of open-file)) {
         $actions{"$command $_"} = 1 for @open_file;
     }
+    # RuntimeControl scopes: d2 log all, web and collector, and the
+    # restart and stop scopes the same file parses. Collector under
+    # log really runs in its options-first form and Help says so;
+    # collector under restart and stop is excluded below, with the
+    # evidence, not silently unenumerated.
+    my $runtime_control =
+      $module_parts{ _path('lib/Developer/Dashboard/CLI/RuntimeControl.pm') }{code};
+    my @log_scopes = _runtime_scopes_in( $runtime_control, '_run_log_command' );
+    $parser_counts{log} = scalar @log_scopes;
+    $actions{"log $_"} = 1 for @log_scopes;
+    my @lifecycle_scopes =
+      _runtime_scopes_in( $runtime_control, '_run_lifecycle_command' );
+    $parser_counts{lifecycle} = scalar @lifecycle_scopes;
+    for my $command (qw(restart stop)) {
+        $actions{"$command $_"} = 1 for @lifecycle_scopes;
+    }
     my %parser_floors = ( core => 40, api => 3, file => 5, path => 9,
-        skills => 7, 'open-file' => 2 );
+        skills => 7, 'open-file' => 2, log => 3, lifecycle => 2 );
     for my $parser ( sort keys %parser_floors ) {
         cmp_ok( $parser_counts{$parser} // 0, '>=', $parser_floors{$parser},
             "CLI actions: the $parser parser still finds its dispatch "
               . "($parser_counts{$parser} literals)" );
     }
     # skills _exec is the skill command runner seam, never typed by a
-    # user; docker help and -h are the universal help words.
-    my %excluded = map { $_ => 1 } ( 'skills _exec', 'docker help', 'docker -h' );
+    # user; docker help and -h are the universal help words. Restart
+    # and stop collector are unreachable, not undocumented: the core
+    # dies on collector as the first argument and the lifecycle
+    # parser takes a scope only from the first argument, so no form
+    # reaches that branch, where log collector runs options-first
+    # and stays a unit. The stale check below holds both exclusions
+    # to a scope the parser still names.
+    my %excluded = map { $_ => 1 }
+      ( 'skills _exec', 'docker help', 'docker -h', 'restart collector',
+        'stop collector' );
     my @stale = grep { !$actions{$_} } sort keys %excluded;
     is_deeply( \@stale, [], 'CLI actions: no stale exclusion' ) or diag "@stale";
     my @units = grep { !$excluded{$_} } sort keys %actions;
     my @missing = grep { !_whole_name_in( $_, $help ) && !_whole_name_in( $_, $bin_pod ) } @units;
-    _judge( 'CLI actions', scalar @units, \@missing, 65 );
+    _judge( 'CLI actions', scalar @units, \@missing, 70 );
 }
 
 # ---- 4. CLI options -------------------------------------------------
@@ -1643,7 +1803,11 @@ sub _configuration_keys_in {
     my $config_var = 'cfg|config|defaults|settings|web_settings|docker_cfg'
       . '|claude_conf|global|merged|overlay';
     my @literal_starts;
-    while ( $text =~ /\$(?:$config_var)\b(?:\s*->\s*$segment(?:\s*(?:->\s*)?$segment)*)?\s*(?:\|\|=|=(?![=>~]))\s*(?=\{)/g ) {
+    # Defined-or as much as or-assign (Ruth): $cfg //= { ... } and
+    # $cfg->{section} //= { ... } seed the same settings a plain
+    # assignment does, and the operator list this replaces saw
+    # neither.
+    while ( $text =~ /\$(?:$config_var)\b(?:\s*->\s*$segment(?:\s*(?:->\s*)?$segment)*)?\s*(?:\|\|=|\/\/=|=(?![=>~]))\s*(?=\{)/g ) {
         push @literal_starts, pos($text);
     }
     while ( $text =~ /\bsave_global(?:_defaults)?\s*\(\s*(?=\{)/g ) {
@@ -1737,6 +1901,21 @@ is_deeply(
     [qw(q_key qq_key slice_four slice_one slice_three slice_two)],
     'gate probe: a q or qq configuration subscript and qw slices '
       . 'in each spelling are enumerated'
+);
+
+is_deeply(
+    [   _configuration_keys_in(
+            join "\n",
+            q{$cfg //= { defined_or_key => 1 };},
+            q{$cfg->{section} //= { section_defined_or => 1 };},
+            q{$settings ||= { or_assign_key => 1 };},
+            q{my $other = $cfg // { not_assigned_key => 1 };},
+        )
+    ],
+    [qw(defined_or_key or_assign_key section section_defined_or)],
+    'gate probe: a defined-or configuration literal, whole or by '
+      . 'section, is enumerated as a plain assignment is, and a '
+      . 'defined-or fallback assigned elsewhere is not'
 );
 
 # One verdict per key name, however many files read it: the
@@ -1840,6 +2019,14 @@ sub _env_names_in {
       for $text =~ /\$\{?(DD_[A-Za-z0-9_]+|DEVELOPER_DASHBOARD_[A-Za-z0-9_]+)/g;
     $names{ $1 // $2 } = 1
       while $text =~ /(?:getenv|GetEnvironmentVariable)\s*\(\s*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)")/g;
+    # Python (Ruth os.environ): script/draw-*.py read
+    # os.environ.get("D2_FONT_DIR") and no Perl or shell shape saw
+    # it, although script already stood in the sources. The get,
+    # setdefault and pop calls and the subscript, os. prefixed or
+    # imported bare; os.getenv already lands in the getenv scan
+    # above, which the probe holds.
+    $names{ $1 // $2 } = 1
+      while $text =~ /\b(?:os\.)?environ\s*(?:\.\s*(?:get|setdefault|pop)\s*\(|\[)\s*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)")/g;
     # Environment hashes (Ruth): the skill environment returned as
     # a list in SkillDispatcher and the saved Ajax %env in
     # PageRuntime set thirteen names no $ENV scan saw, and the tmux,
@@ -1851,7 +2038,7 @@ sub _env_names_in {
     $names{$1} = 1
       while $text =~ /(?<![\w\$])['"]?((?:DD|DEVELOPER_DASHBOARD)_[A-Z0-9_]+)['"]?\s*=>/g;
     my @env_starts;
-    while ( $text =~ /[\$%](?:[A-Za-z_]\w*_env|env)\b\s*=\s*(?=[\(\{])/g ) {
+    while ( $text =~ /[\$%](?:[A-Za-z_]\w*_env|env)\b\s*(?:\|\|=|\/\/=|=)\s*(?=[\(\{])/g ) {
         push @env_starts, pos($text);
     }
     while ( $text =~ /(?<![\w\$])env\s*=>\s*(?=\{)/g ) {
@@ -1924,6 +2111,26 @@ is_deeply(
       . 'write and an unassigned shell default such as NO_COLOR are '
       . 'units, and a comment phantom, a PSGI field, a lowercase '
       . 'field and a shell local are not'
+);
+
+is_deeply(
+    [   _env_names_in(
+            join "\n",
+            q{override = os.environ.get("D2_FONT_PROBE")},
+            q{direct = os.environ['D2_SUBSCRIPT_PROBE']},
+            q{seeded = os.environ.setdefault("D2_SETDEFAULT_PROBE", "x")},
+            q{bare = environ.get('D2_BARE_PROBE')},
+            q{via = os.getenv("D2_GETENV_PROBE")},
+            q{# ghost = os.environ.get("D2_GHOST_PROBE")},
+            q{$env //= { QUERY_PROBE => '' }; $child_env ||= { CHILD_PROBE => 1 };},
+        )
+    ],
+    [   qw(CHILD_PROBE D2_BARE_PROBE D2_FONT_PROBE D2_GETENV_PROBE
+          D2_SETDEFAULT_PROBE D2_SUBSCRIPT_PROBE QUERY_PROBE)
+    ],
+    'gate probe: Python os.environ get, subscript, setdefault, bare '
+      . 'environ and os.getenv reads and a defined-or or or-assign '
+      . 'environment literal are units, and a Python comment is not'
 );
 
 # The environment sources. bin/d2 stands here once, POD out and
@@ -2089,7 +2296,14 @@ is_deeply(
       DD_INSTALL_JENKINS DD_INSTALL_JENKINS_AGENT_ROOT
       DD_INSTALL_JENKINS_JAVA DD_INSTALL_JENKINS_LIST_DIR
       DD_CPAN_AUDIT_ALLOW_EXTERNAL_ROOT CPAN_AUDIT_FRESH_DAYS GIT_INDEX_FILE
+      D2_FONT_DIR
     );
+    # D2_FONT_DIR, flagged for Ryan rather than silently dropped: the
+    # maintainer diagram scripts (script/draw-*.py) read it to find a
+    # font directory, the same class as CPAN_AUDIT_FRESH_DAYS above,
+    # and no wiki page or README names it. If maintainer script
+    # inputs are to be published, this row comes out and Tim names it
+    # in the operator reference; the stale check holds it meanwhile.
     # _PORT stood in that list under protest in the PR 562 record;
     # it is documented on master now (the local bookmark token
     # check in Web::App, set by nothing in the product), so the
@@ -2112,7 +2326,15 @@ is_deeply(
 sub _routes_in {
     my ($text) = @_;
     $text = _code_without_comments($text);
-    my %routes = map { $_ => 1 } _eq_literals( $text, ['path'], qr/\/[\w\/.~@-]*/ );
+    # A colon and a star are path text (Ruth Dancer): a string route
+    # captures with a :token segment, a splat or a megasplat and is
+    # still one literal table entry, where the alphabet this replaces
+    # stopped at the colon and the closing quote never matched, so
+    # get '/app/:id' stood in no denominator. A typed token,
+    # :id[Int], stays the header limit. The at sign stands escaped:
+    # unescaped before a colon Perl reads the pair as an empty array
+    # and the alphabet loses both marks without a word.
+    my %routes = map { $_ => 1 } _eq_literals( $text, ['path'], qr/\/[\w\/.~\@:*-]*/ );
     # The DancerApp literal table: a route verb at statement start
     # and its quoted slash literal, joined across whitespace, so a
     # path standing on the line after its verb, or after the method
@@ -2134,7 +2356,12 @@ sub _routes_in {
     # Statement start, not line start: a route after a semicolon or
     # an opening brace on the same line is the same declaration, and
     # a q literal path is the same path (Ruth Dancer shape).
-    while ( $text =~ /(?:\A|^|[;{])\s*(?:get|post|put|patch|del|options|query|any)\b(?:\s*\(\s*|\s+)(?:\[[^\]]*\]\s*=>\s*)?(?:(?:'[^']*'|"[^"]*")\s*(?:=>|,)\s*)?(?:'(\/[\w\/.~@-]*)'|"(\/[\w\/.~@-]*)"|qq?\s*[\{\(\[<](\/[\w\/.~@-]*)[\}\)\]>])/gm )
+    # any with no method list is the same declaration, the list
+    # being optional here as Dancer2 has it, and no head verb stands
+    # in the list because Dancer2 offers none: its get answers get
+    # and head, so a head scan would inventory a call Perl would not
+    # resolve to a route.
+    while ( $text =~ /(?:\A|^|[;{])\s*(?:get|post|put|patch|del|options|query|any)\b(?:\s*\(\s*|\s+)(?:\[[^\]]*\]\s*=>\s*)?(?:(?:'[^']*'|"[^"]*")\s*(?:=>|,)\s*)?(?:'(\/[\w\/.~\@:*-]*)'|"(\/[\w\/.~\@:*-]*)"|qq?\s*[\{\(\[<](\/[\w\/.~\@:*-]*)[\}\)\]>])/gm )
     {
         next if defined $2 && $2 =~ /(?<!\\)[\$\@][\w{]/;
         $routes{ $1 // $2 // $3 } = 1;
@@ -2153,7 +2380,13 @@ sub _routes_in {
 sub _route_documented {
     my ( $route, $text ) = @_;
     return $text =~ /`\/`|C<\/>/ ? 1 : 0 if $route eq '/';
-    return $text =~ /(?<![\w\/.~@-])\Q$route\E(?![\w\/.~@-])/ ? 1 : 0;
+    # A star goes on being path on both sides, so /files/** alone
+    # does not name /files/*. A colon only continues a path into a
+    # token name: /app/:identity names no /app, the slash already
+    # saying so, and a sentence colon after a route, "/login: does",
+    # is punctuation, not a token, so only a colon opening a name
+    # blocks the match.
+    return $text =~ /(?<![\w\/.~@*-])\Q$route\E(?![\w\/.~@*-]|:[A-Za-z_])/ ? 1 : 0;
 }
 
 is_deeply(
@@ -2233,6 +2466,34 @@ is_deeply(
       . 'q literal route in either shape are enumerated'
 );
 
+is_deeply(
+    [   _routes_in(
+            join "\n",
+            q{get '/app/:id' => sub { };},
+            q{post '/app/:id/action/:verb' => sub { };},
+            q{get '/files/*' => sub { };},
+            q{get '/deep/**' => sub { };},
+            q{any '/any-no-list' => sub { };},
+            q{any '/any-token/:id' => sub { };},
+            q{if ( $path eq '/literal:colon' ) { }},
+            q{get '/typed/:id[Int]' => sub { };},
+        )
+    ],
+    [   '/any-no-list', '/any-token/:id', '/app/:id', '/app/:id/action/:verb',
+        '/deep/**', '/files/*', '/literal:colon'
+    ],
+    'gate probe: a Dancer token, splat and megasplat string route and '
+      . 'any with no method list are enumerated, and a typed token '
+      . 'stays the named limit'
+);
+ok( _route_documented( '/app/:id', 'the `/app/:id` route' )
+      && !_route_documented( '/app/:id', 'only `/app/:identity` here' )
+      && !_route_documented( '/files/*', 'only `/files/**` here' )
+      && _route_documented( '/files/*', 'the `/files/*` route' )
+      && _route_documented( '/login', '/login: does the sign in' ),
+    'gate probe: a token or splat route needs its whole token, and a '
+      . 'sentence colon after a route still names it' );
+
 {
     my %seen;
     my @routes = grep { !$seen{$_}++ } (
@@ -2262,7 +2523,11 @@ sub _underscore_exports_in {
     # a qw inside the parentheses, another module's array) and a
     # later push are judged alike, and __cmdx counts, a double
     # underscore being as exported as a single one.
-    while ( $text =~ /(?:\@EXPORT(?:_OK)?\s*=(?![=>~])|(?:push|unshift)\s+\@EXPORT(?:_OK)?\b\s*,?)/g ) {
+    # Parenthesised as much as bare (Ruth): push(@EXPORT_OK, ...) and
+    # unshift( @EXPORT, ... ) export the same names push @EXPORT_OK
+    # does, and the whitespace the scan required after the verb let
+    # both past.
+    while ( $text =~ /(?:\@EXPORT(?:_OK)?\s*=(?![=>~])|(?:push|unshift)\s*\(?\s*\@EXPORT(?:_OK)?\b\s*,?)/g ) {
         my $rest = substr $text, pos($text);
         my ($statement) = $rest =~ /\A([^;]*);/s;
         $statement //= $rest;
@@ -2285,10 +2550,15 @@ is_deeply(
             q{use Other qw(_imported_not_exported);},
             q{our @EXPORT = qw(zip __double_underscore);},
             q{push @EXPORT_OK, qw(_pushed), '_pushed_quoted';},
+            q{push(@EXPORT_OK, qw(_paren_pushed));},
+            q{unshift( @EXPORT, '_paren_unshifted' );},
+            q{push ( @EXPORT_OK, qw(_spaced_paren) );},
             q{our @EXPORT_OK = ( qw(_mixed_qw), "_mixed_double", @Other::EXPORT );},
         )
     ],
-    [qw(__double_underscore _mixed_double _mixed_qw _probe_one _probe_two _pushed _pushed_quoted _quoted d2 run zip)],
+    [   qw(__double_underscore _mixed_double _mixed_qw _paren_pushed _paren_unshifted
+          _probe_one _probe_two _pushed _pushed_quoted _quoted _spaced_paren d2 run zip)
+    ],
     'gate probe: underscore qw and quoted export literals are '
       . 'enumerated, and a re-export, a comment and an import are not'
 );
