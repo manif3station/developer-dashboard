@@ -1150,7 +1150,9 @@ record is rehashed to the stretched scheme and stored, so only records whose
 owners never log in remain on the old hash. The record is re-read just
 before that write, and before an epoch backfill alike: a rotation,
 revocation or removal landing during the derivation refuses the stale
-write, so it is never overwritten or recreated.
+write. No lock serialises the account writers, so the window narrows
+to the rename itself rather than closing: a change landing between
+the re-read and the rename can still be overwritten.
 
 New and existing PBKDF2 helper-password hashes use 210,000 HMAC-SHA256 rounds.
 When the compiled Dashboard XS extension and a compatible system
@@ -1186,12 +1188,15 @@ visible chain only - the layers this process discovered; another chain,
 under a different home, layer set or installation this process cannot
 see, keeps its old password and its old sessions standing until the
 command is run in that chain itself. It dies in words for an
-unknown user or any copy it could not cut. C<remove_user> unlinks deepest
-copy first and stops at the first refusal, so a failed removal never
+unknown user or any copy it could not cut. C<remove_user> unlinks the lowest-precedence
+copy first, in reverse lookup order, and stops at the first refusal, so a failed removal never
 resurrects an older record, its password or its sessions; C<revoke_all_sessions>
-cuts everyone best effort and returns the failures for the caller to report
-non-zero, a standing users root it could not open among them (an absent one
-stays quiet). Cannot-tell is never absent in any of these seats: ENOENT
+cuts every reachable account best effort, discovery included, and
+returns the failures for the caller to report non-zero - a layer
+discovery cannot judge and a standing users root it could not open
+among them, the accounts behind either uncut until storage recovers
+and the command runs again (an absent root stays quiet). Named
+revoke, login and the session check stay strict. Cannot-tell is never absent in any of these seats: ENOENT
 with no name standing alone is absence, a dangling name included in
 cannot-tell at the final name and at any ancestor above it - absence is
 judged up the chain to the first name that stands - so an account copy

@@ -170,8 +170,11 @@ included, and a session record from before epochs existed fails closed, so
 everyone logs in again at upgrade; a legacy account mints its epoch on that
 login, and the login is refused with a named C<500> if the write fails. That
 login write re-reads the record first: a rotation, revocation or removal
-landing during the derivation is never overwritten or recreated by the
-stale record, and the raced login holds no live session. A live
+landing during the derivation refuses the stale write, and the raced
+login holds no live session. No lock serialises the account writers, so this is a
+narrowed window, not an atomic compare: a change landing between that
+re-read and the rename itself can still be overwritten, and the next
+rotation or revoke is the remedy. A live
 WebSocket connection the gate admitted is session-bound: a sweep about once
 a second, and a recheck before every send, end it when the login
 no longer stands, named by a best-effort C<session_revoked>
@@ -184,7 +187,7 @@ C<d2 auth revoke-sessions E<lt>usernameE<gt>> (C<d2 auth revoke> accepted
 at the command seat alone: it is no help-catalogue action and no
 completion candidate, and its help forms - C<d2 help auth revoke>,
 C<d2 auth revoke --help> and the like - are errors, not help) cuts every session of one helper with the password unchanged and
-the account kept, for a stolen session; C<--all> cuts everyone, best effort
+the account kept, for a stolen session; C<--all> cuts every reachable account, best effort
 then loud - every session that can be cut is cut and the command still exits
 non-zero naming any account it could not, and any standing users root it
 could not open at all, and a layer discovery cannot judge likewise -
@@ -198,7 +201,7 @@ where none stood. Revocation, password rotation and removal act over every copy 
 visible chain only - the layers this process discovered; another chain,
 under a different home, layer set or installation this process cannot
 see, keeps its old password and its old sessions standing until the
-command is run in that chain itself. Removing a user unlinks the deepest copy first and stops
+command is run in that chain itself. Removing a user unlinks the lowest-precedence copy first, in reverse lookup order, and stops
 at the first refusal, so a failed removal never resurrects an older record,
 its password or the sessions a rotation cut. An unknown username is an error,
 never silent success, and so is a mistyped auth action. Cannot-tell is
@@ -285,8 +288,10 @@ session presented and keeps the account; the user's other sessions stand
 until expiry, revoke or the account moving - rotation, removal or
 username reuse - and a revoked or legacy session can still end its
 own record; a record that stands but cannot be read is deleted by the
-presented id, so it cannot work again once storage recovers. A session
-deletion unlinks the deepest copy first and stops at the first refusal,
+presented id, so it cannot work again once storage recovers, and one
+readable only on a second look after a transient first read is ended
+the same way, never a clean redirect beside a live session. A session
+deletion unlinks the lowest-precedence copy first and stops at the first refusal,
 so an expired nearer copy is never removed ahead of a live deeper one a
 refusal then resurrects; a deletion storage refuses is answered with a
 named C<500> failure, never the clean redirect beside a live session. A
