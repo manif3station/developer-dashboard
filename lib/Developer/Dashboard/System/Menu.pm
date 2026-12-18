@@ -109,7 +109,7 @@ sub run {
     delete $RUNTIME{$id};
 
     if (!$ok) {
-        eval { _stop() if _running() };
+        eval { _stop() };
         die $error;
     }
 
@@ -305,7 +305,8 @@ sub stop {
         $rt->{active} = 0;
     }
 
-    _stop() if _running();
+    die "system menu helper stop unconfirmed; its collection stands pending\n"
+      if !_stop();
     return $self;
 }
 
@@ -402,7 +403,7 @@ sub _shutdown_active_helpers {
     return 0 if !grep { $_->{active} } values %RUNTIME;
 
     my $ok = eval {
-        _stop() if _running();
+        _stop();
         1;
     };
     warn "Developer::Dashboard::System::Menu: shutdown cleanup failed: $@"
