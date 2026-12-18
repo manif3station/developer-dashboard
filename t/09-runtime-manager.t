@@ -72,6 +72,35 @@ sub _poll_exited {
     }
 }
 
+
+# _isolate_realtime_port($config)
+# Gives this file's home its own realtime port, picked free
+# at the moment of the call. Unconfigured, every real serve
+# here bound the box-wide default 7531, so a neighbour
+# holding it - another test file, a cover pool serve, a
+# developer's own dashboard - killed this file after test
+# 49 on the Mac in proof 1145. The port is written through
+# the product's own web settings, the same config the
+# companion binds by; nothing foreign is signalled and no
+# cell is skipped. Called again before each later real
+# serve, because a port free at file start need not still
+# be free an hour into a loaded run.
+# Input: the home's config object.
+# Output: the port assigned.
+sub _isolate_realtime_port {
+    my ($config) = @_;
+    my $sock = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1',
+        LocalPort => 0,
+        Listen    => 1,
+        Proto     => 'tcp',
+    ) or die "cannot probe a free realtime port: $!";
+    my $port = $sock->sockport;
+    close $sock;
+    $config->save_global_web_settings( websocket_port => $port );
+    return $port;
+}
+
 sub dies_like {
     my ( $code, $pattern, $label ) = @_;
     my $error = eval { $code->(); 1 } ? '' : $@;
@@ -244,6 +273,7 @@ $config->save_global(
         ],
     }
 );
+_isolate_realtime_port($config);
 my $runner = Local::RuntimeRunner->new;
 my $foreground_file = "$home/foreground.txt";
 
@@ -597,6 +627,7 @@ my $pid;
     $manager->_cleanup_web_files;
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return ( { pid => $$, args => 'perl -Ilib bin/d2 serve' } ) };
     ok( !$manager->running_web, 'no managed web process is running initially' );
+    _isolate_realtime_port($config);
     $pid = $manager->start_web( host => '0.0.0.0', port => 7898 );
 }
 ok( $pid > 0, 'background web start returns a pid' );
@@ -1801,6 +1832,7 @@ JSON
 {
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::_web_runtime_ready = sub { return 1 };
+    _isolate_realtime_port($config);
     my $restart = $manager->restart_all( host => '0.0.0.0', port => 7903 );
     ok( $restart->{web_pid} > 0, 'restart_all starts a background web process' );
     is_deeply(
@@ -2028,6 +2060,7 @@ END {
 }
 
 {
+    _isolate_realtime_port($config);
     my $web_pid = $manager->start_web( host => '0.0.0.0', port => 7904 );
     ok( $web_pid > 0, 'background web process starts before restart singleton cleanup coverage' );
     local $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = $paths->state_root;
