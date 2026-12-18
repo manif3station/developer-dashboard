@@ -5827,7 +5827,11 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
         make_path($helper_root);
         my $staged_helper = File::Spec->catfile( $helper_root, '_dashboard-core' );
         open my $helper_fh, '>', $staged_helper or die "Unable to write $staged_helper: $!";
-        print {$helper_fh} "collector-loop-foreground\ncollector-worker-foreground\n";
+        # Issue 573: the staged core stands only where staging judges it
+        # managed, so this fixture carries the ownership marker in its
+        # literal shipped spelling. An unmarked file at this name, however
+        # its text reads, is judged in its own block below.
+        print {$helper_fh} "# developer-dashboard-managed-helper: _dashboard-core\ncollector-loop-foreground\ncollector-worker-foreground\n";
         close $helper_fh or die "Unable to close $staged_helper: $!";
 
         no warnings 'redefine';
@@ -5891,7 +5895,7 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
         make_path($helper_root);
         my $staged_helper = File::Spec->catfile( $helper_root, '_dashboard-core' );
         open my $staged_fh, '>', $staged_helper or die "Unable to write $staged_helper: $!";
-        print {$staged_fh} "collector-worker-foreground\n";
+        print {$staged_fh} "# developer-dashboard-managed-helper: _dashboard-core\ncollector-worker-foreground\n";
         close $staged_fh or die "Unable to close $staged_helper: $!";
 
         my $shipped_root = tempdir( CLEANUP => 1 );
@@ -5915,7 +5919,7 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
         make_path($helper_root);
         my $staged_helper = File::Spec->catfile( $helper_root, '_dashboard-core' );
         open my $staged_fh, '>', $staged_helper or die "Unable to write $staged_helper: $!";
-        print {$staged_fh} "collector-worker-foreground\n";
+        print {$staged_fh} "# developer-dashboard-managed-helper: _dashboard-core\ncollector-worker-foreground\n";
         close $staged_fh or die "Unable to close $staged_helper: $!";
 
         my $shipped_root = tempdir( CLEANUP => 1 );
@@ -5931,6 +5935,54 @@ ok( !Developer::Dashboard::CollectorRunner::_cron_match('*/2', 5), 'cron matcher
             $runner->_dashboard_core_helper_path('collector-loop-foreground'),
             $staged_helper,
             '_dashboard_core_helper_path falls back to the staged helper path when neither staged nor shipped helpers expose the requested collector command',
+        );
+    }
+
+    {
+        # Issue 573, the other half of the same contract: an unmarked
+        # operator file at the core name earns nothing from its text.
+        # Where the shipped core advertises the command it stands in
+        # the unmarked file's place; where no shipped core does, the
+        # resolver dies loud naming the core instead of handing a
+        # spawn somebody else's file, and that file stands untouched.
+        my $helper_root = File::Spec->catdir( $paths->home_runtime_root, 'cli', 'dd' );
+        make_path($helper_root);
+        my $staged_helper = File::Spec->catfile( $helper_root, '_dashboard-core' );
+        my $operator_body = "# the operator own file\ncollector-loop-foreground\n";
+        open my $staged_fh, '>', $staged_helper or die "Unable to write $staged_helper: $!";
+        print {$staged_fh} $operator_body;
+        close $staged_fh or die "Unable to close $staged_helper: $!";
+
+        my $shipped_root = tempdir( CLEANUP => 1 );
+        my $shipped_helper = File::Spec->catfile( $shipped_root, '_dashboard-core' );
+        open my $shipped_fh, '>', $shipped_helper or die "Unable to write $shipped_helper: $!";
+        print {$shipped_fh} "collector-loop-foreground\n";
+        close $shipped_fh or die "Unable to close $shipped_helper: $!";
+
+        no warnings 'redefine';
+        local *Developer::Dashboard::CollectorRunner::is_windows = sub { return 1 };
+        local *Developer::Dashboard::InternalCLI::_helper_asset_path = sub { return $shipped_helper };
+        is(
+            $runner->_dashboard_core_helper_path('collector-loop-foreground'),
+            $shipped_helper,
+            '_dashboard_core_helper_path never prefers an unmarked staged core, however its text reads - the shipped helper stands in its place',
+        );
+
+        open my $lacking_fh, '>', $shipped_helper or die "Unable to rewrite $shipped_helper: $!";
+        print {$lacking_fh} "other-command\n";
+        close $lacking_fh or die "Unable to close $shipped_helper: $!";
+        dies_like(
+            sub { $runner->_dashboard_core_helper_path('collector-loop-foreground') },
+            qr/Unable to run the internal command 'collector-loop-foreground'.*no managed core file/s,
+            '_dashboard_core_helper_path dies loud naming the core where an unmarked staged core stands and no shipped core exposes the requested collector command',
+        );
+        open my $after_fh, '<', $staged_helper or die "Unable to read $staged_helper: $!";
+        my $after_body = do { local $/; <$after_fh> };
+        close $after_fh or die "Unable to close $staged_helper: $!";
+        is(
+            $after_body,
+            $operator_body,
+            'the unmarked operator file at the core name stands untouched through both refusals',
         );
     }
 
