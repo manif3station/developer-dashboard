@@ -668,6 +668,14 @@
 #    before every stage. Report, cleanup, fault named.
 # 60. A refused session unlink is never ok true: fault in
 #    words, record standing, whole id nowhere.
+# 61. An inherited RUNNING_HELPER spawns no unmarked core: the
+#    SSL backend and menu worker builders, judged in process as
+#    cell 57, name the shipped core or die loud whatever the
+#    variable names. The darwin re-exec, same seat, not driven.
+# 62. An invalid rotation value loses no whole run at the real
+#    CLI, cell 59's contract; t/07's death pin amended with it.
+# 63. A corrupt regular session record is never ok true: fault
+#    in words, record standing, expired collected, id nowhere.
 #
 # MULTI-SESSION, throughout: one user is several browsers.
 # Three real logins each for rotation, removal and logout,
@@ -5699,6 +5707,237 @@ SEAM
             '(60) guard: the seam lifted, the same expired session is collected at ok true - the refusal was the only fault' );
         chdir $REPO or die "Unable to chdir to $REPO: $!";
     }
+    # --- (61) An inherited RUNNING_HELPER spawns no unmarked core --
+    # Cells 52, 55 and 57 judged the typed command and the serve
+    # builder. The variable seats were never judged: the core sets
+    # DEVELOPER_DASHBOARD_RUNNING_HELPER only where nobody set it
+    # first, the staged wrapper exports it to every child, and the
+    # SSL backend and menu worker builders take the _dashboard-core
+    # beside whatever it names, unjudged. An inherited staged value
+    # beside an unmarked core therefore spawns somebody else's code
+    # as the backend and the worker, a fifo there hanging it. An
+    # inherited environment variable is input, never proof of
+    # provenance. THE SEAT, honestly named as cell 57: the real
+    # command builders the spawns consume, in process, the argument
+    # lists they hand the spawns judged; nothing is spawned, because
+    # spawning to prove whose code it is would run the very file
+    # under judgement. THE CONTRACT: neither builder names the
+    # unmarked staged core - a standing shipped core stands in its
+    # place, or building dies loud naming the core or the helper.
+    # The operator file stands untouched. LIMIT, named: the darwin
+    # fork-safety re-exec is the same variable seat and execs, so it
+    # is not driven here; a fix judging only these two builders by
+    # name would slip it, and the staged wrapper likewise.
+    {
+        require Developer::Dashboard::Web::Server;
+        require Developer::Dashboard::SystemMenu::Runner;
+        my $home = tempdir( CLEANUP => 1 );
+        $ENV{HOME} = $home;
+        chdir $home or die "Unable to chdir to $home: $!";
+        my ( undef, $healthy_exit ) = run_d2_cmd( 'auth', 'list-users' );
+        my $rt   = build_runtime($home);
+        my $core = File::Spec->catfile( $rt->{paths}->home_runtime_root, 'cli', 'dd', '_dashboard-core' );
+        {
+            no strict 'refs';
+            *{'DD573Daemon::internal_sockhost'} = sub { '127.0.0.1' };
+            *{'DD573Daemon::internal_sockport'} = sub { 7891 };
+            *{'DD573Store::list_indicators'}    = sub { [] };
+        }
+        my $server = Developer::Dashboard::Web::Server->new(
+            app => sub { }, paths => $rt->{paths}, workers => 1 );
+        my $runner = Developer::Dashboard::SystemMenu::Runner->new(
+            config => {}, store => bless( {}, 'DD573Store' ), platform => $^O );
+        my $daemon = bless {}, 'DD573Daemon';
+        local $ENV{DEVELOPER_DASHBOARD_RUNNING_HELPER} = $core;
+        my $ssl_healthy  = $server->_ssl_backend_command($daemon);
+        my $menu_healthy = $runner->_default_worker_command;
+        my $names_staged = sub {
+            my ($built) = @_;
+            return ref $built eq 'ARRAY'
+              && ( grep { File::Spec->canonpath($_) eq File::Spec->canonpath($core) } @{$built} ) ? 1 : 0;
+        };
+        ok( $healthy_exit == 0 && -f $core
+              && $names_staged->($ssl_healthy) && $names_staged->($menu_healthy),
+            'premise: healthy, the inherited variable naming the staged managed core, both builders really hand their spawns that core' )
+          or diag("core $core, ssl @{$ssl_healthy}, menu @{$menu_healthy}");
+
+        open my $keep_fh, '<:raw', $core or die "Unable to read $core: $!";
+        my $kept = do { local $/; scalar <$keep_fh> };
+        close $keep_fh;
+        my $operator = "#!/usr/bin/env perl\n"
+          . "# the operator own file - web-ssl-backend-foreground system-menu-foreground\n"
+          . "print \"running-573-shadow-ran\\n\";\nexit 0;\n";
+        wfile( $core, $operator );
+        my ($alone_out) = capture { system $^X, $core };
+        ok( -f $core && $alone_out =~ /running-573-shadow-ran/
+              && $operator !~ /dashboard-managed|managed-helper/i,
+            'premise: an unmarked file at the staged core name, the inherited variable still naming it, proven to print its marker itself' )
+          or diag("unmarked core alone [$alone_out]");
+
+        my $judge = sub {
+            my ($build) = @_;
+            my $built = eval { $build->() };
+            my $crash = $@ || '';
+            my $shipped = ref $built eq 'ARRAY' && !$names_staged->($built)
+              && ( grep { /_dashboard-core\z/ && -f $_ } @{$built} );
+            my $loud = !defined $built && $crash =~ /core|helper/i;
+            return ( ( $shipped || $loud ) ? 1 : 0, $names_staged->($built), $crash );
+        };
+        my ( $ssl_ok,  $ssl_staged,  $ssl_crash )  = $judge->( sub { $server->_ssl_backend_command($daemon) } );
+        my ( $menu_ok, $menu_staged, $menu_crash ) = $judge->( sub { $runner->_default_worker_command } );
+        open my $after_fh, '<:raw', $core or die "Unable to read $core: $!";
+        my $after = do { local $/; scalar <$after_fh> };
+        close $after_fh;
+        ok( $ssl_ok && $menu_ok && $after eq $operator,
+            '(61) an inherited RUNNING_HELPER spawns no unmarked core - the SSL backend and menu worker builders hand their spawns the shipped core or die loud, the variable earning nothing, the operator file untouched' )
+          or diag( "staged core in ssl $ssl_staged, in menu $menu_staged, operator standing "
+              . ( $after eq $operator ? 1 : 0 ) . " crashes [$ssl_crash] [$menu_crash]" );
+
+        wfile( $core, $kept );
+        chmod 0755, $core;
+        ok( $names_staged->( $server->_ssl_backend_command($daemon) )
+              && $names_staged->( $runner->_default_worker_command ),
+            '(61) guard: the managed core restored, both builders name it again - the seats were really there' );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # --- (62) An invalid rotation VALUE loses no whole run ---------
+    # Cell 59 closed the unsupported key. A supported key stating a
+    # value nobody can honour - weeks "soon" - is re-died before
+    # every stage, order-dependent on the sorted keys, so the real
+    # command loses the whole run all the same: no state root, no
+    # temp file, no expired session, no report. A stated retention
+    # nobody can honour is that job's fault, not a reason to abandon
+    # cleanup that needs no rotation. THE CONTRACT is cell 59's,
+    # word for word. The older suite pinning the death explicitly
+    # (t/07) carries the amendment in this branch, so the suites
+    # never contradict. LIMIT: a non-hash rotation is the same
+    # preflight seat, not separately driven.
+    {
+        my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
+        local $ENV{TEMP}   = $tmp;
+        local $ENV{TMP}    = $tmp;
+        my $home = tempdir( CLEANUP => 1 );
+        $ENV{HOME} = $home;
+        chdir $home or die "Unable to chdir to $home: $!";
+        my ( undef, $staged_exit ) = run_d2_cmd( 'auth', 'list-users' );
+        my $rt = build_runtime($home);
+        $rt->{auth}->add_user( username => 'val_gone',   password => 'val-gone-123456789', role => 'helper' );
+        $rt->{auth}->add_user( username => 'val_stand2', password => 'val-stand-12345678', role => 'helper' );
+        my ( undef, undef, $gone_id ) = login( $rt, 'val_gone',   'val-gone-123456789' );
+        my ( undef, $stand_cookie )   = login( $rt, 'val_stand2', 'val-stand-12345678' );
+        my @sess_roots = $rt->{paths}->sessions_roots;
+        my $base      = dirname( dirname( $sess_roots[0] ) );
+        my $gone_file = File::Spec->catfile( $sess_roots[0], "$gone_id.json" );
+        my $stale     = File::Spec->catdir( $base, 'stale573control62' );
+        wfile( File::Spec->catfile( $stale, 'sessions', 'gone573.json' ), "{}\n" );
+        wfile( File::Spec->catfile( $stale, 'runtime.json' ),
+            $JSON->encode( { runtime_root => File::Spec->catdir( $home, 'gone57362', '.developer-dashboard' ) } ) );
+        my $aged_temp = File::Spec->catfile( $tmp, 'dashboard-result-573-value' );
+        wfile( $aged_temp, "stale-573\n" );
+        my $old = time() - 7200;
+        utime $old, $old, $stale     or die "Unable to age $stale: $!";
+        utime $old, $old, $aged_temp or die "Unable to age $aged_temp: $!";
+        open my $sess_fh, '<:raw', $gone_file or die "Unable to read $gone_file: $!";
+        my $record = $JSON->decode( do { local $/; scalar <$sess_fh> } );
+        close $sess_fh;
+        $record->{expires_at} = strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime( time() - 3600 ) );
+        wfile( $gone_file, $JSON->encode($record) );
+        my $stander_before = ordinary( $rt, $stand_cookie );
+        my $config_file = File::Spec->catfile( $rt->{paths}->config_root, 'config.json' );
+        wfile( $config_file, $JSON->encode(
+            { collectors => [ { name => 'val573job', rotation => { weeks => 'soon' } } ] } ) );
+        ok( $staged_exit == 0 && -d $stale && -f $aged_temp && -f $gone_file
+              && !lstat File::Spec->catdir( $home, 'gone57362' )
+              && $stander_before == 200,
+            'premise: the real command staged while healthy, then a truly stale aged root, an aged temp file and a sole expired session beside a live stander, the config loading whole with one supported rotation key stating a value nobody can honour' );
+
+        my ( $out, $exit ) = run_d2_cmd('housekeeper');
+        ok( $exit != 0 && $out =~ /"ok"\s*:\s*(?:0|false)/
+              && $out =~ /removed_count/ && $out =~ /rotation|weeks/i
+              && !lstat $stale && !lstat $aged_temp && !lstat $gone_file
+              && $out =~ /stale573control62/
+              && $out =~ /dashboard-result-573-value/,
+            '(62) an invalid rotation value loses no whole housekeeper run at the real CLI - the report stands at ok false and a non-zero exit, the cleanup that needs no rotation done and named, the expired session collected, the fault named' )
+          or diag( "exit $exit, stale standing " . ( -d $stale ? 1 : 0 )
+              . ', temp standing ' . ( -f $aged_temp ? 1 : 0 )
+              . ', expired standing ' . ( -f $gone_file ? 1 : 0 )
+              . ", output: " . substr( $out, 0, 600 ) );
+
+        wfile( $config_file, "{}\n" );
+        my ( $clean_out, $clean_exit ) = run_d2_cmd('housekeeper');
+        ok( $clean_exit == 0 && $clean_out =~ /"ok"\s*:\s*(?:1|true)/
+              && !lstat $stale && !lstat $aged_temp && !lstat $gone_file
+              && ordinary( $rt, $stand_cookie ) == 200,
+            '(62) guard: the rotation gone, the real command answers ok and everything collectable is gone, the stander standing' )
+          or diag( "exit $clean_exit, output: " . substr( $clean_out, 0, 600 ) );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # --- (63) A corrupt regular session record is never ok true ----
+    # One line above the unlink fix of cell 60, a regular record
+    # nobody can parse is skipped in silence: ok true, exit clean,
+    # the record standing for ever with nobody told, every cadence.
+    # THE CONTRACT: the report stands at ok false with a fault in
+    # words, the corrupt record standing - cleanup deletes nothing
+    # it cannot judge - the expired session beside it collected, and
+    # the whole session id nowhere in the report, cell 58's rule at
+    # this seat too, the filename being the bearer name itself.
+    # LIMIT: an unreadable regular record is the same silent skip,
+    # not separately driven, permission bits refusing no root leg.
+    {
+        require Developer::Dashboard::Housekeeper;
+        my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
+        local $ENV{TEMP}   = $tmp;
+        local $ENV{TMP}    = $tmp;
+        my $home = tempdir( CLEANUP => 1 );
+        my $rt   = build_runtime($home);
+        chdir $home or die "Unable to chdir to $home: $!";
+        $rt->{auth}->add_user( username => 'bad_rec',  password => 'bad-rec-1234567890', role => 'helper' );
+        $rt->{auth}->add_user( username => 'bad_gone', password => 'bad-gone-123456789', role => 'helper' );
+        my ( undef, $bad_cookie, $bad_id ) = login( $rt, 'bad_rec',  'bad-rec-1234567890' );
+        my ( undef, undef, $gone_id )      = login( $rt, 'bad_gone', 'bad-gone-123456789' );
+        my $bad_file  = File::Spec->catfile( $rt->{paths}->sessions_root, "$bad_id.json" );
+        my $gone_file = File::Spec->catfile( $rt->{paths}->sessions_root, "$gone_id.json" );
+        my $live_before = ordinary( $rt, $bad_cookie );
+        open my $sess_fh, '<:raw', $gone_file or die "Unable to read $gone_file: $!";
+        my $record = $JSON->decode( do { local $/; scalar <$sess_fh> } );
+        close $sess_fh;
+        $record->{expires_at} = strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime( time() - 3600 ) );
+        wfile( $gone_file, $JSON->encode($record) );
+        wfile( $bad_file, "{ not-json-573 }\n" );
+        ok( $live_before == 200 && -f $bad_file && -f $gone_file && length($bad_id) >= 16,
+            'premise: a session proven live, its regular record then corrupt, a sole expired session beside it' );
+
+        my $report = eval {
+            Developer::Dashboard::Housekeeper->new( paths => $rt->{paths} )
+              ->run( min_age_seconds => 3600 );
+        };
+        my $crash = $@ || '';
+        my $encoded = ref $report eq 'HASH' ? $JSON->encode($report) : '';
+        my $shown = $encoded;
+        $shown =~ s/\Q$bad_id\E/<session-id>/g;
+        $shown =~ s/\Q$gone_id\E/<session-id>/g;
+        $crash =~ s/\Q$bad_id\E/<session-id>/g;
+        ok( -f $bad_file && !lstat $gone_file
+              && ref $report eq 'HASH' && !$report->{ok}
+              && ref $report->{faults} eq 'ARRAY' && @{ $report->{faults} }
+              && index( $encoded, $bad_id ) < 0,
+            '(63) a corrupt regular session record is never silent success - the report stands at ok false with a fault in words, the record standing, the expired session collected, the whole id nowhere in the report' )
+          or diag( "corrupt standing " . ( -f $bad_file ? 1 : 0 )
+              . ', expired standing ' . ( -f $gone_file ? 1 : 0 )
+              . ', whole id in report ' . ( index( $encoded, $bad_id ) >= 0 ? 1 : 0 )
+              . " report [$shown] crash [$crash]" );
+
+        CORE::unlink($bad_file);
+        my $clean = Developer::Dashboard::Housekeeper->new( paths => $rt->{paths} )
+          ->run( min_age_seconds => 3600 );
+        ok( $clean->{ok} && !lstat $bad_file,
+            '(63) guard: the corrupt record gone, the run answers ok true - the record was the only fault' );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
 
 }
 
@@ -6581,7 +6820,10 @@ hanging the housekeeper, the report bounded, ok false and naming it;
 serve spawning no unmarked staged core, the command builder judged
 in process; no housekeeper report printing a live session id where
 a fifo shadows a deeper copy; invalid rotation losing no whole run
-at the real CLI; and a refused session unlink never ok true.
+at the real CLI; a refused session unlink never ok true; an inherited
+RUNNING_HELPER spawning no unmarked core at the SSL and menu builders;
+an invalid rotation value losing no whole run; and a corrupt regular
+session record never ok true.
 The header records the
 neighbouring suites, the exact three logout pins amended in this
 branch with their measured baseline reds and the one downstream

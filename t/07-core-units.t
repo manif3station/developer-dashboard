@@ -6595,10 +6595,21 @@ dies_like(
     );
 
     my $invalid_rotation_housekeeper = Developer::Dashboard::Housekeeper->new( paths => $invalid_rotation_paths );
-    dies_like(
-        sub { $invalid_rotation_housekeeper->run( min_age_seconds => 0 ) },
+    # Issue 573: a stated retention nobody can honour is that job's
+    # fault in the report, never a death losing the whole run - the
+    # cleanup that needs no rotation stands, ok false, the value
+    # fault named in words exactly as explicitly as the death named
+    # it. The real-CLI contract is t/1180 cell 62.
+    my $invalid_rotation_result = eval { $invalid_rotation_housekeeper->run( min_age_seconds => 0 ) };
+    my $invalid_rotation_crash = $@ || '';
+    ok(
+        ref $invalid_rotation_result eq 'HASH' && !$invalid_rotation_result->{ok},
+        'housekeeper loses no whole run to an invalid collector rotation retention value - the report stands at ok false',
+    ) or diag("crash [$invalid_rotation_crash]");
+    like(
+        join( ' ', map { $_->{fault} || '' } @{ ( $invalid_rotation_result || {} )->{faults} || [] } ),
         qr/collector rotation weeks for broken\.rotator must be a non-negative integer/,
-        'housekeeper rejects invalid collector rotation retention values explicitly',
+        'housekeeper names invalid collector rotation retention values explicitly in the report',
     );
 }
 
