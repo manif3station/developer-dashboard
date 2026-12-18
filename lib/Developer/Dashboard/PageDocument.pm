@@ -96,7 +96,7 @@ sub from_instruction {
     $text =~ s/\A(?:\s|\p{Cf})+(?====)//;
 
     my $source_format = 'modern';
-    my %sections;
+    my %parts;
     # One header shape, every header: whitespace or an invisible
     # format character (NEL, FEFF, zero-width space, plain spaces)
     # before a whole valid header line is no content, first header
@@ -105,32 +105,30 @@ sub from_instruction {
     # signs that are content stay content: only a line that is a
     # valid header whole, name and closing marks alike, is one.
     if ( $text =~ /^(?:[^\S\n]|\p{Cf})*===\s*[A-Z][A-Z0-9.]*\s*===/m ) {
-        my $current = '';
+        my $current;
         my @lines = split /\n/, $text, -1;
         for my $line (@lines) {
             if ( $line =~ /^(?:[^\S\n]|\p{Cf})*===\s*([A-Z][A-Z0-9.]*)\s*===(?:[^\S\n]|\p{Cf})*$/ ) {
-                $current = $1;
-                # A duplicate content header continues its section,
-                # never wipes the first half in silence under a 200.
-                # Identity and scalar sections keep last-wins, as a
-                # second BOOKMARK always named the page.
-                $sections{$current} = []
-                  if !exists $sections{$current}
-                  || $current !~ /\A(?:HTML|HEAD|NOTE|DESCRIPTION|CODE\d+)\z/;
+                # Every occurrence stands whole until the one
+                # resolution below judges it: a duplicate header
+                # wiping what came before, empty or not, was a
+                # silent loss under a 200.
+                $current = [];
+                push @{ $parts{$1} }, $current;
                 next;
             }
-            next if $current eq '';
-            push @{ $sections{$current} }, $line;
+            next if !$current;
+            push @$current, $line;
         }
     }
     else {
         $source_format = 'legacy';
-        %sections = _parse_legacy_sections($text);
+        %parts = _parse_legacy_section_parts($text);
     }
 
-    die 'Instruction document did not contain any sections' if !keys %sections;
-
-    my $state = _decode_stash_section( join( "\n", @{ $sections{STASH} || [] } ) );
+    die 'Instruction document did not contain any sections' if !keys %parts;
+    my %sections = _resolve_section_parts( \%parts );
+    my $state = _decode_stash_parts( $parts{STASH} || [] );
 
     my %meta = ();
     $meta{icon} = _trim( join( "\n", @{ $sections{ICON} } ) ) if exists $sections{ICON};
@@ -155,7 +153,7 @@ sub from_instruction {
     my $bookmark = _trim( join( "\n", @{ $sections{BOOKMARK} || [] } ) );
     my $page = $class->new(
         id          => $bookmark ne '' ? $bookmark : undef,
-        title       => _trim( join( "\n", @{ $sections{TITLE} || [] } ) ) || 'Untitled',
+        title       => do { my $t = _trim( join( "\n", @{ $sections{TITLE} || [] } ) ); $t ne '' ? $t : 'Untitled' },
         description => _trim_trailing_newline( join( "\n", @{ $sections{NOTE} || $sections{DESCRIPTION} || [] } ) ),
         state       => $state,
         layout      => {
@@ -568,12 +566,23 @@ sub _safe_eval_stash_literal {
 # Output: hash of section name to arrayref of lines.
 sub _parse_legacy_sections {
     my ($text) = @_;
+    my %parts = _parse_legacy_section_parts($text);
+    return _resolve_section_parts( \%parts );
+}
+
+# _parse_legacy_section_parts($text)
+# As _parse_legacy_sections, keeping every occurrence whole.
+# Input: full older bookmark text string.
+# Output: hash of section name to arrayref of line arrayrefs.
+sub _parse_legacy_section_parts {
+    my ($text) = @_;
     return () if !defined $text;
     if ( index( $text, $LEGACY_SEP ) < 0 && $text !~ $LEGACY_MARKDOWN_SEP ) {
-        return _parse_single_legacy_section($text);
+        my %single = _parse_single_legacy_section($text);
+        return map { $_ => [ $single{$_} ] } keys %single;
     }
 
-    my %sections;
+    my %parts;
     my @parts = split /(?:\Q$LEGACY_SEP\E\s*\n?|$LEGACY_MARKDOWN_SEP)/, $text;
     for my $part (@parts) {
         $part =~ s/\A[\r\n\s]+//;
@@ -583,13 +592,57 @@ sub _parse_legacy_sections {
         my ( $name, $body ) = ( uc($1), $2 );
         $body =~ s/\A\s+//;
         next if !$LEGACY_FIXED_KEYS{$name} && $name !~ /^CODE\d+$/;
-        my @lines = split /\n/, $body, -1;
-        if ( exists $sections{$name} && $name =~ /\A(?:HTML|HEAD|NOTE|DESCRIPTION|CODE\d+)\z/ ) {
-            push @{ $sections{$name} }, @lines;
+        push @{ $parts{$name} }, [ split /\n/, $body, -1 ];
+    }
+    return %parts;
+}
+
+# _resolve_section_parts($parts)
+# The one duplicate judgement, modern and legacy alike. Content
+# continues, so no half is wiped. STASH is decoded part by part
+# by _decode_stash_parts (here it stands as its merged canonical
+# text for line-shaped callers), because lines joined naively
+# want a comma the literal may not carry and one bad join would
+# reject both halves to an empty state. Every other section -
+# identity, scalar, unknown - is the last occurrence that says
+# anything: a second BOOKMARK still names the page, and an empty
+# duplicate, a header this branch learned to recognise, wipes
+# neither a title, an icon nor the bookmark itself.
+# Input: hashref of section name to arrayref of line arrayrefs.
+# Output: hash of section name to arrayref of lines.
+sub _resolve_section_parts {
+    my ($parts) = @_;
+    my %sections;
+    for my $name ( keys %$parts ) {
+        my @occurrences = @{ $parts->{$name} };
+        if ( $name =~ /\A(?:HTML|HEAD|NOTE|DESCRIPTION|CODE\d+)\z/ ) {
+            $sections{$name} = [ map { @$_ } @occurrences ];
         }
-        else { $sections{$name} = \@lines }
+        elsif ( $name eq 'STASH' && @occurrences > 1 ) {
+            my $text = _legacy_stash_text( _decode_stash_parts( \@occurrences ) );
+            $sections{$name} = $text eq '' ? [] : [ split /\n/, $text, -1 ];
+        }
+        else {
+            my @said = grep { _trim( join( "\n", @$_ ) ) ne '' } @occurrences;
+            $sections{$name} = @said ? $said[-1] : $occurrences[-1];
+        }
     }
     return %sections;
+}
+
+# _decode_stash_parts($occurrences)
+# Decodes each STASH occurrence alone and merges its keys, a
+# later pair winning its own key and no other. An empty or
+# unreadable occurrence contributes nothing and wipes nothing.
+# Input: arrayref of line arrayrefs. Output: state hashref.
+sub _decode_stash_parts {
+    my ($occurrences) = @_;
+    my %state;
+    for my $occurrence (@$occurrences) {
+        my $decoded = _decode_stash_section( join( "\n", @$occurrence ) );
+        $state{$_} = $decoded->{$_} for keys %$decoded;
+    }
+    return \%state;
 }
 
 # _parse_single_legacy_section($text)

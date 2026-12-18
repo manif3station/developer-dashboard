@@ -1814,6 +1814,13 @@ sub _autosave_ack_response {
     # client. No token, no pool, no refill: spoofing and binding
     # are a separate security ticket, never a mechanism whose
     # own guards can brick or duplicate a save.
+    # The ack names the page as stored, never the spelling typed:
+    # //dbl and /app//dmid normalise to the one file on disk and
+    # the href always said so, but a raw id beside it was an
+    # empty segment the client guard rightly refused - Save
+    # failed over a stored disk, re-alerted on every blur. One
+    # normalisation, the server's, for id and destination alike.
+    $id = $self->_normalized_saved_page_id($id) if defined $id && $id ne '';
     return [ $status, 'application/json; charset=utf-8',
         json_encode( { saved => $status == 200 ? 1 : 0,
             ( defined $id && $id ne '' ? ( id => _utf8_text($id), play_url => $self->_saved_page_href($id) ) : () ),
@@ -3349,10 +3356,24 @@ function ddAckDestinationStands(ack) {
   // segment, plain, encoded or beside an encoded slash, refuses.
   return ack.play_url.slice(5).split('/').every(function(segment) {
     if (segment === '') return false;
-    let decoded = segment;
-    try { decoded = decodeURIComponent(segment); } catch (e) { return true; }
-    return decoded.split(/[\/\\]/).every(function(part) {
-      return part !== '.' && part !== '..';
+    // A destination that cannot be read whole is no destination:
+    // a decode that throws (%zz beside dot segments) refuses,
+    // never answers true. Judged at exactly the two decodes the
+    // road itself makes - the URL decode to the id as stored,
+    // then the server's own one unescape of that id, hex pairs
+    // only as Perl reads them - so a double-encoded dot spelling
+    // the server refuses as an id is refused here, while a
+    // percent spelling stored whole, its href escaped again,
+    // stands one level clear and is believed.
+    let stored;
+    try { stored = decodeURIComponent(segment); } catch (e) { return false; }
+    const unescaped = stored.replace(/%([0-9A-Fa-f]{2})/g, function(whole, hex) {
+      return String.fromCharCode(parseInt(hex, 16));
+    });
+    return [stored, unescaped].every(function(spelling) {
+      return spelling.split(/[\/\\]/).every(function(part) {
+        return part !== '' && part !== '.' && part !== '..';
+      });
     });
   });
 }
