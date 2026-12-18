@@ -3276,6 +3276,7 @@ sub _editor_topbar_html {
 # Output: HTML string.
 sub _editor_intro_html {
     my ($states) = @_;
+    $states = _editor_canonical_states($states);
     my @others = grep { $_ ne 'TITLE' && $_ ne 'STASH' } @EDITOR_SECTION_ORDER;
     my $blank =
          ( $states->{TITLE} || '' ) eq 'present'
@@ -3388,6 +3389,7 @@ sub _editor_guide_html {
 # Output: HTML string, empty when nothing is addable.
 sub _editor_addables_html {
     my ($states) = @_;
+    $states = _editor_canonical_states($states);
     my @blocks;
     for my $name (qw(HEAD HTML CODE1)) {
         next if ( $states->{$name} || 'missing' ) ne 'missing';
