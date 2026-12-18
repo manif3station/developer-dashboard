@@ -5027,6 +5027,453 @@ CHILD
     chdir $home or die "chdir $home: $!";
 }
 
+# CodeRabbit 6415493734, major 1, verified on the real
+# JSON path before pinning: Developer::Dashboard::JSON
+# (JSON::XS, utf8, canonical, pretty) decodes 0.0,
+# 1e-400 and 0e0 as NOK zero and re-encodes each as the
+# integer 0, and -0.0 as -0, which decodes back IOK.
+# The read side rightly fails every float closed, but
+# every whole-file writer through _load_writable_global
+# loads the operator file, changes its own key and
+# re-encodes the lot, so an unrelated save silently
+# turns the unreadable marker into an explicit --editor
+# nobody wrote. -0 is IOK at read, a plain 0 already;
+# 2, 0.5, "", "0", null, booleans and containers all
+# re-encode to a shape the read still closes, and 1e400
+# re-encodes as inf, which no read accepts, so the float
+# zeroes are the only opening class. Judged: every
+# writable-global road a caller can reach without an
+# installed skill (the skill alias fallback rides the
+# same loader), the three spellings, another root's
+# entry under an unrelated save and under an explicit
+# save on both the same-file and the distinct operator
+# file roads - the distinct road loads the operator file
+# directly, so a loader-only fix misses it. Contract,
+# not mechanism: still read-only afterwards, whether the
+# save preserves the closed entry or refuses loudly with
+# the bytes standing. A blanket refusal of every
+# unreadable entry is not open to the fix: the guard
+# above already pins a corrupt string entry preserved
+# through a successful save. Own-root explicit repair is
+# unjudged. Valid markers stay ordinary.
+{
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    require JSON::PP;
+    my $json  = JSON::PP->new->canonical;
+    my $bytes = sub {
+        my ($file) = @_;
+        open my $fh, '<:raw', $file or die "read $file: $!";
+        local $/;
+        my $content = <$fh>;
+        close $fh;
+        return $content // '';
+    };
+    my $make = sub {
+        my ( $fresh, $name, %opts ) = @_;
+        my $repo = File::Spec->catdir( $fresh, $name );
+        make_path( File::Spec->catdir( $repo, '.git' ) );
+        if ( $opts{layer} ) {
+            _wfile( File::Spec->catfile( $repo, '.developer-dashboard',
+                    'config', 'config.json' ),
+                qq|{"web":{"host":"127.0.0.1","port":17890,"no_editor":false}}\n|, 0644 );
+        }
+        _wfile( File::Spec->catfile( $repo, '.developer-dashboard.json' ),
+            qq|{"web":{"no_editor":false}}\n|, 0644 );
+        my $cpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+        my $ccfg   = Developer::Dashboard::Config->new(
+            files => Developer::Dashboard::FileRegistry->new( paths => $cpaths ),
+            paths => $cpaths, repo_root => $repo );
+        return { repo => $repo, paths => $cpaths, cfg => $ccfg };
+    };
+    my $stage = sub {
+        my $fresh = tempdir( CLEANUP => 1 );
+        $ENV{HOME} = $fresh;
+        my $a    = $make->( $fresh, 'repo-a' );
+        my $file = File::Spec->catfile(
+            $a->{paths}->home_runtime_path, 'config', 'config.json' );
+        return ( $fresh, $a, $file );
+    };
+    # Save a real --no-editor for one root, then spell its
+    # value as the float token in the standing bytes.
+    my $float_marker = sub {
+        my ( $who, $file, $token ) = @_;
+        chdir $who->{repo} or die "chdir $who->{repo}: $!";
+        $who->{cfg}->save_global_web_settings( no_editor => 1 );
+        my $cfg  = $json->decode( $bytes->($file) );
+        my @keys = keys %{ $cfg->{web}{no_editor_explicit} };
+        die 'premise lost: marker map is not one entry' if @keys != 1;
+        $cfg->{web}{no_editor_explicit}{ $keys[0] } = { no_editor => 'RAWTOKEN' };
+        my $text = $json->encode($cfg);
+        $text =~ s/"RAWTOKEN"/$token/ or die 'premise lost: token not placed';
+        _wfile( $file, $text . "\n", 0644 );
+        return $text . "\n";
+    };
+    my $read = sub {
+        my ($who) = @_;
+        chdir $who->{repo} or die "chdir $who->{repo}: $!";
+        my $settings = eval { $who->{cfg}->web_settings };
+        return $settings ? $settings->{no_editor} : 'died';
+    };
+    my $judge = sub {
+        my ( $name, $saved, $error, $file, $standing, $who ) = @_;
+        my $after = $read->($who);
+        ok( ( $after eq 'died' || $after == 1 )
+              && ( $saved || ( $error =~ /\S/ && $bytes->($file) eq $standing ) ),
+            "$name: still read-only afterwards, preserved or refused loudly with bytes standing" )
+          or diag 'saved=' . ( $saved // 'undef' ) . " error=$error"
+          . " no_editor=$after operator=" . $bytes->($file);
+    };
+
+    for my $case (
+        [ 'bind', sub { $_[0]->save_global_web_settings( host => '0.0.0.0', port => 17891 ) } ],
+        [ 'workers',      sub { $_[0]->save_global_web_workers(3) } ],
+        [ 'defaults',     sub { $_[0]->save_global_defaults( { web => { port => 17891 } } ) } ],
+        [ 'path alias',   sub { $_[0]->save_global_path_alias( 'probe', $_[1] ) } ],
+        [ 'file alias',   sub { $_[0]->save_global_file_alias( 'probe', $_[1] ) } ],
+        [ 'alias removal', sub { $_[0]->remove_global_path_alias('probe') } ],
+      )
+    {
+        my ( $name, $save ) = @{$case};
+        my ( $fresh, $a, $file ) = $stage->();
+        my $standing = $float_marker->( $a, $file, '0.0' );
+        my $before   = $read->($a);
+        ok( $before eq 'died' || $before == 1,
+            "float $name premise: a 0.0 marker fails closed over repo false" )
+          or diag "no_editor=$before operator=$standing";
+        my $saved = eval { $save->( $a->{cfg}, $a->{repo} ); 1 };
+        $judge->( "an unrelated $name save over a 0.0 marker never mints an --editor",
+            $saved, $@ // '', $file, $standing, $a );
+    }
+    for my $token ( '1e-400', '-0.0' ) {
+        my ( $fresh, $a, $file ) = $stage->();
+        my $standing = $float_marker->( $a, $file, $token );
+        my $before   = $read->($a);
+        my $saved    = eval { $a->{cfg}->save_global_web_workers(3); 1 };
+        my $error    = $@ // '';
+        ok( $before eq 'died' || $before == 1,
+            "float $token premise: the marker fails closed over repo false" )
+          or diag "no_editor=$before";
+        $judge->( "a workers save over a $token marker never mints an --editor",
+            $saved, $error, $file, $standing, $a );
+    }
+
+    # Another root's float: the caller never reads B's
+    # entry, so a current-root-only check still opens B.
+    for my $case (
+        [ 'an unrelated workers save from A', sub { $_[0]->save_global_web_workers(3) } ],
+        [ 'A explicit --editor on the same file',
+            sub { $_[0]->save_global_web_settings( no_editor => 0 ) } ],
+      )
+    {
+        my ( $name, $save ) = @{$case};
+        my ( $fresh, $a, $file ) = $stage->();
+        my $b        = $make->( $fresh, 'repo-b' );
+        my $standing = $float_marker->( $b, $file, '0.0' );
+        my $before   = $read->($b);
+        chdir $a->{repo} or die "chdir $a->{repo}: $!";
+        my $saved = eval { $save->( $a->{cfg} ); 1 };
+        my $error = $@ // '';
+        ok( $before eq 'died' || $before == 1,
+            "other-root float premise ($name): B closed over repo false" )
+          or diag "B=$before";
+        $judge->( "$name never opens B", $saved, $error, $file, $standing, $b );
+    }
+    {
+        # Distinct files: A carries a project layer, so its
+        # explicit save loads the home operator file
+        # directly, outside the writable loader.
+        my ( $fresh, $a, $file ) = $stage->();
+        my $layered = $make->( $fresh, 'repo-layered', layer => 1 );
+        my $b       = $make->( $fresh, 'repo-b' );
+        my $standing = $float_marker->( $b, $file, '1e-400' );
+        my $before   = $read->($b);
+        chdir $layered->{repo} or die "chdir $layered->{repo}: $!";
+        my $saved = eval {
+            $layered->{cfg}->save_global_web_settings(
+                no_editor => 0, host => '0.0.0.0', port => 17891 );
+            1;
+        };
+        my $error = $@ // '';
+        ok( $before eq 'died' || $before == 1,
+            'distinct operator float premise: B closed, A layered' )
+          or diag "B=$before";
+        $judge->( 'a layered A explicit --editor never opens B through the operator re-encode',
+            $saved, $error, $file, $standing, $b );
+    }
+    for my $valid ( 1, 0 ) {
+        my ( $fresh, $a, $file ) = $stage->();
+        chdir $a->{repo} or die "chdir $a->{repo}: $!";
+        $a->{cfg}->save_global_web_settings( no_editor => $valid );
+        my $saved = eval { $a->{cfg}->save_global_web_workers(3); 1 };
+        my $error = $@ // '';
+        my $after = $a->{cfg}->web_settings;
+        ok( $saved && $after->{no_editor} == $valid && $after->{workers} == 3,
+            "valid marker guard (no_editor=$valid): a workers save is ordinary and the choice stands" )
+          or diag "error=$error no_editor=$after->{no_editor} workers=$after->{workers}";
+    }
+
+    # The duplicate body major, same read: -f alone decides
+    # absence, so an operator config.json that stands as a
+    # directory or a dangling symlink is skipped exactly as
+    # an absent file and repo false answers editable. A
+    # standing unreadable operator path may be the saved
+    # --no-editor nobody repaired: closed, never skipped.
+    # A FIFO rides the same -f branch and is deliberately
+    # not staged: a fix that opens before it stats would
+    # hang the suite on it rather than fail a cell.
+    {
+        my ( $fresh, $a, $file ) = $stage->();
+        my $absent = $read->($a);
+        make_path($file);
+        my $dir = $read->($a);
+        ok( $absent ne 'died' && $absent == 0,
+            'absent operator guard: no file at all is no choice, repo false stands' )
+          or diag "no_editor=$absent";
+        ok( $dir eq 'died' || $dir == 1,
+            'an operator config.json standing as a directory fails closed, never skipped as absent' )
+          or diag "no_editor=$dir file=$file";
+    }
+    {
+        my ( $fresh, $a, $file ) = $stage->();
+        _wfile( $file, "{}\n", 0644 );
+        my $other = File::Spec->catfile( $fresh, '.d2', 'config', 'config.json' );
+        $other = File::Spec->catfile( $fresh, '.developer-dashboard', 'config', 'config.json' )
+          if $other eq $file;
+        make_path($other);
+        my $dir = $read->($a);
+        ok( $dir eq 'died' || $dir == 1,
+            'the other home name standing as a directory fails closed too, as its garbled file does' )
+          or diag "no_editor=$dir other=$other";
+    }
+  SKIP: {
+        my ( $fresh, $a, $file ) = $stage->();
+        make_path( ( File::Spec->splitpath($file) )[1] );
+        skip 'symlinks unavailable', 1
+          if !eval { symlink File::Spec->catfile( $fresh, 'gone.json' ), $file; 1 }
+          || !-l $file;
+        my $dangling = $read->($a);
+        ok( $dangling eq 'died' || $dangling == 1,
+            'a dangling symlink operator config.json fails closed, never skipped as absent' )
+          or diag "no_editor=$dangling file=$file";
+    }
+    $ENV{HOME} = $home;
+    chdir $home or die "chdir $home: $!";
+}
+
+# CodeRabbit 6415493734, major 2, scrutinised to its
+# reachable shape. The claim as spelled cannot happen:
+# a caller under DEVELOPER_DASHBOARD_CONFIGS elsewhere
+# records a different config_root and the preflight
+# refuses, and a listener only the process table finds
+# carries no scope at all and an explicit choice refuses
+# it unconfirmed. The real shape is narrower and true.
+# State is keyed by runtime root, never by the config
+# environment, so one project shares one web state
+# whatever the environment says. A project-layer
+# listener started with no environment records
+# config_root as the layer config directory but reads
+# its editor policy from home alone; a caller pointing
+# DEVELOPER_DASHBOARD_CONFIGS (or the overlay) at that
+# very directory matches config_root and project_root
+# exactly, saves its --no-editor into the layer file the
+# listener never reads for policy, and is handed the
+# standing pid as success while the socket stays
+# editable. The reverse stands too, and flaglessly a
+# caller already read-only under the other source is
+# handed the editable listener, the own-project twin of
+# the foreign flagless ruling above. What is missing
+# from the recorded scope is the operator-policy source
+# itself. Schema-free, as the project cells above: the
+# product writes the state through its own start_web at
+# the established seams, whichever identity a fix
+# records, and the caller is the real CLI. An editable
+# flagless caller under the other source is unjudged:
+# refusing every source mismatch and refusing only an
+# explicit or read-only one both pass. Same-source
+# explicit reuse stays ordinary in both directions.
+{
+    my $repo = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
+    my $set_env = sub {
+        my ( $s, $kind ) = @_;
+        $ENV{HOME} = $s->{fresh};
+        delete $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+        delete $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+        $ENV{DEVELOPER_DASHBOARD_CONFIGS}       = $s->{projcfg} if $kind eq 'configs';
+        $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} = $s->{projcfg} if $kind eq 'overlay';
+    };
+    my $fresh_config = sub {
+        my ($s) = @_;
+        my $paths = Developer::Dashboard::PathRegistry->new( home => $s->{fresh} );
+        return Developer::Dashboard::Config->new(
+            files => Developer::Dashboard::FileRegistry->new( paths => $paths ),
+            paths => $paths, repo_root => $s->{proj} );
+    };
+    my $view = sub {
+        my ( $s, $kind ) = @_;
+        $set_env->( $s, $kind );
+        chdir $s->{proj} or die "chdir $s->{proj}: $!";
+        return $fresh_config->($s)->web_settings->{no_editor};
+    };
+    my $stage = sub {
+        my ($listener) = @_;
+        my $sock = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, ReuseAddr => 1,
+        ) or die "listen: $!";
+        my $fresh = tempdir( CLEANUP => 1 );
+        my $proj  = File::Spec->catdir( $fresh, 'proj' );
+        make_path( File::Spec->catdir( $proj, '.git' ) );
+        _wfile( File::Spec->catfile( $proj, '.developer-dashboard',
+                'config', 'config.json' ),
+            qq|{"collectors":[{"name":"housekeeper","disable":1}],|
+              . qq|"web":{"no_editor":false}}\n|, 0644 );
+        my $s = { fresh => $fresh, proj => $proj, sock => $sock,
+            port => $sock->sockport, listener => $listener };
+        $ENV{HOME} = $fresh;
+        delete $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+        delete $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+        chdir $proj or die "chdir $proj: $!";
+        my $fpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+        $s->{projcfg} = $fpaths->config_root;
+        $set_env->( $s, $listener );
+        my $ffiles  = Developer::Dashboard::FileRegistry->new( paths => $fpaths );
+        my $fconfig = Developer::Dashboard::Config->new(
+            files => $ffiles, paths => $fpaths, repo_root => $proj );
+        my $fmanager = Developer::Dashboard::RuntimeManager->new(
+            app_builder => sub { die "app_builder must not be reached\n" },
+            config => $fconfig, files => $ffiles, paths => $fpaths,
+            runner => Developer::Dashboard::CollectorRunner->new(
+                collectors => Developer::Dashboard::Collector->new( paths => $fpaths ),
+                config => $fconfig, files => $ffiles, paths => $fpaths ),
+        );
+        $s->{manager} = $fmanager;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::RuntimeManager::_ps_processes =
+              sub { return () };
+            local *Developer::Dashboard::RuntimeManager::_windows_background_web_command =
+              sub { return ('perl.exe') };
+            local *Developer::Dashboard::RuntimeManager::_background_web_command =
+              sub { return ('perl') };
+            local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command =
+              sub { return $$ };
+            local *Developer::Dashboard::GoRoutine::spawn = sub { return $$ };
+            local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port =
+              sub { return ($$) };
+            local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port =
+              sub { return { $$ => ['127.0.0.1'] } };
+            local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+              sub { return 1 };
+            local *Developer::Dashboard::RuntimeManager::_configured_websocket_port =
+              sub { return undef };
+            local *Developer::Dashboard::RuntimeManager::_terminate_spawned_web_child =
+              sub { return 1 };
+            $s->{started} = eval {
+                $fmanager->start_web( host => '127.0.0.1', port => $s->{port},
+                    workers => 1, ssl => 0 );
+            };
+            $s->{start_error} = $@ // '';
+        }
+        $s->{seen} = $fmanager->running_web;
+        return $s;
+    };
+    my $serve = sub {
+        my ( $s, $kind, @flags ) = @_;
+        $set_env->( $s, $kind );
+        chdir $s->{proj} or die "chdir $s->{proj}: $!";
+        return capture {
+            system( $^X,
+                '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
+                '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
+                '-I' . File::Spec->catdir( $repo, 'lib' ),
+                File::Spec->catfile( $repo, 'bin', 'd2' ),
+                'serve', @flags,
+                '--workers', 1, '--port', $s->{port}, '--host', '127.0.0.1' );
+        };
+    };
+    my $premise = sub {
+        my ( $s, $name, $caller ) = @_;
+        ok( defined $s->{started} && $s->{started} == $$
+              && $s->{seen} && $s->{seen}->{pid} == $$
+              && defined $s->{seen}->{config_root}
+              && $s->{seen}->{config_root} eq $s->{projcfg}
+              && $view->( $s, $s->{listener} ) == 0
+              && $view->( $s, $caller ) == 0,
+            "$name premise: product-written layer listener, config root is the layer, editable under both sources" )
+          or diag 'started=' . ( $s->{started} // 'undef' )
+          . " error=$s->{start_error} projcfg=$s->{projcfg}"
+          . ' recorded=' . ( $s->{seen} ? ( $s->{seen}->{config_root} // 'undef' ) : 'no listener' );
+    };
+    my $refused = sub {
+        my ( $name, $out, $err, $exit ) = @_;
+        ok( $exit != 0
+              && "$out$err" =~ /already running|still running|live|stop it|policy|operator|scope|unconfirmed/i
+              && $out !~ /"pid"\s*:/,
+            "$name dies loudly, no success JSON" )
+          or diag "exit=$exit out=$out err=$err";
+    };
+
+    {
+        my $s = $stage->('home');
+        $premise->( $s, 'configs-at-the-layer', 'configs' );
+        my ( $out, $err, $exit ) = $serve->( $s, 'configs', '--no-editor' );
+        $refused->( 'explicit --no-editor under CONFIGS pointed at the recorded layer, policy read from home',
+            $out, $err, $exit );
+        ok( $view->( $s, 'configs' ) == 0 && $view->( $s, 'home' ) == 0,
+            'refused other-source --no-editor: nothing committed under either source' )
+          or diag 'configs=' . $view->( $s, 'configs' ) . ' home=' . $view->( $s, 'home' );
+        ( $out, $err, $exit ) = $serve->( $s, 'home', '--no-editor' );
+        ok( $exit == 0 && $out =~ /"pid"\s*:\s*$$\b/ && $view->( $s, 'home' ) == 1,
+            'guard: the listener own policy source still takes explicit --no-editor and it lands' )
+          or diag "exit=$exit out=$out err=$err";
+        close $s->{sock};
+    }
+    {
+        my $s = $stage->('configs');
+        $premise->( $s, 'layer listener, home caller', 'home' );
+        my ( $out, $err, $exit ) = $serve->( $s, 'home', '--no-editor' );
+        $refused->( 'explicit --no-editor from home over a listener whose policy is the layer file',
+            $out, $err, $exit );
+        ok( $view->( $s, 'home' ) == 0 && $view->( $s, 'configs' ) == 0,
+            'refused reverse other-source --no-editor: nothing committed under either source' )
+          or diag 'home=' . $view->( $s, 'home' ) . ' configs=' . $view->( $s, 'configs' );
+        ( $out, $err, $exit ) = $serve->( $s, 'configs', '--no-editor' );
+        ok( $exit == 0 && $out =~ /"pid"\s*:\s*$$\b/ && $view->( $s, 'configs' ) == 1,
+            'guard: the layer policy source still takes explicit --no-editor and it lands' )
+          or diag "exit=$exit out=$out err=$err";
+        close $s->{sock};
+    }
+    {
+        my $s = $stage->('home');
+        $premise->( $s, 'overlay-at-the-layer', 'overlay' );
+        my ( $out, $err, $exit ) = $serve->( $s, 'overlay', '--no-editor' );
+        $refused->( 'explicit --no-editor under an overlay pointed at the recorded layer',
+            $out, $err, $exit );
+        ok( $view->( $s, 'overlay' ) == 0 && $view->( $s, 'home' ) == 0,
+            'refused overlay --no-editor: nothing committed under either source' )
+          or diag 'overlay=' . $view->( $s, 'overlay' ) . ' home=' . $view->( $s, 'home' );
+        close $s->{sock};
+    }
+    {
+        my $s = $stage->('home');
+        $set_env->( $s, 'configs' );
+        chdir $s->{proj} or die "chdir $s->{proj}: $!";
+        $fresh_config->($s)->save_global_web_settings( no_editor => 1 );
+        ok( defined $s->{started} && $s->{started} == $$
+              && $view->( $s, 'configs' ) == 1 && $view->( $s, 'home' ) == 0,
+            'flagless other-source premise: caller read-only under the layer file, the listener reads home and stays editable' )
+          or diag 'configs=' . $view->( $s, 'configs' ) . ' home=' . $view->( $s, 'home' );
+        my ( $out, $err, $exit ) = $serve->( $s, 'configs' );
+        $refused->( 'a flagless read-only serve under the other policy source is never handed the editable listener',
+            $out, $err, $exit );
+        close $s->{sock};
+    }
+    delete $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+    delete $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    $ENV{HOME} = $home;
+    chdir $home or die "chdir $home: $!";
+}
+
 done_testing();
 
 __END__
