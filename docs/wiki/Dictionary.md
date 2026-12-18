@@ -163,7 +163,7 @@ is the write target. The deepest root takes writes; pages, nav, config,
 collectors, indicators, auth state, Docker folders, skills and hooks are
 inherited across the full chain. Existing means judged: an
 unjudgeable layer name is skipped by tolerant ordinary discovery,
-never absent, and loud on the auth and session roads, strict except bulk revoke, which attempts the reachable roots beside the failure.
+never absent, and loud on the auth and session roads, strict except bulk revoke, which attempts the reachable roots beside the failure where discovery returns; a faulty config overlay dies uncaught first, and an unjudgeable `.git` outside the home can drop the project layer unnamed.
 See [Namespacing](Namespacing).
 
 ## DDDC

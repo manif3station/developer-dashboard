@@ -1232,10 +1232,12 @@ helper user; when the owner of such a record next logs in successfully, the stre
 before that write, and before an epoch backfill alike: a rotation,
 revocation or removal landing during the derivation refuses the stale
 write. One account lock in the auth directory of the last visible
-root serialises every account writer - add, rotation, removal,
-revoke and the login writes - with derivations outside it, so
-concurrent rotations cannot interleave their per-copy renames and
-split a layered account in the same chain. Readers never take it:
+root serialises the account writers that take it - add, rotation, removal,
+named revoke and the login writes - with derivations outside it, so
+successful rotations fully under that lock do not interleave their
+per-copy renames. A layered account can still split: the bulk
+per-copy fallback can land beside a home-lock writer, and a partial
+failure or a crash between renames can leave copies split. Readers never take it:
 a check mid-rotation can see the effective copy new and a deeper
 one old transiently. Chains whose last root differs are not
 serialised against each other.
@@ -1277,7 +1279,7 @@ command is run in that chain itself. It dies in words for an
 unknown user or any copy it could not cut. C<remove_user> unlinks the lowest-precedence
 copy first, in reverse lookup order, and stops at the first refusal, so a failed removal never
 resurrects an older record, its password or its sessions; C<revoke_all_sessions>
-attempts every account name the reachable roots enumerate, best effort, discovery included, nothing in the failures certified cut, and
+attempts every account name the reachable roots enumerate, best effort, discovery included where discovery returns - a faulty config overlay dies uncaught before anything is attempted, and an unjudgeable C<.git> outside the home can drop the project layer whole, or adopt an outer project, the dropped accounts unnamed - nothing in the failures certified cut, and
 returns the failures for the caller to report non-zero - a layer
 discovery cannot judge and a standing users root it could not open
 among them, the accounts behind either uncut until storage recovers

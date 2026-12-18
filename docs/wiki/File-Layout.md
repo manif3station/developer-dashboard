@@ -22,7 +22,7 @@ from the home directory down the ancestors of the current directory, and the
 deepest participating layer is the active runtime root and the writable one.
 An explicit chain can also arrive from a parent process. A name is
 not always a layer: one storage cannot judge is skipped by tolerant
-ordinary discovery, never absent, and loud on the auth and session roads, bulk revoke alone attempting the reachable roots; where the home name cannot be staged into, a canonical built-in runs shipped through the interpreter instead, or dies naming the helper where no shipped asset stands, an unmanaged staged file never its own asset.
+ordinary discovery, never absent, and loud on the auth and session roads, bulk revoke alone attempting the reachable roots where discovery returns, a faulty config overlay dying uncaught first and an unjudgeable `.git` outside the home able to drop the project layer unnamed; where the home name cannot be staged into, a canonical built-in runs shipped through the interpreter instead, or dies naming the helper where no shipped asset stands, an unmanaged staged file never its own asset.
 
 | Place | What it is | Page |
 | --- | --- | --- |

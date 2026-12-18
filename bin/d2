@@ -1055,7 +1055,7 @@ stands as no directory, or nothing can stand under it - the shipped asset
 runs through this interpreter, executable bit or not, never a chmod copy
 into that home, so a read-only installed share works as it is, an unrelated
 command is not bricked at staging, and a command that does read the home,
-auth strict - named revoke, login, session check, add and removal fail closed over exactly the same home, while C<revoke-sessions --all> alone attempts reachable copies, each under its own layer lock where the home-end lock cannot be taken, non-zero, nothing behind the broken home certified cut. A shipped asset that is not there at all dies loud naming the helper, an unmanaged staged helper never that asset,
+auth strict - named revoke, login, session check, add and removal fail closed over exactly the same home, while C<revoke-sessions --all> alone attempts reachable copies where discovery returns - a faulty config overlay dies uncaught first, an unjudgeable C<.git> outside the home can drop the project layer unnamed - each under its own layer lock where the home-end lock cannot be taken, non-zero, nothing behind the broken home certified cut. A shipped asset that is not there at all dies loud naming the helper, an unmanaged staged helper never that asset,
 rather than falling through to a custom command of the same name, and a
 directory standing at a managed helper name is no helper: its runner never
 runs as the built-in.
@@ -1064,19 +1064,21 @@ unrunnable helper name ever runs in its place - and where the staged
 core a helper delegates to is no regular file, a fifo, directory or
 dangling name, the shipped core runs through this interpreter rather
 than hanging the command. No user-owned core answers as the built-in
-either: an unmarked regular file at the staged core name, preserved by
+either: a non-empty unmarked regular file at the staged core name, preserved by
 staging, is never execed and never restaged over - managed is judged
 by the ownership marker or a recognised pre-marker shape, the shipped
 core runs through this interpreter or the command dies loud naming the
-core, and the operator file stands byte for byte. The helper's own name
+core, and the non-empty operator file stands byte for byte; an empty
+unmarked file, and a dangling or looped name, are restaged over. The helper's own name
 is judged the same way, not the core alone: an unmarked executable, an
 unrunnable operator file, a fifo or a directory at the staged helper
 name never answers as the built-in, the managed core standing beside
 it or not - the shipped code runs through this interpreter, the shipped
 core under the helper's name for a core helper and the shipped helper
 asset itself for the rest, never a copy or a chmod into the home, or the
-command dies loud naming the helper, and the operator file and the
-staged core stand byte for byte. A custom command of
+command dies loud naming the helper, and a non-empty operator file and the
+staged core stand byte for byte, the empty and dangling or looped
+exceptions above the same at the helper name. A custom command of
 no built-in name keeps its extension expansion.
 
 Built-in help requests are resolved through the shared CLI help catalog after

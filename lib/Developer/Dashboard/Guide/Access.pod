@@ -170,9 +170,10 @@ login, and the login is refused with a named C<500> if the write fails. That
 login write re-reads the record first: a rotation, revocation or removal
 landing during the derivation refuses the stale write, and the raced
 login holds no live session. The re-read stands inside the one
-account lock every account writer in the same chain takes, so
-nothing in that chain lands between it and the rename; a chain
-whose last root differs is not serialised against this one. A live
+account lock the account writers in the same chain normally take, so
+no writer holding that lock lands between it and the rename; the
+bulk per-copy fallback below, under a layer lock of its own, is not
+serialised against it, and neither is a chain whose last root differs. A live
 WebSocket connection the gate admitted is session-bound: a sweep about once
 a second, and a recheck before every send, end it when the login
 no longer stands, named by a best-effort C<session_revoked>
@@ -188,18 +189,29 @@ C<d2 auth revoke --help> and the like - are errors, not help) cuts every session
 the account kept, for a stolen session; C<--all> is best effort
 then loud, and exactly this: discovery tries strict first, and where
 strict dies over a layer storage cannot judge, the reachable roots
-from the tolerant scan are used beside that failure in words; every
+from the tolerant scan are used beside that failure in words. Two
+discovery faults stand outside even that: a faulty config overlay -
+a symbolic link, uninspectable, or another user's - dies uncaught
+before anything is attempted, and a C<.git> outside the home that
+storage cannot judge reads to the tolerant walk as no project
+there, so the project layer is dropped whole, or an outer project
+adopted in its place, the dropped accounts unnamed. Where
+discovery returns, every
 account name those roots enumerate is attempted over those roots
 alone, one account at a time under the account lock - and where the
-home-end lock itself cannot be taken, because the home auth
-directory is the broken thing, that failure is collected and each
+home-end lock itself cannot be taken, for any reason the lock can
+fail (the directory cannot be made, the lock file cannot be opened -
+a directory at its name, a full disk - or the lock itself is
+refused, the home auth directory healthy or not), that failure is collected and each
 reachable copy is attempted under a lock in its own layer, a copy
 whose own lock will not stand skipped and named, never a false cut -
 a corrupt or
 unwritable account neither stopping the rest nor swallowed. The
 command exits non-zero naming the discovery failure, any account or
-copy it could not cut, any standing users root it could not open,
-and any failed enumeration - so accounts behind an unjudgeable
+copy it reached and could not cut, any standing users root it could not open,
+and any failed enumeration - accounts in a project layer the
+tolerant walk dropped over an unjudgeable C<.git> are not named,
+because nothing enumerated them - so accounts behind an unjudgeable
 layer, in a root that would not open, or past a failed enumeration
 stand uncut until storage recovers and it runs again, never
 certified cut. An absent root is quiet, and no other seat discovers
@@ -214,10 +226,14 @@ visible chain only - the layers this process discovered; another chain,
 under a different home, layer set or installation this process cannot
 see, keeps its old password and its old sessions standing until the
 command is run in that chain itself. One account lock at the
-home-end root serialises every account writer in the same chain, so
-concurrent rotations cannot split a layered account between
-passwords; readers never take it, and chains whose last root
-differs are not serialised against each other. Removing a user unlinks the lowest-precedence copy first, in reverse lookup order, and stops
+home-end root serialises the account writers in the same chain that
+take it, so successful rotations fully under that lock do not
+interleave their per-copy renames. That is not a promise that a
+layered account can never split between passwords: the bulk
+per-copy fallback can land beside a home-lock writer, and a partial
+failure or a crash between renames can leave copies split, loud
+where the command lives to report it. Readers never take the lock,
+and chains whose last root differs are not serialised against each other. Removing a user unlinks the lowest-precedence copy first, in reverse lookup order, and stops
 at the first refusal, so a failed removal never resurrects an older record,
 its password or the sessions a rotation cut. An unknown username is an error,
 never silent success, and so is a mistyped auth action. Cannot-tell is
@@ -237,10 +253,13 @@ fallback above the one exception, and only there: a layer, or the
 C<.git> a project outside the home is found through, that storage cannot
 judge or whose name stands dangling is loud for auth, never a shadow in
 the discovered chain a command certifies over unseen, while no unrelated command is bricked at
-startup - C<d2 encode> beside a looped or dangling layer, the home
+startup by the home alone, on an intact install - C<d2 encode> beside a looped or dangling layer, the home
 layer included, or a home name standing as a regular file usable as
 no layer, answers as it did when healthy, the shipped helper running
-through the interpreter where no helper can be staged, a non-core
+through the interpreter where no helper can be staged and a shipped
+asset stands; where no shipped asset stands the command dies loud
+naming the helper instead, an unmanaged staged file never that
+asset. A non-core
 built-in such as C<d2 jq> included and never a project command of the
 same name in its place, while auth beside that same home still fails
 closed and loud. A dangling account or session name
