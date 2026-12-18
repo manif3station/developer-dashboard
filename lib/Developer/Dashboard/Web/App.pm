@@ -989,6 +989,21 @@ sub _invalid_saved_page_id_response {
 # a fixed client response without exposing filesystem details or source lines.
 # Input: caught exception string.
 # Output: 400 response for invalid page ids/paths, otherwise undef.
+# _instruction_page_or_undef($instruction)
+# Issue 612: an empty or sectionless instruction is a client
+# refusal in words, never a parser death carrying a path and a
+# module line to the browser.
+sub _instruction_page_or_undef {
+    my ($instruction) = @_;
+    my $page = eval { Developer::Dashboard::PageDocument->from_instruction($instruction) };
+    return $page;
+}
+
+sub _invalid_instruction_response {
+    return [ 400, 'text/plain; charset=utf-8',
+        "Invalid instruction: no sections, nothing was saved\n" ];
+}
+
 sub _saved_page_error_response {
     my ( $self, $error ) = @_;
     return if !defined $error || $error !~ /Invalid page (?:id|path)/;
@@ -1215,7 +1230,8 @@ sub root_response {
     if ( exists $body_params->{instruction} || exists $params->{instruction} ) {
         return _no_editor_response() if $self->_editor_disabled;
         my $instruction = exists $body_params->{instruction} ? $body_params->{instruction} : $params->{instruction};
-        my $page = Developer::Dashboard::PageDocument->from_instruction($instruction);
+        my $page = _instruction_page_or_undef($instruction);
+        return _invalid_instruction_response() if !$page;
         $page->{meta}{raw_instruction} = $instruction;
         my $page_id = $page->id || '';
         if ( $page_id eq '' && !_transient_url_tokens_allowed() ) {
@@ -1769,7 +1785,8 @@ sub page_edit_post_response {
       if ( $body_params->{dd_autosave} // '' ) eq '1' && !defined $instruction;
     if ( defined $instruction ) {
         my $existing_page = $self->_load_editable_named_page( $args{id} );
-        my $page = Developer::Dashboard::PageDocument->from_instruction($instruction);
+        my $page = _instruction_page_or_undef($instruction);
+        return _invalid_instruction_response() if !$page;
         $page->{meta}{raw_instruction} = $instruction;
         $page->{id} ||= $args{id};
         my $source_kind = 'saved';
@@ -2970,6 +2987,8 @@ let ddGeneration = 0;
 let ddWaitingAction = null;
 let ddSubmittedInstruction = null;
 let ddPostedKeepalive = true;
+let ddPostedBytes = 0;
+let ddLoadedInstruction = null;
 function ddCancelAutosaveTimer() {
   if (ddAutosaveTimer !== null) {
     window.clearTimeout(ddAutosaveTimer);
@@ -2996,6 +3015,7 @@ function ddEncodedForm() {
 function ddUnsavedInstruction() {
   const instruction = ddComposeInstruction();
   return instruction === ddSavedInstruction || instruction === ddPostedInstruction
+      || (ddSavedInstruction === null && instruction === ddLoadedInstruction)
     ? null : instruction;
 }
 function ddFetchAutosave() {
@@ -3011,7 +3031,8 @@ function ddFetchAutosave() {
   ddCancelAutosaveTimer();
   ddMode.value = 'edit';
   const instruction = ddComposeInstruction();
-  if (instruction === ddSavedInstruction) return null;
+  if (instruction === ddSavedInstruction
+      || (ddSavedInstruction === null && instruction === ddLoadedInstruction)) return null;
   ddAutosaveDeferred = false;
   ddPostedInstruction = instruction;
   const body = ddEncodedForm();
@@ -3024,7 +3045,8 @@ function ddFetchAutosave() {
   // the page stands, and closing over a large unsaved edit
   // warns instead of dropping it (beforeunload below).
   const generation = ddGeneration;
-  ddPostedKeepalive = body.toString().length <= 65536;
+  ddPostedBytes = body.toString().length;
+  ddPostedKeepalive = ddPostedBytes <= 65536;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timeout = controller ? window.setTimeout(function() { controller.abort(); }, 30000) : null;
   ddAutosavePromise = fetch(ddForm.action, {
@@ -3033,23 +3055,22 @@ function ddFetchAutosave() {
   }).then(function(response) {
     return response.text().then(function(text) {
       if (generation !== ddGeneration) return false;
-      // Explicit acknowledgement: only the editor for the saved
-      // page counts. A 204, a redirected login page or any other
-      // 2xx that stored nothing is a failure, never saved.
+      // The structured acknowledgement, required whole, with no
+      // HTML fallback: saved exactly the number 1, a string id
+      // and a string play_url. A stale editor 200, a 204, a
+      // redirected login page, saved as the string "0", a bare
+      // flag naming no page, or a numeric destination stored
+      // nothing this page may trust, so each is a shown failure
+      // and the edit stays unsaved for Play or close to carry.
       let ack = null;
       try { ack = JSON.parse(text); } catch (e) { ack = null; }
-      if (!response.ok || response.redirected
-          || !(ack && ack.saved)
-             && (text.indexOf('id="instruction-form"') < 0
-                 || text.indexOf('data-play-url=') < 0)) throw new Error('autosave ' + response.status);
-      if (ack && ack.play_url) ddAutosavePlayUrl = ack.play_url;
+      if (!response.ok || response.redirected || !ack || ack.saved !== 1
+          || typeof ack.id !== 'string' || ack.id === ''
+          || typeof ack.play_url !== 'string' || ack.play_url === '')
+        throw new Error('autosave ' + response.status);
+      ddAutosavePlayUrl = ack.play_url;
       ddSavedInstruction = instruction;
       if (ddComposeInstruction() === ddSavedInstruction) ddDirtyEdit = false;
-      // The answer is the editor for the page as saved, so a
-      // renamed bookmark names its own render here, never the
-      // destination the old name carried.
-      const play = text.match(/<button[^>]*data-play-url="([^"]*)"[^>]*>Play<\/button>/);
-      if (play) ddAutosavePlayUrl = play[1].replace(/&amp;/g, '&');
       return true;
     });
   }).catch(function() {
@@ -3062,6 +3083,7 @@ function ddFetchAutosave() {
     if (generation !== ddGeneration) return false;
     ddAutosavePromise = null;
     ddPostedInstruction = null;
+    ddPostedBytes = 0;
     const queued = ddAutosaveQueued;
     ddAutosaveQueued = false;
     // A queued edit was never the one that failed: if what
@@ -3178,8 +3200,12 @@ window.addEventListener('beforeunload', function(event) {
   if (ddNavigating && ddComposeInstruction() === ddSubmittedInstruction) return;
   if (ddUnsavedInstruction() === null) return;
   ddMode.value = 'edit';
-  if (ddEncodedForm().toString().length <= 65536) return;
-  ddFetchAutosave();
+  // The quota is cumulative: a keepalive autosave still in
+  // flight holds its share, so a newer edit that fits alone
+  // may have no closing carrier beside it. Warn, never drop.
+  if ((ddAutosavePromise && ddPostedKeepalive ? ddPostedBytes : 0)
+      + ddEncodedForm().toString().length <= 65536) return;
+  if (!ddAutosavePromise) ddFetchAutosave();
   event.preventDefault();
   event.returnValue = 'A large unsaved edit is still saving.';
 });
@@ -3201,7 +3227,7 @@ window.addEventListener('pagehide', function() {
   const body = ddEncodedForm();
   if (typeof navigator !== 'undefined' && navigator.sendBeacon
       && navigator.sendBeacon(ddForm.action, body)) return;
-  fetch(ddForm.action, { method: 'POST', body: body, keepalive: body.toString().length <= 65536 });
+  fetch(ddForm.action, { method: 'POST', body: body, keepalive: (ddAutosavePromise && ddPostedKeepalive ? ddPostedBytes : 0) + body.toString().length <= 65536 });
 });
 window.addEventListener('pageshow', function(event) {
   // Only a back-forward cache restore revives a page whose
@@ -3337,6 +3363,7 @@ window.addEventListener('resize', function() {
 });
 ddSource.value = __SOURCE_JSON__;
 ddLoadBlocks(ddSource.value);
+ddLoadedInstruction = ddComposeInstruction();
 </script>
 </body>
 </html>
@@ -4703,8 +4730,15 @@ sub _legacy_external_redirect_response {
       : _build_query( $args{params} || {} );
     return [ 400, 'text/plain; charset=utf-8', "Invalid bookmark query\n" ]
       if $incoming =~ /[\x00-\x1f\x7f]/;
-    $incoming = join '&', grep { $_ !~ /\A(?:dd_render|dd_play|dd_autosave)(?:=|\z)/ }
-      split /&/, $incoming;
+    # Judged decoded, never by spelling: a percent-encoded
+    # letter in a marker name decodes to the marker whole at
+    # the external destination.
+    $incoming = join '&', grep {
+        my $name = ( split /=/, $_, 2 )[0];
+        $name =~ s/\+/ /g;
+        $name =~ s/%([0-9A-Fa-f]{2})/chr hex $1/ge;
+        $name !~ /\A(?:dd_render|dd_play|dd_autosave)\z/;
+    } split /&/, $incoming;
     if ( $incoming ne '' ) {
         $target .= ( $target =~ /\?/ ? '&' : '?' ) . $incoming;
     }

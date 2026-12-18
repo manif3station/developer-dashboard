@@ -102,7 +102,7 @@ sub _write_saved_page {
     my ( $self, $root, $id, $content ) = @_;
     my $file = File::Spec->catfile( $root, $id );
     $self->_assert_page_path_contained( $file, root => $root, for_write => 1 );
-    die 'Invalid page path' if -l $file;
+    die 'Invalid page path' if -l $file || -d $file;
 
     $self->{paths}->ensure_dir( dirname($file) );
 
@@ -156,7 +156,7 @@ sub _write_saved_page {
         # that window must leave the bookmark readable, whatever
         # umask the writer carried. A shared page keeps its mode
         # and group; a new page stands owner-only.
-        if (@old) { chmod $old[2] & 07777, $staging; chown -1, $old[5], $staging; }
+        if (@old) { chmod( ( $old[2] & 07777 ) | 0400, $staging ); chown -1, $old[5], $staging; }
         else { chmod 0600, $staging; }
         if ( !rename $staging, $file ) {
             my $e = "$!"; my $exdev = $!{EXDEV} ? 1 : 0;
@@ -171,7 +171,8 @@ sub _write_saved_page {
     die $error if !$ok;
     if (@old) {
         # A shared page keeps its mode and group across the rename.
-        chmod $old[2] & 07777, $file;
+        # Owner read always: a 0000 or 0200 page never saves unreadable.
+        chmod( ( $old[2] & 07777 ) | 0400, $file );
         chown -1, $old[5], $file;
     }
     else { $self->{paths}->secure_file_permissions($file); }
@@ -832,9 +833,21 @@ sub _saved_page_entries_for_root {
         {
             no_chdir => 1,
             wanted   => sub {
-                if ( -d $_ && -f File::Spec->catfile( $File::Find::name, '.dd-staging-home' ) ) {
-                    $File::Find::prune = 1;
-                    return;
+                if ( -d $_ && $File::Find::name ne $root ) {
+                    # A staging home by its marker content, never
+                    # the name alone: a real bookmark named as the
+                    # marker carries an instruction, lists whole,
+                    # and hides no tree.
+                    my $marker = File::Spec->catfile( $File::Find::name, '.dd-staging-home' );
+                    if ( -f $marker && open my $mfh, '<', $marker ) {
+                        local $/;
+                        my $content = <$mfh> // '';
+                        close $mfh;
+                        if ( $content eq "staging\n" ) {
+                            $File::Find::prune = 1;
+                            return;
+                        }
+                    }
                 }
                 return if !-f $_;
                 return if -l $File::Find::name;
