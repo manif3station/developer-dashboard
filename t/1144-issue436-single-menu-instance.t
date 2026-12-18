@@ -614,6 +614,46 @@ sub _read_lock {
     return defined $text ? $text : '';
 }
 
+# _run_unconfirmed($runner, $callback)
+# Runs run_with behind a genuinely unconfirmable
+# shutdown. Issue 551 moved the worker under a spawned
+# watcher on POSIX, so in-process process_exited and
+# process_running redefinitions no longer stage anything
+# there: the watcher sees the real worker and confirms
+# its end honestly. The real POSIX shape is a watcher
+# whose stop cannot finish - the callback holds the
+# claim arbiter, the watcher's stop ends the worker and
+# blocks clearing the record under that arbiter, no
+# shutdown verdict ever lands, and the service stop
+# bounds out unconfirmed (its forty-second bound is the
+# cell's cost). On Windows the start stands direct, so
+# the redefinitions still stage the unconfirmable worker
+# in this process, as before.
+sub _run_unconfirmed {
+    my ( $runner, $callback ) = @_;
+    if ( $^O eq 'MSWin32' ) {
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_exited = sub { return 0 };
+        local *Developer::Dashboard::SystemMenu::Runner::process_running = sub { return 1 };
+        my $result = eval { $runner->run_with($callback) };
+        return ( $result, $@ || '' );
+    }
+    require Fcntl;
+    my $arbiter_fh;
+    my $result = eval {
+        $runner->run_with( sub {
+            open $arbiter_fh, '>>', "$d_lock-arbiter"
+              or die "Unable to open arbiter: $!";
+            flock( $arbiter_fh, Fcntl::LOCK_EX() )
+              or die "Unable to hold arbiter: $!";
+            return $callback->();
+        } );
+    };
+    my $error = $@ || '';
+    close $arbiter_fh if $arbiter_fh;
+    return ( $result, $error );
+}
+
 # The claim half, contender end: a tokenless record naming
 # a live unrelated process is unproven, not standing.
 my $impostor = _spawn_sleeper();
@@ -2645,14 +2685,7 @@ H10CHILD
 # runs stay valid controls.
 {
     my $j4 = _new_runner($d_lock_dir);
-    my ( $j4_result, $j4_error );
-    {
-        no warnings 'redefine';
-        local *Developer::Dashboard::GoRoutine::process_exited = sub { return 0 };
-        local *Developer::Dashboard::SystemMenu::Runner::process_running = sub { return 1 };
-        $j4_result = eval { $j4->run_with( sub { return 'served' } ) };
-        $j4_error = $@ || '';
-    }
+    my ( $j4_result, $j4_error ) = _run_unconfirmed( $j4, sub { return 'served' } );
     ok( $j4_error =~ /shutdown|stop/i && !defined $j4_result,
         'run_with surfaces an unconfirmed shutdown rather than the service result (AC2)' );
     eval { $j4->stop };
@@ -3005,14 +3038,7 @@ H10CHILD
 # exception, not under it.
 {
     my $l4 = _new_runner($d_lock_dir);
-    my ( $l4_result, $l4_error );
-    {
-        no warnings 'redefine';
-        local *Developer::Dashboard::GoRoutine::process_exited = sub { return 0 };
-        local *Developer::Dashboard::SystemMenu::Runner::process_running = sub { return 1 };
-        $l4_result = eval { $l4->run_with( sub { die "service blew up\n" } ) };
-        $l4_error = $@ || '';
-    }
+    my ( $l4_result, $l4_error ) = _run_unconfirmed( $l4, sub { die "service blew up\n" } );
     ok( $l4_error =~ /service blew up/ && $l4_error =~ /shutdown/i,
         'run_with reports the unconfirmed shutdown alongside the service exception (AC2)' );
     eval { $l4->stop };
