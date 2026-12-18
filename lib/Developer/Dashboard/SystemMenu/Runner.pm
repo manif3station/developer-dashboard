@@ -1422,7 +1422,7 @@ sub _noted_pid {
     my ( $pid, $token ) = ( $1 + 0, $2 );
     return if !defined $token || $token eq '';
     my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
-    return if $row && ( $row->{start_token} || '' ) ne $token;
+    return if !$row || ( $row->{start_token} || '' ) ne $token;
     return $pid;
 }
 
@@ -1783,8 +1783,10 @@ sub _stop_watcher {
     $watch->{stopping} = 1;
     _watch_state_write( $watch->{stopping_file}, "stopping\n" );
     kill 'TERM', $watch->{monitor} if $watch->{monitor};
+    my ($own_worker) = _watch_state_read( $watch->{worker} ) =~ /\A([0-9]+)/;
     my $pid = _noted_pid( $watch->{watcher} );
-    if ( !$pid && !-e $watch->{watcher} && $watch->{pid} && $watch->{pid_token} ) {
+    my $note_text = _watch_state_read( $watch->{watcher} );
+    if ( !$pid && $note_text !~ /\A[0-9]+ [^\s]+/ && $watch->{pid} && $watch->{pid_token} ) {
         my $r = eval { Developer::Dashboard::GoRoutine::process_row( $watch->{pid} ) };
         $pid = $watch->{pid} if $r && ( $r->{start_token} || '' ) eq $watch->{pid_token};
     }
@@ -1797,8 +1799,17 @@ sub _stop_watcher {
             unlink $self->_instance_lock_path if $record && $record == $1;
         }
     }
+    my $identity_still = sub {
+        if ( $watch->{pid} && $pid == $watch->{pid} && $watch->{pid_token} ) {
+            my $r = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+            return $r && ( $r->{start_token} || '' ) eq $watch->{pid_token};
+        }
+        my $again = _noted_pid( $watch->{watcher} );
+        return $again && $again == $pid;
+    };
     my $verdict;
-    if ($pid) {
+    if ($pid && !$identity_still->()) { $verdict = 2 }
+    if ($pid && !defined $verdict) {
         kill 'TERM', $pid;
         my $until = Time::HiRes::time() + 40;
         while ( Time::HiRes::time() < $until ) {
@@ -1806,6 +1817,7 @@ sub _stop_watcher {
             if ( defined $code && $code =~ /\A([0-9]+)/ && ( !process_running($pid) || _process_zombie($pid) ) ) { $verdict = $1 + 0; last }
             my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
             if ( $row && ( $row->{state} || '' ) =~ /\AT/ ) {
+                if ( !$identity_still->() ) { $verdict = 2; last }
                 # A stopped watcher cannot take its TERM.
                 kill 'KILL', $pid;
             }
@@ -1819,12 +1831,13 @@ sub _stop_watcher {
                     unlink $self->_instance_lock_path
                       if $record && $record == $1;
                 }
-                $verdict = 0; last;
+                my $final = _watch_state_read( $watch->{shutdown} );
+                $verdict = ( defined $final && $final =~ /\A([0-9]+)/ ) ? $1 + 0 : 0; last;
             }
             Time::HiRes::sleep(0.05);
         }
         if ( !defined $verdict ) {
-            kill 'KILL', $pid;
+            kill 'KILL', $pid if $identity_still->();
             my $note3 = _watch_state_read( $watch->{worker} );
             $self->_end_own_orphan( $watch->{worker} );
             if ( defined $note3 && $note3 =~ /\A([0-9]+)/ ) {
@@ -1854,6 +1867,10 @@ sub _stop_watcher {
     unlink $self->{items_file} if $self->{items_file};
     unlink $1 if _watch_state_read( $watch->{verdict} ) =~ /started\t[0-9]+\t([^\n]+)/;
     rmdir $watch->{dir};
+    if ($own_worker) {
+        my ($rec) = $self->_read_instance_record( $self->_instance_lock_path );
+        unlink $self->_instance_lock_path if $rec && $rec == $own_worker;
+    }
     return 0 if $pid && ( !defined $verdict || $verdict != 0 );
     $self->{menu_pid}   = undef;
     $self->{items_file} = undef;
