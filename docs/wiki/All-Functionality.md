@@ -15,7 +15,7 @@ repository; no single summed feature number is claimed.
 | Feature | What it does | Page |
 | --- | --- | --- |
 | Streamed Unix installer | Bootstraps a blank Alpine, Debian, Ubuntu, Fedora or macOS machine: system prerequisites, user-local Perl, the dashboard, shell integration, `d2 init` | [Installation](Installation) |
-| Streamed Windows installer | Installs Git, Strawberry Perl and Node.js when needed, then the dashboard, its runtime and the PowerShell profile block | [Installation](Installation) |
+| Streamed Windows installer | Installs Git and Node.js where missing and Strawberry Perl only where no `perl.exe` or `perl` is found on `PATH` - `Get-Command` alone, any version on `PATH` accepted unchecked, off `PATH` absent, a Node without `npm` or `npx` thrown rather than completed; winget primary with no architecture argument, the vendor MSI only as fallback - then the dashboard, its runtime and the PowerShell profile block | [Installation](Installation) |
 | Checkout and tarball install | Unix: `./install.sh` from a checkout or tarball installs that checkout by default. Windows: `install.ps1` clones current GitHub `master` by default even from a checkout; name a particular checkout in `DD_INSTALL_CPAN_TARGET` to install it | [Installation](Installation) |
 | CPAN install | `cpanm --no-wget --notest Developer::Dashboard` | [Installation](Installation) |
 | Perl floor handling | Distribution floor 5.40.0; Unix bootstrap accepts 5.40.5 and up, with an isolated perlbrew fallback on Linux only and a named error on macOS | [Installation](Installation) |
@@ -29,7 +29,7 @@ repository; no single summed feature number is claimed.
 
 | Feature | What it does | Page |
 | --- | --- | --- |
-| Browser interface | Pages, status, editing and helper access. A fresh runtime defaults to loopback `127.0.0.1:7890`, but the saved host and port then win, and every serve saves them, so a one-off wide bind persists; `serve workers N` on a stopped dashboard starts on `0.0.0.0:7890` by default, saved settings ignored - see Runtime lifecycle. 25 route-table entries, methods and resolutions per entry, plus the named surfaces around them, listed in `docs/coverage/routes-features.md` | [Features](Features) |
+| Browser interface | Pages, status, editing and helper access. A fresh runtime defaults to loopback `127.0.0.1:7890`, but the saved host and port then win, and every serve saves them, so a one-off wide bind persists; `serve workers N` on a stopped dashboard starts on `0.0.0.0:7890` by default, saved host and port ignored, saved SSL reloaded by the background child - see Runtime lifecycle. 25 route-table entries, methods and resolutions per entry, plus the named surfaces around them, listed in `docs/coverage/routes-features.md` | [Features](Features) |
 | Saved pages | `page new`, `save`, `list`, `show`, `render`, `source`, `urls`; render uses the same runtime path as the browser | [Pages](Pages) |
 | Separator-line documents | TITLE, ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, CODE followed by any digits, CODE9999 included | [Pages](Pages) |
 | Editor Workspace | Section rail with true states, blocks in the centre, guidance panel; stacks in one column at 900px and narrower | [Pages](Pages) |
@@ -60,7 +60,7 @@ repository; no single summed feature number is claimed.
 | CODE block helpers | `stash`, `hide`, `void`, `stop`, `params`, `zip`, `unzip` and `acmdx`, beside `Ajax` | [Namespacing](Namespacing) |
 | Browser page helpers | 12 globals on every rendered page, `fetch_value`, `stream_value`, `stream_data`, `set_chain_value`, `ready` and `window.configs` among them; `ready_status` is a bare empty object nothing reads or writes, not a contract | [Namespacing](Namespacing) |
 | Compatibility asset shims | `/marked.min.js` and `/tiff.min.js` define do-nothing stand-ins only where none stands, and `/loading.webp` answers an empty body; none is the real library or image | [HTTP-API](HTTP-API) |
-| Visible render errors | A dying CODE block, block STDERR and a Template Toolkit syntax error each show a `runtime-error` block on a page that still renders, not raw source | [Features](Features) |
+| Visible render errors | A dying CODE block, block STDERR and any Template Toolkit failure - syntax, a missing include, a method or eval that died inside the template - each show a `runtime-error` block on a page that still renders, not raw source | [Features](Features) |
 
 ## Access and security
 
@@ -95,7 +95,7 @@ repository; no single summed feature number is claimed.
 | Collector `job`, `output`, `inspect`, `write-result` | Job definition, latest output, combined diagnostics, and storing a result read from standard input | [CLI-Reference](CLI-Reference) |
 | Logs and rotation | Transcripts per collector, explicit no-log message, rotation by lines or retention window on entry boundaries | [Collectors](Collectors) |
 | Housekeeper | Always-present collector clearing stale state roots and temp files and rotating logs; overridable | [Collectors](Collectors) |
-| Watchdog | Restarts a loop that dies unexpectedly, records it, marks `attention_required` after too many crashes | [Runtime](Runtime) |
+| Watchdog | Restarts a loop that dies unexpectedly, records it, marks `attention_required` for one of three causes - the job lookup died, stopping a stalled loop failed, or the restart budget ran out, stalled-but-alive recycles included; read `watchdog_last_error` for which | [Runtime](Runtime) |
 | Indicators | Short status records from exit codes, seeded before the first run, inherited across layers, stale ones removed | [Collectors](Collectors) |
 | Indicator status words | 14 words have an exact icon mapping, `none` unmapped like any other unknown word, and the set is not closed: any word is carried, case-insensitively, an unknown one falling back to the icon supplied on the record or to nothing, and `yes`, `secure`, `wrong`, `insecure`, `reloading` and `down` are produced by nothing, settable only | [Collectors](Collectors) |
 | Capture write order | Collector and indicator writes carry sequence numbers where allocation succeeds - a failed allocation stops a collector capture, but an indicator write still lands, a new record taking no number and an existing one keeping its previous sequence - the counter domain the state root's basename, so same-basename roots collide in one domain name; menu capture ownership follows the sequence inside a domain, mtime only across domains or where numbering is missing; an unreadable, non-number, empty or maximum counter is preserved and never reset, but a torn number is not detected - the atomic rename prevents the tear, not the reader | [Collectors](Collectors) |
@@ -160,12 +160,12 @@ repository; no single summed feature number is claimed.
 | Feature | What it does | Page |
 | --- | --- | --- |
 | `d2 serve` | Web service in the background with collector loops; readiness proven on its own listener | [Runtime](Runtime) |
-| Foreground, host, port, workers | `--foreground`, `--host`, `--port`, `--workers`. Every serve saves the web settings - host, port, workers, SSL, editor and indicators - so a one-off wide bind persists, but `--foreground` is not saved: it holds for that run only, and a later plain `d2 serve` starts in the background again. On Windows the count is never passed to the server and does not change how the listener serves, but a background start still compares it, so a count differing from the running service's means that service is not reused and a fresh start is attempted. And `serve workers N` on a stopped dashboard starts it on `0.0.0.0:7890` by default, saved host, port and SSL ignored - a defect; use it only while running | [Runtime](Runtime) |
+| Foreground, host, port, workers | `--foreground`, `--host`, `--port`, `--workers`. Every serve saves the web settings - host, port, workers, SSL, editor and indicators - so a one-off wide bind persists, but `--foreground` is not saved: it holds for that run only, and a later plain `d2 serve` starts in the background again. On Windows the count is never passed to the server and does not change how the listener serves, but a background start still compares it, so a count differing from the running service's means that service is not reused and a fresh start is attempted. And `serve workers N` on a stopped dashboard starts it on `0.0.0.0:7890` by default, saved host and port ignored, saved SSL reloaded by the background child - a defect; use it only while running | [Runtime](Runtime) |
 | `d2 stop` and `restart` | Web and collectors together, or `web` or one collector alone; task board, table or JSON summary | [Runtime](Runtime) |
 | Clean endings | On POSIX spawn records are saved-Ajax only, and best-effort: a recorded Ajax worker is verified, then ended with the serve. WebSocket command producers carry no record; the companion ends them from its in-memory registry. On Windows no Ajax record is written and no recorded ending runs; a stop ends the managed processes it finds, and Job Objects cover WebSocket command producers only | [Runtime](Runtime) |
 | Logs | `log`, `logs`, `log web`, `serve logs`, collector logs; `-t`, `-f`, `--tail`, `-n`, combinable | [Runtime](Runtime) |
 | Duplicate detection | Environment marker or process title, not pid files alone; sibling pid namespaces rejected | [Runtime](Runtime) |
-| Cross-platform runtime | macOS, Linux and Windows; the central stop helper and collector teardown signal by number, command, action, producer and temp-steward paths still by name, PowerShell and Strawberry Perl baseline on Windows, collector commands in a POSIX shell there where one is found, usually Git `sh` | [Manual](Manual) |
+| Cross-platform runtime | macOS, Linux and Windows; the central stop helper and collector teardown signal by number, command, action, producer, skill, serve-children and menu-teardown paths still by name (the temp steward's named path is procfs-only, so it cannot fire on macOS), PowerShell and Strawberry Perl baseline on Windows, collector commands in a POSIX shell there where one is found, usually Git `sh` | [Manual](Manual) |
 
 ## Live streams
 

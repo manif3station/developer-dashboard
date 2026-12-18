@@ -45,8 +45,12 @@ and macOS behaviour, and Jenkins job definitions (none stand in
 the tree), were source-traced only.
 
 Reproducing the counts. Parse %ACTION_ORDER: 17 keys, 70 entries.
-Parse %OPTIONS: 48 lines, 47 unique keys (serve workers stands
-twice with identical values, issue 583), 189 spellings. Drop
+Parse %OPTIONS as source text: 48 lines carrying 191 spellings,
+47 unique keys and 189 spellings once the duplicate is counted
+once (serve workers stands twice with identical values, two
+spellings each time, issue 583; the built hash has already lost
+the first entry, so parsing the hash alone prints 47 keys and
+189 spellings and hides the duplicate). Drop
 exactly seven keys: api (bare api is api ls), restart web, stop
 web and log web (scope spellings of the bare form), source (dead),
 and the two empty lists cpan and docker development. That leaves

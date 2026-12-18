@@ -262,9 +262,12 @@ envelope, as above, not with that bare error. A frame-layer error is a
 different thing and drops the connection whole: a reserved opcode,
 any RSV bit, an unmasked client frame, or a payload - declared or
 reassembled from fragments - past the cap. Liveness is a floor, not chatter: a connection with no
-traffic of its own gets a beat at least every 15 seconds, any frame
-resets the clock, and the bridge reports a connection stale after 45
-seconds of silence.
+queued text of its own gets a beat queued when 15 whole seconds have
+passed since the last queued text frame. Only a queued text frame stamps
+that clock: pong and close frames go unstamped and inbound frames never
+stamp it, so an inbound-only or pinging connection still gets beats. A
+beat queued is not a beat arrived - the flush may not move it at once -
+and the bridge reports a connection stale after 45 seconds of silence.
 
 ## Backpressure and edges, with numbers
 
@@ -286,7 +289,13 @@ Bounds are in the code, not in a roadmap:
 - **Stalled handshake:** a connection that has not completed its
   handshake within 30 seconds is dropped; the handshake itself is
   capped at 16 KiB and a frame payload at 4 MiB.
-- **Connection count:** 64 open clients. That is a deliberate local
+- **Connection count:** 64 open clients, with a Windows qualification
+  this page will not hide: the server's own `IO::Select` holds the
+  listener plus every client, unchunked, so 64 clients is already 65
+  sockets in the read set and the 64th is not promised service on
+  Windows, where Winsock drops an `fd_set` past 64. Accepts are uncapped
+  before upgrade, too. That is an open defect at this commit, to be
+  rewritten from the landed fix, not before it. The cap itself is a deliberate local
   scale, not an internet fan-out tier, and it is the honest boundary
   of the design: one routine, select slices and file-tailed producers
   are built for a developer's machine and team, not for a hundred
