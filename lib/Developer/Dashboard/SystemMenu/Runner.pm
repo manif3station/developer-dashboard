@@ -168,7 +168,7 @@ sub start {
     # it spawns (issue 551): a watcher killed inside the
     # publish grace below still leaves its worker named, so
     # restoration ends the orphan, never leaves it double.
-    _watch_state_write( $self->{_watch_worker_file}, "$pid\n" )
+    _note_pid( $self->{_watch_worker_file}, $pid )
       if $self->{_watch_worker_file};
 
     # The claim's second phase: the record completed. The
@@ -1171,9 +1171,7 @@ sub _noted_pid {
 sub _end_own_orphan {
     my ( $self, $file ) = @_;
     require Time::HiRes;
-    my $note = _watch_state_read($file);
-    my $pid;
-    if ( defined $note && $note =~ /\A([0-9]+)/ ) { $pid = $1 + 0 }
+    my $pid = _noted_pid($file);
     return if !$pid || $pid == $$ || !process_running($pid);
     kill 'TERM', $pid;
     my $until = Time::HiRes::time() + 3;
@@ -1260,6 +1258,8 @@ sub _start_watched {
     $watch->{pid} = eval { $self->_spawn_watcher($watch) };
     if ( !$watch->{pid} ) {
         print STDERR "system menu watcher could not start: $@";
+        unlink $watch->{state};
+        rmdir $dir;
         return ( undef, undef, 1 );
     }
     _note_pid( $watch->{watcher}, $watch->{pid} );
@@ -1371,8 +1371,9 @@ sub watcher_main {
     $SIG{INT}  = sub { $stopping = 1 };
     my $service_gone = sub { !_service_alive( $state->{service} ) };
     my $note_worker = sub {
-            _watch_state_write( $state->{worker},
-            ( $self->{menu_pid} || '' ) . "\n" );
+            $self->{menu_pid}
+          ? _note_pid( $state->{worker}, $self->{menu_pid} )
+          : _watch_state_write( $state->{worker}, "\n" );
     };
     my $named_early = sub {
         return if !$self->{_worker_ended_early};
