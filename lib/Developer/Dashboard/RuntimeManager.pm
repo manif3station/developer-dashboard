@@ -5978,6 +5978,9 @@ sub _spawn_windows_background_command {
 
 # _pkill_perl($pattern, $exclude)
 # Kills Perl processes whose command lines match a pattern.
+# The enumerated roads send TERM, give a bounded grace, then
+# KILL the still-matching survivors; the system pkill road
+# names no pids, so it stays the one graceful send.
 # Input: regular-expression pattern string, and an optional
 # hash reference of process ids to leave unsignalled - a
 # caller that has already signalled those processes itself
@@ -5995,11 +5998,51 @@ sub _pkill_perl {
     # process after this sub returns.
     local $?;
     my $send_enumerated = sub {
+        my @termed;
         for my $proc ( $self->_ps_processes ) {
             next if !$self->_proc_owned_by_current_user($proc);
             next if $exclude && $exclude->{ $proc->{pid} };
             next if $proc->{args} !~ /$pattern/;
             $self->_send_signal( 'TERM', $proc->{pid} );
+            push @termed, $proc->{pid};
+        }
+
+        # A TERM alone does not terminate every matching
+        # process: on Windows it is taskkill without the
+        # force flag (issue 343), which a windowless perl
+        # refuses outright, and on POSIX a handler may
+        # ignore it (issue 479, proof 1145 test 205). The
+        # caller asked for these processes terminated, so
+        # survivors of a bounded grace take the KILL step,
+        # the same escalation the other stop paths make.
+        # Only the pids verified above are ever considered,
+        # never a fresh scan's strangers, and init and this
+        # process itself are never forced down whatever a
+        # pattern matched.
+        my @candidates = grep { $_ > 1 && $_ != $$ } @termed;
+        for ( 1 .. 20 ) {
+            last if !grep { $self->_pid_is_running($_) } @candidates;
+            sleep 0.1;
+        }
+        my @survivors = grep { $self->_pid_is_running($_) } @candidates;
+        if (@survivors) {
+
+            # Identity recheck before forcing: a survivor is
+            # KILLed only while the table still shows that
+            # same pid owned by this user and matching the
+            # pattern, so a pid recycled during the grace
+            # into some other process is left standing.
+            my %survivor = map { $_ => 1 } @survivors;
+            my @verified = grep {
+                $survivor{ $_->{pid} }
+                  && $self->_proc_owned_by_current_user($_)
+                  && $_->{args} =~ /$pattern/
+            } $self->_ps_processes;
+            $self->_send_signal( 'KILL', $_->{pid} ) for @verified;
+            for ( 1 .. 20 ) {
+                last if !grep { $self->_pid_is_running( $_->{pid} ) } @verified;
+                sleep 0.1;
+            }
         }
         return 1;
     };
