@@ -6395,16 +6395,46 @@ sub _set_collector_supervisor_targets {
     # kind and scope, so the immediate stop could no longer
     # prove the watchdog its own spawner recorded and left
     # it standing. The recorded proof rides along while it
-    # still names the holder; a supervisor proven by marker
-    # alone is recorded on its live token now.
+    # still names the holder. A supervisor the record does
+    # not prove - the marker-alone road - is never recorded
+    # on a token merely re-read here: the running check
+    # above proved a generation and carried none of it, so
+    # a pid reissued between that gate and a bare re-read
+    # was persisted under the replacement holder's own
+    # ticks, and a later stop proved that unmarked stranger
+    # from the record in full. The token is minted only
+    # from a fresh gate at write time, shape and all, and
+    # only as the generation that gate approved; a holder
+    # the fresh gate cannot prove, or one that moved inside
+    # it, keeps its seat and its targets with no token at
+    # all - tokenless proves nobody, and refusing the pid
+    # here would start a second watchdog beside a running
+    # one on a read that may only have failed.
     my %identity;
     if ($pid) {
-        %identity =
-            $self->_record_proves_pid( $existing, $pid, undef,
-                'collector-supervisor' )
-          ? map { defined $existing->{$_} ? ( $_ => $existing->{$_} ) : () }
-              qw(kind startticks starttime runtime home)
-          : $self->_record_identity_fields( $pid, 'collector-supervisor' );
+        if ( $self->_record_proves_pid( $existing, $pid, undef,
+                'collector-supervisor' ) )
+        {
+            %identity =
+              map { defined $existing->{$_} ? ( $_ => $existing->{$_} ) : () }
+              qw(kind startticks starttime runtime home);
+        }
+        else {
+            my ( $proven, $generations ) = $self->_identity_gate_generations(
+                [$pid],
+                kind           => 'collector-supervisor',
+                ancestor_kinds => ['serve'],
+            );
+            my $approved =
+              $proven->{$pid} && $self->_collector_supervisor_shape($pid)
+              ? $self->_approved_record_identity_fields( $pid,
+                'collector-supervisor', $generations->{$pid} )
+              : undef;
+            %identity = $approved
+              ? %{$approved}
+              : $self->_record_identity_fields_from_token(
+                'collector-supervisor', undef );
+        }
         $identity{kind} = 'collector-supervisor';
     }
     $self->_write_collector_supervisor_state(
@@ -7504,6 +7534,21 @@ sub _is_collector_supervisor {
       if ref $record eq 'HASH'
       && $self->_record_proves_pid( $record, $pid, undef, 'collector-supervisor' );
     return 0 if !$self->_proven_own_pid( $pid, kind => 'collector-supervisor', ancestor_kinds => ['serve'] );
+    return $self->_collector_supervisor_shape($pid);
+}
+
+# _collector_supervisor_shape($pid)
+# The shape half of _is_collector_supervisor alone: the
+# supervisor environ flag, its exact title, or the helper
+# command shape. Shape is candidacy, never identity -
+# every runtime's supervisor carries it - so this is
+# called only after the central gate has proven the
+# holder, by _is_collector_supervisor above and by the
+# targets rewrite minting a token from its fresh gate.
+# Input: process id integer.
+# Output: boolean supervisor-shape flag.
+sub _collector_supervisor_shape {
+    my ( $self, $pid ) = @_;
     my $marker = $self->_read_process_env_marker( $pid, 'DEVELOPER_DASHBOARD_COLLECTOR_SUPERVISOR' );
     return 1 if defined $marker && $marker eq '1';
     my $title = $self->_read_process_title($pid);
