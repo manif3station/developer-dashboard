@@ -2839,6 +2839,60 @@ SKIP: {
     }
 }
 
+# Hostile read of c8e4175f. The items cleanup unlinks only
+# the file the service learned from the first verdict, so a
+# restored worker orphaned by a second restoration still
+# leaves its own items file for ever, one per restoration
+# after the first. And a missing family file now reads
+# empty; the empty file stands here as its guard.
+SKIP: {
+    skip 'restoration cells need POSIX', 4 if $^O eq 'MSWin32';
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $worker = File::Spec->catfile( $dir, 'worker' );
+        _write( $worker, '' );
+        _write( $worker . '.family', '' );
+        my @warnings;
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
+        _runner( [ $^X, '-e', '1' ] )->_end_own_orphan($worker);
+        ok( !grep( /uninitialized/, @warnings ),
+            'empty family: an empty family file is an empty family, no warning' )
+          or diag "@warnings";
+    }
+    {
+        my $dir = tempdir( CLEANUP => 1 ); my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{TMPDIR} = $tmp;
+        my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        my ( $stood, $again, $items2, $result );
+        capture { $result = eval { _runner($command)->run_with( sub {
+            $stood = _wait_entries( $entries, 1, 20 );
+            my ($w1) = _entry_parents($entries);
+            kill 'KILL', $w1 if $w1 && $w1 != $$;
+            $stood &&= _wait_entries( $entries, 2, 40 );
+            my $second = ( _entries($entries) )[1];
+            my $until = Time::HiRes::time() + 20;
+            while ( Time::HiRes::time() < $until ) {
+                my $v = _slurp( _watch_file( $tmp, 'verdict' ) );
+                if ( $second && $v =~ /\Astarted\t$second\t([^\n]+)/ ) { $items2 = $1; last }
+                select undef, undef, undef, 0.1;
+            }
+            my $w2 = ( _entry_parents($entries) )[1];
+            kill 'KILL', $w2 if $w2 && $w2 != $$;
+            $again = _wait_entries( $entries, 3, 60 );
+            return 'served';
+        } ) } };
+        ok( $stood && $again && $items2,
+            'items twice premise: restored twice, second items named' );
+        ok( $items2 && !-e $items2,
+            'items twice: a restored worker orphaned again leaves no items file' )
+          or diag "items $items2 still stands";
+        is( $result, 'served', 'items twice: result stands' );
+        kill 'KILL', grep { $_ && $_ != $$ } ( _entries($entries), _entry_parents($entries) );
+        unlink $items2 if $items2;
+    }
+}
+
 done_testing();
 
 __END__
