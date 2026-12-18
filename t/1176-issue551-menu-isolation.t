@@ -1658,6 +1658,191 @@ SERVICE
 
 }
 
+# --- Reviewer prep round (Ryan, 18 Dec 2026) -----------------
+#
+# Windows is named unsupported-with-isolation: the supported
+# menu is macOS only, the Windows start stands direct and
+# isolated in run_with, and no watcher restores a worker
+# there. That ruling is stated, never silent; what must still
+# hold there is that loss is loud, pinned in the direct-path
+# cell below on the Windows leg itself.
+#
+# Code-shape residuals for Pavel, named here because no honest
+# deterministic staging exists from outside, never faked:
+# (1) the monitor and the stop trust a bare watcher pid with
+# no start token - Starman reaps a dead watcher, the pid can
+# recycle, an innocent process then reads as the watcher and
+# the stop can TERM or KILL it; 436 tokens beside pids are
+# the shape, a real recycle cannot be staged on demand.
+# (2) the dead-watcher record unlink matches pid alone, no
+# arbiter, token or generation. (5) a failed monitor spawn
+# is silent, its eval unchecked; one stderr line. (7) the
+# snapshot encode stands unguarded and a state write failure
+# is ignored; production config is plain JSON-shaped data, so
+# a coderef pin would be artificial, but the write-failure
+# half feeds the restoration loop pinned below. Stale SIGCHLD
+# comments in Runner.pm belong to the same pass.
+SKIP: {
+    skip 'runner lifecycle cells stage POSIX processes', 11
+      if $^O eq 'MSWin32';
+
+    # Restoration cannot spin: the state file gone, every
+    # restored watcher dies on startup, and the monitor must
+    # back off, not crash-loop at spawn speed with a stderr
+    # flood for the service's whole life.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        my $staged;
+        my $result;
+        my ( undef, $stderr ) = capture {
+            $result = eval {
+                _runner($command)->run_with( sub {
+                    _wait_entries( $entries, 1, 20 );
+                    my ($watcher) = _entry_parents($entries);
+                    my ($state) = glob File::Spec->catfile(
+                        $tmp, 'd2-menu-watch-*', 'state.json' );
+                    $staged = $watcher && $state && unlink($state);
+                    kill 'KILL', $watcher if $watcher;
+                    sleep 15;
+                    return 'served';
+                } );
+            };
+        };
+        ok( $staged,
+            'restoration backoff premise: a watcher stood and '
+              . 'its state file was removed under the service' );
+        my $restores = () = $stderr =~ /restoring the menu/g;
+        ok( $restores >= 1 && $restores <= 6,
+            'restoration backoff: a watcher that dies on every '
+              . 'startup is restored on bounded backoff, at most '
+              . '6 restorations in 15 seconds, never a spin' )
+          or diag "restorations in 15 seconds: $restores";
+        is( $result, 'served',
+            'restoration backoff: the service serves and its '
+              . 'stop stands bounded through the wreckage' );
+        kill 'KILL', grep { $_ && $_ != $$ }
+          ( _entries($entries), _entry_parents($entries) );
+    }
+
+    # An optional surface can never block serving: the claim
+    # arbiter held before the service starts, the watcher
+    # blocked inside its first start, and the callback must
+    # still enter promptly, never after a 60 second verdict
+    # wait.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        open my $arbiter, '>>', "$lock-arbiter" or die $!;
+        flock( $arbiter, 2 ) or die $!;
+        my $began = Time::HiRes::time();
+        my $entered;
+        my $result = eval {
+            _runner($command)->run_with( sub {
+                $entered = Time::HiRes::time() - $began;
+                close $arbiter;
+                sleep 3;
+                return 'served';
+            } );
+        };
+        ok( defined $entered && $entered < 10,
+            'never block serving: a hung claim arbiter delays '
+              . 'the serving callback by under 10 seconds' )
+          or diag 'callback entered after '
+          . ( defined $entered ? sprintf( '%.1f', $entered ) : 'never' )
+          . ' seconds';
+        is( $result, 'served',
+            'never block serving: the service result stands' );
+        kill 'KILL', grep { $_ && $_ != $$ }
+          ( _entries($entries), _entry_parents($entries) );
+    }
+
+    # No menu, no litter: a serve nobody opted into leaves no
+    # watch directory behind, however often it starts.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, undef ) = _worker_command( $dir, 'standing' );
+        my $runner = _runner($command);
+        $runner->{config} = { collectors => [] };
+        my $result = eval { $runner->run_with( sub { 'served' } ) };
+        is( $result, 'served', 'no litter: the service serves' );
+        my @left = glob File::Spec->catfile( $tmp, 'd2-menu-watch-*' );
+        ok( !@left,
+            'no litter: a no-items serve leaves no watch '
+              . 'directory standing' )
+          or diag "left: @left";
+    }
+
+    # No verdict is honest, an orphan is not: the watcher
+    # blocked clearing its record under a held arbiter, no
+    # shutdown verdict lands, the stop bounds out unconfirmed
+    # over the result - and still ends its own worker and
+    # clears a record that names only that worker, token
+    # checked, instead of leaving both behind the die.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        my $arbiter;
+        my $stood;
+        my $result = eval {
+            _runner($command)->run_with( sub {
+                $stood = _wait_entries( $entries, 1, 20 );
+                open $arbiter, '>>', "$lock-arbiter" or die $!;
+                flock( $arbiter, 2 ) or die $!;
+                return 'served';
+            } );
+        };
+        my $error = $@;
+        close $arbiter if $arbiter;
+        ok( $stood, 'no verdict premise: the worker entered' );
+        ok( !defined $result && $error =~ /shutdown|unconfirm/i,
+            'no verdict: the unconfirmed shutdown surfaces '
+              . 'over the service result' )
+          or diag "error: $error";
+        ok( _gone_inside( 10, grep { $_ != $$ } _entries($entries) ),
+            'no verdict: no worker is left standing behind '
+              . 'the honest die' );
+        ok( _record_clear($lock),
+            'no verdict cleanup: no instance record claims '
+              . 'the ended worker' );
+        kill 'KILL', grep { $_ && $_ != $$ }
+          ( _entries($entries), _entry_parents($entries) );
+    }
+}
+
+# Windows, unsupported-with-isolation, named above: the
+# direct start must at least name a worker that ends during
+# startup, so no silent loss is never literally false there.
+SKIP: {
+    skip 'direct-path early death is the Windows shape', 2
+      if $^O ne 'MSWin32';
+    my $dir = tempdir( CLEANUP => 1 );
+    my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+    local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+    my ( $command, $entries ) = _worker_command( $dir, 'instant' );
+    my $result;
+    my ( undef, $stderr ) = capture {
+        $result = eval { _runner($command)->run_with( sub { 'served' } ) };
+    };
+    is( $result, 'served',
+        'windows direct: the dashboard serves without the menu' );
+    like( $stderr, qr/ended|died|exited|early|startup/i,
+        'windows direct: a worker ending during startup is '
+          . 'named loudly, never silent' );
+}
+
 done_testing();
 
 __END__
