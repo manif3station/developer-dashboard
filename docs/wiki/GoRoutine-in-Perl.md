@@ -679,11 +679,16 @@ Proud and true means naming the edges.
   A code snapshot reads the closure pad through core `B`, whose layout
   is specific to the Perl version in use. Database handle proxies pass
   method calls only, not attribute access, and the owner services calls
-  while it waits. None of this copying applies to a main-registered
-  triggered callback: its code reference is retained in the main
-  interpreter's routine table and dispatched there, so it closes over
-  the main interpreter's variables live. A worker-registered one is
-  never dispatched at all, as above.
+  while it waits. The capture copying does not apply to a
+  main-registered triggered callback: its code reference is retained
+  in the main interpreter's routine table and dispatched there, so it
+  closes over the main interpreter's variables live. Channel transport
+  still does, whoever sends: an ordinary value a triggered callback
+  sends is packed to bytes at the send and rebuilt at the receiver, so
+  the receiver changing its copy changes nothing in the original -
+  a sent handle and a database proxy keep the live exceptions above.
+  A worker-registered triggered callback is never dispatched at all,
+  as above.
 - **There is no whole-program deadlock detector.** Two routines each
   waiting on a channel only the other can feed will wait, as they would
   in most languages. The drain at exit is no rescue either: its
