@@ -2555,6 +2555,109 @@ WORKER
 
 }
 
+# Q round at d753ee586, judged. _cap_payload undef is false:
+# its sole callers compose a defined hint and a detail defaulted
+# to a statement, and length undef would take the under-cap
+# return, never the substr Q named. The three below are true.
+SKIP: {
+    skip 'watch state and projection cells need POSIX paths', 10
+      if $^O eq 'MSWin32';
+    require Developer::Dashboard::SystemMenu::Runner;
+
+    # A failed state write leaves no temp file. The name is
+    # per process and path, so this is not an accumulation
+    # over writes, and the lexical handle closes on return
+    # whatever Q said - but a tmp file standing in the watch
+    # directory makes the stop's rmdir fail, so the directory
+    # stands for ever. Print, close and the rename Q missed.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        for my $case ( [ close => "x\n" ], [ print => 'x' x 1_000_000 ] ) {
+            my ( $name, $text ) = @{$case};
+            my $path = File::Spec->catfile( $dir, $name );
+            symlink '/dev/full', "$path.tmp-$$" or die "symlink: $!";
+            my $wrote;
+            capture {
+                $wrote = Developer::Dashboard::SystemMenu::Runner::_watch_state_write(
+                    $path, $text );
+            };
+            ok( !$wrote && !-l "$path.tmp-$$" && !-e "$path.tmp-$$",
+                "state write: a $name failure reports false and "
+                  . 'leaves no temp file standing' );
+        }
+        my $path = File::Spec->catdir( $dir, 'rename' );
+        mkdir $path or die "mkdir: $!";
+        my $wrote = Developer::Dashboard::SystemMenu::Runner::_watch_state_write(
+            $path, "x\n" );
+        ok( !$wrote && !-e "$path.tmp-$$",
+            'state write: a rename failure reports false and '
+              . 'leaves no temp file standing' );
+    }
+
+    # A projection that throws is a menu failure in the
+    # service, like the dying store: loud, serving, and no
+    # watch spawned over a frozen snapshot that can never
+    # project. Today the undef items fall through the
+    # no-items guard, and a watcher and monitor retry the
+    # same malformed config for the service's life.
+    {
+        my $dir  = tempdir( CLEANUP => 1 );
+        my $tmp  = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        local $ENV{TMPDIR} = $tmp;
+        my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        my $runner = _runner($command);
+        $runner->{config} = { collectors => [
+            { name => 'build', indicator => { macmenu => 'yes', icon => 'B' } },
+        ] };
+        my ( $dirs_in_callback, $result );
+        my ( undef, $stderr ) = capture {
+            $result = eval {
+                $runner->run_with( sub {
+                    $dirs_in_callback = [ _watch_dirs($tmp) ];
+                    return 'served';
+                } );
+            };
+        };
+        is( $result, 'served',
+            'malformed projection: the dashboard serves without the menu' );
+        like( $stderr, qr/menu.*boolean|boolean.*menu/is,
+            'malformed projection: the loss is loud with its cause' )
+          or diag "stderr: $stderr";
+        ok( $dirs_in_callback && !@{$dirs_in_callback} && !_entries($entries),
+            'malformed projection: no watcher is spawned over a '
+              . 'snapshot that can never project' )
+          or diag "watch dirs in callback: @{$dirs_in_callback}";
+    }
+
+    # State gone before a watcher or monitor first reads it.
+    # Not Q's shape: the monitor already holding state ends
+    # its orphan before restoring, retry is bounded backoff,
+    # and an unhandled decode is loud on stderr. But what it
+    # says is a raw JSON::XS usage line naming no menu, and
+    # a monitor lost this way leaves restoration absent for
+    # the service's life with nothing an operator can act on.
+    for my $main (qw(watcher_main monitor_main)) {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $missing = File::Spec->catfile( $dir, 'state.json' );
+        my @inc = map { "-I$_" } grep { !ref && length } @INC;
+        my $status;
+        my ( undef, $stderr ) = capture {
+            $status = system $^X, @inc,
+              '-MDeveloper::Dashboard::SystemMenu::Runner',
+              '-e', "Developer::Dashboard::SystemMenu::Runner->$main(\$ARGV[0])",
+              $missing;
+        };
+        ok( defined $status,
+            "missing state: $main ends, never hangs" );
+        ok( $stderr =~ /system menu/i && $stderr !~ /JSON::XS::decode/,
+            "missing state: $main names the system menu loss, "
+              . 'never a raw decode exception' )
+          or diag "stderr: $stderr";
+    }
+}
+
 done_testing();
 
 __END__
