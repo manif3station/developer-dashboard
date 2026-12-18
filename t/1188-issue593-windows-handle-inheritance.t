@@ -313,6 +313,96 @@ HEAP
     unlike( $out, qr/Windows error 122/, "$mod: HeapAlloc failure does not report stale 122" );
 }
 
+# A valid handle without HANDLE_FLAG_INHERIT is duplicated
+# into an inheritable copy for the spawn only, never mutated
+# in place, and the copy - not the original - is what the
+# attribute list and STARTUPINFO name. No real arm stages
+# this: the callers make their pipe ends inheritable first,
+# so only a parent standard handle can arrive this way, and
+# its flags are the harness's to choose. Scripted Win32::API
+# in a subprocess, as the HeapAlloc pin, so both Perl twins
+# are judged on any platform. Stdout stands inheritable as
+# the control, so always-duplicate reds as surely as
+# never-duplicate, and the release must close the copies it
+# owns and neither parent handle.
+for my $mod (qw(SkillDispatcher SkillManager)) {
+    my $script = write_script( "dup-$mod.pl", <<'DUP' );
+BEGIN {
+    $INC{'Win32/API.pm'} = 1;
+    package Win32::API;
+    require Config;
+    our @CALLS;
+    our $LAST = 0;
+    our $PTR  = ( $Config::Config{ptrsize} || 8 ) == 8 ? 'Q' : 'L';
+    sub new { bless { name => $_[2] }, $_[0] }
+    sub Call {
+        my $n = $_[0]{name};
+        return $LAST if $n eq 'GetLastError';
+        if ( $n eq 'GetHandleInformation' ) {
+            $_[2] = pack( 'L', $_[1] == 200 ? 1 : 0 );
+            return 1;
+        }
+        return 777  if $n eq 'GetCurrentProcess';
+        return 1234 if $n eq 'GetProcessHeap';
+        return 9999 if $n eq 'HeapAlloc';
+        if ( $n eq 'DuplicateHandle' ) {
+            my $copy = 9000 + $_[2];
+            $_[4] = pack( $PTR, $copy );
+            push @CALLS,
+              "dup srcproc=$_[1] orig=$_[2] dstproc=$_[3] "
+              . "access=$_[5] inherit=$_[6] opts=$_[7] copy=$copy";
+            return 1;
+        }
+        if ( $n eq 'CreateFileA' ) { push @CALLS, 'nul opened'; return 5555 }
+        if ( $n eq 'InitializeProcThreadAttributeList' ) {
+            return 1 if $_[1];
+            $_[4] = pack( $PTR, 64 );
+            $LAST = 122;
+            return 0;
+        }
+        if ( $n eq 'UpdateProcThreadAttribute' ) {
+            push @CALLS,
+              "listed attr=$_[3] handles="
+              . join( ',', unpack( "$PTR*", $_[4] ) )
+              . " len=$_[5]";
+            return 1;
+        }
+        if ( $n eq 'CloseHandle' ) { push @CALLS, "close $_[1]"; return 1 }
+        return 1;
+    }
+    package main;
+}
+my ($mod) = @ARGV;
+require "Developer/Dashboard/$mod.pm";
+my $obj = bless {}, "Developer::Dashboard::$mod";
+my ( $std, $attributes, $release ) = $obj->_bounded_handle_list(
+    [ 100, 0x80000000, 0, 'stdin' ],
+    [ 200, 0x40000000, 0, 'stdout' ],
+    [ 300, 0x40000000, 0, 'stderr' ] );
+print 'std=', join( ',', @{$std} ), " attributes=$attributes\n";
+$release->();
+print "$_\n" for @Win32::API::CALLS;
+DUP
+    open my $mh, '-|', $^X, @inc, $script, $mod or die $!;
+    my $out = do { local $/; <$mh> } // '';
+    close $mh;
+    ok( $out =~ /^dup srcproc=777 orig=100 dstproc=777 access=0 inherit=1 opts=2 copy=9100$/m
+          && $out =~ /^dup srcproc=777 orig=300 dstproc=777 access=0 inherit=1 opts=2 copy=9300$/m
+          && $out !~ /orig=200\b/,
+        "$mod: non-inheritable ends duplicated inheritable same-access, inheritable end untouched" )
+      or diag $out;
+    like( $out, qr/^listed attr=131074 handles=9100,200,9300 len=\d+$/m,
+        "$mod: attribute list names the duplicates, never the originals" )
+      or diag $out;
+    like( $out, qr/^std=9100,200,9300 attributes=9999$/m,
+        "$mod: STARTUPINFO handles are the duplicates" )
+      or diag $out;
+    my @closed = $out =~ /^close (\d+)$/gm;
+    is_deeply( \@closed, [ 9100, 9300 ],
+        "$mod: release closes the owned copies only, no parent handle, no NUL" )
+      or diag $out;
+}
+
 # Stdio shapes the handle list must not break.
 {
     require Developer::Dashboard::GoRoutine;
