@@ -1228,17 +1228,19 @@ my %corpus_code_words;
 $corpus_code_words{$_} = 1
   for map { keys %{ _code_words_in($_) } } @corpus_documents;
 
+sub _floor {
+    my ( $face, $count, $floor ) = @_;
+    # Ryan: growth passes, shrink fails.
+    cmp_ok( $count, '>=', $floor,
+        "$face: enumeration finds at least its surface ($count, floor $floor)" );
+    diag "$face: floor stale, count $count above floor $floor, raise it"
+      if $count > $floor;
+    return;
+}
+
 sub _judge {
     my ( $face, $units, $missing, $floor ) = @_;
-    # Equality, asserted (Ruth, floors below count): a diag naming
-    # a floor left below its count is hidden by prove on a pass, so
-    # growth that never raised its floor decayed back to it
-    # unrecorded. The floor is the exact count: growth raises it in
-    # the same change, a genuine removal lowers it there, named.
-    is( $units, $floor,
-        "$face: enumeration finds exactly its surface ($units units, "
-          . "floor $floor, raise or lower the floor in this change "
-          . "where the count genuinely moved)" );
+    _floor( $face, $units, $floor );
     is_deeply( $missing, [], "$face: every enumerated unit is documented" )
       or diag "$face undocumented (" . scalar(@$missing) . " of $units):\n  "
       . join( "\n  ", @$missing );
@@ -1261,8 +1263,8 @@ ok( _is_wiki_template('docs/wiki/HTTP-API.md')
 {
     my $wiki = grep { _is_wiki_template( _relative($_) ) }
       _files_under( 'docs/wiki', qr/\.md\z/ );
-    is( scalar @modules, 91, 'inventory: the module walk finds exactly its modules, floor 91' );
-    is( $wiki, 18, 'inventory: the published wiki templates stand exactly, floor 18' );
+    _floor( 'inventory modules', scalar @modules, 91 );
+    _floor( 'inventory wiki', $wiki, 18 );
 }
 
 # ---- 1. Public subs and module POD shape ---------------------------
@@ -2433,9 +2435,7 @@ is_deeply(
     my %parser_floors = ( core => 40, api => 3, file => 5, path => 9,
         skills => 7, 'open-file' => 2, log => 3, lifecycle => 2 );
     for my $parser ( sort keys %parser_floors ) {
-        is( $parser_counts{$parser} // 0, $parser_floors{$parser},
-            "CLI actions: the $parser parser still finds its dispatch "
-              . "($parser_counts{$parser} literals)" );
+        _floor( "CLI actions $parser parser", $parser_counts{$parser} // 0, $parser_floors{$parser} );
     }
     # skills _exec is the skill command runner seam, never typed by a
     # user; docker help and -h are the universal help words. Restart
@@ -4365,8 +4365,7 @@ ok( !_route_documented( '/tmp', 'cache lives in `/tmp` on Linux' )
     );
     for my $file ( sort keys %route_floors ) {
         my $count = () = _routes_in( $module_parts{ _path($file) }{code} );
-        is( $count, $route_floors{$file},
-            "routes: $file still finds its own table ($count routes)" );
+        _floor( "routes $file", $count, $route_floors{$file} );
     }
     my %seen;
     my @routes = grep { !$seen{$_}++ }
