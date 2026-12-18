@@ -93,15 +93,22 @@ sub from_instruction {
     # NEL or FEFF standing there made the first header invisible,
     # so no BOOKMARK was seen at all and the host page was
     # overwritten whole under an ack believed in silence.
-    $text =~ s/\A[\s\x{FEFF}]+(?====)//;
+    $text =~ s/\A(?:\s|\p{Cf})+(?====)//;
 
     my $source_format = 'modern';
     my %sections;
-    if ( $text =~ /^===\s*[A-Z][A-Z0-9.]*\s*===/m ) {
+    # One header shape, every header: whitespace or an invisible
+    # format character (NEL, FEFF, zero-width space, plain spaces)
+    # before a whole valid header line is no content, first header
+    # or fifth - repairing the first alone left a BOOKMARK behind
+    # TITLE invisible and the host overwritten in silence. Equals
+    # signs that are content stay content: only a line that is a
+    # valid header whole, name and closing marks alike, is one.
+    if ( $text =~ /^(?:[^\S\n]|\p{Cf})*===\s*[A-Z][A-Z0-9.]*\s*===/m ) {
         my $current = '';
         my @lines = split /\n/, $text, -1;
         for my $line (@lines) {
-            if ( $line =~ /^===\s*([A-Z][A-Z0-9.]*)\s*===\s*$/ ) {
+            if ( $line =~ /^(?:[^\S\n]|\p{Cf})*===\s*([A-Z][A-Z0-9.]*)\s*===(?:[^\S\n]|\p{Cf})*$/ ) {
                 $current = $1;
                 $sections{$current} = [];
                 next;

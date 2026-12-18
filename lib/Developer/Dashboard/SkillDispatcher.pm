@@ -1357,10 +1357,10 @@ sub _merge_saved_url_query {
     }
     # The editor's own markers never leave in a redirect,
     # saved target or incoming alike.
-    delete @merged{qw(dd_render dd_play dd_autosave dd_autosave_token)};
+    delete @merged{qw(dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces)};
     for my $key ( keys %{ $params || {} } ) {
         next if $key eq 'splat'
-          || $key =~ /\A(?:dd_render|dd_play|dd_autosave|dd_autosave_token)\z/;
+          || $key =~ /\A(?:dd_render|dd_play|dd_autosave|dd_autosave_token|dd_ack_nonces)\z/;
         my $value = $params->{$key};
         $value = $value->[ -1 ] if ref($value) eq 'ARRAY';
         $merged{ $bytes->($key) } = defined $value ? $value : '';
