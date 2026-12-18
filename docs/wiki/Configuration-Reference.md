@@ -91,7 +91,7 @@ keeps private settings, because the file has no imposed rich schema.
 
 | Key | Where | Meaning documented | Page |
 | --- | --- | --- | --- |
-| `web.host` | `config.json` | Bind host, default `127.0.0.1`, saved by every `d2 serve` so a wide bind persists. `d2 serve workers N` on a stopped dashboard ignores it for HTTP and binds `0.0.0.0:7890` by default unless `--host` and `--port` are given, ignoring the saved port and SSL as well, so that start is plain HTTP, a defect named in Setup, and it saves no host; serve normally instead of starting with it. The WebSocket server always binds this saved host, read from the web settings at its start, never the host a start was handed: after that workers start, HTTP can stand on `0.0.0.0` while the stream listener still stands on the saved `127.0.0.1`, so a remote browser loads the page and cannot connect to its streams | [Access](Access) |
+| `web.host` | `config.json` | Bind host, default `127.0.0.1`, saved by every `d2 serve` so a wide bind persists. `d2 serve workers N` on a stopped dashboard ignores it for HTTP and binds `0.0.0.0:7890` by default ignoring the saved port as well, saved SSL reloaded by the background child - `--host` and `--port` each override independently, `--host` alone leaving port 7890 and `--port` alone leaving `0.0.0.0` - a defect named in Setup, and it saves no host; serve normally instead of starting with it. The WebSocket server always binds this saved host, read from the web settings at its start, never the host a start was handed: after that workers start, HTTP can stand on `0.0.0.0` while the stream listener still stands on the saved `127.0.0.1`, so a remote browser loads the page and cannot connect to its streams | [Access](Access) |
 | `web.port` | `config.json` | Web port, `7890` by default | [Runtime](Runtime) |
 | `web.websocket_port` | `config.json` | The stream server port, read through the same web settings as the web port. Unset, it defaults to `7531` | [WebSocket](WebSocket) |
 | `web.workers` | `config.json` | Worker count, `1` when unset or unusable | [Runtime](Runtime) |
@@ -319,8 +319,11 @@ duplicate, unnumbered or any-id blocks all run, and a canonical save
 silently drops non-object entries and ids that are not `CODE` plus
 digits. The `id` here is not forced to the matched provider id: a
 missing or different one stands and affects routes, actions and
-Ajax, so write the same id in both places. Defaults fill only unset
-fields - an empty string or a zero stands, a truthy value of the
+Ajax, so write the same id in both places. Defaults are split: only
+`id`, `title`, `description`, `source_version` and `mode` keep an
+empty string or a zero; `tags`, `inputs`, `state`, `layout`,
+`actions`, `permissions` and `meta` replace an empty string or a
+zero with an empty array or object, as built. A truthy value of the
 wrong type is retained, unknown top-level keys are dropped while
 unknown `meta`, `layout` and `state` keys can remain, and a truthy
 non-object `meta` can break the resolver outright. They are not
@@ -511,8 +514,11 @@ form back, lossily. Parsing the file gives the one page document
 everything else works on - `ICON:` as its icon, `HEAD:` as its head
 fragment, each `CODE<n>:` as one code block - but file, editor and
 document can diverge: three parsers stand, the product parser, the
-editor JavaScript and the rail, and only the canonical form reads
-the same in all three. The full format, with an example file, the
+editor JavaScript and the rail. The canonical form with ordinary
+unpadded CODE suffixes from `CODE1` upward reads the same in all
+three; a canonical page carrying `CODE0` or `CODE01` does not - the
+product parser accepts both, while the rail starts at `CODE1` and
+adds only unpadded `CODE2` upward. The full format, with an example file, the
 lossy save, Tab seeding and the rail, stands in [Formats](Formats).
 These are the fixed directives, in canonical emit order, DESCRIPTION
 beside NOTE; the rail always lists TITLE, ICON, HEAD, BOOKMARK, NOTE,

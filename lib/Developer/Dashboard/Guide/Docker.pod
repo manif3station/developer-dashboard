@@ -50,7 +50,7 @@ The resolver also supports isolated service folders without adding entries to
 dashboard JSON config. If
 C<./.developer-dashboard/config/docker/green/compose.yml> exists in the current
 project it wins; otherwise the resolver falls back to
-C<~/.developer-dashboard/config/docker/green/compose.yml>. C<d2 docker compose config> and operational commands first resolve the
+the home layer's C<config/docker/green/compose.yml> (C<~/.developer-dashboard/> where it exists or nothing does yet, C<~/.d2/> where only that name stands; the long name alone is wrong on a short-name machine). C<d2 docker compose config> and operational commands first resolve the
 base Compose config, including configured non-service project/addon/mode
 files, and read its resulting C<services:> map.
 
@@ -277,7 +277,7 @@ visible, and a container already running is reused rather than
 replaced - so reattaching to a workspace does not quietly throw away
 the container the work is standing in.
 
-=head2 The Dockerfile in this tree
+=head2 The Dockerfiles in this tree
 
 No workflow in this tree publishes a Docker image. F<.github/> carries
 F<.github/docker/Dockerfile> and no F<workflows/> directory at all, so
@@ -285,10 +285,14 @@ nothing here runs on a push to C<master>, accepts a manual dispatch, reads
 Docker Hub secrets, pushes a versioned tag or C<latest>, or gates a publish
 on the test and coverage suites. An earlier version of this page described
 all of that as standing; it does not, and whether any image stands on a
-registry is not something this tree establishes. What stands is a Dockerfile
-you can build yourself.
+registry is not something this tree establishes. What stands is a product Dockerfile
+you can build yourself, one of three Dockerfiles in the tree: the other
+two, F<.clusterfuzzlite/Dockerfile> and F<integration/blank-env/Dockerfile>,
+are test harnesses, not product images.
 
-The Dockerfile pins its Ubuntu 24.04 base by multi-platform manifest digest
+The Dockerfile pins its Ubuntu 24.04 base by digest - what kind of digest
+that is, a multi-platform manifest or a single image, is not established
+by anything in this tree -
 and takes one build argument, C<DIST_VERSION>, with no default: the build
 stops unless it equals the C<version> in F<dist.ini>. It copies the checkout
 to F</workspace>, installs the GTK and appindicator headers the XS bundle's
@@ -318,9 +322,10 @@ nothing: that is still yours to do, and on a fresh runtime C<d2 serve> binds
 C<127.0.0.1:7890>, which a published port cannot reach, while saved settings
 win over that default on later starts. One command breaks the loopback
 default and is a defect, in a container as anywhere: C<d2 serve workers N> on
-a stopped dashboard starts it on C<0.0.0.0:7890> in plain HTTP, ignoring the
-saved host, port and SSL, unless C<--host> and C<--port> change the address -
-never the plain HTTP. Do not use it to start anything. A container you mean
+a stopped dashboard starts it on C<0.0.0.0:7890>, ignoring the
+saved host and port, C<--host> and C<--port> each changing its half of the address independently
+- C<--host> alone leaves port 7890, C<--port> alone leaves C<0.0.0.0> -
+and neither changing SSL, which the background child reloads from saved settings. Do not use it to start anything. A container you mean
 to reach from outside needs the port published and an explicit wide bind
 given to C<d2 serve> itself, with a helper login standing first, because a
 wide bind is a dashboard other people can reach.
