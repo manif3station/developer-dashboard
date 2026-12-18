@@ -263,7 +263,24 @@ sub _missing_judgement {
 # Output: boolean.
 sub home_runtime_unjudgeable {
     my ($self) = @_;
-    my $path = $self->home_runtime_path;
+    return $self->path_unjudgeable( $self->home_runtime_path );
+}
+
+# path_unjudgeable($path)
+# Reports whether storage cannot judge one path at all (issue 573): a
+# looped or dangling name, a dangling ancestor above it, a dead mount,
+# or any other stat refusal. Confirmed absence - ENOENT with no name
+# standing up the chain, or ENOTDIR where nothing can stand - is not
+# unjudgeable, and neither is a standing name that can be judged,
+# whatever it turns out to be. One file test answers false for absence
+# and cannot-tell alike, so a seat that deletes on absence - the
+# housekeeper's stale-state test above all - asks this first and holds
+# what it cannot judge.
+# Input: path string.
+# Output: boolean.
+sub path_unjudgeable {
+    my ( $self, $path ) = @_;
+    return 0 if !defined $path || $path eq '';
     return 0 if stat $path;
     my $errno = $! + 0;
     return 0 if $errno == ENOTDIR;

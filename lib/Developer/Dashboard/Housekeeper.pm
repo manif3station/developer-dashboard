@@ -249,8 +249,19 @@ sub _state_root_is_stale {
     my $metadata = $self->_read_state_metadata($dir);
     if ($metadata) {
         my $runtime_root = $metadata->{runtime_root} || '';
-        return 1 if $runtime_root eq '' || !-d $runtime_root;
-        return 0;
+        return 1 if $runtime_root eq '';
+        # Issue 573: cannot-tell is never stale. Tolerant discovery
+        # skips a layer it cannot judge, so that layer's aged state
+        # root is no active root, and one file test of the recorded
+        # runtime root answers not-a-directory for a loop, a dangling
+        # name and a dead mount alike - the whole root, sessions
+        # included, went as routine cleanup in the same report whose
+        # strict sweep named the layer unjudgeable. A root whose layer
+        # storage cannot judge is held whole; only confirmed absence,
+        # or a standing name judged perfectly well as no directory,
+        # is stale.
+        return 0 if $self->{paths}->path_unjudgeable($runtime_root);
+        return -d $runtime_root ? 0 : 1;
     }
 
     return 1;
@@ -519,7 +530,10 @@ actually being removed, rotated, or unlinked on disk. The expired-session
 sweep asks the strict session roots (issue 573): beside a layer storage
 cannot judge it touches no session and the report still stands, naming the
 removals that were done and the fault in C<faults>, with C<ok> false, rather
-than dying whole after the cleanup or reporting silent success.
+than dying whole after the cleanup or reporting silent success. An aged state
+root whose recorded layer storage cannot judge is likewise held whole, sessions
+standing, never removed as stale: only confirmed absence, or a standing name
+judged as no directory, is stale.
 
 =head1 WHAT USES IT
 

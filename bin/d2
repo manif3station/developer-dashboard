@@ -120,7 +120,7 @@ if ( $cmd eq 'version' ) {
 
 if ( my @helper_command = _builtin_helper_command($cmd) ) {
     my ( $helper_path, @helper_argv ) = @helper_command;
-    _exec_switchboard_command( $helper_path, @helper_argv, @ARGV );
+    _exec_builtin_command( $cmd, $helper_path, @helper_argv, @ARGV );
 }
 
 if ( my $custom_path = _custom_command_path($cmd) ) {
@@ -136,7 +136,7 @@ if ( my ( $skill_name, $skill_command ) = _skill_dotted_command_parts($cmd) ) {
     # `core skills _exec <skill> <command>` on Windows and keeps the
     # direct-helper call unchanged on Unix (where the argv is empty).
     my ( $helper_path, @helper_argv ) = _builtin_helper_command('skills');
-    _exec_switchboard_command( $helper_path, @helper_argv, '_exec', $skill_name, $skill_command, @ARGV );
+    _exec_builtin_command( 'skills', $helper_path, @helper_argv, '_exec', $skill_name, $skill_command, @ARGV );
 }
 
 my $bare_skill_name = _skill_bare_init_command_name($cmd);
@@ -152,7 +152,7 @@ if ( defined $bare_skill_name && $bare_skill_name ne '' ) {
     # `core skills _exec <skill> __init__` on Windows and keeps the
     # direct-helper call unchanged on Unix (where the argv is empty).
     my ( $helper_path, @helper_argv ) = _builtin_helper_command('skills');
-    _exec_switchboard_command( $helper_path, @helper_argv, '_exec', $skill_name, '__init__', @ARGV );
+    _exec_builtin_command( 'skills', $helper_path, @helper_argv, '_exec', $skill_name, '__init__', @ARGV );
 }
 
 if ( $cmd ne '' ) {
@@ -601,6 +601,29 @@ sub _skill_bare_init_command_name {
     return $cmd;
 }
 
+# _exec_builtin_command($name, $path, @argv)
+# Execs one canonical built-in, terminally (issue 573). Once a
+# canonical built-in matches, no outcome reaches a custom command or
+# an unknown answer: a managed helper stripped of its executable bit
+# is repaired at staging, and anything the exec seat still cannot run
+# - a user-owned, directory or fifo target, a repair storage refused -
+# dies loud in words here, rather than the switchboard ignoring the
+# refusal and running a project shadow in the built-in's place, or
+# answering the command typed as unknown. Custom commands keep the
+# fall-through seat; only the built-in dispatch is terminal.
+# Input: command name, resolved helper path, and the argv list.
+# Output: never returns on success; dies when the helper cannot run.
+sub _exec_builtin_command {
+    my ( $name, $path, @argv ) = @_;
+    # A managed helper is a file by construction, so a directory
+    # standing at its name is no helper at all: its runner, if one
+    # stands, is somebody else's code and never runs as the built-in.
+    _exec_switchboard_command( $path, @argv ) if !defined $path || !-d $path;
+    die "Unable to run built-in d2 command '$name': its managed helper "
+      . ( defined $path && $path ne '' ? $path : '(unnamed)' )
+      . " cannot be run\n";
+}
+
 sub _exec_switchboard_command {
     my ( $path, @argv ) = @_;
     return 0 if !defined $path || $path eq '';
@@ -918,6 +941,13 @@ execs the resolved helper or custom command
 The real built-in command implementations live outside this entrypoint, either
 in private staged helper scripts under F<share/private-cli/> or in reusable
 Perl modules loaded by those helpers.
+
+A canonical built-in is terminal: once one matches, it runs or fails loud
+in words, and no outcome reaches a custom command of the same name or an
+unknown-command answer. A managed helper stripped of its executable bit
+is repaired at staging; beside a home that can stage no helper the shipped
+asset runs through this interpreter instead, never a copy into that home.
+A custom command of no built-in name is unaffected.
 
 Built-in help requests are resolved through the shared CLI help catalog after
 the established main and per-command hook gates have run, but before a helper
