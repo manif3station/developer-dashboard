@@ -287,6 +287,58 @@ sub names   { map { $_->{name} } entries( $_[0] ) }
       or diag "rail and guide took $elapsed seconds for CODE19999999";
 }
 
+# --- CodeRabbit: a leading zero is the same block ---
+# Section names accept CODE\d+ (PageDocument), so a page can
+# carry CODE03, or CODE03 beside CODE3. Probed 18 Dec 2026 at
+# bf642aa: CODE03 alone rendered canonical CODE3 but missing,
+# because the number was canonical and the state lookup was
+# not; CODE03 beside CODE3 listed CODE3 twice and counted it
+# twice in the guide. Contract: one entry per number, the
+# canonical label (CODE3, never CODE03), the real state, and
+# gaps counted once.
+{
+    my $s = states( CODE03 => 'present' );
+    my $r = rail($s);
+    is_deeply( [ grep { /^CODE/ } names($r) ], [qw(CODE1 CODE2 CODE3)],
+        'CODE03 alone: one canonical CODE3 entry' );
+    is( by_name( $r, 'CODE3' )->{state}, 'present',
+        'CODE03 alone: present, never missing' );
+    is( by_name( $r, 'CODE2' )->{state}, 'missing', 'CODE03 alone: CODE2 gap stands' );
+    ok( index( guide($s), 'CODE2 is not created yet.' ) >= 0,
+        'CODE03 summary: only the gap is missing' );
+
+    my $e = rail( states( CODE03 => 'present and empty' ) );
+    is( by_name( $e, 'CODE3' )->{state}, 'present and empty',
+        'CODE03 empty: the empty state survives canonicalising' );
+
+    my $d = states( CODE03 => 'present', CODE3 => 'present' );
+    my $rd = rail($d);
+    is_deeply( [ grep { /^CODE/ } names($rd) ], [qw(CODE1 CODE2 CODE3)],
+        'CODE03 beside CODE3: no duplicate entry' );
+    ok( index( guide($d), '9 blocks present' ) >= 0,
+        'CODE03 beside CODE3: counted once in the guide' );
+
+    my $d2 = rail( states( CODE02 => 'present', CODE2 => 'present' ) );
+    is_deeply( [ grep { /^CODE/ } names($d2) ], [qw(CODE1 CODE2)],
+        'CODE02 beside CODE2: no duplicate entry' );
+
+    my $t = rail( states( CODE0003 => 'present', CODE03 => 'present', CODE3 => 'present' ) );
+    is_deeply( [ grep { /^CODE/ } names($t) ], [qw(CODE1 CODE2 CODE3)],
+        'three spellings of three: one entry' );
+
+    my $sg = states( CODE03 => 'present', CODE20 => 'present' );
+    my $rg = rail($sg);
+    is_deeply( [ grep { /^CODE/ } names($rg) ],
+        [qw(CODE1 CODE2 CODE3 CODE4-CODE19 CODE20)],
+        'CODE03 with collapsed gaps: in order, once' );
+    is( by_name( $rg, 'CODE3' )->{state}, 'present',
+        'CODE03 with collapsed gaps: present' );
+    my $gg = guide($sg);
+    ok( index( $gg, '17 code blocks (CODE2, CODE4-CODE19) are not created yet.' ) >= 0
+          && index( $gg, 'CODE3 and 17 code blocks' ) < 0,
+        'CODE03 summary: gaps counted once, block not missing' );
+}
+
 done_testing();
 
 __END__
