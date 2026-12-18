@@ -132,7 +132,15 @@ sub _write_saved_page {
         }
         return ( 0, "Unable to stage saved page: $!\n" ) if !$staging_root;
         chmod 0700, $staging_root;
+        # A marker names this a staging home, never its spelling:
+        # discovery prunes a marked directory whole (the fallback
+        # home stands inside the scanned tree), while a valid page
+        # id that merely resembles a staging name carries no
+        # marker and lists as it always did.
+        my $marker = File::Spec->catfile( $staging_root, '.dd-staging-home' );
+        if ( open my $mfh, '>', $marker ) { print {$mfh} "staging\n"; close $mfh; }
         my $staging = File::Spec->catfile( $staging_root, 'pending' );
+        my $cleanup = sub { unlink $staging; unlink $marker; rmdir $staging_root; };
         my $done = eval {
             my $fh = $self->_open_saved_page_at(
                 root => $staging_root, id => 'pending',
@@ -143,13 +151,19 @@ sub _write_saved_page {
             close $fh or die "Unable to write saved page: $!\n";
             1;
         };
-        if ( !$done ) { my $e = $@; unlink $staging; rmdir $staging_root; return ( 0, $e ); }
+        if ( !$done ) { my $e = $@; $cleanup->(); return ( 0, $e ); }
+        # Mode settled before the rename, never after: a crash in
+        # that window must leave the bookmark readable, whatever
+        # umask the writer carried. A shared page keeps its mode
+        # and group; a new page stands owner-only.
+        if (@old) { chmod $old[2] & 07777, $staging; chown -1, $old[5], $staging; }
+        else { chmod 0600, $staging; }
         if ( !rename $staging, $file ) {
             my $e = "$!"; my $exdev = $!{EXDEV} ? 1 : 0;
-            unlink $staging; rmdir $staging_root;
+            $cleanup->();
             return ( 0, "Unable to write saved page: $e\n", $exdev );
         }
-        rmdir $staging_root;
+        unlink $marker; rmdir $staging_root;
         return (1);
     };
     my ( $ok, $error, $exdev ) = $attempt->( dirname($real_root) );
@@ -818,6 +832,10 @@ sub _saved_page_entries_for_root {
         {
             no_chdir => 1,
             wanted   => sub {
+                if ( -d $_ && -f File::Spec->catfile( $File::Find::name, '.dd-staging-home' ) ) {
+                    $File::Find::prune = 1;
+                    return;
+                }
                 return if !-f $_;
                 return if -l $File::Find::name;
                 return if !eval { $self->_assert_page_path_contained( $File::Find::name, root => $root ); 1 };

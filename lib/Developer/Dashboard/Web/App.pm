@@ -1209,6 +1209,9 @@ sub root_response {
     my $path = $args{path} || '/';
     my $headers = $args{headers} || {};
 
+    if ( ( $body_params->{dd_autosave} // '' ) eq '1' && !exists $body_params->{instruction} ) {
+        return $self->_autosave_ack_response( 400, undef, 'instruction missing' );
+    }
     if ( exists $body_params->{instruction} || exists $params->{instruction} ) {
         return _no_editor_response() if $self->_editor_disabled;
         my $instruction = exists $body_params->{instruction} ? $body_params->{instruction} : $params->{instruction};
@@ -1227,6 +1230,11 @@ sub root_response {
                 die $@;
             }
             $source_kind = 'saved';
+        }
+        if ( ( $body_params->{dd_autosave} // '' ) eq '1' ) {
+            return $source_kind eq 'saved'
+              ? $self->_autosave_ack_response( 200, $page_id )
+              : $self->_autosave_ack_response( 409, undef, 'no BOOKMARK to save' );
         }
         $page->{meta}{source_kind} = $source_kind;
         my $mode = $params->{mode} || $body_params->{mode} || 'edit';
@@ -1734,6 +1742,20 @@ sub page_source_response {
     return [ 200, 'text/plain; charset=utf-8', $page->{meta}{raw_instruction} ];
 }
 
+# _autosave_ack_response($saved, $id)
+# Issue 612 structured acknowledgement: an autosave is a save,
+# never a page execution. The server answers only what it stored,
+# in JSON, so no editor-shaped 200 can mark an unstored edit
+# saved and no CODE side effect runs on a blur.
+# Input: saved boolean, page id. Output: response array reference.
+sub _autosave_ack_response {
+    my ( $self, $status, $id, $error ) = @_;
+    return [ $status, 'application/json; charset=utf-8',
+        json_encode( { saved => $status == 200 ? 1 : 0,
+            ( $id ? ( id => $id, play_url => $self->_saved_page_href($id) ) : () ),
+            ( $error ? ( error => $error ) : () ) } ) ];
+}
+
 # page_edit_post_response(%args)
 # Executes the saved-page editor POST route.
 # Input: saved page id plus normalized request path, query, body, headers, and remote address.
@@ -1743,6 +1765,8 @@ sub page_edit_post_response {
     return _no_editor_response() if $self->_editor_disabled;
     my ( $params, $body_params ) = $self->_request_params(%args);
     my $instruction = exists $body_params->{instruction} ? $body_params->{instruction} : $params->{instruction};
+    return $self->_autosave_ack_response( 400, undef, 'instruction missing' )
+      if ( $body_params->{dd_autosave} // '' ) eq '1' && !defined $instruction;
     if ( defined $instruction ) {
         my $existing_page = $self->_load_editable_named_page( $args{id} );
         my $page = Developer::Dashboard::PageDocument->from_instruction($instruction);
@@ -1757,8 +1781,9 @@ sub page_edit_post_response {
             # page nothing was stored for: refuse plainly, so the
             # page shows the failure and Play posts the typed
             # instruction itself instead of rendering stale.
-            return [ 409, 'text/plain; charset=utf-8', "Skill pages are read only\n" ]
-              if ( $body_params->{dd_autosave} // '' ) eq '1';
+            return [ 409, 'text/plain; charset=utf-8', "Skill pages are read only, not saved\n" ]
+              if ( $body_params->{dd_autosave} // '' ) eq '1'
+              || ( $params->{mode} || $body_params->{mode} || 'edit' ) eq 'edit';
             $self->_decorate_skill_page_routes($page);
         }
         else {
@@ -1770,6 +1795,8 @@ sub page_edit_post_response {
                 die $@;
             }
         }
+        return $self->_autosave_ack_response( 200, $page->id )
+          if ( $body_params->{dd_autosave} // '' ) eq '1';
         my $mode = $params->{mode} || $body_params->{mode} || 'edit';
         my $request_path = $args{path} ? $args{path} : '/app/' . $args{id} . '/edit';
         $request_path = '/app/' . $args{id} if $mode eq 'render' && $source_kind eq 'skill';
@@ -3009,9 +3036,13 @@ function ddFetchAutosave() {
       // Explicit acknowledgement: only the editor for the saved
       // page counts. A 204, a redirected login page or any other
       // 2xx that stored nothing is a failure, never saved.
+      let ack = null;
+      try { ack = JSON.parse(text); } catch (e) { ack = null; }
       if (!response.ok || response.redirected
-          || text.indexOf('id="instruction-form"') < 0
-          || text.indexOf('data-play-url=') < 0) throw new Error('autosave ' + response.status);
+          || !(ack && ack.saved)
+             && (text.indexOf('id="instruction-form"') < 0
+                 || text.indexOf('data-play-url=') < 0)) throw new Error('autosave ' + response.status);
+      if (ack && ack.play_url) ddAutosavePlayUrl = ack.play_url;
       ddSavedInstruction = instruction;
       if (ddComposeInstruction() === ddSavedInstruction) ddDirtyEdit = false;
       // The answer is the editor for the page as saved, so a
@@ -3033,7 +3064,10 @@ function ddFetchAutosave() {
     ddPostedInstruction = null;
     const queued = ddAutosaveQueued;
     ddAutosaveQueued = false;
-    if (saved && queued && ddUnsavedInstruction() !== null) ddFetchAutosave();
+    // A queued edit was never the one that failed: if what
+    // stands differs from the flight, it saves now either way.
+    if (queued && ddUnsavedInstruction() !== null
+        && (saved || ddComposeInstruction() !== instruction)) ddFetchAutosave();
     return saved;
   });
   return ddAutosavePromise;
@@ -3167,7 +3201,7 @@ window.addEventListener('pagehide', function() {
   const body = ddEncodedForm();
   if (typeof navigator !== 'undefined' && navigator.sendBeacon
       && navigator.sendBeacon(ddForm.action, body)) return;
-  fetch(ddForm.action, { method: 'POST', body: body });
+  fetch(ddForm.action, { method: 'POST', body: body, keepalive: body.toString().length <= 65536 });
 });
 window.addEventListener('pageshow', function(event) {
   // Only a back-forward cache restore revives a page whose
@@ -3194,6 +3228,7 @@ ddForm.addEventListener('submit', function(event) {
   // never submitted again, and a waiting Play keeps the one
   // navigation.
   const instruction = ddComposeInstruction();
+  if (ddNavigating && instruction === ddSubmittedInstruction) { event.preventDefault(); return; }
   if (ddAutosavePromise || ddActionWaiting || instruction === ddSavedInstruction) {
     event.preventDefault();
     if (ddAutosavePromise && instruction !== ddPostedInstruction) ddAutosaveQueued = true;
@@ -4641,6 +4676,7 @@ sub _legacy_app_response {
         %{ $args{query_params} || {} },
         %{ $args{body_params}  || {} },
     );
+    delete @forward_params{qw(dd_render dd_play dd_autosave)};
     _resolve_legacy_selected_params(\%forward_params);
     my $query = _build_query( \%forward_params );
     return $self->dispatch_request(
@@ -4667,6 +4703,8 @@ sub _legacy_external_redirect_response {
       : _build_query( $args{params} || {} );
     return [ 400, 'text/plain; charset=utf-8', "Invalid bookmark query\n" ]
       if $incoming =~ /[\x00-\x1f\x7f]/;
+    $incoming = join '&', grep { $_ !~ /\A(?:dd_render|dd_play|dd_autosave)(?:=|\z)/ }
+      split /&/, $incoming;
     if ( $incoming ne '' ) {
         $target .= ( $target =~ /\?/ ? '&' : '?' ) . $incoming;
     }
