@@ -6095,10 +6095,22 @@ sub _looks_like_web_process {
     return 0 if !$proc || !$proc->{pid} || !$proc->{args};
     return 1 if $proc->{args} =~ /^d2 web:\s+\S+:\d+$/;
     return 1 if $proc->{args} =~ /\$0\s*=\s*\\?["']d2 web:\s+\S+:\d+\\?["']/;
-    return 1 if $proc->{args} =~ m{^(?:\S+[\\/])?_dashboard-core\s+(?:serve|web-foreground|web-ssl-backend-foreground)(?:\s+(?!logs(?:\s|$)|workers(?:\s|$)).*)?$};
-    return 1 if $proc->{args} =~ m{^(?:\S+[\\/])?perl(?:\.exe)?(?:\s+-\S+)*\s+(?:\S+[\\/])?_dashboard-core\s+(?:serve|web-foreground|web-ssl-backend-foreground)(?:\s+(?!logs(?:\s|$)|workers(?:\s|$)).*)?$}i;
-    return 1 if $proc->{args} =~ m{^(?:\S+/env\s+)?perl(?:\s+-\S+)*\s+(?:\S+/)?d2\s+serve(?:\s+(?!logs(?:\s|$)|workers(?:\s|$)).*)?$};
-    return 1 if $proc->{args} =~ m{^(?:\S+/)?d2\s+serve(?:\s+(?!logs(?:\s|$)|workers(?:\s|$)).*)?$};
+    # Issue 479: the same spaced-path judgement as the
+    # starter patterns. An absolute staged path may carry
+    # spaces inside its components (a home path with a
+    # space), a space only inside a component and never
+    # before a slash, so dashboard words carried as another
+    # program's arguments still cannot be read as the
+    # executable being run. The dd/serve script form, which
+    # carries the command in the executable's own name,
+    # stands here too, so a sweep sees what the late watch
+    # sees. Port and marker judging stay with the callers.
+    my $spaced = qr{\/(?:[^\/\s]+(?: +[^\/\s]+)*\/)*};
+    return 1 if $proc->{args} =~ m{^(?:\S+[\\/]|$spaced)?_dashboard-core\s+(?:serve|web-foreground|web-ssl-backend-foreground)(?:\s+(?!logs(?:\s|$)|workers(?:\s|$)).*)?$};
+    return 1 if $proc->{args} =~ m{^(?:\S+[\\/])?perl(?:\.exe)?(?:\s+-\S+)*\s+(?:\S+[\\/]|$spaced)?_dashboard-core\s+(?:serve|web-foreground|web-ssl-backend-foreground)(?:\s+(?!logs(?:\s|$)|workers(?:\s|$)).*)?$}i;
+    return 1 if $proc->{args} =~ m{^(?:\S+/env\s+)?perl(?:\s+-\S+)*\s+(?:\S+/|$spaced)?d2\s+serve(?:\s+(?!logs(?:\s|$)|workers(?:\s|$)).*)?$};
+    return 1 if $proc->{args} =~ m{^(?:\S+/|$spaced)?d2\s+serve(?:\s+(?!logs(?:\s|$)|workers(?:\s|$)).*)?$};
+    return 1 if $proc->{args} =~ m{^(?:(?:\S+/env\s+)?perl(?:\s+-\S+)*\s+)?(?:\S+/|$spaced)?dd/serve(?:\s+(?!logs(?:\s|$)|workers(?:\s|$)).*)?$};
     return 0;
 }
 
