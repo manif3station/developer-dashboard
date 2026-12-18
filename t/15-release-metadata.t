@@ -813,7 +813,11 @@ for my $doc ( grep { defined && $_ ne '' } ($manual) ) {
     like( $doc, qr/vim -p|C<vim -p>/, 'docs describe vim tab mode for blank-enter open-all' );
     like( $doc, qr/stream_data\(url, target, options, formatter\)|C<stream_data\(url, target, options, formatter\)>/, 'docs describe the bookmark stream_data helper' );
     like( $doc, qr/XMLHttpRequest/, 'docs describe incremental browser streaming through XMLHttpRequest' );
-    like( $doc, qr/request-specific\s+token\s+form|carry(?:ing)?\s+those\s+token\s+values\s+across\s+matching\s+placeholders|(?:`\{\{token\}\}`|C<\{\{token\}\}>|\{\{token\}\})\s+placeholders/s, 'docs describe the request-token carry-over workflow' );
+    # Issue 517: this line used to require the request-token form claim.
+    # No code in lib, share or bin reads a {{token}} placeholder, and a
+    # probe page carrying one rendered it literal with no form at all, so
+    # the claim is gone from the manual and stays gone.
+    unlike( $doc, qr/request-specific\s+token\s+form|\{\{token\}\}/s, 'docs do not claim a request-token form no code renders' );
     like( $doc, qr/below\s+the\s+response\s+`pre`|below\s+the\s+response\s+C<pre>/s, 'docs describe the response tabs below the response pre box' );
     like( $doc, qr/d2 cpan(?: <Module\.\.\.>| E<lt>Module\.\.\.E<gt>)?|C<d2 cpan E<lt>Module\.\.\.E<gt>>/, 'docs describe the runtime-local d2 cpan command' );
     like( $doc, qr/ssl_subject_alt_names/, 'docs describe configured extra SSL SAN aliases and IPs' );
@@ -864,11 +868,15 @@ for my $doc ( grep { defined && $_ ne '' } ($manual) ) {
     like( $doc, qr/\.env.*before.*\.env\.pl|\.env\.pl.*after.*\.env/s, 'docs describe same-level .env before .env.pl ordering' );
     like( $doc, qr/\$NAME|\$\{NAME:-default\}|\$\{Namespace::function\(\):-default\}/, 'docs describe supported plain env expansion forms' );
     like( $doc, qr/whole-line `\/\/` comments|whole-line C<\/\/> comments|block comments.*multiple lines|block comments.*multi-line/i, 'docs describe supported .env comment syntax including // and block comments' );
-    like( $doc, qr/vX\.XX\S*\s+tag\s+so\s+the\s+tag-triggered\s+GitHub\s+release\s+workflow/s, 'docs describe pushing a vX.XX tag as the trigger for the tag-driven GitHub release workflow' );
-    like( $doc, qr/tarball,\s+checksum,\s+and\s+detached\s+signature\s+assets/s, 'docs name the tarball, checksum and detached signature assets that the release workflow publishes' );
-    like( $doc, qr/Signed-Releases/, 'docs name the Signed-Releases Scorecard check that the published release assets back' );
-    like( $doc, qr/\.intoto\.jsonl/, 'docs name the provenance asset, because signing alone leaves Signed-Releases capped below full marks' );
-    like( $doc, qr/build\s+provenance/i, 'docs describe the release as carrying build provenance and not merely a signature' );
+    # Issue 588: .github holds a Dockerfile and nothing else, so
+    # the tag-triggered release workflow, its signed assets and
+    # its provenance were machinery the tree does not contain.
+    # The guide now says so, and the claim stays gone.
+    like( $doc, qr/No GitHub Actions workflow and no Jenkinsfile or job definition stands in\s+this tree/s, 'docs state no workflow or job definition stands in the tree' );
+    like( $doc, qr/No release workflow stands in this tree, so pushing a tag runs nothing/s, 'docs state pushing a tag runs nothing this page can name' );
+    like( $doc, qr/no tag-triggered build, no published tarball,\s+checksum, signature or provenance asset is defined here/s, 'docs name no published release assets' );
+    unlike( $doc, qr/vX\.XX\S*\s+tag\s+so\s+the\s+tag-triggered\s+GitHub\s+release\s+workflow/s, 'docs do not claim a tag-driven release workflow' );
+    unlike( $doc, qr/\.intoto\.jsonl|Signed-Releases/, 'docs claim no provenance asset or Signed-Releases backing' );
 }
 
 for my $doc (
@@ -1174,60 +1182,18 @@ for my $command ( Developer::Dashboard::CLI::Help::command_names() ) {
 # The known-missing register: pre-existing manual gaps, triaged by hand at
 # R497. An entry fails the moment it stops being missing or stops existing
 # in the registry, so the register can only shrink and never goes stale.
-my @KNOWN_MISSING_PATHS = (
-    'ask',
-    'auth list-users',
-    'collector inspect',
-    'collector job',
-    'collector start',
-    'collector write-result',
-    'config show',
-    'decode',
-    'encode',
-    'file locate',
-    'indicator refresh-core',
-    'indicator set',
-    'page source',
-    'page urls',
-    'path cdr',
-    'path complete-cdr',
-    'path locate',
-    'shell powershell',
-    'shell pwsh',
-    'upgrade',
-);
+# Issue 517 shrank it to nothing: every built-in command path and every
+# public long option the help registry names now appears in the manual set,
+# where its subject lives, with the help catalogue staying the reference
+# for exact usage. The lists stay, empty, so a future gap has to be written
+# down here in the open - and the assertion below makes that a deliberate
+# act that fails this file, not a quiet way past the gate.
+my @KNOWN_MISSING_PATHS = ();
 
-my @KNOWN_MISSING_OPTIONS = (
-    '--claude',
-    '--codex',
-    '--color',
-    '--copilot',
-    '--cwd',
-    '--docker',
-    '--docs',
-    '--endit',
-    '--file',
-    '--gemini',
-    '--indicator',
-    '--max-age',
-    '--model',
-    '--new',
-    '--no-color',
-    '--no-dry-run',
-    '--no-edit',
-    '--no-fix',
-    '--no-foreground',
-    '--no-memory',
-    '--no-no-indicators',
-    '--no-online',
-    '--no-print',
-    '--no-ssl',
-    '--nova',
-    '--online',
-    '--output',
-    '--reset',
-    '--width',
-);
+my @KNOWN_MISSING_OPTIONS = ();
+
+ok( !@KNOWN_MISSING_PATHS && !@KNOWN_MISSING_OPTIONS,
+    'the manual known-missing register is empty: the manual covers the whole registry' );
 
 my %known_missing_path   = map { $_ => 1 } @KNOWN_MISSING_PATHS;
 my %known_missing_option = map { $_ => 1 } @KNOWN_MISSING_OPTIONS;

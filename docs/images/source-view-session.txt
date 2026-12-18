@@ -1,0 +1,8 @@
+Screenshot source for source-view.png (issue 555 AC2).
+
+Master 413db3b91 code, isolated Linux demo home, one saved page
+reading-list (TITLE, BOOKMARK, NOTE, HTML) saved with d2 page save.
+Web::App->handle( path => '/app/reading-list/source',
+remote_addr => '127.0.0.1' ) answered 200 text/plain, 463 bytes;
+the body as returned was rendered in headless Chromium at 1100 x 420.
+No chrome stands in the picture because the route returns raw text.

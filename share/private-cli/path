@@ -24,7 +24,7 @@ path - private path helper for Developer Dashboard
 
 =head1 SYNOPSIS
 
-  d2 path <resolve|locate|add|del|rm|project-root|list> ...
+  d2 path <resolve|locate|cdr|complete-cdr|add|del|rm|project-root|list> ...
 
 =head1 DESCRIPTION
 

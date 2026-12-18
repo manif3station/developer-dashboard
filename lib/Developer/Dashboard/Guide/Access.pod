@@ -91,11 +91,11 @@ requests from non-loopback IPs are treated as helper access
 
 =item *
 
-outsider requests return C<401> without a login page until at least one helper user exists
+outsider requests to an authorised route return C<401> without a login page until at least one helper user exists. That is not every path, and there is no unauthenticated any-path C<401>: in the ordinary case the favicon answers C<200> and logout C<302>, a login C<POST> is accepted, and a cross-site refusal, the machine API, the framework C<404> and C<405> and the SSL redirect can each answer first or otherwise. Neither ordinary case is unqualified either - a skill authorisation hook matching the favicon or the login C<POST> can force a C<401> or C<403> onto the built-in, and logout refuses a cross-site or same-site fetch label whose browser source does not name this dashboard
 
 =item *
 
-after a helper user exists, outsider requests receive the helper login page
+after a helper user exists, outsider requests to an authorised route receive the helper login page, the paths above standing as they did
 
 =item *
 
@@ -118,12 +118,85 @@ alias, on every tier
 =item *
 
 requests the browser labelled C<Sec-Fetch-Site: cross-site> or C<same-site> are
-refused on B<every> method, including C<GET>, unless the accompanying
-C<Origin>/C<Referer> names this dashboard or a trusted local alias
+refused on every method the check reaches, including C<GET>, unless the
+accompanying C<Origin>/C<Referer> names this dashboard or a trusted local
+alias. The check is not one choke point over the whole served stack: the
+SSL plain-HTTP redirect answers before routing, a framework C<404> or
+C<405> is settled before any handler, and the served C<GET> favicon stands
+outside the authorisation and cross-site gates altogether, so a foreign
+fetch label on any of those is never judged by it. A direct C<handle()>
+call differs again and does cross-site-check the favicon
 
 =back
 
 This keeps the fast path for loopback-local access while making non-loopback or shared access explicit.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/helper-login.png" alt="The helper login page: a card headed Developer Dashboard, the line Helper access requires login, username and password fields, and a Login button. Nothing about the pages behind it is shown." /></p>
+
+=end html
+
+The helper login page is the whole of what an outsider sees once a helper
+user exists: a username, a password, and no page names.
+
+Rotating a helper password is C<d2 auth add-user> again under the same
+username: the account record is rewritten in place with a fresh salt and
+hash, so the old password stops working at once. There is no separate
+change-password command.
+
+B<Session revocation limit - read this before sharing a dashboard.>
+Neither rotation nor C<d2 auth remove-user> revokes a session already
+issued. Removal deletes the account record, so it blocks new password
+logins, but session checks read the session record, its expiry and the
+remote address it was issued to, not the account record. An unexpired
+session can therefore keep working after its account is rotated or
+removed, for the rest of its lifetime - twelve hours from issue. On
+ordinary routes that lasts while at least one helper account exists, and
+removing the last helper closes those routes, but it is not a revocation:
+the session record survives, so adding a helper again before it expires
+can make it usable again. An exact saved Ajax path registered for machine
+API access is not even closed that far: a valid session is accepted there
+with no helper-account check at all, so an unexpired session, from the
+address it was issued to, can still invoke a registered handler after the
+last helper has been removed, with no API key presented. What that reaches
+depends on the handler installed. Logging out through the Logout link,
+C</logout>, asks storage to delete only the one session presented and the
+account record named by that session; any other session for the same
+username stays valid, and the deletion results are not checked, so the
+redirect that follows does not confirm that either record is gone where
+storage refused a removal. There is no in-product command that lists
+sessions or revokes them all, and no supported procedure here for deleting
+session records by hand, so do not present account removal as cutting a
+helper off. Where access must stop at once, stop the web service - that
+also ends its WebSocket companion connections - and keep it stopped or
+unreachable until the issued sessions have expired. Taking the dashboard
+off the network is not equivalent where the isolation leaves a connection
+intact: a WebSocket session is checked where a gated subscription is
+admitted and not rechecked for output delivery, or for a send frame naming
+a subscription the connection already holds, so restoring reachability to
+a connection that survived can restore both with no new session check,
+even after the session has expired.
+
+The same limit makes reusing a username unsafe while older sessions may
+still stand. A session is not bound to the particular account record it
+was issued against, so an older session for that username logging out
+after a replacement account is issued deletes the replacement record.
+Reissuing again restores password login but still invalidates nothing.
+Expiry is checked where a logout request is validated and not again before
+the deletion runs, so a request already past validation is not rechecked:
+timing a reuse to the expiry moment does not by itself prove that no such
+request is still in flight. Issue a replacement under a new username. Where
+the old name must be reused, reuse it only once every session issued under
+it has expired and a confirmed stop of the web service has ended any
+request validated under it, before the service is started again.
+
+C<d2 auth list-users> takes no arguments and prints the stored helper
+records as JSON, sorted by username, so it is how you see who has a
+helper login at all. The records print as stored - username and role,
+but the salt and the password hash with them - so treat that output as
+credential material: read it on the machine, and do not paste it into
+a ticket, a chat or a log.
 
 The two cross-site checks above sit at one choke point that runs before trust
 tier classification, because the loopback-admin tier authorises on the remote
@@ -184,7 +257,7 @@ glyphs fall back to C<🏷️>, and common damaged joined emoji sequences such a
 C<🧑‍💻> are repaired so edit and play routes stop showing Unicode replacement
 boxes from older bookmark files.
 
-The default web bind is C<127.0.0.1:7890>; a wider bind happens only when a host is explicitly configured. Trust is still decided from the request origin and host header, not from the listen address.
+The default web bind is C<127.0.0.1:7890>. One command breaks it and is a defect: C<d2 serve workers N> on a stopped dashboard starts it on C<0.0.0.0:7890> ignoring the saved host and port - C<--host> and C<--port> each override independently, so C<--host> alone narrows the bind and leaves port 7890, and C<--port> alone leaves C<0.0.0.0> - so use that command only while the dashboard is running. Every plain C<d2 serve> also saves the settings it ran with - C<serve workers> saves only the count -, so a wide bind given once persists into later restarts. Trust is still decided from the request origin and host header, not from the listen address.
 
 C<DD-OOP-LAYERS> comparisons normalise canonical path identities, so symlinked
 aliases such as macOS C</var/...> versus C</private/var/...> do not break
