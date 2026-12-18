@@ -312,6 +312,28 @@ sub _run_helper {
         return;
     }
 
+    if ( $mode eq 'enddrain' ) {
+
+        # A worker finishing must never drain or cancel main's
+        # repeating services. Baseline, named honestly: engine
+        # worker interpreters do not run END today (probed on
+        # master, service stood), so this does not red on master.
+        # It guards the day an engine change runs worker END,
+        # whose cancels would reach the process-global triggers
+        # through a cloned table.
+        my $n = 0;
+        my $h = go( sub { $n++ }, { every => 0.1 } );
+        go sub { channel( send => 'r635', 'ran enddrain' ) };
+        _log_line( $log, channel( receive => 'r635' ) );
+        my $before = $n;
+        _pump_until(1.5);
+        _log_line( $log,
+                "ENDDRAIN before=$before after=$n status="
+              . $h->status );
+        $h->kill;
+        return;
+    }
+
     if ( $mode eq 'baselines' ) {
 
         # Plain go() inside a worker still runs.
@@ -553,6 +575,15 @@ for my $mode (qw(kill timeout)) {
         'the main watcher fires on the worker cancel, the only cancel made' );
     like( $log, qr/CTXCANCEL err=cancelled cause=worker-cancel-635/,
         'main reads the cancelled state and the worker cause from the registry' );
+}
+
+{
+    my ( $exited, $log ) = _run_mode('enddrain');
+    ok( $exited, 'end drain helper completed inside its deadline' );
+    like( $log, qr/^ran enddrain$/m, 'premise: the worker ran' );
+    my ($after) = $log =~ /ENDDRAIN before=\d+ after=(\d+) status=pending/;
+    ok( defined $after && $after >= 5,
+        'main repeating service stands and keeps firing after a worker finishes' );
 }
 
 {
