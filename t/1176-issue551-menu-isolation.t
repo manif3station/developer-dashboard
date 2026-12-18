@@ -3572,6 +3572,109 @@ SKIP: {
     }
 }
 
+# Sana: STOP is harm too, and it is untrappable. The signal
+# cells above judge trappable signals and CONTinue the
+# stranger before judging, so a fix withholding TERM and
+# KILL while still STOPping an unproven root in
+# _close_worker_family would pass them whole, leaving a
+# stranger stopped for ever: no CONT seat stands anywhere
+# in Runner.pm, so nothing ever resumes it. The harm
+# propagates too - census members are proven descendants
+# of the root, but an unproven root's children are
+# strangers, and they are stopped as found and KILLed.
+# Every cell here judges process STATE before any cleanup
+# CONT: alive, never T, unsignalled. Member STOP after a
+# proven root is identity-judged stands immediately before
+# (unreadable never stopped), a checked seat; RuntimeManager
+# STOP seats are 479 ground, not this branch.
+SKIP: {
+    skip 'STOP seats are POSIX', 5 if $^O eq 'MSWin32';
+    my $real_row = \&Developer::Dashboard::GoRoutine::process_row;
+    my $state = sub { my $r = eval { $real_row->( $_[0] ) };
+        return $r ? ( $r->{state} // '?' ) : 'gone' };
+    my $spawn = sub {
+        my ( $dir, $with_child ) = @_;
+        my $sig = File::Spec->catfile( $dir, 'signals' );
+        my $ready = File::Spec->catfile( $dir, 'ready' );
+        my $code = q{my ($s,$r,$c)=@ARGV; for my $n (qw(TERM INT HUP)) { $SIG{$n}=sub { open my $h,">>",$s; print $h "$n\n"; close $h } } my $keep; if ($c) { my $k=open $keep,"-|",$^X,"-e","sleep 300"; open my $h,">",$r.".child"; print $h $k; close $h } open my $h,">",$r; close $h; sleep 300};
+        open my $pipe, '-|', '/bin/sh', '-c',
+          '"$0" -e "$1" "$2" "$3" "$4" & echo $!',
+          $^X, $code, $sig, $ready, $with_child ? 1 : 0 or return;
+        my $pid = <$pipe>; chomp $pid; close $pipe;
+        my $until = time + 10;
+        select undef, undef, undef, 0.05 while !-e $ready && time < $until;
+        my $child;
+        if ($with_child) { open my $h, '<', "$ready.child"; $child = <$h>; chomp $child }
+        return ( $pid, $sig, $child );
+    };
+    my $signals = sub { open my $h, '<', $_[0] or return ''; local $/; <$h> // '' };
+    my $unharmed = sub {
+        my ( $pid, $sig ) = @_;
+        return kill( 0, $pid ) && $state->($pid) ne 'T'
+          && $state->($pid) ne 'gone'
+          && ( !defined $sig || $signals->($sig) eq '' );
+    };
+    {    # shutdown: bare root STOPped in census
+        my $dir = tempdir( CLEANUP => 1 );
+        my ( $pid, $sig ) = $spawn->($dir);
+        my $r = _runner( [ $^X, '-e', '1' ] ); $r->{menu_pid} = $pid;
+        eval { $r->_shutdown_worker };
+        ok( $unharmed->( $pid, $sig ),
+            'STOP seats: unproven worker never stopped, state judged' )
+          or diag "state=", $state->($pid), " signals=", $signals->($sig);
+        kill 'CONT', $pid; kill 'KILL', $pid;
+    }
+    {    # shutdown: unproven root's child is a stranger too
+        my $dir = tempdir( CLEANUP => 1 );
+        my ( $pid, $sig, $child ) = $spawn->( $dir, 1 );
+        my $r = _runner( [ $^X, '-e', '1' ] ); $r->{menu_pid} = $pid;
+        eval { $r->_shutdown_worker };
+        ok( $child && $unharmed->($child),
+            'STOP seats: unproven root child never stopped or killed' )
+          or diag "child=$child state=", $child ? $state->($child) : '-';
+        kill 'CONT', $_ for $pid, $child || ();
+        kill 'KILL', $_ for $child || (), $pid;
+    }
+    {    # orphan: identity moved, root and child state
+        my $dir = tempdir( CLEANUP => 1 );
+        my ( $pid, $sig, $child ) = $spawn->( $dir, 1 );
+        my $file = File::Spec->catfile( $dir, 'worker' );
+        open my $fh, '>', $file; print {$fh} "$pid oldtoken\n"; close $fh;
+        my $seen = 0;
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_row = sub {
+            my ($p) = @_;
+            if ( $p && $p == $pid && !$seen++ ) {
+                my $r = $real_row->($p) || {};
+                return { %{$r}, start_token => 'oldtoken' };
+            }
+            return $real_row->(@_);
+        };
+        my $r = _runner( [ $^X, '-e', '1' ] ); eval { $r->_end_own_orphan($file) };
+        ok( $unharmed->( $pid, $sig ),
+            'STOP seats: orphan identity moved, root never stopped' )
+          or diag "state=", $state->($pid);
+        ok( $child && $unharmed->($child),
+            'STOP seats: orphan identity moved, child never stopped' )
+          or diag "child state=", $child ? $state->($child) : '-';
+        kill 'CONT', $_ for $pid, $child || ();
+        kill 'KILL', $_ for $child || (), $pid;
+    }
+    {    # unreadable root: dying lookup, still no STOP
+        my $dir = tempdir( CLEANUP => 1 );
+        my ( $pid, $sig ) = $spawn->($dir);
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_row =
+          sub { die "table unreadable\n" };
+        my $r = _runner( [ $^X, '-e', '1' ] ); $r->{menu_pid} = $pid;
+        eval { $r->_shutdown_worker };
+        ok( $unharmed->( $pid, $sig ),
+            'STOP seats: unreadable identity, worker never stopped' )
+          or diag "state=", $state->($pid), " signals=", $signals->($sig);
+        kill 'CONT', $pid; kill 'KILL', $pid;
+    }
+}
+
 done_testing();
 
 __END__
