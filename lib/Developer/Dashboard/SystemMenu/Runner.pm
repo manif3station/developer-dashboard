@@ -1434,7 +1434,15 @@ sub _end_own_orphan {
     my ( $self, $file ) = @_;
     require Time::HiRes;
     my $pid = _noted_pid($file);
-    return if !$pid || $pid == $$ || !process_running($pid);
+    my @saved = map { /^([0-9]+) (.*)$/ ? { pid => $1, start_token => ( $2 eq '' ? undef : $2 ) } : () }
+      split /\n/, _watch_state_read( $file . '.family' );
+    my @saved_pids = map { $_->{pid} }
+      grep { $_->{pid} != $$ && $self->_member_identity($_) eq 'stands' } @saved;
+    if ( !$pid || $pid == $$ || !process_running($pid) ) {
+        terminate_process( $_, 'KILL' ) for @saved_pids;
+        $self->_family_gone_within( \@saved_pids, 5 ) if @saved_pids;
+        return;
+    }
     my ( $family, undef ) = $self->_close_worker_family($pid);
     my @pids = map { $_->{pid} }
       grep { $self->_member_identity($_) eq 'stands' } @{$family};
@@ -1442,7 +1450,7 @@ sub _end_own_orphan {
     my $until = Time::HiRes::time() + 3;
     Time::HiRes::sleep(0.05)
       while process_running($pid) && Time::HiRes::time() < $until;
-    terminate_process( $_, 'KILL' ) for @pids;
+    terminate_process( $_, 'KILL' ) for @pids, @saved_pids;
     kill 'KILL', $pid if process_running($pid);
     $self->_family_gone_within( \@pids, 5 );
     my $gone = Time::HiRes::time() + 3;
@@ -1689,7 +1697,11 @@ sub watcher_main {
         if ( $pid && process_running($pid) && !$self->_spawned_child_exited($pid) ) {
             $backoff = 1 if Time::HiRes::time() - $since >= 60;
             my $census = eval { $self->_worker_descendants($pid) };
-            $known_family = $census if $census && @{$census};
+            if ( $census && @{$census} ) {
+                $known_family = $census;
+                _watch_state_write( $state->{worker} . '.family',
+                    join( '', map { "$_->{pid} " . ( $_->{start_token} // '' ) . "\n" } @{$census} ) );
+            }
             $wait->(0.2);
             next;
         }
