@@ -185,6 +185,14 @@ sub _prove_ssl_pair {
     my ( $cert_file, $key_file, $expected_digest ) = @_;
     require IO::Socket::SSL;
     require IO::Socket::SSL::Utils;
+
+    # Explicit, never transitive (Amazon Q, PR 557): the
+    # X509_free calls below are this module's own, and
+    # IO::Socket::SSL::Utils loading Net::SSLeay behind us is
+    # its implementation detail, not a promise. Required here,
+    # on the TLS road only, so a plain websocket serve still
+    # loads no SSL at all.
+    require Net::SSLeay;
     require Digest::SHA;
     # One snapshot per proof (CodeRabbit, PR 557): the file is
     # read once, and that reading is what is hashed, parsed,
@@ -231,7 +239,19 @@ sub _prove_ssl_pair {
         die CERTIFICATE_DEATH . "websocket certificate $cert_file is unusable: "
           . ( $parse_error || 'it does not parse as a certificate' ) . "\n";
     }
-    my $standing = IO::Socket::SSL::Utils::CERT_asHash( $certs[0] );
+    # CERT_asHash can truly die on a readable certificate (an
+    # unknown subjectAltName type is its own die). That death
+    # becomes a named certificate death here, with every
+    # reading freed - never a bare throw skipping the cleanup,
+    # and never silence, which would let an expired pair with
+    # a strange name slip the window guard whole.
+    my $standing = eval { IO::Socket::SSL::Utils::CERT_asHash( $certs[0] ) };
+    if ( !$standing ) {
+        my $reason = $@ || 'its standing does not read';
+        Net::SSLeay::X509_free($_) for @certs;
+        die CERTIFICATE_DEATH
+          . "websocket certificate $cert_file is unusable: $reason\n";
+    }
     my $now      = time();
     my $window_death =
         defined $standing->{not_after} && $standing->{not_after} <= $now
@@ -250,9 +270,21 @@ sub _prove_ssl_pair {
             SSL_key_file => $key_file,
         );
     };
-    die CERTIFICATE_DEATH . "websocket certificate $cert_file and its key are unusable together: "
-      . ( $@ || IO::Socket::SSL::errstr() || 'the pair does not load' ) . "\n"
-      if !$context;
+    if ( !$context ) {
+        my $reason =
+          $@ || IO::Socket::SSL::errstr() || 'the pair does not load';
+
+        # Our leaf reading is still ours on a failed load: a
+        # context that took it holds its own reference, and a
+        # raw X509 pointer destroys nothing when the Perl
+        # scalar goes, so leaving it leaks per failed proof.
+        # The chain is not freed here - a part-built context
+        # may already own it outright.
+        Net::SSLeay::X509_free( $certs[0] );
+        die CERTIFICATE_DEATH
+          . "websocket certificate $cert_file and its key are unusable together: "
+          . $reason . "\n";
+    }
 
     # The context holds its own reference to the leaf and owns
     # the chain outright (CTX_add_extra_chain_cert does not
