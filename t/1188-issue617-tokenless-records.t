@@ -1324,6 +1324,39 @@ SKIP: {
     kill 'KILL', $worker if $worker;
 }
 
+# Writer token-minting (hostile): a writer handed a live pid
+# with no token must not mint proof for it. 479's rule stands
+# in the code itself - never mints proof for a pid no record
+# named, self-knowledge never a guess about another pid. A
+# caller whose token read failed, whose child died and whose
+# pid recycled, would otherwise publish a stranger as proven
+# own, and the stop would signal it. Self pid is the one
+# legitimate mint; every other tokenless live pid is dropped
+# or none.
+{
+    unlink $files->web_state;
+    $manager->_write_web_state( { pid => $innocent, status => 'running', port => 1 } );
+    my $v = eval { $manager->_identity_gate( [$innocent], kind => 'serve' ) } || {};
+    ok( !$v->{$innocent} && ( $manager->web_state->{pid} // 0 ) != $innocent,
+        '617 hostile: the web writer mints no proof for a tokenless stranger' )
+      or diag 'web state: ' . join( ',', map { "$_=$manager->{x}" } () ) . ( $manager->web_state->{startticks} // $manager->web_state->{starttime} // 'no-token' );
+    unlink $files->web_state;
+    $manager->_write_collector_supervisor_state(
+        { pid => $innocent, status => 'running', watched_names => [] } );
+    ok( ( $manager->_collector_supervisor_state->{pid} // 0 ) != $innocent,
+        '617 hostile: the supervisor writer mints no proof for a tokenless stranger' );
+    my $dir = $paths->collector_dir('i617.mint');
+    make_path($dir) if !-d $dir;
+    $runner->_write_loop_state( 'i617.mint', { pid => $innocent, status => 'running' } );
+    ok( ( $runner->loop_state('i617.mint')->{pid} // 0 ) != $innocent,
+        '617 hostile: the loop writer mints no proof for a tokenless stranger' );
+    my $ajax = File::Spec->catfile( $home, 'i617-ajax-mint.record' );
+    unlink $ajax;
+    $manager->_write_ajax_spawn_record( { file => $ajax, pid => $innocent } );
+    ok( !-e $ajax,
+        '617 hostile: the ajax writer publishes none for a tokenless stranger' );
+}
+
 # kill(0) never proved unsignalled: the innocent recorded
 # every trappable signal through the whole file.
 {
