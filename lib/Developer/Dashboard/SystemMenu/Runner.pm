@@ -1108,7 +1108,7 @@ sub stop {
 # GoRoutine spawn: no fork, no threads. The watcher owns the
 # worker from the first spawn, restarts it on bounded backoff,
 # ends it when the service dies, and the service restores a
-# killed watcher under a new one from its SIGCHLD handler, so
+# killed watcher under a new one from a monitor process, so
 # restoration needs no serving pump.
 
 package Developer::Dashboard::SystemMenu::Runner::SnapshotStore;
@@ -1182,8 +1182,7 @@ sub _spawn_watcher {
 # only, and waits its first verdict: a failure is named loudly
 # by the watcher and the service serves without the menu, the
 # watcher retrying; a yield keeps its watcher for the
-# takeover. The SIGCHLD handler that restores a killed watcher
-# stands before the first spawn.
+# takeover. A monitor sibling restores a killed watcher.
 # Output: (watch state, worker pid, attempted).
 sub _start_watched {
     my ($self) = @_;
@@ -1206,6 +1205,7 @@ sub _start_watched {
     if ( my $error = $@ ) {
         print STDERR
           "system menu could not start and the dashboard serves without it: $error";
+        rmdir $dir;
         return ( undef, undef, 1 );
     }
     my $items = eval {
@@ -1213,7 +1213,7 @@ sub _start_watched {
             config => $self->{config}, indicators => \@indicators,
             platform => $self->{platform} );
     };
-    return ( undef, undef, 1 ) if $items && !@{$items};
+    if ( $items && !@{$items} ) { rmdir $dir; return ( undef, undef, 1 ) }
     my $snapshot = {
         config         => $self->{config},
         platform       => $self->{platform},
@@ -1227,8 +1227,13 @@ sub _start_watched {
         shutdown       => $watch->{shutdown},
         state          => $watch->{state},
     };
-    _watch_state_write( $watch->{state},
-        JSON::XS->new->utf8->canonical->encode($snapshot) );
+    my $encoded = eval { JSON::XS->new->utf8->canonical->encode($snapshot) };
+    if ( !defined $encoded ) {
+        print STDERR "system menu could not start and the dashboard serves without it: $@";
+        rmdir $dir;
+        return ( undef, undef, 1 );
+    }
+    _watch_state_write( $watch->{state}, $encoded );
     $watch->{pid} = eval { $self->_spawn_watcher($watch) };
     if ( !$watch->{pid} ) {
         print STDERR "system menu watcher could not start: $@";
@@ -1241,7 +1246,8 @@ sub _start_watched {
                  '-e', 'Developer::Dashboard::SystemMenu::Runner->monitor_main($ARGV[0])',
                  $watch->{state} ], {} );
     };
-    my $until = Time::HiRes::time() + 60;
+    print STDERR "system menu monitor could not start: $@" if !$watch->{monitor};
+    my $until = Time::HiRes::time() + 5;
     my $line;
     while ( Time::HiRes::time() < $until ) {
         $line = _watch_state_read( $watch->{verdict} );
@@ -1275,6 +1281,8 @@ sub monitor_main {
         store => Developer::Dashboard::SystemMenu::Runner::SnapshotStore->new( $state->{indicators} ),
     );
     $SIG{TERM} = sub { exit 0 };
+    my $backoff = 1;
+    my $since = Time::HiRes::time();
     while ( _service_alive( $state->{service} ) && !-e $state->{stopping_file} ) {
         my $note = _watch_state_read( $state->{watcher} );
         my $pid = defined $note && $note =~ /\A([0-9]+)/ ? $1 + 0 : undef;
@@ -1290,7 +1298,11 @@ sub monitor_main {
             unlink $state->{verdict};
             my $new = eval { $self->_spawn_watcher( { state => $state_path } ) };
             if ($new) { _watch_state_write( $state->{watcher}, "$new\n" ) }
-            else { print STDERR "system menu watcher could not be restored: $@"; Time::HiRes::sleep(1) }
+            else { print STDERR "system menu watcher could not be restored: $@" }
+            $backoff = 1 if Time::HiRes::time() - $since >= 60;
+            Time::HiRes::sleep($backoff);
+            $backoff = $backoff * 2 > 30 ? 30 : $backoff * 2;
+            $since = Time::HiRes::time();
         }
         Time::HiRes::sleep(0.1);
     }
@@ -1455,7 +1467,15 @@ sub _stop_watcher {
             }
             Time::HiRes::sleep(0.05);
         }
-        kill 'KILL', $pid if !defined $verdict;
+        if ( !defined $verdict ) {
+            kill 'KILL', $pid;
+            my $note3 = _watch_state_read( $watch->{worker} );
+            $self->_end_own_orphan( $watch->{worker} );
+            if ( defined $note3 && $note3 =~ /\A([0-9]+)/ ) {
+                my ($record) = $self->_read_instance_record( $self->_instance_lock_path );
+                unlink $self->_instance_lock_path if $record && $record == $1;
+            }
+        }
         eval { wait_process($pid) };
     }
     if ( $watch->{monitor} ) {
@@ -1509,6 +1529,8 @@ sub run_with {
               "system menu could not start and the dashboard serves without it: $start_error";
             $started = undef;
         }
+        print STDERR "system menu worker ended during startup; the dashboard serves without it\n"
+          if !$started && $self->{_worker_ended_early};
     }
 
     my ( $result, $run_ok, $run_error );
