@@ -1557,6 +1557,102 @@ async function scenario(name) {
       releaseFetches(); await settle(); await advance(5000); await settle();
     }
   }
+  else if (name === 'doubt_inert_play_close') {
+    // A Played by a slow submit, B acked over it, and only then
+    // the captured submit lands whole, disk back at A. No cache
+    // anywhere this time: the page still stands, Play is pressed
+    // again with no new input, then the page closes. A doubt
+    // judged only at a cache restore is inert here, and B is
+    // lost in silence under an ack the disk no longer honours.
+    typeText(spec.instruction_a); await pointerPlay();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    out.hadSubmit = out.submits.length ? 1 : 0;
+    if (!out.locked && out.hadSubmit) {
+      const late = out.submits[0];
+      typeText(spec.instruction_b); await blurAndWait(3000); await settle();
+      const landed = await bridgeRequest('POST', late.action,
+        new URLSearchParams(late.fields).toString(),
+        'application/x-www-form-urlencoded');
+      out.lateStatus = landed.status;
+      out.seqBeforeFinal = carrierSeq;
+      await pointerPlay();
+      fireBeforeUnload();
+      closePage(false); await settle();
+    }
+  }
+  else if (name === 'held_revert_to_submitted_close') {
+    // A Played by a slow submit, B posted keepalive and held
+    // unanswered, then A typed back byte for byte and the page
+    // closed. The submitted text is not what the disk is known
+    // to hold - the held flight may land after the submit and
+    // resurrect B - so an early return on the submitted text
+    // alone closes with no warning and no carrier.
+    typeText(spec.instruction_a); await pointerPlay();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    if (!out.locked) {
+      holdFetches = true;
+      typeText(spec.instruction_b); await blurAndWait(3000);
+      typeText(spec.instruction_a);
+      fireBeforeUnload();
+      closePage(false); await settle();
+    }
+  }
+  else if (name === 'failed_flight_revert_to_submitted') {
+    // The lost-answer twin, deterministic on the disk: the slow
+    // submit of A lands first, bridged whole, B is stored whole
+    // and answered 500 - a write the page was never told about -
+    // then A is typed back, blurred and closed over. Judged
+    // against the submitted text alone the revert is unsaved
+    // nowhere, and the disk stands at B for good.
+    typeText(spec.instruction_a); await pointerPlay();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    out.hadSubmit = out.submits.length ? 1 : 0;
+    if (!out.locked && out.hadSubmit) {
+      const first = out.submits[0];
+      await bridgeRequest('POST', first.action,
+        new URLSearchParams(first.fields).toString(),
+        'application/x-www-form-urlencoded');
+      out.seqAfterSubmit = carrierSeq;
+      typeText(spec.instruction_b);
+      nextFetchOutcome = 'stored_then_500';
+      await blurAndWait(3000); await settle();
+      typeText(spec.instruction_a); await blurAndWait(3000);
+      fireBeforeUnload();
+      closePage(false); await settle();
+    }
+  }
+  else if (name === 'flight_deferred_small') {
+    // The small twin of the large deferred cell: A Played by a
+    // slow submit, B posted and held, a small C typed and Play
+    // pressed again over it, and only then B acked for real. No
+    // blur and no new input follow, so a deferred edit only a
+    // blur can drain stands unsaved while the page stands,
+    // however good its closing carrier would have been.
+    typeText(spec.instruction_a); await pointerPlay();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    if (!out.locked) {
+      holdFetches = true;
+      typeText(spec.instruction_b); await blurAndWait(3000);
+      typeText(spec.instruction_c);
+      await pointerPlay();
+      releaseFetches(); await settle(); await advance(5000); await settle();
+    }
+  }
+  else if (name === 'play_over_slow_save_large') {
+    // Play intent over a standing navigation: A Saved by a slow
+    // edit submit, a large B typed over it, Play pressed, and B
+    // acked for real. Saving B is half the press; a Play that
+    // renders nothing once its text stands acked is the issue
+    // itself, one navigation later.
+    typeText(spec.instruction_a); await pressSave();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    out.hadSubmit = out.submits.length ? 1 : 0;
+    if (!out.locked && out.hadSubmit) {
+      typeText(spec.instruction_large);
+      await pointerPlay();
+      await advance(5000); await settle();
+    }
+  }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
     type(); document.activeElement = play;
     dispatch(form, 'focusout', { relatedTarget: play, target: editor });
@@ -4176,7 +4272,7 @@ CHILD
       or diag $nul ? "answered $nul->[0]: " . substr( $nul->[2], 0, 200 ) : "died: $nul_err";
 
     SKIP: {
-        skip 'node is not available on this machine', 38 if !command_in_path('node');
+        skip 'node is not available on this machine', 43 if !command_in_path('node');
 
         my $decoded_attr = sub {
             my ($value) = @_;
@@ -4757,6 +4853,78 @@ CHILD
                   $carriers->($flt) ),
             '612 navigation: a large edit deferred by Play again behind a held flight drains whole on an accepted carrier when that flight is acked, no blur and no new input, never left standing for a closing carrier that cannot take it' )
           or diag "$flt_err; " . $summary->($flt);
+
+        # Hostile read, the doubt and the submitted text outside
+        # the cache. The cache cells above let a doubt only a
+        # restore judges pass, and the submitted text still
+        # answers for the disk alone in three faces: a held
+        # keepalive flight beside a revert to it, a flight stored
+        # whole and answered 500 beside the same revert, and a
+        # small edit deferred behind a flight no blur ever drains.
+        # Beside them Play over a slow Save, its large text acked
+        # and nothing rendered. The held-flight disk is not judged,
+        # plainly: the flight and a closing carrier race on the
+        # wire, and no order this vm lands them in proves the
+        # browser's, so a carrier standing after the flight or a
+        # warning is what silence is judged against there. The
+        # lost-answer twin is deterministic and its disk is judged.
+        my ( $inert, $inert_err ) =
+          $stage->( 'inert612', 'doubt_inert_play_close', 'inert-a-612', 'inert-b-612' );
+        $replay_after->( $inert, $inert->{seqBeforeFinal} );
+        my $inert_disk = eval { $store->read_saved_entry('inert612') } // '';
+        ok( $inert->{locked} || !$inert->{hadSubmit} || $warned->($inert)
+              || ( $inert_disk =~ /inert-b-612/ && $inert_disk !~ /inert-a-612/ ),
+            '612 doubt: a submit landing after the ack over it, no cache anywhere, Play again with no new input and a close - the acked text stands back on disk or the close is warned, never lost in silence to a doubt only a restore judges' )
+          or diag "$inert_err; late status " . ( $inert->{lateStatus} // 'none' )
+          . '; disk holds ' . ( $inert_disk =~ /inert-b-612/ ? 'B' : $inert_disk =~ /inert-a-612/ ? 'A' : 'neither' )
+          . '; ' . $summary->($inert);
+
+        my ( $held, $held_err ) = $stage->(
+            'heldrev612', 'held_revert_to_submitted_close', 'heldrev-a-612', 'heldrev-b-612' );
+        ok( $held->{locked} || $warned->($held) || $after->( $held, 'heldrev-b-612', 'heldrev-a-612' ),
+            '612 navigation: a revert to the submitted text exact while a keepalive flight of a newer text stands held leaves on an accepted carrier after that flight or is warned on close, never an early return with no warning and no carrier for the flight to resurrect' )
+          or diag "$held_err; " . $summary->($held);
+
+        my ( $lost, $lost_err ) = $stage->(
+            'lostrev612', 'failed_flight_revert_to_submitted', 'lostrev-a-612', 'lostrev-b-612' );
+        $replay_after->( $lost, $lost->{seqAfterSubmit} );
+        my $lost_disk = eval { $store->read_saved_entry('lostrev612') } // '';
+        ok( $lost->{locked} || !$lost->{hadSubmit} || $warned->($lost)
+              || ( $lost_disk =~ /lostrev-a-612/ && $lost_disk !~ /lostrev-b-612/ ),
+            '612 5xx: a newer text stored whole and answered 500 over a landed submit, then the submitted text typed back, blurred and closed over - the revert stands back on disk or the close is warned, never judged unsaved nowhere' )
+          or diag "$lost_err; disk holds "
+          . ( $lost_disk =~ /lostrev-b-612/ ? 'B' : $lost_disk =~ /lostrev-a-612/ ? 'A' : 'neither' )
+          . '; ' . $summary->($lost);
+
+        my ( $small, $small_err ) = $stage->(
+            'smalldefer612', 'flight_deferred_small', 'smalldefer-a-612', 'smalldefer-b-612',
+            { instruction_c => $instruction_for->( 'smalldefer612', 'smalldefer-c-612' ) } );
+        my ($small_flight) = grep { $carries->( $_, 'smalldefer-b-612' ) } $carriers->($small);
+        $replay_after->( $small, $small_flight ? $small_flight->{n} : 0 );
+        my $small_disk = eval { $store->read_saved_entry('smalldefer612') } // '';
+        ok( $small->{locked}
+              || ( $small_flight && $small_disk =~ /smalldefer-c-612/
+                && $small_disk !~ /smalldefer-b-612/ ),
+            '612 navigation: a small edit deferred by Play again behind a held flight drains whole to disk when that flight is acked, no blur and no new input, never left standing for a blur that may never come' )
+          or diag "$small_err; disk holds "
+          . ( $small_disk =~ /smalldefer-c-612/ ? 'C' : $small_disk =~ /smalldefer-b-612/ ? 'B' : 'neither' )
+          . '; ' . $summary->($small);
+
+        my ( $intent, $intent_err ) = $stage->(
+            'intent612', 'play_over_slow_save_large', 'intent-a-612', 'intent-b-612',
+            { instruction_large =>
+                  $instruction_for->( 'intent612', 'large-intent-612 ' . ( 'x' x 70000 ) ) } );
+        my ($intent_submit) = @{ $intent->{submits} || [] };
+        $replay_after->( $intent, $intent_submit ? $intent_submit->{n} : 0 );
+        my $intent_disk = eval { $store->read_saved_entry('intent612') } // '';
+        ok( $intent->{locked} || !$intent->{hadSubmit}
+              || ( $intent_disk =~ /large-intent-612/
+                && ( @{ $intent->{navigations} || [] }
+                  || grep { ( $_->{n} // 0 ) > ( $intent_submit ? $intent_submit->{n} : 0 )
+                      && ( $_->{mode} // '' ) eq 'render' } @{ $intent->{submits} || [] } ) ),
+            '612 intent: Play over a large newer edit during a slow Save submit saves it whole and opens the render once it stands acked, never a save alone for a Play press' )
+          or diag "$intent_err; disk large " . ( $intent_disk =~ /large-intent-612/ ? 1 : 0 )
+          . '; ' . $summary->($intent);
 
         if ( $marker_query eq '' ) {
             ok( 1, '612 marker: Play adds no query marker, so none can break a semicolon value from the middle' );
@@ -5438,6 +5606,131 @@ CHILD
           : 'died: ' . substr( $error // '', 0, 160 );
     }
 
+    # Hostile read, the text handles' own fallout. The streamed
+    # carriers were never judged as wire bytes: a transient Ajax
+    # chunk stood flagged wide, a syswrite to any real socket
+    # dying on it, cafe a lone Latin-1 byte beside it; and the
+    # saved child printed its decoded parameters to a byte handle,
+    # the Wide character warning in the body whole. In CODE the
+    # encoding handle killed a plain syswrite caller and every
+    # block after it, and bytes a caller already held - j() JSON,
+    # raw UTF-8 - came back double-encoded. Last, a subprocess
+    # printing valid Chinese beside one invalid byte: the capture
+    # decoded nothing, so the valid half joined the character
+    # page as mojibake. The wire helper below syswrites every
+    # chunk to a real file exactly as a server syswrites a socket,
+    # so a wide chunk fails here as it fails there, and only the
+    # bytes that survive are judged.
+    my $wire_stream = sub {
+        my (%args) = @_;
+        my $r = eval {
+            $app->handle( remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' }, %args );
+        };
+        return ( undef, '', $@ ) if !$r;
+        my @chunks;
+        my $stream_err = '';
+        if ( ref( $r->[2] ) eq 'HASH' && ref( $r->[2]{stream} ) eq 'CODE' ) {
+            eval { $r->[2]{stream}->( sub { push @chunks, $_[0] if defined $_[0] } ) };
+            $stream_err = $@;
+        }
+        else { @chunks = ( $r->[2] // '' ) }
+        my $file = File::Spec->catfile( $home, 'wire612.bin' );
+        open my $wfh, '>', $file or die "wire file: $!";
+        binmode $wfh;
+        my $written = eval { syswrite( $wfh, $_ ) for @chunks; 1 };
+        my $write_err = $@;
+        close $wfh;
+        return ( $r->[0], $written ? $disk_bytes->($file) : '', $write_err || $stream_err );
+    };
+    my $param_code612 =
+      q{print 'P612='; print( params()->{q} // '' ); print ' '; print( params()->{c} // '' ); print '=END612';};
+    {
+        local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+        my $token = Developer::Dashboard::Codec::encode_payload($param_code612);
+        my ( $status, $bytes, $error ) = $wire_stream->(
+            path  => '/ajax',
+            query => 'token=' . uri_escape($token)
+              . '&q=' . uri_escape_utf8($zh612) . '&c=' . uri_escape_utf8($cafe612) );
+        ok( defined $status && $status == 200
+              && index( $bytes, encode( 'UTF-8', "P612=$zh612 $cafe612=END612" ) ) >= 0
+              && defined eval { decode( 'UTF-8', $bytes, FB_CROAK ) }
+              && $bytes !~ /Wide character/,
+            '612 ajax: a transient streamed Ajax printing a Chinese and cafe parameter syswrites whole as valid UTF-8 encoded exactly once, never a flagged wide chunk no socket can take or a lone Latin-1 cafe byte' )
+          or diag 'answered ' . ( $status // 'none' ) . '; bytes hex '
+          . unpack( 'H*', substr( $bytes, 0, 80 ) ) . '; ' . substr( $error // '', 0, 160 );
+    }
+    {
+        open my $cfh612, '>', "$root612/ajax/child612.pl" or die "seed child ajax: $!";
+        print {$cfh612} $param_code612;
+        close $cfh612;
+        my ( $status, $bytes, $error ) = $wire_stream->(
+            path  => '/ajax/child612.pl',
+            query => 'q=' . uri_escape_utf8($zh612) . '&c=' . uri_escape_utf8($cafe612) );
+        ok( defined $status && $status == 200
+              && index( $bytes, encode( 'UTF-8', "P612=$zh612 $cafe612=END612" ) ) >= 0
+              && defined eval { decode( 'UTF-8', $bytes, FB_CROAK ) }
+              && $bytes !~ /Wide character/,
+            '612 ajax: the saved child twin, Chinese and cafe parameters printed by the real child process, streams clean UTF-8 encoded exactly once, no Wide character warning in the body and no lone Latin-1 cafe byte' )
+          or diag 'answered ' . ( $status // 'none' ) . '; bytes hex '
+          . unpack( 'H*', substr( $bytes, 0, 120 ) ) . '; ' . substr( $error // '', 0, 160 );
+    }
+
+    # The tension is stated, not dodged: the plain CODE cell above
+    # demands Chinese text printed clean, and these demand a plain
+    # syswrite caller whole, j() bytes and raw UTF-8 bytes encoded
+    # once, and a later block running. No single text handle and
+    # no single byte handle answers all four; the shape that does
+    # is tied or flag-aware, and which is the developer's.
+    my $code_page612 = sub {
+        my ( $id, @blocks ) = @_;
+        my $instruction = "TITLE: T612\n$sep\nBOOKMARK: $id\n$sep\n"
+          . join( "$sep\n", map { "$_\n" } @blocks )
+          . "$sep\nHTML: <p>$id-mk</p>\n";
+        my ( $response, $error ) = $request->(
+            path => '/', method => 'POST',
+            body => 'mode=render&instruction=' . uri_escape_utf8($instruction) );
+        return ( $response, $response ? $as_text612->( $response->[2] ) : '', $error );
+    };
+    {
+        my ( $response, $body, $error ) = $code_page612->(
+            'syswrite612',
+            q{CODE0: syswrite( STDOUT, 'SYS612-ok' );},
+            q{CODE1: print 'LATER612-ok';},
+        );
+        ok( $response && $response->[0] == 200
+              && index( $body, 'SYS612-ok' ) >= 0
+              && index( $body, 'LATER612-ok' ) >= 0
+              && $body !~ /class="runtime-error"/,
+            '612 code: a plain syswrite to STDOUT in CODE lands whole and the block after it runs, never a fatal handle death taking every later block with it' )
+          or diag $response ? "answered $response->[0]; syswrite "
+          . ( index( $body, 'SYS612-ok' ) >= 0 ? 1 : 0 ) . '; later '
+          . ( index( $body, 'LATER612-ok' ) >= 0 ? 1 : 0 ) . '; runtime error '
+          . ( $body =~ /class="runtime-error"/ ? 1 : 0 )
+          : 'died: ' . substr( $error // '', 0, 160 );
+    }
+    for my $case (
+        [ 'j() JSON bytes', 'jbytes612', 'J612',
+            "CODE0: print 'J612=' . j( { name => '$zh612' } ) . '=END612';" ],
+        [ 'raw UTF-8 bytes', 'rawbytes612', 'RAW612',
+            q{CODE0: print "RAW612=\xe4\xb8\xad\xe6\x96\x87=END612";} ],
+        [ 'a subprocess printing valid Chinese beside one invalid byte', 'mixbytes612', 'MIX612',
+            q{CODE0: system( $^X, '-e', 'binmode STDOUT; print "MIX612=\xe4\xb8\xad\xe6\x96\x87\xff=END612";' );} ],
+      )
+    {
+        my ( $label, $id, $mark, $code ) = @$case;
+        my ( $response, $body, $error ) = $code_page612->( $id, $code );
+        my ($segment) = $body =~ /\Q$mark\E=(.*?)=END612/s;
+        $segment //= '';
+        ok( $response && $response->[0] == 200
+              && index( $segment, $zh612 ) >= 0
+              && index( $segment, "\x{e4}\x{b8}\x{ad}" ) < 0
+              && $body !~ /class="runtime-error"/,
+            "612 code: $label in CODE stands in the page with the Chinese exact, encoded exactly once, never double-encoded or mojibake on the join" )
+          or diag $response ? "answered $response->[0]; segment codepoints "
+          . join( ',', map { sprintf '%X', ord } split //, substr( $segment, 0, 40 ) )
+          : 'died: ' . substr( $error // '', 0, 160 );
+    }
+
     # Last: helper users standing change what a local request is.
     # The passwords are UTF-8 bytes, as the CLI stores them.
     for my $case (
@@ -5871,6 +6164,47 @@ proving either; keepalive quota decay over a long-lived page;
 and wire ordering whole, carriers landing out of order with no
 sequence between them, which wants the sequence ruling named
 above rather than a guess here.
+
+=head1 THE DOUBT OUTSIDE THE CACHE, AND TEXT VERSUS BYTES IN CODE
+
+The round after the cache doubt and the CODE text handles. Client,
+each probed before it was pinned: a submit landing after the ack
+over it with no cache anywhere, Play again and a close losing the
+acked text in silence, the doubt judged only at a restore; a
+revert to the submitted text exact beside a held keepalive flight,
+and beside a flight stored whole and answered 500, both closed
+with no warning and no carrier; a small edit deferred behind a
+held flight that its ack never drains, no blur coming; and Play
+over a large newer edit during a slow Save submit, the text acked
+and nothing rendered. The held-flight disk is not judged, the
+flight and a closing carrier racing on the wire; the lost-answer
+twin is deterministic and its disk is.
+
+Flagged only, and why. A large non-keepalive flight racing a
+closing page: this harness cannot see a browser aborting an
+ordinary fetch at unload, so a cell would judge the stub, not the
+product. A queued drain suppressed where the standing text is the
+failed flight's own, a newer edit queued and then reverted to the
+flight text exact before its failure lands: the failure is
+alerted, the text stands unsaved for a blur, a closing carrier or
+a warning to answer for, and an automatic retry of a save just
+shown failed is not owed, so no cell demands one. The grown-large
+twin of the small deferred cell, a small edit deferred and then
+typed large with focus back in the editor, is not pinned either:
+text still being typed, unblurred, is no autosave's to take yet.
+
+Server: a transient streamed Ajax chunk flagged wide, no socket
+syswrite able to take it, cafe a lone Latin-1 byte; the saved
+child printing decoded parameters to a byte handle, the Wide
+character warning in the body; a plain syswrite in CODE fatal on
+the encoding handle, later blocks never running; j() JSON bytes
+and raw UTF-8 bytes double-encoded; and a subprocess printing
+valid Chinese beside one invalid byte, the valid half mojibake on
+the join. The tension stands in the cells themselves and is said
+plainly: Chinese text printed clean, j() bytes encoded once, raw
+bytes whole and syswrite working cannot all be answered by one
+text handle or one byte handle. What answers all four is tied or
+flag-aware; which shape is the developer's, and no cell names it.
 
 =head1 PLAY VERSUS STORAGE INVENTORY, NOTHING DELETED
 
