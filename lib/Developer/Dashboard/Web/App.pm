@@ -3089,7 +3089,16 @@ sub _editor_canonical_states {
     my %out;
     my %rank = ( missing => 0, 'present and empty' => 1, present => 2 );
     for my $name ( keys %$states ) {
-        my $key = $name =~ /\ACODE(\d+)\z/ ? 'CODE' . ( $1 + 0 ) : $name;
+        my $key = $name;
+        if ( $name =~ /\ACODE(\d+)\z/ ) {
+            # CODE9999 is the named maximum (Ryan, 18 Dec 2026):
+            # zero and anything above it is not listed, however
+            # spelled. String work only, so twenty digits can
+            # never become scientific notation.
+            ( my $digits = $1 ) =~ s/\A0+//;
+            next if $digits eq '' || length($digits) > 4;
+            $key = "CODE$digits";
+        }
         if ( !exists $out{$key}
             || ( $rank{ $states->{$name} } // 0 ) > ( $rank{ $out{$key} } // 0 ) )
         {
