@@ -365,9 +365,12 @@ sub _operator_editor_choice {
           if ref($choice) ne 'HASH'
           || !exists $choice->{no_editor}
           || !defined $choice->{no_editor};
-        # Only a JSON boolean or the numbers 0 and 1 are a
-        # choice; an empty string, a word, 2 or a container
-        # is unreadable and stays closed, never an --editor.
+        # Only a JSON boolean or the integers 0 and 1 are a
+        # choice; an empty string, a word, 2, a container or
+        # any float (1e-400 rounds to zero in the decoder,
+        # but the operator never wrote 0) is unreadable and
+        # stays closed, never an --editor. Integers alone
+        # carry IOK without NOK.
         my $value = $choice->{no_editor};
         if ( JSON::XS::is_bool($value) ) {
             $value = $value ? 1 : 0;
@@ -377,7 +380,8 @@ sub _operator_editor_choice {
             my $flags = ref($value) ? 0 : B::svref_2object( \$value )->FLAGS;
             return $closed
               if ref($value)
-              || !( $flags & ( B::SVf_IOK() | B::SVf_NOK() ) )
+              || !( $flags & B::SVf_IOK() )
+              || ( $flags & B::SVf_NOK() )
               || ( $value != 0 && $value != 1 );
             $value = $value + 0;
         }
@@ -1418,7 +1422,9 @@ sub save_global_web_settings {
             1;
         };
         die "Unable to persist the explicit $choice_name choice: $@" if !$saved;
-        $self->save_global($cfg);
+        my $layered = eval { $self->save_global($cfg); 1 };
+        die "Read-only no-editor took effect, but the layered bind "
+          . "settings did not save: $@" if !$layered;
         return $result;
     }
     $self->save_global($cfg);
@@ -1824,9 +1830,12 @@ sub _load_writable_global {
     my ($self) = @_;
     my $file = $self->_global_config_file;
     return {} if !-f $file;
-    open my $fh, '<:raw', $file or die "Unable to read $file: $!";
-    local $/;
-    return json_decode(<$fh>);
+    # Issue 546: a standing non-object config (JSON null
+    # included) may be a read-only choice nobody repaired;
+    # every read-modify-write through here refuses it loud
+    # rather than autovivifying a fresh, editable hash.
+    # Only a genuinely absent file starts empty.
+    return $self->_load_json_hash_file($file);
 }
 
 # _load_writable_api_registry()

@@ -91,7 +91,7 @@ sub _project_identity {
 }
 
 sub refuse_mismatched_config_listener {
-    my ( $self, $running, $explicit ) = @_;
+    my ( $self, $running, $explicit, $request ) = @_;
     $running = $self->running_web if !defined $running;
     if ( $explicit && $running && !defined $running->{config_root} ) {
         die "Dashboard web service is already running but its config directory "
@@ -123,6 +123,26 @@ sub refuse_mismatched_config_listener {
           . "unconfirmed project scope; stop it before serving this "
           . "read-only no-editor project\n"
           if $self->{config}->web_settings->{no_editor};
+    }
+    # Issue 546: a confirmed own-project listener reads the
+    # editor marker live, so publishing an explicit --editor
+    # beside a different requested endpoint would reopen the
+    # standing socket even if the new bind then fails on
+    # contention. Refuse the combined opening transition
+    # while it is live, committing nothing; stop first, then
+    # serve. The endpoint is the mismatch that matters, host
+    # or port; same-endpoint choices, closing, and an already
+    # editable project stay ordinary.
+    if ( $running && $explicit && ref($request) eq 'HASH'
+        && defined $request->{no_editor} && !$request->{no_editor}
+        && ( !defined $running->{host} || !defined $running->{port}
+            || $running->{host} ne ( $request->{host} // '' )
+            || $running->{port} != ( $request->{port} // 0 ) )
+        && $self->{config}->web_settings->{no_editor} )
+    {
+        die "Dashboard web service is already running on a different "
+          . "bind endpoint; stop it before serving with an explicit "
+          . "--editor choice on another address\n";
     }
     return 1;
 }
