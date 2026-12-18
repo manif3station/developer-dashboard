@@ -140,6 +140,12 @@ sub _run_driver {
             my ( $status, $type, $answer, $redirected ) = ( 500, 'text/plain', 'bridge: no answer', 0 );
             for my $hop ( 1 .. 6 ) {
                 my ( $path, $query ) = split /\?/, $destination, 2;
+                # Opt-in, one cell: PSGI hands the app PATH_INFO
+                # percent-decoded once, so a route id the served
+                # page spells escaped - a FEFF edge above all -
+                # arrives as its UTF-8 bytes, never as the
+                # literal escapes naming a different page.
+                $path = uri_unescape($path) if $ask->{decode_path};
                 my $r = eval {
                     $app->handle(
                         path        => $path,
@@ -269,7 +275,8 @@ async function scenario(name) {
     const ask = JSON.stringify({ method, url: String(url),
       body_b64: Buffer.from(body || '', 'utf8').toString('base64'),
       remote: bridgeRemote, headers: bridgeHeaders,
-      contentType: contentType || '', drop_instruction: spec.bridge_drop_instruction ? 1 : 0 });
+      contentType: contentType || '', drop_instruction: spec.bridge_drop_instruction ? 1 : 0,
+      decode_path: spec.bridge_decode_path ? 1 : 0 });
     const promise = new Promise((resolve, reject) => {
       if (!spec.bridge_port) { reject(new TypeError('no real-ack bridge')); return; }
       const req = http.request({ host: '127.0.0.1', port: spec.bridge_port, path: '/', method: 'POST',
@@ -691,6 +698,20 @@ async function scenario(name) {
           play_url: outcome === 'ack_spoof_abs' ? 'https://evil.example/x' : '//evil.example/x' });
         record.accepted = 0;
       }
+      // Labelled fault injection, the bookmarkless spoof: the
+      // instruction names no BOOKMARK, so no expected id stands
+      // on the client, and a well-formed acknowledgement with
+      // the nonce read off the wire names its own id and a
+      // destination agreeing with it decoded - another page
+      // whole, or dot segments a browser normalises out of
+      // /app/ to /logout, which deletes a helper account.
+      // Nothing was stored.
+      else if (outcome === 'ack_spoof_dest') {
+        const m = wire.body.match(/dd_autosave_token=([^&]+)/);
+        body = JSON.stringify({ saved: 1, id: spec.ack_id || '',
+          token: m ? m[1] : '', play_url: spec.ack_play_url || '' });
+        record.accepted = 0;
+      }
       const ok = status >= 200 && status < 300;
       resolve({ ok, status, url: answerUrl, redirected,
         headers: { get: k => String(k).toLowerCase() === 'content-type' ? contentType : null },
@@ -916,6 +937,61 @@ async function scenario(name) {
     out.alertsAtBlur = out.alerts.length;
     out.textsAtBlur = out.texts.length;
     await pointerPlay(); await advance(2000); await settle();
+  }
+  else if (name === 'gate_401_probe_save'
+      || name === 'gate_401_probe_save_b') {
+    // 401 once, the session standing again, Play probing by a
+    // fetch held unanswered with its render parked behind it,
+    // and Save the latest intent in that window - over the
+    // exact text posted, or over B typed while the probe
+    // stands, a locked editor excusing the typing and never
+    // the press. Only then the real ack. A non-navigating Save
+    // never cleared the parked render: the same text was not
+    // unsaved, so the press was swallowed whole, and B acked
+    // through the drain into a render nobody still asked for.
+    typeInstruction();
+    await blurAndWait(3000);
+    out.alertsAtBlur = out.alerts.length;
+    bridgeHeaders = spec.bridge_headers_b || {};
+    holdFetches = true;
+    await pointerPlay();
+    out.locked = (editor.disabled || editor.readOnly
+      || source.disabled || source.readOnly) ? 1 : 0;
+    if (name === 'gate_401_probe_save_b' && !out.locked)
+      typeText(spec.instruction_b);
+    await pressSave();
+    releaseFetches(); await settle(); await advance(5000); await settle();
+  }
+  else if (name === 'gate_ack_spoof_bookmarkless') {
+    // A bookmarkless blur held unanswered, Play pressed over
+    // that flight, and only then the spoofed acknowledgement:
+    // believed, its destination is the render the ack opens;
+    // refused, the failure is shown and nothing navigates. A
+    // blur of the same text after it is the owed check.
+    nextFetchOutcome = 'ack_spoof_dest';
+    typeInstruction();
+    holdFetches = true;
+    await blurAndWait(3000);
+    await pointerPlay();
+    releaseFetches(); await settle(); await advance(3000); await settle();
+    document.activeElement = editor;
+    dispatch(form, 'focusin', { target: editor });
+    await blurAndWait(3000); await settle();
+  }
+  else if (name === 'gate_feff_blur_twice') {
+    // The FEFF edge spelled here, where a wide character costs
+    // nothing: the spec carries a plain token in its place.
+    // Blur, then refocus and blur the exact same text again -
+    // believed or refused in words, one carrier answers for
+    // it; a false failure over a stored disk posts and alerts
+    // again, the loop with no way out but abandoning the page.
+    if (spec.instruction)
+      spec.instruction = spec.instruction.split('FEFF612EDGE').join('\uFEFF');
+    typeInstruction();
+    await blurAndWait(3000); await settle();
+    document.activeElement = editor;
+    dispatch(form, 'focusin', { target: editor });
+    await blurAndWait(3000); await settle();
   }
   else if (name === 'capture_play') {
     document.activeElement = editor;
@@ -8467,7 +8543,7 @@ CHILD
         # one fault injection is the spoofed acknowledgement,
         # labelled in the driver, its nonce read off the wire.
         SKIP: {
-            skip 'node is not available on this machine', 5 if !command_in_path('node');
+            skip 'node is not available on this machine', 12 if !command_in_path('node');
             my $decoded_attr = sub {
                 my ($value) = @_;
                 return '' if !defined $value;
@@ -8584,6 +8660,115 @@ CHILD
                         @{ $f->{navigations} || [] } ),
                     "612 security: a spoofed acknowledgement, saved 1 under the right id and nonce with $label, is a shown failure, nothing believed saved and Play never navigating off this origin" )
                   or diag "$err; " . $facts_of->($f);
+            }
+
+            # The gate round on the session and ack fix itself.
+            # The 401 probe parks a render behind its held fetch
+            # and no non-navigating Save ever clears it; the ack
+            # destination is judged against the acked id alone,
+            # so a bookmarkless instruction, no expected id
+            # standing, believes another page or dot segments
+            # to /logout whole; and the validator strips a FEFF
+            # edge as JS whitespace where the server stores and
+            # acks it whole, a Save failed over a stored disk
+            # and alerted again on every blur. Outcome only: the
+            # FEFF cells pass on the ack believed, on a trim the
+            # disk shows, or on a refusal in words, never on a
+            # spelling this file chooses.
+            my $bookmarkless = sub {
+                my ($marker) = @_;
+                return "TITLE: Pin612\n$sep\nHTML: <p>$marker</p>\n";
+            };
+            {
+                my ( $f, $err ) = $stage->( 'gateprobe612', 'gate_401_probe_save', {
+                    %{ $expired->() },
+                    bridge_headers_b => { cookie => $session_cookie->() },
+                } );
+                my $disk = eval { $store->read_saved_entry('gateprobe612') } // '';
+                ok( ( $f->{alertsAtBlur} // 0 ) >= 1 && $disk =~ /sec-new-612/
+                      && !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] },
+                    '612 gate: 401 once, the session back, Play probing by a held fetch and Save over the exact text posted - the ack saves it and navigates nowhere, the parked render superseded by the latest intent and never the Save swallowed because the posted text is not unsaved' )
+                  or diag "$err; " . $facts_of->($f);
+            }
+            {
+                my ( $f, $err ) = $stage->( 'gateprobeb612', 'gate_401_probe_save_b', {
+                    %{ $expired->() },
+                    bridge_headers_b => { cookie => $session_cookie->() },
+                    instruction_b    => $instruction_for->( 'gateprobeb612', 'gate-b-612' ),
+                } );
+                my $disk = eval { $store->read_saved_entry('gateprobeb612') } // '';
+                ok( ( $f->{alertsAtBlur} // 0 ) >= 1
+                      && ( $f->{locked} ? $disk =~ /sec-new-612/ : $disk =~ /gate-b-612/ )
+                      && !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] },
+                    '612 gate: B typed while the 401 Play probe stands held, then Save - B stands on disk whole and nothing renders, a locked editor excusing the typing and never the press, the drain ack opening no render nobody still asked for' )
+                  or diag "$err; locked " . ( $f->{locked} // '?' ) . '; ' . $facts_of->($f);
+            }
+            for my $case (
+                [ 'gatespoofo612', 'elsewhere612', '/app/elsewhere612',
+                    'another page whole, id and destination agreeing decoded' ],
+                [ 'gatespoofd612', '../logout', '/app/../logout',
+                    'dot segments ../logout, which a browser normalises to /logout, the route that deletes a helper account' ],
+                [ 'gatespoofe612', '../logout', '/app/%2e%2e/logout',
+                    'the %2e%2e spelling of the same dot segments to /logout' ],
+              )
+            {
+                my ( $id, $ack_id, $play_url, $label ) = @$case;
+                my ( $f, $err ) = $stage->( $id, 'gate_ack_spoof_bookmarkless', {
+                    instruction  => $bookmarkless->('sec-new-612'),
+                    ack_id       => $ack_id,
+                    ack_play_url => $play_url,
+                } );
+                my $disk = eval { $store->read_saved_entry($id) } // '';
+                ok( $said->($f) && $disk =~ /sec-old-612/ && $disk !~ /sec-new-612/
+                      && !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] },
+                    "612 gate: a bookmarkless autosave, no expected id standing, answered by a spoofed acknowledgement with the nonce off the wire naming $label, is a shown failure, nothing believed saved and Play over the flight navigating nowhere" )
+                  or diag "$err; " . $facts_of->($f);
+            }
+            my $feff_honest = sub {
+                my ( $f, $stored ) = @_;
+                my @said    = $said->($f);
+                my @fetches = @{ $f->{fetches} || [] };
+                my $refused = @fetches
+                  && ( $fetches[0]{answerStatus} // 0 ) >= 400
+                  && ( $fetches[0]{answerStatus} // 0 ) < 500
+                  && ( $fetches[0]{answerBody} // '' ) =~ /[A-Za-z]{3,}/;
+                return @fetches == 1 && !@{ $f->{navigations} || [] }
+                  && !@{ $f->{submits} || [] }
+                  && ( ( $stored && !@said ) || ( !$stored && $refused && @said == 1 ) );
+            };
+            {
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( 'feffhost612', 'sec-old-612' ) ) );
+                my ( $f, $err ) = $capture->( 'feffhost612', 'gate_feff_blur_twice', {
+                    instruction => $instruction_for->(
+                        'FEFF612EDGEfeffedge612FEFF612EDGE', 'feff-new-612' ),
+                } );
+                my $stored =
+                  ( ( eval { $store->read_saved_entry("\x{FEFF}feffedge612\x{FEFF}") } // '' ) =~ /feff-new-612/ )
+                  || ( ( eval { $store->read_saved_entry('feffedge612') } // '' ) =~ /feff-new-612/ );
+                ok( $feff_honest->( $f, $stored ),
+                    '612 gate: a FEFF-edged BOOKMARK, blurred and blurred again, is believed whole with no failure shown, trimmed to a page the disk shows, or refused in words once - never stored and acked correct by the server and rejected by a client validator stripping FEFF as whitespace, Save failed over a stored disk in a re-alert loop' )
+                  or diag "$err; stored " . ( $stored ? 1 : 0 ) . '; ' . $facts_of->($f);
+            }
+            {
+                my $route_id = "\x{FEFF}feffroute612";
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( $route_id, 'sec-old-612' ) ) );
+                my ($edit) = $request->( path => "/app/$route_id/edit" );
+                my ( $f, $err ) = ( {}, 'the editor itself refused in words' );
+                my $stored = 0;
+                if ( !$refused_in_words->($edit) ) {
+                    ( $f, $err ) = $capture->( $route_id, 'gate_feff_blur_twice', {
+                        instruction        => $bookmarkless->('feff-route-612'),
+                        bridge_decode_path => 1,
+                    } );
+                    $stored =
+                      ( ( eval { $store->read_saved_entry($route_id) } // '' ) =~ /feff-route-612/ )
+                      || ( ( eval { $store->read_saved_entry('feffroute612') } // '' ) =~ /feff-route-612/ );
+                }
+                ok( $refused_in_words->($edit) || $feff_honest->( $f, $stored ),
+                    '612 gate: a standing FEFF-edged page edited bookmarkless at its own route, the escaped path decoded once as PATH_INFO hands it over, is believed whole, trimmed to a page the disk shows, or refused in words once - never the route id stored and acked correct and the client alerting Save failed over it on every blur' )
+                  or diag "$err; stored " . ( $stored ? 1 : 0 ) . '; ' . $facts_of->($f);
             }
         }
     }
@@ -9392,10 +9577,11 @@ Windows flags above carried over unpinned.
 
 The tidy list, pointers rather than a second copy of the rounds
 above; test numbers in the older rounds are the numbers of their
-day. This round stands at 425 cells: the headline 250-255, the
-stopped navigation 385-392, security 396-425. 219 of the 425 are
-node cells, about 255 skip on Windows with the POSIX cells beside
-them, and 16 stand TODO.
+day. This round stands at 432 cells: the headline 250-255, the
+stopped navigation 385-392, security 396-425, the gate on the
+session and ack fix 426-432. 226 of the 432 are node cells,
+about 262 skip on Windows with the POSIX cells beside them, and
+16 stand TODO.
 
 TODO, 16, failing as TODO and never silently green: the five
 pre-existing cells Ryan ruled out of 612 on 18 Dec 2026 (non-ASCII
@@ -9412,7 +9598,16 @@ play_url, absolute or protocol-relative, believed whole and
 navigated to off this origin (424-425). The expired-session cells
 are the real app answering a real cookie over the bridge; the
 spoof is the one labelled fault injection, its nonce read off the
-wire.
+wire. Those five stand fixed at the gate head; pinned red on the
+fix itself, 426-432, the developer's to fix: a Save during the
+held 401 Play probe swallowed, same text and B typed alike, the
+parked render navigating after the ack (426-427); a bookmarkless
+spoofed acknowledgement naming another page or dot segments to
+/logout, %2e%2e included, believed and navigated to (428-430);
+and a FEFF-edged id, BOOKMARK and standing route alike, stored
+and acked correct and rejected by a validator stripping FEFF as
+whitespace, alerted again on every blur (431-432, outcome only -
+believed, trimmed or refused in words all pass).
 
 Rulings still wanted: sequence and ordering whole - carriers can
 land out of order with no revision between them, concurrent tabs
@@ -9452,7 +9647,7 @@ navigate; mode-bit cells skip as root; POSIX cells skip on
 Windows; no suite machine hands over two filesystems, a junction
 or a power loss.
 
-Proof honesty, node: 219 of 425 cells need node, about 255 skip
+Proof honesty, node: 226 of 432 cells need node, about 262 skip
 on Windows, and node is provisioned by neither install.sh
 --jenkins nor install.ps1 -Jenkins, so a Jenkins leg can answer
 green over the server half alone. DD_REQUIRE_NODE=1 at the top of
