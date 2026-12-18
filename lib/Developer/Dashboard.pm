@@ -718,8 +718,13 @@ stands or cannot be judged, so no live id is printed. An unknown user, an extra 
 listing that would be incomplete are all loud non-zero errors. A
 layer or copy storage cannot judge is loud on the auth and
 session roads and skipped only by unrelated tolerant discovery,
-so a revoke is never certified over an unseen copy, while an
-unrelated command such as C<d2 encode> still answers; and
+so a revoke is never certified over a copy in that chain storage
+could not judge, while an unrelated command such as C<d2 encode>
+still answers. Revocation, password rotation and removal act over every copy in the
+visible chain only - the layers this process discovered; another chain,
+under a different home, layer set or installation this process cannot
+see, keeps its old password and its old sessions standing until the
+command is run in that chain itself. And
 C<d2 auth revoke> is accepted at the command seat alone, no help action or completion candidate. Helper page views also show the
 helper username in the top-right chrome instead of the local system account.
 Exact-loopback admin requests do not show a Logout link.

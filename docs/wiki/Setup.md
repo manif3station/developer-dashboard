@@ -232,7 +232,12 @@ username, which rewrites every layered copy that stands in place with a
 fresh salt, creating no shadow copy where none stood, and revokes its
 issued sessions; removing the user cuts them too, deepest copy first, and
 `d2 auth revoke-sessions --all` cuts every session it can and still exits
-non-zero naming any account or standing users root it could not. An unknown
+non-zero naming any account or standing users root it could not.
+Revocation, password rotation and removal act over every copy in the
+visible chain only - the layers this process discovered; another chain,
+under a different home, layer set or installation this process cannot
+see, keeps its old password and its old sessions standing until the
+command is run in that chain itself. An unknown
 user is an error, never silent success. Putting the dashboard behind another proxy, and trusting the
 generated self-signed certificate in an operating system trust store, are not
 supported paths the product configures: trust is decided from the request
