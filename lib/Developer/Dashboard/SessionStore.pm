@@ -8,6 +8,7 @@ our $VERSION = '6.59';
 use Crypt::URandom qw(urandom);
 use Errno qw(ENOENT);
 use Fcntl qw(:mode);
+use File::Basename qw(dirname);
 use File::Spec;
 use POSIX qw(strftime);
 
@@ -159,15 +160,46 @@ sub _path_judgement {
         my $errno = $! + 0;
         my $error = "$!";
         return ( 'indeterminate', $error ) if $errno != ENOENT;
-        # Issue 573: a dangling symlink is ENOENT beside a standing
-        # name, so ENOENT alone was never absence - a nearer dangling
-        # record fell through to the deeper copy, and its target
-        # reappearing resurrected what a revoke had certified cut.
-        return lstat $path
-          ? ( 'indeterminate', 'the name stands but its target does not' )
-          : ('absent');
+        # Issue 573: ENOENT alone was never absence, at the final
+        # name or at any ancestor above it - _missing_judgement.
+        return _missing_judgement($path);
     }
     return S_ISREG( $stat[2] ) ? ('present') : ( 'indeterminate', 'not a regular file' );
+}
+
+# _missing_judgement($path)
+# Judges an ENOENT (issue 573): absence only when no name stands in the
+# way. A dangling final name is ENOENT beside a standing name, and a
+# dangling intermediate - the users or sessions directory, or any
+# ancestor above them - makes everything under it ENOENT to stat and
+# lstat alike, so judging the final component alone certified a nearer
+# record absent and served the deeper copy under it. The walk therefore
+# climbs to the first name that stands: the path itself standing is a
+# dangling name, an ancestor standing as a plain directory proves the
+# names below it genuinely absent, and an ancestor standing any other
+# way cannot be judged. Stats only, and only on ENOENT, so the read
+# path ensures nothing and a present record costs no extra look.
+# Input: path string storage answered ENOENT for.
+# Output: 'absent', or 'indeterminate' plus the reason in words.
+sub _missing_judgement {
+    my ($path) = @_;
+    my $current = $path;
+    my $first   = 1;
+    while (1) {
+        if ( lstat $current ) {
+            return ( 'indeterminate', 'the name stands but its target does not' ) if $first;
+            my @stat = stat $current;
+            return ('absent') if @stat && S_ISDIR( $stat[2] );
+            return ( 'indeterminate', 'an ancestor name stands but cannot be judged as a directory' );
+        }
+        my $errno = $! + 0;
+        my $error = "$!";
+        return ( 'indeterminate', $error ) if $errno != ENOENT;
+        my $parent = dirname($current);
+        return ('absent') if $parent eq $current;
+        $current = $parent;
+        $first   = 0;
+    }
 }
 
 # _account_session_epoch($username)
@@ -224,7 +256,7 @@ sub list_records {
             # trusting a cut, and a clean list that is not the list is
             # worse than no list at all.
             die "Unable to open the sessions root $root ($error): the session listing would be incomplete\n"
-              if $errno != ENOENT || lstat $root;
+              if $errno != ENOENT || ( _missing_judgement($root) )[0] eq 'indeterminate';
             next;
         }
         while (1) {
@@ -373,7 +405,17 @@ sub _session_file_candidates {
 # that exact cookie is presented again, so expired sessions otherwise pile up
 # forever; this is the reclaim pass a cleanup service (Housekeeper) can invoke.
 # It scans only the current write-target root (where create() writes) so it
-# never touches inherited or shared parent-layer session stores. Files it cannot
+# never touches inherited or shared parent-layer session stores - and for
+# the same reason an expired copy with another copy standing, or
+# unjudgeable, in a deeper root is left standing rather than unlinked
+# (issue 573): removing the governing expired copy alone served a live
+# deeper one again silently, and deleting every copy would reach into
+# the inherited stores this sweep promises never to touch. The expired
+# copy goes on governing, so the cookie stays dead; a presented cookie
+# still deletes every copy, deepest first, through from_cookie, and a
+# sole expired session is collected exactly as before. Dry run counts
+# only what a real sweep would remove, so a held copy is not counted.
+# Files it cannot
 # read or parse as a session record are left untouched on purpose: the sweep only
 # removes records it can positively confirm are expired.
 # Input: optional dry_run boolean - when true, counts what would be removed
@@ -387,6 +429,19 @@ sub sweep_expired {
     closedir $dh;
     my $removed = 0;
     my $now     = time;
+    # The roots a copy could stand in under this one (issue 573): every
+    # lookup root after the write root, or - if the write root is not
+    # among them by spelling - every other root, never none by default.
+    my @lookup = $self->{paths}->can('sessions_roots')
+      ? $self->{paths}->sessions_roots( read_only => 1 ) : ();
+    my @deeper;
+    for my $candidate (@lookup) {
+        if ( File::Spec->canonpath($candidate) eq File::Spec->canonpath($root) ) {
+            @deeper     = ();
+            next;
+        }
+        push @deeper, $candidate;
+    }
     for my $entry (@entries) {
         next if $entry !~ /\A.+\.json\z/;
         my $file = File::Spec->catfile( $root, $entry );
@@ -403,6 +458,11 @@ sub sweep_expired {
         # malformed value correctly (_iso8601_to_epoch returns 0 for it).
         my $expires_at = $record->{expires_at};
         next if _iso8601_to_epoch( $expires_at, on_error => 'zero' ) > $now;
+        # Issue 573: a deeper copy standing, or one storage cannot
+        # judge, holds this expired governing copy in place - routine
+        # cleanup resurrects nothing, and a corrupt deeper record is
+        # a standing name like any other, so it holds it too.
+        next if grep { ( _path_judgement( File::Spec->catfile( $_, $entry ) ) )[0] ne 'absent' } @deeper;
         $removed++ if $args{dry_run} || unlink $file;
     }
     return $removed;
@@ -446,7 +506,10 @@ C<sweep_expired>. C<create> binds the standing account's session epoch into
 the record (issue 573), C<delete> unlinks the deepest copy first and
 dies when a standing record will not unlink, so a refusal never
 resurrects a deeper copy behind the effective one, a dangling nearer
-name fails closed rather than serving the deeper copy, a corrupt record
+name or intermediate fails closed rather than serving the deeper copy,
+C<sweep_expired> leaves an expired governing copy standing where
+another copy stands or cannot be judged beneath it, so routine cleanup
+resurrects nothing and touches no inherited store, a corrupt record
 fails closed in C<from_cookie>,
 C<delete_unreadable_presented> lets logout end a record that stands but
 cannot be read, by the presented id, while leaving a readable record

@@ -10,6 +10,7 @@ use Errno qw(ENOENT);
 use Fcntl qw(:mode);
 use Digest::SHA qw(sha256_hex hmac_sha256);
 use Encode qw(encode);
+use File::Basename qw(dirname);
 use File::Spec;
 use Socket qw(AF_INET AF_INET6 SOCK_STREAM getaddrinfo inet_ntoa inet_ntop unpack_sockaddr_in unpack_sockaddr_in6);
 use String::Compare::ConstantTime ();
@@ -343,15 +344,46 @@ sub _path_judgement {
         my $errno = $! + 0;
         my $error = "$!";
         return ( 'indeterminate', $error ) if $errno != ENOENT;
-        # Issue 573: a dangling symlink is ENOENT beside a standing
-        # name, so ENOENT alone was never absence - a nearer dangling
-        # record fell through to the deeper copy, and its target
-        # reappearing resurrected what a revoke had certified cut.
-        return lstat $path
-          ? ( 'indeterminate', 'the name stands but its target does not' )
-          : ('absent');
+        # Issue 573: ENOENT alone was never absence, at the final
+        # name or at any ancestor above it - _missing_judgement.
+        return _missing_judgement($path);
     }
     return S_ISREG( $stat[2] ) ? ('present') : ( 'indeterminate', 'not a regular file' );
+}
+
+# _missing_judgement($path)
+# Judges an ENOENT (issue 573): absence only when no name stands in the
+# way. A dangling final name is ENOENT beside a standing name, and a
+# dangling intermediate - the users or sessions directory, or any
+# ancestor above them - makes everything under it ENOENT to stat and
+# lstat alike, so judging the final component alone certified a nearer
+# record absent and served the deeper copy under it. The walk therefore
+# climbs to the first name that stands: the path itself standing is a
+# dangling name, an ancestor standing as a plain directory proves the
+# names below it genuinely absent, and an ancestor standing any other
+# way cannot be judged. Stats only, and only on ENOENT, so the read
+# path ensures nothing and a present record costs no extra look.
+# Input: path string storage answered ENOENT for.
+# Output: 'absent', or 'indeterminate' plus the reason in words.
+sub _missing_judgement {
+    my ($path) = @_;
+    my $current = $path;
+    my $first   = 1;
+    while (1) {
+        if ( lstat $current ) {
+            return ( 'indeterminate', 'the name stands but its target does not' ) if $first;
+            my @stat = stat $current;
+            return ('absent') if @stat && S_ISDIR( $stat[2] );
+            return ( 'indeterminate', 'an ancestor name stands but cannot be judged as a directory' );
+        }
+        my $errno = $! + 0;
+        my $error = "$!";
+        return ( 'indeterminate', $error ) if $errno != ENOENT;
+        my $parent = dirname($current);
+        return ('absent') if $parent eq $current;
+        $current = $parent;
+        $first   = 0;
+    }
 }
 
 # _valid_session_epoch($epoch)
@@ -396,7 +428,7 @@ sub _list_users {
             my $errno = $! + 0;
             my $error = "$!";
             die "Unable to open the users root $root ($error): the user listing would be incomplete\n"
-              if $args{strict} && ( $errno != ENOENT || lstat $root );
+              if $args{strict} && ( $errno != ENOENT || ( _missing_judgement($root) )[0] eq 'indeterminate' );
             next;
         }
         while (1) {
@@ -645,7 +677,7 @@ sub revoke_all_sessions {
             # failed open, so the existence test that used to guard this
             # failure recorded nothing for exactly the root that needed it.
             push @failures, "the users root $root could not be opened ($error), so any account in it was not cut"
-              if $errno != ENOENT || lstat $root;
+              if $errno != ENOENT || ( _missing_judgement($root) )[0] eq 'indeterminate';
             next;
         }
         while (1) {
@@ -1079,7 +1111,9 @@ cuts everyone best effort and returns the failures for the caller to report
 non-zero, a standing users root it could not open among them (an absent one
 stays quiet). Cannot-tell is never absent in any of these seats: ENOENT
 with no name standing alone is absence, a dangling name included in
-cannot-tell, so an account copy or a users root storage cannot judge
+cannot-tell at the final name and at any ancestor above it - absence is
+judged up the chain to the first name that stands - so an account copy
+or a users root storage cannot judge
 fails the shared check closed, never lets a login fall through to a deeper
 old password, and makes a revoke, a removal and C<--all> loud rather than
 certifying a copy a file test skipped; a failed directory enumeration is
@@ -1087,7 +1121,8 @@ never an empty root, and a non-string epoch is repaired at login rather
 than minting a session born dead. Layer discovery for the account and
 session roots is no bypass and bricks nothing else: a layer or project
 C<.git> marker storage cannot judge, or standing dangling, dies loud at
-those roots alone, so an unrelated command still runs beside it.
+those roots alone, so an unrelated command still runs beside it, a
+looped or dangling home included.
 Rotation is in place only, never a shadow: every copy that stands is
 rewritten, none created, a new account alone landing in the write root,
 so a project rotation cuts the home session and old password at home and

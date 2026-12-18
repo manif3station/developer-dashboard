@@ -212,10 +212,63 @@ sub _judge_discovery_path {
     my $error = "$!";
     return () if $errno == ENOTDIR;
     if ( $errno == ENOENT ) {
-        return () if !lstat $path;
-        die "Unable to judge $what $path (the name stands but its target does not)\n";
+        # Issue 573: a dangling ancestor makes the name under it ENOENT
+        # to stat and lstat alike, so absence is judged up the chain,
+        # as the record classifiers judge it.
+        my ( $state, $reason ) = _missing_judgement($path);
+        return () if $state eq 'absent';
+        die "Unable to judge $what $path ($reason)\n";
     }
     die "Unable to judge $what $path ($error)\n";
+}
+
+# _missing_judgement($path)
+# Judges an ENOENT (issue 573), the same walk Auth and SessionStore
+# apply to a record: climb to the first name that stands. The path
+# itself standing is a dangling name, an ancestor standing as a plain
+# directory proves the names below it genuinely absent, and an
+# ancestor standing any other way cannot be judged. Stats only.
+# Input: path string storage answered ENOENT for.
+# Output: 'absent', or 'indeterminate' plus the reason in words.
+sub _missing_judgement {
+    my ($path) = @_;
+    my $current = $path;
+    my $first   = 1;
+    while (1) {
+        if ( lstat $current ) {
+            return ( 'indeterminate', 'the name stands but its target does not' ) if $first;
+            return ('absent') if -d $current;
+            return ( 'indeterminate', 'an ancestor name stands but cannot be judged as a directory' );
+        }
+        my $errno = $! + 0;
+        my $error = "$!";
+        return ( 'indeterminate', $error ) if $errno != ENOENT;
+        my $parent = dirname($current);
+        return ('absent') if $parent eq $current;
+        $current = $parent;
+        $first   = 0;
+    }
+}
+
+# home_runtime_unjudgeable()
+# Reports whether storage cannot judge the home runtime layer at all
+# (issue 573): a looped or dangling home name, a dangling ancestor
+# above it, or any other stat refusal. A genuinely absent home is not
+# unjudgeable - it is created, as it always was - and neither is a
+# standing name that can be judged, whatever it turns out to be.
+# Tolerant resolution and the command switchboard ask this so an
+# unjudgeable home bricks no unrelated command, while the strict auth
+# roots go on dying loud over exactly the same home.
+# Input: none.
+# Output: boolean.
+sub home_runtime_unjudgeable {
+    my ($self) = @_;
+    my $path = $self->home_runtime_path;
+    return 0 if stat $path;
+    my $errno = $! + 0;
+    return 0 if $errno == ENOTDIR;
+    return 1 if $errno != ENOENT;
+    return ( _missing_judgement($path) )[0] eq 'indeterminate' ? 1 : 0;
 }
 
 # _existing_layer_dirs_for($parent, %args)
@@ -344,8 +397,16 @@ sub runtime_layers {
     @home_layers = reverse @home_layers;
     # Issue 573: a read-only resolution (the session recheck path) names
     # the home layer without ensuring it - on Windows every ensure is an
-    # uncached icacls read, and a read has no business entering one.
-    my $home_layer = $args{read_only} ? $self->home_runtime_path : $self->home_runtime_root;
+    # uncached icacls read, and a read has no business entering one. A
+    # tolerant resolution beside a home storage cannot judge names it
+    # without ensuring it likewise: skipping the layer in discovery and
+    # then ensuring the same root anyway died in that ensure at core
+    # startup, so a looped or dangling home bricked even d2 encode, a
+    # stdin codec needing no layer at all. Strict never reaches here
+    # over such a home - its discovery above has already died loud - so
+    # auth fails closed over exactly the home encode walks past.
+    my $home_layer = $args{read_only} || ( !$args{strict} && $self->home_runtime_unjudgeable )
+      ? $self->home_runtime_path : $self->home_runtime_root;
     for my $root ( $self->_runtime_layers_from_env, @home_layers, $home_layer, $self->_ancestor_runtime_layers_for_scope( strict => $args{strict} ) ) {
         next if $root eq '';
         my $identity = $self->_path_identity($root);

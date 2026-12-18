@@ -198,9 +198,20 @@ account and session roots is strict, and only there: a layer, or the
 C<.git> a project outside the home is found through, that storage cannot
 judge or whose name stands dangling is loud for auth, never a shadow a
 command certifies over unseen, while no unrelated command is bricked at
-startup - C<d2 encode> beside a looped layer answers as it did when
-healthy. A dangling account or session name is not an absent record in
-either store, an indeterminate nearer session copy is never served from
+startup - C<d2 encode> beside a looped or dangling layer, the home
+layer included, answers as it did when healthy, the shipped helper
+running where no helper can be staged, while auth beside that same
+home still fails closed and loud. A dangling account or session name
+is not an absent record in either store, and neither is a record under
+a dangling intermediate - the users or sessions directory, or any
+ancestor above them: absence is judged up the chain to the first name
+that stands, so login never falls through one to a deeper old password
+and the deeper session is never served. The housekeeper expiry sweep
+resurrects nothing either: an expired governing copy with another copy
+standing or unjudgeable beneath it is left standing, still governing,
+rather than unlinked ahead of a live deeper one or reached into an
+inherited store, and a sole expired session is collected as before.
+An indeterminate nearer session copy is never served from
 the deeper one, an unknown removal is an error, and every auth action
 refuses an extra argument loudly before acting, the listings included.
 The session recheck resolves its roots

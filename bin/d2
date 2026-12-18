@@ -505,6 +505,25 @@ sub _builtin_helper_command {
     return () if $helper eq '';
     require Developer::Dashboard::Platform;
     my $paths = _switchboard_paths();
+    # Issue 573: a home storage cannot judge - looped, dangling - can
+    # stage no helper, and ensuring it here bricked every built-in
+    # command, d2 encode included, before any command logic. The
+    # shipped helper is the managed helper's own source, so it runs
+    # directly instead: an unrelated command answers as it did when
+    # healthy, and a command that does read the home - auth above all,
+    # whose roots are strict - still fails closed and loud inside the
+    # core over exactly the same home. A healthy or genuinely absent
+    # home stages exactly as before.
+    if ( $paths->home_runtime_unjudgeable ) {
+        if ( Developer::Dashboard::InternalCLI::_helper_uses_dashboard_core($helper) ) {
+            my $core = Developer::Dashboard::InternalCLI::_helper_asset_path('_dashboard-core');
+            return ( $core, $helper ) if defined $core && $core ne '' && -f $core;
+        }
+        else {
+            my $asset = Developer::Dashboard::InternalCLI::_helper_asset_path($helper);
+            return ($asset) if defined $asset && $asset ne '' && -f $asset;
+        }
+    }
     if ( Developer::Dashboard::Platform::is_windows() && Developer::Dashboard::InternalCLI::_helper_uses_dashboard_core($helper) ) {
         Developer::Dashboard::InternalCLI::ensure_dashboard_core(
             paths => $paths,
