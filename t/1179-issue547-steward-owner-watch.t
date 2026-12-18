@@ -62,6 +62,21 @@ use Local::TempSteward ();
 # below hold it. The product's own handle list is a separate
 # ticket and is not pinned here.
 #
+# CodeRabbit's later round (PR 557) sharpened three edges,
+# all true on the code as read, and pinned below: STILL_ACTIVE
+# alone cannot tell a running owner from one that exited with
+# status 259, so the watch must judge the signalled process,
+# not only its exit code; a registry under a temp root
+# containing a space is invisible to a glob that splits the
+# path, in this file's own lookup and in every module scan;
+# and EPERM proves a pid exists, not that it is still the
+# recorded owner, so it must reach the /proc start-time
+# comparison. The held-owner staging also now holds a
+# test-owned handle and reads the exit status back, because
+# GoRoutine::spawn can return a pid whose handle it failed
+# to retain, and a vanished object would pass an
+# existence-only check for the wrong reason.
+#
 # Nothing here waits unbounded: every poll has a deadline, a
 # steward still standing at its deadline is killed by name,
 # and a red is a cell, never a hung suite.
@@ -86,12 +101,50 @@ sub _touch {
     close $fh;
 }
 
+# Registry records by directory reading, never glob
+# (CodeRabbit, PR 557): core glob splits its pattern on
+# whitespace, so a temp root containing a space makes every
+# record under it invisible, and this file would report a
+# missing record where one stands.
+sub _registry_record_files {
+    my ($root) = @_;
+    opendir my $dh, $root or return ();
+    my @names = grep { /\Ae-/ } readdir $dh;
+    closedir $dh;
+    return map { File::Spec->catfile( $root, $_ ) } @names;
+}
+
+# A test-owned Windows handle on the exact pid, or nothing.
+# The spawn registry's handle is not evidence: _keep_spawn_handle
+# records a bare 1 when Win32::Process::Open fails, and the
+# pid stands either way, so only a handle this file opened
+# itself, and an exit status read back through it, prove the
+# process object was retained across the exit.
+sub _hold_windows_handle {
+    my ($pid) = @_;
+    return eval {
+        require Win32::Process;
+        my $object;
+        Win32::Process::Open( $object, $pid, 0 ) or die "open $pid\n";
+        $object;
+    };
+}
+
+sub _windows_exit_code {
+    my ($handle) = @_;
+    return undef if !$handle;
+    my $code;
+    $handle->GetExitCode($code);
+    return $code;
+}
+
 # An owner that stands until released, then exits with a
 # named code. Spawned through GoRoutine, so on Windows this
 # process holds its handle until wait_process - the held
 # process object is the staging, not an accident of it.
 sub _spawn_owner {
-    my ($name) = @_;
+    my ( $name, $exit_code ) = @_;
+    $exit_code //= 7;
     my $ready   = File::Spec->catfile( $SCRATCH, "$name.ready" );
     my $release = File::Spec->catfile( $SCRATCH, "$name.release" );
     my $code    = join( "\n",
@@ -99,11 +152,20 @@ sub _spawn_owner {
         'print {$fh} "$$\n"; close $fh;',
         'my $end = time() + 90;',
         'while ( !-f $ENV{RELEASE} && time() < $end ) { select undef, undef, undef, 0.1 }',
-        'exit 7;',
+
+        # Above 255 on Windows the status goes through
+        # ExitProcess itself, so 259 is the process exit
+        # status whole, never whatever a C runtime exit
+        # chose to keep of it.
+        'my $status = $ENV{EXIT_CODE} // 7;',
+        'if ( $^O eq q{MSWin32} && $status > 255 ) { require Win32::API;'
+          . ' my $exit = Win32::API->new( q{kernel32}, q{ExitProcess}, q{N}, q{V} );'
+          . ' die q{ExitProcess import failed} if !$exit; $exit->Call($status) }',
+        'exit $status;',
     );
     my $pid = Developer::Dashboard::GoRoutine::spawn(
         [ $^X, '-e', $code ],
-        {   env    => { %ENV, READY => $ready, RELEASE => $release },
+        {   env    => { %ENV, READY => $ready, RELEASE => $release, EXIT_CODE => $exit_code },
             stdout => File::Spec->catfile( $SCRATCH, "$name.out" ),
             stderr => File::Spec->catfile( $SCRATCH, "$name.err" ),
         } );
@@ -273,7 +335,7 @@ ok( Local::TempSteward::_owner_alive( $$, undef ),
 }
 
 SKIP: {
-    skip 'the held-handle owner watch is the Windows road; POSIX controls stand above', 10
+    skip 'the held-handle owner watch is the Windows road; POSIX controls stand above', 18
       if $^O ne 'MSWin32';
 
     # Exact pid, unsignallable: kill(0) cannot open the System
@@ -302,6 +364,17 @@ SKIP: {
     }
 
     my ( $pid, $release ) = _spawn_owner('held');
+
+    # This file's own handle, taken before the release and
+    # kept through the assertions and the collection
+    # (CodeRabbit, PR 557): spawn can return the pid with no
+    # handle retained, the exited object then disappears,
+    # and even the old existence-only check would read it
+    # dead. A failed open fails this premise, so the pid
+    # checks below can never pass as proof of a held object.
+    my $held_handle = _hold_windows_handle($pid);
+    ok( $held_handle,
+        'premise: this file holds its own handle on the owner, not the spawn registry word for it' );
     ok( Local::TempSteward::_owner_alive( $pid, undef ),
         'premise: the held owner stands living' );
     my ( $steward, $dir ) = _spawn_steward( 'held', $pid );
@@ -309,6 +382,8 @@ SKIP: {
     _touch($release);
     ok( _wait_until( 15, sub { Developer::Dashboard::GoRoutine::process_exited($pid) } ),
         'premise: the owner exited, its handle still held by this process, nothing collected' );
+    is( _windows_exit_code($held_handle), 7,
+        'premise: its exit status is still readable through the held handle - the object truly stands' );
 
     # The circular wait itself, judged at the seam and then
     # whole: the process object stands, the owner does not.
@@ -323,6 +398,38 @@ SKIP: {
     # with the handle held, which is the whole point.
     _collect($steward);
     _collect($pid);
+    undef $held_handle;
+
+    # Exit status 259 (CodeRabbit, PR 557): GetExitCodeProcess
+    # answers 259 for a running process and for one that
+    # exited with status 259, so a watch judging the code
+    # alone keeps a dead owner alive for as long as a handle
+    # stands - the circular wait again, for one status. The
+    # outcome is pinned, not the import: the signalled
+    # process reads dead, its steward exits and releases.
+    {
+        my ( $still, $still_release ) = _spawn_owner( 'status-259', 259 );
+        my $still_handle = _hold_windows_handle($still);
+        ok( $still_handle,
+            'premise: this file holds its own handle on the 259 owner before its release' );
+        my ( $still_steward, $still_dir ) = _spawn_steward( 'status-259', $still );
+        _touch($still_release);
+        ok( _wait_until( 15,
+                sub { Developer::Dashboard::GoRoutine::process_exited($still) } ),
+            'premise: the 259 owner exited, nothing collected' );
+        is( _windows_exit_code($still_handle), 259,
+            'premise: its retained exit status is 259, the one STILL_ACTIVE cannot tell from life' );
+        ok( _wait_until( 10, sub { !Local::TempSteward::_owner_alive( $still, undef ) } ),
+            'issue 547: an owner that exited with status 259 reads dead - the signalled process, never the code alone' );
+        ok( _wait_until( 15,
+                sub { Developer::Dashboard::GoRoutine::process_exited($still_steward) } ),
+            'issue 547: its steward exits inside a bound while the handle is still held' );
+        ok( !-d $still_dir,
+            'issue 547: and the registered directory is released, not kept by a status' );
+        _collect($still_steward);
+        _collect($still);
+        undef $still_handle;
+    }
 
     # A blind steward (CodeRabbit Major, PR 557): Win32::API
     # unavailable, staged by a stub first in the steward's
@@ -613,9 +720,184 @@ SKIP: {
     my @fresh_records = grep {
         my $entry = Local::TempSteward::_read_entry($_);
         $entry && $entry->{path} eq $fresh
-    } glob( File::Spec->catfile( $root, 'e-*' ) );
+    } _registry_record_files($root);
     is( scalar @fresh_records, 1,
         'control: the blind registration itself is still recorded, unmonitored' );
+}
+
+# EPERM is existence, not identity (CodeRabbit, PR 557). A
+# dead owner's pid reused by another uid answers kill(0)
+# with EPERM while /proc still names the new process's start
+# time, and the watch today returns alive before ever
+# comparing it, so the dead run's directory stands for as
+# long as the stranger does. A real other-uid pid is not
+# stageable on demand - a root leg never meets EPERM, a
+# single-user box may hold no other uid, hidepid may hide
+# the stat - so the seam is kill itself, in a child: the
+# override is installed before the module compiles, answers
+# EPERM for the named pid only, and every other fact is
+# real - this child's own /proc start time, a pid with no
+# /proc entry at all, and the module's own comparison. The
+# contract: EPERM reaches the start-time comparison, and
+# the alive fallback stands only where no comparison can
+# be made.
+SKIP: {
+    skip 'the EPERM start-time road needs /proc; the Windows watch is judged above', 5
+      if $^O eq 'MSWin32' || !defined Local::TempSteward::_starttime($$);
+
+    my $probe_file = File::Spec->catfile( $SCRATCH, 'eperm-probe.pl' );
+    open my $pf, '>', $probe_file or die "write $probe_file: $!";
+    print {$pf} <<'PERL';
+use strict;
+use warnings;
+BEGIN {
+    require Errno;
+    Errno->import('EPERM');
+    *CORE::GLOBAL::kill = sub {
+        my ( $signal, @pids ) = @_;
+        if (   defined $signal && $signal eq '0'
+            && $ENV{FAKE_EPERM_PID}
+            && grep { $_ == $ENV{FAKE_EPERM_PID} } @pids )
+        {
+            $! = EPERM();
+            return 0;
+        }
+        return CORE::kill( $signal, @pids );
+    };
+}
+require Local::TempSteward;
+my $real = Local::TempSteward::_starttime($$);
+die "no start time for $$\n" if !defined $real;
+$ENV{FAKE_EPERM_PID} = $$;
+my $refused = !kill( 0, $$ ) && $! == Errno::EPERM() ? 1 : 0;
+print "eperm=$refused\n";
+print 'mismatch=' . Local::TempSteward::_owner_alive( $$, $real + 1 ) . "\n";
+print 'match=' . Local::TempSteward::_owner_alive( $$, $real ) . "\n";
+print 'unrecorded=' . Local::TempSteward::_owner_alive( $$, undef ) . "\n";
+my ($absent) = grep { !-e "/proc/$_" } reverse 900_000 .. 999_999;
+die "no absent pid\n" if !defined $absent;
+$ENV{FAKE_EPERM_PID} = $absent;
+print 'unreadable=' . Local::TempSteward::_owner_alive( $absent, $real ) . "\n";
+PERL
+    close $pf;
+    my $out_file = File::Spec->catfile( $SCRATCH, 'eperm-probe.out' );
+    my $err_file = File::Spec->catfile( $SCRATCH, 'eperm-probe.err' );
+    my $probe = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, "-I$Bin/lib", $probe_file ],
+        { env => {%ENV}, stdout => $out_file, stderr => $err_file } );
+    push @children, $probe;
+    _wait_until( 15, sub { _child_finished($probe) } );
+    _collect($probe);
+    my %seen;
+    if ( open my $of, '<', $out_file ) {
+        while ( my $line = <$of> ) { $seen{$1} = $2 if $line =~ /\A(\w+)=(\d+)\s*\z/ }
+        close $of;
+    }
+    if ( !%seen && open my $ef, '<', $err_file ) {
+        local $/;
+        diag 'eperm probe: ' . ( <$ef> // '' );
+        close $ef;
+    }
+    is( $seen{eperm}, 1,
+        'premise: kill(0) on the staged pid is refused with EPERM, its /proc start time readable' );
+    is( $seen{mismatch}, 0,
+        'issue 547: EPERM with a different start time reads dead - a recycled pid is not the recorded owner' );
+    is( $seen{match}, 1,
+        'control: EPERM with the recorded start time reads alive - unsignallable is never a death' );
+    is( $seen{unrecorded}, 1,
+        'control: EPERM with no recorded start time keeps the alive fallback' );
+    is( $seen{unreadable}, 1,
+        'control: EPERM with no readable start time keeps the alive fallback - no comparison, no guessed death' );
+}
+
+# A registry under a temp root containing a space
+# (CodeRabbit, PR 557). Core glob splits its pattern on
+# whitespace, so every module scan built on glob - the
+# entries, the aged-record prune, the release's own record
+# removal and the dead steward logs - sees nothing there:
+# a dead run's directory is never released and its records
+# stand for ever, on exactly the boxes whose temp path
+# carries a space. The same staging runs under a plain root
+# as the control, so a path-parsing failure can never be
+# mistaken for a pruning failure, and this file's own
+# enumeration reads the directory, so the premise counts
+# what truly stands before the sweep. The sweep runs in a
+# child whose temp root is the stage, as a registration on
+# that box would meet it; the living owner is this process,
+# the dead one exited and collected before either root.
+{
+    my ( $dead, $dead_release ) = _spawn_owner('space-dead');
+    _touch($dead_release);
+    _wait_until( 15, sub { Developer::Dashboard::GoRoutine::process_exited($dead) } );
+    _collect($dead);
+
+    for my $case ( [ 'plain-root', 'a plain temp root (control)' ],
+        [ 'with space', 'a temp root containing a space' ] )
+    {
+        my ( $name, $label ) = @$case;
+        my $stage = File::Spec->catdir( $SCRATCH, $name );
+        my $root  = File::Spec->catdir( $stage, 'dd-harness-temp-registry' );
+        my $dead_dir   = File::Spec->catdir( $stage, 'dead-home' );
+        my $living_dir = File::Spec->catdir( $stage, 'living-home' );
+        make_path($root);
+        make_path($dead_dir);
+        make_path($living_dir);
+        _touch( File::Spec->catfile( $dead_dir,   'standing.txt' ) );
+        _touch( File::Spec->catfile( $living_dir, 'standing.txt' ) );
+
+        my $write_entry = sub {
+            my ( $file, $dir, $pid ) = @_;
+            open my $fh, '>', $file or die $!;
+            print {$fh} "format=percent-1\n";
+            print {$fh} 'path=' . Local::TempSteward::_encode_entry_value($dir) . "\n";
+            print {$fh} "pid=$pid\n";
+            close $fh;
+        };
+        my $dead_record   = File::Spec->catfile( $root, 'e-issue547-dead' );
+        my $living_record = File::Spec->catfile( $root, 'e-issue547-living' );
+        my $gone_record   = File::Spec->catfile( $root, 'e-issue547-gone' );
+        my $torn_record   = File::Spec->catfile( $root, 'e-issue547-torn' );
+        $write_entry->( $dead_record,   $dead_dir,   $dead );
+        $write_entry->( $living_record, $living_dir, $$ );
+        $write_entry->( $gone_record,
+            File::Spec->catdir( $stage, 'already-removed-home' ), $dead );
+        open my $th, '>', $torn_record or die $!;
+        print {$th} "format=percent-1\npath=/torn\n";
+        close $th;
+        my $old = time() - 3600;
+        utime $old, $old, $torn_record or die "utime $torn_record: $!";
+        my $err_log = File::Spec->catfile( $root, "steward-$dead.err" );
+        _touch($err_log);
+
+        is( scalar _registry_record_files($root), 4,
+            "premise: four records stand under $label, counted by directory reading" );
+
+        my $tag = $name =~ s/\W+/-/gr;
+        my $child = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, "-I$Bin/lib", '-MLocal::TempSteward', '-e',
+              'Local::TempSteward::_sweep(undef)' ],
+            {   env => { %ENV, TMPDIR => $stage, TMP => $stage, TEMP => $stage },
+                stdout => File::Spec->catfile( $SCRATCH, "sweep-$tag.out" ),
+                stderr => File::Spec->catfile( $SCRATCH, "sweep-$tag.err" ),
+            } );
+        push @children, $child;
+        ok( _wait_until( 15, sub { _child_finished($child) } ),
+            "premise: the sweep under $label finished inside a bound" );
+        _collect($child);
+
+        ok( !-d $dead_dir,
+            "issue 547: under $label the dead owner's directory is released" );
+        ok( !-e $dead_record,
+            "issue 547: under $label the release removes its own record with it" );
+        ok( !-e $gone_record,
+            "issue 547: under $label a record whose directory is gone is pruned" );
+        ok( !-e $torn_record,
+            "issue 547: under $label an aged record the reader rejects is pruned" );
+        ok( !-e $err_log,
+            "issue 547: under $label a dead steward's error log is dropped" );
+        ok( -d $living_dir && -e $living_record,
+            "control: under $label the living owner's directory and record stand" );
+    }
 }
 
 # Teardown inline and bounded: anything still standing is
@@ -691,5 +973,10 @@ leaves 65280 in the caller $? - and turns green when the
 stop carries the same local $? as every sibling kill. Blind
 registration reds on the gone and torn records until the
 prune that needs no liveness verdict runs sighted or not.
+The later round reds three more: an owner exiting with
+status 259 reads alive while the code alone is judged, a
+registry under a temp root containing a space is invisible
+to every glob scan, and EPERM on a recycled pid reads alive
+before the start time is compared.
 
 =cut
