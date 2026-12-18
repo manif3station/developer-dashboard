@@ -602,6 +602,13 @@
 #    name. Where no symlink can be staged the state-root block
 #    skips 5; on Windows, which runs a shebang without an
 #    executable bit, the terminality block skips 6.
+# 46. No metadata is cannot-tell, never stale. An aged state
+#    root with no runtime.json, a corrupt one, or one recording
+#    no runtime root was stale unconditionally, sessions
+#    included, even where the real layer could not be judged.
+#    Held whole and named in the report for the operator, a
+#    truly absent control collected in the same run. Runs on
+#    every leg, no symlink staged.
 #
 # MULTI-SESSION, throughout: one user is several browsers.
 # Three real logins each for rotation, removal and logout,
@@ -4451,6 +4458,102 @@ SEAM
           or diag("jq exit $exit, output: $out");
         chdir $REPO or die "Unable to chdir to $REPO: $!";
     }
+
+    # --- (46) No metadata is cannot-tell, never stale -------------
+    # Cell 44 held the root whose RECORDED layer cannot be judged.
+    # The compound shape stands beside it: an aged root with no
+    # runtime.json at all, a corrupt one, or one recording no
+    # runtime root is stale unconditionally, sessions included,
+    # even where the real layer is looped, dangling or a dead
+    # mount - nobody can say whose state it is, and the answer
+    # taken is deletion. THE CONTRACT: each such root is held
+    # whole, its sessions standing, never among the routine
+    # removals, and named in the report so the operator can judge
+    # the orphan - held silently for ever is no answer either. A
+    # truly stale control, its layer confirmed absent, collected
+    # in the same run is the witness. No symlink is staged, so
+    # the block runs on every leg.
+    {
+        require Developer::Dashboard::Housekeeper;
+        my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
+        local $ENV{TEMP}   = $tmp;
+        my $home = tempdir( CLEANUP => 1 );
+        my $rt   = build_runtime($home);
+        my @sess_roots = $rt->{paths}->sessions_roots;
+        my $base = dirname( dirname( $sess_roots[0] ) );
+        my %shapes = (
+            absent573meta  => undef,
+            corrupt573meta => "this is not json\n",
+            empty573meta   => $JSON->encode( { runtime_root => '' } ),
+        );
+        my %roots;
+        for my $name ( sort keys %shapes ) {
+            my $root = File::Spec->catdir( $base, $name );
+            wfile( File::Spec->catfile( $root, 'sessions', "held-$name.json" ), "{}\n" );
+            wfile( File::Spec->catfile( $root, 'runtime.json' ), $shapes{$name} )
+              if defined $shapes{$name};
+            $roots{$name} = $root;
+        }
+        my $stale = File::Spec->catdir( $base, 'stale573control46' );
+        wfile( File::Spec->catfile( $stale, 'sessions', 'gone573.json' ), "{}\n" );
+        wfile( File::Spec->catfile( $stale, 'runtime.json' ),
+            $JSON->encode( { runtime_root => File::Spec->catdir( $home, 'gone57346', '.developer-dashboard' ) } ) );
+        my $old = time() - 7200;
+        for my $dir ( values %roots, $stale ) {
+            utime $old, $old, $dir or die "Unable to age $dir: $!";
+        }
+        ok( -d $base
+              && !-e File::Spec->catfile( $roots{absent573meta}, 'runtime.json' )
+              && -f File::Spec->catfile( $roots{corrupt573meta}, 'runtime.json' )
+              && -f File::Spec->catfile( $roots{empty573meta}, 'runtime.json' )
+              && !lstat File::Spec->catdir( $home, 'gone57346' )
+              && !( grep { ( stat $_ )[9] > $old } values %roots, $stale ),
+            'premise: three aged roots nobody can attribute, absent, corrupt and rootless metadata, sessions in each, the control layer truly absent' );
+
+        my $report = eval {
+            Developer::Dashboard::Housekeeper->new( paths => $rt->{paths} )
+              ->run( min_age_seconds => 3600 );
+        };
+        my $crash = $@ || '';
+        my $encoded = ref $report eq 'HASH' ? $JSON->encode($report) : '';
+        ok( !lstat $stale,
+            'witness: the truly absent aged root really was collected in the same run' )
+          or diag("report [$encoded] crash [$crash]");
+
+        # Every string the report carries, so a path named under
+        # any honest key counts and JSON escaping decides nothing.
+        my @strings;
+        my $collect;
+        $collect = sub {
+            my ($v) = @_;
+            if    ( ref $v eq 'HASH' )  { $collect->($_) for values %{$v} }
+            elsif ( ref $v eq 'ARRAY' ) { $collect->($_) for @{$v} }
+            elsif ( defined $v )        { push @strings, $v }
+        };
+        $collect->($report) if ref $report eq 'HASH';
+        my @removed_paths = ref $report eq 'HASH'
+          ? map { ref $_ eq 'HASH' ? ( $_->{path} // '' ) : '' } @{ $report->{removed} || [] }
+          : ();
+        my %label = (
+            absent573meta  => 'no runtime.json at all',
+            corrupt573meta => 'a corrupt runtime.json',
+            empty573meta   => 'metadata recording no runtime root',
+        );
+        for my $name ( sort keys %roots ) {
+            my $root = $roots{$name};
+            ok( -d $root
+                  && -f File::Spec->catfile( $root, 'sessions', "held-$name.json" )
+                  && !( grep { $_ eq $root } @removed_paths )
+                  && ( grep { index( $_, $root ) >= 0 } @strings ),
+                "(46) an aged state root with $label{$name} is held and named in the report, never deleted unconditionally - its session stands" )
+              or diag( "root standing " . ( -d $root ? 1 : 0 )
+                  . ', session standing '
+                  . ( -f File::Spec->catfile( $root, 'sessions', "held-$name.json" ) ? 1 : 0 )
+                  . " report [$encoded] crash [$crash]" );
+        }
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
 }
 
 # =====================================================================
@@ -5305,8 +5408,10 @@ removed as stale, a truly absent aged root collected in the same
 run as the witness; and a canonical built-in is terminal on a
 healthy home too, a managed helper stripped of its executable bit
 running or dying loud, never a project shadow and never an unknown
-command, a custom command of no built-in name still running. The
-header records the
+command, a custom command of no built-in name still running; and an aged
+state root with absent, corrupt or rootless metadata is held whole
+and named in the report, never deleted unconditionally, a truly
+absent control collected beside it. The header records the
 neighbouring suites, the exact three logout pins amended in this
 branch with their measured baseline reds and the one downstream
 staging change, and the guards that must stay green. Every valid
