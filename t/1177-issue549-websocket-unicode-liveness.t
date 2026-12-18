@@ -493,6 +493,163 @@ SKIP: {
     }
 }
 
+# Discriminating close-path probe (proof 1215: a client close
+# frame on Windows took 28.7 seconds to answer late in t/1125,
+# and a later one never answered inside 25). One server with
+# liveness and idle far away, so nothing here can be reaped by
+# another road, and four arms whose outcomes separate the
+# candidates. Every arm diags its times whether it passes or
+# not, and every wait is bounded:
+# - baseline slow: the close path itself, no load needed.
+# - only the many-idle arm slow: select accumulation or
+#   chunking (62 clients crosses SELECT_SET_BOUND), producers
+#   not needed. A slow close beside a fast concurrent text
+#   answer means that socket was not reported or not read,
+#   not a blocked loop; both slow together means the loop
+#   itself was elsewhere.
+# - only the producers arm slow: a serving slice blocked in
+#   producer tick or reap. Both the close and the concurrent
+#   text slow together confirms a blocked slice; text fast
+#   beside a slow close points back at select/sysread.
+# - the mass-close arm slow or short: closes are not being
+#   read as they accumulate, the table-growth shape.
+# - everything fast: none of these stagings alone reproduces
+#   it, and the t/1125 history (producers plus many scenarios
+#   plus time) is load-bearing; next probe combines arms.
+SKIP: {
+    skip 'server not loaded', 6 if !$LOADED;
+    require IO::Select;
+    my $pport = Local::WebSocketProbe::free_port();
+    Local::WebSocketProbe::set_web_config( $config, { websocket_port => $pport } );
+    my $pserver = Developer::Dashboard::WebSocket->new(
+        paths => $paths, idle_seconds => 600, liveness_seconds => 600 );
+    my $pstarted = eval { $pserver->start; 1 };
+    skip 'probe server did not start', 6 if !$pstarted;
+
+    # Wait for named opcodes on named sockets at once, so a
+    # close and a concurrent text answer are timed against
+    # each other, never one after the other. Returns a hash
+    # of name to seconds from $t0, absent names never arrived.
+    my $await = sub {
+        my ( $t0, $bound, %want ) = @_;    # name => [sock, opcode]
+        my ( %buf, %seen );
+        my $sel = IO::Select->new( map { $_->[0] } values %want );
+        while ( keys %seen < keys %want && Time::HiRes::time() - $t0 < $bound ) {
+            for my $sock ( $sel->can_read(0.05) ) {
+                my $chunk = '';
+                my $n = sysread( $sock, $chunk, 16384 );
+                if ( !defined $n || $n == 0 ) { $sel->remove($sock); next }
+                $buf{"$sock"} .= $chunk;
+                while ( length( $buf{"$sock"} ) >= 2 ) {
+                    my ( $b1, $b2 ) = unpack( 'CC', substr( $buf{"$sock"}, 0, 2 ) );
+                    my $len = $b2 & 0x7F;
+                    my $head = 2;
+                    if ( $len == 126 ) {
+                        last if length( $buf{"$sock"} ) < 4;
+                        $len = unpack( 'n', substr( $buf{"$sock"}, 2, 2 ) ); $head = 4;
+                    }
+                    elsif ( $len == 127 ) {
+                        last if length( $buf{"$sock"} ) < 10;
+                        $len = unpack( 'N', substr( $buf{"$sock"}, 6, 4 ) ); $head = 10;
+                    }
+                    last if length( $buf{"$sock"} ) < $head + $len;
+                    substr( $buf{"$sock"}, 0, $head + $len ) = '';
+                    for my $name ( keys %want ) {
+                        $seen{$name} = Time::HiRes::time() - $t0
+                          if $want{$name}[0] == $sock
+                          && ( $b1 & 0x0F ) == $want{$name}[1]
+                          && !exists $seen{$name};
+                    }
+                }
+            }
+        }
+        return %seen;
+    };
+    my $fmt = sub { defined $_[0] ? sprintf( '%.2fs', $_[0] ) : 'never' };
+
+    # Arm 1, baseline.
+    {
+        my ($c) = Local::WebSocketProbe::ws_handshake($pport);
+        my $t0 = Time::HiRes::time();
+        Local::WebSocketProbe::ws_send_close($c);
+        my %s = $await->( $t0, 10, close => [ $c, 8 ] );
+        diag 'probe549 baseline: close ' . $fmt->( $s{close} );
+        ok( defined $s{close} && $s{close} < 8, 'probe: a lone close is answered promptly' );
+        close $c;
+    }
+
+    # Arm 2, many idle clients past the select bound.
+    {
+        my @socks;
+        my $t0 = Time::HiRes::time();
+        for ( 1 .. 62 ) {
+            my ( $c, $status ) = Local::WebSocketProbe::ws_handshake($pport);
+            push @socks, $c if $c && defined $status && $status =~ /101/;
+        }
+        diag sprintf 'probe549 idle: %d clients in %.2fs', scalar(@socks), Time::HiRes::time() - $t0;
+        my $t1 = Time::HiRes::time();
+        Local::WebSocketProbe::ws_send_close( $socks[-1] );
+        Local::WebSocketProbe::ws_send_text( $socks[0], 'ws:collector:no-such-probe549' );
+        my %s = $await->( $t1, 10, close => [ $socks[-1], 8 ], text => [ $socks[0], 1 ] );
+        diag 'probe549 idle: last close ' . $fmt->( $s{close} )
+          . ', concurrent text ' . $fmt->( $s{text} );
+        ok( @socks >= 60 && defined $s{close} && $s{close} < 8,
+            'probe: a late close among many idle clients is answered promptly' );
+
+        # Arm 3, mass close: every remaining client closes at
+        # once; count the replies inside the bound.
+        my @rest = @socks[ 0 .. $#socks - 1 ];
+        my %want = map { ( "c$_" => [ $rest[$_], 8 ] ) } 0 .. $#rest;
+        my $t2 = Time::HiRes::time();
+        Local::WebSocketProbe::ws_send_close($_) for @rest;
+        my %m = $await->( $t2, 10, %want );
+        my @times = sort { $a <=> $b } values %m;
+        diag sprintf 'probe549 mass: %d of %d close replies, first %s last %s',
+          scalar(@times), scalar(@rest), $fmt->( $times[0] ), $fmt->( $times[-1] );
+        ok( @times == @rest && $times[-1] < 8,
+            'probe: mass closes are all read and answered promptly' );
+        close $_ for @socks;
+    }
+
+    # Arm 4, standing command producers.
+    {
+        my @socks;
+        for my $i ( 1 .. 10 ) {
+            my ($c) = Local::WebSocketProbe::ws_handshake( $pport, cookie => $COOKIE );
+            next if !$c;
+            Local::WebSocketProbe::ws_send_text( $c, "ws:cmd\@wsfixture549.echo?probe$i" );
+            push @socks, $c;
+        }
+        my $stood = 0;
+        my $t0 = Time::HiRes::time();
+        while ( Time::HiRes::time() - $t0 < 20 ) {
+            $stood = $pserver->producer_count;
+            last if $stood >= 10;
+            Time::HiRes::sleep(0.2);
+        }
+        diag sprintf 'probe549 producers: %d standing after %.2fs', $stood, Time::HiRes::time() - $t0;
+        # Drain queued output so only the answers below are timed.
+        my $sel = IO::Select->new(@socks);
+        my $drain_end = Time::HiRes::time() + 1;
+        while ( Time::HiRes::time() < $drain_end ) {
+            for my $sock ( $sel->can_read(0.05) ) { my $x = ''; sysread( $sock, $x, 16384 ) }
+        }
+        my $t1 = Time::HiRes::time();
+        Local::WebSocketProbe::ws_send_close( $socks[-1] );
+        Local::WebSocketProbe::ws_send_text( $socks[0], 'ws:collector:no-such-probe549b' );
+        my %s = $await->( $t1, 10, close => [ $socks[-1], 8 ], text => [ $socks[0], 1 ] );
+        diag 'probe549 producers: close ' . $fmt->( $s{close} )
+          . ', concurrent text ' . $fmt->( $s{text} );
+        ok( $stood >= 10, 'premise: the command producers actually stood' );
+        ok( defined $s{close} && $s{close} < 8,
+            'probe: a close beside standing producers is answered promptly' );
+        ok( defined $s{text} && $s{text} < 8,
+            'probe: a text frame beside standing producers is answered promptly' );
+        close $_ for @socks;
+    }
+    $pserver->stop;
+}
+
 done_testing();
 
 __END__
