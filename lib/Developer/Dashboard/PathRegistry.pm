@@ -394,7 +394,7 @@ sub dashboards_root {
 sub dashboards_roots {
     my ($self) = @_;
     if ( my $dir = $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} ) {
-        return ( $self->_ensure_dir( $self->_expand_home($dir) ) );
+        return ( $self->_ensure_dir( File::Spec->rel2abs( $self->_expand_home($dir) ) ) );
     }
     return map { File::Spec->catdir( $_, 'dashboards' ) } $self->runtime_roots;
 }
@@ -406,7 +406,7 @@ sub dashboards_roots {
 sub dashboards_layers {
     my ($self) = @_;
     if ( my $dir = $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} ) {
-        return ( $self->_ensure_dir( $self->_expand_home($dir) ) );
+        return ( $self->_ensure_dir( File::Spec->rel2abs( $self->_expand_home($dir) ) ) );
     }
     return map { File::Spec->catdir( $_, 'dashboards' ) } $self->runtime_layers;
 }
@@ -1297,7 +1297,7 @@ sub config_layers {
     my ($self) = @_;
     my @layers;
     if ( my $dir = $ENV{DEVELOPER_DASHBOARD_CONFIGS} ) {
-        @layers = ( $self->_ensure_dir( $self->_expand_home($dir) ) );
+        @layers = ( $self->_ensure_dir( File::Spec->rel2abs( $self->_expand_home($dir) ) ) );
     }
     else {
         @layers = map { File::Spec->catdir( $_, 'config' ) } $self->runtime_layers;

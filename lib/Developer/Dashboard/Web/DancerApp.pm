@@ -114,6 +114,11 @@ sub _authorize_skill_dashboard_routes {
     die 'Backend app does not implement authorize_request for skill routes'
       if !$web_app->can('authorize_request');
     my $refusal = $web_app->authorize_request( %{ _request_args() } );
+    # Issue 546: a skill route is arbitrary Perl on any
+    # method, so read-only refuses every skill-registered
+    # route, live.
+    $refusal = $web_app->read_only_refusal
+      if !defined $refusal && $web_app->can('read_only_refusal');
     return if !defined $refusal;
 
     my ( $status_code, $content_type, $body, $headers ) = @{$refusal};

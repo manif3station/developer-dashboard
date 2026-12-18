@@ -1392,7 +1392,7 @@ elsif ( $cmd eq 'serve' ) {
         'indicators!'   => \$indicators_enabled,
         'foreground!'   => \$foreground,
     );
-    $runtime->refuse_mismatched_config_listener;
+    $runtime->refuse_mismatched_config_listener( undef, $editor_explicit );
     $config->save_global_web_settings(
         host          => $host,
         port          => $port,

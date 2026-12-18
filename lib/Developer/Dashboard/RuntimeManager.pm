@@ -83,8 +83,12 @@ sub new {
 # Input: optional running web state already discovered.
 # Output: true value when no mismatched listener stands.
 sub refuse_mismatched_config_listener {
-    my ( $self, $running ) = @_;
+    my ( $self, $running, $explicit ) = @_;
     $running = $self->running_web if !defined $running;
+    if ( $explicit && $running && !defined $running->{config_root} ) {
+        die "Dashboard web service is already running but its config directory "
+          . "is unconfirmed; stop it before serving with an explicit editor choice\n";
+    }
     if ( $running && defined $running->{config_root}
         && !_same_config_root( $running->{config_root}, $self->{paths}->config_root ) )
     {
@@ -679,7 +683,7 @@ sub _start_web_background {
                 }
             }
         }
-        if (@listener_pids && $self->_port_accepting_connections($port)) {
+        if (@listener_pids && $self->_port_accepting_connections( $port, $host )) {
             # The recorded pid is the one stop_web signals first, so it
             # must be the serve's master: every worker also holds the
             # listen socket, and an enumeration may list a worker first.
@@ -787,7 +791,7 @@ sub _start_web_windows_background {
                 ssl          => $ssl + 0,
                 config_root  => $self->{paths}->config_root,
             };
-            last if $self->_port_accepting_connections($port);
+            last if $self->_port_accepting_connections( $port, $host );
         }
         sleep $self->_runtime_poll_interval;
     }
@@ -7027,7 +7031,7 @@ sub _web_runtime_ready {
                 }
             }
             my $listening = @listener_pids ? 1 : 0;
-            $listening = 1 if !$listening && $self->_port_accepting_connections($port);
+            $listening = 1 if !$listening && $self->_port_accepting_connections( $port, $host || ( $running && $running->{host} ) );
             if ($listening) {
                 $ready_polls++;
                 return 1 if $ready_polls >= $self->_runtime_confirmation_polls;
@@ -7079,7 +7083,7 @@ sub _web_runtime_ready {
                     $running->{pid} = $listener_pid;
                 }
             }
-            $listening = 1 if !$listening && $matches_runtime && $self->_port_accepting_connections($listener_port);
+            $listening = 1 if !$listening && $matches_runtime && $self->_port_accepting_connections( $listener_port, $host || ( $running && $running->{host} ) );
         }
         if ($listening) {
             $ready_polls++;
@@ -7238,10 +7242,11 @@ sub _runtime_poll_interval {
 # Input: TCP port integer.
 # Output: boolean true when a local TCP connection succeeds.
 sub _port_accepting_connections {
-    my ( $self, $port ) = @_;
+    my ( $self, $port, $host ) = @_;
     return 0 if !defined $port || $port !~ /^\d+$/ || $port < 1;
+    $host = '127.0.0.1' if !defined $host || $host eq '' || $host eq '0.0.0.0' || $host =~ /:/;
     my $socket = IO::Socket::INET->new(
-        PeerAddr => '127.0.0.1',
+        PeerAddr => $host,
         PeerPort => $port,
         Proto    => 'tcp',
         Timeout  => 1,

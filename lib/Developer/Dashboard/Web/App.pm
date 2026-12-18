@@ -269,6 +269,17 @@ sub _editor_disabled {
     return $settings->{no_editor} ? 1 : 0;
 }
 
+# read_only_refusal()
+# Issue 546: the standing read-only refusal when no-editor
+# is in force, read live, for route families outside this
+# app (skill Dashboard.pm routes).
+# Input: none.
+# Output: response array reference or undef.
+sub read_only_refusal {
+    my ($self) = @_;
+    return $self->_editor_disabled ? _no_editor_response() : undef;
+}
+
 # _indicators_disabled()
 # Reports whether the web service is running with the top-right browser chrome hidden.
 # Input: none.
@@ -1219,7 +1230,7 @@ sub root_response {
         return $self->_page_response( $page, $mode );
     }
 
-    if ( my $token = $params->{token} ) {
+    if ( my $token = $params->{token} || $body_params->{token} ) {
         # Issue 546: a transient page token is user-supplied
         # code, not a configured page, so read-only refuses
         # it in every mode before anything loads or runs.
@@ -1227,7 +1238,7 @@ sub root_response {
         return _transient_url_forbidden_response() if !_transient_url_tokens_allowed();
         my $page = $self->{pages}->load_transient_page($token);
         $page->{meta}{raw_instruction} = $page->canonical_instruction;
-        my $mode = $params->{mode} || 'edit';
+        my $mode = $params->{mode} || $body_params->{mode} || 'edit';
         $page = $self->_page_with_runtime_state(
             $page,
             query_params => $params,

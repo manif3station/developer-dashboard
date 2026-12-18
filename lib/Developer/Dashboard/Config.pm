@@ -123,7 +123,7 @@ my %_global_save_locks;
 
 sub _global_save_lock {
     my ( $self, $target ) = @_;
-    my $file = ( $target || $self->_global_config_file ) . '.lock';
+    my $file = File::Spec->canonpath( File::Spec->rel2abs( $target || $self->_global_config_file ) ) . '.lock';
     return $_global_save_locks{$file} if $_global_save_locks{$file};
     open my $fh, '>>', $file or die "Unable to open config save lock $file: $!\n";
     flock( $fh, LOCK_EX ) or die "Unable to lock config save lock $file: $!\n";
@@ -278,17 +278,48 @@ sub _operator_config_file {
         $self->{paths}->home_runtime_path, 'config', 'config.json' );
 }
 
+sub _operator_root_key {
+    my ($self) = @_;
+    my $root = $self->{repo_root}
+      || eval { $self->{paths}->current_project_root };
+    return '' if !$root;
+    return File::Spec->canonpath( File::Spec->rel2abs($root) );
+}
+
+sub _operator_config_files {
+    my ($self) = @_;
+    my $primary = $self->_operator_config_file;
+    return ($primary)
+      if $ENV{DEVELOPER_DASHBOARD_CONFIGS} || $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    # The alias and canonical home names are one operator:
+    # a choice saved under .d2 must survive
+    # .developer-dashboard appearing, and the reverse.
+    my @files;
+    for my $name ( '.developer-dashboard', '.d2' ) {
+        push @files, File::Spec->catfile(
+            $self->{paths}->home, $name, 'config', 'config.json' );
+    }
+    return ( $primary, grep { $_ ne $primary } @files );
+}
+
 sub _operator_editor_choice {
     my ($self) = @_;
-    my $file = $self->_operator_config_file;
-    return {} if !-f $file;
-    open my $fh, '<:raw', $file or return {};
-    local $/;
-    my $config = eval { json_decode(<$fh>) };
-    close $fh;
-    my $web = ref($config) eq 'HASH' && ref( $config->{web} ) eq 'HASH'
-      ? $config->{web} : {};
-    return $web->{no_editor_explicit} ? $web : {};
+    my $key = $self->_operator_root_key;
+    for my $file ( $self->_operator_config_files ) {
+        next if !-f $file;
+        open my $fh, '<:raw', $file or next;
+        local $/;
+        my $config = eval { json_decode(<$fh>) };
+        close $fh;
+        my $web = ref($config) eq 'HASH' && ref( $config->{web} ) eq 'HASH'
+          ? $config->{web} : {};
+        my $by_root = ref( $web->{no_editor_explicit} ) eq 'HASH'
+          ? $web->{no_editor_explicit} : {};
+        my $choice = $by_root->{$key} || ( $key ne '' ? $by_root->{''} : undef );
+        return { no_editor => $choice->{no_editor} ? 1 : 0, no_editor_explicit => 1 }
+          if ref($choice) eq 'HASH' && exists $choice->{no_editor};
+    }
+    return {};
 }
 
 # _merge_hashes($left, $right)
@@ -1246,8 +1277,11 @@ sub save_global_web_settings {
                   if exists $op->{web} && ref( $op->{web} ) ne 'HASH';
             }
             $op->{web} = {} if ref( $op->{web} ) ne 'HASH';
-            $op->{web}{no_editor}          = $args{no_editor} ? 1 : 0;
-            $op->{web}{no_editor_explicit} = 1;
+            $op->{web}{no_editor_explicit} = {}
+              if ref( $op->{web}{no_editor_explicit} ) ne 'HASH';
+            $op->{web}{no_editor_explicit}{ $self->_operator_root_key } =
+              { no_editor => $args{no_editor} ? 1 : 0 };
+            $op->{web}{no_editor} = $args{no_editor} ? 1 : 0;
             $self->_write_json_atomic( $file, json_encode($op) );
             1;
         };
