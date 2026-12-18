@@ -347,6 +347,12 @@ sub _holders_darwin {
         next if !defined $pid || !defined $fd || $fd !~ /\A\d/;
         next if $line !~ /\An(.+)\z/;
         my $name = $1;
+
+        # lsof -F escapes names: newline, carriage return and
+        # tab as backslash letters, a literal backslash doubled.
+        # One left-to-right pass unescapes, so a literal
+        # backslash-n never conflates with a newline.
+        $name =~ s/\\(\\|n|r|t)/$1 eq 'n' ? "\n" : $1 eq 'r' ? "\r" : $1 eq 't' ? "\t" : '\\'/ge;
         $holders{$pid} = undef
           if $name eq $real || $name =~ /^\Q$real\E\//;
     }
