@@ -3018,6 +3018,7 @@ let ddAutosavePlayUrl = null;
 let ddGeneration = 0;
 let ddWaitingAction = null;
 let ddSubmittedInstruction = null;
+let ddDoubtedInstruction = null;
 let ddPostedKeepalive = true;
 let ddPostedBytes = 0;
 let ddKeepaliveHeldBytes = 0;
@@ -3187,7 +3188,14 @@ function ddFetchAutosave() {
       // just confirmed this text, so the submitted text is no
       // longer the pending state. Standing, it made the acked
       // text unsaved for ever, dropped a revert to the submitted
-      // text exact, and warned over a large acked edit.
+      // text exact, and warned over a large acked edit. But an
+      // ack never confirms that submit: it may still land after
+      // this answer and put the disk back, so its text stands
+      // doubted until a cache restore judges it - a restored
+      // page must never believe the ack answered a carrier
+      // nobody answered.
+      if (ddSubmittedInstruction !== null)
+        ddDoubtedInstruction = ddSubmittedInstruction;
       ddSubmittedInstruction = null;
       ddClosingCarrier = false;
       return true;
@@ -3243,7 +3251,18 @@ function ddSubmitEditor(mode, action, explicit) {
     // stands deferred, so blurring away from Play itself saves
     // it whole while the page stands, a large one included.
     if (ddSubmittedInstruction !== null && mode === 'render') {
-      if (ddUnsavedInstruction() !== null) ddAutosaveDeferred = true;
+      if (ddUnsavedInstruction() !== null) {
+        // A small edit still has its closing carrier, so the
+        // double-submit guard keeps it deferred. A large one
+        // has none, and no blur may ever come - no focus on the
+        // button, or a flight held in front of it - so it saves
+        // while the page stands, queued behind that flight and
+        // drained by its ack where one stands.
+        ddMode.value = 'edit';
+        if (ddKeepaliveHeldBytes
+            + ddEncodedForm().toString().length > 65536) ddFetchAutosave();
+        else ddAutosaveDeferred = true;
+      }
     } else if (ddUnsavedInstruction() !== null) ddFetchAutosave();
     return;
   }
@@ -3442,6 +3461,12 @@ window.addEventListener('pageshow', function(event) {
   // with nothing submitted confirms nothing and doubts nothing,
   // so the ack it stood on survives the freeze.
   if (ddSubmittedInstruction !== null) unconfirmed.push(ddSubmittedInstruction);
+  // A submit an ack outranked is still unconfirmed: landing
+  // after that ack it put the disk back at its own text while
+  // this page believed the acked one. The doubt is consumed
+  // here, the navigation it rode being over.
+  if (ddDoubtedInstruction !== null) unconfirmed.push(ddDoubtedInstruction);
+  ddDoubtedInstruction = null;
   if (ddClosingCarrier) unconfirmed.push(ddClosingInstruction);
   if (unconfirmed.some(function(text) { return text !== known; })) ddForgetServerState();
   ddClosingCarrier = false;

@@ -6,6 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Capture::Tiny qw(capture);
+use Encode qw(decode FB_CROAK LEAVE_SRC);
 use Developer::Dashboard::DataHelper qw(j je);
 use File::Spec;
 use File::Temp qw(tempfile);
@@ -26,6 +27,21 @@ use Template;
 use Template::Config;
 use Template::Document;
 use Developer::Dashboard::Zipper qw(Ajax acmdx zip unzip);
+
+# _captured_text($bytes)
+# Decodes one captured CODE stream back to the text the page is.
+# CODE source arrives as characters, so its handles below are
+# UTF-8 text handles and the capture is UTF-8 bytes; joined to a
+# character page undecoded it stood mojibake. Bytes that are no
+# UTF-8 at all - a subprocess printing its own spelling - stand
+# exactly as captured, never replaced or dropped.
+# Input: captured byte string. Output: text, or the bytes whole.
+sub _captured_text {
+    my ($bytes) = @_;
+    return $bytes if !defined $bytes || utf8::is_utf8($bytes);
+    my $text = eval { decode( 'UTF-8', $bytes, FB_CROAK | LEAVE_SRC ) };
+    return defined $text ? $text : $bytes;
+}
 
 my $SANDPIT_SEQ = 0;
 
@@ -589,6 +605,13 @@ sub _run_single_block {
         source       => $args{source} || '',
     };
     my ( $stdout, $stderr, $exit_code ) = capture {
+        # The code is text, so its handles are text handles:
+        # printing Chinese or cafe to a byte handle warned Wide
+        # character into the page as a runtime error and spelled
+        # cafe a lone Latin-1 byte beside UTF-8 Chinese. Capture
+        # restores the caller's own handles after.
+        binmode STDOUT, ':encoding(UTF-8)';
+        binmode STDERR, ':encoding(UTF-8)';
         local %ENV = ( %ENV, %{$skill_env} );
         local @INC = ( $self->_code_inc_roots( $args{page} ), @INC );
         @returns = $package->__run_code($wrapped_code);
@@ -604,8 +627,8 @@ sub _run_single_block {
     $self->_destroy_sandpit($sandpit) if $destroy_sandpit;
 
     return {
-        stdout  => $stdout,
-        stderr  => $stderr,
+        stdout  => _captured_text($stdout),
+        stderr  => _captured_text($stderr),
         returns => \@returns,
         merge   => $state,
     };
