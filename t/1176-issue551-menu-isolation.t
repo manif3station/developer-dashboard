@@ -175,7 +175,11 @@ my $json = <STDIN>;
 $SIG{TERM} = 'IGNORE' if $mode eq 'term-ignore';
 open my $fh, '>>', $entries or die "entries: $!";
 require Time::HiRes;
-print {$fh} "$$ ", Time::HiRes::time(), " ", getppid(), "\n";
+# getppid is unimplemented on Strawberry Perl and dies:
+# the parentage cells are POSIX, so Windows records 0
+# rather than dying before its own entry (proof 1141).
+my $parent = $^O eq 'MSWin32' ? 0 : getppid();
+print {$fh} "$$ ", Time::HiRes::time(), " ", $parent, "\n";
 close $fh;
 if ( $mode eq 'die-once' ) {
     # $/ stands undefined from the stdin slurp above: read
@@ -1938,8 +1942,16 @@ SKIP: {
 # Windows, unsupported-with-isolation, named above: the
 # direct start must at least name a worker that ends during
 # startup, so no silent loss is never literally false there.
+# Proof 1141 showed why this bites: Windows is the none
+# token mode, its completion judges process_running alone,
+# and that contract reports a spawned child held open by
+# the spawn registry as running even after it exited - so
+# a worker dead inside the publish grace completed a
+# record, start returned its pid, and the loss was silent.
+# Completion state (process_exited), not existence, is the
+# evidence the direct path must judge.
 SKIP: {
-    skip 'direct-path early death is the Windows shape', 2
+    skip 'direct-path early death is the Windows shape', 3
       if $^O ne 'MSWin32';
     my $dir = tempdir( CLEANUP => 1 );
     my $lock = File::Spec->catfile( $dir, 'menu.lock' );
@@ -1949,6 +1961,9 @@ SKIP: {
     my ( undef, $stderr ) = capture {
         $result = eval { _runner($command)->run_with( sub { 'served' } ) };
     };
+    ok( _entries($entries) == 1,
+        'windows direct premise: the fake worker entered '
+          . 'and recorded itself, then ended during startup' );
     is( $result, 'served',
         'windows direct: the dashboard serves without the menu' );
     like( $stderr, qr/ended|died|exited|early|startup/i,
