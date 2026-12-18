@@ -289,7 +289,7 @@ sub _operator_config_file {
     # Issue 546: provenance is the operator's alone - the
     # environment or overlay config root when set, else the
     # home layer. Never a project layer a cloned repo ships.
-    if ( ( defined $ENV{DEVELOPER_DASHBOARD_CONFIGS} && $ENV{DEVELOPER_DASHBOARD_CONFIGS} ne '' ) || ( defined $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} && $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} ne '' ) ) {
+    if ( $ENV{DEVELOPER_DASHBOARD_CONFIGS} || ( defined $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} && $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} ne '' ) ) {
         return File::Spec->catfile( $self->{paths}->config_root, 'config.json' );
     }
     return File::Spec->catfile(
@@ -318,7 +318,7 @@ sub _operator_config_files {
     my ($self) = @_;
     my $primary = $self->_operator_config_file;
     return ($primary)
-      if ( defined $ENV{DEVELOPER_DASHBOARD_CONFIGS} && $ENV{DEVELOPER_DASHBOARD_CONFIGS} ne '' ) || ( defined $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} && $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} ne '' );
+      if $ENV{DEVELOPER_DASHBOARD_CONFIGS} || ( defined $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} && $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} ne '' );
     # The alias and canonical home names are one operator:
     # a choice saved under .d2 must survive
     # .developer-dashboard appearing, and the reverse.
