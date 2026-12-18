@@ -1,0 +1,462 @@
+use strict;
+use warnings;
+use Test::More;
+use Config ();
+use File::Temp qw(tempdir);
+use File::Spec;
+use Time::HiRes qw(time sleep);
+
+use Developer::Dashboard::GoRoutine qw(go wait_all channel context);
+
+# Issue 635: a triggered go() inside a plain-go worker keeps its
+# Perl record in the cloned interpreter but registers its C trigger
+# process-globally, under an ID main can mint again. Main then
+# dispatches its own different routine at the worker's deadline,
+# the worker callback never runs, and nothing says so. The same
+# clone makes a worker handle kill() cancel main's real C trigger
+# (the record it finishes is the clone; the cancel is global), and
+# a worker timeout() a silent no-op on a cloned record.
+#
+# Ruled contract (Ryan, 18 Dec 2026): in a worker, every triggered
+# form of go() dies catchably naming the restriction, before IO
+# validation and before any ID, record or C registration;
+# context(after) is refused in a worker the same way; worker
+# kill() and timeout() die catchably too. Error wording is pinned
+# loose (it must name the worker and the restricted thing, not an
+# exact sentence). Main and plain forms are unchanged.
+#
+# Timing is scaled down from the ticket's after=8 in a 2-3s window
+# where discrimination is proven: the collision cell puts the
+# worker deadline at 0.4s and main's at 4s inside a 1.2s pump, so
+# on master main fires early in the window (recorded red-before),
+# and a correct guard leaves a 2.8s margin to main's own deadline
+# on a loaded leg. Windows IO is refusal only: the guard fires
+# before validation or registration, so no real socket is staged.
+#
+# Every scenario is its own bounded helper process (this file
+# re-invoked with a mode), so a trigger leaked on master, or a
+# hang, cannot poison another scenario or this file. Workers are
+# proven running by channel rendezvous before each attempt, never
+# by a sleep. Worker status, age and error reads are stale-clone
+# reads and are out of scope here, named so nobody reads this file
+# as judging them.
+
+my $HELPER_DEADLINE = 30;
+
+if ( @ARGV && $ARGV[0] eq 'helper' ) {
+    my ( $mode, $log ) = @ARGV[ 1, 2 ];
+    my $ok = eval { _run_helper( $mode, $log ); 1 };
+    if ( !$ok ) {
+        my $err = $@ || 'unknown';
+        $err =~ s/\s+/ /g;
+        _log_line( $log, "DIED $mode $err" );
+        exit 1;
+    }
+    exit 0;
+}
+
+sub _log_line {
+    my ( $log, $line ) = @_;
+    if ( open my $fh, '>>', $log ) {
+        print {$fh} "$line\n";
+        close $fh;
+    }
+    return;
+}
+
+# One worker attempt: the worker proves it is running, runs $try,
+# and reports whether it died, whether a handle came back, and the
+# flattened error. Returns that report line.
+sub _worker_attempt {
+    my ( $name, $try ) = @_;
+    go sub {
+        channel( send => 'r635', "ran $name" );
+        my $handle = eval { $try->() };
+        my $err = $@ // '';
+        $err =~ s/\s+/ /g;
+        channel(
+            send => 'r635',
+            "RESULT $name died="
+              . ( $err ? 1 : 0 )
+              . " handle="
+              . ( defined $handle ? 1 : 0 )
+              . " error=$err"
+        );
+    };
+    my $ran    = channel( receive => 'r635' );
+    my $result = channel( receive => 'r635' );
+    return ( $ran, $result );
+}
+
+sub _pump_until {
+    my ( $seconds, $done ) = @_;
+    my $end = time() + $seconds;
+    while ( time() < $end ) {
+        Developer::Dashboard::GoRoutine::pump(0.1);
+        last if $done && $done->();
+    }
+    return;
+}
+
+sub _run_helper {
+    my ( $mode, $log ) = @_;
+    channel( slot => 'r635', 100 );
+
+    if ( $mode eq 'refusals' ) {
+        my @forms = (
+            [ after    => { after    => 5 } ],
+            [ every    => { every    => 5 } ],
+            [ readable => { readable => 0 } ],
+            [ writable => { writable => 1 } ],
+            [ pid      => { pid      => $$ } ],
+            [ repeat   => { repeat   => 1 } ],
+            [ combined => { after => 5, every => 5, repeat => 1 } ],
+
+            # The guard stands before IO validation: a bogus fd in
+            # a worker must still die naming the worker restriction,
+            # not the filehandle error.
+            [ badfd => { readable => 'nonsense' } ],
+        );
+        for my $form (@forms) {
+            my ( $name, $opts ) = @$form;
+            my ( $ran, $result ) = _worker_attempt(
+                $name,
+                sub { go sub { 1 }, $opts }
+            );
+            _log_line( $log, $ran );
+            _log_line( $log, $result );
+        }
+        return;
+    }
+
+    if ( $mode eq 'collision' ) {
+        my ( $ran, $result ) = _worker_attempt(
+            'collision',
+            sub { go sub { 1 }, { after => 0.4 } }
+        );
+        _log_line( $log, $ran );
+        _log_line( $log, $result );
+        my $fired = 0;
+        my $long  = go sub { $fired++ }, { after => 4 };
+        my $progress = Developer::Dashboard::GoRoutine::pump(1.2);
+        _log_line( $log, "COLLISION progress=$progress fired=$fired" );
+        $long->kill;
+
+        # Standing control: the pump itself still works, so the
+        # silence above is the guard, not a dead engine.
+        my $control = 0;
+        go sub { $control++ }, { after => 0.1 };
+        _pump_until( 3, sub { $control } );
+        _log_line( $log, "CONTROL fired=$control" );
+        return;
+    }
+
+    if ( $mode eq 'every' ) {
+        my ( $ran, $result ) = _worker_attempt(
+            'every',
+            sub { go sub { 1 }, { every => 0.1 } }
+        );
+        _log_line( $log, $ran );
+        _log_line( $log, $result );
+        my $n = 0;
+        my $h = go sub { $n++ }, { every => 0.6 };
+        _pump_until(1.3);
+        $h->kill;
+        _log_line( $log, "EVERY n=$n" );
+        return;
+    }
+
+    if ( $mode eq 'phantom' ) {
+        my ( $ran, $result ) = _worker_attempt(
+            'phantom',
+            sub { go sub { 1 }, { after => 0.3 } }
+        );
+        _log_line( $log, $ran );
+        _log_line( $log, $result );
+        my $progress = Developer::Dashboard::GoRoutine::pump(0.9);
+        _log_line( $log, "PHANTOM progress=$progress" );
+        return;
+    }
+
+    if ( $mode eq 'kill' || $mode eq 'timeout' ) {
+        my $fired = 0;
+        my $h     = go sub { $fired++ }, { after => 0.6 };
+        my ( $ran, $result ) = _worker_attempt(
+            $mode,
+            $mode eq 'kill'
+            ? sub { $h->kill; return undef }
+            : sub { $h->timeout(0.05); return undef }
+        );
+        _log_line( $log, $ran );
+        _log_line( $log, $result );
+
+        # The standing control, not just the die: main's routine
+        # must still fire on its own deadline. On master the worker
+        # kill cancels its C trigger and it stands pending for ever.
+        _pump_until( 3, sub { $fired } );
+        _log_line( $log, "STANDING fired=$fired status=" . $h->status );
+        $h->kill;
+        return;
+    }
+
+    if ( $mode eq 'ctxworker' ) {
+        context( with_cancel => 'c635w' );
+        my ( $ran, $result ) = _worker_attempt(
+            'ctxworker',
+            sub {
+                context( after => 'c635w',
+                    sub { _log_line( $log, 'WORKER-AFTER-FIRED' ) } );
+            }
+        );
+        _log_line( $log, $ran );
+        _log_line( $log, $result );
+        context( cancel => 'c635w' );
+        sleep 0.4;
+        _log_line( $log, 'CTXWORKER done=1' );
+        return;
+    }
+
+    if ( $mode eq 'baselines' ) {
+
+        # Plain go() inside a worker still runs.
+        go sub {
+            channel( send => 'r635', 'ran plain' );
+            go sub { channel( send => 'r635', 'plain-inner' ) };
+        };
+        _log_line( $log, channel( receive => 'r635' ) );
+        _log_line( $log, channel( receive => 'r635' ) );
+
+        # Triggered go() on main, and inside a main callback.
+        my @order;
+        go sub {
+            push @order, 'outer';
+            go sub { push @order, 'inner' }, { after => 0.1 };
+        }, { after => 0 };
+        _pump_until( 3, sub { @order >= 2 } );
+        _log_line( $log, 'CALLBACK order=' . join( ',', @order ) );
+
+        # context(after) on main starts and fires on cancel.
+        context( with_cancel => 'c635m' );
+        my $stop = context( after => 'c635m',
+            sub { channel( send => 'r635', 'main-after-fired' ) } );
+        _log_line( $log, 'CTXMAIN stop=' . ( ref $stop eq 'CODE' ? 1 : 0 ) );
+        context( cancel => 'c635m' );
+        _log_line( $log, channel( receive => 'r635' ) );
+
+        # Main handle controls are not caught by the worker guard.
+        my $killed_fired = 0;
+        my $killed = go sub { $killed_fired++ }, { after => 0.2 };
+        $killed->kill;
+        my $timed = go sub { 1 }, { after => 30 };
+        $timed->timeout(0.1);
+        _pump_until( 3, sub { $timed->status eq 'timed_out' } );
+        _log_line( $log,
+                "MAINCONTROLS killed_fired=$killed_fired killed="
+              . $killed->status
+              . ' timed='
+              . $timed->status );
+        $timed->kill;
+        return;
+    }
+
+    if ( $mode eq 'mainonly' ) {
+
+        # Threadless: no worker can exist, so what stands to judge
+        # is that triggered main work is unaffected and plain go()
+        # still dies loudly instead of pretending.
+        my $fired = 0;
+        go sub { $fired++ }, { after => 0.1 };
+        _pump_until( 3, sub { $fired } );
+        my $ok  = eval { go sub { 1 }; 1 };
+        my $err = $@ // '';
+        $err =~ s/\s+/ /g;
+        _log_line( $log,
+            "MAINONLY fired=$fired plain_died=" . ( $ok ? 0 : 1 ) . " error=$err" );
+        return;
+    }
+
+    die "unknown helper mode $mode\n";
+}
+
+sub _run_mode {
+    my ($mode) = @_;
+    my $dir    = tempdir( CLEANUP => 1 );
+    my $log    = File::Spec->catfile( $dir, 'helper.log' );
+    my $script = File::Spec->rel2abs($0);
+    my @inc    = map { File::Spec->rel2abs($_) } @INC;
+    my $started = time();
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, ( map { "-I$_" } @inc ), $script, 'helper', $mode, $log ], {} );
+    my $exited = 0;
+    while ( time() < $started + $HELPER_DEADLINE ) {
+        if ( Developer::Dashboard::GoRoutine::process_exited($pid) ) {
+            $exited = 1;
+            last;
+        }
+        sleep 0.1;
+    }
+    Developer::Dashboard::GoRoutine::terminate_process($pid) if !$exited;
+    Developer::Dashboard::GoRoutine::wait_process($pid);
+    my $content = '';
+    if ( open my $fh, '<', $log ) {
+        local $/;
+        $content = <$fh> // '';
+        close $fh;
+    }
+    diag("$mode helper log: $content") if !$exited || $content =~ /^DIED/m;
+    return ( $exited, $content );
+}
+
+sub _result {
+    my ( $log, $name ) = @_;
+    my ($line) = $log =~ /^(RESULT \Q$name\E .*)$/m;
+    return $line // '';
+}
+
+sub _refused {
+    my ( $log, $name, $what, $also ) = @_;
+    my $line = _result( $log, $name );
+    like( $line, qr/died=1 handle=0/,
+        "$what dies catchably in a worker and returns no handle" );
+    my ($error) = $line =~ /error=(.*)\z/;
+    $error //= '';
+    ok( $error =~ /worker|engine thread/i && $error =~ $also,
+        "$what error names the worker restriction" )
+      or diag("error was: $error");
+    return;
+}
+
+if ( !$Config::Config{useithreads} ) {
+    my ( $exited, $log ) = _run_mode('mainonly');
+    ok( $exited, 'threadless helper completed inside its deadline' );
+    like( $log, qr/MAINONLY fired=1 /,
+        'threadless triggered go() on main is unaffected' );
+    like( $log, qr/plain_died=1 /,
+        'threadless plain go() still dies loudly' );
+    done_testing();
+    exit 0;
+}
+
+{
+    my ( $exited, $log ) = _run_mode('refusals');
+    ok( $exited, 'refusals helper completed inside its deadline' );
+    my $ran = () = $log =~ /^ran /mg;
+    is( $ran, 8, 'premise: all eight workers proved running by rendezvous' );
+    for my $name (qw(after every readable writable pid repeat combined badfd)) {
+        _refused( $log, $name, "triggered go() form $name",
+            qr/trigger|main/i );
+    }
+}
+
+{
+    my ( $exited, $log ) = _run_mode('collision');
+    ok( $exited, 'collision helper completed inside its deadline' );
+    like( $log, qr/^ran collision$/m, 'premise: collision worker ran' );
+    _refused( $log, 'collision', 'worker after trigger', qr/trigger|main/i );
+    like( $log, qr/COLLISION progress=0 fired=0/,
+        'main long timer is not fired at the worker deadline and pump progress is 0' );
+    like( $log, qr/CONTROL fired=1/,
+        'standing control: a short main timer still fires' );
+}
+
+{
+    my ( $exited, $log ) = _run_mode('every');
+    ok( $exited, 'every helper completed inside its deadline' );
+    _refused( $log, 'every', 'worker every trigger', qr/trigger|main/i );
+    my ($n) = $log =~ /EVERY n=(\d+)/;
+    $n = -1 unless defined $n;
+    ok( $n >= 1 && $n <= 3,
+        "main every keeps its own cadence, not the worker one (n=$n in 1.3s at 0.6s)" );
+}
+
+{
+    my ( $exited, $log ) = _run_mode('phantom');
+    ok( $exited, 'phantom helper completed inside its deadline' );
+    _refused( $log, 'phantom', 'worker phantom trigger', qr/trigger|main/i );
+    like( $log, qr/PHANTOM progress=0/,
+        'no phantom pump progress with zero main routines' );
+}
+
+for my $mode (qw(kill timeout)) {
+    my ( $exited, $log ) = _run_mode($mode);
+    ok( $exited, "$mode helper completed inside its deadline" );
+    _refused( $log, $mode, "worker $mode()",
+        qr/main|handle|kill|timeout|trigger/i );
+    like( $log, qr/STANDING fired=1 status=done/,
+        "main routine stands after the worker $mode attempt and fires on time" );
+}
+
+{
+    my ( $exited, $log ) = _run_mode('ctxworker');
+    ok( $exited, 'context worker helper completed inside its deadline' );
+    _refused( $log, 'ctxworker', 'worker context(after)',
+        qr/context|main|after|trigger/i );
+    unlike( $log, qr/WORKER-AFTER-FIRED/,
+        'the refused worker context(after) callback never fires on cancel' );
+}
+
+{
+    my ( $exited, $log ) = _run_mode('baselines');
+    ok( $exited, 'baselines helper completed inside its deadline' );
+    like( $log, qr/^plain-inner$/m, 'plain go() inside a worker still runs' );
+    like( $log, qr/CALLBACK order=outer,inner/,
+        'triggered go() on main and inside a main callback still runs' );
+    like( $log, qr/CTXMAIN stop=1/,
+        'context(after) on main starts and returns its stop sub' );
+    like( $log, qr/^main-after-fired$/m,
+        'context(after) on main fires on cancel' );
+    like( $log, qr/MAINCONTROLS killed_fired=0 killed=killed timed=timed_out/,
+        'main kill() and timeout() are unchanged by the worker guard' );
+}
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1200-issue635-worker-triggered-go.t - triggered go() in a worker is refused, main is never corrupted
+
+=head1 PURPOSE
+
+Pins issue 635: every triggered form of go() in a plain-go worker
+dies catchably naming the restriction, context(after) and worker
+handle kill() and timeout() die the same way, main scheduling is
+never affected, and main and plain forms are unchanged.
+
+=head1 WHY IT EXISTS
+
+A worker triggered go() registered its C trigger process-globally
+under an ID main could mint again, so main dispatched its own
+routine at the worker deadline in silence. A worker kill()
+cancelled main's real trigger. Both are silent corruption of a
+public API.
+
+=head1 WHEN TO USE
+
+On every proof leg. Ithreads legs judge the whole contract,
+Windows included, where IO forms are refusal only and no socket
+is staged. A threadless perl judges the main-only baseline: no
+worker can exist there.
+
+=head1 HOW TO USE
+
+prove -Ilib -Iblib/lib -Iblib/arch t/1200-issue635-worker-triggered-go.t
+
+=head1 WHAT USES IT
+
+The branch proof for issue 635 and any later change to GoRoutine
+worker, trigger or handle code.
+
+=head1 EXAMPLES
+
+A worker after trigger at 0.4s is refused and main's 4s timer
+shows pump progress 0 in a 1.2s window, with a short main timer
+still firing as the standing control.
+
+=head1 EXPECTED STATE
+
+Red on master in the refusal, collision, every, phantom, kill,
+timeout and worker context cells, with baselines green. All green
+once the worker guard lands. A skip is never a pass; the
+threadless shape is a different, named judgement, not a skip.
