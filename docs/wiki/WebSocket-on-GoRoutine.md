@@ -69,8 +69,11 @@ of concurrency comes from the GoRoutine family:
 `go` for the companion, named channels for state crossing between
 interpreters, a context for cancellation, a waitgroup for shutdown,
 and `spawn` plus the native process API for commands. No direct
-`fork`, no Perl `threads`, no CPAN WebSocket or event-loop module is
-loaded by the server.
+`fork`, no Perl `threads` module, no CPAN WebSocket or event-loop
+module is loaded by the server. Not loading `threads` is not
+threadless: the companion is a plain `go` Perl callback, so it needs
+a Perl built with interpreter threads (ithreads), and without them
+it fails to start while pages serve with no live streams.
 
 ## One companion routine, on purpose
 

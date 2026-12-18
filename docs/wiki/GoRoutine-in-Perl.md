@@ -22,14 +22,38 @@ through named channels. You wait on several channels at once with
 a `context`. Underneath is a concurrency engine written in C, inside
 the distribution's one XS bundle. No separate distribution to install,
 no Perl `threads` module in your code, no `fork()` that stops working
-the moment the program reaches Windows.
+the moment the program reaches Windows. That last point must not be
+misread: **not loading `threads` is not threadless.** A plain `go`
+callback needs a Perl built with interpreter threads (ithreads),
+because the C engine clones the interpreter through Perl's own C API.
+The split is set out before the first example, so no example on this
+page claims more than the code keeps.
 
-This is not a costume. A plain routine runs genuinely in parallel,
+## Which part needs ithreads, and which does not
+
+| Form | Needs ithreads Perl? | What actually runs |
+| --- | --- | --- |
+| Plain `go sub { ... }` and `go name(args)`, including the sleeping example below and every parallel Perl callback on this page | **Yes** | The C engine clones the calling interpreter (`perl_clone`, compiled only under `USE_ITHREADS`) and runs the Perl callback on a native thread. Without ithreads it dies at the call site: it could not start an engine thread. There is no threadless Perl-callback fallback |
+| Triggered `go sub { ... }, { after => ... }` and the `every`, `readable`, `writable` and `pid` forms | No | A C event loop waits on timers, IO readiness and process exit, then invokes the callback **synchronously on the main interpreter**. Useful, and not parallel: a callback that sleeps or blocks stalls the other triggered callbacks |
+| `spawn(\@argv, \%options)` | No | C starts a separate operating system process natively (`posix_spawn` on Unix, `CreateProcess` on Windows). Genuinely parallel because it is another process, not a routine inside this one |
+
+So the honest claim is narrower and still worth making: the engine,
+channels, event loop and process API are C, and your code manages no
+thread objects or shared variables - but parallel **Perl** callbacks
+stand on an ithreads Perl. Check yours with `perl -V:useithreads`.
+The triggered timer and `spawn` example under
+the Timers, sockets and processes section below is the
+threadless pair; the example immediately below is not.
+
+This is not a costume. On an ithreads Perl, a plain routine runs
+genuinely in parallel,
 on its own native operating system thread, carrying its own Perl
 interpreter cloned and owned by the C engine. A routine can sleep,
 block on a socket or chew through CPU work and it stalls nothing but
-itself. Here is the whole claim in one small program: ten routines,
-each sleeping for a second.
+itself. Here is that ithreads claim in one small program: ten
+routines, each sleeping for a second. On a Perl built without
+interpreter threads this program does not run slowly - the first
+plain `go` dies by name.
 
 ```perl
 use strict;
