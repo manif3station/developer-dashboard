@@ -139,8 +139,13 @@ deleted unconditionally: it is held whole and named in the report under
 judge. On Windows a root-relative or drive-relative recorded root is held
 too, never judged against the collector drive. No stage loses the report:
 a fault in any one leaves the removals done named, the fault named in
-`faults` under its stage - `state-roots`, `temp-files`, `collector-logs` or
-`expired-sessions` - `ok` false, and the later stages still run; a sweep
+`faults` under its stage - `config`, `state-roots`, `temp-files`,
+`collector-logs` or `expired-sessions` - `ok` false, and the later stages
+still run. A merged config nobody can load, one unparseable `config.json` or
+an unsupported collector mode, is that `config` fault: no collector log is
+rotated, and the cleanup that needs no config is done and named as usual;
+invalid rotation values in a config that loaded are still refused explicitly
+before anything is touched. A sweep
 that cannot judge a layer touches no session at all. An expired session with
 another copy standing in a deeper root, or one storage cannot judge, is left
 governing and uncounted, so cleanup resurrects nothing. Stale is a layer

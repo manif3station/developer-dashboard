@@ -165,7 +165,9 @@ gate before any command is resolved, runs the per-command hooks across
 the runtime layers, then resolves the command. A canonical built-in is
 terminal and its exact path only: the managed helper staged if the home can
 take one, a stripped managed bit repaired, the shipped asset through the
-interpreter beside an unstageable home or a non-regular staged core, or a
+interpreter beside an unstageable home or a non-regular or unmarked staged
+core - a user-owned core file never answers as the built-in and stands
+untouched - or a
 loud refusal - never a project shadow, an extension sibling or an unknown
 answer. Only a name no built-in claims resolves as a custom or skill command
 from the deepest child layer back to home, extension expansion included, and
