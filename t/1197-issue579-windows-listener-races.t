@@ -1198,6 +1198,21 @@ sub _cap_addrs_once { my ($bad,$good)=@_;
         return ( $seat eq 'addrs' && $n == 1 ) ? $bad : $good } }
 sub _cap_first_poll { my ($bad,$good)=@_;
     return sub { my ($seat,$poll,$n)=@_; return $poll == 0 ? $bad : $good } }
+# Addresses never good (Sana, _cap_addrs_never exact): the
+# address seat answers bad on every poll, any count, while
+# enumeration and every other seat keep the consistent
+# table. Exactness is the seat witness, not the outcome
+# alone. A two-call start that consulted the address seat
+# has a foreign listener it can never place, so it must
+# refuse bounded and non-retryable, never start by dropping
+# the address-less foreign listener. A single-snapshot fix
+# never asks that seat, reads own and 127.0.0.2 in one
+# consistent table, and may start the valid listener. An
+# outcome-only refusal would red that correct fix; an
+# outcome-only start would pass the weakened filter.
+sub _cap_addrs_never { my ($bad,$good)=@_;
+    return sub { my ($seat,$poll,$n)=@_;
+        return $seat eq 'addrs' ? $bad : $good } }
 # The seam itself, proven deterministic under interleavings
 # a sequence would shift on: odd and even call counts,
 # extra seats, and a poll of one call against a poll of five.
@@ -1220,6 +1235,18 @@ sub _cap_first_poll { my ($bad,$good)=@_;
               && _capture_answer( $scen, 'addrs' ) == $BOTH,
             "capture coderef: a first poll of $calls calls is bad whole, the next consistent" );
     }
+    my $scen = { calls => {}, capture => _cap_addrs_never( $bad, $BOTH ) };
+    my @answers;
+    for my $poll ( 0 .. 3 ) {
+        push @answers, _capture_answer( $scen, 'enum' ),
+          _capture_answer( $scen, 'addrs' ),
+          _capture_answer( $scen, 'addrs' ),
+          _capture_answer( $scen, 'other' );
+        $scen->{calls}{sleeps}++;
+    }
+    ok( ( grep { $answers[$_] == $bad } grep { $_ % 4 == 1 || $_ % 4 == 2 } 0 .. $#answers ) == 8
+          && ( grep { $answers[$_] == $BOTH } grep { $_ % 4 == 0 || $_ % 4 == 3 } 0 .. $#answers ) == 8,
+        'capture coderef: addresses never good on any poll or count, every other seat consistent' );
 }
 
 my @snapshots = (
@@ -1264,6 +1291,49 @@ for my $case (@snapshots) {
         }
         else {
             _refusal_cells( $name, $scen, $pid, $error );
+        }
+    } );
+}
+
+# Addresses never good, judged exact by the seat witness.
+# Four cells either way, so the plan never moves with the
+# fix shape.
+for my $case (
+    [ 'the address call fails every poll', [ '', 'netstat failed', 1 ] ],
+    [ 'the address call never places the foreign listener',
+      _netstat( [ '127.0.0.1', $SPAWNED ] ) ],
+) {
+    my ( $name, $bad ) = @{$case};
+    my $scen = { polls => 4, capture => _cap_addrs_never( $bad, $BOTH ),
+                 rows => sub { return _own_rows() } };
+    _with_seams( $scen, sub {
+        my ( $pid, $error ) = _start($scen);
+        ok( ( $scen->{calls}{capture} || 0 ) >= 1,
+            "addrs never, $name premise: the table was read through capture" )
+          or diag _diag_scen( $scen, $error );
+        if ( $scen->{capture_seat}{addrs} ) {
+            _refusal_cells( "addrs never, $name, address seat consulted",
+                $scen, $pid, $error );
+            ok( $error !~ /Address already in use|Unable to confirm dashboard web service stayed running|Unable to start dashboard web service/
+                  && ( $scen->{calls}{spawns} || 0 ) == 1
+                  && ( $scen->{calls}{sleeps} || 0 ) <= 8,
+                "addrs never, $name: consulted and never placed refuses non-retryable, bounded, one spawn" )
+              or diag _diag_scen( $scen, $error );
+        }
+        else {
+            is( $pid, $SPAWNED,
+                "addrs never, $name: a single snapshot never asking the address seat starts the valid listener" )
+              or diag _diag_scen( $scen, $error );
+            is( ( $manager->web_state || {} )->{pid}, $SPAWNED,
+                "addrs never, $name: the proven listener is recorded" )
+              or diag _diag_scen( $scen, $error );
+            ok( !grep( { $_ == $SPAWNED } @{ $scen->{terminated} } ),
+                "addrs never, $name: the valid child is not ended" )
+              or diag _diag_scen( $scen, $error );
+            ok( ( $scen->{calls}{spawns} || 0 ) == 1
+                  && ( $scen->{calls}{sleeps} || 0 ) <= 8,
+                "addrs never, $name: the single-snapshot start is bounded, one spawn" )
+              or diag _diag_scen( $scen, $error );
         }
     } );
 }
