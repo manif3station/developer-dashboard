@@ -487,6 +487,113 @@ DUP
       or diag $out;
 }
 
+# Nothing after the bounded list exists may strand it. In each
+# streaming twin CreateProcessA and CloseHandle are imported
+# before the list, but GetLastError is imported after it, with
+# the attribute list on the heap and any duplicate or NUL handle
+# owned by the release closure and no guard around the import.
+# An import death there leaks all of them: the duplicates keep
+# the pipe ends alive in the parent and the list is never freed.
+# Scripted Win32 in a subprocess, as the pins above: stdin and
+# stderr non-inheritable, so the list truly owns two duplicates,
+# and the mock kills a GetLastError import only once the list
+# has been built. Importing it before the list therefore passes
+# as surely as releasing on the death, and CreateProcessA is
+# scripted to fail so that path also ends in a death with the
+# release owed; only a leak reds.
+for my $mod (qw(SkillDispatcher SkillManager)) {
+    my $script = write_script( "leak-$mod.pl", <<'LEAK' );
+BEGIN {
+    $INC{'Win32/API.pm'} = 1;
+    $INC{'Win32API/File.pm'} = 1;
+    package Win32API::File;
+    sub GetOsFHandle { return { in => 100, out => 200, err => 300 }->{ $_[0] } }
+    package Win32::API;
+    require Config;
+    our @CALLS;
+    our $LAST  = 0;
+    our $BUILT = 0;
+    our $PTR   = ( $Config::Config{ptrsize} || 8 ) == 8 ? 'Q' : 'L';
+    sub new {
+        my ( $class, $dll, $name ) = @_;
+        die "mock import death: $name\n" if $name eq 'GetLastError' && $BUILT;
+        bless { name => $name }, $class;
+    }
+    sub Call {
+        my $n = $_[0]{name};
+        return $LAST if $n eq 'GetLastError';
+        if ( $n eq 'GetHandleInformation' ) {
+            $_[2] = pack( 'L', $_[1] == 200 ? 1 : 0 );
+            return 1;
+        }
+        return 777  if $n eq 'GetCurrentProcess';
+        return 1234 if $n eq 'GetProcessHeap';
+        return 9999 if $n eq 'HeapAlloc';
+        if ( $n eq 'DuplicateHandle' ) {
+            $_[4] = pack( $PTR, 9000 + $_[2] );
+            return 1;
+        }
+        if ( $n eq 'CreateFileA' ) { push @CALLS, 'nul opened'; return 5555 }
+        if ( $n eq 'InitializeProcThreadAttributeList' ) {
+            return 1 if $_[1];
+            $_[4] = pack( $PTR, 64 );
+            $LAST = 122;
+            return 0;
+        }
+        if ( $n eq 'UpdateProcThreadAttribute' ) {
+            $BUILT = 1;
+            push @CALLS,
+              'listed handles=' . join( ',', unpack( "$PTR*", $_[4] ) );
+            return 1;
+        }
+        if ( $n eq 'CreateProcessA' ) {
+            push @CALLS, 'create attempted';
+            $LAST = 5;
+            return 0;
+        }
+        if ( $n eq 'DeleteProcThreadAttributeList' ) {
+            push @CALLS, "delete list $_[1]";
+            return;
+        }
+        if ( $n eq 'HeapFree' )    { push @CALLS, "heapfree $_[3]"; return 1 }
+        if ( $n eq 'CloseHandle' ) { push @CALLS, "close $_[1]";    return 1 }
+        return 1;
+    }
+    package main;
+}
+my ($mod) = @ARGV;
+require "Developer/Dashboard/$mod.pm";
+my $obj = bless {}, "Developer::Dashboard::$mod";
+my $ok = eval {
+    $mod eq 'SkillDispatcher'
+      ? $obj->_spawn_streaming_child( 'in', 'out', 'err', ['probe.exe'] )
+      : $obj->_spawn_streaming_child( 'in', 'in-w', 'out-r', 'out',
+        'err-r', 'err', ['probe.exe'] );
+    1;
+};
+my $error = $@ // '';
+$error =~ s/\s+/ /g;
+print $ok ? "NO-DIE\n" : "DIED: $error\n";
+print "$_\n" for @Win32::API::CALLS;
+LEAK
+    open my $mh, '-|', $^X, @inc, $script, $mod or die $!;
+    my $out = do { local $/; <$mh> } // '';
+    close $mh;
+    like( $out, qr/^listed handles=9100,200,9300$/m,
+        "$mod: list built owning two duplicates before the judged import" )
+      or diag $out;
+    like( $out,
+        qr/^DIED: (?:mock import death: GetLastError|Cannot spawn a streaming command)/m,
+        "$mod: spawn dies, by the import or the scripted CreateProcessA failure" )
+      or diag $out;
+    my @closed = $out =~ /^close (\d+)$/gm;
+    ok( $out =~ /^delete list 9999$/m
+          && $out =~ /^heapfree 9999$/m
+          && "@closed" eq '9100 9300',
+        "$mod: no leak - attribute list deleted and freed, owned duplicates closed" )
+      or diag $out;
+}
+
 # Stdio shapes the handle list must not break.
 {
     require Developer::Dashboard::GoRoutine;
