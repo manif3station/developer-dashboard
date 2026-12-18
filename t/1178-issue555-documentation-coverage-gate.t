@@ -131,7 +131,16 @@ use warnings;
 # edit at a keeping cost above the hostile reads it replaces.
 # Errors stay hostile-read territory. A sub documented by an
 # incidental call-shaped mention counts, and NAME, SYNOPSIS and
-# DESCRIPTION are presence only.
+# DESCRIPTION are presence only. Help catalogue extraction is
+# field-shaped, not a structural parse (third reviewer round,
+# judged diminishing returns): a usage or description nested in an
+# unrendered sub-hash of a command spec, and a %OPTIONS value under
+# a key no command renders, can still credit text users never see.
+# No such field or detached entry stands today, options values are
+# option spellings in practice, and a brace-depth catalogue parser
+# costs more to keep than the hypothetical leak; review sees any
+# new unrendered field. Everything else that round named is fixed
+# below with probes.
 # dist.ini excludes docs/ from the distribution, so a tarball run
 # skips cleanly, as t/1166 does. Absence alone does not say tarball,
 # though: a Git checkout whose docs/wiki was deleted is damage, not
@@ -439,7 +448,7 @@ sub _heredoc_tags {
             # tag, which stands against the arrows. Leaving either
             # unqueued inventoried the generated subs in its body
             # as the host module's own.
-            if ( $rest =~ /\A\s*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|`([A-Za-z_]\w*)`)/
+            if ( $rest =~ /\A\s*(?:'([A-Za-z_][\w.-]*)'|"([A-Za-z_][\w.-]*)"|`([A-Za-z_][\w.-]*)`)/
                 || $rest =~ /\A\\([A-Za-z_]\w*)/ )
             {
                 push @tags, [ $1 // $2 // $3, $indented ];
@@ -538,7 +547,7 @@ my ($bin_code_with_scripts) = _split_pod( $bin_text, 0 );
 sub _token_text {
     my ($token) = @_;
     return $1 if $token =~ /\A'(.*)'\z/s || $token =~ /\A"(.*)"\z/s;
-    return $2 if $token =~ /\Aqq?\s*.(.*).\z/s;
+    return $1 if $token =~ /\Aqq?\s*.(.*).\z/s;
     return undef;
 }
 
@@ -853,12 +862,16 @@ sub _public_subs {
       '    sub in_backtick_heredoc { return 1 }',
       'CMD596',
       'sub after_backtick { return 1 }',
+      q{my $punctuated = <<'END-SCRIPT596';},
+      '    sub in_punctuated_heredoc { return 1 }',
+      'END-SCRIPT596',
+      'sub after_punctuated { return 1 }',
       '';
     my ($code) = _split_pod( $fixture, 1 );
     is_deeply(
         [ map { $_->[1] } _public_subs($code) ],
         [   qw(after_spaced_string after_real_heredoc after_ordinary
-              after_squiggly after_backslashed after_backtick)
+              after_squiggly after_backslashed after_backtick after_punctuated)
         ],
         'gate probe: a spaced q string opens no heredoc and a real one '
           . 'still does, an ordinary heredoc ends only on its exact tag '
@@ -897,9 +910,18 @@ sub _eq_literals {
     my ( $text, $variables, $value ) = @_;
     my $var = join '|', @$variables;
     my %found;
-    $found{ $1 // $2 } = 1
+    # A double-quoted literal carrying an unescaped $ or @ word is
+    # interpolation, not the text it spells: "/releases@current"
+    # with an empty @current is /releases. Single quotes keep the
+    # at sign as path text.
+    my $take = sub {
+        my ( $single, $double ) = @_;
+        return if defined $double && $double =~ /(?<!\\)[\$\@][\w{]/;
+        $found{ $single // $double } = 1;
+    };
+    $take->( $1, $2 )
       while $text =~ /\$(?:$var)\b\s+eq\s+(?:'($value)'|"($value)")/g;
-    $found{ $1 // $2 } = 1
+    $take->( $1, $2 )
       while $text =~ /(?:'($value)'|"($value)")\s+eq\s+\$(?:$var)\b/g;
     return sort keys %found;
 }
@@ -923,7 +945,7 @@ sub _helper_names_in {
     my $rest = $body;
     # Every list, not the first: qw(alpha), qw(probe_new) returns
     # both names to a caller, so both owe documentation.
-    while ( $rest =~ s/\bqw\s*[\(\{\[\<\/!|#](.*?)[\)\}\]\>\/!|#]//s ) {
+    while ( $rest =~ s/\bqw\s*[\(\{\[\<\/!|#~](.*?)[\)\}\]\>\/!|#~]//s ) {
         push @names, split ' ', $1;
     }
     # A conditional platform command after the qw list is still a
@@ -1018,6 +1040,11 @@ sub _alias_documented {
     is_deeply( [ _helper_names_in($commented) ], [qw(spaced_probe alpha)],
         'gate probe: commands, a commented qw registers nothing and a '
           . 'qw spaced from its delimiter is enumerated' );
+    is_deeply( [ _helper_names_in("sub helper_names {\n return qw (alpha), qw~gate_probe~;\n}\n") ],
+        [qw(alpha gate_probe)], 'gate probe: a qw tilde delimiter is enumerated' );
+    ok( _whole_name_in( 'd2 qprobe',
+            _help_catalogue_text(q~my %COMMANDS = ( qprobe => { usage => q{d2 qprobe} } );~) ),
+        'gate probe: a q-quoted Help usage is rendered text, not discarded' );
     is_deeply( _helper_aliases_in($commented), { real => 'alpha' },
         'gate probe: commands, a commented alias resolves nothing' );
     my $catalogue = _help_catalogue_text(
@@ -1246,11 +1273,15 @@ sub _option_names_in {
 # order, never read as a hyphenated name or dropped for its shape.
 sub _manual_options_in {
     my ($text) = @_;
+    # A commented comparison accepts nothing, and an uppercase
+    # long option is the spelling the parser accepts, as the
+    # corpus alphabet already allows.
+    $text = _code_without_comments($text);
     my %found;
     $found{ $1 // $2 } = 1
-      while $text =~ /\beq\s+(?:'(--[a-z][a-z0-9_-]*|-[A-Za-z])'|"(--[a-z][a-z0-9_-]*|-[A-Za-z])")/g;
+      while $text =~ /\beq\s+(?:'(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z])'|"(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z])")/g;
     $found{ $1 // $2 } = 1
-      while $text =~ /(?:'(--[a-z][a-z0-9_-]*|-[A-Za-z])'|"(--[a-z][a-z0-9_-]*|-[A-Za-z])")\s+eq\b/g;
+      while $text =~ /(?:'(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z])'|"(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z])")\s+eq\b/g;
     return sort keys %found;
 }
 
@@ -1298,6 +1329,11 @@ is_deeply(
     'gate probe: a manual underscore option is enumerated literally '
       . 'in both operand orders, distinct from its hyphenated spelling'
 );
+
+is_deeply(
+    [ _manual_options_in( join "\n", q{$a eq '--Gate_Probe'}, q{# $a eq '--commented_option'} ) ],
+    ['--Gate_Probe'],
+    'gate probe: an uppercase manual option counts and a commented one does not' );
 
 ok( !_options_named_in('only --under-score here')->{'--under_score'}
       && _options_named_in('the --under_score spelling')->{'--under_score'}
@@ -1486,6 +1522,7 @@ is_deeply(
             q{my $h = $self->{config}{held_on_self};},
             q{my $i = $cfg{direct_hash};},
             q{my $defaults = { web => { default_port => 1, 'quoted_default' => 2 }, "double_default" => 3 };},
+            q~my $settings2 = {}; $cfg = { q{gate_q_key} => 1 };~,
             q{$cfg->{section} = { whole_section_key => 1 };},
             q{$self->save_global_defaults( { seeded_key => 1 } );},
             q{my %settings = ( hash_table_key => 1 );},
@@ -1499,7 +1536,7 @@ is_deeply(
     ],
     [   qw(after_array_step after_computed after_nested after_quoted_brace
           args_held_key bare_parent deeper_still default_port direct_hash
-          double_default format_probe hash_table_key held_on_self inner_probe
+          double_default format_probe gate_q_key hash_table_key held_on_self inner_probe
           longer_variable_name method_key nested_probe quoted_default quoted_parent
           section seeded_key servers spaced web whole_section_key)
     ],
@@ -1617,7 +1654,7 @@ sub _env_names_in {
     my %names;
     $names{$_} = 1 for $text =~ /\$ENV\{\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?\s*\}/g;
     $names{$_} = 1 for $text =~ /\$ENV\{\s*qq?[\(\{\[]([A-Za-z_][A-Za-z0-9_]*)[\)\}\]]\s*\}/g;
-    while ( $text =~ /\@ENV\{\s*qw[\(\{\[\<\/!|#](.*?)[\)\}\]\>\/!|#]\s*\}/gs ) {
+    while ( $text =~ /\@ENV\{\s*qw[\(\{\[\<\/!|#~](.*?)[\)\}\]\>\/!|#~]\s*\}/gs ) {
         $names{$_} = 1 for grep { /\A[A-Za-z_]\w*\z/ } split ' ', $1;
     }
     while ( $text =~ /\@ENV\{([^{}]*)\}/g ) {
@@ -1678,7 +1715,7 @@ is_deeply(
 sub _script_environment_text {
     my ( $relative, $text ) = @_;
     return $text
-      if $text !~ /\A#![^\n]*\bperl\b/ && $relative !~ /\.(?:pl|pm|psgi)\z/;
+      if $text !~ /\A#![^\n]*\bperl\b/ && $relative !~ /\.(?:pl|pm|psgi)\z/i;
     my ($code) = _split_pod( $text, 0 );
     return $code;
 }
@@ -1701,7 +1738,12 @@ sub _environment_sources {
         map { _path($_) } qw(app.psgi install.sh install.ps1 Makefile.PL),
       )
     {
-        push @sources, [ _relative($path), _slurp($path) ] if -f $path;
+        # Perl sources here too (app.psgi, Makefile.PL, Perl in
+        # share and script) lose POD and __END__; shell and
+        # PowerShell stay raw inside the same helper.
+        push @sources,
+          [ _relative($path), _script_environment_text( _relative($path), _slurp($path) ) ]
+          if -f $path;
     }
     return @sources;
 }
@@ -1779,6 +1821,12 @@ is_deeply(
     'gate probe: another Perl script in bin loses its POD, so its '
       . '$ENV example is no unit, and a non-Perl script stays raw'
 );
+is_deeply(
+    [ map { [ _env_names_in( _script_environment_text( $_,
+        join "\n", q{my $a = $ENV{CODE_ONE};}, '__END__', q{my $b = $ENV{POD_ONLY};} ) ) ] }
+        qw(app.psgi Makefile.PL) ],
+    [ ['CODE_ONE'], ['CODE_ONE'] ],
+    'gate probe: app.psgi and Makefile.PL lose their __END__ tail too' );
 
 {
     my %variables;
@@ -1854,8 +1902,15 @@ sub _routes_in {
     # otherwise stand: the name is stepped over and the literal
     # after it taken, while a named regex route still yields nothing.
     # An at sign is path text, /releases@current being its own route.
-    $routes{ $1 // $2 } = 1
-      while $text =~ /^\s*(?:get|post|put|patch|del|options|query|any)\b(?:\s*\(\s*|\s+)(?:\[[^\]]*\]\s*=>\s*)?(?:(?:'[^'\/][^']*'|"[^"\/][^"]*")\s*=>\s*)?(?:'(\/[\w\/.~@-]*)'|"(\/[\w\/.~@-]*)")/gm;
+    # A route name may itself start with a slash and either
+    # separator may join the arguments; the optional name backtracks
+    # where no literal path follows it, so an unnamed route and a
+    # named regex route judge as before.
+    while ( $text =~ /^\s*(?:get|post|put|patch|del|options|query|any)\b(?:\s*\(\s*|\s+)(?:\[[^\]]*\]\s*=>\s*)?(?:(?:'[^']*'|"[^"]*")\s*(?:=>|,)\s*)?(?:'(\/[\w\/.~@-]*)'|"(\/[\w\/.~@-]*)")/gm )
+    {
+        next if defined $2 && $2 =~ /(?<!\\)[\$\@][\w{]/;
+        $routes{ $1 // $2 } = 1;
+    }
     return sort keys %routes;
 }
 
@@ -1924,9 +1979,13 @@ is_deeply(
             q{query qr{^/regex-query/(.+)$} => sub { };},
             q{get 'review_probe' => '/review-probe' => sub { };},
             q{get 'named_regex' => qr{^/named-regex/(.+)$} => sub { };},
+            q{get '/display-name' => '/named-path' => sub { };},
+            q{get 'comma_probe', '/comma-path', sub { };},
+            q{if ( $path eq "/eq@interpolated" ) { }},
+            q{get "/dancer@interpolated" => sub { };},
         )
     ],
-    [qw(/eq@route /options-probe /query-probe /releases@current /review-probe)],
+    [qw(/comma-path /eq@route /named-path /options-probe /query-probe /releases@current /review-probe)],
     'gate probe: an at sign is path text, the options and query verbs '
       . 'and a named literal route are enumerated, and a regex route '
       . 'in any of those shapes is no unit'
@@ -1969,10 +2028,10 @@ sub _underscore_exports_in {
         my $rest = substr $text, pos($text);
         my ($statement) = $rest =~ /\A([^;]*);/s;
         $statement //= $rest;
-        while ( $statement =~ /\bqw\s*[\(\{\[\<\/!|#](.*?)[\)\}\]\>\/!|#]/gs ) {
+        while ( $statement =~ /\bqw\s*[\(\{\[\<\/!|#~](.*?)[\)\}\]\>\/!|#~]/gs ) {
             $take->($_) for split ' ', $1;
         }
-        $statement =~ s/\bqw\s*[\(\{\[\<\/!|#].*?[\)\}\]\>\/!|#]//gs;
+        $statement =~ s/\bqw\s*[\(\{\[\<\/!|#~].*?[\)\}\]\>\/!|#~]//gs;
         $take->( $1 // $2 ) while $statement =~ /'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"/g;
     }
     return sort keys %names;
