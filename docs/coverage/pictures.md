@@ -84,6 +84,11 @@ carry).
 ## Stale (0)
 
 serve was recaptured on a clean Linux home and is current above.
+editor-workspace and editor-phone went stale when issue 592 changed
+five editor sentences; both were recaptured on 18 Dec 2026 from
+master f3d1fec1a, fresh empty home, each viewed before wiring, with
+a new dated entry in each session note. They stand current above and
+no count moves.
 
 ## Missing (5), each adjudicated
 
