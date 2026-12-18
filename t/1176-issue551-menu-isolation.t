@@ -1766,7 +1766,26 @@ SKIP: {
         my ( $command, $entries ) = _worker_command( $dir, 'standing' );
         my $staged;
         my $result;
-        my ( undef, $stderr ) = capture {
+        # Judged by the gaps between restorations, never by a
+        # count in a fixed window (VM proof, 18 Dec 2026): the
+        # first restoration carries the stopped worker's full
+        # three second TERM wait and family census, and every
+        # later one carries a whole Perl startup to its death
+        # on the missing state, so a loaded leg
+        # moves the count in fifteen seconds without the
+        # backoff moving at all. The gaps can only grow under
+        # load: the second to third restoration sleeps the
+        # two second backoff, the third to fourth the four
+        # second one, and a crash-loop at spawn speed, or a
+        # backoff sleep cut short, fails those floors.
+        my $errfile = File::Spec->catfile( $dir, 'monitor.err' );
+        my @restored_at;
+        {
+            # Descriptor 2 itself, never a localised glob: the
+            # monitor is a spawned process and inherits the
+            # descriptor, not this test's glob.
+            open my $saved, '>&', \*STDERR or die "stderr save: $!";
+            open STDERR, '>', $errfile or die "stderr: $!";
             $result = eval {
                 _runner($command)->run_with( sub {
                     _wait_entries( $entries, 1, 20 );
@@ -1774,21 +1793,36 @@ SKIP: {
                     my $state = _watch_file( $tmp, 'state.json' );
                     $staged = $watcher && $state && unlink($state);
                     kill 'KILL', $watcher if $watcher && $watcher != $$;
-                    sleep 15;
+                    my $until = Time::HiRes::time() + 120;
+                    while ( @restored_at < 4
+                        && Time::HiRes::time() < $until )
+                    {
+                        my $seen = () =
+                          _slurp($errfile) =~ /restoring the menu/g;
+                        push @restored_at, Time::HiRes::time()
+                          while @restored_at < $seen;
+                        select undef, undef, undef, 0.05;
+                    }
                     return 'served';
                 } );
             };
-        };
+            open STDERR, '>&', $saved or die "stderr restore: $!";
+        }
         ok( $staged,
             'restoration backoff premise: a watcher stood and '
               . 'its state file was removed under the service' );
-        my $restores = () = $stderr =~ /restoring the menu/g;
-        ok( $restores >= 2 && $restores <= 6,
+        ok( @restored_at >= 4
+              && $restored_at[2] - $restored_at[1] >= 1.8
+              && $restored_at[3] - $restored_at[2] >= 3.8,
             'restoration backoff: a watcher that dies on every '
-              . 'startup is retried at least twice and '
-              . 'restored on bounded backoff, at most '
-              . '6 restorations in 15 seconds, never a spin' )
-          or diag "restorations in 15 seconds: $restores";
+              . 'startup is retried for real, and the gaps '
+              . 'between restorations carry the growing '
+              . 'backoff, never a spin at spawn speed' )
+          or diag 'restorations: ' . scalar(@restored_at)
+          . ', gaps: '
+          . join( ', ',
+            map { sprintf '%.2f', $restored_at[$_] - $restored_at[ $_ - 1 ] }
+              1 .. $#restored_at );
         is( $result, 'served',
             'restoration backoff: the service serves and its '
               . 'stop stands bounded through the wreckage' );
