@@ -1420,7 +1420,7 @@ sub _noted_pid {
     my $note = _watch_state_read($file);
     return if !defined $note || $note !~ /\A([0-9]+)(?: ([^\s]+))?/;
     my ( $pid, $token ) = ( $1 + 0, $2 );
-    return $pid if !defined $token || $token eq '';
+    return if !defined $token || $token eq '';
     my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
     return if $row && ( $row->{start_token} || '' ) ne $token;
     return $pid;
@@ -1551,6 +1551,7 @@ sub _start_watched {
         return ( undef, undef, 1 );
     }
     $watch->{pid} = eval { $self->_spawn_watcher($watch) };
+    $watch->{pid_token} = ( eval { Developer::Dashboard::GoRoutine::process_row( $watch->{pid} ) } || {} )->{start_token} if $watch->{pid};
     if ( !$watch->{pid} ) {
         print STDERR "system menu watcher could not start: $@";
         unlink $watch->{state};
@@ -1783,7 +1784,10 @@ sub _stop_watcher {
     _watch_state_write( $watch->{stopping_file}, "stopping\n" );
     kill 'TERM', $watch->{monitor} if $watch->{monitor};
     my $pid = _noted_pid( $watch->{watcher} );
-    $pid = $watch->{pid} if !$pid && !-e $watch->{watcher} && $watch->{pid};
+    if ( !$pid && !-e $watch->{watcher} && $watch->{pid} && $watch->{pid_token} ) {
+        my $r = eval { Developer::Dashboard::GoRoutine::process_row( $watch->{pid} ) };
+        $pid = $watch->{pid} if $r && ( $r->{start_token} || '' ) eq $watch->{pid_token};
+    }
     if ( !$pid ) {
         # A token mismatch names nobody: never the bare pid.
         my $note4 = _watch_state_read( $watch->{worker} );
@@ -1799,7 +1803,7 @@ sub _stop_watcher {
         my $until = Time::HiRes::time() + 40;
         while ( Time::HiRes::time() < $until ) {
             my $code = _watch_state_read( $watch->{shutdown} );
-            if ( defined $code && $code =~ /\A([0-9]+)/ ) { $verdict = $1 + 0; last }
+            if ( defined $code && $code =~ /\A([0-9]+)/ && ( !process_running($pid) || _process_zombie($pid) ) ) { $verdict = $1 + 0; last }
             my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
             if ( $row && ( $row->{state} || '' ) =~ /\AT/ ) {
                 # A stopped watcher cannot take its TERM.

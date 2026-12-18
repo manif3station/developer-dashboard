@@ -620,12 +620,13 @@ sub _cap_payload {
     # continuation bytes skips them, so a payload that
     # decoded whole before the cap decodes whole after it,
     # never as mojibake.
-    if ( $head_text =~ /([\xC0-\xFF])([\x80-\xBF]*)\z/ ) {
+    my $valid = $was_utf8 || eval { require Encode; Encode::decode( 'UTF-8', $bytes, Encode::FB_CROAK() ); 1 };
+    if ( $valid && $head_text =~ /([\xC0-\xFF])([\x80-\xBF]*)\z/ ) {
         my $want = ord($1) >= 0xF0 ? 4 : ord($1) >= 0xE0 ? 3 : 2;
         $head_text = substr( $head_text, 0, length($head_text) - 1 - length($2) )
           if 1 + length($2) < $want;
     }
-    $tail_text =~ s/\A[\x80-\xBF]+//;
+    $tail_text =~ s/\A[\x80-\xBF]+// if $valid;
     my $capped = $head_text . $marker . $tail_text;
     return $was_utf8 ? Encode::decode( 'UTF-8', $capped ) : $capped;
 }
