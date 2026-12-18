@@ -1273,27 +1273,27 @@ while (1) {
         };
         my $stranger = 0;
         my $check_stranger = sub {
-        $stranger = 0;
-        if ( $^O ne 'MSWin32' && length $recorded_ticks
-            && Developer::Dashboard::GoRoutine::process_running($backend_pid) )
-        {
-            my $live;
-            if ( open my $fh, '<', "/proc/$backend_pid/stat" ) {
-                my $stat = <$fh>;
-                close $fh;
-                my $rp = defined $stat ? rindex( $stat, ')' ) : -1;
-                if ( $rp >= 0 ) {
-                    my @fields = split /\s+/, substr( $stat, $rp + 2 );
-                    $live = $fields[19];
+            $stranger = 0;
+            if ( $^O ne 'MSWin32' && length $recorded_ticks
+                && Developer::Dashboard::GoRoutine::process_running($backend_pid) )
+            {
+                my $live;
+                if ( open my $fh, '<', "/proc/$backend_pid/stat" ) {
+                    my $stat = <$fh>;
+                    close $fh;
+                    my $rp = defined $stat ? rindex( $stat, ')' ) : -1;
+                    if ( $rp >= 0 ) {
+                        my @fields = split /\s+/, substr( $stat, $rp + 2 );
+                        $live = $fields[19];
+                    }
                 }
+                elsif ( !-d '/proc' ) {
+                    my $row = eval { Developer::Dashboard::GoRoutine::process_row($backend_pid) };
+                    $live = $row ? $row->{start_token} : undef;
+                }
+                $stranger = 1 if defined $live && length $live && $live ne $recorded_ticks;
             }
-            elsif ( !-d '/proc' ) {
-                my $row = eval { Developer::Dashboard::GoRoutine::process_row($backend_pid) };
-                $live = $row ? $row->{start_token} : undef;
-            }
-            $stranger = 1 if defined $live && length $live && $live ne $recorded_ticks;
-        }
-        return $stranger;
+            return $stranger;
         };
         $check_stranger->();
 
