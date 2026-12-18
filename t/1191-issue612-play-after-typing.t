@@ -10391,17 +10391,33 @@ CHILD
                 # The bounded hang pin, every platform: the same
                 # space-colon save in a child this process can kill,
                 # so a spin is a red with a clock on it, never a
-                # silent file. Stored or refused in words both pass;
-                # never returning is the fault. Pre-existing on
-                # master and exotic, so TODO under the standing
-                # rulings - but a one-line guard in the ancestor
-                # walk (stop when dirname answers the probe itself)
-                # or refusing a colon in an id on Windows closes it,
-                # and Ryan may well want that in the gate.
-                my $dir = tempdir( CLEANUP => 1 );
-                my $child = File::Spec->catfile( $dir, 'colon612.pl' );
-                open my $cfh, '>', $child or die "write $child: $!";
-                print {$cfh} q{
+                # silent file. June's pin attack, 18 Dec 2026, found
+                # the first shape wanting five ways and each is
+                # answered here: an ordinary control through the
+                # same child proves the harness can store at all;
+                # STORED is judged by the marker on disk in the
+                # child's own home, never the child's word alone,
+                # and REFUSED by words with nothing stored; stdout
+                # and stderr stand in separate files, so a warning
+                # can neither forge nor spoil the verdict line;
+                # every wait is bounded, the reap after the kill
+                # included; and each child gets a fresh home, never
+                # the shared test home, so a marker found is that
+                # child's writing and no one else's. Stored whole
+                # or refused in words both pass; never returning is
+                # the fault. Pre-existing on master and exotic, so
+                # TODO under the standing rulings - but a one-line
+                # guard in the ancestor walk (stop when dirname
+                # answers the probe itself) or refusing a colon in
+                # an id on Windows closes it, and Ryan may well want
+                # that in the gate.
+                my $bounded_save612 = sub {
+                    my ( $bookmark, $marker ) = @_;
+                    my $dir        = tempdir( CLEANUP => 1 );
+                    my $child_home = tempdir( CLEANUP => 1 );
+                    my $child      = File::Spec->catfile( $dir, 'colon612.pl' );
+                    open my $cfh, '>', $child or die "write $child: $!";
+                    print {$cfh} q{
 use strict; use warnings;
 use Developer::Dashboard::PageDocument;
 use Developer::Dashboard::PageStore;
@@ -10415,36 +10431,89 @@ my $ok = eval {
         $instruction ) );
     1;
 };
-print $ok ? "STORED\n" : "REFUSED $@\n";
+my $why = $@ // '';
+$why =~ s/\s+/ /g;
+print $ok ? "STORED\n" : "REFUSED $why\n";
 };
-                close $cfh;
-                my $instruction_path = File::Spec->catfile( $dir, 'instruction.txt' );
-                open my $ifh, '>', $instruction_path or die "write $instruction_path: $!";
-                print {$ifh} $instruction_for->( '/ C:hang612', 'hang-612' );
-                close $ifh;
-                my $out_path = File::Spec->catfile( $dir, 'out.txt' );
-                open my $ofh, '>', $out_path or die "write $out_path: $!";
-                require IPC::Open3;
-                require POSIX;
-                local $ENV{PERL5LIB} = join( $^O eq 'MSWin32' ? ';' : ':', @INC );
-                my $pid = IPC::Open3::open3( my $in, '>&' . fileno($ofh), '>&' . fileno($ofh),
-                    $^X, $child, $home, $instruction_path );
-                close $in;
-                my $deadline = time + 30;
-                my $done;
-                while ( time < $deadline ) {
-                    $done = waitpid( $pid, POSIX::WNOHANG() );
-                    last if $done == $pid || $done == -1;
-                    select undef, undef, undef, 0.1;
-                }
-                my $returned = $done && ( $done == $pid || $done == -1 );
-                if ( !$returned ) { kill 9, $pid; waitpid( $pid, 0 ); }
-                close $ofh;
-                my $said_child = do { open my $rfh, '<', $out_path; local $/; <$rfh> // '' };
+                    close $cfh or die "close $child: $!";
+                    my $instruction_path = File::Spec->catfile( $dir, 'instruction.txt' );
+                    open my $ifh, '>', $instruction_path or die "write $instruction_path: $!";
+                    print {$ifh} $instruction_for->( $bookmark, $marker );
+                    close $ifh or die "close $instruction_path: $!";
+                    my $out_path = File::Spec->catfile( $dir, 'stdout.txt' );
+                    my $err_path = File::Spec->catfile( $dir, 'stderr.txt' );
+                    open my $ofh, '>', $out_path or die "write $out_path: $!";
+                    open my $efh, '>', $err_path or die "write $err_path: $!";
+                    require IPC::Open3;
+                    require POSIX;
+                    local $ENV{PERL5LIB} = join( $^O eq 'MSWin32' ? ';' : ':', @INC );
+                    local $ENV{HOME} = $child_home;
+                    my $pid = IPC::Open3::open3( my $in, '>&' . fileno($ofh), '>&' . fileno($efh),
+                        $^X, $child, $child_home, $instruction_path );
+                    close $in;
+                    my $wait_bounded = sub {
+                        my ($seconds) = @_;
+                        my $deadline = time + $seconds;
+                        while (1) {
+                            my $done = waitpid( $pid, POSIX::WNOHANG() );
+                            return ( 1, $? ) if $done == $pid;
+                            return ( 0, undef ) if $done == -1 || time >= $deadline;
+                            select undef, undef, undef, 0.1;
+                        }
+                    };
+                    my ( $returned, $status ) = $wait_bounded->(30);
+                    my $reaped = $returned;
+                    if ( !$returned ) {
+                        kill 9, $pid;
+                        ($reaped) = $wait_bounded->(5);
+                    }
+                    close $ofh;
+                    close $efh;
+                    my $slurp = sub {
+                        open my $rfh, '<', $_[0] or return '';
+                        local $/;
+                        return <$rfh> // '';
+                    };
+                    # The marker on disk, asked of the child's fresh
+                    # home whole, whatever spelling the store chose.
+                    my @carrying;
+                    my @walk = ($child_home);
+                    while (@walk) {
+                        my $at = pop @walk;
+                        if ( -d $at && !-l $at ) {
+                            opendir my $dh, $at or next;
+                            push @walk, map { File::Spec->catfile( $at, $_ ) }
+                              grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+                            closedir $dh;
+                        }
+                        elsif ( -f $at ) {
+                            push @carrying, $at if $slurp->($at) =~ /\Q$marker\E/;
+                        }
+                    }
+                    return {
+                        returned => $returned, reaped => $reaped,
+                        status   => $status,
+                        stdout   => $slurp->($out_path),
+                        stderr   => $slurp->($err_path),
+                        carrying => \@carrying,
+                    };
+                };
+                my $ctl = $bounded_save612->( 'hangctl612', 'hang-ctl-612' );
+                ok( $ctl->{returned} && ( $ctl->{status} // -1 ) == 0
+                      && $ctl->{stdout} eq "STORED\n"
+                      && @{ $ctl->{carrying} } == 1,
+                    '612 gate control: an ordinary bookmark saved through the same bounded child returns inside thirty seconds, exits whole, says STORED on stdout alone and the marker stands in exactly one file in its fresh home - the harness can store, so the colon pin below measures the store, never the child' )
+                  or diag "returned $ctl->{returned}; status "
+                  . ( $ctl->{status} // 'none' ) . "; stdout $ctl->{stdout}; stderr $ctl->{stderr}; carrying @{ $ctl->{carrying} }";
+                my $r = $bounded_save612->( '/ C:hang612', 'hang-612' );
                 local $TODO = 'Ryan ruling 18 Dec 2026 exotic parser/id shapes out of the 612 ordinary gate, and the unguarded containment ancestor walk is pre-existing on master; follow-up ticket for exotic parser and id spellings, to be raised by Ryan';
-                ok( $returned && $said_child =~ /\A(?:STORED|REFUSED)/,
-                    '612 gate: a BOOKMARK of / C:hang612 saved in a bounded child returns inside thirty seconds, stored whole or refused in words, never the containment ancestor walk spinning for ever on the Win32 dirname fixpoint C:. as proof 1251 hung after test 488' )
-                  or diag "returned " . ( $returned ? 1 : 0 ) . "; child said: $said_child";
+                ok( $r->{returned} && ( $r->{status} // -1 ) == 0
+                      && ( ( $r->{stdout} eq "STORED\n" && @{ $r->{carrying} } == 1 )
+                        || ( $r->{stdout} =~ /\AREFUSED [^\n]*[A-Za-z]{3,}[^\n]*\n\z/
+                            && !@{ $r->{carrying} } ) ),
+                    '612 gate: a BOOKMARK of / C:hang612 saved in a bounded child returns inside thirty seconds - stored whole with the marker in exactly one file in its fresh home, or refused in words with nothing stored - never the containment ancestor walk spinning for ever on the Win32 dirname fixpoint C:. as proof 1251 hung after test 488, and never STORED on the child word alone' )
+                  or diag "returned $r->{returned}; reaped $r->{reaped}; status "
+                  . ( $r->{status} // 'none' ) . "; stdout $r->{stdout}; stderr $r->{stderr}; carrying @{ $r->{carrying} }";
             }
             for my $case (
                 [ 'dnctl1host612', 'dnx612/ y612', 'dn-ctl1-612',
