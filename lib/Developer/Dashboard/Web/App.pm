@@ -2903,6 +2903,12 @@ let ddActionSubmitStarted = false;
 let ddActionIntent = false;
 let ddAutosaveDeferred = false;
 let ddReleaseTimer = null;
+function ddCancelReleaseTimer() {
+  if (ddReleaseTimer !== null) {
+    window.clearTimeout(ddReleaseTimer);
+    ddReleaseTimer = null;
+  }
+}
 function ddSubmitEditor(mode, action, explicit) {
   if (explicit ? ddActionSubmitStarted : ddSubmitStarted) return;
   ddSubmitStarted = true;
@@ -2943,13 +2949,15 @@ ddEditorActions.forEach(function(button) {
   // of a held press and beat its click.
   function ddNoteActionIntent() {
     ddActionIntent = true;
-    if (ddReleaseTimer !== null) {
-      window.clearTimeout(ddReleaseTimer);
-      ddReleaseTimer = null;
-    }
+    ddCancelReleaseTimer();
   }
   button.addEventListener('pointerdown', ddNoteActionIntent);
   button.addEventListener('mousedown', ddNoteActionIntent);
+  // Fresh focus on an action decides again: a release timer an
+  // abandoned press left standing must not autosave while focus
+  // rests here and beat the Enter or Space that follows. Leaving
+  // the action unactivated still runs the deferred autosave below.
+  button.addEventListener('focus', ddCancelReleaseTimer);
   button.addEventListener('focusout', function(event) {
     if (ddForm.contains(event.relatedTarget)) {
       ddActionIntent = false;
@@ -2967,7 +2975,10 @@ window.addEventListener('pointerup', function() {
   // The click that follows a real activation submits at once; a
   // pointer released off the button never clicks, so the deferred
   // autosave stands instead of the edit sitting unsaved. The timer
-  // is kept so a fresh press can cancel it before it fires.
+  // is kept so a fresh press can cancel it before it fires, and a
+  // second release cancels the first timer rather than orphaning
+  // it to fire under a later held press.
+  ddCancelReleaseTimer();
   ddReleaseTimer = window.setTimeout(function() {
     ddReleaseTimer = null;
     ddActionIntent = false;
@@ -2976,10 +2987,7 @@ window.addEventListener('pointerup', function() {
 });
 window.addEventListener('pointercancel', function() {
   ddActionIntent = false;
-  if (ddReleaseTimer !== null) {
-    window.clearTimeout(ddReleaseTimer);
-    ddReleaseTimer = null;
-  }
+  ddCancelReleaseTimer();
   if (ddAutosaveDeferred) window.setTimeout(function() { ddAutosaveEditor(true); }, 0);
 });
 if (ddPlayButton) {

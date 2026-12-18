@@ -84,7 +84,12 @@ sub save_page {
 # directory; a failed write or close dies with the staging file
 # removed and the previous bookmark untouched, and only a whole
 # staging file is renamed into place. A symlinked leaf is refused
-# outright, as the no-follow open refused it before.
+# outright, as the no-follow open refused it before. The staging
+# basename is short and carries none of the bookmark id, so a
+# valid long id that saved directly still saves under a component
+# length limit, and its reserved shape is what discovery excludes:
+# a staging file, whole beside its target at the rename moment or
+# left by a terminated writer, never surfaces as a saved page.
 # Input: dashboards root, validated relative page id, content string.
 # Output: written page file path.
 my $_saved_page_staging_seq = 0;
@@ -95,8 +100,13 @@ sub _write_saved_page {
     $self->_assert_page_path_contained( $file, root => $root, for_write => 1 );
     die 'Invalid page path' if -l $file;
 
-    my $staging_id = sprintf '%s.%s.%s.%s.pending', $id, $$, time, ++$_saved_page_staging_seq;
-    my $staging    = File::Spec->catfile( $root, $staging_id );
+    my ($directory) = $id =~ m{\A(.*)/[^/]+\z};
+    my ( $staging_id, $staging );
+    do {
+        my $basename = sprintf '.dd-pending-%s-%s-%s', $$, time, ++$_saved_page_staging_seq;
+        $staging_id = defined $directory ? "$directory/$basename" : $basename;
+        $staging    = File::Spec->catfile( $root, $staging_id );
+    } while ( -e $staging || -l $staging );
     my $fh         = $self->_open_saved_page_at(
         root        => $root,
         id          => $staging_id,
@@ -776,6 +786,10 @@ sub _saved_page_entries_for_root {
             no_chdir => 1,
             wanted   => sub {
                 return if !-f $_;
+                # Issue 612: a staging file is never a saved page,
+                # neither whole beside its target at the rename
+                # moment nor left standing by a terminated writer.
+                return if basename($_) =~ /\A\.dd-pending-\d+-\d+-\d+\z/;
                 return if -l $File::Find::name;
                 return if !eval { $self->_assert_page_path_contained( $File::Find::name, root => $root ); 1 };
                 my $rel = File::Spec->abs2rel( $File::Find::name, $root );
