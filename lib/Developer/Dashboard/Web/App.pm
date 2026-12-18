@@ -2680,7 +2680,7 @@ function ddTrimSectionText(text) {
   // acked correct was rejected here and alerted on every blur,
   // and a NEL edge Perl trims would stand the other way. One
   // trim shape both sides: Perl's White_Space, FEFF no part.
-  return String(text).replace(/^[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/, '').replace(/[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/, '');
+  return String(text).replace(/^[ \t\r\n]+/, '').replace(/[ \t\r\n]+$/, '');
 }
 function ddSplitInstruction(text) {
   const source = String(text || '').replace(/\r\n/g, '\n');
@@ -3244,6 +3244,10 @@ function ddBeginNavigation() {
     const doubted = unconfirmed.some(function(text) { return text !== known; });
     if (doubted) ddForgetServerState();
     ddSubmittedInstruction = null; ddSubmittedMode = null;
+    // The watchdog gave up on that navigation whole: a render
+    // parked behind its flight must never open unasked on a
+    // late ack, over text typed since the unlock.
+    ddPendingRender = null; ddActionWaiting = false; ddWaitingAction = null;
     ddNavigating = false;
     ddLockEditor(false);
     ddMode.value = 'edit';
@@ -3318,10 +3322,18 @@ function ddAckDestinationStands(ack) {
   if (segments.some(function(segment) {
     return segment === '' || segment === '.' || segment === '..';
   })) return false;
-  const id = ddTrimSectionText(ack.id)
-    .replace(/^\/+app\/+/, '').replace(/^\/+/, '');
-  return segments.join('/') === id.split(/\/+/)
-    .filter(function(segment) { return segment !== ''; }).join('/');
+  // The id whole, never laundered: empty segments, dot
+  // segments and a decoded slash or backslash are ids the
+  // server refuses, so an ack naming one is no ack. The
+  // destination must name that exact id, segment for segment.
+  const idSegments = String(ack.id).split('/');
+  if (idSegments.some(function(segment) {
+    if (segment === '' || segment === '.' || segment === '..'
+        || /[\\\u0000-\u001f\u007f]/.test(segment)) return true;
+    try { return /[/\\]/.test(decodeURIComponent(segment)); }
+    catch (e) { return false; }
+  })) return false;
+  return segments.join('/') === idSegments.join('/');
 }
 function ddFetchAutosave(force) {
   if (ddAutosavePromise) {
@@ -3349,8 +3361,13 @@ function ddFetchAutosave(force) {
   const ddToken = 'dd-' + (++ddAutosaveSeq) + '-' + Date.now()
     + '-' + Math.floor(Math.random() * 1000000000);
   body.append('dd_autosave_token', ddToken);
-  const ddNamed = ddExpectedBookmark(instruction);
-  const ddExpected = ddNamed !== null ? ddNamed : ddRouteBookmark();
+  // The server is the one parser. Re-parsing the instruction
+  // here to expect an id made every whitespace the two grammars
+  // read differently a stored save alerted over. The ack is
+  // bound by its token; its id must be the route page or a page
+  // this instruction actually names in its text, and valid
+  // whole below - never a second parse.
+  const ddRoute = ddRouteBookmark();
   // Fetch, never a form submit: a submit already navigating to
   // the editor cannot be turned into the render when Play lands
   // while the save stands unanswered, and posting Play anyway
@@ -3391,7 +3408,7 @@ function ddFetchAutosave(force) {
       if (!response.ok || response.redirected || !ack || ack.saved !== 1
           || ack.token !== ddToken
           || typeof ack.id !== 'string' || ack.id === ''
-          || ddExpected === null || ack.id !== ddExpected
+          || (ack.id !== ddRoute && instruction.indexOf(ack.id) < 0)
           || typeof ack.play_url !== 'string' || ack.play_url === ''
           || !ddAckDestinationStands(ack)) {
         // Only an explicit 4xx refusal says nothing was stored.
@@ -3530,6 +3547,8 @@ function ddSubmitEditor(mode, action, explicit) {
         ddAutosaveQueued = true;
     }
   }
+  if (explicit && mode === 'render' && ddAutosavePromise
+      && ddPendingRender !== null) return; // one parked render, one navigation
   if (ddSessionExpired && !ddAutosavePromise
       && ddUnsavedInstruction() !== null) {
     // The session stood expired at the last answer: an explicit
@@ -3644,6 +3663,17 @@ function ddSubmitEditor(mode, action, explicit) {
     // same posted text renders nothing - the no-op return below
     // swallowed that Save because the posted text is not unsaved.
     ddWaitingAction = { mode: mode, action: action };
+    return;
+  }
+  if (explicit && !ddAutosavePromise && ddDoubtedInstruction !== null
+      && ddDoubtedInstruction !== ddComposeInstruction()
+      && ddUnsavedInstruction() === null) {
+    // A doubted submit may have landed after the ack over it:
+    // an explicit press re-carries the standing text whole,
+    // never a bare render of the late submit or silence.
+    ddDoubtedInstruction = null;
+    if (mode === 'render') ddPendingRender = action || '';
+    ddFetchAutosave(true);
     return;
   }
   if (explicit && mode !== 'render' && ddUnsavedInstruction() === null) return;
