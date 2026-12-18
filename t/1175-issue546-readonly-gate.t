@@ -4129,6 +4129,167 @@ CHILD
     }
 }
 
+# No-flag reuse across projects (Ryan's ruling, 18 Dec
+# 2026): a plain serve must not reuse another project's
+# editable listener when the caller project is read-only.
+# The explicit cells above refuse a recorded different
+# project only when a flag is given; with no flag the
+# preflight judges the config directory alone, the shared
+# root matches, and start_web returns the standing pid as
+# success. Per-project markers are what make the mismatch
+# possible: B locked itself down before A ever started,
+# A serves editable under the same HOME and
+# DEVELOPER_DASHBOARD_CONFIGS, and B's flagless restart -
+# the ordinary way back in - is handed A's editable
+# listener with a success JSON, no race needed. The
+# caller's read-only is judged by both of its sources, a
+# saved choice over repo false and a repo true with no
+# choice at all, so a fix reading only the marker map
+# still reds. Guards pin the boundary the ruling leaves
+# standing: an editable caller still reuses plainly, and
+# the listener's own project, once read-only itself,
+# still reuses with no flag, so refusing every plain
+# reuse or every read-only serve fails. A recorded
+# read-only listener for another project is deliberately
+# unjudged: refusing it too is fail-safe and the ruling
+# names the editable listener, so no cell prescribes
+# reading the other project's mode. State is written by
+# the product's own start_web at the established seams,
+# exactly as the explicit other-project block above, and
+# every serve is the real CLI against the socket this
+# process really holds.
+{
+    my $sock = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, ReuseAddr => 1,
+    ) or die "listen: $!";
+    my $port = $sock->sockport;
+    my $repo = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
+    my $fresh   = tempdir( CLEANUP => 1 );
+    my $configs = File::Spec->catdir( $fresh, 'configs' );
+    my %proj = map { $_ => File::Spec->catdir( $fresh, "proj-$_" ) }
+      qw(a b c d);
+    make_path( $configs,
+        map { File::Spec->catdir( $_, '.git' ) } values %proj );
+    _wfile( File::Spec->catfile( $configs, 'config.json' ),
+        qq|{"collectors":[{"name":"housekeeper","disable":1}]}\n|, 0644 );
+    _wfile( File::Spec->catfile( $proj{a}, '.developer-dashboard.json' ),
+        qq|{"web":{"no_editor":false}}\n|, 0644 );
+    _wfile( File::Spec->catfile( $proj{b}, '.developer-dashboard.json' ),
+        qq|{"web":{"no_editor":false}}\n|, 0644 );
+    _wfile( File::Spec->catfile( $proj{c}, '.developer-dashboard.json' ),
+        qq|{"web":{"no_editor":true}}\n|, 0644 );
+    local $ENV{HOME} = $fresh;
+    local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $configs;
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    my $fpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+    my $ffiles = Developer::Dashboard::FileRegistry->new( paths => $fpaths );
+    my $cfg_for = sub {
+        my ($proj) = @_;
+        chdir $proj or die "chdir $proj: $!";
+        return Developer::Dashboard::Config->new(
+            files => $ffiles, paths => $fpaths, repo_root => $proj );
+    };
+    my $choice = sub { return $cfg_for->( $_[0] )->web_settings->{no_editor} };
+    # B locks itself down first, before any listener
+    # stands, so its saved choice is honestly in force and
+    # no preflight could have refused it.
+    $cfg_for->( $proj{b} )->save_global_web_settings( no_editor => 1 );
+    my $fconfig  = $cfg_for->( $proj{a} );
+    my $fmanager = Developer::Dashboard::RuntimeManager->new(
+        app_builder => sub { die "app_builder must not be reached\n" },
+        config => $fconfig, files => $ffiles, paths => $fpaths,
+        runner => Developer::Dashboard::CollectorRunner->new(
+            collectors => Developer::Dashboard::Collector->new( paths => $fpaths ),
+            config => $fconfig, files => $ffiles, paths => $fpaths ),
+    );
+    my ( $started, $start_error );
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::RuntimeManager::_ps_processes =
+          sub { return () };
+        local *Developer::Dashboard::RuntimeManager::_windows_background_web_command =
+          sub { return ('perl.exe') };
+        local *Developer::Dashboard::RuntimeManager::_background_web_command =
+          sub { return ('perl') };
+        local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command =
+          sub { return $$ };
+        local *Developer::Dashboard::GoRoutine::spawn = sub { return $$ };
+        local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port =
+          sub { return ($$) };
+        local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port =
+          sub { return { $$ => ['127.0.0.1'] } };
+        local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+          sub { return 1 };
+        local *Developer::Dashboard::RuntimeManager::_configured_websocket_port =
+          sub { return undef };
+        local *Developer::Dashboard::RuntimeManager::_terminate_spawned_web_child =
+          sub { return 1 };
+        $started = eval {
+            $fmanager->start_web( host => '127.0.0.1', port => $port,
+                workers => 1, ssl => 0 );
+        };
+        $start_error = $@ // '';
+    }
+    my $seen = $fmanager->running_web;
+    ok( defined $started && $started == $$ && $seen && $seen->{pid} == $$
+          && defined $seen->{project_root}
+          && $choice->( $proj{a} ) == 0 && $choice->( $proj{b} ) == 1
+          && $choice->( $proj{c} ) == 1 && $choice->( $proj{d} ) == 0,
+        'no-flag premise: recorded listener for editable A; B read-only by saved choice, C by repo, D editable' )
+      or diag "started=" . ( $started // 'undef' ) . " error=$start_error";
+    my $serve_plain = sub {
+        my ($proj) = @_;
+        chdir $proj or die "chdir $proj: $!";
+        my ( $out, $err, $exit ) = capture {
+            system( $^X,
+                '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
+                '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
+                '-I' . File::Spec->catdir( $repo, 'lib' ),
+                File::Spec->catfile( $repo, 'bin', 'd2' ),
+                'serve',
+                '--workers', 1, '--port', $port, '--host', '127.0.0.1' );
+        };
+        return ( $out, $err, $exit );
+    };
+    my ( $out, $err, $exit ) = $serve_plain->( $proj{b} );
+    ok( $exit != 0
+          && "$out$err" =~ /already running/i
+          && "$out$err" =~ /project|read-only|no-editor|editor|scope/i
+          && $out !~ /"pid"\s*:/,
+        'no-flag serve from a read-only project refuses another project editable listener, no success JSON' )
+      or diag "exit=$exit out=$out err=$err";
+    ( $out, $err, $exit ) = $serve_plain->( $proj{c} );
+    ok( $exit != 0
+          && "$out$err" =~ /already running/i
+          && "$out$err" =~ /project|read-only|no-editor|editor|scope/i
+          && $out !~ /"pid"\s*:/,
+        'no-flag serve read-only by repo value alone refuses the same listener' )
+      or diag "exit=$exit out=$out err=$err";
+    $seen = $fmanager->running_web;
+    ok( $seen && $seen->{pid} == $$
+          && $choice->( $proj{a} ) == 0 && $choice->( $proj{b} ) == 1
+          && $choice->( $proj{c} ) == 1,
+        'refused no-flag serves: listener untouched, every choice stands' );
+    ( $out, $err, $exit ) = $serve_plain->( $proj{d} );
+    ok( $exit == 0 && $out =~ /"pid"\s*:\s*$$\b/,
+        'guard: an editable caller still reuses plainly with no flag' )
+      or diag "exit=$exit out=$out err=$err";
+    # The listener's own project turning read-only is the
+    # other side of the boundary: its flagless restart
+    # must still reuse, or the fix has refused read-only
+    # serves instead of the cross-project mismatch.
+    $cfg_for->( $proj{a} )->save_global_web_settings( no_editor => 1 );
+    is( $choice->( $proj{a} ), 1,
+        'same-project premise: A itself now read-only over repo false' );
+    ( $out, $err, $exit ) = $serve_plain->( $proj{a} );
+    ok( $exit == 0 && $out =~ /"pid"\s*:\s*$$\b/
+          && $choice->( $proj{a} ) == 1,
+        'guard: read-only own project still reuses its listener with no flag' )
+      or diag "exit=$exit out=$out err=$err";
+    chdir $home or die "chdir $home: $!";
+    close $sock;
+}
+
 done_testing();
 
 __END__
