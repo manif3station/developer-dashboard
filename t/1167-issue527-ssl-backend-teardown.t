@@ -894,6 +894,43 @@ SKIP: {
         'quiet control: no survivor warning on a clean stop' );
 }
 
+# Issue 586: the $check_stranger body inside the watchdog
+# heredoc stands one level inside its sub, so its return can
+# never be misread as the enclosing block's. Source shape
+# only; behaviour is judged by the watchdog cells above and
+# t/17, and the whitespace-only diff is branch evidence, not
+# a test. The loaded module is judged, never a guessed path.
+{
+    my $source_file = $INC{'Developer/Dashboard/Web/Server.pm'};
+    ok( $source_file && -f $source_file, '586: loaded Server.pm source stands' );
+    my @lines = split /\n/, _slurp( $source_file // '' );
+    my @openers = grep { $lines[$_] =~ /^(\s*)my \$check_stranger = sub \{$/ } 0 .. $#lines;
+    is( scalar @openers, 1, '586: exactly one check_stranger opener' );
+    my $open = $openers[0];
+    my ($indent) = defined $open ? $lines[$open] =~ /^(\s*)/ : ('');
+    my $base = length $indent;
+    my ($close) = defined $open
+      ? grep { $lines[$_] =~ /^\s*\};$/ } $open + 1 .. $#lines
+      : ();
+    ok( defined $close && $close > $open + 1, '586: sub closes after a body' );
+    my @body = defined $close ? @lines[ $open + 1 .. $close - 1 ] : ();
+    my @code = grep { /\S/ } @body;
+    cmp_ok( scalar @code, '>=', 10, '586: body premise, real lines judged' );
+    my @flat = grep { /^(\s*)/ && length $1 <= $base } @code;
+    is( scalar @flat, 0, '586: no body line stands at or outside the sub level' )
+      or diag "flat lines: @flat";
+    my ($return) = grep { /^\s*return \$stranger;$/ } @code;
+    ok( $return && $return =~ /^(\s*)/ && length $1 == $base + 4,
+        '586: return stranger stands one level inside the sub' );
+    ok( @code && $code[0] =~ /^(\s*)/ && length $1 == $base + 4,
+        '586: first body line stands one level inside the sub' );
+    my ($live) = grep { /^\s*my \$live;$/ } @code;
+    ok( $live && $live =~ /^(\s*)/ && length $1 == $base + 8,
+        '586: nested body moved too, not only the flat lines' );
+    ok( defined $close && $lines[$close] =~ /^(\s*)/ && length $1 == $base,
+        '586: closing brace stays at the opener level' );
+}
+
 done_testing();
 
 __END__
