@@ -127,6 +127,39 @@ sub _write_raw {
     CORE::close $fh;
 }
 
+# Real d2 stop in one isolated home, bounded. Returns
+# (exited, output) so a caller can judge naming as well as
+# completion; the stop child is always reaped by KILL here.
+sub _real_d2_stop {
+    my ($stop_home) = @_;
+    my %env = (
+        HOME => $stop_home,
+        DEVELOPER_DASHBOARD_LIFETIME_PID => $$,
+        PERL5LIB => join( ':',
+            grep { defined && $_ ne '' }
+            ( File::Spec->catdir( $repo, 'blib', 'arch' ),
+              File::Spec->catdir( $repo, 'blib', 'lib' ), $ENV{PERL5LIB} ) ),
+    );
+    my $stop;
+    {
+        local @ENV{ keys %env } = values %env;
+        $stop = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, "-I$repo/lib", "$repo/bin/d2", 'stop', '-o', 'json' ],
+            { stdout => "$stop_home/stop-out", stderr => "$stop_home/stop-err" } );
+    }
+    push @own, $stop;
+    my $deadline = time() + 120;
+    sleep 0.25 while time() < $deadline
+      && !Developer::Dashboard::GoRoutine::process_exited($stop);
+    my $exited = Developer::Dashboard::GoRoutine::process_exited($stop) ? 1 : 0;
+    kill 'KILL', $stop;
+    my $output = '';
+    for my $file ( "$stop_home/stop-out", "$stop_home/stop-err" ) {
+        if ( open my $fh, '<', $file ) { local $/; $output .= <$fh> // ''; CORE::close $fh }
+    }
+    return ( $exited, $output );
+}
+
 my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
@@ -173,6 +206,25 @@ for my $case (
         ok( !$ok && $@ =~ /retained|standing/i,
             '617 control: a token-exact standing record still refuses a second serve' );
         ok( kill( 0, $innocent ), '617 control: refusal signals nobody' );
+    }
+    unlink $files->web_state;
+}
+
+# Ruth attack: token-exact but stopped. Status is a claim,
+# the token is proof: a proven holder still standing must
+# retain its record, or a fix that ignores every stopped
+# record spawns a second serve beside its own generation.
+{
+    my %identity = $manager->_record_identity_fields( $innocent, 'serve' );
+    SKIP: {
+        skip 'no identity token readable on this leg; tokened stopped owed', 2
+          if !defined $identity{startticks} && !defined $identity{starttime};
+        _write_raw( $files->web_state,
+            { pid => $innocent, port => 1, status => 'stopped', %identity } );
+        my $ok = eval { $manager->_refuse_start_over_standing_record; 1 };
+        ok( !$ok && $@ =~ /retained|standing/i,
+            '617 control: a token-exact stopped record over a live proven holder still refuses' );
+        ok( kill( 0, $innocent ), '617 control: the stopped refusal signals nobody' );
     }
     unlink $files->web_state;
 }
@@ -292,6 +344,15 @@ sub _tokenless_pid_standing {
     ok( !_tokenless_pid_standing( eval { $runner->loop_state('i617.self') } ),
         '617 writer: a failed self token read leaves no tokenless loop record' );
 
+    # Ruth attack: supervisor self-stamp. Its own token read
+    # fails, so it must not publish itself tokenless either.
+    eval {
+        $manager->_write_collector_supervisor_state(
+            { pid => $$, status => 'running', watched_names => [] } );
+    };
+    ok( !_tokenless_pid_standing( eval { $manager->_collector_supervisor_state } ),
+        '617 writer: a failed supervisor self token read leaves no tokenless record' );
+
     my $ajax = File::Spec->catfile( $home, 'i617-ajax-failed.record' );
     my %fields = $manager->_record_identity_fields( $innocent, 'ajax' );
     eval {
@@ -305,14 +366,68 @@ sub _tokenless_pid_standing {
       or diag "ajax record: $body";
 }
 
+# Ruth attack: the web final writers themselves, not only
+# _write_web_state handed a pid. The real _run_web_child
+# road with a fake daemon; the standing record is removed
+# while it serves, so identity continuity has no token to
+# keep, then it errors and, separately, stops. Neither
+# final may publish this pid tokenless.
+{
+    package I617Daemon;
+    sub sockhost { '127.0.0.1' }
+    sub sockport { 1 }
+    package I617Server;
+    sub start_daemon { bless {}, 'I617Daemon' }
+    sub serve_daemon {
+        my ($self) = @_;
+        unlink $self->{state};
+        die "i617 serve error\n" if $self->{mode} eq 'error';
+        return 1;
+    }
+    package main;
+    for my $mode (qw(error stopped)) {
+        unlink $files->web_state;
+        my $state = $files->web_state;
+        local $manager->{app_builder} = sub {
+            bless { mode => $mode, state => $state }, 'I617Server';
+        };
+        open my $writer, '>', File::Spec->catfile( $home, "i617-pipe-$mode" )
+          or die "pipe file: $!";
+        my $rc = eval {
+            $manager->_run_web_child( $writer, '127.0.0.1', 1,
+                detach => 0, redirect => 0, workers => 1 );
+        };
+        CORE::close $writer;
+        is( $rc, $mode eq 'error' ? 1 : 0,
+            "617 premise: the web child road reached its $mode final" );
+        ok( !_tokenless_pid_standing( eval { $manager->web_state } ),
+            "617 writer: the web $mode final never publishes a tokenless pid" );
+        unlink $files->web_state;
+    }
+}
+
 # Positive controls (cross-pair attack): complete-or-none
 # must not be met by writing nothing ever. With a readable
 # token every writer publishes pid, token, kind and scope.
+# Ruth attack: a token merely defined is not proof. At
+# least one token field must stand, and every token field
+# standing must equal the live process token exact.
+sub _token_exact {
+    my ( $record, $expected ) = @_;
+    my $seen = 0;
+    for my $key (qw(startticks starttime)) {
+        next if !defined $record->{$key};
+        return 0 if !defined $expected->{$key}
+          || "$record->{$key}" ne "$expected->{$key}";
+        $seen++;
+    }
+    return $seen ? 1 : 0;
+}
 sub _complete_record {
-    my ( $record, $pid, $kind ) = @_;
+    my ( $record, $pid, $kind, $expected ) = @_;
     return 0 if ref $record ne 'HASH';
     return ( ( $record->{pid} // 0 ) == $pid
-          && ( defined $record->{startticks} || defined $record->{starttime} )
+          && _token_exact( $record, $expected )
           && ( $record->{kind} // '' ) eq $kind
           && defined $record->{runtime} && defined $record->{home} ) ? 1 : 0;
 }
@@ -322,19 +437,20 @@ sub _complete_record {
         skip 'no identity token readable on this leg; positives owed', 4
           if !defined $probe{startticks} && !defined $probe{starttime};
         $manager->_write_web_state( { pid => $innocent, status => 'running', port => 1, %probe } );
-        ok( _complete_record( $manager->web_state, $innocent, 'serve' ),
-            '617 writer: the web writer publishes a complete proven record' );
+        ok( _complete_record( $manager->web_state, $innocent, 'serve', \%probe ),
+            '617 writer: the web writer publishes a complete token-exact record' );
         unlink $files->web_state;
         $manager->_write_collector_supervisor_state( {
             pid => $innocent, status => 'running', watched_names => [],
             $manager->_record_identity_fields( $innocent, 'collector-supervisor' ) } );
-        ok( _complete_record( $manager->_collector_supervisor_state, $innocent, 'collector-supervisor' ),
+        ok( _complete_record( $manager->_collector_supervisor_state, $innocent, 'collector-supervisor', \%probe ),
             '617 writer: the supervisor writer publishes a complete proven record' );
         my $dir = $paths->collector_dir('i617.positive');
         make_path($dir) if !-d $dir;
+        my %loop_fields = $runner->_loop_identity_fields($innocent);
         $runner->_write_loop_state( 'i617.positive',
-            { pid => $innocent, status => 'running', $runner->_loop_identity_fields($innocent) } );
-        ok( _complete_record( $runner->loop_state('i617.positive'), $innocent, 'collector' ),
+            { pid => $innocent, status => 'running', %loop_fields } );
+        ok( _complete_record( $runner->loop_state('i617.positive'), $innocent, 'collector', \%loop_fields ),
             '617 writer: the loop writer publishes a complete proven record' );
         my $ajax = File::Spec->catfile( $home, 'i617-ajax-positive.record' );
         my %f = $manager->_record_identity_fields( $innocent, 'ajax' );
@@ -343,9 +459,11 @@ sub _complete_record {
             { file => $ajax, pid => $innocent, pgid => $innocent, %f } );
         my $body = '';
         if ( open my $fh, '<', $ajax ) { local $/; $body = <$fh> // ''; CORE::close $fh }
-        ok( $body =~ /^pid=$innocent$/m && $body =~ /^start(?:time|ticks)=\d+/m
-              && $body =~ /^kind=ajax$/m && $body =~ /^runtime=\S/m,
-            '617 writer: the ajax writer publishes a complete proven record' )
+        my %ajax_rec = $body =~ /^(\w+)=(.*)$/mg;
+        ok( ( $ajax_rec{pid} // 0 ) == $innocent
+              && _token_exact( \%ajax_rec, \%f )
+              && ( $ajax_rec{kind} // '' ) eq 'ajax' && ( $ajax_rec{runtime} // '' ) =~ /\S/,
+            '617 writer: the ajax writer publishes a complete token-exact record' )
           or diag "ajax record: $body";
     }
 }
@@ -389,7 +507,7 @@ sub _complete_record {
 
 # AC1: the real workers starter, held mid-startup.
 SKIP: {
-    skip 'workers starter staging is Linux-only without a hold seam; Windows and macOS owed named', 4
+    skip 'workers starter staging is Linux-only without a hold seam; Windows and macOS owed named', 8
       if $^O ne 'linux';
     my $sock = IO::Socket::INET->new(
         LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, Proto => 'tcp' )
@@ -432,11 +550,47 @@ SKIP: {
         '617 AC1: the workers starter that starts the web service is provable pre-helper by its own instance' );
     ok( !$verdict->{$innocent},
         '617 AC1: an innocent beside it proves nobody' );
-    my ($m3) = _manager( tempdir( CLEANUP => 1 ) );
+    my $home3 = tempdir( CLEANUP => 1 );
+    my ($m3) = _manager($home3);
     my $foreign = eval { $m3->_identity_gate( [$starter], kind => 'serve' ) } || {};
     ok( !$foreign->{$starter},
         '617 AC1: a neighbour instance cannot prove this starter' );
+    # Ruth attack: provable is not stoppable, and the gate
+    # alone was judged. The neighbour's real stop must leave
+    # the held starter standing; its own instance's real
+    # stop must end it, bounded, stranger untouched. The
+    # starter stays STOPped throughout, so it cannot die of
+    # the occupied port by itself and pass the stop vacuously.
+    my ($neighbour_exited) = _real_d2_stop($home3);
+    ok( $neighbour_exited && kill( 0, $starter ),
+        '617 AC1: the neighbour real stop leaves this starter standing' );
+    my ($own_exited) = _real_d2_stop($home2);
+    ok( $own_exited, '617 AC1: the own instance real stop completes bounded' );
+    my $gone_deadline = time() + 30;
+    sleep 0.25 while time() < $gone_deadline
+      && !Developer::Dashboard::GoRoutine::process_exited($starter);
+    ok( Developer::Dashboard::GoRoutine::process_exited($starter),
+        '617 AC1: the workers starter is stoppable by its own instance pre-helper' );
+    ok( kill( 0, $innocent ), '617 AC1: the own stop signals no innocent' );
     kill 'KILL', $starter;
+}
+
+# Ruth attack: a real stop over legacy alone. The serve
+# road below stops a serve it started; a user whose only
+# standing thing is a tokenless record naming a stranger
+# must get a bounded stop that names the legacy and
+# signals nobody, never a deadlock or silent success.
+SKIP: {
+    skip 'real stop road is POSIX here; Windows owed named', 3 if $^O eq 'MSWin32';
+    my $home5 = tempdir( CLEANUP => 1 );
+    my ( undef, undef, $files5 ) = _manager($home5);
+    _write_raw( $files5->web_state, { pid => $innocent, port => 1, status => 'running' } );
+    my ( $exited, $output ) = _real_d2_stop($home5);
+    ok( $exited, '617 road: the real stop over a tokenless legacy record completes bounded' );
+    like( $output, qr/tokenless|legacy|unproven|no (?:start )?token/i,
+        '617 road: the real stop names the legacy record' )
+      or diag "stop output: $output";
+    ok( kill( 0, $innocent ), '617 road: the legacy stop signals no stranger' );
 }
 
 # Real roads (cross-pair attack: the private guard alone
