@@ -11,7 +11,11 @@ use warnings;
 # individually; beyond ten, one collapsed entry naming the
 # range (CODE2-CODE98) with the count in its purpose line
 # ("97 code blocks, in number order."), and the summary gives
-# the count and range, never every name.
+# the count and range, never every name. The ten is the total
+# missing below the highest, CODE1 excluded, never the size of
+# one run: beyond ten in total each contiguous run collapses
+# to one range entry, a singleton run stays single, and the
+# summary gives the total count with the runs.
 
 use File::Temp qw(tempdir);
 use Test::More;
@@ -191,6 +195,57 @@ sub names   { map { $_->{name} } entries( $_[0] ) }
     ok( index( $r99, 'CODE100' ) < 0, 'nothing invented above the highest' );
 }
 
+# --- The bound is the total missing, never one run ---
+# Present blocks inside the span split the gaps into runs, and a
+# per-run bound would let any number of small runs list without
+# limit. The total below the highest, CODE1 excluded, decides:
+# ten or fewer individual; beyond ten each run collapses, a
+# singleton stays single, and the summary gives the total count
+# with the runs, never every name. Interior names (CODE10,
+# CODE9) judge the summary, since the guide's Tab sequence
+# always carries CODE1 and CODE2.
+{
+    my $s = states( CODE7 => 'present', CODE20 => 'present' );
+    my $r = rail($s);
+    is_deeply( [ grep { /^CODE/ } names($r) ],
+        [qw(CODE1 CODE2-CODE6 CODE7 CODE8-CODE19 CODE20)],
+        'seventeen in two runs: both collapsed, present blocks in order' );
+    is( by_name( $r, 'CODE2-CODE6' )->{state}, 'missing',
+        'seventeen: first run state missing' );
+    is( by_name( $r, 'CODE2-CODE6' )->{purpose},
+        '5 code blocks, in number order.', 'seventeen: first run count' );
+    is( by_name( $r, 'CODE8-CODE19' )->{purpose},
+        '12 code blocks, in number order.', 'seventeen: second run count' );
+    my $g = guide($s);
+    ok( index( $g, '17 code blocks (CODE2-CODE6, CODE8-CODE19)' ) >= 0,
+        'seventeen summary: total count with the runs' );
+    ok( index( $g, 'CODE10' ) < 0, 'seventeen summary: never every name' );
+
+    my $s10 = states( CODE6 => 'present', CODE13 => 'present' );
+    my $r10 = rail($s10);
+    is_deeply( [ grep { /^CODE/ } names($r10) ],
+        [ map { "CODE$_" } 1 .. 13 ],
+        'exactly ten in two runs: listed individually' );
+    is( by_name( $r10, 'CODE12' )->{purpose}, 'A code block, in number order.',
+        'exactly ten in two runs: gap purpose stands' );
+    ok( index( guide($s10), 'CODE5' ) >= 0,
+        'exactly ten in two runs: summary still names the gaps' );
+
+    my $s11 = states( CODE3 => 'present', CODE14 => 'present' );
+    my $r11 = rail($s11);
+    is_deeply( [ grep { /^CODE/ } names($r11) ],
+        [qw(CODE1 CODE2 CODE3 CODE4-CODE13 CODE14)],
+        'eleven with a singleton: singleton single, other run collapsed' );
+    is( by_name( $r11, 'CODE2' )->{purpose}, 'A code block, in number order.',
+        'singleton run: the single purpose line, no range of one' );
+    is( by_name( $r11, 'CODE4-CODE13' )->{purpose},
+        '10 code blocks, in number order.', 'eleven: collapsed run count' );
+    my $g11 = guide($s11);
+    ok( index( $g11, '11 code blocks (CODE2, CODE4-CODE13)' ) >= 0,
+        'eleven summary: total count with singleton and range' );
+    ok( index( $g11, 'CODE9' ) < 0, 'eleven summary: never every name' );
+}
+
 done_testing();
 
 __END__
@@ -224,6 +279,8 @@ The issue 598 TDD cycle.
 =head1 EXAMPLES
 
 CODE1 and CODE3 show CODE2 missing between them; CODE99 alone
-shows one CODE2-CODE98 entry.
+shows one CODE2-CODE98 entry; CODE1, CODE7 and CODE20 show
+CODE2-CODE6 and CODE8-CODE19, because the ten is the total
+missing, never one run.
 
 =cut
