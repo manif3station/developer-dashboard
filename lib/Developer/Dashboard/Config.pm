@@ -1337,6 +1337,14 @@ sub save_global_web_settings {
             die "Unreadable operator config $op_file: $@" if !$op;
             die "Unreadable operator config $op_file: web is not an object\n"
               if exists $op->{web} && ref( $op->{web} ) ne 'HASH';
+            # A corrupt shared marker map is keeping other
+            # roots read-only; replacing it here would open
+            # them silently, so refuse until repaired.
+            die "Unreadable operator config $op_file: "
+              . "web.no_editor_explicit is not an object\n"
+              if ref( $op->{web} ) eq 'HASH'
+              && exists $op->{web}{no_editor_explicit}
+              && ref( $op->{web}{no_editor_explicit} ) ne 'HASH';
         }
         1;
     };

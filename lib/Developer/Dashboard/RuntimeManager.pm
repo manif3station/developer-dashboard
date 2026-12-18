@@ -104,13 +104,25 @@ sub refuse_mismatched_config_listener {
           . "($running->{config_root}); stop it before serving under "
           . $self->{paths}->config_root . "\n";
     }
-    if ( $explicit && $running
+    if ( $running
         && ( !defined $running->{project_root}
             || !_same_config_root( $running->{project_root}, $self->_project_identity ) ) )
     {
         die "Dashboard web service is already running for another or an "
           . "unconfirmed project scope; stop it before serving with an "
-          . "explicit editor choice\n";
+          . "explicit editor choice\n"
+          if $explicit;
+        # Issue 546: flaglessly too, a caller whose own full
+        # web settings are read-only (saved choice, repo
+        # value, or plain default - never the marker map
+        # alone) must not be handed another or an
+        # unconfirmed project's listener as success. An
+        # editable caller, and the listener's own project,
+        # still reuse plainly.
+        die "Dashboard web service is already running for another or an "
+          . "unconfirmed project scope; stop it before serving this "
+          . "read-only no-editor project\n"
+          if $self->{config}->web_settings->{no_editor};
     }
     return 1;
 }
