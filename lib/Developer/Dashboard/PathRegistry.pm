@@ -7,7 +7,8 @@ our $VERSION = '6.59';
 
 use Digest::MD5 qw(md5_hex);
 use Encode qw(encode);
-use Errno qw(ENOENT ENOTDIR);
+use Errno qw(EACCES EBUSY ENOENT ENOTDIR EPERM);
+use Time::HiRes qw(sleep);
 use File::Basename qw(basename dirname);
 use File::Path qw(make_path);
 use File::Spec;
@@ -2279,8 +2280,42 @@ sub atomic_write_secure {
     print {$fh} $content or die "Unable to write $tmp: $!";
     close $fh or die "Unable to close $tmp: $!";
     $self->_chmod_pending( $tmp, $mode );
-    rename $tmp, $file or die "Unable to rename $tmp to $file: $!";
+    if ( !_windows_hold_retry( sub { rename $tmp, $file } ) ) {
+        my $error = "$!";
+        unlink $tmp if -e $tmp;
+        die "Unable to rename $tmp to $file: $error";
+    }
     return $file;
+}
+
+# _windows_hold_retry($operation)
+# Runs one rename or unlink, retrying a brief Windows hold (issue 573).
+# A Windows read handle does not share delete, and revocation itself made
+# the other reader: the WebSocket sweep re-reads the account and session
+# records about once a second per client, and antivirus holds a file
+# briefly after a write. The record seats took the first refusal whole,
+# so a rotation, removal or logout that met a reader mid-read died where
+# the state-file and helper seats already retry. The operation itself is
+# retried, never unlink-then-rename for a record: an absence window
+# would serve the deeper copy, the very defect issue 573 closes. Bounded
+# under a second and only where storage answered a hold - EACCES, EPERM
+# or EBUSY on real Windows - so every other refusal, and a hold that
+# outlasts the bound, still reaches the caller loud with its own errno.
+# Input: code reference answering true where the operation landed.
+# Output: true where it landed, false with $! standing as it answered.
+sub _windows_hold_retry {
+    my ($operation) = @_;
+    return 1 if $operation->();
+    my $errno = $! + 0;
+    return 0 if !_native_windows_paths();
+    for my $attempt ( 1 .. 18 ) {
+        last if $errno != EACCES && $errno != EPERM && $errno != EBUSY;
+        sleep 0.05;
+        return 1 if $operation->();
+        $errno = $! + 0;
+    }
+    $! = $errno;
+    return 0;
 }
 
 # _chmod_pending($tmp, $mode)

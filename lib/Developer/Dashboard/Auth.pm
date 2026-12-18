@@ -500,7 +500,9 @@ sub remove_user {
     # 573): a mistyped name in an incident must not read as done.
     die "Unknown user $username: no helper account stands to remove\n" if !@files;
     for my $file ( reverse @files ) {
-        unlink $file or die "Unable to remove user $username: $!\n";
+        require Developer::Dashboard::PathRegistry;
+        Developer::Dashboard::PathRegistry::_windows_hold_retry( sub { unlink $file } )
+          or die "Unable to remove user $username: $!\n";
     }
     return 1;
 }

@@ -540,9 +540,29 @@ sub _builtin_helper_command {
         return $uses_core ? ( $asset, $helper ) : ($asset);
     }
     if ( Developer::Dashboard::Platform::is_windows() && Developer::Dashboard::InternalCLI::_helper_uses_dashboard_core($helper) ) {
-        Developer::Dashboard::InternalCLI::ensure_dashboard_core(
+        # Issue 573: bypassing the wrapper must not mean never staging
+        # it. This seat ensured the core alone, so in a fresh home the
+        # wrapper name - cli/dd/auth above all - was written by nobody,
+        # and anything naming the staged helper found nothing standing
+        # there. A name that does not stand to lstat is staged whole,
+        # core included; a standing name keeps the bypass exactly as it
+        # was, unmarked, directory or dangling byte for byte, with no
+        # wrapper read on the hot path.
+        my $wrapper = Developer::Dashboard::InternalCLI::helper_path(
             paths => $paths,
+            name  => $helper,
         );
+        if ( lstat $wrapper ) {
+            Developer::Dashboard::InternalCLI::ensure_dashboard_core(
+                paths => $paths,
+            );
+        }
+        else {
+            Developer::Dashboard::InternalCLI::ensure_helper(
+                paths => $paths,
+                name  => $helper,
+            );
+        }
         my @shipped = _shipped_core_command( $helper, $paths );
         return @shipped if @shipped;
         return (
