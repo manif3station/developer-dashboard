@@ -69,9 +69,15 @@ use Test::More;
 use Time::HiRes ();
 
 use lib File::Spec->catdir( $Bin, 'lib' );
+# One call, lib first (the t/1184 shape): this file named no
+# product path of its own, so a prove -b run judged blib/lib
+# alone and a stale blib copy could stand in for the branch.
+# Stacked use lib lines each unshift, so they would reverse
+# this order; the XS still resolves from blib/arch later.
+use lib "$Bin/../lib", "$Bin/../blib/lib", "$Bin/../blib/arch";
 use Local::WebSocketProbe;
 
-use Developer::Dashboard::Platform qw(command_in_path);
+use Developer::Dashboard::Platform qw(command_in_path_direct);
 
 my $JSON = JSON::PP->new->allow_nonref;
 
@@ -125,6 +131,13 @@ sub _start_on {
     my (%args) = @_;
     my $port = Local::WebSocketProbe::free_port();
     Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
+    # The product default is five seconds for a cloned
+    # interpreter to finish its whole setup; on a loaded
+    # Windows leg that is a staging coin toss, not a verdict
+    # any cell here means to judge. Thirty unless a caller
+    # names its own - no cell in this file tests the setup
+    # timeout itself, and an override still stands as given.
+    $args{setup_seconds} //= 30;
     my $server = Developer::Dashboard::WebSocket->new( paths => $paths, %args );
     push @servers, $server;
     my $ok = eval { $server->start; 1 };
@@ -215,11 +228,100 @@ sub _tls_handshake {
     return ( $sock, $status, \%headers, $key );
 }
 
+# A plain upgrade with a caller-named deadline, for the 65th
+# plain client alone. The shared probe fixes five seconds on
+# integer time() and takes no timeout, so a slow leg could red
+# a client the loop was still working towards; the harness is
+# not this file's to edit, so the long read stands here. The
+# request is the probe's own shape. A client starved for good
+# still reds, at the deadline; only slowness is forgiven.
+sub _plain_handshake {
+    my ( $port, $timeout ) = @_;
+    my $sock = IO::Socket::INET->new(
+        PeerAddr => '127.0.0.1', PeerPort => $port,
+        Proto => 'tcp', Timeout => $timeout,
+    );
+    return ( undef, undef ) if !$sock;
+    my $key = encode_base64( '0123456789abcdef', '' );
+    print {$sock} join( "\r\n",
+        'GET / HTTP/1.1',
+        "Host: 127.0.0.1:$port",
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        "Sec-WebSocket-Key: $key",
+        'Sec-WebSocket-Version: 13',
+        '', '' );
+    my $raw      = '';
+    my $deadline = Time::HiRes::time() + $timeout;
+    while ( index( $raw, "\r\n\r\n" ) < 0
+        && Time::HiRes::time() < $deadline )
+    {
+        my $left = $deadline - Time::HiRes::time();
+        my $slice = $left < 0.2 ? $left : 0.2;
+        next if !IO::Select->new($sock)->can_read($slice);
+        my $buffer = '';
+        my $n = sysread( $sock, $buffer, 4096 );
+        last if !defined $n || $n == 0;
+        $raw .= $buffer;
+    }
+    my ($status) = split /\r\n/, $raw, 2;
+    return ( $sock, $status );
+}
+
+# A node driver under a caller-side deadline, the t/1124
+# bounded spawn shape: the resolved executable path (never a
+# bare name re-searched by a shell), output and error to
+# files, a child that outlives the bound terminated and
+# collected. A hung driver answers with that fact by name,
+# so the premise cell reds on it instead of the file hanging
+# to the harness kill with no cell named.
+sub _run_node {
+    my ( $node, @args ) = @_;
+    require Developer::Dashboard::GoRoutine;
+    my $dir      = tempdir( CLEANUP => 1 );
+    my $out_file = File::Spec->catfile( $dir, 'driver.out' );
+    my $err_file = File::Spec->catfile( $dir, 'driver.err' );
+    my $pid      = eval {
+        Developer::Dashboard::GoRoutine::spawn(
+            [ $node, @args ],
+            { stdout => $out_file, stderr => $err_file, process_group => 1 } );
+    };
+    return 'the node driver could not be launched: ' . ( $@ || 'no process' )
+      if !$pid;
+    my $bound    = 60;
+    my $deadline = Time::HiRes::time() + $bound;
+    while ( !Developer::Dashboard::GoRoutine::process_exited($pid) ) {
+        if ( Time::HiRes::time() >= $deadline ) {
+            Developer::Dashboard::GoRoutine::terminate_process( $pid, 'TERM' );
+            my $grace = Time::HiRes::time() + 2;
+            Time::HiRes::sleep(0.05)
+              while !Developer::Dashboard::GoRoutine::process_exited($pid)
+              && Time::HiRes::time() < $grace;
+            Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' )
+              if !Developer::Dashboard::GoRoutine::process_exited($pid);
+            Developer::Dashboard::GoRoutine::wait_process($pid);
+            return "the node driver exceeded its $bound second caller deadline and was terminated";
+        }
+        Time::HiRes::sleep(0.05);
+    }
+    Developer::Dashboard::GoRoutine::wait_process($pid);
+    my $slurp = sub {
+        my ($file) = @_;
+        open my $fh, '<', $file or return '';
+        local $/;
+        my $bytes = <$fh>;
+        close $fh;
+        return $bytes // '';
+    };
+    my $err = $slurp->($err_file);
+    return $slurp->($out_file) . ( length $err ? "\n$err" : '' );
+}
+
 my %frame_buffer;
 sub _tls_recv_frame {
-    my ($sock) = @_;
+    my ( $sock, $seconds ) = @_;
     my $buffer   = $frame_buffer{"$sock"} // '';
-    my $deadline = Time::HiRes::time() + 8;
+    my $deadline = Time::HiRes::time() + ( $seconds // 8 );
     my $need = sub {
         my ($n) = @_;
         while ( length $buffer < $n ) {
@@ -351,9 +453,13 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
     my @payloads;
     if ($live) {
         Local::WebSocketProbe::ws_send_text( $live, 'ws:collector:ws.issue547' );
-        my $deadline = Time::HiRes::time() + 10;
+        # The frame read carries the long bound itself: its
+        # eight second default ended this loop on the first
+        # slow frame whatever the outer deadline said, and a
+        # retry after a part-read frame would lose those bytes.
+        my $deadline = Time::HiRes::time() + 30;
         while ( Time::HiRes::time() < $deadline ) {
-            my ( $op, $frame ) = _tls_recv_frame($live);
+            my ( $op, $frame ) = _tls_recv_frame( $live, 25 );
             last if !defined $op;
             my $e = eval { $JSON->decode( $frame // '' ) };
             push @payloads, $e->{payload}
@@ -388,12 +494,20 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
       or diag 'plain probe: ' . ( $plain ? 'connected, wrote ' . ( $wrote // 'nothing' ) : "never connected: $plain_error" );
     # A beat for the loop to accept it into its TLS phase,
     # so the client below meets a held peer, not a backlog.
-    Time::HiRes::sleep(0.3);
+    # No client count is observable from outside, so this is
+    # a settle, named as one: long enough for a loaded leg's
+    # slice, where 0.3 seconds was a hope.
+    Time::HiRes::sleep(1.5);
     my $t0 = Time::HiRes::time();
     my ( $sock, $status ) = _tls_handshake($tls_port);
     like( $status // '', qr{^HTTP/1\.1 101},
         'issue 547: with a plain client held open the next TLS client is still served' );
-    cmp_ok( ( $status // '' ) =~ m{^HTTP/1\.1 101} ? Time::HiRes::time() - $t0 : 999, '<', 8,
+    # Twelve, not eight: the probe itself may spend five on
+    # the TLS handshake and five on the upgrade, so eight
+    # could red a served client for slowness alone. A loop
+    # wedged on the held socket answers nothing inside the
+    # probe at all, which the cell above already reds.
+    cmp_ok( ( $status // '' ) =~ m{^HTTP/1\.1 101} ? Time::HiRes::time() - $t0 : 999, '<', 12,
         'issue 547: and inside a bound, the loop is not wedged on the held socket' );
     close $sock if $sock;
     close $plain if $plain;
@@ -825,9 +939,21 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
         isnt( $slurp->($dash_cert), $legacy_bytes,
             'control: and the regenerated certificate is a new pair' );
 
-        my $expiry = time() + 5;
+        # The key is made first, before any clock starts:
+        # RSA keygen inside the window was the whole risk, a
+        # loaded leg eating the old five seconds before the
+        # seam was ever reached. CERT_create takes a standing
+        # key, so what remains inside the window is a signing,
+        # two file lays and the in-process validity guard.
+        # Fifteen seconds for that, judged strictly below -
+        # the cell waits the window out at the seam, so it
+        # costs about fifteen seconds, named, not thirty.
+        require IO::Socket::SSL::Utils;
+        my $standing_key = IO::Socket::SSL::Utils::KEY_create_rsa();
+        my $expiry = time() + 15;
         my ( $soon_cert, $soon_key ) = _make_pair( $dir, 'issue547-expiring',
-            not_before => $expiry - 65, not_after => $expiry );
+            key => $standing_key,
+            not_before => $expiry - 120, not_after => $expiry );
         $lay->( $dash_cert, $slurp->($soon_cert) );
         $lay->( $dash_key,  $slurp->($soon_key) );
         my %staged = map { $_ => $slurp->($_) } ( $dash_cert, $dash_key );
@@ -839,7 +965,7 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
               sub {
                 if ( !defined $entered_at ) {
                     $entered_at = time();
-                    my $bound = Time::HiRes::time() + 20;
+                    my $bound = Time::HiRes::time() + 45;
                     Time::HiRes::sleep(0.05)
                       while time() <= $expiry && Time::HiRes::time() < $bound;
                 }
@@ -890,7 +1016,7 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
             my $server;
             my $lived = eval {
                 $server = Developer::Dashboard::WebSocket->new(
-                    paths => $paths, ssl => 1, %{$args} );
+                    paths => $paths, ssl => 1, setup_seconds => 30, %{$args} );
                 push @servers, $server;
                 $server->start;
                 1;
@@ -948,22 +1074,44 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
     # nothing readable, no close) before the 65th is tried.
     # The TLS arm is the control the cap was built for.
     {
+        # Acceptance itself is not observable from outside -
+        # the registry snapshot carries producers, never a
+        # client count, and nothing readable is as true of a
+        # backlog as of a client table - so the staging is
+        # paced and retried, and named as that, never claimed
+        # as proof of acceptance. Four at a time with half a
+        # second between batches puts the listen backlog of
+        # 32 about four seconds of loop stall away, where
+        # eight every 0.15 seconds reached it inside one; a
+        # connect that still fails or times out - the backlog
+        # full under a longer stall - is retried after a pause
+        # inside one overall bound, so the loop draining is
+        # what admits the rest. A listener that never accepts
+        # still reds the premise: the backlog holds 32, the
+        # retries reach the bound, and 64 never stand. A
+        # server that closes held connections reds it too, as
+        # readable sockets after the settle.
         my $hold = sub {
             my ($port) = @_;
             my @held;
-            for my $n ( 1 .. 64 ) {
+            my $bound = Time::HiRes::time() + 90;
+            while ( @held < 64 && Time::HiRes::time() < $bound ) {
                 my $sock = IO::Socket::INET->new(
                     PeerAddr => '127.0.0.1', PeerPort => $port,
-                    Proto => 'tcp', Timeout => 5,
+                    Proto => 'tcp', Timeout => 3,
                 );
-                push @held, $sock if $sock;
-                Time::HiRes::sleep(0.15) if $n % 8 == 0;
+                if ( !$sock ) {
+                    Time::HiRes::sleep(1);
+                    next;
+                }
+                push @held, $sock;
+                Time::HiRes::sleep(0.5) if @held % 4 == 0 && @held < 64;
             }
-            # Slices for the loop to accept the last batch into
-            # its client table, so the 65th meets the cap and
-            # not a backlog.
-            Time::HiRes::sleep(1);
-            my @readable = @held ? IO::Select->new(@held)->can_read(0) : ();
+            # The settle: slices for the loop to accept the
+            # last batch, then a full second in which any close
+            # may show itself readable, not an instant sample.
+            Time::HiRes::sleep(2);
+            my @readable = @held ? IO::Select->new(@held)->can_read(1) : ();
             return ( \@held, scalar @readable );
         };
 
@@ -973,7 +1121,11 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
         ok( $plain_ok && @{$held} == 64 && $readable == 0,
             'premise: 64 silent plain connections stand held, none closed' )
           or diag scalar( @{$held} ) . " held, $readable readable";
-        my ( $sock, $status ) = Local::WebSocketProbe::ws_handshake($plain_port);
+        # Twenty seconds, this file's own read: a loop working
+        # through 64 held sockets on a loaded leg is slow, not
+        # starved, and the shared probe's fixed five could not
+        # tell the two apart. Starvation for good still reds.
+        my ( $sock, $status ) = _plain_handshake( $plain_port, 20 );
         like( $status // '', qr{^HTTP/1\.1 101},
             'issue 547: the 65th plain client still gets its 101, plain ws unchanged by the TLS cap' );
         close $sock if $sock;
@@ -989,11 +1141,15 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
           or diag scalar( @{$held} ) . " held, $readable readable";
         my $extra = IO::Socket::INET->new(
             PeerAddr => '127.0.0.1', PeerPort => $cap_port,
-            Proto => 'tcp', Timeout => 5,
+            Proto => 'tcp', Timeout => 10,
         );
         my $closed = 0;
         if ($extra) {
-            my $deadline = Time::HiRes::time() + 5;
+            # Twenty seconds for the close: the accept that
+            # refuses it waits behind the same slices the held
+            # 64 cost, and five red a cap that was standing.
+            # A connection admitted and held still reds here.
+            my $deadline = Time::HiRes::time() + 20;
             while ( Time::HiRes::time() < $deadline ) {
                 if ( IO::Select->new($extra)->can_read(0.2) ) {
                     my $buffer = '';
@@ -1043,20 +1199,38 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
         open my $sfh, '>', $seam or die "place the exit seam: $!";
         print {$sfh} "force exit\n";
         close $sfh;
+        # The seam stands until down is shown twice running,
+        # never on one unanswered probe. The loop meets the
+        # seam only at a slice boundary, so a loop stalled
+        # inside a slice under load failed the old one second
+        # probe while still serving A - and the seam was then
+        # unlinked before that slice ever ended, the worker
+        # served A for good, and three cells red on staging.
+        # Each probe here may spend three seconds on TLS and
+        # three on the upgrade, the two stand a second apart,
+        # and any 101 resets the count: the seam is lifted
+        # only after about seven seconds of nothing completing
+        # with it placed the whole while, so a stall that ends
+        # inside that span meets the seam and leaves. The
+        # listener handle the object holds means connects land
+        # in a backlog rather than being refused, so refused
+        # is not evidence on offer; unanswered, twice, is.
         my $down     = 0;
-        my $deadline = Time::HiRes::time() + 20;
+        my $quiet    = 0;
+        my $deadline = Time::HiRes::time() + 60;
         while ( Time::HiRes::time() < $deadline && !$down ) {
-            my ( $probe, $probe_status ) = _tls_handshake( $port, 1 );
-            $down = 1 if ( $probe_status // '' ) !~ m{^HTTP/1\.1 101};
+            my ( $probe, $probe_status ) = _tls_handshake( $port, 3 );
+            $quiet = ( $probe_status // '' ) =~ m{^HTTP/1\.1 101} ? 0 : $quiet + 1;
+            $down  = 1 if $quiet >= 2;
             close $probe if $probe;
-            Time::HiRes::sleep(0.2) if !$down;
+            Time::HiRes::sleep(1) if !$down;
         }
         unlink $seam;
         ok( $down,
             'premise: with the seam placed and the pair rotated, wss stops completing' );
 
         my ( $served_status, $served_fp, $last_error ) = ( '', '', '' );
-        $deadline = Time::HiRes::time() + 30;
+        $deadline = Time::HiRes::time() + 60;
         while ( Time::HiRes::time() < $deadline ) {
             my $started = eval { $server->start; 1 };
             $last_error = $@ // '' if !$started;
@@ -1118,8 +1292,13 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
           if -d File::Spec->catfile( $repo_modules, 'jsdom' );
     }
   SKIP: {
+        # The direct resolver, and its path kept: the driver
+        # is spawned natively, so on Windows an extensionless
+        # shim is no executable, and a bare name would be
+        # searched again by whoever launched it.
+        my $node = command_in_path_direct('node');
         skip 'node and the jsdom staging (DD_JSDOM_NODE_MODULES, the t/1124 pattern), named prerequisites for the DOM cells, are not available on this leg', 5
-          if !command_in_path('node') || !$modules;
+          if !$node || !$modules;
         my $dir       = tempdir( CLEANUP => 1 );
         my $page_file = File::Spec->catfile( $dir, 'page.html' );
         open my $fh, '>', $page_file or die $!;
@@ -1128,13 +1307,10 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
         my $root   = Local::WebSocketProbe::repo_root();
         my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-dom-driver.js' );
         my $lib    = File::Spec->catfile( $root, 'share', 'public', 'js', 'websocket.js' );
-        require Capture::Tiny;
         my $out;
         {
             local $ENV{NODE_PATH} = $modules;
-            ($out) = Capture::Tiny::capture {
-                system( 'node', $driver, $page_file, $lib );
-            };
+            $out = _run_node( $node, $driver, $page_file, $lib );
         }
         $out //= '';
         my ($line) = $out =~ /^OBS (\{.*\})$/m;
@@ -1157,14 +1333,12 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
 
 # The bridge backoff, as behaviour over captured timers.
 SKIP: {
-    skip 'node, named prerequisite for the bridge behaviour cells, is not available on this leg', 17 if !command_in_path('node');
+    my $node = command_in_path_direct('node');
+    skip 'node, named prerequisite for the bridge behaviour cells, is not available on this leg', 17 if !$node;
     my $root   = Local::WebSocketProbe::repo_root();
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-backoff-driver.js' );
     my $lib    = File::Spec->catfile( $root, 'share', 'public', 'js', 'websocket.js' );
-    require Capture::Tiny;
-    my ($out) = Capture::Tiny::capture {
-        system( 'node', $driver, $lib );
-    };
+    my $out = _run_node( $node, $driver, $lib );
     $out //= '';
     my ($line) = $out =~ /^OBS (\{.*\})$/m;
     my $obs = $line ? eval { $JSON->decode($line) } : undef;

@@ -10,10 +10,11 @@ use FindBin qw($Bin);
 use Test::More;
 use Time::HiRes ();
 
-use lib "$Bin/lib";
-use lib "$Bin/../lib";
-use lib "$Bin/../blib/lib";
-use lib "$Bin/../blib/arch";
+# One call, lib before blib (the issue 580 shape): stacked
+# use lib lines each unshift, so blib/lib would stand before
+# lib and a stale blib copy would be judged instead of the
+# branch's own. The XS still resolves from blib/arch later.
+use lib "$Bin/lib", "$Bin/../lib", "$Bin/../blib/lib", "$Bin/../blib/arch";
 
 use Cwd qw(getcwd);
 use Errno qw(ECHILD);
@@ -77,6 +78,18 @@ use Local::TempSteward ();
 # to retain, and a vanished object would pass an
 # existence-only check for the wrong reason.
 #
+# The audit round (the issue 580 shapes, lifted): a collected
+# dead pid is the system's again, so no dead number is judged
+# across a reuse window - on Windows a test-owned OpenProcess
+# handle holds it, uncollected, and exit state must still read
+# dead under that handle; where absence itself is the staging,
+# or on POSIX where a zombie reads alive, the staging is
+# re-staged instead. A ready file is judged by its content,
+# never its existence. A live-owner control proves the steward
+# truly polled. And WAIT_FAILED is pinned at a fake Win32::API
+# seam: a failed wait plus a failed exit-code read, and a
+# failed GetProcessId, are no evidence of a death.
+#
 # Nothing here waits unbounded: every poll has a deadline, a
 # steward still standing at its deadline is killed by name,
 # and a red is a cell, never a hung suite.
@@ -99,6 +112,15 @@ sub _touch {
     open my $fh, '>', $file or die "write $file: $!";
     print {$fh} "1\n";
     close $fh;
+}
+
+sub _slurp {
+    my ($file) = @_;
+    open my $fh, '<', $file or return '';
+    local $/;
+    my $text = <$fh> // '';
+    close $fh;
+    return $text;
 }
 
 # Registry records by directory reading, never glob
@@ -138,6 +160,34 @@ sub _windows_exit_code {
     return $code;
 }
 
+# A test-owned OpenProcess handle (QUERY_LIMITED_INFORMATION,
+# 0x1000), opened while the owner lives, or nothing. This is
+# the reuse guard, never the spawn registry's word: that
+# registry records a bare 1 when its open fails, so an
+# uncollected owner there may hold nothing and its number can
+# be taken by a living stranger between the staging and the
+# judgement (issue 580). Exit state must still read dead under
+# this handle - that is this ticket.
+sub _open_process_handle {
+    my ($pid) = @_;
+    return eval {
+        require Win32::API;
+        my $open = Win32::API->new( 'kernel32', 'OpenProcess', 'NIN', 'Q' )
+          or die "OpenProcess import failed\n";
+        my $close = Win32::API->new( 'kernel32', 'CloseHandle', 'Q', 'I' )
+          or die "CloseHandle import failed\n";
+        my $handle = $open->Call( 0x1000, 0, $pid )
+          or die "OpenProcess $pid failed\n";
+        [ $handle, $close ];
+    };
+}
+
+sub _close_process_handle {
+    my ($held) = @_;
+    $held->[1]->Call( $held->[0] ) if $held;
+    return;
+}
+
 # An owner that stands until released, then exits with a
 # named code. Spawned through GoRoutine, so on Windows this
 # process holds its handle until wait_process - the held
@@ -170,8 +220,16 @@ sub _spawn_owner {
             stderr => File::Spec->catfile( $SCRATCH, "$name.err" ),
         } );
     push @children, $pid;
-    _wait_until( 15, sub { -f $ready } );
-    return ( $pid, $release );
+
+    # The content, never existence, and the answer is returned
+    # for the caller to assert by name (issue 580): the child
+    # creates the file before it prints, so a file standing
+    # empty under load is no owner, and a discarded wait let an
+    # owner dead at staging pass every cell built on it. The
+    # premise travels back rather than asserting here, so a
+    # re-staging loop can fold it into one fixed cell.
+    my $ready_ok = _wait_until( 15, sub { _slurp($ready) =~ /\A$pid\s*\z/ } );
+    return ( $pid, $release, $ready_ok && !_child_finished($pid) ? 1 : 0 );
 }
 
 # Is this child finished, judged by ownership, never by a
@@ -245,7 +303,7 @@ sub _collect {
 # its own process reading that owner from its environment,
 # exactly as _ensure_steward launches it.
 sub _spawn_steward {
-    my ( $name, $owner_pid, $extra_inc ) = @_;
+    my ( $name, $owner_pid, $extra_inc, $poll_log ) = @_;
     my $stage = File::Spec->catdir( $SCRATCH, $name );
     my $dir   = File::Spec->catdir( $stage, 'owned-home' );
     my $root  = File::Spec->catdir( $stage, 'dd-harness-temp-registry' );
@@ -258,6 +316,38 @@ sub _spawn_steward {
     print {$fh} 'path=' . Local::TempSteward::_encode_entry_value($dir) . "\n";
     print {$fh} "pid=$owner_pid\n";
     close $fh;
+    # With a poll log, the child counts its own polls (issue
+    # 580): the wrapper records and delegates, so every verdict
+    # is the harness watch's own, and a live-owner control can
+    # prove the steward started, polled and left the directory
+    # standing on a real alive verdict - a sleep proves only
+    # that time passed, and releasing the owner with nothing
+    # between proves no transition at all.
+    my @program = ( '-MLocal::TempSteward', '-e',
+        'Local::TempSteward::steward_main()' );
+    if ( defined $poll_log ) {
+        my $script = File::Spec->catfile( $SCRATCH, "$name-counting-steward.pl" );
+        open my $sfh, '>', $script or die "script $script: $!";
+        print {$sfh} <<'CHILD';
+use strict;
+use warnings;
+require Local::TempSteward;
+my $orig = \&Local::TempSteward::_owner_alive;
+no warnings 'redefine';
+*Local::TempSteward::_owner_alive = sub {
+    my $verdict = $orig->(@_);
+    if ( open my $fh, '>>', $ENV{ISSUE547_POLLS} ) {
+        print {$fh} "poll $verdict\n";
+        close $fh;
+    }
+    return $verdict;
+};
+Local::TempSteward::steward_main();
+CHILD
+        close $sfh;
+        @program = ($script);
+    }
+
     # An extra include directory stands FIRST, before every
     # tree path and before PERL5LIB (-I precedes it in @INC):
     # the blind staging is a Win32/API.pm stub there, and a
@@ -265,8 +355,7 @@ sub _spawn_steward {
     my $pid = Developer::Dashboard::GoRoutine::spawn(
         [ $^X, ( defined $extra_inc ? "-I$extra_inc" : () ),
           "-I$Bin/lib", "-I$Bin/../lib", "-I$Bin/../blib/lib",
-          "-I$Bin/../blib/arch", '-MLocal::TempSteward', '-e',
-          'Local::TempSteward::steward_main()' ],
+          "-I$Bin/../blib/arch", @program ],
         {   env => {
                 %ENV,
                 TMPDIR                   => $stage,
@@ -275,6 +364,7 @@ sub _spawn_steward {
                 DD_HARNESS_STEWARD_CHILD => 1,
                 STEWARD_OWNER_PID        => $owner_pid,
                 STEWARD_OWNER_STARTTIME  => '',
+                ( defined $poll_log ? ( ISSUE547_POLLS => $poll_log ) : () ),
             },
             stdout => File::Spec->catfile( $SCRATCH, "$name-steward.out" ),
             stderr => File::Spec->catfile( $SCRATCH, "$name-steward.err" ),
@@ -283,24 +373,79 @@ sub _spawn_steward {
     return ( $pid, $dir );
 }
 
-# Controls, every leg: the living read alive, the collected
-# dead read dead, and a steward whose owner is gone outright
-# releases and exits.
+# Controls, every leg: the living read alive, the dead read
+# dead, and a steward whose owner is gone releases and exits.
+# The dead number is never judged across a reuse window
+# (issue 580). On Windows this file's own OpenProcess handle,
+# opened while the owner lives, holds the number uncollected
+# across the verdict and the steward whole - exit state must
+# still read dead under that handle, which is this ticket, and
+# the steward can never be set watching a living stranger. On
+# POSIX a zombie reads alive, so collected is the only dead
+# staging, and reuse is answered by re-staging: a watch that
+# keeps every dead owner alive reds every attempt, while a
+# reuse spoils only its own. Reuse under the steward is told
+# apart from a fault, never assumed - the pid read dead before
+# the steward was spawned, so a pid reading alive again after
+# the steward's bound is a stranger, and a steward standing
+# over a still-dead pid is the fault, judged as it stands.
 ok( Local::TempSteward::_owner_alive( $$, undef ),
     'control: this living process reads alive' );
 {
-    my ( $pid, $release ) = _spawn_owner('collected');
-    _touch($release);
-    _wait_until( 15, sub { Developer::Dashboard::GoRoutine::process_exited($pid) } );
-    _collect($pid);
-    ok( !Local::TempSteward::_owner_alive( $pid, undef ),
-        'control: an exited and collected owner reads dead' );
+    my ( $premise, $dead, $steward_exited, $released ) = ( 0, 0, 0, 0 );
+    for my $attempt ( 1 .. 5 ) {
+        ( $premise, $dead, $steward_exited, $released ) = ( 0, 0, 0, 0 );
+        my ( $pid, $release, $ready ) = _spawn_owner("collected-$attempt");
+        my $held = $^O eq 'MSWin32' ? _open_process_handle($pid) : undef;
+        _touch($release);
+        my $owner_exited = _wait_until( 15,
+            sub { Developer::Dashboard::GoRoutine::process_exited($pid) } );
+        $premise =
+          $ready && $owner_exited && ( $^O ne 'MSWin32' || $held ) ? 1 : 0;
+        if ( !$premise ) {
+            _collect($pid);
+            _close_process_handle($held);
+            last;
+        }
+        _collect($pid) if $^O ne 'MSWin32';
+        $dead = !Local::TempSteward::_owner_alive( $pid, undef ) ? 1 : 0;
+        if ( !$dead ) {
 
-    my ( $steward, $dir ) = _spawn_steward( 'gone', $pid );
-    ok( _wait_until( 15, sub { Developer::Dashboard::GoRoutine::process_exited($steward) } ),
+            # Windows, held and uncollected: no reuse is
+            # possible, so this is the watch's own verdict.
+            # POSIX: the collected number may already be a
+            # stranger, so only a fresh staging can say.
+            my $restage = $^O ne 'MSWin32' && $attempt < 5;
+            if ( $^O eq 'MSWin32' ) {
+                _collect($pid);
+                _close_process_handle($held);
+            }
+            diag("collected pid read alive, re-staged (attempt $attempt)")
+              if $restage;
+            next if $restage;
+            last;
+        }
+        my ( $steward, $dir ) = _spawn_steward( "gone-$attempt", $pid );
+        $steward_exited = _wait_until( 15,
+            sub { Developer::Dashboard::GoRoutine::process_exited($steward) } );
+        $released = !-d $dir ? 1 : 0;
+        my $reused = $^O ne 'MSWin32' && !$steward_exited
+          && Local::TempSteward::_owner_alive( $pid, undef ) ? 1 : 0;
+        _collect($steward);
+        if ( $^O eq 'MSWin32' ) {
+            _collect($pid);
+            _close_process_handle($held);
+        }
+        last if !$reused || $attempt == 5;
+        diag("collected pid was reused under the steward, re-staged (attempt $attempt)");
+    }
+    ok( $premise,
+        'control premise: the owner reported ready under its own pid and exited, its number held by this test handle on Windows' );
+    ok( $dead,
+        'control: an exited owner reads dead - held against reuse on Windows, collected on POSIX' );
+    ok( $steward_exited,
         'control: the steward of a gone owner exits inside a bound' );
-    ok( !-d $dir, 'control: and its registered directory is released' );
-    _collect($steward);
+    ok( $released, 'control: and its registered directory is released' );
 }
 
 # The blind watch at its seam, every leg: the Windows check
@@ -323,7 +468,8 @@ ok( Local::TempSteward::_owner_alive( $$, undef ),
             'print Local::TempSteward::_owner_alive_windows($$) ? "ALIVE\n" : "DEAD\n"' ],
         { env => {%ENV}, stdout => $out_file, stderr => $err_file } );
     push @children, $probe;
-    _wait_until( 15, sub { Developer::Dashboard::GoRoutine::process_exited($probe) } );
+    ok( _wait_until( 15, sub { Developer::Dashboard::GoRoutine::process_exited($probe) } ),
+        'premise: the blind probe finishes inside a bound' );
     _collect($probe);
     my ( $out, $err ) = ( '', '' );
     if ( open my $of, '<', $out_file ) { local $/; $out = <$of> // ''; close $of }
@@ -335,7 +481,7 @@ ok( Local::TempSteward::_owner_alive( $$, undef ),
 }
 
 SKIP: {
-    skip 'the held-handle owner watch is the Windows road; POSIX controls stand above', 18
+    skip 'the held-handle owner watch is the Windows road; POSIX controls stand above', 22
       if $^O ne 'MSWin32';
 
     # Exact pid, unsignallable: kill(0) cannot open the System
@@ -354,16 +500,34 @@ SKIP: {
     # that guard, this cell is that the guard must not
     # swallow a real death. Freshly exited and collected,
     # so its process object is truly gone, handle and all.
+    # No handle can guard this one, absence is the staging,
+    # so it is re-staged up to five attempts (issue 580): a
+    # collected number on a busy leg may already be a living
+    # stranger, and one shot at it is a false red waiting for
+    # a reuse. A guard that keeps every absent pid alive reds
+    # every attempt; only a reuse can spoil one.
     {
-        my ( $gone, $gone_release ) = _spawn_owner('missing');
-        _touch($gone_release);
-        _wait_until( 15, sub { Developer::Dashboard::GoRoutine::process_exited($gone) } );
-        _collect($gone);
-        ok( !Local::TempSteward::_owner_alive( $gone, undef ),
+        my ( $premise, $dead ) = ( 0, 0 );
+        for my $attempt ( 1 .. 5 ) {
+            my ( $gone, $gone_release, $ready ) =
+              _spawn_owner("missing-$attempt");
+            _touch($gone_release);
+            my $exited = _wait_until( 15,
+                sub { Developer::Dashboard::GoRoutine::process_exited($gone) } );
+            $premise = $ready && $exited ? 1 : 0;
+            _collect($gone);
+            last if !$premise;
+            $dead = !Local::TempSteward::_owner_alive( $gone, undef ) ? 1 : 0;
+            last if $dead || $attempt == 5;
+            diag("collected pid read alive, absence re-staged (attempt $attempt)");
+        }
+        ok( $premise,
+            'premise: the absent owner reported ready under its own pid, exited and was collected, handle and all' );
+        ok( $dead,
             'issue 547: a pid that does not stand reads dead - confirmed absence, never kept alive by the guard' );
     }
 
-    my ( $pid, $release ) = _spawn_owner('held');
+    my ( $pid, $release, $ready ) = _spawn_owner('held');
 
     # This file's own handle, taken before the release and
     # kept through the assertions and the collection
@@ -375,9 +539,24 @@ SKIP: {
     my $held_handle = _hold_windows_handle($pid);
     ok( $held_handle,
         'premise: this file holds its own handle on the owner, not the spawn registry word for it' );
-    ok( Local::TempSteward::_owner_alive( $pid, undef ),
-        'premise: the held owner stands living' );
-    my ( $steward, $dir ) = _spawn_steward( 'held', $pid );
+    ok( $ready && Local::TempSteward::_owner_alive( $pid, undef ),
+        'premise: the held owner reported ready under its own pid and stands living' );
+
+    # The live transition, proven before the release (issue
+    # 580): the steward counts its own polls, so these cells
+    # say it started, judged this owner alive at least three
+    # times on the watch's own verdicts, and left the
+    # directory standing - never a steward that may not have
+    # started until the owner was already dead.
+    my $poll_log = File::Spec->catfile( $SCRATCH, 'held-steward-polls.log' );
+    my ( $steward, $dir ) = _spawn_steward( 'held', $pid, undef, $poll_log );
+    my $alive_polls = sub {
+        scalar grep { /\Apoll 1\z/ } split /\n/, _slurp($poll_log);
+    };
+    ok( _wait_until( 20, sub { $alive_polls->() >= 3 } ),
+        'premise: the steward truly polled a living owner at least three times' );
+    ok( !Developer::Dashboard::GoRoutine::process_exited($steward) && -d $dir,
+        'issue 547: a live owner is never released early - the steward stands, the directory unreleased' );
 
     _touch($release);
     ok( _wait_until( 15, sub { Developer::Dashboard::GoRoutine::process_exited($pid) } ),
@@ -408,10 +587,10 @@ SKIP: {
     # outcome is pinned, not the import: the signalled
     # process reads dead, its steward exits and releases.
     {
-        my ( $still, $still_release ) = _spawn_owner( 'status-259', 259 );
+        my ( $still, $still_release, $still_ready ) = _spawn_owner( 'status-259', 259 );
         my $still_handle = _hold_windows_handle($still);
-        ok( $still_handle,
-            'premise: this file holds its own handle on the 259 owner before its release' );
+        ok( $still_ready && $still_handle,
+            'premise: the 259 owner reported ready under its own pid, and this file holds its own handle on it before its release' );
         my ( $still_steward, $still_dir ) = _spawn_steward( 'status-259', $still );
         _touch($still_release);
         ok( _wait_until( 15,
@@ -448,7 +627,9 @@ SKIP: {
         open my $sf, '>', File::Spec->catfile( $blind, 'API.pm' ) or die $!;
         print {$sf} "die \"Win32::API staged unavailable for issue 547\\n\";\n";
         close $sf;
-        my ( $living, $living_release ) = _spawn_owner('blind');
+        my ( $living, $living_release, $living_ready ) = _spawn_owner('blind');
+        ok( $living_ready && Local::TempSteward::_owner_alive( $living, undef ),
+            'premise: the blind steward owner reported ready under its own pid and stands living - no guessed death can be judged on a dead owner' );
         my ( $blind_steward, $blind_dir ) = _spawn_steward( 'blind', $living,
             File::Spec->catdir( $SCRATCH, 'blind-lib' ) );
         ok( _wait_until( 15,
@@ -562,7 +743,7 @@ SKIP: {
         # (CodeRabbit, PR 557): a worker that died at staging
         # lets both stop cells green without a TERM-ignoring
         # worker ever standing in the road.
-        my $stood = _wait_until( 15, sub { -f $ready } );
+        my $stood = _wait_until( 15, sub { _slurp($ready) =~ /\A$pid\s*\z/ } );
         ok( $stood && !_child_finished($pid),
             "premise: the $name worker stands living, TERM handler in place, before the stop" );
         return $pid;
@@ -583,7 +764,8 @@ SKIP: {
             Win32::Process::Open( $object, $worker, 0 ) or die "open $worker\n";
             $object;
         };
-        diag "could not hold a handle on the worker: $@" if !$held_handle;
+        ok( $held_handle,
+            'premise: this file holds its own handle on the worker across the product stop, so its number cannot be reused before cleanup' );
     }
     my $after;
     {
@@ -708,7 +890,8 @@ SKIP: {
             stderr => $err_file,
         } );
     push @children, $child;
-    _wait_until( 15, sub { _child_finished($child) } );
+    ok( _wait_until( 15, sub { _child_finished($child) } ),
+        'premise: the blind registration child finishes inside a bound' );
     _collect($child);
 
     ok( !-e $gone_record,
@@ -824,12 +1007,27 @@ PERL
 # what truly stands before the sweep. The sweep runs in a
 # child whose temp root is the stage, as a registration on
 # that box would meet it; the living owner is this process,
-# the dead one exited and collected before either root.
+# the dead one exited before either root, held against
+# reuse as below.
 {
-    my ( $dead, $dead_release ) = _spawn_owner('space-dead');
+    my ( $dead, $dead_release, $dead_ready ) = _spawn_owner('space-dead');
+
+    # This file's own OpenProcess handle, opened while the
+    # owner lives and held explicitly across both sweeps,
+    # uncollected until the end of the block (issue 580):
+    # collected with no handle, its number could be a living
+    # stranger by the second sweep on a busy leg, and both
+    # roots would red for a reuse, not a scan. Exit state must
+    # still read dead under this handle - that is this ticket.
+    # POSIX is the mirror: an uncollected zombie reads alive,
+    # so collected is the only dead staging there.
+    my $dead_held = $^O eq 'MSWin32' ? _open_process_handle($dead) : undef;
     _touch($dead_release);
-    _wait_until( 15, sub { Developer::Dashboard::GoRoutine::process_exited($dead) } );
-    _collect($dead);
+    my $dead_exited = _wait_until( 15,
+        sub { Developer::Dashboard::GoRoutine::process_exited($dead) } );
+    _collect($dead) if $^O ne 'MSWin32';
+    ok( $dead_ready && $dead_exited && ( $^O ne 'MSWin32' || $dead_held ),
+        'premise: the dead owner reported ready under its own pid and exited, its number held by this test handle on Windows and collected on POSIX' );
 
     for my $case ( [ 'plain-root', 'a plain temp root (control)' ],
         [ 'with space', 'a temp root containing a space' ] )
@@ -898,6 +1096,136 @@ PERL
         ok( -d $living_dir && -e $living_record,
             "control: under $label the living owner's directory and record stand" );
     }
+
+    # Only now, both sweeps judged: collect the held Windows
+    # owner, then close this file's handle on it.
+    if ( $^O eq 'MSWin32' ) {
+        _collect($dead);
+        _close_process_handle($dead_held);
+    }
+}
+
+# WAIT_FAILED and a failed GetProcessId at the Win32::API seam
+# (the audit round, the issue 580 shape). WaitForSingleObject
+# can answer neither signalled nor timeout but WAIT_FAILED
+# (0xFFFFFFFF), and no real leg can be asked to fail it, or
+# GetProcessId, on demand for a handle opened with
+# SYNCHRONIZE, so the seam is a fake Win32::API first in a
+# child's path with $^O localised to MSWin32: every verdict is
+# the harness watch's own arithmetic over named answers.
+# Judged from the code as read: a failed wait falls through to
+# the exit code. A code other than 259 proves the process
+# ended, and 259 is ambiguous, where alive is the safe
+# poll-again answer - both stand. But a failed wait plus a
+# failed exit-code read is no evidence at all, and the watch
+# answers dead there: a guessed death, releasing a living
+# owner's directories on a query that said nothing. A failed
+# GetProcessId is the same fault one line earlier: its failure
+# return is 0, not a different pid - the import is 'N', so 0
+# is the named answer, undef only a Perl-side call failure on
+# the same branch - and the watch answers dead before it ever
+# looks at the wait, even where the wait timed out on a process
+# OpenProcess had just opened by its exact pid. No evidence,
+# and evidence of life ignored, must both poll again. Those
+# two cells are red today; the same seam judges ACCESS_DENIED
+# and confirmed absence deterministically, which a queryable
+# System process cannot.
+{
+    my $fake = File::Spec->catdir( $SCRATCH, 'fake-win32-lib' );
+    make_path( File::Spec->catdir( $fake, 'Win32' ) );
+    my $api_pm = File::Spec->catfile( $fake, 'Win32', 'API.pm' );
+    open my $afh, '>', $api_pm or die "fake api: $!";
+    print {$afh} <<'FAKE';
+package Win32::API;
+use strict;
+use warnings;
+our $PID;
+our $CLOSED = 0;
+sub new {
+    my ( $class, $dll, $name ) = @_;
+    return bless { name => $name }, $class;
+}
+sub Call {
+    my $self = shift;
+    my $name = $self->{name};
+    if ( $name eq 'OpenProcess' ) {
+        $PID = $_[2];
+        return $ENV{ISSUE547_OPEN} ? 12345 : 0;
+    }
+    return $ENV{ISSUE547_PID_OK} ? $PID : 0 if $name eq 'GetProcessId';
+    if ( $name eq 'GetExitCodeProcess' ) {
+        return 0 if !$ENV{ISSUE547_CODE_OK};
+        $_[1] = pack 'L', $ENV{ISSUE547_CODE};
+        return 1;
+    }
+    return $ENV{ISSUE547_WAIT} + 0  if $name eq 'WaitForSingleObject';
+    return $ENV{ISSUE547_ERROR} + 0 if $name eq 'GetLastError';
+    if ( $name eq 'CloseHandle' ) { $CLOSED++; return 1 }
+    die "fake Win32::API: unknown call $name\n";
+}
+1;
+FAKE
+    close $afh;
+
+    my $script = File::Spec->catfile( $SCRATCH, 'wait-failed.pl' );
+    open my $sfh, '>', $script or die "script: $!";
+    print {$sfh} <<'CHILD';
+use strict;
+use warnings;
+require Local::TempSteward;
+local $^O = 'MSWin32';
+my $FAILED = 4294967295;    # WAIT_FAILED, 0xFFFFFFFF
+my @cases = (
+    [ object0_259    => { WAIT => 0,       CODE => 259, CODE_OK => 1, OPEN => 1, PID_OK => 1 } ],
+    [ timeout_nocode => { WAIT => 258,     CODE => 0,   CODE_OK => 0, OPEN => 1, PID_OK => 1 } ],
+    [ failed_code7   => { WAIT => $FAILED, CODE => 7,   CODE_OK => 1, OPEN => 1, PID_OK => 1 } ],
+    [ failed_259     => { WAIT => $FAILED, CODE => 259, CODE_OK => 1, OPEN => 1, PID_OK => 1 } ],
+    [ failed_nocode  => { WAIT => $FAILED, CODE => 0,   CODE_OK => 0, OPEN => 1, PID_OK => 1 } ],
+    [ failed_pid     => { WAIT => 258,     CODE => 259, CODE_OK => 1, OPEN => 1, PID_OK => 0 } ],
+    [ absent         => { WAIT => 0, CODE => 0, CODE_OK => 0, OPEN => 0, PID_OK => 1, ERROR => 87 } ],
+    [ denied         => { WAIT => 0, CODE => 0, CODE_OK => 0, OPEN => 0, PID_OK => 1, ERROR => 5 } ],
+);
+for my $case (@cases) {
+    my ( $name, $set ) = @$case;
+    $ENV{ISSUE547_ERROR} = 0;
+    $ENV{ 'ISSUE547_' . $_ } = $set->{$_} for keys %$set;
+    print "$name=" . Local::TempSteward::_owner_alive( 4242, undef ) . "\n";
+}
+print "closed=$Win32::API::CLOSED\n";
+CHILD
+    close $sfh;
+    my $out_file = File::Spec->catfile( $SCRATCH, 'wait-failed.out' );
+    my $err_file = File::Spec->catfile( $SCRATCH, 'wait-failed.err' );
+    my $child = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, "-I$fake", "-I$Bin/lib", $script ],
+        { env => {%ENV}, stdout => $out_file, stderr => $err_file } );
+    push @children, $child;
+    ok( _wait_until( 15, sub { _child_finished($child) } ),
+        'WAIT_FAILED premise: the seam probe finishes inside a bound' );
+    _collect($child);
+    my %seen;
+    for my $line ( split /\n/, _slurp($out_file) ) {
+        $seen{$1} = $2 if $line =~ /\A(\w+)=(\d+)\s*\z/;
+    }
+    diag( 'wait seam: ' . _slurp($err_file) ) if !%seen;
+    is( $seen{object0_259}, 0,
+        'control: signalled reads dead even at status 259' );
+    is( $seen{timeout_nocode}, 1,
+        'control: a wait timeout reads alive even when the code read fails' );
+    is( $seen{failed_code7}, 0,
+        'issue 547: WAIT_FAILED with a real exit code reads dead - the code proves the end' );
+    is( $seen{failed_259}, 1,
+        'issue 547: WAIT_FAILED at 259 reads alive - ambiguous is poll again, never a guessed death' );
+    is( $seen{failed_nocode}, 1,
+        'issue 547: WAIT_FAILED with no exit code reads alive - no evidence is never a death' );
+    is( $seen{failed_pid}, 1,
+        'issue 547: a failed GetProcessId reads alive - 0 is a failed query, not a different pid, and the timed-out wait proves life' );
+    is( $seen{absent}, 0,
+        'control: a confirmed absent pid reads dead at the seam' );
+    is( $seen{denied}, 1,
+        'issue 547: ACCESS_DENIED reads alive deterministically, queryable System process or not' );
+    is( $seen{closed}, 6,
+        'issue 547: every opened handle was closed, failed waits and failed pid included' );
 }
 
 # Teardown inline and bounded: anything still standing is
@@ -977,6 +1305,13 @@ The later round reds three more: an owner exiting with
 status 259 reads alive while the code alone is judged, a
 registry under a temp root containing a space is invisible
 to every glob scan, and EPERM on a recycled pid reads alive
-before the start time is compared.
+before the start time is compared. The audit round reds two
+more at the fake Win32::API seam, and only those two:
+WAIT_FAILED with no exit code reads dead on no evidence, and
+a failed GetProcessId (0, a failed query, not a different
+pid) reads dead before the timed-out wait that proves life.
+No collected dead pid is judged across a reuse window, a
+ready file is judged by content, and the live-owner control
+proves the steward truly polled.
 
 =cut
