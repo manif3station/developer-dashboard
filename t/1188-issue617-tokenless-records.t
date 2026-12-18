@@ -947,7 +947,7 @@ SKIP: {
 # the stop never saw it to name. Each kind must be named by
 # its own pid on a line carrying the word.
 SKIP: {
-    skip 'real stop road is POSIX here; Windows owed named', 13 if $^O eq 'MSWin32';
+    skip 'real stop road is POSIX here; Windows owed named', 15 if $^O eq 'MSWin32';
     my $h = tempdir( CLEANUP => 1 );
     my ( $m, $pp, $ff, undef, $rr ) = _manager($h);
     my %stranger = map { $_ => _sleeper() } qw(collector-supervisor collector ajax);
@@ -987,11 +987,32 @@ SKIP: {
     $id{startticks} += 999_999 if defined $id{startticks};
     $id{starttime}  += 999_999 if defined $id{starttime};
     _write_raw( $ff2->web_state, { pid => $innocent, port => 1, status => 'stopped', %id } );
+    # Lines 990-1000 fault (Ruth): the guard ran first in the
+    # SAME home, its warnings discarded, so a correct fix that
+    # sets the record aside in the guard left the real stop
+    # nothing to name - red under a correct fix, and the guard
+    # could pass for an unreadable record. Premise first: the
+    # product reads the record back and its gate proves nobody.
+    # Then two untouched homes: guard in one, real stop in the
+    # other, neither consuming the other's record.
+    ok( ( eval { $m2->web_state->{pid} } // 0 ) == $innocent
+          && !( eval { $m2->_identity_gate( [$innocent], kind => 'serve' ) } || {} )->{$innocent},
+        '617 mismatched premise: the product reads the record and it proves nobody' );
     my @w;
     my $ok = eval { local $SIG{__WARN__} = sub { push @w, $_[0] };
         $m2->_refuse_start_over_standing_record; 1 };
-    ok( $ok, '617 legacy: a mismatched stopped record does not refuse the start' );
-    my ( $e2, $o2 ) = _real_d2_stop($h2);
+    my $guard_err = $@;
+    ok( $ok, '617 legacy: a mismatched stopped record does not refuse the start' )
+      or diag "guard died: $guard_err warnings: @w";
+    my $h3 = tempdir( CLEANUP => 1 );
+    my ( $m3, undef, $ff3 ) = _manager($h3);
+    my %id3 = $m3->_record_identity_fields( $innocent, 'serve' );
+    $id3{startticks} += 999_999 if defined $id3{startticks};
+    $id3{starttime}  += 999_999 if defined $id3{starttime};
+    _write_raw( $ff3->web_state, { pid => $innocent, port => 1, status => 'stopped', %id3 } );
+    ok( ( eval { $m3->web_state->{pid} } // 0 ) == $innocent,
+        '617 mismatched premise: the stop home record stands untouched by the guard' );
+    my ( $e2, $o2 ) = _real_d2_stop($h3);
     ok( $e2 && $o2 =~ /(?:mismatch|unproven|stale|recycled|does not match)[^\n]*\b$innocent\b|\b$innocent\b[^\n]*(?:mismatch|unproven|stale|recycled)/i,
         '617 legacy: the real stop over a mismatched record names it as unproven, pid on the line' )
       or diag "stop output: $o2";
