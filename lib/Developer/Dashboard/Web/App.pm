@@ -3723,7 +3723,8 @@ sub _nav_items_html {
     }
 
     my $dispatcher = $self->_skill_dispatcher;
-    my $literal_skill_nav_items = $dispatcher->all_skill_nav_literal_items_html(\&_escape_html_attr);
+    my $literal_skill_nav_items = $self->_editor_disabled ? ''
+      : $dispatcher->all_skill_nav_literal_items_html(\&_escape_html_attr);
     if ( defined $literal_skill_nav_items ) {
         $items_html .= $literal_skill_nav_items if $literal_skill_nav_items ne '';
     }
