@@ -100,12 +100,10 @@ use Developer::Dashboard::RuntimeManager;
 
 my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
-delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
-delete local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
-delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
-delete local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
-delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
-delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+local $ENV{USERPROFILE} = $home;
+# Scrub by prefix: poll budgets, layers and overlays arriving
+# from the proof environment must not restage these cells.
+delete local $ENV{$_} for grep { /^DEVELOPER_DASHBOARD_/ } keys %ENV;
 chdir $home or die "Unable to chdir to $home: $!";
 
 my $paths   = Developer::Dashboard::PathRegistry->new( home => $home );
@@ -565,7 +563,7 @@ _ready_cell(
 sub _netstat {
     my (@lines) = @_;
     my $text = "\nActive Connections\n\n  Proto  Local Address          Foreign Address        State           PID\n";
-    $text .= "  TCP    $_->[0]:$PORT    0.0.0.0:0    LISTENING    $_->[1]\n" for @lines;
+    $text .= "  TCP    $_->[0]:$PORT    0.0.0.0:0    LISTENING    $_->[1]\r\n" for @lines;
     return [ $text, '', 0 ];
 }
 
@@ -634,11 +632,11 @@ use warnings;
 use IO::Socket::INET;
 my ( $addr, $port, $ready ) = @ARGV;
 my $sock = IO::Socket::INET->new(
-    LocalAddr => $addr, LocalPort => $port, Listen => 8, ReuseAddr => 1 );
+    LocalAddr => $addr, LocalPort => $port, Listen => 8 );
 open my $fh, '>', $ready or die $!;
 print {$fh} ( $sock ? "bound\n" : "unbound\n" );
 close $fh;
-my $until = time() + 120;
+my $until = time() + 600;
 while ( time() < $until ) {
     if ($sock) {
         $sock->timeout(0.2);
@@ -655,11 +653,14 @@ sub _real_child {
     unlink $ready;
     my $pid = Developer::Dashboard::GoRoutine::spawn(
         [ $^X, '-e', $LISTENER_SCRIPT, $addr, $port, $ready ], {} );
-    my $until = time() + 20;
-    select( undef, undef, undef, 0.05 ) while !-e $ready && time() < $until;
-    my $word = '';
-    if ( open my $fh, '<', $ready ) { $word = <$fh> // ''; close $fh }
-    chomp $word;
+    my $until = time() + 60;
+    my $word  = '';
+    while ( time() < $until ) {
+        if ( open my $fh, '<', $ready ) { $word = <$fh> // ''; close $fh }
+        chomp $word;
+        last if $word ne '';
+        select( undef, undef, undef, 0.05 );
+    }
     return ( $pid, $word );
 }
 
@@ -684,11 +685,19 @@ SKIP: {
     skip 'real Windows listener cells: this leg is not Windows, and a skip is not a pass', 9
       if $^O ne 'MSWin32';
 
-    my $probe = IO::Socket::INET->new(
-        LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, ReuseAddr => 1 )
-      or die "listen: $!";
-    my $port = $probe->sockport;
-    close $probe;
+    # A fresh port per scenario, and no ReuseAddr anywhere:
+    # on Windows SO_REUSEADDR lets a second process bind an
+    # address already held, which would unstage the holder
+    # cell, and a reused port can sit in TIME_WAIT.
+    my $free_port = sub {
+        my $probe = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1 )
+          or die "listen: $!";
+        my $p = $probe->sockport;
+        close $probe;
+        return $p;
+    };
+    my $port = $free_port->();
 
     my $run_real = sub {
         my ( $own_pid, $code ) = @_;
@@ -722,6 +731,7 @@ SKIP: {
             'real Windows: the same generation passes readiness on production reads' );
     } );
     _end_children($own);
+    $port = $free_port->();
 
     # An unrelated listener on 127.0.0.2, proven by connecting
     # to both addresses before the start is judged.
@@ -750,12 +760,13 @@ SKIP: {
         _end_children($own2);
     }
     _end_children($foreign);
+    $port = $free_port->();
 
     # The contending control: the foreign listener holds the
     # requested address itself, so the own child cannot bind.
     my ( $holder, $hword ) = _real_child( '127.0.0.1', $port, 'holder' );
     my ( $own3,   $word3 ) = _real_child( '127.0.0.1', $port, 'refused' );
-    ok( $hword eq 'bound' && _connects( '127.0.0.1', $port ),
+    ok( $hword eq 'bound' && $word3 eq 'unbound' && _connects( '127.0.0.1', $port ),
         'real Windows premise: the foreign listener holds the requested address' );
     $run_real->( $own3, sub {
         my $pid = eval {
@@ -779,7 +790,7 @@ __END__
 
 =head1 NAME
 
-t/1183-issue579-windows-listener-races.t - Windows listener
+t/1197-issue579-windows-listener-races.t - Windows listener
 ownership, generation and address snapshot pins
 
 =head1 PURPOSE
@@ -823,7 +834,7 @@ contending filter.
 
 =head1 HOW TO USE
 
-prove -Iblib/lib -Iblib/arch -Ilib t/1183-issue579-windows-listener-races.t
+prove -Iblib/lib -Iblib/arch -Ilib t/1197-issue579-windows-listener-races.t
 
 The Windows leg is the deciding leg for the real cells; the
 seam groups run everywhere.
