@@ -52,6 +52,26 @@ BEGIN {
     };
 }
 
+# _poll_exited($pid, $seconds)
+# Waits, bounded, for a process already signalled by the code
+# under test to read as exited. Windows process exit is not
+# visible the instant taskkill returns, and a loaded box can
+# lag seconds behind the signal, so an immediate read judges
+# the clock, not the termination. The bound is the judgement:
+# a process still standing when it runs out has not been
+# terminated, and the caller must say so.
+# Input: process id and the bound in seconds.
+# Output: true when the process read as exited inside the bound.
+sub _poll_exited {
+    my ( $pid, $seconds ) = @_;
+    my $deadline = Time::HiRes::time() + $seconds;
+    while (1) {
+        return 1 if Developer::Dashboard::GoRoutine::process_exited($pid);
+        return 0 if Time::HiRes::time() >= $deadline;
+        sleep 0.1;
+    }
+}
+
 sub dies_like {
     my ( $code, $pattern, $label ) = @_;
     my $error = eval { $code->(); 1 } ? '' : $@;
@@ -1970,12 +1990,7 @@ JSON
         };
         $manager->stop_web;
     }
-    my $ajax_stopped = 0;
-    for ( 1 .. 20 ) {
-        $ajax_stopped = !Developer::Dashboard::GoRoutine::process_running($stubborn_ajax);
-        last if $ajax_stopped;
-        sleep 0.1;
-    }
+    my $ajax_stopped = _poll_exited( $stubborn_ajax, 30 );
     if ( !$ajax_stopped && $UNDER_COVER && Developer::Dashboard::GoRoutine::process_running($stubborn_ajax) ) {
         Developer::Dashboard::GoRoutine::terminate_process( $stubborn_ajax, 'KILL' );
         Developer::Dashboard::GoRoutine::wait_process($stubborn_ajax);
@@ -1985,7 +2000,7 @@ JSON
         ok( $ajax_stopped, 'stubborn ajax shutdown remains timing-tolerant under coverage' );
     }
     else {
-        ok( !Developer::Dashboard::GoRoutine::process_running($stubborn_ajax), 'stop_web escalates stubborn ajax singleton workers to KILL after TERM is ignored' );
+        ok( $ajax_stopped, 'stop_web escalates stubborn ajax singleton workers to KILL after TERM is ignored' );
     }
 }
 
@@ -2053,10 +2068,10 @@ END {
     $files->write( 'web_pid', "$stubborn_web\n" );
     $manager->_write_web_state( { pid => $stubborn_web, host => '0.0.0.0', port => 7906, status => 'running' } );
     is( $manager->stop_web, $stubborn_web, 'stop_web returns the stubborn pid before escalating' );
-    my $web_exited = Developer::Dashboard::GoRoutine::process_exited($stubborn_web);
+    my $web_exited = _poll_exited( $stubborn_web, 30 );
     if ( !$web_exited && $UNDER_COVER && Developer::Dashboard::GoRoutine::process_running($stubborn_web) ) {
         Developer::Dashboard::GoRoutine::terminate_process( $stubborn_web, 'KILL' );
-        $web_exited = Developer::Dashboard::GoRoutine::process_exited($stubborn_web);
+        $web_exited = _poll_exited( $stubborn_web, 30 );
         Developer::Dashboard::GoRoutine::wait_process($stubborn_web) if $web_exited;
     }
     if ($UNDER_COVER) {
@@ -2121,10 +2136,10 @@ END {
         };
         is( $manager->stop_web, undef, 'stop_web still completes when only a stubborn legacy d2 serve process remains' );
     }
-    my $legacy_exited = Developer::Dashboard::GoRoutine::process_exited($stubborn_legacy);
+    my $legacy_exited = _poll_exited( $stubborn_legacy, 30 );
     if ( !$legacy_exited && $UNDER_COVER && Developer::Dashboard::GoRoutine::process_running($stubborn_legacy) ) {
         Developer::Dashboard::GoRoutine::terminate_process( $stubborn_legacy, 'KILL' );
-        $legacy_exited = Developer::Dashboard::GoRoutine::process_exited($stubborn_legacy);
+        $legacy_exited = _poll_exited( $stubborn_legacy, 30 );
         Developer::Dashboard::GoRoutine::wait_process($stubborn_legacy) if $legacy_exited;
     }
     if ($UNDER_COVER) {
@@ -2143,10 +2158,10 @@ END {
     $runner->{loops} = [ { name => 'stubborn.collector', pid => $stubborn_collector } ];
     my @forced = $manager->stop_collectors;
     is_deeply( \@forced, ['stubborn.collector'], 'stop_collectors returns stubborn collector names before escalation' );
-    my $collector_exited = Developer::Dashboard::GoRoutine::process_exited($stubborn_collector);
+    my $collector_exited = _poll_exited( $stubborn_collector, 30 );
     if ( !$collector_exited && $UNDER_COVER && Developer::Dashboard::GoRoutine::process_running($stubborn_collector) ) {
         Developer::Dashboard::GoRoutine::terminate_process( $stubborn_collector, 'KILL' );
-        $collector_exited = Developer::Dashboard::GoRoutine::process_exited($stubborn_collector);
+        $collector_exited = _poll_exited( $stubborn_collector, 30 );
         Developer::Dashboard::GoRoutine::wait_process($stubborn_collector) if $collector_exited;
     }
     if ($UNDER_COVER) {
@@ -2227,20 +2242,24 @@ END {
         );
     };
     ok( $manager->_pkill_perl('^d2 web:'), 'pkill fallback succeeds even when pkill is unavailable' );
-    my $exited = 0;
-    for ( 1 .. 20 ) {
-        if ( Developer::Dashboard::GoRoutine::process_exited($fallback_child) ) {
-            $exited = 1;
-            last;
-        }
-        sleep 0.1;
-    }
-    if ( !$exited && Developer::Dashboard::GoRoutine::process_running($fallback_child) ) {
+    # Proof 1137, Windows: this cell polled two seconds, then
+    # KILLed the child itself and read the exit immediately.
+    # The self-KILL could pass a fallback that terminated
+    # nothing, and the immediate read then failed a child the
+    # KILL had reached but Windows had not yet shown as gone.
+    # The verdict is now the fallback's own work alone, given
+    # a bounded thirty seconds to become visible; cleanup
+    # runs only after the verdict is recorded, so a child the
+    # fallback never terminates still fails this cell.
+    my $exited = _poll_exited( $fallback_child, 30 );
+    ok( $exited, 'pkill fallback terminates matching processes by scanning ps output' )
+      or diag "fallback child $fallback_child still standing thirty seconds after _pkill_perl";
+    if ( !$exited ) {
         Developer::Dashboard::GoRoutine::terminate_process( $fallback_child, 'KILL' );
-        $exited = Developer::Dashboard::GoRoutine::process_exited($fallback_child);
+        _poll_exited( $fallback_child, 30 );
     }
-    Developer::Dashboard::GoRoutine::wait_process($fallback_child) if $exited;
-    ok( $exited, 'pkill fallback terminates matching processes by scanning ps output' );
+    Developer::Dashboard::GoRoutine::wait_process($fallback_child)
+      if Developer::Dashboard::GoRoutine::process_exited($fallback_child);
 }
 
 {
