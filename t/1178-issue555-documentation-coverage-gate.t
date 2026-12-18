@@ -140,7 +140,22 @@ use warnings;
 # option spellings in practice, and a brace-depth catalogue parser
 # costs more to keep than the hypothetical leak; review sees any
 # new unrendered field. Everything else that round named is fixed
-# below with probes.
+# below with probes. The code and POD split is line-shaped, not a
+# Perl parse (fourth reviewer round, judged the same way): a
+# column-zero __END__, __DATA__ or =word line standing inside a
+# multiline quoted string, a q{ ... } body above all, is read as
+# the host's own marker, so code after that string can leave the
+# inventory, environment reads included. No such marker stands in
+# a string today: every column-zero end marker in the tree stands
+# at a file tail, and the generated programs this codebase
+# writes are heredocs, which the split tracks in both modes, a
+# marker inside a body included. Tracking multiline quoted
+# tokens across lines would make the scanner a Perl parser and
+# break the rule the comment stripper is built on, that a shape
+# this scanner misreads costs one line and never the file: one
+# misread quote would then swallow genuine POD and end tails
+# whole. Review sees a marker planted in a string; an author who
+# needs one has the heredoc the rest of the tree uses.
 # dist.ini excludes docs/ from the distribution, so a tarball run
 # skips cleanly, as t/1166 does. Absence alone does not say tarball,
 # though: a Git checkout whose docs/wiki was deleted is damage, not
