@@ -1479,22 +1479,29 @@ sub _read_skill_page_instruction {
 
 # _skill_nav_fingerprint($stat)
 # Converts a high-resolution stat result into a stable identity for one literal
-# skill-nav cache entry.
+# skill-nav cache entry. Ctime is deliberately left out: reading the file can
+# move it (a relatime or strictatime atime update), so a fingerprint carrying
+# it can miss on the very next load, and under strictatime no stat-read-stat
+# loop ever settles because every read moves it again. Device, inode, mode,
+# size, and high-resolution mtime name every ordinary edit, rewrite, replace,
+# or chmod; whole-second timestamps keep the unsettled byte compare in
+# _load_skill_page. The one shape this cannot see is a same-size rewrite whose
+# mtime is then restored exactly, which ctime could not separate from a read
+# either.
 # Input: stat array reference returned while resolving the existing page path.
-# Output: NUL-separated device, inode, mode, size, mtime, and ctime fingerprint.
+# Output: NUL-separated device, inode, mode, size, and mtime fingerprint.
 sub _skill_nav_fingerprint {
     my ($stat) = @_;
     return if ref($stat) ne 'ARRAY' || @{$stat} < 11;
-    return join "\0", @{$stat}[ 0, 1, 2, 7, 9, 10 ];
+    return join "\0", @{$stat}[ 0, 1, 2, 7, 9 ];
 }
 
 # _skill_nav_fingerprint_as_read($file, $fingerprint, $instruction)
 # Returns the fingerprint a just-read literal nav page may be cached
-# under. The priming read itself can move the stat it was resolved
-# under: on a relatime filesystem reading a just-written file updates
-# atime, and that moves ctime, so an entry cached under the pre-read
-# fingerprint misses on the very next load. The file is therefore
-# re-statted after the read. A moved fingerprint is never taken on
+# under. The fingerprint carries no ctime, so a read moving atime
+# leaves it standing, but the file can still move between resolution
+# and the priming read, so it is re-statted after the read. A moved
+# fingerprint is never taken on
 # trust, because the file may have changed in the same window and
 # the page would then stand stale under the new identity: the bytes
 # on disk must first prove themselves the bytes the page was built
@@ -2384,7 +2391,10 @@ sub _skill_nav_directory_fingerprint {
     my @stat = Time::HiRes::stat($directory);
     return if !@stat;
     return if !-d $directory;
-    my $identity = join "\0", @stat[ 0, 1, 2, 7, 9, 10 ];
+    # No ctime, as in _skill_nav_fingerprint: listing the directory can
+    # move its atime and so its ctime, and the child names below already
+    # name every add, removal, or rename.
+    my $identity = join "\0", @stat[ 0, 1, 2, 7, 9 ];
     # Directory timestamps move coarsely on Windows: a file added in the same
     # tick leaves the stat identity unchanged, so the inventory kept serving
     # a stale file list. Fold the sorted child entry names into the
