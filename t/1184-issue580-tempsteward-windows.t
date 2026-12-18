@@ -215,15 +215,49 @@ sub _torn_record {
 # A Win32/API.pm stub that dies on require, exactly an absent
 # module. It must stand first in a child's path, before every
 # tree path and before PERL5LIB (-I precedes it), or the real
-# module answers and the blind road is never staged.
+# module answers and the blind road is never staged. Built
+# once and cached (Q, PR 614): the blocks that use it run
+# their children to a bounded finish in sequence, so no child
+# should ever be reading it during a rewrite, but a child
+# that outlived its bound on an already red cell must not
+# meet a truncated stub either. The same library carries a
+# recording GoRoutine: _ensure_steward requires that module
+# only on the road that spawns, so a blind registration's
+# "no steward started" is observed at the spawn itself,
+# never inferred from files standing after a wait
+# (CodeRabbit, PR 614: a blind steward dies at entry and a
+# delayed one has not acted yet, and both leave the same
+# files standing).
+my $BLIND_LIB;
+
 sub _blind_lib {
+    return $BLIND_LIB if defined $BLIND_LIB;
     my $lib = File::Spec->catdir( $root, 'blind-lib' );
     make_path( File::Spec->catdir( $lib, 'Win32' ) );
     my $stub = File::Spec->catfile( $lib, 'Win32', 'API.pm' );
     open my $fh, '>', $stub or die "stub: $!";
     print {$fh} "die \"Win32::API staged unavailable for issue 580\\n\";\n";
     close $fh;
-    return $lib;
+    make_path( File::Spec->catdir( $lib, 'Developer', 'Dashboard' ) );
+    my $recorder =
+      File::Spec->catfile( $lib, 'Developer', 'Dashboard', 'GoRoutine.pm' );
+    open my $rfh, '>', $recorder or die "recorder: $!";
+    print {$rfh} <<'STUB';
+package Developer::Dashboard::GoRoutine;
+use strict;
+use warnings;
+sub spawn {
+    if ( my $log = $ENV{DD580_SPAWN_LOG} ) {
+        open my $fh, '>>', $log or die "spawn log: $!";
+        print {$fh} "spawn\n";
+        close $fh;
+    }
+    return 999999;
+}
+1;
+STUB
+    close $rfh;
+    return $BLIND_LIB = $lib;
 }
 
 # --- Controls on every leg ------------------------------------
@@ -652,12 +686,17 @@ PROBE
 # no owner verdict; a standing directory, whatever its
 # dead-looking owner, is never released blind. Register must
 # not die or break its caller, the fresh registration is
-# recorded, and no steward is started blind: the child leaves
-# by _exit, skipping the END entry drop exactly as an abnormal
-# end would, this test collects it so no zombie or held handle
-# reads alive, and after a wait far past the steward poll the
-# fresh directory and record still stand - a steward started
-# blind, or sighted behind the stub, would have released both.
+# recorded, and no steward is started blind. That last one is
+# observed, never inferred (CodeRabbit, PR 614): files
+# standing after a wait prove nothing, since a blind steward
+# dies at entry releasing nothing and a steward delayed past
+# the wait has not acted yet. The blind library's recording
+# GoRoutine counts every spawn, the child captures the count
+# the moment register returns, and only then calls spawn
+# itself as the positive control, so a recorder that never
+# records cannot green the cell. The child leaves by _exit,
+# skipping the END entry drop exactly as an abnormal end
+# would.
 {
     my $stage    = File::Spec->catdir( $root, 'blind-prune' );
     my $reg      = File::Spec->catdir( $stage, 'dd-harness-temp-registry' );
@@ -683,17 +722,26 @@ use POSIX ();
 require Developer::Dashboard::Platform::TempSteward;
 local $^O = 'MSWin32';
 Developer::Dashboard::Platform::TempSteward::register( $ENV{DD580_FRESH_DIR} );
+my $spawns = 0;
+if ( open my $log, '<', $ENV{DD580_SPAWN_LOG} ) {
+    $spawns++ while <$log>;
+    close $log;
+}
 open my $fh, '>', $ENV{DD580_MARKER} or die $!;
-print {$fh} "registered\n";
+print {$fh} "registered spawns=$spawns\n";
 close $fh;
+require Developer::Dashboard::GoRoutine;
+Developer::Dashboard::GoRoutine::spawn( ['positive-control'], {} );
 POSIX::_exit(0);
 CHILD
     close $sfh;
-    my $marker = File::Spec->catfile( $root, 'blind-register.done' );
+    my $marker    = File::Spec->catfile( $root, 'blind-register.done' );
+    my $spawn_log = File::Spec->catfile( $root, 'blind-register.spawns' );
     my $child = _spawn_tracked(
         [ $^X, '-I' . _blind_lib(), @child_inc, $script ],
         {   env => { %ENV, TMPDIR => $stage, TMP => $stage, TEMP => $stage,
-                       DD580_FRESH_DIR => $fresh, DD580_MARKER => $marker },
+                       DD580_FRESH_DIR => $fresh, DD580_MARKER => $marker,
+                       DD580_SPAWN_LOG => $spawn_log },
             stdin  => File::Spec->devnull(),
             stdout => File::Spec->catfile( $root, 'blind-register.out' ),
             stderr => File::Spec->catfile( $root, 'blind-register.err' ),
@@ -701,8 +749,13 @@ CHILD
     ok( _wait_until( _finished($child), 20 ),
         'blind registration premise: the child finishes inside a bound' );
     _stop($child);
-    is( _slurp($marker), "registered\n",
-        'blind register does not die or break its caller' );
+    my $registered = _slurp($marker);
+    is( $registered, "registered spawns=0\n",
+        'blind register does not die or break its caller, and spawned no steward' );
+    my ($captured) = $registered =~ /spawns=(\d+)/;
+    my $recorded = () = _slurp($spawn_log) =~ /^spawn$/mg;
+    is( $recorded, ( $captured // -1 ) + 1,
+        'recorder premise: the positive control after register was recorded' );
     ok( !-e $gone_record,
         'blind registration prunes a record whose directory is gone, no verdict needed' );
     ok( !-e $torn_record,
@@ -710,18 +763,13 @@ CHILD
     ok( -d $standing && -e $standing_record,
         'and no standing directory is released blind, whatever its owner' );
 
-    # Far past the 0.25 second steward poll, with the owner
-    # collected and truly gone: only a steward nobody should
-    # have started could take these now.
-    select undef, undef, undef, 4;
     my @fresh_records = grep {
         my $entry = $TS->can('_read_entry')->($_);
         $entry && $entry->{path} eq $fresh
     } _record_files($reg);
     is( scalar @fresh_records, 1,
-        'the fresh blind registration is recorded and still standing after the wait' );
-    ok( -d $fresh,
-        'and its directory stands, unmonitored, no steward started blind' );
+        'the fresh blind registration is recorded' );
+    ok( -d $fresh, 'and its directory stands, unmonitored' );
 }
 
 # EPERM is existence, not identity (547), deterministically.
