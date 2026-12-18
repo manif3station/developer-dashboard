@@ -2014,21 +2014,28 @@ SKIP: {
         local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
         my ( $command, $entries ) = _worker_command( $dir, 'standing' );
         my ( $watcher, $staged );
+        # Children already standing are not this run's monitor:
+        # naming the first other child killed a stranger under
+        # load and left the monitor to restore (164 flake).
+        my %pre = map { $_->{pid} => 1 }
+          grep { $_->{ppid} == $$ }
+          @{ Developer::Dashboard::GoRoutine::process_table()->{rows} || [] };
         my $result = eval {
             _runner($command)->run_with( sub {
                 _wait_entries( $entries, 1, 20 );
                 ($watcher) = _entry_parents($entries);
                 my $table = Developer::Dashboard::GoRoutine::process_table();
                 my ($monitor) = map { $_->{pid} }
-                  grep { $_->{ppid} == $$ && $_->{pid} != $watcher }
+                  grep { $_->{ppid} == $$ && $_->{pid} != $watcher && !$pre{ $_->{pid} } }
                   @{ $table->{rows} || [] };
                 kill 'KILL', $monitor if $monitor;
+                my $dead = $monitor && _gone_inside( 10, $monitor );
                 kill 'STOP', $watcher if $watcher && $watcher != $$;
                 my $note = _watch_file( $tmp, 'watcher' );
                 if ( $watcher && $note && open my $fh, '>', $note ) {
                     print {$fh} "$watcher not-its-token\n";
                     close $fh;
-                    $staged = 1;
+                    $staged = $dead ? 1 : 0;
                 }
                 return 'served';
             } );
@@ -2045,7 +2052,9 @@ SKIP: {
         ok( _gone_inside( 10, grep { $_ != $$ } _entries($entries) )
               && _record_clear($lock),
             'token mismatch: the own orphan is ended and no '
-              . 'record claims it' );
+              . 'record claims it' )
+          or diag 'entries ', join( ',', _entries($entries) ),
+          ' record ', _slurp($lock);
         is( $result, 'served',
             'token mismatch: the service result stands, bounded' );
         kill 'KILL', grep { $_ && $_ != $$ }
@@ -2891,6 +2900,55 @@ SKIP: {
         kill 'KILL', grep { $_ && $_ != $$ } ( _entries($entries), _entry_parents($entries) );
         unlink $items2 if $items2;
     }
+}
+
+# Hostile read of 52fdca3d. The verdict is written once, at
+# a watcher's first start; a worker the watcher restarts
+# itself gets a new items file no verdict ever names. Kill
+# that watcher and restoration unlinks the first worker's
+# already-gone items, so the restarted worker's file stands
+# for ever - the common production order, worker death
+# first. The stop's own verdict line also reads the verdict
+# after unlinking it, so it can never close this either.
+SKIP: {
+    skip 'restoration cells need POSIX', 3 if $^O eq 'MSWin32';
+    my $dir = tempdir( CLEANUP => 1 ); my $tmp = tempdir( CLEANUP => 1 );
+    local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = File::Spec->catfile( $dir, 'menu.lock' );
+    local $ENV{TMPDIR} = $tmp;
+    my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+    my ( $stood, $again, $same, $result ); my @items2;
+    my $plain = sub { opendir my $dh, $tmp or return (); my @f = grep { -f File::Spec->catfile( $tmp, $_ ) } readdir $dh; closedir $dh; return @f };
+    # The items tempfile carries no TMPDIR, so it lands in
+    # the service's working directory; stand in this run's
+    # own, where its files stand alone.
+    chdir $tmp or die "chdir $tmp: $!";
+    capture { $result = eval { _runner($command)->run_with( sub {
+        $stood = _wait_entries( $entries, 1, 20 );
+        my ($worker1) = _entries($entries);
+        my %before = map { $_ => 1 } $plain->();
+        kill 'KILL', $worker1 if $worker1 && $worker1 != $$;
+        $stood &&= _wait_entries( $entries, 2, 60 );
+        my @parents = _entry_parents($entries);
+        $same = @parents >= 2 && $parents[0] == $parents[1];
+        # The restarted worker's items are the plain files
+        # this run gained with it, by difference, never by
+        # counting what else the run stands there.
+        @items2 = map { File::Spec->catfile( $tmp, $_ ) }
+          grep { !$before{$_} } $plain->();
+        kill 'KILL', $parents[1] if $parents[1] && $parents[1] != $$;
+        $again = _wait_entries( $entries, 3, 60 );
+        return 'served';
+    } ) } };
+    ok( $stood && $same && $again && @items2,
+        'items restarted premise: watcher restarted its worker, then died and was restored' );
+    my @left = grep { -e $_ } @items2;
+    ok( @items2 && !@left,
+        'items restarted: a restarted worker orphaned by its watcher leaves no items file' )
+      or diag "items @left still stand";
+    is( $result, 'served', 'items restarted: result stands' );
+    kill 'KILL', grep { $_ && $_ != $$ } ( _entries($entries), _entry_parents($entries) );
+    unlink @items2;
+    chdir $home or die "chdir $home: $!";
 }
 
 done_testing();
