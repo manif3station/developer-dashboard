@@ -1619,6 +1619,7 @@ sub legacy_app_response {
 # Output: response array reference.
 sub skill_route_response {
     my ( $self, %args ) = @_;
+    return _no_editor_response() if $self->_editor_disabled;
     my $skill_name = $args{skill_name} || '';
     my $route = $args{route} || '';
     
@@ -4338,7 +4339,7 @@ sub _skill_app_fallback_response {
     if ( !@{ $spec->{skill_layers} || [] } ) {
         return [ 404, 'text/plain; charset=utf-8', "Not found\n" ];
     }
-
+    return _no_editor_response() if $self->_editor_disabled;
     return $dispatcher->route_response(
         app          => $self,
         skill_name   => $spec->{skill_name},
