@@ -162,7 +162,27 @@ sub _starttime {
 
 sub _owner_alive {
     my ( $pid, $starttime ) = @_;
-    return 0 if !$pid || !kill( 0, $pid );
+    return 0 if !$pid;
+
+    # Issue 479, proof 1239: bare kill(0) on Windows answers
+    # yes for an exited process whose object lingers while a
+    # handle to it is held, so a steward whose owner died
+    # under a parent still holding that handle watched a dead
+    # owner for ever. The native check asks the process
+    # object's signalled state instead; access denied still
+    # reads alive there, and only an unreadable native layer
+    # falls back to kill(0).
+    if ( $^O eq 'MSWin32' ) {
+        my $running = eval {
+            require Developer::Dashboard::GoRoutine;
+            Developer::Dashboard::GoRoutine::process_running($pid);
+        };
+        return 0 if defined $running && !$running;
+        return 0 if !defined $running && !kill( 0, $pid );
+    }
+    elsif ( !kill( 0, $pid ) ) {
+        return 0;
+    }
     return 1 if !defined $starttime;
     my $now = _starttime($pid);
     return 1 if !defined $now;    # cannot read /proc: kill 0 is the evidence

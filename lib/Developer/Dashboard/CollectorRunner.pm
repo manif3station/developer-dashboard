@@ -2278,7 +2278,19 @@ sub _worker_scope_proven {
     return 0 if !$self->{paths};
     my $key  = $self->_runtime_state_key;
     my $root = $self->{paths}->state_root;
-    return 0 if $text =~ /--runtime\s+(\S+)/ && $1 ne $key;
+    # A readable scope is a runtime key - 32 hex digits -
+    # never any text after the word. On Windows the visible
+    # command line is the launch argv, which can carry the
+    # worker's own code, and a literal --runtime followed by
+    # source text is not a scope naming another runtime:
+    # judging it one refused a verified worker before its
+    # spawn token, the real Windows channel, was ever read,
+    # and the stop reported clean over it standing (proof
+    # 1239). Every key-shaped value judges, so this runtime's
+    # key first and a foreign key later still refuses.
+    return 0
+      if grep { lc($_) ne $key }
+      $text =~ /--runtime\s+([0-9a-fA-F]{32})(?![0-9a-fA-F])/g;
     my $marker =
       $self->_read_process_env_marker( $pid, 'DEVELOPER_DASHBOARD_WORKER_RUNTIME' );
     return 0 if defined $marker && $marker ne '' && $marker ne $key;
