@@ -3180,6 +3180,38 @@ CHILD
     chdir $home or die "chdir $home: $!";
 }
 
+# CONFIGS=0 is NOT overlay 0: PathRegistry tests
+# truthiness for CONFIGS, so 0 selects no replacement
+# root and config_root is the project layer. Treating
+# it as set in Config alone puts provenance in a layer
+# a cloned repo ships.
+{
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    my $fresh = tempdir( CLEANUP => 1 );
+    local $ENV{HOME} = $fresh;
+    my $paths3 = Developer::Dashboard::PathRegistry->new( home => $fresh );
+    my $files3 = Developer::Dashboard::FileRegistry->new( paths => $paths3 );
+    my $proj = File::Spec->catdir( $fresh, 'proj' );
+    make_path( File::Spec->catdir( $proj, '.git' ),
+        File::Spec->catdir( $proj, '.developer-dashboard' ) );
+    _wfile( File::Spec->catfile( $proj, '.developer-dashboard.json' ),
+        qq|{"web":{"no_editor":false}}\n|, 0644 );
+    chdir $proj or die "chdir $proj: $!";
+    my $cfg3 = sub { Developer::Dashboard::Config->new(
+        files => $files3, paths => $paths3, repo_root => $proj ) };
+    my $with;
+    {
+        local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = '0';
+        $cfg3->()->save_global_web_settings( no_editor => 1 );
+        $with = $cfg3->()->web_settings->{no_editor};
+    }
+    is( $with, 1, 'CONFIGS 0 premise: the explicit choice reads back' );
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+    is( $cfg3->()->web_settings->{no_editor}, 1,
+        'CONFIGS 0 selects no root, so provenance stands at home, never the project layer' );
+    chdir $home or die "chdir $home: $!";
+}
+
 done_testing();
 
 __END__
