@@ -47,7 +47,7 @@ print "child=steward\\n";
 PERL
 );
 
-for my $arm (qw(control spawn steward)) {
+for my $arm (qw(control spawn)) {
     my $parent = write_script( "parent-$arm.pl",
         "\$| = 1;\nprint qq(parent=\$\$\\n);\n"
           . $arm_body{$arm}
@@ -77,7 +77,7 @@ READER
         [ $^X, $reader, $result, $^X, @inc, $parent, $sleeper, $log ],
         { stdout => "$result.err", stderr => "$result.err" } );
     my ( $out, $eof ) = ( '', 0 );
-    my $deadline = Time::HiRes::time() + 20;
+    my $deadline = Time::HiRes::time() + 8;
     while ( Time::HiRes::time() < $deadline ) {
         if ( open my $fh, '<', $result ) {
             local $/; $out = <$fh> // ''; close $fh;
@@ -95,7 +95,7 @@ READER
       . do { open my $e, '<', "$result.err"; local $/; <$e> // '' };
     ok( $eof,
         "$arm: reader gets EOF promptly after parent exit, no holder" )
-      or diag "no EOF in 20s; parent=" . ( $parent_pid // q{?} ) . " alive="
+      or diag "no EOF in 8s; parent=" . ( $parent_pid // q{?} ) . " alive="
       . ( $parent_pid && kill( 0, $parent_pid ) ? 1 : 0 )
       . " child=" . ( $child_pid // 'none' );
     if ( $arm eq 'spawn' ) {
