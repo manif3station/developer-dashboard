@@ -1137,6 +1137,29 @@ sub _watch_state_read {
     return $text;
 }
 
+# _note_pid($file, $pid) / _noted_pid($file)
+# A pid noted with its start token, the 436 shape: a reaped
+# watcher's pid can recycle, and an innocent process must
+# never read as the watcher or take its TERM. A note whose
+# token no longer matches the process row names nobody.
+sub _note_pid {
+    my ( $file, $pid ) = @_;
+    my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+    my $token = $row ? ( $row->{start_token} || '' ) : '';
+    _watch_state_write( $file, "$pid $token\n" );
+    return;
+}
+sub _noted_pid {
+    my ($file) = @_;
+    my $note = _watch_state_read($file);
+    return if !defined $note || $note !~ /\A([0-9]+)(?: ([^\s]+))?/;
+    my ( $pid, $token ) = ( $1 + 0, $2 );
+    return $pid if !defined $token || $token eq '';
+    my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+    return if $row && ( $row->{start_token} || '' ) ne $token;
+    return $pid;
+}
+
 # _end_own_orphan($self, $worker_file)
 # Ends the worker a dead watcher left, read from the run's own
 # worker file. A watcher killed inside its start, after the
@@ -1239,7 +1262,7 @@ sub _start_watched {
         print STDERR "system menu watcher could not start: $@";
         return ( undef, undef, 1 );
     }
-    _watch_state_write( $watch->{watcher}, "$watch->{pid}\n" );
+    _note_pid( $watch->{watcher}, $watch->{pid} );
     $watch->{monitor} = eval {
         my @inc = map { "-I$_" } grep { !ref && length } @INC;
         spawn( [ $^X, @inc, '-MDeveloper::Dashboard::SystemMenu::Runner',
@@ -1247,7 +1270,7 @@ sub _start_watched {
                  $watch->{state} ], {} );
     };
     print STDERR "system menu monitor could not start: $@" if !$watch->{monitor};
-    my $until = Time::HiRes::time() + 5;
+    my $until = Time::HiRes::time() + 7;
     my $line;
     while ( Time::HiRes::time() < $until ) {
         $line = _watch_state_read( $watch->{verdict} );
@@ -1284,20 +1307,20 @@ sub monitor_main {
     my $backoff = 1;
     my $since = Time::HiRes::time();
     while ( _service_alive( $state->{service} ) && !-e $state->{stopping_file} ) {
-        my $note = _watch_state_read( $state->{watcher} );
-        my $pid = defined $note && $note =~ /\A([0-9]+)/ ? $1 + 0 : undef;
-        if ( $pid && ( !process_running($pid)
+        my $pid = _noted_pid( $state->{watcher} );
+        if ( ( !$pid && -e $state->{watcher} )
+            || ( $pid && ( !process_running($pid)
                 || eval { Developer::Dashboard::GoRoutine::process_exited($pid) }
-                || _process_zombie($pid) ) )
+                || _process_zombie($pid) ) ) )
         {
-            eval { wait_process($pid) };
+            eval { wait_process($pid) } if $pid;
             print STDERR
-              "system menu watcher $pid ended under the live service; "
+              "system menu watcher " . ( $pid || "gone" ) . " ended under the live service; "
               . "restoring the menu under a new watcher\n";
             $self->_end_own_orphan( $state->{worker} );
             unlink $state->{verdict};
             my $new = eval { $self->_spawn_watcher( { state => $state_path } ) };
-            if ($new) { _watch_state_write( $state->{watcher}, "$new\n" ) }
+            if ($new) { _note_pid( $state->{watcher}, $new ) }
             else { print STDERR "system menu watcher could not be restored: $@" }
             $backoff = 1 if Time::HiRes::time() - $since >= 60;
             Time::HiRes::sleep($backoff);
@@ -1439,8 +1462,7 @@ sub _stop_watcher {
     $watch->{stopping} = 1;
     _watch_state_write( $watch->{stopping_file}, "stopping\n" );
     kill 'TERM', $watch->{monitor} if $watch->{monitor};
-    my $note = _watch_state_read( $watch->{watcher} );
-    my $pid = defined $note && $note =~ /\A([0-9]+)/ ? $1 + 0 : $watch->{pid};
+    my $pid = _noted_pid( $watch->{watcher} ) || $watch->{pid};
     my $verdict;
     if ($pid) {
         kill 'TERM', $pid;
