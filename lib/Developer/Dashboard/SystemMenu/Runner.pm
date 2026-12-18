@@ -1504,7 +1504,11 @@ does not end inside its TERM grace is not killed alone: it and the processes
 standing under it are stopped and censused to quiet first, each member judged
 by its start token before any signal, and the confirmation judges that whole
 family, so a wedged helper is not left orphaned beside a shutdown reported
-gone; a family that cannot be seen or closed is never confirmed gone. On
+gone; a family the census cannot see or close is not confirmed gone. One
+interval stands outside that: a worker that ends after its TERM grace but
+before the census stops it can leave a child reparented away from its pid,
+so the census names nobody and the empty family confirms gone beside that
+child still running. On
 Windows there is no process table by design, so no census stands and the
 worker reap confirms. Record keeping is best
 effort: stop is called on unwind paths and does not die on its account.
