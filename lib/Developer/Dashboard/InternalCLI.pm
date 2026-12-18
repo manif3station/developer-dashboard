@@ -237,6 +237,14 @@ sub _stage_managed_helper {
     my (%args) = @_;
     my $target = $args{target} || die 'Missing helper target';
     my $name   = $args{name}   || die 'Missing helper name';
+    # Issue 573: a standing unmanaged or non-regular target is
+    # preserved before any asset content is read, so dispatch - not
+    # helper_content - delivers the verdict where no shipped asset
+    # stands, and an operator body is never read as the asset.
+    if ( -e $target ) {
+        return 0 if !-f $target;
+        return 0 if ( -s $target ) != 0 && !_staged_helper_is_managed( $target, $name );
+    }
     my $content = _managed_helper_content($name);
 
     if ( -e $target ) {
@@ -692,6 +700,21 @@ sub _running_helper_core_path {
 # development or from the installed distribution share dir after install.
 # Input: canonical helper command name.
 # Output: absolute helper asset file path string.
+# _home_asset_stands_managed($root, $name)
+# Issue 573: the staged home roots are asset candidates only so a
+# checkout can bootstrap from copies dashboard itself staged. A
+# regular file test alone handed the unmanaged staged helper back
+# as its own shipped asset where no shipped asset stood, and the
+# switchboard execed operator code through the interpreter. Repo
+# and installed share roots stay trusted and unjudged.
+# Input: candidate root and helper name. Output: boolean.
+sub _home_asset_stands_managed {
+    my ( $root, $name ) = @_;
+    my %home = map { File::Spec->canonpath($_) => 1 } _home_private_cli_root_candidates();
+    return 1 if !$home{ File::Spec->canonpath($root) };
+    return _staged_helper_is_managed( File::Spec->catfile( $root, $name ), $name );
+}
+
 sub _helper_asset_path {
     my ($name) = @_;
     my $repo_path = File::Spec->catfile( _repo_private_cli_root(), $name );
@@ -705,16 +728,22 @@ sub _helper_asset_path {
         for my $root ( _shared_private_cli_root_candidates() ) {
             next if !defined $root || $root eq '';
             my $candidate = File::Spec->catfile( $root, $name );
-            return $candidate if -f $candidate;
+            return $candidate if -f $candidate && _home_asset_stands_managed( $root, $name );
         }
     }
     my @roots = _shared_private_cli_root_candidates();
     for my $root (@roots) {
         next if !defined $root || $root eq '';
         my $candidate = File::Spec->catfile( $root, $name );
-        return $candidate if -f $candidate;
+        return $candidate if -f $candidate && _home_asset_stands_managed( $root, $name );
     }
-    return File::Spec->catfile( _shared_private_cli_root(), $name );
+    my $shared_root = _shared_private_cli_root();
+    return File::Spec->catfile( $shared_root, $name ) if !defined $shared_root;
+    my $fallback = File::Spec->catfile( $shared_root, $name );
+    # A standing unmanaged home file is no asset (issue 573): empty
+    # makes every caller fail closed and die loud naming the helper.
+    return '' if -f $fallback && !_home_asset_stands_managed( $shared_root, $name );
+    return $fallback;
 }
 
 # _repo_private_cli_root()

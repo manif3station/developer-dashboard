@@ -171,10 +171,10 @@ everyone logs in again at upgrade; a legacy account mints its epoch on that
 login, and the login is refused with a named C<500> if the write fails. That
 login write re-reads the record first: a rotation, revocation or removal
 landing during the derivation refuses the stale write, and the raced
-login holds no live session. No lock serialises the account writers, so this is a
-narrowed window, not an atomic compare: a change landing between that
-re-read and the rename itself can still be overwritten, and the next
-rotation or revoke is the remedy. A live
+login holds no live session. The re-read stands inside the one
+account lock every account writer in the same chain takes, so
+nothing in that chain lands between it and the rename; a chain
+whose last root differs is not serialised against this one. A live
 WebSocket connection the gate admitted is session-bound: a sweep about once
 a second, and a recheck before every send, end it when the login
 no longer stands, named by a best-effort C<session_revoked>
@@ -187,12 +187,21 @@ C<d2 auth revoke-sessions E<lt>usernameE<gt>> (C<d2 auth revoke> accepted
 at the command seat alone: it is no help-catalogue action and no
 completion candidate, and its help forms - C<d2 help auth revoke>,
 C<d2 auth revoke --help> and the like - are errors, not help) cuts every session of one helper with the password unchanged and
-the account kept, for a stolen session; C<--all> cuts every reachable account, best effort
-then loud - every session that can be cut is cut and the command still exits
-non-zero naming any account it could not, and any standing users root it
-could not open at all, and a layer discovery cannot judge likewise -
-the reachable accounts are still cut, never abandoned because
-discovery threw first; an absent root is quiet. The first login after
+the account kept, for a stolen session; C<--all> is best effort
+then loud, and exactly this: discovery tries strict first, and where
+strict dies over a layer storage cannot judge, the reachable roots
+from the tolerant scan are used beside that failure in words; every
+account name those roots enumerate is attempted over those roots
+alone, one account at a time under the account lock, a corrupt or
+unwritable account neither stopping the rest nor swallowed. The
+command exits non-zero naming the discovery failure, any account or
+copy it could not cut, any standing users root it could not open,
+and any failed enumeration - so accounts behind an unjudgeable
+layer, in a root that would not open, or past a failed enumeration
+stand uncut until storage recovers and it runs again, never
+certified cut. An absent root is quiet, and no other seat discovers
+best effort: a named revoke, login and the session check stay
+strict and fail closed. The first login after
 upgrade writes the account's own layer, so it grants nothing a home-only
 revoke or removal cannot reach. A revoke bumps every visible
 layered copy of the account in place, so one run in a project layer cuts
@@ -201,7 +210,11 @@ where none stood. Revocation, password rotation and removal act over every copy 
 visible chain only - the layers this process discovered; another chain,
 under a different home, layer set or installation this process cannot
 see, keeps its old password and its old sessions standing until the
-command is run in that chain itself. Removing a user unlinks the lowest-precedence copy first, in reverse lookup order, and stops
+command is run in that chain itself. One account lock at the
+home-end root serialises every account writer in the same chain, so
+concurrent rotations cannot split a layered account between
+passwords; readers never take it, and chains whose last root
+differs are not serialised against each other. Removing a user unlinks the lowest-precedence copy first, in reverse lookup order, and stops
 at the first refusal, so a failed removal never resurrects an older record,
 its password or the sessions a rotation cut. An unknown username is an error,
 never silent success, and so is a mistyped auth action. Cannot-tell is
@@ -218,7 +231,8 @@ more, and a standing sessions root it cannot open or read is a loud
 failure, never a clean empty list, and a corrupt record is loud likewise;
 C<list-users> is the same over a corrupt governing account or a standing
 root it cannot open. An absent root is quiet in both. Discovery for the
-account and session roots is strict, and only there: a layer, or the
+account and session roots is strict, the C<--all> reachable-roots
+fallback above the one exception, and only there: a layer, or the
 C<.git> a project outside the home is found through, that storage cannot
 judge or whose name stands dangling is loud for auth, never a shadow in
 the discovered chain a command certifies over unseen, while no unrelated command is bricked at

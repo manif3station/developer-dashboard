@@ -7,7 +7,7 @@ our $VERSION = '6.59';
 
 use Crypt::URandom qw(urandom);
 use Errno qw(ENOENT);
-use Fcntl qw(:mode);
+use Fcntl qw(:mode :flock);
 use Digest::SHA qw(sha256_hex hmac_sha256);
 use Encode qw(encode);
 use File::Basename qw(dirname);
@@ -129,8 +129,10 @@ sub add_user {
     # A judged name that is not a regular file is attempted in place,
     # so storage itself refuses it in words. Only a genuinely new
     # account - no name standing in any layer - lands in the write root.
+    my @candidates = $self->_user_file_candidates($username);
+    my $account_lock = @candidates ? $self->_account_lock( dirname( $candidates[-1] ) ) : undef;
     my ( @standing, @failures, %seen_copy );
-    for my $copy ( $self->_user_file_candidates($username) ) {
+    for my $copy (@candidates) {
         next if $seen_copy{ File::Spec->canonpath($copy) }++;
         my ( $state, $error ) = _path_judgement($copy);
         next if $state eq 'absent';
@@ -221,6 +223,38 @@ sub verify_user {
     return $self->_ensure_session_epoch( $verified, $user_file );
 }
 
+# _account_lock($users_root)
+# The one account lock every account writer takes (issue 573):
+# without it two concurrent rotations could interleave their
+# per-copy renames and split a layered account - project one
+# password and epoch, home another - both reporting success, and
+# a revoke could overwrite a rotation with the old password
+# fields. Per-copy re-reads cannot prevent that; multi-file
+# writes need serialisation. The lock stands in the auth
+# directory of the last, home-end, visible root, so home-only,
+# any project over that home and overlay contexts hold the same
+# lock, and a looped users directory does not block it. Derivations
+# stand outside; judgement and every rename or unlink inside.
+# Readers never take it, so a session check mid-rotation can see
+# the effective copy new and a deeper one old transiently, never
+# a split at completion. Chains whose last root differs are not
+# serialised against each other. The stable lock file is never
+# renamed or unlinked, the standing house shape.
+# Input: last visible users root, or none to discover strict.
+# Output: lexical lock handle, released on close or scope exit.
+sub _account_lock {
+    my ( $self, $users_root ) = @_;
+    $users_root = ( $self->{paths}->users_roots( read_only => 1 ) )[-1]
+      if !defined $users_root;
+    return if !defined $users_root;
+    my $root = dirname($users_root);
+    $self->{paths}->_ensure_dir($root) if !-d $root;
+    my $lock = File::Spec->catfile( $root, '.accounts.lock' );
+    open my $fh, '>>', $lock or die "Unable to open $lock: $!\n";
+    flock( $fh, LOCK_EX ) or die "Unable to lock $lock: $!\n";
+    return $fh;
+}
+
 # _record_still_stands($user, $file)
 # Re-reads one account record just before a login write built from an
 # earlier read (issue 573, Hugo L1): the derivation between the read
@@ -232,9 +266,10 @@ sub verify_user {
 # decoding to the same canonical record, may be written over; changed,
 # vanished, corrupt or unjudgeable all refuse the stale write, and the
 # login then holds no live session against the record as it stands.
-# No lock is taken here alone, because the other account writers take
-# none and a lock one writer holds serialises nothing; the re-read
-# narrows the window from the derivation to the rename itself.
+# The re-read stands inside the one account lock every account
+# writer takes (issue 573), so nothing in the same chain can land
+# between the re-read and the rename; chains whose last root
+# differs are not serialised against each other.
 # Input: verified user hash reference, record file path.
 # Output: boolean.
 sub _record_still_stands {
@@ -287,6 +322,7 @@ sub _upgrade_legacy_record {
               ? $user->{session_epoch} : _mint_session_epoch(),
             updated_at      => _now_iso8601( tz => "utc" ),
         };
+        my $account_lock = $self->_account_lock;
         die "the account record changed or vanished during the derivation, so the stale upgrade is refused\n"
           if !_record_still_stands( $user, $file );
         my $tmp = $self->_pending_user_file($file);
@@ -521,8 +557,10 @@ sub remove_user {
     # with every record standing, rather than being dropped by a file
     # test while the copy that suppresses it is deleted and success is
     # certified over a record live again the moment it can be judged.
+    my @candidates = $self->_user_file_candidates($username);
+    my $account_lock = @candidates ? $self->_account_lock( dirname( $candidates[-1] ) ) : undef;
     my @files;
-    for my $file ( $self->_user_file_candidates($username) ) {
+    for my $file (@candidates) {
         my ( $state, $error ) = _path_judgement($file);
         die "Unable to remove user $username: the account record in $file could not be judged ($error), so nothing was removed\n"
           if $state eq 'indeterminate';
@@ -614,10 +652,16 @@ sub _store_user_record {
 sub _ensure_session_epoch {
     my ( $self, $user, $file ) = @_;
     return $user if _valid_session_epoch( $user->{session_epoch} );
-    return $user if !_record_still_stands( $user, $file );
     my $record = { %{$user}, session_epoch => _mint_session_epoch(),
         updated_at => _now_iso8601( tz => "utc" ) };
-    my $stored = eval { $self->_store_user_record( $record, $file ) };
+    my $stale = 0;
+    my $stored = eval {
+        my $account_lock = $self->_account_lock;
+        _record_still_stands( $user, $file )
+          ? $self->_store_user_record( $record, $file )
+          : do { $stale = 1; undef };
+    };
+    return $user if $stale;
     if ( !$stored ) {
         my $error = $@ || 'unknown error';
         chomp $error;
@@ -675,7 +719,9 @@ sub revoke_sessions {
     my @failures;
     # Issue 573: the bulk seat may hand in the reachable roots it
     # discovered best effort; a named revoke discovers strict, as always.
-    for my $file ( $self->_user_file_candidates( $username, $args{roots} ) ) {
+    my @candidates = $self->_user_file_candidates( $username, $args{roots} );
+    my $account_lock = @candidates ? $self->_account_lock( dirname( $candidates[-1] ) ) : undef;
+    for my $file (@candidates) {
         my ( $state, $error ) = _path_judgement($file);
         # A copy storage cannot judge is a failure of this command, never
         # a copy a file test dropped from the list (issue 573): its epoch
@@ -1150,9 +1196,14 @@ record is rehashed to the stretched scheme and stored, so only records whose
 owners never log in remain on the old hash. The record is re-read just
 before that write, and before an epoch backfill alike: a rotation,
 revocation or removal landing during the derivation refuses the stale
-write. No lock serialises the account writers, so the window narrows
-to the rename itself rather than closing: a change landing between
-the re-read and the rename can still be overwritten.
+write. One account lock in the auth directory of the last visible
+root serialises every account writer - add, rotation, removal,
+revoke and the login writes - with derivations outside it, so
+concurrent rotations cannot interleave their per-copy renames and
+split a layered account in the same chain. Readers never take it:
+a check mid-rotation can see the effective copy new and a deeper
+one old transiently. Chains whose last root differs are not
+serialised against each other.
 
 New and existing PBKDF2 helper-password hashes use 210,000 HMAC-SHA256 rounds.
 When the compiled Dashboard XS extension and a compatible system
