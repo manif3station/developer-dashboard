@@ -618,6 +618,23 @@
 #    Held whole and named, a truly absent absolute control
 #    collected and a standing absolute layer kept in the same
 #    run. Runs on every leg, no symlink staged.
+# 48. A Windows root-relative recorded root is cannot-tell:
+#    drive-less, judged against the collector drive, it deleted
+#    the aged root whole. Held and named, shapes judged by
+#    spelling alone, no absoluteness predicate borrowed. Skips
+#    4 by name off Windows.
+# 49. A fifo at the staged core hangs no command: auth answers
+#    inside twenty seconds, running or loud, the runner killing
+#    what outlives the bound. Skips 4 on Windows.
+# 50. No housekeeper stage loses the report: a refused temp
+#    unlink after a real state removal leaves the report
+#    standing, ok false, removal and fault named. Rotation is
+#    the same unguarded shape, not separately driven - a fix
+#    guarding only the temp stage by name would slip it.
+# 51. No extension sibling runs as the built-in: an unrunnable
+#    helper name beside an executable jq.pl runs exact or dies
+#    loud, a custom .pl still running by its bare name. Skips 5
+#    on Windows.
 #
 # MULTI-SESSION, throughout: one user is several browsers.
 # Three real logins each for rotation, removal and logout,
@@ -4682,6 +4699,349 @@ SEAM
           or diag("report [$encoded] crash [$crash]");
         chdir $REPO or die "Unable to chdir to $REPO: $!";
     }
+
+    # =================================================================
+    # (48)-(51) The hostile read of that fix in turn. Cell 47 held
+    # the recorded root no absolute path names on Unix, but the
+    # guard trusts the truthiness of a predicate that answers in
+    # grades on Windows, so a root-relative name is still judged
+    # against the collector's current drive. Cell 45 made the
+    # helper's own name terminal and never judged the core it
+    # delegates to, so a fifo core hangs every core command, the
+    # revocation command included, with no bound at all. Cell 42
+    # guarded one housekeeper stage of five. And the exact helper
+    # path is still expanded to extension siblings at the exec
+    # seat, so somebody else's jq.pl can run as the built-in.
+    # =================================================================
+
+    # --- (48) A Windows root-relative root is cannot-tell ----------
+    # On Windows a recorded root such as \gone57348\.developer-
+    # dashboard names no drive: it resolves against whatever drive
+    # the collector stands on, absent there reads as a layer
+    # confirmed absent, and the whole aged root goes, sessions
+    # included - cell 47's defect transposed from directory to
+    # drive. THE CONTRACT is cell 47's: held whole and named, a
+    # truly absent fully-absolute control collected in the same
+    # run. The premise judges the shapes by their own spelling -
+    # one leading separator, no drive letter, no UNC pair - and
+    # deliberately borrows no absoluteness predicate, because the
+    # predicate under test is the one that called these absolute.
+    # The names are unique to this cell and asserted to stand
+    # nowhere on the current drive, so the judgement staged is
+    # the absent one and no machine tree decides it. Off Windows
+    # these spellings are a fully absolute path and a plain
+    # relative name, so the block skips by name there; the
+    # drive-relative C:foo shape is already refused by the guard
+    # and a proper UNC root is fully absolute, neither driven.
+  SKIP: {
+        skip 'a root-relative recorded root stages only on Windows - the drive-less state root cells', 4
+          if $^O ne 'MSWin32';
+        require Developer::Dashboard::Housekeeper;
+        my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
+        local $ENV{TEMP}   = $tmp;
+        local $ENV{TMP}    = $tmp;
+        my $home = tempdir( CLEANUP => 1 );
+        my $rt   = build_runtime($home);
+        chdir $home or die "Unable to chdir to $home: $!";
+        my @sess_roots = $rt->{paths}->sessions_roots;
+        my $base = dirname( dirname( $sess_roots[0] ) );
+        my %shapes = (
+            back573meta  => '\\gone57348\\.developer-dashboard',
+            slash573meta => '/gone57348/.developer-dashboard',
+        );
+        my %roots;
+        for my $name ( sort keys %shapes ) {
+            my $root = File::Spec->catdir( $base, $name );
+            wfile( File::Spec->catfile( $root, 'sessions', "held-$name.json" ), "{}\n" );
+            wfile( File::Spec->catfile( $root, 'runtime.json' ),
+                $JSON->encode( { runtime_root => $shapes{$name} } ) );
+            $roots{$name} = $root;
+        }
+        my $stale = File::Spec->catdir( $base, 'stale573control48' );
+        wfile( File::Spec->catfile( $stale, 'sessions', 'gone573.json' ), "{}\n" );
+        wfile( File::Spec->catfile( $stale, 'runtime.json' ),
+            $JSON->encode( { runtime_root => File::Spec->catdir( $home, 'gone57348-absent', '.developer-dashboard' ) } ) );
+        my $old = time() - 7200;
+        for my $dir ( values %roots, $stale ) {
+            utime $old, $old, $dir or die "Unable to age $dir: $!";
+        }
+        # Spelling alone: one leading separator, then a name - no
+        # drive letter before it and no second separator making a
+        # UNC pair. No absoluteness predicate is asked.
+        my @root_relative = grep { /\A[\\\/][^\\\/]/ } values %shapes;
+        ok( -d $base && @root_relative == 2
+              && !( grep { /\A[A-Za-z]:/ } values %shapes )
+              && !( grep { lstat $_ } values %shapes )
+              && !lstat File::Spec->catdir( $home, 'gone57348-absent' )
+              && !( grep { ( stat $_ )[9] > $old } values %roots, $stale ),
+            'premise: two aged roots recording a drive-less root-relative layer by its own spelling, backslash and slash, standing nowhere on the current drive, sessions in each, the fully absolute control truly absent' );
+
+        my $report = eval {
+            Developer::Dashboard::Housekeeper->new( paths => $rt->{paths} )
+              ->run( min_age_seconds => 3600 );
+        };
+        my $crash   = $@ || '';
+        my $encoded = ref $report eq 'HASH' ? $JSON->encode($report) : '';
+        ok( !lstat $stale,
+            'witness: the truly absent fully absolute aged root really was collected in the same run' )
+          or diag("report [$encoded] crash [$crash]");
+
+        my @strings;
+        my $collect;
+        $collect = sub {
+            my ($v) = @_;
+            if    ( ref $v eq 'HASH' )  { $collect->($_) for values %{$v} }
+            elsif ( ref $v eq 'ARRAY' ) { $collect->($_) for @{$v} }
+            elsif ( defined $v )        { push @strings, $v }
+        };
+        $collect->($report) if ref $report eq 'HASH';
+        my @removed_paths = ref $report eq 'HASH'
+          ? map { ref $_ eq 'HASH' ? ( $_->{path} // '' ) : '' } @{ $report->{removed} || [] }
+          : ();
+        my %label = (
+            back573meta  => 'a backslash root-relative runtime root',
+            slash573meta => 'a slash root-relative runtime root',
+        );
+        for my $name ( sort keys %roots ) {
+            my $root = $roots{$name};
+            ok( -d $root
+                  && -f File::Spec->catfile( $root, 'sessions', "held-$name.json" )
+                  && !( grep { $_ eq $root } @removed_paths )
+                  && ( grep { index( $_, $root ) >= 0 } @strings ),
+                "(48) an aged state root recording $label{$name} is held and named in the report, never deleted against the collector drive - its session stands" )
+              or diag( "root standing " . ( -d $root ? 1 : 0 )
+                  . ', session standing '
+                  . ( -f File::Spec->catfile( $root, 'sessions', "held-$name.json" ) ? 1 : 0 )
+                  . " report [$encoded] crash [$crash]" );
+        }
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # --- (49) A fifo core hangs no command --------------------------
+    # Cell 45 judged the helper's own name. The core every core
+    # helper delegates to is judged nowhere: staging preserves a
+    # standing non-file silently, the wrapper execs this
+    # interpreter on it, and a fifo with no writer blocks for
+    # ever - all the core names, d2 auth and the revocation
+    # command itself included, with no bound and no word. THE
+    # CONTRACT is cell 45's, with the bound made part of it: the
+    # command answers inside twenty seconds, running - restaged
+    # or through the shipped core - or dying loud in words, never
+    # unknown and never hanging. Twenty seconds is generous for
+    # a command measured in well under one when healthy, and the
+    # runner kills what outlives it, so the suite itself can
+    # never hang on the defect it pins. A directory or dangling
+    # core is the same seat, not separately driven. Windows has
+    # no fifo to stage, so the block skips by name there.
+  SKIP: {
+        skip 'no fifo can be staged on Windows - the core fifo cells', 4
+          if $^O eq 'MSWin32';
+        my $home = tempdir( CLEANUP => 1 );
+        $ENV{HOME} = $home;
+        chdir $home or die "Unable to chdir to $home: $!";
+        my ( $healthy_out, $healthy_exit ) = run_d2_cmd( 'auth', 'list-users' );
+        my $core = File::Spec->catfile( $home, '.developer-dashboard', 'cli', 'dd', '_dashboard-core' );
+        ok( $healthy_exit == 0 && $healthy_out =~ /\[\s*\]/ && -f $core,
+            'premise: healthy, auth answers and the staged core stands as a file beside its wrapper' )
+          or diag("auth exit $healthy_exit, output: $healthy_out, core $core");
+
+        my $aside = $core . '-573-aside';
+        CORE::rename( $core, $aside ) or die "Unable to set the core aside: $!";
+        POSIX::mkfifo( $core, 0600 ) or die "Unable to stage the fifo core: $!";
+        ok( -p $core && !-f $core && -f $aside,
+            'premise: a fifo with no writer stands at the core name, the real core aside' );
+
+        # The bounded runner: the real command in a child, output
+        # to a file so no pipe can block it, killed whole if it
+        # outlives the bound. The timeout is a verdict, never a
+        # stuck suite.
+        my $capture = File::Spec->catfile( $home, 'fifo573-out.txt' );
+        my $pid = fork();
+        die "Unable to fork the bounded command: $!" if !defined $pid;
+        if ( $pid == 0 ) {
+            open STDOUT, '>', $capture or exit 127;
+            open STDERR, '>&', \*STDOUT or exit 127;
+            exec $^X, '-I' . File::Spec->catdir( $REPO, 'lib' ),
+              File::Spec->catfile( $REPO, 'bin', 'd2' ), 'auth', 'list-users';
+            exit 127;
+        }
+        my ( $status, $timed_out ) = ( undef, 0 );
+        my $deadline = Time::HiRes::time() + 20;
+        while (1) {
+            my $done = waitpid( $pid, POSIX::WNOHANG() );
+            if ( $done == $pid ) { $status = $?; last }
+            if ( Time::HiRes::time() >= $deadline ) {
+                $timed_out = 1;
+                kill 'KILL', $pid;
+                waitpid $pid, 0;
+                last;
+            }
+            Time::HiRes::sleep(0.1);
+        }
+        my $out = '';
+        if ( open my $fh, '<:raw', $capture ) {
+            $out = do { local $/; scalar <$fh> } // '';
+            close $fh;
+        }
+        my $exit = defined $status ? $status >> 8 : -1;
+        my $ran  = !$timed_out && $exit == 0 && $out =~ /\[\s*\]/;
+        my $loud = !$timed_out && $exit != 0 && $out =~ /[A-Za-z]/
+          && $out !~ /Unknown d2 command/;
+        ok( ( $ran || $loud ) && $out !~ /Unknown d2 command/,
+            '(49) a fifo core hangs no command - auth answers inside the bound, running or dying loud in words, never blocking for ever and never unknown' )
+          or diag( "timed out $timed_out, exit $exit, output: " . substr( $out, 0, 400 ) );
+
+        CORE::unlink($core) if -p $core;
+        CORE::rename( $aside, $core ) or die "Unable to restore the core: $!"
+          if !-f $core;
+        my ( $again_out, $again_exit ) = run_d2_cmd( 'auth', 'list-users' );
+        ok( $again_exit == 0 && $again_out =~ /\[\s*\]/ && -f $core,
+            '(49) guard: the core a file again, auth answers - the layer was really there' )
+          or diag("auth exit $again_exit, output: $again_out");
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # --- (50) No housekeeper stage loses the report ----------------
+    # Cell 42 guarded the expired-session sweep, the last stage.
+    # The stages before it stand unguarded in the same function:
+    # state roots are really removed first, then a temp file
+    # storage refuses to unlink dies whole, and the report of
+    # the removals already done dies with it - cell 42's defect
+    # at the next seat, under a contract its own comment states
+    # generally. THE CONTRACT, per stage: the cleanup that can
+    # be done stands in the report, ok false, the earlier
+    # removal and the fault both named, the refused file still
+    # standing. The refusal is this file's own exact-path unlink
+    # seam, its bite asserted, because permission bits refuse
+    # no root leg. Rotation is the same unguarded shape, not
+    # separately driven; a fix that guards only the temp stage
+    # by name would slip it, and the header says so.
+    {
+        require Developer::Dashboard::Housekeeper;
+        my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
+        local $ENV{TEMP}   = $tmp;
+        local $ENV{TMP}    = $tmp;
+        my $home = tempdir( CLEANUP => 1 );
+        my $rt   = build_runtime($home);
+        chdir $home or die "Unable to chdir to $home: $!";
+        my @sess_roots = $rt->{paths}->sessions_roots;
+        my $base  = dirname( dirname( $sess_roots[0] ) );
+        my $stale = File::Spec->catdir( $base, 'stale573control50' );
+        wfile( File::Spec->catfile( $stale, 'sessions', 'gone573.json' ), "{}\n" );
+        wfile( File::Spec->catfile( $stale, 'runtime.json' ),
+            $JSON->encode( { runtime_root => File::Spec->catdir( $home, 'gone57350', '.developer-dashboard' ) } ) );
+        my $refused = File::Spec->catfile( $tmp, 'dashboard-result-573-refused' );
+        wfile( $refused, "stale-573\n" );
+        my $old = time() - 7200;
+        utime $old, $old, $stale   or die "Unable to age $stale: $!";
+        utime $old, $old, $refused or die "Unable to age $refused: $!";
+        ok( -d $stale && -f $refused
+              && !lstat File::Spec->catdir( $home, 'gone57350' )
+              && ( stat $stale )[9] <= $old && ( stat $refused )[9] <= $old,
+            'premise: a truly stale aged root for the first stage and an aged dashboard temp file for the second, both inside the throwaway temp' );
+
+        $FAIL_UNLINK_573{$refused} = 1;
+        my $report = eval {
+            Developer::Dashboard::Housekeeper->new( paths => $rt->{paths} )
+              ->run( min_age_seconds => 3600 );
+        };
+        my $crash = $@ || '';
+        delete $FAIL_UNLINK_573{$refused};
+        my $encoded = ref $report eq 'HASH' ? $JSON->encode($report) : '';
+        ok( ( $SEAM_BIT_573{$refused} || 0 ) >= 1
+              && !lstat $stale && -f $refused
+              && ref $report eq 'HASH' && !$report->{ok}
+              && $encoded =~ /stale573control50/
+              && $encoded =~ /dashboard-result-573-refused/,
+            '(50) a refused temp removal loses no report - the earlier state removal stands named, ok false, the fault named beside it, the refused file still standing' )
+          or diag( "seam bit " . ( $SEAM_BIT_573{$refused} || 0 )
+              . ', stale standing ' . ( -d $stale ? 1 : 0 )
+              . ', refused standing ' . ( -f $refused ? 1 : 0 )
+              . " report [$encoded] crash [$crash]" );
+
+        my $clean = Developer::Dashboard::Housekeeper->new( paths => $rt->{paths} )
+          ->run( min_age_seconds => 3600 );
+        ok( $clean->{ok} && !lstat $refused
+              && $JSON->encode($clean) =~ /dashboard-result-573-refused/,
+            '(50) guard: the seam lifted, the same file is collected and named at ok true - the refusal was the only fault' )
+          or diag( $JSON->encode($clean) );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # --- (51) No extension sibling runs as the built-in -------------
+    # Cell 45 made the canonical name terminal, but the exec seat
+    # still expands the exact managed path to extension siblings
+    # before it answers: a helper that cannot run - here a
+    # user-owned file with no executable bit, which staging
+    # preserves and repairs nothing of, a stripped managed one
+    # being repaired since cell 45 - beside an executable jq.pl
+    # runs the sibling as d2 jq, somebody else's code in the
+    # built-in's place inside the home namespace. THE CONTRACT:
+    # a built-in is its exact path only. It runs or dies loud in
+    # words, never the sibling's marker and never unknown.
+    # Custom commands keep their extension expansion, guarded
+    # here by a custom .pl of no built-in name still running, so
+    # exactness bought by breaking custom dispatch reds. Windows
+    # runs a shebang without a bit and its candidates differ, so
+    # the block skips by name there.
+  SKIP: {
+        skip 'Windows runs a shebang without an executable bit, so no unrunnable helper - the extension sibling cells', 5
+          if $^O eq 'MSWin32';
+        my $home = tempdir( CLEANUP => 1 );
+        my $proj = File::Spec->catdir( $home, 'proj573sibling' );
+        make_path( File::Spec->catdir( $proj, '.developer-dashboard', 'cli' ) );
+        $ENV{HOME} = $home;
+        chdir $proj or die "Unable to chdir to $proj: $!";
+        my $jq = sub { $run_d2_stdin->( '{"answer":"jq-573-ok"}', 'jq', 'answer' ) };
+        my ( $healthy_out, $healthy_exit ) = $jq->();
+        my $helper = File::Spec->catfile( $home, '.developer-dashboard', 'cli', 'dd', 'jq' );
+        ok( $healthy_exit == 0 && $healthy_out =~ /\Ajq-573-ok\r?\n\z/
+              && -f $helper && -x $helper,
+            'premise: healthy, the built-in answers and its managed helper stands staged and executable' )
+          or diag("jq exit $healthy_exit, output: $healthy_out, helper $helper");
+
+        open my $keep_fh, '<:raw', $helper or die "Unable to read $helper: $!";
+        my $kept = do { local $/; scalar <$keep_fh> };
+        close $keep_fh;
+        wfile( $helper, "the operator own file, no helper at all\n" );
+        chmod 0644, $helper or die "Unable to strip the helper name: $!";
+        my $sibling = $helper . '.pl';
+        wfile( $sibling, "#!/usr/bin/env perl\nprint \"sibling-573-ran\\n\";\n" );
+        chmod 0755, $sibling or die "Unable to make the sibling executable: $!";
+        my ($sibling_out) = capture { system $^X, $sibling };
+        ok( -f $helper && !-x $helper && -x $sibling
+              && $sibling_out =~ /sibling-573-ran/,
+            'premise: a user-owned unrunnable file at the helper name, an executable jq.pl beside it proven to print its marker itself' )
+          or diag("sibling alone [$sibling_out]");
+
+        my ( $out, $exit ) = $jq->();
+        my $ran  = $exit == 0 && $out =~ /\Ajq-573-ok\r?\n\z/;
+        my $loud = $exit != 0 && $out =~ /[A-Za-z]/
+          && $out !~ /sibling-573-ran/ && $out !~ /Unknown d2 command/;
+        ok( ( $ran || $loud ) && $out !~ /sibling-573-ran/
+              && $out !~ /Unknown d2 command/,
+            '(51) no extension sibling runs as the built-in - the exact helper path runs or dies loud, never jq.pl and never an unknown command' )
+          or diag( "jq exit $exit, output: " . substr( $out, 0, 400 ) );
+
+        my $mine = File::Spec->catfile( $proj, '.developer-dashboard', 'cli', 'mine573.pl' );
+        wfile( $mine, "#!/usr/bin/env perl\nprint \"mine-573-ran\\n\";\n" );
+        chmod 0755, $mine or die "Unable to make the custom command executable: $!";
+        my ( $mine_out, $mine_exit ) = $run_d2_stdin->( '', 'mine573' );
+        ok( $mine_exit == 0 && $mine_out =~ /mine-573-ran/,
+            '(51) guard: a custom .pl command of no built-in name still runs by its bare name - exactness is the built-in seat alone' )
+          or diag("mine573 exit $mine_exit, output: $mine_out");
+
+        CORE::unlink($sibling);
+        wfile( $helper, $kept );
+        chmod 0755, $helper;
+        ( $out, $exit ) = $jq->();
+        ok( $exit == 0 && $out =~ /\Ajq-573-ok\r?\n\z/,
+            '(51) guard: the managed helper restored, the built-in answers - the helper was really there' )
+          or diag("jq exit $exit, output: $out");
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
 }
 
 # =====================================================================
@@ -5543,7 +5903,15 @@ absent control collected beside it; and an aged root recording no
 absolute runtime root - a bare name, blank space, a number or a
 relative path, none of which the writer can have written - is held
 and named likewise, never deleted against whatever directory the
-collector happens to stand in. The header records the
+collector happens to stand in; and the seats the next hostile read
+found around those: a Windows root-relative recorded root, drive-less
+and judged by spelling alone in the premise, held and named rather
+than deleted against the collector drive; a fifo at the staged core
+hanging no command, auth answering inside a stated bound, running or
+loud; no housekeeper stage losing the report, a refused temp removal
+after a real state removal leaving both named at ok false; and no
+extension sibling running as the built-in, the exact helper path only,
+a custom .pl still running by its bare name. The header records the
 neighbouring suites, the exact three logout pins amended in this
 branch with their measured baseline reds and the one downstream
 staging change, and the guards that must stay green. Every valid
