@@ -1396,11 +1396,18 @@ sub _web_start_processes_for_port {
         # case - are not a start of the serve. The dd/serve
         # script form carries the command in the
         # executable's own name, with the options after it.
+        # Issue 479, CodeRabbit 4970796823: an absolute
+        # staged path may carry spaces inside its
+        # components (a home path with a space). A space
+        # can only stand inside a component, never before
+        # a slash, so a second program or dashboard words
+        # in another program's arguments still cannot be
+        # read as the executable being run.
         my ( $command, $rest );
-        if ( $args =~ /\A\s*(?:\S*perl\S*\s+(?:-\S+\s+(?:[^-]\S*\s+)?)*)?(?:\S*\/)?(?:d2|_dashboard-core|developer-dashboard)\s+(serve|web-foreground|web-ssl-backend-foreground)(?:\s+(.*))?\z/s ) {
+        if ( $args =~ /\A\s*(?:\S*perl\S*\s+(?:-\S+\s+(?:[^-]\S*\s+)?)*)?(?:\S*\/|\/(?:[^\/\s]+(?: +[^\/\s]+)*\/)*)?(?:d2|_dashboard-core|developer-dashboard)\s+(serve|web-foreground|web-ssl-backend-foreground)(?:\s+(.*))?\z/s ) {
             ( $command, $rest ) = ( $1, $2 );
         }
-        elsif ( $args =~ /\A\s*(?:\S*perl\S*\s+(?:-\S+\s+(?:[^-]\S*\s+)?)*)?(?:\S*\/)?dd\/serve(?:\s+(.*))?\z/s ) {
+        elsif ( $args =~ /\A\s*(?:\S*perl\S*\s+(?:-\S+\s+(?:[^-]\S*\s+)?)*)?(?:\S*\/|\/(?:[^\/\s]+(?: +[^\/\s]+)*\/)*)?dd\/serve(?:\s+(.*))?\z/s ) {
             ( $command, $rest ) = ( 'serve', $1 );
         }
         next if !defined $command;
