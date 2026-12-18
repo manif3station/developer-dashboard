@@ -57,6 +57,12 @@ circular C<use> between the two larger modules.
 
 =for comment FULL-POD-DOC START
 
+Both names are exported only on request and are internal and unstable.
+C<_unique_matches> drops undefined and empty values as well as exact repeats,
+keeping first occurrences; spellings of one path that differ as strings are
+not merged. C<_unique_existing_dirs> does the same and also drops anything
+that is not an existing directory at the moment of the call.
+
 =head1 PURPOSE
 
 Deduplicate a list of file or directory path strings while preserving

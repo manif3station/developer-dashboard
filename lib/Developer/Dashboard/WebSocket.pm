@@ -3559,6 +3559,105 @@ __END__
 
 Developer::Dashboard::WebSocket - the dashboard's WebSocket server (item 80)
 
+=head1 SYNOPSIS
+
+  my $server = Developer::Dashboard::WebSocket->new(
+      paths        => $paths,
+      idle_seconds => 30,
+  );
+  $server->start;
+  my $port  = $server->port;
+  my $total = $server->producer_count;
+  my $one   = $server->producer_count('ws:collector:demo');
+  $server->stop;
+
+=head1 DESCRIPTION
+
+One server object on its own listener. C<new> requires the paths registry and dies
+without it, and takes optional C<idle_seconds>, C<handshake_seconds> and
+C<setup_seconds>, each a non-negative number; nothing listens until C<start>.
+C<start> binds before anything is served and either returns with the serving
+routine under way and the listener owned, or dies with the listener closed and
+nothing held, so a server that is not running never leaves a bound port behind.
+C<port> is the bound port, or undef before C<start>. C<producer_count> counts the
+standing producers, or, given a subscription string, answers C<1> when a
+producer runs for that identity and C<0> otherwise, reading the newest registry
+snapshot the serving routine published. C<stop>
+cancels the serving context, waits for the routine through the waitgroup and
+closes the listener, so the port refuses connections once it returns.
+
+The bounds are constants rather than settings, because a subscriber must not be
+able to raise them. C<MAX_CLIENTS> caps the open clients, C<MAX_HANDSHAKE_BYTES>
+the buffered handshake bytes tolerated while the header terminator is still
+absent - it is not a cap on a complete header, since the read that brings the
+terminator can carry the head past it by up to one read - C<MAX_FRAME_PAYLOAD> one
+frame and one reassembled fragmented message, and C<MAX_OUT_BUFFER> what may queue
+for a client that is not reading, past which that client is marked overflowed
+rather than growing the server. C<INPUT_QUEUE_MAX> is the per-producer input queue
+for the send verb: a single payload over it is refused whole, and a send that
+would carry the queue past it draws the queue-full refusal. C<RECENT_LINES>
+limits the collector log history replayed to the first subscriber of a newly
+created collector producer, before the follow begins; a client joining a
+producer that already stands gets no replay. C<WS_GUID> is the fixed RFC 6455
+handshake GUID.
+
+=head1 METHODS
+
+=head2 new
+
+  my $server = Developer::Dashboard::WebSocket->new(
+      paths => $paths, %args );
+
+Builds a websocket server over the required paths registry, dying without
+one. Idle_seconds and handshake_seconds default to 30 and setup_seconds to
+5; each must be a non-negative number or the constructor dies naming it.
+Returns the server, not running and holding no listener; host and port come
+from the web settings at start, not from here.
+
+=head2 start
+
+  $server->start;
+
+Reads the host and websocket port from the web settings, binds the listener,
+launches the serving routine for a fresh generation, and waits for its first
+setup outcome before returning 1. A server already running returns 1 at
+once. A listener that cannot bind dies naming the host and port. A setup that
+fails, or does not answer within setup_seconds, dies with that error after
+cancelling the generation and shutting the listener down, so a failed start
+never leaves a bound port behind. The routine is not joined, though: one
+still inside a blocked setup exits only when setup returns and it observes
+the cancellation, and a setup that never returns keeps its waitgroup count.
+
+=head2 stop
+
+  $server->stop;
+
+Cancels the running generation, waits for the serving routine to finish,
+closes the listener and forgets the producers. Returns 1, a server that is
+not running included, so stop is safe to call twice. The bound port stays
+readable through port until the next start.
+
+=head2 port
+
+  my $port = $server->port;
+
+Takes no argument and returns the port the listener bound to, which is the
+real port when the settings asked for an ephemeral one, or undef before the
+first successful start and after a failed one.
+
+=head2 producer_count
+
+  my $count = $server->producer_count;
+  my $live  = $server->producer_count($subscription);
+
+With no argument, returns how many producers are live, from the newest
+registry snapshot the serving routine published. With a subscription string,
+returns 1 when a producer runs for that subscription's identity and 0
+otherwise, an unparseable subscription included; while the server runs it
+allows a brief settle window, so a subscription routed a moment ago is
+counted rather than missed. An observability seam: it starts and stops
+nothing.
+
 =head1 PURPOSE
 
 A WebSocket server for the dashboard, built from the ground up in
@@ -3724,6 +3823,49 @@ is delivered line by line as it lands.
 RuntimeManager starts and stops the server with the web service.
 The item 80 pins (t/1043 to t/1050, through Local::WebSocketProbe)
 exercise it directly.
+
+=head1 CONSTANTS
+
+These limits are user-visible behaviour, not tuning knobs: there is no
+configuration key for any of them. Each is callable as, for example,
+C<Developer::Dashboard::WebSocket::MAX_CLIENTS()>.
+
+=head2 INPUT_QUEUE_MAX
+
+C<65536> bytes (64 KiB) of buffered payload per producer for the send verb. A
+single payload over the bound is refused whole, and a send that would carry
+the queue past it draws the queue-full refusal.
+
+=head2 WS_GUID
+
+C<258EAFA5-E914-47DA-95CA-C5AB0DC85B11>, the fixed RFC 6455 handshake GUID
+hashed with the client key to form C<Sec-WebSocket-Accept>.
+
+=head2 RECENT_LINES
+
+C<50>, the collector log history replayed to the first subscriber of a newly
+created collector producer; a client joining a producer that already stands
+gets no replay.
+
+=head2 MAX_FRAME_PAYLOAD
+
+C<4_194_304> bytes (4 MiB), bounding one frame and one reassembled
+fragmented message.
+
+=head2 MAX_HANDSHAKE_BYTES
+
+C<16_384> bytes (16 KiB) of buffered handshake bytes tolerated while the
+header terminator is still absent. It is not a cap on a complete header: the
+read that brings the terminator can carry the head past it by up to one read.
+
+=head2 MAX_CLIENTS
+
+C<64>; a client that takes the open count past it is dropped.
+
+=head2 MAX_OUT_BUFFER
+
+C<1_048_576> bytes (1 MiB) that may queue for a client that is not reading,
+past which that client is marked overflowed rather than growing the server.
 
 =head1 EXAMPLES
 

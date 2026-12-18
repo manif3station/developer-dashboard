@@ -621,6 +621,36 @@ C<d2 open-file> command paths.
 
 =for comment FULL-POD-DOC START
 
+=head1 FUNCTIONS
+
+=head2 build_path_registry
+
+Takes no arguments and returns a new L<Developer::Dashboard::PathRegistry> for
+the standalone open-file commands, with the existing F<projects>, F<src> and
+F<work> directories under C<$ENV{HOME}> as both its workspace and its project
+search roots. Directories that do not exist are left out.
+
+=head2 _unique_matches, _unique_existing_dirs
+
+Re-exported unchanged from L<Developer::Dashboard::CLI::OpenFileUtil>, where
+both are documented, so a caller of this module can import them here. They
+are internal and unstable in either place.
+
+=head2 run_open_file_command
+
+  run_open_file_command( args => \@argv, paths => $paths );
+
+Runs d2 open-file and its of spelling. Args is the argument array reference;
+paths is optional and a registry is built when it is absent. A leading grep
+or rg word hands the rest to that search adapter untouched, --help going to
+the real tool where one is installed; otherwise --print, --line N, --editor
+CMD and --online are parsed and the remaining words name a file or scope and
+patterns. With --print it prints the matches and exits 0. Otherwise it
+selects among the matches and execs the editor on them, adding the tab flag
+and line number where the editor supports them, so on success it does not
+return. Bad options or no target die with the usage line, and a search that
+finds nothing dies with No files found.
+
 =head1 PURPOSE
 
 This module implements the search and resolution logic behind C<d2 of> and C<d2 open-file>. It can open direct paths, search within scopes, resolve Perl module names, resolve Java dotted class names through source trees and source archives, and rank file matches before opening or printing them.

@@ -36,6 +36,7 @@ static SRWLOCK helper_lock = SRWLOCK_INIT;
 static int helper_fd = -1;
 static int event_fd = -1;
 static pid_t helper_pid = -1;
+static pid_t pending_pid = -1;
 static pthread_mutex_t helper_lock = PTHREAD_MUTEX_INITIALIZER;
 #endif
 

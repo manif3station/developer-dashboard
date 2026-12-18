@@ -80,11 +80,11 @@ sub unknown_skill_command_message {
     return $message . "\n";
 }
 
-# top_level_suggestions($command)
-# Returns the closest top-level d2 command suggestions for one mistyped
-# public command token.
-# Input: mistyped command string.
-# Output: ordered list of suggested command names without the dashboard prefix.
+# top_level_candidates()
+# Returns every top-level d2 command name a mistyped public command token can
+# be ranked against.
+# Input: none.
+# Output: list of top-level command names without the dashboard prefix.
 sub top_level_candidates {
     my ($self) = @_;
     return $self->_top_level_candidates;
@@ -100,11 +100,11 @@ sub top_level_suggestions {
     return map { $_->{value} } $self->_rank_candidates( $command, [ $self->_top_level_candidates ] );
 }
 
-# skill_command_suggestions($command, $skill_name)
-# Returns the closest dotted skill command suggestions either for one concrete
-# skill or across all installed skills when the skill name is unknown.
-# Input: mistyped command-tail string plus optional skill repository name.
-# Output: ordered list of dotted skill command strings.
+# skill_commands($skill_name)
+# Returns the full dotted skill commands either for one concrete skill or
+# across all installed skills when no skill name is given.
+# Input: optional skill repository name.
+# Output: list of full dotted skill command strings.
 sub skill_commands {
     my ( $self, $skill_name ) = @_;
     my @entries = $skill_name ? $self->_skill_command_entries($skill_name) : $self->_all_skill_command_entries;
@@ -114,7 +114,10 @@ sub skill_commands {
 # skill_command_suggestions($command, $skill_name)
 # Returns the closest dotted skill command suggestions either for one concrete
 # skill or across all installed skills when the skill name is unknown.
-# Input: mistyped command-tail string plus optional skill repository name.
+# Input: mistyped command string plus optional skill repository name. The
+# command is a bare tail only when the skill name is given, because only then
+# is it prefixed; without a skill name it must be the full dotted command,
+# which is matched as it stands against every installed skill's commands.
 # Output: ordered list of dotted skill command strings.
 sub skill_command_suggestions {
     my ( $self, $command, $skill_name ) = @_;
@@ -360,6 +363,62 @@ For a same-named skill present at multiple runtime layers, it merges command
 names from all participating layers and returns each dotted name once.
 
 =for comment FULL-POD-DOC START
+
+=head1 METHODS
+
+=head2 top_level_candidates
+
+Takes no arguments and returns the list of top-level C<d2> command names a
+mistyped token can be matched against.
+
+=head2 top_level_suggestions
+
+Takes one mistyped command string and returns the closest top-level command
+names, best first, without any dashboard prefix. The list is empty when
+nothing is close enough.
+
+=head2 skill_commands
+
+Takes an optional skill name. With one, returns that skill's dotted command
+strings; without one, returns the dotted commands of every installed skill.
+
+=head2 skill_command_suggestions
+
+Takes a mistyped command and an optional skill name, and returns the closest
+dotted skill command strings, best first. The first argument is a command tail
+only when the second supplies the skill name, because only then is the name
+prefixed to it before ranking, within that one skill. Without a skill name
+nothing is prefixed and the argument is ranked as it stands against the full
+dotted commands of every installed skill, so it must itself be the full dotted
+command: C<alpha-skill.run-tset>, not the bare tail C<run-tset>.
+
+=head2 new
+
+  my $suggest = Developer::Dashboard::CLI::Suggest->new(%args);
+
+Builds a suggester. Both arguments are optional: paths, a path registry,
+defaulting to one rooted at HOME with no workspace or project roots, and
+manager, a skill manager, defaulting to one over those paths. Returns the
+object.
+
+=head2 unknown_command_message
+
+  my $message = $suggest->unknown_command_message($command);
+
+Takes the mistyped top-level command string and returns the guidance shown
+for it: the unknown-command line, a Did you mean list of the ranked
+suggestions as full d2 forms when any are close enough, and a trailing blank
+line. Nothing is printed and nothing dies.
+
+=head2 unknown_skill_command_message
+
+  my $message = $suggest->unknown_skill_command_message( $skill, $command );
+
+Takes a skill name and the command tail that could not be resolved, and
+returns the guidance for whichever case holds: the skill is not installed
+(with dotted suggestions when any are close), the skill is disabled (with
+the enable command to run), or the command is not in that skill (with that
+skill's close commands). Returns a string in every case.
 
 =head1 PURPOSE
 
