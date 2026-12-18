@@ -23,15 +23,42 @@ use Time::HiRes ();
 # The registry stands in this file's own temp root, never the
 # machine registry.
 #
+# The 547 harness lessons are pinned here too, not assumed to
+# travel with the shape: a watch blind without Win32::API
+# refuses loudly and guesses neither life nor death, blind
+# registration still prunes the records needing no verdict
+# and starts no steward, exit status 259 (STILL_ACTIVE's own
+# number) reads dead whole, EPERM reaches the start-time
+# comparison deterministically, and a registry under a temp
+# root containing a space is seen by every scan, the END
+# entry drop included - core glob splits its pattern on
+# whitespace, so a glob scan sees nothing there.
+#
 # Residuals, named for Ryan's ruling, never silent: Windows
 # recycled-pid identity is unpinned, a real recycle cannot be
 # staged deterministically, and creation time from the opened
-# handle is Pavel's to close or name with evidence. Windows
+# handle is Tomas's to close or name with evidence. Windows
 # holders are empty by construction (the holder scan is /proc
 # only), so a directory still held on Windows is removed
 # without ending the holder; that shape is named here, not
 # pinned. A POSIX zombie owner reads alive until its parent
 # reaps; the ticket says POSIX unchanged.
+#
+# The blind pins assume the Win32::API road, as the harness
+# steward took it: the product steward child is spawned with
+# only lib_dir in its path (_ensure_steward), so the GoRoutine
+# XS in blib/arch is not its to require, and a dying
+# Win32/API.pm stub first in the path is exactly an absent
+# module. If Tomas designs otherwise - widening the steward
+# child's path to the XS, say - these pins are re-cut before
+# implementation, never bent after it.
+#
+# ACCESS_DENIED, pid 4: the cell pins the outcome (denied is
+# never a death) and diags which road the leg took, with the
+# watch's own access mask, QUERY_LIMITED_INFORMATION plus
+# SYNCHRONIZE. A leg that lets the query through does not
+# exercise the denied branch; that branch then rests on the
+# hostile read, named here, never claimed as proven.
 
 my $root;
 BEGIN {
@@ -41,9 +68,11 @@ BEGIN {
     $ENV{TEMP}   = $root;
 }
 
-use lib "$Bin/../lib";
-use lib "$Bin/../blib/lib";
-use lib "$Bin/../blib/arch";
+# One call, lib first: stacked use lib lines each unshift, so
+# blib/lib would stand before lib and a stale blib copy of
+# TempSteward would be judged instead of the branch's own.
+# The XS still resolves from blib/arch later in the path.
+use lib "$Bin/../lib", "$Bin/../blib/lib", "$Bin/../blib/arch";
 use Developer::Dashboard::GoRoutine ();
 use Developer::Dashboard::Platform::TempSteward ();
 
@@ -104,6 +133,74 @@ sub _write_entry {
     return $file;
 }
 
+my @child_inc = ( "-I$Bin/../lib", "-I$Bin/../blib/lib", "-I$Bin/../blib/arch" );
+
+sub _spawn_tracked {
+    my ( $argv, $opts ) = @_;
+    my $pid = Developer::Dashboard::GoRoutine::spawn( $argv, $opts );
+    $tracked{$pid} = 1;
+    return $pid;
+}
+
+sub _finished {
+    my ($pid) = @_;
+    return sub { eval { Developer::Dashboard::GoRoutine::process_exited($pid) } ? 1 : 0 };
+}
+
+sub _slurp {
+    my ($file) = @_;
+    open my $fh, '<', $file or return '';
+    local $/;
+    my $text = <$fh> // '';
+    close $fh;
+    return $text;
+}
+
+# Registry records by directory reading, never glob: this
+# file must count what truly stands under a root containing
+# a space, where glob sees nothing (the 547 lesson).
+sub _record_files {
+    my ($reg) = @_;
+    opendir my $dh, $reg or return ();
+    my @names = grep { /\Ae-/ } readdir $dh;
+    closedir $dh;
+    return map { File::Spec->catfile( $reg, $_ ) } @names;
+}
+
+sub _write_entry_at {
+    my ( $file, $dir, $pid ) = @_;
+    open my $fh, '>', $file or die "entry $file: $!";
+    print {$fh} "format=percent-1\n";
+    print {$fh} 'path=' . $TS->can('_encode_entry_value')->($dir) . "\n";
+    print {$fh} "pid=$pid\n";
+    close $fh;
+    return $file;
+}
+
+sub _torn_record {
+    my ($file) = @_;
+    open my $fh, '>', $file or die "torn $file: $!";
+    print {$fh} "format=percent-1\npath=/torn\n";
+    close $fh;
+    my $old = time() - 3600;
+    utime $old, $old, $file or die "utime $file: $!";
+    return $file;
+}
+
+# A Win32/API.pm stub that dies on require, exactly an absent
+# module. It must stand first in a child's path, before every
+# tree path and before PERL5LIB (-I precedes it), or the real
+# module answers and the blind road is never staged.
+sub _blind_lib {
+    my $lib = File::Spec->catdir( $root, 'blind-lib' );
+    make_path( File::Spec->catdir( $lib, 'Win32' ) );
+    my $stub = File::Spec->catfile( $lib, 'Win32', 'API.pm' );
+    open my $fh, '>', $stub or die "stub: $!";
+    print {$fh} "die \"Win32::API staged unavailable for issue 580\\n\";\n";
+    close $fh;
+    return $lib;
+}
+
 # --- Controls on every leg ------------------------------------
 {
     my $live = _spawn_sleeper();
@@ -138,6 +235,64 @@ if ( $^O eq 'MSWin32' ) {
         my $handle = $api->{open}->Call( 0x1000, 0, $pid );
         die "OpenProcess owner failed" if !$handle;
         return ( $pid, $handle );
+    };
+
+    # An owner that stands until released, then exits with a
+    # named code. Above 255 the status goes through
+    # ExitProcess itself, so 259 is the process exit status
+    # whole, never whatever a C runtime exit kept of it.
+    my $spawn_releasable = sub {
+        my ( $name, $code ) = @_;
+        my $ready   = File::Spec->catfile( $root, "$name.ready" );
+        my $release = File::Spec->catfile( $root, "$name.release" );
+        my $body    = join( "\n",
+            'open my $fh, ">", $ENV{DD580_READY} or die $!;',
+            'print {$fh} "$$\n"; close $fh;',
+            'my $end = time() + 180;',
+            'while ( !-f $ENV{DD580_RELEASE} && time() < $end )'
+              . ' { select undef, undef, undef, 0.1 }',
+            'my $status = $ENV{DD580_EXIT_CODE} // 7;',
+            'if ( $status > 255 ) { require Win32::API;'
+              . ' my $exit = Win32::API->new( q{kernel32}, q{ExitProcess}, q{N}, q{V} );'
+              . ' die q{ExitProcess import failed} if !$exit; $exit->Call($status) }',
+            'exit $status;',
+        );
+        my $pid = _spawn_tracked(
+            [ $^X, '-e', $body ],
+            {   env => { %ENV, DD580_READY => $ready,
+                           DD580_RELEASE => $release, DD580_EXIT_CODE => $code },
+                stdin  => File::Spec->devnull(),
+                stdout => File::Spec->catfile( $root, "$name.out" ),
+                stderr => File::Spec->catfile( $root, "$name.err" ),
+            } );
+        _wait_until( sub { -f $ready }, 15 );
+        return ( $pid, $release );
+    };
+
+    # A steward in an isolated stage, as _ensure_steward
+    # launches it, with an optional include directory first in
+    # its path (the blind stub). Returns steward, directory,
+    # and its combined log file.
+    my $spawn_steward_at = sub {
+        my ( $name, $owner, $extra_inc ) = @_;
+        my $stage = File::Spec->catdir( $root, $name );
+        my $dir   = File::Spec->catdir( $stage, 'owned-dir' );
+        my $reg   = File::Spec->catdir( $stage, 'dd-harness-temp-registry' );
+        make_path($dir);
+        make_path($reg);
+        _write_entry_at( File::Spec->catfile( $reg, "e-issue580-$owner" ), $dir, $owner );
+        my $log = File::Spec->catfile( $root, "$name-steward.log" );
+        my $pid = _spawn_tracked(
+            [ $^X, ( defined $extra_inc ? "-I$extra_inc" : () ), @child_inc,
+              '-MDeveloper::Dashboard::Platform::TempSteward', '-e',
+              'Developer::Dashboard::Platform::TempSteward::steward_main()' ],
+            {   env => { %ENV, TMPDIR => $stage, TMP => $stage, TEMP => $stage,
+                           DD_PRODUCT_STEWARD_CHILD => 1,
+                           DD_PRODUCT_STEWARD_OWNER_PID => $owner,
+                           DD_PRODUCT_STEWARD_OWNER_STARTTIME => '' },
+                stdin => File::Spec->devnull(), stdout => $log, stderr => $log,
+            } );
+        return ( $pid, $dir, $log );
     };
 
     {
@@ -201,11 +356,87 @@ if ( $^O eq 'MSWin32' ) {
     }
 
     {
+        # Exit status 259 whole (547): GetExitCodeProcess
+        # answers 259 for a running process and for one that
+        # exited with status 259, so a watch judging the code
+        # alone keeps a dead owner alive while a handle stands
+        # - the circular wait again, for one status. The
+        # signalled process must read dead, its steward exit
+        # bounded, its directory go.
+        my ( $pid, $release ) = $spawn_releasable->( 'status-259', 259 );
+        my $handle = $api->{open}->Call( 0x1000, 0, $pid );
+        ok( $handle, '259 premise: this test holds its own handle before the release' );
+        my ( $steward, $dir ) = $spawn_steward_at->( 'status-259', $pid );
+        open my $rfh, '>', $release or die $!;
+        close $rfh;
+        ok( _wait_until( _finished($pid), 15 ),
+            '259 premise: the owner exited, nothing collected' );
+        is( $exit_code->($handle), 259,
+            '259 premise: its retained exit status is 259, the one STILL_ACTIVE cannot tell from life' );
+        ok( _wait_until( sub { !$TS->can('_owner_alive')->($pid) }, 10 ),
+            'an owner that exited with status 259 reads dead, the signalled process, never the code alone' );
+        ok( _wait_until( _finished($steward), 20 ),
+            'its steward exits inside a bound while the handle is still held' );
+        ok( !-d $dir, 'and the registered directory is released, not kept by a status' );
+        _stop($steward);
+        $api->{close}->Call($handle) if $handle;
+        _stop($pid);
+    }
+
+    {
+        # A blind steward whole (547): the dying stub first in
+        # its path, a living owner. No kill(0) fallback (the
+        # circular wait), no alive for ever, no guessed death:
+        # it exits inside a bound, loudly, directory standing.
+        my ( $pid, $release ) = $spawn_releasable->( 'blind-owner', 7 );
+        my ( $steward, $dir, $log ) =
+          $spawn_steward_at->( 'blind-steward', $pid, _blind_lib() );
+        ok( _wait_until( _finished($steward), 20 ),
+            'a steward without the Win32 query exits inside a bound, never polls blind for ever' );
+        like( _slurp($log), qr/Win32::API|watch/i,
+            'and its refusal is loud, naming Win32::API or the watch' );
+        ok( -d $dir, 'and no death is guessed, the living owner directory stands' );
+        _stop($steward);
+        open my $rfh, '>', $release or die $!;
+        close $rfh;
+        _stop($pid);
+    }
+
+    {
+        # Handle closure: a watch that opens the owner and
+        # keeps the handle would itself keep the exited
+        # object standing. Stageable cleanly because every
+        # other handle is accounted for: this test's own, and
+        # the spawn registry's, released only when _stop
+        # collects. No steward stands in this cell. The one
+        # residual race, the pid reused in the gap, is the
+        # same one the collected-owner control above already
+        # accepts; the poll starts the moment the last known
+        # handle closes.
+        my ( $pid, $handle ) = $held_owner->();
+        kill 'KILL', $pid;
+        ok( _wait_until( sub { ( $exit_code->($handle) // 259 ) != 259 }, 10 ),
+            'closure premise: the owner exited under the held handle' );
+        ok( !$TS->can('_owner_alive')->($pid),
+            'closure: the watch judges the held owner dead' );
+        $api->{close}->Call($handle);
+        _stop($pid);    # collects, releasing the spawn registry handle
+        ok( _wait_until( sub { !kill( 0, $pid ) }, 10 ),
+            'closure: the object is gone once the known handles close, the watch kept none' );
+    }
+
+    {
         # Pid 4, the System process, stands on every Windows
         # leg: denied or queryable, it must read alive. No
         # skip, no conditional - a denied-is-dead fix fails
-        # here wherever the leg denies the query.
-        my $h = $api->{open}->Call( 0x1000, 0, 4 );
+        # here wherever the leg denies the query. The probe
+        # carries the watch's own mask, QUERY_LIMITED (0x1000)
+        # plus SYNCHRONIZE (0x00100000), so the diag names the
+        # road the watch itself took: ACCESS_DENIED (5) where
+        # the leg denies it, queryable where it does not, and
+        # a queryable leg leaves the denied branch to the
+        # hostile read (header residual).
+        my $h = $api->{open}->Call( 0x1000 | 0x00100000, 0, 4 );
         my $e = $h ? 0 : $api->{err}->Call();
         $api->{close}->Call($h) if $h;
         diag( $h ? 'pid 4 queryable on this leg' : "pid 4 query error $e on this leg" );
@@ -275,6 +506,299 @@ PROBE
     _stop($live);
 }
 
+# --- The 547 lessons, every leg -------------------------------
+
+# The blind watch at its seam: the dying Win32/API.pm stub
+# first in a child's path and $^O localised to MSWin32, so the
+# real blind road runs on every leg. _owner_alive itself is
+# called, never a private Windows name this file would be
+# inventing for Tomas. A silent alive is the indefinite poll,
+# a silent dead a guessed death; it must refuse loudly. In a
+# child, so a cached import failure never touches this
+# process's own watch. Red today: kill(0) answers ALIVE.
+{
+    my $out_file = File::Spec->catfile( $root, 'blind-seam.out' );
+    my $err_file = File::Spec->catfile( $root, 'blind-seam.err' );
+    my $child = _spawn_tracked(
+        [   $^X, '-I' . _blind_lib(), @child_inc,
+            '-MDeveloper::Dashboard::Platform::TempSteward', '-e',
+            'local $^O = q{MSWin32};'
+              . ' print Developer::Dashboard::Platform::TempSteward::_owner_alive($$)'
+              . ' ? qq{ALIVE\n} : qq{DEAD\n}' ],
+        { stdin => File::Spec->devnull(), stdout => $out_file, stderr => $err_file } );
+    ok( _wait_until( _finished($child), 20 ),
+        'blind seam premise: the probe finishes inside a bound' );
+    _stop($child);
+    ok( _slurp($out_file) !~ /ALIVE|DEAD/,
+        'the blind watch answers neither alive nor dead in silence' );
+    like( _slurp($err_file), qr/Win32::API|watch/i,
+        'it refuses loudly, naming Win32::API or the watch' );
+}
+
+# Blind registration still prunes what needs no liveness
+# verdict (547), every leg, same stub and localised $^O. A
+# record whose directory is gone and an aged torn record need
+# no owner verdict; a standing directory, whatever its
+# dead-looking owner, is never released blind. Register must
+# not die or break its caller, the fresh registration is
+# recorded, and no steward is started blind: the child leaves
+# by _exit, skipping the END entry drop exactly as an abnormal
+# end would, this test collects it so no zombie or held handle
+# reads alive, and after a wait far past the steward poll the
+# fresh directory and record still stand - a steward started
+# blind, or sighted behind the stub, would have released both.
+{
+    my $stage    = File::Spec->catdir( $root, 'blind-prune' );
+    my $reg      = File::Spec->catdir( $stage, 'dd-harness-temp-registry' );
+    my $standing = File::Spec->catdir( $stage, 'standing-dir' );
+    my $fresh    = File::Spec->catdir( $stage, 'fresh-dir' );
+    make_path($reg);
+    make_path($standing);
+    make_path($fresh);
+    my $gone_record = _write_entry_at(
+        File::Spec->catfile( $reg, 'e-issue580-gone' ),
+        File::Spec->catdir( $stage, 'already-removed-dir' ), 999999 );
+    my $standing_record = _write_entry_at(
+        File::Spec->catfile( $reg, 'e-issue580-standing' ), $standing, 999998 );
+    my $torn_record =
+      _torn_record( File::Spec->catfile( $reg, 'e-issue580-torn' ) );
+
+    my $script = File::Spec->catfile( $root, 'blind-register.pl' );
+    open my $sfh, '>', $script or die "script: $!";
+    print {$sfh} <<'CHILD';
+use strict;
+use warnings;
+use POSIX ();
+require Developer::Dashboard::Platform::TempSteward;
+local $^O = 'MSWin32';
+Developer::Dashboard::Platform::TempSteward::register( $ENV{DD580_FRESH_DIR} );
+open my $fh, '>', $ENV{DD580_MARKER} or die $!;
+print {$fh} "registered\n";
+close $fh;
+POSIX::_exit(0);
+CHILD
+    close $sfh;
+    my $marker = File::Spec->catfile( $root, 'blind-register.done' );
+    my $child = _spawn_tracked(
+        [ $^X, '-I' . _blind_lib(), @child_inc, $script ],
+        {   env => { %ENV, TMPDIR => $stage, TMP => $stage, TEMP => $stage,
+                       DD580_FRESH_DIR => $fresh, DD580_MARKER => $marker },
+            stdin  => File::Spec->devnull(),
+            stdout => File::Spec->catfile( $root, 'blind-register.out' ),
+            stderr => File::Spec->catfile( $root, 'blind-register.err' ),
+        } );
+    ok( _wait_until( _finished($child), 20 ),
+        'blind registration premise: the child finishes inside a bound' );
+    _stop($child);
+    is( _slurp($marker), "registered\n",
+        'blind register does not die or break its caller' );
+    ok( !-e $gone_record,
+        'blind registration prunes a record whose directory is gone, no verdict needed' );
+    ok( !-e $torn_record,
+        'and an aged torn record, on the same age gate as the sighted sweep' );
+    ok( -d $standing && -e $standing_record,
+        'and no standing directory is released blind, whatever its owner' );
+
+    # Far past the 0.25 second steward poll, with the owner
+    # collected and truly gone: only a steward nobody should
+    # have started could take these now.
+    select undef, undef, undef, 4;
+    my @fresh_records = grep {
+        my $entry = $TS->can('_read_entry')->($_);
+        $entry && $entry->{path} eq $fresh
+    } _record_files($reg);
+    is( scalar @fresh_records, 1,
+        'the fresh blind registration is recorded and still standing after the wait' );
+    ok( -d $fresh,
+        'and its directory stands, unmonitored, no steward started blind' );
+}
+
+# EPERM is existence, not identity (547), deterministically.
+# A real other-uid pid is not stageable on demand, so the seam
+# is kill itself, in a child: the override is installed before
+# the module compiles, answers EPERM for the named pid only,
+# and every other fact is real - the child's own /proc start
+# time, a pid with no /proc entry, the module's own
+# comparison. The real-EPERM cells above stand beside it; this
+# one cannot skip for want of another uid.
+SKIP: {
+    skip 'the deterministic EPERM road needs /proc; the Windows watch is judged above', 5
+      if $^O eq 'MSWin32' || !defined $TS->can('_starttime')->($$);
+
+    my $script = File::Spec->catfile( $root, 'eperm-seam.pl' );
+    open my $sfh, '>', $script or die "script: $!";
+    print {$sfh} <<'CHILD';
+use strict;
+use warnings;
+BEGIN {
+    require Errno;
+    Errno->import('EPERM');
+    *CORE::GLOBAL::kill = sub {
+        my ( $signal, @pids ) = @_;
+        if (   defined $signal && $signal eq '0'
+            && $ENV{DD580_FAKE_EPERM_PID}
+            && grep { $_ == $ENV{DD580_FAKE_EPERM_PID} } @pids )
+        {
+            $! = EPERM();
+            return 0;
+        }
+        return CORE::kill( $signal, @pids );
+    };
+}
+require Developer::Dashboard::Platform::TempSteward;
+my $TS   = 'Developer::Dashboard::Platform::TempSteward';
+my $real = $TS->can('_starttime')->($$);
+die "no start time for $$\n" if !defined $real;
+$ENV{DD580_FAKE_EPERM_PID} = $$;
+my $refused = !kill( 0, $$ ) && $! == Errno::EPERM() ? 1 : 0;
+print "eperm=$refused\n";
+print 'mismatch=' . $TS->can('_owner_alive')->( $$, $real + 1 ) . "\n";
+print 'match=' . $TS->can('_owner_alive')->( $$, $real ) . "\n";
+print 'unrecorded=' . $TS->can('_owner_alive')->( $$, undef ) . "\n";
+my ($absent) = grep { !-e "/proc/$_" } reverse 900_000 .. 999_999;
+die "no absent pid\n" if !defined $absent;
+$ENV{DD580_FAKE_EPERM_PID} = $absent;
+print 'unreadable=' . $TS->can('_owner_alive')->( $absent, $real ) . "\n";
+CHILD
+    close $sfh;
+    my $out_file = File::Spec->catfile( $root, 'eperm-seam.out' );
+    my $err_file = File::Spec->catfile( $root, 'eperm-seam.err' );
+    my $child = _spawn_tracked(
+        [ $^X, @child_inc, $script ],
+        { stdin => File::Spec->devnull(), stdout => $out_file, stderr => $err_file } );
+    _wait_until( _finished($child), 20 );
+    _stop($child);
+    my %seen;
+    for my $line ( split /\n/, _slurp($out_file) ) {
+        $seen{$1} = $2 if $line =~ /\A(\w+)=(\d+)\s*\z/;
+    }
+    diag( 'eperm seam: ' . _slurp($err_file) ) if !%seen;
+    is( $seen{eperm}, 1,
+        'eperm premise: kill 0 on the staged pid is refused with EPERM, its /proc start time readable' );
+    is( $seen{mismatch}, 0,
+        'EPERM with a different start time reads dead, a recycled pid is not the recorded owner' );
+    is( $seen{match}, 1,
+        'EPERM with the recorded start time reads alive, unsignallable is never a death' );
+    is( $seen{unrecorded}, 1,
+        'EPERM with no recorded start time keeps the alive fallback' );
+    is( $seen{unreadable}, 1,
+        'EPERM with no readable start time keeps the alive fallback, no comparison, no guessed death' );
+}
+
+# A registry under a temp root containing a space (547). Core
+# glob splits its pattern on whitespace, so every glob scan -
+# entries, aged prune, the release's own record removal, dead
+# steward logs, and the END entry drop below - sees nothing
+# there: a dead run's directory is never released, on exactly
+# the boxes whose temp path carries a space. The same staging
+# runs under a plain root as the control, so a path failure
+# can never be mistaken for a pruning failure. The sweep runs
+# in a child whose temp root is the stage; the living owner is
+# this process, the dead one exited and collected first.
+{
+    my $dead = _spawn_sleeper();
+    ok( _stop($dead), 'space premise: the dead owner is exited and collected' );
+
+    for my $case ( [ 'plain-root', 'a plain temp root (control)' ],
+        [ 'with space', 'a temp root containing a space' ] )
+    {
+        my ( $name, $label ) = @$case;
+        my $stage      = File::Spec->catdir( $root, $name );
+        my $reg        = File::Spec->catdir( $stage, 'dd-harness-temp-registry' );
+        my $dead_dir   = File::Spec->catdir( $stage, 'dead-dir' );
+        my $living_dir = File::Spec->catdir( $stage, 'living-dir' );
+        make_path($reg);
+        make_path($dead_dir);
+        make_path($living_dir);
+        my $dead_record = _write_entry_at(
+            File::Spec->catfile( $reg, 'e-issue580-dead' ), $dead_dir, $dead );
+        my $living_record = _write_entry_at(
+            File::Spec->catfile( $reg, 'e-issue580-living' ), $living_dir, $$ );
+        my $gone_record = _write_entry_at(
+            File::Spec->catfile( $reg, 'e-issue580-gone' ),
+            File::Spec->catdir( $stage, 'already-removed-dir' ), $dead );
+        my $torn_record =
+          _torn_record( File::Spec->catfile( $reg, 'e-issue580-torn' ) );
+        my $err_log = File::Spec->catfile( $reg, "steward-$dead.err" );
+        open my $efh, '>', $err_log or die $!;
+        print {$efh} "dead\n";
+        close $efh;
+
+        is( scalar _record_files($reg), 4,
+            "premise: four records stand under $label, counted by directory reading" );
+        my $tag = $name =~ s/\W+/-/gr;
+        my $child = _spawn_tracked(
+            [   $^X, @child_inc,
+                '-MDeveloper::Dashboard::Platform::TempSteward', '-e',
+                'Developer::Dashboard::Platform::TempSteward::_sweep(undef)' ],
+            {   env    => { %ENV, TMPDIR => $stage, TMP => $stage, TEMP => $stage },
+                stdin  => File::Spec->devnull(),
+                stdout => File::Spec->catfile( $root, "sweep-$tag.out" ),
+                stderr => File::Spec->catfile( $root, "sweep-$tag.err" ),
+            } );
+        ok( _wait_until( _finished($child), 20 ),
+            "premise: the sweep under $label finished inside a bound" );
+        _stop($child);
+
+        ok( !-d $dead_dir,     "under $label the dead owner directory is released" );
+        ok( !-e $dead_record,  "under $label the release removes its own record with it" );
+        ok( !-e $gone_record,  "under $label a record whose directory is gone is pruned" );
+        ok( !-e $torn_record,  "under $label an aged torn record is pruned" );
+        ok( !-e $err_log,      "under $label a dead steward error log is dropped" );
+        ok( -d $living_dir && -e $living_record,
+            "control: under $label the living owner directory and record stand" );
+    }
+
+    # The END entry drop under a space, the scan the sweep
+    # cells cannot see: a child registers its own directory
+    # (no steward, DD_PRODUCT_STEWARD_CHILD=1), proves by
+    # directory reading that its entry stood before the exit,
+    # and leaves normally. A glob END drops nothing there, so
+    # the entry would stand until some later sweep - the
+    # normal path leaving something behind.
+    my $stage = File::Spec->catdir( $root, 'end with space' );
+    my $reg   = File::Spec->catdir( $stage, 'dd-harness-temp-registry' );
+    my $own   = File::Spec->catdir( $stage, 'own-dir' );
+    make_path($own);
+    my $script = File::Spec->catfile( $root, 'end-space.pl' );
+    open my $sfh, '>', $script or die "script: $!";
+    print {$sfh} <<'CHILD';
+use strict;
+use warnings;
+use File::Spec;
+require Developer::Dashboard::Platform::TempSteward;
+my $TS = 'Developer::Dashboard::Platform::TempSteward';
+$TS->can('register')->( $ENV{DD580_OWN_DIR} );
+my $reg = $TS->registry_root;
+opendir my $dh, $reg or die "registry $reg: $!";
+my @names = grep { /\Ae-/ } readdir $dh;
+closedir $dh;
+my @mine = grep {
+    my $entry = $TS->can('_read_entry')->( File::Spec->catfile( $reg, $_ ) );
+    $entry && $entry->{pid} == $$ && $entry->{path} eq $ENV{DD580_OWN_DIR}
+} @names;
+print 'stood=' . scalar(@mine) . "\n";
+CHILD
+    close $sfh;
+    my $out_file = File::Spec->catfile( $root, 'end-space.out' );
+    my $child = _spawn_tracked(
+        [ $^X, @child_inc, $script ],
+        {   env => { %ENV, TMPDIR => $stage, TMP => $stage, TEMP => $stage,
+                       DD_PRODUCT_STEWARD_CHILD => 1, DD580_OWN_DIR => $own },
+            stdin  => File::Spec->devnull(),
+            stdout => $out_file,
+            stderr => File::Spec->catfile( $root, 'end-space.err' ),
+        } );
+    ok( _wait_until( _finished($child), 20 ),
+        'END premise: the child under a space root finishes inside a bound' );
+    _stop($child);
+    like( _slurp($out_file), qr/\bstood=1\b/,
+        'END premise: its entry truly stood before the normal exit' );
+    is( scalar _record_files($reg), 0,
+        'under a space root the normal exit drops its own entry, nothing left behind' );
+    ok( -d $own, 'control: the directory itself is the caller cleanup, not the END drop' );
+}
+
 done_testing();
 
 __END__
@@ -288,7 +812,12 @@ t/1184-issue580-tempsteward-windows.t - issue 580 pins: product TempSteward exit
 Pins owner liveness by exit state: an exited Windows owner with
 a handle standing reads dead, its directory is released and the
 steward exits; denied reads alive without dropping start-time
-identity.
+identity. The 547 harness lessons stand here too: the blind
+watch refuses loudly, blind registration prunes what needs no
+verdict and starts no steward, exit status 259 reads dead
+whole, the watch keeps no handle, EPERM reaches the start-time
+comparison deterministically, and a registry under a temp root
+containing a space is seen by every scan, the END drop included.
 
 =head1 WHY IT EXISTS
 
@@ -317,6 +846,20 @@ The issue 580 TDD cycle and its branch proof on all legs.
 A Windows owner exits while this test holds its handle: bare
 kill(0) still sees the object, and the steward must still
 release the directory and exit. Expected at master: the handle
-cells and the EPERM alive cell fail; controls pass.
+cells and the EPERM alive cell fail; controls pass. The 547
+round reds more: the blind watch answers ALIVE in silence,
+blind registration releases a standing directory and starts a
+steward that takes the fresh one, an owner exiting with status
+259 is kept by the code alone, a blind steward polls for ever,
+EPERM reads dead before the start time is compared, and every
+glob scan is blind under a temp root containing a space.
+
+Residuals stand in the header, named never silent: Windows
+recycled-pid identity is Tomas's to close or name with evidence,
+the blind pins assume the Win32::API road (the steward child
+gets only lib_dir, the XS is not in its path; if Tomas designs
+otherwise the pins are re-cut before implementation), and a
+queryable pid 4 leg leaves the ACCESS_DENIED branch to the
+hostile read.
 
 =cut
