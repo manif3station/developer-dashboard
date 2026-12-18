@@ -5,22 +5,24 @@ use warnings;
 # Ruling (Ryan, 18 Dec 2026): the C wait slices at 25ms while pids
 # stand, so a pid exit is seen within 50ms; EINTR recomputes the
 # remaining time, never retries the full wait; no spin, judged by
-# waiter CPU. Latency cells assert the 3s AC under load, not 50ms,
-# because a loaded rig cannot judge 50ms honestly; the bound itself
-# is the C slice and the docs name it.
+# waiter CPU. Ruled, not yet implemented at the TDD head. Latency
+# cells assert exit plus 1s: a loaded rig cannot judge 50ms
+# honestly, but exit+1s is still 20x the ruled exit bound and a
+# 2s-slice mutant reds. The POD must name the bound (pinned below);
+# Wiki paper is Tim's, not pinned here. Spin CPU is a no-busy-spin
+# cell only, not slice evidence: it cannot tell 25ms from 1ms.
 # Every cell is an isolated helper process under a parent cap: the
 # defect is an hour-long C wait and alarm cannot break it (EINTR
 # retries), so the parent kills a helper that overruns and the cell
 # reds instead of hanging the suite.
-use Config ();
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use POSIX qw(WNOHANG);
 use Test::More;
 use Time::HiRes ();
-plan skip_all => 'this perl is built without interpreter threads'
-  if !$Config::Config{useithreads};
+# No ithreads skip: triggered routines are the threadless road, so
+# macOS threadless perl must judge this file, not skip it.
 
 my $dir = tempdir( CLEANUP => 1 );
 my @inc = map { "-I$_" } grep { -d } @INC;
@@ -87,7 +89,7 @@ out( ran=>$ran, at=>$at, status=>$r->status,
 PERL
 ok( $r->{alive}, 'premise: child alive at registration' );
 ok( !$r->{capped} && $r->{ran}, 'lone pid wait_all fires' );
-cmp_ok( $r->{at} // 99, '<', 4, 'lone pid inside 3s of a 1s exit' );
+cmp_ok( $r->{at} // 99, '<', 2, 'lone pid within 1s of a 1s exit' );
 is( $r->{status}, 'done', 'lone pid done' );
 is( $r->{code}, 5, 'status still collectable, exact code' );
 
@@ -101,6 +103,7 @@ Developer::Dashboard::GoRoutine::wait_process($p);
 PERL
 ok( !$r->{capped} && $r->{ran}, 'pump(undef) lone pid fires' );
 cmp_ok( $r->{prog} // 0, '>=', 1, 'pump(undef) returns progress, not early 0' );
+cmp_ok( $r->{elapsed} // 99, '<', 2, 'pump(undef) within 1s of exit' );
 
 # 3 pid plus far timer, separate and combined
 $r = run_case( fartimer => <<'PERL' );
@@ -112,7 +115,7 @@ out( ran=>$ran, timer=>$timer, at=>$at ); $t->kill;
 Developer::Dashboard::GoRoutine::wait_process($p);
 PERL
 ok( !$r->{capped} && $r->{ran} && !$r->{timer}, 'pid beats far timer, timer not early' );
-cmp_ok( $r->{at} // 99, '<', 4, 'far timer cell prompt' );
+cmp_ok( $r->{at} // 99, '<', 2, 'far timer cell prompt' );
 
 $r = run_case( combined => <<'PERL' );
 my $p=child(1); my $t0=now(); my ($ran,$at)=(0,0);
@@ -122,7 +125,7 @@ out( ran=>$ran, at=>$at );
 Developer::Dashboard::GoRoutine::wait_process($p);
 PERL
 ok( !$r->{capped} && $r->{ran}, 'combined after+pid fires on pid' );
-cmp_ok( $r->{at} // 99, '<', 4, 'combined prompt' );
+cmp_ok( $r->{at} // 99, '<', 2, 'combined prompt' );
 
 # 4 idle socket
 $r = run_case( idlesock => <<'PERL' );
@@ -135,17 +138,21 @@ out( ran=>$ran, at=>$at ); $io->kill;
 Developer::Dashboard::GoRoutine::wait_process($p);
 PERL
 ok( !$r->{capped} && $r->{ran}, 'pid plus idle socket fires' );
-cmp_ok( $r->{at} // 99, '<', 4, 'idle socket prompt' );
+cmp_ok( $r->{at} // 99, '<', 2, 'idle socket prompt' );
 
 # 5 END drain
 my $marker = File::Spec->catfile( $dir, 'end.marker' );
-$r = run_case( enddrain => <<"PERL", 15 );
-my \$p=child(1);
-go sub { open my \$m,'>','$marker'; print \$m "ran\\n"; close \$m }, { pid=>\$p };
+$ENV{DD636_MARKER} = $marker;
+$r = run_case( enddrain => <<'PERL', 15 );
+my $p=child(1);
+go sub { open my $m,'>',$ENV{DD636_MARKER}; print $m qq{ran\n}; close $m }, { pid=>$p };
 out( registered=>1 );
 PERL
 ok( !$r->{capped}, 'END drain does not sleep its 30s' );
-cmp_ok( $r->{wall}, '<', 6, 'END drain wall under 6s' );
+# Ticket AC is within 5s of the drain; wall here includes helper
+# perl startup and module load, so 6s wall is named, not a silent
+# weakening of the drain bound itself.
+cmp_ok( $r->{wall}, '<', 6, 'END drain wall under 6s including startup' );
 ok( -e $marker, 'END drain ran the callback' );
 
 # 6 controls: already exited, caller bounds, timeout beats pid
@@ -164,6 +171,7 @@ out( ran=>$ran, exited=>$exited, bounded=>$bounded, zero=>$zero,
      tout=>$tout, tstatus=>$tr->status );
 PERL
 ok( $r->{ran}, 'already-exited fires' );
+cmp_ok( $r->{exited} // 99, '<', 0.5, 'already-exited immediate, not the full pump(2)' );
 cmp_ok( $r->{bounded} // 99, '<', 1.5, 'pump(0.2) caller bound honoured' );
 cmp_ok( $r->{bounded} // 0, '>=', 0.15, 'pump(0.2) truly waited' );
 cmp_ok( $r->{zero} // 99, '<', 1, 'pump(0) at once' );
@@ -180,23 +188,28 @@ Developer::Dashboard::GoRoutine::wait_process($p);
 PERL
 ok( !$r->{capped} && $r->{ran}, 'long child fires' );
 cmp_ok( $r->{at} // 0, '>=', 3.5, 'no callback before exit' );
+cmp_ok( $r->{at} // 99, '<', 5, 'long child within 1s of a 4s exit' );
 cmp_ok( $r->{cpu} // 99, '<', 0.5, 'no spin: waiter CPU under 0.5s in 4s' );
 
 # 8 EINTR: handled signal mid far-timer wait must not extend it
 SKIP: {
-    skip 'EINTR is POSIX only', 2 if $^O eq 'MSWin32';
+    skip 'EINTR is POSIX only', 4 if $^O eq 'MSWin32';
     $r = run_case( eintr => <<'PERL', 15 );
-$SIG{USR1} = sub { };
+my $signals=0; $SIG{USR1} = sub { $signals++ };
 my $parent=$$;
 my $s = Developer::Dashboard::GoRoutine::spawn(
   [ $^X, '-e', "select undef,undef,undef,2.5; kill 'USR1', $parent; select undef,undef,undef,0.2; kill 'USR1', $parent;" ], {} );
 my $t0=now(); my $ran=0;
 go sub { $ran=1 }, { after=>3 };
 Developer::Dashboard::GoRoutine::pump(undef);
-out( ran=>$ran, elapsed=>now()-$t0 );
+out( ran=>$ran, elapsed=>now()-$t0, signals=>$signals );
 Developer::Dashboard::GoRoutine::wait_process($s);
 PERL
     ok( $r->{ran}, 'timer fires after handled signals' );
+    cmp_ok( $r->{signals} // 0, '>=', 1,
+        'premise: handled signal truly delivered mid-wait' );
+    cmp_ok( $r->{elapsed} // 0, '>=', 2.8,
+        'timer not early: timers unchanged below too' );
     cmp_ok( $r->{elapsed} // 99, '<', 4.5,
         'EINTR recomputes remaining, wait not extended' );
 }
@@ -212,8 +225,71 @@ out( a=>$at{a}//-1, b=>$at{b}//-1 );
 Developer::Dashboard::GoRoutine::wait_process($a);
 Developer::Dashboard::GoRoutine::wait_process($b);
 PERL
-cmp_ok( $r->{a} // 99, '<', 4, 'first pid prompt' );
+cmp_ok( $r->{a} // 99, '<', 2, 'first pid prompt' );
 cmp_ok( $r->{b} // 0, '>=', 2.5, 'second pid not early' );
-cmp_ok( $r->{b} // 99, '<', 6, 'second pid prompt' );
+cmp_ok( $r->{b} // 99, '<', 4, 'second pid within 1s of a 3s exit' );
+
+# 10 docs: the GoRoutine POD names the ruled bound where pid is
+# described. Wiki is Tim's paper and is not judged here.
+{
+    my $pm = File::Spec->catfile( $Bin, '..', 'lib', 'Developer',
+        'Dashboard', 'GoRoutine.pm' );
+    open my $in, '<', $pm or die $!;
+    my $src = do { local $/; <$in> };
+    my ($pod) = $src =~ /(^=head1 NAME.*)/ms;
+    ok( $pod, 'premise: GoRoutine POD found' );
+    like( $pod // '', qr/pid.{0,600}?(?:25\s*ms|50\s*ms)/s,
+        'POD names the pid wait bound' );
+}
 
 done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1192-issue636-pid-wait.t - pid trigger bounds the event wait
+
+=head1 SYNOPSIS
+
+prove -Ilib -Iblib/lib -Iblib/arch t/1192-issue636-pid-wait.t
+
+=head1 DESCRIPTION
+
+Lone pid, pump(undef), far timer, combined, idle socket, END drain,
+caller bounds, spin CPU, EINTR and two pids, each an isolated helper
+under a parent cap so the hour-long defect reds instead of hanging.
+
+=head1 PURPOSE
+
+Pin the ruled 25ms C slices, exit seen within 50ms, EINTR recompute
+and no spin, asserted load-honestly at exit plus 1s.
+
+=head1 WHY IT EXISTS
+
+A lone pid wait_all slept up to an hour; a far timer was worse.
+
+=head1 WHEN TO USE
+
+When changing the GoRoutine event wait or pid triggers.
+
+=head1 HOW TO USE
+
+Run with prove as above. Windows staging is unproven until its leg
+runs; a skip or hang there judges nothing.
+
+=head1 WHAT USES IT
+
+The issue 636 TDD cycle.
+
+=head1 EXAMPLES
+
+A 1s child under wait_all fires within 2s, not after an hour.
+
+=head1 EXPECTED STATE
+
+Red at master on every defect arm; bounded, zero and timeout
+controls green.
+
+=cut
+

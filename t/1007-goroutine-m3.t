@@ -207,7 +207,7 @@ like( $bad_trigger, qr/needs a filehandle or a file descriptor/,
 is( Developer::Dashboard::GoRoutine::_cancel_routine( $bad_id, 'killed' ), 0,
     'no pending record remains after a failed go()' );
 
-# pid: the routine runs when the child exits. Since issue 636 the
+# pid: the routine runs when the child exits. Issue 636 rules the
 # C wait slices at 25ms while pids stand, so a lone pid fires under
 # wait_all() and pump(undef) too (t/1192 pins those roads); this
 # cell keeps bounded pumps. The child sleeps 0.2s so it is still
