@@ -53,7 +53,7 @@ sub rail_purposes {
     is( $purpose->{ICON}, 'An icon for the page.',
         'guard: missing ICON line unchanged' );
     is( $purpose->{HEAD},
-        'Browser and search settings - add it here, Tab never creates it',
+        'Browser and search settings - click to add it, Tab never creates it',
         'guard: missing HEAD line unchanged' );
     is( $purpose->{BOOKMARK}, 'A saved link that appears on the page.',
         'guard: missing BOOKMARK line unchanged' );

@@ -364,7 +364,9 @@ crash loop from the mark alone
 =item *
 
 C<d2 log> and C<d2 logs> print the combined dashboard web log
-plus collector logs
+plus collector logs. C<d2 log all> is that same default scope
+spelled out: C<all> adds nothing and narrows nothing, and the
+same C<-t>, C<-f>, C<--tail> and C<-n> flags apply
 
 =item *
 

@@ -119,7 +119,7 @@ is( scalar(@restating), 0,
     'no rail purpose line merely restates its section\'s state' );
 
 is( $purpose{HEAD} // '',
-    'Browser and search settings - add it here, Tab never creates it',
+    'Browser and search settings - click to add it, Tab never creates it',
     'HEAD\'s purpose line stands unchanged' );
 is( $purpose{HTML} // '', 'Not on this page yet - the visible page content',
     'HTML\'s purpose line stands unchanged' );
