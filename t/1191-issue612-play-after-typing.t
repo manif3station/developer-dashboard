@@ -9096,7 +9096,7 @@ CHILD
         # one fault injection is the spoofed acknowledgement,
         # labelled in the driver, its nonce read off the wire.
         SKIP: {
-            skip 'node is not available on this machine', 66 if !command_in_path('node');
+            skip 'node is not available on this machine', 77 if !command_in_path('node');
             my $decoded_attr = sub {
                 my ($value) = @_;
                 return '' if !defined $value;
@@ -10224,6 +10224,187 @@ CHILD
                     "612 gate: a bookmarkless autosave answered by an acknowledgement naming $label, Play standing over the held flight and the same text blurred again after it - a shown failure, nothing believed saved, nothing navigated and the text still owed a carrier, a destination that cannot be read whole never a destination that stands" )
                   or diag "$err; " . $facts_of->($f);
             }
+            # The next gate, probed live at the fix head. The ack
+            # id is normalised twice where the disk was normalised
+            # once: a BOOKMARK of / ydn612, slash then space, is
+            # stored under the space spelling and acked at
+            # /app/ydn612, so Play opens a different standing page
+            # whole in silence; / .. is stored and acked at a
+            # destination the client guard refuses, Save failed
+            # over a stored disk re-alerted on every blur; / C:foo
+            # is believed at a destination the server itself
+            # answers 400, dead on arrival. And the destination
+            # guard believes shapes the server refuses as ids
+            # whole - a NUL, a drive colon, a space before dot
+            # dot at the top, a newline, representatives, never
+            # the whole battery. Outcome only: believed whole
+            # means the destination opened or acked, asked of the
+            # real app as the road hands it over, percent-decoded
+            # once, renders the typed marker; or the id refused
+            # 4xx in words with nothing stored and the host whole.
+            # An ack naming itself is no evidence either way.
+            my $renders612 = sub {
+                my ( $url, $marker ) = @_;
+                return 0 if !defined $url || $url !~ m{\A/};
+                my ( $path, $query ) = split /\?/, $url, 2;
+                my ($response) = $request->(
+                    path  => uri_unescape($path),
+                    query => $query // 'dd_render=1' );
+                return $response && $response->[0] == 200
+                  && ( $response->[2] // '' ) =~ /\Q$marker\E/;
+            };
+            my $listed612 = sub {
+                my ($id) = @_;
+                my @listed = eval { $store->list_saved_pages };
+                return grep { $_ eq $id } @listed;
+            };
+            my $refused4xx612 = sub {
+                my ($f) = @_;
+                my @fetches = @{ $f->{fetches} || [] };
+                return @fetches == 1
+                  && ( $fetches[0]{answerStatus} // 0 ) >= 400
+                  && ( $fetches[0]{answerStatus} // 0 ) < 500
+                  && ( $fetches[0]{answerBody} // '' ) =~ /[A-Za-z]{3,}/;
+            };
+            {
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( 'dnhost612', 'sec-old-612' ) ) );
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( 'ydn612', 'other-m-612' ) ) );
+                my ( $f, $err ) = $capture->( 'dnhost612', 'gate_genuine_held_play', {
+                    instruction => $instruction_for->( '/ ydn612', 'dn-typed-612' ),
+                } );
+                my @fetches = @{ $f->{fetches} || [] };
+                my @navs    = @{ $f->{navigations} || [] };
+                ok( ( $f->{fetchesAtHold} // 0 ) >= 1
+                      && $disk_of->('dnhost612') =~ /sec-old-612/
+                      && $disk_of->('dnhost612') !~ /dn-typed-612/
+                      && ( ( @fetches == 1
+                            && ( $fetches[0]{answerStatus} // 0 ) == 200
+                            && !@{ $f->{alerts} || [] } && !@{ $f->{errors} || [] }
+                            && !@{ $f->{submits} || [] }
+                            && @navs == 1 && $renders612->( $navs[0], 'dn-typed-612' ) )
+                        || ( $refused4xx612->($f) && $said->($f) && !@navs
+                            && !$listed612->(' ydn612')
+                            && $disk_of->('ydn612') =~ /other-m-612/
+                            && $disk_of->('ydn612') !~ /dn-typed-612/ ) ),
+                    '612 gate: a BOOKMARK of / ydn612, slash then space, a different ydn612 standing whole, blurred into a flight held unanswered and Play pressed over it - believed whole and the one destination opened renders the typed marker, or refused 4xx in words with nothing stored, the other page and the host whole - never stored under the space spelling, acked at /app/ydn612 by a second normalisation and Play opening the other page in silence' )
+                  or diag "$err; ack " . ( $ack612->($f)->{play_url} // 'none' )
+                  . '; ' . $facts_of->($f);
+            }
+            for my $case (
+                [ 'dndothost612', '/ ..', 'dn-dot-612', ' ..',
+                    'a BOOKMARK of / .., stored under the space spelling and acked at /app/.., the destination the client guard refuses whole' ],
+                [ 'dnchost612', '/ C:dnc612', 'dn-c-612', ' C:dnc612',
+                    'a BOOKMARK of / C:dnc612, stored under the space spelling and believed at a drive-colon destination the server itself answers 400' ],
+              )
+            {
+                my ( $host, $bookmark, $marker, $stored_id, $label ) = @$case;
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( $host, 'sec-old-612' ) ) );
+                my ( $f, $err ) = $capture->( $host, 'gate_ws_blur_twice', {
+                    instruction => $instruction_for->( $bookmark, $marker ),
+                } );
+                my @fetches = @{ $f->{fetches} || [] };
+                my @said    = $said->($f);
+                ok( !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] }
+                      && $disk_of->($host) =~ /sec-old-612/
+                      && $disk_of->($host) !~ /\Q$marker\E/
+                      && ( ( @fetches == 1
+                            && ( $fetches[0]{answerStatus} // 0 ) == 200
+                            && !@{ $f->{alerts} || [] } && !@{ $f->{errors} || [] }
+                            && $renders612->( $ack612->($f)->{play_url}, $marker ) )
+                        || ( $refused4xx612->($f) && @said == 1
+                            && !$listed612->($stored_id) ) ),
+                    "612 gate: $label, blurred and blurred again - one autosave believed whole with no alert and the ack destination rendering the typed marker, or refused 4xx in words once with nothing stored and the host whole, never stored and alerted over on every blur and never believed at a destination dead on arrival" )
+                  or diag "$err; ack " . ( $ack612->($f)->{play_url} // 'none' )
+                  . '; ' . $facts_of->($f);
+            }
+            for my $case (
+                [ 'dnctl1host612', 'dnx612/ y612', 'dn-ctl1-612',
+                    'dnx612/ y612, the space opening an interior segment' ],
+                [ 'dnctl2host612', 'dny612 /z612', 'dn-ctl2-612',
+                    'dny612 /z612, the space closing an interior segment' ],
+              )
+            {
+                my ( $host, $bookmark, $marker, $label ) = @$case;
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( $host, 'sec-old-612' ) ) );
+                my ( $f, $err ) = $capture->( $host, 'gate_ws_blur_twice', {
+                    instruction => $instruction_for->( $bookmark, $marker ),
+                } );
+                my @fetches = @{ $f->{fetches} || [] };
+                ok( @fetches == 1 && ( $fetches[0]{answerStatus} // 0 ) == 200
+                      && !@{ $f->{alerts} || [] } && !@{ $f->{errors} || [] }
+                      && !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] }
+                      && $disk_of->($bookmark) =~ /\Q$marker\E/
+                      && $renders612->( $ack612->($f)->{play_url}, $marker )
+                      && $disk_of->($host) =~ /sec-old-612/,
+                    "612 gate: the control - a BOOKMARK of $label, blurred and blurred again, stands whole, one autosave believed with no alert, the marker on disk and the ack destination rendering it, a repair at the top edge never eating a space inside the id" )
+                  or diag "$err; ack " . ( $ack612->($f)->{play_url} // 'none' )
+                  . '; ' . $facts_of->($f);
+            }
+            for my $case (
+                [ 'shapenul612', "a\0b", '/app/a%00b',
+                    '/app/a%00b, a NUL inside the id' ],
+                [ 'shapecolon612', 'C:foo', '/app/C%3Afoo',
+                    '/app/C%3Afoo, a drive colon at the top' ],
+                [ 'shapedot612', ' ..', '/app/%20..',
+                    '/app/%20.., a space before dot dot at the top' ],
+                [ 'shapenl612', "a\nb", '/app/a%0Ab',
+                    '/app/a%0Ab, a newline inside the id' ],
+              )
+            {
+                my ( $id, $ack_id, $play_url, $label ) = @$case;
+                my ( $f, $err ) = $stage->( $id, 'gate_ack_spoof_bookmarkless', {
+                    instruction  => $bookmarkless->('sec-new-612'),
+                    ack_id       => $ack_id,
+                    ack_play_url => $play_url,
+                } );
+                my $disk = $disk_of->($id);
+                ok( $said->($f) && @{ $f->{fetches} || [] } >= 2
+                      && $disk =~ /sec-old-612/ && $disk !~ /sec-new-612/
+                      && ( $f->{editorValue} // '' ) =~ /sec-new-612/
+                      && !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] },
+                    "612 gate: a bookmarkless autosave answered by an acknowledgement naming $label, an id shape the server refuses 400 whole, Play standing over the held flight and the same text blurred again after it - a shown failure, nothing believed saved, nothing navigated and the edit still owed a carrier, a destination no save could ever have stored never a destination that stands" )
+                  or diag "$err; " . $facts_of->($f);
+            }
+            {
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( 'pcthost612', 'sec-old-612' ) ) );
+                my ( $f, $err ) = $capture->( 'pcthost612', 'gate_ws_blur_twice', {
+                    instruction => $instruction_for->( 'a%0Ab612', 'pct-m-612' ),
+                } );
+                my @fetches = @{ $f->{fetches} || [] };
+                ok( @fetches == 1 && ( $fetches[0]{answerStatus} // 0 ) == 200
+                      && !@{ $f->{alerts} || [] } && !@{ $f->{errors} || [] }
+                      && !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] }
+                      && $disk_of->('a%0Ab612') =~ /pct-m-612/
+                      && $renders612->( $ack612->($f)->{play_url}, 'pct-m-612' )
+                      && $disk_of->('pcthost612') =~ /sec-old-612/,
+                    '612 gate: the control - a genuine BOOKMARK of a%0Ab612, the percent spelling literal in the id and its destination escaped again, blurred and blurred again, stands whole believed with no alert, the marker on disk and the ack rendering it, a shape guard on a real newline never refusing the letters that spell one' )
+                  or diag "$err; ack " . ( $ack612->($f)->{play_url} // 'none' )
+                  . '; ' . $facts_of->($f);
+            }
+            SKIP: {
+                skip 'the trailing dot segment staging is POSIX only', 1
+                  if $^O eq 'MSWin32';
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( 'xspacehost612', 'sec-old-612' ) ) );
+                my ( $f, $err ) = $capture->( 'xspacehost612', 'gate_ws_blur_twice', {
+                    instruction => $instruction_for->( 'x612/ ..', 'xspace-m-612' ),
+                } );
+                my @fetches = @{ $f->{fetches} || [] };
+                ok( @fetches == 1 && ( $fetches[0]{answerStatus} // 0 ) == 200
+                      && !@{ $f->{alerts} || [] } && !@{ $f->{errors} || [] }
+                      && !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] }
+                      && $disk_of->('x612/ ..') =~ /xspace-m-612/
+                      && $renders612->( $ack612->($f)->{play_url}, 'xspace-m-612' )
+                      && $disk_of->('xspacehost612') =~ /sec-old-612/,
+                    '612 gate: the control - a genuine BOOKMARK of x612/ .., a space before dot dot in an interior segment, blurred and blurred again, stands whole believed with no alert, the marker on disk and the ack rendering it, a shape guard at the top never refusing the interior spelling the server stores' )
+                  or diag "$err; ack " . ( $ack612->($f)->{play_url} // 'none' )
+                  . '; ' . $facts_of->($f);
+            }
         }
     }
 
@@ -10533,6 +10714,131 @@ CHILD
                   . ', ack id [' . ( $ack->{id} // '' ) . ']'
                   . ', newb ' . ( $disk612->('newb612') =~ /newb-m-612/ ? 'stored' : 'missing' )
                   . ', host ' . ( $disk612->('bmmt612') =~ /newb-m-612/ ? 'overwritten' : 'whole' ) );
+        }
+        # The next gate on the duplicate repair, probed live at
+        # the fix head. NOTE and DESCRIPTION are one field under
+        # two names, and an empty NOTE - indented under the
+        # description typed, or standing first - takes the field
+        # whole and the description is gone from disk and loaded
+        # page alike under a 200. A duplicate saying nothing but
+        # a format character is no empty duplicate to the repair:
+        # a second TITLE of one FEFF leaves an invisible title,
+        # a second BOOKMARK of one zero-width space stores an
+        # invisible page and the page named is missing; a NEL
+        # alone already stands as empty, and a FEFF-edged real
+        # value stands pinned above, so saying nothing is the
+        # line, never the character. And the STASH merge poisons
+        # the ordinary half on disk: a JSON half the serializer
+        # has always written in a spelling the loader refuses -
+        # a negative, a hyphenated key, that core pre-existing -
+        # merged beside an ordinary pair, and the loaded state
+        # is empty whole, the ordinary half the merge itself
+        # lost. Outcome only, a status, disk and loaded triple
+        # either side: kept whole, or refused 4xx in words with
+        # the disk old; a silent empty state never passes.
+        for my $case (
+            [ 'note1x612', 'note1-m-612',
+                "=== BOOKMARK ===\nnote1x612\n=== DESCRIPTION ===\nDESCKEEP612\n"
+                  . "=== HTML ===\n<p>note1-m-612</p>\n  === NOTE ===\n",
+                'a DESCRIPTION typed and an empty indented NOTE under it' ],
+            [ 'note2x612', 'note2-m-612',
+                "=== NOTE ===\n=== BOOKMARK ===\nnote2x612\n"
+                  . "=== DESCRIPTION ===\nDESCKEEP612\n=== HTML ===\n<p>note2-m-612</p>\n",
+                'an empty NOTE standing first and the DESCRIPTION typed after it' ],
+          )
+        {
+            my ( $id, $marker, $instruction, $label ) = @$case;
+            $seed612->($id);
+            my ( $response, $error ) = $autosave612->( $id, $instruction );
+            ok( ( $response && $response->[0] == 200
+                    && ( $page612->($id)->{description} // '' ) =~ /DESCKEEP612/
+                    && $disk612->($id) =~ /DESCKEEP612/
+                    && ( $page612->($id)->{layout}{body} // '' ) =~ /\Q$marker\E/ )
+                  || $refused_old612->( $response, $id, $marker ),
+                "612 gate: $label, one field under two names - the description kept whole on disk and in the loaded page under a 200, or the save refused 4xx in words with the disk old, never a 200 with the description wiped whole because an empty alias took the field" )
+              or diag( ( $response ? "answered $response->[0]" : "died: $error" )
+                  . ', desc [' . ( $page612->($id)->{description} // '' ) . ']' );
+        }
+        {
+            $seed612->('note0x612');
+            my ( $response, $error ) = $autosave612->( 'note0x612',
+                "=== BOOKMARK ===\nnote0x612\n=== NOTE ===\n0\n"
+                  . "=== HTML ===\n<p>note0-m-612</p>\n" );
+            ok( $response && $response->[0] == 200
+                  && ( $page612->('note0x612')->{description} // '' ) eq '0'
+                  && ( $page612->('note0x612')->{layout}{body} // '' ) =~ /note0-m-612/,
+                '612 gate: the control - a NOTE of 0 alone stands whole in the loaded page under a 200, a value that says something never read as empty for being false' )
+              or diag( ( $response ? "answered $response->[0]" : "died: $error" )
+                  . ', desc [' . ( $page612->('note0x612')->{description} // '' ) . ']' );
+        }
+        for my $case (
+            [ 'cftitle612', 'cf-m-612', "\x{FEFF}", 0,
+                'a second TITLE saying one FEFF and nothing else' ],
+            [ 'cfnel612', 'cfnel-m-612', "\x{85}", 1,
+                'the control - a second TITLE saying one NEL and nothing else, empty already' ],
+          )
+        {
+            my ( $id, $marker, $only, $control, $label ) = @$case;
+            $seed612->($id);
+            my ( $response, $error ) = $autosave612->( $id,
+                "=== TITLE ===\nKeep612\n=== BOOKMARK ===\n$id\n"
+                  . "=== HTML ===\n<p>$marker</p>\n  === TITLE ===\n$only\n" );
+            my $kept = $response && $response->[0] == 200
+              && ( $page612->($id)->{title} // '' ) eq 'Keep612'
+              && ( $page612->($id)->{layout}{body} // '' ) =~ /\Q$marker\E/
+              && $disk612->($id) =~ /\Q$marker\E/;
+            ok( $control ? $kept
+                  : ( $kept || $refused_old612->( $response, $id, $marker ) ),
+                "612 gate: $label, indented under the title typed - the standing title kept whole in the loaded page under a 200 with the marker on disk"
+                  . ( $control ? ', the empty line itself proven before a format character is judged on it'
+                      : ', or the save refused 4xx in words with the disk old, never a 200 under an invisible title, and a FEFF-edged real value pinned above still standing either way' ) )
+              or diag( ( $response ? "answered $response->[0]" : "died: $error" )
+                  . ', title kept ' . ( ( $page612->($id)->{title} // '' ) eq 'Keep612' ? 1 : 0 ) );
+        }
+        {
+            $seed612->('cfbmhost612');
+            my ( $response, $error ) = $autosave612->( 'cfbmhost612',
+                "=== BOOKMARK ===\ncfnamed612\n=== HTML ===\n<p>cfbm-m-612</p>\n"
+                  . "  === BOOKMARK ===\n\x{200B}\n" );
+            my $ack = $response
+              ? ( eval { JSON::PP->new->decode( $response->[2] // '' ) } || {} ) : {};
+            ok( $disk612->("\x{200B}") eq ''
+                  && ( ( $response && $response->[0] == 200
+                        && ( $ack->{id} // '' ) eq 'cfnamed612'
+                        && $disk612->('cfnamed612') =~ /cfbm-m-612/
+                        && ( $page612->('cfnamed612')->{layout}{body} // '' ) =~ /cfbm-m-612/
+                        && $disk612->('cfbmhost612') =~ /sec-old-612/
+                        && $disk612->('cfbmhost612') !~ /cfbm-m-612/ )
+                    || ( $refused_old612->( $response, 'cfbmhost612', 'cfbm-m-612' )
+                        && $disk612->('cfnamed612') eq '' ) ),
+                '612 gate: a BOOKMARK naming cfnamed612, the HTML typed and a second BOOKMARK saying one zero-width space and nothing else - cfnamed612 stored whole under a 200 acking cfnamed612 with the host untouched and no invisible page, or the save refused 4xx in words with the host old and neither page stored, never a 200 storing an invisible page whole and the page named missing' )
+              or diag( ( $response ? "answered $response->[0]" : "died: $error" )
+                  . ', named ' . ( $disk612->('cfnamed612') =~ /cfbm-m-612/ ? 'stored' : 'missing' )
+                  . ', invisible ' . ( $disk612->("\x{200B}") eq '' ? 'absent' : 'stored' ) );
+        }
+        for my $case (
+            [ 'stashneg612', 'stashneg-m-612', '{"a612":-5}', 'a612', '-5',
+                'a JSON STASH half carrying a negative' ],
+            [ 'stashkey612', 'stashkey-m-612', '{"my-key612":1}', 'my-key612', '1',
+                'a JSON STASH half carrying a hyphenated key' ],
+          )
+        {
+            my ( $id, $marker, $half, $key, $value, $label ) = @$case;
+            $seed612->($id);
+            my ( $response, $error ) = $autosave612->( $id,
+                "=== BOOKMARK ===\n$id\n=== STASH ===\n$half\n"
+                  . "  === STASH ===\nc612 => 2\n=== HTML ===\n<p>$marker</p>\n" );
+            ok( ( $response && $response->[0] == 200
+                    && $state612->( $id, $key ) eq $value
+                    && $state612->( $id, 'c612' ) eq '2'
+                    && ( $page612->($id)->{layout}{body} // '' ) =~ /\Q$marker\E/
+                    && $disk612->($id) =~ /\Q$marker\E/ )
+                  || ( $refused_old612->( $response, $id, $marker )
+                    && $state612->( $id, 'c612' ) eq '' ),
+                "612 gate: $label merged beside an ordinary c612 pair, judged loaded from disk - both halves standing whole in the loaded state under a 200 with the marker on disk, or the save refused 4xx in words with the host old, never a 200 whose loaded state is empty whole, the ordinary half poisoned on disk by the half beside it" )
+              or diag( ( $response ? "answered $response->[0]" : "died: $error" )
+                  . ", $key [" . $state612->( $id, $key ) . '] c ['
+                  . $state612->( $id, 'c612' ) . ']' );
         }
     }
 
@@ -11636,13 +11942,55 @@ answering 200 editor and running CODE, a master shape no shipped
 client sends, named for the ruling rather than smuggled in as a
 red.
 
+=head1 THE NEXT GATE, DOUBLE NORMALISE, DESTINATION SHAPE, ALIASES
+
+Cells 487-497 and 515-522, probed live at ba23188e8 before pinning;
+the parser cells between them shifted by the client eleven, the
+older numbers above of their day, no standing cell weakened.
+Thirteen red, six controls green: interior spaces x/ y and x /y
+(490-491), the percent-literal a%0Ab612 and interior x612/ ..
+(496-497, the trailing dot POSIX only), NOTE 0 (517) and a NEL-only
+duplicate (519).
+
+Red, the developer's to fix. The ack normalises twice where the
+disk normalised once: BOOKMARK / ydn612 stored under the space
+spelling, acked /app/ydn612, Play opening the different standing
+page in silence (487); / .. stored, acked /app/.., Save failed over
+a stored disk re-alerted every blur (488); / C:dnc612 believed at a
+destination the server answers 400 (489). Believed whole means the
+destination, percent-decoded once as the road hands it over,
+renders the typed marker; or refused 4xx in words once, nothing
+stored, host whole. The guard believes destination shapes the
+server refuses as ids - /app/a%00b, /app/C%3Afoo, /app/%20..,
+/app/a%0Ab, representatives, never the battery (492-495): shown
+failure, no navigation, the edit still owed.
+
+An empty NOTE wipes DESCRIPTION, indented under it or standing
+first (515-516). A duplicate saying one format character is no
+empty duplicate: FEFF-only TITLE invisible (518), zero-width-space
+BOOKMARK storing an invisible page, the named page missing (520);
+FEFF-edged real values pinned above must stay standing, saying
+nothing is the line. The STASH merge poisons the ordinary half on
+disk (521-522): the serializer core is pre-existing, a negative or
+a hyphenated key always written in a spelling the loader refuses;
+ba23188e8 introduced the ordinary half loss, the merged state
+loading empty whole. Both halves loaded from disk, or refused 4xx
+in words with the host old; a silent empty state never passes.
+
+Named residuals, unpinned: unicode-whitespace edges on the route,
+NBSP and its kind, past the space spellings pinned; a legacy FEFF
+before BOOKMARK, master-identical; a malformed STASH half dropped
+beside a good one; an indented header inside legacy HTML; and the
+dead CODE resurrection already named above, a ruling still wanted.
+
 =head1 RESIDUALS
 
 The tidy list, pointers rather than a second copy of the rounds
 above; test numbers in the older rounds are the numbers of their
-day. The file stands at 503 cells, 27 of them TODO, after the
-hostile gate above (489 at the same-origin ruling); no cell was deleted and no skip count
-moved by it. The older rounds in their numbers: the headline
+day. The file stands at 522 cells, 27 of them TODO, after the
+next gate above (503 at the hostile gate, 489 at the same-origin
+ruling); no cell was deleted, the node skip count moving with
+the client cells it covers. The older rounds in their numbers: the headline
 250-255, the stopped navigation 385-392, security 396-425, the
 gate on the session and ack fix 426-432. 226 of that 432 round
 were node cells and about 262 skipped on Windows with the POSIX
