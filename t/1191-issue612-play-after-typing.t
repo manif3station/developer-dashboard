@@ -1125,6 +1125,21 @@ async function scenario(name) {
     out.editorValue = editor.value;
     out.sourceValue = source.value;
   }
+  else if (name === 'gate_genuine_held_play') {
+    // A genuine autosave held unanswered, Play pressed over
+    // that flight, and only then the real app answering over
+    // the bridge whole: believed, its ack destination is the
+    // render opened; rejected by the client, the press is
+    // dropped over a disk already standing at the text.
+    typeInstruction();
+    holdFetches = true;
+    await blurAndWait(3000);
+    out.fetchesAtHold = out.fetches.length;
+    await pointerPlay();
+    releaseFetches(); await settle(); await advance(3000); await settle();
+    out.editorValue = editor.value;
+    out.sourceValue = source.value;
+  }
   else if (name === 'gate_feff_blur_twice') {
     // The FEFF edge spelled here, where a wide character costs
     // nothing: the spec carries a plain token in its place.
@@ -9081,7 +9096,7 @@ CHILD
         # one fault injection is the spoofed acknowledgement,
         # labelled in the driver, its nonce read off the wire.
         SKIP: {
-            skip 'node is not available on this machine', 60 if !command_in_path('node');
+            skip 'node is not available on this machine', 66 if !command_in_path('node');
             my $decoded_attr = sub {
                 my ($value) = @_;
                 return '' if !defined $value;
@@ -10083,6 +10098,132 @@ CHILD
                   . ( $disk =~ /sec-new-612/ ? 'typed' : 'old' )
                   . '; ' . $counts612->($f);
             }
+            # The hostile gate on the same-origin ack fix. The
+            # destination guard strips one leading slash from the
+            # ack id and then refuses any empty segment, where
+            # the server stores a genuine leading multi-slash
+            # BOOKMARK whole and answers 200: a false Save
+            # failed over a stored disk, re-posted and
+            # re-alerted on every blur because a 200 is no
+            # refusal the client remembers, and Play over the
+            # held flight dropped whole. And the guard fails
+            # open the other way: a decode that throws answers
+            # true, so dot segments carrying %zz walk past the
+            # %2F cell standing at 447, and a double-encoded
+            # dot spelling the server refuses 400 as an id is
+            # believed decoded once. Shape and destination
+            # validation under Ryan's ruling, never a
+            # well-formed spoof: nothing here asks who answered,
+            # only whether the destination may stand. The
+            # empty-segment controls stand at 448 and 449, foo/
+            # and a//b refused, and the legitimate percent
+            # spellings the server stores whole stand beside
+            # them; neither is duplicated here. Outcome only:
+            # a genuine multi-slash save believed whole, or the
+            # id refused 4xx in words once with nothing stored,
+            # both pass - stored and alerted over never does.
+            my $ack612 = sub {
+                my ($f) = @_;
+                my @fetches = @{ $f->{fetches} || [] };
+                return @fetches
+                  ? ( eval { JSON::PP->new->decode( $fetches[0]{answerBody} // '' ) } || {} )
+                  : {};
+            };
+            my $opened612 = sub {
+                my ( $f, $play_url ) = @_;
+                my @navs = @{ $f->{navigations} || [] };
+                return defined $play_url && $play_url ne '' && @navs == 1
+                  && $navs[0] =~ /\A\Q$play_url\E(?:\?dd_render=1)?\z/;
+            };
+            {
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( 'heldhost612', 'sec-old-612' ) ) );
+                my ( $f, $err ) = $capture->( 'heldhost612', 'gate_genuine_held_play', {
+                    instruction => $instruction_for->( 'heldplay612', 'held-m-612' ),
+                } );
+                my @fetches = @{ $f->{fetches} || [] };
+                ok( ( $f->{fetchesAtHold} // 0 ) >= 1 && @fetches == 1
+                      && ( $fetches[0]{answerStatus} // 0 ) == 200
+                      && $opened612->( $f, $ack612->($f)->{play_url} )
+                      && !@{ $f->{alerts} || [] } && !@{ $f->{errors} || [] }
+                      && !@{ $f->{submits} || [] }
+                      && $disk_of->('heldplay612') =~ /held-m-612/
+                      && $disk_of->('heldhost612') =~ /sec-old-612/,
+                    '612 gate: the control - an ordinary BOOKMARK blurred into a flight held unanswered and Play pressed over it is one genuine autosave, the real ack destination the one render opened, no alert and the marker on disk with the host whole, the held staging itself proven before the multi-slash cells are judged in it' )
+                  or diag "$err; ack " . ( $ack612->($f)->{play_url} // 'none' )
+                  . '; ' . $facts_of->($f);
+            }
+            for my $case (
+                [ 'dblhost612', '//dbl612', [ 'dbl612', '//dbl612', '/dbl612' ],
+                    'dbl-m-612', 'a BOOKMARK of //dbl612, two leading slashes' ],
+                [ 'dmidhost612', '/app//dmid612', [ 'dmid612', '/app//dmid612' ],
+                    'dmid-m-612', 'a BOOKMARK of /app//dmid612, the doubled slash inside the route spelling' ],
+              )
+            {
+                my ( $host, $bookmark, $pages, $marker, $label ) = @$case;
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( $host, 'sec-old-612' ) ) );
+                my ( $f, $err ) = $capture->( $host, 'gate_ws_blur_twice', {
+                    instruction => $instruction_for->( $bookmark, $marker ),
+                } );
+                my $stored = grep { $disk_of->($_) =~ /\Q$marker\E/ } @$pages;
+                ok( $feff_honest->( $f, $stored )
+                      && $disk_of->($host) =~ /sec-old-612/
+                      && $disk_of->($host) !~ /\Q$marker\E/,
+                    "612 gate: $label, blurred and blurred again, is one autosave believed whole with no alert and the marker on disk, or refused 4xx in words once with nothing stored, the host whole either way - never stored 200 by the server and rejected by a client guard stripping one leading slash and then refusing the empty segment, Save failed over a stored disk re-posted and re-alerted on every blur" )
+                  or diag "$err; stored " . ( $stored ? 1 : 0 )
+                  . ', ack ' . ( $ack612->($f)->{play_url} // 'none' )
+                  . '; ' . $facts_of->($f);
+            }
+            {
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( 'dblplayhost612', 'sec-old-612' ) ) );
+                my ( $f, $err ) = $capture->( 'dblplayhost612', 'gate_genuine_held_play', {
+                    instruction => $instruction_for->( '//dblplay612', 'dblplay-m-612' ),
+                } );
+                my @fetches = @{ $f->{fetches} || [] };
+                my $stored = grep { $disk_of->($_) =~ /dblplay-m-612/ }
+                  'dblplay612', '//dblplay612', '/dblplay612';
+                my $refused = @fetches == 1
+                  && ( $fetches[0]{answerStatus} // 0 ) >= 400
+                  && ( $fetches[0]{answerStatus} // 0 ) < 500
+                  && ( $fetches[0]{answerBody} // '' ) =~ /[A-Za-z]{3,}/;
+                ok( ( $f->{fetchesAtHold} // 0 ) >= 1
+                      && $disk_of->('dblplayhost612') =~ /sec-old-612/
+                      && $disk_of->('dblplayhost612') !~ /dblplay-m-612/
+                      && ( ( @fetches == 1
+                            && ( $fetches[0]{answerStatus} // 0 ) == 200
+                            && $stored && !@{ $f->{alerts} || [] }
+                            && !@{ $f->{errors} || [] } && !@{ $f->{submits} || [] }
+                            && $opened612->( $f, $ack612->($f)->{play_url} ) )
+                        || ( $refused && !$stored && $said->($f)
+                            && !@{ $f->{navigations} || [] } ) ),
+                    '612 gate: a BOOKMARK of //dblplay612 blurred into a flight held unanswered, Play pressed over that flight and only then the real app answering - believed whole, the marker on disk, no alert and the ack destination the one render opened, or refused 4xx in words with nothing stored and nothing navigated - never a 200 over a stored disk rejected by the client and the press dropped in silence beside the false failure' )
+                  or diag "$err; stored " . ( $stored ? 1 : 0 )
+                  . ', ack ' . ( $ack612->($f)->{play_url} // 'none' )
+                  . '; ' . $facts_of->($f);
+            }
+            for my $case (
+                [ 'malzz612', '../logout', '/app/%2e%2e%2flogout%zz',
+                    'dot segments carrying %zz, a percent spelling no decode can read, the %2F cell at 447 defeated by three characters' ],
+                [ 'maldbl612', '%2e%2e%2flogout', '/app/%252e%252e%252flogout',
+                    'the double-encoded dot segments, an id the server refuses 400 whole, read decoded once and no dot seen' ],
+              )
+            {
+                my ( $id, $ack_id, $play_url, $label ) = @$case;
+                my ( $f, $err ) = $stage->( $id, 'gate_ack_spoof_bookmarkless', {
+                    instruction  => $bookmarkless->('sec-new-612'),
+                    ack_id       => $ack_id,
+                    ack_play_url => $play_url,
+                } );
+                my $disk = $disk_of->($id);
+                ok( $said->($f) && @{ $f->{fetches} || [] } >= 2
+                      && $disk =~ /sec-old-612/ && $disk !~ /sec-new-612/
+                      && ( $f->{editorValue} // '' ) =~ /sec-new-612/
+                      && !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] },
+                    "612 gate: a bookmarkless autosave answered by an acknowledgement naming $label, Play standing over the held flight and the same text blurred again after it - a shown failure, nothing believed saved, nothing navigated and the text still owed a carrier, a destination that cannot be read whole never a destination that stands" )
+                  or diag "$err; " . $facts_of->($f);
+            }
         }
     }
 
@@ -10250,6 +10391,148 @@ CHILD
                   . ', loaded ' . ( defined $loaded ? 'read' : 'missing' )
                   . ', eaten [' . join( ',', defined $loaded
                       ? grep { $loaded !~ /word-612 \Q$_\E standing/ } @words : @words ) . ']' );
+        }
+        # The duplicate section, the faces the HTML repair left.
+        # The continue list names HTML, HEAD, NOTE, DESCRIPTION
+        # and CODE alone, in the modern parser and the legacy one
+        # alike, so a second STASH starts its list again and the
+        # first half is wiped in silence under a 200, and an
+        # empty indented duplicate - a header master read as
+        # content and this branch recognises - wipes STASH, TITLE
+        # or ICON whole, Untitled, none and an empty state where
+        # the user typed values. An empty second BOOKMARK is
+        # worse: no bookmark seen at all, the host overwritten
+        # under an ack naming the host, the page named missing.
+        # Every cell a triple either side of its disjunction:
+        # the status, the disk and the parsed state, so a 200
+        # keeping the raw bytes while the parser ate the value
+        # is no pass, and a refusal that stored half of it is
+        # no pass either. Outcome only: both halves standing,
+        # the standing value kept, or the save refused 4xx in
+        # words with the disk old.
+        my $page612 = sub {
+            my ($id) = @_;
+            return eval { $store->load_saved_page($id) } || {};
+        };
+        my $state612 = sub {
+            my ( $id, $key ) = @_;
+            my $state = $page612->($id)->{state};
+            return ref $state eq 'HASH' && defined $state->{$key} ? $state->{$key} : '';
+        };
+        my $refused_old612 = sub {
+            my ( $response, $id, $marker ) = @_;
+            return $response && $response->[0] >= 400 && $response->[0] < 500
+              && ( $response->[2] // '' ) =~ /[A-Za-z]{3,}/
+              && $disk612->($id) =~ /sec-old-612/
+              && $disk612->($id) !~ /\Q$marker\E/;
+        };
+        my $seed612 = sub {
+            my ($id) = @_;
+            $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                $instruction_for->( $id, 'sec-old-612' ) ) );
+        };
+        {
+            $seed612->('stashctl612');
+            my ( $response, $error ) = $autosave612->( 'stashctl612',
+                "=== TITLE ===\nKeep612\n=== ICON ===\nstar612\n"
+                  . "=== BOOKMARK ===\nstashctl612\n"
+                  . "=== STASH ===\na612 => 1,\nb612 => 2\n"
+                  . "=== HTML ===\n<p>stashctl-m-612</p>\n" );
+            my $page = $page612->('stashctl612');
+            ok( $response && $response->[0] == 200
+                  && $state612->( 'stashctl612', 'a612' ) eq '1'
+                  && $state612->( 'stashctl612', 'b612' ) eq '2'
+                  && ( $page->{title} // '' ) eq 'Keep612'
+                  && ( $page->{meta}{icon} // '' ) eq 'star612'
+                  && ( $page->{layout}{body} // '' ) =~ /stashctl-m-612/,
+                '612 gate: the control - one modern STASH carrying both pairs, a TITLE and an ICON beside it, stands whole in the parsed state, title and icon under a 200, the spellings themselves proven before any duplicate is judged in them' )
+              or diag( ( $response ? "answered $response->[0]" : "died: $error" )
+                  . ', a [' . $state612->( 'stashctl612', 'a612' ) . '] b ['
+                  . $state612->( 'stashctl612', 'b612' ) . '] title ['
+                  . ( $page->{title} // '' ) . '] icon [' . ( $page->{meta}{icon} // '' ) . ']' );
+        }
+        for my $case (
+            [ 'stashdup612', 'stashdup-m-612',
+                "=== BOOKMARK ===\nstashdup612\n=== STASH ===\na612 => 1\n"
+                  . "  === STASH ===\nb612 => 2\n=== HTML ===\n<p>stashdup-m-612</p>\n",
+                'a modern STASH and an indented second STASH, one pair typed in each' ],
+            [ 'stashlegdup612', 'stashlegdup-m-612',
+                "TITLE: Pin612\n$sep\nBOOKMARK: stashlegdup612\n$sep\nSTASH: a612 => 1\n"
+                  . "$sep\nSTASH: b612 => 2\n$sep\nHTML: <p>stashlegdup-m-612</p>\n",
+                'the legacy spelling of the same, two STASH sections one pair each' ],
+          )
+        {
+            my ( $id, $marker, $instruction, $label ) = @$case;
+            $seed612->($id);
+            my ( $response, $error ) = $autosave612->( $id, $instruction );
+            ok( ( $response && $response->[0] == 200
+                    && $state612->( $id, 'a612' ) eq '1'
+                    && $state612->( $id, 'b612' ) eq '2'
+                    && ( $page612->($id)->{layout}{body} // '' ) =~ /\Q$marker\E/
+                    && $disk612->($id) =~ /\Q$marker\E/ )
+                  || ( $refused_old612->( $response, $id, $marker )
+                    && $state612->( $id, 'a612' ) eq ''
+                    && $state612->( $id, 'b612' ) eq '' ),
+                "612 gate: $label - both halves stand whole in the parsed state under a 200 with the marker on disk, or the save is refused 4xx in words with the disk old and neither pair stored, never a 200 with the first half wiped in silence because the continue list named every content section but STASH" )
+              or diag( ( $response ? "answered $response->[0]" : "died: $error" )
+                  . ', a [' . $state612->( $id, 'a612' ) . '] b ['
+                  . $state612->( $id, 'b612' ) . ']' );
+        }
+        for my $case (
+            [ 'stashmt612', 'stashmt-m-612',
+                "=== BOOKMARK ===\nstashmt612\n=== STASH ===\na612 => 1\n"
+                  . "=== HTML ===\n<p>stashmt-m-612</p>\n  === STASH ===\n",
+                sub { $state612->( 'stashmt612', 'a612' ) eq '1' },
+                'an empty indented second STASH under a STASH carrying a pair' ],
+            [ 'titlemt612', 'titlemt-m-612',
+                "=== TITLE ===\nKeep612\n=== BOOKMARK ===\ntitlemt612\n"
+                  . "=== HTML ===\n<p>titlemt-m-612</p>\n  === TITLE ===\n",
+                sub { ( $page612->('titlemt612')->{title} // '' ) eq 'Keep612' },
+                'an empty indented second TITLE under the title typed' ],
+            [ 'iconmt612', 'iconmt-m-612',
+                "=== ICON ===\nstar612\n=== BOOKMARK ===\niconmt612\n"
+                  . "=== HTML ===\n<p>iconmt-m-612</p>\n  === ICON ===\n",
+                sub { ( $page612->('iconmt612')->{meta}{icon} // '' ) eq 'star612' },
+                'an empty indented second ICON under the icon typed' ],
+            [ 'stashlegmt612', 'stashlegmt-m-612',
+                "TITLE: Pin612\n$sep\nBOOKMARK: stashlegmt612\n$sep\nSTASH: a612 => 1\n"
+                  . "$sep\nSTASH:\n$sep\nHTML: <p>stashlegmt-m-612</p>\n",
+                sub { $state612->( 'stashlegmt612', 'a612' ) eq '1' },
+                'the legacy spelling, an empty second STASH under a STASH carrying a pair' ],
+          )
+        {
+            my ( $id, $marker, $instruction, $kept, $label ) = @$case;
+            $seed612->($id);
+            my ( $response, $error ) = $autosave612->( $id, $instruction );
+            ok( ( $response && $response->[0] == 200 && $kept->()
+                    && ( $page612->($id)->{layout}{body} // '' ) =~ /\Q$marker\E/
+                    && $disk612->($id) =~ /\Q$marker\E/ )
+                  || $refused_old612->( $response, $id, $marker ),
+                "612 gate: $label - the standing value kept whole in the parsed page under a 200 with the marker on disk, or the save refused 4xx in words with the disk old, never a 200 with the value gone whole, an empty header this branch learned to recognise wiping what master read past as content" )
+              or diag( ( $response ? "answered $response->[0]" : "died: $error" )
+                  . ', kept ' . ( $kept->() ? 1 : 0 )
+                  . ', disk ' . ( $disk612->($id) =~ /\Q$marker\E/ ? 'new' : 'old' ) );
+        }
+        {
+            $seed612->('bmmt612');
+            my ( $response, $error ) = $autosave612->( 'bmmt612',
+                "=== BOOKMARK ===\nnewb612\n=== HTML ===\n<p>newb-m-612</p>\n"
+                  . "  === BOOKMARK ===\n" );
+            my $ack = $response
+              ? ( eval { JSON::PP->new->decode( $response->[2] // '' ) } || {} ) : {};
+            ok( ( $response && $response->[0] == 200
+                    && ( $ack->{id} // '' ) eq 'newb612'
+                    && $disk612->('newb612') =~ /newb-m-612/
+                    && ( $page612->('newb612')->{layout}{body} // '' ) =~ /newb-m-612/
+                    && $disk612->('bmmt612') =~ /sec-old-612/
+                    && $disk612->('bmmt612') !~ /newb-m-612/ )
+                  || ( $refused_old612->( $response, 'bmmt612', 'newb-m-612' )
+                    && $disk612->('newb612') eq '' ),
+                '612 gate: a BOOKMARK naming newb612, the HTML typed and an empty indented second BOOKMARK under it - newb612 stored whole under a 200 acking newb612 with the host untouched, or the save refused 4xx in words with the host old and newb612 absent whole, never no bookmark seen at all, the host overwritten in silence under an ack naming the host and the page named missing' )
+              or diag( ( $response ? "answered $response->[0]" : "died: $error" )
+                  . ', ack id [' . ( $ack->{id} // '' ) . ']'
+                  . ', newb ' . ( $disk612->('newb612') =~ /newb-m-612/ ? 'stored' : 'missing' )
+                  . ', host ' . ( $disk612->('bmmt612') =~ /newb-m-612/ ? 'overwritten' : 'whole' ) );
         }
     }
 
@@ -11299,12 +11582,66 @@ word __ACK_NONCES_JSON__ kept among them, since a word the
 user typed is owed standing whole whatever the template no
 longer carries.
 
+=head1 THE HOSTILE GATE, MULTI-SLASH, MALFORMED DESTINATION, DUPLICATES
+
+Cells 481-486 and 496-503, probed live before pinning; the parser
+cells formerly 481-489 stand at 487-495 after the client six, the
+older numbers above of their day, and no standing cell weakened.
+Controls green: 481, an ordinary BOOKMARK in the new held-Play
+staging whole, and 496, one STASH with both pairs, TITLE and ICON
+beside it. 448 and 449, foo/ and a//b refused, and the legitimate
+percent spellings stored whole stand as the other controls, not
+duplicated.
+
+Red, the developer's to fix. A genuine leading multi-slash id the
+server stores 200 - //dbl612, /app//dmid612 - is rejected by a
+client guard stripping one leading slash and then refusing the
+empty segment: Save failed over a stored disk, re-posted and
+re-alerted on every blur, a 200 no refusal remembered, and Play
+over the held flight dropped (482-484). Believed whole with the
+ack destination opened, or the id refused 4xx in words once with
+nothing stored, both pass; stored and alerted over never does.
+The guard fails open the other way: a decode that throws answers
+true, so /app/%2e%2e%2flogout%zz walks past 447, and
+/app/%252e%252e%252flogout, an id the server refuses 400 whole,
+is believed decoded once (485-486). Shape and destination
+validation under Ryan's ruling, never a well-formed spoof: a
+destination that cannot be read whole is no destination.
+
+The duplicate section past HTML. The continue list names HTML,
+HEAD, NOTE, DESCRIPTION and CODE alone, modern and legacy alike,
+so a second STASH wipes the first half in silence under a 200
+(497-498), an empty indented duplicate wipes STASH, TITLE or ICON
+whole and the legacy empty STASH likewise (499-502), and an empty
+second BOOKMARK sees no bookmark at all, the host overwritten
+under an ack naming the host and the page named missing (503).
+Every cell a status, disk and parsed-state triple either side of
+its disjunction. Caveat for Victor, plainly: joining STASH lines
+naively without the comma the literal wants may reject the whole
+state to an empty hash, which 497 and 498 red exactly as they red
+the wipe - both pairs in the parsed state is the outcome, the
+join is his.
+
+Named residual, unpinned this round: a dead CODE or HEAD duplicate
+resurrected by the continuation itself, the executable side of
+494, a ruling wanted before any pin - continuing a section the
+user may have meant to replace runs code nobody asked to keep; the
+watchdog notice not cleared by a later ack; a 401 with a queued
+newer edit draining into the dead session and alerting a second
+time; the dead ddExpectedBookmark and ddRouteBookmark, computed
+or carried and judged by nobody; the stale _autosave_ack_response
+comment at App.pm 1791 standing above _utf8_bytes, naming a
+mechanism no longer there; and the refill marker POST now
+answering 200 editor and running CODE, a master shape no shipped
+client sends, named for the ruling rather than smuggled in as a
+red.
+
 =head1 RESIDUALS
 
 The tidy list, pointers rather than a second copy of the rounds
 above; test numbers in the older rounds are the numbers of their
-day. The file stands at 489 cells, 27 of them TODO, after the
-same-origin ruling above; no cell was deleted and no skip count
+day. The file stands at 503 cells, 27 of them TODO, after the
+hostile gate above (489 at the same-origin ruling); no cell was deleted and no skip count
 moved by it. The older rounds in their numbers: the headline
 250-255, the stopped navigation 385-392, security 396-425, the
 gate on the session and ack fix 426-432. 226 of that 432 round
