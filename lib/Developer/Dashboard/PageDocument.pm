@@ -110,7 +110,13 @@ sub from_instruction {
         for my $line (@lines) {
             if ( $line =~ /^(?:[^\S\n]|\p{Cf})*===\s*([A-Z][A-Z0-9.]*)\s*===(?:[^\S\n]|\p{Cf})*$/ ) {
                 $current = $1;
-                $sections{$current} = [];
+                # A duplicate content header continues its section,
+                # never wipes the first half in silence under a 200.
+                # Identity and scalar sections keep last-wins, as a
+                # second BOOKMARK always named the page.
+                $sections{$current} = []
+                  if !exists $sections{$current}
+                  || $current !~ /\A(?:HTML|HEAD|NOTE|DESCRIPTION|CODE\d+)\z/;
                 next;
             }
             next if $current eq '';
@@ -577,7 +583,11 @@ sub _parse_legacy_sections {
         my ( $name, $body ) = ( uc($1), $2 );
         $body =~ s/\A\s+//;
         next if !$LEGACY_FIXED_KEYS{$name} && $name !~ /^CODE\d+$/;
-        $sections{$name} = [ split /\n/, $body, -1 ];
+        my @lines = split /\n/, $body, -1;
+        if ( exists $sections{$name} && $name =~ /\A(?:HTML|HEAD|NOTE|DESCRIPTION|CODE\d+)\z/ ) {
+            push @{ $sections{$name} }, @lines;
+        }
+        else { $sections{$name} = \@lines }
     }
     return %sections;
 }

@@ -6,8 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Capture::Tiny qw(capture);
-use Crypt::URandom qw(urandom);
-use Digest::SHA qw(sha256_hex hmac_sha256_hex);
+use Digest::SHA qw(sha256_hex);
 use Encode qw(decode encode FB_CROAK LEAVE_SRC);
 use Errno qw(EACCES ENOENT ENOTDIR EPERM);
 use File::Basename qw(dirname);
@@ -60,9 +59,6 @@ sub new {
         runtime  => $runtime,
         resolver => $args{resolver},
         sessions => $sessions,
-        # Minted at construction, before any worker fork, so every
-        # worker answering this app holds the same ack secret.
-        _ack_secret => urandom(32),
     }, $class;
 }
 
@@ -1253,12 +1249,8 @@ sub root_response {
     my $path = $args{path} || '/';
     my $headers = $args{headers} || {};
 
-    if ( ( $body_params->{dd_ack_nonces} // '' ) eq '1' ) {
-        return _no_editor_response() if $self->_editor_disabled;
-        return $self->_ack_nonces_response;
-    }
     if ( ( $body_params->{dd_autosave} // '' ) eq '1' && !exists $body_params->{instruction} ) {
-        return $self->_autosave_ack_response( 400, undef, 'instruction missing', $body_params->{dd_autosave_token} );
+        return $self->_autosave_ack_response( 400, undef, 'instruction missing' );
     }
     if ( exists $body_params->{instruction} || exists $params->{instruction} ) {
         return _no_editor_response() if $self->_editor_disabled;
@@ -1282,8 +1274,8 @@ sub root_response {
         }
         if ( ( $body_params->{dd_autosave} // '' ) eq '1' ) {
             return $source_kind eq 'saved'
-              ? $self->_autosave_ack_response( 200, $page_id, undef, $body_params->{dd_autosave_token} )
-              : $self->_autosave_ack_response( 409, undef, 'no BOOKMARK to save', $body_params->{dd_autosave_token} );
+              ? $self->_autosave_ack_response( 200, $page_id, undef )
+              : $self->_autosave_ack_response( 409, undef, 'no BOOKMARK to save' );
         }
         $page->{meta}{source_kind} = $source_kind;
         my $mode = $params->{mode} || $body_params->{mode} || 'edit';
@@ -1815,60 +1807,17 @@ sub _utf8_text {
     return defined $decoded ? $decoded : $text;
 }
 
-# _ack_nonce_pair()
-# Mints one one-time acknowledgement nonce: a challenge the editor
-# may put on the wire and the answer only this server can give.
-# The answer is an HMAC under a secret that never leaves the
-# process, so reading the autosave request whole - a proxy, a
-# crossed or cached answer - yields the challenge and nothing
-# that can answer it. That is what makes an acknowledgement the
-# server's, never a substring of the instruction or a route the
-# client re-parsed: the client judges no id at all, so every
-# spelling the one parser stores and acks is believed whole.
-sub _ack_nonce_pair {
-    my ( $self, $challenge ) = @_;
-    $challenge //= unpack 'H*', urandom(16);
-    return [ $challenge,
-        substr( hmac_sha256_hex( 'dd-autosave-ack:' . $challenge, $self->{_ack_secret} ), 0, 32 ) ];
-}
-
 sub _autosave_ack_response {
-    my ( $self, $status, $id, $error, $token ) = @_;
-    # The challenge that arrived is answered, never echoed: an
-    # echo is exactly what a wire reader can forge. A fresh pair
-    # rides a genuine answer so a long-lived editor never runs
-    # its pool dry.
-    # Only a save actually stored answers the challenge: an error
-    # response answering it is an oracle - a bare post with no
-    # instruction would give up the answer for a save that never
-    # happened, enough to forge another page whole.
-    my $answered = $status == 200 && defined $token && $token =~ /\A[0-9a-f]{32}\z/;
+    my ( $self, $status, $id, $error ) = @_;
+    # Ryan ruling 18 Dec 2026: the same-origin acknowledgement
+    # is trusted, shape and destination validation only on the
+    # client. No token, no pool, no refill: spoofing and binding
+    # are a separate security ticket, never a mechanism whose
+    # own guards can brick or duplicate a save.
     return [ $status, 'application/json; charset=utf-8',
         json_encode( { saved => $status == 200 ? 1 : 0,
             ( defined $id && $id ne '' ? ( id => _utf8_text($id), play_url => $self->_saved_page_href($id) ) : () ),
-            ( $answered ? ( token => $self->_ack_nonce_pair($token)->[1],
-                            next_nonce => $self->_ack_nonce_pair ) : () ),
             ( $error ? ( error => $error ) : () ) } ) ];
-}
-
-# _ack_nonce_pool() / _ack_nonces_response()
-# A fresh pool of one-time pairs, as the editor HTML itself
-# carries: the same authenticated editor route issues it, so a
-# long-lived editor whose pool failure spent dry, or one loaded
-# before a restart changed the secret, comes by pairs the
-# standing server can answer instead of meeting a false failure
-# for ever. No challenge is answered here, only fresh pairs
-# minted, exactly as loading the editor again would give.
-sub _ack_nonce_pool {
-    my ($self) = @_;
-    my $bytes = urandom( 16 * 256 );
-    return [ map { $self->_ack_nonce_pair( unpack 'H*', substr( $bytes, $_ * 16, 16 ) ) } 0 .. 255 ];
-}
-
-sub _ack_nonces_response {
-    my ($self) = @_;
-    return [ 200, 'application/json; charset=utf-8',
-        json_encode( { nonces => $self->_ack_nonce_pool } ) ];
 }
 
 # page_edit_post_response(%args)
@@ -1879,9 +1828,8 @@ sub page_edit_post_response {
     my ( $self, %args ) = @_;
     return _no_editor_response() if $self->_editor_disabled;
     my ( $params, $body_params ) = $self->_request_params(%args);
-    return $self->_ack_nonces_response if ( $body_params->{dd_ack_nonces} // '' ) eq '1';
     my $instruction = exists $body_params->{instruction} ? $body_params->{instruction} : $params->{instruction};
-    return $self->_autosave_ack_response( 400, undef, 'instruction missing', $body_params->{dd_autosave_token} )
+    return $self->_autosave_ack_response( 400, undef, 'instruction missing' )
       if ( $body_params->{dd_autosave} // '' ) eq '1' && !defined $instruction;
     if ( defined $instruction ) {
         my $existing_page = $self->_load_editable_named_page( $args{id} );
@@ -1912,7 +1860,7 @@ sub page_edit_post_response {
                 die $@;
             }
         }
-        return $self->_autosave_ack_response( 200, $page->id, undef, $body_params->{dd_autosave_token} )
+        return $self->_autosave_ack_response( 200, $page->id, undef )
           if ( $body_params->{dd_autosave} // '' ) eq '1';
         my $mode = $params->{mode} || $body_params->{mode} || 'edit';
         my $request_path = $args{path} ? $args{path} : '/app/' . $args{id} . '/edit';
@@ -3149,7 +3097,6 @@ let ddKeepaliveHeldBytes = 0;
 let ddLoadedInstruction = null;
 let ddClosingCarrier = false;
 let ddClosingInstruction = null;
-let ddAckNonces = __ACK_NONCES_JSON__;
 let ddRenderOwedText = null;
 let ddPendingRender = null;
 let ddRefusedInstruction = null;
@@ -3383,40 +3330,19 @@ function ddOwnNavigation() {
       || ddSavedInstruction === instruction
       || (ddSavedInstruction === null && ddLoadedInstruction === instruction));
 }
-function ddRefillAckNonces() {
-  // Fresh pairs from the standing server, through the same
-  // editor route that served the first pool: a pool spent dry
-  // by failure after failure, or minted before a restart, is
-  // replaced whole. Anything but well-formed pairs is no refill.
-  const body = new URLSearchParams();
-  body.append('dd_ack_nonces', '1');
-  let flight;
-  try { flight = fetch(ddEditorFormAction, { method: 'POST', body: body }); }
-  catch (e) { return Promise.resolve(false); }
-  return flight.then(function(response) {
-    return response.text().then(function(text) {
-      if (!response.ok || response.redirected) return false;
-      let answer = null;
-      try { answer = JSON.parse(text); } catch (e) { return false; }
-      if (!answer || !Array.isArray(answer.nonces) || !answer.nonces.length
-          || !answer.nonces.every(function(pair) {
-               return Array.isArray(pair) && pair.length === 2
-                 && pair.every(function(part) { return /^[0-9a-f]{32}$/.test(part); });
-             })) return false;
-      ddAckNonces = answer.nonces;
-      return true;
-    });
-  }).catch(function() { return false; });
-}
 function ddAckDestinationStands(ack) {
-  // The nonce answer already proved this server sent the ack, so
-  // the client re-judges no id: a validator decoding percent
-  // slashes, backslashes or empty segments rejected spellings
-  // the one parser stores whole, in a re-alert loop. Only the
-  // shape a navigation may take stands: this origin, under /app/,
-  // no query, fragment, backslash or controls.
+  // Same-origin ack trusted (Ryan, 18 Dec 2026), but never its
+  // destination blind: only the shape a navigation may take
+  // stands - this origin, under /app/, no query, fragment,
+  // backslash or controls - and an id with an empty segment,
+  // trailing or doubled, is no ack, never laundered by
+  // dropping the empty part. Percent spellings the one parser
+  // stores whole still stand.
   if (!/^\/app\/[^?#\\\u0000-\u0020\u007f]+$/.test(ack.play_url)) return false;
-  // A proved answer is never a proved destination: dot segments
+  // A leading slash is a spelling the parser stores whole
+  // (/app/<page>); a trailing or doubled empty segment is not.
+  if (ack.id.replace(/^\//, '').split('/').some(function(segment) { return segment === ''; })) return false;
+  // A trusted answer is never a trusted destination: dot segments
   // in any decoded spelling are no page, and a browser
   // normalises /app/../logout out of /app/ whole. A percent
   // slash inside a segment stands - only a segment that is a dot
@@ -3430,7 +3356,7 @@ function ddAckDestinationStands(ack) {
     });
   });
 }
-function ddFetchAutosave(force, ddAckRetried) {
+function ddFetchAutosave(force) {
   if (ddAutosavePromise) {
     // Asked for during a flight: remembered, never discarded.
     // When the answer lands the current instruction is judged
@@ -3450,28 +3376,11 @@ function ddFetchAutosave(force, ddAckRetried) {
   let instruction = ddUnsavedInstruction();
   if (instruction === null && force) instruction = ddComposeInstruction();
   if (instruction === null) return null;
-  if (!ddAckNonces.length && !ddAckRetried) {
-    // No pair stands to be answered on: refill first, then save
-    // whole, never a genuine save alerted over for good.
-    ddAutosavePromise = ddRefillAckNonces().then(function(refilled) {
-      ddAutosavePromise = null;
-      if (!refilled) {
-        window.alert('Save failed: the edit could not be confirmed. Reload the editor, then Save again - the edit is still here.');
-        return false;
-      }
-      return ddFetchAutosave(force, true) || false;
-    });
-    return ddAutosavePromise;
-  }
   ddAutosaveDeferred = false;
   ddPostedInstruction = instruction;
   const body = ddEncodedForm();
-  // One server-minted nonce, spent whole: the challenge goes on
-  // the wire, the answer never does until the server gives it.
-  const ddNonce = ddAckNonces.shift() || [ '', '' ];
-  body.append('dd_autosave_token', ddNonce[0]);
-  // The server is the one parser and the nonce answer is its
-  // signature: no expected id is computed here at all.
+  // The server is the one parser: no expected id is computed
+  // here at all, and no token rides the request.
   // Fetch, never a form submit: a submit already navigating to
   // the editor cannot be turned into the render when Play lands
   // while the save stands unanswered, and posting Play anyway
@@ -3481,7 +3390,6 @@ function ddFetchAutosave(force, ddAckRetried) {
   // the page stands, and closing over a large unsaved edit
   // warns instead of dropping it (beforeunload below).
   const generation = ddGeneration;
-  let ddRetryUnprovenAck = false;
   ddPostedBytes = body.toString().length;
   ddPostedKeepalive = ddKeepaliveHeldBytes + ddPostedBytes <= 65536;
   const heldBytes = ddPostedKeepalive ? ddPostedBytes : 0;
@@ -3511,7 +3419,6 @@ function ddFetchAutosave(force, ddAckRetried) {
       let ack = null;
       try { ack = JSON.parse(text); } catch (e) { ack = null; }
       if (!response.ok || response.redirected || !ack || ack.saved !== 1
-          || !ddNonce[1] || ack.token !== ddNonce[1]
           || typeof ack.id !== 'string' || ack.id === ''
           || typeof ack.play_url !== 'string' || ack.play_url === ''
           || !ddAckDestinationStands(ack)) {
@@ -3533,22 +3440,8 @@ function ddFetchAutosave(force, ddAckRetried) {
           && (response.status === 401 || response.status === 407);
         failure.ddRefused = !response.redirected && !failure.ddUnauthenticated
           && response.status >= 400 && response.status < 500;
-        // A well-formed saved answer whose token is a real answer
-        // shape but not this pool's - a server restarted under an
-        // open editor, its secret changed. An echo of the
-        // challenge, a bare flag or a bad destination is no such
-        // thing and stands a shown failure below.
-        failure.ddAckUnproven = response.ok && !response.redirected && !!ack
-          && ack.saved === 1 && typeof ack.token === 'string'
-          && /^[0-9a-f]{32}$/.test(ack.token) && ack.token !== ddNonce[0]
-          && ack.token !== ddNonce[1]
-          && typeof ack.id === 'string' && ack.id !== ''
-          && typeof ack.play_url === 'string' && ddAckDestinationStands(ack);
         throw failure;
       }
-      if (Array.isArray(ack.next_nonce) && ack.next_nonce.length === 2
-          && ack.next_nonce.every(function(part) { return /^[0-9a-f]{32}$/.test(part); }))
-        ddAckNonces.push(ack.next_nonce);
       // An ack never answers a doubted submit, however many
       // carriers stand over it: the doubt stands until a restore
       // judges it, and every close or press owes the text again.
@@ -3590,12 +3483,6 @@ function ddFetchAutosave(force, ddAckRetried) {
       window.alert('Save failed: your session has expired. Sign in again, then Save or Play - the edit is still here.');
       return false;
     }
-    if (error && error.ddAckUnproven && !ddAckRetried) {
-      // Judged in the settle below: fresh pairs, then the text
-      // carried again and believed only on a proved answer.
-      ddRetryUnprovenAck = true;
-      return false;
-    }
     if (!error || !error.ddRefused) ddForgetServerState();
     else {
       ddSessionExpired = false;
@@ -3622,19 +3509,6 @@ function ddFetchAutosave(force, ddAckRetried) {
     ddPostedBytes = 0;
     const queued = ddAutosaveQueued;
     ddAutosaveQueued = false;
-    if (ddRetryUnprovenAck) {
-      return ddRefillAckNonces().then(function(refilled) {
-        if (generation !== ddGeneration) return false;
-        if (!refilled) {
-          ddForgetServerState();
-          ddPendingRender = null;
-          window.alert('Save failed: the edit could not be confirmed. Reload the editor, then Save again - the edit is still here.');
-          return false;
-        }
-        if (queued) ddAutosaveQueued = true;
-        return ddFetchAutosave(true, true) || false;
-      });
-    }
     // A failure renders nothing and strands no intent, judged
     // before the queued drain: the drain's own ack must never
     // navigate after the alert.
@@ -4203,22 +4077,26 @@ ddLoadedInstruction = ddComposeInstruction();
 </html>
 HTML
 
-    # The nonce pool first, over the template alone and once: a
-    # substitution after the page text landed turned the literal
-    # placeholder words in a page of their own into a pool.
-    $html =~ s/__ACK_NONCES_JSON__/json_encode( $self->_ack_nonce_pool )/e;
-    $html =~ s/__TITLE__/$title/g;
+    # One substitution pass over the template alone: replacements
+    # are never rescanned, so every literal placeholder word a
+    # user typed - form action, source, title, bar, even a word
+    # the template no longer carries - stands whole in the text
+    # loaded and on disk saved back.
     my ( $section_states, $first_section, $section_bodies ) = _editor_section_states($raw_source);
     my $request_tier = ( $page->{meta}{request_context} || {} )->{tier} || '';
-    $html =~ s/__BAR_HTML__/_editor_topbar_html($title, $urls->{render} || '', $request_tier eq 'helper' ? 1 : 0, _editor_user_html($page))/ge;
-    $html =~ s/__CHROME_HTML__/$self->_editor_root_chrome_html($page, $urls)/ge;
-    $html =~ s/__RAIL_HTML__/_editor_rail_html($section_states, $first_section, $section_bodies)/ge;
-    $html =~ s/__INTRO_HTML__/_editor_intro_html($section_states)/ge;
-    $html =~ s/__GUIDE_HTML__/_editor_guide_html($section_states)/ge;
-    $html =~ s/__ADDABLES_HTML__/_editor_addables_html($section_states)/ge;
-    $html =~ s/__SOURCE__/$source/g;
-    $html =~ s/__SOURCE_JSON__/_json_for_inline_script($raw_source)/ge;
-    $html =~ s/__FORM_ACTION__/_escape_html_attr($form_action)/ge;
+    my %template = (
+        TITLE       => $title,
+        BAR_HTML    => _editor_topbar_html($title, $urls->{render} || '', $request_tier eq 'helper' ? 1 : 0, _editor_user_html($page)),
+        CHROME_HTML => $self->_editor_root_chrome_html($page, $urls),
+        RAIL_HTML   => _editor_rail_html($section_states, $first_section, $section_bodies),
+        INTRO_HTML  => _editor_intro_html($section_states),
+        GUIDE_HTML  => _editor_guide_html($section_states),
+        ADDABLES_HTML => _editor_addables_html($section_states),
+        SOURCE      => $source,
+        SOURCE_JSON => _json_for_inline_script($raw_source),
+        FORM_ACTION => _escape_html_attr($form_action),
+    );
+    $html =~ s/__([A-Z_]+)__/exists $template{$1} ? $template{$1} : "__$1__"/ge;
     return $html;
 }
 
