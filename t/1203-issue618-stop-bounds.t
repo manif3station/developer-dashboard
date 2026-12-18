@@ -9,10 +9,11 @@ use warnings;
 #
 # Pinned seam, for Ryan's ruling before implementation: one
 # shared bounded external-command road in ProcessSupervision.
-# $STOP_DEADLINE, when set, is the absolute wall-clock deadline
-# (Time::HiRes time) every stop command and scan is charged to,
-# beside RuntimeManager's standing $_SIGNAL_DEADLINE which must
-# mean the same thing; $EXTERNAL_COMMAND_SECONDS is the
+# $STOP_DEADLINE, when set, is the ONE absolute wall-clock
+# deadline (Time::HiRes time) every stop command and scan is
+# charged to. The driver sets only it, never RuntimeManager's
+# old $_SIGNAL_DEADLINE, so a road reading a second deadline
+# reds. $EXTERNAL_COMMAND_SECONDS is the
 # production per-command bound when no deadline stands. Without
 # a scaled seam a hung-command pin can only wait out production
 # minutes or guess the constant, so the seam is named here
@@ -20,9 +21,11 @@ use warnings;
 # ticket lives nowhere in the product today (15 second burst
 # waits are a different thing): these pins judge that commands
 # and scans obey whatever shared deadline the stop sets and
-# that the production per-command default is small, and Ryan
-# must record where 180 lives before a whole-stop ceiling cell
-# can be honest. Coverage percentage is dead globally per
+# that the production per-command default is small. Ryan's
+# ruling now stands: 180 seconds, RuntimeManager, shared, so
+# $Developer::Dashboard::RuntimeManager::STOP_CEILING_SECONDS
+# is 180, stop_all sets one deadline both phases inherit, and
+# nested bursts never reset it. Coverage is dead globally per
 # 18 Dec 2026, not held.
 #
 # Every hung cell runs in a child driver under a hard parent
@@ -32,6 +35,10 @@ use warnings;
 # decides the taskkill cells for real (batch fake); POSIX runs
 # the same cells with is_windows simulated and a shell fake,
 # which judges the bound but not Windows process teardown.
+# Named Windows bound (Iris attack): a bare system('taskkill')
+# may never run a .bat fake through CreateProcess, so the
+# invoked premises red loudly there until every leaf routes
+# through its command seam; that red is evidence, not a skip.
 
 use Test::More;
 use File::Spec;
@@ -68,9 +75,9 @@ if ($win) {
 else {
     _write( $fake, <<'SH' );
 #!/bin/sh
-echo "$@" >> "$FAKE618_LOG"
+echo "PID=$$ $@" >> "$FAKE618_LOG"
 case "$FAKE618_MODE" in
-  hang) sleep 20 ;;
+  hang) exec sleep 20 ;;
   slow) sleep 1 ;;
   fail) echo "ERROR: access denied" >&2; exit 1 ;;
   rows) printf '618001\t1\t123456\n' ;;
@@ -80,6 +87,11 @@ SH
     chmod 0755, $fake or die $!;
 }
 
+for my $name (qw(ps netstat lsof powershell ss)) {
+    my $path = File::Spec->catfile( $fakebin, $win ? "$name.bat" : $name );
+    open my $in, '<', $fake or die $!; local $/; my $body = <$in>; close $in;
+    _write( $path, $body ); chmod 0755, $path;
+}
 my $driver = File::Spec->catfile( $tmp, 'driver.pl' );
 _write( $driver, <<'PERL' );
 use strict;
@@ -102,16 +114,18 @@ my $proof = $ENV{FAKE618_PROOF} ? 1 : 0;
 my $span = $ENV{FAKE618_DEADLINE};
 if ( defined $span ) {
     my $when = time() + $span;
-    $Developer::Dashboard::RuntimeManager::_SIGNAL_DEADLINE = $when;
     $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE = $when;
 }
+$Developer::Dashboard::ProcessSupervision::EXTERNAL_COMMAND_SECONDS = $ENV{FAKE618_PERCOMMAND} if defined $ENV{FAKE618_PERCOMMAND};
+*Developer::Dashboard::CommandRunner::is_windows = sub { 1 };
 my @warnings;
 $SIG{__WARN__} = sub { push @warnings, @_ };
 my $rt = bless {}, 'Developer::Dashboard::RuntimeManager';
 my $cr = bless {}, 'Developer::Dashboard::CollectorRunner';
+my $t0 = time();
 my $result = eval {
     if ( $cell eq 'send' ) { $rt->_send_signal( 'KILL', 618001 ) }
-    elsif ( $cell eq 'exact' ) { $rt->_kill_exact_pids( 618001, 618002, 618003 ) }
+    elsif ( $cell eq 'exact' ) { $rt->_kill_exact_pids( 618001 .. 618008 ) }
     elsif ( $cell eq 'collector' ) {
         $cr->_signal_proven( 'TASKKILL', 618001, { kind => 'x' } ) }
     elsif ( $cell eq 'command' ) {
@@ -124,12 +138,36 @@ my $result = eval {
     elsif ( $cell eq 'default' ) {
         my $v = $Developer::Dashboard::ProcessSupervision::EXTERNAL_COMMAND_SECONDS;
         defined $v ? $v : 'undef' }
+    elsif ( $cell eq 'ceiling' ) {
+        my @seen;
+        *Developer::Dashboard::RuntimeManager::stop_web = sub { push @seen, $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE; undef };
+        *Developer::Dashboard::RuntimeManager::stop_collectors = sub { push @seen, $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE; () };
+        my $before = time(); $rt->stop_all;
+        !defined $seen[0] ? 'undef' : sprintf( '%d/%d', int( $seen[0] - $before + 0.5 ), ( defined $seen[1] && $seen[1] == $seen[0] ) ? 1 : 0 ) }
+    elsif ( $cell eq 'constant' ) { $Developer::Dashboard::RuntimeManager::STOP_CEILING_SECONDS // 'undef' }
+    elsif ( $cell eq 'ajax' ) {
+        *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records = sub { ( { pid => 618001, file => '/nonexistent618' } ) };
+        *Developer::Dashboard::RuntimeManager::_record_proves_pid = sub { 1 };
+        $rt->_terminate_recorded_ajax_trees }
+    elsif ( $cell eq 'netstat' ) { scalar $rt->_listener_pids_for_port_via_netstat(7890) }
+    elsif ( $cell eq 'lsof' ) { scalar $rt->_listener_pids_for_port_via_lsof(7890) }
+    elsif ( $cell eq 'cmdcensus' ) { my $r = Developer::Dashboard::CommandRunner::_process_census_rows(); $r ? scalar @{$r} : 'undef' }
+    elsif ( $cell eq 'colcensus' ) {
+        *Developer::Dashboard::CollectorRunner::_read_proc_file = sub { undef };
+        my $r = $cr->_process_group_census_rows; $r ? scalar @{$r} : 'undef' }
+    elsif ( $cell eq 'posixps' ) {
+        *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
+        scalar $rt->_ps_processes }
+    elsif ( $cell eq 'title' ) {
+        *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
+        *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 0 };
+        my $t = $rt->_read_process_title(618001); defined $t ? length $t : 'undef' }
     else { die "unknown cell $cell" }
 };
 my $err = $@ || '';
 $err =~ s/\s+/ /g;
 open my $ofh, '>>', $ENV{FAKE618_OUT} or die $!;
-print {$ofh} "RESULT=", ( defined $result ? $result : 'undef' ), " ERR=$err WARN=@warnings\n";
+print {$ofh} "ELAPSED=", sprintf("%.2f", time()-$t0), " RESULT=", ( defined $result ? $result : 'undef' ), " ERR=$err WARN=@warnings\n";
 close $ofh;
 PERL
 
@@ -168,14 +206,15 @@ sub _run {
     my $invoked = '';
     if ( open my $fh, '<', $log ) { local $/; $invoked = <$fh> || '' }
     my ($result) = $text =~ /RESULT=(\S+)/;
+    my ($inside) = $text =~ /ELAPSED=([0-9.]+)/;
     my ($err)    = $text =~ /ERR=(.*?) WARN=/s;
     return { finished => $finished, elapsed => $elapsed, result => $result,
-             err => $err || '', text => $text, invoked => $invoked };
+             err => $err || '', text => $text, invoked => $invoked, inside => $inside };
 }
 
 sub _bounded {
     my ( $r, $name ) = @_;
-    ok( $r->{finished} && $r->{elapsed} < 8,
+    ok( $r->{finished} && defined $r->{inside} && $r->{inside} < 4,
         "$name: returns inside the shared deadline plus grace" )
       or diag "finished=$r->{finished} elapsed=$r->{elapsed} text=$r->{text}";
 }
@@ -184,13 +223,13 @@ sub _bounded {
 # refusing or abandoning everything cannot pass.
 for my $cell (qw(send collector command)) {
     my $r = _run( $cell, FAKE618_MODE => 'ok' );
-    ok( $r->{finished} && $r->{elapsed} < 7, "$cell control: normal stop fast" );
+    ok( $r->{finished} && defined $r->{inside} && $r->{inside} < 2, "$cell control: normal stop fast" );
     is( $r->{result}, 1, "$cell control: send reported" );
     like( $r->{invoked}, qr/618001/, "$cell control: taskkill really invoked" );
 }
 {
     my $r = _run( 'exact', FAKE618_MODE => 'ok' );
-    is( $r->{result}, 3, 'exact control: three pids ended' );
+    is( $r->{result}, 8, 'exact control: eight pids ended' );
     my $t = _run( 'tree', FAKE618_MODE => 'rows' );
     is( $t->{result}, 1, 'tree control: listing read' );
     my $s = _run( 'send', FAKE618_MODE => 'slow', FAKE618_DEADLINE => 4 );
@@ -207,7 +246,7 @@ for my $cell (qw(send collector command)) {
 }
 {
     my $r = _run( 'exact', FAKE618_MODE => 'hang', FAKE618_DEADLINE => 2 );
-    _bounded( $r, 'exact hung taskkill, three pids' );
+    _bounded( $r, 'exact hung taskkill, eight pids' );
     is( $r->{result}, 0,
         'exact: one shared deadline, a hang per pid never multiplies' );
 }
@@ -251,6 +290,45 @@ for my $cell (qw(collector command)) {
           && $r->{result} > 0 && $r->{result} <= 15,
         'production per-command bound stands and is at most 15 seconds' )
       or diag "default=$r->{result}";
+}
+
+
+# Iris attack: the 180 second shared ceiling itself.
+{
+    my $r = _run( 'constant', FAKE618_MODE => 'ok' );
+    is( $r->{result}, 180, 'ceiling: RuntimeManager constant is 180 seconds' );
+    my $c = _run( 'ceiling', FAKE618_MODE => 'ok' );
+    like( $c->{result} || '', qr/\A(?:179|180)\/1\z/,
+        'ceiling: stop_all sets one 180s deadline both phases inherit exact' )
+      or diag "ceiling=$c->{result} $c->{text}";
+    my $a = _run( 'ajax', FAKE618_MODE => 'ok', FAKE618_DEADLINE => -1 );
+    is( $a->{invoked}, '', 'nested: ajax burst never resets a spent shared deadline' );
+    is( $a->{result}, 0, 'nested: spent deadline verdict truthful' );
+}
+
+# Census roads beyond the first five, hung at capture level.
+for my $cell (qw(netstat lsof cmdcensus colcensus posixps title)) {
+    my $r = _run( $cell, FAKE618_MODE => 'hang', FAKE618_DEADLINE => 2 );
+    _bounded( $r, "$cell hung external command" );
+    like( $r->{invoked}, qr/PID=/, "$cell premise: fake really ran" );
+}
+
+# Abandoned child and per-command behaviour with no deadline.
+{
+    my $r = _run( 'send', FAKE618_MODE => 'hang', FAKE618_PERCOMMAND => 2 );
+    _bounded( $r, 'per-command bound used, no shared deadline standing' );
+    is( $r->{result}, 0, 'per-command: truthful failure' );
+    my ($fpid) = $r->{invoked} =~ /PID=(\d+)/;
+    ok( $fpid && !kill( 0, $fpid ), 'abandoned hung child killed and reaped, never leaked' );
+    kill 9, $fpid if $fpid;
+}
+
+# Caller truth: a failed KILL leaves the stop verdict false
+# and names the survivor, never claimed stopped.
+{
+    my $r = _run( 'ajax', FAKE618_MODE => 'fail', FAKE618_DEADLINE => 4 );
+    is( $r->{result}, 0, 'caller: survivor keeps stop verdict false' );
+    like( $r->{text}, qr/618001/, 'caller: survivor named in the verdict' );
 }
 
 done_testing();
