@@ -978,6 +978,12 @@ elsif ( $cmd eq 'auth' ) {
     if ( $action eq 'add-user' ) {
         my ( $username, $password ) = @ARGV;
         die "Usage: d2 auth add-user <username> <password>\n" if !$username || !$password;
+        # Issue 573: the grammar certifies no typo, every action, and
+        # the refusal comes before any action - never an unquoted spaced
+        # password silently its first word, one user removed and one
+        # ignored, or a clean list under an argument nobody read.
+        die "Usage: d2 auth add-user <username> <password> (exactly two arguments, no extra arguments)\n"
+          if @ARGV > 2;
         print json_encode(
             $public_user->(
                 $auth->add_user(
@@ -989,16 +995,20 @@ elsif ( $cmd eq 'auth' ) {
         exit 0;
     }
     elsif ( $action eq 'list-users' ) {
+        die "Usage: d2 auth list-users (no arguments)\n" if @ARGV;
         print json_encode( [ map { $public_user->($_) } $auth->list_users ] );
         exit 0;
     }
     elsif ( $action eq 'remove-user' ) {
         my $username = shift @ARGV || die "Usage: d2 auth remove-user <username>\n";
+        die "Usage: d2 auth remove-user <username> (exactly one username, no extra arguments)\n"
+          if @ARGV;
         $auth->remove_user($username);
         print json_encode( { removed => $username } );
         exit 0;
     }
     elsif ( $action eq 'list-sessions' ) {
+        die "Usage: d2 auth list-sessions (no arguments)\n" if @ARGV;
         # The standing sessions, judged by the shared check, each as username,
         # expiry and the first 8 characters of the session id and no more: a
         # whole session id is the bearer token itself and never appears in any

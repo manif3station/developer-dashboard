@@ -116,33 +116,45 @@ sub add_user {
         session_epoch   => _mint_session_epoch(),
         updated_at      => _now_iso8601( tz => "utc" ),
     };
-    my $file = $self->_user_file($username);
-    # DD-599: write to a per-writer temp file with an unpredictable name and
-    # secure it BEFORE the atomic rename into the final, predictable path -
-    # never open the final path directly and secure it afterward. The final
-    # path is a guessable username.json, so a window where it exists there
-    # with loose (umask-determined) permissions is a real exposure for the
-    # credential record it holds; the temp name is unpredictable, so an
-    # equivalent brief window on it is not. Matches Collector.pm's own
-    # correct _atomic_write_text ordering.
-    my $tmp = $self->_pending_user_file($file);
-    $self->{paths}->atomic_write_secure( $tmp, $file, json_encode($record) );
-    # Issue 573, ruled: rotation reaches every visible copy. Rotating a
-    # password is the incident response a revoke is, so every other copy
-    # that stands is brought to this same record in place - none keeping
-    # the old password or epoch in a home-rooted context - and no copy is
-    # created where none stood. Best effort across the copies, then loud:
-    # a copy storage cannot judge or will not rewrite is named, never
-    # certified rotated.
-    my @failures;
+    # Issue 573, ruled: rotation in place only, never a shadow, and it
+    # reaches every copy that stands. Writing the write root first and
+    # unconditionally created a project copy of a home-only account - a
+    # grant a home-only removal afterwards could not reach, the old
+    # defect by the front door. So the copies are judged first: an
+    # account that stands anywhere is rewritten in exactly the copies
+    # that stand, none created where none stood, best effort across
+    # them then loud - a copy storage cannot judge (a dangling name
+    # included) or will not rewrite is named, never certified rotated.
+    # A judged name that is not a regular file is attempted in place,
+    # so storage itself refuses it in words. Only a genuinely new
+    # account - no name standing in any layer - lands in the write root.
+    my ( @standing, @failures, %seen_copy );
     for my $copy ( $self->_user_file_candidates($username) ) {
-        next if File::Spec->canonpath($copy) eq File::Spec->canonpath($file);
+        next if $seen_copy{ File::Spec->canonpath($copy) }++;
         my ( $state, $error ) = _path_judgement($copy);
         next if $state eq 'absent';
-        if ( $state eq 'indeterminate' ) {
+        if ( $state eq 'indeterminate' && $error ne 'not a regular file' ) {
             push @failures, "the account record in $copy could not be judged ($error), so that copy was not rotated";
             next;
         }
+        push @standing, $copy;
+    }
+    if ( !@standing && !@failures ) {
+        my $file = $self->_user_file($username);
+        # DD-599: write to a per-writer temp file with an unpredictable name and
+        # secure it BEFORE the atomic rename into the final, predictable path -
+        # never open the final path directly and secure it afterward. The final
+        # path is a guessable username.json, so a window where it exists there
+        # with loose (umask-determined) permissions is a real exposure for the
+        # credential record it holds; the temp name is unpredictable, so an
+        # equivalent brief window on it is not. Matches Collector.pm's own
+        # correct _atomic_write_text ordering. _store_user_record is that
+        # same route for the standing copies below.
+        my $tmp = $self->_pending_user_file($file);
+        $self->{paths}->atomic_write_secure( $tmp, $file, json_encode($record) );
+        return $record;
+    }
+    for my $copy (@standing) {
         my $ok = eval { $self->_store_user_record( $record, $copy ); 1 };
         if ( !$ok ) { my $e = $@ || 'unknown error'; chomp $e; push @failures, $e; }
     }
@@ -318,8 +330,8 @@ sub _load_user {
 # file, absent, or indeterminate. A file test answers false both for a
 # path that is not there and for a path storage cannot judge - an
 # ancestor without search permission, a dead mount, a symlink loop - so
-# every seat that skipped on -f or -e read cannot-tell as absent. ENOENT
-# alone is absent; any other stat failure, and a standing name that is
+# every seat that skipped on -f or -e read cannot-tell as absent.
+# ENOENT with no name standing alone is absent; any other stat failure, and a standing name that is
 # not a regular file, is indeterminate, to fail closed at check time and
 # loud at command time.
 # Input: record file path string.
@@ -330,7 +342,14 @@ sub _path_judgement {
     if ( !@stat ) {
         my $errno = $! + 0;
         my $error = "$!";
-        return $errno == ENOENT ? ('absent') : ( 'indeterminate', $error );
+        return ( 'indeterminate', $error ) if $errno != ENOENT;
+        # Issue 573: a dangling symlink is ENOENT beside a standing
+        # name, so ENOENT alone was never absence - a nearer dangling
+        # record fell through to the deeper copy, and its target
+        # reappearing resurrected what a revoke had certified cut.
+        return lstat $path
+          ? ( 'indeterminate', 'the name stands but its target does not' )
+          : ('absent');
     }
     return S_ISREG( $stat[2] ) ? ('present') : ( 'indeterminate', 'not a regular file' );
 }
@@ -377,7 +396,7 @@ sub _list_users {
             my $errno = $! + 0;
             my $error = "$!";
             die "Unable to open the users root $root ($error): the user listing would be incomplete\n"
-              if $args{strict} && $errno != ENOENT;
+              if $args{strict} && ( $errno != ENOENT || lstat $root );
             next;
         }
         while (1) {
@@ -626,7 +645,7 @@ sub revoke_all_sessions {
             # failed open, so the existence test that used to guard this
             # failure recorded nothing for exactly the root that needed it.
             push @failures, "the users root $root could not be opened ($error), so any account in it was not cut"
-              if $errno != ENOENT;
+              if $errno != ENOENT || lstat $root;
             next;
         }
         while (1) {
@@ -1059,17 +1078,22 @@ resurrects an older record, its password or its sessions; C<revoke_all_sessions>
 cuts everyone best effort and returns the failures for the caller to report
 non-zero, a standing users root it could not open among them (an absent one
 stays quiet). Cannot-tell is never absent in any of these seats: ENOENT
-alone is absence, so an account copy or a users root storage cannot judge
+with no name standing alone is absence, a dangling name included in
+cannot-tell, so an account copy or a users root storage cannot judge
 fails the shared check closed, never lets a login fall through to a deeper
 old password, and makes a revoke, a removal and C<--all> loud rather than
 certifying a copy a file test skipped; a failed directory enumeration is
 never an empty root, and a non-string epoch is repaired at login rather
-than minting a session born dead. Layer discovery itself is no
-bypass: a discovered layer storage cannot judge dies loud rather than
-never entering the roots. Rotation reaches every visible copy, so a
-project rotation cuts the home session and old password at home; neither
-listing drops a corrupt record or a root it cannot open in silence, an
-unknown removal and an extra revoke argument are loud, and the session
+than minting a session born dead. Layer discovery for the account and
+session roots is no bypass and bricks nothing else: a layer or project
+C<.git> marker storage cannot judge, or standing dangling, dies loud at
+those roots alone, so an unrelated command still runs beside it.
+Rotation is in place only, never a shadow: every copy that stands is
+rewritten, none created, a new account alone landing in the write root,
+so a project rotation cuts the home session and old password at home and
+a home-only removal afterwards reaches everything; neither listing drops
+a corrupt record or a root it cannot open in silence, an unknown removal
+and an extra argument on any auth action are loud, and the session
 recheck path resolves its roots read-only, ensuring no directory. A login that upgrades a legacy record or backfills an epoch
 writes the file the account was read from, so the first login after upgrade
 keeps the account in its own layer, and no account read handle is held open

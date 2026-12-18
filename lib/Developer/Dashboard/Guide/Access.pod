@@ -143,10 +143,12 @@ The helper login page is the whole of what an outsider sees once a helper
 user exists: a username, a password, and no page names.
 
 Rotating a helper password is C<d2 auth add-user> again under the same
-username: the account record is rewritten in place with a fresh salt and
-hash, and every other visible layered copy is brought to the same record,
-so the old password stops working at once in every context. There is no separate
-change-password command.
+username: every layered copy that stands is rewritten in place with a
+fresh salt and hash, and no copy is created where none stood - rotating
+a home-only account from a project makes no project shadow, so a
+home-only removal afterwards reaches everything, while a genuinely new
+account still lands in the write root. The old password stops working at
+once in every context. There is no separate change-password command.
 
 B<Session revocation.> A session is judged against the account as it
 stands now, every time it is presented: the account must still exist and
@@ -191,11 +193,17 @@ born dead. C<d2 auth list-sessions> lists the standing sessions
 by username, expiry and the first 8 characters of the session id and no
 more, and a sessions root it cannot open is a loud failure, never a clean
 empty list, and a corrupt record is loud likewise; C<list-users> is the
-same over a corrupt account or a root it cannot open. A discovered layer
-storage cannot judge is loud at discovery, never a shadow a command
-certifies over unseen, an indeterminate nearer session copy is never
-served from the deeper one, an unknown removal and an extra revoke
-argument are errors, and the session recheck resolves its roots
+same over a corrupt account or a root it cannot open. Discovery for the
+account and session roots is strict, and only there: a layer, or the
+C<.git> a project outside the home is found through, that storage cannot
+judge or whose name stands dangling is loud for auth, never a shadow a
+command certifies over unseen, while no unrelated command is bricked at
+startup - C<d2 encode> beside a looped layer answers as it did when
+healthy. A dangling account or session name is not an absent record in
+either store, an indeterminate nearer session copy is never served from
+the deeper one, an unknown removal is an error, and every auth action
+refuses an extra argument loudly before acting, the listings included.
+The session recheck resolves its roots
 read-only, ensuring no directory: a whole session id is the bearer token itself and appears in no auth
 output.
 
@@ -203,9 +211,11 @@ Logging out through the Logout link, C</logout>, deletes only the one
 session presented and keeps the account; the user's other sessions stand
 until expiry or revoke, and a revoked or legacy session can still end its
 own record; a record that stands but cannot be read is deleted by the
-presented id, so it cannot work again once storage recovers. A deletion
-storage refuses is answered with a named failure, never the clean redirect
-beside a live session.
+presented id, so it cannot work again once storage recovers. A session
+deletion unlinks the deepest copy first and stops at the first refusal,
+so an expired nearer copy is never removed ahead of a live deeper one a
+refusal then resurrects; a deletion storage refuses is answered with a
+named failure, never the clean redirect beside a live session.
 
 C<d2 auth list-users> takes no arguments and prints the helper logins as
 JSON, sorted by username, so it is how you see who has a helper login at
