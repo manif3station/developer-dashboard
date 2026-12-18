@@ -809,10 +809,20 @@
 #
 # 67. Hugo L1, the legacy login race: the derivation seam runs
 # the real PBKDF2 whole, spawns the real rotation, removal or
-# revocation command into the window behind it with a bounded
-# wait, and only then answers - so a stale rename reds, a
-# re-read refusal passes, and a per-account lock serialises
-# without deadlocking the pin. The epoch backfill seat too.
+# revocation command into the window behind it, and only then
+# answers - so a stale rename reds, a re-read refusal passes,
+# and a per-account lock serialises without deadlocking the
+# pin. The child carries a progress witness noting entry to
+# the account operation itself: startup is waited out
+# generously, never reached dies inconclusive, and only a
+# child held past thirty seconds FROM that marker reads as
+# locked, so no slow leg passes vacuously. The epoch backfill
+# seat too, raced by a rotation as well as a removal.
+#
+# 68. CodeRabbit: a transient first session read at logout,
+# fallback readable, never clean beside a live session; the
+# readable mismatch guard beside it. Cell 25 likewise: --all
+# beside an unjudgeable layer still cuts reachable accounts.
 #
 # HOW TO USE: prove -b t/1180-issue573-session-revocation.t
 
@@ -838,7 +848,7 @@ use warnings;
 # record stays readable and the session stays live.
 our ( %FAIL_UNLINK_573, %FAIL_RENAME_573, %FAIL_OPEN_573, %SEAM_BIT_573,
     %WITNESS_RENAME_573, %RENAME_OPEN_573, %PLAN_UNLINK_573,
-    %PLAN_RENAME_573, %ATTEMPT_573, %FIRST_ERRNO_573, %REFUSAL_HOOK_573 );
+    %PLAN_RENAME_573, %PLAN_OPEN_573, %ATTEMPT_573, %FIRST_ERRNO_573, %REFUSAL_HOOK_573 );
 
 BEGIN {
     # The hold-retry plans (cell 64): one exact path carries a
@@ -965,6 +975,10 @@ BEGIN {
             return CORE::open($glob) if @_ == 1;
             return CORE::open( $glob, $_[1] ) if @_ == 2;
             return CORE::open( $glob, $_[1], @_[ 2 .. $#_ ] );
+        }
+        if ( @_ >= 3 && defined $_[2] && !ref $_[2] && exists $PLAN_OPEN_573{ $_[2] } ) {
+            my $planned = $planned_573->( $PLAN_OPEN_573{ $_[2] }, $_[2] );
+            if ( defined $planned ) { $SEAM_BIT_573{ $_[2] }++; return $planned }
         }
         if ( @_ >= 3 && defined $_[2] && !ref $_[2] && $FAIL_OPEN_573{ $_[2] } ) {
             $SEAM_BIT_573{ $_[2] }++;
@@ -3336,13 +3350,15 @@ SEAM
     # Fail closed and loud is the contract; an exception out of the
     # login is fail-closed here, as cell 19 already rules.
   SKIP: {
-        skip 'no symlink loop can be staged here, so no cannot-tell path - the undiscovered layer cells', 6
+        skip 'no symlink loop can be staged here, so no cannot-tell path - the undiscovered layer cells', 7
           if !$loops_work;
         my $home = tempdir( CLEANUP => 1 );
         my $rt   = $layer_over->( $home, 'proj573disc' );
         $rt->{auth}->add_user( username => 'disc_user', password => 'disc-proj-pass-12', role => 'helper' );
         my $home_rt = build_runtime($home);
         $home_rt->{auth}->add_user( username => 'disc_user', password => 'disc-home-pass-12', role => 'helper' );
+        $home_rt->{auth}->add_user( username => 'disc_home_only', password => 'disc-only-pass-12', role => 'helper' );
+        my ( undef, $only_cookie ) = login( $home_rt, 'disc_home_only', 'disc-only-pass-12' );
         $rt = $layer_over->( $home, 'proj573disc' );
         my ( $proj_code, $proj_cookie ) = login( $rt, 'disc_user', 'disc-proj-pass-12' );
         my ($home_login) = login( $rt, 'disc_user', 'disc-home-pass-12' );
@@ -3358,6 +3374,7 @@ SEAM
               && -f File::Spec->catfile( $user_roots[0],  'disc_user.json' )
               && -f File::Spec->catfile( $user_roots[-1], 'disc_user.json' )
               && $proj_code == 302 && $proj_route == 200
+              && ordinary( $rt, $only_cookie ) == 200
               && $home_login == 401,
             'premise: the discovered project layer is seen when healthy - its copy governs, the deeper password refused, its session live' )
           or diag( "home $home, cwd " . ( Cwd::getcwd() // 'undef' )
@@ -3396,6 +3413,11 @@ SEAM
         rename_dir_outside( $aside, $layer_dir, File::Spec->catdir( $home, 'proj573disc' ), 'restore the layer' );
         is( ordinary( $rt, $proj_cookie ), 200,
             '(25) guard: the shadow was really at risk - restored, the project session stands, which is why the loudness was owed' );
+        # CodeRabbit: best effort means the reachable home
+        # account was still cut by that loud --all, never
+        # abandoned because discovery threw first.
+        is( ordinary( $rt, $only_cookie ), 401,
+            '(25) --all beside an unjudgeable layer still cuts every reachable account, loud and best effort' );
         chdir_to( $REPO );
     }
 
@@ -6759,12 +6781,23 @@ HOLDER573
 # (the incident command lands after the login and still wins).
 # The seam is the derivation itself, wrapped in process: the
 # real derivation runs whole, then the real d2 command is spawned
-# as a child and given a bounded thirty seconds to land in the
-# window before the derivation answers. A locking fix holds the
-# child at the lock, the bound expires, the login finishes, and
-# the child then lands - so the pin can never deadlock the fix
-# it asks for. Whether the child landed in the window is diagged,
-# never asserted, for exactly that reason.
+# as a child into the window before the derivation answers.
+# SLOW IS NOT LOCKED (Sana, pin attack): a child that merely
+# started slowly on a loaded Windows leg, given thirty seconds
+# in the window and sixty after it, lands after the login and
+# wins anyway - a vacuous pass that never raced anything. So the
+# child carries a progress witness (PERL5OPT, the standing seam
+# shape): entry to the real account operation itself - add_user,
+# remove_user, revoke_sessions - writes a marker, before any
+# lock that operation may take. The window waits generously for
+# that marker (startup, however loaded, is not the pin), and a
+# child that never reaches the operation dies loud as
+# inconclusive, never passes. Once reached, the operation is
+# small (one derivation at most), so thirty seconds from the
+# marker separates landed-in-window from held at the lock: a
+# locking fix holds it there, the login finishes, the child then
+# lands and must still win - the pin can never deadlock the fix
+# it asks for, and no slow start can masquerade as that lock.
 # =====================================================================
 {
     my $home = tempdir( CLEANUP => 1 );
@@ -6774,6 +6807,46 @@ HOLDER573
     # Stage the CLI in this home once, so a child command in the
     # window is the command itself, never first-run staging.
     run_d2_cmd( 'auth', 'list-users' );
+
+    # The child progress witness: loaded into every perl of the
+    # chain through PERL5OPT, it wraps the account operations the
+    # moment Auth is required and notes entry to one, in the
+    # marker file the parent names. Entry is before any lock the
+    # operation itself may take, which is exactly the line
+    # between a slow start and a held child.
+    my $wit_dir = tempdir( CLEANUP => 1 );
+    wfile( File::Spec->catfile( $wit_dir, 'RaceWitness573.pm' ), <<'WITNESS' );
+package RaceWitness573;
+use strict;
+use warnings;
+sub _note {
+    my ($what) = @_;
+    my $marker = $ENV{DD573_RACE_MARKER} or return;
+    if ( open my $fh, '>>', $marker ) { print {$fh} "$what\n"; close $fh }
+    return;
+}
+my $wrapped = 0;
+sub _wrap {
+    return if $wrapped++;
+    my $pkg = 'Developer::Dashboard::Auth';
+    for my $method (qw(add_user remove_user revoke_sessions revoke_all_sessions)) {
+        my $real = $pkg->can($method) or next;
+        no strict 'refs';
+        no warnings 'redefine';
+        *{"${pkg}::$method"} = sub { _note("reached $method"); return $real->(@_) };
+    }
+    return;
+}
+BEGIN {
+    *CORE::GLOBAL::require = sub (_) {
+        my ($what) = @_;
+        my $answer = CORE::require($what);
+        _wrap() if defined $what && $what =~ m{Developer/Dashboard/Auth\.pm$};
+        return $answer;
+    };
+}
+1;
+WITNESS
 
     my $legacy = sub {
         my ( $name, $pass, %extra ) = @_;
@@ -6793,8 +6866,12 @@ HOLDER573
     # Spawn one real d2 command without waiting: file stdin and
     # capture, no pipes, the standing runner shape.
     my $spawn_d2 = sub {
-        my (@args) = @_;
+        my ( $marker, @args ) = @_;
         require IPC::Open3;
+        local $ENV{PERL5LIB} = join( $Config::Config{path_sep}, $wit_dir, $ENV{PERL5LIB} );
+        local $ENV{PERL5OPT} = join( ' ',
+            grep { defined $_ && $_ ne '' } ( $ENV{PERL5OPT}, '-MRaceWitness573' ) );
+        local $ENV{DD573_RACE_MARKER} = $marker;
         my ( $cfh, $capture ) = tempfile( 'd2-573-race-XXXXXX', TMPDIR => 1, UNLINK => 0 );
         my ( $ifh, $in_path ) = tempfile( 'd2-573-race-in-XXXXXX', TMPDIR => 1, UNLINK => 0 );
         close $ifh;
@@ -6806,28 +6883,49 @@ HOLDER573
         return { pid => $pid, capture => $capture, cfh => $cfh,
             in_read => $in_read, in_path => $in_path, args => \@args };
     };
+    my $poll_child = sub {
+        my ($child) = @_;
+        return @{ $child->{answer} } if $child->{answer};
+        my $done = waitpid( $child->{pid}, POSIX::WNOHANG() );
+        return if $done != $child->{pid};
+        my $status = $?;
+        close $child->{cfh};
+        close $child->{in_read};
+        CORE::unlink( $child->{in_path} );
+        my $out = '';
+        if ( open my $fh, '<:raw', $child->{capture} ) {
+            $out = do { local $/; scalar <$fh> } // '';
+            close $fh;
+        }
+        CORE::unlink( $child->{capture} );
+        $child->{answer} = [ $out, ( $status & 127 ) ? 128 + ( $status & 127 ) : $status >> 8 ];
+        return @{ $child->{answer} };
+    };
     my $wait_child = sub {
         my ( $child, $bound ) = @_;
         my $until = Time::HiRes::time() + $bound;
         while (1) {
-            my $done = waitpid( $child->{pid}, POSIX::WNOHANG() );
-            if ( $done == $child->{pid} ) {
-                my $status = $?;
-                close $child->{cfh};
-                close $child->{in_read};
-                CORE::unlink( $child->{in_path} );
-                my $out = '';
-                if ( open my $fh, '<:raw', $child->{capture} ) {
-                    $out = do { local $/; scalar <$fh> } // '';
-                    close $fh;
-                }
-                CORE::unlink( $child->{capture} );
-                return ( $out, ( $status & 127 ) ? 128 + ( $status & 127 ) : $status >> 8 );
-            }
+            my @answer = $poll_child->($child);
+            return @answer if @answer;
             return if Time::HiRes::time() >= $until;
             Time::HiRes::sleep(0.05);
         }
     };
+
+    # The witness proved before any race leans on it: one real
+    # command, the marker must name the operation it reached. A
+    # chain that drops PERL5OPT fails here by name, never as a
+    # race that looked locked.
+    {
+        my $marker = File::Spec->catfile( $wit_dir, 'premise.marker' );
+        my $child  = $spawn_d2->( $marker, 'auth', 'add-user', 'race_wit', 'race-wit-pass-123' );
+        my @answer = $wait_child->( $child, 120 );
+        my $noted  = '';
+        if ( open my $fh, '<', $marker ) { $noted = do { local $/; scalar <$fh> } // ''; close $fh }
+        ok( @answer && $answer[1] == 0 && $noted =~ /^reached add_user$/m,
+            'premise: the progress witness really notes the account operation a real child reaches' )
+          or diag( "answer @answer, marker: $noted" );
+    }
 
     # One raced login: the first derivation of the login runs
     # whole, the incident command is spawned into the window
@@ -6843,7 +6941,31 @@ HOLDER573
             local *Developer::Dashboard::Auth::_pbkdf2_hmac_sha256_hex = sub {
                 my $derived = $real->(@_);
                 if ( !$fired++ ) {
-                    $child = $spawn_d2->(@command);
+                    my $marker = File::Spec->catfile( $wit_dir, "race-$name.marker" );
+                    $child = $spawn_d2->( $marker, @command );
+
+                    # Startup first, generously: however loaded
+                    # the leg, the child must REACH the operation
+                    # before the window can judge anything. Never
+                    # reached is inconclusive and dies loud - the
+                    # slow child Sana named cannot pass as a lock.
+                    my $until = Time::HiRes::time() + 120;
+                    while ( !-e $marker ) {
+                        @child_answer = $poll_child->($child);
+                        die "the raced command (@command) finished without reaching the account "
+                          . "operation, so nothing was raced: @child_answer"
+                          if @child_answer;
+                        die "the raced command (@command) never reached the account operation "
+                          . "in 120 seconds - a slow child, inconclusive, never a lock"
+                          if Time::HiRes::time() >= $until;
+                        Time::HiRes::sleep(0.05);
+                    }
+
+                    # Reached. The operation is small - one
+                    # derivation at most - so thirty seconds from
+                    # the marker is the honest line: out inside it
+                    # landed in the window, still in past it is
+                    # held, at the lock the fix may take.
                     @child_answer = $wait_child->( $child, 30 );
                     $in_window = @child_answer ? 1 : 0;
                 }
@@ -6940,6 +7062,30 @@ HOLDER573
       or diag( "child exit $bf_exit in-window $bf_window, raced login $bf_code, record standing "
           . ( lstat $bf_file ? 1 : 0 ) . ", login again $bf_again, child output: $bf_out" );
 
+    # The backfill seat raced by a rotation, not only a removal
+    # (Sana, pin attack): removal proves never-recreate, but a
+    # backfill that re-reads only for absence still overwrites a
+    # rotation whole with the stale record and its old password.
+    $rt->{auth}->add_user( username => 'race_bfr', password => 'race-bfr-old-1234', role => 'helper' );
+    my $bfr_file = File::Spec->catfile( $rt->{paths}->users_root, 'race_bfr.json' );
+    {
+        open my $fh, '<:raw', $bfr_file or die "Unable to read $bfr_file: $!";
+        my $record = $JSON->decode( do { local $/; scalar <$fh> } );
+        close $fh;
+        delete $record->{session_epoch};
+        wfile( $bfr_file, $JSON->encode($record) );
+    }
+    my ( $bfr_code, $bfr_cookie, undef, $bfr_out, $bfr_exit, $bfr_window ) = $raced_login->(
+        'race_bfr', 'race-bfr-old-1234', 'auth', 'add-user', 'race_bfr', 'race-bfr-new-5678' );
+    my ( $bfr_new_code, $bfr_new_cookie ) = login( $rt, 'race_bfr', 'race-bfr-new-5678' );
+    my ($bfr_old_code) = login( $rt, 'race_bfr', 'race-bfr-old-1234' );
+    ok( $bfr_exit == 0 && $bfr_new_code == 302 && ordinary( $rt, $bfr_new_cookie ) == 200
+          && $bfr_old_code == 401 && ordinary( $rt, $bfr_cookie ) == 401
+          && ordinary( $rt, $stand_cookie ) == 200,
+        '(67) the epoch backfill likewise - a rotation during the verify derivation is never overwritten, the new password stands and the raced login holds nothing' )
+      or diag( "child exit $bfr_exit in-window $bfr_window, raced login $bfr_code, new $bfr_new_code, "
+          . "old $bfr_old_code, raced cookie " . ordinary( $rt, $bfr_cookie ) . ", child output: $bfr_out" );
+
     # Guard: an unraced legacy login still upgrades and lives.
     $legacy->( 'race_calm', 'race-calm-pass-12' );
     my ( $calm_code, $calm_cookie ) = login( $rt, 'race_calm', 'race-calm-pass-12' );
@@ -6947,6 +7093,62 @@ HOLDER573
           && ordinary( $rt, $stand_cookie ) == 200,
         '(67) guard: an unraced legacy login still works whole, the stander standing' )
       or diag("calm login $calm_code");
+    chdir_to( $REPO );
+}
+
+# =====================================================================
+# (68) CodeRabbit: logout clean beside a live session when the
+# first read fails and the fallback succeeds. A transient hold
+# makes from_cookie answer no session; delete_unreadable_presented
+# re-reads, finds the live record, deletes nothing and answers
+# nought, which the caller discards - clean 302, token standing.
+# CONTRACT as cell 10: dead or loud, never clean beside live.
+# The readable mismatch guard stands beside it: another address
+# must not end a live session, so delete-always reds.
+# =====================================================================
+{
+    my $home = tempdir( CLEANUP => 1 );
+    my $rt   = build_runtime($home);
+    $rt->{auth}->add_user( username => 'lo_victim', password => 'lo-victim-pass-12', role => 'helper' );
+    $rt->{auth}->add_user( username => 'lo_stand',  password => 'lo-stand-pass-123', role => 'helper' );
+    my ( undef, $cookie, $id ) = login( $rt, 'lo_victim', 'lo-victim-pass-12' );
+    my ( undef, $stand_cookie ) = login( $rt, 'lo_stand', 'lo-stand-pass-123' );
+    my $file = File::Spec->catfile( $rt->{paths}->sessions_root, "$id.json" );
+
+    # The plan shape proved on a probe: first open refused,
+    # second real.
+    my $probe = File::Spec->catfile( $home, 'probe573.txt' );
+    wfile( $probe, "probe\n" );
+    $PLAN_OPEN_573{$probe} = [13];
+    my $first  = open my $pfh, '<', $probe;
+    my $second = open my $pfh2, '<', $probe;
+    close $pfh2 if $second;
+    delete $PLAN_OPEN_573{$probe};
+    ok( !$first && $second && ordinary( $rt, $cookie ) == 200 && -f $file,
+        'premise: one refused open then the real one, and the logout session live' );
+
+    $PLAN_OPEN_573{$file} = [13];
+    my $bit_before = $SEAM_BIT_573{$file} || 0;
+    my ( $lo_code, $lo_body ) = ( 0, '' );
+    my $lo_ok = eval {
+        ( $lo_code, $lo_body ) = request( $rt, path => '/logout', cookie => $cookie );
+        1;
+    };
+    my $lo_crash = $@ || '';
+    delete $PLAN_OPEN_573{$file};
+    my $after = ordinary( $rt, $cookie );
+    my $loud  = !$lo_ok || $lo_code >= 500
+      || ( $lo_code != 302 && $lo_body =~ /fail|unable|error|could not/i );
+    ok( ( $SEAM_BIT_573{$file} || 0 ) > $bit_before && ( $after == 401 || $loud )
+          && ordinary( $rt, $stand_cookie ) == 200,
+        '(68) a transient first read never logs out clean beside a live session - dead or loud' )
+      or diag("seam bit " . ( $SEAM_BIT_573{$file} || 0 ) . ", logout $lo_code [$lo_body] crash [$lo_crash], after $after");
+
+    # Guard: readable, another address - the session stands.
+    my ( undef, $guard_cookie ) = login( $rt, 'lo_victim', 'lo-victim-pass-12' );
+    request( $rt, path => '/logout', cookie => $guard_cookie, remote_addr => '198.51.100.9' );
+    ok( ordinary( $rt, $guard_cookie ) == 200,
+        '(68) guard: another address cannot end a readable live session' );
     chdir_to( $REPO );
 }
 
