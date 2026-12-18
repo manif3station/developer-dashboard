@@ -643,6 +643,72 @@ async function rcFollowUp(lib, identity, waitMs, wantTerminal) {
   return { firstStart, sawTerminal, frameCount: frames.length };
 }
 
+// Premise wait for the abandoned-run cells (proof 1261, Windows
+// cells 15/18): a fixed 8.5 second sleep assumed the abandoned
+// run had ended, but the identity frees only at connect + spawn
+// + the sleeper's 6 seconds + the server's 2 second
+// exit-confirm window, so over half a second of staging (routine
+// on Windows) made the follow subscription join the dying run,
+// which replays no start line and delivers only its closing
+// frame. Observe the identity from outside itself instead: the
+// built-in status stream, subscribed BEFORE the cell's library
+// loads (loadLibrary swaps the global transport, and the cell's
+// own reconnect must keep its instrumented client; CookieWS also
+// never takes currentSocket from the socket-close cell). A
+// snapshot counts only whole - the summary, then exactly the
+// live_subscriptions rows it names - so a row absent from a
+// torn snapshot is never read as gone. Seen first, or absence
+// is vacuous; then a later whole snapshot without the row.
+function rcStatusWatcher(identity) {
+  const frames = [];
+  const lib = loadLibrary(CookieWS, HTTP_PAGE);
+  lib.connect({ url });
+  lib.subscribe('ws:cmd@d2.ws.status', recorder(frames));
+  const snapshots = () => {
+    const whole = [];
+    let want = null;
+    let rows = [];
+    for (const f of frames) {
+      const j = f.json;
+      if (!j) continue;
+      if (typeof j.server_uptime_seconds === 'number') {
+        want = j.live_subscriptions;
+        rows = [];
+        if (want === 0) { whole.push(rows); want = null; }
+      } else if (want !== null && typeof j.identity === 'string') {
+        rows.push(j.identity);
+        if (rows.length === want) { whole.push(rows); want = null; rows = []; }
+      }
+    }
+    return whole;
+  };
+  return {
+    async gone(boundMs) {
+      const t0 = Date.now();
+      let seen = false;
+      let gone = false;
+      let count = 0;
+      await waitFor(() => {
+        const whole = snapshots();
+        count = whole.length;
+        // Fresh in snapshot order every poll: a latched seen
+        // re-judged against the snapshots before the producer
+        // stood reads their absence as gone.
+        seen = false;
+        gone = false;
+        for (const rows of whole) {
+          if (rows.indexOf(identity) >= 0) seen = true;
+          else if (seen) gone = true;
+        }
+        return gone;
+      }, boundMs);
+      lib.close();
+      const rec = { seen, gone, snapshots: count, waitedMs: Date.now() - t0, rows: snapshots() };
+      return rec;
+    },
+  };
+}
+
 async function runcmdMain() {
   const surfaceLib = loadLibrary(CountingWS, HTTP_PAGE);
   const surface = {
@@ -858,16 +924,16 @@ async function runcmdMain() {
   // fresh start epoch a later ordinary subscription observes
   // once the abandoned run has ended.
   {
-    const lib = freshLib();
     const built = 'ws:cmd:timeout1:runfix.sleeper6';
+    const status = rcStatusWatcher(built);
+    const lib = freshLib();
     const t0 = Date.now();
     const { rec, done } = rcSettle(
       lib.runCommand('runfix.sleeper6', { identity: 'timeout1', timeoutMs: 1500 })
     );
     const settled = await rcAwait(rec, done, 6000);
     const rejectedMs = Date.now() - t0;
-    const remaining = 8500 - (Date.now() - t0);
-    if (remaining > 0) await sleep(remaining);
+    const premise = await status.gone(30000);
     const follow = await rcFollowUp(lib, built, 8000);
     obs({
       check: 'runcmd_timeout',
@@ -878,6 +944,7 @@ async function runcmdMain() {
       windowStartEpoch: Math.floor(t0 / 1000),
       followEpoch: follow.firstStart,
       followSawTerminal: follow.sawTerminal,
+      statusPremise: premise,
     });
     lib.close();
   }
@@ -885,8 +952,9 @@ async function runcmdMain() {
   // Cancellation: aborting the signal mid-run rejects as
   // cancelled and cleans up the same way.
   {
-    const lib = freshLib();
     const built = 'ws:cmd:cancel1:runfix.sleeper7';
+    const status = rcStatusWatcher(built);
+    const lib = freshLib();
     const t0 = Date.now();
     const controller = new AbortController();
     const { rec, done } = rcSettle(
@@ -895,8 +963,7 @@ async function runcmdMain() {
     await sleep(600);
     controller.abort();
     const settled = await rcAwait(rec, done, 6000);
-    const remaining = 8500 - (Date.now() - t0);
-    if (remaining > 0) await sleep(remaining);
+    const premise = await status.gone(30000);
     const follow = await rcFollowUp(lib, built, 8000);
     obs({
       check: 'runcmd_cancel',
@@ -906,6 +973,7 @@ async function runcmdMain() {
       windowStartEpoch: Math.floor(t0 / 1000),
       followEpoch: follow.firstStart,
       followSawTerminal: follow.sawTerminal,
+      statusPremise: premise,
     });
     lib.close();
   }
@@ -968,8 +1036,9 @@ async function runcmdMain() {
   // subscription observes, as the other rejection cells judge
   // it. The socket kill is the driver's own phase 1 pattern.
   {
-    const lib = freshLib();
     const built = 'ws:cmd:close1:runfix.sleeper9';
+    const status = rcStatusWatcher(built);
+    const lib = freshLib();
     const t0 = Date.now();
     const { rec, done } = rcSettle(
       lib.runCommand('runfix.sleeper9', { identity: 'close1' })
@@ -977,8 +1046,7 @@ async function runcmdMain() {
     await sleep(1000);
     if (currentSocket) currentSocket.close();
     const settled = await rcAwait(rec, done, 8000);
-    const remaining = 8500 - (Date.now() - t0);
-    if (remaining > 0) await sleep(remaining);
+    const premise = await status.gone(30000);
     const follow = await rcFollowUp(lib, built, 8000);
     obs({
       check: 'runcmd_socket_close',
@@ -988,6 +1056,7 @@ async function runcmdMain() {
       windowStartEpoch: Math.floor(t0 / 1000),
       followEpoch: follow.firstStart,
       followSawTerminal: follow.sawTerminal,
+      statusPremise: premise,
     });
     lib.close();
   }

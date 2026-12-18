@@ -572,6 +572,9 @@ SKIP: {
         my $out = _out_segments( ( $cell->{rejected} || {} )->{output} );
         ok( $out && @$out >= 1 && $out->[0] =~ /^start \d+$/,
             'the rejection carries the output collected before the timeout' );
+        ok( ( $cell->{statusPremise} || {} )->{seen}
+              && ( $cell->{statusPremise} || {} )->{gone},
+            'premise: status saw the abandoned identity standing, then a whole snapshot without it' );
         ok( defined $cell->{followEpoch} && defined $cell->{windowStartEpoch}
               && $cell->{followEpoch} > $cell->{windowStartEpoch} + 4,
             'an ordinary subscription afterwards starts a fresh run, not the abandoned one' );
@@ -586,6 +589,9 @@ SKIP: {
         my $out = _out_segments( ( $cell->{rejected} || {} )->{output} );
         ok( $out && @$out <= 1 && ( !@$out || $out->[0] =~ /^start \d+$/ ),
             'the rejection carries the output collected before the abort' );
+        ok( ( $cell->{statusPremise} || {} )->{seen}
+              && ( $cell->{statusPremise} || {} )->{gone},
+            'premise: status saw the abandoned identity standing, then a whole snapshot without it' );
         ok( defined $cell->{followEpoch} && defined $cell->{windowStartEpoch}
               && $cell->{followEpoch} > $cell->{windowStartEpoch} + 4,
             'an ordinary subscription afterwards starts a fresh run, not the abandoned one' );
@@ -614,12 +620,16 @@ SKIP: {
 
     subtest 'connection: the socket closing mid-call rejects as connection and cleans up' => sub {
         my $cell = $obs->{runcmd_socket_close} || {};
+        diag explain $cell;   # epochs: proof 1261 fresh-run red
         ok( $cell->{settled}, 'the promise settles' );
         is( $cell->{settles}, 1, 'it settles exactly once' );
         is( ( $cell->{rejected} || {} )->{kind}, 'connection', 'the rejection kind is connection' );
         my $out = _out_segments( ( $cell->{rejected} || {} )->{output} );
         ok( $out && @$out >= 1 && $out->[0] =~ /^start \d+$/,
             'the rejection carries the output collected before the close' );
+        ok( ( $cell->{statusPremise} || {} )->{seen}
+              && ( $cell->{statusPremise} || {} )->{gone},
+            'premise: status saw the abandoned identity standing, then a whole snapshot without it' );
         ok( defined $cell->{followEpoch} && defined $cell->{windowStartEpoch}
               && $cell->{followEpoch} > $cell->{windowStartEpoch} + 4,
             'an ordinary subscription afterwards starts a fresh run, not the abandoned one' );
