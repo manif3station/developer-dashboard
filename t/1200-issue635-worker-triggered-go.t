@@ -695,8 +695,10 @@ for my $mode (qw(kill timeout)) {
     like( $log, qr/^ran enddrain$/m, 'premise: the worker ran' );
     my ( $before, $after ) =
       $log =~ /ENDDRAIN before=(\d+) after=(\d+) status=pending/;
-    ok( defined $after && $after >= $before + 3,
-        'main repeating service keeps firing after worker teardown, judged from its baseline' );
+    my ($enddrain) = $log =~ /^(ENDDRAIN .*)$/m;
+    ok( defined $before && defined $after && $after >= $before + 3,
+        'main repeating service keeps firing after worker teardown, judged from its baseline' )
+      or diag( 'ENDDRAIN line: ' . ( $enddrain // '(not found)' ) );
 }
 
 {
