@@ -860,6 +860,10 @@
 #    mutate an account outside the healthy chain - loud, the
 #    outer record byte for byte, its session live after.
 #
+# 75. No home auth directory at all and none can be made
+#    (Ryan, 18 Dec 2026): project-only rotation and removal
+#    degrade loudly named, never die in the ensure.
+#
 # HOW TO USE: prove -b t/1180-issue573-session-revocation.t
 
 use strict;
@@ -882,7 +886,7 @@ use warnings;
 # gone and the cell would prove nothing. The override makes
 # the one syscall the product depends on refuse, while the
 # record stays readable and the session stays live.
-our ( %FAIL_UNLINK_573, %FAIL_RENAME_573, %FAIL_OPEN_573, %SEAM_BIT_573,
+our ( %FAIL_UNLINK_573, %FAIL_RENAME_573, %FAIL_OPEN_573, %FAIL_MKDIR_573, %SEAM_BIT_573,
     %WITNESS_RENAME_573, %RENAME_OPEN_573, %PLAN_UNLINK_573,
     %PLAN_RENAME_573, %PLAN_OPEN_573, %ATTEMPT_573, %FIRST_ERRNO_573, %REFUSAL_HOOK_573 );
 
@@ -1024,6 +1028,17 @@ BEGIN {
         return CORE::open( $_[0] ) if @_ == 1;
         return CORE::open( $_[0], $_[1] ) if @_ == 2;
         return CORE::open( $_[0], $_[1], @_[ 2 .. $#_ ] );
+    };
+    # The uncreatable-directory seam (cell 75): one exact path
+    # refuses mkdir with EACCES, the read-only home whose auth
+    # directory never stood. Permission bits refuse no root leg.
+    *CORE::GLOBAL::mkdir = sub (_;$) {
+        if ( defined $_[0] && $FAIL_MKDIR_573{ $_[0] } ) {
+            $SEAM_BIT_573{ $_[0] }++;
+            $! = 13;
+            return 0;
+        }
+        return @_ > 1 ? CORE::mkdir( $_[0], $_[1] ) : CORE::mkdir( $_[0] );
     };
 }
 
@@ -7155,6 +7170,10 @@ WITNESS
           . ordinary( $rt, $rev_cookie ) . ", raced cookie " . ordinary( $rt, $raced_cookie )
           . ", fresh $fresh_code, child output: $rev_out" );
 
+    ok( !$rev_window || $rev_code != 302,
+        '(76) CodeRabbit minor: a legacy login whose upgrade was refused stale in the window is never a 302 with a born-dead cookie - refused or serialised, never false success' )
+      or diag("in-window $rev_window, raced login $rev_code, cookie [$raced_cookie]");
+
     # The epoch backfill seat: a stretched epoch-less record,
     # the derivation is the verify itself.
     $rt->{auth}->add_user( username => 'race_bf', password => 'race-bf-pass-1234', role => 'helper' );
@@ -8662,6 +8681,157 @@ SEAM
             '(74) guard: restored, the outer session is live in its own project - the account really stood at risk and was not cut' );
         chdir_to($REPO);
     }
+
+    # --- (75) No home auth directory at all, and none can be made -
+    # (Ryan, 18 Dec 2026, on the residual Stefan named at
+    # 20ab64a9.) Cell 72 degraded where the home auth directory
+    # stood and only its lock open refused. Where the directory
+    # itself never stood and a read-only home will not create
+    # it, the ensure before the open dies, so a project-only
+    # compromised password is bricked by a layer it does not
+    # stand in all over again. Ruled: degrade, loudly named,
+    # never die in the ensure. Pinned as outcome: rotation and
+    # removal succeed under a warning naming the home auth
+    # seat that could not be made, the old session cut, no home
+    # directory or shadow conjured; an unknown removal is loud
+    # unknown, never the ensure death. The mkdir seam refuses
+    # that one exact path EACCES and is proven refusing first.
+    {
+        my $home = tempdir( CLEANUP => 1 );
+        my $rt   = $lock_layer_over->( $home, 'proj573noauth' );
+        $rt->{auth}->add_user( username => 'na_rot', password => 'na-rot-old-12345', role => 'helper' );
+        $rt->{auth}->add_user( username => 'na_rm',  password => 'na-rm-pass-12345', role => 'helper' );
+        my ( undef, $rot_cookie ) = login( $rt, 'na_rot', 'na-rot-old-12345' );
+        my ( undef, $rm_cookie )  = login( $rt, 'na_rm',  'na-rm-pass-12345' );
+        my @user_roots = $rt->{paths}->users_roots;
+        my $home_auth  = dirname( $user_roots[-1] );
+        my $aside      = $home_auth . '-573-aside';
+        rename_dir_outside( $home_auth, $aside, File::Spec->catdir( $home, 'proj573noauth' ), 'set the home auth aside' );
+        my $record = sub { File::Spec->catfile( $user_roots[ $_[0] ], "$_[1].json" ) };
+        ok( @user_roots == 2 && !-e $home_auth
+              && -f $record->( 0, 'na_rot' ) && -f $record->( 0, 'na_rm' )
+              && ordinary( $rt, $rot_cookie ) == 200
+              && ordinary( $rt, $rm_cookie ) == 200,
+            'premise: two project-only accounts live, and the home auth directory does not stand at all' )
+          or diag("users: @user_roots, home auth $home_auth");
+        my $seam_before = $SEAM_BIT_573{$home_auth} || 0;
+        my $probe = do { local $FAIL_MKDIR_573{$home_auth} = 1; mkdir $home_auth };
+        ok( !$probe && ( $SEAM_BIT_573{$home_auth} || 0 ) > $seam_before && !-e $home_auth,
+            'premise: the seam really refuses creating that one exact home auth directory' );
+        my $attempt = sub {
+            my ($code) = @_;
+            my @warnings;
+            local $FAIL_MKDIR_573{$home_auth} = 1;
+            local $SIG{__WARN__} = sub { push @warnings, @_ };
+            my $done = eval { $code->(); 1 };
+            return ( $done ? 1 : 0, $@ || '', join( '', @warnings ) );
+        };
+        my ( $rot_done, $rot_error, $rot_warn ) = $attempt->( sub {
+            $rt->{auth}->add_user( username => 'na_rot', password => 'na-rot-new-45678', role => 'helper' );
+        } );
+        ok( $rot_done && !-e $home_auth,
+            '(75) rotating a project-only account degrades and succeeds where no home auth directory stands or can be made - never dead in the ensure' )
+          or diag("rotation error: $rot_error, warnings: $rot_warn");
+        ok( $rot_warn =~ /\Q$home_auth\E/ || $rot_warn =~ /\.accounts\.lock/,
+            '(75) the degrade is loud and named - a warning naming the home auth seat that could not be made, never a silent fallback' )
+          or diag("done $rot_done, error: $rot_error, warnings: $rot_warn");
+        my ( $new_code, $new_cookie ) = login( $rt, 'na_rot', 'na-rot-new-45678' );
+        my ($old_code) = login( $rt, 'na_rot', 'na-rot-old-12345' );
+        ok( $new_code == 302 && ordinary( $rt, $new_cookie ) == 200
+              && $old_code == 401 && ordinary( $rt, $rot_cookie ) == 401
+              && !-e $record->( -1, 'na_rot' ),
+            '(75) the new password stands, the old password and session are cut, and no home shadow was created' )
+          or diag("new login $new_code, old login $old_code, error: $rot_error");
+
+        # Login may have ensured the directory back; set it aside
+        # again so removal judges the same absent seat.
+        if ( -e $home_auth ) {
+            my $again = $home_auth . '-573-again';
+            rename_dir_outside( $home_auth, $again, File::Spec->catdir( $home, 'proj573noauth' ), 'set the remade home auth aside' );
+        }
+        my ( $rm_done, $rm_error, $rm_warn ) = $attempt->( sub { $rt->{auth}->remove_user('na_rm') } );
+        ok( $rm_done && ( $rm_warn =~ /\Q$home_auth\E/ || $rm_warn =~ /\.accounts\.lock/ ),
+            '(75) removing a project-only account degrades the same way, loud and named' )
+          or diag("removal error: $rm_error, warnings: $rm_warn");
+        my ($gone_code) = login( $rt, 'na_rm', 'na-rm-pass-12345' );
+        ok( !-e $record->( 0, 'na_rm' ) && ordinary( $rt, $rm_cookie ) == 401 && $gone_code == 401,
+            '(75) the project copy is really gone, its session cut and its password refused' )
+          or diag("removed login $gone_code, error: $rm_error");
+
+        if ( -e $home_auth ) {
+            my $third = $home_auth . '-573-third';
+            rename_dir_outside( $home_auth, $third, File::Spec->catdir( $home, 'proj573noauth' ), 'set the home auth aside again' );
+        }
+        my ( $un_done, $un_error, $un_warn ) = $attempt->( sub { $rt->{auth}->remove_user('na_nobody_573') } );
+        ok( !$un_done && $un_error =~ /na_nobody_573|unknown|no such|not found/i
+              && $un_error !~ /mkdir/i,
+            '(75) guard: an unknown removal beside the uncreatable home auth is loud unknown - never the ensure death, never certified removed' )
+          or diag("done $un_done, error: $un_error, warnings: $un_warn");
+        chdir_to($REPO);
+    }
+}
+
+# (77) CodeRabbit minors, PR 581: the logout fallback guard.
+# A readable record bound elsewhere is preserved without
+# looking at expiry, so a refused deletion of an EXPIRED
+# other-address record is swallowed into a clean 302; and
+# with no address presented at all, the published
+# delete_unreadable_presented contract deletes a live bound
+# record. One correct guard: readable, live, bound, and the
+# presented address is not the bound one, undef included.
+{
+    my $home = tempdir( CLEANUP => 1 );
+    my $rt   = build_runtime($home);
+    $rt->{auth}->add_user( username => 'fb_user', password => 'fb-user-pass-1234', role => 'helper' );
+    $rt->{auth}->add_user( username => 'fb_stand', password => 'fb-stand-pass-123', role => 'helper' );
+    my ( undef, $stand_cookie ) = login( $rt, 'fb_stand', 'fb-stand-pass-123' );
+    my $expire = sub {
+        my ($file) = @_;
+        open my $fh, '<:raw', $file or die "read $file: $!";
+        my $r = $JSON->decode( do { local $/; scalar <$fh> } ); close $fh;
+        $r->{expires_at} = strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime( time() - 3600 ) );
+        wfile( $file, $JSON->encode($r) ); return $r;
+    };
+    my ( undef, $cookie, $id ) = login( $rt, 'fb_user', 'fb-user-pass-1234' );
+    my $file = File::Spec->catfile( $rt->{paths}->sessions_root, "$id.json" );
+    my $live = ordinary( $rt, $cookie );
+    my $rec = $expire->($file);
+    ok( $live == 200 && -f $file && $rec->{remote_addr} eq $REMOTE,
+        'premise: a session live at its own address, then expired in place, still bound there' );
+    my ( $code, $body, $okrun );
+    {
+        local $FAIL_UNLINK_573{$file} = 1;
+        $okrun = eval { ( $code, $body ) = request( $rt, path => '/logout', cookie => $cookie, remote_addr => '198.51.100.9' ); 1 };
+    }
+    my $crash = $@ || '';
+    ok( ( !$okrun || $code >= 500 || ( $code != 302 && $body =~ /fail|unable|error|could not/i ) )
+          && -f $file && ordinary( $rt, $stand_cookie ) == 200,
+        '(77) a refused deletion of an expired other-address record is loud by name - never a clean 302 swallowing the error' )
+      or diag("logout $code [$body] crash [$crash]");
+    my ( $clean_code ) = request( $rt, path => '/logout', cookie => $cookie, remote_addr => '198.51.100.9' );
+    ok( $clean_code == 302 && !-e $file,
+        '(77) guard: the same expired record with storage healthy logs out clean and is gone - normal expiry never 500s' )
+      or diag("clean logout $clean_code");
+
+    my ( undef, $c2, $id2 ) = login( $rt, 'fb_user', 'fb-user-pass-1234' );
+    my $f2 = File::Spec->catfile( $rt->{paths}->sessions_root, "$id2.json" );
+    my $gone = $rt->{sessions}->delete_unreadable_presented($c2);
+    ok( !$gone && -f $f2 && ordinary( $rt, $c2 ) == 200,
+        '(77) delete_unreadable_presented with no address preserves a readable live bound session - undef is not the bound address' )
+      or diag("returned $gone, file " . ( -f $f2 ? 1 : 0 ));
+    my ( undef, $c2b, $id2b ) = login( $rt, 'fb_user', 'fb-user-pass-1234' );
+    my $f2b = File::Spec->catfile( $rt->{paths}->sessions_root, "$id2b.json" );
+    $expire->($f2b);
+    ok( $rt->{sessions}->delete_unreadable_presented($c2b) && !-e $f2b,
+        '(77) guard: an expired bound record with no address is still ended - the expiry exception stands' );
+
+    my ( undef, $c3, $id3 ) = login( $rt, 'fb_user', 'fb-user-pass-1234' );
+    my $f3 = File::Spec->catfile( $rt->{paths}->sessions_root, "$id3.json" );
+    wfile( $f3, "not json\n" );
+    ok( $rt->{sessions}->delete_unreadable_presented($c3) && !-e $f3
+          && ordinary( $rt, $stand_cookie ) == 200,
+        '(77) guard: a corrupt record with no address is still deleted, the original purpose, stander standing' );
+    chdir_to($REPO);
 }
 
 done_testing();
