@@ -2907,6 +2907,10 @@ let ddActionIntent = false;
 let ddAutosaveDeferred = false;
 let ddReleaseTimer = null;
 let ddAutosaveTimer = null;
+let ddAutosavePromise = null;
+let ddSavedInstruction = null;
+let ddAutosavePlayUrl = null;
+let ddDirtyEdit = false;
 function ddCancelAutosaveTimer() {
   if (ddAutosaveTimer !== null) {
     window.clearTimeout(ddAutosaveTimer);
@@ -2921,10 +2925,84 @@ function ddCancelReleaseTimer() {
     ddReleaseTimer = null;
   }
 }
+function ddEncodedForm() {
+  // Urlencoded, the spelling the server parses: FormData itself
+  // leaves a browser as multipart, which nothing here reads, so
+  // a beacon or fetch carrying it would lose the edit silently.
+  const data = new URLSearchParams();
+  new FormData(ddForm).forEach(function(value, key) { data.append(key, value); });
+  return data;
+}
+function ddFetchAutosave() {
+  if (ddActionSubmitStarted) return null;
+  if (ddAutosavePromise) return ddAutosavePromise;
+  ddCancelAutosaveTimer();
+  ddMode.value = 'edit';
+  const instruction = ddComposeInstruction();
+  if (instruction === ddSavedInstruction) return null;
+  ddDirtyEdit = false;
+  ddAutosaveDeferred = false;
+  ddSubmitStarted = true;
+  // Fetch, never a form submit: a submit already navigating to
+  // the editor cannot be turned into the render when Play lands
+  // while the save stands unanswered, and posting Play anyway
+  // would save the same edit twice. Keepalive lets the save
+  // finish even if the page closes over it.
+  ddAutosavePromise = fetch(ddForm.action, {
+    method: 'POST', body: ddEncodedForm(), keepalive: true
+  }).then(function(response) {
+    return response.text().then(function(text) {
+      if (!response.ok) throw new Error('autosave ' + response.status);
+      ddSavedInstruction = instruction;
+      // The answer is the editor for the page as saved, so a
+      // renamed bookmark names its own render here, never the
+      // destination the old name carried.
+      const play = text.match(/<button[^>]*data-play-url="([^"]*)"[^>]*>Play<\/button>/);
+      if (play) ddAutosavePlayUrl = play[1].replace(/&amp;/g, '&');
+      return true;
+    });
+  }).catch(function() {
+    ddDirtyEdit = true;
+    window.alert('Save failed: the edit could not be saved.');
+    return false;
+  }).then(function(saved) {
+    ddAutosavePromise = null;
+    return saved;
+  });
+  return ddAutosavePromise;
+}
 function ddSubmitEditor(mode, action, explicit) {
-  if (explicit ? ddActionSubmitStarted : ddSubmitStarted) return;
+  if (explicit ? ddActionSubmitStarted : ddSubmitStarted && !ddAutosavePromise) return;
+  if (explicit && (ddAutosavePromise
+      || (ddSavedInstruction !== null && ddComposeInstruction() === ddSavedInstruction))) {
+    // The edit stands posted, or saved, already: this action
+    // posts no second save. It waits for the server, then opens
+    // the render itself, so Play in the in-flight window is
+    // neither duplicated nor dropped. An edit typed since the
+    // autosave snapshot is a new edit and submits whole.
+    ddActionSubmitStarted = true;
+    const finish = function(saved) {
+      if (!saved) { ddActionSubmitStarted = false; return; }
+      if (ddComposeInstruction() !== ddSavedInstruction) {
+        ddActionSubmitStarted = false;
+        ddSavedInstruction = null;
+        ddSubmitEditor(mode, action, true);
+        return;
+      }
+      if (mode !== 'render') return;
+      let destination = ddAutosavePlayUrl
+        || (action ? action.replace(/([?&])dd_play=1&?/, '$1').replace(/[?&]$/, '') : null)
+        || (ddPlayButton && ddPlayButton.getAttribute('data-play-url'))
+        || ddForm.action;
+      window.location.href = destination;
+    };
+    if (ddAutosavePromise) { ddAutosavePromise.then(finish); }
+    else { finish(true); }
+    return;
+  }
   ddCancelAutosaveTimer();
   ddSubmitStarted = true;
+  ddDirtyEdit = false;
   if (explicit) ddActionSubmitStarted = true;
   if (action) ddForm.action = action;
   ddMode.value = mode;
@@ -2939,8 +3017,10 @@ function ddAutosaveEditor(released) {
   // otherwise: that abandoned press saves even with Play
   // focused, or the edit would sit unsaved for good.
   if (!released && ddEditorActions.indexOf(document.activeElement) >= 0) return;
-  ddSubmitEditor('edit');
+  ddFetchAutosave();
 }
+ddForm.addEventListener('input', function() { ddDirtyEdit = true; });
+ddForm.addEventListener('change', function() { ddDirtyEdit = true; });
 ddForm.addEventListener('focusout', function(event) {
   if (ddActionIntent || ddEditorActions.indexOf(event.relatedTarget) >= 0) {
     ddAutosaveDeferred = true;
@@ -2963,14 +3043,23 @@ ddForm.addEventListener('focusin', function() {
   ddCancelAutosaveTimer();
 });
 window.addEventListener('pagehide', function() {
-  // The deferred window must never swallow an edit on the way
-  // out: a pending autosave leaves as a beacon, the one post a
-  // closing page can still make.
-  if (!ddCancelAutosaveTimer() || ddSubmitStarted) return;
-  if (typeof navigator === 'undefined' || !navigator.sendBeacon) return;
+  // A dirty edit is answered for on the way out, whatever timer
+  // or flag it stood on: inside the blur deferral window, over
+  // an abandoned press, or focused again after the focusin
+  // cancelled the one timer. The beacon is urlencoded, the one
+  // spelling the server parses, and an edit already saved or
+  // submitted sends nothing.
+  if (ddActionSubmitStarted) return;
+  if (!ddDirtyEdit && !ddAutosaveDeferred && ddAutosaveTimer === null) return;
+  ddCancelAutosaveTimer();
+  ddCancelReleaseTimer();
   ddMode.value = 'edit';
-  ddComposeInstruction();
-  navigator.sendBeacon(ddForm.action, new FormData(ddForm));
+  if (ddComposeInstruction() === ddSavedInstruction) return;
+  ddDirtyEdit = false;
+  ddAutosaveDeferred = false;
+  if (typeof navigator !== 'undefined' && navigator.sendBeacon) {
+    navigator.sendBeacon(ddForm.action, ddEncodedForm());
+  }
 });
 window.addEventListener('pageshow', function(event) {
   // Only a back-forward cache restore revives a page whose
@@ -2981,6 +3070,10 @@ window.addEventListener('pageshow', function(event) {
   ddActionSubmitStarted = false;
   ddActionIntent = false;
   ddAutosaveDeferred = false;
+  ddAutosavePromise = null;
+  ddSavedInstruction = null;
+  ddAutosavePlayUrl = null;
+  ddDirtyEdit = false;
   ddCancelReleaseTimer();
   ddCancelAutosaveTimer();
 });

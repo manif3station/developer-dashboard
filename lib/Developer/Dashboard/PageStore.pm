@@ -87,13 +87,13 @@ sub save_page {
 # outright, as the no-follow open refused it before. The staging
 # basename is short and carries none of the bookmark id, so a
 # valid long id that saved directly still saves under a component
-# length limit. It stands in a reserved staging directory no
-# valid page id may carry as a component, and discovery prunes
-# that directory: a staging file, whole beside its target at the
-# rename moment or left by a terminated writer, never surfaces
-# as a saved page, and no real bookmark is hidden either, because
-# the reserved name is a directory component, never a spelling a
-# saved page can take.
+# length limit. It stands in a staging directory beside the
+# dashboards root, outside every scanned tree: a staging file,
+# whole at the rename moment or left by a terminated writer,
+# never surfaces as a saved page, and no id master accepted is
+# invalidated or hidden either, because the staging home is not
+# a spelling inside the tree at all. Beside the root keeps the
+# rename on the one filesystem in any ordinary layout.
 # Input: dashboards root, validated relative page id, content string.
 # Output: written page file path.
 my $_saved_page_staging_seq = 0;
@@ -104,15 +104,18 @@ sub _write_saved_page {
     $self->_assert_page_path_contained( $file, root => $root, for_write => 1 );
     die 'Invalid page path' if -l $file;
 
-    my ($directory) = $id =~ m{\A(.*)/[^/]+\z};
+    $self->{paths}->ensure_dir( dirname($file) );
+    my $staging_root = File::Spec->catdir( dirname($root), '.dd-page-staging-' . basename($root) );
+    die 'Invalid page path' if -l $staging_root;
+    $self->{paths}->ensure_dir($staging_root);
+    die 'Invalid page path' if -l $staging_root || !-d $staging_root;
     my ( $staging_id, $staging );
     do {
-        my $basename = sprintf '.dd-pending-%s-%s-%s', $$, time, ++$_saved_page_staging_seq;
-        $staging_id = ( defined $directory ? "$directory/" : '' ) . ".dd-page-staging/$basename";
-        $staging    = File::Spec->catfile( $root, $staging_id );
+        $staging_id = sprintf '.dd-pending-%s-%s-%s', $$, time, ++$_saved_page_staging_seq;
+        $staging    = File::Spec->catfile( $staging_root, $staging_id );
     } while ( -e $staging || -l $staging );
     my $fh         = $self->_open_saved_page_at(
-        root        => $root,
+        root        => $staging_root,
         id          => $staging_id,
         flags       => O_WRONLY | O_CREAT | O_EXCL,
         mode        => 0600,
@@ -521,7 +524,7 @@ sub _validated_page_id {
     my $normalized = $self->_normalized_page_id($id);
     die 'Invalid page id' if $normalized eq '';
     die 'Invalid page id' if $normalized =~ /\A[A-Za-z]:/;
-    die 'Invalid page id' if grep { $_ eq '' || $_ eq '.' || $_ eq '..' || $_ eq '.dd-page-staging' } split m{[\\/]}, $normalized, -1;
+    die 'Invalid page id' if grep { $_ eq '' || $_ eq '.' || $_ eq '..' } split m{[\\/]}, $normalized, -1;
     return $normalized;
 }
 
@@ -625,10 +628,9 @@ sub _open_saved_page_for_write {
 sub _open_saved_page_at {
     my ( $self, %args ) = @_;
     my $root = $args{root} || die 'Invalid page path';
-    # A staging id is built here, never handed in: the validated
-    # target directory, the reserved staging component no page id
-    # may carry, and a generated basename. Containment below
-    # still judges it whole.
+    # A staging id is built here, never handed in: a generated
+    # basename in the staging directory beside the root.
+    # Containment below still judges it whole.
     my $id = $args{staging} ? $args{id} : $self->_validated_page_id( $args{id} );
 
     my $file = File::Spec->catfile( $root, $id );
@@ -794,16 +796,6 @@ sub _saved_page_entries_for_root {
         {
             no_chdir => 1,
             wanted   => sub {
-                # Issue 612: the reserved staging directory is
-                # never walked, so a staging file is never a saved
-                # page, neither whole beside its target at the
-                # rename moment nor left by a terminated writer.
-                # No valid id carries that component, so no real
-                # bookmark hides with it.
-                if ( -d $_ && basename($_) eq '.dd-page-staging' ) {
-                    $File::Find::prune = 1;
-                    return;
-                }
                 return if !-f $_;
                 return if -l $File::Find::name;
                 return if !eval { $self->_assert_page_path_contained( $File::Find::name, root => $root ); 1 };
