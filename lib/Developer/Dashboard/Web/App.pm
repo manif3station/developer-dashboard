@@ -3027,6 +3027,27 @@ let ddClosingCarrier = false;
 let ddClosingInstruction = null;
 let ddAutosaveSeq = 0;
 let ddPendingRender = null;
+function ddLockEditor(locked) {
+  // A navigation standing is the page leaving: what is typed
+  // into it races a carrier nobody can order - the slow submit
+  // may land before or after any ack over it, and no client
+  // state can tell which, so the same observable close would
+  // owe a re-carry in one world and silence in the other. The
+  // editor stands read-only from the moment the page navigates
+  // until a cache restore revives it; read-only, never disabled,
+  // so the form still carries its fields whole.
+  ddSource.readOnly = locked;
+  Array.prototype.slice.call(
+    ddBlocks.querySelectorAll('.instruction-block-editor')
+  ).forEach(function(area) { area.readOnly = locked; });
+  Array.prototype.slice.call(
+    ddBlocks.querySelectorAll('.editor-block')
+  ).forEach(function(block) {
+    const area = block.querySelector
+      ? block.querySelector('.instruction-block-editor') : null;
+    if (area) area.readOnly = locked;
+  });
+}
 function ddExpectedBookmark(instruction) {
   // The page this instruction asks to save, last BOOKMARK
   // winning as the server parses it, or null where it names
@@ -3065,6 +3086,8 @@ function ddForgetServerState() {
   // answered, so the submit alone no longer names the disk -
   // standing, it judged a revert to itself unsaved nowhere and
   // the disk stood at the lost text for good.
+  if (ddSubmittedInstruction !== null)
+    ddDoubtedInstruction = ddSubmittedInstruction;
   ddSubmittedInstruction = null;
 }
 function ddCancelAutosaveTimer() {
@@ -3125,8 +3148,8 @@ function ddFetchAutosave(force) {
   // saves here while the page stands, because no closing carrier
   // can take a large one at all. The submitted text itself is
   // never posted again.
-  const instruction = ddUnsavedInstruction()
-    || (force ? ddComposeInstruction() : null);
+  let instruction = ddUnsavedInstruction();
+  if (instruction === null && force) instruction = ddComposeInstruction();
   if (instruction === null) return null;
   ddAutosaveDeferred = false;
   ddPostedInstruction = instruction;
@@ -3224,6 +3247,10 @@ function ddFetchAutosave(force) {
     ddPostedBytes = 0;
     const queued = ddAutosaveQueued;
     ddAutosaveQueued = false;
+    // A failure renders nothing and strands no intent, judged
+    // before the queued drain: the drain's own ack must never
+    // navigate after the alert.
+    if (!saved) ddPendingRender = null;
     // A queued edit was never the one that failed: if what
     // stands differs from the flight, it saves now either way.
     if (queued && ddUnsavedInstruction() !== null
@@ -3242,7 +3269,7 @@ function ddFetchAutosave(force) {
           || (action ? action.replace(/([?&])dd_play=1&?/, '$1').replace(/[?&]$/, '') : null)
           || (ddPlayButton && ddPlayButton.getAttribute('data-play-url'))
           || ddEditorFormAction;
-        ddNavigating = true;
+        ddNavigating = true; ddLockEditor(true);
         window.location.href = destination
           + (destination.indexOf('?') >= 0 ? '&' : '?') + 'dd_render=1';
       }
@@ -3293,22 +3320,34 @@ function ddSubmitEditor(mode, action, explicit) {
             + ddEncodedForm().toString().length > 65536) {
           ddPendingRender = action || '';
           ddFetchAutosave();
-        } else ddAutosaveDeferred = true;
+        } else { ddAutosaveDeferred = true; ddPendingRender = action || ''; }
       }
     } else if (ddUnsavedInstruction() !== null) {
       if (mode === 'render') ddPendingRender = action || '';
       ddFetchAutosave();
-    } else if (mode === 'render' && ddDoubtedInstruction !== null
+    } else if (ddDoubtedInstruction !== null
         && ddDoubtedInstruction !== ddComposeInstruction()) {
       // The doubt outside the cache: an ack outranked a submit
       // nobody answered, and that submit may have landed after
-      // it with the page still standing. A passive blur or close
-      // believes the ack, but Play asks for the render of this
-      // text, so it re-carries the text whole and renders over
-      // its fresh ack, never a bare navigation over the late
-      // submit or silence under an ack the disk may not honour.
-      ddPendingRender = action || '';
+      // it with the page still standing. The editor is locked
+      // over that navigation, but an explicit Play or Save still
+      // asks the page to stand by this text, so it re-carries the
+      // text whole, rendering only for Play, never a bare
+      // navigation over the late submit or silence under an ack
+      // the disk may not honour.
+      if (mode === 'render') ddPendingRender = action || '';
       ddFetchAutosave(true);
+    } else if (mode === 'render' && ddSubmittedInstruction === null) {
+      // Acked text, no carrier standing and no doubt naming
+      // another text: Play opens the render, never silence
+      // because a slow bare GET is already headed there - the
+      // press asks for the render of the text standing now.
+      let destination = ddAutosavePlayUrl
+        || (action ? action.replace(/([?&])dd_play=1&?/, '$1').replace(/[?&]$/, '') : null)
+        || (ddPlayButton && ddPlayButton.getAttribute('data-play-url'))
+        || ddEditorFormAction;
+      window.location.href = destination
+        + (destination.indexOf('?') >= 0 ? '&' : '?') + 'dd_render=1';
     }
     return;
   }
@@ -3358,7 +3397,7 @@ function ddSubmitEditor(mode, action, explicit) {
         || (action ? action.replace(/([?&])dd_play=1&?/, '$1').replace(/[?&]$/, '') : null)
         || (ddPlayButton && ddPlayButton.getAttribute('data-play-url'))
         || ddForm.action;
-      ddNavigating = true;
+      ddNavigating = true; ddLockEditor(true);
       // A bare GET is no carrier: what it renders stands acked
       // already, and recording the text as submitted made it
       // pending for good - a newer edit acked over the slow
@@ -3375,7 +3414,7 @@ function ddSubmitEditor(mode, action, explicit) {
   }
   ddCancelAutosaveTimer();
   ddCancelReleaseTimer();
-  ddNavigating = true;
+  ddNavigating = true; ddLockEditor(true);
   ddSubmittedInstruction = instruction;
   if (action) ddForm.action = action;
   ddMode.value = mode;
@@ -3523,8 +3562,10 @@ window.addEventListener('pageshow', function(event) {
   // implicit Enter would submit that render again.
   ddMode.value = 'edit';
   ddForm.action = ddEditorFormAction;
+  ddDoubtedInstruction = null;
   ddGeneration++;
   ddNavigating = false;
+  ddLockEditor(false);
   ddSubmittedInstruction = null;
   ddWaitingAction = null;
   ddActionWaiting = false;
@@ -3541,6 +3582,9 @@ ddForm.addEventListener('submit', function(event) {
   // never submitted again, and a waiting Play keeps the one
   // navigation.
   const instruction = ddComposeInstruction();
+  // Enter is the latest edit intent, exactly as Save is: a
+  // pending render standing behind a flight is superseded.
+  ddPendingRender = null;
   if (ddNavigating) {
     // Enter is not a second Play: no submit stands beside the
     // navigation in any mode, and a newer edit over it saves by
@@ -3558,7 +3602,7 @@ ddForm.addEventListener('submit', function(event) {
   // posts no form at all, exactly as blur and close post nothing.
   if (ddUnsavedInstruction() === null) { event.preventDefault(); return; }
   ddSubmittedInstruction = instruction;
-  ddNavigating = true;
+  ddNavigating = true; ddLockEditor(true);
   ddCancelAutosaveTimer();
   ddCancelReleaseTimer();
 });

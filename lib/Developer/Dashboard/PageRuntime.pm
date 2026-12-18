@@ -59,21 +59,21 @@ sub _with_flag_aware_handles {
     open my $real_err, '>&', \*STDERR or return $code->();
     binmode $real_out, ':raw';
     binmode $real_err, ':raw';
-    my $writer = sub {
-        my ($fh) = @_;
-        return sub { syswrite( $fh, $_[0] ) if defined $_[0] && length $_[0]; return 1 };
-    };
+    # fileno names the standard descriptor itself, never the
+    # close-on-exec dup: a subprocess inherits 1 and 2 as it
+    # always did, and a redirection or a close through the tie
+    # acts on the descriptor the rest of the process sees.
     tie *STDOUT, 'Developer::Dashboard::PageRuntime::StreamHandle',
-      writer => $writer->($real_out), fileno => fileno($real_out);
+      fh => $real_out, fileno => 1;
     tie *STDERR, 'Developer::Dashboard::PageRuntime::StreamHandle',
-      writer => $writer->($real_err), fileno => fileno($real_err);
+      fh => $real_err, fileno => 2;
     my @result;
     my $ok = eval { @result = $code->(); 1 };
     my $error = $@;
     untie *STDOUT;
     untie *STDERR;
-    close $real_out;
-    close $real_err;
+    close $real_out if defined fileno($real_out);
+    close $real_err if defined fileno($real_err);
     die $error if !$ok;
     return @result;
 }
