@@ -579,7 +579,7 @@ sub _command_candidate_ok {
     # linux simulation -x is extension-based and would lose the
     # extensionless and .ps1 candidates the list deliberately offers.
     return 1 if is_windows() || is_real_windows();
-    return -x $candidate ? 1 : 0;
+    return -x _ ? 1 : 0;
 }
 
 # command_in_path($name)
@@ -641,14 +641,14 @@ sub command_in_path_direct {
     my ($name) = @_;
     return if !defined $name || $name eq '';
     return if $name =~ m{[\\/]};
-    return command_in_path($name) if !is_windows();
+    return command_in_path($name) if !is_windows() && !is_real_windows();
 
     for my $dir ( File::Spec->path ) {
         next if !defined $dir || $dir eq '';
         next if $dir eq '.' || File::Spec->canonpath($dir) eq '.';
         for my $candidate ( _path_candidates( File::Spec->catfile( $dir, $name ) ) ) {
             next if $candidate !~ /\.(?:com|exe|bat|cmd)\z/i;
-            return $candidate if -f $candidate;
+            return $candidate if _command_candidate_ok($candidate);
         }
     }
 
