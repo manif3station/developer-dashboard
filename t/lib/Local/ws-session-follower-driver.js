@@ -324,26 +324,46 @@ async function main() {
   // PR 558 trivial: the invalid-session send branch must
   // address the held identity whole, spaces included, as
   // the normal held-send resolver does - not its first token.
+  // Held is the claim, so the send refusal must land before
+  // the revocation sweep detaches the subscription: after the
+  // sweep the call is already settled by the terminal refusal
+  // and a send denial is ignored by design. Attempts repeat
+  // only where the sweep wins, judged from the wire order
+  // (build 1108: Windows sweep won, first token; 1095 passed).
   {
-    const sc = cfg.scenarios.spaced;
-    const frames = [];
-    const lib = freshLib(sc, frames);
-    const full = 'ws:cmd:spaced1:wsfixture.hold?spacestag extra words';
-    settle(lib.runCommand('wsfixture.hold spacestag extra words', { identity: 'spaced1' }));
-    const stood = await waitFor(() => fs.existsSync(marker('started-spacestag')), 10000);
-    await sleep(300);
-    const ended = endSession(sc);
-    const sent = lib.send(full, 'hello');
-    await sleep(1500);
-    const envelopes = frames.map((f) => {
-      try { return JSON.parse(f); } catch (err) { return null; }
-    }).filter(Boolean);
-    const refusal = envelopes.find(
-      (e) => e.kind === 'refusal' && e.refusal_kind === 'send');
-    obs({ check: 'spaced_identity', stood, ended, sent, full,
-      refusalIdentity: refusal ? refusal.identity : null,
-      refusalPayload: refusal ? refusal.payload : null });
-    lib.close();
+    let record = null;
+    for (let attempt = 1; attempt <= 5 && !record; attempt++) {
+      const sc = cfg.scenarios['spaced' + attempt];
+      const frames = [];
+      const lib = freshLib(sc, frames);
+      const tag = 'spacestag' + attempt;
+      const full = 'ws:cmd:spaced' + attempt
+        + ':wsfixture.hold?' + tag + ' extra words';
+      settle(lib.runCommand('wsfixture.hold ' + tag + ' extra words',
+        { identity: 'spaced' + attempt }));
+      const stood = await waitFor(() => fs.existsSync(marker('started-' + tag)), 10000);
+      await sleep(300);
+      const ended = endSession(sc);
+      const sent = lib.send(full, 'hello');
+      await sleep(1500);
+      const envelopes = frames.map((f) => {
+        try { return JSON.parse(f); } catch (err) { return null; }
+      }).filter(Boolean);
+      const sendAt = envelopes.findIndex(
+        (e) => e.kind === 'refusal' && e.refusal_kind === 'send');
+      const sweepAt = envelopes.findIndex((e) => e.session_ended);
+      const sendBeforeSweep = sent && sendAt >= 0
+        && (sweepAt < 0 || sendAt < sweepAt);
+      if (sendBeforeSweep || attempt === 5) {
+        const refusal = sendAt >= 0 ? envelopes[sendAt] : null;
+        record = { check: 'spaced_identity', attempt, stood, ended, sent,
+          full, sendAt, sweepAt, sendBeforeSweep,
+          refusalIdentity: refusal ? refusal.identity : null,
+          refusalPayload: refusal ? refusal.payload : null };
+      }
+      lib.close();
+    }
+    obs(record);
   }
 
   obs({ check: 'done' });

@@ -543,7 +543,8 @@ sub judge_stream_revocation {
           if !$node;
         my %scenarios;
         for my $name (qw(silent promoted declaration timeout
-                         rollback1 rollback2 rollback3 rollback4 rollback5 spaced)) {
+                         rollback1 rollback2 rollback3 rollback4 rollback5
+                         spaced1 spaced2 spaced3 spaced4 spaced5)) {
             my $session = $sessions->create(
                 username => 'ws-helper', remote_addr => '127.0.0.1' );
             $scenarios{$name} = {
@@ -622,8 +623,9 @@ sub judge_stream_revocation {
           or diag explain $rollback;
         my $spaced = $obs{spaced_identity} || {};
         ok( $spaced->{stood} && $spaced->{ended} && $spaced->{sent}
+              && $spaced->{sendBeforeSweep}
               && defined $spaced->{refusalIdentity},
-            'premise: a held command whose identity carries spaces drew an invalid-session send refusal' )
+            'premise: a held command whose identity carries spaces drew an invalid-session send refusal before the sweep' )
           or diag explain $spaced;
         is( $spaced->{refusalIdentity}, $spaced->{full},
             'issue 545: the invalid-session send refusal is addressed to the held identity whole, spaces included, never its first token' );
