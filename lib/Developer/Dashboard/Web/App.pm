@@ -931,7 +931,21 @@ sub dispatch_request {
         return $self->page_action_response( id => $1, action_id => $2, %args );
     }
     if ( $path =~ m{^/app/(.+)$} ) {
-        return $self->legacy_app_response( id => $1, %args );
+        my $app_id = $1;
+
+        # Issue 612: Play posts the typed instruction to the
+        # button's data-play-url, which for a saved page is this
+        # render route. An instruction in the body is that save,
+        # so it takes the editor POST path whole - stored first,
+        # then answered in the mode the form carries - never a
+        # render of what stood saved before the typing. A POST
+        # without an instruction keeps the render route as before.
+        if ( $method eq 'POST' ) {
+            my ( undef, $body_params ) = $self->_request_params(%args);
+            return $self->page_edit_post_response( id => $app_id, %args )
+              if exists $body_params->{instruction};
+        }
+        return $self->legacy_app_response( id => $app_id, %args );
     }
     if ( $path =~ m{^/skill/([^/]+)/(.+)$} ) {
         return $self->skill_route_response( skill_name => $1, route => $2, %args );
@@ -2864,38 +2878,99 @@ function ddLoadBlocks(text) {
   ddRefreshBlockLabels();
   ddComposeInstruction();
 }
-ddForm.addEventListener('focusout', function() {
+// Issue 612: the focusout autosave must never beat an editor
+// action. Pointerdown on Play moves focus out of the form before
+// the click arrives (and tabbing to Play does the same before
+// Enter or Space), so a bare zero-millisecond autosave submitted
+// in edit mode first and Play after typing only saved. Focus or
+// pointer intent headed for an action button defers the autosave;
+// the action's click is then the one submit, in its own mode.
+// Leaving an action without activating it, or releasing a pointer
+// that never clicked, runs the deferred autosave, so no edit is
+// dropped either. One submit stands per page, so a double Play
+// cannot save twice.
+const ddPreviewButton = document.getElementById('editor-preview-button');
+const ddSaveButton = document.getElementById('editor-save-button');
+const ddEditorActions = [ddPlayButton, ddPreviewButton, ddSaveButton].filter(function(button) { return button; });
+let ddSubmitStarted = false;
+let ddActionIntent = false;
+let ddAutosaveDeferred = false;
+function ddSubmitEditor(mode, action) {
+  if (ddSubmitStarted) return;
+  ddSubmitStarted = true;
+  if (action) ddForm.action = action;
+  ddMode.value = mode;
+  ddComposeInstruction();
+  ddForm.submit();
+}
+function ddAutosaveEditor() {
+  if (ddForm.contains(document.activeElement)) return;
+  if (ddEditorActions.indexOf(document.activeElement) >= 0) return;
+  ddSubmitEditor('edit');
+}
+ddForm.addEventListener('focusout', function(event) {
+  if (ddActionIntent || ddEditorActions.indexOf(event.relatedTarget) >= 0) {
+    ddAutosaveDeferred = true;
+    return;
+  }
   window.setTimeout(function() {
-    if (ddForm.contains(document.activeElement)) return;
-    ddMode.value = 'edit';
-    ddComposeInstruction();
-    ddForm.submit();
+    if (ddActionIntent) { ddAutosaveDeferred = true; return; }
+    ddAutosaveEditor();
   }, 0);
 });
 ddForm.addEventListener('submit', function() {
   ddComposeInstruction();
 });
+ddEditorActions.forEach(function(button) {
+  // Intent before focus moves: some browsers never focus a button
+  // on click, so relatedTarget alone cannot name where focus went.
+  button.addEventListener('pointerdown', function() { ddActionIntent = true; });
+  button.addEventListener('mousedown', function() { ddActionIntent = true; });
+  button.addEventListener('focusout', function(event) {
+    if (ddForm.contains(event.relatedTarget)) {
+      ddActionIntent = false;
+      ddAutosaveDeferred = false;
+      return;
+    }
+    if (ddEditorActions.indexOf(event.relatedTarget) >= 0) return;
+    ddActionIntent = false;
+    if (!ddAutosaveDeferred) return;
+    window.setTimeout(ddAutosaveEditor, 0);
+  });
+});
+window.addEventListener('pointerup', function() {
+  if (!ddActionIntent) return;
+  // The click that follows a real activation submits at once; a
+  // pointer released off the button never clicks, so the deferred
+  // autosave stands instead of the edit sitting unsaved.
+  window.setTimeout(function() {
+    ddActionIntent = false;
+    if (ddAutosaveDeferred) ddAutosaveEditor();
+  }, 500);
+});
+window.addEventListener('pointercancel', function() {
+  ddActionIntent = false;
+  if (ddAutosaveDeferred) window.setTimeout(ddAutosaveEditor, 0);
+});
 if (ddPlayButton) {
   ddPlayButton.addEventListener('click', function() {
-    ddMode.value = 'render';
-    ddComposeInstruction();
-    ddForm.submit();
+    // data-play-url is the destination Play uses: the typed
+    // instruction is posted there in render mode, so the server
+    // saves it and answers the rendered page, never a render of
+    // whatever stood saved before the typing.
+    const playUrl = (ddPlayButton.dataset && ddPlayButton.dataset.playUrl)
+      || ddPlayButton.getAttribute('data-play-url');
+    ddSubmitEditor('render', playUrl);
   });
 }
-const ddPreviewButton = document.getElementById('editor-preview-button');
-const ddSaveButton = document.getElementById('editor-save-button');
 if (ddPreviewButton) {
   ddPreviewButton.addEventListener('click', function() {
-    ddMode.value = 'render';
-    ddComposeInstruction();
-    ddForm.submit();
+    ddSubmitEditor('render');
   });
 }
 if (ddSaveButton) {
   ddSaveButton.addEventListener('click', function() {
-    ddMode.value = 'edit';
-    ddComposeInstruction();
-    ddForm.submit();
+    ddSubmitEditor('edit');
   });
 }
 window.addEventListener('resize', function() {
@@ -3162,7 +3237,7 @@ sub _editor_topbar_html {
     if ( defined $play_url && $play_url ne '' ) {
         $play =
             '<button type="button" class="chrome-button" id="play-button" data-play-url="'
-          . _escape_html_attr($play_url) . '">Play</button>';
+          . _escape_html_attr($play_url) . '" title="Open the rendered page" aria-label="Open the rendered page">Play</button>';
     }
     my $logout = $show_logout ? '<a href="/logout" id="logout-url" class="editor-topbar-logout">Logout</a>' : '';
     return
@@ -4747,7 +4822,7 @@ sub _top_chrome_html {
     my $mode  = $page->mode || 'edit';
     my $ctx   = $page->{meta}{request_context} || {};
     my @links;
-    push @links, qq{<button type="button" class="chrome-button" id="play-button" data-play-url="} . _escape_html_attr($play) . qq{">Play</button>} if $mode ne 'render' && $play ne '';
+    push @links, qq{<button type="button" class="chrome-button" id="play-button" data-play-url="} . _escape_html_attr($play) . qq{" title="Open the rendered page" aria-label="Open the rendered page">Play</button>} if $mode ne 'render' && $play ne '';
     push @links, qq{<a href="} . _escape_html_attr($src) . qq{" id="view-source-url">View Source</a>} if $mode ne 'edit' && $src ne '';
     push @links, q{<a href="/logout" id="logout-url">Logout</a>}
       if ( $ctx->{tier} || '' ) eq 'helper';
