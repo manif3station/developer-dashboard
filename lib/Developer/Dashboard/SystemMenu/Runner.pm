@@ -393,7 +393,7 @@ sub _complete_instance_record {
         return ( 'error', 'the worker start token could not be read' ) if !defined $token;
     }
     else {
-        return ('dead') if !process_running($pid);
+        return ('dead') if !process_running($pid) || $self->_spawned_child_exited($pid);
     }
     # The completion writes only over this start's own claim:
     # where a successor's claim replaced the marker during
@@ -653,7 +653,7 @@ sub _standing_instance_alive {
     my ( $self, $pid, $token ) = @_;
     return 0 if !$pid;
     my $mode = $self->_token_mode;
-    return process_running($pid) ? 1 : 0 if $mode eq 'none';
+    return ( process_running($pid) && !$self->_spawned_child_exited($pid) ) ? 1 : 0 if $mode eq 'none';
     return 0 if !defined $token || $token eq '';
     if ( $mode eq 'source' ) {
         return 0 if $self->_start_state($pid) eq 'Z';
