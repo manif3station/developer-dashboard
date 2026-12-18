@@ -1453,7 +1453,7 @@ sub _load_skill_page {
     {
         $self->_cache_literal_skill_nav_page(
             $cache_key,
-            $cache_fingerprint,
+            $self->_skill_nav_fingerprint_as_read( $file, $cache_fingerprint, $instruction ),
             $page,
             bytes::length($instruction),
         );
@@ -1486,6 +1486,33 @@ sub _skill_nav_fingerprint {
     my ($stat) = @_;
     return if ref($stat) ne 'ARRAY' || @{$stat} < 11;
     return join "\0", @{$stat}[ 0, 1, 2, 7, 9, 10 ];
+}
+
+# _skill_nav_fingerprint_as_read($file, $fingerprint, $instruction)
+# Returns the fingerprint a just-read literal nav page may be cached
+# under. The priming read itself can move the stat it was resolved
+# under: on a relatime filesystem reading a just-written file updates
+# atime, and that moves ctime, so an entry cached under the pre-read
+# fingerprint misses on the very next load. The file is therefore
+# re-statted after the read. A moved fingerprint is never taken on
+# trust, because the file may have changed in the same window and
+# the page would then stand stale under the new identity: the bytes
+# on disk must first prove themselves the bytes the page was built
+# from, and the fingerprint kept is the one taken before that
+# confirming read, so a change after it still misses next load.
+# Input: resolved file path, pre-read fingerprint, instruction text.
+# Output: fingerprint describing the file as read, or undef when the
+# file cannot be statted or no longer holds the instruction, which
+# the cache store already refuses.
+sub _skill_nav_fingerprint_as_read {
+    my ( $self, $file, $fingerprint, $instruction ) = @_;
+    return if !defined $fingerprint;
+    my @stat = Time::HiRes::stat($file);
+    my $as_read = @stat ? _skill_nav_fingerprint( \@stat ) : undef;
+    return if !defined $as_read;
+    return $as_read if $as_read eq $fingerprint;
+    my $disk = eval { $self->_read_skill_page_instruction($file) };
+    return defined $disk && $disk eq $instruction ? $as_read : undef;
 }
 
 # _skill_nav_stat_is_unsettled($stat)
