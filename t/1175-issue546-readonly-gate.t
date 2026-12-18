@@ -2568,6 +2568,7 @@ put '/issue546-skill-route' => $run;
 del '/issue546-skill-route' => $run;
 patch '/issue546-skill-route' => $run;
 get '/issue546-skill-get-only' => $run;
+get qr{.*} => $run;
 1;
 SKILL
     $config->save_global_web_settings( no_editor => 0 );
@@ -2616,7 +2617,15 @@ SKILL
     my $status = Local::PSGITest::request( $psgi,
         HTTP::Request::Common::GET('http://127.0.0.1/system/status') );
     is( $status->code, 200,
-        'guard: refusing skill routes leaves the core status read standing' );
+        'skill catch-all: a built-in route Dancer selected is never refused as a skill route' );
+    {
+        my $before = _count('skill-route.runs');
+        my ( $code, $body ) = $ask->( 'GET', '/issue546-no-builtin-here' );
+        ok( $code == 403 && $body =~ /read-only no-editor/i
+              && _count('skill-route.runs') == $before,
+            'skill catch-all: a path only the skill claims is still refused, nothing executes' )
+          or diag "code=$code body=$body";
+    }
 }
 
 
@@ -3115,6 +3124,61 @@ CHILD
     }
 }
 
+
+# CodeRabbit 08:24. A plain home web.no_editor the
+# operator configured independently is a default for
+# projects with no choice of their own, not part of any
+# scoped choice: saving --editor for A must not delete
+# it and silently make silent B editable. And an overlay
+# named 0 is a real directory to PathRegistry (nonempty,
+# not truthy), so provenance must stand in that overlay,
+# never leak into home where an unset overlay reads it.
+{
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    my $fresh = tempdir( CLEANUP => 1 );
+    local $ENV{HOME} = $fresh;
+    my $fpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+    my $ffiles = Developer::Dashboard::FileRegistry->new( paths => $fpaths );
+    my ( $a, $b ) = map { File::Spec->catdir( $fresh, $_ ) } qw(proj-a proj-b);
+    make_path( File::Spec->catdir( $a, '.git' ), File::Spec->catdir( $b, '.git' ) );
+    my $cfg = sub { Developer::Dashboard::Config->new(
+        files => $ffiles, paths => $fpaths, repo_root => $_[0] ) };
+    chdir $fresh or die "chdir $fresh: $!";
+    _wfile( File::Spec->catfile( $fpaths->home_runtime_path, 'config', 'config.json' ),
+        qq|{"web":{"no_editor":true}}\n|, 0644 );
+    ok( $cfg->($a)->web_settings->{no_editor} == 1
+          && $cfg->($b)->web_settings->{no_editor} == 1,
+        'plain default premise: both silent projects read the home read-only default' );
+    $cfg->($a)->save_global_web_settings( no_editor => 0 );
+    is( $cfg->($a)->web_settings->{no_editor}, 0,
+        'guard: the scoped --editor still wins in its own project' );
+    is( $cfg->($b)->web_settings->{no_editor}, 1,
+        'a scoped choice never deletes the independent plain home default' );
+
+    my $fresh2 = tempdir( CLEANUP => 1 );
+    local $ENV{HOME} = $fresh2;
+    my $paths2 = Developer::Dashboard::PathRegistry->new( home => $fresh2 );
+    my $files2 = Developer::Dashboard::FileRegistry->new( paths => $paths2 );
+    my $proj = File::Spec->catdir( $fresh2, 'proj' );
+    make_path( File::Spec->catdir( $proj, '.git' ) );
+    chdir $proj or die "chdir $proj: $!";
+    my $cfg2 = sub { Developer::Dashboard::Config->new(
+        files => $files2, paths => $paths2, repo_root => $proj ) };
+    my ( $root, $with );
+    {
+        local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} = '0';
+        $root = $paths2->config_root;
+        $cfg2->()->save_global_web_settings( no_editor => 1 );
+        $with = $cfg2->()->web_settings->{no_editor};
+    }
+    ok( $root eq File::Spec->catdir( $proj, '0' ) && $with == 1,
+        'overlay 0 premise: the registry selects it and the choice reads back under it' )
+      or diag "root=$root with=$with";
+    is( $cfg2->()->web_settings->{no_editor}, 0,
+        'overlay 0: the choice stands in the overlay, never leaked into home' );
+    chdir $home or die "chdir $home: $!";
+}
 
 done_testing();
 
