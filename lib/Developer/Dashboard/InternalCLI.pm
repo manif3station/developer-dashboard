@@ -141,11 +141,12 @@ sub ensure_dashboard_core {
     $paths->ensure_dir( _helper_parent_root($paths) );
     $paths->ensure_dir( _helper_install_root($paths) );
     my $core_target = dashboard_core_path( paths => $paths );
-    if ( !_managed_helper_file_current( $core_target, '_dashboard-core' ) ) {
-        if ( _stage_managed_helper( paths => $paths, name => '_dashboard-core', target => $core_target ) ) {
-            $paths->secure_file_permissions( $core_target, executable => 1 );
-            push @written, $core_target;
-        }
+    if ( _managed_helper_file_current( $core_target, '_dashboard-core' ) ) {
+        _repair_managed_helper_executable( $paths, $core_target );
+    }
+    elsif ( _stage_managed_helper( paths => $paths, name => '_dashboard-core', target => $core_target ) ) {
+        $paths->secure_file_permissions( $core_target, executable => 1 );
+        push @written, $core_target;
     }
     return \@written;
 }
@@ -168,11 +169,12 @@ sub ensure_helper {
 
     if ( _helper_uses_dashboard_core($name) ) {
         my $core_target = dashboard_core_path( paths => $paths );
-        if ( !_managed_helper_file_current( $core_target, '_dashboard-core' ) ) {
-            if ( _stage_managed_helper( paths => $paths, name => '_dashboard-core', target => $core_target ) ) {
-                $paths->secure_file_permissions( $core_target, executable => 1 );
-                push @written, $core_target;
-            }
+        if ( _managed_helper_file_current( $core_target, '_dashboard-core' ) ) {
+            _repair_managed_helper_executable( $paths, $core_target );
+        }
+        elsif ( _stage_managed_helper( paths => $paths, name => '_dashboard-core', target => $core_target ) ) {
+            $paths->secure_file_permissions( $core_target, executable => 1 );
+            push @written, $core_target;
         }
     }
 
@@ -188,11 +190,12 @@ sub ensure_helper {
         close $existing_fh or die "Unable to close $target: $!";
         $keep_existing = 1 if _is_dashboard_managed_helper( $existing, $name );
     }
-    if ( !$keep_existing && !_managed_helper_file_current( $target, $name ) ) {
-        if ( _stage_managed_helper( paths => $paths, name => $name, target => $target ) ) {
-            $paths->secure_file_permissions( $target, executable => 1 );
-            push @written, $target;
-        }
+    if ( !$keep_existing && _managed_helper_file_current( $target, $name ) ) {
+        _repair_managed_helper_executable( $paths, $target );
+    }
+    elsif ( !$keep_existing && _stage_managed_helper( paths => $paths, name => $name, target => $target ) ) {
+        $paths->secure_file_permissions( $target, executable => 1 );
+        push @written, $target;
     }
 
     _remove_retired_managed_helper(
@@ -202,6 +205,26 @@ sub ensure_helper {
     _remove_legacy_managed_flat_helpers( paths => $paths );
 
     return \@written;
+}
+
+# _repair_managed_helper_executable($paths, $target)
+# Restores the executable bit of one dashboard-managed helper already
+# proven managed and current by its caller (issue 573). Current by
+# content was the whole staging test, so a helper stripped of its bit
+# was repaired by nobody, refused by the switchboard runnable test,
+# and a project shadow ran in the built-in's place on a healthy home.
+# Only a managed file reaches here - a user-owned target is never
+# chmodded - and only off Windows, which runs a shebang without a bit
+# and where securing is an icacls read, never a hot-path cost.
+# Input: path registry and managed helper target path.
+# Output: boolean true when a repair was attempted.
+sub _repair_managed_helper_executable {
+    my ( $paths, $target ) = @_;
+    return 0 if !defined $target || !-f $target || -x $target;
+    require Developer::Dashboard::Platform;
+    return 0 if Developer::Dashboard::Platform::is_windows();
+    $paths->secure_file_permissions( $target, executable => 1 );
+    return 1;
 }
 
 # _stage_managed_helper(%args)
@@ -227,7 +250,10 @@ sub _stage_managed_helper {
         close $existing_fh or die "Unable to close $target: $!";
         return 0 if !_is_dashboard_managed_helper( $existing, $name );
         require Developer::Dashboard::SeedSync;
-        return 0 if Developer::Dashboard::SeedSync::same_content_md5( $existing, $content );
+        if ( Developer::Dashboard::SeedSync::same_content_md5( $existing, $content ) ) {
+            _repair_managed_helper_executable( $args{paths}, $target );
+            return 0;
+        }
         return 0 if _should_defer_windows_helper_refresh( $name, $target );
     }
 
