@@ -109,7 +109,7 @@ READER
 # (g) handle census. Windows only - the twins are Windows code
 # and handle values are Win32; POSIX skips named, never passes.
 SKIP: {
-    skip 'streaming twins and census are Windows-only, NOT judged here', 8
+    skip 'streaming twins and census are Windows-only, NOT judged here', 9
       if $^O ne 'MSWin32';
 
     my $run_parent = sub {
@@ -177,36 +177,102 @@ BODY
     }
 
     # (g) Census: inheritable file and pipe handles held on
-    # purpose, values passed to an engine child; it must not
-    # use them, while its stdio file works.
+    # purpose, values passed to an engine child; neither may
+    # be the object the child finds at that value, while its
+    # stdio file works. A handle VALUE alone proves nothing:
+    # the child may have reused a freed value for a handle of
+    # its own, so a valid handle is judged only by identity,
+    # read-only - never a write through an unknown handle.
+    # File identity is type, exact size and final path; pipe
+    # identity is type plus the exact token peeked, unconsumed,
+    # from the read end. The child first runs both identity
+    # checks on handles of its own, so a checker that could
+    # never say "identified" cannot pass this arm vacuously.
     {
         require Win32API::File;
         require Win32::API;
-        my $census = File::Spec->catfile( $dir, 'census.txt' );
+        my $base   = "census-593-$$.txt";
+        my $census = File::Spec->catfile( $dir, $base );
+        my $size   = 5937;
         open my $cfh, '>', $census or die $!;
+        $cfh->autoflush(1);
+        print $cfh 'F' x $size;
         pipe( my $pr, my $pw ) or die $!;
+        my $token = "CENSUS593-$$-" . time;
+        syswrite $pw, $token;
         my $set = Win32::API->new( 'kernel32', 'SetHandleInformation', 'QII', 'I' );
-        my @hv = map { Win32API::File::GetOsFHandle($_) } ( $cfh, $pw );
+        my @hv = map { Win32API::File::GetOsFHandle($_) } ( $cfh, $pr );
         $set->Call( $_, 1, 1 ) for @hv;
         my $probe = write_script( 'census-child.pl', <<'CHILD' );
 require Win32::API;
-my $info = Win32::API->new('kernel32','GetHandleInformation','NP','I');
-my $write = Win32::API->new('kernel32','WriteFile','NPNPP','I');
-for my $h (@ARGV) {
-    my $buf = pack('L',0);
-    my $ok = $info->Call($h,$buf) ? 1 : 0;
-    print "handle $h usable=$ok\n";
-    if ($ok) { my $m='LEAKED'; my $n=pack('L',0); $write->Call($h,$m,length $m,$n,0); }
+require Win32API::File;
+my ( $file_h, $pipe_h, $base, $size, $token, $control ) = @ARGV;
+my %api = (
+    info  => Win32::API->new('kernel32','GetHandleInformation','NP','I'),
+    type  => Win32::API->new('kernel32','GetFileType','N','I'),
+    fsize => Win32::API->new('kernel32','GetFileSizeEx','NP','I'),
+    path  => Win32::API->new('kernel32','GetFinalPathNameByHandleA','NPII','I'),
+    peek  => Win32::API->new('kernel32','PeekNamedPipe','NPIPPP','I'),
+);
+sub valid { my $b = pack('L',0); $api{info}->Call( $_[0], $b ) ? 1 : 0 }
+sub file_identity {
+    my ( $h, $want_base, $want_size ) = @_;
+    return 'absent' if !valid($h);
+    my $t = $api{type}->Call($h);
+    return "reused type=$t" if $t != 1;
+    my $sb = pack('Q',0);
+    my $sz = $api{fsize}->Call( $h, $sb ) ? unpack( 'Q', $sb ) : -1;
+    my $buf = "\0" x 1024;
+    my $n = $api{path}->Call( $h, $buf, 1024, 0 );
+    my $path = ( $n && $n < 1024 ) ? substr( $buf, 0, $n ) : '';
+    return 'identified' if $sz == $want_size && $path =~ /\Q$want_base\E$/i;
+    return "reused disk size=$sz path=$path";
 }
+sub pipe_identity {
+    my ( $h, $want ) = @_;
+    return 'absent' if !valid($h);
+    my $t = $api{type}->Call($h);
+    return "reused type=$t" if $t != 3;
+    my $buf   = "\0" x 256;
+    my $got   = pack('L',0);
+    my $avail = pack('L',0);
+    my $left  = pack('L',0);
+    return 'reused pipe peek=0'
+      if !$api{peek}->Call( $h, $buf, 256, $got, $avail, $left );
+    my $seen = substr( $buf, 0, unpack( 'L', $got ) );
+    return 'identified' if $seen eq $want;
+    return 'reused pipe bytes=' . length($seen);
+}
+open my $own, '>', $control or die $!;
+$own->autoflush(1);
+print $own 'C' x $size;
+my ($cbase) = $control =~ m{([^\\/]+)$};
+pipe( my $cr, my $cw ) or die $!;
+# Distinct token and basename: the control handles may reuse
+# the very census values, and must still not identify as them.
+syswrite $cw, "$token-control";
+print 'control file=',
+  file_identity( Win32API::File::GetOsFHandle($own), $cbase, $size ),
+  ' pipe=',
+  pipe_identity( Win32API::File::GetOsFHandle($cr), "$token-control" ), "\n";
+print 'census file=', file_identity( $file_h, $base, $size ), "\n";
+print 'census pipe=', pipe_identity( $pipe_h, $token ), "\n";
 print "stdio works\n";
 CHILD
-        my $log = File::Spec->catfile( $dir, 'census.log' );
+        my $log     = File::Spec->catfile( $dir, 'census.log' );
+        my $control = File::Spec->catfile( $dir, "census-control-$$.txt" );
         my $pid = Developer::Dashboard::GoRoutine::spawn(
-            [ $^X, @inc, $probe, @hv ], { stdout => $log, stderr => $log } );
+            [ $^X, @inc, $probe, @hv, $base, $size, $token, $control ],
+            { stdout => $log, stderr => $log } );
         Developer::Dashboard::GoRoutine::wait_process($pid);
         my $got = do { open my $f,'<',$log; local $/; <$f> // '' };
+        like( $got, qr/control file=identified pipe=identified/,
+            'census: identity checks identify the child own handles' )
+          or diag $got;
         like( $got, qr/stdio works/, 'census: stdio works in child' );
-        unlike( $got, qr/usable=1/, 'census: neither inheritable file nor pipe handle usable in child' )
+        ok( $got =~ /census file=(?:absent|reused)\b/
+              && $got =~ /census pipe=(?:absent|reused)\b/,
+            'census: neither inheritable file nor pipe is in the child, by identity' )
           or diag $got;
         close $cfh;
     }
