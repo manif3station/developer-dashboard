@@ -29,8 +29,13 @@
 // excluded, a final line without a newline included like any
 // other. It rejects with an Error whose kind a caller can
 // switch on - refused (the subscription was refused),
-// connection (the socket closed while the call was pending; a
-// stale socket alone never rejects), timeout (options.timeoutMs
+// connection (the socket closed while the call was pending -
+// including the close the library itself makes when 45 seconds
+// of silence marks the connection stale, so a call still
+// silent at the stale mark rejects this way, carrying the
+// output collected before the silence; on a half-open socket
+// the close event timing is the browser's), timeout
+// (options.timeoutMs
 // elapsed; absent, the helper sets no timeout of its own),
 // cancelled (options.signal, an AbortSignal, aborted; an
 // already-aborted signal rejects before anything is
@@ -2144,8 +2149,9 @@
         }
         // A state replayed at registration describes the past,
         // not this call: only a close that fires while the call
-        // is pending is its connection failure. A stale state
-        // never settles the call.
+        // is pending is its connection failure. The stale state
+        // itself never settles the call; the close the stale mark
+        // makes in the same tick does.
         var registering = true;
         function onState(state) {
           if (settled || registering) return;
