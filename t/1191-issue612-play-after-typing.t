@@ -51,6 +51,15 @@ use Developer::Dashboard::Platform qw(command_in_path);
 use Developer::Dashboard::SessionStore;
 use Developer::Dashboard::Web::App;
 
+# A skip is not a pass, and most of this file is node: where a
+# proof claims the editor cells, DD_REQUIRE_NODE=1 makes a machine
+# with no node bail out whole instead of answering green over the
+# server half alone. Deliberately not keyed on AUTOMATED_TESTING,
+# which CPAN testers set on machines nobody provisioned; the
+# Jenkins half - provision node, set this - stands in RESIDUALS.
+BAIL_OUT('DD_REQUIRE_NODE is set and node is not in PATH: the editor cells cannot run, and their skip is not a pass')
+  if $ENV{DD_REQUIRE_NODE} && !command_in_path('node');
+
 my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
@@ -137,11 +146,18 @@ sub _run_driver {
                         ( defined $query ? ( query => $query ) : () ),
                         method      => $method,
                         ( $method eq 'GET' ? () : ( body => $wire ) ),
-                        remote_addr => '127.0.0.1',
+                        # Loopback by default, as every standing
+                        # cell loaded its page; the security cells
+                        # name a remote address and cookie or
+                        # Origin headers, so an expired session is
+                        # the real app refusing a real cookie,
+                        # never a stubbed 401.
+                        remote_addr => $ask->{remote} || '127.0.0.1',
                         headers     => {
                             host           => '127.0.0.1',
                             'content-type' => $ask->{contentType} // '',
                             'Content-Type' => $ask->{contentType} // '',
+                            %{ $ask->{headers} || {} },
                         },
                     );
                 };
@@ -247,9 +263,12 @@ async function scenario(name) {
   // in, the app's own status and body bytes out. Nothing here
   // spells an acknowledgement, decides saved, or composes a
   // destination.
+  let bridgeRemote = spec.bridge_remote || '';
+  let bridgeHeaders = spec.bridge_headers || {};
   function bridgeRequest(method, url, body, contentType) {
     const ask = JSON.stringify({ method, url: String(url),
       body_b64: Buffer.from(body || '', 'utf8').toString('base64'),
+      remote: bridgeRemote, headers: bridgeHeaders,
       contentType: contentType || '', drop_instruction: spec.bridge_drop_instruction ? 1 : 0 });
     const promise = new Promise((resolve, reject) => {
       if (!spec.bridge_port) { reject(new TypeError('no real-ack bridge')); return; }
@@ -564,7 +583,10 @@ async function scenario(name) {
       return refused;
     }
     if (record.keepalive) keepaliveInFlight += bytes;
-    const planned = nextFetchOutcome; nextFetchOutcome = 'ok';
+    const planned = nextFetchOutcome;
+    // A spoofing proxy answers every autosave the same way, so a
+    // retry meets the spoof again, never the real app by accident.
+    nextFetchOutcome = String(planned).startsWith('ack_spoof') ? planned : 'ok';
     let settled = false;
     const settleFetch = (outcome, resolve, reject) => {
       if (settled) return;
@@ -656,6 +678,19 @@ async function scenario(name) {
       // naming a different page whole, id and play_url alike,
       // with nothing stored - a crossed or cached answer.
       else if (outcome === 'ack_wrong_id') { body = JSON.stringify({ saved: 1, id: 'elsewhere612', play_url: '/app/elsewhere612' }); record.accepted = 0; }
+      // Labelled fault injection, the spoofed destination: a
+      // well-formed acknowledgement for the page asked, the nonce
+      // read back off the wire exactly as a proxy or a crossed
+      // answer could, and a play_url off this origin whole -
+      // absolute, or protocol-relative, which a leading-slash
+      // check alone waves through. Nothing was stored.
+      else if (outcome === 'ack_spoof_abs' || outcome === 'ack_spoof_proto') {
+        const m = wire.body.match(/dd_autosave_token=([^&]+)/);
+        body = JSON.stringify({ saved: 1, id: spec.ack_id || '',
+          token: m ? decodeURIComponent(m[1].replace(/\+/g, ' ')) : '',
+          play_url: outcome === 'ack_spoof_abs' ? 'https://evil.example/x' : '//evil.example/x' });
+        record.accepted = 0;
+      }
       const ok = status >= 200 && status < 300;
       resolve({ ok, status, url: answerUrl, redirected,
         headers: { get: k => String(k).toLowerCase() === 'content-type' ? contentType : null },
@@ -754,6 +789,28 @@ async function scenario(name) {
     dispatch(play, 'click', {});
     await settle(); await advance(1000);
   }
+  // The whole pointer order a browser sends, focus arriving on
+  // Play included: pointerPlay above never focuses the button,
+  // so a handler wired to that focus was judged by nobody. The
+  // standing helper is untouched, its cells keep their order.
+  async function pointerPlayWhole() {
+    dispatch(play, 'pointerdown', {}); dispatch(play, 'mousedown', {});
+    document.activeElement = play;
+    dispatch(form, 'focusout', { relatedTarget: play, target: editor });
+    dispatch(editor, 'blur', { relatedTarget: play });
+    dispatch(play, 'focusin', { relatedTarget: editor });
+    dispatch(play, 'focus', { relatedTarget: editor });
+    await advance(80);
+    dispatch(play, 'pointerup', {}); dispatch(window, 'pointerup', {}); dispatch(play, 'mouseup', {});
+    dispatch(play, 'click', {});
+    await settle(); await advance(1000);
+  }
+  function typeInstruction() {
+    document.activeElement = editor;
+    dispatch(form, 'focusin', { target: editor });
+    editor.value = spec.instruction;
+    dispatch(editor, 'input', {}); dispatch(form, 'input', { target: editor });
+  }
 
   const SECOND = 'TITLE: Pin612 second-marker-612';
   const INITIAL = 'TITLE: Pin612';   // the loaded editor stub, byte for byte
@@ -796,7 +853,71 @@ async function scenario(name) {
     if (!ev.defaultPrevented) form.submit();
   }
 
-  if (name === 'capture_play') {
+  if (name === 'headline_type_then_play') {
+    // AC1 as a user lives it: the served script built the blocks,
+    // the HTML editor it built is focused and typed in - the old
+    // marker replaced in that field alone, source never touched,
+    // no blur, no advance, the bug window standing whole - and
+    // Play is pressed in the full pointer order. The vm keeps the
+    // page standing where a browser would navigate, which is
+    // what lets the carriers be counted: on master the focusout
+    // timer submits edit inside the eighty milliseconds and the
+    // click submits render after it, two carriers, edit first.
+    const html = blocks.querySelectorAll('.instruction-block-editor')
+      .find(el => /HTML:/.test(el.value));
+    out.headlineFound = html ? 1 : 0;
+    if (html) {
+      editor = html;
+      document.activeElement = editor;
+      dispatch(form, 'focusin', { target: editor });
+      dispatch(editor, 'focus', {});
+      out.headlineOld = editor.value.includes(spec.marker_old || 'old-612') ? 1 : 0;
+      dispatch(editor, 'keydown', { key: 'x' });
+      editor.value = editor.value.replace(spec.marker_old || 'old-612', spec.marker_a);
+      dispatch(editor, 'input', {}); dispatch(form, 'input', { target: editor });
+      await pointerPlayWhole();
+    }
+    out.sourceValue = source.value;
+  }
+  else if (name === 'sec_expired_blur_close') {
+    // The session died after the page loaded: type, blur into the
+    // real 401 over the bridge, then close. What is owed on the
+    // close is judged in Perl - a warning or a closing carrier.
+    typeInstruction();
+    await blurAndWait(3000);
+    out.alertsAtBlur = out.alerts.length;
+    out.seqAtBlur = carrierSeq;
+    fireBeforeUnload(); closePage(false);
+    await settle(); await advance(1000); await settle();
+  }
+  else if (name === 'sec_401_blur_play') {
+    typeInstruction();
+    await blurAndWait(3000);
+    out.alertsAtBlur = out.alerts.length;
+    await pointerPlay(); await advance(2000); await settle();
+    out.sourceValue = source.value;
+    out.editorValue = editor.value;
+  }
+  else if (name === 'sec_401_session_back') {
+    // 401 once, then the session stands again - the user signed
+    // in beside it - and the exact same text is blurred again.
+    typeInstruction();
+    await blurAndWait(3000);
+    out.alertsAtBlur = out.alerts.length;
+    bridgeHeaders = spec.bridge_headers_b || {};
+    document.activeElement = editor;
+    dispatch(form, 'focusin', { target: editor });
+    await blurAndWait(3000); await settle();
+  }
+  else if (name === 'sec_ack_spoof') {
+    nextFetchOutcome = spec.spoof_outcome;
+    typeInstruction();
+    await blurAndWait(3000);
+    out.alertsAtBlur = out.alerts.length;
+    out.textsAtBlur = out.texts.length;
+    await pointerPlay(); await advance(2000); await settle();
+  }
+  else if (name === 'capture_play') {
     document.activeElement = editor;
     editor.value = spec.instruction;
     dispatch(editor, 'input', {}); dispatch(form, 'input', { target: editor });
@@ -3673,8 +3794,12 @@ CHILD
             # The internal query is whatever Play itself added: the
             # editor destination carried no query, so every pair on
             # the navigation it made is the page's own marker, no
-            # spelling named here. A Play that adds no query has no
-            # marker to leak and both cells stand.
+            # spelling named here. The marker is the unconditional
+            # contract now - every Play destination carries it - so
+            # an empty one reds every cell in the group, never the
+            # ok(1) disjunction that stood here: empty also means
+            # Play navigated nowhere at all, the regression the
+            # disjunction masked whole.
             $store->save_page(
                 Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( 'crew612', 'crew-612' ) ) );
             my ($crew_edit) = $request->( path => '/app/crew612/edit' );
@@ -3694,24 +3819,18 @@ CHILD
             };
             $stand->( 'jump612', '/app/crew612/edit' );
             $stand->( 'out612',  'https://example.test/bookmark?from=saved' );
-            if ( $marker_query eq '' ) {
-                ok( 1, '612 marker: Play adds no query marker, so an internal bookmark can forward none' );
-                ok( 1, '612 marker: and an external redirect can leak none' );
-                ok( 1, '612 marker: and no encoded spelling of one exists to leak' );
-                ok( 1, '612 marker: and no semicolon spelling of one exists to leak or swallow a parameter' );
-                ok( 1, '612 marker: in either order' );
-            }
-            else {
+            {
                 my $query = "$marker_query&keep612=1";
                 my ( $internal, $internal_err ) = $request->( path => '/app/jump612', query => $query );
-                ok( $internal && $internal->[0] == 200 && $internal->[2] =~ /crew-612/,
+                ok( $marker_query ne '' && !@{ $played->{errors} || [] }
+                      && $internal && $internal->[0] == 200 && $internal->[2] =~ /crew-612/,
                     '612 marker: an internal bookmark to an editor route still opens that editor under the render marker, never re-dispatched as a missing render' )
                   or diag "query $query answered "
                   . ( $internal ? $internal->[0] : "died: $internal_err" );
                 my ( $external, $external_err ) = $request->( path => '/app/out612', query => $query );
                 my $location = $external ? ( $external->[3]{Location} // '' ) : '';
                 my @keys = map { ( split /=/, $_, 2 )[0] } split /&/, $marker_query;
-                ok( $external && $external->[0] == 302 && $location =~ /[?&]keep612=1(?:&|\z)/
+                ok( $marker_query ne '' && $external && $external->[0] == 302 && $location =~ /[?&]keep612=1(?:&|\z)/
                       && !( grep { $location =~ /[?&]\Q$_\E(?:=|&|\z)/ } @keys ),
                     '612 marker: an external redirect forwards the ordinary parameters and leaks no internal render marker' )
                   or diag "location $location $external_err";
@@ -3737,7 +3856,7 @@ CHILD
                     $name =~ s/%([0-9A-Fa-f]{2})/chr hex $1/ge;
                     $name;
                 } split /&/, ( $leaked_query // '' );
-                ok( $leaked && $leaked->[0] == 302
+                ok( $marker_query ne '' && $leaked && $leaked->[0] == 302
                       && ( grep { $_ eq 'keep612' } @decoded )
                       && !( grep { my $key = $_; grep { $_ eq $key } @decoded } @keys ),
                     '612 marker: an external redirect leaks no render marker in an encoded spelling either, ordinary parameters intact' )
@@ -3751,7 +3870,7 @@ CHILD
                 {
                     my ( $semi, $semi_err ) = $request->( path => '/app/out612', query => $case->[0] );
                     my $semi_location = $semi ? ( $semi->[3]{Location} // '' ) : '';
-                    ok( $semi && $semi->[0] == 302
+                    ok( $marker_query ne '' && $semi && $semi->[0] == 302
                           && $semi_location =~ /[?&;]keep612=1(?:[&;]|\z)/
                           && !( grep { $semi_location =~ /[?&;]\Q$_\E(?:=|[&;]|\z)/ } @keys ),
                         "612 marker: a semicolon-separated external redirect, $case->[1], drops the render marker and keeps the ordinary parameter standing" )
@@ -4560,7 +4679,8 @@ CHILD
           or diag "$enter_err; " . $summary->($enter);
 
         # The marker is whatever Play itself added, derived as the
-        # standing cells derive it, no spelling named here.
+        # standing cells derive it, no spelling named here, and
+        # unconditional: an empty marker reds the group whole.
         $store->save_page(
             Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( 'marklate612', 'mark-612' ) ) );
         my ($played_mark) = $capture->( 'marklate612', 'capture_autosave_then_play',
@@ -4568,19 +4688,15 @@ CHILD
         my $navigation = @{ $played_mark->{navigations} || [] } ? $played_mark->{navigations}[-1] : '';
         my ( undef, $marker_query ) = split /\?/, $navigation, 2;
         $marker_query //= '';
-        if ( $marker_query eq '' ) {
-            ok( 1, '612 marker: Play adds no query marker, so no strip can split a semicolon value beside one' );
-            ok( 1, '612 marker: and no internal bookmark can forward one' );
-            ok( 1, '612 marker: in either order' );
-        }
-        else {
+        {
             my @keys = map { ( split /=/, $_, 2 )[0] } split /&/, $marker_query;
             my ( $beside, $beside_err ) = $request->(
                 path  => '/app/outlate612',
                 query => "$marker_query&filter=size:L;color:red",
             );
             my $beside_location = $beside ? ( $beside->[3]{Location} // '' ) : '';
-            ok( $beside && $beside->[0] == 302
+            ok( $marker_query ne '' && !@{ $played_mark->{errors} || [] }
+                  && $beside && $beside->[0] == 302
                   && $beside_location =~ /[?&]\Qfilter=size:L;color:red\E(?:&|\z)/
                   && !( grep { $beside_location =~ /[?&;]\Q$_\E(?:=|[&;]|\z)/ } @keys ),
                 '612 marker: an ampersand marker dropped from an external redirect leaves the ordinary semicolon value whole beside it' )
@@ -4597,7 +4713,7 @@ CHILD
             {
                 my ( $semi, $semi_err ) = $request->( path => '/app/jumplate612', query => $case->[0] );
                 my $semi_location = $semi ? ( $semi->[3]{Location} // '' ) : '';
-                ok( $semi && $semi->[0] == 302
+                ok( $marker_query ne '' && $semi && $semi->[0] == 302
                       && $semi_location =~ /[?&;]keep612=1(?:[&;]|\z)/
                       && !( grep { $semi_location =~ /[?&;]\Q$_\E(?:=|[&;]|\z)/ } @keys ),
                     "612 marker: a semicolon marker through an internal bookmark to an external one, $case->[1], is dropped and the ordinary parameter stands as its own pair" )
@@ -4776,7 +4892,7 @@ CHILD
       or diag $nul ? "answered $nul->[0]: " . substr( $nul->[2], 0, 200 ) : "died: $nul_err";
 
     SKIP: {
-        skip 'node is not available on this machine', 62 if !command_in_path('node');
+        skip 'node is not available on this machine', 68 if !command_in_path('node');
 
         my $decoded_attr = sub {
             my ($value) = @_;
@@ -4947,7 +5063,10 @@ CHILD
           or diag "$skill_err; " . $summary->($skill);
 
         # The marker is whatever Play itself added, derived as the
-        # standing cells derive it, no spelling named here. Between
+        # standing cells derive it, no spelling named here, and
+        # unconditional: an empty marker reds every marker cell
+        # below, this one, the empty segment and the middle alike.
+        # Between
         # two ordinary parameters the internal strip dropped it and
         # folded the second parameter into the first one's value.
         $store->save_page(
@@ -4957,15 +5076,13 @@ CHILD
         my $navigation = @{ $played_mark->{navigations} || [] } ? $played_mark->{navigations}[-1] : '';
         my ( undef, $marker_query ) = split /\?/, $navigation, 2;
         $marker_query //= '';
-        if ( $marker_query eq '' ) {
-            ok( 1, '612 marker: Play adds no query marker, so none can swallow a parameter beside it' );
-        }
-        else {
+        {
             my @keys = map { ( split /=/, $_, 2 )[0] } split /&/, $marker_query;
             my ( $semi, $semi_err ) =
               $request->( path => '/app/jumpdead612', query => "a=1;$marker_query;b=2" );
             my $semi_location = $semi ? ( $semi->[3]{Location} // '' ) : '';
-            ok( $semi && $semi->[0] == 302
+            ok( $marker_query ne '' && !@{ $played_mark->{errors} || [] }
+                  && $semi && $semi->[0] == 302
                   && $semi_location =~ /[?&;]a=1(?:[&;]|\z)/
                   && $semi_location =~ /[?&;]b=2(?:[&;]|\z)/
                   && !( grep { $semi_location =~ /[?&;]\Q$_\E(?:=|[&;]|\z)/ } @keys ),
@@ -5065,10 +5182,6 @@ CHILD
             [ "$marker_query;filter=a;;b", 'marker first' ],
           )
         {
-            if ( $marker_query eq '' ) {
-                ok( 1, "612 marker: Play adds no query marker, so none can drop an empty segment, $case->[1]" );
-                next;
-            }
             my @marker_keys = map { ( split /=/, $_, 2 )[0] } split /&/, $marker_query;
             my ( $semi, $semi_err ) = do {
                 # The strip's own uninitialized warnings over the
@@ -5080,7 +5193,8 @@ CHILD
             my ($semi_query) = $semi_location =~ /\?(.*)\z/;
             my %semi_params = map { my ( $k, $v ) = split /=/, $_, 2; $k => ( $v // '' ) }
               split /&/, ( $semi_query // '' );
-            ok( $semi && $semi->[0] == 302
+            ok( $marker_query ne '' && !@{ $played_mark->{errors} || [] }
+                  && $semi && $semi->[0] == 302
                   && uri_unescape( $semi_params{filter} // '' ) eq 'a;;b'
                   && !( grep { exists $semi_params{$_} } @marker_keys ),
                 "612 marker: an empty semicolon segment through an internal bookmark, $case->[1], stands whole as filter a;;b and the marker alone is dropped" )
@@ -5570,6 +5684,100 @@ CHILD
                 marker_b    => "$id-b-612",
             } );
         };
+        # AC1, the headline end to end (Maya: missing). The
+        # standing cells each left a half unjudged - a stub block
+        # carrying a TITLE, the render read as a mode string and
+        # never followed, the disk never judged; capture_play
+        # nested and mechanism-biased; the main path blurred
+        # first, the bug window gone. Here an ordinary page, the
+        # served script building its own blocks, the HTML editor
+        # typed in with no blur and no advance, Play in the full
+        # pointer order, and the outcome resolved without naming
+        # a mechanism: exactly one carrier of the new text, a
+        # form submit replayed once whole as the browser would
+        # post it, a fetch or beacon already bridged to the real
+        # app and never replayed, its one navigation followed,
+        # redirects and all, to the page the user lands on.
+        {
+            my $id  = 'headline612';
+            my $new = 'headline612-a-612';
+            $stand->( $id, $instruction_for->( $id, 'old-612' ) );
+            my ($edit) = $request->( path => "/app/$id/edit" );
+            my ( $f, $err ) = $real->( $id, 'headline_type_then_play',
+                $instruction_for->( $id, 'old-612' ) );
+            ok( $edit && $edit->[0] == 200 && $f->{headlineFound} && $f->{headlineOld}
+                  && !@{ $f->{errors} || [] },
+                '612 headline: the ordinary editor serves 200 and the served script itself builds the HTML field carrying the old text, no stub block and no script error' )
+              or diag "$err; " . $summary->($f);
+            my @carrying = grep { $carries->( $_, $new ) } $carriers->($f);
+            ok( @carrying == 1 && ( $carrying[0]{accepted} // 1 ),
+                '612 headline: typing in the HTML field then Play, no blur first, sends exactly one accepted carrier of the new text, never the edit submit and the render behind it' )
+              or diag "$err; carriers " . scalar(@carrying) . '; ' . $summary->($f);
+            my $get_url = sub {
+                my ($url) = @_;
+                $url //= '';
+                $url =~ s{\Ahttps?://[^/]+}{};
+                my ( $path, $query ) = split /\?/, $url, 2;
+                my ($response) = $request->(
+                    path => $path, ( defined $query ? ( query => $query ) : () ) );
+                return $response;
+            };
+            my $follow_nav = sub {
+                my ($response) = @_;
+                for my $hop ( 1 .. 6 ) {
+                    last if !$response || $response->[0] !~ /\A30[12378]\z/;
+                    my $location = $response->[3]{Location} // '';
+                    last if $location eq '' || $location =~ m{\Ahttps?://};
+                    $response = $get_url->($location);
+                }
+                return $response;
+            };
+            my ($carrier) = @carrying;
+            my $is_submit = $carrier
+              && grep { ( $_->{n} // 0 ) == ( $carrier->{n} // -1 ) } @{ $f->{submits} || [] };
+            my ( $landed, $honest );
+            if ($is_submit) {
+                my $destination = $carrier->{action} // '';
+                $destination =~ s{\Ahttps?://[^/]+}{};
+                my ( $path, $query ) = split /\?/, $destination, 2;
+                my ($posted) = $request->(
+                    path   => $path,
+                    ( defined $query ? ( query => $query ) : () ),
+                    method => 'POST',
+                    body   => join '&',
+                    map { uri_escape($_) . '=' . uri_escape( $carrier->{fields}{$_} // '' ) }
+                      sort keys %{ $carrier->{fields} || {} },
+                );
+                $honest = $posted ? 1 : 0;
+                $landed = $follow_nav->($posted);
+            }
+            elsif ($carrier) {
+                $honest = ( $carrier->{answerStatus} // 0 ) >= 200
+                  && ( $carrier->{answerStatus} // 0 ) < 300
+                  && @{ $f->{navigations} || [] } == 1;
+                $landed = $follow_nav->( $get_url->( $f->{navigations}[0] ) )
+                  if @{ $f->{navigations} || [] } == 1;
+            }
+            ok( $honest,
+                '612 headline: the one carrier is answered honestly - a submit the real app answers, or a bridged save answered 2xx beside exactly one navigation, never a save with nowhere to land' )
+              or diag "$err; " . $summary->($f);
+            ok( $landed && $landed->[0] == 200
+                  && ( $landed->[1] // '' ) =~ m{text/html}
+                  && $landed->[2] =~ /\Q$new\E/ && $landed->[2] !~ /old-612/
+                  && $landed->[2] !~ /id="instruction-form"/,
+                '612 headline: following it lands on the rendered page whole, 200 text/html carrying the typed text and not the old, no editor form standing in it' )
+              or diag( "$err; landed "
+                  . ( $landed ? "$landed->[0] $landed->[1]" : 'nowhere' )
+                  . '; ' . $summary->($f) );
+            my $disk = eval { $store->read_saved_entry($id) } // '';
+            ok( $disk =~ /\Q$new\E/ && $disk !~ /old-612/
+                  && $disk =~ /BOOKMARK: \Q$id\E/,
+                '612 headline: the disk stands at the typed text under its own BOOKMARK intact, the old text gone' )
+              or diag "$err; disk holds " . ( $disk =~ /\Q$new\E/ ? 'new' : $disk =~ /old-612/ ? 'old' : 'neither' );
+            ok( !@{ $f->{alerts} || [] },
+                '612 headline: and nothing alerted on the way, the main use case clean' )
+              or diag "$err; " . $summary->($f);
+        }
         for my $case (
             [ 'titlein612', 'the title input', 'editor-title-input', undef ],
             [ 'titlearea612', 'the title area over two lines', 'editor-title-area',
@@ -5648,10 +5856,7 @@ CHILD
               or diag "$err; disk B " . ( $disk =~ /deferrefocus612-b-612/ ? 1 : 0 ) . '; ' . $summary->($f);
         }
 
-        if ( $marker_query eq '' ) {
-            ok( 1, '612 marker: Play adds no query marker, so none can break a semicolon value from the middle' );
-        }
-        else {
+        {
             my ( $mid, $mid_err ) = do {
                 local $SIG{__WARN__} = sub { };
                 $request->( path => '/app/jumpdead612', query => "filter=a;$marker_query;;b" );
@@ -5660,7 +5865,8 @@ CHILD
             my ($mid_query) = $mid_location =~ /\?(.*)\z/;
             my %mid_params = map { my ( $k, $v ) = split /=/, $_, 2; $k => ( $v // '' ) }
               split /&/, ( $mid_query // '' );
-            ok( $mid && $mid->[0] == 302
+            ok( $marker_query ne '' && !@{ $played_mark->{errors} || [] }
+                  && $mid && $mid->[0] == 302
                   && uri_unescape( $mid_params{filter} // '' ) eq 'a;;b'
                   && join( ',', sort keys %mid_params ) eq 'filter,from',
                 '612 marker: the marker in the middle of filter=a;marker;;b is dropped alone, the value stands whole as a;;b and no spurious parameter stands beside it' )
@@ -8017,6 +8223,371 @@ CHILD
           or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
     }
 
+    # Tokenless and security, the model as it stands, pinned
+    # where 612 touches it. There is no CSRF token anywhere:
+    # dd_autosave_token is a nonce the page mints and the server
+    # echoes, authentication to nobody. The choke point is the
+    # CSRF check before authorization - Sec-Fetch-Site cross-site
+    # or same-site on every method, a foreign Origin on a
+    # state-changing one, headerless allowed for machine clients -
+    # loopback admin is tokenless by design, a helper stands on a
+    # session cookie, and dispatch is post-auth. This file had
+    # zero csrf, origin or cookie cells and the bridge hardcoded
+    # loopback, so the 612 routes - autosave, dd_play, dd_render -
+    # were judged for nobody but the admin at home. Every refusal
+    # is a triple: the status, the disk still old, and the CODE
+    # side-effect file absent, a save or a render that ran the
+    # page being the failure a status alone would hide. What the
+    # model deliberately allows stands as controls, and what it
+    # leaves open stands in RESIDUALS, not smuggled in as a red.
+    {
+        my $side_dir = tempdir( CLEANUP => 1 );
+        my $side     = File::Spec->catfile( $side_dir, 'ran612' );
+        my $spelled  = $side;
+        $spelled =~ s{\\}{/}g;
+        $spelled =~ s/'/\\'/g;
+        my $coded_for = sub {
+            my ( $id, $marker ) = @_;
+            return $instruction_for->( $id, $marker )
+              . "$sep\nCODE1: open my \$fh, '>', '$spelled'; print \$fh 'ran'; close \$fh;\n";
+        };
+        my $reset = sub {
+            unlink $side;
+            $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                $coded_for->( 'sec612', 'sec-old-612' ) ) );
+            $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                $coded_for->( 'nest612/code612', 'nest-old-612' ) ) );
+            $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                $instruction_for->( 'nest612/plain612', 'plain-612' ) ) );
+        };
+        my $old_and_not_run = sub {
+            my $disk = eval { $store->read_saved_entry('sec612') } // '';
+            return $disk =~ /sec-old-612/ && $disk !~ /sec-new-612/ && !-e $side;
+        };
+        my $evil = 'https://evil.example';
+        my $autosave_body =
+          'mode=edit&dd_autosave=1&instruction=' . uri_escape( $coded_for->( 'sec612', 'sec-new-612' ) );
+        my $play_body =
+          'mode=render&instruction=' . uri_escape( $coded_for->( 'sec612', 'sec-new-612' ) );
+        my $sec_request = sub {
+            my (%args) = @_;
+            my $headers = delete $args{headers} || {};
+            return $request->( %args, headers => { host => '127.0.0.1', %$headers } );
+        };
+        $auth->add_user( username => 'help612', password => 'password-123', role => 'helper' );
+        my $remote = '203.0.113.7';
+        my $session_cookie = sub {
+            my (%args) = @_;
+            my $session = $sessions->create(
+                username => 'help612', role => 'helper', remote_addr => $remote, %args );
+            return "dashboard_session=$session->{session_id}";
+        };
+        my $cookie = $session_cookie->();
+
+        for my $case (
+            [ 'cross-site with a foreign Origin',
+                { origin => $evil, 'sec-fetch-site' => 'cross-site' } ],
+            [ 'a foreign Origin alone', { origin => $evil } ],
+            [ 'Origin null, the sandboxed frame', { origin => 'null' } ],
+          )
+        {
+            $reset->();
+            my ( $response, $error ) = $sec_request->(
+                path => '/app/sec612/edit', method => 'POST',
+                body => $autosave_body, headers => $case->[1] );
+            ok( $response && $response->[0] == 403 && $response->[2] eq '' && $old_and_not_run->(),
+                "612 security: an autosave from $case->[0], loopback and all, answers 403 with an empty body, the disk old and the CODE never run" )
+              or diag $response ? "answered $response->[0]" : "died: $error";
+        }
+        {
+            $reset->();
+            my ( $response, $error ) = $sec_request->(
+                path => '/app/sec612', query => 'dd_play=1', method => 'POST',
+                body => $play_body, headers => { origin => $evil } );
+            ok( $response && $response->[0] == 403 && $old_and_not_run->(),
+                '612 security: a dd_play save under a foreign Origin answers 403, the disk old and the CODE never run, Play no door around the choke point' )
+              or diag $response ? "answered $response->[0]" : "died: $error";
+        }
+        {
+            $reset->();
+            my ( $response, $error ) = $sec_request->(
+                path => '/app/nest612/code612', query => 'dd_render=1',
+                headers => { 'sec-fetch-site' => 'cross-site' } );
+            ok( $response && $response->[0] == 403 && $old_and_not_run->(),
+                '612 security: a cross-site GET of the nested dd_render answers 403 and runs no CODE, GET no safe method where a render executes the page' )
+              or diag $response ? "answered $response->[0]" : "died: $error";
+        }
+        {
+            $reset->();
+            my ( $response, $error ) = $sec_request->(
+                path => '/app/sec612/edit', method => 'POST', body => $autosave_body,
+                remote_addr => $remote, headers => { origin => $evil, cookie => $cookie } );
+            ok( $response && $response->[0] == 403 && $old_and_not_run->(),
+                '612 security: a valid helper cookie under a foreign Origin still answers 403, the session no exemption from the CSRF check' )
+              or diag $response ? "answered $response->[0]" : "died: $error";
+        }
+        for my $case (
+            [ 'an autosave', path => '/app/sec612/edit', method => 'POST', body => $autosave_body ],
+            [ 'a root save', path => '/', method => 'POST',
+                body => 'mode=edit&instruction=' . uri_escape( $coded_for->( 'sec612', 'sec-new-612' ) ) ],
+            [ 'a dd_play save', path => '/app/sec612', query => 'dd_play=1',
+                method => 'POST', body => $play_body ],
+          )
+        {
+            my ( $label, %args ) = @$case;
+            $reset->();
+            my ( $response, $error ) = $sec_request->( %args, remote_addr => $remote );
+            ok( $response && $response->[0] == 401 && $old_and_not_run->()
+                  && $response->[2] !~ /sec-old-612|CODE1|BOOKMARK: sec612/
+                  && !$leaks->( $response->[2] ),
+                "612 security: $label from a remote address with no session answers 401, the disk old, the CODE never run and no page text or path leaked" )
+              or diag $response ? "answered $response->[0]" : "died: $error";
+        }
+        {
+            $reset->();
+            my ( $response, $error ) = $sec_request->(
+                path => '/app/sec612/edit', method => 'POST', body => $autosave_body,
+                remote_addr => $remote,
+                headers => { cookie => $session_cookie->( ttl_seconds => -60 ) } );
+            ok( $response && $response->[0] == 401 && $old_and_not_run->(),
+                '612 security: an autosave under an expired session cookie answers 401, the disk old and the CODE never run' )
+              or diag $response ? "answered $response->[0]" : "died: $error";
+        }
+        {
+            $reset->();
+            my ($standing) = $sec_request->(
+                path => '/app/nest612/code612', query => 'dd_render=1', remote_addr => $remote );
+            my ($missing) = $sec_request->(
+                path => '/app/nosuch612/code612', query => 'dd_render=1', remote_addr => $remote );
+            my $normalised = sub {
+                my ( $response, $name ) = @_;
+                my $body = $response ? $response->[2] : '';
+                $body =~ s/\Q$name\E/NAME612/g;
+                return $body;
+            };
+            ok( $standing && $missing && $standing->[0] == $missing->[0]
+                  && $normalised->( $standing, 'nest612' ) eq $normalised->( $missing, 'nosuch612' )
+                  && !-e $side,
+                '612 security: an unauthenticated dd_render of a nested page that stands and one that does not answer the same status and the same body modulo the id supplied, no existence oracle and no CODE run' )
+              or diag 'standing ' . ( $standing ? $standing->[0] : 'none' )
+              . ', missing ' . ( $missing ? $missing->[0] : 'none' );
+        }
+        {
+            $reset->();
+            my ( $response, $error ) = $sec_request->(
+                path => '/app/sec612/edit', method => 'POST', body => $autosave_body,
+                remote_addr => $remote,
+                headers => { cookie => $cookie, origin => 'http://127.0.0.1',
+                    'sec-fetch-site' => 'same-origin' } );
+            my $disk = eval { $store->read_saved_entry('sec612') } // '';
+            ok( $response && $response->[0] == 200 && $disk =~ /sec-new-612/ && !-e $side,
+                '612 security: the control - a valid helper session, same-origin, autosaves 200 with the disk new and the CODE saved, never run' )
+              or diag $response ? "answered $response->[0]" : "died: $error";
+        }
+        {
+            $reset->();
+            my ( $response, $error ) = $sec_request->(
+                path => '/app/sec612/edit', method => 'POST', body => $autosave_body );
+            my $disk = eval { $store->read_saved_entry('sec612') } // '';
+            ok( $response && $response->[0] == 200 && $disk =~ /sec-new-612/ && !-e $side,
+                '612 security: the tokenless control, intended and named - a headerless loopback autosave answers 200, machine clients and the admin at home carrying no token by design' )
+              or diag $response ? "answered $response->[0]" : "died: $error";
+        }
+        for my $path (
+            '/app/../sec612', '/app/sec612/../../etc612', '/app/..%2fsec612',
+            '/app/sec612/%2e%2e/sec612', '/app/sec612\..\sec612',
+          )
+        {
+            $reset->();
+            my ( $response, $error ) = $sec_request->( path => $path, query => 'dd_render=1' );
+            ok( $response && $response->[0] == 400 && $old_and_not_run->()
+                  && $response->[2] !~ /sec-old-612|CODE1/ && !$leaks->( $response->[2] ),
+                "612 security: dd_render over the traversal $path answers 400, nothing rendered, run or leaked" )
+              or diag $response ? "answered $response->[0]" : "died: $error";
+        }
+        {
+            $reset->();
+            my ( $response, $error ) = $sec_request->(
+                path => '/app/sec612/edit', method => 'POST',
+                body => 'mode=edit&dd_autosave=1&instruction='
+                  . uri_escape( $coded_for->( 'a/../../esc612', 'sec-new-612' ) ) );
+            ok( $response && $response->[0] == 400 && $old_and_not_run->(),
+                '612 security: a BOOKMARK of a/../../esc612 is refused 400 at the autosave, the standing page old and nothing run' )
+              or diag $response ? "answered $response->[0]" : "died: $error";
+        }
+        {
+            $reset->();
+            my $escape = "/tmp/esc612-$$";
+            unlink $escape;
+            my ( $response, $error ) = $sec_request->(
+                path => '/app/sec612/edit', method => 'POST',
+                body => 'mode=edit&dd_autosave=1&instruction='
+                  . uri_escape( $instruction_for->( $escape, 'esc-612' ) ) );
+            ok( $response && ( $response->[0] == 200 || $response->[0] == 400 )
+                  && !-e $escape && $old_and_not_run->(),
+                '612 security: a BOOKMARK spelling an absolute /tmp path is contained in the store or refused, never written where it named' )
+              or diag $response ? "answered $response->[0]" : "died: $error";
+            unlink $escape;
+        }
+        {
+            $reset->();
+            $config->save_global_web_settings( no_editor => 1 );
+            for my $case (
+                [ 'an autosave', path => '/app/sec612/edit', method => 'POST', body => $autosave_body ],
+                [ 'a root save', path => '/', method => 'POST',
+                    body => 'mode=edit&instruction=' . uri_escape( $coded_for->( 'sec612', 'sec-new-612' ) ) ],
+                [ 'a dd_play save', path => '/app/sec612', query => 'dd_play=1',
+                    method => 'POST', body => $play_body ],
+              )
+            {
+                my ( $label, %args ) = @$case;
+                my ( $response, $error ) = $sec_request->(%args);
+                ok( $response && $response->[0] == 403 && $old_and_not_run->(),
+                    "612 security: no-editor mode refuses $label 403, the disk old and the CODE never run" )
+                  or diag $response ? "answered $response->[0]" : "died: $error";
+            }
+            my ( $rendered, $render_err ) =
+              $sec_request->( path => '/app/nest612/plain612', query => 'dd_render=1' );
+            ok( $rendered && $rendered->[0] == 200 && $rendered->[2] =~ /plain-612/
+                  && $rendered->[2] !~ /BOOKMARK:|id="instruction-form"/,
+                '612 security: no-editor mode still renders the nested dd_render whole, no source and no editor form leaked into it' )
+              or diag $rendered ? "answered $rendered->[0]" : "died: $render_err";
+            $config->save_global_web_settings( no_editor => 0 );
+            my ( $back, $back_err ) = $sec_request->( path => '/app/sec612/edit' );
+            ok( $back && $back->[0] == 200,
+                '612 security: the editor setting restored, the editor serves 200 again, no cell after this one poisoned' )
+              or diag $back ? "answered $back->[0]" : "died: $back_err";
+        }
+
+        # The client half, real where it can be: the bridge now
+        # carries a remote address and headers, so the expired
+        # session is the real app answering 401 to a real cookie
+        # the store minted and let die, the page itself loaded at
+        # loopback as it was loaded while the session stood. The
+        # one fault injection is the spoofed acknowledgement,
+        # labelled in the driver, its nonce read off the wire.
+        SKIP: {
+            skip 'node is not available on this machine', 5 if !command_in_path('node');
+            my $decoded_attr = sub {
+                my ($value) = @_;
+                return '' if !defined $value;
+                $value =~ s/&lt;/</g; $value =~ s/&gt;/>/g;
+                $value =~ s/&quot;/"/g; $value =~ s/&#39;/'/g; $value =~ s/&amp;/&/g;
+                return $value;
+            };
+            my $capture = sub {
+                my ( $id, $scenario, $extra ) = @_;
+                my ($edit) = $request->( path => "/app/$id/edit" );
+                my $edit_html = $edit ? $edit->[2] : '';
+                my ($page_script) = grep { /ddPlayButton/ } ( $edit_html =~ /<script>(.*?)<\/script>/gs );
+                $page_script //= '';
+                $page_script =~ s/^ddSource\.value = .*;$//m;
+                $page_script =~ s/^ddLoadBlocks\(ddSource\.value\);$//m;
+                my ( $form_attrs, $form_html ) =
+                  $edit_html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+                $form_attrs //= ''; $form_html //= '';
+                my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
+                my ($play_attrs) = $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
+                my ($play_url) = ( $play_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+                my @inputs;
+                while ( $form_html =~ /<input([^>]*)>/g ) {
+                    my $attrs = $1;
+                    my %input = map { $_ => $decoded_attr->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] ) }
+                      qw(id name value type);
+                    push @inputs, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+                }
+                my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, {
+                    scenarios    => [$scenario],
+                    has_play_url => defined $play_url && $play_url ne '' ? 1 : 0,
+                    play_url     => $decoded_attr->($play_url),
+                    form_action  => $decoded_attr->($form_action),
+                    inputs       => \@inputs,
+                    %{ $extra || {} },
+                } );
+                my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
+                return ( $facts ? $facts->{$scenario} : {}, "node exit $exit: $err" );
+            };
+            my $stage = sub {
+                my ( $id, $scenario, $extra ) = @_;
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( $id, 'sec-old-612' ) ) );
+                return $capture->( $id, $scenario, {
+                    instruction => $instruction_for->( $id, 'sec-new-612' ),
+                    %{ $extra || {} },
+                } );
+            };
+            my $said = sub {
+                my ($f) = @_;
+                return grep { /fail|sign|session|401|refus/i }
+                  ( @{ $f->{alerts} || [] }, @{ $f->{texts} || [] } );
+            };
+            my $facts_of = sub {
+                my ($f) = @_;
+                return 'submits ' . scalar( @{ $f->{submits} || [] } )
+                  . ', navigations [' . join( ',', @{ $f->{navigations} || [] } ) . ']'
+                  . ', alerts ' . scalar( @{ $f->{alerts} || [] } )
+                  . ', fetches [' . join( ',',
+                    map { ( $_->{answerStatus} // $_->{outcome} // '?' ) } @{ $f->{fetches} || [] } ) . ']'
+                  . ', errors [' . join( ',', @{ $f->{errors} || [] } ) . ']';
+            };
+            my $expired = sub {
+                return { bridge_remote => $remote,
+                    bridge_headers => { cookie => $session_cookie->( ttl_seconds => -60 ) } };
+            };
+
+            {
+                my ( $f, $err ) = $stage->( 'secexp612', 'sec_expired_blur_close', $expired->() );
+                my $disk = eval { $store->read_saved_entry('secexp612') } // '';
+                my $warned = grep { $_->{prevented} || ( $_->{returnValue} // '' ) ne '' }
+                  @{ $f->{beforeunload} || [] };
+                my @owed = grep { ( $_->{n} // 0 ) > ( $f->{seqAtBlur} // 0 )
+                      && ( ( $_->{instruction} // '' ) =~ /sec-new-612/
+                        || ( $_->{body} // '' ) =~ /sec-new-612/ ) }
+                  ( @{ $f->{fetches} || [] }, @{ $f->{beacons} || [] } );
+                ok( ( $f->{alertsAtBlur} // 0 ) >= 1 && $disk =~ /sec-old-612/
+                      && $disk !~ /sec-new-612/ && ( $warned || @owed ),
+                    '612 security: a session expired after the page loaded, typed and blurred into the real 401, alerts, saves nothing, and the text is still owed on the close - warned or carried, never believed saved' )
+                  or diag "$err; " . $facts_of->($f);
+            }
+            {
+                my ( $f, $err ) = $stage->( 'secplay612', 'sec_401_blur_play', $expired->() );
+                my $disk = eval { $store->read_saved_entry('secplay612') } // '';
+                ok( !@{ $f->{submits} || [] } && !@{ $f->{navigations} || [] }
+                      && ( ( $f->{editorValue} // '' ) =~ /sec-new-612/
+                        || ( $f->{sourceValue} // '' ) =~ /sec-new-612/ )
+                      && $said->($f) && $disk =~ /sec-old-612/,
+                    '612 security: Play after a 401 blur submits and navigates nowhere, the typed text standing in the editor and the failure shown, never a 401 read as a 409 refusal and the form submitted whole into the login page' )
+                  or diag "$err; " . $facts_of->($f);
+            }
+            {
+                my ( $f, $err ) = $stage->( 'secback612', 'sec_401_session_back', {
+                    %{ $expired->() },
+                    bridge_headers_b => { cookie => $session_cookie->() },
+                } );
+                my $disk = eval { $store->read_saved_entry('secback612') } // '';
+                ok( ( $f->{alertsAtBlur} // 0 ) >= 1 && $disk =~ /sec-new-612/,
+                    '612 security: 401 once, the session standing again, and a blur of the exact same text saves it whole, never the refused text remembered against every later blur' )
+                  or diag "$err; disk " . ( $disk =~ /sec-new-612/ ? 'new' : 'old' )
+                  . '; ' . $facts_of->($f);
+            }
+            for my $case (
+                [ 'secspoofa612', 'ack_spoof_abs',   'an absolute https://evil.example play_url' ],
+                [ 'secspoofp612', 'ack_spoof_proto', 'a protocol-relative //evil.example play_url' ],
+              )
+            {
+                my ( $id, $outcome, $label ) = @$case;
+                my ( $f, $err ) = $stage->( $id, 'sec_ack_spoof',
+                    { spoof_outcome => $outcome, ack_id => $id } );
+                my $disk = eval { $store->read_saved_entry($id) } // '';
+                ok( $said->($f) && $disk =~ /sec-old-612/ && $disk !~ /sec-new-612/
+                      && !( grep { m{evil\.example} || m{\Ahttps?://} || m{\A//} }
+                        @{ $f->{navigations} || [] } ),
+                    "612 security: a spoofed acknowledgement, saved 1 under the right id and nonce with $label, is a shown failure, nothing believed saved and Play never navigating off this origin" )
+                  or diag "$err; " . $facts_of->($f);
+            }
+        }
+    }
+
 }
 
 done_testing();
@@ -8166,8 +8737,8 @@ staging orphans no sweep ever claims; a hardlinked bookmark,
 whose other name the rename leaves stale; and legacy migration
 unlinking its own source, which wants its own ticket. Flagged in
 the latest round and deliberately not pinned here: the id 0
-through the Ajax PageRuntime path, which tickets 570 and 646 own
-between them, not Play; and the pre-existing CODE shapes standing
+through the Ajax PageRuntime path, which no ticket owns - unowned,
+plainly, no number guessed - and not Play; and the pre-existing CODE shapes standing
 behind a fragment, a POST body and an edit GET, none of them a
 Play save and each wanting its own ticket rather than a cell
 smuggled into this one.
@@ -8180,8 +8751,8 @@ leaks; the nav data-nav-id mojibake beside the nav body that
 stands; the double-encoded static name that answered on the
 legacy tolerance and now 404s, wanting a ruling on whether
 that tolerance was ever a promise; Save pressed while a Play
-waits on the same text, wanting a ruling on which intent
-wins; a lock-only large flight at the end of a navigation,
+waits on the same text, ruled and pinned in the rounds below,
+the latest intent winning; a lock-only large flight at the end of a navigation,
 where locking alone strands what the flight carried; and
 SkillDispatcher line 1353, the same uri_escape over characters
 the ajax cells pin, to take the same fix rather than a second
@@ -8817,6 +9388,80 @@ home, discovery, marker,
 modes, read-only parent and umask cells, with the EXDEV and
 Windows flags above carried over unpinned.
 
+=head1 RESIDUALS
+
+The tidy list, pointers rather than a second copy of the rounds
+above; test numbers in the older rounds are the numbers of their
+day. This round stands at 425 cells: the headline 250-255, the
+stopped navigation 385-392, security 396-425. 219 of the 425 are
+node cells, about 255 skip on Windows with the POSIX cells beside
+them, and 16 stand TODO.
+
+TODO, 16, failing as TODO and never silently green: the five
+pre-existing cells Ryan ruled out of 612 on 18 Dec 2026 (non-ASCII
+editor source, the clean Play rewrite, encoded internal bookmarks)
+and the eleven CODE and Ajax capture cells his capture ruling left
+for its follow-up. Both follow-ups are Ryan's to raise; no number
+is guessed here.
+
+Pinned red in the security round, the developer's to fix: a 401
+read as a 409, Play submitting the form whole into the login page
+(422) and the refused text remembered against a later blur after
+the session stands again (423); and a spoofed acknowledgement
+play_url, absolute or protocol-relative, believed whole and
+navigated to off this origin (424-425). The expired-session cells
+are the real app answering a real cookie over the bridge; the
+spoof is the one labelled fault injection, its nonce read off the
+wire.
+
+Rulings still wanted: sequence and ordering whole - carriers can
+land out of order with no revision between them, concurrent tabs
+included, named in PURPOSE; storage atomicity and its split, the
+inventory above, EXDEV, fsync, modes and the time-of-check window
+with it; the fetch timeout duration; the double-encoded static
+tolerance. De-staled: the stopped navigation is pinned now,
+385-392, and Save while a Play waits is pinned under the
+latest-intent ruling, neither a flag any more.
+
+Encoding and capture neighbours, unpinned: the provider sha256,
+CODE stderr mojibake, ajax filenames beyond ASCII and the path an
+ajax failure leaks, the nav data-nav-id, SkillDispatcher's
+uri_escape, and the CODE shapes behind a fragment, a POST body
+and an edit GET - each named where its round found it.
+
+Unowned, plainly: the id 0 through the Ajax PageRuntime path,
+which no ticket owns - an earlier note named two numbers that own
+nothing of the kind, struck; and t/41 standing dead on master.
+
+Security residuals, the model as designed, for Hugo's ruling
+rather than a red smuggled in. The local alias is port-blind, and
+t/130 pins that as intended: a page on another localhost port is
+a permitted alias, so a local service gone hostile can autosave
+CODE and render it, CSRF check and all. A GET render with no
+Sec-Fetch-Site - headerless, or a browser too old to send it -
+runs CODE tokenless at loopback. A helper session is a full CODE
+editor, no read-only role between helper and admin here. A closing
+beacon into an expired session is a silent loss nobody is shown,
+the blur alert in 421 being the only warning a close-only edit
+never gets. And the acknowledgement's content type is never
+checked, JSON parsed whatever the answer calls itself.
+
+Machine and harness limits: a vm with DOM stubs and a virtual
+clock, no browser, the page kept standing where a browser would
+navigate; mode-bit cells skip as root; POSIX cells skip on
+Windows; no suite machine hands over two filesystems, a junction
+or a power loss.
+
+Proof honesty, node: 219 of 425 cells need node, about 255 skip
+on Windows, and node is provisioned by neither install.sh
+--jenkins nor install.ps1 -Jenkins, so a Jenkins leg can answer
+green over the server half alone. DD_REQUIRE_NODE=1 at the top of
+this file bails out whole where node is missing, deliberately not
+keyed on AUTOMATED_TESTING. The other half is Peter's and the
+Jenkins machinery's, named residual: confirm which legs carry
+node, provision it in both Jenkins routes, and set
+DD_REQUIRE_NODE=1 in the proof.
+
 =head1 WHY IT EXISTS
 
 The form focusout timer submitted in edit mode before the Play click
@@ -8836,7 +9481,8 @@ top bar or the Play button changes.
 It serves real editors in a temporary home, extracts the real
 editor script and drives it in Node's vm with DOM stubs and a
 virtual clock in browser event order. No browser automation ships.
-It skips where node is not available; a skip is not a pass.
+It skips where node is not available; a skip is not a pass, and
+DD_REQUIRE_NODE=1 bails out instead. See RESIDUALS.
 
 =head1 WHAT USES IT
 
