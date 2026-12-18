@@ -1088,6 +1088,14 @@ sub wfile {
     return;
 }
 
+# Every runtime this file builds, kept so its filesystem
+# watchers can be released before a directory rename (see
+# release_runtime_watchers). Strong references on purpose: a
+# dropped app whose config watcher nobody closed leaks its
+# native handles for the life of the process, and a weak
+# registry would lose the only name that can still close them.
+my @RUNTIMES;
+
 # build_runtime($home, $paths, $config)
 # Builds the web app and its registries around one home, and
 # anchors HOME and the working directory there, because the
@@ -1114,6 +1122,7 @@ sub build_runtime {
         runtime => $runtime, prompt => $prompt, actions => $actions,
     };
     $rt->{app} = _app_for($rt);
+    push @RUNTIMES, $rt;
     return $rt;
 }
 
@@ -1313,18 +1322,63 @@ sub chdir_to {
 # stands in a temporary home, so stand back in the checkout
 # before that cleanup runs: END blocks run newest first, and
 # this one is registered after File::Temp was loaded.
-END { chdir $REPO if defined $REPO && -d $REPO }
+END { release_runtime_watchers(); chdir $REPO if defined $REPO && -d $REPO }
+
+# release_runtime_watchers()
+# Closes every filesystem watcher every runtime this file
+# built may be holding: the app config snapshot and saved-nav
+# watchers, its skill dispatcher's nav watcher, and the
+# indicator sync watcher. A watcher is a cache hint alone -
+# closed, its handle and signature are gone, so no cache can
+# answer from it and the next request reconfigures it over
+# the directories as they then stand - so releasing them
+# weakens no pin. It is owed because the config watcher
+# watches the runtime roots themselves: on Windows that
+# handle refuses the rename of a layer this file stages
+# aside, and the app teardown closes the saved-nav watcher
+# alone. Called before every directory rename and at END,
+# before the temporary directories are removed.
+# Input: none. Output: none; a close failure dies in words.
+sub release_runtime_watchers {
+    for my $rt (@RUNTIMES) {
+        my $app = $rt->{app} || {};
+        my @watchers = (
+            $app->{_config_snapshot_watcher},
+            $app->{_saved_nav_items_watcher},
+            ( $app->{_skill_dispatcher} ? $app->{_skill_dispatcher}{_skill_nav_pages_watcher} : undef ),
+            ( $rt->{indicators} ? $rt->{indicators}{_indicator_sync_watcher} : undef ),
+        );
+        for my $watcher (@watchers) {
+            next if !ref($watcher) || !$watcher->can('close');
+            $watcher->close
+              or die 'Unable to release a runtime filesystem watcher: '
+              . ( $watcher->can('last_error') && $watcher->last_error ? $watcher->last_error : 'unknown' );
+        }
+    }
+    return;
+}
 
 # rename_dir_outside($from, $to, $back_to, $what)
 # The one directory rename this file stages with. Build 1173
 # died at cell 25 on Windows renaming the project layer
 # aside: the premise before it was green, and the working
 # directory stood in the project, not inside the layer - so
-# the holder was no cwd of this process inside the target,
-# and Windows names no holder. A directory there is refused
-# whole while any handle stands in it: a child command just
-# run over it, or a scanner reading what that command wrote,
-# holds it transiently in a way no POSIX leg can show. The
+# the holder was no cwd of this process inside the target.
+# The holder is in this fixture, proven by dumping the
+# watchers at that seat: the login and ordinary requests
+# before it make the in-process app configure its config
+# snapshot watcher over the runtime roots, the project layer
+# and its config directory included by name. On Linux that is
+# one inotify descriptor and a rename walks straight past it;
+# on Windows it is a FindFirstChangeNotificationW handle per
+# directory, and a directory so held is refused a rename
+# whole, for as long as the app lives - which is why the
+# twenty second retry below could never clear it and the run
+# truncated at 187. No child process stood, no other handle
+# under the home was open, and the cwd stood in the project,
+# never the target. The watchers are therefore released
+# first, every time; the retry stays for a transient holder
+# nobody here owns, a scanner reading what a command wrote. The
 # staging therefore stands outside every throwaway tree (the
 # checkout), retries a refusal of that class alone - EACCES,
 # EPERM or EBUSY - for a bounded twenty seconds, and stands
@@ -1343,6 +1397,7 @@ END { chdir $REPO if defined $REPO && -d $REPO }
 sub rename_dir_outside {
     my ( $from, $to, $back_to, $what ) = @_;
     require Errno;
+    release_runtime_watchers();
     chdir_to( $REPO );
     my $deadline = Time::HiRes::time() + 20;
     my $attempts = 0;
