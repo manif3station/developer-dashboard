@@ -187,6 +187,13 @@ sub _run_helper {
     if ( $mode eq 'kill' || $mode eq 'timeout' ) {
         my $fired = 0;
         my $h     = go sub { $fired++ }, { after => 0.6 };
+
+        # Premise, judged not assumed: the routine is standing
+        # pending and unfired before the worker touches it, so a
+        # routine that never registered, or fired early, cannot
+        # green the standing cell below having staged nothing.
+        _log_line( $log,
+            "PREMISE $mode fired=$fired status=" . $h->status );
         my ( $ran, $result ) = _worker_attempt(
             $mode,
             $mode eq 'kill'
@@ -216,7 +223,16 @@ sub _run_helper {
         );
         _log_line( $log, $ran );
         _log_line( $log, $result );
+
+        # Cancel-delivery control on the same context: a main
+        # watcher must fire on this cancel, by rendezvous, or the
+        # worker callback's absence below proves only that cancel
+        # did nothing. The worker watcher, had it registered,
+        # stands in the same dispatch as this one.
+        context( after => 'c635w',
+            sub { channel( send => 'r635', 'cancel-delivered' ) } );
         context( cancel => 'c635w' );
+        _log_line( $log, channel( receive => 'r635' ) );
         sleep 0.4;
         _log_line( $log, 'CTXWORKER done=1' );
         return;
@@ -430,6 +446,9 @@ if ( !$Config::Config{useithreads} ) {
 for my $mode (qw(kill timeout)) {
     my ( $exited, $log ) = _run_mode($mode);
     ok( $exited, "$mode helper completed inside its deadline" );
+    like( $log, qr/^ran $mode$/m, "premise: $mode worker ran" );
+    like( $log, qr/PREMISE $mode fired=0 status=pending/,
+        "premise: main routine standing pending before the worker $mode" );
     _refused( $log, $mode, "worker $mode()",
         qr/main|handle|kill|timeout|trigger/i );
     like( $log, qr/STANDING fired=1 status=done/,
@@ -441,8 +460,11 @@ for my $mode (qw(kill timeout)) {
     ok( $exited, 'context worker helper completed inside its deadline' );
     _refused( $log, 'ctxworker', 'worker context(after)',
         qr/context|main|after|trigger/i );
+    like( $log, qr/^ran ctxworker$/m, 'premise: context worker ran' );
+    like( $log, qr/^cancel-delivered$/m,
+        'control: the cancel was delivered, a main watcher on the same context fired' );
     unlike( $log, qr/WORKER-AFTER-FIRED/,
-        'the refused worker context(after) callback never fires on cancel' );
+        'the refused worker context(after) callback never fires on that cancel' );
 }
 
 {
