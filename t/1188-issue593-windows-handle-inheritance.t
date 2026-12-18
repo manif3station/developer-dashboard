@@ -546,14 +546,22 @@ CHILD
             last if $grand;
             Time::HiRes::sleep(0.1);
         }
-        ok( $grand && kill( 0, $grand ),
+        # Completion, not existence: on Windows kill(0) only
+        # says the pid can be opened, and the job child holds a
+        # spawn-registry handle to the grandchild, so an exited
+        # grandchild still opens - a vacuous alive cell and a
+        # termination loop that reads a dead child as alive.
+        # process_exited is the unwrapped XS check: OpenProcess
+        # by pid plus a zero wait, no registry entry needed, so
+        # it judges a grandchild this process never spawned.
+        ok( $grand && !Developer::Dashboard::GoRoutine::process_exited($grand),
             'job: grandchild alive inside the job before termination' )
           or diag 'log: ' . do { open my $f,'<',$log; local $/; <$f> // '' };
         Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' );
         my $dead = 0;
         $deadline = Time::HiRes::time() + 10;
         while ( Time::HiRes::time() < $deadline ) {
-            if ( $grand && !kill( 0, $grand ) ) { $dead = 1; last }
+            if ( $grand && Developer::Dashboard::GoRoutine::process_exited($grand) ) { $dead = 1; last }
             Time::HiRes::sleep(0.1);
         }
         ok( $dead,
