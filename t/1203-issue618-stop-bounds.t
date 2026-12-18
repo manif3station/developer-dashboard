@@ -76,6 +76,8 @@ if ($win) {
         'if "%FAKE618_MODE%"=="slow" ping -n 2 127.0.0.1 >nul',
         'if "%FAKE618_MODE%"=="fail" exit /b 1',
         "if \"%FAKE618_MODE%\"==\"rows\" echo 618001\t1\t123456",
+        'if "%FAKE618_MODE%"=="listener" echo LISTEN 0 5 127.0.0.1:61987 pid=618001',
+        'if "%FAKE618_MODE%"=="pids" echo 618001',
         'exit /b 0', '' );
 }
 else {
@@ -87,6 +89,8 @@ case "$FAKE618_MODE" in
   slow) sleep 1 ;;
   fail) echo "ERROR: access denied" >&2; exit 1 ;;
   rows) printf '618001\t1\t123456\n' ;;
+  listener) printf 'LISTEN 0 5 127.0.0.1:61987 users:(("x618",pid=618001,fd=3))\n' ;;
+  pids) printf '618001\n' ;;
 esac
 exit 0
 SH
@@ -298,6 +302,153 @@ my $result = eval {
           : $cell eq 'coltitleposix' ? $cr->_read_process_title(618001)
           : $cr->_read_process_state(618001);
         defined $t ? 1 : 'undef' }
+
+    elsif ( $cell =~ /\Aportscan/ || $cell eq 'listenerwin' ) {
+        if ( $cell eq 'portscan' ) {
+            *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
+        }
+        else {
+            *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { 1 };
+            *Developer::Dashboard::RuntimeManager::_listener_pids_for_port_via_netstat = sub { () }
+              if $cell ne 'portscanwinall';
+        }
+        if ( $cell eq 'listenerwin' ) {
+            scalar $rt->_listener_pids_for_port(61987)
+        }
+        else { my $v = $rt->_wait_for_port_release(61987); $v ? 1 : 0 } }
+    elsif ( $cell =~ /\Apkillscan/ ) {
+        *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 }
+          if $cell eq 'pkillscan';
+        my $v = $rt->_pkill_perl( 'x618', {}, { runtime_root => '/root618' } );
+        $v ? 1 : 0 }
+    elsif ( $cell eq 'teardownwait' || $cell eq 'teardowngone' ) {
+        *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { 0 }
+          if $cell eq 'teardowngone';
+        my $v = $rt->_wait_for_web_teardown_bound(618001); $v ? 1 : 0 }
+    elsif ( $cell eq 'latewatch' || $cell eq 'lateclear' ) {
+        my $live = $cell eq 'latewatch';
+        *Developer::Dashboard::RuntimeManager::_listener_pids_for_port =
+          sub { $live ? (618001) : () };
+        *Developer::Dashboard::RuntimeManager::_proven_serve_listeners =
+          sub { $live ? (618001) : () };
+        *Developer::Dashboard::RuntimeManager::_web_start_processes_for_port = sub { () };
+        *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+          sub { [ { pid => 618001, ppid => 1, ticks => 123, state => 'S' } ] };
+        *Developer::Dashboard::RuntimeManager::_gated_signal = sub { 1 };
+        *Developer::Dashboard::RuntimeManager::_checked_proof = sub { {} };
+        *Developer::Dashboard::RuntimeManager::_reap_child_processes = sub { 1 };
+        my $r = $rt->_stop_web_late_generations( 61987, [], 1 );
+        ( ref $r eq 'HASH' && $r->{618001} ) ? 'standing618001' : 'clean' }
+    elsif ( $cell eq 'portwait' || $cell eq 'winprovenwait' ) {
+        *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { (618001) };
+        *Developer::Dashboard::RuntimeManager::_proven_serve_listeners = sub { (618001) };
+        *Developer::Dashboard::RuntimeManager::_web_start_processes_for_port = sub { () };
+        my $v = $cell eq 'portwait' ? $rt->_wait_for_port_release(61987)
+          : $rt->_wait_for_windows_proven_port_release(61987);
+        $v ? 1 : 0 }
+    elsif ( $cell =~ /\Aajax(?:posix|grace|none)\z/ ) {
+        *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
+        my $admitted = 0;
+        *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records =
+          sub { $cell eq 'ajaxnone' ? () : ( { pid => 618001, file => '/nonexistent618' } ) };
+        *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { [] };
+        *Developer::Dashboard::RuntimeManager::_ajax_record_targets = sub { [] };
+        *Developer::Dashboard::RuntimeManager::_ajax_record_roots = sub { {} };
+        *Developer::Dashboard::RuntimeManager::_write_ajax_spawn_record = sub { 1 };
+        *Developer::Dashboard::RuntimeManager::_signal_ajax_record = sub { 1 };
+        *Developer::Dashboard::RuntimeManager::_ajax_record_anything_standing =
+          sub { $cell eq 'ajaxgrace' ? $admitted : 1 };
+        *Developer::Dashboard::RuntimeManager::_admit_ajax_records_published_since = sub {
+            return ( [], undef, 0 ) if $cell ne 'ajaxgrace' || $admitted;
+            $admitted = 1;
+            ( [ { pid => 618002, file => '/nonexistent618b', targets => [], roots => {} } ], [], 0 );
+        };
+        my $v = $rt->_terminate_recorded_ajax_trees; $v ? 1 : 0 }
+    elsif ( $cell eq 'supervisorwait' ) {
+        *Developer::Dashboard::RuntimeManager::_collector_supervisor_running = sub { 618001 };
+        *Developer::Dashboard::RuntimeManager::_identity_snapshot = sub { { 618001 => 123 } };
+        *Developer::Dashboard::RuntimeManager::_gated_signal = sub { 1 };
+        *Developer::Dashboard::RuntimeManager::_checked_proof = sub { {} };
+        *Developer::Dashboard::RuntimeManager::_identity_unchanged = sub { (618001) };
+        *Developer::Dashboard::RuntimeManager::_reap_child_process = sub { 1 };
+        *Developer::Dashboard::RuntimeManager::_generation_state = sub { 'standing' };
+        *Developer::Dashboard::RuntimeManager::_cleanup_collector_supervisor_files = sub { 1 };
+        my $v = $rt->_stop_collector_supervisor; defined $v ? 1 : 0 }
+    elsif ( $cell eq 'ensurecollector' ) {
+        *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { 1 };
+        *Developer::Dashboard::RuntimeManager::_collector_pid_proven = sub { 1 };
+        *Developer::Dashboard::RuntimeManager::_identity_snapshot = sub { { 618001 => 123 } };
+        *Developer::Dashboard::RuntimeManager::_gated_signal = sub { 1 };
+        *Developer::Dashboard::RuntimeManager::_checked_proof = sub { {} };
+        *Developer::Dashboard::RuntimeManager::_identity_unchanged = sub { (618001) };
+        *Developer::Dashboard::RuntimeManager::_reap_child_process = sub { 1 };
+        *Developer::Dashboard::RuntimeManager::_generation_state = sub { 'standing' };
+        my $v = $rt->_ensure_collector_pid_stopped( 'x618', 618001 ); $v ? 1 : 0 }
+    elsif ( $cell eq 'winshutdown' ) {
+        # The real Windows shutdown loop inside stop_web: the
+        # recorded pid is this driver, so the unmocked shutdown
+        # check reads it live on every poll. Only the seams
+        # around it are staged; signals go nowhere.
+        *Developer::Dashboard::RuntimeManager::_progress_emit = sub { 1 };
+        *Developer::Dashboard::RuntimeManager::_stop_websocket_companion = sub { 1 };
+        *Developer::Dashboard::RuntimeManager::web_state = sub { { pid => $$, port => 61987 } };
+        *Developer::Dashboard::RuntimeManager::running_web = sub { undef };
+        *Developer::Dashboard::RuntimeManager::_recorded_web_pid_trusted = sub { 1 };
+        *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { () };
+        *Developer::Dashboard::RuntimeManager::_proven_own_pids = sub { {} };
+        *Developer::Dashboard::RuntimeManager::_ps_processes = sub { () };
+        *Developer::Dashboard::RuntimeManager::_managed_ajax_processes = sub { () };
+        *Developer::Dashboard::RuntimeManager::_find_legacy_web_processes = sub { () };
+        *Developer::Dashboard::RuntimeManager::_identity_gate =
+          sub { my ( $s, $pids ) = @_; +{ map { $_ => 1 } @{$pids} } };
+        *Developer::Dashboard::RuntimeManager::_identity_snapshot = sub { {} };
+        *Developer::Dashboard::RuntimeManager::_gated_signal = sub { 1 };
+        *Developer::Dashboard::RuntimeManager::_checked_proof = sub { {} };
+        *Developer::Dashboard::RuntimeManager::_identity_unchanged = sub { () };
+        *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { 1 };
+        *Developer::Dashboard::RuntimeManager::_reap_child_processes = sub { 1 };
+        *Developer::Dashboard::RuntimeManager::_terminate_recorded_ajax_trees = sub { 1 };
+        *Developer::Dashboard::RuntimeManager::_generation_state = sub { 'standing' };
+        *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { 1 };
+        my $v = $rt->stop_web; defined $v && $v ? 1 : 0 }
+    elsif ( $cell eq 'collectorgroup' || $cell eq 'collectorworkers'
+            || $cell eq 'collectorloop' ) {
+        *Developer::Dashboard::CollectorRunner::is_windows = sub { 0 };
+        *Developer::Dashboard::CollectorRunner::_pid_is_running = sub { 1 };
+        *Developer::Dashboard::CollectorRunner::_signal_proven = sub { 1 };
+        *Developer::Dashboard::CollectorRunner::_loop_start_token = sub { { ticks => 123 } };
+        *Developer::Dashboard::CollectorRunner::_generation_at_kill = sub { 'exact' };
+        *Developer::Dashboard::CollectorRunner::_reap_child_process = sub { 0 };
+        if ( $cell eq 'collectorgroup' ) {
+            *Developer::Dashboard::CollectorRunner::_census_group_members = sub {
+                { proven => [ { pid => 618002 } ], refused => [],
+                  listed => [ { pid => 618002 } ] } };
+            *Developer::Dashboard::CollectorRunner::_signal_census_members = sub { () };
+            my @v = $cr->_kill_proven_group_members( 618001, { ticks => 123 }, undef );
+            @v ? 'standing618002' : 'clean'
+        }
+        elsif ( $cell eq 'collectorworkers' ) {
+            *Developer::Dashboard::CollectorRunner::_active_worker_tokens = sub { {} };
+            *Developer::Dashboard::CollectorRunner::_worker_pid_is_verified = sub { 1 };
+            *Developer::Dashboard::CollectorRunner::_census_group_members = sub { undef };
+            *Developer::Dashboard::CollectorRunner::_kill_proven_group_members = sub { () };
+            my $v = $cr->_terminate_loop_workers(
+                { 618001 => 1 }, { name => 'x618', loop_pid => 618000 } );
+            $v ? 1 : 0
+        }
+        else {
+            *Developer::Dashboard::CollectorRunner::_pidfile = sub { '/nonexistent618/x.pid' };
+            *Developer::Dashboard::CollectorRunner::_statefile = sub { '/nonexistent618/x.json' };
+            *Developer::Dashboard::CollectorRunner::_find_running_loop = sub { 618001 };
+            *Developer::Dashboard::CollectorRunner::_state_active_worker_pids = sub { (618002) };
+            *Developer::Dashboard::CollectorRunner::_same_pid_namespace = sub { 1 };
+            *Developer::Dashboard::CollectorRunner::_is_managed_loop = sub { 1 };
+            *Developer::Dashboard::CollectorRunner::_census_group_members = sub { undef };
+            *Developer::Dashboard::CollectorRunner::_kill_proven_group_members = sub { () };
+            *Developer::Dashboard::CollectorRunner::_terminate_loop_workers = sub { 1 };
+            *Developer::Dashboard::CollectorRunner::_state_recorded_at = sub { undef };
+            my $v = $cr->stop_loop('x618'); defined $v && $v ? 1 : 0
+        } }
     else { die "unknown cell $cell" }
 };
 my $err = $@ || '';
@@ -511,6 +662,118 @@ for my $cell (qw(ss pslistener foreignps identityps rtstate
     my $r = _run( $cell, FAKE618_MODE => 'hang', FAKE618_DEADLINE => 2 );
     _bounded( $r, "$cell hung external command" );
     like( $r->{invoked}, qr/PID=/, "$cell premise: fake really ran" );
+}
+
+
+# Hostile fault 1 (Ryan ruled: unknown refuses). A scan ended
+# at its bound answers 124 with no rows, and empty was read as
+# nobody: hung ss released the port, a spent deadline did the
+# same, hung ps made _pkill_perl a clean success over whoever
+# stood, and the PowerShell listener fallback answered ().
+# Mechanism-free: a false verdict or a named die both refuse;
+# success, released or clean never does. The per-command cells
+# keep the shared deadline far away, so checking the clock
+# after the scan cannot pass - the 124 itself must travel.
+# Controls first, so refusing every scan cannot pass either.
+sub _named_die {
+    my ($r) = @_;
+    return $r->{err} =~ /unknown|timed|timeout|deadline|spent|ceiling|scan|listener|port|process|collector|supervisor|standing|did not stop|refus|124/i;
+}
+sub _refuses {
+    my ( $r, $name ) = @_;
+    ok( $r->{finished}
+          && ( ( defined $r->{result} && $r->{result} eq '0' ) || _named_die($r) ),
+        "$name: false verdict or named die, never success" )
+      or diag "finished=$r->{finished} text=$r->{text}";
+}
+sub _prompt {
+    my ( $r, $name ) = @_;
+    ok( $r->{finished} && defined $r->{inside} && $r->{inside} < 2,
+        "$name: spent deadline returns promptly, no uncharged sleep" )
+      or diag "finished=$r->{finished} elapsed=$r->{elapsed} text=$r->{text}";
+}
+{
+    my $e = _run( 'portscan', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
+    is( $e->{result}, 1, 'control: genuinely empty fast ss scan still released' );
+    my $l = _run( 'portscan', FAKE618_MODE => 'listener', FAKE618_DEADLINE => 30 );
+    is( $l->{result}, 0, 'control: live ss listener not released' );
+    my $w = _run( 'portscanwin', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
+    is( $w->{result}, 1, 'control: genuinely empty fast PowerShell fallback still released' );
+    my $p = _run( 'listenerwin', FAKE618_MODE => 'pids', FAKE618_DEADLINE => 30 );
+    is( $p->{result}, 1, 'control: PowerShell fallback still reads a live listener' );
+    my $k = _run( 'pkillscan', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
+    is( $k->{result}, 1, 'control: genuinely empty fast ps scan is a clean burst' );
+}
+for my $case (
+    [ 'portscan',      'hung ss, per-command bound, deadline standing' ],
+    [ 'portscanwin',   'hung PowerShell listener fallback' ],
+    [ 'pkillscan',     'hung ps under _pkill_perl' ],
+    [ 'pkillscanwin',  'hung PowerShell table under _pkill_perl' ],
+  )
+{
+    my ( $cell, $name ) = @{$case};
+    my $r = _run( $cell, FAKE618_MODE => 'hang',
+        FAKE618_DEADLINE => 30, FAKE618_PERCOMMAND => 2 );
+    _refuses( $r, "unknown refuses: $name" );
+    like( $r->{invoked}, qr/PID=/, "unknown refuses: $name premise, the scan really ran" );
+    _bounded( $r, "unknown refuses: $name" );
+}
+{
+    my $r = _run( 'portscan', FAKE618_MODE => 'hang', FAKE618_DEADLINE => 2 );
+    _refuses( $r, 'unknown refuses: ss hung to the shared deadline itself' );
+    my $a = _run( 'portscanwinall', FAKE618_MODE => 'hang',
+        FAKE618_DEADLINE => 30, FAKE618_PERCOMMAND => 1 );
+    _refuses( $a, 'unknown refuses: hung netstat never falls through to a free port' );
+    like( $a->{invoked}, qr/PID=/, 'unknown refuses: netstat premise, it really ran' );
+}
+for my $case (
+    [ 'portscan',    'ss port release' ],
+    [ 'portscanwin', 'PowerShell port release' ],
+    [ 'pkillscan',   '_pkill_perl ps scan' ],
+  )
+{
+    my ( $cell, $name ) = @{$case};
+    my $r = _run( $cell, FAKE618_MODE => 'ok', FAKE618_DEADLINE => -1 );
+    _refuses( $r, "unknown refuses: spent deadline before $name" );
+    is( $r->{invoked}, '', "unknown refuses: spent $name starts no scan" );
+    _prompt( $r, "unknown refuses: spent $name" );
+}
+
+# Hostile fault 2: sleep waits uncharged. With the deadline
+# already spent the teardown bound slept 10.12 seconds, and
+# the same shape stands in the Windows shutdown loop, the
+# late-generation watch, both port-release waits, the POSIX
+# ajax window, its fresh grace and settle, the collector
+# supervisor, the collector confirmation, the group window,
+# the workers and stop_loop's grace. Each cell stages work
+# still standing on every poll, so prompt alone is not enough:
+# the verdict must stay unclean - false, the survivor named in
+# the return, or a named die. Controls keep refusal honest.
+{
+    my $g = _run( 'teardowngone', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
+    is( $g->{result}, 1, 'wait control: a gone web pid is clean at once' );
+    my $c = _run( 'lateclear', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
+    is( $c->{result}, 'clean', 'wait control: a clear late watch stays clean' );
+    my $n = _run( 'ajaxnone', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
+    is( $n->{result}, 1, 'wait control: no ajax records is clean' );
+}
+for my $cell (qw(teardownwait winshutdown portwait winprovenwait
+                 ajaxposix ajaxgrace supervisorwait ensurecollector
+                 collectorworkers collectorloop)) {
+    my $r = _run( $cell, FAKE618_MODE => 'ok', FAKE618_DEADLINE => -1 );
+    _prompt( $r, "$cell" );
+    _refuses( $r, "$cell: work remains, verdict not clean" );
+}
+for my $case ( [ 'latewatch', 'standing618001' ],
+               [ 'collectorgroup', 'standing618002' ] )
+{
+    my ( $cell, $standing ) = @{$case};
+    my $r = _run( $cell, FAKE618_MODE => 'ok', FAKE618_DEADLINE => -1 );
+    _prompt( $r, "$cell" );
+    ok( $r->{finished}
+          && ( ( $r->{result} || '' ) eq $standing || _named_die($r) ),
+        "$cell: survivor named in the return or a named die, never clean" )
+      or diag "text=$r->{text}";
 }
 
 done_testing();

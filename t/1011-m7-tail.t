@@ -2099,10 +2099,13 @@ sub _m7_tokened_rows {
 # TERM wait sees a dead target at once. The no-op fake exits 1
 # without ending anything, so the wait runs its full budget and
 # the target is still running. What the two sends then do is
-# the settled contract (issue 343): the TERM send returns 0
-# and does not die, because a standing target after a graceful
-# TERM is the caller's escalation to make; the KILL send to
-# the same survivor dies, naming the pid.
+# the settled contract (issue 343, KILL half restated by
+# issue 618): the TERM send returns 0 and does not die,
+# because a standing target after a graceful TERM is the
+# caller's escalation to make; the KILL send to the same
+# survivor also returns - a truthful 0, never a die that
+# ends the whole stop before the caller's own verdict -
+# and warns once, naming the surviving pid.
 {
     my $dir     = tempdir( CLEANUP => 1 );
     my $fakebin = File::Spec->catdir( $dir, 'fakebin' );
@@ -2133,13 +2136,29 @@ sub _m7_tokened_rows {
     local $ENV{PATH} = join $Config{path_sep}, $fakebin, $ENV{PATH};
     local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
     my $victim = _m7_spawn_sleep();
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    my $failed = sub { return grep { /Failed to stop Windows process ids/ } @warnings };
     my $term_ret;
     my $term_ok = eval { $term_ret = $M7_MANAGER->_send_signal( 'TERM', $victim ); 1 };
     ok( $term_ok && defined $term_ret && $term_ret == 0,
         'send signal: a TERM the target survives returns 0 and does not die - the caller escalates' );
-    eval { $M7_MANAGER->_send_signal( 'KILL', $victim ); 1 };
-    like( $@, qr/Failed to stop Windows process ids $victim/,
-        'send signal: a KILL the target survives dies, naming the surviving pid' );
+    is( scalar $failed->(), 0,
+        'send signal: a TERM the target survives names no stop failure - that is the KILL step alone' );
+    my $kill_ret;
+    my $kill_ok = eval { $kill_ret = $M7_MANAGER->_send_signal( 'KILL', $victim ); 1 };
+    my $kill_error = $kill_ok ? '' : $@;
+    is( $kill_error, '',
+        'send signal: a KILL the target survives does not die (issue 618) - the caller verdict still runs' );
+    is( $kill_ret, 0,
+        'send signal: a KILL the target survives returns 0 - nothing stopped, never a false success' );
+    my @named = $failed->();
+    is( scalar @named, 1,
+        'send signal: a KILL the target survives warns exactly once' );
+    like( $named[0] || '', qr/\AFailed to stop Windows process ids $victim:/,
+        'send signal: the warning names the surviving pid' );
+    is( $M7_MANAGER->_pid_is_running($victim), 1,
+        'send signal: the target really is still standing, so the zero is the truth (premise)' );
     _m7_kill_child($victim);
 }
 

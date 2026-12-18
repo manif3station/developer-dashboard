@@ -1108,10 +1108,12 @@ is( $manager->_send_signal( 'TERM', undef, 0, 'nope' ), 0, '_send_signal ignores
     my @cap;
     local *Developer::Dashboard::RuntimeManager::capture = sub (&) { return @cap };
     # fb4897d5: _send_signal forgives a non-zero taskkill exit when every
-    # target is verifiably gone, so the die only fires when a target is
-    # still alive. Pin the target alive here, or the assertion depends on
-    # whether pid 111 happens to exist on the test host.
+    # target is verifiably gone, so the failure only stands when a target
+    # is still alive. Pin the target alive here, or the assertion depends
+    # on whether pid 111 happens to exist on the test host.
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 1 };
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
     @cap = ( '', '', 0 );
     is( $manager->_send_signal( 'TERM', 111 ), 1, '_send_signal Windows returns the target count on success' );
     @cap = ( '', 'process not found', 1 );
@@ -1120,10 +1122,25 @@ is( $manager->_send_signal( 'TERM', undef, 0, 'nope' ), 0, '_send_signal ignores
     is( $manager->_send_signal( 'TERM', 111 ), 1, '_send_signal Windows treats a not-found stdout as already stopped' );
     @cap = ( '', 'hard error', 1 );
     is( $manager->_send_signal( 'TERM', 111 ), 0, '_send_signal Windows returns zero on a refused TERM so the caller can escalate' );
-    my $err = eval { $manager->_send_signal( 'KILL', 111 ); 1 } ? '' : $@;
-    like( $err, qr/Failed to stop Windows process ids/, '_send_signal Windows dies on a hard KILL failure' );
+    is_deeply( \@warnings, [],
+        '_send_signal Windows warns on none of success, not-found or a refused TERM' );
+    # Issue 618: a hard KILL failure is reported, never
+    # fatal - the send returns a truthful zero and names
+    # the survivor, so the caller's own liveness verdict
+    # (false over the survivor) still runs instead of the
+    # whole stop dying here.
+    my $kill_ret;
+    my $err = eval { $kill_ret = $manager->_send_signal( 'KILL', 111 ); 1 } ? '' : $@;
+    is( $err, '', '_send_signal Windows does not die on a hard KILL failure (issue 618)' );
+    is( $kill_ret, 0,
+        '_send_signal Windows returns zero on a hard KILL failure - nothing stopped, never a false success' );
+    is( scalar @warnings, 1, '_send_signal Windows warns exactly once on a hard KILL failure' );
+    is( $warnings[0], "Failed to stop Windows process ids 111: hard error\n",
+        '_send_signal Windows warning names the surviving pid and taskkill failure' );
     @cap = ( undef, undef, 1 );
     is( $manager->_send_signal( 'HUP', 111 ), 0, '_send_signal Windows returns zero for a non-terminating signal failure' );
+    is( scalar @warnings, 1,
+        '_send_signal Windows names no stop failure for a non-terminating signal - the warning is the KILL step alone' );
 }
 
 # _send_signal Windows: issue 479, no send carries the unchecked tree flag.
