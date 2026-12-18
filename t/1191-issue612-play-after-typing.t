@@ -234,7 +234,7 @@ async function scenario(name) {
     return Promise.resolve({ ok, status: ok ? 200 : 500, text: () => Promise.resolve(ok ? 'ok' : 'save failed'), json: () => Promise.resolve({}) });
   };
   class FormDataStub { constructor() { this.parts = []; } append(k, v) { this.parts.push(k + '=' + v); } set(k, v) { this.append(k, v); } _dump() { return this.parts.join('&') + '&instruction=' + source.value + '&mode=' + mode.value; } }
-  const window = { setTimeout: setTimeoutStub, clearTimeout: clearTimeoutStub, addEventListener() {},
+  const window = { setTimeout: setTimeoutStub, clearTimeout: clearTimeoutStub, listeners: {}, addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
     location, document, fetch: fetchStub, alert: m => out.alerts.push(String(m)) };
   const ctx = { document, window, location, console, fetch: fetchStub, FormData: FormDataStub,
     setTimeout: setTimeoutStub, clearTimeout: clearTimeoutStub, setInterval: () => 0, clearInterval() {},
@@ -254,7 +254,7 @@ async function scenario(name) {
     dispatch(form, 'focusout', { relatedTarget: play, target: editor });
     dispatch(editor, 'blur', { relatedTarget: play });
     await advance(80);
-    dispatch(play, 'pointerup', {}); dispatch(play, 'mouseup', {});
+    dispatch(play, 'pointerup', {}); dispatch(window, 'pointerup', {}); dispatch(play, 'mouseup', {});
     dispatch(play, 'click', {});
     await settle(); await advance(1000);
   }
@@ -272,6 +272,37 @@ async function scenario(name) {
     type(); document.activeElement = document.body;
     dispatch(form, 'focusout', { relatedTarget: document.body, target: editor });
     await advance(1000);
+  }
+  else if (name === 'blur_save_in_flight') {
+    type(); document.activeElement = document.body;
+    dispatch(form, 'focusout', { relatedTarget: document.body, target: editor });
+    await advance(10);
+    dispatch(play, 'pointerdown', {}); document.activeElement = play;
+    await advance(80);
+    dispatch(window, 'pointerup', {}); dispatch(play, 'click', {});
+    await settle(); await advance(1000);
+  }
+  else if (name === 'held_second_press') {
+    type();
+    dispatch(play, 'pointerdown', {}); dispatch(play, 'mousedown', {});
+    document.activeElement = document.body;
+    dispatch(form, 'focusout', { relatedTarget: null, target: editor });
+    await advance(80);
+    dispatch(window, 'pointerup', {});
+    await advance(100);
+    dispatch(play, 'pointerdown', {}); dispatch(play, 'mousedown', {});
+    await advance(700);
+    dispatch(window, 'pointerup', {}); dispatch(play, 'click', {});
+    await settle(); await advance(1000);
+  }
+  else if (name === 'abandoned_press') {
+    type();
+    dispatch(play, 'pointerdown', {}); dispatch(play, 'mousedown', {});
+    document.activeElement = play;
+    dispatch(form, 'focusout', { relatedTarget: play, target: editor });
+    await advance(80);
+    dispatch(window, 'pointerup', {});
+    await advance(1500);
   }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
     type(); document.activeElement = play;
@@ -292,15 +323,15 @@ async function scenario(name) {
 }
 (async () => {
   const facts = {};
-  for (const name of (spec.scenarios || ['type_then_play','no_edit','blur_first','save_failure','double_play','keyboard_enter','keyboard_space']))
+  for (const name of (spec.scenarios || ['type_then_play','no_edit','blur_first','save_failure','double_play','keyboard_enter','keyboard_space','blur_save_in_flight','held_second_press','abandoned_press']))
     facts[name] = await scenario(name);
   process.stdout.write(JSON.stringify(facts));
 })();
 JS
 
 SKIP: {
-    skip 'node is not available on this machine', 18 if !command_in_path('node');
-    skip 'the editor script was not served', 18 if !defined $script;
+    skip 'node is not available on this machine', 24 if !command_in_path('node');
+    skip 'the editor script was not served', 24 if !defined $script;
 
     # Block loading needs a full DOM and is not under test; the
     # wiring under test stands before it. Remove only those two
@@ -327,7 +358,7 @@ SKIP: {
       or diag "node exit $exit: $err";
 
     SKIP: {
-        skip 'the driver produced no facts', 17 if !$facts;
+        skip 'the driver produced no facts', 23 if !$facts;
 
         my $saves = sub { my ($f) = @_; return [ @{ $f->{submits} }, @{ $f->{fetches} } ] };
         my $render_opened = sub {
@@ -385,6 +416,23 @@ SKIP: {
                 "R4: tab to Play then $case->[1] saves the typed content and opens the render" )
               or diag( JSON::PP->new->encode($k) );
         }
+
+        my $flight = $facts->{blur_save_in_flight};
+        ok( $typed_saved->($flight), '612 Minor: blur save in flight carries the typed content' );
+        ok( $render_opened->($flight),
+            '612 Minor: Play clicked while the blur save is in flight still opens the render, not dropped' )
+          or diag( JSON::PP->new->encode($flight) );
+        my $held = $facts->{held_second_press};
+        is( scalar @{ $saves->($held) }, 1,
+            '612 Minor: a held second press saves exactly once, the first timer adds none' );
+        ok( $typed_saved->($held) && $render_opened->($held),
+            '612 Minor: the held second Play press opens the render with the typed content' )
+          or diag( JSON::PP->new->encode($held) );
+        my $abandoned = $facts->{abandoned_press};
+        is( scalar @{ $saves->($abandoned) }, 1,
+            '612 Minor: an abandoned press with Play focused still saves once' );
+        ok( $typed_saved->($abandoned),
+            '612 Minor: the abandoned press save carries the typed content, no lost edit' );
 
         ok( !( grep { @{ $facts->{$_}{errors} } } keys %$facts ),
             'no scenario throws in the page script' )
