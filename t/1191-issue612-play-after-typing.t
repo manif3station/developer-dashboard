@@ -292,29 +292,39 @@ async function scenario(name) {
   // held fetch is released with its own outcome, so a failure can
   // land in the middle of a wait, and the next fetch can be made
   // to answer 500 or reject outright, for real, once.
-  // The 64KiB keepalive quota is the spec's, not a stub opinion:
-  // a keepalive fetch whose body passes 65536 bytes rejects, and
-  // sendBeacon past the same quota answers false and queues
-  // nothing. A save the browser refused is recorded refused, so
-  // no cell can count it as saved.
+  // The 64KiB keepalive quota is the spec's, not a stub opinion,
+  // and it is cumulative: the bodies of keepalive fetches still
+  // in flight and beacons already queued share the one 65536
+  // byte budget, so a second 40KiB carrier beside a held 40KiB
+  // autosave is refused however small it looks alone. A fetch
+  // releases its share when it settles; a queued beacon keeps
+  // its. A save the browser refused is recorded refused, so no
+  // cell can count it as saved.
+  let keepaliveInFlight = 0;
   let holdFetches = name === 'autosave_in_flight_then_play';
   let nextFetchOutcome = name === 'save_failure' ? '500' : 'ok';
   const heldFetches = [];
   function releaseFetches(override) { holdFetches = false; while (heldFetches.length) heldFetches.shift()(override); }
   function releaseOne(override) { if (heldFetches.length) heldFetches.shift()(override); }
-  // Harness correction, noted plainly: a genuine save used to
-  // answer 200 "ok", a body no real route sends, so no honest
-  // validation of the answer could ever pass these cells. A
-  // genuine save now answers what the real editor route answers
-  // in shape - the editor page whole, its form, its source field
-  // and its Play button carrying this page's own destination -
-  // and a capture cell may hand in the real app's own answer
-  // instead (spec.fetch_answer), replayed byte for byte. No
-  // acknowledgement spelling is pinned either way: the invalid
-  // cells below answer 204 empty and a redirected login page,
-  // and only the outcome is judged.
+  // Harness correction, noted plainly, second time: a genuine
+  // save used to answer the editor page in shape, because that
+  // was what the route sent then. The route now answers a
+  // structured acknowledgement, so a genuine save here answers
+  // that real ack - saved 1, the id the posted instruction
+  // names (the stub page's own where it names none), and this
+  // page's play_url - or no honest client that requires the ack
+  // could ever pass the old cells. A capture cell may still hand
+  // in the real app's own answer instead (spec.fetch_answer),
+  // replayed byte for byte. The editor-shaped 200 stands only
+  // where a cell stages it as the stale answer it now is. A
+  // well-formed ack naming the wrong id is deliberately not
+  // staged: the page cannot know better than the server here.
   const escAttr = v => String(v).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
-  function editorAnswer() {
+  function editorAnswer(instruction) {
+    const named = String(instruction || '').match(/^BOOKMARK:\s*(\S+)\s*$/m);
+    return JSON.stringify({ saved: 1, id: named ? named[1] : 'pin612', play_url: PLAY_URL });
+  }
+  function staleEditorHtml() {
     return '<!DOCTYPE html>\n<html><head><title>Pin612</title></head><body>'
       + '<button type="button" class="chrome-button" id="play-button" data-play-url="' + escAttr(PLAY_URL)
       + '" title="Open the rendered page" aria-label="Open the rendered page">Play</button>'
@@ -343,15 +353,19 @@ async function scenario(name) {
       keepalive: !!(opts && opts.keepalive), accepted: 1, outcome: 'held',
       contentType: wire.contentType, mode: mode.value, instruction: capped(source.value), fields: cappedFields() };
     out.fetches.push(record);
-    if (record.keepalive && bytes > 65536) {
+    if (record.keepalive && keepaliveInFlight + bytes > 65536) {
       record.accepted = 0; record.outcome = 'keepalive-quota';
-      return Promise.reject(new TypeError('keepalive body over the 64KiB quota'));
+      const refused = Promise.reject(new TypeError('keepalive bodies over the cumulative 64KiB quota'));
+      refused.catch(() => {});   // the caller still sees it; Node must not die where the page never caught it
+      return refused;
     }
+    if (record.keepalive) keepaliveInFlight += bytes;
     const planned = nextFetchOutcome; nextFetchOutcome = 'ok';
     let settled = false;
     const settleFetch = (outcome, resolve, reject) => {
       if (settled) return;
       settled = true;
+      if (record.keepalive) keepaliveInFlight -= bytes;
       record.outcome = outcome;
       if (outcome === 'reject' || outcome === 'aborted') {
         record.accepted = 0;
@@ -359,10 +373,12 @@ async function scenario(name) {
         if (outcome === 'aborted') error.name = 'AbortError';
         reject(error); return;
       }
-      // 204 empty and a redirected login page are 2xx answers
-      // that saved nothing - a proxy, an expired session - so
-      // neither is recorded as a save the server accepted.
-      let status = 200, body = editorAnswer(), contentType = 'text/html; charset=utf-8';
+      // 204 empty, a redirected login page, a stale editor 200
+      // and malformed acknowledgements are 2xx answers that
+      // saved nothing in these stagings - a proxy, an expired
+      // session, a route that never stored - so none is recorded
+      // as a save the server accepted.
+      let status = 200, body = editorAnswer(record.instruction), contentType = 'application/json; charset=utf-8';
       let answerUrl = String(url), redirected = false;
       if (outcome === '500') { status = 500; body = 'save failed'; contentType = 'text/plain; charset=utf-8'; record.accepted = 0; }
       else if (outcome === 'empty204') { status = 204; body = ''; contentType = null; record.accepted = 0; }
@@ -373,6 +389,10 @@ async function scenario(name) {
           + '</form></body></html>\n';
         answerUrl = '/login'; redirected = true; record.accepted = 0;
       }
+      else if (outcome === 'ack_stale_html') { body = staleEditorHtml(); contentType = 'text/html; charset=utf-8'; record.accepted = 0; }
+      else if (outcome === 'ack_saved_zero') { body = '{"saved":"0"}'; record.accepted = 0; }
+      else if (outcome === 'ack_missing') { body = '{"saved":1}'; record.accepted = 0; }
+      else if (outcome === 'ack_numeric') { body = JSON.stringify({ saved: 1, id: 'pin612', play_url: 12345 }); record.accepted = 0; }
       else if (spec.fetch_answer) {
         status = spec.fetch_answer.status; body = spec.fetch_answer.body || '';
         contentType = spec.fetch_answer.contentType || null;
@@ -398,7 +418,8 @@ async function scenario(name) {
   const navigator = { sendBeacon(url, data) {
     const wire = wireEncode(data);
     const bytes = Buffer.byteLength(wire.body, 'utf8');
-    const accepted = bytes <= 65536 ? 1 : 0;
+    const accepted = keepaliveInFlight + bytes <= 65536 ? 1 : 0;
+    if (accepted) keepaliveInFlight += bytes;
     out.beacons.push({ url: String(url), method: 'POST', body: capped(wire.body), bytes, accepted,
       contentType: wire.contentType,
       mode: mode.value, instruction: capped(source.value), fields: cappedFields() });
@@ -433,6 +454,7 @@ async function scenario(name) {
   }
 
   const SECOND = 'TITLE: Pin612 second-marker-612';
+  const INITIAL = 'TITLE: Pin612';   // the loaded editor stub, byte for byte
   function typeText(value) {
     document.activeElement = editor;
     dispatch(form, 'focusin', { target: editor });
@@ -835,6 +857,61 @@ async function scenario(name) {
     fireBeforeUnload();
     closePage(false); await settle();
   }
+  else if (name === 'ack_stale_html_then_close' || name === 'ack_saved_zero_then_close') {
+    // A 200 that is no acknowledgement at all: the stale editor
+    // page whole, form and old destination included, and a
+    // saved flag spelled as the string "0". Nothing was stored
+    // either way, and the page then closes over the edit.
+    nextFetchOutcome = name === 'ack_stale_html_then_close' ? 'ack_stale_html' : 'ack_saved_zero';
+    type(); await blurAndWait(3000);
+    fireBeforeUnload();
+    closePage(false); await settle();
+  }
+  else if (name === 'ack_missing_fields_then_play') {
+    // A genuine save first, so a destination stands remembered,
+    // then a rename answered {"saved":1} with no id and no
+    // play_url, then Play. The bare flag names no page and no
+    // destination, so Play must post the renamed edit whole,
+    // never navigate bare to the destination the old name left.
+    type(); await blurAndWait(3000);
+    nextFetchOutcome = 'ack_missing';
+    typeText('TITLE: Pin612 renamed-612\nBOOKMARK: renamed612');
+    await blurAndWait(3000);
+    await pointerPlay();
+  }
+  else if (name === 'ack_numeric_play_url_then_play') {
+    nextFetchOutcome = 'ack_numeric';
+    type(); await blurAndWait(3000);
+    await pointerPlay();
+  }
+  else if (name === 'no_edit_blur' || name === 'type_revert_blur') {
+    // Focus and blur with no input at all, and typing reverted
+    // byte for byte to what loaded. The block loading lines are
+    // stripped above, so the editor stub stands as the loaded
+    // page; focus comes first, as a real visit's does. A blank
+    // or skill page blurred unedited posted anyway and earned
+    // its 409 alert for nothing.
+    document.activeElement = editor;
+    dispatch(form, 'focusin', { target: editor }); dispatch(editor, 'focus', {});
+    if (name === 'type_revert_blur') {
+      typeText(SECOND);
+      editor.value = INITIAL;
+      dispatch(editor, 'input', {}); dispatch(form, 'input', { target: editor });
+    }
+    await blurAndWait(3000);
+  }
+  else if (name === 'cumulative_keepalive_close') {
+    // About 40KiB posted keepalive and held unanswered, a
+    // different 40KiB typed over it, then the page closes. Each
+    // body fits the quota alone; together they pass it, so the
+    // beacon and the keepalive fallback are both refused.
+    holdFetches = true;
+    typeText('TITLE: Pin612 first-612 ' + 'x'.repeat(40000));
+    await blurAndWait(3000);
+    typeText('TITLE: Pin612 newer-612 ' + 'y'.repeat(40000));
+    fireBeforeUnload();
+    closePage(false); await settle();
+  }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
     type(); document.activeElement = play;
     dispatch(form, 'focusout', { relatedTarget: play, target: editor });
@@ -854,15 +931,15 @@ async function scenario(name) {
 }
 (async () => {
   const facts = {};
-  for (const name of (spec.scenarios || ['type_then_play','no_edit','blur_first','save_failure','double_play','keyboard_enter','keyboard_space','blur_save_in_flight','held_second_press','abandoned_press','overwritten_release_timer','keyboard_after_abandoned_press','bfcache_restore','pageshow_not_persisted','press_before_cancel_timer','autosave_in_flight_then_play','save_after_autosave_then_play','save_after_autosave_then_close','blur_timer_during_fetch','close_during_fetch_reblurred','play_waiting_type_then_close','bfcache_dirty_restore','fetch_500_then_play','fetch_reject_then_close','fetch_fails_while_play_waits','fetch_fails_then_play_again','large_blur','implicit_enter_then_close','large_in_flight_close','enter_during_fetch','enter_while_play_waits','save_waiting_then_play','bfcache_old_fetch_settles','bfcache_old_settle_new_flight','edit_after_play_submit_then_close','invalid_empty204_then_close','invalid_login200_then_close','play_waits_fetch_fails_newer_edit','enter_during_navigation','queued_edit_flight_fails','pagehide_without_beacon']))
+  for (const name of (spec.scenarios || ['type_then_play','no_edit','blur_first','save_failure','double_play','keyboard_enter','keyboard_space','blur_save_in_flight','held_second_press','abandoned_press','overwritten_release_timer','keyboard_after_abandoned_press','bfcache_restore','pageshow_not_persisted','press_before_cancel_timer','autosave_in_flight_then_play','save_after_autosave_then_play','save_after_autosave_then_close','blur_timer_during_fetch','close_during_fetch_reblurred','play_waiting_type_then_close','bfcache_dirty_restore','fetch_500_then_play','fetch_reject_then_close','fetch_fails_while_play_waits','fetch_fails_then_play_again','large_blur','implicit_enter_then_close','large_in_flight_close','enter_during_fetch','enter_while_play_waits','save_waiting_then_play','bfcache_old_fetch_settles','bfcache_old_settle_new_flight','edit_after_play_submit_then_close','invalid_empty204_then_close','invalid_login200_then_close','play_waits_fetch_fails_newer_edit','enter_during_navigation','queued_edit_flight_fails','pagehide_without_beacon','ack_stale_html_then_close','ack_saved_zero_then_close','ack_missing_fields_then_play','ack_numeric_play_url_then_play','no_edit_blur','type_revert_blur','cumulative_keepalive_close']))
     facts[name] = await scenario(name);
   process.stdout.write(JSON.stringify(facts));
 })();
 JS
 
 SKIP: {
-    skip 'node is not available on this machine', 69 if !command_in_path('node');
-    skip 'the editor script was not served', 69 if !defined $script;
+    skip 'node is not available on this machine', 76 if !command_in_path('node');
+    skip 'the editor script was not served', 76 if !defined $script;
 
     # Block loading needs a full DOM and is not under test; the
     # wiring under test stands before it. Remove only those two
@@ -889,7 +966,7 @@ SKIP: {
       or diag "node exit $exit: $err";
 
     SKIP: {
-        skip 'the driver produced no facts', 68 if !$facts;
+        skip 'the driver produced no facts', 75 if !$facts;
 
         my $saves = sub { my ($f) = @_; return [ @{ $f->{submits} }, @{ $f->{fetches} }, @{ $f->{beacons} } ] };
         my $render_opened = sub {
@@ -1222,6 +1299,63 @@ SKIP: {
               || $carrying->( { %$no_beacon, fetches => [], beacons => [] }, 'typed-marker-612' ),
             '612 close: without sendBeacon a small unsaved edit leaves on a carrier that survives the close, or the close is warned, never a plain fetch the close aborts' )
           or diag( JSON::PP->new->encode($no_beacon) );
+
+        # Hostile read on the structured ack, client half: the
+        # ack was never required. An editor-shaped fallback stood
+        # beside it, so a stale editor 200 marked the edit saved
+        # whole; the string "0" is truthy, so {"saved":"0"} did
+        # too; {"saved":1} with no id and no play_url left Play
+        # navigating bare to the destination a prior save left,
+        # rename and all; and a numeric play_url threw where the
+        # destination was spelled, guards already latched, a
+        # bricked page. Outcome only: an answer that is no ack
+        # marks nothing saved, Play posts the standing edit
+        # whole, and nothing throws. A well-formed ack naming
+        # the wrong id is not pinned. Beside them: an unedited
+        # blur posted a save for nothing (the blank and skill 409
+        # alert), typing reverted byte for byte included, and
+        # the cumulative keepalive budget, where a held 40KiB
+        # autosave leaves no room for the newer 40KiB on close.
+        for my $case ( [ ack_stale_html_then_close => 'a stale editor page answering 200' ],
+            [ ack_saved_zero_then_close => 'a saved flag spelled as the string 0' ] )
+        {
+            my $unacked = $facts->{ $case->[0] };
+            ok( $alerted->($unacked) || $warned->($unacked)
+                  || $carrying->( $unacked, 'typed-marker-612' ) == 1,
+                "612 ack: $case->[1] is never marked saved, the failure is shown or the edit still leaves on close" )
+              or diag( JSON::PP->new->encode($unacked) );
+        }
+        my $missing = $facts->{ack_missing_fields_then_play};
+        ok( $carrying->( $missing, 'renamed-612' ) == 1 && $render_opened->($missing),
+            '612 ack: saved 1 with no id and no play_url after a rename posts the renamed edit whole and opens its render, never a bare navigation to the stale destination' )
+          or diag( JSON::PP->new->encode($missing) );
+        my $numeric = $facts->{ack_numeric_play_url_then_play};
+        ok( !@{ $numeric->{errors} } && $carrying->( $numeric, 'typed-marker-612' ) == 1
+              && $render_opened->($numeric),
+            '612 ack: a numeric play_url throws nothing and bricks nothing, Play still posts the edit whole and opens the render' )
+          or diag( JSON::PP->new->encode($numeric) );
+
+        for my $case ( [ no_edit_blur => 'focus and blur with no input at all' ],
+            [ type_revert_blur => 'typing reverted byte for byte to what loaded, then blur' ] )
+        {
+            my $unedited = $facts->{ $case->[0] };
+            is( @{ $unedited->{fetches} } + @{ $unedited->{submits} }
+                  + @{ $unedited->{beacons} } + @{ $unedited->{alerts} }, 0,
+                "612 unedited: $case->[1] posts nothing and alerts nothing, no 409 for a page nobody touched" )
+              or diag( JSON::PP->new->encode($unedited) );
+        }
+
+        my $cumulative = $facts->{cumulative_keepalive_close};
+        ok( $warned->($cumulative)
+              || $carrying->(
+                {   submits => $cumulative->{submits},
+                    fetches => [ grep { $_->{keepalive} } @{ $cumulative->{fetches} } ],
+                    beacons => [ grep { $_->{accepted} } @{ $cumulative->{beacons} } ],
+                },
+                'newer-612' ) == 1,
+            '612 quota: a held 40KiB autosave and a newer 40KiB edit on close are warned, or the newer leaves on an accepted carrier that survives, never refused by the cumulative budget in silence' )
+          or diag( JSON::PP->new->encode( { fetches => [ map { +{ bytes => $_->{bytes}, keepalive => $_->{keepalive}, accepted => $_->{accepted}, outcome => $_->{outcome} } } @{ $cumulative->{fetches} } ],
+                beacons => [ map { +{ bytes => $_->{bytes}, accepted => $_->{accepted} } } @{ $cumulative->{beacons} } ], beforeunload => $cumulative->{beforeunload} } ) );
 
         ok( !( grep { @{ $facts->{$_}{errors} } } keys %$facts ),
             'no scenario throws in the page script' )
@@ -2070,7 +2204,7 @@ CHILD
     };
 
     SKIP: {
-        skip 'node is not available on this machine', 16 if !command_in_path('node');
+        skip 'node is not available on this machine', 17 if !command_in_path('node');
 
         for my $case ( [ 'team/source', 'main-source-612' ], [ 'team/edit', 'main-edit-612' ] ) {
             my ( $id, $marker ) = @$case;
@@ -2264,6 +2398,7 @@ CHILD
             if ( $marker_query eq '' ) {
                 ok( 1, '612 marker: Play adds no query marker, so an internal bookmark can forward none' );
                 ok( 1, '612 marker: and an external redirect can leak none' );
+                ok( 1, '612 marker: and no encoded spelling of one exists to leak' );
             }
             else {
                 my $query = "$marker_query&keep612=1";
@@ -2279,6 +2414,33 @@ CHILD
                       && !( grep { $location =~ /[?&]\Q$_\E(?:=|&|\z)/ } @keys ),
                     '612 marker: an external redirect forwards the ordinary parameters and leaks no internal render marker' )
                   or diag "location $location $external_err";
+                # The same marker with one letter of each name
+                # percent-encoded: the raw query was filtered by
+                # spelling, so the encoded name walked straight
+                # through to the external destination, where it
+                # decodes to the marker whole. Judged decoded:
+                # no pair the Location carries may decode to a
+                # marker name, and the ordinary pair stands.
+                my $encoded = join '&', map {
+                    my ( $name, $value ) = split /=/, $_, 2;
+                    $name =~ s/([A-Za-z])/sprintf '%%%02X', ord $1/e;
+                    defined $value ? "$name=$value" : $name;
+                } split /&/, $marker_query;
+                my ( $leaked, $leaked_err ) =
+                  $request->( path => '/app/out612', query => "$encoded&keep612=1" );
+                my $leaked_location = $leaked ? ( $leaked->[3]{Location} // '' ) : '';
+                my ( undef, $leaked_query ) = split /\?/, $leaked_location, 2;
+                my @decoded = map {
+                    my $name = ( split /=/, $_, 2 )[0];
+                    $name =~ s/\+/ /g;
+                    $name =~ s/%([0-9A-Fa-f]{2})/chr hex $1/ge;
+                    $name;
+                } split /&/, ( $leaked_query // '' );
+                ok( $leaked && $leaked->[0] == 302
+                      && ( grep { $_ eq 'keep612' } @decoded )
+                      && !( grep { my $key = $_; grep { $_ eq $key } @decoded } @keys ),
+                    '612 marker: an external redirect leaks no render marker in an encoded spelling either, ordinary parameters intact' )
+                  or diag "encoded $encoded location $leaked_location $leaked_err";
             }
         }
 
@@ -2577,6 +2739,220 @@ CHILD
     }
 }
 
+# Hostile read on the structured ack, server half. An empty or
+# garbage instruction died in the parser and a BOOKMARK naming a
+# directory died in the writer, so the server above answered 500
+# carrying the absolute path and the .pm line whole - a cleared
+# editor Played directly included. Outcome only: a refusal that
+# is no 2xx and no 500, no path or module line in it, nothing
+# saved, and the previous bookmark byte for byte. No autosave or
+# Play marker spelling is used: these are the plain form fields.
+{
+    my $sep = ':' . ( '-' x 80 ) . ':';
+    my $instruction_for = sub {
+        my ( $id, $marker ) = @_;
+        return "TITLE: Pin612\n$sep\nBOOKMARK: $id\n$sep\nHTML: <p>$marker</p>\n";
+    };
+    my $request = sub {
+        my (%args) = @_;
+        my $response = eval {
+            my $r = $app->handle(
+                remote_addr => '127.0.0.1',
+                headers     => { host => '127.0.0.1' },
+                %args,
+            );
+            [ $r->[0], $r->[1], _drain( $r->[2] ), $r->[3] || {} ];
+        };
+        return ( $response, $@ );
+    };
+    my $leaks = sub {
+        my ($body) = @_;
+        return $body =~ /\Q$home\E/
+          || $body =~ /\.pm\s+line\s+\d+/
+          || $body =~ m{(?:\A|[\s"'(=])/(?:home|tmp|var|usr|opt)/}m
+          || $body =~ /[A-Za-z]:\\/;
+    };
+    $store->save_page(
+        Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( 'folder612/inner612', 'inner-612' ) ) );
+
+    for my $case (
+        [ 'an empty instruction', '' ],
+        [ 'a garbage instruction with no sections', "just words\nno directives at all\n" ],
+        [ 'a BOOKMARK naming a directory standing in the tree', $instruction_for->( 'folder612', 'folder-new-612' ) ],
+      )
+    {
+        my ( $label, $instruction ) = @$case;
+        $store->save_page(
+            Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( 'refuse612', 'old-612' ) ) );
+        my $before = $store->read_saved_entry('refuse612');
+        my $listed = join "\n", sort $store->list_saved_pages;
+        my ( $response, $error ) = $request->(
+            path   => '/app/refuse612/edit',
+            method => 'POST',
+            body   => 'mode=edit&instruction=' . uri_escape($instruction),
+        );
+        ok( $response && ( $response->[0] < 200 || $response->[0] >= 300 ) && $response->[0] != 500
+              && !$leaks->( $response->[2] )
+              && ( eval { $store->read_saved_entry('refuse612') } // '' ) eq $before
+              && ( eval { $store->read_saved_entry('folder612/inner612') } // '' ) =~ /inner-612/
+              && join( "\n", sort $store->list_saved_pages ) eq $listed,
+            "612 refuse: $label is refused, no 2xx and no 500, no absolute path or module line, nothing saved and the previous bookmark whole" )
+          or diag $response ? "answered $response->[0]: " . substr( $response->[2], 0, 200 ) : "died: $error";
+    }
+
+    my $before = $store->read_saved_entry('refuse612');
+    my ( $played, $played_err ) = $request->(
+        path   => '/app/refuse612/edit',
+        method => 'POST',
+        body   => 'mode=render&instruction=',
+    );
+    ok( $played && $played->[0] >= 400 && $played->[0] < 500
+          && $played->[2] =~ /empty|invalid|instruction|section|nothing|could not|not saved|required|missing|bad|error/i
+          && !$leaks->( $played->[2] )
+          && ( eval { $store->read_saved_entry('refuse612') } // '' ) eq $before,
+        '612 refuse: Play posted directly over a cleared editor answers 4xx in words, never a 500, and the bookmark stands whole' )
+      or diag $played ? "answered $played->[0]: " . substr( $played->[2], 0, 200 ) : "died: $played_err";
+}
+
+# Hostile read, the staging marker as a page id. Discovery pruned
+# any directory carrying the marker file, so a real bookmark
+# named as the marker at the root hid the whole tree, and one in
+# a folder hid that folder. The marker spelling is derived, not
+# named: a writer terminated before its rename leaves its staging
+# home standing, the pending page is the entry carrying the typed
+# marker, and the other entry is whatever names the home. Where a
+# fix leaves no such entry the spelling that shipped stands in,
+# as a plain valid id that must list like any other.
+{
+    my $sep = ':' . ( '-' x 80 ) . ':';
+    my $instruction_for = sub {
+        my ( $id, $marker ) = @_;
+        return "TITLE: Pin612\n$sep\nBOOKMARK: $id\n$sep\nHTML: <p>$marker</p>\n";
+    };
+    my $child_source = <<'CHILD';
+use strict;
+use warnings;
+BEGIN { *CORE::GLOBAL::rename = sub { require POSIX; POSIX::_exit(0) } }
+use Developer::Dashboard::PageDocument;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use File::Temp qw(tempdir);
+my ($root) = @ARGV;
+$ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $root;
+delete $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+my $store = Developer::Dashboard::PageStore->new(
+    paths => Developer::Dashboard::PathRegistry->new( home => tempdir( CLEANUP => 1 ) ) );
+my $sep = ':' . ( '-' x 80 ) . ':';
+$store->save_page(
+    Developer::Dashboard::PageDocument->from_instruction(
+        "TITLE: Pin612\n$sep\nBOOKMARK: probe612\n$sep\nHTML: <p>probe-612</p>\n" ) );
+CHILD
+    my $dir        = tempdir( CLEANUP => 1 );
+    my $child_path = File::Spec->catfile( $dir, 'marker612.pl' );
+    open my $cfh, '>', $child_path or die "write $child_path: $!";
+    print {$cfh} $child_source;
+    close $cfh or die "close $child_path: $!";
+    my $base = tempdir( CLEANUP => 1 );
+    my $root = File::Spec->catdir( $base, 'dashboards' );
+    make_path($root);
+    capture {
+        system( $^X, "-I$Bin/../lib", "-I$Bin/../blib/lib", "-I$Bin/../blib/arch", $child_path, $root );
+    };
+    my @files;
+    my $walk;
+    $walk = sub {
+        my ($at) = @_;
+        opendir my $dh, $at or return;
+        my @names = grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+        closedir $dh;
+        for my $name (@names) {
+            my $path = File::Spec->catfile( $at, $name );
+            if    ( -d $path ) { $walk->($path) }
+            elsif ( -f $path ) { push @files, $path }
+        }
+    };
+    $walk->($base);
+    my $slurp = sub {
+        my ($path) = @_;
+        open my $fh, '<', $path or return '';
+        local $/;
+        my $content = <$fh> // '';
+        close $fh;
+        return $content;
+    };
+    my ($pending) = grep { $slurp->($_) =~ /probe-612/ } @files;
+    my $marker = '.dd-staging-home';
+    if ($pending) {
+        my $home_dir = dirname($pending);
+        my @others = grep { $_ ne $pending && dirname($_) eq $home_dir } @files;
+        $marker = File::Basename::basename( $others[0] ) if @others;
+    }
+
+    my $fresh_base = tempdir( CLEANUP => 1 );
+    my $fresh_root = File::Spec->catdir( $fresh_base, 'dashboards' );
+    make_path($fresh_root);
+    local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $fresh_root;
+    my $fresh = Developer::Dashboard::PageStore->new(
+        paths => Developer::Dashboard::PathRegistry->new( home => tempdir( CLEANUP => 1 ) ) );
+    $fresh->save_page( Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( $_, 'listed-612' ) ) )
+      for 'real612', 'team/inner612', $marker, "team/$marker";
+    is_deeply( [ sort $fresh->list_saved_pages ],
+        [ sort 'real612', 'team/inner612', $marker, "team/$marker" ],
+        '612 staging: a bookmark named as the staging marker, at the root and in a folder, lists whole and hides no tree' )
+      or diag "marker $marker";
+}
+
+# Hostile read, the unreadable page updated. The old mode was
+# carried across the rename unbounded, so a 0000 or 0200 bookmark
+# saved "successfully" into a page nobody could read or list.
+# Either honest outcome passes: the save dies with the old page
+# intact, or it lands readable whole and listed. POSIX permission
+# cells, skipped as root, where mode bits stop nothing.
+{
+    my $sep = ':' . ( '-' x 80 ) . ':';
+    my $instruction_for = sub {
+        my ( $id, $marker ) = @_;
+        return "TITLE: Pin612\n$sep\nBOOKMARK: $id\n$sep\nHTML: <p>$marker</p>\n";
+    };
+    SKIP: {
+        skip 'the unreadable page cells are POSIX only', 2 if $^O eq 'MSWin32';
+        skip 'mode bits stop nothing as root, an unreadable page cannot stand', 2 if $> == 0;
+        my $base = tempdir( CLEANUP => 1 );
+        my $root = File::Spec->catdir( $base, 'dashboards' );
+        make_path($root);
+        local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $root;
+        my $store = Developer::Dashboard::PageStore->new(
+            paths => Developer::Dashboard::PathRegistry->new( home => tempdir( CLEANUP => 1 ) ) );
+        for my $case ( [ 0000, 'unread612a' ], [ 0200, 'unread612b' ] ) {
+            my ( $mode, $id ) = @$case;
+            $store->save_page(
+                Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( $id, 'old-612' ) ) );
+            my $file   = $store->page_file($id);
+            my $before = $store->read_saved_entry($id);
+            chmod $mode, $file or die "chmod $file: $!";
+            my $saved = eval {
+                $store->save_page(
+                    Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( $id, 'new-612' ) ) );
+                1;
+            };
+            my $error = $@;
+            my $honest;
+            if ($saved) {
+                $honest = ( eval { $store->read_saved_entry($id) } // '' ) =~ /new-612/
+                  && ( grep { $_ eq $id } $store->list_saved_pages );
+            }
+            else {
+                chmod 0644, $file;
+                $honest = ( eval { $store->read_saved_entry($id) } // '' ) eq $before;
+            }
+            chmod 0644, $file;
+            ok( $honest,
+                sprintf '612 mode: updating a %04o bookmark dies with the old page intact, or lands readable whole and listed, never saved unreadable', $mode )
+              or diag $saved ? 'saved, then unreadable or unlisted' : "died: $error";
+        }
+    }
+}
+
 done_testing();
 
 __END__
@@ -2638,9 +3014,10 @@ settling after a bfcache restore navigating nowhere and nulling
 no fresh flight, an edit after a slow Play submit answered for on
 close, a 204 and a redirected login page never marked saved, and
 Play trying the newer edit when the held save answers 500. The
-fetch stub was corrected to answer a genuine save with the editor
-page in shape, never 200 "ok", so an honest validation can pass;
-no acknowledgement spelling is pinned. The staging cells add a
+fetch stub was corrected to answer a genuine save with the real
+structured acknowledgement, saved 1 with its id and play_url,
+never 200 "ok" and no longer the editor page the route stopped
+sending, so a client that requires the ack can pass the old cells. The staging cells add a
 writable root under a read-only parent, where every update died,
 and a umask open failure leaving no orphan, both POSIX and
 skipped as root. A large unposted edit on close is answered by
@@ -2668,6 +3045,19 @@ moment and after a terminated writer, and a crash after the
 rename under a stripping umask leaving the page readable and
 listed.
 
+The next hostile read adds: the ack never required on the client
+(a stale editor 200, the string "0", saved 1 with no id or
+play_url after a rename, a numeric play_url bricking Play; a
+well-formed wrong id stays unpinned), an unedited or reverted
+blur posting nothing, the cumulative keepalive budget across a
+held autosave and a closing carrier, empty, garbage and
+directory BOOKMARK instructions refused without a 500 or a path,
+a cleared editor Played directly answered 4xx in words, the
+render marker in an encoded spelling leaking by no external
+redirect, a bookmark named as the staging marker (derived from
+a terminated writer's orphan, never named here) hiding no tree,
+and a 0000 or 0200 page never saved unreadable.
+
 Rulings and flags, deliberately unpinned: preserving a shared
 page's mode and group across the staged rename, which wants a
 ruling on what a save owes other writers; a root on another
@@ -2678,10 +3068,10 @@ fetch timeout duration, a number for a ruling, not a pin; the
 server normalisation echo, where what stands saved differs in
 spelling from what was typed and the page judges dirty against
 its own snapshot; stale carriers after a rename, a beacon or
-fetch for the old name landing after the new; an unedited blur
-posting a stale snapshot over a newer save from elsewhere; the
-cumulative keepalive quota across flights and beacons standing
-together, whose sharing the stub would have to guess at; and a
+fetch for the old name landing after the new, and ordering whole:
+carriers can land out of order with no sequence or revision
+between them, so an older save can stand over a newer one, which
+wants a sequence ruling, not a cell; and a
 Windows junction in the staging path, which no POSIX cell can
 stand faithfully. Further flags from the same read, each wanting
 a ruling or its own ticket rather than a pin here: concurrent
@@ -2700,7 +3090,15 @@ strand a rename over unwritten content; EXDEV and long paths
 together, the fallback home judged only where a suite can stand
 it; and Windows whole, rename over an open or existing target,
 mode bits and junctions, which the POSIX cells skip rather than
-guess at.
+guess at. Flagged in the latest read, each for a ruling or its
+own ticket: a skill page under mode=source and what CODE it may
+run there; an instruction standing in the query alone, with no
+body behind it; the staging marker created unchecked, so a
+failed open leaves discovery nothing to prune by; group widening
+where the mode lands and the chown behind it fails unchecked;
+staging orphans no sweep ever claims; a hardlinked bookmark,
+whose other name the rename leaves stale; and legacy migration
+unlinking its own source, which wants its own ticket.
 
 =head1 WHY IT EXISTS
 
