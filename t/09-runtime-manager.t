@@ -275,6 +275,37 @@ sub _fake_proc_tree_rows {
     ];
 }
 
+# _identity_listing_reader(@pids)
+# Issue 479 proof 1220, macOS tests 466, 469 and 470: a
+# cell that forces the Windows branch on a Mac starves
+# the gate of every token road - no procfs, no CIM, and
+# _identity_token closes the ps creation epoch where
+# is_windows - so a real child with a staged own marker
+# read unproven and was left standing, correctly. Linux
+# passed only because procfs is read first, whatever the
+# forced OS name. The real listing stands wherever the
+# host has one (procfs here, CIM next on a real Windows
+# host, which this reader leaves to _identity_rows by
+# answering undef); only a host with neither gets the
+# staged row the real table would carry, the same shape
+# the fake-pid cells above stage. The gate is untouched:
+# marker plus token is still the proof, and a cell with
+# no marker is refused over this listing exactly as
+# over a real one.
+# Input: the staged pids.
+# Output: code reference for the _proc_tree_rows seam.
+sub _identity_listing_reader {
+    my (@pids) = @_;
+    my $real = \&Developer::Dashboard::RuntimeManager::_proc_tree_rows;
+    return sub {
+        my ($self) = @_;
+        my $rows = eval { $self->$real };
+        return $rows if defined $rows;
+        return if $^O eq 'MSWin32';
+        return _fake_proc_tree_rows(@pids);
+    };
+}
+
 sub dies_like {
     my ( $code, $pattern, $label ) = @_;
     my $error = eval { $code->(); 1 } ? '' : $@;
@@ -5143,6 +5174,8 @@ SCRIPT
     local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { return ($serve) };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
       _own_runtime_marker_reader( $paths->state_root, $serve );
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+      _identity_listing_reader($serve);
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return ($serve) };
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub {
@@ -5200,6 +5233,8 @@ SCRIPT
     local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { return ($serve) };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
       _own_runtime_marker_reader( $paths->state_root, $serve );
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+      _identity_listing_reader($serve);
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub {
