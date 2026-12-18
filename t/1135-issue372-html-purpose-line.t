@@ -114,8 +114,8 @@ is( join( ' ', map { $chip{$_} // '' } @order ),
 is( $purpose{ICON} // '', 'An icon for the page.',
     'ICON\'s purpose line stands unchanged' );
 is( $purpose{HEAD} // '',
-    'Browser and search settings - add it here, Tab never creates it',
-    'HEAD\'s purpose line stands unchanged' );
+    'Browser and search settings - click to add it, Tab never creates it',
+    'HEAD\'s purpose line stands at the issue 598 click wording' );
 is( $purpose{BOOKMARK} // '', 'A saved link that appears on the page.',
     'BOOKMARK\'s purpose line stands unchanged' );
 is( $purpose{NOTE} // '', 'A note kept with the page.',
