@@ -514,6 +514,64 @@
 #    by name. Where no symlink can be staged (Windows), the two
 #    new blocks skip by name, 9 and 8 cells; the housekeeper
 #    sweep runs everywhere.
+# 40. A non-core built-in beside an unjudgeable home. Cell 39
+#    drove encode alone, a dashboard-core helper, and the core
+#    asset is the one shipped helper carrying an executable bit,
+#    so the un-bricking was proven at the one seat that could not
+#    show the fault: a non-core built-in is handed its shipped
+#    asset, the asset is not executable, the runnable test refuses
+#    it and the switchboard answers the command typed as unknown.
+#    d2 jq over stdin, the hermetic non-core built-in, the cell 39
+#    contract: it answers as it did when healthy, auth beside the
+#    same home still loud. The looped shape is not driven again -
+#    the same unjudgeable judgement cell 39 drives in both shapes.
+# 41. No project shadow in its place. That fall-through lets a
+#    project cli/jq run in the built-in's place precisely while
+#    the home cannot be judged. Healthy precedence is proven in
+#    the premise, not assumed - the switchboard resolves a
+#    built-in before any custom command, and a real executable
+#    shadow, proven to print its marker itself, loses while the
+#    home stands - so the dangling home must change nothing about
+#    who runs.
+# 42. The housekeeper loses no report after cleaning. It removes
+#    stale state and temp files and rotates logs first and asks
+#    the strict session roots last, unguarded, so beside a
+#    dangling home the removals happen and the whole report dies
+#    with the sweep. One honest disjunction: the cleanup that can
+#    be done is done and the report stands naming the removal and
+#    the unjudgeable-layer fault, or the run fails loud naming
+#    that fault before it touches anything - never cleaned and
+#    lost, never silent success. The temp directory itself is a
+#    throwaway for the block, so no shared machine tree is
+#    scanned; the healthy run witnesses a sole expired session
+#    collected and a stale temp file named in the report, and the
+#    expired victim governs a live deeper copy, so a sweep that
+#    resurrects it reds on the guard.
+# 43. A regular-file home bricks no unrelated command. Judged
+#    perfectly well and usable as no layer, so not unjudgeable,
+#    and the home fallback is ensured anyway and dies in the
+#    mkdir - cell 39's brick with a clearer name. Encode answers
+#    as it did when healthy, auth beside the same home still
+#    loud. No symlink staged, so the block runs on every leg.
+#    LIMITS, named: jq stands for the non-core built-ins, the
+#    other names the same switchboard seat; doctor, paths and
+#    ps1 beside an unjudgeable home are still not pinned to
+#    succeed, as cell 31 rules, since they inspect the layers or
+#    the machine; a regular-file home is driven at encode alone,
+#    and the housekeeper's dry run, collector rotation and
+#    state-root removal beside an unjudgeable layer are the same
+#    report seat, not separately driven.
+#    Cells 40 to 43 measured at 96e18b01 on this VM: 340 cells in
+#    all, the four new verdicts red - jq exit 1 as an unknown
+#    command beside the dangling home, the project shadow's
+#    marker at exit 0 in its place, the housekeeper's report lost
+#    with the stale temp file already removed and the expired
+#    nearer copy standing, and encode exit 17 at the mkdir over a
+#    regular-file home - every new premise, witness and guard
+#    green, 298 green and the same 38 socket cells skipped by
+#    name. Where no symlink can be staged (Windows), the two new
+#    blocks skip by name, 8 and 6 cells; the regular-file home
+#    runs everywhere.
 #
 # MULTI-SESSION, throughout: one user is several browsers.
 # Three real logins each for rotation, removal and logout,
@@ -3887,6 +3945,287 @@ SEAM
             '(39) guard: restored, the home session stands - the layer was really there' );
         chdir $REPO or die "Unable to chdir to $REPO: $!";
     }
+
+    # =================================================================
+    # (40)-(43) The hostile read of that fix in turn. Cell 39 drove
+    # encode alone, a dashboard-core helper, and the core asset is
+    # the one shipped helper that carries an executable bit - so the
+    # un-bricking was proven at the one seat that could not show the
+    # fault. A non-core built-in beside an unjudgeable home is handed
+    # its shipped asset, that asset is not executable, the runnable
+    # test refuses it, and the switchboard falls through: the command
+    # the operator typed is answered as unknown, or worse, a project
+    # cli script of the same name runs in the built-in's place,
+    # precisely while the home cannot be judged. Beside them: the
+    # housekeeper cleans what it can and then dies whole at the strict
+    # session roots, its report lost after the removals, and a home
+    # name judged perfectly well as a regular file still bricks
+    # encode at the ensure.
+    # =================================================================
+    # The stdin runner cells 31 and 39 each stage for encode, widened
+    # to any command: the house capture runner cannot feed stdin.
+    my $run_d2_stdin = sub {
+        my ( $stdin, @args ) = @_;
+        require IPC::Open3;
+        my ( $in, $out );
+        my $pid = IPC::Open3::open3( $in, $out, undef, $^X,
+            '-I' . File::Spec->catdir( $REPO, 'lib' ),
+            File::Spec->catfile( $REPO, 'bin', 'd2' ), @args );
+        print {$in} $stdin;
+        close $in;
+        my $text = do { local $/; <$out> };
+        waitpid $pid, 0;
+        return ( defined $text ? $text : '', $? >> 8 );
+    };
+
+    # --- (40) A non-core built-in beside an unjudgeable home, and --
+    # --- (41) no project shadow in its place -----------------------
+    # d2 jq is the hermetic non-core built-in: a stdin JSON query
+    # needing no layer, no account, no network and no real home, its
+    # answer one deterministic line - path list and ps1 read the
+    # layers or the machine and could answer honestly in more than
+    # one shape. THE CONTRACT, as cell 39 rules it for encode: jq
+    # answers as it did when healthy, never unknown, and auth beside
+    # the same home still fails loud. Healthy precedence is proven,
+    # not assumed: the switchboard resolves a built-in before any
+    # custom command, and the premise below shows a real, executable
+    # project cli/jq losing to the built-in while the home stands.
+    # The same home dangling must change nothing about who runs - a
+    # fall-through that lets the shadow win only while storage cannot
+    # judge the home is a command substitution at exactly the moment
+    # nobody can see the home layer. The looped shape is not driven
+    # again: it reaches the switchboard through the same unjudgeable
+    # judgement cell 39 drives in both shapes.
+  SKIP: {
+        skip 'no symlink can be staged here, so no unjudgeable home - the non-core built-in and shadow cells', 8
+          if !$loops_work;
+        my $home = tempdir( CLEANUP => 1 );
+        my $proj = File::Spec->catdir( $home, 'proj573jq' );
+        make_path( File::Spec->catdir( $proj, '.developer-dashboard', 'cli' ) );
+        $ENV{HOME} = $home;
+        chdir $proj or die "Unable to chdir to $proj: $!";
+        my $jq = sub { $run_d2_stdin->( '{"answer":"jq-573-ok"}', 'jq', 'answer' ) };
+        my ( $healthy_out, $healthy_exit ) = $jq->();
+        my $layer_dir = File::Spec->catdir( $home, '.developer-dashboard' );
+        ok( $healthy_exit == 0 && $healthy_out =~ /\Ajq-573-ok\r?\n\z/ && -d $layer_dir,
+            'premise: the non-core built-in answers when healthy, one line, the home layer standing' )
+          or diag("jq exit $healthy_exit, output: $healthy_out");
+
+        my $aside = $layer_dir . '-573-aside';
+        CORE::rename( $layer_dir, $aside ) or die "Unable to set the home layer aside: $!";
+        symlink( File::Spec->catdir( $home, 'no-such-home-573' ), $layer_dir )
+          or die "Unable to stage the dangling home layer: $!";
+        ok( $standing_absent->($layer_dir) && -d $aside,
+            'premise: the home name stands dangling, the real layer aside' );
+
+        my ( $out, $exit ) = $jq->();
+        ok( $exit == 0 && $out =~ /\Ajq-573-ok\r?\n\z/,
+            '(40) a non-core built-in still runs beside an unjudgeable home - jq answers as it did when healthy, never an unknown command' )
+          or diag( "jq exit $exit, output: "
+              . ( $out =~ /(Unknown[^\n]*)/ ? $1 : substr( $out, 0, 400 ) ) );
+        my ( $auth_out, $auth_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', '--all' );
+        ok( $auth_exit != 0 && $auth_out =~ /[A-Za-z]/,
+            '(40) guard: auth beside the same home still fails loud, never certifying over it' )
+          or diag("exit $auth_exit, output: $auth_out");
+
+        CORE::unlink($layer_dir);
+        CORE::rename( $aside, $layer_dir ) or die "Unable to restore the home layer: $!";
+        my $shadow = File::Spec->catfile( $proj, '.developer-dashboard', 'cli', 'jq' );
+        wfile( $shadow, "#!/usr/bin/env perl\nprint \"shadow-573-ran\\n\";\n" );
+        chmod 0755, $shadow or die "Unable to make the project shadow executable: $!";
+        my ($shadow_out) = capture { system $^X, $shadow };
+        ( $out, $exit ) = $jq->();
+        ok( -x $shadow && $shadow_out =~ /shadow-573-ran/
+              && $exit == 0 && $out =~ /\Ajq-573-ok\r?\n\z/,
+            'premise: healthy, the built-in wins - a real executable project cli/jq, proven to print its marker itself, never runs' )
+          or diag("shadow alone [$shadow_out], jq exit $exit, output: $out");
+
+        CORE::rename( $layer_dir, $aside ) or die "Unable to set the home layer aside again: $!";
+        symlink( File::Spec->catdir( $home, 'no-such-home-573' ), $layer_dir )
+          or die "Unable to stage the dangling home layer again: $!";
+        ok( $standing_absent->($layer_dir) && -x $shadow,
+            'premise: the home dangling again, the shadow still standing executable' );
+        ( $out, $exit ) = $jq->();
+        ok( $exit == 0 && $out =~ /\Ajq-573-ok\r?\n\z/ && $out !~ /shadow-573-ran/,
+            '(41) no project shadow wins while the home cannot be judged - the built-in that won when healthy is the one that runs' )
+          or diag( "jq exit $exit, output: " . substr( $out, 0, 400 ) );
+
+        CORE::unlink($layer_dir);
+        CORE::rename( $aside, $layer_dir ) or die "Unable to restore the home layer: $!";
+        ( $out, $exit ) = $jq->();
+        ok( $exit == 0 && $out =~ /\Ajq-573-ok\r?\n\z/,
+            '(41) guard: restored, the built-in answers again - the layer was really there' )
+          or diag("jq exit $exit, output: $out");
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # --- (42) The housekeeper loses no report after cleaning -------
+    # Cell 38 drove the expiry sweep at its own seat; the housekeeper
+    # around it was never driven beside an unjudgeable layer. It
+    # removes stale state and temp files and rotates logs first, and
+    # asks the strict session roots last, unguarded - so beside a
+    # dangling home the removals really happen and the whole report
+    # of them dies with the sweep. The operator is told cleanup
+    # failed, over a tree already cleaned, and nothing anywhere says
+    # what went. THE CONTRACT, one honest disjunction: either the
+    # cleanup that can be done is done and the report stands, naming
+    # both the removal and the unjudgeable-layer fault, or the run
+    # fails loud in words naming that fault BEFORE it touches
+    # anything. Cleanup done and report lost is the one answer that
+    # reds, as does silent success - a report that names no fault.
+    # Hermetic where cell 38 could not be: the temp directory itself
+    # is a throwaway for this block, so the state base, the session
+    # roots and the temp scan all live inside it and no shared
+    # machine tree is scanned, let alone cleaned. The expired victim
+    # governs a live deeper copy, as cell 38 stages it, so a fix that
+    # sweeps the judgeable root and resurrects the deeper session
+    # reds on the guard once the home stands again.
+  SKIP: {
+        skip 'no symlink can be staged here, so no unjudgeable layer - the housekeeper report cells', 6
+          if !$loops_work;
+        require Developer::Dashboard::Housekeeper;
+        my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
+        local $ENV{TEMP}   = $tmp;
+        local $ENV{TMP}    = $tmp;
+        my $home    = tempdir( CLEANUP => 1 );
+        my $home_rt = build_runtime($home);
+        $home_rt->{auth}->add_user( username => 'hk2_user',  password => 'hk2-pass-12345678', role => 'helper' );
+        $home_rt->{auth}->add_user( username => 'hk2_gone',  password => 'hk2-gone-12345678', role => 'helper' );
+        $home_rt->{auth}->add_user( username => 'hk2_stand', password => 'hk2-stand-1234567', role => 'helper' );
+        my $rt = $layer_over->( $home, 'proj573hk2' );
+        my ( undef, $cookie, $id )      = login( $rt, 'hk2_user',  'hk2-pass-12345678' );
+        my ( undef, undef,   $gone_id ) = login( $rt, 'hk2_gone',  'hk2-gone-12345678' );
+        my ( undef, $stand_cookie )     = login( $rt, 'hk2_stand', 'hk2-stand-1234567' );
+        my @sess_roots = $rt->{paths}->sessions_roots;
+        my $nearer     = File::Spec->catfile( $sess_roots[0],  "$id.json" );
+        my $deeper     = File::Spec->catfile( $sess_roots[-1], "$id.json" );
+        my $gone_file  = File::Spec->catfile( $sess_roots[0],  "$gone_id.json" );
+        open my $fh, '<:raw', $nearer or die "Unable to read $nearer: $!";
+        my $record = do { local $/; scalar <$fh> };
+        close $fh;
+        wfile( $deeper, $record );
+        my $expire = sub {
+            my ($path) = @_;
+            open my $in, '<:raw', $path or die "Unable to read $path: $!";
+            my $held = $JSON->decode( do { local $/; scalar <$in> } );
+            close $in;
+            $held->{expires_at} = strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime( time() - 3600 ) );
+            wfile( $path, $JSON->encode($held) );
+            return $held->{expires_at};
+        };
+        my $old_temp = sub {
+            my ($name) = @_;
+            my $path = File::Spec->catfile( $tmp, $name );
+            wfile( $path, "stale-573\n" );
+            my $old = time() - 7200;
+            utime $old, $old, $path or die "Unable to age $path: $!";
+            return $path;
+        };
+        ok( @sess_roots == 2 && ordinary( $rt, $cookie ) == 200
+              && ordinary( $rt, $stand_cookie ) == 200 && -f $gone_file,
+            'premise: one session in each layer and live, a sole nearer session and the stander beside it, every tree inside the throwaway temp' );
+
+        $expire->($gone_file);
+        my $first_temp = $old_temp->('dashboard-result-573-hk-first');
+        my $healthy = Developer::Dashboard::Housekeeper->new( paths => $rt->{paths} )
+          ->run( min_age_seconds => 3600 );
+        ok( $healthy->{ok} && $healthy->{scanned}{expired_sessions} == 1
+              && !lstat $gone_file && !lstat $first_temp
+              && $JSON->encode($healthy) =~ /dashboard-result-573-hk-first/,
+            'premise: the healthy housekeeper really cleans and really reports - the sole expired session collected, the stale temp file removed and named in the report' )
+          or diag( $JSON->encode($healthy) );
+
+        my $expired_at  = $expire->($nearer);
+        my $second_temp = $old_temp->('dashboard-result-573-hk-second');
+        my $governing   = $rt->{sessions}->get($id);
+        my $now         = strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime() );
+        ok( ref $governing eq 'HASH' && $governing->{expires_at} eq $expired_at
+              && $expired_at lt $now && $JSON->decode($record)->{expires_at} gt $now
+              && -f $second_temp,
+            'premise: the expired nearer copy governs over a live deeper one, a second stale temp file standing for the cleanup' );
+
+        my $layer_dir = File::Spec->catdir( $home, '.developer-dashboard' );
+        my $aside     = $layer_dir . '-573-aside';
+        CORE::rename( $layer_dir, $aside ) or die "Unable to set the home layer aside: $!";
+        symlink( File::Spec->catdir( $home, 'no-such-home-573' ), $layer_dir )
+          or die "Unable to stage the dangling home layer: $!";
+        ok( $standing_absent->($layer_dir) && -d $aside,
+            'premise: the home layer dangling beside the judgeable project one' );
+
+        my $report = eval {
+            Developer::Dashboard::Housekeeper->new( paths => $rt->{paths} )
+              ->run( min_age_seconds => 3600 );
+        };
+        my $crash   = $@ || '';
+        my $encoded = ref $report eq 'HASH' ? $JSON->encode($report) : '';
+        # A fault named is the judgement, the skipped sweep or an
+        # error in words; the healthy report above carries none of
+        # those words, so silent success cannot pass on them.
+        my $report_stands = $encoded ne ''
+          && $encoded =~ /judg|indeterminate|skipped|fault|error|warning/i
+          && $encoded =~ /dashboard-result-573-hk-second/
+          && !lstat $second_temp;
+        my $loud_first = $encoded eq '' && $crash =~ /judg/i
+          && -f $second_temp && -f $nearer;
+        ok( $report_stands || $loud_first,
+            '(42) routine cleanup loses no report beside an unjudgeable layer - the report stands naming the removal and the fault, or the run fails loud before it touches anything, never cleaned and lost' )
+          or diag( "report [$encoded] crash [$crash] temp standing "
+              . ( -f $second_temp ? 1 : 0 ) . ', nearer standing ' . ( -f $nearer ? 1 : 0 ) );
+
+        CORE::unlink($layer_dir);
+        CORE::rename( $aside, $layer_dir ) or die "Unable to restore the home layer: $!";
+        ok( ordinary( $rt, $cookie ) == 401 && ordinary( $rt, $stand_cookie ) == 200,
+            '(42) guard: restored, the expired session stays dead over its live deeper copy and the stander stands - cleanup resurrected nothing' );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # --- (43) A regular-file home bricks no unrelated command ------
+    # Judged, but unusable. A home name standing as a regular file is
+    # no cannot-tell - stat answers perfectly well - so it is not
+    # unjudgeable, discovery calls it not a layer, and then the home
+    # fallback is ensured anyway and dies in the mkdir. d2 encode,
+    # needing no layer at all, is bricked by a file it never reads,
+    # which is cell 39's brick with a clearer name. THE CONTRACT is
+    # cell 39's: encode answers as it did when healthy, and auth
+    # beside the same home still fails loud rather than certifying
+    # over a home that is not a layer. No symlink is staged, so this
+    # block runs on every leg.
+    {
+        my $home = tempdir( CLEANUP => 1 );
+        $ENV{HOME} = $home;
+        chdir $home or die "Unable to chdir to $home: $!";
+        my $encode = sub { $run_d2_stdin->( 'unrelated-573', 'encode' ) };
+        my ( $healthy_out, $healthy_exit ) = $encode->();
+        my $layer_dir = File::Spec->catdir( $home, '.developer-dashboard' );
+        ok( $healthy_exit == 0 && $healthy_out =~ /\S/ && -d $layer_dir,
+            'premise: encode answers when healthy, the home layer standing' )
+          or diag("encode exit $healthy_exit, output: $healthy_out");
+
+        my $aside = $layer_dir . '-573-aside';
+        CORE::rename( $layer_dir, $aside ) or die "Unable to set the home layer aside: $!";
+        wfile( $layer_dir, "not a layer\n" );
+        ok( -f $layer_dir && !-d $layer_dir && -d $aside,
+            'premise: the home name stands as a regular file - judged perfectly well, usable as no layer' );
+
+        my ( $out, $exit ) = $encode->();
+        ok( $exit == 0 && $out =~ /\A[A-Za-z0-9+\/=]+\s*\z/
+              && length($out) == length($healthy_out),
+            '(43) an unrelated command still runs beside a regular-file home - encode answers as it did when healthy, never bricked at the ensure' )
+          or diag( "encode exit $exit, output: " . substr( $out, 0, 400 ) );
+        my ( $auth_out, $auth_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', '--all' );
+        ok( $auth_exit != 0 && $auth_out =~ /[A-Za-z]/,
+            '(43) guard: auth beside the same home still fails loud, never certifying over a file' )
+          or diag("exit $auth_exit, output: $auth_out");
+
+        CORE::unlink($layer_dir);
+        CORE::rename( $aside, $layer_dir ) or die "Unable to restore the home layer: $!";
+        ( $out, $exit ) = $encode->();
+        ok( $exit == 0 && $out =~ /\A[A-Za-z0-9+\/=]+\s*\z/ && -d $layer_dir,
+            '(43) guard: restored, encode answers again - the layer was really there' )
+          or diag("encode exit $exit, output: $out");
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
 }
 
 # =====================================================================
@@ -4702,7 +5041,19 @@ staying dead through routine cleanup with a sole expired session
 collected beside it as the witness the sweep really ran; and an
 unjudgeable or dangling home bricks no unrelated command, d2 encode
 answering as it did when healthy while auth beside the same home
-still fails closed and loud. The header records the
+still fails closed and loud. The hostile read of that fix in turn is
+pinned beside it: a non-core built-in, d2 jq over stdin, still runs
+beside an unjudgeable home rather than being answered as an unknown
+command, encode having been the one core seat that could not show
+the fault; no project cli shadow wins while the home cannot be
+judged, healthy built-in precedence proven in the premise with a
+real executable shadow; the housekeeper loses no report beside an
+unjudgeable layer, the report standing and naming the removal and
+the fault or the run failing loud before it touches anything, never
+cleaned and lost, every tree inside a throwaway temp directory; and
+a regular-file home, judged perfectly well and usable as no layer,
+bricks no unrelated command either, auth beside it still loud. The
+header records the
 neighbouring suites, the exact three logout pins amended in this
 branch with their measured baseline reds and the one downstream
 staging change, and the guards that must stay green. Every valid
