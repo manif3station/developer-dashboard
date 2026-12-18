@@ -22,8 +22,8 @@ through named channels. You wait on several channels at once with
 a `context`. Underneath is a concurrency engine written in C, inside
 the distribution's one XS bundle. No separate distribution to install,
 no Perl `threads` module in your code, no `fork()` that stops working
-the moment the program reaches Windows. That last point must not be
-misread: **not loading `threads` is not threadless.** A plain `go`
+the moment the program reaches Windows. The `threads` point must not
+be misread: **not loading `threads` is not threadless.** A plain `go`
 callback needs a Perl built with interpreter threads (ithreads),
 because the C engine clones the interpreter through Perl's own C API.
 The split is set out before the first example, so no example on this
@@ -33,24 +33,47 @@ page claims more than the code keeps.
 
 | Form | Needs ithreads Perl? | What actually runs |
 | --- | --- | --- |
-| Plain `go sub { ... }` and `go name(args)`, including the sleeping example below and every parallel Perl callback on this page | **Yes** | The C engine clones the calling interpreter (`perl_clone`, compiled only under `USE_ITHREADS`) and runs the Perl callback on a native thread. Without ithreads it dies at the call site: it could not start an engine thread. There is no threadless Perl-callback fallback |
-| Triggered `go sub { ... }, { after => ... }` and the `every`, `readable`, `writable` and `pid` forms | No | A C event loop waits on timers, IO readiness and process exit, then invokes the callback **synchronously on the main interpreter**. Useful, and not parallel: a callback that sleeps or blocks stalls the other triggered callbacks. Register these on the main interpreter only - one registered inside a plain `go` worker sits in that worker interpreter's own table, a worker never pumps, and the main interpreter cannot dispatch that record, so the callback does not run |
-| `spawn(\@argv, \%options)` | No | C starts a separate operating system process natively (`posix_spawn` on Unix, `CreateProcess` on Windows). Genuinely parallel because it is another process, not a routine inside this one |
+| Plain `go sub { ... }` and `go name(args)`, including the sleeping example below | **Yes** | The C engine clones the calling interpreter (`perl_clone`, compiled only under `USE_ITHREADS`) and runs the Perl callback on a native thread. Without ithreads `go()` dies synchronously, inside the module, saying it could not start an engine thread and that this Perl may have been built without interpreter threads; the same message covers other engine-thread start failures. There is no automatic threadless Perl-callback fallback |
+| `context(after => ...)` | **Yes** | Its watcher is another parallel Perl callback on the engine, with its own die if the watcher cannot start |
+| Triggered `after`, `every`, `readable`, `writable` and `pid` forms, and `repeat => 1` alone (due at the next pump) | No, in source | C only waits on timers and IO readiness and samples pids; the registry, pump and dispatch are Perl. Nothing fires unless the main interpreter pumps - directly, in `wait_all`, in the module's own channel waits, or in the exit drain - so a main program asleep in ordinary `sleep` fires no timer. Callbacks run **synchronously on the main interpreter**, not in parallel: an ordinary sleep, blocking read or CPU stretch stalls the others, while the module's own channel waits pump re-entrantly. A pid is polled, never waited on, and does not bound the wait: with no timer standing, an unbounded pid-only wait can sleep up to an hour past the exit. That is a defect, named here, not a contract |
+| `spawn(\@argv, \%options)` | No | A separate operating system process natively (`posix_spawnp` on Unix, ANSI `CreateProcessA` on Windows). Genuinely parallel because it is another process, not a routine inside this one |
 
-So the honest claim is narrower and still worth making: the engine,
-channels, event loop and process API are C, and your code manages no
-thread objects or shared variables - but parallel **Perl** callbacks
-stand on an ithreads Perl. Check yours with `perl -V:useithreads`.
-The triggered timer and `spawn` example under
-the Timers, sockets and processes section below is the
-threadless pair; the example immediately below is not.
+Two edges of that table. An unknown or misspelled option is not a
+trigger: the call is silently a plain `go`, and dies without
+ithreads. And register triggered callbacks on the main interpreter
+only. Registering one inside a plain `go` worker is **unsupported and
+unsafe**, not a harmless no-op: the callback itself is never
+dispatched, but registration writes process-global C trigger lists
+that carry no lock and assume one thread, racing the main
+interpreter's wait, and the cloned routine-id counter can collide
+with the main interpreter's ids, so a main record can be dispatched
+early at the worker's deadline. There is no built-in registration service
+to ask over a channel - a main interpreter standing in `wait_all`
+is pumping, not receiving requests - so arrange registration on the
+main interpreter before the work starts, or design that receiving
+loop yourself. That too is a defect for a ticket, not behaviour to use.
+The threadless paths above are read from source; no threadless run
+is shown on this page, and every program here was run on an
+ithreads Perl.
+So the honest claim is narrower and still worth making: the engine
+core, channel and context registries, event wait and process layer
+are C cores under a Perl API - the codec, `choose`, pump, dispatch
+and spawn wrappers are Perl - and your code manages no thread objects
+and marks no variable `:shared`. But parallel **Perl** callbacks
+stand on an ithreads Perl. Check yours with `perl -V:useithreads`:
+`useithreads='define'` is yes, `undef` is no. The last program in
+the Timers, sockets and processes section below, the triggered timer
+plus `spawn`, is the threadless pair; that section opens with a
+plain-`go` socket program, and the example immediately below is
+ithreads work.
 
 This is not a costume. On an ithreads Perl, a plain routine runs
 genuinely in parallel,
 on its own native operating system thread, carrying its own Perl
 interpreter cloned and owned by the C engine. A routine can sleep,
-block on a socket or chew through CPU work and it stalls nothing but
-itself. Here is that ithreads claim in one small program: ten
+block on a socket or chew through CPU work without stalling the
+main interpreter or other routines, machine and shared registries
+aside. Here is that ithreads claim in one small program: ten
 routines, each sleeping for a second. On a Perl built without
 interpreter threads this program does not run slowly - the first
 plain `go` dies by name.
@@ -77,9 +100,10 @@ routines: 1 2 3 4 5 6 7 8 9 10
 elapsed: about 1.2 seconds, not ten
 ```
 
-Ten seconds of sleeping, done in about one - the elapsed line is
-that run's own, on a busy shared machine, and yours will differ in
-the decimal. That is the point of the
+Ten seconds of sleeping, done in about one in that one run. Yours
+can differ materially, not only in the decimal: the ten interpreter
+clones are made serially under the engine registry, and clone cost
+grows with everything the program has loaded. That is the point of the
 whole page, and everything below is the machinery that makes it
 ordinary.
 
@@ -105,8 +129,12 @@ routines, channels instead of shared memory, a select statement,
 wait groups and contexts. Developer Dashboard took that shape
 seriously and built it for Perl, in C, under a plain Perl API. The
 Go proverb holds here in full: do not communicate by sharing memory;
-share memory by communicating. There is no shared state between
-routines at all. An earlier form of this engine offered a `share`
+share memory by communicating. There are no shared Perl variables
+between routines. Shared things do stand, named: the C channel,
+waitgroup and context registries (context values themselves cross by
+value), a handle sent on a channel as the same open stream, and a
+database proxy executing against the owner's live handle, all set
+out below. An earlier form of this engine offered a `share`
 function; the parallel engine retired it, because Go has no
 equivalent and shared state is how routines interfere with each other.
 
@@ -142,7 +170,8 @@ import list at all. See [Perl Modules](Perl-Modules) and
 
 ## Routines
 
-A plain `go` starts a Perl callback in parallel and returns nothing.
+A plain `go`, on an ithreads Perl, starts a Perl callback in
+parallel and returns nothing.
 That is by design, and it is the Go shape: there is no handle, no
 process id and no name to wait on. Waiting for one routine is
 receiving on a channel it sends on when it finishes; waiting for a
@@ -410,7 +439,7 @@ loop at the time.
 ## Timers, sockets and processes
 
 A `go` with triggers is a service routine. It keeps a main-thread
-dispatch, driven by a C event loop that waits on timers, IO readiness
+dispatch, driven by a C event wait that waits on timers, IO readiness
 and process exit, and it returns a handle with `status`, `is_running`,
 `age`, `error`, `kill`, `cancel_requested`, `is_killed` and `timeout`.
 
@@ -470,8 +499,11 @@ routine heard: hello from the main program
 
 And when the work must be a separate operating system process rather
 than a routine inside this one, `spawn` starts it natively: literal
-argument strings with no shell in between, `posix_spawn` on Unix and
-`CreateProcess` on Windows, with working directory, environment,
+argument strings, `posix_spawnp` on Unix and ANSI `CreateProcessA`
+on Windows, with no shell in between except one named case - a
+working directory on a Unix that is neither glibc nor Apple goes
+through a `/bin/sh -c` wrapper that changes directory and `exec`s
+the literal arguments, with working directory, environment,
 stream redirection, a stdin pipe and process-group options.
 `process_running`, `process_exited`, `wait_process`, `write_stdin`,
 `close_stdin` and `terminate_process` cover the life cycle, with the
@@ -514,11 +546,11 @@ child exit status: 0
   +------------------------------------------------------+
     |                        |                     |
     v                        v                     v
-  C engine core            C event loop        C process layer
+  C engine core            C event wait        C process layer
   (xlib/)                  (xlib/)             (xlib/)
-  native threads,          timers, IO          posix_spawn,
+  native threads,          timers, IO          posix_spawnp,
   cloned interpreters,     readiness,          CreateProcess,
-  channel, waitgroup       process exit,       pipes, signals,
+  channel, waitgroup       pid sampling,       pipes, signals,
   and context registries,  monotonic clock     process table
   deadline sweeper
 ```
@@ -527,7 +559,8 @@ child exit status: 0
   and joined inside the XS layer, `pthread_create` on Unix and
   `CreateThread` on Windows, each carrying a Perl interpreter the
   engine clones through the C API and owns. No Perl code ever sees a
-  thread: nothing loads a `threads` module, creates a thread object or
+  thread: this module loads no `threads` module, creates no thread
+  object or
   marks a variable shared. Because each routine has its own interpreter,
   there is no single interpreter for routines to queue behind;
   CPU-bound routines run on separate threads and can use separate
@@ -546,9 +579,11 @@ child exit status: 0
   made under the engine owner's recorded context, so an allocation and
   its free always meet in the same pool, whichever routine performs
   them.
-- **Service routines have their own C loop.** Timers, IO readiness and
-  process-exit triggers are waited on in C and dispatched on the main
-  thread. A channel wait on the main thread services that dispatch
+- **Service routines wait in C and dispatch in Perl.** The C side
+  only waits on timers and IO readiness and samples pids, reporting
+  which ids are due; the registry, pump and dispatch are Perl on the
+  main interpreter, and nothing fires while the main program is not
+  pumping. A channel wait on the main thread services that dispatch
   while it waits, so a timer routine still fires, including the send
   or the close the wait is waiting for.
 - **Routine-local `exit`** is done by intercepting the exit op in the
@@ -584,7 +619,8 @@ supervised
 concurrency - routines, services, stream producers - chosen between a
 routine inside this process and an operating system process of its
 own. That is
-what lets one codebase run the same way on Linux, macOS and Windows;
+what lets one codebase run the same way on Linux, macOS and Windows,
+plain routines on an ithreads Perl;
 [Platform Differences](Platform-Differences) lists the few places the
 platforms still genuinely differ.
 
@@ -601,29 +637,32 @@ Proud and true means naming the edges.
   for millions of tiny routines. Routine start-up is also serialised
   through the engine registry while the interpreter is cloned; the
   parallelism is in the running, not in the starting.
-- **It needs a Perl built with interpreter threads.** The engine owns
-  the threading, but cloning an interpreter through the C API requires
-  that support in the Perl itself. On a Perl built without it, a plain
-  `go` dies at the call site saying it could not start an engine
-  thread, rather than pretending to run in parallel.
+- **Plain routines need a Perl built with interpreter threads.** The
+  engine owns the threading, but cloning an interpreter through the
+  C API requires that support in the Perl itself, for plain `go` and
+  the `context(after)` watcher alike. Triggered callbacks and
+  `spawn` need no ithreads in source. On a Perl built without them,
+  a plain `go` dies synchronously inside the module saying it could
+  not start an engine thread, rather than pretending to run in
+  parallel.
 - **Triggered callbacks must be short.** The blocking guarantee belongs
   to plain routines. A triggered service callback is invoked
   synchronously on the main thread, so one that blocks in an ordinary
   read or sleep prevents the other triggered callbacks from running
   until it returns. Keep triggered callbacks short, and hand blocking
   work to a plain routine or to `spawn`. Register them on the main
-  interpreter: a triggered callback registered inside a plain `go`
-  worker is recorded only in that worker's interpreter, which never
-  pumps, so neither it nor the main interpreter dispatches it and the
-  callback does not run. Send the request back over a channel and let
-  the main interpreter register it instead.
+  interpreter only: registration inside a plain `go` worker is
+  unsupported and unsafe, for the unlocked process-global lists and
+  colliding ids named in the table above, and no built-in channel
+  service registers one for you.
 - **Cancellation is cooperative.** A routine that never looks at its
   context is never forced, a running routine cannot be interrupted
   safely from outside, and an opaque XS or C call that never returns
   cannot be torn down safely. The same is true in Go; it is still worth
   saying plainly.
-- **Nothing is shared, and copies are copies.** Captures and channel
-  values cross by value, so large structures cost an encode and a
+- **No Perl variable is shared, and copies are copies.** Captures and
+  ordinary channel values cross by value - a sent handle is the same
+  open stream and a database proxy reaches a live handle, as above - so large structures cost an encode and a
   decode, and a routine changing its copy changes nothing for anyone
   else. The transport carries a closed set of shapes and refuses the
   rest by name: XSUB code references, code that cannot be deparsed,
@@ -651,11 +690,12 @@ Proud and true means naming the edges.
   for a child already reaped returns 255, because no exit code survives
   to report.
 
-None of that dims the centre of it. Perl code in Developer Dashboard
-starts parallel work with one word, talks through channels, selects,
-waits and cancels in Go's shape, blocks where blocking is the honest
-thing to do, and runs the same on every supported platform, on a C
-engine built for the purpose. That was worth building, and it is worth
+None of that dims the centre of it. On an ithreads Perl, code in
+Developer Dashboard starts parallel Perl work with one word, talks
+through channels, selects, waits and cancels in Go's shape, and
+blocks where blocking is the honest thing to do; triggered callbacks
+and native processes stand without ithreads in source. The cores are
+C, built for the purpose, under a Perl API. That was worth building, and it is worth
 using.
 
 ## See also
