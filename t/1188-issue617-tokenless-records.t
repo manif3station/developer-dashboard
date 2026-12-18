@@ -53,18 +53,26 @@ use warnings;
 # correctly refuses to signal the unproven holder. Start
 # blocked, stop cannot clear it: that is the deadlock.
 #
-# AC1 staging limit, named: there is no hold seam in the
-# workers road. The cell holds the real starter with
-# SIGSTOP once the core stands and its config write has
-# landed, on an occupied port so the start cannot finish
-# first. A product hold seam (an env-named pause before
-# serve_all, test-only) would make this exact on every leg;
-# without one the cell is Linux-only and Windows/macOS are
-# owed named, not passed by skip. If the fix mints the
-# record only inside serve_all after staging checks, this
-# cell may stop the starter before the mint - the seam is
-# the honest close, and the implementer should say so
-# rather than weaken the pin.
+# AC1 premise, corrected (cross-pair attack): the first
+# cell SIGSTOPped the core 0.5 seconds after its cmdline
+# appeared on an occupied port. That cmdline stands at exec,
+# before the core loads, saves config, checks running_web or
+# reaches serve_all, and nothing checked the helper absent -
+# so it could hold a process that had started nothing, and
+# would stay red under a correct fix minting the record
+# anywhere in the workers branch. Premise wrong, retired.
+# The cell now demands the hold seam explicitly. Contract
+# for the implementer: in the serve workers road, service
+# not running, after minting the complete starter record
+# and before serve_all spawns any helper, when DD_TEST_MODE
+# stands and DD_TEST_HOLD_SERVE_WORKERS names a path, write
+# "<path>.held" carrying the starter pid and wait, bounded,
+# until "<path>.release" stands. Test-mode only, so no
+# production start can be held by an environment variable.
+# Until seam and record land the cell is red by design: the
+# starter serves and exits, no held file, and every
+# stoppable cell requires the held premise so an exited
+# starter cannot pass vacuously.
 #
 # Unruled, for Ryan: what 'set aside safely' means on disk
 # (these pins require only named, not signalled, and the
@@ -505,19 +513,24 @@ sub _complete_record {
     }
 }
 
-# AC1: the real workers starter, held mid-startup.
+# AC1: the real workers starter, held by the demanded seam
+# after its record, before any helper.
 SKIP: {
-    skip 'workers starter staging is Linux-only without a hold seam; Windows and macOS owed named', 8
-      if $^O ne 'linux';
-    my $sock = IO::Socket::INET->new(
+    skip 'real workers road is POSIX here; Windows owed named', 9
+      if $^O eq 'MSWin32';
+    my $probe = IO::Socket::INET->new(
         LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, Proto => 'tcp' )
-      or die "cannot hold a port: $!";
-    my $port  = $sock->sockport;
+      or die "cannot find a port: $!";
+    my $port = $probe->sockport;
+    CORE::close $probe;
     my $home2 = tempdir( CLEANUP => 1 );
+    my $hold  = "$home2/hold";
     my $starter;
     {
         local $ENV{HOME} = $home2;
         local $ENV{DEVELOPER_DASHBOARD_LIFETIME_PID} = $$;
+        local $ENV{DD_TEST_MODE} = 1;
+        local $ENV{DD_TEST_HOLD_SERVE_WORKERS} = $hold;
         local $ENV{PERL5LIB} = join ':',
           grep { defined && $_ ne '' }
           ( File::Spec->catdir( $repo, 'blib', 'arch' ),
@@ -528,25 +541,25 @@ SKIP: {
             { stdout => "$home2/out", stderr => "$home2/err" } );
     }
     push @own, $starter;
-    my $core = 0;
-    my $deadline = time() + 30;
-    while ( time() < $deadline ) {
-        my $cmd = '';
-        if ( open my $fh, '<', "/proc/$starter/cmdline" ) {
-            local $/; $cmd = <$fh> // ''; CORE::close $fh; $cmd =~ s/\0/ /g;
-        }
-        if ( $cmd =~ /_dashboard-core serve workers/ ) { $core = 1; last }
-        last if !kill( 0, $starter );
-        sleep 0.05;
-    }
-    # Let its config write land, then hold it where it stands.
-    sleep 0.5;
-    kill 'STOP', $starter;
-    ok( $core && kill( 0, $starter ),
-        '617 premise: the real serve workers starter stands mid-startup on an occupied port' );
+    my $deadline = time() + 90;
+    sleep 0.1 while time() < $deadline && !-e "$hold.held"
+      && !Developer::Dashboard::GoRoutine::process_exited($starter);
+    my $held_pid = '';
+    if ( open my $fh, '<', "$hold.held" ) { local $/; $held_pid = <$fh> // ''; CORE::close $fh }
+    my $held = $held_pid =~ /\b$starter\b/
+      && !Developer::Dashboard::GoRoutine::process_exited($starter) ? 1 : 0;
+    ok( $held,
+        '617 AC1: the hold seam holds the real workers starter after its record, before the helper' )
+      or diag "held file: $held_pid starter=$starter exited="
+      . ( Developer::Dashboard::GoRoutine::process_exited($starter) ? 1 : 0 );
+    my $listener = IO::Socket::INET->new(
+        PeerAddr => '127.0.0.1', PeerPort => $port, Proto => 'tcp', Timeout => 2 );
+    ok( $held && !$listener,
+        '617 premise: no helper stands on the port while the starter is held' );
+    CORE::close $listener if $listener;
     my ($m2) = _manager($home2);
     my $verdict = eval { $m2->_identity_gate( [ $starter, $innocent ], kind => 'serve' ) } || {};
-    ok( $verdict->{$starter},
+    ok( $held && $verdict->{$starter},
         '617 AC1: the workers starter that starts the web service is provable pre-helper by its own instance' );
     ok( !$verdict->{$innocent},
         '617 AC1: an innocent beside it proves nobody' );
@@ -555,21 +568,20 @@ SKIP: {
     my $foreign = eval { $m3->_identity_gate( [$starter], kind => 'serve' ) } || {};
     ok( !$foreign->{$starter},
         '617 AC1: a neighbour instance cannot prove this starter' );
-    # Ruth attack: provable is not stoppable, and the gate
-    # alone was judged. The neighbour's real stop must leave
-    # the held starter standing; its own instance's real
-    # stop must end it, bounded, stranger untouched. The
-    # starter stays STOPped throughout, so it cannot die of
-    # the occupied port by itself and pass the stop vacuously.
+    # Provable is not stoppable. The starter waits in the seam
+    # with default signal handling, so an own stop needs no
+    # escalation beyond its normal road; every cell below
+    # requires the held premise.
     my ($neighbour_exited) = _real_d2_stop($home3);
-    ok( $neighbour_exited && kill( 0, $starter ),
+    ok( $held && $neighbour_exited
+          && !Developer::Dashboard::GoRoutine::process_exited($starter),
         '617 AC1: the neighbour real stop leaves this starter standing' );
     my ($own_exited) = _real_d2_stop($home2);
     ok( $own_exited, '617 AC1: the own instance real stop completes bounded' );
     my $gone_deadline = time() + 30;
     sleep 0.25 while time() < $gone_deadline
       && !Developer::Dashboard::GoRoutine::process_exited($starter);
-    ok( Developer::Dashboard::GoRoutine::process_exited($starter),
+    ok( $held && Developer::Dashboard::GoRoutine::process_exited($starter),
         '617 AC1: the workers starter is stoppable by its own instance pre-helper' );
     ok( kill( 0, $innocent ), '617 AC1: the own stop signals no innocent' );
     kill 'KILL', $starter;
