@@ -626,7 +626,8 @@ sub _start_windows_loop_process {
     {
         local $ENV{DEVELOPER_DASHBOARD_LOOP_NAME}    = $name;
         local $ENV{DEVELOPER_DASHBOARD_LOOP_RUNTIME} = $runtime_key;
-        $pid = $self->_spawn_windows_background_command( @command, { env => { DEVELOPER_DASHBOARD_LOOP_NAME => $name, DEVELOPER_DASHBOARD_LOOP_RUNTIME => $runtime_key } } );
+        local $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = $self->{paths}->state_root;
+        $pid = $self->_spawn_windows_background_command( @command, { env => { DEVELOPER_DASHBOARD_LOOP_NAME => $name, DEVELOPER_DASHBOARD_LOOP_RUNTIME => $runtime_key, DEVELOPER_DASHBOARD_RUNTIME_ROOT => $self->{paths}->state_root } } );
     }
     die "Unable to launch collector '$name' on Windows\n" if !$pid;
 
@@ -644,6 +645,13 @@ sub _start_windows_loop_process {
             status       => 'starting',
             started_at   => _now_iso8601( tz => "local" ),
             heartbeat_at => _now_iso8601( tz => "local" ),
+
+            # Issue 479: the loop record carries the spawn's
+            # start token and scope; the old generation's
+            # token never rides the merge into this one.
+            startticks => undef,
+            starttime  => undef,
+            $self->_loop_identity_fields($pid),
         }
     );
     open my $fh, '>', $pidfile or die "Unable to write $pidfile: $!";
@@ -1142,6 +1150,8 @@ sub _terminate_loop_workers {
             delete $active_workers->{$pid};
         }
     }
+    my %generation =
+      map { $_ => $self->_loop_start_token($_) } keys %{$active_workers};
     for my $pid ( keys %{$active_workers} ) {
         next if !$self->_pid_is_running($pid);
         kill 15, -$pid if !is_windows();
@@ -1183,7 +1193,20 @@ sub _terminate_loop_workers {
         # the worker (group leader) has exited, and a running leader is only
         # signalled directly when it is still alive. kill on an empty group is a
         # harmless no-op.
-        kill 9, -$pid if !is_windows();
+        # Issue 479: a live holder whose token changed in
+        # the grace is a recycled pid, never this loop; the
+        # KILL step is withheld from it entirely. A holder
+        # already gone keeps the group sweep for its workers.
+        my $recycled = 0;
+        if ( $generation{$pid} && $self->_pid_is_running($pid) ) {
+            my $now = $self->_loop_start_token($pid);
+            $recycled = 1
+              if !$now
+              || ( defined $generation{$pid}->{ticks} && defined $now->{ticks}
+                ? $generation{$pid}->{ticks} ne $now->{ticks}
+                : ( $generation{$pid}->{started} // '' ) ne ( $now->{started} // '' ) );
+        }
+        kill 9, -$pid if !is_windows() && !$recycled;
         if ( is_windows() ) {
             if ( $self->_pid_is_running($pid) ) {
                 # The POSIX group SIGKILL has no Windows equivalent, because
@@ -1201,7 +1224,7 @@ sub _terminate_loop_workers {
                 }
             }
         }
-        elsif ( $self->_pid_is_running($pid) ) {
+        elsif ( $self->_pid_is_running($pid) && !$recycled ) {
             kill 9, $pid;
         }
         # Wait, bounded, for the kill to take effect and the child to be
@@ -1294,7 +1317,7 @@ sub _worker_process_identity {
         # starts 621355968000000000 ticks in.
         $created = ( $ticks - 621355968000000000 ) / 10000000;
     }
-    return ( $cmdline, $created );
+    return ( $cmdline, $created, ( defined $ticks && $ticks =~ /^\d+$/ ? $ticks : undef ) );
 }
 
 # _worker_pid_is_verified_posix($pid, $identity)
@@ -1574,6 +1597,7 @@ sub stop_loop {
         && ( $self->_is_managed_loop( $pid, $name ) || $self->_state_confirms_managed_loop( $name, $pid ) )
       )
     {
+        my $generation = $self->_loop_start_token($pid);
         # Kill the loop FIRST so it stops spawning new workers and its own
         # SIGTERM handler can terminate its accurate in-memory worker set. Scale
         # the grace to the recorded worker count so the loop is not KILL-9'd
@@ -1608,9 +1632,22 @@ sub stop_loop {
                 );
             };
         }
-        kill 9, -$pid if !is_windows();
+        # Issue 479: a live holder whose token changed in
+        # the grace is a recycled pid, never this loop; the
+        # KILL step is withheld from it entirely. A holder
+        # already gone keeps the group sweep for its workers.
+        my $recycled = 0;
+        if ( $generation && $self->_pid_is_running($pid) ) {
+            my $now = $self->_loop_start_token($pid);
+            $recycled = 1
+              if !$now
+              || ( defined $generation->{ticks} && defined $now->{ticks}
+                ? $generation->{ticks} ne $now->{ticks}
+                : ( $generation->{started} // '' ) ne ( $now->{started} // '' ) );
+        }
+        kill 9, -$pid if !is_windows() && !$recycled;
         if ( is_windows() ) {
-            if ( $self->_pid_is_running($pid) ) {
+            if ( $self->_pid_is_running($pid) && !$recycled ) {
                 require Developer::Dashboard::GoRoutine;
                 Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' );
             }
@@ -1631,7 +1668,7 @@ sub stop_loop {
             { name => $name, loop_pid => $pid, recorded_at => $self->_state_recorded_at($name) },
         );
         $self->_reap_child_process($pid);
-        die "Collector '$name' did not stop after TERM and KILL\n" if $self->_pid_is_running($pid);
+        die "Collector '$name' did not stop after TERM and KILL\n" if $self->_pid_is_running($pid) && !$recycled;
     }
     else {
         # The loop is not signalable here (already dead/crashed, foreign
@@ -1806,75 +1843,49 @@ sub _process_title {
 
 # _is_managed_loop($pid, $name)
 # Checks whether a pid belongs to a managed collector loop.
+# Issue 479 F-C: one proven-identity gate for the runner,
+# the web gate's principle in collector evidence. A bare
+# collector title, the loop-name environ flag alone and a
+# Windows pidfile number were the old proofs, and every
+# runtime's loop - or any process that sets the title -
+# carries them, so a stop signalled strangers and
+# neighbours. A holder is this loop only on (a) its initial
+# environ naming this loop AND this runtime, (b) its launch
+# argv naming this loop with this runtime's key, the
+# Windows CIM and qemu channel, where the environ and the
+# title are both unreadable, or (c) the loop record's start
+# token exact in this scope (_state_confirms_managed_loop),
+# the Linux channel, where the loop's own $0 assignment has
+# overwritten environ and cmdline. Another runtime's
+# readable marker refuses outright. A real loop always
+# carries at least one: its spawner records the token, the
+# loop stamps its own when the record has none, and its
+# argv carries the runtime key where argv survives.
 # Input: process id integer and collector name string.
 # Output: boolean managed flag.
 sub _is_managed_loop {
     my ( $self, $pid, $name ) = @_;
     return 0 if !$pid || !kill 0, $pid;
     return 0 if !$self->_same_pid_namespace($pid);
+    my $key     = $self->_runtime_state_key;
+    my $runtime = $self->_read_process_env_marker( $pid, 'DEVELOPER_DASHBOARD_LOOP_RUNTIME' );
+    return 0 if defined $runtime && $runtime ne '' && $runtime ne $key;
+    my $root = $self->_read_process_env_marker( $pid, 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' );
+    return 0
+      if defined $root && $root ne '' && $self->{paths}
+      && $root ne $self->{paths}->state_root;
     my $marker = $self->_read_process_env_marker( $pid, 'DEVELOPER_DASHBOARD_LOOP_NAME' );
-    return 1 if defined $marker && $marker eq $name;
+    return 1
+      if defined $marker && $marker eq $name
+      && ( ( defined $runtime && $runtime eq $key )
+        || ( defined $root && $self->{paths} && $root eq $self->{paths}->state_root ) );
     my $title = $self->_read_process_title($pid);
-    return 1 if defined $title && $title ne '' && $title eq $self->_process_title($name);
-    # A non-matching title NO LONGER ends the check. On Windows /proc and ps
-    # are both unavailable, so a loop's title is never observable - and under
-    # qemu user-mode emulation the title IS observable but wrong, because the
-    # guest's $0 write never reaches the host's /proc and the cmdline still
-    # shows the emulator-prefixed spawn argv. Both are the same situation:
-    # the title cannot confirm the loop, so fall through to the persisted
-    # loop state, which requires pid+name+process_name to match and still
-    # answers 0 for a foreign pid.
-    return 1 if $self->_state_confirms_managed_loop( $name, $pid );
-    # Windows-only fallback: the env marker and the process title are both
-    # unobservable there (no /proc, no ps), and loop.json lands slowly
-    # through the atomic replace, so a live loop can have a pidfile but no
-    # confirming state yet - or a torn read mid-replace. A live pid that
-    # matches the pidfile we wrote for this name is a loop we started;
-    # refusing to recognise it makes running_loops delete the pidfile and
-    # the state, orphaning the live loop permanently (no /proc scan on
-    # Windows can ever recover it), and stop_loop then never signals it.
-    # The pid-reuse risk (a stale pidfile pid reassigned to a foreign
-    # process) is negligible next to that certain orphaning, and the stop
-    # fallback already targets from the pidfile alone.
-    #
-    # A title or marker that POSITIVELY disagrees vetoes this fallback
-    # (t/07 645): a live foreign process whose command line says something
-    # else is not our loop, even when a pidfile names its pid - without
-    # the veto, stop_loop('foreign') signalled the test process itself.
-    # Only an unavailable title/marker (undef or empty - the process
-    # table has no entry for the pid), a title showing our own
-    # loop-helper argv (collector-loop-foreground --name <name> --runtime
-    # <key>, the shape a real Windows loop child's CIM command line
-    # always has, since $0 never rewrites it), or a title carrying our
-    # own loop title as a token (a manual child spawned with $0 set to
-    # 'd2 collector: <name>', t/07 635, whose -e code carries the title
-    # inside the launch command line) leaves the fallback in place for
-    # the slow / torn loop.json replace it was added for. The shape
-    # alone is not enough: a loop from another runtime has the same
-    # helper shape with a different --runtime token, and confirming it
-    # here would let stop_loop signal another runtime's loop.
-    if ( $^O eq 'MSWin32' ) {
-        my $runtime_key = $self->_runtime_state_key;
-        # The loop title is hoisted out of the match: a method call inside
-        # a regex never runs (Perl interpolates only the $self variable,
-        # stringified, and treats ->_process_title(...) as literal text),
-        # so matching against it inline can never agree with any title.
-        my $loop_title = $self->_process_title($name);
-        my $title_disagrees = defined $title && $title ne ''
-          && !( $title =~ /\bcollector-loop-foreground\b/
-            && $title =~ /--name\s+\Q$name\E(?:\s|\z)/
-            && $title =~ /--runtime\s+\Q$runtime_key\E\b/ )
-          && !( $title =~ /\b\Q$loop_title\E\b/ );
-        my $marker_disagrees = defined $marker && $marker ne $name;
-        if ( !$title_disagrees && !$marker_disagrees ) {
-            my $recorded = eval { slurp_file( $self->_pidfile($name) ) };
-            if ( !$@ && defined $recorded ) {
-                chomp $recorded;
-                return 1 if $recorded =~ /^\d+$/ && $recorded == $pid;
-            }
-        }
-    }
-    return 0;
+    return 1
+      if defined $title
+      && $title =~ /\bcollector-loop-foreground\b/
+      && $title =~ /--name\s+\Q$name\E(?:\s|\z|")/
+      && $title =~ /--runtime\s+\Q$key\E\b/;
+    return $self->_state_confirms_managed_loop( $name, $pid );
 }
 
 # _find_running_loop($name)
@@ -1974,6 +1985,52 @@ sub _find_running_loop {
     return;
 }
 
+# _loop_start_token($pid)
+# Issue 479: one process's start token, the same evidence
+# the web gate reads - Linux procfs ticks, Windows CIM
+# creation ticks as a digit string, and the whole-second
+# creation epoch where that is all the platform gives
+# (macOS, with its stated same-second weakness).
+# Input: pid. Output: hash reference with ticks and/or
+# started, or undef.
+sub _loop_start_token {
+    my ( $self, $pid ) = @_;
+    return undef if !defined $pid || $pid !~ /^\d+$/;
+    if ( is_windows() ) {
+        my ( undef, $created, $ticks ) = $self->_worker_process_identity($pid);
+        my %token;
+        $token{ticks}   = "$ticks"        if defined $ticks;
+        $token{started} = int($created) . '' if defined $created;
+        return %token ? \%token : undef;
+    }
+    my %token;
+    my $ticks = $self->_process_start_ticks_posix($pid);
+    $token{ticks} = "$ticks" if defined $ticks;
+    my $epoch = $self->_process_creation_epoch_posix($pid);
+    $token{started} = int($epoch) . '' if defined $epoch;
+    return %token ? \%token : undef;
+}
+
+# _loop_identity_fields($pid)
+# The token and scope fields a loop record carries, read at
+# spawn by the spawner or by the loop itself - never minted
+# for a holder somebody merely found.
+# Input: pid. Output: hash of record fields.
+sub _loop_identity_fields {
+    my ( $self, $pid ) = @_;
+    my %fields = ( kind => 'collector' );
+    if ( $self->{paths} ) {
+        $fields{runtime} = $self->{paths}->state_root;
+        $fields{home}    = $self->{paths}->home;
+    }
+    my $token = eval { $self->_loop_start_token($pid) };
+    if ($token) {
+        $fields{startticks} = $token->{ticks}   if defined $token->{ticks};
+        $fields{starttime}  = $token->{started} if defined $token->{started};
+    }
+    return %fields;
+}
+
 # _state_confirms_managed_loop($name, $pid)
 # Confirms a managed collector loop from persisted loop-state metadata when the
 # process marker or title is not observable yet.
@@ -1988,11 +2045,28 @@ sub _state_confirms_managed_loop {
     return 0 if ( $state->{pid} || 0 ) != $pid;
     return 0 if ( $state->{name} || '' ) ne $name;
     return 0 if ( $state->{process_name} || '' ) ne $self->_process_title($name);
-    # The recorded pid+name+process-title identity is strong evidence we own
-    # this loop even when /proc and ps are unavailable (Windows), so recognize
-    # any live recorded loop except one that has already marked itself stopped.
     return 0 if ( $state->{status} || '' ) eq 'stopped';
-    return 1;
+
+    # Issue 479 F-C: pid, name and title in a file are a
+    # claim, not identity - a stale tokenless state naming
+    # a stranger signalled that stranger. The record proves
+    # the holder only in this runtime/home scope with its
+    # start token rechecked exact against the live process,
+    # the web gate's record rule in the runner's own record.
+    # A record with no token (an older version's loop) is
+    # discovery only; the loop's own next state write stamps
+    # its token, so a living loop proves itself again.
+    if ( $self->{paths} ) {
+        return 0 if defined $state->{runtime} && $state->{runtime} ne $self->{paths}->state_root;
+        return 0 if defined $state->{home}    && $state->{home}    ne $self->{paths}->home;
+    }
+    return 0 if !defined $state->{startticks} && !defined $state->{starttime};
+    my $token = $self->_loop_start_token($pid) or return 0;
+    return "$state->{startticks}" eq $token->{ticks} ? 1 : 0
+      if defined $state->{startticks} && defined $token->{ticks};
+    return "$state->{starttime}" eq $token->{started} ? 1 : 0
+      if defined $state->{starttime} && defined $token->{started};
+    return 0;
 }
 
 
@@ -2168,6 +2242,25 @@ sub _write_loop_state {
         %data,
         name => $name,
     );
+
+    # Issue 479: a token belongs to one generation. A write
+    # naming a different pid than the record held, carrying
+    # no token of its own, drops the old generation's token
+    # instead of merging it onto the new pid; and a loop
+    # writing its own state stamps its own token when the
+    # record has none - self-knowledge, the backstop for a
+    # failed spawn read or a record lost while it lived.
+    if ( defined $data{pid} && defined $existing->{pid}
+        && $data{pid} != $existing->{pid}
+        && !exists $data{startticks} && !exists $data{starttime} )
+    {
+        delete @state{qw(startticks starttime)};
+    }
+    if ( ( $state{pid} || 0 ) == $$
+        && !defined $state{startticks} && !defined $state{starttime} )
+    {
+        %state = ( %state, $self->_loop_identity_fields($$) );
+    }
     if (   defined $started_at_fallback
         && !defined $existing->{started_at}
         && defined $state{started_at} )
