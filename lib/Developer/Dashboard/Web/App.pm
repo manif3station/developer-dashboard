@@ -9035,7 +9035,10 @@ request-local path-identity, runtime-layer, installed-skill, web-settings,
 merged-config, and Template Toolkit service scopes. Nested page/nav rendering
 can reuse one Template Toolkit service for the same ordered include roots
 during that request; runtime-layer directory snapshots and path identities are
-discarded on return. The preferred host-address candidate list is retained on
+discarded on return. That snapshot never serves the auth seat:
+auth and session roots are re-judged strict on their own road, so
+an unjudgeable name is loud or no session there, never a cached
+absence. The preferred host-address candidate list is retained on
 the worker for five seconds and is refreshed after expiry.
 
 Input: constructor dependencies for C<new>; normalized path, query, method,

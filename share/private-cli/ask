@@ -42,7 +42,7 @@ with the running conversation remembered per workspace.
 It exists because the ask command needs a uniform surface over several assistant
 backends -- the Anthropic API, the local C<claude> CLI, and the C<codex>,
 C<copilot>, and C<gemini> command-line tools -- but the public switchboard should
-only dispatch to a staged helper instead of embedding backend-invocation logic
+only dispatch to a private helper, staged where managed and shipped where not, instead of embedding backend-invocation logic
 directly in C<bin/d2>.
 
 =head1 WHEN TO USE

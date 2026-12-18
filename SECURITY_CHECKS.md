@@ -88,7 +88,11 @@ not claimed.
 Verify at least these controls and their nearby siblings whenever relevant:
 
 * V2 and V3: non-public pages, helper login, session cookies, expiry,
-  logout cleanup, and remote-address session binding
+  logout cleanup, and remote-address session binding; the unseen
+  chain too - a layer, account or session storage cannot judge is
+  never absent, tolerant ordinary discovery skips it, the auth and
+  session roads stay strict and loud, no deeper copy is served or
+  certified over it, and held housekeeper items are named, not stale
 * V4: route authorization, outsider `401` behavior, saved Ajax API auth, and
   redirect-target sanitization
 * V5, V12, and V13: strict input validation, route/file allowlists,

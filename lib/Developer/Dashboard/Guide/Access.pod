@@ -166,13 +166,17 @@ included, and a session record from before epochs existed fails closed, so
 everyone logs in again at upgrade; a legacy account mints its epoch on that
 login, and the login is refused with a named C<500> if the write fails. A live
 WebSocket connection the gate admitted is session-bound: a sweep about once
-a second, and a recheck before every send, end it with a named
-C<session_revoked> refusal when the login no longer stands - rotation,
+a second, and a recheck before every send, end it when the login
+no longer stands, named by a best-effort C<session_revoked>
+refusal where the socket can carry it - the client may see only
+the close - rotation,
 removal, logout of that session, an explicit revoke or expiry - while
 loopback-exempt connections are never swept and other users stream on.
 
-C<d2 auth revoke-sessions E<lt>usernameE<gt>> (C<d2 auth revoke> the same
-command) cuts every session of one helper with the password unchanged and
+C<d2 auth revoke-sessions E<lt>usernameE<gt>> (C<d2 auth revoke> accepted
+at the command seat alone: it is no help-catalogue action and no
+completion candidate, and its help forms - C<d2 help auth revoke>,
+C<d2 auth revoke --help> and the like - are errors, not help) cuts every session of one helper with the password unchanged and
 the account kept, for a stolen session; C<--all> cuts everyone, best effort
 then loud - every session that can be cut is cut and the command still exits
 non-zero naming any account it could not, and any standing users root it
@@ -227,8 +231,11 @@ temp unlink or a rotation fault loses no report either. The same at the
 real command beside a merged config nobody can load: the shared core
 defers its startup config loads for C<d2 housekeeper> alone, the guarded
 load names the config fault at C<ok> false, the cleanup that needs no
-config is done and named, and every other command still dies loud at
-startup over that config. A fifo or other non-regular session name hangs
+config is done and named, and every other shared-core command still
+dies loud at startup over that config, the collector run of the
+housekeeper included; help, version, a dedicated helper such as
+C<d2 jq> and a custom command never load it. A fifo or other
+non-regular session name hangs
 no sweep: judged before any open, left standing and named in the report
 only where no copy stands or cannot be judged in any deeper root
 either - a fifo shadowing a live deeper session is an unnamed fault,
@@ -262,7 +269,8 @@ output.
 
 Logging out through the Logout link, C</logout>, deletes only the one
 session presented and keeps the account; the user's other sessions stand
-until expiry or revoke, and a revoked or legacy session can still end its
+until expiry, revoke or the account moving - rotation, removal or
+username reuse - and a revoked or legacy session can still end its
 own record; a record that stands but cannot be read is deleted by the
 presented id, so it cannot work again once storage recovers. A session
 deletion unlinks the deepest copy first and stops at the first refusal,

@@ -936,7 +936,7 @@ Build and seed the built-in private helper command files. Staging is content
 and bit together: a dashboard-managed helper already current by content but
 stripped of its executable bit has the bit restored, off Windows, where a
 shebang needs one. Only a file proven managed reaches that repair - a
-user-owned target is never chmodded, and a standing non-file is preserved,
+user-owned target is never chmodded, and a non-file storage can stat - a fifo, a directory - is preserved,
 never copied over; what the switchboard then does with it, shipped core or a
 loud refusal, is C<bin/d2>'s seat. A user-owned unmarked regular file at the
 staged helper or core name is preserved the same way and never restaged
@@ -994,7 +994,7 @@ until a share root is actually asked for.
 
 =head1 PURPOSE
 
-This module owns the dashboard-managed private helper assets. It decides which built-in command names exist, stages the corresponding helper files under F<~/.developer-dashboard/cli/dd/>, and resolves the helper paths that the public C<d2> entrypoint should C<exec> into.
+This module owns the dashboard-managed private helper assets. It decides which built-in command names exist, stages the corresponding helper files under F<~/.developer-dashboard/cli/dd/>, and names the exact staged helper paths; dispatch itself runs a canonical built-in terminal - managed, shipped through the interpreter, or loud - and only an unclaimed name layered.
 
 =head1 WHY IT EXISTS
 
@@ -1006,7 +1006,7 @@ Use this file when adding, renaming, or removing built-in helper commands, when 
 
 =head1 HOW TO USE
 
-Call C<ensure_helpers> with the active paths object to stage or refresh managed helpers, use C<canonical_helper_name> to normalize helper aliases, and use C<helper_path> when the switchboard needs the final staged executable path.
+Call C<ensure_helpers> with the active paths object to stage or refresh managed helpers, use C<canonical_helper_name> to normalize helper aliases, and use C<helper_path> when the switchboard needs the exact staged path it then judges, no shadow or sibling in its place.
 
 =head1 WHAT USES IT
 

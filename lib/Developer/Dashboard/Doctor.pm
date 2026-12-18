@@ -782,7 +782,10 @@ still exist in the user's home directory, checking that directories are
 owner-only, that files are readable only by the owner unless they are meant
 to stay owner-executable, and that staged dashboard-managed helpers under
 F<~/.developer-dashboard/cli/dd/> still match the currently shipped helper
-assets.
+assets. The audit is tolerant and two-way only: a root or helper
+storage cannot judge reads as not existing or helpers missing,
+which is never evidence it is absent; the auth and session roads
+judge strict for themselves.
 
 =head1 METHODS
 
@@ -794,7 +797,7 @@ Construct the doctor service and audit the known dashboard roots.
 
 =head1 PURPOSE
 
-This module audits and optionally repairs runtime permissions. It checks the home runtime and older dashboard roots for owner-only directory and file modes, inspects staged dashboard-managed helpers for missing or stale helper drift, applies the expected C<0700>/C<0600> policy where needed, restages helpers through the managed helper path when possible, and returns a structured report that the CLI can print or act on.
+This module audits and optionally repairs runtime permissions. It checks the home runtime and older dashboard roots for owner-only directory and file modes, inspects staged dashboard-managed helpers for missing or stale helper drift, applies the expected C<0700>/C<0600> policy where needed, restages managed helpers through the managed helper path when possible - an unmarked file reported stale and a fifo or directory missing, each preserved unfixed, clearing the name the operator's - and returns a structured report that the CLI can print or act on.
 
 =head1 WHY IT EXISTS
 

@@ -2781,7 +2781,8 @@ certifies over a shadow it never saw. A strict scan reads and writes no
 tolerant scope snapshot, for the snapshot omits exactly the layer it could
 not judge. C<< read_only => 1 >> names the home, config and session roots
 without ensuring any of them and writes no state metadata, so the per-client
-session recheck stays a read and enters no Windows icacls ensure.
+session recheck is a read of the roots and enters no Windows icacls ensure -
+the recheck itself may still unlink an expired session record it judges.
 C<path_unjudgeable> is cannot-tell alone - confirmed absence, and a name
 under a plain file where nothing can stand, are judged perfectly well.
 C<home_runtime_unstageable> is the wider question for the selected home

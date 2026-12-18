@@ -712,7 +712,10 @@ would do before letting it. That is the install; your own project
 update stays the command below. The housekeeping and audit commands
 negate in the same shape as the serve switches: C<d2 housekeeper
 --dry-run> reports the stale state, temporary files, log rotation and
-expired sessions it would clear without clearing them - cannot-tell is
+expired sessions it judges it would clear without clearing them, though
+it still ensures the state base and roots and F<runtime.json>, the
+sessions root and the log lock, refusals are only met on a real run and
+the preview is no promise - cannot-tell is
 never stale there: an aged state root nobody can attribute, or whose
 recorded layer storage cannot judge, is held whole and named under C<held>,
 an expired session with another copy standing deeper is left governing and
@@ -778,7 +781,11 @@ same way: the web listener, the collector supervisor, loop and
 worker spawn the staged core only where staging judges it managed -
 a comment mentioning the internal command earns an unmarked operator
 file nothing - and otherwise the shipped core, or a loud refusal
-naming the core, the operator file untouched. The SSL backend and
+naming the core, the operator file untouched. Two fallbacks stand
+narrower: an absent staged name, and a managed core not advertising
+itself, keep the staged-path fallback where no shipped core advertises
+either, and a spawn failure there is a spawn failure, never a judged
+refusal. The SSL backend and
 system menu worker builders judge the core beside whatever
 C<DEVELOPER_DASHBOARD_RUNNING_HELPER> names through one shared judge
 the same way: an inherited variable is input, never proof of

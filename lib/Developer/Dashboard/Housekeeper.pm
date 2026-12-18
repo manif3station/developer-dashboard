@@ -35,8 +35,10 @@ sub new {
 # Removes stale dashboard temp state and dashboard-owned temp files.
 # Input: optional min_age_seconds integer, optional now_epoch integer for
 # deterministic testing, and optional dry_run boolean (DD-613) - when true,
-# reports exactly what a real run would scan/remove/rotate without touching
-# any file, directory, collector log, or session record on disk.
+# reports the judgement of what a real run would scan/hold/remove/rotate,
+# removing and rotating nothing; it still ensures the state base and
+# roots and runtime.json, the sessions root and the log lock, refusals
+# are only met on a real run, and the preview is no promise.
 # Output: hash reference summary with scan counts and removed item details.
 sub run {
     my ( $self, %args ) = @_;
@@ -667,7 +669,10 @@ C<minutes>/C<minute>, C<hours>/C<hour>, C<days>/C<day>, C<weeks>/C<week>, and
 C<months>/C<month> retention values for housekeeper-managed transcript
 rotation. Pass C<< dry_run => 1 >> to C<run> to get the same summary shape
 back - the same items reported as scanned/removed/rotated - without anything
-actually being removed, rotated, or unlinked on disk. The expired-session
+actually being removed, rotated, or unlinked on disk; it still ensures
+the state base and roots and F<runtime.json>, the sessions root and the
+log lock, refusals are only met on a real run, and the preview is a
+judgement, not a promise. The expired-session
 sweep asks the strict session roots (issue 573): beside a layer storage
 cannot judge it touches no session and the report still stands, naming the
 removals that were done and the fault in C<faults>, with C<ok> false, rather
@@ -687,8 +692,10 @@ silent whole loss and never silent success, at the real C<d2 housekeeper>
 command included: the shared core defers its startup merged-config alias
 loads for that command alone, which needs neither alias set, so this
 guarded load is the one that runs; config loading is tolerant nowhere
-else and every other command still dies loud at startup over a config
-nobody can load. A standing session name that is no regular file, a fifo
+else and every other shared-core command still dies loud at startup over
+a config nobody can load, the collector run of the housekeeper included;
+help, version, a dedicated helper such as C<d2 jq> and a custom command
+never load it. A standing session name that is no regular file, a fifo
 above all, or one storage cannot judge hangs and loses nothing either:
 judged before any open, left standing, named in the report where no
 record stands behind the name, the expired sessions beside it collected

@@ -297,7 +297,9 @@ Developer Dashboard
 hashes the raw secret with SHA-256, compares it to the stored digest, and
 executes the saved Ajax handler when they match.
 
-Missing or wrong credentials
+A standing helper session is judged first and the key headers are
+then not read at all; a refused session falls through to the key
+check. Missing or wrong credentials
 for a registered API route return C<403> with the JSON body
 C<{"status":"forbidden"}>.
 
@@ -535,8 +537,9 @@ command instead of only dumping generic help.
 
 =head1 Built-in command help and completion
 
-Every dashboard-managed built-in command and its public actions use one help
-catalogue. Request help with C<--help>, C<-h>, or a trailing C<help>, for
+Every dashboard-managed built-in command and its catalogued actions use one
+help catalogue; the one alias exception is C<d2 auth revoke>, accepted
+at the command seat alone, in no help or completion, its help forms errors. Request help with C<--help>, C<-h>, or a trailing C<help>, for
 example C<d2 api add --help>, C<d2 api add help>, or the global form
 C<d2 help docker development enable>. The leading positional words before
 the help token are read as an action path, so a flag after an ordinary
@@ -594,6 +597,15 @@ collectors, indicators, auth/session state lookups, runtime
 F<local/lib/perl5>, Docker Compose service folders, skills, and custom CLI
 hooks are inherited across the full chain instead of only a single
 project-or-home split.
+
+Existing means judged. A layer name storage cannot judge -
+cannot-tell is never absent - is not participating and is not
+absent either: ordinary discovery is tolerant and skips it, so
+its silence proves nothing about what stands there. The auth
+and session roots are strict instead, the F<.git> marker
+included: an unjudgeable name on that road is loud, never
+skipped into a clean answer. Only a name confirmed absent is
+no layer.
 
 Per-command hooks can live in C<cli/E<lt>commandE<gt>> or
 C<cli/E<lt>commandE<gt>.d> at each runtime layer, from home to the current

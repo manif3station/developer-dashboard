@@ -2745,7 +2745,7 @@ __END__
 
 =head1 NAME
 
-_dashboard-core - internal staged built-in command runtime for Developer Dashboard
+_dashboard-core - internal private built-in command runtime, staged where managed and shipped where not for Developer Dashboard
 
 =head1 SYNOPSIS
 
@@ -2756,7 +2756,8 @@ _dashboard-core - internal staged built-in command runtime for Developer Dashboa
 This internal helper runs the heavier built-in Developer Dashboard commands
 after the public C<d2> entrypoint has already handled hook execution and
 switchboard dispatch. It is staged under F<~/.developer-dashboard/cli/dd/> as
-F<_dashboard-core> and is not meant to be called by users directly. It also
+F<_dashboard-core> where that name is managed, and run shipped through
+the interpreter where it is not; it is not meant to be called by users directly. It also
 generates the shared shell bootstrap snippets that expose C<cdr>,
 C<dd_cdr>, C<which_dir>, prompt wiring, and tab-completion handlers (including
 completion for the real C<d2> command) across bash, zsh, POSIX sh, and
@@ -2767,8 +2768,13 @@ merged config for its file and path aliases, for every command but
 C<housekeeper>: that command needs neither alias set and loads the config
 itself, guarded, so C<d2 housekeeper> beside a config nobody can load
 still answers with its report, the fault named at C<ok> false and the
-cleanup that needs no config done, while every other command dies loud
-at startup over the same config exactly as it did.
+cleanup that needs no config done, while every other shared-core command
+dies loud at startup over the same config, the collector run of the
+housekeeper included; help, version, a dedicated helper such as C<d2 jq>
+and a custom command never load this core's config at all. Layer
+discovery here is tolerant - a name storage cannot judge is
+skipped, never absent - except the auth seat and the
+housekeeper session stage, which judge strict and loud.
 
 __END__
 
@@ -2782,7 +2788,7 @@ _dashboard-core - contains the shared private built-in command runtime that the 
 
 =head1 PURPOSE
 
-This private staged runtime owns the heavier built-in command implementations after C<bin/d2> has already done hook execution and helper dispatch. It is also where the generated shell bootstrap snippets come from, including C<cdr>, C<which_dir>, and prompt wiring across bash, zsh, POSIX sh, and PowerShell. Detached internal foreground helpers such as the web listener and collector watchdog also re-enter through this file when the runtime needs a background-managed process without bloating the public entrypoint. While it runs, it normalizes the live process title to C<developer-dashboard ...> so operators see the public command name in C<ps> output instead of the staged helper path under F<~/.developer-dashboard/cli/dd/>.
+This private runtime, staged where managed and shipped where not, owns the heavier built-in command implementations after C<bin/d2> has already done hook execution and helper dispatch. It is also where the generated shell bootstrap snippets come from, including C<cdr>, C<which_dir>, and prompt wiring across bash, zsh, POSIX sh, and PowerShell. Detached internal foreground helpers such as the web listener and collector watchdog also re-enter through this file when the runtime needs a background-managed process without bloating the public entrypoint. While it runs, it normalizes the live process title to C<developer-dashboard ...> so operators see the public command name in C<ps> output instead of the staged helper path under F<~/.developer-dashboard/cli/dd/>.
 
 =head1 WHY IT EXISTS
 
@@ -2794,7 +2800,7 @@ Use this file when changing built-in command dispatch after helper staging, shel
 
 =head1 HOW TO USE
 
-Users do not call this file directly. C<d2 init> or on-demand staging writes wrappers under F<~/.developer-dashboard/cli/dd/>, and those wrappers invoke C<_dashboard-core> with the built-in command name they represent.
+Users do not call this file directly. C<d2 init> or on-demand staging writes managed wrappers under F<~/.developer-dashboard/cli/dd/> where the home can take them, and those wrappers invoke C<_dashboard-core> with the built-in command name they represent; where a name is unmarked, non-regular or unstageable, dispatch runs the shipped core through the interpreter or dies loud instead.
 
 For Docker service overlays, the staged C<docker> helper dispatches
 C<d2 docker development enable E<lt>serviceE<gt>> and
@@ -2827,7 +2833,7 @@ candidates, including targets after global C<d2 help>.
 
 =head1 WHAT USES IT
 
-It is used by every staged dashboard-managed helper under F<~/.developer-dashboard/cli/dd/>, by shell bootstrap generation, and by tests that verify the private-helper runtime contract.
+It is used by the dashboard-managed helpers, staged under F<~/.developer-dashboard/cli/dd/> where managed and shipped where not, by shell bootstrap generation, and by tests that verify the private-helper runtime contract.
 
 =head1 EXAMPLES
 

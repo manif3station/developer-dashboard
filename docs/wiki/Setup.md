@@ -302,6 +302,9 @@ around every command.
   and `.d2/` participates, the deepest takes writes, and pages, nav,
   config, collectors, indicators, auth state, Docker folders, skills and
   hooks inherit across the chain. A child keeps only its own delta.
+  A layer name storage cannot judge is skipped by ordinary discovery,
+  never absent, and loud on the auth and session roads - fix the name
+  rather than reading its silence as absence.
 - Hooks: `hooks/` in a layer is the main gate, run before any command is
   resolved, deepest first, and its `[[STOP]]` refuses the invocation.
   `cli/<command>.d/` hooks run sorted, home to deepest, with `RESULT` and

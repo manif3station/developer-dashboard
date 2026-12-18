@@ -43,7 +43,7 @@ without needing to remember the nested collector and serve subcommands.
 =head1 WHY IT EXISTS
 
 It exists because log viewing is built-in runtime behavior, but the public
-switchboard should dispatch to a staged helper while shared log parsing and
+switchboard should only dispatch to a private helper, staged where managed and shipped where not, while shared log parsing and
 rendering live in reusable Perl modules.
 
 =head1 WHEN TO USE

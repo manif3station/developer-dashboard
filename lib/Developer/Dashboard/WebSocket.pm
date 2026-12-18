@@ -2090,10 +2090,13 @@ sub _client_session_stands {
 # _drop_revoked_client($cfg, $state, $client)
 # Ends one session-bound connection whose login no longer stands, named in
 # the vocabulary the wire already has (issue 573): one refusal envelope with
-# refusal_kind "session_revoked" under an identity the connection held, so
-# the browser client marks the subscription not live on the typed fields,
-# then the standing drop, which removes it from every producer - no command
-# output can follow the envelope in the stream.
+# refusal_kind "session_revoked" under an identity the connection held.
+# The envelope is best effort and the drop is not: one non-blocking flush
+# behind any backlog, so on overflow it may never queue or write and the
+# client may see only the close. Where it arrives the bridge, which has no
+# session_revoked branch, takes the ordinary subscription-refusal road.
+# Then the standing drop, which removes it from every producer - no command
+# output is queued after the envelope in the stream.
 # Input: configuration, serving state, client record.
 # Output: nothing.
 sub _drop_revoked_client {
@@ -4721,12 +4724,22 @@ session. A connection the gate admitted is session-bound: a sweep
 about once a second, and a synchronous recheck before every send,
 end it when the login no longer stands - password rotation, account
 removal, logout of that session, an explicit revoke or expiry, a
-corrupt record landing the same way - well inside the pinned
+corrupt record, or a session, account or layer that cannot be
+judged, reading as no session with no deeper copy served,
+landing the same way - well inside the pinned
 10-second bound, with one refusal envelope of refusal_kind
 C<session_revoked> under an identity it held, or the subscription
 that bound it where it held none, its payload C<Session revoked: the
 helper login is no longer valid - this connection is closed>, then
-the standing drop. Loopback-exempt and ungated connections are never
+the standing drop. The envelope is best effort - one non-blocking
+flush behind any backlog, so on overflow it may never queue or
+write and the client may see only the close, which still lands
+inside the bound - and the bridge has no C<session_revoked>
+branch: it tests C<refusal_kind> only for C<send>, so an envelope
+that arrives takes the ordinary subscription-refusal road, that
+subscription not live unless the stale-unsubscribe shield consumes
+it, with no redirect, and the reconnect replays what still stands
+live into the gate. Loopback-exempt and ungated connections are never
 swept, and other users stream on untouched.
 
 Subscriptions arrive as one text frame after the handshake.
@@ -4772,8 +4785,9 @@ payload larger than the bound is refused whole. Sending input
 works the same on Windows as on the other platforms: the same
 per-command queue, the same bound and the same refusals. A
 session-bound connection whose login no longer stands is judged
-before any of them and ended with the C<session_revoked> envelope
-above, so no input after a revocation reaches a command.
+before any of them and ended as above, the C<session_revoked>
+envelope best effort and the close certain, so no input after a
+revocation reaches a command.
 
 The all-collectors identity, ws:collectors, takes no arguments
 and is a status stream, not a log: its one shared producer answers
@@ -4887,8 +4901,9 @@ subscriptions and the all-collectors status subscription are
 gated on that check for a non-loopback peer under a non-loopback
 bind. Admission is not the last judgement: a connection the gate
 admitted is session-bound, swept about once a second and rechecked
-before every send, and ended with a named C<session_revoked> refusal
-inside 10 seconds of the login being cut or expiring, so a stolen
+before every send, and ended inside 10 seconds of the login being
+cut or expiring, the named C<session_revoked> refusal best effort
+where the socket can carry it and the close certain, so a stolen
 or stale session keeps neither output nor input. The security shape
 is the web's shape, not a new one.
 
