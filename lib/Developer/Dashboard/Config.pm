@@ -6,6 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use File::Spec;
+use Cwd qw(abs_path getcwd);
 use File::Path qw(make_path);
 use Fcntl qw(:flock);
 use JSON::XS ();
@@ -107,6 +108,11 @@ sub load_global {
         $merged->{indicators} = $self->_merge_named_hash_array( [], $merged->{indicators}, 'name' )
           if ref( $merged->{indicators} ) eq 'ARRAY';
     }
+    my $choice = $self->_operator_editor_choice;
+    if ( $choice->{no_editor_explicit} ) {
+        $merged->{web} = {} if ref( $merged->{web} ) ne 'HASH';
+        $merged->{web}{no_editor} = $choice->{no_editor} ? 1 : 0;
+    }
     return $merged;
 }
 
@@ -124,6 +130,11 @@ my %_global_save_locks;
 sub _global_save_lock {
     my ( $self, $target ) = @_;
     my $file = File::Spec->canonpath( File::Spec->rel2abs( $target || $self->_global_config_file ) ) . '.lock';
+    {
+        my ( $vol, $dir, $name ) = File::Spec->splitpath($file);
+        my $real = -d $dir ? abs_path($dir) : undef;
+        $file = File::Spec->catfile( $real, $name ) if $real;
+    }
     return $_global_save_locks{$file} if $_global_save_locks{$file};
     open my $fh, '>>', $file or die "Unable to open config save lock $file: $!\n";
     flock( $fh, LOCK_EX ) or die "Unable to lock config save lock $file: $!\n";
@@ -281,9 +292,10 @@ sub _operator_config_file {
 sub _operator_root_key {
     my ($self) = @_;
     my $root = $self->{repo_root}
-      || eval { $self->{paths}->current_project_root };
-    return '' if !$root;
-    return File::Spec->canonpath( File::Spec->rel2abs($root) );
+      || eval { $self->{paths}->current_project_root }
+      || getcwd();
+    my $abs = File::Spec->canonpath( File::Spec->rel2abs($root) );
+    return ( -d $abs && abs_path($abs) ) || $abs;
 }
 
 sub _operator_config_files {
@@ -305,6 +317,7 @@ sub _operator_config_files {
 sub _operator_editor_choice {
     my ($self) = @_;
     my $key = $self->_operator_root_key;
+    for my $pass ( 0, 1 ) {
     for my $file ( $self->_operator_config_files ) {
         next if !-f $file;
         open my $fh, '<:raw', $file or next;
@@ -315,9 +328,12 @@ sub _operator_editor_choice {
           ? $config->{web} : {};
         my $by_root = ref( $web->{no_editor_explicit} ) eq 'HASH'
           ? $web->{no_editor_explicit} : {};
-        my $choice = $by_root->{$key} || ( $key ne '' ? $by_root->{''} : undef );
+        my $home = $self->{paths}->home;
+        $home = ( -d $home && abs_path($home) ) || File::Spec->canonpath($home);
+        my $choice = $pass ? $by_root->{$home} : $by_root->{$key};
         return { no_editor => $choice->{no_editor} ? 1 : 0, no_editor_explicit => 1 }
           if ref($choice) eq 'HASH' && exists $choice->{no_editor};
+    }
     }
     return {};
 }
@@ -1281,7 +1297,7 @@ sub save_global_web_settings {
               if ref( $op->{web}{no_editor_explicit} ) ne 'HASH';
             $op->{web}{no_editor_explicit}{ $self->_operator_root_key } =
               { no_editor => $args{no_editor} ? 1 : 0 };
-            $op->{web}{no_editor} = $args{no_editor} ? 1 : 0;
+            delete $op->{web}{no_editor};
             $self->_write_json_atomic( $file, json_encode($op) );
             1;
         };

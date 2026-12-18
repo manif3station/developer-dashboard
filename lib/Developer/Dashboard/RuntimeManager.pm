@@ -7244,7 +7244,16 @@ sub _runtime_poll_interval {
 sub _port_accepting_connections {
     my ( $self, $port, $host ) = @_;
     return 0 if !defined $port || $port !~ /^\d+$/ || $port < 1;
-    $host = '127.0.0.1' if !defined $host || $host eq '' || $host eq '0.0.0.0' || $host =~ /:/;
+    $host = '127.0.0.1' if !defined $host || $host eq '' || $host eq '0.0.0.0';
+    $host = '::1' if $host eq '::';
+    if ( $host =~ /:/ ) {
+        return 0 if !eval { require IO::Socket::IP; 1 };
+        my $socket = IO::Socket::IP->new(
+            PeerHost => $host, PeerPort => $port, Proto => 'tcp', Timeout => 1 );
+        return 0 if !$socket;
+        close $socket;
+        return 1;
+    }
     my $socket = IO::Socket::INET->new(
         PeerAddr => $host,
         PeerPort => $port,

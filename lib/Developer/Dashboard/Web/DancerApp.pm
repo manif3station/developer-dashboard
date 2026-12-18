@@ -106,7 +106,7 @@ sub _authorize_skill_dashboard_routes {
     my $request = $dancer_context->request;
     my $method = lc( $request->method // '' );
     return if !grep {
-        $_->method eq $method && $_->match($request)
+        ( $_->method eq $method || ( $method eq 'head' && $_->method eq 'get' ) ) && $_->match($request)
     } @{$routes};
 
     my $backend = _current_backend();

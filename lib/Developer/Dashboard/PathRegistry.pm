@@ -1972,10 +1972,20 @@ sub secure_dir_permissions {
     my @parts = grep { $_ ne '' } File::Spec->splitdir($suffix);
     # A canonical identity match can also come from a path reached through a
     # symlink. Never let its lexical relative form escape the selected root.
-    die "Runtime directory is not a lexical descendant of its layer: $dir"
-      if File::Spec->file_name_is_absolute($suffix);
-    die "Runtime directory is not a lexical descendant of its layer: $dir"
-      if grep { $_ eq '..' } @parts;
+    if ( File::Spec->file_name_is_absolute($suffix) || grep { $_ eq '..' } @parts ) {
+        # Issue 546: one directory in a symlinked spelling
+        # is still that layer - judge the resolved paths.
+        require Cwd;
+        my $real_dir   = -d $dir        ? Cwd::abs_path($dir)        : undef;
+        my $real_layer = -d $layer_root ? Cwd::abs_path($layer_root) : undef;
+        die "Runtime directory is not a lexical descendant of its layer: $dir"
+          if !$real_dir || !$real_layer;
+        $suffix = File::Spec->abs2rel( $real_dir, $real_layer );
+        @parts = grep { $_ ne '' && $_ ne '.' } File::Spec->splitdir($suffix);
+        die "Runtime directory is not a lexical descendant of its layer: $dir"
+          if File::Spec->file_name_is_absolute($suffix) || grep { $_ eq '..' } @parts;
+        $path = $real_layer;
+    }
     for my $part (@parts) {
         $path = File::Spec->catdir( $path, $part );
         next if !-d $path;
