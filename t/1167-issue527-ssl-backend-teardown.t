@@ -62,6 +62,87 @@ sub _wait_file {
     return -f $file && -s $file ? 1 : 0;
 }
 
+# Staging is not the product. Build 1213, VM load 8-11:
+# orphan tests 26-29 red while Windows, ARM and Mac passed.
+# The suite waited a flat 20 s for stopper-pid, but that file
+# stands behind three sequential Perl startups - stopper,
+# backend, worker, each loading GoRoutine and Server - and
+# the helpers themselves allow 40 s a stage. Under load the
+# suite bound expired first, and 27-29 then judged pids that
+# were never recorded: a premise cascade, not a teardown
+# verdict. So staging waits on two clocks, the 479 shape: the
+# original bound is now a no-activity bound, reset only when
+# the helper tree truly moves (a pid joins or leaves, or CPU
+# ticks advance), under a 180 s cap that never resets. A dead
+# helper fails at the next sample, never at the bound. Off
+# Linux there is no procfs tree to read, so a standing helper
+# is the liveness evidence and the cap still binds. Product
+# waits - result inside 25 s, death inside 5 s, grace clocks
+# - are judgements and stay flat, untouched.
+our $STAGING_WHY = '';
+
+sub _tree_activity {
+    my ($root) = @_;
+    return undef if $^O ne 'linux';
+    opendir my $dh, '/proc' or return undef;
+    my ( %ppid, %cpu );
+    for my $pid ( grep { /\A\d+\z/ } readdir $dh ) {
+        my $stat = _slurp("/proc/$pid/stat");
+        next if !length $stat;
+        my $close = rindex $stat, ')';
+        next if $close < 0;
+        my @f = split ' ', substr( $stat, $close + 2 );
+        next if @f < 13;
+        $ppid{$pid} = $f[1];
+        $cpu{$pid}  = $f[11] + $f[12];
+    }
+    closedir $dh;
+    my %tree = ( $root => 1 );
+    my $grew = 1;
+    while ($grew) {
+        $grew = 0;
+        for my $pid ( keys %ppid ) {
+            next if $tree{$pid} || !$tree{ $ppid{$pid} };
+            $tree{$pid} = 1;
+            $grew = 1;
+        }
+    }
+    return join ',', map { "$_:" . ( $cpu{$_} // 0 ) } sort { $a <=> $b } keys %tree;
+}
+
+sub _wait_staging {
+    my ( $file, $pid, $quiet ) = @_;
+    my $start       = Time::HiRes::time();
+    my $last_moved  = $start;
+    my $fingerprint;
+    my $next_sample = 0;
+    while ( Time::HiRes::time() - $start < 180 ) {
+        return 1 if -f $file && -s $file;
+        if ( Time::HiRes::time() >= $next_sample ) {
+            $next_sample = Time::HiRes::time() + 1;
+            if ( $pid && !_alive($pid) ) {
+                $STAGING_WHY = "helper $pid died before $file";
+                return -f $file && -s $file ? 1 : 0;
+            }
+            my $now = _tree_activity($pid);
+            if ( !defined $now ) {
+                $last_moved = Time::HiRes::time();
+            }
+            elsif ( !defined $fingerprint || $now ne $fingerprint ) {
+                $fingerprint = $now;
+                $last_moved  = Time::HiRes::time();
+            }
+        }
+        if ( Time::HiRes::time() - $last_moved > $quiet ) {
+            $STAGING_WHY = "no tree activity for $quiet s waiting on $file";
+            return 0;
+        }
+        select undef, undef, undef, 0.1;
+    }
+    $STAGING_WHY = "180 s staging cap waiting on $file";
+    return -f $file && -s $file ? 1 : 0;
+}
+
 # This file re-invoked, for every staged process: no direct
 # Perl fork anywhere (t/246), GoRoutine spawns throughout.
 sub _self_command {
@@ -81,7 +162,7 @@ sub _spawn_backend {
         [ _self_command(), 'backend', $dir, $kind || 'resistant', $with_worker ? 1 : 0 ],
         $grouped ? { process_group => 1 } : {},
     );
-    die "backend never ready" if !_wait_file( "$dir/backend-pids", 40 );
+    die "backend never ready: $STAGING_WHY" if !_wait_staging( "$dir/backend-pids", $pid, 40 );
     return $pid;
 }
 
@@ -138,7 +219,7 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
         my $worker = 0;
         if ($with_worker) {
             $worker = Developer::Dashboard::GoRoutine::spawn( [ _self_command(), $kind eq 'mixed-newline' ? 'worker-newline' : 'worker', $dir ], {} );
-            die "worker never ready" if !_wait_file( "$dir/worker-ready", 40 );
+            die "worker never ready: $STAGING_WHY" if !_wait_staging( "$dir/worker-ready", $worker, 40 );
         }
         _spew( "$dir/backend-pids",
             "backend=$$ worker=$worker backend_pgid=" . getpgrp(0)
@@ -459,7 +540,7 @@ sub _run_helper {
     my $pid = Developer::Dashboard::GoRoutine::spawn(
         [ $^X, '-e', $program, "$dir/term", "$dir/ready", "$dir/finished" ],
         { process_group => 1 } );
-    ok( _wait_file( "$dir/ready", 15 ), 'graceful premise: the handler stands' );
+    ok( _wait_staging( "$dir/ready", $pid, 15 ), 'graceful premise: the handler stands' );
     Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
     ok( !_alive($pid), 'graceful: the backend is down' );
     is( _slurp("$dir/term"), "term handled\n",
@@ -473,11 +554,11 @@ sub _run_helper {
 {
     my $dir = tempdir( CLEANUP => 1 );
     my $stopper = _run_helper( 'stop-group', $dir );
-    ok( _wait_file( "$dir/backend-pids", 20 ), 'group premise: backend and worker stand' );
+    ok( _wait_staging( "$dir/backend-pids", $stopper, 20 ), 'group premise: backend and worker stand' );
     my ( $backend, $worker ) = _pids($dir);
     ok( $backend && $worker && _alive($backend) && _alive($worker),
         'group premise: both pids are live and recorded' );
-    _wait_file( "$dir/stopper-pid", 10 );
+    _wait_staging( "$dir/stopper-pid", $stopper, 10 );
     my $record = _slurp("$dir/backend-pids") . _slurp("$dir/stopper-pid");
     my ($backend_pgid) = $record =~ /backend_pgid=(\d+)/;
     my ($worker_pgid)  = $record =~ /worker_pgid=(\d+)/;
@@ -503,9 +584,9 @@ sub _run_helper {
 {
     my $dir = tempdir( CLEANUP => 1 );
     my $stopper = _run_helper( 'stop-shared', $dir );
-    ok( _wait_file( "$dir/backend-pids", 20 ), 'shared premise: the backend stands' );
+    ok( _wait_staging( "$dir/backend-pids", $stopper, 20 ), 'shared premise: the backend stands' );
     my ($backend) = _pids($dir);
-    _wait_file( "$dir/stopper-pid", 10 );
+    _wait_staging( "$dir/stopper-pid", $stopper, 10 );
     my $record = _slurp("$dir/backend-pids") . _slurp("$dir/stopper-pid");
     my ($backend_pgid) = $record =~ /backend_pgid=(\d+)/;
     my ($stopper_pgid) = $record =~ /stopper_pgid=(\d+)/;
@@ -526,7 +607,7 @@ sub _run_helper {
 {
     my $dir = tempdir( CLEANUP => 1 );
     my $stopper = _run_helper( 'stop-mixed', $dir );
-    ok( _wait_file( "$dir/backend-pids", 20 ), 'mixed premise: master and worker stand' );
+    ok( _wait_staging( "$dir/backend-pids", $stopper, 20 ), 'mixed premise: master and worker stand' );
     my ( $backend, $worker ) = _pids($dir);
     ok( $backend && $worker && _alive($backend) && _alive($worker),
         'mixed premise: both pids are live and recorded' );
@@ -544,7 +625,8 @@ sub _run_helper {
 {
     my $dir = tempdir( CLEANUP => 1 );
     my $stopper = _run_helper( 'stop-orphan', $dir );
-    ok( _wait_file( "$dir/stopper-pid", 20 ), 'orphan premise: the leader was reaped' );
+    ok( _wait_staging( "$dir/stopper-pid", $stopper, 20 ), 'orphan premise: the leader was reaped' )
+      or diag($STAGING_WHY);
     my ( $backend, $worker ) = _pids($dir);
     my $record = _slurp("$dir/backend-pids");
     my ($worker_pgid) = $record =~ /worker_pgid=(\d+)/;
@@ -564,7 +646,7 @@ sub _run_helper {
 {
     my $dir = tempdir( CLEANUP => 1 );
     my $stopper = _run_helper( 'stop-recycled', $dir );
-    ok( _wait_file( "$dir/stopper-pid", 20 ), 'recycled premise: a live leader stands at the id' );
+    ok( _wait_staging( "$dir/stopper-pid", $stopper, 20 ), 'recycled premise: a live leader stands at the id' );
     my ( $backend, $worker ) = _pids($dir);
     ok( $backend && _alive($backend) && $worker && _alive($worker),
         'recycled premise: leader and worker live and recorded' );
@@ -580,7 +662,7 @@ sub _run_helper {
 {
     my $dir = tempdir( CLEANUP => 1 );
     my $stopper = _run_helper( 'stop-reaped-orphan', $dir );
-    ok( _wait_file( "$dir/stopper-pid", 20 ), 'reaped orphan premise: the leader was reaped' );
+    ok( _wait_staging( "$dir/stopper-pid", $stopper, 20 ), 'reaped orphan premise: the leader was reaped' );
     my ( $backend, $worker ) = _pids($dir);
     ok( $backend && !_alive($backend) && $worker && _alive($worker),
         'reaped orphan premise: leader gone, worker standing' );
@@ -596,7 +678,7 @@ sub _run_helper {
 for my $arm (qw(stop-ticks-stranger stop-ticks-match)) {
     my $dir = tempdir( CLEANUP => 1 );
     my $stopper = _run_helper( $arm, $dir );
-    ok( _wait_file( "$dir/stopper-pid", 20 ), "$arm premise: the leader stands" );
+    ok( _wait_staging( "$dir/stopper-pid", $stopper, 20 ), "$arm premise: the leader stands" );
     my ( $backend, $worker ) = _pids($dir);
     ok( $backend && _alive($backend) && $worker && _alive($worker),
         "$arm premise: leader and worker live" );
@@ -617,7 +699,7 @@ for my $arm (qw(stop-ticks-stranger stop-ticks-match)) {
 {
     my $dir = tempdir( CLEANUP => 1 );
     my $frontend = _run_helper( 'frontend-ticks', $dir );
-    ok( _wait_file( "$dir/frontend-done", 20 ), 'watchdog ticks premise: the frontend left' );
+    ok( _wait_staging( "$dir/frontend-done", $frontend, 20 ), 'watchdog ticks premise: the frontend left' );
     my ( $backend, $worker ) = _pids($dir);
     unlike( _slurp("$dir/ticks"), qr/missing/,
         'watchdog ticks premise: start ticks were read' );
@@ -642,8 +724,8 @@ for my $arm (qw(stop-ticks-stranger stop-ticks-match)) {
 # stands - not the backend, not its worker.
 {
     my $dir = tempdir( CLEANUP => 1 );
-    _run_helper( 'frontend', $dir );
-    ok( _wait_file( "$dir/frontend-done", 20 ), 'watchdog premise: the frontend stood and left' );
+    my $frontend = _run_helper( 'frontend', $dir );
+    ok( _wait_staging( "$dir/frontend-done", $frontend, 20 ), 'watchdog premise: the frontend stood and left' );
     my ( $backend, $worker ) = _pids($dir);
     ok( $backend && $worker, 'watchdog premise: backend and worker recorded' );
     ok( _wait_dead( $backend, 25 ), 'watchdog: the resistant backend is not orphaned' );
@@ -657,8 +739,8 @@ for my $arm (qw(stop-ticks-stranger stop-ticks-match)) {
 # seconds of the frontend leaving - the grace is five.
 {
     my $dir = tempdir( CLEANUP => 1 );
-    _run_helper( 'frontend-normal', $dir );
-    ok( _wait_file( "$dir/frontend-done", 20 ), 'watchdog normal premise: the frontend left' );
+    my $frontend = _run_helper( 'frontend-normal', $dir );
+    ok( _wait_staging( "$dir/frontend-done", $frontend, 20 ), 'watchdog normal premise: the frontend left' );
     my $t0 = Time::HiRes::time();
     my ($backend) = _pids($dir);
     my $exiting = 0;
@@ -677,7 +759,7 @@ for my $arm (qw(stop-ticks-stranger stop-ticks-match)) {
 {
     my $dir = tempdir( CLEANUP => 1 );
     my $stopper = _run_helper( 'stop-ticks-turn', $dir );
-    ok( _wait_file( "$dir/stopper-pid", 20 ), 'ticks turn premise: the leader stands' );
+    ok( _wait_staging( "$dir/stopper-pid", $stopper, 20 ), 'ticks turn premise: the leader stands' );
     my ( $backend, $worker ) = _pids($dir);
     _spew( "$dir/suite-ack", "premises judged\n" );
     ok( _wait_file( "$dir/result", 25 ), 'ticks turn: the teardown returns' );
@@ -687,8 +769,8 @@ for my $arm (qw(stop-ticks-stranger stop-ticks-match)) {
 }
 {
     my $dir = tempdir( CLEANUP => 1 );
-    _run_helper( 'frontend', $dir );
-    ok( _wait_file( "$dir/frontend-done", 20 ), 'watchdog log premise: the frontend left' );
+    my $frontend = _run_helper( 'frontend', $dir );
+    ok( _wait_staging( "$dir/frontend-done", $frontend, 20 ), 'watchdog log premise: the frontend left' );
     my ( $backend, $worker ) = _pids($dir);
     my $line = '';
     my $deadline = Time::HiRes::time() + 25;
@@ -709,9 +791,9 @@ for my $arm (qw(stop-ticks-stranger stop-ticks-match)) {
 {
     my $dir = tempdir( CLEANUP => 1 );
     my $holder = _run_helper( 'holder', $dir );
-    ok( _wait_file( "$dir/holder-done", 20 ), 'zombie premise: the unreaping holder stands' );
-    _run_helper( 'frontend-watch', $dir );
-    ok( _wait_file( "$dir/frontend-done", 20 ), 'zombie premise: the frontend left' );
+    ok( _wait_staging( "$dir/holder-done", $holder, 20 ), 'zombie premise: the unreaping holder stands' );
+    my $frontend = _run_helper( 'frontend-watch', $dir );
+    ok( _wait_staging( "$dir/frontend-done", $frontend, 20 ), 'zombie premise: the frontend left' );
     my $t0 = Time::HiRes::time();
     my ($backend) = _pids($dir);
     my $line = '';
@@ -733,7 +815,7 @@ SKIP: {
     skip 'newline process names are a procfs shape', 3 if $^O ne 'linux';
     my $dir = tempdir( CLEANUP => 1 );
     my $stopper = _run_helper( 'stop-newline', $dir );
-    ok( _wait_file( "$dir/stopper-pid", 40 ), 'newline premise: master and worker stand' );
+    ok( _wait_staging( "$dir/stopper-pid", $stopper, 40 ), 'newline premise: master and worker stand' );
     my ( $backend, $worker ) = _pids($dir);
     _spew( "$dir/suite-ack", "premises judged\n" );
     ok( _wait_file( "$dir/result", 40 ), 'newline: the teardown returns' );
@@ -749,9 +831,9 @@ SKIP: {
     skip 'newline process names are a procfs shape', 5 if $^O ne 'linux';
     my $dir = tempdir( CLEANUP => 1 );
     my $holder = _run_helper( 'holder-newline', $dir );
-    ok( _wait_file( "$dir/holder-done", 40 ), 'newline zombie premise: the holder stands' );
-    _run_helper( 'frontend-watch', $dir );
-    ok( _wait_file( "$dir/frontend-done", 40 ), 'newline zombie premise: the frontend left' );
+    ok( _wait_staging( "$dir/holder-done", $holder, 40 ), 'newline zombie premise: the holder stands' );
+    my $frontend = _run_helper( 'frontend-watch', $dir );
+    ok( _wait_staging( "$dir/frontend-done", $frontend, 40 ), 'newline zombie premise: the frontend left' );
     my $t0 = Time::HiRes::time();
     my ($backend) = _pids($dir);
     my $line = '';
@@ -783,7 +865,7 @@ SKIP: {
     skip 'bracket process names are a procfs shape', 5 if $^O ne 'linux';
     my $dir = tempdir( CLEANUP => 1 );
     my $stopper = _run_helper( 'stop-fakezombie', $dir );
-    ok( _wait_file( "$dir/stopper-pid", 40 ), 'fakezombie premise: the backend stands' );
+    ok( _wait_staging( "$dir/stopper-pid", $stopper, 40 ), 'fakezombie premise: the backend stands' );
     my ($backend) = _pids($dir);
     my ( $name, $state ) = _stat_name_state( _slurp("$dir/backend-stat") );
     is( $name, 'a) Z b',
@@ -801,8 +883,8 @@ SKIP: {
 SKIP: {
     skip 'bracket process names are a procfs shape', 4 if $^O ne 'linux';
     my $dir = tempdir( CLEANUP => 1 );
-    _run_helper( 'frontend-fakezombie', $dir );
-    ok( _wait_file( "$dir/frontend-done", 40 ), 'watchdog fakezombie premise: the frontend left' );
+    my $frontend = _run_helper( 'frontend-fakezombie', $dir );
+    ok( _wait_staging( "$dir/frontend-done", $frontend, 40 ), 'watchdog fakezombie premise: the frontend left' );
     my ($backend) = _pids($dir);
     my ( $name, $state ) = _stat_name_state( _slurp("$dir/backend-stat") );
     is( $name, 'a) Z b',
@@ -822,9 +904,9 @@ SKIP: {
     skip 'bracket process names are a procfs shape', 5 if $^O ne 'linux';
     my $dir = tempdir( CLEANUP => 1 );
     my $holder = _run_helper( 'holder-fakezombie', $dir );
-    ok( _wait_file( "$dir/holder-done", 40 ), 'bracket zombie premise: the holder stands' );
-    _run_helper( 'frontend-watch', $dir );
-    ok( _wait_file( "$dir/frontend-done", 40 ), 'bracket zombie premise: the frontend left' );
+    ok( _wait_staging( "$dir/holder-done", $holder, 40 ), 'bracket zombie premise: the holder stands' );
+    my $frontend = _run_helper( 'frontend-watch', $dir );
+    ok( _wait_staging( "$dir/frontend-done", $frontend, 40 ), 'bracket zombie premise: the frontend left' );
     my $t0 = Time::HiRes::time();
     my ($backend) = _pids($dir);
     my $line = '';
@@ -846,10 +928,10 @@ SKIP: {
 {
     my $dir = tempdir( CLEANUP => 1 );
     my $stopper = _run_helper( 'stop-dstate', $dir );
-    ok( _wait_file( "$dir/backend-pids", 20 ), 'dstate premise: resistant backend stands' );
+    ok( _wait_staging( "$dir/backend-pids", $stopper, 20 ), 'dstate premise: resistant backend stands' );
     my ($backend) = _pids($dir);
     ok( $backend && _alive($backend), 'dstate premise: live and recorded' );
-    _wait_file( "$dir/stopper-pid", 10 );
+    _wait_staging( "$dir/stopper-pid", $stopper, 10 );
     _spew( "$dir/suite-ack", "premises judged\n" );
     my $returned = _wait_file( "$dir/result", 25 );
     ok( $returned, 'dstate: stop returns bounded after KILL, never hangs in the wait' )
@@ -865,11 +947,11 @@ SKIP: {
 {
     my $dir = tempdir( CLEANUP => 1 );
     my $stopper = _run_helper( 'stop-group-survivor', $dir );
-    ok( _wait_file( "$dir/backend-pids", 20 ), 'survivor premise: master and worker stand' );
+    ok( _wait_staging( "$dir/backend-pids", $stopper, 20 ), 'survivor premise: master and worker stand' );
     my ( $backend, $worker ) = _pids($dir);
     ok( $backend && $worker && _alive($backend) && _alive($worker),
         'survivor premise: both live' );
-    _wait_file( "$dir/stopper-pid", 10 );
+    _wait_staging( "$dir/stopper-pid", $stopper, 10 );
     _spew( "$dir/suite-ack", "premises judged\n" );
     ok( _wait_file( "$dir/result", 25 ), 'survivor: the teardown returns bounded' );
     my ($elapsed) = _slurp("$dir/result") =~ /elapsed=([0-9.]+)/;
