@@ -209,6 +209,20 @@ my $ORIG_WRITE     = \&Developer::Dashboard::RuntimeManager::_write_web_state;
 # on Windows the sleep count is the bound that stands, and
 # a no-sleep Windows hang is the named limit.
 my $SLEEP_BOUND = 100;
+# Windows cap (Sana): SIGALRM does not stand on Windows, so a
+# re-poll loop that never sleeps - snapshot retry, readiness
+# confirmation - had no bound there at all, only the harness
+# kill with no TAP. Every seam read counts towards one cap,
+# any platform, far above any budgeted scenario (polls here
+# are single figures) and worded as the seam bound, never a
+# product refusal.
+my $READ_BOUND = 500;
+sub _read_bound {
+    my ($scen) = @_;
+    die "t1197 seam bound exceeded\n"
+      if ++$scen->{calls}{reads} > $READ_BOUND;
+    return;
+}
 sub _sleep_bound {
     my ($scen) = @_;
     die "t1197 seam bound exceeded\n"
@@ -291,31 +305,34 @@ sub _with_seams {
     local *Developer::Dashboard::RuntimeManager::_read_process_title =
       sub { return };
     local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows = sub {
-        $scen->{calls}{rows}++;
+        $scen->{calls}{rows}++; _read_bound($scen);
         return $scen->{rows}->();
     };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub {
+        _read_bound($scen);
         return $ORIG_LISTENERS->(@_) if $scen->{capture_seq};
         $scen->{calls}{listeners}++;
         return $scen->{listeners}->();
     };
     local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port = sub {
+        _read_bound($scen);
         return $ORIG_ADDRS->(@_) if $scen->{capture_seq};
         return $scen->{addrs}
           || { map { $_ => ['127.0.0.1'] } ( $SPAWNED, $CHILD, $FOREIGN, $SUCCESSOR ) };
     };
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub {
-        $scen->{calls}{accepting}++;
+        $scen->{calls}{accepting}++; _read_bound($scen);
         return $scen->{accepting} ? $scen->{accepting}->() : 1;
     };
     local *Developer::Dashboard::RuntimeManager::running_web = sub {
+        _read_bound($scen);
         return $ORIG_RUNNING->(@_) if !$scen->{running};
         return $scen->{running}->();
     };
     local *Developer::Dashboard::RuntimeManager::capture = sub (&) {
         my ($inner) = @_;
         return $ORIG_CAPTURE->($inner) if !$scen->{capture_seq};
-        $scen->{calls}{capture}++;
+        $scen->{calls}{capture}++; _read_bound($scen);
         my $seq = $scen->{capture_seq};
         my $at  = $scen->{calls}{capture} - 1;
         $at = $#{$seq} if $at > $#{$seq};
@@ -358,7 +375,7 @@ sub _diag_scen {
     my $calls = $scen->{calls} || {};
     return 'calls['
       . join( ' ', map { "$_=" . ( $calls->{$_} || 0 ) }
-          qw(spawns sleeps listeners rows accepting capture state_writes kills waits) )
+          qw(spawns sleeps reads listeners rows accepting capture state_writes kills waits) )
       . '] terminated=[' . join( ',', @{ $scen->{terminated} || [] } )
       . '] state_pid=' . ( ( $manager->web_state || {} )->{pid} // 'none' )
       . ( defined $error && $error ne '' ? " error=$error" : '' );
@@ -645,6 +662,64 @@ for my $case (
     } );
 }
 
+# Own plus foreign, address own only (Sana). The holder
+# alone and the filter cells do not catch a fix that selects
+# its proven listener and ignores an address-less foreign
+# listener beside it: no own listener stands in the first,
+# and the second never starts anything. Address-less
+# contends, positively foreign refuses, own listener or
+# not - missing from the map, empty list, the whole map
+# empty, and the descendant shape, where the preferred-pid
+# selection is the seat that could look away. Bound and
+# non-retryable as the permanent third: re-polling a
+# snapshot that may yet resolve is allowed, an open loop or
+# twenty restarts are not. The proven same-address pair
+# beside them refuses on the first poll, as the holder alone.
+for my $case (
+    [ 'foreign missing from the address map', $SPAWNED,
+      { $SPAWNED => ['127.0.0.1'] } ],
+    [ 'foreign address list empty', $SPAWNED,
+      { $SPAWNED => ['127.0.0.1'], $FOREIGN => [] } ],
+    [ 'address map empty whole, own address-less too', $SPAWNED, {} ],
+    [ 'descendant own, address descendant only', $CHILD,
+      { $CHILD => ['127.0.0.1'] } ],
+) {
+    my ( $name, $own, $addrs ) = @{$case};
+    my $scen = {
+        polls     => 4,
+        listeners => sub { return ( $own, $FOREIGN ) },
+        rows      => sub { return _own_rows() },
+        addrs     => $addrs,
+    };
+    _with_seams( $scen, sub {
+        my ( $pid, $error ) = _start($scen);
+        _refusal_cells( "own plus foreign, $name every poll",
+            $scen, $pid, $error );
+        ok( $error !~ /Address already in use|Unable to confirm dashboard web service stayed running|Unable to start dashboard web service/
+              && ( $scen->{calls}{spawns} || 0 ) == 1
+              && ( $scen->{calls}{sleeps} || 0 ) <= 8,
+            "own plus foreign, $name: non-retryable, bounded by the poll budget, one spawn" )
+          or diag _diag_scen( $scen, $error );
+    } );
+}
+{
+    my $scen = {
+        listeners => sub { return ( $SPAWNED, $FOREIGN ) },
+        rows      => sub { return _own_rows() },
+        addrs => { $SPAWNED => ['127.0.0.1'], $FOREIGN => ['127.0.0.1'] },
+    };
+    _with_seams( $scen, sub {
+        my ( $pid, $error ) = _start($scen);
+        _refusal_cells( 'own plus foreign on the own address itself',
+            $scen, $pid, $error );
+        ok( $error !~ /Address already in use|Unable to confirm dashboard web service stayed running|Unable to start dashboard web service/
+              && ( $scen->{calls}{spawns} || 0 ) == 1
+              && ( $scen->{calls}{sleeps} || 0 ) == 0,
+            'own plus foreign, same address: positively foreign refuses first poll, non-retryable, one spawn' )
+          or diag _diag_scen( $scen, $error );
+    } );
+}
+
 # Parity: the Windows verdict is the POSIX staging verdict
 # (issue 384), so the same three proven shapes are judged
 # on _start_web_background with procfs rows - ordinary
@@ -700,7 +775,7 @@ sub _posix_start {
     local *Developer::Dashboard::RuntimeManager::capture = sub (&) {
         my ($inner) = @_;
         return $ORIG_CAPTURE->($inner) if !$scen->{capture_seq};
-        $scen->{calls}{capture}++;
+        $scen->{calls}{capture}++; _read_bound($scen);
         my $seq = $scen->{capture_seq};
         my $at  = $scen->{calls}{capture} - 1;
         $at = $#{$seq} if $at > $#{$seq};
@@ -1266,6 +1341,33 @@ for my $case (@snapshots) {
     } );
     ok( $error =~ /t1197 seam bound/ && !_loud($error),
         'alarm: an unbounded poll loop reds at the sleep bound, never hangs, never reads as a refusal' );
+    # The Windows cap itself, on every leg and with no alarm
+    # in play: a no-sleep loop over seam reads, and over
+    # capture, reds at the read cap. This is the bound that
+    # stands where SIGALRM cannot.
+    $scen = { listeners => sub { return () }, rows => sub { return _own_rows() } };
+    $error = '';
+    _with_seams( $scen, sub {
+        eval { $manager->_listener_pids_for_port($PORT) for 1 .. 2000 };
+        $error = $@ // '';
+    } );
+    ok( $error =~ /t1197 seam bound/ && !_loud($error)
+          && ( $scen->{calls}{sleeps} || 0 ) == 0,
+        'Windows cap: a no-sleep listener loop reds at the read cap, no alarm needed' )
+      or diag _diag_scen( $scen, $error );
+    $scen = { capture_seq => [ _netstat() ], rows => sub { return _own_rows() } };
+    $error = '';
+    _with_seams( $scen, sub {
+        eval {
+            Developer::Dashboard::RuntimeManager::capture(sub {1})
+              for 1 .. 2000;
+        };
+        $error = $@ // '';
+    } );
+    ok( $error =~ /t1197 seam bound/ && !_loud($error)
+          && ( $scen->{calls}{sleeps} || 0 ) == 0,
+        'Windows cap: a no-sleep capture re-poll reds at the read cap, never hangs' )
+      or diag _diag_scen( $scen, $error );
   SKIP: {
         skip 'alarm: no SIGALRM bound staged on Windows, the sleep count stands there', 1
           if $^O eq 'MSWin32';
