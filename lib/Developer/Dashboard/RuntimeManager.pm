@@ -6728,9 +6728,15 @@ sub _windows_process_tree_rows {
             '-NoLogo',
             '-NoProfile',
             '-Command',
+            # Issue 479, proof 1233: one pid is a CIM -Filter,
+            # never a full Win32_Process enumeration filtered
+            # afterwards - the starting record reads its own
+            # token before the startup line, and the full scan
+            # under load held that line past its reader. Same
+            # shape CollectorRunner already uses.
             q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process }
               . ( defined $only_pid && $only_pid =~ /^\d+$/
-                  ? "| Where-Object { \$_.ProcessId -eq $only_pid } " : '' )
+                  ? "-Filter 'ProcessId = $only_pid' " : '' )
               . q{| ForEach-Object { $t = ''; if ($null -ne $_.CreationDate) { $t = $_.CreationDate.ToUniversalTime().Ticks.ToString() }; [Console]::Out.WriteLine($_.ProcessId.ToString() + [char]9 + $_.ParentProcessId.ToString() + [char]9 + $t) }},
         );
         return $? >> 8;
