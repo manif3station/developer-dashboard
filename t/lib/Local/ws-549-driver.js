@@ -120,6 +120,26 @@ globalThis.WebSocket = FakeWS;
     }
     return FakeWS.all.length >= n;
   }
+  // Iris re-attack: a watchdog cell is vacuous unless its
+  // premise stands as evidence (the close was really asked,
+  // the transport really stands in CLOSING firing nothing,
+  // no successor and no settle yet), and the five seconds
+  // must be discriminated, not merely bounded above: no
+  // successor at four seconds, one after the watchdog plus
+  // the standing one second timer. An immediate reconnect
+  // and a ten second watchdog both fail these cells.
+  async function waitReal(ms) {
+    const t0 = realNow();
+    while (realNow() - t0 < ms) { await sleep(100); now += 100; }
+  }
+  function stuckClose(ws) {
+    ws.closeCalls = 0;
+    ws.close = function () {
+      this.closeCalls++;
+      if (!this.closedAt) this.closedAt = realNow();
+      this.closed = true; this.readyState = 2;
+    };
+  }
   const watch = {};
   const second = FakeWS.all[1];
   if (second) {
@@ -129,15 +149,17 @@ globalThis.WebSocket = FakeWS;
             (e) => { watchSettled = 'rejected:' + (e && e.kind);
                      watchOutput = e && e.output; watchMessage = e && e.message; });
     second.frame('ws:cmd:watch549:fix549.echo', 'watch-partial');
-    // A transport whose close records, enters CLOSING and
-    // fires nothing, ever.
-    second.closeCalls = 0;
-    second.close = function () {
-      this.closeCalls++; this.closedAt = realNow();
-      this.closed = true; this.readyState = 2;
-    };
+    stuckClose(second);
+    const statesAtArm = states.length;
     now += 46000;
-    watch.staleSuccessor = await waitSockets(3, 14000);
+    for (let i = 0; i < 30 && !second.closeCalls; i++) { await sleep(100); now += 100; }
+    watch.stalePremise = {
+      closeCalls: second.closeCalls, readyState: second.readyState,
+      sockets: FakeWS.all.length, settled: watchSettled,
+      states: states.slice(statesAtArm) };
+    if (second.closedAt) await waitReal(Math.max(0, second.closedAt + 4000 - realNow()));
+    watch.staleNoEarly = FakeWS.all.length === 2;
+    watch.staleSuccessor = await waitSockets(3, 10000);
     watch.staleDelay = watch.staleSuccessor && second.closedAt
       ? (FakeWS.all[2].bornAt - second.closedAt) / 1000 : -1;
     watch.settled = watchSettled; watch.output = watchOutput;
@@ -145,31 +167,71 @@ globalThis.WebSocket = FakeWS;
     if (FakeWS.all[2]) {
       FakeWS.all[2].openNow(); await sleep(400); now += 400;
       watch.replayed = FakeWS.all[2].sent.indexOf('ws:collector:flow549') >= 0;
-      // The late real close event publishes and arms nothing.
       const beforeLate = FakeWS.all.length, statesBefore = states.length;
       second.readyState = 3; second._fire('close', {});
       await sleep(1400); now += 1400;
       watch.lateQuiet = FakeWS.all.length === beforeLate
         && states.length === statesBefore;
-      // A transport stuck in CLOSING without the library
-      // having asked: cell 58's shape, where the close was
-      // the transport's own and onclose never landed.
+      // Stuck in CLOSING on its own. Its close() is the
+      // stuck one too: the standing fake close fires
+      // onclose at once, so leaving it would let a
+      // watchdog that merely re-asks pass on the event
+      // this cell exists to withhold.
       const third = FakeWS.all[2];
+      stuckClose(third);
       const closingAt = realNow();
       third.readyState = 2;
-      watch.externalSuccessor = await waitSockets(4, 14000);
+      watch.externalPremise = { closeCalls: third.closeCalls,
+        readyState: third.readyState, sockets: FakeWS.all.length };
+      await waitReal(4000);
+      watch.externalNoEarly = FakeWS.all.length === 3;
+      watch.externalSuccessor = await waitSockets(4, 10000);
       watch.externalDelay = watch.externalSuccessor
         ? (FakeWS.all[3].bornAt - closingAt) / 1000 : -1;
       if (FakeWS.all[3]) {
         FakeWS.all[3].openNow(); await sleep(300); now += 300;
-        // Normal close unchanged: the event lands at once,
-        // the standing one second timer, no watchdog double.
         FakeWS.all[3].close();
+        watch.normalPremise = { readyState: FakeWS.all[3].readyState,
+          sockets: FakeWS.all.length };
         watch.normalSuccessor = await waitSockets(5, 6000);
         watch.normalDelay = watch.normalSuccessor && FakeWS.all[3].closedAt
           ? (FakeWS.all[4].bornAt - FakeWS.all[3].closedAt) / 1000 : -1;
-        if (FakeWS.all[4]) FakeWS.all[4].openNow();
-        await sleep(1500); now += 1500;
+        if (FakeWS.all[4]) {
+          const fifth = FakeWS.all[4];
+          fifth.openNow(); await sleep(300); now += 300;
+          // onerror runs the close path and asks the
+          // transport to close, but reconnect was armed
+          // only in onclose - and the close path clears
+          // the stale interval, so a watchdog riding
+          // that interval alone never sees this socket.
+          let errSettled = 'pending', errOutput = null;
+          globalThis.D2WS.runCommand('fix549.echo', { identity: 'err549' })
+            .then(() => { errSettled = 'resolved'; },
+                  (e) => { errSettled = 'rejected:' + (e && e.kind);
+                           errOutput = e && e.output; });
+          fifth.frame('ws:cmd:err549:fix549.echo', 'err-partial');
+          stuckClose(fifth);
+          const errorAt = realNow();
+          fifth._fire('error', {});
+          await sleep(100); now += 100;
+          watch.errorPremise = { closeCalls: fifth.closeCalls,
+            readyState: fifth.readyState, sockets: FakeWS.all.length };
+          await waitReal(Math.max(0, errorAt + 4000 - realNow()));
+          watch.errorNoEarly = FakeWS.all.length === 5;
+          watch.errorSuccessor = await waitSockets(6, 10000);
+          watch.errorDelay = watch.errorSuccessor
+            ? (FakeWS.all[5].bornAt - errorAt) / 1000 : -1;
+          watch.errorSettled = errSettled; watch.errorOutput = errOutput;
+          if (FakeWS.all[5]) {
+            FakeWS.all[5].openNow(); await sleep(400); now += 400;
+            watch.errorReplayed =
+              FakeWS.all[5].sent.indexOf('ws:collector:flow549') >= 0;
+            const b = FakeWS.all.length, sb = states.length;
+            fifth.readyState = 3; fifth._fire('close', {});
+            await sleep(1400); now += 1400;
+            watch.errorLateQuiet = FakeWS.all.length === b && states.length === sb;
+          }
+        }
       }
     }
   }

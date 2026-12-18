@@ -333,14 +333,14 @@ $server->stop if $server && $started;
 
 SKIP: {
     require Developer::Dashboard::Platform;
-    skip 'node is not available', 14
+    skip 'node is not available', 17
       if !Developer::Dashboard::Platform::command_in_path('node');
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-549-driver.js' );
     # The node driver never ships (MANIFEST.SKIP and dist.ini
     # exclude it, as every JavaScript driver), but the Perl
     # cells in this file do: in a tarball the client half is
     # a named skip, never five reds on a missing driver.
-    skip 'ws-549-driver.js is not in this tree (tarball shape)', 14
+    skip 'ws-549-driver.js is not in this tree (tarball shape)', 17
       if !-f $driver;
     my $lib = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
     my $out = '';
@@ -388,20 +388,46 @@ SKIP: {
     # reconnect; the allowances below are poll and loaded-leg
     # scheduling only. Windows leg decides the real shape.
     my $w = $obs->{watch} // {};
-    ok( $w->{staleSuccessor} && ( $w->{staleDelay} // 99 ) <= 9,
-        'watchdog: a stale close that never fires onclose still reconnects, bounded' )
+    my $sp = $w->{stalePremise} // {};
+    ok( ( $sp->{closeCalls} // 0 ) >= 1 && ( $sp->{readyState} // 0 ) == 2
+          && ( $sp->{sockets} // 0 ) == 2
+          && ( $sp->{settled} // '' ) eq 'pending'
+          && ( grep { $_ eq 'stale' } @{ $sp->{states} // [] } )
+          && !( grep { $_ eq 'close' } @{ $sp->{states} // [] } ),
+        'watchdog premise: stale really asked, transport in CLOSING firing nothing, call pending, no successor' )
       or diag 'watch: ' . JSON::PP->new->canonical->encode($w);
+    ok( $w->{staleNoEarly} && $w->{staleSuccessor}
+          && ( $w->{staleDelay} // 0 ) >= 5.5 && ( $w->{staleDelay} // 99 ) <= 8.5,
+        'watchdog: five seconds discriminated - nothing at four, successor after watchdog plus standing timer' )
+      or diag 'staleDelay=' . ( $w->{staleDelay} // '?' );
     ok( ( $w->{settled} // '' ) eq 'rejected:connection'
           && ( $w->{output} // '' ) =~ /watch-partial/
           && ( $w->{message} // '' ) =~ /connection closed/,
         'watchdog: output loss is named, never silent - connection rejection carrying the partial output' );
     ok( $w->{replayed} && $w->{lateQuiet},
         'watchdog: subscriptions replay, and the late close event publishes and arms nothing' );
-    ok( $w->{externalSuccessor} && ( $w->{externalDelay} // 99 ) <= 10,
-        'watchdog: a transport stuck in CLOSING on its own is completed too, bounded' );
+    my $xp = $w->{externalPremise} // {};
+    ok( ( $xp->{closeCalls} // 9 ) == 0 && ( $xp->{readyState} // 0 ) == 2
+          && ( $xp->{sockets} // 0 ) == 3 && $w->{externalNoEarly}
+          && $w->{externalSuccessor}
+          && ( $w->{externalDelay} // 0 ) >= 5.5 && ( $w->{externalDelay} // 99 ) <= 9.5,
+        'watchdog: a transport stuck in CLOSING on its own is completed too, five seconds discriminated' )
+      or diag 'externalDelay=' . ( $w->{externalDelay} // '?' );
     ok( $w->{normalSuccessor} && ( $w->{normalDelay} // 99 ) <= 3.5,
         'watchdog: a normal close is unchanged, the standing timer alone' );
-    ok( ( $w->{sockets} // 0 ) == 5 && ( $w->{normalDelay} // 0 ) >= 0.7,
+    my $ep = $w->{errorPremise} // {};
+    ok( ( $ep->{closeCalls} // 0 ) >= 1 && ( $ep->{readyState} // 0 ) == 2
+          && ( $ep->{sockets} // 0 ) == 5 && $w->{errorNoEarly}
+          && $w->{errorSuccessor}
+          && ( $w->{errorDelay} // 0 ) >= 5.5 && ( $w->{errorDelay} // 99 ) <= 8.5,
+        'watchdog: onerror whose close never fires onclose reconnects too, five seconds discriminated' )
+      or diag 'errorDelay=' . ( $w->{errorDelay} // '?' )
+        . ' premise=' . JSON::PP->new->canonical->encode($ep);
+    ok( ( $w->{errorSettled} // '' ) eq 'rejected:connection'
+          && ( $w->{errorOutput} // '' ) =~ /err-partial/
+          && $w->{errorReplayed} && $w->{errorLateQuiet},
+        'watchdog: the error arm names its loss, replays, and its late close arms nothing' );
+    ok( ( $w->{sockets} // 0 ) == 6 && ( $w->{normalDelay} // 0 ) >= 0.7,
         'watchdog: no busy loop - one successor per close, backoff kept' );
 }
 
