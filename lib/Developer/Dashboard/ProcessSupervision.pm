@@ -66,6 +66,9 @@ our @EXPORT_OK = qw(
     _same_pid_namespace
     _close_inherited_fds
     _bounded_system
+    _stop_deadline_spent
+    _charged_sleep
+    _refuse_unknown_stop_scan
 );
 
 # _reap_child_process($pid)
@@ -503,6 +506,59 @@ sub _powershell_single_quote {
 # second deadline of its own.
 our $STOP_DEADLINE;
 our $EXTERNAL_COMMAND_SECONDS = 15;
+
+# _stop_deadline_spent()
+# True where a shared stop deadline stands and the wall clock
+# has reached it. No deadline is never spent: outside a stop
+# every wait keeps its own established bound.
+sub _stop_deadline_spent {
+    return defined $STOP_DEADLINE && time() >= $STOP_DEADLINE ? 1 : 0;
+}
+
+# _charged_sleep($seconds)
+# One stop wait's sleep, charged to the shared ceiling: where
+# a deadline stands the sleep is cut at it, and a deadline
+# already spent sleeps nothing, so a poll loop entered past
+# the ceiling reaches its verdict at once instead of sleeping
+# its whole private window uncharged. Outside a stop it is
+# the plain sleep it replaces. The loop's own poll count or
+# condition still decides the verdict: this bounds the
+# waiting, it judges nobody.
+sub _charged_sleep {
+    my ($seconds) = @_;
+    return 0 if !defined $seconds || $seconds <= 0;
+    if ( defined $STOP_DEADLINE ) {
+        my $left = $STOP_DEADLINE - time();
+        return 0 if $left <= 0;
+        $seconds = $left if $left < $seconds;
+    }
+    # Through the caller's own sleep, exactly once: each
+    # consuming module imports its own, and a road that
+    # slept behind its caller's back would change what
+    # that module's waits are.
+    my $sleep = ( caller() )[0]->can('sleep');
+    return $sleep ? $sleep->($seconds) : sleep $seconds;
+}
+
+# _refuse_unknown_stop_scan($exit_code, $what)
+# Ryan's ruling, issue 618: unknown refuses. A scan ended at
+# its bound answers 124 with no rows, and inside a stop empty
+# must never read as nobody - a hung ss released the port and
+# a hung ps made a burst a clean success over whoever stood.
+# Where a stop deadline stands, a 124 scan dies by name, so
+# the refusal travels to the verdict whichever bound ended
+# the scan, the per-command one included. Outside a stop a
+# query keeps degrading as it always did: no rows, no die,
+# so a slow table read in a readiness poll is not fatal.
+# An ordinary failure is not unknown here and is untouched.
+sub _refuse_unknown_stop_scan {
+    my ( $exit_code, $what ) = @_;
+    return 0 if !defined $STOP_DEADLINE;
+    return 0 if !defined $exit_code || $exit_code != 124;
+    die "d2 stop: $what scan timed out or the stop deadline "
+      . "is spent; who stands is unknown, refusing to report "
+      . "the stop clean\n";
+}
 
 # _bounded_system(@argv)
 # Runs one external command in place of a list-form system(),
