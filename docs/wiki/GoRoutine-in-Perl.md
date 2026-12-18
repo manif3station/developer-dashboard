@@ -38,9 +38,11 @@ page claims more than the code keeps.
 | Triggered `after`, `every`, `readable`, `writable` and `pid` forms, and `repeat => 1` alone (due at the next pump) | No, in source | C only waits on timers and IO readiness and samples pids; the Perl routine table, pump and dispatch are Perl. Nothing fires unless the main interpreter pumps - directly, in `wait_all`, in the module's own channel waits, or in the exit drain - so a main program asleep in ordinary `sleep` fires no timer. Callbacks run **synchronously on the main interpreter**, not in parallel: an ordinary sleep, blocking read or CPU stretch stalls the others, while the module's own channel waits pump re-entrantly. A pid is polled, never waited on, and does not bound the wait: with no timer standing, an unbounded pid-only wait can sleep up to an hour past the exit. That is a defect, named here, not a contract |
 | `spawn(\@argv, \%options)` | No, in source | A separate operating system process natively (`posix_spawnp` on Unix, ANSI `CreateProcessA` on Windows). Genuinely parallel because it is another process, not a routine inside this one |
 
-Two edges of that table. An unknown or misspelled option is not a
-trigger: the call is silently a plain `go`, and dies without
-ithreads. And register triggered callbacks on the main interpreter
+Two edges of that table. An unknown or misspelled option is never
+checked or refused. On its own - when no recognised trigger and no
+true `repeat` remains - the call is silently a plain `go`, and dies
+without ithreads. Beside a recognised trigger or a true `repeat`,
+the unknown option is simply ignored and the triggered form stands. And register triggered callbacks on the main interpreter
 only. Registering one inside a plain `go` worker is **unsupported and
 unsafe**, not a harmless no-op: the callback itself is never
 dispatched, but registration writes process-global C trigger lists
@@ -128,8 +130,11 @@ routines, channels instead of shared memory, a select statement,
 wait groups and contexts. Developer Dashboard took that shape
 seriously and built it for Perl, in C, under a plain Perl API. The
 Go proverb holds here in full: do not communicate by sharing memory;
-share memory by communicating. There are no shared Perl variables
-between routines. Shared things do stand, named: the C channel,
+share memory by communicating. Between plain routines there are no
+shared Perl variables; a triggered callback is not copied anywhere -
+the routine table retains its code reference and it runs on the main
+interpreter, seeing that interpreter's variables and closures as
+they stand when it fires. Shared things do stand, named: the C channel,
 waitgroup and context registries (context values themselves cross by
 value), a handle sent on a channel as the same open stream, and a
 database proxy executing against the owner's live handle, all set
@@ -449,7 +454,7 @@ readiness and samples pids, and it returns a handle with `status`, `is_running`,
 | `readable => $fh_or_fd` | When the handle or descriptor is ready to read; sockets on Windows |
 | `writable => $fh_or_fd` | When it is ready to write |
 | `repeat => 1` | With an IO trigger, keeps it registered after it fires; alone, due at the next pump |
-| `pid => $pid` | When sampling finds the named process gone - a pid is polled, never waited on, and an unbounded pid-only wait can sleep up to an hour past the exit (the defect named above) |
+| `pid => $pid` | When sampling finds the named process exited, not only gone: on POSIX the check is `waitid` with `WEXITED`, `WNOHANG` and `WNOWAIT`, so an exited but unreaped child - a zombie still in the process table - counts as exited without being reaped by the check, while a process that is not a child is judged by whether it still exists. A pid is polled, never waited on, and an unbounded pid-only wait can sleep up to an hour past the exit (the defect named above) |
 
 Triggers can be combined: the callback runs when any of them fires.
 The loop is Perl: the pump first dispatches routines made ready by a
@@ -661,8 +666,8 @@ Proud and true means naming the edges.
   safely from outside, and an opaque XS or C call that never returns
   cannot be torn down safely. The same is true in Go; it is still worth
   saying plainly.
-- **No Perl variable is shared, and copies are copies.** Captures and
-  ordinary channel values cross by value - a sent handle is the same
+- **Plain routines: no Perl variable is shared, and copies are
+  copies.** Their captures and ordinary channel values cross by value - a sent handle is the same
   open stream and a database proxy reaches a live handle, as above - so large structures cost an encode and a
   decode, and a routine changing its copy changes nothing for anyone
   else. The transport carries a closed set of shapes and refuses the
@@ -671,7 +676,10 @@ Proud and true means naming the edges.
   A code snapshot reads the closure pad through core `B`, whose layout
   is specific to the Perl version in use. Database handle proxies pass
   method calls only, not attribute access, and the owner services calls
-  while it waits.
+  while it waits. None of this copying applies to a triggered
+  callback: its code reference is retained in the main interpreter's
+  routine table and dispatched there, so it closes over the main
+  interpreter's variables live.
 - **There is no whole-program deadlock detector.** Two routines each
   waiting on a channel only the other can feed will wait, as they would
   in most languages. The drain at exit is no rescue either: its
