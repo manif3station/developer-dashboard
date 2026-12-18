@@ -74,6 +74,30 @@ use warnings;
 # covers a process recycled between a tree census and a
 # signal on the stop side.
 #
+# Rulings recorded (Ryan, 18 Dec 2026, through the pair's
+# lead; Sana's pin attack found them carried only in chat):
+#   - 579 is June/Stefan's, pins stacked on the 546 head
+#     (af962232) rather than waiting for 546 to merge. The
+#     ticket text naming another pair and no pins until 546
+#     lands is superseded; Ryan corrects the ticket.
+#   - Design: generation token is pid plus creation ticks,
+#     fail closed. Unproven is refused, never adopted, and
+#     a changed generation never passes readiness - no
+#     re-selection of the successor inside the same start.
+#   - t/1183 was taken in flight; this file is t/1197.
+#   - Pin attack is cross-pair (Sana); implementation
+#     releases only on it passing. Coverage percentage
+#     gate removed 18 Dec 2026, so no coverage cell here.
+# Pinned assumptions, NOT rulings, named so Stefan does
+# not read them as Ryan's word: error text loose (loud,
+# naming port or pid); one snapshot or a re-poll to one
+# both satisfy Group C, but the contending filter itself
+# must not weaken - an address-less listener still
+# contends; descendant readiness is judged on the
+# recorded descendant pid the start returned, the shape
+# _restart_web_with_retry calls; AC7 no-lock residual
+# above still wants Ryan's ruling in the ticket.
+#
 # Out of scope here, named rather than widened into: the
 # PowerShell fallback carries no addresses today, and its
 # output shape after a fix is the implementer's, so a capture
@@ -424,12 +448,13 @@ for my $case (@unproven) {
 sub _ready_cell {
     my (%args) = @_;
     my $phase = 'start';
+    my $start_pid = $args{start_pid} || $SPAWNED;
     my $recorded;
     my $ready_listeners = $args{listeners};
     my $scen = {
         polls     => 6,
         listeners => sub {
-            return ($SPAWNED) if $phase eq 'start';
+            return ($start_pid) if $phase eq 'start';
             return $ready_listeners->();
         },
         rows => sub {
@@ -445,12 +470,12 @@ sub _ready_cell {
     _with_seams( $scen, sub {
         my ( $pid, $error ) = _start($scen);
         $recorded = $manager->web_state;
-        ok( ( $pid || 0 ) == $SPAWNED && $recorded
-              && ( $recorded->{pid} || 0 ) == $SPAWNED,
+        ok( ( $pid || 0 ) == $start_pid && $recorded
+              && ( $recorded->{pid} || 0 ) == $start_pid,
             "$args{name} premise: the proven generation started and was recorded" )
           or diag "pid=" . ( $pid // 'undef' ) . " error=$error";
         $phase = 'ready';
-        my $ready = $manager->_web_runtime_ready( $SPAWNED, $PORT, '127.0.0.1' );
+        my $ready = $manager->_web_runtime_ready( $start_pid, $PORT, '127.0.0.1' );
         my $state = $manager->web_state || {};
         $args{judge}->( $ready, $state, $recorded );
     } );
@@ -551,6 +576,72 @@ _ready_cell(
     );
 }
 
+# Descendant readiness (Sana): Group B judged only the
+# spawned pid, so a fix binding readiness to the spawned
+# process alone - breaking the normal descendant listener,
+# or never checking its ticks - would pass whole. The
+# start records the descendant and returns it, exactly
+# what _restart_web_with_retry hands readiness.
+_ready_cell(
+    name      => 'control: descendant same generation',
+    start_pid => $CHILD,
+    listeners => sub { return ($CHILD) },
+    rows      => sub { return _own_rows() },
+    judge     => sub {
+        my ( $ready, $state ) = @_;
+        ok( $ready, 'control: descendant same generation readiness succeeds' );
+        ok( ( $state->{pid} || 0 ) == $CHILD
+              && ( $state->{config_root} || '' ) eq $paths->config_root,
+            'control: the recorded descendant keeps its scope through readiness' );
+    },
+);
+_ready_cell(
+    name      => 'generation: descendant pid reused',
+    start_pid => $CHILD,
+    listeners => sub { return ($CHILD) },
+    rows      => sub {
+        return [ _row( $SPAWNED, 40000, $T_ONE ), _row( $CHILD, $SPAWNED, $T_TWO ) ];
+    },
+    judge => sub {
+        my ( $ready, $state, $recorded ) = @_;
+        ok( !$ready,
+            'generation: the descendant pid with new ticks is not the recorded generation' );
+        ok( !%{$state}
+              || ( ( $state->{pid} || 0 ) == $CHILD
+                && ( $state->{started_at} || '' ) eq ( ( $recorded || {} )->{started_at} || '' ) ),
+            'generation: a reused descendant pid gets no fresh adoption write' );
+    },
+);
+_ready_cell(
+    name      => 'generation: descendant replaced by successor',
+    start_pid => $CHILD,
+    listeners => sub { return ($SUCCESSOR) },
+    rows      => sub {
+        return [ _row( 40000, 1, $T_OLD ), _row( $SUCCESSOR, 40000, $T_TWO ) ];
+    },
+    judge => sub {
+        my ( $ready, $state ) = @_;
+        ok( !$ready, 'generation: descendant replaced by successor does not pass' );
+        ok( !%{$state} || ( $state->{pid} || 0 ) == $CHILD,
+            'generation: the descendant state is never written under a successor' )
+          or diag "state pid=" . ( $state->{pid} // 'none' );
+    },
+);
+_ready_cell(
+    name      => 'generation: descendant ticks unreadable at readiness',
+    start_pid => $CHILD,
+    listeners => sub { return ($CHILD) },
+    rows      => sub {
+        return [ _row( $SPAWNED, 40000, $T_ONE ), _row( $CHILD, $SPAWNED, '' ) ];
+    },
+    judge => sub {
+        my ( $ready, $state ) = @_;
+        ok( !$ready, 'generation: descendant readiness fails closed on empty ticks' );
+        ok( !%{$state} || ( $state->{pid} || 0 ) == $CHILD,
+            'generation: unproven descendant readiness adopts nothing' );
+    },
+);
+
 # ----------------------------------------------------------------
 # Group C: one consistent address snapshot. Only capture is
 # stubbed; the enumeration, the address reader and the
@@ -613,6 +704,39 @@ for my $case (@snapshots) {
             _refusal_cells( $name, $scen, $pid, $error );
         }
     } );
+}
+
+# The filter itself must not weaken (Sana). The snapshot
+# cells above can all be passed by dropping address-less
+# listeners from contention instead of reading one
+# consistent snapshot - which would also drop a contending
+# foreign holder whose address read failed. Judged
+# directly on the real filter: address-less contends,
+# always; only a proven other-address listener does not.
+{
+    my @filter = (
+        [ 'a listener missing from the address map contends',
+          { $SPAWNED => ['127.0.0.1'] }, [ $SPAWNED, $FOREIGN ] ],
+        [ 'an empty address map, the failed read, contends whole',
+          {}, [ $SPAWNED, $FOREIGN ] ],
+        [ 'a listener with an empty address list contends',
+          { $SPAWNED => ['127.0.0.1'], $FOREIGN => [] }, [ $SPAWNED, $FOREIGN ] ],
+        [ 'control: a proven 127.0.0.2 listener does not contend',
+          { $SPAWNED => ['127.0.0.1'], $FOREIGN => ['127.0.0.2'] }, [$SPAWNED] ],
+        [ 'control: wildcard and same-address contend',
+          { $SPAWNED => ['127.0.0.1'], $FOREIGN => ['0.0.0.0'] },
+          [ $SPAWNED, $FOREIGN ] ],
+    );
+    for my $case (@filter) {
+        my ( $name, $addrs, $want ) = @{$case};
+        my $scen = { addrs => $addrs, listeners => sub { return () },
+                     rows => sub { return _own_rows() } };
+        _with_seams( $scen, sub {
+            my @got = $manager->_port_listeners_contending(
+                $PORT, '127.0.0.1', $SPAWNED, $FOREIGN );
+            is_deeply( \@got, $want, "filter: $name" );
+        } );
+    }
 }
 
 # ----------------------------------------------------------------
