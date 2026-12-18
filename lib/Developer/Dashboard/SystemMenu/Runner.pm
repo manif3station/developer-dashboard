@@ -1609,6 +1609,7 @@ sub monitor_main {
               "system menu watcher " . ( $pid || "gone" ) . " ended under the live service; "
               . "restoring the menu under a new watcher\n";
             $self->_end_own_orphan( $state->{worker} );
+            unlink $1 if _watch_state_read( $state->{verdict} ) =~ /started\t[0-9]+\t([^\n]+)/;
             unlink $state->{verdict};
             my $new = eval { $self->_spawn_watcher( { state => $state_path } ) };
             if ($new) { _note_pid( $state->{watcher}, $new ) }
@@ -1681,6 +1682,7 @@ sub watcher_main {
     # the instance record: a standing record may be another
     # service's menu, this file only ever names our own.
     $self->_end_own_orphan( $state->{worker} );
+    unlink $1 if _watch_state_read( $state->{verdict} ) =~ /started\t[0-9]+\t([^\n]+)/;
     _watch_state_write( $state->{worker}, "starting
 " );
     my $started = eval { $self->start };
@@ -1839,6 +1841,7 @@ sub _stop_watcher {
       $watch->{watcher}, $watch->{stopping_file}, $watch->{shutdown},
       $watch->{worker} . '.family';
     unlink $self->{items_file} if $self->{items_file};
+    unlink $1 if _watch_state_read( $watch->{verdict} ) =~ /started\t[0-9]+\t([^\n]+)/;
     rmdir $watch->{dir};
     return 0 if $pid && ( !defined $verdict || $verdict != 0 );
     $self->{menu_pid}   = undef;
