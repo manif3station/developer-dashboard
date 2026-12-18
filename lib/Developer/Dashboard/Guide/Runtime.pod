@@ -773,7 +773,12 @@ C<d2 open-file>, C<d2 workspace>, C<d2 path>,
 C<d2 paths>, C<d2 file>, C<d2 files>, and
 C<d2 ps1>, plus thin wrappers for the
 remaining built-ins that hand off to the shared private
-C<_dashboard-core> runtime.
+C<_dashboard-core> runtime. The supervised seats judge the core the
+same way: the web listener, the collector supervisor, loop and
+worker spawn the staged core only where staging judges it managed -
+a comment mentioning the internal command earns an unmarked operator
+file nothing - and otherwise the shipped core, or a loud refusal
+naming the core, the operator file untouched.
 
 The web stack loads when a server is built, not when a command
 starts. The C<Developer::Dashboard::Web::App> and

@@ -634,12 +634,35 @@ sub _process_exists {
 sub _dashboard_core_helper_path {
     my ( $self, $command ) = @_;
     my $staged = File::Spec->catfile( $self->{paths}->home_runtime_root, 'cli', 'dd', '_dashboard-core' );
-    return $staged if $self->_helper_file_supports_internal_command( $staged, $command );
+
+    # Issue 573: serve spawns no unmarked staged core. A text mention
+    # of the command, a comment sufficing, preferred the staged file
+    # with no managed marker asked, so the runtime manager spawned an
+    # operator file as web-foreground - the revocation server itself
+    # somebody else's code - and the collector seats sharing this
+    # resolver did the same. The staged core stands only where staging
+    # itself judges it managed, exactly as at the switchboard; an
+    # unmarked, non-file or otherwise unmanaged standing name runs
+    # the shipped core, or dies loud naming the core where no shipped
+    # core advertises the command. The operator file is never touched.
+    # An absent staged name keeps the standing fallback below: there
+    # is no file there for a spawn to run, and staging owns seeding it.
+    my $staged_standing = lstat $staged ? 1 : 0;
+    my $staged_managed  = 0;
+    if ($staged_standing) {
+        require Developer::Dashboard::InternalCLI;
+        $staged_managed = Developer::Dashboard::InternalCLI::_staged_helper_is_managed( $staged, '_dashboard-core' );
+    }
+    return $staged
+      if $staged_managed && $self->_helper_file_supports_internal_command( $staged, $command );
 
     my $shipped = eval { Developer::Dashboard::InternalCLI::_helper_asset_path('_dashboard-core') };
     $shipped = '' if !defined $shipped;
     return $shipped if $self->_helper_file_supports_internal_command( $shipped, $command );
 
+    die "Unable to run the internal command '" . ( $command || '' )
+      . "': the staged core $staged is no managed core file and the shipped core is not there\n"
+      if $staged_standing && !$staged_managed && defined $command && $command ne '';
     return $staged;
 }
 
@@ -878,6 +901,16 @@ of those imposes a single behaviour on both and no existing test will object.
     return if !$self->_pid_is_running($pid);
 
 Import only what the module uses. Nothing is exported by default.
+
+C<_dashboard_core_helper_path> is the one resolver every supervised
+seat spawns through - the web listener, the collector supervisor,
+loop and worker. The staged core stands only where staging itself
+judges it managed and its text advertises the command (issue 573): a
+comment mentioning the command earns an unmarked operator file
+nothing, so an unmanaged standing name resolves to the shipped core,
+or dies loud naming the core where no shipped core advertises the
+command, the operator file untouched. An absent staged name keeps
+the standing staged-path fallback; staging owns seeding it.
 
 =head1 WHAT USES IT
 

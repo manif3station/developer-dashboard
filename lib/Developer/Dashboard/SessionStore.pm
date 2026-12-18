@@ -425,11 +425,11 @@ sub _session_file_candidates {
 # ever answering. Judged first, exactly as get and the operator
 # listing judge a record, such a name is left standing, the expired
 # records beside it are still collected, and the fault is named -
-# the record itself where the judgement proves no regular record
-# stands behind the name, a fifo, a directory or a dangling name,
-# so the name is no bearer token; unnamed where storage simply
-# cannot tell, because a live record may stand behind that name
-# and its filename is the whole session id.
+# the record itself only where no copy stands or cannot be judged
+# in any deeper root either; unnamed where a deeper copy may be
+# live or storage simply cannot tell, because its filename is the
+# whole session id. A refused expired-session unlink is a fault
+# in words too, unnamed.
 # Input: optional dry_run boolean - when true, counts what would be removed
 # without unlinking anything (DD-613, for Housekeeper's preview mode), and
 # an optional faults array reference the unjudgeable-record faults are
@@ -465,8 +465,18 @@ sub sweep_expired {
         my ( $state, $error ) = _path_judgement($file);
         next if $state eq 'absent';
         if ( $state eq 'indeterminate' ) {
+            # Issue 573: no report prints a live session id. A fifo in
+            # this root proved no regular record behind its own name,
+            # but the same name in a deeper root may be a live session,
+            # and the filename is the whole bearer token: the report
+            # and the collector log then carried a working token on a
+            # cadence. The name stands in the fault only where no copy
+            # stands, or cannot be judged, in any deeper root either;
+            # otherwise the fault is unnamed, ok false all the same.
+            my $deeper_stands = grep { ( _path_judgement( File::Spec->catfile( $_, $entry ) ) )[0] ne 'absent' } @deeper;
             push @unjudgeable,
-              ( $error eq 'not a regular file' || $error eq 'the name stands but its target does not' )
+              ( !$deeper_stands
+                  && ( $error eq 'not a regular file' || $error eq 'the name stands but its target does not' ) )
               ? "the session record $entry in $root cannot be judged as a record ($error) and was left standing"
               : "a session record in $root cannot be judged ($error) and was left standing";
             next;
@@ -489,7 +499,20 @@ sub sweep_expired {
         # cleanup resurrects nothing, and a corrupt deeper record is
         # a standing name like any other, so it holds it too.
         next if grep { ( _path_judgement( File::Spec->catfile( $_, $entry ) ) )[0] ne 'absent' } @deeper;
-        $removed++ if $args{dry_run} || unlink $file;
+        if ( $args{dry_run} ) { $removed++; next; }
+        if ( unlink $file ) { $removed++; next; }
+
+        # Issue 573: a refused session unlink is never ok true. The
+        # sweep counted a removal only where the unlink answered and
+        # said nothing where it refused, so the expired record stood
+        # for ever with nobody told. A name already gone is a race
+        # somebody else won, no fault; a standing record storage
+        # refused is a fault in words at ok false, unnamed, because
+        # its filename is the whole session id.
+        my $refusal = "$!";
+        next if ( _path_judgement($file) )[0] eq 'absent';
+        push @unjudgeable,
+          "an expired session record in $root could not be removed ($refusal) and was left standing";
     }
     if (@unjudgeable) {
         die join( "\n", @unjudgeable ) . "\n" if ref( $args{faults} ) ne 'ARRAY';
@@ -543,11 +566,13 @@ C<sweep_expired> leaves an expired governing copy standing where
 another copy stands or cannot be judged beneath it, so routine cleanup
 resurrects nothing and touches no inherited store, and judges every
 standing session name before any open, so a fifo or other non-regular
-record hangs nothing: left standing, a fault in words - named where no
-regular record stands behind the name, unnamed where storage cannot
+record hangs nothing: left standing, a fault in words - named only
+where no copy stands or cannot be judged in any deeper root either,
+unnamed where a deeper copy may be live or storage cannot
 tell, that filename being the whole session id - the expired records
-beside it still collected, dying loud where no faults sink was handed
-in, a corrupt record
+beside it still collected, a refused expired-session unlink a fault
+in words too, the record standing and its whole id nowhere, dying
+loud where no faults sink was handed in, a corrupt record
 fails closed in C<from_cookie>,
 C<delete_unreadable_presented> lets logout end a record that stands but
 cannot be read, by the presented id, while leaving a readable record

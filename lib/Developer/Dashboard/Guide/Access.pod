@@ -230,8 +230,16 @@ load names the config fault at C<ok> false, the cleanup that needs no
 config is done and named, and every other command still dies loud at
 startup over that config. A fifo or other non-regular session name hangs
 no sweep: judged before any open, left standing and named in the report
-where no record stands behind the name, the expired sessions beside it
-collected, C<ok> false. An aged
+only where no copy stands or cannot be judged in any deeper root
+either - a fifo shadowing a live deeper session is an unnamed fault,
+the whole bearer token nowhere in the report or the collector log -
+the expired sessions beside it collected, C<ok> false. A refused
+expired-session unlink is never silent success either: a fault in
+words at C<ok> false, the record standing, its whole id nowhere. An
+unsupported rotation key loses no whole run: that job's log alone is
+not rotated, the fault named at C<ok> false, the cleanup that needs no
+rotation done and named; an invalid value for a supported rotation
+key is still refused explicitly before anything is touched. An aged
 state root nobody can attribute - no runtime metadata, a corrupt or
 unreadable record, one recording no runtime root, or one recording no
 absolute runtime root - a bare name, blank space, a number or a relative

@@ -81,14 +81,28 @@ sub run {
         # explicitly, exactly as they always were: a stated retention
         # nobody can honour is a configuration error the operator
         # must fix, no storage or load fault, and dying here loses no
-        # report because no cleanup has happened yet.
+        # report because no cleanup has happened yet. An unsupported
+        # rotation key is no stated retention at all (issue 573): a
+        # key this runtime does not know - a typo, or a config written
+        # for another version - died the whole real command outside
+        # every guard, no state root, no temp file, no expired session
+        # and no report. That job's log alone is not rotated, the fault
+        # stands in the report in words at ok false, and the cleanup
+        # that needs no rotation is done and named as usual.
+        my @honourable;
         for my $job ( @{$jobs} ) {
-            next if ref($job) ne 'HASH';
-            my $name = $job->{name} || next;
+            if ( ref($job) ne 'HASH' || !$job->{name} ) { push @honourable, $job; next; }
+            my $name = $job->{name};
             my $rotation = $self->_collector_rotation($job);
-            next if !keys %{$rotation};
-            $self->_collector_store->_normalize_rotation( $name, $rotation );
+            if ( !keys %{$rotation} ) { push @honourable, $job; next; }
+            my $judged = eval { $self->_collector_store->_normalize_rotation( $name, $rotation ); 1 };
+            if ($judged) { push @honourable, $job; next; }
+            my $fault = $@ || "the collector rotation for $name could not be judged, without a reason\n";
+            die $fault if $fault !~ /\Acollector rotation key .+ for \Q$name\E is not supported\n?\z/s;
+            $fault =~ s/\s+\z//;
+            push @faults, { kind => 'collector-logs', fault => "$fault, so no log was rotated for $name" };
         }
+        $jobs = \@honourable;
     }
     # Issue 573: no stage loses the report. Each stage records its
     # removals into the report as they happen and is guarded alone, so
@@ -675,9 +689,17 @@ nobody can load. A standing session name that is no regular file, a fifo
 above all, or one storage cannot judge hangs and loses nothing either:
 judged before any open, left standing, named in the report where no
 record stands behind the name, the expired sessions beside it collected
-and counted, C<ok> false and the command non-zero. Invalid rotation values in a
-config that loaded perfectly well are the one refusal before the stages: they
-die explicitly before anything is touched, so there is no cleanup to lose. An expired
+and counted, C<ok> false and the command non-zero; the name stands in
+the fault only where no copy stands or cannot be judged in any deeper
+root either, so a fifo shadowing a live deeper session prints the
+whole bearer token nowhere, and a refused expired-session unlink is a
+fault in words at C<ok> false, the record standing, its whole id
+nowhere. An unsupported rotation key loses no whole run: that job's
+log alone is not rotated, the fault named under C<collector-logs> at
+C<ok> false, the cleanup that needs no rotation done and named. An
+invalid value for a supported rotation key in a
+config that loaded perfectly well is the one refusal before the stages: it
+dies explicitly before anything is touched, so there is no cleanup to lose. An expired
 session copy in the write-target root is left governing, and not counted in
 a dry run, where another copy stands in a deeper root - a corrupt one
 included - or storage cannot judge it: routine cleanup neither serves the
