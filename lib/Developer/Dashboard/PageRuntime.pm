@@ -85,6 +85,14 @@ sub prepare_page {
     my $page   = $args{page} || die 'Missing page';
     my $source = $args{source} || 'saved';
     my $runtime_context = $args{runtime_context} || {};
+    # The editor's own markers are no page input: CODE params()
+    # and templates see the ordinary pairs whole, never dd_render
+    # or an autosave token beside them.
+    if ( ref( $runtime_context->{params} ) eq 'HASH' ) {
+        my %params = %{ $runtime_context->{params} };
+        delete @params{qw(dd_render dd_play dd_autosave dd_autosave_token)};
+        $runtime_context = { %{$runtime_context}, params => \%params };
+    }
 
     my $runtime = $self->run_code_blocks(
         page            => $page,

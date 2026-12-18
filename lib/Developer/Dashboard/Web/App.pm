@@ -27,7 +27,7 @@ use Developer::Dashboard::TextUtils qw(_trim);
 use Developer::Dashboard::HtmlEscape qw(_escape_html _escape_html_attr);
 use Developer::Dashboard::PageDocument;
 use Developer::Dashboard::PageRuntime;
-use Developer::Dashboard::Codec qw(decode_payload strip_editor_markers);
+use Developer::Dashboard::Codec qw(decode_payload strip_editor_markers separate_editor_markers);
 use Developer::Dashboard::Zipper ();
 use Developer::Dashboard::SkillDispatcher ();
 use Developer::Dashboard::Auth ();
@@ -1993,10 +1993,16 @@ sub _named_page_exists {
     return 1 if eval { $self->_load_named_page($id) };
     return 1 if defined eval { $self->{pages}->read_saved_entry($id) };
     return 1 if eval { $self->_load_skill_named_page($id) };
-    my @segments = split m{/}, $id;
-    for my $i ( 1 .. $#segments ) {
-        next if $segments[$i] ne 'bookmarks' || $i == $#segments;
-        my $alias = join '/', @segments[ 0 .. $i - 1 ], @segments[ $i + 1 .. $#segments ];
+    # The alias in its place only: bookmarks leading the skill
+    # route, exactly as route_response reads it. Stripped in any
+    # position, a dashboard literally named bookmarks under a
+    # folder claimed the edit page beside it and lost its own
+    # editor and source to a 404.
+    my @segments = grep { $_ ne '' } split m{/+}, $id;
+    my $spec = eval { $self->_resolve_skill_route_spec(@segments) };
+    my @route = @{ $spec->{route_segments} || [] } if $spec;
+    if ( $spec && @route > 1 && $route[0] eq 'bookmarks' ) {
+        my $alias = join '/', $spec->{skill_name}, @route[ 1 .. $#route ];
         return 1 if eval { $self->_load_skill_named_page($alias) };
     }
     return 0;
@@ -3089,6 +3095,7 @@ let ddClosingCarrier = false;
 let ddClosingInstruction = null;
 let ddAutosaveSeq = 0;
 let ddPendingRender = null;
+let ddRefusedInstruction = null;
 function ddLockEditor(locked) {
   // A navigation standing is the page leaving: what is typed
   // into it races a carrier nobody can order - the slow submit
@@ -3283,6 +3290,7 @@ function ddFetchAutosave(force) {
           && response.status >= 400 && response.status < 500;
         throw failure;
       }
+      ddRefusedInstruction = null;
       ddAutosavePlayUrl = ack.play_url;
       ddSavedInstruction = instruction;
       // An ack outranks an unconfirmed submit: the server has
@@ -3306,6 +3314,19 @@ function ddFetchAutosave(force) {
     // A lost answer - network, abort, timeout - is not a
     // refusal: the server may stand at the posted text whole.
     if (!error || !error.ddRefused) ddForgetServerState();
+    else {
+      // An explicit refusal stored nothing, so the text is still
+      // owed whole: a hung submit of it no longer names the
+      // pending state (Save again and the close must carry it),
+      // and the autosave path stands proven refused for this
+      // exact text, so an explicit Play posts the instruction
+      // itself instead of meeting the same 409 for ever.
+      ddRefusedInstruction = instruction;
+      if (ddSubmittedInstruction === instruction) {
+        ddDoubtedInstruction = ddSubmittedInstruction;
+        ddSubmittedInstruction = null; ddSubmittedMode = null;
+      }
+    }
     window.alert('Save failed: the edit could not be saved.');
     return false;
   }).then(function(saved) {
@@ -3375,7 +3396,23 @@ function ddSubmitEditor(mode, action, explicit) {
     // stands deferred, so blurring away from Play itself saves
     // it whole while the page stands, a large one included.
     if (mode !== 'render') ddPendingRender = null;
-    if (ddSubmittedInstruction !== null && mode === 'render') {
+    if (mode === 'render' && !ddAutosavePromise
+        && ddRefusedInstruction !== null
+        && ddRefusedInstruction === ddComposeInstruction()) {
+      // The autosave was refused in words - a skill page above
+      // all, read only and never stored. Play posts the typed
+      // instruction itself in render mode, as it does with no
+      // navigation standing; the guard holds against carriers
+      // nobody answered, never against a proven refusal, or the
+      // button would retry that refusal for ever.
+      ddSubmittedInstruction = ddRefusedInstruction;
+      ddSubmittedMode = 'render';
+      ddRefusedInstruction = null;
+      if (action) ddForm.action = action;
+      ddMode.value = 'render';
+      ddComposeInstruction();
+      ddForm.submit();
+    } else if (ddSubmittedInstruction !== null && mode === 'render') {
       if (ddUnsavedInstruction() !== null) {
         // A small edit with no flight in front of it still has
         // its closing carrier, so the double-submit guard keeps
@@ -3518,6 +3555,8 @@ function ddAutosaveEditor(released) {
   // otherwise: that abandoned press saves even with Play
   // focused, or the edit would sit unsaved for good.
   if (!released && ddEditorActions.indexOf(document.activeElement) >= 0) return;
+  if (ddRefusedInstruction !== null
+      && ddRefusedInstruction === ddComposeInstruction()) return;
   ddFetchAutosave();
 }
 // No dirty flag anywhere: the standing text against saved,
@@ -3657,6 +3696,7 @@ window.addEventListener('pageshow', function(event) {
   ddPostedInstruction = null;
   ddAutosaveQueued = false;
   ddPendingRender = null;
+  ddRefusedInstruction = null;
   ddCancelReleaseTimer();
   ddCancelAutosaveTimer();
 });
@@ -5222,7 +5262,13 @@ sub _skill_app_fallback_response {
     my $manager = Developer::Dashboard::SkillManager->new( paths => $self->{pages} ? $self->{pages}{paths} : undef );
     my $installed_skill = $manager->get_skill_path( $segments[0], include_disabled => 1 );
     return $segments[1] ? [ 404, 'text/plain; charset=utf-8', "Not found\n" ] : undef if !$installed_skill;
-    my $spec = $dispatcher->resolve_route_segments( \@segments, include_disabled => 1 );
+    # A disabled skill is no skill: the enabled resolution
+    # stands first, so a disabled nested skill never shadows a
+    # dashboard its parent ships. Disabled is consulted only
+    # where nothing enabled resolves, to 404 rather than open a
+    # blank editor.
+    my $spec = $dispatcher->resolve_route_segments( \@segments )
+      || $dispatcher->resolve_route_segments( \@segments, include_disabled => 1 );
     return $segments[1] ? [ 404, 'text/plain; charset=utf-8', "Not found\n" ] : undef if !$spec;
     if ( !@{ $spec->{skill_layers} || [] } ) {
         return [ 404, 'text/plain; charset=utf-8', "Not found\n" ];
@@ -5513,6 +5559,11 @@ sub ajax_singleton_stop_response {
 sub _parse_query {
     my ($query) = @_;
     return () if !defined $query || $query eq '';
+    # Markers separated at the one parser, query and body alike:
+    # parsed raw, a semicolon marker is already swallowed into a
+    # value or swallowing its pair, and no hash delete downstream
+    # can put either right in a redirect or the runtime state.
+    $query = separate_editor_markers($query);
     my %params;
     for my $pair ( split /&/, $query ) {
         my ( $k, $v ) = split /=/, $pair, 2;

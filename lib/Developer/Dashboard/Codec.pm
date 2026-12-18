@@ -11,7 +11,7 @@ use IO::Compress::Gzip qw(gzip $GzipError);
 use IO::Uncompress::Gunzip qw(gunzip $GunzipError);
 use MIME::Base64 qw(encode_base64 decode_base64);
 
-our @EXPORT_OK = qw(encode_payload decode_payload strip_editor_markers);
+our @EXPORT_OK = qw(encode_payload decode_payload strip_editor_markers separate_editor_markers);
 
 # encode_payload($text)
 # Compresses and base64-encodes a text payload.
@@ -59,8 +59,18 @@ sub decode_payload {
 # decoded, so a percent-encoded spelling leaks no more than the
 # plain one.
 # Input: raw query string. Output: query without editor markers.
-sub strip_editor_markers {
-    my ($query) = @_;
+sub strip_editor_markers { return _editor_marker_query( $_[0], 0 ); }
+
+# separate_editor_markers($query)
+# The same judgement with the markers kept: a marker joined by
+# semicolon stands as its own pair, so the one request parser
+# reads it and the ordinary pair beside it whole - query, POST
+# body and runtime state alike, never face by face. Downstream
+# deletes the markers where they must not leave.
+sub separate_editor_markers { return _editor_marker_query( $_[0], 1 ); }
+
+sub _editor_marker_query {
+    my ( $query, $keep_markers ) = @_;
     return '' if !defined $query;
     my $is_marker = sub {
         my $name = ( split /=/, $_[0], 2 )[0] // '';
@@ -81,6 +91,7 @@ sub strip_editor_markers {
         # a marker into the value before it, because nothing
         # downstream splits a semicolon.
         my @kept;
+        my @markers;
         for my $segment (@segments) {
             # An empty segment is the user's too: filter=a;;b is
             # one value, and the empty piece continues it exactly
@@ -89,12 +100,13 @@ sub strip_editor_markers {
             # a segment without '=' after it still continues the
             # value before it, so filter=a;marker;;b stands whole
             # as a;;b with no spurious parameter beside it.
-            next if $is_marker->($segment);
+            if ( $is_marker->($segment) ) { push @markers, $segment; next; }
             if ( @kept && index( $segment, '=' ) < 0 ) {
                 $kept[-1] .= ';' . $segment;
             }
             else { push @kept, $segment; }
         }
+        push @kept, @markers if $keep_markers;
         push @parts, join '&', @kept if @kept;
     }
     return $stripped ? join( '&', grep { $_ ne '' } @parts ) : $query;
