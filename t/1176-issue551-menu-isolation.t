@@ -2266,7 +2266,7 @@ SKIP: {
 # watcher, no verdict) end the worker pid alone today, which
 # is exactly the orphan 521 removed from the direct stop.
 SKIP: {
-    skip 'wedged helper cells need POSIX signals', 7
+    skip 'wedged helper cells need POSIX signals', 11
       if $^O eq 'MSWin32';
     my $wedged = sub {
         my ($dir) = @_;
@@ -2369,6 +2369,42 @@ WORKER
           or diag "first helper $first_helper still stands";
         ok( ( $result // '' ) eq 'served' && _record_clear($lock),
             '521 orphan cleanup: result stands, no record' );
+        kill 'KILL', grep { $_ && $_ != $$ }
+          ( _entries($entries), $helper_pids->($helpers) );
+    }
+    # Worker killed under the watcher: the restart must not
+    # leave its wedged helper standing. A dead worker reaps at
+    # once, so a stop that censuses only after a failed reap
+    # never names the family at all.
+    {
+        my $dir  = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries, $helpers ) = $wedged->($dir);
+        my ( $stood, $restarted, $first_helper, $result );
+        capture {
+            $result = eval {
+                _runner($command)->run_with( sub {
+                    $stood = _wait_entries( $entries, 1, 20 )
+                      && $wait_helpers->( $helpers, 1 );
+                    ($first_helper) = $helper_pids->($helpers);
+                    kill 'STOP', $first_helper
+                      if $first_helper && $first_helper != $$;
+                    my ($worker) = _entries($entries);
+                    kill 'KILL', $worker if $worker && $worker != $$;
+                    $restarted = _wait_entries( $entries, 2, 40 );
+                    return 'served';
+                } );
+            };
+        };
+        ok( $stood, '521 restart premise: wedged family stood under the watcher' );
+        ok( $restarted, '521 restart: the worker was restarted' );
+        ok( $first_helper && _gone_inside( 5, $first_helper ),
+            '521 restart: a worker dying under the watcher takes '
+              . 'its wedged helper with it' )
+          or diag "first helper $first_helper still stands";
+        ok( ( $result // '' ) eq 'served' && _record_clear($lock),
+            '521 restart cleanup: result stands, no record' );
         kill 'KILL', grep { $_ && $_ != $$ }
           ( _entries($entries), $helper_pids->($helpers) );
     }
