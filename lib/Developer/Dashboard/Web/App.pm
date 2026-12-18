@@ -3096,6 +3096,7 @@ let ddClosingInstruction = null;
 let ddAutosaveSeq = 0;
 let ddPendingRender = null;
 let ddRefusedInstruction = null;
+let ddSessionExpired = false;
 let ddNavigationTimer = null;
 let ddNavigationNotice = null;
 function ddLockEditor(locked) {
@@ -3272,6 +3273,27 @@ function ddUnsavedInstruction() {
       || (ddSavedInstruction === null && instruction === ddLoadedInstruction)
     ? null : instruction;
 }
+function ddAckDestinationStands(ack) {
+  // An acknowledgement names a destination on this origin and
+  // for this page, or it is no acknowledgement: a token read
+  // off the wire must never turn Play into a navigation to an
+  // absolute, protocol-relative or backslash spelling of
+  // another origin, nor to another page here. The server's one
+  // spelling is /app/ and the id, each segment escaped, so the
+  // destination is judged decoded against the id itself.
+  if (!/^\/app\/[^?#\\\u0000-\u0020\u007f]+$/.test(ack.play_url)) return false;
+  let segments;
+  try {
+    segments = ack.play_url.slice(5).split('/').map(function(segment) {
+      return decodeURIComponent(segment);
+    });
+  } catch (e) { return false; }
+  if (segments.some(function(segment) { return segment === ''; })) return false;
+  const id = String(ack.id).replace(/^\s+|\s+$/g, '')
+    .replace(/^\/+app\/+/, '').replace(/^\/+/, '');
+  return segments.join('/') === id.split(/\/+/)
+    .filter(function(segment) { return segment !== ''; }).join('/');
+}
 function ddFetchAutosave(force) {
   if (ddAutosavePromise) {
     // Asked for during a flight: remembered, never discarded.
@@ -3340,7 +3362,8 @@ function ddFetchAutosave(force) {
           || ack.token !== ddToken
           || typeof ack.id !== 'string' || ack.id === ''
           || (ddExpected !== null && ack.id !== ddExpected)
-          || typeof ack.play_url !== 'string' || ack.play_url === '') {
+          || typeof ack.play_url !== 'string' || ack.play_url === ''
+          || !ddAckDestinationStands(ack)) {
         // Only an explicit 4xx refusal says nothing was stored.
         // A 2xx without the acknowledgement may have stored it,
         // and a 5xx says the answer failed, never that the write
@@ -3350,11 +3373,19 @@ function ddFetchAutosave(force) {
         // Only an unredirected 4xx from the url asked: a 404 a
         // 302 led to, over a write stored whole, says nothing
         // about the write at all.
-        failure.ddRefused = !response.redirected
+        // A 401 is the session, never the text: nothing was
+        // stored, but the same words save whole once the user
+        // signs in again, and a form submit over it would only
+        // post the edit into the login page. It stands apart
+        // from a refusal of this instruction below.
+        failure.ddUnauthenticated = !response.redirected
+          && (response.status === 401 || response.status === 407);
+        failure.ddRefused = !response.redirected && !failure.ddUnauthenticated
           && response.status >= 400 && response.status < 500;
         throw failure;
       }
       ddRefusedInstruction = null;
+      ddSessionExpired = false;
       ddAutosavePlayUrl = ack.play_url;
       ddSavedInstruction = instruction;
       // An ack outranks an unconfirmed submit: the server has
@@ -3377,8 +3408,23 @@ function ddFetchAutosave(force) {
     if (generation !== ddGeneration) return false;
     // A lost answer - network, abort, timeout - is not a
     // refusal: the server may stand at the posted text whole.
+    if (error && error.ddUnauthenticated) {
+      // Known state stands and the text stands owed: no refused
+      // text is remembered against a later blur, and every
+      // explicit action probes by fetch first until an answer
+      // in a session clears this, so nothing is ever submitted
+      // whole into a login page.
+      ddSessionExpired = true;
+      if (ddSubmittedInstruction === instruction) {
+        ddDoubtedInstruction = ddSubmittedInstruction;
+        ddSubmittedInstruction = null; ddSubmittedMode = null;
+      }
+      window.alert('Save failed: your session has expired. Sign in again, then Save or Play - the edit is still here.');
+      return false;
+    }
     if (!error || !error.ddRefused) ddForgetServerState();
     else {
+      ddSessionExpired = false;
       // An explicit refusal stored nothing, so the text is still
       // owed whole: a hung submit of it no longer names the
       // pending state (Save again and the close must carry it),
@@ -3442,6 +3488,18 @@ function ddSubmitEditor(mode, action, explicit) {
     ddCancelReleaseTimer();
     ddAutosaveDeferred = false;
     ddActionIntent = false;
+  }
+  if (ddSessionExpired && !ddAutosavePromise
+      && ddUnsavedInstruction() !== null) {
+    // The session stood expired at the last answer: an explicit
+    // action never form-submits the edit into the login page.
+    // It probes by fetch - still expired, the failure is shown
+    // and the text stands in the editor; signed in again, the
+    // ack saves it and Play renders through the pending path.
+    if (mode === 'render') ddPendingRender = action || '';
+    else ddPendingRender = null;
+    ddFetchAutosave();
+    return;
   }
   if (ddNavigating) {
     // No second navigation, ever, but the page still stands:
@@ -3797,6 +3855,11 @@ ddForm.addEventListener('submit', function(event) {
   // Nobody edited, or typing was reverted byte for byte: Enter
   // posts no form at all, exactly as blur and close post nothing.
   if (ddUnsavedInstruction() === null) { event.preventDefault(); return; }
+  if (ddSessionExpired) {
+    event.preventDefault();
+    ddFetchAutosave();
+    return;
+  }
   ddSubmittedInstruction = instruction;
   ddSubmittedMode = 'edit';
   ddBeginNavigation();
