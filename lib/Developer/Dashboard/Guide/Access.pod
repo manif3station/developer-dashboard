@@ -273,7 +273,7 @@ unsearchable ancestor, a dead mount - fails a session check closed, never
 lets a login fall through to a deeper old password, and makes a revoke, a
 removal and C<--all> exit non-zero in words rather than certifying a copy
 they never saw; only a record that is confirmed absent is skipped, and a
-failed directory enumeration is never an empty root. A record whose epoch is not a valid string is repaired at login where the guarded backfill lands; where it fails or the record went stale, the login is refused with a named C<500>, never a redirect carrying a session born dead. C<d2 auth list-sessions> lists the standing sessions
+failed directory enumeration is never an empty root. A record whose epoch is not a valid string is repaired at login where the guarded backfill lands; where that backfill fails or the record went stale under it, the login is refused with a named C<500>, never a redirect carrying a session born dead; a legacy password upgrade refused stale is the plain refused login above. C<d2 auth list-sessions> lists the standing sessions
 by username, expiry and the first 8 characters of the session id and no
 more, and a standing sessions root it cannot open or read is a loud
 failure, never a clean empty list, and a corrupt record is loud likewise;

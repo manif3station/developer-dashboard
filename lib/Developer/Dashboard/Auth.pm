@@ -269,8 +269,10 @@ sub _account_lock {
 # An auth directory that never stood and cannot be made is the
 # same refusal one step earlier: the ensure's failure is caught
 # rather than died over, and where the directory still does not
-# stand one mkdir of that exact path judges the errno firsthand,
-# because the ensure's own error carries none. Any other open or
+# stand one mkdir of the shallowest missing component judges
+# the errno firsthand, because the ensure's own error carries
+# none and the exact path beside a missing ancestor would
+# answer ENOENT over the ancestor's refusal. Any other open or
 # creation failure carries the same message _account_lock always
 # died with, for the caller to die with unchanged, and a flock
 # failure still dies here: a lock file that opens but will not
@@ -291,7 +293,11 @@ sub _try_account_lock {
             # Standing after all is a hardening failure, not a
             # refusal to create: the original death, unchanged.
             die $message if -d $root;
-            if ( !mkdir $root ) {
+            my $missing = $root;
+            while ( !-d dirname($missing) && dirname($missing) ne $missing ) {
+                $missing = dirname($missing);
+            }
+            if ( !mkdir $missing ) {
                 return {
                     refused => ( $!{EACCES} || $!{EPERM} || $!{EROFS} ) ? 1 : 0,
                     message => $message,
@@ -1395,7 +1401,7 @@ Helper passwords are stored stretched with PBKDF2-HMAC-SHA256 and each record
 carries its own scheme label and iteration work factor. Helper records written
 before stretching was introduced used a single-round salted SHA-256 hash and
 are still accepted, so tightening the scheme never locks out an established
-helper user; when the owner of such a record next logs in successfully, the stretched rehash is attempted under the account lock after a re-read; that upgrade is best effort, a storage failure or changed record leaving the original standing, warned, to upgrade on a later login. The record is re-read just
+helper user; when the owner of such a record next logs in successfully, the stretched rehash is attempted under the account lock after a re-read; that upgrade is best effort where storage alone refuses, a storage failure leaving the original standing, warned, to upgrade on a later login; a record changed or vanished in the derivation window refuses that login whole, never a success carrying a session bound to the old epoch, and a fresh login judges the record as it stands. The record is re-read just
 before that write, and before an epoch backfill alike: a rotation,
 revocation or removal landing during the derivation refuses the stale
 write. One account lock in the auth directory of the last visible
