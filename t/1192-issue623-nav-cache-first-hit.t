@@ -125,6 +125,64 @@ SKIP: {
         'unsettled: disk content wins, never the stale page' );
 }
 
+# Every read moves ctime: strictatime always, and relatime
+# again while atime is at or before ctime. A fix that reads to
+# confirm and caches under the stat taken before that read
+# misses on the next load exactly as the original did.
+{
+    package Local::I623EveryReadMoves;
+    our @ISA = ('Developer::Dashboard::SkillDispatcher');
+    sub _read_skill_page_instruction {
+        my ( $self, $path ) = @_;
+        my $text = $self->SUPER::_read_skill_page_instruction($path);
+        Time::HiRes::sleep(0.05);
+        my @st = Time::HiRes::stat($path);
+        utime( $st[9] + 60 + ++our $N, $st[9], $path );
+        return $text;
+    }
+}
+SKIP: {
+    _write("I623 every read moves\n");
+    my @b = Time::HiRes::stat($file);
+    my $disp  = Local::I623EveryReadMoves->new( paths => $paths );
+    my $page1 = $disp->_load_skill_page(%args);
+    my @a = Time::HiRes::stat($file);
+    skip 'ctime does not move on an atime update on this filesystem', 2
+      if "$a[10]" eq "$b[10]";
+    my $page2 = $disp->_load_skill_page(%args);
+    ok( $page2 == $page1,
+        'every read moves ctime: the unchanged fragment still hits on the next load' );
+    is( $page2->{meta}{raw_instruction}, "I623 every read moves\n",
+        'every read moves ctime: content is the disk content' );
+}
+
+# Changed inside the priming window: never cached stale under
+# the new identity; the next load serves the new bytes.
+{
+    package Local::I623ChangesDuring;
+    our @ISA = ('Developer::Dashboard::SkillDispatcher');
+    our $DONE = 0;
+    sub _read_skill_page_instruction {
+        my ( $self, $path ) = @_;
+        my $text = $self->SUPER::_read_skill_page_instruction($path);
+        if ( !$DONE++ ) {
+            Time::HiRes::sleep(0.05);
+            open my $fh, '>', $path or die $!;
+            print {$fh} "I623 changed during prime, longer\n";
+            close $fh;
+        }
+        return $text;
+    }
+}
+{
+    _write("I623 before prime\n");
+    my $disp = Local::I623ChangesDuring->new( paths => $paths );
+    $disp->_load_skill_page(%args);
+    my $page2 = $disp->_load_skill_page(%args);
+    is( $page2->{meta}{raw_instruction}, "I623 changed during prime, longer\n",
+        'changed during prime: next load serves new bytes, never stale under new identity' );
+}
+
 done_testing();
 
 __END__
