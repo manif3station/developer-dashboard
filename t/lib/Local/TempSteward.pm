@@ -195,8 +195,9 @@ sub _starttime {
 # The check is the discipline this tree already carries in
 # Local::DockerGuard and ProcessSupervision: OpenProcess for
 # QUERY_LIMITED_INFORMATION on the exact pid, GetProcessId
-# required to return that pid and no other, and
-# GetExitCodeProcess required to answer STILL_ACTIVE.
+# never answering a different pid, and life judged by the
+# signalled process and its exit code - a failed query is
+# no evidence, never a guessed death.
 # Existence is never life, and a live process that cannot be
 # signalled - the System process is the staged case - still
 # reads alive.
@@ -331,10 +332,20 @@ sub _owner_alive_windows {
     # verdict: a handle this watch held open would itself keep
     # the exited owner's object standing.
     $api->{close_handle}->Call($handle);
-    return 0 if !defined $real_pid || $real_pid != $pid;
+    # Only a different pid is evidence against identity. A
+    # failed GetProcessId answers 0 (undef on a Perl-side call
+    # failure), and that is a query that said nothing about a
+    # handle OpenProcess opened by the exact pid - never a
+    # death, and never a reason to ignore the wait below.
+    return 0 if defined $real_pid && $real_pid && $real_pid != $pid;
     return 0 if defined $waited && $waited == $_WINDOWS_WAIT_OBJECT_0;
     return 1 if defined $waited && $waited == $_WINDOWS_WAIT_TIMEOUT;
-    return 0 if !defined $code;
+    # WAIT_FAILED is no verdict of its own: a real exit code
+    # still proves the end, 259 is ambiguous, and a failed
+    # code read is no evidence at all - ambiguous and no
+    # evidence poll again, never a guessed death releasing a
+    # living owner's directories.
+    return 1 if !defined $code;
     return $code == $_WINDOWS_STILL_ACTIVE ? 1 : 0;
 }
 
