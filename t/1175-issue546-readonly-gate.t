@@ -4751,6 +4751,34 @@ CHILD
           && $after->{port} == $port,
         'refused combined transition commits nothing: still read-only on the standing wide bind' )
       or diag "no_editor=$after->{no_editor} host=$after->{host} port=$after->{port}";
+    # Hostile combination, same endpoint: transport is part
+    # of the transition. The standing listener is plain HTTP;
+    # --editor --ssl asks for editable only over SSL, but the
+    # reuse test rejects the plain listener on ssl, so the
+    # marker would be published, the new start would fail on
+    # contention, and the plain socket would read editable
+    # live. Refuse while live, committing nothing, exactly
+    # as the endpoint change. A workers-only change is not
+    # judged: it carries no security property.
+    my ( $sout, $serr, $sexit ) = capture {
+        system( $^X,
+            '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
+            '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
+            '-I' . File::Spec->catdir( $repo, 'lib' ),
+            File::Spec->catfile( $repo, 'bin', 'd2' ),
+            'serve', '--editor', '--ssl',
+            '--workers', 1, '--port', $port, '--host', '0.0.0.0' );
+    };
+    my $safter = $mkconfig->()->web_settings;
+    ok( $sexit != 0
+          && "$sout$serr" =~ /already running|still running|live|stop it/i
+          && $sout !~ /"pid"\s*:/,
+        'explicit --editor --ssl is refused while the plain listener is live at the same endpoint' )
+      or diag "exit=$sexit out=$sout err=$serr";
+    ok( $safter->{no_editor} == 1 && $safter->{host} eq '0.0.0.0'
+          && $safter->{port} == $port && !$safter->{ssl},
+        'refused ssl transition commits nothing: still read-only, plain, on the standing bind' )
+      or diag "no_editor=$safter->{no_editor} host=$safter->{host} port=$safter->{port} ssl=$safter->{ssl}";
     chdir $home or die "chdir $home: $!";
     close $sock;
 }
