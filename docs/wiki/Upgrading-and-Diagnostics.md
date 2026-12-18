@@ -143,9 +143,15 @@ a fault in any one leaves the removals done named, the fault named in
 `collector-logs` or `expired-sessions` - `ok` false, and the later stages
 still run. A merged config nobody can load, one unparseable `config.json` or
 an unsupported collector mode, is that `config` fault: no collector log is
-rotated, and the cleanup that needs no config is done and named as usual;
-invalid rotation values in a config that loaded are still refused explicitly
-before anything is touched. A sweep
+rotated, and the cleanup that needs no config is done and named as usual,
+at the real `d2 housekeeper` command included - the shared core defers its
+startup config loads for that command alone, and every other command still
+dies loud at startup over such a config; invalid rotation values in a
+config that loaded are still refused explicitly before anything is
+touched. A fifo or other non-regular session name hangs no sweep: judged
+before any open, left standing and named in the report where no record
+stands behind the name, the expired sessions beside it collected, `ok`
+false. A sweep
 that cannot judge a layer touches no session at all. An expired session with
 another copy standing in a deeper root, or one storage cannot judge, is left
 governing and uncounted, so cleanup resurrects nothing. Stale is a layer
