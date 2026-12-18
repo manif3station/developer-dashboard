@@ -259,8 +259,11 @@ projection or a non-object entry dies by name, so a malformed entry
 can kill a web start on those platforms rather than being skipped.
 Windows and Linux system-menu helper source ships in `native/` and
 builds where its dependencies stand; it is unsupported, and macOS is
-the one supported system menu - plain click runs, the hint is the
-tooltip, Option-click opens the detail running nothing.
+the one supported system menu - a plain click runs an entry that
+carries a click, a collector entry once where a persisted job stands
+for it, the hint is the tooltip, and Option-click opens the detail
+running nothing where a detail was recorded, as collector entries
+always carry one.
 
 | Key | Where | Meaning documented | Page |
 | --- | --- | --- | --- |
