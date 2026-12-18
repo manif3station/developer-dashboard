@@ -345,9 +345,9 @@ ok( $served, 'setup: the bridge library is served at /js/websocket.js' );
 
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 88 if !$served;
-    skip 'node is not available on this machine', 88 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 88 if !command_in_path('timeout');
+    skip 'the library was not served, so the driver cannot run', 91 if !$served;
+    skip 'node is not available on this machine', 91 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 91 if !command_in_path('timeout');
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -573,6 +573,13 @@ SKIP: {
         'client output kind (issue 545): command output that is JSON carrying refusal_kind send is delivered whole, told by the envelope kind and never by fields in the output itself' );
     ok( !$pac->{rejected},
         'client output kind, control: that output settles nothing as a refusal' );
+    my $pad = $obs{phaseAD} || {};
+    ok( $pad->{stood},
+        'client session ended group, premise (issue 545): alpha and beta both stood under one colon id before the refusal' );
+    is_deeply( $pad->{groupReplay}, [],
+        'client session ended group (issue 545): a session_ended refusal for the held identity retires the whole group, so the superseded sibling replays no attach and no declaration on reconnect' );
+    ok( $pad->{controlReplayed},
+        'client session ended group, control: a live subscription beside the group still replays, so the road itself works' );
 }
 
 $server->stop;

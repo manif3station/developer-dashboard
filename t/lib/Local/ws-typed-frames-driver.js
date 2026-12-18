@@ -1079,6 +1079,33 @@ function recorder(bucket) {
   wsAC.receive(env(acId, "Command 'wsfixture.lines' finished - stream ended", { kind: 'closing' }));
   await sleep(50);
   obs('phaseAC', { resolved: ac && ac.resolved, rejected: ac && ac.rejected });
+  // Phase AD, issue 545, Ryan's ruling 18 Dec 2026: a
+  // session_ended refusal retires the whole group
+  // client-side. The server can refuse only the held
+  // identity (beta); the superseded sibling alpha must not
+  // replay an attach for the id on reconnect, or a fresh
+  // session standing by then rejoins a detached run.
+  const adAlpha = 'ws:cmd:adc:wsfixture.lines?alpha';
+  const adBeta = 'ws:cmd:adc:wsfixture.lines?beta';
+  const wsAD0 = FakeWebSocket.last;
+  D2WS.subscribe(adAlpha, function () {});
+  await sleep(20);
+  wsAD0.receive(env(adAlpha, 'alpha line', { kind: 'output' }));
+  D2WS.subscribe(adBeta, function () {});
+  D2WS.subscribe('ws:cmd@ws545.live', function () {});
+  await sleep(20);
+  wsAD0.receive(env(adBeta, 'beta line', { kind: 'output' }));
+  wsAD0.receive(env('ws:cmd@ws545.live', 'live line', { kind: 'output' }));
+  const adStood = wsAD0.sent.indexOf(adAlpha) >= 0 && wsAD0.sent.indexOf(adBeta) >= 0;
+  wsAD0.receive(env(adBeta, 'Subscription refused: the helper login session has ended', { kind: 'refusal', refusal_kind: 'subscription', session_ended: 1 }));
+  await sleep(20);
+  wsAD0.readyState = 3;
+  if (wsAD0.onclose) wsAD0.onclose();
+  await sleep(1400);
+  const wsAD1 = FakeWebSocket.last;
+  const adReplay = wsAD1 === wsAD0 ? [] : wsAD1.sent.filter((f) => f.indexOf('adc:wsfixture') >= 0);
+  const adControl = wsAD1 !== wsAD0 && wsAD1.sent.indexOf('ws:cmd@ws545.live') >= 0;
+  obs('phaseAD', { stood: adStood, groupReplay: adReplay, controlReplayed: adControl });
   D2WS.close();
   process.exit(0);
 })().catch((err) => { obs('driverError', String(err && err.message || err)); process.exit(0); });
