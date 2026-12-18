@@ -66,6 +66,18 @@ my $is_root = ( $> == 0 );
     my $state_base = $dry_paths->state_base_root;
     my $stale_dir  = File::Spec->catdir( $state_base, 'e2e-stale-root' );
     make_path($stale_dir);
+
+    # Issue 573: stale means attributed and confirmed absent. This root
+    # carried no metadata at all, which used to be stale unconditionally
+    # and is now held whole and named (the block below), so the dry-run
+    # removal fixture records an absolute runtime root that really has
+    # no name standing anywhere.
+    _write_file(
+        File::Spec->catfile( $stale_dir, 'runtime.json' ),
+        Developer::Dashboard::JSON::json_encode(
+            { runtime_root => File::Spec->catdir( $dry_home, 'gone-project', '.developer-dashboard' ) }
+        )
+    );
     utime time - 7200, time - 7200, $stale_dir or die "Unable to age $stale_dir: $!";
 
     my $sessions_root = $dry_paths->sessions_root;
@@ -171,14 +183,41 @@ my $is_root = ( $> == 0 );
     print {$plain_fh} "not a state root";
     close $plain_fh or die "Unable to close $plain_entry: $!";
 
-    my $stale_dir = File::Spec->catdir( $state_base, 'stale-no-metadata' );
+    # Issue 573: no metadata is cannot-tell, never stale. Nobody can say
+    # whose state this aged root is, sessions included, so it stands
+    # whole and is named for the operator instead of deleted.
+    my $held_dir = File::Spec->catdir( $state_base, 'held-no-metadata' );
+    make_path($held_dir);
+    utime time - 7200, time - 7200, $held_dir or die "Unable to age $held_dir: $!";
+
+    # The truly stale control beside it, so a cleanup that removes
+    # nothing at all cannot pass the hold above: an equally aged root
+    # whose recorded absolute runtime root is confirmed absent.
+    my $stale_dir = File::Spec->catdir( $state_base, 'stale-absent-runtime' );
     make_path($stale_dir);
+    _write_file(
+        File::Spec->catfile( $stale_dir, 'runtime.json' ),
+        Developer::Dashboard::JSON::json_encode(
+            { runtime_root => File::Spec->catdir( $home, 'gone-project', '.developer-dashboard' ) }
+        )
+    );
     utime time - 7200, time - 7200, $stale_dir or die "Unable to age $stale_dir: $!";
 
     my $scanned = { state_roots => 0 };
-    my @removed = $keeper->_cleanup_state_roots( min_age_seconds => 60, scanned => $scanned );
+    my $held    = [];
+    my @removed = $keeper->_cleanup_state_roots( min_age_seconds => 60, scanned => $scanned, held => $held );
     ok( -e $plain_entry, '_cleanup_state_roots leaves non-directory entries in the state base untouched' );
-    ok( !-d $stale_dir, '_cleanup_state_roots removes an aged state root that carries no runtime metadata' );
+    ok( -d $held_dir, '_cleanup_state_roots holds an aged state root that carries no runtime metadata' );
+    ok(
+        ( grep { $_->{kind} eq 'state-root' && $_->{path} eq $held_dir && ( $_->{reason} // '' ) =~ /[A-Za-z]/ } @{$held} ),
+        '_cleanup_state_roots names the metadata-less root it held, with a reason in words'
+    );
+    ok( !( grep { $_->{path} eq $held_dir } @removed ), '_cleanup_state_roots never reports the metadata-less root as removed' );
+    ok( !-d $stale_dir, '_cleanup_state_roots still removes an aged state root whose recorded runtime root is confirmed absent' );
+    ok(
+        ( grep { $_->{kind} eq 'state-root' && $_->{path} eq $stale_dir } @removed ),
+        '_cleanup_state_roots reports the confirmed-absent root as removed'
+    );
     ok( $scanned->{state_roots} >= 1, '_cleanup_state_roots counts the directory entries it scans' );
 }
 
@@ -191,6 +230,18 @@ my $is_root = ( $> == 0 );
     my $state_base = $paths->state_base_root;
     my $dry_run_stale_dir = File::Spec->catdir( $state_base, 'stale-dry-run' );
     make_path($dry_run_stale_dir);
+
+    # Issue 573: as the end-to-end fixture above, the removal this block
+    # previews must be a truly stale root - a recorded absolute runtime
+    # root confirmed absent - never a metadata-less one, which is held.
+    # The held root from the block above still stands in this base, so
+    # exactly one removal also proves a hold is never counted as one.
+    _write_file(
+        File::Spec->catfile( $dry_run_stale_dir, 'runtime.json' ),
+        Developer::Dashboard::JSON::json_encode(
+            { runtime_root => File::Spec->catdir( $home, 'gone-dry-run-project', '.developer-dashboard' ) }
+        )
+    );
     utime time - 7200, time - 7200, $dry_run_stale_dir or die "Unable to age $dry_run_stale_dir: $!";
 
     my @removed = $keeper->_cleanup_state_roots(
