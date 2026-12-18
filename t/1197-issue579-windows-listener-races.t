@@ -172,6 +172,7 @@ my $ORIG_LISTENERS = \&Developer::Dashboard::RuntimeManager::_listener_pids_for_
 my $ORIG_ADDRS     = \&Developer::Dashboard::RuntimeManager::_listener_addrs_for_port;
 my $ORIG_CAPTURE   = \&Developer::Dashboard::RuntimeManager::capture;
 my $ORIG_RUNNING   = \&Developer::Dashboard::RuntimeManager::running_web;
+my $ORIG_WRITE     = \&Developer::Dashboard::RuntimeManager::_write_web_state;
 
 # One scenario, every seam read from it, so a cell states
 # only what differs. listeners, rows, accepting and running
@@ -187,7 +188,23 @@ sub _with_seams {
     $scen->{calls}      = {};
     no warnings 'redefine';
     local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
-    local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
+    # The poll loop's sleep is the one deterministic boundary
+    # between polls. A swap driven by a probe or by a read
+    # count flakes with call order: a fix probing accepting
+    # before it lists listeners, or listing twice a poll,
+    # sees the second generation in the first poll and
+    # captures it as its own. Flipping at sleep puts every
+    # read of one poll in one generation, any order, any
+    # count. A loop that never sleeps reds the premise.
+    local *Developer::Dashboard::RuntimeManager::sleep = sub {
+        $scen->{calls}{sleeps}++;
+        $scen->{on_sleep}->() if $scen->{on_sleep};
+        return 0;
+    };
+    local *Developer::Dashboard::RuntimeManager::_write_web_state = sub {
+        $scen->{calls}{state_writes}++;
+        return $ORIG_WRITE->(@_);
+    };
     local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval =
       sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_runtime_stability_polls =
@@ -351,6 +368,28 @@ my @unproven = (
             rows      => sub { return _own_rows() },
         },
     ],
+    # Spawned absent (Sana re-attack): the family walk seeds
+    # the spawned pid whether its row stands or not, so a
+    # fix checking family and listener ticks alone proves
+    # both of these. No spawned row is no spawned ticks, so
+    # nothing can be no older than it, and the listener
+    # naming the spawned pid itself is a pid the tree never
+    # showed - a recycled or vanished spawn, not ownership.
+    [   'spawned process absent from the tree, listener naming its pid',
+        {   listeners => sub { return ($SPAWNED) },
+            rows      => sub { return [ _row( $FOREIGN, 40000, $T_ONE ) ] },
+        },
+    ],
+    [   'spawned process absent from the tree, descendant claiming it as parent',
+        {   listeners => sub { return ($CHILD) },
+            rows      => sub {
+                return [
+                    _row( $CHILD,   $SPAWNED, $T_ONE ),
+                    _row( $FOREIGN, 40000,    $T_ONE ),
+                ];
+            },
+        },
+    ],
     [   'spawned listener with empty creation ticks',
         {   listeners => sub { return ($SPAWNED) },
             rows      => sub { return [ _row( $SPAWNED, 40000, '' ) ] },
@@ -388,8 +427,9 @@ for my $case (@unproven) {
 # ----------------------------------------------------------------
 # Group B: one generation, from selection to the state write.
 # The swap lands between polls of one call, driven by the
-# accepting probe: the first poll selects the proven listener
-# and finds the port not yet accepting, and every later read
+# poll loop's sleep: the first poll selects the proven
+# listener and finds the port not yet accepting, the sleep
+# that ends that poll flips the generation, and every later read
 # sees the next generation. An identity captured at spawn, at
 # first sight, or at selection all see the change; only a
 # start that never captures one, or captures it from the
@@ -403,10 +443,8 @@ for my $case (@unproven) {
             return [
                 _row( $SPAWNED, 40000, $phase == 1 ? $T_ONE : $T_TWO ) ];
         },
-        accepting => sub {
-            if ( $phase == 1 ) { $phase = 2; return 0 }
-            return 1;
-        },
+        accepting => sub { return $phase == 1 ? 0 : 1 },
+        on_sleep  => sub { $phase = 2 },
     };
     _with_seams( $scen, sub {
         my ( $pid, $error ) = _start($scen);
@@ -425,10 +463,8 @@ for my $case (@unproven) {
               ? [ _row( $SPAWNED, 40000, $T_ONE ) ]
               : [ _row( 40000, 1, $T_OLD ) ];
         },
-        accepting => sub {
-            if ( $phase == 1 ) { $phase = 2; return 0 }
-            return 1;
-        },
+        accepting => sub { return $phase == 1 ? 0 : 1 },
+        on_sleep  => sub { $phase = 2 },
     };
     _with_seams( $scen, sub {
         my ( $pid, $error ) = _start($scen);
@@ -466,6 +502,9 @@ sub _ready_cell {
             return defined $args{accepting} ? $args{accepting} : 1;
         },
         running => sub { return $recorded ? { %{$recorded} } : undef },
+        on_sleep => sub {
+            $args{on_sleep}->() if $phase eq 'ready' && $args{on_sleep};
+        },
     };
     _with_seams( $scen, sub {
         my ( $pid, $error ) = _start($scen);
@@ -475,9 +514,15 @@ sub _ready_cell {
             "$args{name} premise: the proven generation started and was recorded" )
           or diag "pid=" . ( $pid // 'undef' ) . " error=$error";
         $phase = 'ready';
+        # A write witness, never a timestamp: started_at has
+        # second resolution, so an adoption write in the
+        # same second as the start reads as no write at all,
+        # and the cell flakes on the clock boundary.
+        $scen->{calls}{state_writes} = 0;
         my $ready = $manager->_web_runtime_ready( $start_pid, $PORT, '127.0.0.1' );
         my $state = $manager->web_state || {};
-        $args{judge}->( $ready, $state, $recorded );
+        $args{judge}->( $ready, $state, $recorded,
+            $scen->{calls}{state_writes} || 0 );
     } );
     return;
 }
@@ -520,12 +565,10 @@ _ready_cell(
         my ( $ready, $state ) = @_;
         ok( !$ready,
             'generation: the recorded pid with new creation ticks is not the recorded generation' );
-        my $recorded = $_[2] || {};
-        ok( !%{$state}
-              || ( ( $state->{pid} || 0 ) == $SPAWNED
-                && ( $state->{started_at} || '' ) eq ( $recorded->{started_at} || '' )
-                && ( $state->{config_root} || '' ) eq ( $recorded->{config_root} || '' ) ),
-            'generation: a reused pid gets no fresh adoption write over the recorded state' );
+        ok( $_[3] == 0
+              && ( !%{$state} || ( $state->{pid} || 0 ) == $SPAWNED ),
+            'generation: a reused pid gets no state write at all in failed readiness' )
+          or diag "state writes=$_[3]";
     },
 );
 _ready_cell(
@@ -554,23 +597,25 @@ _ready_cell(
     },
 );
 {
-    my $reads = 0;
+    my $swapped = 0;
+    my $seen_successor = 0;
     _ready_cell(
         name      => 'generation: swap mid-confirmation',
         listeners => sub {
-            $reads++;
-            return $reads <= 1 ? ($SPAWNED) : ($SUCCESSOR);
+            $seen_successor++ if $swapped;
+            return $swapped ? ($SUCCESSOR) : ($SPAWNED);
         },
         rows => sub {
-            return $reads <= 1
-              ? _own_rows()
-              : [ _row( 40000, 1, $T_OLD ), _row( $SUCCESSOR, 40000, $T_TWO ) ];
+            return $swapped
+              ? [ _row( 40000, 1, $T_OLD ), _row( $SUCCESSOR, 40000, $T_TWO ) ]
+              : _own_rows();
         },
+        on_sleep => sub { $swapped = 1 },
         judge => sub {
             my ( $ready, $state ) = @_;
-            ok( $reads >= 2,
-                'generation premise: confirmation read the port again after the swap' )
-              or diag "listener reads=$reads";
+            ok( $swapped && $seen_successor >= 1,
+                'generation premise: confirmation polled again after the swap' )
+              or diag "swapped=$swapped successor reads=$seen_successor";
             _not_successor( 'generation: swap mid-confirmation', $ready, $state );
         },
     );
@@ -606,10 +651,10 @@ _ready_cell(
         my ( $ready, $state, $recorded ) = @_;
         ok( !$ready,
             'generation: the descendant pid with new ticks is not the recorded generation' );
-        ok( !%{$state}
-              || ( ( $state->{pid} || 0 ) == $CHILD
-                && ( $state->{started_at} || '' ) eq ( ( $recorded || {} )->{started_at} || '' ) ),
-            'generation: a reused descendant pid gets no fresh adoption write' );
+        ok( $_[3] == 0
+              && ( !%{$state} || ( $state->{pid} || 0 ) == $CHILD ),
+            'generation: a reused descendant pid gets no state write at all' )
+          or diag "state writes=$_[3]";
     },
 );
 _ready_cell(
@@ -758,7 +803,7 @@ my ( $addr, $port, $ready ) = @ARGV;
 my $sock = IO::Socket::INET->new(
     LocalAddr => $addr, LocalPort => $port, Listen => 8 );
 open my $fh, '>', $ready or die $!;
-print {$fh} ( $sock ? "bound\n" : "unbound\n" );
+print {$fh} ( $sock ? "bound " . $sock->sockport . "\n" : "unbound\n" );
 close $fh;
 my $until = time() + 600;
 while ( time() < $until ) {
@@ -785,7 +830,8 @@ sub _real_child {
         last if $word ne '';
         select( undef, undef, undef, 0.05 );
     }
-    return ( $pid, $word );
+    my ( $bound, $actual ) = split / /, $word;
+    return ( $pid, $bound // '', $actual ? $actual + 0 : $port );
 }
 
 sub _end_children {
@@ -798,31 +844,30 @@ sub _end_children {
 
 sub _connects {
     my ( $addr, $port ) = @_;
-    my $sock = IO::Socket::INET->new(
-        PeerAddr => $addr, PeerPort => $port, Proto => 'tcp', Timeout => 2 );
-    return 0 if !$sock;
-    close $sock;
-    return 1;
+    # Bounded retry: one attempt flakes on a loaded leg
+    # where the accept loop has not been scheduled yet.
+    my $until = time() + 10;
+    while ( time() < $until ) {
+        my $sock = IO::Socket::INET->new(
+            PeerAddr => $addr, PeerPort => $port, Proto => 'tcp', Timeout => 2 );
+        if ($sock) { close $sock; return 1 }
+        select( undef, undef, undef, 0.1 );
+    }
+    return 0;
 }
 
 SKIP: {
     skip 'real Windows listener cells: this leg is not Windows, and a skip is not a pass', 9
       if $^O ne 'MSWin32';
 
-    # A fresh port per scenario, and no ReuseAddr anywhere:
-    # on Windows SO_REUSEADDR lets a second process bind an
-    # address already held, which would unstage the holder
-    # cell, and a reused port can sit in TIME_WAIT.
-    my $free_port = sub {
-        my $probe = IO::Socket::INET->new(
-            LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1 )
-          or die "listen: $!";
-        my $p = $probe->sockport;
-        close $probe;
-        return $p;
-    };
-    my $port = $free_port->();
-
+    # No ReuseAddr anywhere: on Windows SO_REUSEADDR lets a
+    # second process bind an address already held, which
+    # would unstage the holder cell. No probed free port
+    # either - closing a probe and rebinding its port is a
+    # race any process on a loaded leg can win, and that was
+    # a flake root: the first child of each scenario binds
+    # port 0 and reports the port it actually holds, and
+    # only the second child is aimed at it.
     my $run_real = sub {
         my ( $own_pid, $code ) = @_;
         no warnings 'redefine';
@@ -839,7 +884,7 @@ SKIP: {
     };
 
     # The ordinary start, nothing else on the port.
-    my ( $own, $word ) = _real_child( '127.0.0.1', $port, 'ordinary' );
+    my ( $own, $word, $port ) = _real_child( '127.0.0.1', 0, 'ordinary' );
     ok( $word eq 'bound' && _connects( '127.0.0.1', $port ),
         'real Windows premise: the own child listener is bound and accepting' );
     $run_real->( $own, sub {
@@ -855,15 +900,26 @@ SKIP: {
             'real Windows: the same generation passes readiness on production reads' );
     } );
     _end_children($own);
-    $port = $free_port->();
 
     # An unrelated listener on 127.0.0.2, proven by connecting
     # to both addresses before the start is judged.
-    my ( $foreign, $fword ) = _real_child( '127.0.0.2', $port, 'bystander' );
+    # The bystander takes port 0 on 127.0.0.2; the same port
+    # on 127.0.0.1 is the one thing port 0 cannot promise,
+    # so an own child that cannot bind there restages the
+    # pair on a fresh port, bounded, rather than flaking.
+    my ( $foreign, $fword, $own2, $word2 );
+    for my $try ( 1 .. 5 ) {
+        ( $foreign, $fword, $port ) =
+          _real_child( '127.0.0.2', 0, "bystander$try" );
+        last if $fword ne 'bound';
+        ( $own2, $word2 ) = _real_child( '127.0.0.1', $port, "beside$try" );
+        last if $word2 eq 'bound';
+        _end_children( $own2, $foreign );
+        ( $foreign, $own2 ) = ();
+    }
   SKIP: {
         skip 'real Windows: this host does not bind 127.0.0.2, named rather than passed', 3
           if $fword ne 'bound';
-        my ( $own2, $word2 ) = _real_child( '127.0.0.1', $port, 'beside' );
         ok( $word2 eq 'bound'
               && _connects( '127.0.0.1', $port )
               && _connects( '127.0.0.2', $port ),
@@ -884,11 +940,11 @@ SKIP: {
         _end_children($own2);
     }
     _end_children($foreign);
-    $port = $free_port->();
 
     # The contending control: the foreign listener holds the
     # requested address itself, so the own child cannot bind.
-    my ( $holder, $hword ) = _real_child( '127.0.0.1', $port, 'holder' );
+    my ( $holder, $hword, $hport ) = _real_child( '127.0.0.1', 0, 'holder' );
+    $port = $hport;
     my ( $own3,   $word3 ) = _real_child( '127.0.0.1', $port, 'refused' );
     ok( $hword eq 'bound' && $word3 eq 'unbound' && _connects( '127.0.0.1', $port ),
         'real Windows premise: the foreign listener holds the requested address' );
