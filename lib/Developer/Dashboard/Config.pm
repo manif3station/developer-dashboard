@@ -298,6 +298,15 @@ sub _operator_root_key {
     return ( -d $abs && abs_path($abs) ) || $abs;
 }
 
+sub _same_root_dir {
+    my ( $a, $b ) = @_;
+    return 1 if $a eq $b;
+    my @sa = stat $a;
+    my @sb = stat $b;
+    return @sa && @sb && $sa[1] && $sb[1]
+      && $sa[0] == $sb[0] && $sa[1] == $sb[1] ? 1 : 0;
+}
+
 sub _operator_config_files {
     my ($self) = @_;
     my $primary = $self->_operator_config_file;
@@ -330,6 +339,10 @@ sub _operator_editor_choice {
         my $home = $self->{paths}->home;
         $home = ( -d $home && abs_path($home) ) || File::Spec->canonpath($home);
         my $choice = $by_root->{$key};
+        if ( !$choice ) {
+            my ($alias) = grep { _same_root_dir( $_, $key ) } keys %{$by_root};
+            $choice = $by_root->{$alias} if defined $alias;
+        }
         return { no_editor => $choice->{no_editor} ? 1 : 0, no_editor_explicit => 1 }
           if ref($choice) eq 'HASH' && exists $choice->{no_editor};
     }
@@ -1293,7 +1306,11 @@ sub save_global_web_settings {
             $op->{web} = {} if ref( $op->{web} ) ne 'HASH';
             $op->{web}{no_editor_explicit} = {}
               if ref( $op->{web}{no_editor_explicit} ) ne 'HASH';
-            $op->{web}{no_editor_explicit}{ $self->_operator_root_key } =
+            my $root_key = $self->_operator_root_key;
+            delete $op->{web}{no_editor_explicit}{$_}
+              for grep { _same_root_dir( $_, $root_key ) }
+              keys %{ $op->{web}{no_editor_explicit} };
+            $op->{web}{no_editor_explicit}{$root_key} =
               { no_editor => $args{no_editor} ? 1 : 0 };
             delete $op->{web}{no_editor};
             $self->_write_json_atomic( $file, json_encode($op) );
