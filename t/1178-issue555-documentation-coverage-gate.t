@@ -62,8 +62,9 @@ use warnings;
 #      Computed and state fields that share those variables are
 #      excluded per file and key, with reasons.
 #   6. Environment variables. $ENV{...}, $env:... and shell
-#      DD_/DEVELOPER_DASHBOARD_ reads over lib, bin, share, script,
-#      app.psgi and the installers. Internal markers, test seams
+#      DD_/DEVELOPER_DASHBOARD_ reads over lib, all of bin,
+#      share/private-cli, script, app.psgi, Makefile.PL and the
+#      installers. Internal markers, test seams
 #      and CI variables are excluded by name with reasons, never
 #      silently.
 #
@@ -78,7 +79,9 @@ use warnings;
 # Denominators have floors, so an enumeration that quietly breaks
 # and finds nothing fails instead of passing empty.
 #
-#   7. Routes. Literal $path eq comparisons in Web::App, either
+#   7. Routes. Literal $path eq comparisons in Web::App and the
+#      literal DancerApp route table (get/post/any and friends),
+#      either
 #      quote style or side of eq, each named
 #      as a whole token in the documentation corpus (the coverage
 #      lists under docs/coverage are deliberately NOT corpus: a
@@ -89,7 +92,8 @@ use warnings;
 #      headers, status codes and the WebSocket subscription grammar
 #      are a named limit: their unit lists stand in the coverage
 #      record and no mechanical gate claims them.
-#   8. Underscore exported names. Underscore literals, single or
+#   8. Exported names. Export literals, public and underscore,
+#      single or
 #      double, in @EXPORT and @EXPORT_OK assignments, pushes and
 #      mixed lists in lib, each documented by name in
 #      that module's own POD, because 555 documented them
@@ -111,7 +115,10 @@ use warnings;
 # word (help and version are named, not enumerated); second-level
 # and positional CLI vocabularies and any new lib dispatcher file;
 # option names are a global set, not command plus option, and a new
-# manual parser outside the three named files escapes; configuration
+# manual parser outside the three named files escapes; dispatch
+# shapes in existing files beyond eq literals (hash-table and regex
+# dispatch, q() literals, grep over qw, other variable names,
+# option specs held in a variable or qw list, the <> handler); configuration
 # keys read through an unlisted variable or an unlisted literal
 # shape, hyphenated
 # or dotted, and a common-word key can pass on an unrelated corpus
@@ -353,11 +360,16 @@ for my $path (@modules) {
     $module_parts{$path} = { code => $code, pod => $pod };
 }
 my ( $bin_code, $bin_pod ) = _split_pod( _slurp( _path('bin/d2') ), 1 );
-my $help = _slurp( _path('lib/Developer/Dashboard/CLI/Help.pm') );
+# The Help catalogue with code comments removed (Nora attack): an
+# action named only in a code comment is not user text.
+my $help = do {
+    my ( $code, $pod ) = _split_pod( _slurp( _path('lib/Developer/Dashboard/CLI/Help.pm') ), 1 );
+    _code_without_comments($code) . "\n" . $pod;
+};
 my $core = _slurp( _path('share/private-cli/_dashboard-core') );
 
 my $corpus = join "\n",
-  ( map { _slurp($_) } _files_under( 'docs/wiki', qr/\.md\z/ ) ),
+  ( map { _slurp($_) } grep { !/INVENTORY\.md\z/ } _files_under( 'docs/wiki', qr/\.md\z/ ) ),
   ( map { _slurp($_) } _files_under( 'lib', qr/\.pod\z/ ) ),
   ( map { $module_parts{$_}{pod} } @modules ),
   $bin_pod, _slurp( _path('README.md') );
@@ -367,9 +379,16 @@ my $corpus = join "\n",
 # on an identifier in code that no user ever reads. Faces 2 and 3
 # still judge the catalogue itself, which is the user text there.
 
+# INVENTORY.md is the coverage record, not a wiki page, and an HTML
+# comment is text no user reads: neither discharges a unit.
+$corpus =~ s/<!--.*?-->//gs;
 my %corpus_words   = map { $_ => 1 } $corpus =~ /([A-Za-z_][A-Za-z0-9_]*)/g;
-my %corpus_options = map { $_ => 1 }
-  $corpus =~ /(?<![A-Za-z0-9_-])(--[a-z][a-z0-9-]*|-[A-Za-z])(?![A-Za-z0-9_-])/g;
+# Getopt::Long treats underscore and dash alike, and a long option
+# may be uppercase, so the corpus alphabet matches the spec one and
+# underscores normalise to dashes on both sides.
+sub _option_key { my ($o) = @_; $o =~ s/_/-/g; return $o }
+my %corpus_options = map { _option_key($_) => 1 }
+  $corpus =~ /(?<![A-Za-z0-9_-])(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z])(?![A-Za-z0-9_-])/g;
 
 sub _judge {
     my ( $face, $units, $missing, $floor ) = @_;
@@ -426,7 +445,7 @@ sub _public_subs {
     while (
         $code =~ /(?:\A|^|[;{}])\s*
                   (?:package\s+([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)
-                    |sub\s+([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*))/gxm
+                    |(?:our\s+|[A-Za-z_]\w*:\s*)?sub\s+([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*))/gxm
       )
     {
         if ( defined $1 ) { $package = $1; next }
@@ -488,6 +507,8 @@ sub _public_subs {
       '    sql',
       'my $mask = $value<<shift_probe;',
       'sub after_shift { return 1 }',
+      'our sub oursub_probe { return 1 }',
+      'LABEL596: sub labelled_probe { return 1 }',
       '';
     my ($code) = _split_pod( $fixture, 1 );
     is_deeply(
@@ -505,6 +526,8 @@ sub _public_subs {
             'Probe::Versioned::after_comment_name',
             'Probe::SplitPackage::split_package_sub',
             'Probe::SplitPackage::after_shift',
+            'Probe::SplitPackage::oursub_probe',
+            'Probe::SplitPackage::labelled_probe',
         ],
         'gate probe: indented, same-line and line-split declarations are '
           . 'caught, a quoted, regex or last-index hash hides none of them, '
@@ -560,10 +583,18 @@ sub _helper_names_in {
     my ($text) = @_;
     my ($body) = $text =~ /sub helper_names \{(.*?)\n\}/s;
     $body //= '';
-    return split ' ', $1 if $body =~ /return\s+qw[\(\{\[\<\/!|#](.*?)[\)\}\]\>\/!|#]/s;
     my @names;
-    push @names, $1 // $2 while $body =~ /'([\w-]+)'|"([\w-]+)"/g;
-    return @names;
+    my $rest = $body;
+    if ( $rest =~ s/\bqw[\(\{\[\<\/!|#](.*?)[\)\}\]\>\/!|#]//s ) {
+        push @names, split ' ', $1;
+    }
+    # A conditional platform command after the qw list is still a
+    # command; the comparison word itself is not.
+    $rest =~ s/\b(?:eq|ne)\s*(?:'[\w-]+'|"[\w-]+")//g;
+    $rest =~ s/(?:'[\w-]+'|"[\w-]+")\s*\b(?:eq|ne)\b//g;
+    push @names, $1 // $2 while $rest =~ /'([\w-]+)'|"([\w-]+)"/g;
+    my %seen;
+    return grep { !$seen{$_}++ } @names;
 }
 
 sub _helper_aliases_in {
@@ -605,6 +636,11 @@ sub _alias_documented {
         [ _helper_names_in("sub helper_names {\n return ( 'one', \"two\" );\n}\n") ],
         [qw(one two)],
         'gate probe: commands, a quoted helper list parses'
+    );
+    is_deeply(
+        [ _helper_names_in("sub helper_names {\n return qw(alpha), (\$^O eq 'linux' ? 'platcmd' : ());\n}\n") ],
+        [qw(alpha platcmd)],
+        'gate probe: commands, a conditional platform helper is enumerated'
     );
     ok( !_alias_documented( 'skill', 'a skill and some logs in prose' )
           && _alias_documented( 'skill', 'C<skill> remains an alias' )
@@ -762,7 +798,7 @@ sub _option_names_in {
     my ($source) = @_;
     my %options;
     for my $block ( _getopt_blocks($source) ) {
-        while ( $block =~ /(?:'([A-Za-z][A-Za-z0-9_-]*(?:\|[A-Za-z][A-Za-z0-9_-]*)*)(!|\+|=[sif][\@\%]?|:[sif][\@\%]?)?'|"([A-Za-z][A-Za-z0-9_-]*(?:\|[A-Za-z][A-Za-z0-9_-]*)*)(!|\+|=[sif][\@\%]?|:[sif][\@\%]?)?")\s*=>/g ) {
+        while ( $block =~ /(?:'([A-Za-z][A-Za-z0-9_-]*(?:\|[A-Za-z][A-Za-z0-9_-]*)*)(!|\+|=[sif][\@\%]?(?:\{\d*,?\d*\})?|:(?:[sif][\@\%]?|-?\d+))?'|"([A-Za-z][A-Za-z0-9_-]*(?:\|[A-Za-z][A-Za-z0-9_-]*)*)(!|\+|=[sif][\@\%]?(?:\{\d*,?\d*\})?|:(?:[sif][\@\%]?|-?\d+))?")(?=\s*(?:=>|,|\)))/g ) {
             my ( $names, $kind ) = ( $1 // $3, $2 // $4 // '' );
             for my $name ( split /\|/, $names ) {
                 $options{ length($name) == 1 ? "-$name" : "--$name" } = 1;
@@ -800,11 +836,13 @@ is_deeply(
                 q{GetOptionsFromArray( \@argv, 'first=s' => '\\\\', 'after-backslash=s' => \$after, 'dry-run!' => \$dry );},
                 q{GetOptionsFromArray( \@argv, 'quoted=s' => "\\\\", 'after-double=s' => \$double );},
                 q{GetOptionsFromArray( \@argv, "double-spec=s" => \$ds, "loud!" => \$loud );},
+                q{GetOptionsFromArray( \@argv, \%o, 'hash-form=s', 'repeat-form=s{1,3}', 'defaulted:5', 'under_score=s' );},
             )
         }
     ],
-    [   qw(--after-backslash --after-double --create --double-spec --dry-run
-          --first --loud --no-dry-run --no-loud --paths-only --quoted -c)
+    [   qw(--after-backslash --after-double --create --defaulted --double-spec --dry-run
+          --first --hash-form --loud --no-dry-run --no-loud --paths-only --quoted
+          --repeat-form --under_score -c)
     ],
     'gate probe: wrapper, direct and double-quoted specifications are enumerated, a '
       . 'literal backslash string hides none of them, and a comment '
@@ -846,7 +884,7 @@ is_deeply(
     $options{'--no-no-indicators'} = 1;
 
     my @units   = sort keys %options;
-    my @missing = grep { !$corpus_options{$_} } @units;
+    my @missing = grep { !$corpus_options{ _option_key($_) } } @units;
     _judge( 'CLI options', scalar @units, \@missing, 71 );
 }
 
@@ -887,6 +925,22 @@ sub _configuration_keys_in {
         while ( $chain =~ /\{([^{}]*)\}/g ) {
             $keys{ $1 // $2 // $3 } = 1
               if $1 =~ /\A\s*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|([A-Za-z_]\w*))\s*\z/;
+        }
+    }
+    while ( $text =~ /\$args\{(?:config|cfg)\}\s*(?:->\s*)?($segment(?:\s*(?:->\s*)?$segment)*)/g ) {
+        my $chain = $1;
+        while ( $chain =~ /\{([^{}]*)\}/g ) {
+            my $in = $1;
+            $keys{ $1 // $2 // $3 } = 1
+              if $in =~ /\A\s*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|([A-Za-z_]\w*))\s*\z/;
+        }
+    }
+    while ( $text =~ /\$(?:self|args)\s*->\s*\{(?:config|cfg)\}\s*->\s*[A-Za-z_]\w*\s*(?:\([^()]*\))?\s*->\s*($segment(?:\s*(?:->\s*)?$segment)*)/g ) {
+        my $chain = $1;
+        while ( $chain =~ /\{([^{}]*)\}/g ) {
+            my $in = $1;
+            $keys{ $1 // $2 // $3 } = 1
+              if $in =~ /\A\s*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|([A-Za-z_]\w*))\s*\z/;
         }
     }
     $keys{$1} = 1 while $text =~ /\$(?:$variable)\{\s*['"]?([A-Za-z_]\w*)['"]?\s*\}/g;
@@ -934,11 +988,13 @@ is_deeply(
             q{$self->save_global_defaults( { seeded_key => 1 } );},
             q{my %settings = ( hash_table_key => 1 );},
             q{my $entry = { not_a_setting => 1 };},
+            q{my $j = $args{config}{args_held_key};},
+            q{my $k = $self->{config}->docker_config->{method_key};},
         )
     ],
-    [   qw(after_array_step after_computed bare_parent deeper_still
+    [   qw(after_array_step after_computed args_held_key bare_parent deeper_still
           default_port direct_hash double_default hash_table_key held_on_self
-          longer_variable_name quoted_default quoted_parent section seeded_key
+          longer_variable_name method_key quoted_default quoted_parent section seeded_key
           servers spaced web whole_section_key)
     ],
     'gate probe: quoted, bare, spaced, deep, held, direct and hash literal '
@@ -1072,7 +1128,8 @@ is_deeply(
     for my $path (
         _files_under( 'share/private-cli', qr/./ ),
         _files_under( 'script',            qr/./ ),
-        map { _path($_) } qw(app.psgi install.sh install.ps1),
+        _files_under( 'bin', qr/./ ),
+        map { _path($_) } qw(app.psgi install.sh install.ps1 Makefile.PL),
       )
     {
         push @sources, [ _relative($path), _slurp($path) ] if -f $path;
@@ -1121,7 +1178,7 @@ is_deeply(
     my @units = grep { !$excluded{$_} } sort keys %variables;
     my @missing = map { "$_ (read in " . join( ', ', sort keys %{ $variables{$_} } ) . ')' }
       grep { !$corpus_words{$_} } @units;
-    _judge( 'environment variables', scalar @units, \@missing, 82 );
+    _judge( 'environment variables', scalar @units, \@missing, 84 );
 }
 
 # ---- 7. Routes -------------------------------------------------------
@@ -1133,7 +1190,15 @@ is_deeply(
 sub _routes_in {
     my ($text) = @_;
     $text = _code_without_comments($text);
-    return _eq_literals( $text, ['path'], qr/\/[\w\/.-]*/ );
+    my %routes = map { $_ => 1 } _eq_literals( $text, ['path'], qr/\/[\w\/.~-]*/ );
+    # The DancerApp literal table: a route verb at statement start,
+    # its quoted slash literal, regex routes staying the named limit.
+    for my $line ( split /\n/, $text ) {
+        next if $line !~ /\A\s*(?:get|post|put|patch|del|any)\b/;
+        $routes{ $1 // $2 } = 1
+          if $line =~ /(?:'(\/[\w\/.~-]*)'|"(\/[\w\/.~-]*)")/;
+    }
+    return sort keys %routes;
 }
 
 # A route is documented as a whole token: /ajax inside /ajax/<tail>
@@ -1154,10 +1219,14 @@ is_deeply(
             q{if ( "/reversed-double" eq $path ) { }},
             q{if ( $path eq '' ) { }},
             q{# if ( $path eq '/phantom' ) { }},
+            q{get '/dancer-probe' => sub { };},
+            q{any [qw(get post)] => "/dancer-any" => sub { };},
+            q{get qr{^/regex-dancer/(.+)$} => sub { };},
+            q{if ( $path eq '/tilde~route' ) { }},
             q{if ( $path =~ m{^/regex/(.+)$} ) { }},
         )
     ],
-    [qw(/double /probe /reversed /reversed-double)],
+    [qw(/dancer-any /dancer-probe /double /probe /reversed /reversed-double /tilde~route)],
     'gate probe: literal routes in either quote style or side of eq, '
       . 'and a guard, a comment and a regex route are not units'
 );
@@ -1168,8 +1237,11 @@ ok( !_route_documented( '/ajax', 'see `/ajax/<tail>` only' )
     'gate probe: a route needs its whole token, and the root its ticks' );
 
 {
-    my @routes = _routes_in(
-        $module_parts{ _path('lib/Developer/Dashboard/Web/App.pm') }{code} );
+    my %seen;
+    my @routes = grep { !$seen{$_}++ } (
+        _routes_in( $module_parts{ _path('lib/Developer/Dashboard/Web/App.pm') }{code} ),
+        _routes_in( $module_parts{ _path('lib/Developer/Dashboard/Web/DancerApp.pm') }{code} ),
+    );
     my @missing = grep { !_route_documented( $_, $corpus ) } @routes;
     _judge( 'routes', scalar @routes, \@missing, 14 );
 }
@@ -1186,7 +1258,7 @@ sub _underscore_exports_in {
     my %names;
     my $take = sub {
         my ($name) = @_;
-        $names{$name} = 1 if $name =~ /\A_+\w*\z/ && $name =~ /[A-Za-z]/;
+        $names{$name} = 1 if $name =~ /\A[A-Za-z_]\w*\z/;
     };
     # One export statement at a time: an assignment or a push or
     # unshift, up to its semicolon, so a mixed list (quoted names,
@@ -1201,7 +1273,7 @@ sub _underscore_exports_in {
             $take->($_) for split ' ', $1;
         }
         $statement =~ s/\bqw\s*[\(\{\[\<\/!|#].*?[\)\}\]\>\/!|#]//gs;
-        $take->( $1 // $2 ) while $statement =~ /'(_+\w*)'|"(_+\w*)"/g;
+        $take->( $1 // $2 ) while $statement =~ /'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"/g;
     }
     return sort keys %names;
 }
@@ -1219,7 +1291,7 @@ is_deeply(
             q{our @EXPORT_OK = ( qw(_mixed_qw), "_mixed_double", @Other::EXPORT );},
         )
     ],
-    [qw(__double_underscore _mixed_double _mixed_qw _probe_one _probe_two _pushed _pushed_quoted _quoted)],
+    [qw(__double_underscore _mixed_double _mixed_qw _probe_one _probe_two _pushed _pushed_quoted _quoted d2 run zip)],
     'gate probe: underscore qw and quoted export literals are '
       . 'enumerated, and a re-export, a comment and an import are not'
 );
@@ -1235,7 +1307,7 @@ is_deeply(
               if !_sub_documented( $name, $pod );
         }
     }
-    _judge( 'underscore exported names', $units, [ sort @missing ], 53 );
+    _judge( 'exported names', $units, [ sort @missing ], 133 );
 }
 
 done_testing();
