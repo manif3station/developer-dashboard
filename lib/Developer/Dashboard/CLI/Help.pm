@@ -284,6 +284,7 @@ my %OPTIONS = (
     stop                      => [qw(--output -o --host --port --workers --ssl --no-ssl)],
     'log web'                 => [qw(-t -f -n --tail)],
     log                       => [qw(-t -f -n --tail)],
+    'collector list'          => [qw(--output -o)],
     'collector log'           => [qw(-t -f -n --tail)],
     'collector stop'          => [qw(--output -o --host --port --workers --ssl --no-ssl)],
     'collector restart'       => [qw(--output -o --host --port --workers --ssl --no-ssl)],
@@ -304,7 +305,6 @@ my %OPTIONS = (
     'open-file'               => [qw(--print --no-print --line --editor --online --no-online)],
     cpan                      => [],
     'docker development'      => [],
-    'serve workers'           => [qw(--host --port)],
 );
 
 # command_names()
