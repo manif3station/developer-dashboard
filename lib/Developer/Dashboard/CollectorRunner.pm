@@ -868,7 +868,10 @@ sub _run_loop_child {
             # Arithmetic, never iterating (issue 584): a long
             # stall costs one division, and the advance cannot
             # spin whatever it is handed.
-            my $beats = int( ( $cycle_now - $next_due ) / $interval + 0.000000001 ) + 1;
+            # The epsilon covers float representation only
+            # (about 1e-12 on the ratio), never a beat still
+            # microseconds from its deadline.
+            my $beats = int( ( $cycle_now - $next_due ) / $interval + 0.0000000001 ) + 1;
             $ticks_due += $beats;
             $next_due  += $beats * $interval;
         }
