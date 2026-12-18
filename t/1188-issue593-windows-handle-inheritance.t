@@ -105,11 +105,12 @@ READER
     }
 }
 
-# Arms (e)(f): each Perl streaming twin by its own cell, and
-# (g) handle census. Windows only - the twins are Windows code
-# and handle values are Win32; POSIX skips named, never passes.
+# Arms (e)(f): each Perl streaming twin by its own cell,
+# (g) handle census, and the unredirected spawn. Windows only -
+# the twins are Windows code and handle values are Win32; POSIX
+# skips named, never passes.
 SKIP: {
-    skip 'streaming twins and census are Windows-only, NOT judged here', 9
+    skip 'streaming twins, census and unredirected spawn are Windows-only, NOT judged here', 11
       if $^O ne 'MSWin32';
 
     my $run_parent = sub {
@@ -275,6 +276,89 @@ CHILD
             'census: neither inheritable file nor pipe is in the child, by identity' )
           or diag $got;
         close $cfh;
+    }
+
+    # Unredirected spawn: no stdin, stdout or stderr option, so
+    # the engine takes all three ends from GetStdHandle, makes
+    # each fit for the list (as it stands, an inheritable copy,
+    # or NUL when the end is missing or will not describe
+    # itself) and names them in PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+    # under CREATE_NO_WINDOW. Every other arm redirects at least
+    # the output ends to files or pipes this spawn opened, so
+    # none of them judges a parent standard handle in the list.
+    # The risk named for this cell is a console-attached parent:
+    # console handles are not ordinary file or pipe handles, and
+    # other implementations keep them out of handle lists because
+    # CreateProcess can refuse one. STAGING LIMIT, plainly: the
+    # Jenkins Windows leg may have no console at all - its ends
+    # are likelier a TAP pipe and NUL, and NUL is FILE_TYPE_CHAR
+    # just as a console is - so a green here judges the
+    # unredirected path with whatever ends this process truly
+    # has, and clears the console case only if the note below
+    # shows console=1 on an end. GetConsoleMode, not the file
+    # type, is what tells a console from NUL. The child prints
+    # nothing to any standard stream, because its stdout is this
+    # test's own TAP pipe when there is one; it proves it ran by
+    # a marker file alone, and never reads its stdin.
+    {
+        require Win32::API;
+        my $std = Win32::API->new( 'kernel32', 'GetStdHandle', 'I', 'N' );
+        my $type = Win32::API->new( 'kernel32', 'GetFileType', 'N', 'I' );
+        my $mode = Win32::API->new( 'kernel32', 'GetConsoleMode', 'NP', 'I' );
+        my $info = Win32::API->new( 'kernel32', 'GetHandleInformation', 'NP', 'I' );
+        my @ends;
+        for my $end ( [ stdin => -10 ], [ stdout => -11 ], [ stderr => -12 ] ) {
+            my $h = $std->Call( $end->[1] );
+            my $flags_buf = pack( 'L', 0 );
+            my $described = ( $h && $info->Call( $h, $flags_buf ) ) ? 1 : 0;
+            my $mode_buf = pack( 'L', 0 );
+            push @ends,
+                $end->[0]
+              . ' handle=' . ( $h // 'undef' )
+              . ' type=' . ( $h ? $type->Call($h) : 'none' )
+              . ' console=' . ( $h && $mode->Call( $h, $mode_buf ) ? 1 : 0 )
+              . ' described=' . $described
+              . ' inherit='
+              . ( $described && ( unpack( 'L', $flags_buf ) & 1 ) ? 1 : 0 );
+        }
+        note 'unredirected ends judged here (type 1 disk, 2 char'
+          . ' including NUL and console, 3 pipe): ' . join( '; ', @ends );
+
+        my $marker = File::Spec->catfile( $dir, 'unredirected.marker' );
+        my $child  = write_script( 'unredirected-child.pl',
+            "open my \$fh, '>', \$ARGV[0] or die \$!;\n"
+              . "print \$fh qq(unredirected child ran\\n);\n"
+              . "close \$fh;\n" );
+        my $pid = eval {
+            Developer::Dashboard::GoRoutine::spawn( [ $^X, $child, $marker ], {} );
+        };
+        my $spawn_error = $@ // '';
+        ok( $pid && !$spawn_error,
+            'unredirected: spawn with no stdio options succeeds, parent ends in the handle list' )
+          or diag "spawn error: $spawn_error; ends: " . join( '; ', @ends );
+        my $ran = '';
+        my $deadline = Time::HiRes::time() + 15;
+        while ( $pid && Time::HiRes::time() < $deadline ) {
+            if ( open my $fh, '<', $marker ) {
+                local $/; $ran = <$fh> // ''; close $fh;
+                last if $ran =~ /unredirected child ran/;
+            }
+            if ( Developer::Dashboard::GoRoutine::process_exited($pid) ) {
+                if ( open my $fh, '<', $marker ) {
+                    local $/; $ran = <$fh> // ''; close $fh;
+                }
+                last;
+            }
+            Time::HiRes::sleep(0.1);
+        }
+        if ($pid) {
+            kill 'KILL', $pid
+              if !Developer::Dashboard::GoRoutine::process_exited($pid);
+            eval { Developer::Dashboard::GoRoutine::wait_process($pid) };
+        }
+        like( $ran, qr/unredirected child ran/,
+            'unredirected: child actually ran and wrote its marker' )
+          or diag "marker: $ran spawn error: $spawn_error";
     }
 }
 
