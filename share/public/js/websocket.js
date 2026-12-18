@@ -510,7 +510,24 @@
       // field. Output is delivered untouched, whatever its text.
       if (env.kind === 'refusal') {
         if (env.refusal_kind === 'send') deliver(identity, { raw: payload, json: env, kind: env.kind });
-        else deliverRefusal(identity, { raw: payload, json: env, kind: env.kind });
+        else {
+          deliverRefusal(identity, { raw: payload, json: env, kind: env.kind });
+          if (env.session_ended) {
+            // Issue 545: a session ending retires the whole
+            // group, not only the identity the server named.
+            // A superseded sibling left live would replay an
+            // attach on reconnect and rejoin a detached run
+            // under whatever session then stood.
+            var gbare = bareForm(identity);
+            Object.keys(subscriptions).forEach(function (key) {
+              if (bareForm(key) === gbare) {
+                subscriptions[key].live = false;
+                subscriptions[key].serverEnded = false;
+                subscriptions[key].stoodAtClose = false;
+              }
+            });
+          }
+        }
         return;
       }
       if (env.kind === 'closing') {
