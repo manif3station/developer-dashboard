@@ -5,13 +5,30 @@ use warnings;
 
 our $VERSION = '6.59';
 
+use Encode ();
+
+# One flag-aware shape for text versus bytes, because no single
+# text handle and no single byte handle answers both: flagged
+# characters leave as UTF-8 bytes exactly once, an unflagged
+# string is bytes its caller already holds - j() JSON, raw
+# UTF-8, a binary spelling - and stands untouched. A text
+# handle double-encoded the bytes and killed syswrite outright;
+# a byte handle warned Wide character and spelled cafe a lone
+# Latin-1 byte. Each printed part is judged alone, or joining
+# first would upgrade the bytes beside the text.
+sub _bytes {
+    my ($value) = @_;
+    return '' if !defined $value;
+    return utf8::is_utf8($value) ? Encode::encode( 'UTF-8', $value ) : $value;
+}
+
 # TIEHANDLE(%args)
 # Creates a tied handle that forwards printed chunks to a callback.
 # Input: writer code reference.
 # Output: tied handle object hash reference.
 sub TIEHANDLE {
     my ( $class, %args ) = @_;
-    return bless { writer => $args{writer} ? $args{writer} : sub { } }, $class;
+    return bless { writer => $args{writer} ? $args{writer} : sub { }, fileno => $args{fileno} }, $class;
 }
 
 # PRINT(@parts)
@@ -20,7 +37,7 @@ sub TIEHANDLE {
 # Output: true value.
 sub PRINT {
     my ( $self, @parts ) = @_;
-    $self->{writer}->( join '', map { defined $_ ? $_ : '' } @parts );
+    $self->{writer}->( join '', map { _bytes($_) } @parts );
     return 1;
 }
 
@@ -30,9 +47,31 @@ sub PRINT {
 # Output: true value.
 sub PRINTF {
     my ( $self, $format, @parts ) = @_;
-    $self->{writer}->( sprintf( defined $format ? $format : '', @parts ) );
+    $self->{writer}->( _bytes( sprintf( defined $format ? $format : '', @parts ) ) );
     return 1;
 }
+
+# WRITE($buffer, $length, $offset)
+# A plain syswrite caller, whole: the bytes asked for, flagged
+# text encoded exactly once, never a fatal handle death taking
+# every later block with it.
+# Input: buffer, length, offset. Output: length written.
+sub WRITE {
+    my ( $self, $buffer, $length, $offset ) = @_;
+    my $chunk = substr( defined $buffer ? $buffer : '', $offset || 0,
+        defined $length ? $length : length( defined $buffer ? $buffer : '' ) );
+    $chunk = '' if !defined $chunk;
+    $self->{writer}->( _bytes($chunk) ) if $chunk ne '';
+    return length $chunk;
+}
+
+# BINMODE(), FILENO(), TELL()
+# The handle is bytes at its far side already, so binmode decides
+# nothing; the real descriptor stands where one was duped, so a
+# subprocess or a fileno caller sees the stream it always saw.
+sub BINMODE { return 1 }
+sub FILENO  { return $_[0]->{fileno} }
+sub TELL    { return -1 }
 
 # CLOSE()
 # Accepts close calls on the tied stream handle.
@@ -61,7 +100,7 @@ browser incrementally.
 
 =head1 METHODS
 
-=head2 TIEHANDLE, PRINT, PRINTF, CLOSE
+=head2 TIEHANDLE, PRINT, PRINTF, WRITE, BINMODE, FILENO, TELL, CLOSE
 
 Implement the tied-handle contract used by streamed bookmark Ajax execution.
 

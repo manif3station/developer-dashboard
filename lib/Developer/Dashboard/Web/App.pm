@@ -3026,6 +3026,7 @@ let ddLoadedInstruction = null;
 let ddClosingCarrier = false;
 let ddClosingInstruction = null;
 let ddAutosaveSeq = 0;
+let ddPendingRender = null;
 function ddExpectedBookmark(instruction) {
   // The page this instruction asks to save, last BOOKMARK
   // winning as the server parses it, or null where it names
@@ -3059,6 +3060,12 @@ function ddForgetServerState() {
   ddSavedInstruction = null;
   ddLoadedInstruction = null;
   ddAutosavePlayUrl = null;
+  // The submitted text goes too: a flight stored whole and
+  // answered 500 over a landed submit is a carrier nobody
+  // answered, so the submit alone no longer names the disk -
+  // standing, it judged a revert to itself unsaved nowhere and
+  // the disk stood at the lost text for good.
+  ddSubmittedInstruction = null;
 }
 function ddCancelAutosaveTimer() {
   if (ddAutosaveTimer !== null) {
@@ -3101,7 +3108,7 @@ function ddUnsavedInstruction() {
       || (ddSavedInstruction === null && instruction === ddLoadedInstruction)
     ? null : instruction;
 }
-function ddFetchAutosave() {
+function ddFetchAutosave(force) {
   if (ddAutosavePromise) {
     // Asked for during a flight: remembered, never discarded.
     // When the answer lands the current instruction is judged
@@ -3118,7 +3125,8 @@ function ddFetchAutosave() {
   // saves here while the page stands, because no closing carrier
   // can take a large one at all. The submitted text itself is
   // never posted again.
-  const instruction = ddUnsavedInstruction();
+  const instruction = ddUnsavedInstruction()
+    || (force ? ddComposeInstruction() : null);
   if (instruction === null) return null;
   ddAutosaveDeferred = false;
   ddPostedInstruction = instruction;
@@ -3219,7 +3227,26 @@ function ddFetchAutosave() {
     // A queued edit was never the one that failed: if what
     // stands differs from the flight, it saves now either way.
     if (queued && ddUnsavedInstruction() !== null
-        && (saved || ddComposeInstruction() !== instruction)) ddFetchAutosave();
+        && (saved || ddComposeInstruction() !== instruction)) { ddFetchAutosave(); return saved; }
+    if (ddPendingRender !== null) {
+      const action = ddPendingRender;
+      // Play is a press, not a blur: text acked over a standing
+      // navigation opens the render, and a newer edit standing
+      // at the ack saves first with the intent kept. A failure
+      // renders nothing and strands no intent.
+      if (!saved) ddPendingRender = null;
+      else if (ddUnsavedInstruction() !== null) ddFetchAutosave();
+      else {
+        ddPendingRender = null;
+        let destination = ddAutosavePlayUrl
+          || (action ? action.replace(/([?&])dd_play=1&?/, '$1').replace(/[?&]$/, '') : null)
+          || (ddPlayButton && ddPlayButton.getAttribute('data-play-url'))
+          || ddEditorFormAction;
+        ddNavigating = true;
+        window.location.href = destination
+          + (destination.indexOf('?') >= 0 ? '&' : '?') + 'dd_render=1';
+      }
+    }
     return saved;
   });
   return ddAutosavePromise;
@@ -3250,20 +3277,39 @@ function ddSubmitEditor(mode, action, explicit) {
     // press must not consume the edit for nothing: a newer edit
     // stands deferred, so blurring away from Play itself saves
     // it whole while the page stands, a large one included.
+    if (mode !== 'render') ddPendingRender = null;
     if (ddSubmittedInstruction !== null && mode === 'render') {
       if (ddUnsavedInstruction() !== null) {
-        // A small edit still has its closing carrier, so the
-        // double-submit guard keeps it deferred. A large one
-        // has none, and no blur may ever come - no focus on the
-        // button, or a flight held in front of it - so it saves
-        // while the page stands, queued behind that flight and
-        // drained by its ack where one stands.
+        // A small edit with no flight in front of it still has
+        // its closing carrier, so the double-submit guard keeps
+        // it deferred. A flight standing is the moment a drain
+        // can be owed, small or large: queued behind it, its ack
+        // saves the deferred text with no blur and no new input.
+        // A large one has no closing carrier and no blur may ever
+        // come, so it saves while the page stands either way.
+        // The press was Play, so the ack opens the render too.
         ddMode.value = 'edit';
-        if (ddKeepaliveHeldBytes
-            + ddEncodedForm().toString().length > 65536) ddFetchAutosave();
-        else ddAutosaveDeferred = true;
+        if (ddAutosavePromise || ddKeepaliveHeldBytes
+            + ddEncodedForm().toString().length > 65536) {
+          ddPendingRender = action || '';
+          ddFetchAutosave();
+        } else ddAutosaveDeferred = true;
       }
-    } else if (ddUnsavedInstruction() !== null) ddFetchAutosave();
+    } else if (ddUnsavedInstruction() !== null) {
+      if (mode === 'render') ddPendingRender = action || '';
+      ddFetchAutosave();
+    } else if (mode === 'render' && ddDoubtedInstruction !== null
+        && ddDoubtedInstruction !== ddComposeInstruction()) {
+      // The doubt outside the cache: an ack outranked a submit
+      // nobody answered, and that submit may have landed after
+      // it with the page still standing. A passive blur or close
+      // believes the ack, but Play asks for the render of this
+      // text, so it re-carries the text whole and renders over
+      // its fresh ack, never a bare navigation over the late
+      // submit or silence under an ack the disk may not honour.
+      ddPendingRender = action || '';
+      ddFetchAutosave(true);
+    }
     return;
   }
   // Save over a page nobody touched posts nothing: a canonical
@@ -3388,7 +3434,9 @@ window.addEventListener('beforeunload', function(event) {
     event.returnValue = 'A large edit is still saving.';
     return;
   }
-  if (ddNavigating && ddComposeInstruction() === ddSubmittedInstruction) return;
+  // No submitted-text early return: unsaved judges a held
+  // flight beside a revert to the submitted text exact, where
+  // the flight may land last and resurrect its text.
   if (ddUnsavedInstruction() === null) return;
   ddMode.value = 'edit';
   // The quota is cumulative: a keepalive autosave still in
@@ -3416,7 +3464,6 @@ window.addEventListener('pagehide', function() {
   // sends nothing. The beacon is urlencoded, the one spelling
   // the server parses; the closing carrier stands recorded, so
   // a back-forward restore knows it was never confirmed.
-  if (ddNavigating && ddComposeInstruction() === ddSubmittedInstruction) return;
   ddCancelAutosaveTimer();
   ddCancelReleaseTimer();
   ddMode.value = 'edit';
@@ -3485,6 +3532,7 @@ window.addEventListener('pageshow', function(event) {
   ddAutosavePromise = null;
   ddPostedInstruction = null;
   ddAutosaveQueued = false;
+  ddPendingRender = null;
   ddCancelReleaseTimer();
   ddCancelAutosaveTimer();
 });
@@ -5302,7 +5350,7 @@ sub _legacy_ajax_response {
                     stderr_writer   => $writer,
                     return_writer   => $writer,
                 );
-                $writer->( $result->{error} ) if $result->{error} ne '';
+                $writer->( _utf8_bytes( $result->{error} ) ) if $result->{error} ne '';
             },
         },
     ];

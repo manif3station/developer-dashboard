@@ -33,14 +33,49 @@ use Developer::Dashboard::Zipper qw(Ajax acmdx zip unzip);
 # CODE source arrives as characters, so its handles below are
 # UTF-8 text handles and the capture is UTF-8 bytes; joined to a
 # character page undecoded it stood mojibake. Bytes that are no
-# UTF-8 at all - a subprocess printing its own spelling - stand
-# exactly as captured, never replaced or dropped.
-# Input: captured byte string. Output: text, or the bytes whole.
+# UTF-8 beside valid text - a subprocess printing Chinese and
+# one invalid byte - cost the valid half its spelling when the
+# whole capture stood undecoded: mojibake on the join to a
+# character page. Valid sequences decode exact and an invalid
+# byte stands as the replacement character a UTF-8 page can
+# honestly show, never the valid text dropped with it.
+# Input: captured byte string. Output: text.
 sub _captured_text {
     my ($bytes) = @_;
     return $bytes if !defined $bytes || utf8::is_utf8($bytes);
-    my $text = eval { decode( 'UTF-8', $bytes, FB_CROAK | LEAVE_SRC ) };
-    return defined $text ? $text : $bytes;
+    return decode( 'UTF-8', $bytes, LEAVE_SRC );
+}
+
+# _with_flag_aware_handles($code)
+# Runs $code with STDOUT and STDERR tied flag-aware over dups of
+# the real descriptors (StreamHandle): characters leave UTF-8
+# exactly once, bytes a caller already holds stand untouched,
+# syswrite works, and a subprocess inherits the real descriptor
+# and bypasses the tie whole, its own bytes captured as written.
+# Input: code reference. Output: its return, errors re-raised.
+sub _with_flag_aware_handles {
+    my ($code) = @_;
+    open my $real_out, '>&', \*STDOUT or return $code->();
+    open my $real_err, '>&', \*STDERR or return $code->();
+    binmode $real_out, ':raw';
+    binmode $real_err, ':raw';
+    my $writer = sub {
+        my ($fh) = @_;
+        return sub { syswrite( $fh, $_[0] ) if defined $_[0] && length $_[0]; return 1 };
+    };
+    tie *STDOUT, 'Developer::Dashboard::PageRuntime::StreamHandle',
+      writer => $writer->($real_out), fileno => fileno($real_out);
+    tie *STDERR, 'Developer::Dashboard::PageRuntime::StreamHandle',
+      writer => $writer->($real_err), fileno => fileno($real_err);
+    my @result;
+    my $ok = eval { @result = $code->(); 1 };
+    my $error = $@;
+    untie *STDOUT;
+    untie *STDERR;
+    close $real_out;
+    close $real_err;
+    die $error if !$ok;
+    return @result;
 }
 
 my $SANDPIT_SEQ = 0;
@@ -605,16 +640,10 @@ sub _run_single_block {
         source       => $args{source} || '',
     };
     my ( $stdout, $stderr, $exit_code ) = capture {
-        # The code is text, so its handles are text handles:
-        # printing Chinese or cafe to a byte handle warned Wide
-        # character into the page as a runtime error and spelled
-        # cafe a lone Latin-1 byte beside UTF-8 Chinese. Capture
-        # restores the caller's own handles after.
-        binmode STDOUT, ':encoding(UTF-8)';
-        binmode STDERR, ':encoding(UTF-8)';
         local %ENV = ( %ENV, %{$skill_env} );
         local @INC = ( $self->_code_inc_roots( $args{page} ), @INC );
-        @returns = $package->__run_code($wrapped_code);
+        _with_flag_aware_handles(
+            sub { @returns = $package->__run_code($wrapped_code) } );
         return $?;
     };
     my @errors = $package->__errors();
@@ -692,7 +721,9 @@ sub stream_code_block {
     if ( ref( $args{return_writer} ) eq 'CODE' ) {
         for my $value (@returns) {
             next if ref($value) ne 'HASH' && ref($value) ne 'ARRAY';
-            $args{return_writer}->( $self->_runtime_value_text($value) );
+            my $text = $self->_runtime_value_text($value);
+            $args{return_writer}->(
+                utf8::is_utf8($text) ? Encode::encode( 'UTF-8', $text ) : $text );
         }
     }
 
@@ -1689,6 +1720,7 @@ use warnings;
 use Developer::Dashboard::DataHelper qw(j je);
 use Developer::Dashboard::JSON qw(json_decode);
 use Developer::Dashboard::Zipper qw(Ajax acmdx zip unzip);
+use Developer::Dashboard::PageRuntime ();
 my $old_stdout = select STDOUT;
 $| = 1;
 select STDERR;
@@ -1760,8 +1792,13 @@ open my $fh, '<', $file or die "Unable to read $file: $!";
 local $/;
 my $code = <$fh>;
 close $fh;
-eval "{ $code }";
-die $@ if $@;
+# Parameters arrive decoded and the file itself is bytes, so the
+# handles are flag-aware over the real pipes, exactly as CODE:
+# Chinese and cafe parameters leave UTF-8 once with no Wide
+# character warning in the body, raw bytes and syswrite whole,
+# a subprocess inheriting the pipe itself.
+Developer::Dashboard::PageRuntime::_with_flag_aware_handles(
+    sub { eval "{ $code }"; die $@ if $@ } );
 PERL
 }
 
