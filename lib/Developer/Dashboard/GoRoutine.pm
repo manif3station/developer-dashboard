@@ -2590,7 +2590,11 @@ descriptor; on Windows an IO trigger is for sockets. With C<repeat>
 set to a true value the trigger stays registered after it fires, so
 the routine repeats; without it the trigger fires once.
 
-C<pid> fires when the named process exits.
+C<pid> fires when the named process exits. While a pid trigger
+stands, the event wait runs in 25ms slices and resamples the pids
+after each, so an exit is seen within 50ms however far away the
+next timer or caller bound stands, and a handled signal never
+extends the wait.
 
 Triggers can be combined in one options hash: the callback runs when
 any of them fires. With no trigger at all, the callback runs at once,
