@@ -3032,6 +3032,54 @@ SKIP: {
     chdir $home or die "chdir $home: $!";
 }
 
+# Q fresh at 15efaa04. (1) Empty token: _note_pid writes a bare
+# pid when the token read fails and _noted_pid trusts it with no
+# identity, so a recycled pid takes TERM then KILL. On a token
+# platform an empty token must name nobody. (2) UTF-8 fixup on
+# non-UTF-8 bytes eats kept bytes. (3) Verdict read after unlink
+# is dead code only: items close by note and items_file, pinned
+# above. (4) Literal newline is the same string, cosmetic.
+# (5) Spawn failure rmdir stands, cell above green. False.
+{
+    my $capped = Developer::Dashboard::SystemMenu::_cap_payload( "\xE9\xA9" x 1000, 500 );
+    is( length $capped, 500,
+        'non-UTF-8 cap: kept bytes are never eaten by UTF-8 fixup' );
+    like( $capped, qr/elided: 2000 bytes/, 'non-UTF-8 cap: marker true' );
+}
+SKIP: {
+    skip 'watcher cells need POSIX', 3 if $^O eq 'MSWin32';
+    my $dir = tempdir( CLEANUP => 1 ); my $tmp = tempdir( CLEANUP => 1 );
+    local $ENV{TMPDIR} = $tmp;
+    my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+    local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+    my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+    my ( $watcher, $staged );
+    my %pre = map { $_->{pid} => 1 } grep { $_->{ppid} == $$ }
+      @{ Developer::Dashboard::GoRoutine::process_table()->{rows} || [] };
+    my $result = eval { _runner($command)->run_with( sub {
+        _wait_entries( $entries, 1, 20 );
+        ($watcher) = _entry_parents($entries);
+        my ($monitor) = map { $_->{pid} }
+          grep { $_->{ppid} == $$ && $_->{pid} != $watcher && !$pre{ $_->{pid} } }
+          @{ Developer::Dashboard::GoRoutine::process_table()->{rows} || [] };
+        kill 'KILL', $monitor if $monitor;
+        my $dead = $monitor && _gone_inside( 10, $monitor );
+        kill 'STOP', $watcher if $watcher && $watcher != $$;
+        my $note = _watch_file( $tmp, 'watcher' );
+        if ( $watcher && $note && open my $fh, '>', $note ) {
+            print {$fh} "$watcher \n"; close $fh; $staged = $dead ? 1 : 0;
+        }
+        return 'served';
+    } ) };
+    ok( $staged, 'empty token premise: watcher noted bare, monitor dead' );
+    ok( $watcher && Developer::Dashboard::GoRoutine::process_running($watcher)
+          && ( ( eval { Developer::Dashboard::GoRoutine::process_row($watcher) } || {} )->{state} || '' ) =~ /\AT/,
+        'empty token: a bare pid is never signalled on a token platform' );
+    is( $result, 'served', 'empty token: result stands, bounded' );
+    kill 'KILL', grep { $_ && $_ != $$ } ( _entries($entries), _entry_parents($entries) );
+}
+
+
 done_testing();
 
 __END__
