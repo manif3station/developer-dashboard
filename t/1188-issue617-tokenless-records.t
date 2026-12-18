@@ -908,44 +908,62 @@ SKIP: {
 }
 
 
-# Ruth third round, untouched items. Legacy roads are not
-# web only: supervisor, loop and ajax tokenless records
-# prove nobody and a real stop names them bounded.
+# Ruth repeat: legacy kinds each with their OWN stranger.
+# One shared pid let a stop naming one kind green all three,
+# and a tokenless ajax record is skipped by its reader
+# (starttime required), so "proves nobody" was vacuous and
+# the stop never saw it to name. Each kind must be named by
+# its own pid on a line carrying the word.
 SKIP: {
-    skip 'real stop road is POSIX here; Windows owed named', 8 if $^O eq 'MSWin32';
+    skip 'real stop road is POSIX here; Windows owed named', 13 if $^O eq 'MSWin32';
     my $h = tempdir( CLEANUP => 1 );
     my ( $m, $pp, $ff, undef, $rr ) = _manager($h);
+    my %stranger = map { $_ => _sleeper() } qw(collector-supervisor collector ajax);
     _write_raw( $m->_collector_supervisor_statefile,
-        { pid => $innocent, status => 'running', watched_names => [] } );
+        { pid => $stranger{'collector-supervisor'}, status => 'running', watched_names => [] } );
     my $ld = $pp->collector_dir('i617.legacy'); make_path($ld) if !-d $ld;
     _write_raw( File::Spec->catfile( $ld, 'loop.json' ),
-        { pid => $innocent, status => 'running', name => 'i617.legacy' } );
+        { pid => $stranger{collector}, status => 'running', name => 'i617.legacy' } );
     my $ad = $ff->ajax_spawn_records_dir; make_path($ad) if !-d $ad;
-    _write_raw( File::Spec->catfile( $ad, "$innocent.record" ),
-        "pid=$innocent\npgid=$innocent\nstarttime=\n" );
-    for my $kind (qw(collector-supervisor collector ajax)) {
-        my $v = eval { $m->_identity_gate( [$innocent], kind => $kind ) } || {};
-        ok( !$v->{$innocent}, "617 legacy: a tokenless $kind record proves nobody" );
+    my $ajax_file = File::Spec->catfile( $ad, "$stranger{ajax}.record" );
+    _write_raw( $ajax_file, "pid=$stranger{ajax}\npgid=$stranger{ajax}\nstarttime=\n" );
+    ok( -f $ajax_file && 3 == scalar keys %{{ map { $_ => 1 } values %stranger }},
+        '617 legacy premise: three distinct strangers, ajax record standing' );
+    for my $kind ( sort keys %stranger ) {
+        my $v = eval { $m->_identity_gate( [ $stranger{$kind} ], kind => $kind ) } || {};
+        ok( !$v->{ $stranger{$kind} }, "617 legacy: a tokenless $kind record proves nobody" );
     }
     my ( $exited, $output ) = _real_d2_stop($h);
     ok( $exited, '617 legacy: the real stop over supervisor, loop and ajax legacy completes bounded' );
-    like( $output, qr/(?:tokenless|legacy|unproven)[^\n]*\b$innocent\b|\b$innocent\b[^\n]*(?:tokenless|legacy|unproven)/i,
-        '617 legacy: the stop names the non-web legacy pid, not silent success' )
-      or diag "stop output: $output";
-    # Mismatched stopped and mismatched stop.
-    my %id = $m->_record_identity_fields( $innocent, 'serve' );
+    for my $kind ( sort keys %stranger ) {
+        my $pid = $stranger{$kind};
+        like( $output, qr/(?:tokenless|legacy|unproven)[^\n]*\b$pid\b|\b$pid\b[^\n]*(?:tokenless|legacy|unproven)/i,
+            "617 legacy: the stop names the $kind legacy by its own pid" )
+          or diag "stop output: $output";
+    }
+    ok( 3 == scalar( grep { kill 0, $_ } values %stranger ),
+        '617 legacy: every stranger stands after the stop' );
+
+    # Mismatched, in its own home so no legacy naming can
+    # satisfy it; token premise asserted, naming needs the
+    # word and pid on one line, never a bare pid in JSON.
+    my $h2 = tempdir( CLEANUP => 1 );
+    my ( $m2, undef, $ff2 ) = _manager($h2);
+    my %id = $m2->_record_identity_fields( $innocent, 'serve' );
+    ok( defined $id{startticks} || defined $id{starttime},
+        '617 mismatched premise: a real token was read to mismatch' );
     $id{startticks} += 999_999 if defined $id{startticks};
     $id{starttime}  += 999_999 if defined $id{starttime};
-    _write_raw( $ff->web_state, { pid => $innocent, port => 1, status => 'stopped', %id } );
+    _write_raw( $ff2->web_state, { pid => $innocent, port => 1, status => 'stopped', %id } );
     my @w;
     my $ok = eval { local $SIG{__WARN__} = sub { push @w, $_[0] };
-        $m->_refuse_start_over_standing_record; 1 };
+        $m2->_refuse_start_over_standing_record; 1 };
     ok( $ok, '617 legacy: a mismatched stopped record does not refuse the start' );
-    my ( $e2, $o2 ) = _real_d2_stop($h);
-    ok( $e2 && $o2 =~ /\b$innocent\b/,
-        '617 legacy: the real stop over a mismatched record completes and names the pid' )
+    my ( $e2, $o2 ) = _real_d2_stop($h2);
+    ok( $e2 && $o2 =~ /(?:mismatch|unproven|stale|recycled|does not match)[^\n]*\b$innocent\b|\b$innocent\b[^\n]*(?:mismatch|unproven|stale|recycled)/i,
+        '617 legacy: the real stop over a mismatched record names it as unproven, pid on the line' )
       or diag "stop output: $o2";
-    ok( kill( 0, $innocent ), '617 legacy: the stranger stands through every kind' );
+    ok( kill( 0, $innocent ), '617 legacy: the mismatched stranger stands' );
 }
 
 # The hold variable alone, without DD_TEST_MODE, is ignored.
@@ -979,7 +997,7 @@ SKIP: {
 {
     my $signals = '';
     if ( open my $fh, '<', $signal_file ) { local $/; $signals = <$fh> // ''; CORE::close $fh }
-    is( $signals, '', '617: the innocent received no trappable signal in any cell' );
+    is( $signals, '', '617: no stranger received a trappable signal in any cell' );
 }
 
 
