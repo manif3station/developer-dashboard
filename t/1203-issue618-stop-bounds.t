@@ -78,6 +78,7 @@ if ($win) {
         "if \"%FAKE618_MODE%\"==\"rows\" echo 618001\t1\t123456",
         'if "%FAKE618_MODE%"=="listener" echo LISTEN 0 5 127.0.0.1:61987 pid=618001',
         'if "%FAKE618_MODE%"=="pids" echo 618001',
+        'if "%FAKE618_MODE%"=="emit" echo %FAKE618_EMIT%',
         'exit /b 0', '' );
 }
 else {
@@ -91,6 +92,7 @@ case "$FAKE618_MODE" in
   rows) printf '618001\t1\t123456\n' ;;
   listener) printf 'LISTEN 0 5 127.0.0.1:61987 users:(("x618",pid=618001,fd=3))\n' ;;
   pids) printf '618001\n' ;;
+  emit) printf '%s\n' "$FAKE618_EMIT" ;;
 esac
 exit 0
 SH
@@ -132,6 +134,42 @@ my @warnings;
 $SIG{__WARN__} = sub { push @warnings, @_ };
 my $rt = bless {}, 'Developer::Dashboard::RuntimeManager';
 my $cr = bless {}, 'Developer::Dashboard::CollectorRunner';
+{ package Fake618Store;
+  sub mark_stopped { $_[0]->{marked} = 1; 1 }
+  sub append_log_entry { 1 }
+  sub state_root { '/root618' }
+  sub home { '/home618' }
+  sub state_root_key { 'key618' } }
+# Blast-radius staging: the identity readers, the managed
+# gate, the worker gate, stop_loop and the record files are
+# the real product; only the surroundings are staged. The
+# environ reads nothing (the Linux loop's own title write
+# overwrote it), procfs reads nothing, so the external
+# title/identity scan - ps or CIM - is the one channel that
+# can prove the holder, and the record carries no token to
+# prove it either. The holder is this driver, live by
+# kill 0, and stands until a proven signal is sent, so a
+# fix that re-judges liveness before refusing is judged on
+# a truly live pid, never a staged corpse.
+my $setup_scan = sub {
+    my ($w) = @_;
+    *Developer::Dashboard::CollectorRunner::is_windows = sub { $w };
+    *Developer::Dashboard::CollectorRunner::_read_proc_file = sub { undef };
+    *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub { undef };
+    *Developer::Dashboard::CollectorRunner::_powershell_command = sub { $fake };
+    *Developer::Dashboard::CollectorRunner::_same_pid_namespace = sub { 1 };
+    *Developer::Dashboard::CollectorRunner::_reap_child_process = sub { 0 };
+    *Developer::Dashboard::CollectorRunner::_loop_start_token = sub { { ticks => 123 } };
+    *Developer::Dashboard::CollectorRunner::_census_group_members = sub { undef };
+    *Developer::Dashboard::CollectorRunner::_kill_proven_group_members = sub { () };
+    *Developer::Dashboard::CollectorRunner::_taskkill_verified_worker =
+      sub { { refused => [], proven => [], root_refused => 0 } };
+    my $gone = 0;
+    *Developer::Dashboard::CollectorRunner::_pid_is_running = sub { $gone ? 0 : 1 };
+    *Developer::Dashboard::CollectorRunner::_signal_proven = sub { $gone = 1; 1 };
+    $cr->{paths}      = bless {}, 'Fake618Store';
+    $cr->{collectors} = bless { marked => 0 }, 'Fake618Store';
+};
 
 my @seen;
 my $see = sub { push @seen, $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE };
@@ -449,6 +487,49 @@ my $result = eval {
             *Developer::Dashboard::CollectorRunner::_state_recorded_at = sub { undef };
             my $v = $cr->stop_loop('x618'); defined $v && $v ? 1 : 0
         } }
+    elsif ( $cell =~ /\Aloopscan(win)?\z/ ) {
+        $setup_scan->( $1 ? 1 : 0 );
+        my $dir = $ENV{FAKE618_OUT}; $dir =~ s{[/\\][^/\\]+\z}{};
+        my $pidfile = "$dir/x618.pid"; my $statefile = "$dir/x618.json";
+        *Developer::Dashboard::CollectorRunner::_pidfile   = sub { $pidfile };
+        *Developer::Dashboard::CollectorRunner::_statefile = sub { $statefile };
+        open my $pf, '>', $pidfile or die $!; print {$pf} "$$\n"; close $pf;
+        open my $sf, '>', $statefile or die $!;
+        print {$sf} qq({"pid":$$,"name":"x618","process_name":"d2 collector: x618",)
+          . qq("status":"running","active_worker_pids":[]});
+        close $sf;
+        my $v = eval { $cr->stop_loop('x618') };
+        my $died = $@; push @warnings, $died if $died;
+        sprintf '%s/%d/%d',
+          $died ? 'die' : !defined $v ? 'undef' : $v == $$ ? 'pid' : $v,
+          ( -f $pidfile && -f $statefile ) ? 1 : 0,
+          $cr->{collectors}->{marked} ? 1 : 0 }
+    elsif ( $cell =~ /\Aworkerscan(win)?\z/ ) {
+        $setup_scan->( $1 ? 1 : 0 );
+        my $active = { $$ => 1 };
+        my $v = eval { $cr->_terminate_loop_workers( $active,
+            { name => 'x618', loop_pid => 618000 } ) };
+        my $died = $@; push @warnings, $died if $died;
+        sprintf '%s/%d', $died ? 'die' : $v ? 1 : 0,
+          exists $active->{$$} ? 1 : 0 }
+    elsif ( $cell eq 'session' ) {
+        my $v = Developer::Dashboard::CommandRunner::_teardown_command_group(618001);
+        $v ? 1 : 0 }
+    elsif ( $cell eq 'sessionlive' ) {
+        # Own session first: a leg whose harness stands in
+        # session 0 still gives the child a real sid to be
+        # censused under.
+        require POSIX; POSIX::setsid();
+        my $child = fork();
+        die "fork: $!" if !defined $child;
+        if ( !$child ) { sleep 20; exit 0 }
+        $ENV{FAKE618_EMIT} = $child;
+        my $sid = Developer::Dashboard::CommandRunner::_own_session();
+        my $v = $sid && $sid > 1
+          ? Developer::Dashboard::CommandRunner::_teardown_command_group($sid)
+          : 'nosid';
+        kill 9, $child; waitpid( $child, 0 );
+        $v eq 'nosid' ? $v : $v ? 1 : 0 }
     else { die "unknown cell $cell" }
 };
 my $err = $@ || '';
@@ -677,7 +758,7 @@ for my $cell (qw(ss pslistener foreignps identityps rtstate
 # Controls first, so refusing every scan cannot pass either.
 sub _named_die {
     my ($r) = @_;
-    return $r->{err} =~ /unknown|timed|timeout|deadline|spent|ceiling|scan|listener|port|process|collector|supervisor|standing|did not stop|refus|124/i;
+    return $r->{err} =~ /unknown|timed|timeout|deadline|spent|ceiling|scan|listener|port|process|collector|supervisor|standing|did not stop|refus|session|124/i;
 }
 sub _refuses {
     my ( $r, $name ) = @_;
@@ -774,6 +855,118 @@ for my $case ( [ 'latewatch', 'standing618001' ],
           && ( ( $r->{result} || '' ) eq $standing || _named_die($r) ),
         "$cell: survivor named in the return or a named die, never clean" )
       or diag "text=$r->{text}";
+}
+
+# Blast radius of fault 1 (audit: CollectorRunner
+# _is_managed_loop's title scan, stop_loop's else road,
+# _terminate_loop_workers' bystander gate, CommandRunner
+# _session_pids). The table scans learned to refuse a 124;
+# the per-pid identity scans did not, and their callers read
+# no answer as a negative answer: a hung title scan made a
+# live loop unrecognized, so stop_loop swept no workers,
+# marked it stopped and destroyed its record over it; a
+# hung worker identity scan made a live recorded worker a
+# bystander, deleted from the active set under a clean
+# verdict; a hung ps under _session_pids read as an empty
+# session, clean. Mechanism-free throughout: a false
+# verdict or a named die refuses, the record or the active
+# set must stand either way, and no assertion names where
+# the refusal is raised. The collector cells keep the
+# shared deadline standing far away and let the per-command
+# bound end the scan, so a clock check after it cannot pass.
+# Fast proven controls first, on both scan roads, so
+# refusing every identity scan cannot pass either.
+sub _scan_refuses {
+    my ( $r, $name, $kept ) = @_;
+    ok( $r->{finished} && ( $r->{result} || '' ) =~ $kept
+          && ( $r->{result} !~ /\Adie/
+            || $r->{text} =~ /unknown|timed|timeout|deadline|spent|ceiling|scan|process|collector|standing|did not stop|refus|124/i ),
+        "$name: false verdict or named die, record kept, never clean" )
+      or diag "finished=$r->{finished} text=$r->{text}";
+}
+for my $case (
+    [ 'loopscan',    'ps title' ],
+    [ 'loopscanwin', 'CIM title' ],
+  )
+{
+    my ( $cell, $road ) = @{$case};
+    my $c = _run( $cell, FAKE618_MODE => 'emit', FAKE618_DEADLINE => 30,
+        FAKE618_EMIT =>
+          'collector-loop-foreground --name x618 --runtime key618' );
+    is( $c->{result}, 'pid/0/1',
+        "loop control, $road: a fast proven loop stops clean, record cleaned only then" )
+      or diag "text=$c->{text}";
+    ok( $c->{finished} && defined $c->{inside} && $c->{inside} < 2,
+        "loop control, $road: fast" );
+    like( $c->{invoked}, qr/PID=/, "loop control, $road premise: the scan really ran" );
+    my $r = _run( $cell, FAKE618_MODE => 'hang',
+        FAKE618_DEADLINE => 30, FAKE618_PERCOMMAND => 2 );
+    _scan_refuses( $r, "unknown refuses: hung $road over a live loop",
+        qr/\A(?:die|0)\/1\/0\z/ );
+    like( $r->{invoked}, qr/PID=/,
+        "unknown refuses: hung $road premise, the scan really ran" );
+    _bounded( $r, "unknown refuses: hung $road" );
+}
+for my $case (
+    [ 'workerscan',    'ps worker title',
+      'd2 collector worker: x618 --runtime key618' ],
+    [ 'workerscanwin', 'CIM worker identity',
+      'collector-worker-foreground --name x618 --loop-pid 618000 --runtime key618' ],
+  )
+{
+    my ( $cell, $road, $emit ) = @{$case};
+    my $c = _run( $cell, FAKE618_MODE => 'emit', FAKE618_DEADLINE => 30,
+        FAKE618_EMIT => $emit );
+    is( $c->{result}, '1/0',
+        "worker control, $road: a fast proven worker stops clean and leaves the set" )
+      or diag "text=$c->{text}";
+    ok( $c->{finished} && defined $c->{inside} && $c->{inside} < 2,
+        "worker control, $road: fast" );
+    like( $c->{invoked}, qr/PID=/, "worker control, $road premise: the scan really ran" );
+    my $r = _run( $cell, FAKE618_MODE => 'hang',
+        FAKE618_DEADLINE => 30, FAKE618_PERCOMMAND => 2 );
+    _scan_refuses( $r, "unknown refuses: hung $road, worker unverified",
+        qr/\A(?:die|0)\/1\z/ );
+    like( $r->{invoked}, qr/PID=/,
+        "unknown refuses: hung $road premise, the scan really ran" );
+    _bounded( $r, "unknown refuses: hung $road" );
+}
+
+# _session_pids answers a command teardown, not only a
+# stop, so its refusal is unconditional: the no-deadline
+# cell is the pin, the deadline cell beside it. The ps road
+# stands only where procfs is absent - on Linux the census
+# reads /proc and no external scan exists to time out - and
+# sessions are POSIX, so the Mac leg decides these cells for
+# real; a procfs or Windows host skips them by name, never
+# passes them on a census the fake never fed.
+SKIP: {
+    skip 'session ps road: procfs stands or Windows, the Mac leg decides', 10
+      if $win || -d '/proc';
+    my $e = _run( 'session', FAKE618_MODE => 'ok' );
+    is( $e->{result}, 1,
+        'session control: a genuinely empty fast ps census is clean' )
+      or diag "text=$e->{text}";
+    ok( $e->{finished} && defined $e->{inside} && $e->{inside} < 2,
+        'session control: fast' );
+    my $l = _run( 'sessionlive', FAKE618_MODE => 'emit' );
+    is( $l->{result}, 0,
+        'session control: a live member the census lists is not clean' )
+      or diag "text=$l->{text}";
+    like( $l->{invoked}, qr/PID=/, 'session control premise: ps really ran' );
+    for my $case (
+        [ 'no stop deadline standing', {} ],
+        [ 'deadline standing far away', { FAKE618_DEADLINE => 30 } ],
+      )
+    {
+        my ( $name, $env ) = @{$case};
+        my $r = _run( 'session', FAKE618_MODE => 'hang',
+            FAKE618_PERCOMMAND => 2, %{$env} );
+        _refuses( $r, "unknown refuses: hung session ps, $name" );
+        like( $r->{invoked}, qr/PID=/,
+            "unknown refuses: hung session ps, $name premise, ps really ran" );
+        _bounded( $r, "unknown refuses: hung session ps, $name" );
+    }
 }
 
 done_testing();
