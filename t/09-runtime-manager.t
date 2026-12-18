@@ -2160,6 +2160,16 @@ JSON
             return Developer::Dashboard::GoRoutine::process_running($ajax_pid)
               ? ( { pid => $ajax_pid, args => "d2 ajax: $ajax_name" } ) : ();
         };
+        # Issue 479: discovery naming a pid is not proof at the
+        # TERM. Unmarked, the same titled worker is left
+        # standing; carrying this runtime's marker (the environ
+        # seam, since the title assignment overwrites it) it is
+        # this runtime's own and stops.
+        $manager->stop_all;
+        ok( Developer::Dashboard::GoRoutine::process_running($ajax_pid),
+            'issue 479: stop_all signals no unmarked ajax singleton a scan merely named' );
+        local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+          _own_runtime_marker_reader( $paths->state_root, $ajax_pid );
         $manager->stop_all;
     }
     for ( 1 .. 20 ) {
@@ -2189,6 +2199,8 @@ JSON
             return Developer::Dashboard::GoRoutine::process_running($stubborn_ajax)
               ? ( { pid => $stubborn_ajax, args => "d2 ajax: $ajax_name" } ) : ();
         };
+        local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+          _own_runtime_marker_reader( $paths->state_root, $stubborn_ajax );
         $manager->stop_web;
     }
     my $ajax_stopped = _poll_exited( $stubborn_ajax, 30 );
@@ -2253,6 +2265,8 @@ END {
         return Developer::Dashboard::GoRoutine::process_running($ajax_pid)
           ? ( { pid => $ajax_pid, args => "d2 ajax: $ajax_name" } ) : ();
     };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _own_runtime_marker_reader( $paths->state_root, $ajax_pid );
     my $restart_with_ajax = $manager->restart_all( host => '0.0.0.0', port => $restart_port );
     ok( $restart_with_ajax->{web_pid} > 0, 'restart_all still restarts the web service when singleton ajax workers are present' );
     for ( 1 .. 20 ) {
@@ -2347,6 +2361,10 @@ END {
             return Developer::Dashboard::GoRoutine::process_running($stubborn_legacy)
               ? ( { pid => $stubborn_legacy } ) : ();
         };
+        # Issue 479: the marked stubborn legacy serve, as the
+        # block above leaves the unmarked one standing.
+        local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+          _own_runtime_marker_reader( $paths->state_root, $stubborn_legacy );
         is( $manager->stop_web, undef, 'stop_web still completes when only a stubborn legacy d2 serve process remains' );
     }
     my $legacy_exited = _poll_exited( $stubborn_legacy, 30 );
@@ -6765,10 +6783,14 @@ SKIP: {
     # in the product however green a hand-wired manager is -
     # judged through the App's own runtime, an untitled
     # worker only its record can reach.
-    my ( @rows, $tree, %marker, %live, @signals, @warnings, $epoch, $on_term, $state );
+    my ( @rows, $tree, %marker, %live, @signals, @warnings, $epoch, $on_term, $state, @ajax_records );
+    my $real_ajax_records = \&Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records;
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
     local *Developer::Dashboard::RuntimeManager::web_state = sub { return $state };
+    local *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records = sub {
+        return @ajax_records ? @ajax_records : $_[0]->$real_ajax_records;
+    };
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @rows };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $tree };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live{ $_[1] } ? 1 : 0 };
@@ -6801,8 +6823,13 @@ SKIP: {
     my $scope = { runtime_root => $paths->state_root };
     my $burst = sub { $run->( sub { $manager->_pkill_perl( '^d2 ajax: single479$', undef, $scope ) } ) };
 
-    $state = { pid => 610_960, starttime => '1000',
-        runtime => $paths->state_root, home => $paths->home, kind => 'serve' };
+    # Issue 479 kind scoping: the record that proves an ajax
+    # singleton is its ajax spawn record. A serve state naming
+    # the same pid token exact is the cross-kind refusal pinned
+    # elsewhere, never this worker's proof.
+    $state = undef;
+    @ajax_records = ( { pid => 610_960, starttime => '1000', singleton => 'single479',
+        runtime => $paths->state_root, home => $paths->home, kind => 'ajax' } );
     $tree  = undef;
     $epoch = 1000;
     @rows  = ( { pid => 610_960, uid => $< + 0, args => 'd2 ajax: single479' } );
@@ -6824,6 +6851,7 @@ SKIP: {
     $burst->();
     ok( $signalled->( 'KILL', 610_960 ),
         'issue 479 F2 control: the same record-proven unmarked survivor, token unchanged, takes its KILL' );
+    @ajax_records = ();
 
     $state  = undef;
     %marker = ( 610_960 => $paths->state_root );
@@ -7876,8 +7904,10 @@ SKIP: {
         return ( 'perl _dashboard-core collector-worker-foreground --name hostile479w.collector --loop-pid 613199',
             undef, '111' );
     };
+    my $on_native_term;
     local *Developer::Dashboard::GoRoutine::terminate_process = sub {
         push @native, [ @_ ];
+        $on_native_term->() if $_[1] eq 'TERM' && $on_native_term;
         return 1;
     };
     my $stubborn = sub {
@@ -7938,17 +7968,25 @@ SKIP: {
         close $fh;
         return scalar @lines;
     };
+    # Issue 479 runtime scope: the spawn token in the active
+    # set is what proves this Windows worker this runtime's -
+    # name and loop pid alone are a neighbour's worker too.
+    # The token changes in the grace, at the TERM, not on a
+    # read count: the gate re-judges it at every send.
     unlink $taskkill_log;
     @native = ();
-    $token = $changed->();
-    $cr->_terminate_loop_workers( { 613_200 => 1 },
+    my $ticks = '111';
+    $token = sub { return { ticks => $ticks, started => '1000' } };
+    $on_native_term = sub { $ticks = '222' };
+    $cr->_terminate_loop_workers( { 613_200 => { ticks => '111', started => '1000' } },
         { name => 'hostile479w.collector', loop_pid => 613_199 } );
+    $on_native_term = undef;
     ok( $taskkills->() == 1 && !( grep { $_->[1] eq 'KILL' } @native ),
         'issue 479 Windows workers recycled: no taskkill tree and no KILL for a holder whose token changed' );
     unlink $taskkill_log;
     @native = ();
-    $token = sub { return { ticks => '111', started => '1000' } };
-    $cr->_terminate_loop_workers( { 613_200 => 1 },
+    $ticks = '111';
+    $cr->_terminate_loop_workers( { 613_200 => { ticks => '111', started => '1000' } },
         { name => 'hostile479w.collector', loop_pid => 613_199 } );
     ok( $taskkills->() == 2,
         'issue 479 Windows workers control: the token-exact worker still takes its escalation tree kill' );
@@ -7967,7 +8005,9 @@ SKIP: {
     $end->($stranger);
     my $worker = $stubborn->();
     @workers = ($worker);
-    $title = 'd2 collector worker: hostile479g.collector';
+    # The title names this runtime, not only the collector:
+    # the bare title is every runtime's worker.
+    $title = 'd2 collector worker: hostile479g.collector --runtime ' . $paths->state_root_key;
     $pidfile_for->( 'hostile479g.collector', "613210\n" );
     eval { $cr->stop_loop('hostile479g.collector') };
     ok( _poll_exited( $worker, 5 ),
@@ -8296,7 +8336,7 @@ SKIP: {
     # pgid standing there takes TERM and KILL meant for a
     # tree that never held it. Real children in their own
     # groups; the control member started after the worker.
-    skip 'issue 479 hostile five ajax group: POSIX process groups', 2
+    skip 'issue 479 hostile five ajax group: POSIX process groups', 3
       if $^O eq 'MSWin32';
     my ( $record, $rows );
     no warnings 'redefine';
@@ -8316,9 +8356,9 @@ SKIP: {
         return $child;
     };
     my $cash = sub {
-        my ( $child, $started ) = @_;
+        my ( $child, $started, $pairs ) = @_;
         $record = { pid => 613_500, pgid => $child, starttime => '1000',
-            startticks => '1000', kind => 'ajax', stored_pairs => [],
+            startticks => '1000', kind => 'ajax', stored_pairs => $pairs || [],
             file => File::Spec->catfile( $home, 'i479-ajax.record' ) };
         $rows = [ { pid => $child, ppid => 1, pgid => $child, state => 'S',
                     ticks => $started, started => $started } ];
@@ -8331,10 +8371,17 @@ SKIP: {
         'issue 479 ajax reused pgid: a group member older than the gone worker is never group-signalled' );
     kill 'KILL', $older;
     Developer::Dashboard::GoRoutine::wait_process($older);
-    my $own = $grouped->();
-    $cash->( $own, 1500 );
-    ok( _poll_exited( $own, 5 ),
-        'issue 479 ajax reused pgid control: the gone worker own younger group member is still terminated' );
+    my $young = $grouped->();
+    $cash->( $young, 1500 );
+    sleep 0.2;
+    ok( !Developer::Dashboard::GoRoutine::process_exited($young),
+        'issue 479 ajax reused pgid: a younger unrecorded group member is never signalled on age alone' );
+    # Control, same member: bound in the record's retained
+    # pairs, token exact, it IS terminated.
+    $cash->( $young, 1500, [ [ $young, 1500, 1500 ] ] );
+    ok( _poll_exited( $young, 5 ),
+        'issue 479 ajax reused pgid control: the gone worker own recorded group member is still terminated' );
+    my $own = $young;
     kill 'KILL', $own;
     Developer::Dashboard::GoRoutine::wait_process($own);
 }
@@ -8758,7 +8805,11 @@ SKIP: {
         return ( 'perl _dashboard-core collector-worker-foreground --name hostile479w.collector --loop-pid 613199',
             undef, '111' );
     };
-    local *Developer::Dashboard::GoRoutine::terminate_process = sub { return 1 };
+    my $on_native_term;
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub {
+        $on_native_term->() if $_[1] eq 'TERM' && $on_native_term;
+        return 1;
+    };
     my $lines = sub {
         return () if !-f $taskkill_log;
         open my $fh, '<', $taskkill_log or return ();
@@ -8769,16 +8820,23 @@ SKIP: {
     my $identity = { name => 'hostile479w.collector', loop_pid => 613_199 };
     unlink $taskkill_log;
     $token = sub { return { ticks => '111', started => '1000' } };
-    $cr->_terminate_loop_workers( { 613_200 => 1 }, $identity );
+    $cr->_terminate_loop_workers( { 613_200 => { ticks => '111', started => '1000' } }, $identity );
     my @sent = $lines->();
     ok( scalar( grep { /613200/ } @sent ),
         'issue 479 Windows workers control: the token-exact verified worker itself is still taskkilled' );
     ok( !scalar( grep { m{(?:\s|^)/T(?:\s|$)} } @sent ),
         'issue 479 Windows workers tree: no unchecked /T kills descendants nobody proved' );
     unlink $taskkill_log;
-    $token = sub { return undef };
-    my $active = { 613_200 => 1 };
+    # Proven at the TERM on its spawn token, unreadable at
+    # the KILL recheck: withheld, standing, never forgotten.
+    # (Unreadable from the first read is a worker nobody
+    # proved at all, the bystander gate's case, not this one.)
+    my $readable = 1;
+    $token = sub { return $readable ? { ticks => '111', started => '1000' } : undef };
+    $on_native_term = sub { $readable = 0 };
+    my $active = { 613_200 => { ticks => '111', started => '1000' } };
     my $returned = $cr->_terminate_loop_workers( $active, $identity );
+    $on_native_term = undef;
     ok( !$returned || exists $active->{613_200},
         'issue 479 Windows workers withheld: a withheld unproven worker standing is never success, and never forgotten' );
 }
@@ -8813,7 +8871,7 @@ SKIP: {
         return waitpid( $_[1], 1 ) == $_[1] ? 1 : 0;
     };
     local *Developer::Dashboard::CollectorRunner::_read_process_title = sub {
-        return 'd2 collector worker: hostile479g.collector';
+        return 'd2 collector worker: hostile479g.collector --runtime ' . $paths->state_root_key;
     };
     local *Developer::Dashboard::CollectorRunner::_log_worker_sweep_skip = sub { 1 };
     local *Developer::Dashboard::CollectorRunner::_process_group_census_rows = sub { return $census };
@@ -9241,7 +9299,7 @@ SKIP: {
     my $identity = { name => 'hostile479w.collector', loop_pid => 613_199 };
     unlink $taskkill_log;
     $descendant_started = 50;
-    my $active = { 613_690 => 1 };
+    my $active = { 613_690 => { ticks => '111', started => '1000' } };
     my $returned;
     { local $SIG{__WARN__} = sub { };
       $returned = $cr->_terminate_loop_workers( $active, $identity ); }
@@ -9249,7 +9307,7 @@ SKIP: {
         'issue 479 windows refused descendant: a refused descendant standing propagates false, never cleaned-away success' );
     unlink $taskkill_log;
     $descendant_started = 222;
-    $active = { 613_690 => 1 };
+    $active = { 613_690 => { ticks => '111', started => '1000' } };
     { local $SIG{__WARN__} = sub { };
       $returned = $cr->_terminate_loop_workers( $active, $identity ); }
     my $log = '';

@@ -1884,7 +1884,14 @@ like( ( eval { $runner->_run_loop_child( job => {} ); 1 } ? '' : $@ ), qr/Missin
     local *Developer::Dashboard::CollectorRunner::_windows_background_worker_command = sub { my ( undef, $name, $loop ) = @_; return ( 'perl.exe', $name, $loop ) };
     local *Developer::Dashboard::CollectorRunner::_spawn_windows_background_command = sub { shift; @spawned = @_; return 6262 };
     is( $runner->_start_loop_worker( { command => 'true' }, 'win.worker', 'title' ), 6262, '_start_loop_worker returns the detached Windows worker pid' );
-    is_deeply( \@spawned, [ 'perl.exe', 'win.worker', $$ ], '_start_loop_worker forwards the Windows worker command' );
+    # Issue 479: the runtime scope travels with the command, in the spawn
+    # env, so the worker can later prove which runtime it belongs to. A
+    # command forwarded without that scope is the obsolete shape.
+    is_deeply( \@spawned,
+        [ 'perl.exe', 'win.worker', $$,
+          { env => { DEVELOPER_DASHBOARD_WORKER_RUNTIME => $paths->state_root_key,
+                     DEVELOPER_DASHBOARD_RUNTIME_ROOT   => $paths->state_root } } ],
+        '_start_loop_worker forwards the Windows worker command with its runtime scope' );
 }
 {
     no warnings 'redefine';
@@ -2004,7 +2011,8 @@ ok( $runner->_terminate_loop_workers(undef), '_terminate_loop_workers tolerates 
         return ( "perl _dashboard-core collector-worker-foreground --name $name --loop-pid $$", 1000, '111' );
     };
     local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows = sub { return undef };
-    local *Developer::Dashboard::GoRoutine::terminate_process = sub { $live = 0 if $_[1] eq 'KILL'; return 1 };
+    my @terminated;
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub { push @terminated, [@_]; $live = 0 if $_[1] eq 'KILL'; return 1 };
     my %active = ( 909090 => 1 );
     my @warnings;
     my $bare;
@@ -2015,7 +2023,19 @@ ok( $runner->_terminate_loop_workers(undef), '_terminate_loop_workers tolerates 
     is( $bare, 0, '_terminate_loop_workers refuses a bare worker set with no loop identity on the Windows branch' );
     like( join( '', @warnings ), qr/no loop identity to prove them: pid 909090/,
         '_terminate_loop_workers names the worker it left alone without an identity' );
+    # Name and loop pid are not scope: the same argv with no spawn token
+    # recorded for this pid is a neighbour runtime's worker as far as
+    # anyone can prove, so nobody is signalled on its number.
+    $runner->_terminate_loop_workers( \%active, { name => $name, loop_pid => $$, recorded_at => 2000 } );
+    is_deeply( \@terminated, [], '_terminate_loop_workers signals no tokenless Windows worker, however exact its argv' );
+    # Positive control, same shape: the spawn token this runtime captured
+    # (ticks exact against the CIM holder) proves the scope, and that
+    # worker IS terminated, TERM first and KILL on escalation, so the
+    # refusal above cannot pass by doing nothing.
+    %active = ( 909090 => { ticks => '111', started => '1000' } );
     ok( $runner->_terminate_loop_workers( \%active, { name => $name, loop_pid => $$, recorded_at => 2000 } ), '_terminate_loop_workers skips process-group kills on the Windows branch' );
+    is_deeply( \@terminated, [ [ 909090, 'TERM' ], [ 909090, 'KILL' ] ],
+        '_terminate_loop_workers control: the token-proven Windows worker is signalled' );
     is_deeply( \%active, {}, '_terminate_loop_workers still clears the active set on the Windows branch' );
 }
 {
@@ -2055,28 +2075,30 @@ RECORDER
     local *Developer::Dashboard::CollectorRunner::_worker_process_identity = sub {
         return ( "perl _dashboard-core collector-worker-foreground --name $name --loop-pid $$", 1000, '111' );
     };
-    local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows = sub {
-        return [
-            { pid => 808080, ppid => 1,      started => '111' },
-            { pid => 808081, ppid => 808080, started => '222' },
-            { pid => 808082, ppid => 808081, started => '333' },
-            { pid => 808083, ppid => 808080, started => '50' },
-        ];
-    };
+    my $tree_rows = [
+        { pid => 808080, ppid => 1,      started => '111' },
+        { pid => 808081, ppid => 808080, started => '222' },
+        { pid => 808082, ppid => 808081, started => '333' },
+        { pid => 808083, ppid => 808080, started => '50' },
+    ];
+    local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows = sub { return $tree_rows };
     local *Developer::Dashboard::GoRoutine::terminate_process = sub {
         push @terminated, [@_];
         $live = 0 if $dies && $_[1] eq 'KILL';
         return 1;
     };
     my $identity = { name => $name, loop_pid => $$, recorded_at => 2000 };
-    my %active = ( 808080 => 1 );
+    # The spawn token is the scope proof (see the tokenless refusal
+    # above); a bare 1 here proved nobody and the whole block passed or
+    # failed on a worker nobody had vouched for.
+    my %active = ( 808080 => { ticks => '111', started => '1000' } );
     my @warnings;
     my $returned;
     {
         local $SIG{__WARN__} = sub { push @warnings, $_[0] };
         $returned = $runner->_terminate_loop_workers( \%active, $identity );
     }
-    ok( $returned, '_terminate_loop_workers returns true when taskkill is resolved through the helper' );
+    is( $returned, 0, '_terminate_loop_workers never calls a tree with a refused descendant a success' );
     is( $helper_calls, 6, '_terminate_loop_workers asks _taskkill_command for every exact Windows kill' );
     my @recorded_lines;
     if ( open my $recorded_fh, '<', $recorded ) {
@@ -2098,16 +2120,28 @@ RECORDER
         [ [ 808080, 'TERM' ], [ 808080, 'KILL' ] ],
         '_terminate_loop_workers still terminates a worker the exact kills leave behind, TERM first and KILL on escalation'
     );
-    is_deeply( \%active, {}, '_terminate_loop_workers clears the active set after the helper-resolved exact kills' );
+    is_deeply( \%active, { 808080 => { ticks => '111', started => '1000' } },
+        '_terminate_loop_workers keeps the worker whose refused descendant stands, record and all' );
+    like( join( '', @warnings ), qr/worker pid 808080 kept, survivors refused or standing: 808083/,
+        '_terminate_loop_workers names the refused survivor it kept the worker for' );
+    # Clean control, same shape minus the older descendant: every proven
+    # pid dies, nothing is refused, and only then is the road a success
+    # with the set cleared.
+    $tree_rows = [ @{$tree_rows}[ 0 .. 2 ] ];
+    ( $live, $dies ) = ( 1, 1 );
+    my %clean = ( 808080 => { ticks => '111', started => '1000' } );
+    ok( $runner->_terminate_loop_workers( \%clean, $identity ),
+        '_terminate_loop_workers control: a wholly proven tree that dies is a success' );
+    is_deeply( \%clean, {}, '_terminate_loop_workers control: the clean tree clears the active set' );
     ( $live, $dies ) = ( 1, 0 );
-    my %standing = ( 808080 => 1 );
+    my %standing = ( 808080 => { ticks => '111', started => '1000' } );
     @warnings = ();
     {
         local $SIG{__WARN__} = sub { push @warnings, $_[0] };
         $returned = $runner->_terminate_loop_workers( \%standing, $identity );
     }
     is( $returned, 0, '_terminate_loop_workers never calls a Windows worker standing through TERM and KILL a success' );
-    is_deeply( \%standing, { 808080 => 1 }, '_terminate_loop_workers keeps a standing Windows worker in the active set' );
+    is_deeply( \%standing, { 808080 => { ticks => '111', started => '1000' } }, '_terminate_loop_workers keeps a standing Windows worker in the active set' );
     like( join( '', @warnings ), qr/worker pid 808080 still standing.*kept in the active set/,
         '_terminate_loop_workers names the standing Windows worker it kept' );
 }
