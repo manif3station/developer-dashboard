@@ -418,6 +418,21 @@ C<xmlq> plus the proxied C<dashboard ...> command paths. Earlier names such as
 C<pjq>, C<pyq>, C<ptomq>, and C<pjp> still normalize through C<d2> for
 compatibility.
 
+=head1 FUNCTIONS
+
+=head2 run_query_command
+
+  run_query_command( command => $command, args => \@argv );
+
+Runs one structured-data query command: jq or pjq for JSON, yq or pyq for
+YAML, tomq or ptomq for TOML, propq or pjp for Java properties, and iniq,
+csvq and xmlq. The command is required. In args, the first word that is an
+existing file is the input and the rest, joined, are the query path, in
+either order; with no file the input is read from STDIN. The selected value
+is printed as JSON when it is a reference and as plain text otherwise, then
+the process exits 0, so this never returns. An unsupported command and an
+unreadable file die, as does input its parser refuses.
+
 =for comment FULL-POD-DOC START
 
 =head1 PURPOSE
