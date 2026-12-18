@@ -196,6 +196,38 @@ my $ORIG_WRITE     = \&Developer::Dashboard::RuntimeManager::_write_web_state;
 # the real netstat readers run on the text the sequence
 # hands each capture call, and the last entry repeats, so a
 # fix that re-polls for a consistent snapshot reaches one.
+# Hang bound (Sana, alarm): the seam sleep returns at once,
+# so a fix whose re-poll loop is unbounded - snapshot retry
+# without the poll budget, readiness without its polls -
+# never reds a bounded cell below, it hangs the whole file
+# until the harness kills it with no TAP for the seat. Two
+# bounds, neither worded as a product refusal (no subject,
+# no port, no pid), so _loud can never pass one as the
+# refusal a cell wanted: the sleep seam dies past a count
+# no budgeted scenario approaches, and an alarm catches a
+# loop that never sleeps at all. Alarm is POSIX only here;
+# on Windows the sleep count is the bound that stands, and
+# a no-sleep Windows hang is the named limit.
+my $SLEEP_BOUND = 100;
+sub _sleep_bound {
+    my ($scen) = @_;
+    die "t1197 seam bound exceeded\n"
+      if ( $scen->{calls}{sleeps} || 0 ) > $SLEEP_BOUND;
+    return;
+}
+sub _alarm_bounded {
+    my ( $seconds, $code ) = @_;
+    return $code->() if $^O eq 'MSWin32';
+    local $SIG{ALRM} = sub { die "t1197 seam bound exceeded\n" };
+    alarm $seconds;
+    my @out;
+    my $ok = eval { @out = $code->(); 1 };
+    my $error = $@;
+    alarm 0;
+    die $error if !$ok;
+    return wantarray ? @out : $out[0];
+}
+
 sub _with_seams {
     my ( $scen, $code ) = @_;
     $scen->{terminated} = [];
@@ -212,6 +244,7 @@ sub _with_seams {
     # count. A loop that never sleeps reds the premise.
     local *Developer::Dashboard::RuntimeManager::sleep = sub {
         $scen->{calls}{sleeps}++;
+        _sleep_bound($scen);
         $scen->{on_sleep}->() if $scen->{on_sleep};
         return 0;
     };
@@ -288,7 +321,7 @@ sub _with_seams {
         $at = $#{$seq} if $at > $#{$seq};
         return @{ $seq->[$at] };
     };
-    return $code->();
+    return _alarm_bounded( 60, $code );
 }
 
 sub _start {
@@ -627,7 +660,7 @@ sub _posix_start {
     no warnings 'redefine';
     local $Developer::Dashboard::Platform::OS_NAME = 'linux';
     local *Developer::Dashboard::RuntimeManager::sleep = sub {
-        $scen->{calls}{sleeps}++; return 0;
+        $scen->{calls}{sleeps}++; _sleep_bound($scen); return 0;
     };
     local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval = sub {0};
     local *Developer::Dashboard::RuntimeManager::_runtime_stability_polls = sub {4};
@@ -655,16 +688,39 @@ sub _posix_start {
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
       sub { $scen->{calls}{rows}++; return _own_rows() };
     local *Developer::Dashboard::RuntimeManager::_pid_parent = sub { return undef };
-    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port =
-      sub { $scen->{calls}{listeners}++; return @{ $scen->{listeners} } };
+    # Capture parity: with capture_seq the real ss
+    # enumeration runs on the text handed to capture, as
+    # Group C runs the real netstat readers; only the /proc
+    # union is stood down, so no real holder on the leg can
+    # enter an invented table. Addresses stay stubbed on
+    # Linux, where their source is /proc, not capture.
+    local *Developer::Dashboard::RuntimeManager::command_in_path = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port_via_proc =
+      sub { return () };
+    local *Developer::Dashboard::RuntimeManager::capture = sub (&) {
+        my ($inner) = @_;
+        return $ORIG_CAPTURE->($inner) if !$scen->{capture_seq};
+        $scen->{calls}{capture}++;
+        my $seq = $scen->{capture_seq};
+        my $at  = $scen->{calls}{capture} - 1;
+        $at = $#{$seq} if $at > $#{$seq};
+        return @{ $seq->[$at] };
+    };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub {
+        return $ORIG_LISTENERS->(@_) if $scen->{capture_seq};
+        $scen->{calls}{listeners}++;
+        return @{ $scen->{listeners} };
+    };
     local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port =
       sub { return $scen->{addrs} };
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
       sub { $scen->{calls}{accepting}++; return 1 };
     $manager->_cleanup_web_files;
     my $pid = eval {
-        $manager->_start_web_background(
-            host => '127.0.0.1', port => $PORT, workers => 1, ssl => 0 );
+        _alarm_bounded( 60, sub {
+            $manager->_start_web_background(
+                host => '127.0.0.1', port => $PORT, workers => 1, ssl => 0 );
+        } );
     };
     return ( $pid, $@ // '' );
 }
@@ -1068,6 +1124,9 @@ for my $case (@snapshots) {
     };
     _with_seams( $scen, sub {
         my ( $pid, $error ) = _start($scen);
+        ok( ( $scen->{calls}{capture} || 0 ) >= 1,
+            "$name premise: the table was read through capture, not bypassed" )
+          or diag _diag_scen( $scen, $error );
         if ($allowed) {
             is( $pid, $SPAWNED,
                 "$name: the valid 127.0.0.1 start is not killed" )
@@ -1114,6 +1173,106 @@ for my $case (@snapshots) {
             is_deeply( \@got, $want, "filter: $name" )
               or diag _diag_scen($scen);
         } );
+    }
+}
+
+# Capture failure, late bind, and no listener at all
+# (Sana, capture). Group C staged a failed second call
+# only: enumeration itself failing, an empty table while
+# the child binds, and capture failing every poll stood
+# unpinned - and the last is a live hole at the 546 head,
+# where a Windows start that never saw a listener returns
+# the spawned pid as success, unrecorded and unproven.
+# Sequences carry the PowerShell fallback's call too (a
+# failed or empty netstat with the port accepting asks
+# it), and the last entry repeats, so one snapshot and
+# two calls both reach the consistent table.
+{
+    my $fail  = [ '', 'netstat failed', 1 ];
+    my $empty = _netstat();
+    for my $case (
+        [ 'enumeration fails first', [ $fail, $fail, $BOTH, $BOTH ] ],
+        [ 'empty table while the child binds', [ $empty, $fail, $BOTH, $BOTH ] ],
+    ) {
+        my ( $name, $seq ) = @{$case};
+        my $scen = { capture_seq => $seq, rows => sub { return _own_rows() } };
+        _with_seams( $scen, sub {
+            my ( $pid, $error ) = _start($scen);
+            is( $pid, $SPAWNED,
+                "capture transient: $name, then the consistent table starts the valid start" )
+              or diag _diag_scen( $scen, $error );
+            is( $scen->{calls}{spawns} || 0, 1,
+                "capture transient: $name recovery is one spawn" )
+              or diag _diag_scen( $scen, $error );
+        } );
+    }
+    my $scen = { capture_seq => [ $fail ], rows => sub { return _own_rows() } };
+    _with_seams( $scen, sub {
+        my ( $pid, $error ) = _start($scen);
+        _refusal_cells( 'capture permanent: no listener ever seen, capture fails every poll',
+            $scen, $pid, $error );
+    } );
+    $scen = { listeners => sub { return () }, rows => sub { return _own_rows() } };
+    _with_seams( $scen, sub {
+        my ( $pid, $error ) = _start($scen);
+        _refusal_cells( 'no listener: an empty table for the whole budget is never a successful start',
+            $scen, $pid, $error );
+    } );
+}
+
+# Capture parity on POSIX: the same three shapes through
+# the real ss enumeration, not a stubbed listener list -
+# transient failure then the own listener, the holder,
+# and failure every poll. POSIX already refuses the last
+# (generic, retryable: no listener was ever judged, so no
+# permanent wording is demanded here), which is the
+# parity the Windows cells above are red against.
+{
+    my $ss = sub {
+        my ($pid) = @_;
+        return [ "LISTEN 0 128 127.0.0.1:$PORT 0.0.0.0:* users:((\"perl\",pid=$pid,fd=3))\n",
+            '', 0 ];
+    };
+    my $fail = [ '', '', 1 ];
+    my $scen = { capture_seq => [ $fail, $ss->($SPAWNED) ],
+                 addrs => { $SPAWNED => ['127.0.0.1'] } };
+    my ( $pid, $error ) = _posix_start($scen);
+    ok( ( $scen->{calls}{capture} || 0 ) >= 2,
+        'capture parity premise: ss was read through capture and polled again' )
+      or diag _diag_scen( $scen, $error );
+    is( $pid, $SPAWNED,
+        'capture parity POSIX: a failed ss first, then the own listener starts' )
+      or diag _diag_scen( $scen, $error );
+    $scen = { capture_seq => [ $ss->($FOREIGN) ],
+              addrs => { $FOREIGN => ['127.0.0.1'] } };
+    ( $pid, $error ) = _posix_start($scen);
+    _refusal_cells( 'capture parity POSIX: the ss holder alone', $scen, $pid, $error );
+    $scen = { capture_seq => [ $fail ], addrs => {} };
+    ( $pid, $error ) = _posix_start($scen);
+    _refusal_cells( 'capture parity POSIX: capture fails every poll, no listener ever',
+        $scen, $pid, $error );
+}
+
+# The hang bounds themselves, proven rather than assumed:
+# an unbounded sleep loop and a loop that never sleeps
+# must come back as an error no refusal cell can mistake
+# for a product refusal.
+{
+    my $scen = { listeners => sub { return () }, rows => sub { return _own_rows() } };
+    my $error = '';
+    _with_seams( $scen, sub {
+        eval { Developer::Dashboard::RuntimeManager::sleep(0) for 1 .. 500 };
+        $error = $@ // '';
+    } );
+    ok( $error =~ /t1197 seam bound/ && !_loud($error),
+        'alarm: an unbounded poll loop reds at the sleep bound, never hangs, never reads as a refusal' );
+  SKIP: {
+        skip 'alarm: no SIGALRM bound staged on Windows, the sleep count stands there', 1
+          if $^O eq 'MSWin32';
+        eval { _alarm_bounded( 1, sub { my $n = 0; $n++ while 1 } ) };
+        my $alarm_error = $@ // '';
+        ok( $alarm_error =~ /t1197 seam bound/ && !_loud($alarm_error),
+            'alarm: a loop that never sleeps reds at the alarm, never hangs the file' );
     }
 }
 
