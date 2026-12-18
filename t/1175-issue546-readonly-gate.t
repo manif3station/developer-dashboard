@@ -2733,7 +2733,7 @@ SKILL
         my $link = File::Spec->catdir( $fresh, 'proj-link' );
         my $linked = eval { symlink( $real, $link ) or die $!; 1 };
       SKIP: {
-            skip 'this platform gives the test no directory symlink', 3
+            skip 'this platform gives the test no directory symlink', 4
               if !$linked;
             ok( -e File::Spec->catfile( $link, '546-same-project' ),
                 'symlink premise: the link names the project itself' );
@@ -2742,6 +2742,14 @@ SKILL
                 'symlink control: the explicit --no-editor stands in the real directory' );
             is( $choice->( $fresh, $link ), 1,
                 'the same project through a symlinked working directory keeps its choice' );
+
+            # The root handed in by its linked spelling, no
+            # working directory to resolve it first: bare
+            # abs_path resolves no link on Windows
+            # (PathIdentity says so itself), so a key built
+            # from it alone names one project twice.
+            is( $choice->( $fresh, $fresh, repo_root => $link ), 1,
+                'the same project handed in by its symlinked spelling keeps its choice' );
         }
     }
 
