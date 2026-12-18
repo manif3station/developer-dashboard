@@ -142,19 +142,36 @@ sub refuse_mismatched_config_listener {
     # choice into a file the listener never reads. Refuse
     # an explicit choice, and a flagless read-only caller,
     # over a listener whose recorded policy files are not
-    # this caller's; an editable flagless caller and a
-    # listener predating the record stay ordinary.
-    if ( $running && ref( $running->{editor_policy_files} ) eq 'ARRAY'
-        && @{ $running->{editor_policy_files} } )
-    {
-        my $mine = $self->_editor_policy_files;
-        my $same = @{$mine} == @{ $running->{editor_policy_files} }
-          && !grep { !_same_config_root( $running->{editor_policy_files}[$_], $mine->[$_] ) }
-          0 .. $#{$mine};
-        die "Dashboard web service is already running under a different "
-          . "operator policy source; stop it before serving with an "
-          . "explicit editor choice or a read-only no-editor policy\n"
-          if !$same && ( $explicit || $self->{config}->web_settings->{no_editor} );
+    # this caller's. A listener predating the record is
+    # unconfirmed in exactly the same way, and so is a
+    # record naming no file at all - an empty list, a
+    # non-list, or a list carrying anything but file
+    # names - so those refuse the same callers by name,
+    # committing nothing; stop it first, and the fresh
+    # start writes a modern record. Only an editable
+    # flagless caller, asking for no choice, still reuses
+    # any of them plainly.
+    if ($running) {
+        my $recorded = $running->{editor_policy_files};
+        my $confirmed = ref($recorded) eq 'ARRAY' && @{$recorded}
+          && !grep { !defined $_ || ref $_ || $_ eq '' } @{$recorded};
+        if ( !$confirmed ) {
+            die "Dashboard web service is already running but its operator "
+              . "policy source is unconfirmed (a legacy or malformed "
+              . "record); stop it before serving with an explicit editor "
+              . "choice or a read-only no-editor policy\n"
+              if $explicit || $self->{config}->web_settings->{no_editor};
+        }
+        else {
+            my $mine = $self->_editor_policy_files;
+            my $same = @{$mine} == @{$recorded}
+              && !grep { !_same_config_root( $recorded->[$_], $mine->[$_] ) }
+              0 .. $#{$mine};
+            die "Dashboard web service is already running under a different "
+              . "operator policy source; stop it before serving with an "
+              . "explicit editor choice or a read-only no-editor policy\n"
+              if !$same && ( $explicit || $self->{config}->web_settings->{no_editor} );
+        }
     }
     # Issue 546: a confirmed own-project listener reads the
     # editor marker live, so publishing an explicit --editor
