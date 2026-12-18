@@ -210,6 +210,10 @@ to those chapters is still owed, so full ASVS 5.0 coverage is not claimed.
 The full contribution and release sequence is documented in the contributor
 guide.
 
+B<WARNING: the next two paragraphs describe retired machinery. No release
+workflow stands in this tree and a pushed tag publishes nothing; do not
+follow them as a release procedure. The correction after them governs.>
+
 Push a C<vX.XX> tag so the tag-triggered GitHub release workflow runs. It
 publishes tarball, checksum, and detached signature assets. The release also
 publishes a C<.intoto.jsonl> provenance asset; build provenance, not merely a
