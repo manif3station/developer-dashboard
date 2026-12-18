@@ -673,6 +673,12 @@ sub _assert_page_path_contained {
         my $probe = $file;
         if ( $args{for_write} && !-e $probe && !-l $probe ) {
             while ( !-e $probe && !-l $probe ) {
+                # Win32 dirname can answer its own argument for ever
+                # (a space-colon component settles on ' C:.', which
+                # does not exist); a fixpoint has no existing
+                # ancestor, so the walk stops there and the path
+                # is judged below, never a spin.
+                last if dirname($probe) eq $probe;
                 $probe = dirname($probe);
             }
         }
