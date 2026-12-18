@@ -1499,7 +1499,14 @@ still stands exactly as this runner's start left it, pid and token or
 generation together, so a successor's record is never cleared here. Returns
 0 when no worker was started, 1 when the worker is confirmed gone, and undef
 when its end could not be confirmed inside the shutdown bound, the record
-left standing for a worker that may still be running. Record keeping is best
+left standing for a worker that may still be running. On POSIX, a worker that
+does not end inside its TERM grace is not killed alone: it and the processes
+standing under it are stopped and censused to quiet first, each member judged
+by its start token before any signal, and the confirmation judges that whole
+family, so a wedged helper is not left orphaned beside a shutdown reported
+gone; a family that cannot be seen or closed is never confirmed gone. On
+Windows there is no process table by design, so no census stands and the
+worker reap confirms. Record keeping is best
 effort: stop is called on unwind paths and does not die on its account.
 
 =head2 run_with
