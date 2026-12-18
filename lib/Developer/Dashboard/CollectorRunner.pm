@@ -737,7 +737,7 @@ sub _run_loop_child {
     # Zero, negative, non-numeric or undefined falls back to
     # thirty seconds; the anchored first due time is now, so
     # single_tick still ticks at once and returns.
-    my $interval = defined $args{interval} && $args{interval} =~ /^(?:\d+|\d*\.\d+)$/ && $args{interval} > 0
+    my $interval = defined $args{interval} && $args{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $args{interval} > 0
       ? $args{interval} + 0
       : 30;
     my $configured_interval = defined $job->{interval}
@@ -854,7 +854,7 @@ sub _run_loop_child {
             # Arithmetic, never iterating (issue 584): a long
             # stall costs one division, and the advance cannot
             # spin whatever it is handed.
-            my $beats = int( ( $cycle_now - $next_due ) / $interval ) + 1;
+            my $beats = int( ( $cycle_now - $next_due ) / $interval + 0.000000001 ) + 1;
             $ticks_due += $beats;
             $next_due  += $beats * $interval;
         }
