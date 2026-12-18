@@ -136,6 +136,13 @@ sub _global_save_lock {
         $file = File::Spec->catfile( $real, $name ) if $real;
     }
     return $_global_save_locks{$file} if $_global_save_locks{$file};
+    for my $held ( keys %_global_save_locks ) {
+        next if !$_global_save_locks{$held};
+        my ( undef, $hd, $hn ) = File::Spec->splitpath($held);
+        my ( undef, $fd, $fn ) = File::Spec->splitpath($file);
+        return $_global_save_locks{$held}
+          if $hn eq $fn && _same_root_dir( $hd, $fd );
+    }
     open my $fh, '>>', $file or die "Unable to open config save lock $file: $!\n";
     flock( $fh, LOCK_EX ) or die "Unable to lock config save lock $file: $!\n";
     my $guard = bless { fh => $fh, file => $file },
