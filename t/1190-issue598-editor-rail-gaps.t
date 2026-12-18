@@ -15,7 +15,11 @@ use warnings;
 # missing below the highest, CODE1 excluded, never the size of
 # one run: beyond ten in total each contiguous run collapses
 # to one range entry, a singleton run stays single, and the
-# summary gives the total count with the runs.
+# summary gives the total count with the runs. Ryan ruling
+# 18 Dec 2026, named maximum: CODE9999 is the highest code
+# block the editor lists. A number above 9999 is not a CODE
+# entry and makes no gap, however it is spelled; the other
+# sections stand exactly as if it were absent.
 
 use File::Temp qw(tempdir);
 use Test::More;
@@ -248,43 +252,79 @@ sub names   { map { $_->{name} } entries( $_[0] ) }
     ok( index( $g11, 'CODE9' ) < 0, 'eleven summary: never every name' );
 }
 
-# --- Hugo L1: a huge CODE number is arithmetic, never a loop ---
+# --- Hugo L1 and the named maximum: CODE9999 ---
 # _editor_code_gaps and the rail walked 2..highest, so one page
-# carrying CODE999999999 would hold every editor render for
-# minutes (probed 18 Dec 2026: about 1.8 seconds per million,
-# rail and guide together, for a two-kilobyte rail). The gaps
-# are known from the present numbers alone, so the render cost
-# must follow the sections on the page, never the highest
-# number. CODE19999999 stands in for the huge case: the looping
-# shape needs tens of seconds for it, the arithmetic shape
-# milliseconds, and the five second bound sits far from both,
-# so no loaded leg can confuse them and a red run still ends.
+# carrying a huge CODE number would hold every editor render
+# (probed 18 Dec 2026: about 1.8 seconds per million, rail and
+# guide together, for a two-kilobyte rail). The arithmetic fix
+# stands, and Ryan ruled 18 Dec 2026 a named maximum instead
+# of exact integers at any size: CODE9999 is the highest code
+# block listed. Above 9999 a number is not a CODE entry, makes
+# no gap and is not counted, in rail or guide; no crash, no
+# scientific notation, and every other section stands exactly
+# as if it were absent. The five second bound stays: the
+# looping shape needed tens of seconds for CODE19999999, the
+# arithmetic and bounded shapes need milliseconds.
 {
-    my $s = states( CODE1 => undef, CODE999999 => 'present' );
+    my $s = states( CODE1 => undef, CODE9999 => 'present' );
+    my $start = Time::HiRes::time();
     my $r = rail($s);
+    my $g = guide($s);
+    my $elapsed = Time::HiRes::time() - $start;
     is_deeply( [ grep { /^CODE/ } names($r) ],
-        [qw(CODE1 CODE2-CODE999998 CODE999999)],
-        'CODE999999 alone: one collapsed range, exact' );
-    is( by_name( $r, 'CODE2-CODE999998' )->{purpose},
-        '999997 code blocks, in number order.', 'CODE999999: count exact' );
-    ok( index( guide($s), '999997 code blocks (CODE2-CODE999998)' ) >= 0,
-        'CODE999999 summary: count and range' );
+        [qw(CODE1 CODE2-CODE9998 CODE9999)],
+        'CODE9999 alone: the maximum, one collapsed range, exact' );
+    is( by_name( $r, 'CODE9999' )->{state}, 'present',
+        'CODE9999 alone: present' );
+    is( by_name( $r, 'CODE2-CODE9998' )->{purpose},
+        '9997 code blocks, in number order.', 'CODE9999: count exact' );
+    ok( index( $g, '9997 code blocks (CODE2-CODE9998)' ) >= 0,
+        'CODE9999 summary: count and range' );
+    cmp_ok( $elapsed, '<', 5,
+        'CODE9999: rail and guide render fast' )
+      or diag "rail and guide took $elapsed seconds for CODE9999";
+
+    my $z = rail( states( CODE1 => undef, CODE0009999 => 'present' ) );
+    is_deeply( [ grep { /^CODE/ } names($z) ],
+        [qw(CODE1 CODE2-CODE9998 CODE9999)],
+        'CODE0009999: leading zeros still reach the maximum' );
+
+    # Just above, alone and beside real blocks: absent in full.
+    my $a = states( CODE1 => undef, CODE10000 => 'present' );
+    my $ra = eval { rail($a) };
+    ok( $ra && !$@, 'CODE10000: rail renders, no crash' );
+    is_deeply( [ grep { /^CODE/ } names( $ra // '' ) ], [qw(CODE1)],
+        'CODE10000 alone: no entry, no gap invented' );
+    is_deeply( [ grep { !/^CODE/ } names( $ra // '' ) ],
+        [qw(TITLE ICON HEAD BOOKMARK NOTE STASH HTML)],
+        'CODE10000 alone: other sections intact' );
+    my $ga = guide($a);
+    ok( index( $ga, '7 blocks present' ) >= 0
+          && index( $ga, 'CODE1 is not created yet.' ) >= 0,
+        'CODE10000 summary: not counted, only CODE1 missing' );
+    ok( index( ( $ra // '' ) . $ga, '10000' ) < 0,
+        'CODE10000: the number stands nowhere' );
+
+    my $m = states( CODE3 => 'present', CODE10000 => 'present' );
+    my $rm = rail($m);
+    is_deeply( [ grep { /^CODE/ } names($rm) ], [qw(CODE1 CODE2 CODE3)],
+        'CODE10000 beside CODE3: real blocks and gap unchanged' );
+    ok( index( guide($m), '9 blocks present' ) >= 0,
+        'CODE10000 beside CODE3: guide counts real blocks only' );
 
     my $huge = states( CODE1 => undef, CODE19999999 => 'present' );
-    my $start = Time::HiRes::time();
-    my $rh = rail($huge);
-    my $gh = guide($huge);
-    my $elapsed = Time::HiRes::time() - $start;
-    is_deeply( [ grep { /^CODE/ } names($rh) ],
-        [qw(CODE1 CODE2-CODE19999998 CODE19999999)],
-        'huge CODE alone: one collapsed range, exact' );
-    is( by_name( $rh, 'CODE2-CODE19999998' )->{purpose},
-        '19999997 code blocks, in number order.', 'huge CODE: count exact' );
-    ok( index( $gh, '19999997 code blocks (CODE2-CODE19999998)' ) >= 0,
-        'huge CODE summary: count and range' );
-    cmp_ok( $elapsed, '<', 5,
+    my $hstart = Time::HiRes::time();
+    my $rh = eval { rail($huge) };
+    my $gh = eval { guide($huge) };
+    my $helapsed = Time::HiRes::time() - $hstart;
+    ok( $rh && $gh && !$@, 'huge CODE: rail and guide render, no crash' );
+    is_deeply( [ grep { /^CODE/ } names( $rh // '' ) ], [qw(CODE1)],
+        'huge CODE alone: above the maximum, no entry or gap' );
+    ok( index( ( $rh // '' ) . ( $gh // '' ), '19999999' ) < 0,
+        'huge CODE: the number stands nowhere' );
+    cmp_ok( $helapsed, '<', 5,
         'huge CODE: rail and guide render by arithmetic, never by walking the span' )
-      or diag "rail and guide took $elapsed seconds for CODE19999999";
+      or diag "rail and guide took $helapsed seconds for CODE19999999";
 }
 
 # --- CodeRabbit: a leading zero is the same block ---
@@ -339,15 +379,16 @@ sub names   { map { $_->{name} } entries( $_[0] ) }
         'CODE03 summary: gaps counted once, block not missing' );
 }
 
-# --- CodeRabbit: CODE01, CODE0, and numbers past the integer ---
+# --- CodeRabbit: CODE01, CODE0, and numbers past the maximum ---
 # Probed 18 Dec 2026 at 3d32afd: CODE01 already canonicalises to
 # CODE1 once with its real state, and CODE0 or CODE00 invents no
 # gap, duplicate or crash (it is simply not listed - CODE blocks
 # run CODE1 upward). The fault is size: canonicalising with
-# $1 + 0 turns CODE99999999999999999999 into CODE1e+20, which no
-# later digit check matches, so a present block vanishes from
-# rail and guide alike. Labels and counts must stay exact
-# integers at any size a page can carry.
+# $1 + 0 turns CODE99999999999999999999 into CODE1e+20. Ryan's
+# named maximum CODE9999 answers it without bigint: a number
+# above 9999, twenty digits or leading zeros alike, is simply
+# not listed or counted, and no scientific notation can reach
+# the page.
 {
     my $s = states( CODE1 => undef, CODE01 => 'present' );
     my $r = rail($s);
@@ -379,23 +420,25 @@ sub names   { map { $_->{name} } entries( $_[0] ) }
         'CODE0 beside CODE00: still nothing invented' );
 
     my $h = states( CODE1 => undef, CODE00019999999 => 'present' );
-    is_deeply( [ grep { /^CODE/ } names( rail($h) ) ],
-        [qw(CODE1 CODE2-CODE19999998 CODE19999999)],
-        'huge leading zero: canonical exact label' );
+    is_deeply( [ grep { /^CODE/ } names( rail($h) ) ], [qw(CODE1)],
+        'huge leading zero: above the maximum, not listed' );
 
     my $big = '99999999999999999999';
     my $bs = states( CODE1 => undef, "CODE$big" => 'present' );
-    my $br = rail($bs);
-    is_deeply( [ grep { /^CODE/ } names($br) ],
-        [ 'CODE1', 'CODE2-CODE99999999999999999998', "CODE$big" ],
-        'twenty digits: the present block stands, label exact' );
-    is( by_name( $br, 'CODE2-CODE99999999999999999998' )->{purpose},
-        '99999999999999999997 code blocks, in number order.',
-        'twenty digits: count exact, never float' );
-    my $bg = guide($bs);
-    ok( index( $bg, '99999999999999999997 code blocks (CODE2-CODE99999999999999999998)' ) >= 0,
-        'twenty digits summary: count and range exact' );
-    ok( index( $br . $bg, '1e+' ) < 0, 'twenty digits: no scientific notation anywhere' );
+    my $br = eval { rail($bs) };
+    my $bg = eval { guide($bs) };
+    ok( $br && $bg && !$@, 'twenty digits: rail and guide render, no crash' );
+    is_deeply( [ grep { /^CODE/ } names( $br // '' ) ], [qw(CODE1)],
+        'twenty digits: above the maximum, no entry or gap' );
+    is_deeply( [ grep { !/^CODE/ } names( $br // '' ) ],
+        [qw(TITLE ICON HEAD BOOKMARK NOTE STASH HTML)],
+        'twenty digits: other sections intact' );
+    ok( index( $bg // '', '7 blocks present' ) >= 0
+          && index( $bg // '', 'CODE1 is not created yet.' ) >= 0,
+        'twenty digits summary: not counted, only CODE1 missing' );
+    ok( index( ( $br // '' ) . ( $bg // '' ), '1e+' ) < 0
+          && index( ( $br // '' ) . ( $bg // '' ), $big ) < 0,
+        'twenty digits: no scientific notation, number nowhere' );
 }
 
 done_testing();
@@ -433,8 +476,11 @@ The issue 598 TDD cycle.
 CODE1 and CODE3 show CODE2 missing between them; CODE99 alone
 shows one CODE2-CODE98 entry; CODE1, CODE7 and CODE20 show
 CODE2-CODE6 and CODE8-CODE19, because the ten is the total
-missing, never one run. CODE19999999 alone renders in well
-under five seconds, because the gaps are arithmetic over the
-present numbers, never a walk to the highest.
+missing, never one run. CODE9999 is the named maximum and
+renders one exact collapsed range; CODE10000 and anything
+above is not listed or counted, and a huge number still
+renders in well under five seconds, because the gaps are
+arithmetic over the present numbers, never a walk to the
+highest.
 
 =cut
