@@ -212,12 +212,34 @@ sub save_global_defaults {
 # missing and leaving any existing file untouched.
 # Input: none.
 # Output: writable configuration file path string.
+# Issue 546: absence, for a config a writer may replace, is
+# ENOENT alone. A standing path that is no regular file - a
+# dangling symlink, a FIFO, a directory - fails the editor
+# policy closed at read, so renaming a fresh editable file
+# over it would silently open every root it was closing; a
+# lookup that cannot even reach the path may be hiding the
+# same. Both refuse loudly, naming the file. A symlink to a
+# regular file is that file, loaded before any replace.
+# Output: true when a regular file stands, false when absent.
+sub _standing_regular_config {
+    my ( $self, $file ) = @_;
+    if ( !lstat $file ) {
+        return 0 if $!{ENOENT};
+        die "Unable to inspect config $file: $!\n";
+    }
+    die "Refusing to replace $file: it stands but is not a "
+      . "regular file, and may be a read-only editor policy "
+      . "nobody repaired\n"
+      if !-f $file;
+    return 1;
+}
+
 sub ensure_global_file {
     my ($self) = @_;
     my $file = $self->_global_config_file;
-    return $file if -e $file;
+    return $file if $self->_standing_regular_config($file);
     my $save_lock = $self->_global_save_lock;
-    return $file if -e $file;
+    return $file if $self->_standing_regular_config($file);
     return $self->save_global( {} );
 }
 
@@ -337,8 +359,26 @@ sub _operator_config_files {
 # listener never reads can be refused by name.
 sub _operator_policy_files {
     my ($self) = @_;
+    if ( defined $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY}
+        && $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} ne '' )
+    {
+        # An overlay stands over the ordinary chain, never
+        # replaces it: the marker is the overlay file's,
+        # but a plain editor value underneath - home, or
+        # the replacement root where one is named - is
+        # read too. One directory named as overlay and as
+        # replacement therefore records different sources,
+        # because the two callers do not read one policy.
+        my $under = $ENV{DEVELOPER_DASHBOARD_CONFIGS}
+          ? File::Spec->catfile(
+              File::Spec->rel2abs( $self->{paths}->_expand_home( $ENV{DEVELOPER_DASHBOARD_CONFIGS} ) ),
+              'config.json' )
+          : File::Spec->catfile(
+              $self->{paths}->home_runtime_path, 'config', 'config.json' );
+        return [ $self->_operator_config_file, $under ];
+    }
     return [ $self->_operator_config_file ]
-      if $ENV{DEVELOPER_DASHBOARD_CONFIGS} || ( defined $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} && $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} ne '' );
+      if $ENV{DEVELOPER_DASHBOARD_CONFIGS};
     return [
         map { File::Spec->catfile( $self->{paths}->home, $_, 'config', 'config.json' ) }
           ( '.developer-dashboard', '.d2' )
@@ -385,7 +425,14 @@ sub _operator_editor_choice {
         # the operator path may be the saved --no-editor
         # nobody repaired, and stat decides before any
         # open could hang on it.
-        next if !lstat $file;
+        if ( !lstat $file ) {
+            # Only ENOENT is absence: EACCES on a parent or
+            # ENOTDIR under a regular file may be hiding the
+            # saved --no-editor behind a lookup that cannot
+            # reach it.
+            next if $!{ENOENT};
+            return $closed;
+        }
         return $closed if !-f $file;
         open my $fh, '<:raw', $file or return $closed;
         local $/;
@@ -1406,7 +1453,7 @@ sub save_global_web_settings {
         make_path($dir) if !-d $dir;
         $op_lock = $self->_global_save_lock($op_file);
         $op = {};
-        if ( -f $op_file ) {
+        if ( $self->_standing_regular_config($op_file) ) {
             # A garbled or non-object operator config is
             # never treated as empty and replaced: the
             # save dies naming the file, byte-identical.
@@ -1872,7 +1919,7 @@ sub _global_api_files {
 sub _load_writable_global {
     my ($self) = @_;
     my $file = $self->_global_config_file;
-    return {} if !-f $file;
+    return {} if !$self->_standing_regular_config($file);
     # Issue 546: a standing non-object config (JSON null
     # included) may be a read-only choice nobody repaired;
     # every read-modify-write through here refuses it loud

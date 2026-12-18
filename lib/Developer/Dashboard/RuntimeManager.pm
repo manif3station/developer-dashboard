@@ -165,7 +165,7 @@ sub refuse_mismatched_config_listener {
         else {
             my $mine = $self->_editor_policy_files;
             my $same = @{$mine} == @{$recorded}
-              && !grep { !_same_config_root( $recorded->[$_], $mine->[$_] ) }
+              && !grep { !_same_policy_file( $recorded->[$_], $mine->[$_] ) }
               0 .. $#{$mine};
             die "Dashboard web service is already running under a different "
               . "operator policy source; stop it before serving with an "
@@ -242,10 +242,15 @@ sub start_web {
     }
 
     my $running = $self->running_web;
+    # Issue 546: the refusal stands before the reuse, here
+    # as at the CLI preflight - a direct caller whose own
+    # policy is read-only must never be returned a legacy,
+    # foreign-scope or other-policy listener merely because
+    # it satisfies the requested endpoint.
+    $self->refuse_mismatched_config_listener($running);
     return $running->{pid}
       if $running
       && $self->_running_web_satisfies_request( $running, $host, $port, $workers, $ssl );
-    $self->refuse_mismatched_config_listener($running);
 
     if (is_windows()) {
         return $self->_start_web_windows_background(
@@ -957,6 +962,31 @@ sub _same_config_root {
 # listener with a directory it never used.
 # Input: state hash reference and live pid.
 # Output: state hash reference.
+# _same_policy_file($recorded, $current)
+# One editor-policy file under any spelling of its directory:
+# the directory by identity, the name exactly. The file's own
+# device and inode never decide (issue 546): two homes whose
+# config files are hardlinked are one inode today, but the
+# explicit choice is saved by atomic replace, which breaks
+# the link, so the marker lands in the caller's home alone
+# and a listener reading its own home never sees it. A
+# symlinked directory is the same directory, and a replace
+# there is the file the listener reads.
+# Input: two file path strings.
+# Output: boolean.
+sub _same_policy_file {
+    my ( $recorded, $current ) = @_;
+    return 0 if !defined $recorded || !defined $current;
+    return 1 if $recorded eq $current;
+    my ( undef, $dir_a, $name_a ) = File::Spec->splitpath($recorded);
+    my ( undef, $dir_b, $name_b ) = File::Spec->splitpath($current);
+    return 0
+      if is_windows()
+      ? lc($name_a) ne lc($name_b)
+      : $name_a ne $name_b;
+    return _same_config_root( $dir_a, $dir_b );
+}
+
 sub _state_for_pid {
     my ( $state, $pid ) = @_;
     my %copy = %{ $state || {} };
@@ -7233,6 +7263,18 @@ sub _adopt_web_listener_pid {
       : { %{ $self->web_state || {} } };
     return if ( $state->{pid} || 0 ) == $listener_pid;
 
+    # Issue 546: scope is evidence about the serve that
+    # recorded it, never a brand for whoever holds the port
+    # now. A listener positively foreign to the recorded
+    # pid's family is adopted scopeless, exactly as
+    # _state_for_pid refuses a stopped serve's scope at read
+    # time, so an explicit or read-only caller meets it as
+    # the unconfirmed listener it is. Positive evidence
+    # alone: the spawned family, and a listener the table
+    # cannot judge, keep the established adoption.
+    delete @{$state}{qw(config_root project_root editor_policy_files)}
+      if ( $state->{pid} || 0 )
+      && $self->_foreign_listener_pids( $state->{pid}, $listener_pid );
     $state->{pid} = $listener_pid + 0;
     $state->{status} = 'running';
     $state->{updated_at} = _now_iso8601( tz => "utc" );
