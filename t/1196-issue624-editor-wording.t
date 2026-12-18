@@ -215,6 +215,11 @@ my @cases = (
     [ "HTML: <p>words</p>",        $FIRST_LINE,  'a single-line HTML block stands unchanged' ],
     [ "CODE1: print 1",            $FIRST_LINE,  'a single-line CODE1 block stands unchanged' ],
     [ "NOTE:",                     $EMPTY_FIRST, 'an empty NOTE stands unchanged' ],
+    [ "BOOKMARK: /saved/page",     $FIRST_LINE,  'a filled single-line BOOKMARK stands unchanged' ],
+    [ "BOOKMARK: ",                $EMPTY_FIRST, 'an empty BOOKMARK seed stands unchanged' ],
+    [ "HEAD: <meta charset=utf-8>", $FIRST_LINE, 'a filled single-line HEAD stands unchanged' ],
+    [ "HEAD:",                     $EMPTY_FIRST, 'an empty HEAD stands unchanged' ],
+    [ "ICON: star",                $FIRST_LINE,  'a filled ICON stands unchanged' ],
     [ "WIDGET: words",             $FIRST_LINE,  'an unknown directive stands unchanged' ],
     [ "just words, no directive",  $FIRST_LINE,  'a directive-less block stands unchanged' ],
     [ "",                          $EMPTY_FIRST, 'an empty block stands unchanged' ],
@@ -243,7 +248,7 @@ sub _find_node {
 my $NODE = _find_node();
 my @required = qw(ddTrimSectionText ddBlockBody ddDirectiveName
   ddBlockStateText ddBlockText ddSetBlockHead ddCreateEditorBlock);
-my $call_site_pins = 10;
+my $call_site_pins = 12;
 my $node_pins = scalar(@required) + 1 + scalar(@cases) + 2 + $call_site_pins;
 SKIP: {
     skip 'node is not available, so the shipped state functions cannot be run', $node_pins
@@ -346,6 +351,8 @@ area.value = 'TITLE: My Page\n';
 fire(area, 'input');
 heads.edited_down_state = stateOf(multi);
 heads.stash_state = stateOf(ddCreateEditorBlock('STASH: kept data', 0));
+heads.bookmark_state = stateOf(ddCreateEditorBlock('BOOKMARK: /saved/page', 0));
+heads.head_state = stateOf(ddCreateEditorBlock('HEAD: <meta charset=utf-8>', 0));
 
 console.log(JSON.stringify({
   states: cases.map((c) => ddBlockStateText(c)),
@@ -394,6 +401,10 @@ JS
         'call site: a TITLE edited down to one line takes the single-line wording' );
     is( $heads->{stash_state}, $FIRST_LINE,
         'call site: a STASH head stands unchanged' );
+    is( $heads->{bookmark_state}, $FIRST_LINE,
+        'call site: a BOOKMARK head stands unchanged, never the TITLE wording' );
+    is( $heads->{head_state}, $FIRST_LINE,
+        'call site: a HEAD head stands unchanged, never the TITLE wording' );
 }
 
 # ----------------------------------------------------------------
@@ -412,6 +423,9 @@ JS
         'specification JSON: the TITLE head state text is the title of the page' );
     is( $block{STASH}{head_state_text}, $EMPTY_FIRST,
         'specification JSON: the STASH head state text stands unchanged' );
+    is( $block{HEAD}{head_state_text},
+        'Missing - never seeded by Tab, add it from the list',
+        'specification JSON: the HEAD head state text stands unchanged' );
 
     my @ols = grep { ( $_->{element} || '' ) eq 'ol' }
       @{ $spec->{regions}{right_guidance_panel}{elements} };
@@ -439,9 +453,16 @@ JS
     my ($list) = grep { /An ordered list of seven items/ } @lines;
     ok( $list && index( $list, qq{"$LAST_ITEM"} ) >= 0,
         'specification MD: the ordered list ends CODE2, then CODE3 upward' );
+    my ($head) = grep { /HEAD, head state text/ } @lines;
+    ok( $head && index( $head, '"Missing - never seeded by Tab, add it from the list"' ) >= 0,
+        'specification MD: the HEAD bullet stands unchanged' );
+    ok( $list && $list =~ /TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and/,
+        'specification MD: the ordered list keeps BOOKMARK and the whole sequence before the last item' );
     my ($update) = grep { /\AUpdate, issue 624 / } @lines;
     ok( $update && index( $update, $TITLE_EMPTY ) >= 0,
         'specification MD: the issue 624 update note carries the empty form' );
+    ok( $update && $update =~ /multi-line TITLE and every other block keep the first-line wording unchanged/,
+        'specification MD: the issue 624 note keeps multi-line TITLE and every other block unchanged' );
 }
 
 done_testing();
