@@ -42,7 +42,12 @@ sub create {
     # Crypt::URandom is imported at compile time on purpose - there is
     # deliberately no fallback, because a SILENT fallback to weak material is
     # the vulnerability itself, not the remedy for it.
-    my $session_id = unpack 'H*', urandom(32);
+    # The separator stands at its default for the draw (issue 573, proof
+    # 1166): the first urandom call loads the Windows backend lazily, and
+    # its Win32::API type database is read line by line from __DATA__, so
+    # an undefined $/ inherited from a slurping caller left every type
+    # unknown and killed the process in the system call.
+    my $session_id = unpack 'H*', do { local $/ = "\n"; urandom(32) };
     # Issue 573: the epoch is bound where the record is created, not only on
     # the login route - the caller may hand the verified account epoch in,
     # and a direct create against a standing account reads it from that

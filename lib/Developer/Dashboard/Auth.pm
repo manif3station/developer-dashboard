@@ -105,7 +105,7 @@ sub add_user {
     # at compile time on purpose - there is deliberately no fallback,
     # because a SILENT fallback to weak material is the vulnerability
     # itself, not the remedy for it.
-    my $salt       = unpack 'H*', urandom(32);
+    my $salt       = unpack 'H*', _csprng_bytes(32);
     my $iterations = $PBKDF2_ITERATIONS;
     my $record     = {
         username        => $username,
@@ -244,7 +244,7 @@ sub _upgrade_legacy_record {
     my $username = $user->{username};
     local $@;
     my $upgraded = eval {
-        my $salt       = unpack 'H*', urandom(32);
+        my $salt       = unpack 'H*', _csprng_bytes(32);
         my $iterations = $PBKDF2_ITERATIONS;
         my $record     = {
             username        => $username,
@@ -505,6 +505,28 @@ sub remove_user {
     return 1;
 }
 
+# _csprng_bytes($length)
+# Draws bytes from the operating system CSPRNG with the input record
+# separator standing at its default (issue 573, proof 1166). The first
+# urandom call in a process loads its platform backend lazily, and on
+# Windows that backend is Win32::API, whose type database is read line
+# by line from a __DATA__ section at load. A caller slurping a record
+# under local $/ therefore handed that load an undefined separator: the
+# whole database read as one line, PVOID, ULONG and INT stood unknown,
+# the random buffer was passed as the number zero, and the process died
+# in the system call before any epoch was stored - which the switchboard
+# could only report as a failed spawn, a crashed child exit code reading
+# negative on Windows. Every draw goes through here, so no caller scope
+# can do that again. There is still no fallback: a silent fallback to
+# weak material is the vulnerability itself.
+# Input: byte count.
+# Output: that many CSPRNG bytes.
+sub _csprng_bytes {
+    my ($length) = @_;
+    local $/ = "\n";
+    return urandom($length);
+}
+
 # _mint_session_epoch()
 # Mints one unpredictable session epoch (issue 573): 256 bits from the
 # operating system CSPRNG, the standing construction for salts and session
@@ -514,7 +536,7 @@ sub remove_user {
 # Input: none.
 # Output: hex string. Credential material: never printed by any command.
 sub _mint_session_epoch {
-    return unpack 'H*', urandom(32);
+    return unpack 'H*', _csprng_bytes(32);
 }
 
 # _store_user_record($record, $file)
@@ -621,8 +643,7 @@ sub revoke_sessions {
     for my $file (@files) {
         my $ok = eval {
             open my $fh, '<:raw', $file or die "Unable to read $file: $!\n";
-            local $/;
-            my $content = scalar <$fh>;
+            my $content = do { local $/; scalar <$fh> };
             # Closed before the store below renames a staging file over
             # this record: on Windows a file this process still holds
             # open cannot be renamed over, so a held handle refused the
