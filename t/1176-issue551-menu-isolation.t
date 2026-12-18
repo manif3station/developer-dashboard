@@ -101,9 +101,13 @@ sub _entry_parents {
     return @parents;
 }
 
-# No worker of these pids stands, inside a bounded wait. The
-# judgement is the product's own process_running, which reads
-# a zombie as ended, not a bare kill 0.
+# No worker of these pids stands, inside a bounded wait.
+# process_running is existence, not life: its own contract
+# reads an unreaped zombie as running (the POSIX shape a
+# Windows handle is held to match), so a service this test
+# spawned and has not collected reads running for ever after
+# it ends. Ended is therefore not running, or zombie state
+# read from the product's own process row.
 sub _all_gone {
     my (@pids) = @_;
     return _gone_inside( 10, @pids );
@@ -112,12 +116,18 @@ sub _all_gone {
 sub _gone_inside {
     my ( $seconds, @pids ) = @_;
     my $until = Time::HiRes::time() + $seconds;
+    my $live = sub {
+        grep {
+            Developer::Dashboard::GoRoutine::process_running($_)
+              && ( ( ( eval { Developer::Dashboard::GoRoutine::process_row($_) }
+                    || {} )->{state} || '' ) !~ /\AZ/ )
+        } @pids;
+    };
     while ( Time::HiRes::time() < $until ) {
-        return 1
-          if !grep { Developer::Dashboard::GoRoutine::process_running($_) } @pids;
+        return 1 if !$live->();
         select undef, undef, undef, 0.1;
     }
-    return !grep { Developer::Dashboard::GoRoutine::process_running($_) } @pids;
+    return $live->() ? 0 : 1;
 }
 
 # The instance record claims nobody: missing or empty.
@@ -194,6 +204,96 @@ sub _runner {
         store          => Local::Menu551Store->new,
         worker_command => $command,
     );
+}
+
+# One whole service as its own spawned process, for the stop
+# shapes a callback in this test cannot stage safely: the
+# callback names worker, watcher and monitor, then wounds
+# them as the mode says and returns, so the real stop runs
+# over exactly that wreckage and a hang reds inside a bound
+# instead of hanging the suite.
+sub _spawned_service {
+    my ( $mode, $worker_mode ) = @_;
+    my $dir = tempdir( CLEANUP => 1 );
+    my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+    local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+    my ( $command, $entries ) = _worker_command( $dir, $worker_mode );
+    my $pids = File::Spec->catfile( $dir, 'pids' );
+    my $script = _write( File::Spec->catfile( $dir, 'service.pl' ),
+        <<'SERVICE' );
+use strict;
+use warnings;
+{ package Local::Menu551Store;
+  sub new { bless {}, shift }
+  sub list_indicators { return ( { name => 'build', icon => 'B', status => 'ok' } ) }
+}
+require Developer::Dashboard::SystemMenu::Runner;
+require Developer::Dashboard::GoRoutine;
+my ( $mode, $entries, $pids, @command ) = @ARGV;
+my $runner = Developer::Dashboard::SystemMenu::Runner->new(
+    config => { collectors => [
+        { name => 'build', indicator => { macmenu => 1, icon => 'B' } },
+    ] },
+    platform       => 'macos',
+    store          => Local::Menu551Store->new,
+    worker_command => \@command,
+);
+$runner->run_with( sub {
+    my $line;
+    for ( 1 .. 200 ) {
+        if ( open my $fh, '<', $entries ) { $line = <$fh>; close $fh }
+        last if $line;
+        select undef, undef, undef, 0.1;
+    }
+    my ( $worker, undef, $watcher ) = split ' ', $line || '';
+    my $table = Developer::Dashboard::GoRoutine::process_table();
+    my ($monitor) = map { $_->{pid} }
+      grep { $_->{ppid} == $$ && $_->{pid} != $watcher }
+      @{ $table->{rows} || [] };
+    open my $out, '>', $pids or die $!;
+    print {$out} join( ' ', $worker || 0, $watcher || 0, $monitor || 0 ), "\n";
+    close $out;
+    if ( $mode eq 'both-dead' ) {
+        kill 'KILL', $monitor if $monitor;
+        kill 'KILL', $watcher if $watcher;
+    }
+    elsif ( $mode eq 'watcher-stopped' ) {
+        kill 'KILL', $monitor if $monitor;
+        kill 'STOP', $watcher if $watcher;
+    }
+    else {
+        kill 'STOP', $monitor if $monitor;
+        kill 'KILL', $watcher if $watcher;
+    }
+    return 'served';
+} );
+SERVICE
+    my $service = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, "-I$Bin/../blib/arch", "-I$Bin/../blib/lib",
+          "-I$Bin/../lib", $script, $mode, $entries, $pids, @{$command} ],
+        { stdout => File::Spec->catfile( $dir, 'service.out' ),
+          stderr => File::Spec->catfile( $dir, 'service.err' ) },
+    );
+    my $until = Time::HiRes::time() + 30;
+    select undef, undef, undef, 0.1
+      while !-s $pids && Time::HiRes::time() < $until;
+    my ( $worker, $watcher, $monitor );
+    if ( open my $fh, '<', $pids ) {
+        ( $worker, $watcher, $monitor ) = split ' ', <$fh> || '';
+        close $fh;
+    }
+    return { dir => $dir, lock => $lock, service => $service,
+             worker => $worker, watcher => $watcher, monitor => $monitor };
+}
+
+sub _service_cleanup {
+    my ($run) = @_;
+    kill 'CONT', grep { $_ } ( $run->{watcher}, $run->{monitor} );
+    kill 'KILL', grep { $_ && $_ != $$ }
+      ( $run->{service}, $run->{worker}, $run->{watcher}, $run->{monitor} );
+    eval { Developer::Dashboard::GoRoutine::wait_process( $run->{service} ) }
+      if $run->{service};
+    return;
 }
 
 SKIP: {
@@ -889,7 +989,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'runner lifecycle cells stage POSIX processes', 55
+    skip 'runner lifecycle cells stage POSIX processes', 67
       if $^O eq 'MSWin32';
 
     # Spawned, the service's own child, and $? the caller's.
@@ -1528,6 +1628,32 @@ SERVICE
         kill 'KILL', grep { $_ && $_ != $$ } ( $service, @pair, $monitor || () );
         eval { Developer::Dashboard::GoRoutine::wait_process($service) }
           if $service;
+    }
+
+    # Zombie-cell judgement variants, 18 Dec 2026: both
+    # guards dead, an orphan that ignores TERM, and a watcher
+    # stopped rather than dead at the stop - the hung watcher
+    # in deterministic form. Every shape ends bounded, with
+    # no worker left and no record claiming one; an honest
+    # unconfirmed verdict never excuses an orphan the stop
+    # itself could have ended.
+    for my $case (
+        [ 'both dead',       'both-dead',       'standing',    25 ],
+        [ 'term-ignoring orphan', 'dead-at-stop', 'term-ignore', 25 ],
+        [ 'watcher stopped', 'watcher-stopped', 'standing',    60 ],
+      )
+    {
+        my ( $name, $mode, $worker_mode, $bound ) = @{$case};
+        my $run = _spawned_service( $mode, $worker_mode );
+        ok( $run->{worker} && $run->{watcher} && $run->{monitor},
+            "$name premise: worker, watcher and monitor all stood" );
+        ok( _gone_inside( $bound, $run->{service} ),
+            "$name: the service shutdown ends inside $bound seconds" );
+        ok( _gone_inside( 10, grep { $_ } ( $run->{worker}, $run->{watcher} ) ),
+            "$name: no worker or watcher is left standing" );
+        ok( _record_clear( $run->{lock} ),
+            "$name cleanup: no instance record claims a worker" );
+        _service_cleanup($run);
     }
 
 }
