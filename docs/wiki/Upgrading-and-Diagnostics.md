@@ -106,7 +106,7 @@ policy where needed, restages drifted helpers through the managed helper path
 when the installed assets are current, and on Debian-family bash hosts also
 repairs dashboard-managed shell bootstrap lines previously appended after the
 non-interactive `return` guard in `~/.bashrc`. It repairs managed
-content only: an unmarked file at a helper name is reported stale and a fifo or directory missing, each preserved unfixed - clearing the name is yours.
+content only: a non-empty unmarked file at a helper name is reported stale and a fifo or directory missing, each preserved unfixed - clearing the name is yours - while an empty unmarked file and a dangling or looped name are restaged over. Where no shipped asset stands, the run dies whole naming the helper, root repairs already applied standing applied and unreported.
 
 Two more checks ride in the same report. Where an SSL certificate stands,
 the doctor reports it expired as a failure, near expiry inside

@@ -973,11 +973,11 @@ stripped of its executable bit has the bit restored, off Windows, where a
 shebang needs one. Only a file proven managed reaches that repair - a
 user-owned target is never chmodded, and a non-file storage can stat - a fifo, a directory - is preserved,
 never copied over; what the switchboard then does with it, shipped core or a
-loud refusal, is C<bin/d2>'s seat. A user-owned unmarked regular file at the
+loud refusal, is C<bin/d2>'s seat. A non-empty user-owned unmarked regular file at the
 staged helper or core name is preserved the same way and never restaged
 over: managed is judged by the ownership marker or a recognised pre-marker
 managed shape, the judgement staging itself makes, and an unmarked helper
-or core never answers as the built-in - the shipped code runs through the interpreter instead, or the command dies loud naming the helper where no shipped asset stands, an unmanaged helper never its own shipped asset, home candidates counting only where managed, the operator file byte for byte as it stood.
+or core never answers as the built-in - the shipped code runs through the interpreter instead, or the command dies loud naming the helper where no shipped asset stands, an unmanaged helper never its own shipped asset, home candidates counting only where managed, the non-empty operator file byte for byte as it stood. The exceptions, named: an empty unmarked file at a managed target, and a dangling or looped name, are restaged over - empty and unresolvable names carry no operator body staging preserves.
 
 =for comment FULL-POD-DOC START
 

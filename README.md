@@ -599,9 +599,13 @@ Audit runtime permissions:
 
 The doctor command also checks staged helper drift under
 `~/.developer-dashboard/cli/dd/` and repairs dashboard-managed helper content
-with `--fix` when the installed helper assets are current; an unmarked
+with `--fix` when the installed helper assets are current; a non-empty unmarked
 file at a helper name is reported stale and a fifo or directory missing,
-each preserved unfixed, clearing the name yours. On Debian-family
+each preserved unfixed, clearing the name yours, while an empty
+unmarked file and a dangling or looped name are restaged over. Where
+no shipped asset stands for a helper, the doctor dies whole naming
+it - no report for that helper or any later one, and root repairs
+`--fix` already applied stand applied and unreported. On Debian-family
 bash hosts it also repairs dashboard-managed shell bootstrap lines that were
 previously appended after the non-interactive `return` guard in
 `~/.bashrc`.
@@ -676,7 +680,7 @@ session id only as its first 8 characters; the housekeeper names a
 non-regular or dangling session name whole only where no deeper copy
 stands or cannot be judged, so no live id is printed. An unknown user, an extra argument and a
 listing that would be incomplete are all loud non-zero errors. A
-layer or copy storage cannot judge is loud on the auth and session roads, with `--all` the one auth exception: --all alone is best effort, discovery included: reachable copies are attempted, an untakeable home-end account lock a collected loud failure beside which each reachable copy is attempted under its own layer lock, a skipped copy named, never a false cut, nothing in the failures certified cut, accounts behind an unjudgeable layer uncut until storage recovers and it runs again; a named revoke, login and the session check stay strict, and no revoke is ever certified over a copy storage could not judge. One .accounts.lock at the home-end visible root serialises add, rotation, removal, named revoke and the login writes in the same chain, readers never taking it, so a mid-rotation check can see the effective copy new and a deeper one old transiently; chains whose last root differs are not serialised, and the bulk per-copy fallback is not serialised against a standing home lock elsewhere. while an unrelated command such as `d2 encode`
+layer or copy storage cannot judge is loud on the auth and session roads, with `--all` the one auth exception: --all alone is best effort, discovery included where discovery returns - a faulty config overlay dies uncaught before anything is attempted, and an unjudgeable `.git` outside the home can drop the project layer whole, or adopt an outer project, the dropped accounts unnamed: reachable copies are then attempted, an untakeable home-end account lock a collected loud failure beside which each reachable copy is attempted under its own layer lock, a skipped copy named, never a false cut, nothing in the failures certified cut, accounts behind an unjudgeable layer uncut until storage recovers and it runs again; a named revoke, login and the session check stay strict, and no revoke is ever certified over a copy storage could not judge. One .accounts.lock at the home-end visible root serialises add, rotation, removal, named revoke and the login writes in the same chain, readers never taking it, so a mid-rotation check can see the effective copy new and a deeper one old transiently; chains whose last root differs are not serialised, and the bulk per-copy fallback is not serialised against a standing home lock elsewhere. while an unrelated command such as `d2 encode`
 still answers. Revocation, password rotation and removal act over every copy in the
 visible chain only - the layers this process discovered; another chain,
 under a different home, layer set or installation this process cannot

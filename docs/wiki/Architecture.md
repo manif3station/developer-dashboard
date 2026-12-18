@@ -168,8 +168,8 @@ the runtime layers, then resolves the command. A canonical built-in is
 terminal and its exact path only: the managed helper staged if the home can
 take one, a stripped managed bit repaired, the shipped asset through the
 interpreter beside an unstageable home or a non-regular or unmarked staged
-helper or core - a user-owned file at either name never answers as the
-built-in and stands untouched - or a
+helper or core - a non-empty user-owned file at either name never answers as the
+built-in and stands untouched, an empty unmarked file and a dangling or looped name restaged over - or a
 loud refusal - never a project shadow, an extension sibling or an unknown
 answer. The supervised seats judge the core the same way: the web
 listener and the collector supervisor, loop and worker spawn the staged
