@@ -404,6 +404,65 @@
 #    by name, 6 and 7 cells; the listing, grammar, rotation and
 #    recheck-cost cells run everywhere.
 #
+# 31. An unjudgeable layer bricks no unrelated command. Discovery
+#    dying loud is right for auth and wrong at core startup, which
+#    resolves layers before any command logic: d2 encode, a stdin
+#    codec needing no layer or account, still answers as it did
+#    when healthy, and auth beside the same layer still fails
+#    closed and loud. version and help answer before the core, so
+#    pinning them would be vacuous; doctor and paths genuinely
+#    inspect the layers and are NOT pinned to succeed.
+# 32. Discovery's other doors. A project outside the home is found
+#    only through its .git, an ordinary directory test, so a .git
+#    storage cannot judge hides the whole layer; and a dangling
+#    layer name is ENOENT beside a standing name. Login falls
+#    through neither, a revoke beside either is loud.
+# 33. A dangling record is not absent, in either classifier: a
+#    dangling nearer account never falls through to the deeper old
+#    password, a revoke beside one is loud or the cookie dead once
+#    the target reappears, and a dangling nearer session fails
+#    closed, never the deeper copy served.
+# 34. ROTATION IN PLACE ONLY, NEVER A SHADOW (ruled, superseding
+#    the write-root record cells 11 and 29 read beside). Rotating
+#    a home-only account from a project creates no project copy -
+#    the path is the contract, so the path is asserted - the home
+#    record is updated, and a home-only removal afterwards reaches
+#    everything. A genuinely new account still lands in the write
+#    root. AMENDED for this ruling, premises only: cell 11 and cell
+#    13 no longer assert a write-root record after a rotation, and
+#    cells 19 and 20 restage their two copies divergently as cell
+#    25 does, since a rotation may no longer create the nearer
+#    copy they loop. No verdict of theirs changed.
+# 35. The grammar, every action: a second remove-user username, an
+#    extra add-user argument (the unquoted spaced password) and an
+#    argument after either listing are each non-zero in words with
+#    no success shape. A partial action before the refusal is not
+#    pinned, as cell 28 ruled.
+# 36. A session deletion unlinks no effective copy first. The
+#    copies diverge - the nearer expired over a live deeper one,
+#    only its expiry moved - or the order is unobservable and a
+#    loud-or-dead cell passes vacuously. The deeper unlink refused
+#    at the seam, bitten in the run: the logout is loud, or the
+#    cookie stays dead once the seam is lifted.
+#    LIMITS, named: the .d2 alias name dangling or unjudgeable
+#    beside an absent primary, and the project-runtime-root
+#    callers that answer undef on a directory test, are not staged
+#    here - the same classifier seat cells 32 and 33 ask for, at
+#    doors this file does not separately drive.
+#    Cells 31 to 36 measured at fbd4d5eb on this VM, twice
+#    identical: 299 cells in all, the fifteen new verdicts red -
+#    encode exit 40 at startup, the home password 302 through the
+#    unjudgeable .git and the dangling layer and account with every
+#    revoke exit 0, the reappeared target's session 200, the deeper
+#    session served 200, the shadow created and its password
+#    standing past a home-only removal, all four grammar runs exit
+#    0, and the clean 302 logout beside a session live again at
+#    200, the seam bitten - every new premise, witness and guard
+#    green, 246 green and the same 38 socket cells skipped by
+#    name. Where no symlink can be staged (Windows), the three new
+#    blocks skip by name, 6, 10 and 9 cells; rotation in place,
+#    the grammar and the deletion order run everywhere.
+#
 # MULTI-SESSION, throughout: one user is several browsers.
 # Three real logins each for rotation, removal and logout,
 # three users by two or three sessions for the command -
@@ -1519,13 +1578,17 @@ sub run_d2_cmd {
           && ordinary( $rt, $stand_cookie ) == 200,
         'premise: the inherited sessions are all valid under the deeper write layer' );
 
-    # Rotation writes the new record in the write root, over an
-    # inherited account and an inherited session.
+    # Rotation over an inherited account and an inherited
+    # session. AMENDED (cell 34, ruled in place only): this
+    # premise used to assert the rotation landed a record in
+    # the write root - the shadow cell 34 now forbids - so it
+    # asserts only that the inherited account still stands;
+    # where the rotation may write is cell 34's verdict.
     $rt->{auth}->add_user( username => 'lay_old', password => 'lay-old-new-4567', role => 'helper' );
-    ok( -f File::Spec->catfile( $user_roots[0], 'lay_old.json' ),
-        'premise: the rotation landed in the write root, the inherited account still beneath it' );
+    ok( -f File::Spec->catfile( $user_roots[-1], 'lay_old.json' ),
+        'premise: the inherited account still stands after the rotation' );
     is( ordinary( $rt, $old_cookie ), 401,
-        '(11) a write-root rotation cuts the inherited-layer session of an inherited account' );
+        '(11) a project-context rotation cuts the inherited-layer session of an inherited account' );
     my ( $lay_fresh, $lay_cookie ) = login( $rt, 'lay_old', 'lay-old-new-4567' );
     ok( $lay_fresh == 302 && ordinary( $rt, $lay_cookie ) == 200,
         '(11) guard: the rotated layered user logs in again and works' );
@@ -1587,9 +1650,11 @@ sub run_d2_cmd {
         'premise: the home session is live under the project layer, account inherited only' );
 
     $rt->{auth}->add_user( username => 'ord_victim', password => 'ord-new-pass-456', role => 'helper' );
-    ok( -f File::Spec->catfile( $user_roots[0], 'ord_victim.json' )
-          && ordinary( $rt, $victim_cookie ) == 401,
-        'premise: the project rotation landed in the write root and cut the home session' );
+    # AMENDED (cell 34): no write-root record is asserted here
+    # either - the rotation cutting the session is the premise
+    # this cell needs, in place or not.
+    ok( -f $inherited_user && ordinary( $rt, $victim_cookie ) == 401,
+        'premise: the project rotation cut the home session, the inherited record standing' );
 
     local $FAIL_UNLINK_573{$inherited_user} = 1;
     my $probe = unlink $inherited_user;
@@ -2339,7 +2404,11 @@ SEAM
     };
 
     # --- (19) An indeterminate nearer copy governs ----------------
-    # The home password was rotated in the project; the nearer
+    # RESTAGED (cell 34, rotation in place only): the two copies
+    # now diverge honestly as cell 25 stages them - the project
+    # account created while it stood alone, the home one in a
+    # home context - since a rotation may no longer create the
+    # nearer copy this cell loops. The nearer
     # record then cannot be judged. Falling through resurrects
     # the old password and the session the rotation cut, both
     # minted against the deeper epoch. Fail closed instead: the
@@ -2349,14 +2418,15 @@ SEAM
   SKIP: {
         skip 'no symlink loop can be staged here, so no cannot-tell path - the indeterminate nearer copy cells', 5
           if !$loops_work;
-        my $home    = tempdir( CLEANUP => 1 );
+        my $home = tempdir( CLEANUP => 1 );
+        my $rt   = $layer_over->( $home, 'proj573ind' );
+        $rt->{auth}->add_user( username => 'ind_user', password => 'ind-new-pass-456', role => 'helper' );
         my $home_rt = build_runtime($home);
         $home_rt->{auth}->add_user( username => 'ind_user',  password => 'ind-old-pass-123', role => 'helper' );
         $home_rt->{auth}->add_user( username => 'ind_stand', password => 'ind-stand-123456', role => 'helper' );
         my ( undef, $old_cookie )   = login( $home_rt, 'ind_user',  'ind-old-pass-123' );
         my ( undef, $stand_cookie ) = login( $home_rt, 'ind_stand', 'ind-stand-123456' );
-        my $rt = $layer_over->( $home, 'proj573ind' );
-        $rt->{auth}->add_user( username => 'ind_user', password => 'ind-new-pass-456', role => 'helper' );
+        $rt = $layer_over->( $home, 'proj573ind' );
         my ( $new_code, $new_cookie ) = login( $rt, 'ind_user', 'ind-new-pass-456' );
         my @user_roots = $rt->{paths}->users_roots;
         my $nearer     = File::Spec->catfile( $user_roots[0],  'ind_user.json' );
@@ -2366,7 +2436,7 @@ SEAM
               && ordinary( $rt, $old_cookie ) == 401 && $old_login == 401
               && $new_code == 302 && ordinary( $rt, $new_cookie ) == 200
               && ordinary( $rt, $stand_cookie ) == 200,
-            'premise: the project rotation cut the home session and password, both copies standing, stander beside them' )
+            'premise: the nearer copy governs - the home session and password refused, both copies standing, stander beside them' )
           or diag("users: @user_roots, old login $old_login");
 
         my $aside = File::Spec->catfile( $home, 'ind-user-aside.json' );
@@ -2403,16 +2473,21 @@ SEAM
   SKIP: {
         skip 'no symlink loop can be staged here, so no cannot-tell path - the skipped-copy command cells', 5
           if !$loops_work;
-        my $home    = tempdir( CLEANUP => 1 );
-        my $home_rt = build_runtime($home);
+        # RESTAGED (cell 34) as cell 19 was: project copies
+        # created alone, home copies in a home context, never a
+        # rotation shadow.
+        my $home = tempdir( CLEANUP => 1 );
         my %new_pass = ( ind_rev => 'ind-rev-new-4567', ind_rem => 'ind-rem-new-4567' );
+        my $rt = $layer_over->( $home, 'proj573cmd' );
+        $rt->{auth}->add_user( username => $_, password => $new_pass{$_}, role => 'helper' )
+          for sort keys %new_pass;
+        my $home_rt = build_runtime($home);
         $home_rt->{auth}->add_user( username => $_, password => "$_-old-12345", role => 'helper' )
           for sort keys %new_pass;
         $home_rt->{auth}->add_user( username => 'ind_cmd_stand', password => 'ind-cmd-stand-12', role => 'helper' );
-        my $rt = $layer_over->( $home, 'proj573cmd' );
+        $rt = $layer_over->( $home, 'proj573cmd' );
         my %cookies;
         for my $name ( sort keys %new_pass ) {
-            $rt->{auth}->add_user( username => $name, password => $new_pass{$name}, role => 'helper' );
             my ( undef, $cookie ) = login( $rt, $name, $new_pass{$name} );
             $cookies{$name} = $cookie;
         }
@@ -2933,10 +3008,10 @@ SEAM
     # session live, rotated by the real add-user in the project:
     # at home the session is dead, the old password refused and the
     # new one works, and the new one works in the project too. This
-    # cell asserts no file location after the rotation - cell 11
-    # already pins the write-root record, so the fix this file as a
-    # whole asks for is that record plus every other visible copy
-    # brought with it, none keeping the old password or epoch.
+    # cell asserts no file location after the rotation. It used
+    # to read beside a cell 11 write-root record; cell 34 now
+    # rules the location - in place only, never a shadow - and
+    # cell 11's premise was amended to match.
     {
         my $home    = tempdir( CLEANUP => 1 );
         my $home_rt = build_runtime($home);
@@ -3041,6 +3116,453 @@ SEAM
         $rt->{auth}->revoke_sessions('cost_user');
         ok( !$judge->(),
             '(30) guard: a revoke between judgements is seen at once - nothing about the verdict is cached past a cut' );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+    # =================================================================
+    # (31)-(36) The hostile read of the classifier fix. Making an
+    # unjudgeable layer die at discovery bricked every command that
+    # starts the core, the .git walk and every dangling name still
+    # bypass the classifier (ENOENT beside a standing name), a
+    # rotation still creates the shadow it was ruled never to
+    # create, the grammar outside revoke still swallows arguments,
+    # and a session deletion that unlinks the effective copy first
+    # resurrects the deeper one behind its own refusal.
+    # =================================================================
+    my $standing_absent = sub {
+        my ($path) = @_;
+        my @stat = stat $path;
+        my $errno = $! + 0;
+        return !@stat && $errno == Errno::ENOENT() && lstat $path ? 1 : 0;
+    };
+    my $login_code_or_crash = sub {
+        my ( $make_rt, $name, $pass ) = @_;
+        my @result;
+        my $ok = eval { @result = login( $make_rt->(), $name, $pass ); 1 };
+        return ( $ok ? ( $result[0] || 0 ) : 0, $@ || '' );
+    };
+
+    # --- (31) An unjudgeable layer bricks no unrelated command ----
+    # Discovery dying loud is right for auth and wrong at core
+    # startup: the core resolves runtime layers before any command
+    # logic, so a looped layer killed even d2 encode, a stdin codec
+    # that needs no layer, no account and no dashboard at all.
+    # version and help are not pinned - they answer before the core
+    # starts, so they would pass vacuously. doctor and paths are
+    # not pinned to succeed either: they genuinely inspect the
+    # layers, and loud is an honest answer from them. THE CONTRACT:
+    # encode answers as it did when healthy, and auth
+    # beside the same layer still fails closed and loud.
+  SKIP: {
+        skip 'no symlink loop can be staged here, so no cannot-tell path - the bricked command cells', 6
+          if !$loops_work;
+        my $home = tempdir( CLEANUP => 1 );
+        my $rt   = $layer_over->( $home, 'proj573brick' );
+        $rt->{auth}->add_user( username => 'brick_user', password => 'brick-pass-12345', role => 'helper' );
+        my ( undef, $cookie ) = login( $rt, 'brick_user', 'brick-pass-12345' );
+        # The house capture runner cannot feed a stdin command, so
+        # this one drives the real d2 over its own pipes.
+        my $encode = sub {
+            require IPC::Open3;
+            my ( $in, $out );
+            my $pid = IPC::Open3::open3( $in, $out, undef, $^X,
+                '-I' . File::Spec->catdir( $REPO, 'lib' ),
+                File::Spec->catfile( $REPO, 'bin', 'd2' ), 'encode' );
+            print {$in} 'unrelated-573';
+            close $in;
+            my $text = do { local $/; <$out> };
+            waitpid $pid, 0;
+            return ( defined $text ? $text : '', $? >> 8 );
+        };
+        my ( $healthy_out, $healthy_exit ) = $encode->();
+        ok( $healthy_exit == 0 && $healthy_out =~ /\S/ && ordinary( $rt, $cookie ) == 200,
+            'premise: encode answers when healthy and the project session is live' )
+          or diag("encode exit $healthy_exit, output: $healthy_out");
+
+        my $layer_dir = File::Spec->catdir( $home, 'proj573brick', '.developer-dashboard' );
+        my $aside     = $layer_dir . '-573-aside';
+        CORE::rename( $layer_dir, $aside ) or die "Unable to set the layer aside: $!";
+        $make_loop->($layer_dir) or die "Unable to stage the layer loop: $!";
+        ok( $indeterminate->($layer_dir) && -d $aside,
+            'premise: the discovered layer cannot be judged, the name standing' );
+
+        my ( $out, $exit ) = $encode->();
+        # Not byte for byte: the codec gzips, and a gzip header
+        # carries the time. The same shape and length is the answer.
+        ok( $exit == 0 && $out =~ /\A[A-Za-z0-9+\/=]+\s*\z/
+              && length($out) == length($healthy_out),
+            '(31) an unrelated command still runs beside an unjudgeable layer - encode answers as it did when healthy, never bricked at startup' )
+          or diag("encode exit $exit, output: $out");
+        my ( $auth_out, $auth_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', '--all' );
+        ok( $auth_exit != 0 && $auth_out =~ /[A-Za-z]/,
+            '(31) guard: auth beside the same layer still fails loud, never certifying over it' )
+          or diag("exit $auth_exit, output: $auth_out");
+        my ( $login_code, $login_crash ) = $login_code_or_crash->( sub {$rt}, 'brick_user', 'brick-pass-12345' );
+        ok( $login_code != 302,
+            '(31) guard: login beside the same layer still fails closed' )
+          or diag("login $login_code, crash: $login_crash");
+
+        CORE::unlink($layer_dir);
+        CORE::rename( $aside, $layer_dir ) or die "Unable to restore the layer: $!";
+        is( ordinary( $rt, $cookie ), 200,
+            '(31) guard: restored, the project session stands - the layer was really there' );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # --- (32) Discovery has two more doors: .git and a dangling name
+    # A project outside the home is found only through its .git, and
+    # that walk is an ordinary directory test: a .git storage cannot
+    # judge makes the whole project layer invisible, login falling
+    # through to the home password and a revoke certifying the home
+    # copy alone. A dangling layer name is the same door from the
+    # other side - stat says ENOENT, so discovery calls a standing
+    # name absent. The copies diverge honestly, as cell 25 stages
+    # them, and a fresh registry judges the looped .git, since the
+    # project root is memoised per registry. An exception building
+    # that runtime is fail-closed, as cell 19 rules.
+  SKIP: {
+        skip 'no symlink can be staged here, so no unjudgeable .git or dangling layer - the discovery bypass cells', 10
+          if !$loops_work;
+        my $home = tempdir( CLEANUP => 1 );
+        my $proj = tempdir( CLEANUP => 1 );
+        make_path( File::Spec->catdir( $proj, '.git' ) );
+        make_path( File::Spec->catdir( $proj, '.developer-dashboard' ) );
+        my $to_proj = sub {
+            $ENV{HOME} = $home;
+            chdir $proj or die "Unable to chdir to $proj: $!";
+            my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+            my $rt = build_runtime( $home, $paths );
+            chdir $proj or die "Unable to chdir to $proj: $!";
+            return $rt;
+        };
+        my $rt = $to_proj->();
+        $rt->{auth}->add_user( username => 'git_user', password => 'git-proj-pass-123', role => 'helper' );
+        my $home_rt = build_runtime($home);
+        $home_rt->{auth}->add_user( username => 'git_user', password => 'git-home-pass-123', role => 'helper' );
+        $rt = $to_proj->();
+        my ( $proj_code, $proj_cookie ) = login( $rt, 'git_user', 'git-proj-pass-123' );
+        my ($home_login) = login( $rt, 'git_user', 'git-home-pass-123' );
+        my @user_roots = $rt->{paths}->users_roots;
+        run_d2_cmd( 'auth', 'list-users' );
+        ok( @user_roots == 2 && $proj_code == 302 && $home_login == 401
+              && ordinary( $rt, $proj_cookie ) == 200,
+            'premise: the project outside the home is seen through its .git when healthy - its copy governs, its session live' )
+          or diag("users: @user_roots, project login $proj_code, home login $home_login");
+
+        my $git_dir = File::Spec->catdir( $proj, '.git' );
+        my $aside   = $git_dir . '-573-aside';
+        CORE::rename( $git_dir, $aside ) or die "Unable to set .git aside: $!";
+        $make_loop->($git_dir) or die "Unable to stage the .git loop: $!";
+        ok( $indeterminate->($git_dir)
+              && -f File::Spec->catfile( $user_roots[0], 'git_user.json' ),
+            'premise: the .git cannot be judged, the project account standing behind it' );
+        my ( $code, $crash ) = $login_code_or_crash->( $to_proj, 'git_user', 'git-home-pass-123' );
+        ok( $code != 302,
+            '(32) login never falls through an unjudgeable .git to the home password - the project it hides still governs' )
+          or diag("login $code, crash: $crash");
+        my ( $rev_out, $rev_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', 'git_user' );
+        ok( $rev_exit != 0 && $rev_out =~ /[A-Za-z]/,
+            '(32) a revoke beside an unjudgeable .git is loud, never exit 0 certifying a project it never saw' )
+          or diag("exit $rev_exit, output: $rev_out");
+        CORE::unlink($git_dir);
+        CORE::rename( $aside, $git_dir ) or die "Unable to restore .git: $!";
+        is( ordinary( $to_proj->(), $proj_cookie ), 200,
+            '(32) guard: the hidden session was really at risk - .git restored, it stands' );
+
+        my $home2 = tempdir( CLEANUP => 1 );
+        my $rt2   = $layer_over->( $home2, 'proj573dangle' );
+        $rt2->{auth}->add_user( username => 'dl_user', password => 'dl-proj-pass-1234', role => 'helper' );
+        my $home2_rt = build_runtime($home2);
+        $home2_rt->{auth}->add_user( username => 'dl_user', password => 'dl-home-pass-1234', role => 'helper' );
+        $rt2 = $layer_over->( $home2, 'proj573dangle' );
+        my ( $dl_code, $dl_cookie ) = login( $rt2, 'dl_user', 'dl-proj-pass-1234' );
+        my ($dl_home) = login( $rt2, 'dl_user', 'dl-home-pass-1234' );
+        run_d2_cmd( 'auth', 'list-users' );
+        ok( $dl_code == 302 && $dl_home == 401 && ordinary( $rt2, $dl_cookie ) == 200,
+            'premise: the layer is seen when healthy - its copy governs, its session live' );
+
+        my $layer_dir = File::Spec->catdir( $home2, 'proj573dangle', '.developer-dashboard' );
+        my $layer_aside = $layer_dir . '-573-aside';
+        CORE::rename( $layer_dir, $layer_aside ) or die "Unable to set the layer aside: $!";
+        symlink( File::Spec->catdir( $home2, 'no-such-layer-573' ), $layer_dir )
+          or die "Unable to stage the dangling layer: $!";
+        ok( $standing_absent->($layer_dir) && -d $layer_aside,
+            'premise: the layer name stands and stat calls it ENOENT - a dangling name, not an absent one' );
+        ( $code, $crash ) = $login_code_or_crash->( sub {$rt2}, 'dl_user', 'dl-home-pass-1234' );
+        ok( $code != 302,
+            '(32) login never falls through a dangling layer name to the deeper password' )
+          or diag("login $code, crash: $crash");
+        ( $rev_out, $rev_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', 'dl_user' );
+        ok( $rev_exit != 0 && $rev_out =~ /[A-Za-z]/,
+            '(32) a revoke beside a dangling layer name is loud, never exit 0 over a standing name called absent' )
+          or diag("exit $rev_exit, output: $rev_out");
+        CORE::unlink($layer_dir);
+        CORE::rename( $layer_aside, $layer_dir ) or die "Unable to restore the layer: $!";
+        is( ordinary( $rt2, $dl_cookie ), 200,
+            '(32) guard: restored, the project session stands - which is why the loudness was owed' );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # --- (33) A dangling record is not an absent record -----------
+    # Both record classifiers call ENOENT alone absent, and a
+    # dangling symlink is ENOENT beside a standing name: a nearer
+    # account so staged falls through to the deeper old password, a
+    # revoke certifies over it and the target reappearing brings the
+    # session back, and a nearer session so staged is served from
+    # the deeper copy. The revoke cell is the standing disjunction:
+    # loud while dangling, or the cookie dead once the target
+    # reappears - never exit 0 beside a resurrection.
+  SKIP: {
+        skip 'no symlink can be staged here, so no dangling record - the dangling record cells', 9
+          if !$loops_work;
+        my $home = tempdir( CLEANUP => 1 );
+        my $rt   = $layer_over->( $home, 'proj573dg' );
+        my %proj_pass = ( dg_login => 'dg-login-proj-12', dg_rev => 'dg-rev-proj-1234' );
+        $rt->{auth}->add_user( username => $_, password => $proj_pass{$_}, role => 'helper' )
+          for sort keys %proj_pass;
+        my $home_rt = build_runtime($home);
+        $home_rt->{auth}->add_user( username => $_, password => "$_-home-12345", role => 'helper' )
+          for sort keys %proj_pass;
+        $home_rt->{auth}->add_user( username => 'dg_stand', password => 'dg-stand-1234567', role => 'helper' );
+        my ( undef, $stand_cookie ) = login( $home_rt, 'dg_stand', 'dg-stand-1234567' );
+        $rt = $layer_over->( $home, 'proj573dg' );
+        my %cookies;
+        for my $name ( sort keys %proj_pass ) {
+            my ( undef, $cookie ) = login( $rt, $name, $proj_pass{$name} );
+            $cookies{$name} = $cookie;
+        }
+        my @user_roots = $rt->{paths}->users_roots;
+        my ($old_login) = login( $rt, 'dg_login', 'dg_login-home-12345' );
+        run_d2_cmd( 'auth', 'list-users' );
+        ok( @user_roots == 2 && $old_login == 401
+              && distinct_live( $rt, values %cookies )
+              && ordinary( $rt, $stand_cookie ) == 200,
+            'premise: two nearer copies govern over deeper old passwords, sessions and stander live' )
+          or diag("users: @user_roots, old login $old_login");
+
+        my ( %aside, %target );
+        for my $name ( sort keys %proj_pass ) {
+            my $nearer = File::Spec->catfile( $user_roots[0], "$name.json" );
+            $aside{$name}  = File::Spec->catfile( $home, "$name-aside.json" );
+            $target{$name} = File::Spec->catfile( $home, "$name-target.json" );
+            CORE::rename( $nearer, $aside{$name} ) or die "Unable to set $name aside: $!";
+            symlink( $target{$name}, $nearer ) or die "Unable to stage the dangling $name: $!";
+        }
+        ok( !( grep { !$standing_absent->( File::Spec->catfile( $user_roots[0], "$_.json" ) )
+                    || !-f File::Spec->catfile( $user_roots[-1], "$_.json" ) } keys %proj_pass ),
+            'premise: each nearer name stands dangling - ENOENT to stat - a readable deeper copy beneath it' );
+
+        my ( $code, $crash ) = $login_code_or_crash->( sub {$rt}, 'dg_login', 'dg_login-home-12345' );
+        ok( $code != 302,
+            '(33) login never falls through a dangling nearer account to the deeper old password' )
+          or diag("login $code, crash: $crash");
+        my ( $rev_out, $rev_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', 'dg_rev' );
+        CORE::rename( $aside{dg_rev}, $target{dg_rev} ) or die "Unable to reappear the target: $!";
+        my ( $after_code, $after_crash ) = ordinary_or_crash( $rt, $cookies{dg_rev} );
+        ok( ( $rev_exit != 0 && $rev_out =~ /[A-Za-z]/ ) || $after_code == 401,
+            '(33) a revoke beside a dangling account is loud, or the cookie is dead once the target reappears - never exit 0 beside a resurrection' )
+          or diag("exit $rev_exit, session after reappearing $after_code $after_crash, output: $rev_out");
+
+        CORE::unlink( File::Spec->catfile( $user_roots[0], 'dg_login.json' ) );
+        CORE::rename( $aside{dg_login}, File::Spec->catfile( $user_roots[0], 'dg_login.json' ) )
+          or die "Unable to restore dg_login: $!";
+        ok( ordinary( $rt, $cookies{dg_login} ) == 200 && ordinary( $rt, $stand_cookie ) == 200,
+            '(33) guard: the restored nearer record governs again and the stander stands' );
+
+        my $shome   = tempdir( CLEANUP => 1 );
+        my $shome_rt = build_runtime($shome);
+        $shome_rt->{auth}->add_user( username => 'dgs_user', password => 'dgs-pass-1234567', role => 'helper' );
+        my $srt = $layer_over->( $shome, 'proj573dgs' );
+        my ( undef, $scookie, $sid ) = login( $srt, 'dgs_user', 'dgs-pass-1234567' );
+        my @sess_roots = $srt->{paths}->sessions_roots;
+        my $snearer = File::Spec->catfile( $sess_roots[0], "$sid.json" );
+        open my $sfh, '<:raw', $snearer or die "Unable to read $snearer: $!";
+        my $srecord = do { local $/; scalar <$sfh> };
+        close $sfh;
+        wfile( File::Spec->catfile( $sess_roots[-1], "$sid.json" ), $srecord );
+        ok( @sess_roots == 2 && ordinary( $srt, $scookie ) == 200,
+            'premise: one session, a copy in each layer, live' );
+        my $saside = File::Spec->catfile( $shome, 'dgs-aside.json' );
+        CORE::rename( $snearer, $saside ) or die "Unable to set the session aside: $!";
+        symlink( File::Spec->catfile( $shome, 'no-such-session-573.json' ), $snearer )
+          or die "Unable to stage the dangling session: $!";
+        ok( $standing_absent->($snearer)
+              && -f File::Spec->catfile( $sess_roots[-1], "$sid.json" ),
+            'premise: the nearer session name stands dangling, a readable deeper copy beneath it' );
+        my ( $scode, $scrash ) = ordinary_or_crash( $srt, $scookie );
+        ok( $scode == 401 && $scrash eq '',
+            '(33) a dangling nearer session copy fails closed - never the deeper copy served, no exception' )
+          or diag("route $scode, crash: $scrash");
+        CORE::unlink($snearer);
+        CORE::rename( $saside, $snearer ) or die "Unable to restore the session: $!";
+        is( ordinary( $srt, $scookie ), 200,
+            '(33) guard: the restored nearer session governs again' );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # --- (34) Rotation in place only, never a shadow (ruled) ------
+    # Cell 29 made a rotation reach every visible copy, but it still
+    # writes the write root first and unconditionally, so rotating a
+    # home-only account from a project CREATES the project copy - a
+    # grant a home-only removal afterwards cannot reach, the cell 17
+    # defect by the front door. The ruled contract names the path,
+    # so the path is what is asserted: no project copy, the home
+    # record updated in place, and a home-only removal reaching
+    # everything. A genuinely new account still lands in the write
+    # root - in place is for accounts that stand.
+    {
+        my $home    = tempdir( CLEANUP => 1 );
+        my $home_rt = build_runtime($home);
+        $home_rt->{auth}->add_user( username => 'inp_user',  password => 'inp-old-pass-1234', role => 'helper' );
+        $home_rt->{auth}->add_user( username => 'inp_stand', password => 'inp-stand-1234567', role => 'helper' );
+        my ( undef, $home_cookie )  = login( $home_rt, 'inp_user',  'inp-old-pass-1234' );
+        my ( undef, $stand_cookie ) = login( $home_rt, 'inp_stand', 'inp-stand-1234567' );
+        my $rt = $layer_over->( $home, 'proj573inp' );
+        my @user_roots = $rt->{paths}->users_roots;
+        ok( @user_roots == 2
+              && -f File::Spec->catfile( $user_roots[-1], 'inp_user.json' )
+              && !lstat File::Spec->catfile( $user_roots[0], 'inp_user.json' )
+              && ordinary( $rt, $home_cookie ) == 200,
+            'premise: the account is home-only, no project name at all, its session live in the project' )
+          or diag("users: @user_roots");
+
+        my ( $rot_out, $rot_exit ) = run_d2_cmd( 'auth', 'add-user', 'inp_user', 'inp-new-pass-4567' );
+        is( $rot_exit, 0, 'premise: the project-context rotation reports success' )
+          or diag("exit $rot_exit, output: $rot_out");
+        ok( !lstat File::Spec->catfile( $user_roots[0], 'inp_user.json' )
+              && -f File::Spec->catfile( $user_roots[-1], 'inp_user.json' ),
+            '(34) rotating a home-only account from a project creates no project copy - rotation in place only, never a shadow' )
+          or diag("users: @user_roots");
+
+        $home_rt = build_runtime($home);
+        my ($old_login) = login( $home_rt, 'inp_user', 'inp-old-pass-1234' );
+        my ( $new_code, $new_cookie ) = login( $home_rt, 'inp_user', 'inp-new-pass-4567' );
+        ok( ordinary( $home_rt, $home_cookie ) == 401 && $old_login == 401
+              && $new_code == 302 && ordinary( $home_rt, $new_cookie ) == 200,
+            '(34) guard: the home record was updated in place - session dead, old refused, new works at home' );
+        $rt = $layer_over->( $home, 'proj573inp' );
+        my ( $proj_code, $proj_cookie ) = login( $rt, 'inp_user', 'inp-new-pass-4567' );
+        my ( $fresh_out, $fresh_exit ) = run_d2_cmd( 'auth', 'add-user', 'inp_fresh', 'inp-fresh-1234567' );
+        ok( $proj_code == 302 && ordinary( $rt, $proj_cookie ) == 200
+              && $fresh_exit == 0
+              && -f File::Spec->catfile( $user_roots[0], 'inp_fresh.json' )
+              && !lstat File::Spec->catfile( $user_roots[-1], 'inp_fresh.json' ),
+            '(34) guard: the new password works in the project, and a genuinely new account still lands in the write root' )
+          or diag("project login $proj_code, fresh exit $fresh_exit: $fresh_out");
+
+        $home_rt = build_runtime($home);
+        my ( $rem_out, $rem_exit ) = run_d2_cmd( 'auth', 'remove-user', 'inp_user' );
+        $rt = $layer_over->( $home, 'proj573inp' );
+        my ($after_login) = login( $rt, 'inp_user', 'inp-new-pass-4567' );
+        ok( $rem_exit == 0 && $after_login == 401 && ordinary( $rt, $proj_cookie ) == 401,
+            '(34) a home-only removal afterwards reaches everything - no password or session standing in the project' )
+          or diag("removal exit $rem_exit: $rem_out, project login after $after_login");
+        my ( $fresh_code, $fresh_cookie ) = login( $rt, 'inp_fresh', 'inp-fresh-1234567' );
+        ok( $fresh_code == 302 && ordinary( $rt, $fresh_cookie ) == 200
+              && ordinary( $rt, $stand_cookie ) == 200,
+            '(34) guard: the fresh project account and the stander stand through it all' );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # --- (35) The grammar certifies no typo, every action ---------
+    # Cell 28 made an extra revoke argument loud; the rest still
+    # swallow one. remove-user alice bob removes alice, ignores bob
+    # and exits 0; an unquoted spaced password is silently its first
+    # word; both listings ignore whatever follows them. Each is a
+    # non-zero error in words printing no success shape. Whether a
+    # partial action landed before the refusal is NOT pinned, as
+    # cell 28 ruled for the revoke: saying so loudly is the duty,
+    # and each action here has its own user so no guard assumes one.
+    {
+        my $rt = build_runtime( tempdir( CLEANUP => 1 ) );
+        $rt->{auth}->add_user( username => 'gr_alice', password => 'gr-alice-pass-123', role => 'helper' );
+        $rt->{auth}->add_user( username => 'gr_bob',   password => 'gr-bob-pass-12345', role => 'helper' );
+        $rt->{auth}->add_user( username => 'gr_stand', password => 'gr-stand-12345678', role => 'helper' );
+        my ( undef, $stand_cookie ) = login( $rt, 'gr_stand', 'gr-stand-12345678' );
+        run_d2_cmd( 'auth', 'list-users' );
+        ok( ordinary( $rt, $stand_cookie ) == 200,
+            'premise: three accounts, the stander live, the command runtime staged' );
+
+        my ( $rem_out, $rem_exit ) = run_d2_cmd( 'auth', 'remove-user', 'gr_alice', 'gr_bob' );
+        ok( $rem_exit != 0 && $rem_out =~ /[A-Za-z]/ && $rem_out !~ /"removed"\s*:/,
+            '(35) remove-user with a second username is loud and certifies nothing - never one removed and one ignored at exit 0' )
+          or diag("exit $rem_exit, output: $rem_out");
+        my ( $add_out, $add_exit ) = run_d2_cmd( 'auth', 'add-user', 'gr_carol', 'gr-first-word', 'second' );
+        ok( $add_exit != 0 && $add_out =~ /[A-Za-z]/ && $add_out !~ /"username"\s*:/,
+            '(35) add-user with an extra argument is loud - never an unquoted spaced password silently its first word' )
+          or diag("exit $add_exit, output: $add_out");
+        my ( $lu_out, $lu_exit ) = run_d2_cmd( 'auth', 'list-users', 'gr_stand' );
+        ok( $lu_exit != 0 && $lu_out =~ /[A-Za-z]/ && $lu_out !~ /"username"\s*:/,
+            '(35) list-users with an argument is loud, never a clean list under an argument nobody read' )
+          or diag("exit $lu_exit, output: $lu_out");
+        my ( $ls_out, $ls_exit ) = run_d2_cmd( 'auth', 'list-sessions', '--all' );
+        ok( $ls_exit != 0 && $ls_out =~ /[A-Za-z]/ && $ls_out !~ /"username"\s*:/,
+            '(35) list-sessions with an argument is loud likewise' )
+          or diag("exit $ls_exit, output: $ls_out");
+        my ( $clean_out, $clean_exit ) = run_d2_cmd( 'auth', 'list-users' );
+        ok( $clean_exit == 0 && $clean_out =~ /gr_stand/ && ordinary( $rt, $stand_cookie ) == 200,
+            '(35) guard: the clean grammar still lists and the stander stands' );
+    }
+
+    # --- (36) A session deletion unlinks no effective copy first --
+    # Cell 13 for accounts, one store over. The copies must diverge
+    # for the order to be observable at all - identical copies are
+    # live either way behind a refusal, and a loud-or-dead cell over
+    # them would pass vacuously - so the nearer copy is expired (only
+    # its expiry moved, the live-expiry staging of this file) over a
+    # live deeper one. No route touches it before the seam stands,
+    # since the expiry cleanup is itself the deletion under test.
+    # Deleting nearer first, the deeper refusal swallowed or not,
+    # leaves the deeper copy effective and the cookie live again
+    # behind a clean logout. THE CONTRACT: the seam bitten in the
+    # run, and the logout loud or the cookie dead once the seam is
+    # lifted - deleting deeper first passes on the dead half, the
+    # expired nearer copy still governing.
+    {
+        my $home    = tempdir( CLEANUP => 1 );
+        my $home_rt = build_runtime($home);
+        $home_rt->{auth}->add_user( username => 'ord2_user',  password => 'ord2-pass-1234567', role => 'helper' );
+        $home_rt->{auth}->add_user( username => 'ord2_stand', password => 'ord2-stand-123456', role => 'helper' );
+        my $rt = $layer_over->( $home, 'proj573ord2' );
+        my ( undef, $cookie, $id ) = login( $rt, 'ord2_user', 'ord2-pass-1234567' );
+        my ( undef, $stand_cookie ) = login( $rt, 'ord2_stand', 'ord2-stand-123456' );
+        my @sess_roots = $rt->{paths}->sessions_roots;
+        my $nearer = File::Spec->catfile( $sess_roots[0],  "$id.json" );
+        my $deeper = File::Spec->catfile( $sess_roots[-1], "$id.json" );
+        open my $fh, '<:raw', $nearer or die "Unable to read $nearer: $!";
+        my $record = do { local $/; scalar <$fh> };
+        close $fh;
+        wfile( $deeper, $record );
+        ok( @sess_roots == 2 && ordinary( $rt, $cookie ) == 200
+              && ordinary( $rt, $stand_cookie ) == 200,
+            'premise: one session in each layer, live, the stander beside it' );
+
+        my $expired = $JSON->decode($record);
+        $expired->{expires_at} = strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime( time() - 3600 ) );
+        wfile( $nearer, $JSON->encode($expired) );
+        local $FAIL_UNLINK_573{$deeper} = 1;
+        my $probe = unlink $deeper;
+        ok( !$probe && -f $deeper && $SEAM_BIT_573{$deeper}
+              && $expired->{expires_at} lt strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime() )
+              && $JSON->decode($record)->{expires_at} gt strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime() ),
+            'premise: the nearer copy expired over a live deeper one, and storage really refuses the deeper unlink' );
+        my $bits_before = $SEAM_BIT_573{$deeper};
+        my ( $lo_code, $lo_body ) = ( 0, '' );
+        my $lo_ok = eval {
+            ( $lo_code, $lo_body ) = request( $rt, path => '/logout', cookie => $cookie );
+            1;
+        };
+        my $lo_crash = $@ || '';
+        my $bit_in_run = $SEAM_BIT_573{$deeper} > $bits_before;
+        delete $FAIL_UNLINK_573{$deeper};
+        my $loud = !$lo_ok
+          || $lo_code >= 500
+          || ( $lo_code != 302 && $lo_body =~ /fail|unable|error|could not/i );
+        my ( $after_code, $after_crash ) = ordinary_or_crash( $rt, $cookie );
+        ok( $bit_in_run && ( $loud || $after_code == 401 ),
+            '(36) a refused deeper session deletion is loud, or the cookie stays dead once the seam is lifted - never the effective copy unlinked first and the deeper one resurrected' )
+          or diag("logout $lo_code body [$lo_body] crash [$lo_crash] bit=$bit_in_run, session after: $after_code $after_crash");
+        is( ordinary( $rt, $stand_cookie ), 200,
+            '(36) guard: the stander stands through the refused deletion' );
         chdir $REPO or die "Unable to chdir to $REPO: $!";
     }
 }
@@ -3835,7 +4357,18 @@ judgement, twenty judgements make zero calls to either ensure seat,
 which on Windows is an uncached icacls read apiece, with a revoke
 between judgements still seen at once. That cell counts the ensure
 seats by name, the one mechanism this file names, because the cost
-is the contract. The header records the
+is the contract. The hostile read of that fix is pinned too: an
+unjudgeable layer bricks no unrelated command, d2 encode answering
+as it did when healthy while auth beside it still fails closed; an
+unjudgeable .git and a dangling layer, account or session name are
+never read as absent, a revoke beside a dangling account loud or
+the cookie dead once the target reappears; rotation is in place
+only, never a shadow, so a home-only removal afterwards reaches
+everything while a new account still lands in the write root, the
+earlier shadow premises amended and named in the header; every auth
+action refuses an extra argument loudly; and a session deletion
+whose deeper unlink is refused is loud or leaves the cookie dead,
+never the effective copy unlinked first. The header records the
 neighbouring suites, the exact three logout pins amended in this
 branch with their measured baseline reds and the one downstream
 staging change, and the guards that must stay green. Every valid
