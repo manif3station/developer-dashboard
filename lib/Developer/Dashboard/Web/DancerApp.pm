@@ -104,10 +104,17 @@ sub _authorize_skill_dashboard_routes {
     die 'Missing Dancer2 request context' if !ref($dancer_context) || !$dancer_context->can('request');
 
     my $request = $dancer_context->request;
-    my $method = lc( $request->method // '' );
-    return if !grep {
-        ( $_->method eq $method || ( $method eq 'head' && $_->method eq 'get' ) ) && $_->match($request)
-    } @{$routes};
+    my $selected = $request->can('route') ? $request->route : undef;
+    if ( ref $selected ) {
+        return if !grep { refaddr($_) == refaddr($selected) } @{$routes};
+    }
+    else {
+        my $method = lc( $request->method // '' );
+        return if !grep {
+            ( $_->method eq $method || ( $method eq 'head' && $_->method eq 'get' ) )
+              && $_->match($request)
+        } @{$routes};
+    }
 
     my $backend = _current_backend();
     my $web_app = $backend->{app};
