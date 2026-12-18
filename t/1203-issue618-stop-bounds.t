@@ -254,6 +254,50 @@ my $result = eval {
         $encode->( $before,
             !defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE,
             $died ) }
+
+    elsif ( $cell eq 'pkill' ) {
+        *Developer::Dashboard::RuntimeManager::_ps_processes = sub { ( { pid => 618001, args => 'x618 burst' } ) };
+        *Developer::Dashboard::RuntimeManager::_proc_owned_by_current_user = sub { 1 };
+        *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { '/root618' };
+        *Developer::Dashboard::RuntimeManager::_identity_snapshot = sub { { 618001 => '123456' } };
+        $rt->_pkill_perl( 'x618', {}, { runtime_root => '/root618' } ) }
+    elsif ( $cell eq 'ss' ) {
+        *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
+        scalar $rt->_listener_pids_for_port(7890) }
+    elsif ( $cell eq 'pslistener' ) {
+        *Developer::Dashboard::RuntimeManager::_listener_pids_for_port_via_netstat = sub { () };
+        scalar $rt->_listener_pids_for_port(7890) }
+    elsif ( $cell eq 'foreignps' ) {
+        *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
+        *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { undef };
+        scalar $rt->_foreign_listener_pids( 618000, 618001 ) }
+    elsif ( $cell eq 'identityps' ) {
+        *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
+        *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { undef };
+        *Developer::Dashboard::CollectorRunner::_read_proc_file = sub { undef };
+        my $r = $rt->_identity_snapshot(618001);
+        defined $r->{618001} ? 1 : 'undef' }
+    elsif ( $cell eq 'rtstate' ) {
+        *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
+        *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 0 };
+        my $t = $rt->_read_process_state(618001); defined $t ? $t : 'undef' }
+    elsif ( $cell eq 'colidentity' || $cell eq 'coltitlewin' ) {
+        *Developer::Dashboard::CollectorRunner::_powershell_command = sub { $fake };
+        *Developer::Dashboard::CollectorRunner::is_windows = sub { 1 };
+        *Developer::Dashboard::CollectorRunner::_read_proc_file = sub { undef };
+        if ( $cell eq 'colidentity' ) {
+            my @r = $cr->_worker_process_identity(618001);
+            defined $r[0] ? 1 : 'undef' }
+        else {
+            my $t = $cr->_read_process_title(618001);
+            defined $t ? length $t : 'undef' } }
+    elsif ( $cell eq 'colcreation' || $cell eq 'coltitleposix' || $cell eq 'colstate' ) {
+        *Developer::Dashboard::CollectorRunner::is_windows = sub { 0 };
+        *Developer::Dashboard::CollectorRunner::_read_proc_file = sub { undef };
+        my $t = $cell eq 'colcreation' ? $cr->_process_creation_epoch_posix(618001)
+          : $cell eq 'coltitleposix' ? $cr->_read_process_title(618001)
+          : $cr->_read_process_state(618001);
+        defined $t ? 1 : 'undef' }
     else { die "unknown cell $cell" }
 };
 my $err = $@ || '';
@@ -448,6 +492,25 @@ for my $cell (qw(inheritweb inheritcol)) {
     like( $r->{result} || '', qr/\A(?:179|180)\/1\/1\/1\z/,
         'diecol: own deadline cleared on a die too, no spent deadline leaked' )
       or diag "diecol=$r->{result} $r->{text}";
+}
+
+# Iris re-attack faults 2 and 3: _pkill_perl reset, and the
+# census remainder. Control first: the burst really reaches
+# taskkill for a proven pid, so the spent cell cannot pass on
+# a burst that staged nobody.
+{
+    my $c = _run( 'pkill', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
+    like( $c->{invoked}, qr/618001/, 'pkill control: proven pid really signalled' );
+    my $r = _run( 'pkill', FAKE618_MODE => 'ok', FAKE618_DEADLINE => -1 );
+    is( $r->{invoked}, '', 'nested: _pkill_perl never resets a spent shared deadline' );
+    is( $r->{result}, 0, 'nested pkill: survivor verdict truthful' );
+    _bounded( $r, 'pkill spent deadline' );
+}
+for my $cell (qw(ss pslistener foreignps identityps rtstate
+                 colidentity coltitlewin colcreation coltitleposix colstate)) {
+    my $r = _run( $cell, FAKE618_MODE => 'hang', FAKE618_DEADLINE => 2 );
+    _bounded( $r, "$cell hung external command" );
+    like( $r->{invoked}, qr/PID=/, "$cell premise: fake really ran" );
 }
 
 done_testing();
