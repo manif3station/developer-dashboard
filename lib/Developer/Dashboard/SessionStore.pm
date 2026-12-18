@@ -342,12 +342,23 @@ sub _cookie_session_id {
 # Output: true when an unreadable record was deleted, false otherwise;
 # dies when a standing record will not unlink.
 sub delete_unreadable_presented {
-    my ( $self, $cookie ) = @_;
+    my ( $self, $cookie, %args ) = @_;
     my $session_id = _cookie_session_id($cookie);
     return 0 if !defined $session_id || $session_id eq '';
     return 0 if !grep { ( _path_judgement($_) )[0] ne 'absent' } $self->_session_file_candidates($session_id);
     my $record = eval { $self->get($session_id) };
-    return 0 if !$@ && ref($record) eq 'HASH';
+    if ( !$@ && ref($record) eq 'HASH' ) {
+        # Issue 573: readable on this second look is not nothing to do.
+        # A transient first read made from_cookie answer no session, and
+        # leaving the now-readable record logged out clean beside a live
+        # token. The one record another address must not end is a live
+        # one bound elsewhere; everything else presented here - matching,
+        # unbound or expired - is ended.
+        return 0
+          if defined $args{remote_addr}
+          && defined $record->{remote_addr} && $record->{remote_addr} ne ''
+          && $record->{remote_addr} ne $args{remote_addr};
+    }
     $self->delete($session_id);
     return 1;
 }
@@ -625,8 +636,9 @@ the expired records beside it collected, a bare caller keeping the
 count-only shape, a corrupt record
 fails closed in C<from_cookie>,
 C<delete_unreadable_presented> lets logout end a record that stands but
-cannot be read, by the presented id, while leaving a readable record
-exactly as C<from_cookie> judged it, and
+cannot be read, by the presented id, and likewise one readable only on
+the second look after a transient first read - never clean beside a
+live token - while a live record bound to another address stands, and
 C<list_records> lists the unexpired effective records for the operator
 listing, dying loud rather than returning an incomplete list over a
 corrupt or unjudgeable record or a standing root it cannot open or read,

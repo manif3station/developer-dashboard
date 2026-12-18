@@ -1578,6 +1578,28 @@ sub users_roots {
     return map { File::Spec->catdir( $_, 'users' ) } $self->auth_roots(%args);
 }
 
+# users_roots_best_effort()
+# The bulk-revoke discovery (issue 573): strict first, and where strict
+# dies over a layer storage cannot judge, the reachable roots from the
+# tolerant scan beside that failure in words. An incident response must
+# still cut every account it can reach; the failure keeps the command
+# loud, so nothing is certified over the layer nobody could see. No
+# other seat uses this - login, the session check and a named revoke
+# stay strict and fail closed.
+# Input: none.
+# Output: array reference of users roots, and the strict failure string
+#         or undef where strict discovery stood whole.
+sub users_roots_best_effort {
+    my ($self) = @_;
+    my @roots = eval { $self->users_roots( read_only => 1 ) };
+    return ( \@roots, undef ) if !$@;
+    my $failure = $@ || 'unknown discovery failure';
+    chomp $failure;
+    my @reachable = map { File::Spec->catdir( $_, 'auth', 'users' ) }
+      $self->config_roots( read_only => 1 );
+    return ( \@reachable, $failure );
+}
+
 # runtime_local_lib_roots()
 # Returns the runtime-local Perl library roots in lookup order from deepest
 # layer to home.

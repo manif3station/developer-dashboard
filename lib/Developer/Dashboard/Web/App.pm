@@ -1578,7 +1578,7 @@ sub logout_response {
         my $deleted = eval {
             $session
               ? $self->{sessions}->delete( $session->{session_id} )
-              : $self->{sessions}->delete_unreadable_presented( $headers->{cookie} );
+              : $self->{sessions}->delete_unreadable_presented( $headers->{cookie}, remote_addr => $args{remote_addr} );
             1;
         };
         if ( !$deleted ) {

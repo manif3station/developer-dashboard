@@ -670,10 +670,12 @@ sub session_stands {
 # Output: true value; dies in words for an unknown user, or naming every
 # copy that could not be cut - never silent success.
 sub revoke_sessions {
-    my ( $self, $username ) = @_;
+    my ( $self, $username, %args ) = @_;
     my @files;
     my @failures;
-    for my $file ( $self->_user_file_candidates($username) ) {
+    # Issue 573: the bulk seat may hand in the reachable roots it
+    # discovered best effort; a named revoke discovers strict, as always.
+    for my $file ( $self->_user_file_candidates( $username, $args{roots} ) ) {
         my ( $state, $error ) = _path_judgement($file);
         # A copy storage cannot judge is a failure of this command, never
         # a copy a file test dropped from the list (issue 573): its epoch
@@ -732,7 +734,13 @@ sub revoke_all_sessions {
     my %seen;
     my @names;
     my @failures;
-    for my $root ( $self->{paths}->users_roots( read_only => 1 ) ) {
+    # Issue 573: discovery itself is best effort here and nowhere else.
+    # Strict discovery dying over an unjudgeable layer used to abandon
+    # every reachable account uncut; now that failure is collected loud
+    # and the reachable roots are still cut.
+    my ( $roots, $discovery_failure ) = $self->{paths}->users_roots_best_effort;
+    push @failures, $discovery_failure if defined $discovery_failure;
+    for my $root ( @{$roots} ) {
         my $dh;
         if ( !opendir $dh, $root ) {
             my $errno = $! + 0;
@@ -762,7 +770,7 @@ sub revoke_all_sessions {
         closedir $dh;
     }
     for my $name ( sort @names ) {
-        my $ok = eval { $self->revoke_sessions($name); 1 };
+        my $ok = eval { $self->revoke_sessions( $name, roots => $roots ); 1 };
         if ( !$ok ) {
             my $error = $@ || 'unknown error';
             chomp $error;
@@ -868,10 +876,11 @@ sub _user_file {
 # Input: username string.
 # Output: ordered list of user record file path strings.
 sub _user_file_candidates {
-    my ( $self, $username ) = @_;
+    my ( $self, $username, $roots ) = @_;
     my $safe = $username;
     $safe =~ s/[^A-Za-z0-9_.-]+/_/g;
-    return map { File::Spec->catfile( $_, "$safe.json" ) } $self->{paths}->users_roots( read_only => 1 );
+    my @roots = ref($roots) eq 'ARRAY' ? @{$roots} : $self->{paths}->users_roots( read_only => 1 );
+    return map { File::Spec->catfile( $_, "$safe.json" ) } @roots;
 }
 
 # _canonical_host($host)
