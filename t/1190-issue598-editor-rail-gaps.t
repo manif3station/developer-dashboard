@@ -339,6 +339,65 @@ sub names   { map { $_->{name} } entries( $_[0] ) }
         'CODE03 summary: gaps counted once, block not missing' );
 }
 
+# --- CodeRabbit: CODE01, CODE0, and numbers past the integer ---
+# Probed 18 Dec 2026 at 3d32afd: CODE01 already canonicalises to
+# CODE1 once with its real state, and CODE0 or CODE00 invents no
+# gap, duplicate or crash (it is simply not listed - CODE blocks
+# run CODE1 upward). The fault is size: canonicalising with
+# $1 + 0 turns CODE99999999999999999999 into CODE1e+20, which no
+# later digit check matches, so a present block vanishes from
+# rail and guide alike. Labels and counts must stay exact
+# integers at any size a page can carry.
+{
+    my $s = states( CODE1 => undef, CODE01 => 'present' );
+    my $r = rail($s);
+    is_deeply( [ grep { /^CODE/ } names($r) ], [qw(CODE1)],
+        'CODE01 alone: one canonical CODE1 entry' );
+    is( by_name( $r, 'CODE1' )->{state}, 'present',
+        'CODE01 alone: present, never missing' );
+    ok( index( guide($s), '8 blocks present' ) >= 0,
+        'CODE01 summary: counted once, nothing missing' );
+    my $e = rail( states( CODE1 => undef, CODE01 => 'present and empty' ) );
+    is( by_name( $e, 'CODE1' )->{state}, 'present and empty',
+        'CODE01 empty: the empty state survives' );
+    my $d = rail( states( CODE01 => 'present', CODE3 => 'present' ) );
+    is_deeply( [ grep { /^CODE/ } names($d) ], [qw(CODE1 CODE2 CODE3)],
+        'CODE01 beside CODE1 and CODE3: no duplicate, gap stands' );
+
+    for my $zero (qw(CODE0 CODE00)) {
+        my $z = states( $zero => 'present', CODE3 => 'present' );
+        my $rz = eval { rail($z) };
+        ok( $rz && !$@, "$zero: rail renders, no crash" );
+        is_deeply( [ grep { /^CODE/ } names( $rz // '' ) ],
+            [qw(CODE1 CODE2 CODE3)],
+            "$zero: no invented gap, duplicate or entry" );
+        ok( index( guide($z), '9 blocks present' ) >= 0,
+            "$zero summary: not counted" );
+    }
+    my $zz = rail( states( CODE0 => 'present', CODE00 => 'present' ) );
+    is_deeply( [ grep { /^CODE/ } names($zz) ], [qw(CODE1)],
+        'CODE0 beside CODE00: still nothing invented' );
+
+    my $h = states( CODE1 => undef, CODE00019999999 => 'present' );
+    is_deeply( [ grep { /^CODE/ } names( rail($h) ) ],
+        [qw(CODE1 CODE2-CODE19999998 CODE19999999)],
+        'huge leading zero: canonical exact label' );
+
+    my $big = '99999999999999999999';
+    my $bs = states( CODE1 => undef, "CODE$big" => 'present' );
+    my $br = rail($bs);
+    is_deeply( [ grep { /^CODE/ } names($br) ],
+        [ 'CODE1', 'CODE2-CODE99999999999999999998', "CODE$big" ],
+        'twenty digits: the present block stands, label exact' );
+    is( by_name( $br, 'CODE2-CODE99999999999999999998' )->{purpose},
+        '99999999999999999997 code blocks, in number order.',
+        'twenty digits: count exact, never float' );
+    my $bg = guide($bs);
+    ok( index( $bg, '99999999999999999997 code blocks (CODE2-CODE99999999999999999998)' ) >= 0,
+        'twenty digits summary: count and range exact' );
+    ok( index( $br . $bg, '1e+' ) < 0, 'twenty digits: no scientific notation anywhere' );
+}
+
 done_testing();
 
 __END__
