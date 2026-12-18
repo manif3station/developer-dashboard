@@ -2221,6 +2221,7 @@ SKIP: {
     skip 'real HTTP cell stages the POSIX foreground service', 4
       if $^O eq 'MSWin32';
     require IO::Socket::INET;
+    require IO::Select;
     require Developer::Dashboard::IndicatorStore;
     my $dir = tempdir( CLEANUP => 1 );
     my $cfg = File::Spec->catdir( $dir, 'configs' );
@@ -2270,8 +2271,18 @@ SKIP: {
             PeerAddr => '127.0.0.1', PeerPort => $port, Timeout => 2 );
         if ($c) {
             print {$c} "GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n";
-            local $/;
-            $response = <$c>;
+            # Deadline-aware read (CodeRabbit): a service that
+            # accepts and then stops must not hang the suite
+            # past the loop deadline or skip cleanup.
+            my $got = '';
+            while ( Time::HiRes::time() < $until ) {
+                my $ready = IO::Select->new($c)->can_read(1);
+                last if !$ready;
+                my $n = sysread $c, my $chunk, 65536;
+                last if !$n;
+                $got .= $chunk;
+            }
+            $response = $got if length $got;
             close $c;
         }
         select undef, undef, undef, 0.25 if !$response;
@@ -2300,7 +2311,7 @@ SKIP: {
 # watcher, no verdict) end the worker pid alone today, which
 # is exactly the orphan 521 removed from the direct stop.
 SKIP: {
-    skip 'wedged helper cells need POSIX signals', 18
+    skip 'wedged helper cells need POSIX signals', 24
       if $^O eq 'MSWin32';
     my $wedged = sub {
         my ($dir) = @_;
@@ -2412,8 +2423,10 @@ WORKER
     # never names the family at all.
     {
         my $dir  = tempdir( CLEANUP => 1 );
+        my $tmp  = tempdir( CLEANUP => 1 );
         my $lock = File::Spec->catfile( $dir, 'menu.lock' );
         local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        local $ENV{TMPDIR} = $tmp;
         my ( $command, $entries, $helpers ) = $wedged->($dir);
         my ( $stood, $restarted, $first_helper, $result );
         capture {
@@ -2424,6 +2437,15 @@ WORKER
                     ($first_helper) = $helper_pids->($helpers);
                     kill 'STOP', $first_helper
                       if $first_helper && $first_helper != $$;
+                    # Premise, not hope (CodeRabbit): the watcher
+                    # must have recorded the family before the
+                    # kill, or a loaded leg reds on a census that
+                    # never ran.
+                    my $census_until = Time::HiRes::time() + 20;
+                    select undef, undef, undef, 0.1
+                      while _slurp( _watch_file( $tmp, 'worker.family' ) )
+                        !~ /\b$first_helper\b/
+                      && Time::HiRes::time() < $census_until;
                     my ($worker) = _entries($entries);
                     kill 'KILL', $worker if $worker && $worker != $$;
                     $restarted = _wait_entries( $entries, 2, 40 );
@@ -2553,6 +2575,91 @@ WORKER
           ( $innocent, _entries($entries), $helper_pids->($helpers) );
     }
 
+    # CodeRabbit 12:36, stale shutdown verdict: a watcher
+    # TERMed under the live service writes shutdown 0, the
+    # monitor restores over it, and the next service stop must
+    # never accept that old zero while the replacement's
+    # TERM-deaf worker still stands.
+    {
+        my $dir  = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries, $helpers ) = $wedged->($dir);
+        my ( $stood, $restored, $result );
+        capture {
+            $result = eval {
+                _runner($command)->run_with( sub {
+                    $stood = _wait_entries( $entries, 1, 20 )
+                      && $wait_helpers->( $helpers, 1 );
+                    my ($watcher) = _entry_parents($entries);
+                    kill 'TERM', $watcher if $watcher && $watcher != $$;
+                    $restored = _wait_entries( $entries, 2, 60 )
+                      && $wait_helpers->( $helpers, 2 );
+                    return 'served';
+                } );
+            };
+        };
+        my @workers = _entries($entries);
+        ok( $stood && $restored, 'stale verdict premise: watcher TERMed, menu restored wedged' );
+        ok( @workers >= 2
+              && !Developer::Dashboard::GoRoutine::process_running( $workers[-1] ),
+            'stale verdict: the service stop never returns success '
+              . 'on the old watcher zero while the replacement worker stands' )
+          or diag "replacement worker $workers[-1] still stands at return";
+        is( $result, 'served', 'stale verdict: result stands' );
+        kill 'KILL', grep { $_ && $_ != $$ }
+          ( _entries($entries), _entry_parents($entries), $helper_pids->($helpers) );
+    }
+
+    # CodeRabbit 12:36, final shutdown family: worker dead
+    # and stopping set before the next loop head. Staged
+    # deterministically: watcher STOPped with the family
+    # censused, worker KILLed, TERM pending, then CONT.
+    {
+        my $dir  = tempdir( CLEANUP => 1 );
+        my $tmp  = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        local $ENV{TMPDIR} = $tmp;
+        my ( $command, $entries, $helpers ) = $wedged->($dir);
+        my ( $stood, $first_helper, $result );
+        capture {
+            $result = eval {
+                _runner($command)->run_with( sub {
+                    $stood = _wait_entries( $entries, 1, 20 )
+                      && $wait_helpers->( $helpers, 1 );
+                    ($first_helper) = $helper_pids->($helpers);
+                    my $until = Time::HiRes::time() + 20;
+                    select undef, undef, undef, 0.1
+                      while _slurp( _watch_file( $tmp, 'worker.family' ) )
+                        !~ /\b$first_helper\b/
+                      && Time::HiRes::time() < $until;
+                    my ($watcher) = _entry_parents($entries);
+                    my ($worker)  = _entries($entries);
+                    my $table = Developer::Dashboard::GoRoutine::process_table();
+                    my ($monitor) = map { $_->{pid} }
+                      grep { $_->{ppid} == $$ && $_->{pid} != $watcher }
+                      @{ $table->{rows} || [] };
+                    kill 'KILL', $monitor if $monitor;
+                    kill 'STOP', $watcher if $watcher && $watcher != $$;
+                    kill 'KILL', $worker  if $worker  && $worker  != $$;
+                    kill 'TERM', $watcher if $watcher && $watcher != $$;
+                    kill 'CONT', $watcher if $watcher && $watcher != $$;
+                    select undef, undef, undef, 2;
+                    return 'served';
+                } );
+            };
+        };
+        ok( $stood, 'final family premise: censused wedged family stood' );
+        ok( $first_helper && _gone_inside( 5, $first_helper ),
+            'final family: a worker dead at the final shutdown '
+              . 'still takes its known helper with it' )
+          or diag "helper $first_helper still stands";
+        is( $result, 'served', 'final family: result stands' );
+        kill 'KILL', grep { $_ && $_ != $$ }
+          ( _entries($entries), _entry_parents($entries), $helper_pids->($helpers) );
+    }
+
 }
 
 # Q round at d753ee586, judged. _cap_payload undef is false:
@@ -2655,6 +2762,80 @@ SKIP: {
             "missing state: $main names the system menu loss, "
               . 'never a raw decode exception' )
           or diag "stderr: $stderr";
+    }
+}
+
+# CodeRabbit 9 minors at d753ee586, judged at d0710f7c, plus
+# the hostile read of Pavel's Q fix. Minor 1 (temp litter) is
+# the Q pin already; but his rename runs even when print or
+# close failed, so a failed write publishes the wreckage over
+# a good file. Gaps descheduling (minor 7) is true in theory:
+# the poll is 0.05s and only a multi-second deschedule of the
+# test alone merges two stamps; a product timestamp would be
+# new surface for a test, named residual, not pinned.
+SKIP: {
+    skip 'watch state cells need POSIX', 8 if $^O eq 'MSWin32';
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $path = File::Spec->catfile( $dir, 'state' );
+        _write( $path, "good\n" );
+        symlink '/dev/full', "$path.tmp-$$" or die "symlink: $!";
+        my $wrote;
+        capture { $wrote = Developer::Dashboard::SystemMenu::Runner::_watch_state_write( $path, "new\n" ) };
+        ok( !$wrote && !-l $path && _slurp($path) eq "good\n",
+            'state write: a failed write never publishes over the good file' );
+        my @warnings;
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
+        _runner( [ $^X, '-e', '1' ] )->_end_own_orphan(
+            File::Spec->catfile( $dir, 'worker' ) );
+        ok( !grep( /uninitialized/, @warnings ),
+            'missing family: no family file is an empty family, no warning' )
+          or diag "@warnings";
+    }
+    # Absent watcher note (a failed note write leaves exactly
+    # this): the stop must never return success while the
+    # unnamed watcher lives to relaunch the menu.
+    {
+        my $dir = tempdir( CLEANUP => 1 ); my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{TMPDIR} = $tmp;
+        my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        my ( $stood, $watcher, $result );
+        capture { $result = eval { _runner($command)->run_with( sub {
+            $stood = _wait_entries( $entries, 1, 20 );
+            ($watcher) = _entry_parents($entries);
+            unlink _watch_file( $tmp, 'watcher' );
+            return 'served';
+        } ) } };
+        ok( $stood && $watcher, 'absent note premise: watcher stood, note removed' );
+        ok( _all_gone($watcher),
+            'absent note: the stop never hides a live watcher behind success' )
+          or diag "watcher $watcher still stands";
+        is( $result, 'served', 'absent note: result stands' );
+        kill 'KILL', grep { $_ && $_ != $$ } ( _entries($entries), _entry_parents($entries) );
+    }
+    # Items file: restoration SIGKILLs the orphan, so the
+    # worker cannot remove its own items file; cleanup must.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = File::Spec->catfile( $dir, 'menu.lock' );
+        my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        my $runner = _runner($command);
+        my ( $stood, $restored, $items, $result );
+        capture { $result = eval { $runner->run_with( sub {
+            $stood = _wait_entries( $entries, 1, 20 );
+            $items = $runner->{items_file};
+            my ($watcher) = _entry_parents($entries);
+            kill 'KILL', $watcher if $watcher && $watcher != $$;
+            $restored = _wait_entries( $entries, 2, 40 );
+            return 'served';
+        } ) } };
+        ok( $stood && $restored && $items, 'items premise: restored, first items named' );
+        ok( !-e $items, 'items: orphan cleanup removes the killed worker items file' )
+          or diag "items $items still stands";
+        is( $result, 'served', 'items: result stands' );
+        kill 'KILL', grep { $_ && $_ != $$ } ( _entries($entries), _entry_parents($entries) );
+        unlink $items if $items;
     }
 }
 
