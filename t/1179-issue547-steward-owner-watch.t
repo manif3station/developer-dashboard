@@ -16,6 +16,8 @@ use lib "$Bin/../blib/lib";
 use lib "$Bin/../blib/arch";
 
 use Cwd qw(getcwd);
+use Errno qw(ECHILD);
+use POSIX qw(WNOHANG);
 use Developer::Dashboard::Collector ();
 use Developer::Dashboard::CollectorRunner ();
 use Developer::Dashboard::FileRegistry ();
@@ -110,6 +112,32 @@ sub _spawn_owner {
     return ( $pid, $release );
 }
 
+# Is this child finished, judged by ownership, never by a
+# bare pid (CodeRabbit, PR 557)? The product stop reaps the
+# worker it stops, and a reaped pid can be reused by a
+# stranger before cleanup runs: process_exited then reads
+# the stranger as still running (ECHILD plus kill(0)) and a
+# cleanup KILL lands on it. On POSIX waitpid decides whole:
+# 0 is our child still running (an unreaped zombie keeps
+# its number, so signalling it is safe), the pid is our
+# child exited and reaped by this call, and ECHILD is
+# already reaped by someone else - finished either way, and
+# never signalled again. On Windows the spawn registry
+# handle, and the handle this file holds across a product
+# stop, keep the number ours until collection.
+sub _child_finished {
+    my ($pid) = @_;
+    if ( $^O ne 'MSWin32' ) {
+        local $?;
+        my $reaped = waitpid( $pid, WNOHANG );
+        return 0 if $reaped == 0;
+        return 1 if $reaped == $pid;
+        return 1 if $reaped < 0 && $! == ECHILD;
+        return 0;
+    }
+    return Developer::Dashboard::GoRoutine::process_exited($pid) ? 1 : 0;
+}
+
 sub _collect {
     my ($pid) = @_;
     return if !$pid;
@@ -118,19 +146,33 @@ sub _collect {
     # there can be reused by the system before the final sweep,
     # and the sweep would kill a stranger.
     @children = grep { $_ != $pid } @children;
-    if ( !Developer::Dashboard::GoRoutine::process_exited($pid) ) {
-        eval { Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' ) };
-        _wait_until( 10, sub { Developer::Dashboard::GoRoutine::process_exited($pid) } );
-    }
 
-    # A blocking wait only on a confirmed exit: past the
-    # deadline wait_process is an infinite Windows wait or a
-    # blocking waitpid, and eval imposes no bound - the very
-    # hang this file pins, in its own teardown.
-    if ( Developer::Dashboard::GoRoutine::process_exited($pid) ) {
+    # Ownership before any signal: a child the product stop
+    # already reaped is finished, whatever process now holds
+    # its number, and nothing here may signal or wait on it.
+    if ( _child_finished($pid) ) {
+
+        # Windows still owes the collection, or the registry
+        # handle keeps the object standing and the truly-gone
+        # cells stage nothing. Safe by the wrapper: a child
+        # already reaped answers the unknown status without
+        # opening whatever now holds the number.
+        eval { Developer::Dashboard::GoRoutine::wait_process($pid) }
+          if $^O eq 'MSWin32';
+        return;
+    }
+    eval { Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' ) };
+    _wait_until( 10, sub { _child_finished($pid) } );
+
+    # A blocking wait only on a confirmed exit still ours to
+    # collect: past the deadline wait_process is an infinite
+    # Windows wait, and eval imposes no bound - the very hang
+    # this file pins, in its own teardown. Off Windows the
+    # ownership check above already reaped it.
+    if ( $^O eq 'MSWin32' && _child_finished($pid) ) {
         eval { Developer::Dashboard::GoRoutine::wait_process($pid) };
     }
-    else {
+    elsif ( !_child_finished($pid) ) {
         diag "cleanup: pid $pid still stands past its bound, left unwaited";
     }
     return;
@@ -370,15 +412,20 @@ SKIP: {
     my $args_file = File::Spec->catfile( $home, 'taskkill.args' );
     my $taskkill  = File::Spec->catfile( $fake_bin,
         $real_windows ? 'taskkill.bat' : 'taskkill' );
+    # The log path travels as data in the environment, never
+    # as shell source (CodeRabbit, PR 557): a temp root
+    # carrying a literal $NAME or %NAME% would be expanded
+    # by the shim's shell, the shim would still exit 255,
+    # and the premise cell would fail for a staging reason.
     open my $tfh, '>', $taskkill or die "write $taskkill: $!";
     if ($real_windows) {
         print {$tfh} "\@echo off\r\n";
-        print {$tfh} 'echo %* >> "' . $args_file . "\"\r\n";
+        print {$tfh} "echo %* >> \"%ISSUE547_TASKKILL_ARGS%\"\r\n";
         print {$tfh} "exit /b 255\r\n";
     }
     else {
         print {$tfh} "#!/bin/sh\n";
-        print {$tfh} "printf '%s\\n' \"\$*\" >> \"$args_file\"\n";
+        print {$tfh} "printf '%s\\n' \"\$*\" >> \"\$ISSUE547_TASKKILL_ARGS\"\n";
         print {$tfh} "exit 255\n";
     }
     close $tfh;
@@ -403,14 +450,38 @@ SKIP: {
                 stderr => File::Spec->catfile( $home, "$name.err" ),
             } );
         push @children, $pid;
-        _wait_until( 15, sub { -f $ready } );
+
+        # Readiness is a premise cell, never ignored
+        # (CodeRabbit, PR 557): a worker that died at staging
+        # lets both stop cells green without a TERM-ignoring
+        # worker ever standing in the road.
+        my $stood = _wait_until( 15, sub { -f $ready } );
+        ok( $stood && !_child_finished($pid),
+            "premise: the $name worker stands living, TERM handler in place, before the stop" );
         return $pid;
     };
 
     my $worker = $spawn_worker->('windows-road');
+
+    # On real Windows this file holds its own handle across
+    # the product stop: the stop reaps the worker and
+    # releases the spawn registry handle, and without a
+    # handle standing the number could be reused before
+    # cleanup judged it. The handle keeps the number ours.
+    my $held_handle;
+    if ($real_windows) {
+        $held_handle = eval {
+            require Win32::Process;
+            my $object;
+            Win32::Process::Open( $object, $worker, 0 ) or die "open $worker\n";
+            $object;
+        };
+        diag "could not hold a handle on the worker: $@" if !$held_handle;
+    }
     my $after;
     {
         local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+        local $ENV{ISSUE547_TASKKILL_ARGS} = $args_file;
         local $ENV{PATH} =
           join( $real_windows ? ';' : ':', $fake_bin, ( $ENV{PATH} // '' ) );
         $? = 7 << 8;
@@ -431,14 +502,23 @@ SKIP: {
     like( $taskkill_args, qr{/PID \Q$worker\E /T /F},
         'premise: the staged failing taskkill ran, naming the worker tree' );
     ok( _wait_until( 10,
-            sub { Developer::Dashboard::GoRoutine::process_exited($worker) } ),
+            sub { _child_finished($worker) } ),
         'issue 547: the worker is still stopped when the tree kill fails' );
     is( $after, 7 << 8,
         'issue 547: a stop never decides its caller exit status - $? stands exactly as left, taskkill 255 and all' );
-    _collect($worker);
+    if ( $real_windows && !$held_handle ) {
+
+        # No handle, no ownership: never signal a number the
+        # stop may have handed to a stranger.
+        @children = grep { $_ != $worker } @children;
+    }
+    else {
+        _collect($worker);
+    }
+    undef $held_handle;
 
     SKIP: {
-        skip 'the POSIX stop road is judged on a real POSIX leg', 2
+        skip 'the POSIX stop road is judged on a real POSIX leg', 3
           if $real_windows;
         my $posix_worker = $spawn_worker->('posix-road');
         $? = 7 << 8;
@@ -446,7 +526,7 @@ SKIP: {
         my $posix_after = $?;
         $? = 0;
         ok( _wait_until( 10,
-                sub { Developer::Dashboard::GoRoutine::process_exited($posix_worker) } ),
+                sub { _child_finished($posix_worker) } ),
             'control: the POSIX stop still stops a TERM-ignoring worker' );
         is( $posix_after, 7 << 8,
             'control: and leaves $? exactly as its caller left it' );
@@ -454,6 +534,88 @@ SKIP: {
     }
 
     chdir $cwd or die "chdir $cwd: $!";
+}
+
+
+# Blind registration still prunes what needs no liveness
+# verdict (CodeRabbit, PR 557). Without Win32::API the sweep
+# is skipped whole today, so a normal File::Temp cleanup
+# removes the directory and every later registration leaves
+# its record standing for ever, one more each time. The
+# refusal is about guessing life or death: a record whose
+# directory is gone and an aged record the reader rejects
+# need no owner verdict at all, and must still be pruned,
+# while a standing directory - whatever its owner - is
+# never released blind. Staged in a child on every leg: the
+# blind stub first in its path and $^O localised to MSWin32,
+# so the real blind road runs, not a simulation of it.
+{
+    my $stage = File::Spec->catdir( $SCRATCH, 'blind-prune' );
+    my $root  = File::Spec->catdir( $stage, 'dd-harness-temp-registry' );
+    my $standing = File::Spec->catdir( $stage, 'standing-home' );
+    my $fresh    = File::Spec->catdir( $stage, 'fresh-home' );
+    make_path($root);
+    make_path($standing);
+    make_path($fresh);
+    _touch( File::Spec->catfile( $standing, 'standing.txt' ) );
+
+    my $write_entry = sub {
+        my ( $file, $dir, $pid ) = @_;
+        open my $fh, '>', $file or die $!;
+        print {$fh} "format=percent-1\n";
+        print {$fh} 'path=' . Local::TempSteward::_encode_entry_value($dir) . "\n";
+        print {$fh} "pid=$pid\n";
+        close $fh;
+    };
+    my $gone_record = File::Spec->catfile( $root, 'e-issue547-gone' );
+    $write_entry->( $gone_record,
+        File::Spec->catdir( $stage, 'already-removed-home' ), 999999 );
+    my $standing_record = File::Spec->catfile( $root, 'e-issue547-standing' );
+    $write_entry->( $standing_record, $standing, 999998 );
+    my $torn_record = File::Spec->catfile( $root, 'e-issue547-torn' );
+    open my $th, '>', $torn_record or die $!;
+    print {$th} "format=percent-1\npath=/torn\n";
+    close $th;
+    my $old = time() - 3600;
+    utime $old, $old, $torn_record or die "utime $torn_record: $!";
+
+    my $blind = File::Spec->catdir( $SCRATCH, 'blind-lib', 'Win32' );
+    make_path($blind);
+    open my $sf, '>', File::Spec->catfile( $blind, 'API.pm' ) or die $!;
+    print {$sf} "die \"Win32::API staged unavailable for issue 547\\n\";\n";
+    close $sf;
+
+    my $err_file = File::Spec->catfile( $SCRATCH, 'blind-prune.err' );
+    my $child = Developer::Dashboard::GoRoutine::spawn(
+        [   $^X, '-I' . File::Spec->catdir( $SCRATCH, 'blind-lib' ),
+            "-I$Bin/lib", '-MLocal::TempSteward', '-e',
+            'local $^O = q{MSWin32}; Local::TempSteward::register($ENV{FRESH_HOME})' ],
+        {   env => {
+                %ENV,
+                TMPDIR     => $stage,
+                TMP        => $stage,
+                TEMP       => $stage,
+                FRESH_HOME => $fresh,
+            },
+            stdout => File::Spec->catfile( $SCRATCH, 'blind-prune.out' ),
+            stderr => $err_file,
+        } );
+    push @children, $child;
+    _wait_until( 15, sub { _child_finished($child) } );
+    _collect($child);
+
+    ok( !-e $gone_record,
+        'issue 547: blind registration prunes a record whose directory is gone - no liveness verdict needed' );
+    ok( !-e $torn_record,
+        'issue 547: and an aged record the reader rejects, on the same age gate as the sighted sweep' );
+    ok( -d $standing && -e $standing_record,
+        'issue 547: and no standing directory is released blind, whatever its owner' );
+    my @fresh_records = grep {
+        my $entry = Local::TempSteward::_read_entry($_);
+        $entry && $entry->{path} eq $fresh
+    } glob( File::Spec->catfile( $root, 'e-*' ) );
+    is( scalar @fresh_records, 1,
+        'control: the blind registration itself is still recorded, unmonitored' );
 }
 
 # Teardown inline and bounded: anything still standing is
@@ -526,6 +688,8 @@ after: all four turn, with nothing collected until every cell
 has stood with the handle held. The stop-status cell reds on
 every leg before its guard - a staged taskkill exiting 255
 leaves 65280 in the caller $? - and turns green when the
-stop carries the same local $? as every sibling kill.
+stop carries the same local $? as every sibling kill. Blind
+registration reds on the gone and torn records until the
+prune that needs no liveness verdict runs sighted or not.
 
 =cut
