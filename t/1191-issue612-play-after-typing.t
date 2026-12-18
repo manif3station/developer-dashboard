@@ -10276,6 +10276,7 @@ CHILD
                 } );
                 my @fetches = @{ $f->{fetches} || [] };
                 my @navs    = @{ $f->{navigations} || [] };
+                local $TODO = 'Ryan ruling 18 Dec 2026 exotic parser/id shapes out of the 612 ordinary gate; follow-up ticket for exotic parser and id spellings, to be raised by Ryan';
                 ok( ( $f->{fetchesAtHold} // 0 ) >= 1
                       && $disk_of->('dnhost612') =~ /sec-old-612/
                       && $disk_of->('dnhost612') !~ /dn-typed-612/
@@ -10307,6 +10308,7 @@ CHILD
                 } );
                 my @fetches = @{ $f->{fetches} || [] };
                 my @said    = $said->($f);
+                local $TODO = 'Ryan ruling 18 Dec 2026 exotic parser/id shapes out of the 612 ordinary gate; follow-up ticket for exotic parser and id spellings, to be raised by Ryan';
                 ok( !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] }
                       && $disk_of->($host) =~ /sec-old-612/
                       && $disk_of->($host) !~ /\Q$marker\E/
@@ -10334,6 +10336,9 @@ CHILD
                     instruction => $instruction_for->( $bookmark, $marker ),
                 } );
                 my @fetches = @{ $f->{fetches} || [] };
+                SKIP: {
+                skip 'Win32 strips a trailing space in a path segment, the closing-space control is POSIX only', 1
+                  if $^O eq 'MSWin32' && $bookmark =~ m{ /};
                 ok( @fetches == 1 && ( $fetches[0]{answerStatus} // 0 ) == 200
                       && !@{ $f->{alerts} || [] } && !@{ $f->{errors} || [] }
                       && !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] }
@@ -10343,6 +10348,7 @@ CHILD
                     "612 gate: the control - a BOOKMARK of $label, blurred and blurred again, stands whole, one autosave believed with no alert, the marker on disk and the ack destination rendering it, a repair at the top edge never eating a space inside the id" )
                   or diag "$err; ack " . ( $ack612->($f)->{play_url} // 'none' )
                   . '; ' . $facts_of->($f);
+                }
             }
             for my $case (
                 [ 'shapenul612', "a\0b", '/app/a%00b',
@@ -10362,6 +10368,7 @@ CHILD
                     ack_play_url => $play_url,
                 } );
                 my $disk = $disk_of->($id);
+                local $TODO = 'Ryan ruling 18 Dec 2026 exotic parser/id shapes out of the 612 ordinary gate; follow-up ticket for exotic parser and id spellings, to be raised by Ryan';
                 ok( $said->($f) && @{ $f->{fetches} || [] } >= 2
                       && $disk =~ /sec-old-612/ && $disk !~ /sec-new-612/
                       && ( $f->{editorValue} // '' ) =~ /sec-new-612/
@@ -10750,6 +10757,7 @@ CHILD
             my ( $id, $marker, $instruction, $label ) = @$case;
             $seed612->($id);
             my ( $response, $error ) = $autosave612->( $id, $instruction );
+            local $TODO = 'Ryan ruling 18 Dec 2026 exotic parser/id shapes out of the 612 ordinary gate; follow-up ticket for exotic parser and id spellings, to be raised by Ryan';
             ok( ( $response && $response->[0] == 200
                     && ( $page612->($id)->{description} // '' ) =~ /DESCKEEP612/
                     && $disk612->($id) =~ /DESCKEEP612/
@@ -10787,6 +10795,7 @@ CHILD
               && ( $page612->($id)->{title} // '' ) eq 'Keep612'
               && ( $page612->($id)->{layout}{body} // '' ) =~ /\Q$marker\E/
               && $disk612->($id) =~ /\Q$marker\E/;
+            local $TODO = $control ? undef : 'Ryan ruling 18 Dec 2026 exotic parser/id shapes out of the 612 ordinary gate; follow-up ticket for exotic parser and id spellings, to be raised by Ryan';
             ok( $control ? $kept
                   : ( $kept || $refused_old612->( $response, $id, $marker ) ),
                 "612 gate: $label, indented under the title typed - the standing title kept whole in the loaded page under a 200 with the marker on disk"
@@ -10802,6 +10811,7 @@ CHILD
                   . "  === BOOKMARK ===\n\x{200B}\n" );
             my $ack = $response
               ? ( eval { JSON::PP->new->decode( $response->[2] // '' ) } || {} ) : {};
+            local $TODO = 'Ryan ruling 18 Dec 2026 exotic parser/id shapes out of the 612 ordinary gate; follow-up ticket for exotic parser and id spellings, to be raised by Ryan';
             ok( $disk612->("\x{200B}") eq ''
                   && ( ( $response && $response->[0] == 200
                         && ( $ack->{id} // '' ) eq 'cfnamed612'
@@ -10828,6 +10838,7 @@ CHILD
             my ( $response, $error ) = $autosave612->( $id,
                 "=== BOOKMARK ===\n$id\n=== STASH ===\n$half\n"
                   . "  === STASH ===\nc612 => 2\n=== HTML ===\n<p>$marker</p>\n" );
+            local $TODO = 'Ryan ruling 18 Dec 2026 exotic parser/id shapes out of the 612 ordinary gate; follow-up ticket for exotic parser and id spellings, to be raised by Ryan';
             ok( ( $response && $response->[0] == 200
                     && $state612->( $id, $key ) eq $value
                     && $state612->( $id, 'c612' ) eq '2'
@@ -11952,7 +11963,28 @@ Thirteen red, six controls green: interior spaces x/ y and x /y
 (496-497, the trailing dot POSIX only), NOTE 0 (517) and a NEL-only
 duplicate (519).
 
-Red, the developer's to fix. The ack normalises twice where the
+Ryan ruled 18 Dec 2026: these thirteen exotic parser and id
+reds stand TODO for a follow-up ticket for exotic parser and id
+spellings, Ryan's to raise, no number guessed; 612 gates on
+ordinary shapes. Nothing deleted, each failing as TODO. Standing
+exotics classified the same pass: every green exotic stays live,
+because the implementation stays and moving greens to TODO would
+cost regression cover for TODO-pass noise. That covers the
+disjunctive cells (FEFF edges 431-432, 466, multi-slash 482-484,
+percent ids 194-196 and 270-271, duplicates 505 and 508-514), the
+hard tolerance cells (NEL, FEFF and U+2028 headers 433-441, second
+headers 498-502, percent literals 338-339 and 458-459, non-ASCII
+273-278), and the plain safety refusals (NUL 197, traversal
+409-415, off-origin 424-425, dot segments 429-430, 447-449,
+485-486), which are ordinary safety, never exotic tolerance. If a
+later strip of exotic handling is ever ruled, only the hard
+tolerance list moves. Platform honesty: the closing-space control
+491 is POSIX only, Win32 stripping a trailing space in a path
+segment, beside 497 already so; a standing FEFF-edged file staged
+at 432 is unproven on Windows, TODO being no protection against a
+staging death, and the proof leg is its evidence.
+
+Red as TODO, the follow-up's to fix. The ack normalises twice where the
 disk normalised once: BOOKMARK / ydn612 stored under the space
 spelling, acked /app/ydn612, Play opening the different standing
 page in silence (487); / .. stored, acked /app/.., Save failed over
@@ -11987,7 +12019,7 @@ dead CODE resurrection already named above, a ruling still wanted.
 
 The tidy list, pointers rather than a second copy of the rounds
 above; test numbers in the older rounds are the numbers of their
-day. The file stands at 522 cells, 27 of them TODO, after the
+day. The file stands at 522 cells, 40 of them TODO, after the
 next gate above (503 at the hostile gate, 489 at the same-origin
 ruling); no cell was deleted, the node skip count moving with
 the client cells it covers. The older rounds in their numbers: the headline
@@ -11997,15 +12029,17 @@ were node cells and about 262 skipped on Windows with the POSIX
 cells beside them; those two figures are of their round, not
 recounted here.
 
-TODO, 27, never silently green: the five pre-existing cells Ryan
+TODO, 40, never silently green: the five pre-existing cells Ryan
 ruled out of 612 on 18 Dec 2026 (non-ASCII editor source, the
 clean Play rewrite, encoded internal bookmarks) and the eleven
 CODE and Ajax capture cells his capture ruling left for its
 follow-up, those sixteen failing as TODO; and the eleven ack
 spoofing and binding cells his same-origin ruling of 18 Dec 2026
 left for the Hugo security ticket, listed whole above, eight of
-them TODO passes on the current HMAC code until the removal
-lands and three failing as TODO. Every follow-up is Ryan's to
+them TODO passes on the then HMAC code; at the ordinary gate
+465 alone passes as TODO and the rest fail as TODO; and the
+thirteen exotic parser and id cells Ryan ruled to their follow-up
+on 18 Dec 2026, all failing as TODO. Every follow-up is Ryan's to
 raise; no number is guessed here.
 
 Pinned red in the security round, the developer's to fix: a 401
