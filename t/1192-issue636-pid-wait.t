@@ -242,6 +242,33 @@ cmp_ok( $r->{b} // 99, '<', 4, 'second pid within 1s of a 3s exit' );
         'POD names the pid wait bound' );
 }
 
+# 11 error road: poll EINVAL (100 IO entries past a 64 fd limit)
+# returns at once; the slice loop must stand, not busy-spin.
+# Proven red at 1c8e223f: CPU 0.960s in a 3s wait, 0.000 fixed.
+SKIP: {
+    skip 'poll EINVAL staging is POSIX only', 4 if $^O eq 'MSWin32';
+    $r = run_case( errorroad => <<'PERL', 15 );
+if (!$ENV{DD636_LIMITED}) {
+  $ENV{DD636_LIMITED}=1;
+  exec '/bin/sh','-c','ulimit -n 64; exec "$@"','sh',$^X,
+    (map { "-I$_" } @INC), $0, @ARGV;
+}
+my $srv = IO::Socket::INET->new(Listen=>1,LocalAddr=>'127.0.0.1',LocalPort=>0,Proto=>'tcp',ReuseAddr=>1) or die $!;
+my @io = map { go sub { }, { readable=>$srv } } 1..100;
+my $ran=0; go sub { $ran=1 }, { after=>3 };
+my $t0=now(); my @c0=times();
+Developer::Dashboard::GoRoutine::pump(undef);
+my @c1=times();
+out( ran=>$ran, elapsed=>now()-$t0, ios=>scalar(@io),
+     cpu=>($c1[0]+$c1[1])-($c0[0]+$c0[1]) );
+$_->kill for @io;
+PERL
+    is( $r->{ios}, 100, 'premise: 100 IO entries past the 64 fd limit' );
+    ok( $r->{ran}, 'timer fires on the error road' );
+    cmp_ok( $r->{elapsed} // 99, '<', 4.5, 'error road not slept through' );
+    cmp_ok( $r->{cpu} // 99, '<', 0.5, 'error road does not busy-spin' );
+}
+
 done_testing();
 
 __END__
