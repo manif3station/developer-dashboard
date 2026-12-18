@@ -39,6 +39,19 @@ use warnings;
 # every-label-rule-carries-gap pin would red the two-declaration
 # fix the ticket specifies.
 #
+# Cross-pair attack round (Lena, 18 Dec 2026): the present
+# label carries its script-minted id in the chain, the name and
+# state boxes themselves are judged (a negative margin touches
+# again with the gap standing), the editor script may set no
+# inline style on the card, and the script's append order is
+# pinned in sequence. Bounded residual, named: a script that
+# aliases the label to a fresh variable and sets only a
+# transform on it escapes the script census; gap, alignment
+# and margin assignments are refused on any receiver, and
+# Ada's eyeball carries rendered separation either way.
+# \@layer and \@supports are refused outright rather than
+# cascaded wrongly: none stands in the served editor CSS.
+#
 # Platform checklist: pure served text from the in-process app
 # handler, identical on every leg. No node, no jsdom, no
 # browser, no sockets, no shell, no filesystem beyond a
@@ -145,6 +158,11 @@ sub _parse_css {
             push @rules, _parse_css( $body, $source, [ @{ $media || [] }, _trim($1) ] );
         }
         elsif ( $prelude =~ /\A\@(?:supports|layer)\b/i ) {
+            # Not cascaded: unlayered beats layered in a browser
+            # and a supports condition may be false, so source
+            # order here could green what a browser drops. The
+            # cells refuse these at-rules outright instead.
+            push @rules, { blocked => $prelude, source => $source };
             push @rules, _parse_css( $body, $source, $media );
         }
         elsif ( $prelude =~ /\A\@/ ) { next }    # font-face, keyframes, page
@@ -165,7 +183,8 @@ sub _media_applies {
         my $any = 0;
         for my $alt ( _split_top( $query, ',' ) ) {
             my $ok = 1;
-            $ok = 0 if $alt =~ /\bprint\b/i;
+            $ok = 0 if $alt =~ /\bnot\s+(?:screen|all)\b/i;
+            $ok = 0 if $alt =~ /\bprint\b/i && $alt !~ /\bnot\s+print\b/i;
             while ( $alt =~ /\(\s*([-\w]+)\s*:\s*([^)]+)\)/g ) {
                 my ( $feature, $value ) = ( lc $1, _trim($2) );
                 if    ( $feature eq 'max-width' && $value =~ /\A([\d.]+)px\z/ ) { $ok = 0 if $width > $1 }
@@ -286,7 +305,7 @@ sub _effective {
         }
     };
     for my $rule (@$rules) {
-        next if $rule->{import};
+        next if $rule->{import} || $rule->{blocked};
         next unless _media_applies( $rule->{media}, $width );
         for my $selector ( @{ $rule->{selectors} } ) {
             next unless _selector_matches( $selector, $chain );
@@ -311,6 +330,36 @@ sub _el {
     return { tag => $tag, classes => { map { $_ => 1 } @$classes }, attrs => $attrs };
 }
 
+# What can make the two flex children touch, swap or vanish
+# with the 12px gap standing: a non-zero or auto margin, an
+# offset, a transform, a flex order, or hiding. Judged on the
+# effective cascade (any selector) and in the named census
+# (any media or pseudo-class). Absent is the standing shape;
+# an explicit zero, static, none or auto offset is the same
+# box, anything else is a change this ticket never specified.
+sub _box_violations {
+    my ($decls) = @_;    # hashref prop => value
+    my @bad;
+    for my $prop ( sort keys %$decls ) {
+        my $value = $decls->{$prop};
+        if ( $prop =~ /\Amargin(?:-|\z)/ ) {
+            push @bad, "$prop $value"
+              if grep { $_ !~ /\A0(?:\.0+)?(?:px|em|rem|%)?\z/ } split /\s+/, $value;
+        }
+        elsif ( $prop eq 'position' ) { push @bad, "$prop $value" if $value ne 'static' }
+        elsif ( $prop =~ /\A(?:transform|translate|rotate|scale)\z/ ) {
+            push @bad, "$prop $value" if $value ne 'none';
+        }
+        elsif ( $prop =~ /\A(?:left|right|top|bottom|inset(?:-.*)?)\z/ ) {
+            push @bad, "$prop $value" if grep { $_ ne 'auto' } split /\s+/, $value;
+        }
+        elsif ( $prop eq 'order' ) { push @bad, "$prop $value" if $value ne '0' }
+        elsif ( $prop eq 'display' ) { push @bad, "$prop $value" if $value eq 'none' }
+        elsif ( $prop eq 'visibility' ) { push @bad, "$prop $value" if $value ne 'visible' }
+    }
+    return @bad;
+}
+
 my @ANCESTORS = (
     _el( 'html', [] ), _el( 'body', [] ), _el( 'main', [] ),
     _el( 'div',  ['editor-workspace'] ), _el( 'form', [], { id => 'instruction-form' } ),
@@ -320,10 +369,16 @@ my %CHAIN = (
     'missing label' => [ @ANCESTORS,
         _el( 'section', [ 'editor-block', 'editor-block-missing' ], { 'data-section' => 'HEAD' } ),
         _el( 'div', ['editor-block-label'] ) ],
-    'present label' => [ @ANCESTORS, _el( 'div', ['editor-block'] ), _el( 'div', ['editor-block-label'] ) ],
+    # The script mints this id per card (label.id = labelId,
+    # pinned below), so an id or id-prefix rule reaches the
+    # present label in a browser and must reach it here.
+    'present label' => [ @ANCESTORS, _el( 'div', ['editor-block'] ),
+        _el( 'div', ['editor-block-label'], { id => 'editor-block-label-1' } ) ],
 );
 $CHAIN{'missing state'} = [ @{ $CHAIN{'missing label'} }, _el( 'span', ['editor-block-state'] ) ];
 $CHAIN{'present state'} = [ @{ $CHAIN{'present label'} }, _el( 'span', ['editor-block-state'] ) ];
+$CHAIN{'missing name'}  = [ @{ $CHAIN{'missing label'} }, _el( 'span', ['editor-block-name'] ) ];
+$CHAIN{'present name'}  = [ @{ $CHAIN{'present label'} }, _el( 'span', ['editor-block-name'] ) ];
 
 # ---------- The parser earns its keep first ----------
 # Synthetic cells, so a parser that quietly accepted a comment,
@@ -375,6 +430,28 @@ $CHAIN{'present state'} = [ @{ $CHAIN{'present label'} }, _el( 'span', ['editor-
         'parser: the specified fix reaches the missing card past its background rule' );
     is( _effective( \@ok, $CHAIN{'missing state'}, 390 )->{'text-align'}, 'right',
         'parser: the specified alignment reaches the state' );
+
+    my @byid = _parse_css(
+        '.editor-block-label { gap: 12px } [id^="editor-block-label-"] { gap: 0 }',
+        'synthetic' );
+    is( _effective( \@byid, $CHAIN{'present label'}, 390 )->{'column-gap'}, '0',
+        'parser: an id-prefix rule reaches the script-built present label' );
+    is( _effective( \@byid, $CHAIN{'missing label'}, 390 )->{'column-gap'}, '12px',
+        'parser: the same rule does not reach the id-less missing label' );
+
+    my @notprint = _parse_css(
+        '.editor-block-label { gap: 12px }'
+          . ' @media not print { .editor-block-label { gap: 0 } }',
+        'synthetic' );
+    is( _effective( \@notprint, $CHAIN{'missing label'}, 390 )->{'column-gap'}, '0',
+        'parser: a not-print media override applies on screen' );
+
+    is_deeply(
+        [ _box_violations(
+            { 'margin-left' => '-12px', position => 'relative', order => '2',
+              margin => '0', transform => 'none', left => 'auto' } ) ],
+        [ 'margin-left -12px', 'order 2', 'position relative' ],
+        'box judge: a negative margin, an offset position and a flex order red, zeros do not' );
 }
 
 # ---------- Both editor views, as served ----------
@@ -468,6 +545,8 @@ for my $view (
     # to every card (AC3); their words stand unchanged.
     for my $needle (
         q{label.className = 'editor-block-label';},
+        q{const labelId = 'editor-block-label-' + (++ddBlockSeq);},
+        q{label.id = labelId;},
         q{nameSpan.className = 'editor-block-name';},
         q{stateSpan.className = 'editor-block-state';},
         q{wrapper.className = 'editor-block';},
@@ -478,18 +557,69 @@ for my $view (
         ok( index( $html, $needle ) >= 0, "$name: script stands: $needle" );
     }
 
+    # AC4 order in the script itself, and no inline style by
+    # script: present cards are script-built, so served
+    # attributes alone cannot see label.style.gap = '0'.
+    my @scripts;
+    while ( $html =~ /<script\b([^>]*)>(.*?)<\/script>/gsi ) {
+        my ( $attrs, $body ) = ( $1, $2 );
+        if ( $attrs =~ /\bsrc\s*=\s*"([^"]*)"/i ) {
+            my $src = $1;
+            my ($local) = $src =~ /\A(?:https?:\/\/127\.0\.0\.1(?::\d+)?)?(\/[^?#]*)/;
+            ok( defined $local, "$name: linked script is same-origin and judgeable: $src" );
+            next unless defined $local;
+            my ( $s2, $js ) = $get->($local);
+            is( $s2, 200, "$name: linked script $local serves" );
+            push @scripts, [ $local, $js ];
+        }
+        else { push @scripts, [ 'inline script', $body ] }
+    }
+    ok( @scripts, "$name premise: a script is served" );
+    my $script = join "\n", map { $_->[1] } @scripts;
+    like( $script,
+        qr/label\.appendChild\(nameSpan\);\s*label\.appendChild\(stateSpan\);\s*wrapper\.appendChild\(label\);/,
+        "$name AC4: the script appends name first, state second, then the label" );
+    my @child_ops = $script =~ /\blabel\.(appendChild|append|prepend|insertBefore|replaceChildren|insertAdjacent\w+)\s*\(/g;
+    is( scalar @child_ops, 2,
+        "$name AC4: no other script operation puts a child in the label" );
+    my @script_bad;
+    for my $pair (@scripts) {
+        my ( $where, $js ) = @$pair;
+        # Any receiver: the properties that undo this ticket.
+        push @script_bad, "$where: $1"
+          while $js =~ /(\.style\.(?:gap|columnGap|rowGap|textAlign|margin\w*|cssText)\s*=)/g;
+        push @script_bad, "$where: $1"
+          while $js =~ /(\.style\.setProperty\s*\(\s*['"](?:gap|column-gap|row-gap|text-align|margin[\w-]*|position|transform|order|direction|flex-direction)['"])/g;
+        # The card's own variables, and a card found by selector:
+        # no inline style at all, transform and order included.
+        push @script_bad, "$where: $1"
+          while $js =~ /(\b(?:label|nameSpan|stateSpan|wrapper|name|state)\.style\b)/g;
+        push @script_bad, "$where: $1"
+          while $js =~ /(\b(?:label|nameSpan|stateSpan|wrapper|name|state)\.setAttribute\s*\(\s*['"]style['"])/g;
+        push @script_bad, "$where: $1"
+          while $js =~ /(querySelector(?:All)?\s*\([^)]*editor-block[^)]*\)\s*(?:\[[^\]]*\]\s*)?\.style\b)/g;
+        # A stylesheet the census never read, minted at runtime.
+        push @script_bad, "$where: $1"
+          while $js =~ /(\b(?:insertRule|adoptedStyleSheets)\b|createElement\s*\(\s*['"]style['"]\))/g;
+    }
+    is_deeply( \@script_bad, [],
+        "$name: no served script sets the card gap, alignment, margin or any inline card style" )
+      or diag join "\n", @script_bad;
+
     # Every stylesheet a browser would read for this page: each
     # style block, and each linked sheet fetched through the
     # same handler. A sheet this file cannot fetch is a red,
     # never a silent hole in the census.
     my @rules;
     my $block = 0;
-    while ( $html =~ /<style\b[^>]*>(.*?)<\/style>/gsi ) {
-        push @rules, _parse_css( $1, "$name style block " . ++$block );
-    }
-    ok( $block >= 1, "$name premise: a style block is served" );
-    while ( $html =~ /<link\b([^>]*)>/gsi ) {
-        my $attrs = $1;
+    # Document order, style blocks and links as a browser
+    # meets them: source order is half the cascade.
+    while ( $html =~ /<style\b[^>]*>(.*?)<\/style>|<link\b([^>]*)>/gsi ) {
+        if ( defined $1 ) {
+            push @rules, _parse_css( $1, "$name style block " . ++$block );
+            next;
+        }
+        my $attrs = $2;
         next unless $attrs =~ /\brel\s*=\s*"?[^">]*\bstylesheet\b/i;
         my ($href) = $attrs =~ /\bhref\s*=\s*"([^"]*)"/i;
         $href //= '';
@@ -500,9 +630,14 @@ for my $view (
         is( $s, 200, "$name: linked stylesheet $local serves" );
         push @rules, _parse_css( $css, "$name $local" );
     }
+    ok( $block >= 1, "$name premise: a style block is served" );
     my @imports = grep { $_->{import} } @rules;
     is( scalar @imports, 0, "$name: no \@import hides a stylesheet from the census" )
       or diag join "\n", map { "$_->{source}: $_->{import}" } @imports;
+    my @blocked = grep { $_->{blocked} } @rules;
+    is( scalar @blocked, 0,
+        "$name: no \@layer or \@supports is cascaded in an order a browser would not use" )
+      or diag join "\n", map { "$_->{source}: $_->{blocked}" } @blocked;
 
     # Inline styles on the elements themselves.
     my %inline;
@@ -511,7 +646,7 @@ for my $view (
         my ($class) = $attrs =~ /\bclass\s*=\s*"([^"]*)"/;
         my ($style) = $attrs =~ /\bstyle\s*=\s*"([^"]*)"/;
         next unless defined $class && defined $style;
-        for my $c (qw(editor-block-label editor-block-state)) {
+        for my $c (qw(editor-block-label editor-block-state editor-block-name)) {
             push @{ $inline{$c} }, @{ _declarations($style) } if $class =~ /\b\Q$c\E\b/;
         }
     }
@@ -522,7 +657,7 @@ for my $view (
     my $rule_with = sub {
         my ( $selector, $prop, $value ) = @_;
         return grep {
-            !$_->{import}
+            !$_->{import} && !$_->{blocked}
               && grep( { $_ eq $selector } @{ $_->{selectors} } )
               && grep( { $_->{prop} eq $prop && $_->{value} eq $value } @{ $_->{decls} } )
         } @rules;
@@ -558,7 +693,31 @@ for my $view (
                 "$name $at: $kind state, wrapped or not, is right-aligned" );
             is( $state->{color}, '#5a6d82', "$name $at: $kind state colour unchanged" );
             is( $state->{'font-size'}, '13px', "$name $at: $kind state size unchanged" );
+            is( $label->{direction} // 'ltr', 'ltr',
+                "$name $at: $kind label is not reversed" );
+            is( $label->{'flex-wrap'} // 'nowrap', 'nowrap',
+                "$name $at: $kind label stays one row" );
+            is( $label->{color}, '#1c2733', "$name $at: $kind label colour unchanged" );
+            is( $label->{'border-bottom'}, '1px solid #d5dde5',
+                "$name $at: $kind label border unchanged" );
+            is( $label->{'font-size'}, '13px', "$name $at: $kind label size unchanged" );
+            my $name_el = _effective( \@rules, $CHAIN{"$kind name"}, $width,
+                $kind eq 'missing' ? $inline{'editor-block-name'} : [] );
+            is( $name_el->{font}, '600 12px/1.4 Menlo, Consolas, "Courier New", monospace',
+                "$name $at: $kind name font unchanged" );
+            is( $name_el->{'letter-spacing'}, '0.04em',
+                "$name $at: $kind name spacing unchanged" );
+            is( $name_el->{'text-transform'}, 'uppercase',
+                "$name $at: $kind name case unchanged" );
+            # The gap is between the boxes; these cells keep the
+            # boxes themselves honest, any selector at all.
+            is_deeply( [ _box_violations($name_el) ], [],
+                "$name $at: $kind name box has no margin, offset, transform, order or hiding" );
+            is_deeply( [ _box_violations($state) ], [],
+                "$name $at: $kind state box has no margin, offset, transform, order or hiding" );
         }
+        is( _effective( \@rules, $CHAIN{'present label'}, $width )->{background}, '#edf2f7',
+            "$name $at: the present label background unchanged" );
         my $missing = _effective( \@rules, $CHAIN{'missing label'}, $width );
         is( $missing->{background}, '#e3eefb',
             "$name $at: the missing variant keeps its own background and takes the gap" );
@@ -586,22 +745,33 @@ for my $view (
                   if $d->{prop} eq 'justify-content' && $d->{value} ne 'space-between';
                 push @bad, "$where: flex-direction $d->{value}"
                   if $d->{prop} eq 'flex-direction' && $d->{value} ne 'row';
+                push @bad, "$where: flex-wrap $d->{value}"
+                  if $d->{prop} eq 'flex-wrap' && $d->{value} ne 'nowrap';
+                push @bad, "$where: direction $d->{value}"
+                  if $d->{prop} eq 'direction' && $d->{value} ne 'ltr';
             }
             else {
                 push @bad, "$where: text-align $d->{value}"
-                  if $d->{prop} eq 'text-align' && $d->{value} ne 'right';
+                  if $class eq 'editor-block-state'
+                  && $d->{prop} eq 'text-align' && $d->{value} ne 'right';
+                push @bad, "$where: $_"
+                  for _box_violations( { $d->{prop} => $d->{value} } );
             }
         }
     };
     my %seen;
-    for my $rule ( grep { !$_->{import} } @rules ) {
+    for my $rule ( grep { !$_->{import} && !$_->{blocked} } @rules ) {
         for my $selector ( @{ $rule->{selectors} } ) {
-            for my $class (qw(editor-block-label editor-block-state)) {
-                # The class in the last compound is the element
-                # styled; a label named only as an ancestor
-                # styles something inside it.
+            for my $class (qw(editor-block-label editor-block-state editor-block-name)) {
+                # The name in the last compound is the element
+                # styled, however it is addressed: class, class
+                # attribute, or the present label's minted id
+                # (editor-block-label-1, id-prefix and all). A
+                # label named only as an ancestor styles
+                # something inside it.
                 my ($last) = $selector =~ /([^\s>+~]+)\z/;
-                next unless defined $last && $last =~ /\.\Q$class\E(?![\w-])/;
+                next unless defined $last
+                  && $last =~ /(?<![\w-])\Q$class\E(?![A-Za-z0-9_])/;
                 $seen{$class}++;
                 $judge->( "$rule->{source} [$selector]"
                       . ( @{ $rule->{media} } ? ' @media ' . join( ' ', @{ $rule->{media} } ) : '' ),
@@ -610,9 +780,9 @@ for my $view (
         }
     }
     $judge->( "$name inline $_", $_, $inline{$_} || [] )
-      for qw(editor-block-label editor-block-state);
-    ok( $seen{'editor-block-label'} && $seen{'editor-block-state'},
-        "$name census premise: label and state rules were actually found" );
+      for qw(editor-block-label editor-block-state editor-block-name);
+    ok( $seen{'editor-block-label'} && $seen{'editor-block-state'} && $seen{'editor-block-name'},
+        "$name census premise: label, state and name rules were actually found" );
     is_deeply( \@bad, [],
         "$name AC5: no served rule or inline style leaves the label gapless, "
           . 'the state unaligned, or the row broken' )
