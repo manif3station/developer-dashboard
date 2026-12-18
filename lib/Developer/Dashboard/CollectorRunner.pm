@@ -1122,7 +1122,16 @@ sub _waitpid_nonblocking {
 sub _terminate_loop_workers {
     my ( $self, $active_workers, $identity ) = @_;
     $active_workers ||= {};
-    if ( $identity && $identity->{loop_pid} ) {
+    # Issue 479: the gate keys on the identity alone, never
+    # on a loop pid being readable. A torn or empty pidfile
+    # leaves loop_pid undef, and keying on it disabled the
+    # gate outright, so every recorded worker number was
+    # signalled unverified. Without a loop pid the POSIX
+    # evidence (worker title for this name, creation bound)
+    # still judges, and the Windows evidence, which names
+    # the loop pid in the argv, fails closed. No identity
+    # at all is the caller's own in-memory set, not a record.
+    if ($identity) {
         # Bystander gate (item 60, Finding 1): the persisted worker set is
         # read at stop time, and a pid in it can have been reused by an
         # unrelated process spawned after the set was written - the sweep's
@@ -1193,22 +1202,20 @@ sub _terminate_loop_workers {
         # the worker (group leader) has exited, and a running leader is only
         # signalled directly when it is still alive. kill on an empty group is a
         # harmless no-op.
-        # Issue 479: a live holder whose token changed in
-        # the grace is a recycled pid, never this loop; the
-        # KILL step is withheld from it entirely. A holder
-        # already gone keeps the group sweep for its workers.
-        my $recycled = 0;
-        if ( $generation{$pid} && $self->_pid_is_running($pid) ) {
-            my $now = $self->_loop_start_token($pid);
-            $recycled = 1
-              if !$now
-              || ( defined $generation{$pid}->{ticks} && defined $now->{ticks}
-                ? $generation{$pid}->{ticks} ne $now->{ticks}
-                : ( $generation{$pid}->{started} // '' ) ne ( $now->{started} // '' ) );
-        }
-        kill 9, -$pid if !is_windows() && !$recycled;
+        # Issue 479: the KILL step, tree kill included, is
+        # withheld from a live holder whose token changed
+        # in the grace, and from a recorded worker whose
+        # generation was never proven at all - unreadable
+        # is no proof, not no recycling. A holder already
+        # gone keeps the group sweep for its children, and
+        # the caller's own in-memory set (no identity) keeps
+        # the spawn's own knowledge where no token reads.
+        my $at_kill  = $self->_generation_at_kill( $generation{$pid}, $pid );
+        my $withheld = $at_kill eq 'recycled'
+          || ( $at_kill eq 'unproven' && $identity );
+        kill 9, -$pid if !is_windows() && !$withheld;
         if ( is_windows() ) {
-            if ( $self->_pid_is_running($pid) ) {
+            if ( $self->_pid_is_running($pid) && !$withheld ) {
                 # The POSIX group SIGKILL has no Windows equivalent, because
                 # the native spawn layer creates no process groups. taskkill
                 # in tree mode is the equivalent: it kills the worker and
@@ -1224,7 +1231,7 @@ sub _terminate_loop_workers {
                 }
             }
         }
-        elsif ( $self->_pid_is_running($pid) && !$recycled ) {
+        elsif ( $self->_pid_is_running($pid) && !$withheld ) {
             kill 9, $pid;
         }
         # Wait, bounded, for the kill to take effect and the child to be
@@ -1243,6 +1250,28 @@ sub _terminate_loop_workers {
         delete $active_workers->{$pid};
     }
     return 1;
+}
+
+# _generation_at_kill($generation, $pid)
+# Issue 479: rechecks one holder against the start token
+# captured before TERM, at the moment KILL is considered.
+# Output: 'gone' when nothing live holds the number (the
+# group sweep for its children still stands), 'exact' when
+# the token still names this generation, 'recycled' when a
+# readable token positively disagrees, and 'unproven' when
+# either read gave no token - no generation ever read is no
+# proof, never evidence that no recycling happened.
+# Input: token hash reference or undef, and the pid.
+sub _generation_at_kill {
+    my ( $self, $generation, $pid ) = @_;
+    return 'gone'     if !$self->_pid_is_running($pid);
+    return 'unproven' if !$generation;
+    my $now = $self->_loop_start_token($pid);
+    return 'unproven' if !$now;
+    my $changed = defined $generation->{ticks} && defined $now->{ticks}
+      ? $generation->{ticks} ne $now->{ticks}
+      : ( $generation->{started} // '' ) ne ( $now->{started} // '' );
+    return $changed ? 'recycled' : 'exact';
 }
 
 # _worker_pid_is_verified($pid, $identity)
@@ -1267,6 +1296,10 @@ sub _worker_pid_is_verified {
     # pid fails this outright.
     return 0 if $cmdline !~ /collector-worker-foreground\b/;
     my $loop_pid = $identity->{loop_pid};
+
+    # No loop pid (a torn pidfile) is nothing the argv can
+    # be matched against, so this evidence fails closed.
+    return 0 if !$loop_pid;
     return 0 if $cmdline !~ /--loop-pid\s+\Q$loop_pid\E(?:\s|$|")/;
     my $name = $identity->{name};
     if ( defined $name && $name ne '' ) {
@@ -1446,7 +1479,7 @@ sub _log_worker_sweep_skip {
             $name,
             happened_at => _now_iso8601( tz => "local" ),
             source      => 'loop worker sweep',
-            error       => "Skipped recorded worker pid $pid: process identity not verified as a worker of loop pid $identity->{loop_pid}",
+            error       => "Skipped recorded worker pid $pid: process identity not verified as a worker of loop pid " . ( $identity->{loop_pid} // 'unknown' ),
         );
     };
     return 1;
@@ -1632,27 +1665,27 @@ sub stop_loop {
                 );
             };
         }
-        # Issue 479: a live holder whose token changed in
-        # the grace is a recycled pid, never this loop; the
-        # KILL step is withheld from it entirely. A holder
-        # already gone keeps the group sweep for its workers.
-        my $recycled = 0;
-        if ( $generation && $self->_pid_is_running($pid) ) {
-            my $now = $self->_loop_start_token($pid);
-            $recycled = 1
-              if !$now
-              || ( defined $generation->{ticks} && defined $now->{ticks}
-                ? $generation->{ticks} ne $now->{ticks}
-                : ( $generation->{started} // '' ) ne ( $now->{started} // '' ) );
-        }
-        kill 9, -$pid if !is_windows() && !$recycled;
+        # Issue 479: the whole KILL step - group, tree and
+        # direct alike - is withheld from a live holder
+        # whose token changed in the grace, and from one
+        # whose generation was never proven: unreadable is
+        # no proof, not no recycling. Withholding the group
+        # KILL and then KILLing the same holder directly was
+        # the road this closes. A holder already gone keeps
+        # the group sweep for its workers. Only a positively
+        # recycled number ends the stop quietly below; an
+        # unproven live holder still fails the stop loudly,
+        # record retained, rather than being cleaned away.
+        my $at_kill  = $self->_generation_at_kill( $generation, $pid );
+        my $withheld = $at_kill eq 'recycled' || $at_kill eq 'unproven';
+        kill 9, -$pid if !is_windows() && !$withheld;
         if ( is_windows() ) {
-            if ( $self->_pid_is_running($pid) && !$recycled ) {
+            if ( $self->_pid_is_running($pid) && !$withheld ) {
                 require Developer::Dashboard::GoRoutine;
                 Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' );
             }
         }
-        elsif ( $self->_pid_is_running($pid) ) {
+        elsif ( $self->_pid_is_running($pid) && !$withheld ) {
             kill 9, $pid;
         }
         for ( 1 .. 20 ) {
@@ -1668,7 +1701,7 @@ sub stop_loop {
             { name => $name, loop_pid => $pid, recorded_at => $self->_state_recorded_at($name) },
         );
         $self->_reap_child_process($pid);
-        die "Collector '$name' did not stop after TERM and KILL\n" if $self->_pid_is_running($pid) && !$recycled;
+        die "Collector '$name' did not stop after TERM and KILL\n" if $self->_pid_is_running($pid) && $at_kill ne 'recycled';
     }
     else {
         # The loop is not signalable here (already dead/crashed, foreign
@@ -2060,6 +2093,13 @@ sub _state_confirms_managed_loop {
         return 0 if defined $state->{runtime} && $state->{runtime} ne $self->{paths}->state_root;
         return 0 if defined $state->{home}    && $state->{home}    ne $self->{paths}->home;
     }
+    # Kind is read, not assumed from the file the record
+    # sits in: a serve, supervisor or ajax record copied
+    # into a collector state proves no collector, token
+    # exact and all. Every token a loop record carries was
+    # stamped beside its kind, so a token with no collector
+    # kind is no loop record either.
+    return 0 if ( $state->{kind} || '' ) ne 'collector';
     return 0 if !defined $state->{startticks} && !defined $state->{starttime};
     my $token = $self->_loop_start_token($pid) or return 0;
     return "$state->{startticks}" eq $token->{ticks} ? 1 : 0
