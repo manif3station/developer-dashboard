@@ -283,6 +283,12 @@ SKIP: {
     skip 'node is not available', 5
       if !Developer::Dashboard::Platform::command_in_path('node');
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-549-driver.js' );
+    # The node driver never ships (MANIFEST.SKIP and dist.ini
+    # exclude it, as every JavaScript driver), but the Perl
+    # cells in this file do: in a tarball the client half is
+    # a named skip, never five reds on a missing driver.
+    skip 'ws-549-driver.js is not in this tree (tarball shape)', 5
+      if !-f $driver;
     my $lib = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
     my $out = '';
     if ( open my $nfh, '-|', 'node', $driver, $lib ) {

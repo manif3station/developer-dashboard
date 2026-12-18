@@ -29,8 +29,11 @@ use Local::WebSocketProbe;
 # slot of the long form the helper builds, a generated unique
 # name when none is supplied, and a call under a supplied name
 # may join a run already live under it; timeoutMs absent means
-# no timeout of the helper's own; a stale socket alone never
-# rejects, only a close while the call is pending. Cleanup is
+# no timeout of the helper's own; only a close while the call
+# is pending rejects as connection, and since issue 549 a
+# stale socket is closed in the same tick, so a call still
+# silent at the stale mark rejects that way, carrying the
+# output collected before the silence. Cleanup is
 # ordinary subscription to that identity must observe a fresh
 # run (a new start epoch), never a replay of the consumed run.
 # At master the helper does not exist, so every cell is red on
@@ -580,19 +583,46 @@ SKIP: {
             'the helper waited for the command to finish' );
     };
 
-    subtest 'stale alone does not reject: a silent command still resolves' => sub {
-        my $cell = $obs->{runcmd_stale_resolves} || {};
-        ok( $cell->{settled}, 'the promise settles' );
-        ok( !$cell->{rejected}, 'it does not reject' );
-        ok( _segments_match( $cell->{segments}, 'start', 'resumed line' ),
-            'the call resolves with the output after the silence' );
-        ok( defined $cell->{elapsedMs} && $cell->{elapsedMs} >= 46000,
-            'the call was still pending through the stale window' );
+    subtest 'the stale close rejects a pending call as connection' => sub {
+        my $cell = $obs->{runcmd_stale_close_rejects} || {};
+        ok( $cell->{startDelivered},
+            'premise: the command start line reached the library' );
         ok( $cell->{sawStale}, 'the stale state was actually entered' );
-        ok( defined $cell->{staleAfterMs} && $cell->{staleAfterMs} >= 44000,
+        ok( defined $cell->{silenceMs} && $cell->{silenceMs} >= 44000,
             'the stale state came only after the full silence window' );
         ok( $cell->{pendingAtStale},
             'the call was still pending when the stale state fired' );
+        ok( $cell->{settled}, 'the promise settles' );
+        is( $cell->{settles}, 1,
+            'it settles exactly once, through the reconnect and the resumed window' );
+        is( ( $cell->{rejected} || {} )->{kind}, 'connection',
+            'the rejection kind is connection' );
+        is( ( $cell->{rejected} || {} )->{message},
+            'D2WS.runCommand: the connection closed while the command was pending',
+            'the rejection names the close while pending' );
+        ok( !defined $cell->{resolved}, 'it does not resolve' );
+        my $out = _out_segments( ( $cell->{rejected} || {} )->{output} );
+        ok( $out && @$out == 1 && $out->[0] =~ /^start \d+$/,
+            'the rejection carries the output before the silence and no resumed line' );
+        ok( defined $cell->{settleAfterSilenceMs}
+              && $cell->{settleAfterSilenceMs} >= 44000
+              && $cell->{settleAfterSilenceMs} < 48000,
+            'the close settles the call inside 48 seconds of silence, not the command end' );
+        ok( defined $cell->{settleAfterStaleMs}
+              && $cell->{settleAfterStaleMs} >= 0
+              && $cell->{settleAfterStaleMs} < 3000,
+            'the call settles on the stale close itself, not a later event' );
+        my $states = $cell->{states} || [];
+        my ($stale_i) = grep { $states->[$_] eq 'stale' } 0 .. $#$states;
+        my ($close_i) = grep { $states->[$_] eq 'close' } 0 .. $#$states;
+        my ($again_i) = grep { $states->[$_] eq 'reconnected' } 0 .. $#$states;
+        ok( defined $stale_i && defined $close_i && $close_i > $stale_i,
+            'the states run stale then close' );
+        ok( defined $again_i && defined $close_i && $again_i > $close_i,
+            'the library reconnects after the stale close' );
+        ok( defined $stale_i
+              && !( grep { $_ eq 'open' } @{$states}[ $stale_i .. $#$states ] ),
+            'no open state resurrects the stale socket' );
     };
 
     subtest 'guard: an ordinary subscription runs undisturbed alongside' => sub {

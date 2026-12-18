@@ -85,6 +85,13 @@ class LivenessDropWS extends CountingWS {
       let env = null;
       try { env = JSON.parse(event.data); } catch (err) { env = null; }
       if (env && env.identity === 'ws:liveness') return;
+      // The frames actually delivered, with their times, so a
+      // scenario can judge the stale clock from the last frame
+      // the library saw rather than from when its call began:
+      // a loaded leg stretches the staging before that frame,
+      // and the silence bound must not be charged for it.
+      LivenessDropWS.delivered.push(
+        { at: Date.now(), text: String(event.data).slice(0, 300) });
       fn(event);
     };
   }
@@ -92,6 +99,7 @@ class LivenessDropWS extends CountingWS {
     return super.onmessage;
   }
 }
+LivenessDropWS.delivered = [];
 
 // A CountingWS that holds one chosen outbound frame back
 // for a set delay, so a scenario can make a server-side
@@ -861,23 +869,42 @@ async function runcmdMain() {
     lib.close();
   }
 
-  // Stale alone does not reject: the library marks the
-  // socket stale after 45 seconds of total frame silence,
-  // and a call whose command stays silent past that mark
-  // and then finishes still resolves - only a close while
-  // pending rejects as connection. The fixture is silent
-  // for 48 seconds. The server's liveness beats would
-  // normally keep resetting the stale clock (that is their
-  // design), so this scenario loads the library over the
-  // transport that swallows the beats: the stale state is
-  // then genuinely entered, and the observation records
-  // that it fired, when, and that the call was still
-  // pending at that moment.
+  // The stale close rejects a pending call (issue 549,
+  // Ryan's ruling 18 Dec 2026: the rejecting contract
+  // stands). The library marks the socket stale after 45
+  // seconds of total frame silence and closes it in the
+  // same tick, never leaving a half-open socket standing,
+  // so a call whose command is still silent at that mark
+  // rejects as connection - the close, not the command's
+  // end, settles it - carrying the output collected before
+  // the silence and nothing the command prints after it.
+  // This cell replaces the pre-549 cell in place: that one
+  // pinned the opposite contract, a silent command
+  // resolving after the stale window, which the stale
+  // close makes false by design. The fixture is silent for
+  // 48 seconds. The server's liveness beats would normally
+  // keep resetting the stale clock (that is their design),
+  // so this scenario loads the library over the transport
+  // that swallows the beats: the stale state is then
+  // genuinely entered. The observation records the states
+  // with their times, the last frame the library saw before
+  // the stale state (the silence is judged from that frame,
+  // not from when the call began, so staging time on a
+  // loaded leg is never charged to the bound), that the
+  // call was still pending when the stale state fired, and
+  // the call's standing after the reconnect and after the
+  // window in which the command's resumed line was due:
+  // the settled call is untouched by either. A replay may
+  // launch a fresh run of the command server-side (the
+  // known 549 follow-up); this cell asserts nothing about
+  // that run, only that the settled call does not move.
   {
+    LivenessDropWS.delivered = [];
     const lib = loadLibrary(LivenessDropWS, HTTP_PAGE);
     lib.connect({ url });
-    const holder = { rec: null, staleAt: null, pendingAtStale: null };
+    const holder = { rec: null, staleAt: null, pendingAtStale: null, states: [] };
     lib.onstate((state) => {
+      holder.states.push({ state, at: Date.now() });
       if (state === 'stale' && holder.staleAt === null) {
         holder.staleAt = Date.now();
         holder.pendingAtStale = holder.rec ? holder.rec.settles === 0 : null;
@@ -887,16 +914,43 @@ async function runcmdMain() {
     const { rec, done } = rcSettle(lib.runCommand('runfix.slowstale'));
     holder.rec = rec;
     const settled = await rcAwait(rec, done, 75000);
+    const settleAt = settled ? Date.now() : null;
+    const startFrame = LivenessDropWS.delivered.find(
+      (f) => /start \d+/.test(f.text)) || null;
+    const beforeStale = holder.staleAt === null ? []
+      : LivenessDropWS.delivered.filter((f) => f.at <= holder.staleAt);
+    const lastFrame = beforeStale.length
+      ? beforeStale[beforeStale.length - 1] : null;
+    if (settled) {
+      // Stand through the reconnect and past the resumed
+      // line's window: the fixture prints it 48 seconds
+      // after its start line, and the start frame reached
+      // the library no earlier than it was printed, so four
+      // seconds past that mark is past the line itself.
+      await waitFor(
+        () => holder.states.some((s) => s.state === 'reconnected'), 10000);
+      const resumedBy = (startFrame ? startFrame.at : t0) + 52000;
+      const remaining = resumedBy - Date.now();
+      if (remaining > 0) await sleep(remaining);
+    }
     obs({
-      check: 'runcmd_stale_resolves',
+      check: 'runcmd_stale_close_rejects',
       settled,
       settles: rec.settles,
       rejected: rec.rejected,
-      segments: rcSegments(rec.resolved),
-      elapsedMs: Date.now() - t0,
+      resolved: rec.resolved,
+      startDelivered: startFrame !== null,
       sawStale: holder.staleAt !== null,
       staleAfterMs: holder.staleAt === null ? null : holder.staleAt - t0,
       pendingAtStale: holder.pendingAtStale,
+      silenceMs: (lastFrame && holder.staleAt !== null)
+        ? holder.staleAt - lastFrame.at : null,
+      settleAfterSilenceMs: (lastFrame && settleAt !== null)
+        ? settleAt - lastFrame.at : null,
+      settleAfterStaleMs: (holder.staleAt !== null && settleAt !== null)
+        ? settleAt - holder.staleAt : null,
+      elapsedMs: settleAt === null ? null : settleAt - t0,
+      states: holder.states.map((s) => s.state),
     });
     lib.close();
   }
