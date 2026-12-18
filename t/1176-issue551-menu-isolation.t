@@ -3291,6 +3291,141 @@ SKIP: {
     }
 }
 
+# Sana NOT PASS, narrow: every KILL seat in the Runner, not
+# only the stop T-state seat pinned above. Census at
+# 4f896082f: family members in the shutdown retry, the closed
+# family, the dead-orphan saved family and the watcher's
+# death and final roads are identity-judged 'stands'
+# immediately before their KILL, with no wait between, so
+# those seats are checked. Unrechecked, pinned here: the
+# monitor (bare pid, no token ever captured, and Starman can
+# reap it in the service), the orphan worker and its saved
+# family (judged before the family close and the 3 second
+# TERM wait, KILLed after it), the stop timeout KILL (40
+# seconds after the note), and the shutdown worker itself,
+# main and retry (menu_pid carries no token; a child collected
+# by any other road leaves a bare pid). A real recycle cannot
+# be staged on demand, so moved identity is sequenced through
+# the row lookup, as above, and bare seats are handed a
+# stranger who is nobody's child here. The shutdown seats are
+# the t/1144 root: 521's teardown family is proven, its worker
+# pid never was.
+SKIP: {
+    skip 'KILL seat cells need POSIX', 6 if $^O eq 'MSWin32';
+    my $sleeper = sub {
+        my ($code) = @_;
+        open my $pipe, '-|', '/bin/sh', '-c', '"$0" -e "$1" & echo $!',
+          $^X, $code or return undef;
+        my $pid = <$pipe>; chomp $pid; close $pipe; return $pid;
+    };
+    my $watch_of = sub {
+        my ($dir) = @_;
+        my $w = { dir => $dir, monitor => undef,
+            map { $_ => File::Spec->catfile( $dir, $_ ) }
+              qw(state verdict worker watcher shutdown) };
+        $w->{stopping_file} = File::Spec->catfile( $dir, 'stopping' );
+        return $w;
+    };
+    my $alive = sub { my ($p) = @_;
+        for ( 1 .. 30 ) {
+            return 0 if !kill 0, $p;
+            my $r = eval { Developer::Dashboard::GoRoutine::process_row($p) };
+            return 0 if $r && ( $r->{state} || '' ) =~ /\AZ/;
+            select undef, undef, undef, 0.1;
+        }
+        return 1 };
+    my $put = sub { open my $fh, '>', $_[0] or die $!; print {$fh} $_[1]; close $fh };
+    my $moved_row = sub {
+        my ( $pid, $token ) = @_;
+        my $real = \&Developer::Dashboard::GoRoutine::process_row;
+        my $seen = 0;
+        return sub {
+            my ($p) = @_;
+            if ( $p && $p == $pid && !$seen++ ) {
+                my $r = $real->($p) || {};
+                return { %{$r}, start_token => $token };
+            }
+            return $real->(@_);
+        };
+    };
+    {    # monitor: bare pid
+        my $dir = tempdir( CLEANUP => 1 );
+        my $pid = $sleeper->('sleep 300');
+        kill 'STOP', $pid; select undef, undef, undef, 0.3;
+        my $w = $watch_of->($dir); $w->{monitor} = $pid;
+        my $r = _runner( [ $^X, '-e', '1' ] ); eval { $r->_stop_watcher($w) };
+        ok( $alive->($pid),
+            'KILL seats: an unproven monitor pid is never KILLed' );
+        kill 'KILL', $pid;
+    }
+    {    # orphan worker: identity moves before the KILL
+        my $dir = tempdir( CLEANUP => 1 );
+        my $pid = $sleeper->('$SIG{TERM}="IGNORE"; sleep 300');
+        select undef, undef, undef, 0.3;
+        my $file = File::Spec->catfile( $dir, 'worker' );
+        $put->( $file, "$pid oldtoken\n" );
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_row =
+          $moved_row->( $pid, 'oldtoken' );
+        my $r = _runner( [ $^X, '-e', '1' ] ); eval { $r->_end_own_orphan($file) };
+        kill 'CONT', $pid; select undef, undef, undef, 0.3;
+        ok( $alive->($pid),
+            'KILL seats: orphan worker identity moved, never KILLed' );
+        kill 'KILL', $pid;
+    }
+    {    # orphan saved family: judged before the 3s wait
+        my $dir = tempdir( CLEANUP => 1 );
+        my $worker = $sleeper->('$SIG{TERM}="IGNORE"; sleep 300');
+        my $saved  = $sleeper->('sleep 300');
+        select undef, undef, undef, 0.3;
+        my $row = Developer::Dashboard::GoRoutine::process_row($worker);
+        my $file = File::Spec->catfile( $dir, 'worker' );
+        $put->( $file, "$worker $row->{start_token}\n" );
+        $put->( $file . '.family', "$saved oldtoken\n" );
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_row =
+          $moved_row->( $saved, 'oldtoken' );
+        my $r = _runner( [ $^X, '-e', '1' ] ); eval { $r->_end_own_orphan($file) };
+        ok( $alive->($saved),
+            'KILL seats: saved family identity moved in the wait, never KILLed' );
+        kill 'KILL', $worker, $saved;
+    }
+    {    # shutdown worker, main road: bare menu_pid
+        my $pid = $sleeper->('$SIG{TERM}="IGNORE"; sleep 300');
+        select undef, undef, undef, 0.3;
+        my $r = _runner( [ $^X, '-e', '1' ] ); $r->{menu_pid} = $pid;
+        eval { $r->_shutdown_worker };
+        kill 'CONT', $pid; select undef, undef, undef, 0.3;
+        ok( $alive->($pid),
+            'KILL seats: an unproven worker pid is never KILLed at shutdown' );
+        kill 'KILL', $pid;
+    }
+    {    # shutdown retry: bare uncollected pid
+        my $pid = $sleeper->('sleep 300');
+        select undef, undef, undef, 0.3;
+        my $r = _runner( [ $^X, '-e', '1' ] ); $r->{menu_pid} = $pid;
+        $r->{_closed_teardown} = { pid => $pid, family => [], collected => 0 };
+        eval { $r->_shutdown_worker };
+        ok( $alive->($pid),
+            'KILL seats: an unproven worker pid is never KILLed on retry' );
+        kill 'KILL', $pid;
+    }
+    {    # stop timeout: 40 seconds after the note
+        my $dir = tempdir( CLEANUP => 1 );
+        my $pid = $sleeper->('$SIG{TERM}="IGNORE"; sleep 300');
+        select undef, undef, undef, 0.3;
+        my $w = $watch_of->($dir);
+        $put->( $w->{watcher}, "$pid oldtoken\n" );
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_row =
+          $moved_row->( $pid, 'oldtoken' );
+        my $r = _runner( [ $^X, '-e', '1' ] ); eval { $r->_stop_watcher($w) };
+        ok( $alive->($pid),
+            'KILL seats: timeout KILL rechecks identity, stranger stands' );
+        kill 'KILL', $pid;
+    }
+}
+
 done_testing();
 
 __END__
