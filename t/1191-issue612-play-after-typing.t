@@ -34,7 +34,7 @@ use IO::Socket::INET ();
 use JSON::PP ();
 use MIME::Base64 qw(decode_base64 encode_base64);
 use Test::More;
-use URI::Escape qw(uri_escape);
+use URI::Escape qw(uri_escape uri_unescape);
 
 use lib "$Bin/../lib";
 use lib "$Bin/../blib/lib";
@@ -334,7 +334,11 @@ async function scenario(name) {
   const source = new El('instruction-source');
   const mode = new El('instruction-mode'); mode.value = 'edit';
   const blocks = new El('instruction-blocks');
-  const editor = new El(''); editor.value = 'TITLE: Pin612';
+  const editor = new El('');
+  // A cell may stage the page as it loaded, the disk bytes the
+  // block loading lines would have put here; the rest keep the
+  // standing fixture text.
+  editor.value = spec.loaded_instruction || 'TITLE: Pin612';
   const block = new El('');
   block.querySelector = sel => sel.includes('instruction-block-editor') ? editor : null;
   blocks.querySelectorAll = sel => sel.includes('editor-block') ? [block] : [];
@@ -531,6 +535,25 @@ async function scenario(name) {
         }, e => { record.accepted = 0; record.outcome = 'bridge-error'; reject(e); });
         return;
       }
+      if (outcome === 'stored_then_500') {
+        // Labelled fault injection, the 5xx after the write: the
+        // exact bytes are bridged and the real app stores them
+        // whole, and only then a 500 answers, as a server or a
+        // proxy dying past the rename does on the wire. The disk
+        // stands at what was posted; the page was told failure,
+        // never that nothing was stored. A 4xx is the other
+        // shape, below: refused before anything was written.
+        bridgeRequest(record.method, url, wire.body, wire.contentType).then(a => {
+          record.answerStatus = a.status;
+          record.answerBody = capped(a.body);
+          record.accepted = a.status >= 200 && a.status < 300 ? 1 : 0;
+          resolve({ ok: false, status: 500, url: String(url), redirected: false,
+            headers: { get: k => String(k).toLowerCase() === 'content-type' ? 'text/plain; charset=utf-8' : null },
+            text: () => Promise.resolve('save failed'),
+            json: () => Promise.resolve().then(() => JSON.parse('save failed')) });
+        }, e => { record.accepted = 0; record.outcome = 'bridge-error'; reject(e); });
+        return;
+      }
       if (outcome === 'ok') {
         bridgeRequest(record.method, url, wire.body, wire.contentType).then(a => {
           record.answerStatus = a.status;
@@ -547,6 +570,7 @@ async function scenario(name) {
       let status = 200, body = '', contentType = 'application/json; charset=utf-8';
       let answerUrl = String(url), redirected = false;
       if (outcome === '500') { status = 500; body = 'save failed'; contentType = 'text/plain; charset=utf-8'; record.accepted = 0; }
+      else if (outcome === '409') { status = 409; body = 'refused: nothing was stored'; contentType = 'text/plain; charset=utf-8'; record.accepted = 0; }
       else if (outcome === 'empty204') { status = 204; body = ''; contentType = null; record.accepted = 0; }
       else if (outcome === 'login200') {
         body = '<!DOCTYPE html>\n<html><head><title>Sign in</title></head><body>'
@@ -1185,6 +1209,49 @@ async function scenario(name) {
     typeText(spec.instruction_b);
     implicitSubmit();
     await settle(); await advance(1000);
+  }
+  else if (name === 'revert_during_submit_navigation') {
+    // A loaded whole, B typed and Played: the form submit is a
+    // slow navigation and the page still stands, so A is typed
+    // back byte for byte over it and the page closes. What
+    // stands equals what loaded, and the submit landing after
+    // the close resurrects B. An editor the submit locked is an
+    // honest answer too, so nothing is typed into a locked one.
+    typeText(spec.instruction_b); await pointerPlay();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    if (!out.locked) {
+      typeText(spec.instruction_a);
+      fireBeforeUnload();
+      closePage(false); await settle();
+    }
+  }
+  else if (name === 'stored_500_revert_play' || name === 'stored_500_revert_close'
+      || name === 'refused_409_revert_play') {
+    // A acked for real, B answered 500 after the real app stored
+    // it whole (or, the control, refused 409 with nothing
+    // stored), A typed back byte for byte, then Play or close.
+    // A 5xx says the answer failed, never that the write did.
+    typeText(spec.instruction_a); await blurAndWait(3000);
+    nextFetchOutcome = name === 'refused_409_revert_play' ? '409' : 'stored_then_500';
+    typeText(spec.instruction_b); await blurAndWait(3000);
+    typeText(spec.instruction_a);
+    if (name === 'stored_500_revert_close') {
+      fireBeforeUnload();
+      closePage(false); await settle();
+    } else await pointerPlay();
+  }
+  else if (name === 'unedited_play_bfcache_blur') {
+    // Nobody typed anything: Play, the page frozen and restored,
+    // then focus in and blur away again. There is no edit for a
+    // save to fail over.
+    await pointerPlay();
+    closePage(true); await settle();
+    document.visibilityState = 'visible'; document.hidden = false;
+    dispatch(window, 'pageshow', { persisted: true });
+    await advance(500);
+    document.activeElement = editor;
+    dispatch(form, 'focusin', { target: editor }); dispatch(editor, 'focus', {});
+    await blurAndWait(3000);
   }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
     type(); document.activeElement = play;
@@ -3636,6 +3703,372 @@ CHILD
     }
 }
 
+# Hostile read, the round after, every fault proven before it was
+# pinned. Client: a revert typed back while the Play form submit
+# navigates slowly, closed unwarned with no beacon, the submit
+# resurrecting the reverted text; a 5xx read as an explicit
+# refusal, so a write stored whole and answered 500 left the
+# remembered state standing and a revert Played bare over it or
+# dropped on close, a 4xx refusal beside it as the control; and
+# an unedited skill page Played, restored from the cache and
+# blurred, alerting Save failed over the real 409 for nothing.
+# Server: a total path past the filesystem limit in legal
+# components dying, absolute path and all, on autosave and Play;
+# a semicolon marker between two ordinary parameters through an
+# internal bookmark swallowing the second, an ordinary semicolon
+# value whole as the control; an acknowledgement whose play_url
+# is dead on arrival, a newline BOOKMARK and the %2F and %2e%2e
+# spellings; and a NUL id overwriting the standing page a under
+# a lying acknowledgement. Outcome only throughout, the real
+# app answering through the bridge, the labelled fault
+# injections the stored-then-500 and the 409 refusal.
+{
+    my $sep = ':' . ( '-' x 80 ) . ':';
+    my $instruction_for = sub {
+        my ( $id, $marker ) = @_;
+        return "TITLE: Pin612\n$sep\nBOOKMARK: $id\n$sep\nHTML: <p>$marker</p>\n";
+    };
+    my $request = sub {
+        my (%args) = @_;
+        my $response = eval {
+            my $r = $app->handle(
+                remote_addr => '127.0.0.1',
+                headers     => { host => '127.0.0.1' },
+                %args,
+            );
+            [ $r->[0], $r->[1], _drain( $r->[2] ), $r->[3] || {} ];
+        };
+        return ( $response, $@ );
+    };
+    my $leaks = sub {
+        my ($body) = @_;
+        return $body =~ /\Q$home\E/
+          || $body =~ /\.pm\s+line\s+\d+/
+          || $body =~ m{(?:\A|[\s\"'(=])/(?:home|tmp|var|usr|opt)/}m
+          || $body =~ /[A-Za-z]:\\/;
+    };
+    my $refused_in_words = sub {
+        my ($response) = @_;
+        return $response && $response->[0] >= 400 && $response->[0] < 500
+          && $response->[2] =~ /[A-Za-z]{3,}/ && !$leaks->( $response->[2] );
+    };
+    my $stand = sub {
+        my ( $id, $target ) = @_;
+        my $file = $store->page_file($id);
+        make_path( dirname($file) );
+        open my $fh, '>', $file or die "write $file: $!";
+        print {$fh} $target;
+        close $fh or die "close $file: $!";
+    };
+    my $autosave = sub {
+        my ( $id, $instruction ) = @_;
+        return $request->(
+            path   => "/app/$id/edit",
+            method => 'POST',
+            body   => 'mode=edit&dd_autosave=1&instruction=' . uri_escape($instruction),
+        );
+    };
+
+    # Every component legal, the whole path past what any
+    # filesystem here holds: the writer died in mkdir and the
+    # server above answered that death as a 500 carrying the
+    # absolute path whole, on the autosave and on Play alike.
+    my $long_id = join '/', map { chr( 98 + $_ % 20 ) x 200 } 1 .. 25;
+    for my $case (
+        [ 'an autosave', sub { $autosave->( 'longpath612', $instruction_for->( $long_id, 'long-612' ) ) } ],
+        [ 'Play', sub {
+            $request->(
+                path   => '/app/longpath612/edit',
+                method => 'POST',
+                body   => 'mode=render&instruction=' . uri_escape( $instruction_for->( $long_id, 'long-612' ) ),
+            );
+        } ],
+      )
+    {
+        $store->save_page(
+            Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( 'longpath612', 'old-612' ) ) );
+        my $before = $store->read_saved_entry('longpath612');
+        my ( $response, $error ) = $case->[1]->();
+        ok( $refused_in_words->($response)
+              && ( eval { $store->read_saved_entry('longpath612') } // '' ) eq $before,
+            "612 refuse: a total path past the filesystem limit in legal components, on $case->[0], is refused 4xx in words, never a 500 carrying the absolute path, and the previous bookmark whole" )
+          or diag $response ? "answered $response->[0]: " . substr( $response->[2], 0, 200 )
+          : 'died: ' . substr( $error // '', 0, 200 );
+    }
+
+    # The control beside the semicolon marker below: with no
+    # marker anywhere, an ordinary semicolon value through an
+    # internal bookmark is one parameter, whole, however it is
+    # encoded on the way out.
+    $stand->( 'outdead612',  'https://example.test/bookmark?from=saved' );
+    $stand->( 'jumpdead612', '/app/outdead612' );
+    my ( $whole, $whole_err ) =
+      $request->( path => '/app/jumpdead612', query => 'filter=size:L;color:red' );
+    my $whole_location = $whole ? ( $whole->[3]{Location} // '' ) : '';
+    my ($whole_query) = $whole_location =~ /\?(.*)\z/;
+    my %whole_params = map { my ( $k, $v ) = split /=/, $_, 2; $k => ( $v // '' ) }
+      split /&/, ( $whole_query // '' );
+    ok( $whole && $whole->[0] == 302
+          && uri_unescape( $whole_params{filter} // '' ) eq 'size:L;color:red',
+        '612 marker: an ordinary semicolon value through an internal bookmark, no marker in it, stands whole as one parameter' )
+      or diag "location $whole_location $whole_err";
+
+    # The acknowledgement must name a page Play can open. The
+    # play_url is followed as the server hands it to the app,
+    # PATH_INFO decoded once, exactly as the Dancer layer passes
+    # it: a newline met a route no line can match and answered
+    # 404, and %2F and %2e%2e were judged a decode further on
+    # and answered 400, each under an ack saying saved. Refused
+    # in words at the save, or rendered whole at the destination,
+    # are the honest outcomes; acked then dead is the fault.
+    for my $case (
+        [ 'a newline BOOKMARK', "nldead612\nsecond612", 'nl-dead-612' ],
+        [ 'a %2F BOOKMARK',     '%2F',                  'slash-dead-612' ],
+        [ 'a %2e%2e BOOKMARK',  '%2e%2e',               'dots-dead-612' ],
+      )
+    {
+        my ( $label, $id, $marker ) = @$case;
+        $store->save_page(
+            Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( 'dead612', 'old-612' ) ) );
+        my $before = $store->read_saved_entry('dead612');
+        my ( $response, $error ) = $autosave->( 'dead612', $instruction_for->( $id, $marker ) );
+        my $ack = $response ? eval { JSON::PP->new->decode( $response->[2] ) } : undef;
+        my ( $followed, $followed_err );
+        if ( $ack && ( $ack->{play_url} // '' ) ne '' ) {
+            my ( $path, $query ) = split /\?/, $ack->{play_url}, 2;
+            ( $followed, $followed_err ) = $request->(
+                path => uri_unescape($path),
+                ( defined $query ? ( query => $query ) : () ),
+            );
+        }
+        ok( ( $refused_in_words->($response)
+                && ( eval { $store->read_saved_entry('dead612') } // '' ) eq $before )
+              || ( $followed && $followed->[0] == 200
+                && ( $followed->[1] // '' ) =~ m{text/html}
+                && $followed->[2] =~ /\Q$marker\E/
+                && $followed->[2] !~ /id="instruction-form"/ ),
+            "612 ack: $label is refused in words at the save with the previous bookmark whole, or its ack play_url renders the typed page, never acked then 404 or 400" )
+          or diag( ( $response ? "save answered $response->[0]: " . substr( $response->[2], 0, 160 ) : "save died: $error" )
+          . '; '
+          . ( $followed ? "play_url answered $followed->[0]" : 'no play_url followed ' . ( $followed_err // '' ) ) );
+    }
+
+    # A NUL in the id truncated the path at the filesystem, so
+    # the write landed on the standing page a and the ack named
+    # the NUL id saved. No rendering of that is honest: refused,
+    # and the victim byte for byte.
+    $store->save_page(
+        Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( 'a', 'victim-612' ) ) );
+    my $victim = $store->read_saved_entry('a');
+    my ( $nul, $nul_err ) = do {
+        # Perl's own pathname warnings for the NUL the staging
+        # posts; the answer and the victim are what is judged.
+        local $SIG{__WARN__} = sub { };
+        $autosave->( 'dead612', $instruction_for->( "a\0junk612", 'attacker-612' ) );
+    };
+    ok( $refused_in_words->($nul)
+          && ( eval { $store->read_saved_entry('a') } // '' ) eq $victim,
+        '612 refuse: a NUL id is refused 4xx in words and the standing page a stands byte for byte, never overwritten under a lying ack' )
+      or diag $nul ? "answered $nul->[0]: " . substr( $nul->[2], 0, 200 ) : "died: $nul_err";
+
+    SKIP: {
+        skip 'node is not available on this machine', 6 if !command_in_path('node');
+
+        my $decoded_attr = sub {
+            my ($value) = @_;
+            return '' if !defined $value;
+            $value =~ s/&lt;/</g;
+            $value =~ s/&gt;/>/g;
+            $value =~ s/&quot;/"/g;
+            $value =~ s/&#39;/'/g;
+            $value =~ s/&amp;/&/g;
+            return $value;
+        };
+        my $capture = sub {
+            my ( $id, $scenario, $extra ) = @_;
+            my ($edit) = $request->( path => "/app/$id/edit" );
+            my $edit_html = $edit ? $edit->[2] : '';
+            my ($page_script) = grep { /ddPlayButton/ } ( $edit_html =~ /<script>(.*?)<\/script>/gs );
+            $page_script //= '';
+            $page_script =~ s/^ddSource\.value = .*;$//m;
+            $page_script =~ s/^ddLoadBlocks\(ddSource\.value\);$//m;
+            my ( $form_attrs, $form_html ) =
+              $edit_html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+            $form_attrs //= '';
+            $form_html  //= '';
+            my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
+            my ($play_attrs) = $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
+            my ($play_url) = ( $play_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+            my @inputs;
+            while ( $form_html =~ /<input([^>]*)>/g ) {
+                my $attrs = $1;
+                my %input = map { $_ => $decoded_attr->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] ) } qw(id name value type);
+                push @inputs, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+            }
+            my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, {
+                scenarios    => [$scenario],
+                has_play_url => defined $play_url && $play_url ne '' ? 1 : 0,
+                play_url     => $decoded_attr->($play_url),
+                form_action  => $decoded_attr->($form_action),
+                inputs       => \@inputs,
+                %{ $extra || {} },
+            } );
+            my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
+            return ( $facts ? $facts->{$scenario} : {}, "node exit $exit: $err" );
+        };
+        my $carriers = sub {
+            my ($f) = @_;
+            return sort { ( $a->{n} // 0 ) <=> ( $b->{n} // 0 ) }
+              ( @{ $f->{fetches} || [] }, @{ $f->{beacons} || [] }, @{ $f->{submits} || [] } );
+        };
+        my $carries = sub {
+            my ( $record, $marker ) = @_;
+            return ( $record->{instruction} // '' ) =~ /\Q$marker\E/
+              || ( $record->{body} // '' ) =~ /\Q$marker\E/;
+        };
+        my $after = sub {
+            my ( $f, $first, $marker ) = @_;
+            my ($standing) = grep { $carries->( $_, $first ) } $carriers->($f);
+            return grep { $standing && ( $_->{n} // 0 ) > ( $standing->{n} // 0 )
+                  && $carries->( $_, $marker ) && ( $_->{accepted} // 1 ) } $carriers->($f);
+        };
+        my $warned = sub {
+            my ($f) = @_;
+            return grep { $_->{prevented} || ( $_->{returnValue} // '' ) ne '' } @{ $f->{beforeunload} || [] };
+        };
+        my $opened = sub {
+            my ($f) = @_;
+            return @{ $f->{navigations} || [] }
+              || grep { ( $_->{mode} // '' ) eq 'render' } @{ $f->{submits} || [] };
+        };
+        # A form submit is a navigation the bridge never saw; the
+        # browser would post it, so it is replayed whole before
+        # the disk is judged, and an honest submit fix stands.
+        my $replay_submits = sub {
+            my ($f) = @_;
+            for my $submit ( @{ $f->{submits} || [] } ) {
+                my $destination = $submit->{action} // '';
+                $destination =~ s{\Ahttps?://[^/]+}{};
+                my ( $path, $query ) = split /\?/, $destination, 2;
+                $request->(
+                    path   => $path,
+                    ( defined $query ? ( query => $query ) : () ),
+                    method => 'POST',
+                    body   => join '&',
+                    map { uri_escape($_) . '=' . uri_escape( $submit->{fields}{$_} // '' ) }
+                      sort keys %{ $submit->{fields} || {} },
+                );
+            }
+        };
+        my $summary = sub {
+            my ($f) = @_;
+            return JSON::PP->new->encode( {
+                fetches => [ map { +{ n => $_->{n}, accepted => $_->{accepted}, outcome => $_->{outcome},
+                        answerStatus => $_->{answerStatus}, mode => $_->{mode} } } @{ $f->{fetches} || [] } ],
+                beacons      => [ map { +{ n => $_->{n}, accepted => $_->{accepted} } } @{ $f->{beacons} || [] } ],
+                submits      => [ map { +{ n => $_->{n}, mode => $_->{mode}, action => $_->{action} } } @{ $f->{submits} || [] } ],
+                navigations  => $f->{navigations},
+                beforeunload => $f->{beforeunload},
+                alerts       => $f->{alerts},
+                errors       => $f->{errors},
+            } );
+        };
+        my $stage = sub {
+            my ( $id, $scenario, $a, $b, $extra ) = @_;
+            $store->save_page(
+                Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( $id, 'old-612' ) ) );
+            return $capture->( $id, $scenario, {
+                instruction_a => $instruction_for->( $id, $a ),
+                instruction_b => $instruction_for->( $id, $b ),
+                %{ $extra || {} },
+            } );
+        };
+
+        # The disk is not judged here, plainly: the slow submit
+        # and a closing carrier race on the wire, and no order
+        # this vm replays them in proves the browser's. A carrier
+        # for the revert, a warning, or an editor the submit
+        # locked are what silence is judged against.
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction_for->( 'navrevert612', 'nav-a-612' ) ) );
+        my ( $nav, $nav_err ) = $capture->( 'navrevert612', 'revert_during_submit_navigation', {
+            loaded_instruction => $instruction_for->( 'navrevert612', 'nav-a-612' ),
+            instruction_a      => $instruction_for->( 'navrevert612', 'nav-a-612' ),
+            instruction_b      => $instruction_for->( 'navrevert612', 'nav-b-612' ),
+        } );
+        ok( $nav->{locked} || $warned->($nav) || $after->( $nav, 'nav-b-612', 'nav-a-612' ),
+            '612 navigation: a revert typed back while the Play submit navigates slowly leaves on an accepted carrier or is warned on close, never closed in silence for the submit to resurrect' )
+          or diag "$nav_err; " . $summary->($nav);
+
+        my ( $five, $five_err ) = $stage->( 'fiveplay612', 'stored_500_revert_play', 'five-a-612', 'five-b-612' );
+        my @five_a = $after->( $five, 'five-b-612', 'five-a-612' );
+        $replay_submits->($five);
+        my $five_disk = eval { $store->read_saved_entry('fiveplay612') } // '';
+        ok( @five_a && $five_disk =~ /five-a-612/ && $five_disk !~ /five-b-612/ && $opened->($five),
+            '612 5xx: a revert after a write stored whole and answered 500 leaves on an accepted carrier before the render, and the disk stands reverted, never a bare navigation over the text the 500 stored' )
+          or diag "$five_err; " . $summary->($five) . '; disk holds ' . ( $five_disk =~ /five-b-612/ ? 'B' : $five_disk =~ /five-a-612/ ? 'A' : 'neither' );
+
+        my ( $shut, $shut_err ) = $stage->( 'fiveclose612', 'stored_500_revert_close', 'shut-a-612', 'shut-b-612' );
+        my @shut_a = $after->( $shut, 'shut-b-612', 'shut-a-612' );
+        $replay_submits->($shut);
+        my $shut_disk = eval { $store->read_saved_entry('fiveclose612') } // '';
+        ok( $warned->($shut) || ( @shut_a && $shut_disk =~ /shut-a-612/ && $shut_disk !~ /shut-b-612/ ),
+            '612 5xx: the same revert on close is warned or leaves on an accepted carrier with the disk reverted, never dropped as already saved' )
+          or diag "$shut_err; " . $summary->($shut) . '; disk holds ' . ( $shut_disk =~ /shut-b-612/ ? 'B' : $shut_disk =~ /shut-a-612/ ? 'A' : 'neither' );
+
+        my ( $four, $four_err ) = $stage->( 'four612', 'refused_409_revert_play', 'four-a-612', 'four-b-612' );
+        $replay_submits->($four);
+        my $four_disk = eval { $store->read_saved_entry('four612') } // '';
+        ok( $four_disk =~ /four-a-612/ && $four_disk !~ /four-b-612/ && $opened->($four),
+            '612 4xx: a revert after an explicit 409 refusal, nothing stored, still opens the render over the reverted page, the control beside the 5xx' )
+          or diag "$four_err; " . $summary->($four) . '; disk holds ' . ( $four_disk =~ /four-b-612/ ? 'B' : $four_disk =~ /four-a-612/ ? 'A' : 'neither' );
+
+        # The skill page as the standing cells stage it, an
+        # installed skill shipping its own dashboards folder, and
+        # loaded with its disk bytes whole. The 409 is the real
+        # app's, bridged live; nobody typed, so no alert is owed.
+        my $skill_dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills', 'skilldead612', 'dashboards' );
+        make_path($skill_dir);
+        my $skill_file = File::Spec->catfile( $skill_dir, 'page612' );
+        open my $sfh, '>', $skill_file or die "write $skill_file: $!";
+        print {$sfh} $instruction_for->( 'skilldead612/page612', 'skill-dead-612' );
+        close $sfh or die "close $skill_file: $!";
+        my ( $skill, $skill_err ) = $capture->( 'skilldead612/page612', 'unedited_play_bfcache_blur', {
+            loaded_instruction => $instruction_for->( 'skilldead612/page612', 'skill-dead-612' ),
+        } );
+        ok( !@{ $skill->{alerts} || [] } && !@{ $skill->{errors} || [] },
+            '612 skill: an unedited skill page Played, restored from the cache and blurred alerts nothing, no Save failed over a 409 for an edit nobody made' )
+          or diag "$skill_err; " . $summary->($skill);
+
+        # The marker is whatever Play itself added, derived as the
+        # standing cells derive it, no spelling named here. Between
+        # two ordinary parameters the internal strip dropped it and
+        # folded the second parameter into the first one's value.
+        $store->save_page(
+            Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( 'markdead612', 'mark-612' ) ) );
+        my ($played_mark) = $capture->( 'markdead612', 'capture_autosave_then_play',
+            { instruction => $instruction_for->( 'markdead612', 'mark-612' ) } );
+        my $navigation = @{ $played_mark->{navigations} || [] } ? $played_mark->{navigations}[-1] : '';
+        my ( undef, $marker_query ) = split /\?/, $navigation, 2;
+        $marker_query //= '';
+        if ( $marker_query eq '' ) {
+            ok( 1, '612 marker: Play adds no query marker, so none can swallow a parameter beside it' );
+        }
+        else {
+            my @keys = map { ( split /=/, $_, 2 )[0] } split /&/, $marker_query;
+            my ( $semi, $semi_err ) =
+              $request->( path => '/app/jumpdead612', query => "a=1;$marker_query;b=2" );
+            my $semi_location = $semi ? ( $semi->[3]{Location} // '' ) : '';
+            ok( $semi && $semi->[0] == 302
+                  && $semi_location =~ /[?&;]a=1(?:[&;]|\z)/
+                  && $semi_location =~ /[?&;]b=2(?:[&;]|\z)/
+                  && !( grep { $semi_location =~ /[?&;]\Q$_\E(?:=|[&;]|\z)/ } @keys ),
+                '612 marker: a semicolon marker between two ordinary parameters through an internal bookmark is dropped and both parameters stand as their own pairs, the second never swallowed into the first' )
+              or diag "query a=1;$marker_query;b=2 location $semi_location $semi_err";
+        }
+    }
+}
+
 done_testing();
 
 __END__
@@ -3817,7 +4250,9 @@ the bridge's one mutation, an instruction field lost on the way,
 which the real app then answers itself, and the
 stored-then-aborted answer, where the exact bytes are bridged and
 the real app stores them whole before the fetch rejects, the lost
-acknowledgement on the wire. The skill 409 is the real
+acknowledgement on the wire, the stored-then-500 beside it, the
+same bridged write answered 500 past the rename, and a 409
+refusal with nothing stored as its control. The skill 409 is the real
 app's. No stub computes a play_url, composes an instruction or
 decides saved; accepted on a bridged record reports only that the
 server answered 2xx. Converted cells all stayed green, so none
@@ -3844,17 +4279,36 @@ uncounted against the quota, the next close unwarned and both
 carriers refused (186); implicit Enter after a restore from Play
 submitting the render mode still standing (187); and the semicolon
 marker through an internal bookmark to an external one, both
-orders (189-190).
+orders (189-190). The round after, red today except the two
+controls, every fault proven before it was pinned: a total path
+past the filesystem limit in legal components dying with the
+absolute path, autosave and Play (191-192); an ordinary semicolon
+value whole through an internal bookmark, the control (193); a
+dead ack play_url, a newline BOOKMARK answering 404 at the
+destination and %2F and %2e%2e answering 400, followed as
+PATH_INFO decoded once (194-196); a NUL id overwriting the
+standing page a under a lying ack (197); a revert typed back
+while the Play submit navigates slowly, closed in silence (198,
+the disk not judged, the submit and a closing carrier race on
+the wire); a 5xx read as an explicit refusal, the stored-then-500
+revert Played bare and dropped on close (199-200), the 4xx
+refusal control green beside it (201); an unedited skill page
+Played, restored and blurred alerting Save failed over the real
+409 (202); and a semicolon marker between two ordinary parameters
+through an internal bookmark swallowing the second (203).
 
 =head1 PLAY VERSUS STORAGE INVENTORY, NOTHING DELETED
 
-Test numbers after this rebuild, 190 cells. Play scope: 1-105
+Test numbers after this rebuild, 203 cells. Play scope: 1-105
 (editor, state machine, ack fault injection, routes, ordinary
 POSTs), 120-128 (closing carriers), 137-158 (main path, skill,
 answer, code, marker, real rename), 172-175 (save refusals, the
 borderline group - server half of the save, kept with Play here),
 179-180 (falsy id), 181-190 (latest round: the two refusals
-borderline with 172-175, the rest Play and its marker). Storage
+borderline with 172-175, the rest Play and its marker), 191-203
+(the round after: the total path, dead ack and NUL refusals
+borderline the same way, the rest Play, its marker and the skill
+blur). Storage
 excess: 106-119 (failed write, 240
 character staging and migration, discovery at rename, terminated
 writer, staging spellings), 129-136 (trailing dot root, long root
