@@ -4,8 +4,10 @@
 // itself open and never stale while the server's heartbeat
 // floor keeps frames arriving. Phase B runs the library over
 // a silent fake transport: after 45 seconds without a frame
-// the library must mark the connection stale through onstate,
-// and a frame arriving afterwards must clear the stale mark.
+// the library must mark the connection stale through onstate
+// and close that socket in the same tick (issue 549). A frame
+// arriving late on the stale socket resurrects nothing; the
+// only recovery is the reconnect, replaying subscriptions.
 //
 // Usage: node ws-liveness-driver.js <ws-url> <library-file> <cookie>
 // Output: lines of "OBS <phase> <json>".
@@ -155,27 +157,48 @@ function loadLibrary(transport) {
   libA.close();
   await sleep(300);
 
-  // Phase B: silent fake transport - the stale threshold and
-  // recovery on the next frame.
+  // Phase B: silent fake transport - the stale threshold,
+  // the close in the same tick (issue 549), and recovery by
+  // reconnect alone. A subscription stands before the
+  // silence, so the replay is judged on the new socket; a
+  // liveness frame delivered late on the stale socket must
+  // publish no open - yesterday's contract cleared the mark
+  // on that frame, today's socket is already gone.
   const libB = loadLibrary(FakeWS);
   const statesB = [];
   const t0 = Date.now();
   let staleAt = -1;
-  let recovered = false;
-  let recoveryState = null;
   libB.onstate((s) => {
     statesB.push(s);
     if (s === 'stale' && staleAt < 0) staleAt = (Date.now() - t0) / 1000;
-    else if (staleAt >= 0 && s !== 'stale' && !recovered) { recovered = true; recoveryState = s; }
   });
   libB.connect({ url: 'ws://127.0.0.1:9/ws' });
-  FakeWS.last.openNow();
+  const staleSock = FakeWS.last;
+  staleSock.openNow();
+  libB.subscribe('ws:collector:flow549', () => {});
+  const subscribedBefore = staleSock.sent.indexOf('ws:collector:flow549') >= 0;
   while (Date.now() - t0 < 52000 && staleAt < 0) { await sleep(250); }
+  const staleSocketClosed = staleSock.readyState === 3;
+  let openAfterLateFrame = null;
+  let newSocket = false;
+  let replayed = false;
   if (staleAt >= 0) {
-    FakeWS.last.deliver(JSON.stringify({ identity: 'ws:liveness', payload: { seq: 1 } }));
-    await sleep(3000);
+    const before = statesB.length;
+    staleSock.deliver(JSON.stringify({ identity: 'ws:liveness', payload: { seq: 1 } }));
+    openAfterLateFrame = statesB.slice(before).indexOf('open') >= 0;
+    // The standing reconnect timer constructs the successor;
+    // wait for it by identity, never assume the delay.
+    const wait0 = Date.now();
+    while (FakeWS.last === staleSock && Date.now() - wait0 < 8000) { await sleep(100); }
+    const sockB2 = FakeWS.last;
+    newSocket = !!sockB2 && sockB2 !== staleSock;
+    if (newSocket) {
+      sockB2.openNow();
+      await sleep(300);
+      replayed = sockB2.sent.indexOf('ws:collector:flow549') >= 0;
+    }
   }
-  obs('phaseB', { staleAt, recovered, recoveryState, states: statesB });
+  obs('phaseB', { staleAt, subscribedBefore, staleSocketClosed, openAfterLateFrame, newSocket, replayed, states: statesB });
   libB.close();
   await sleep(300);
 
