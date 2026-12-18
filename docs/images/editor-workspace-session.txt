@@ -156,3 +156,19 @@ purpose line.
 The body was rendered in a headless Chromium at a 1280-wide
 window and the picture is cropped to the workspace itself at
 1280 x 880.
+
+Replaced again at master f664bcc62 (issue 526 merged, "Welcome
+card names where sections stand"), in the issue 517 features and
+pictures coverage pass: the standing picture still showed the old
+welcome sentence.
+
+  Web::App->handle( path => '/', remote_addr => '127.0.0.1' )
+  against a fresh, empty home directory
+  status 200, page body 38,991 bytes - the welcome card now reads
+  "HEAD, HTML and CODE1 are shown below in place, so you can add
+  them in order. ICON, BOOKMARK and NOTE are in the list on the
+  left.", exactly once in the body.
+
+The body was rendered in a headless Chromium at 1280 x 880.
+Username, host and date-time in the status strip are volatile,
+as before.

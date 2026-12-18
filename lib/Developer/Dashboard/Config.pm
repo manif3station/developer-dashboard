@@ -1851,6 +1851,28 @@ Dashboard. Matching collector and provider entries merge by logical identity,
 so deeper layers can override fields such as C<interval> or nested
 C<indicator> metadata without discarding inherited defaults.
 
+The merged view is the layered C<config/config.json> files, each
+skill's own config under C<_E<lt>repo-nameE<gt>>, and last the
+repo-local F<.developer-dashboard.json> at the current project
+root, which wins where it sets a key in that merged view. The
+project root is the nearest ancestor holding a F<.git> directory, so
+a Git worktree or submodule, whose F<.git> is a file, is not
+recognised unless the caller passes C<repo_root> to C<new()>; and
+C<path_aliases()> and C<file_aliases()> lay the skills' own
+skill-qualified aliases over the merged ones, so a repo-local or
+layered alias of the same qualified name does not take effect. The
+domains readers take
+from it are C<collectors>, C<providers> and C<indicators> (arrays
+merged by C<name>, C<id> and C<name>), C<path_aliases> and
+C<file_aliases>, C<web>, C<watchdog>, C<docker> (Compose overlays,
+services, addons, modes and environment, exposed by
+C<docker_config()>), and C<claude> (the C<d2 ask> Claude backend:
+C<api_key>, C<default_model>, C<base_url> and C<max_tokens>). No
+C<prompt> domain is read. Unknown keys are carried through the
+merge and ignored, which is how a skill keeps private settings.
+The key-by-key reference is the configuration reference in the
+wiki sources under F<docs/wiki>.
+
 =head1 METHODS
 
 =head2 new, for_paths, for_path_config, load_global, save_global, load_repo, merged, collectors, path_aliases, global_path_aliases, watchdog_restart_limit, watchdog_restart_window_seconds, watchdog_stall_grace_seconds, web_workers, save_global_web_workers, ssl_validity_days, web_settings, save_global_web_settings, save_global_path_alias, remove_global_path_alias, docker_config, api_keys, api_registry, writable_api_registry, save_writable_api_registry, providers
@@ -1905,8 +1927,9 @@ scan for every individual skill. Direct C<_skill_config_hash($name)> and
 C<_skill_api_hash($name)> calls retain their original lookup and merge behavior.
 
 The web_settings() and save_global_web_settings() methods manage web service settings
-including host, port, workers, ssl flag, the persisted C<no_editor> read-only
-browser flag, and optional C<ssl_subject_alt_names> entries used to extend the
+including host, port, websocket_port, workers, ssl flag, the persisted C<no_editor> read-only
+browser flag, the persisted C<no_indicators> flag that hides the top-right
+browser indicators area, and optional C<ssl_subject_alt_names> entries used to extend the
 generated HTTPS certificate. C<ssl_validity_days> sets how long a generated
 self-signed certificate is valid, defaulting to 365 when unset or unusable; it
 is deliberately not capped, because the 398-day ceiling browsers enforce applies
@@ -1947,6 +1970,73 @@ alias, only the parent directory for a file alias - on first resolution).
 An alias saved without C<create> stores and reads back exactly as it did
 before this feature existed.
 
+=head2 save_global_defaults, ensure_global_file, indicator_collectors, split_skill_alias_name, remove_skill_path_alias, remove_skill_file_alias, global_file_aliases, remove_global_file_alias, save_path_alias, save_file_alias, remove_path_alias, remove_file_alias
+
+C<save_global_defaults(\%defaults)> merges the defaults under what the
+writable global file already holds and writes the result back, returning
+the file path. The file wins every clash, hashes merge key by key, and
+C<collectors>, C<providers> and C<indicators> merge by identity rather
+than replacing, so a default collector joins a configured list instead
+of standing in for it. Only the writable file is read, never the layered
+view, and the file is rewritten even where nothing was missing. No
+argument is an empty default set.
+
+C<ensure_global_file()> returns the writable F<config.json> path,
+seeding C<{}> only where no file stands there at all. An existing file
+is returned untouched, empty or malformed included: it is not read, so
+this never repairs one.
+
+C<indicator_collectors(%args)> is the display projection of
+C<collectors()>: the same optional C<merged_config> and
+C<skill_config_entries> snapshot pair, supplied together or not at all,
+and an array reference of minimal C<{name, indicator}> hashes in
+collector order. A job with no name, no indicator hash, or a disabling
+C<disable> value is left out, indicator booleans are normalised, and no
+execution field is normalised or carried, so a prompt or menu read never
+pays for command, mode or multiplicity work. The checker filter in the
+environment narrows it exactly as it narrows C<collectors()>.
+
+C<split_skill_alias_name($name)> splits a dotted alias name into an
+array reference of skill segments and the trailing alias, so
+C<foo.bar.something> gives C<(['foo','bar'], 'something')>. An undotted
+name, an undefined name, and any name with an empty segment - a leading,
+trailing or doubled dot - give an empty list. It reads no registry: a
+dotted name is skill-shaped here whether or not that skill is installed.
+
+C<save_path_alias($name, $path, %opts)> and
+C<save_file_alias($name, $path, %opts)> are the one routing decision the
+path and file commands go through. A name C<split_skill_alias_name()>
+accepts goes to the skill-depth writer, everything else to the global
+writer, which means a dotted name with an empty segment is stored
+globally under that literal name. Both take the lazy-create options
+their own comments omit, C<create> and C<mode>, and pass them through
+unchanged; with C<create> the stored value is the metadata hash
+described above, without it a bare path string. Each returns the stored
+name and the expanded path, plus C<create> and any C<mode> where
+lazy-create stood. A missing name or target dies in the writer.
+
+C<remove_path_alias($name)> and C<remove_file_alias($name)> route the
+same way and return the name with a C<removed> flag.
+C<remove_skill_path_alias(\@segments, $alias)> and
+C<remove_skill_file_alias(\@segments, $alias)> are the skill-depth half:
+they delete from whichever location the save would have written to, the
+nearest git-free parent ancestor or the global fallback section, never
+the target skill's own file, so a shipped default of the same qualified
+name stands again once the override goes. No location, no file, or no
+such alias is C<removed> 0 rather than an error, though a reachable file
+is rewritten either way; missing segments or a missing alias die.
+C<remove_global_file_alias($name)> is the global file half, idempotent
+the same way and always rewriting the writable file. Its flag is the
+truth of the value deleted, so an alias stored as an empty string is
+removed and still reports 0.
+
+C<global_file_aliases()> returns the top-level C<file_aliases> of the
+layered global config, home to deepest, with every path expanded and a
+lazy-create hash kept as a hash. It is not the whole inventory: skill
+aliases, qualified or nested, and the repo-local file are not in it, for
+which C<file_aliases()> is the reader. No block, or one that is not a
+hash, is an empty hash.
+
 =for comment FULL-POD-DOC START
 
 =head1 PURPOSE
@@ -1978,6 +2068,58 @@ collector C<code> and C<cwd>.
 =head1 WHAT USES IT
 
 It is used by init flows, path alias commands, auth/session bootstrap, collector refresh, web server settings, and release/integration tests that verify runtime config behavior.
+
+=head1 ALIAS AND SSL METHODS
+
+=head2 file_aliases
+
+C<< my $aliases = $config->file_aliases; >> returns a hash reference of
+expanded file aliases: the merged configuration's C<file_aliases> hash (ignored
+when it is not a hash), with every installed skill's skill-qualified file
+aliases laid over it, so a skill alias wins a name clash.
+
+=head2 save_skill_path_alias
+
+C<< $config->save_skill_path_alias(\@segments, $alias, $path, %opts) >>
+saves one path alias for an installed skill, never in that skill's own
+configuration: the write goes to the nearest git-free parent ancestor's
+configuration, nested under the remaining skill segments, or, where no such
+ancestor stands - a top-level skill included - to the writable global
+configuration under C<skills>. Inspect that file, not the skill's, for what
+was stored.
+C<@segments> names the skill, C<$alias> is the trailing alias name and
+C<$path> the target. C<%opts> may carry C<create> and C<mode> for lazy
+creation; with C<create> the stored leaf is a metadata hash, otherwise a bare
+path string. Returns a hash reference with the fully qualified dotted alias
+name and its expanded stored path, plus C<create> and C<mode> when given.
+Dies on missing segments, alias name or target, or when the installed skill
+path cannot be resolved.
+
+=head2 save_skill_file_alias
+
+The same contract as C<save_skill_path_alias>, the parent-or-global write
+target included, for the skill's C<file_aliases> instead of its
+C<path_aliases>.
+
+  my $saved = $config->save_skill_file_alias(
+      ['foo'], 'notes', '/srv/foo/notes.txt' );
+  # { name => 'foo.notes', path => '/srv/foo/notes.txt' }
+
+=head2 save_global_file_alias
+
+C<< $config->save_global_file_alias($name, $path, %opts) >> saves one
+user-global file alias in the writable global configuration. C<%opts> may
+carry C<create> and C<mode>; with C<create> the stored leaf is
+C<< { path => ..., create => 1, mode => ... } >>, otherwise the bare
+home-normalised path string. Returns a hash reference with C<name>, the
+expanded C<path>, and C<create> and C<mode> when given. Dies on a missing
+name or target.
+
+=head2 ssl_warn_days
+
+C<< my $days = $config->ssl_warn_days; >> returns C<web.ssl_warn_days> from
+the merged configuration as a number. An undefined value, a value that is not
+all digits, or a value below 1 all return the default of 30.
 
 =head1 EXAMPLES
 

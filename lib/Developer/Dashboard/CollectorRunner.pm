@@ -190,6 +190,7 @@ sub run_once {
     }
 
     my $indicator_payload;
+    my $complete_stdout;
     my ( $stdout, $stderr, $exit_code, $timed_out ) = ( '', '', 255, 0 );
     my $ok = eval {
         ( $stdout, $stderr, $exit_code, $timed_out ) = $self->_run_job(
@@ -198,7 +199,17 @@ sub run_once {
             cwd        => $cwd,
             env        => $effective_env,
             timeout_ms => $timeout_ms,
+            complete_stdout_ref => \$complete_stdout,
         );
+        # Issue 552: templates judge the complete stdout; what
+        # is kept, persisted and returned is capped in both
+        # modes. Command mode caps inside the runner and fills
+        # the complete channel; code mode returns the whole
+        # capture, so it is the complete text and the cap lands
+        # here. Capping capped text is a no-op.
+        $complete_stdout = $stdout if !defined $complete_stdout;
+        $stdout = Developer::Dashboard::CommandRunner::capped_output($stdout);
+        $stderr = Developer::Dashboard::CommandRunner::capped_output($stderr);
 
         if ( $self->{indicators} && ref( $job->{indicator} ) eq 'HASH' ) {
             my $existing_indicator = eval {
@@ -213,7 +224,7 @@ sub run_once {
                 $self->_materialize_indicator_state(
                     job       => $job,
                     indicator => $indicator_payload,
-                    stdout    => $stdout,
+                    stdout    => $complete_stdout,
                 );
             };
             if ( !$materialized ) {
@@ -244,6 +255,9 @@ sub run_once {
     # run; the catch-up writes the indicator only, and the
     # run's release, already counted inside the failed
     # completion, is never decremented a second time here.
+    # Issue 552: an error appended after the first cap cannot
+    # push persisted or returned stderr back over it.
+    $stderr = Developer::Dashboard::CommandRunner::capped_output($stderr);
     my $committed_status;
     my $finished = eval {
         $self->{collectors}->mark_run_finished(
@@ -2528,7 +2542,11 @@ sub _run_code {
     my $timed_out = 0;
     my ( $stdout, $stderr, $exit_code ) = capture {
         local $SIG{ALRM} = sub { die "__COLLECTOR_TIMEOUT__\n" };
-        alarm( int( ( $timeout_ms + 999 ) / 1000 ) );
+        # Issue 552: code mode keeps the millisecond promise;
+        # Time::HiRes::alarm is unimplemented on Windows, where
+        # the whole-second alarm is the route.
+        if ( $^O eq 'MSWin32' ) { alarm( int( ( $timeout_ms + 999 ) / 1000 ) ) }
+        else { Time::HiRes::alarm( $timeout_ms / 1000 ) }
         my $result = eval $code;
         if ($@) {
             if ( $@ =~ /__COLLECTOR_TIMEOUT__/ ) {

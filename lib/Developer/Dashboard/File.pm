@@ -251,6 +251,19 @@ without reading file content.
 
 Configure and resolve compatibility files.
 
+=head2 AUTOLOAD
+
+Any other bareword method name is resolved as a named file, so
+C<< Developer::Dashboard::File->output >> returns a path string rather than
+calling a declared subroutine. Resolution order is: the eight fixed accessors
+C<prompt_log>, C<collector_log>, C<dashboard_log>, C<global_config>,
+C<dashboard_index>, C<auth_log>, C<web_pid> and C<web_state>; then aliases
+given to C<configure>; then configured file aliases; then a non-empty
+C<DEVELOPER_DASHBOARD_FILE_E<lt>NAMEE<gt>> environment variable, with the
+name upper-cased. C<DESTROY> returns quietly. An unknown name dies with
+C<Unknown file 'name'>. Because the set follows configuration and the
+environment, it is an open set: no fixed list of method names can close it.
+
 =for comment FULL-POD-DOC START
 
 =head1 PURPOSE

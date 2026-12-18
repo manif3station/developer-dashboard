@@ -337,6 +337,20 @@ loading the full runtime. When users pass C<--edit>, it re-enters the public
 C<d2 open-file> command with the resolved command file path instead of
 printing the inspection output.
 
+=head1 FUNCTIONS
+
+=head2 run_which_command
+
+  my $code = Developer::Dashboard::CLI::Which::run_which_command(
+      command => 'which', args => \@argv );
+
+Runs d2 which. Command must be which and args an array reference holding
+exactly one target, with an optional --edit; any other shape dies with the
+usage text, and a target that resolves to no command dies naming it. Without
+--edit it prints the COMMAND line and one HOOK line per hook, and returns 0.
+With --edit it execs open-file on the resolved command instead, so it does
+not return when the exec succeeds.
+
 =for comment FULL-POD-DOC START
 
 =head1 PURPOSE
