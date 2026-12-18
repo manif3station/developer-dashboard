@@ -229,8 +229,9 @@ renderer for the prompt's other consumers. See [Prompt](Prompt).
 **Live streams.** Starting the web service starts the WebSocket
 companion on its own port; stopping the web releases the listener; there
 is no separate start or stop for it. A page subscribes with one text
-frame naming what it wants to watch, and refusals are named, never
-silent. See [WebSocket](WebSocket).
+frame naming what it wants to watch, and refusals are named where the
+socket can carry them - delivery is best effort, so a backed-up or
+non-reading client may never see one. See [WebSocket](WebSocket).
 
 **A skill command.** Skill lookup follows the runtime layers, and a
 same-named deeper skill shadows by the deepest matching layer.
