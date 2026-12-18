@@ -118,6 +118,14 @@ elsif ( $case eq 'exponent' ) {
         { command => 'printf child', interval => '0.00001' } );
 }
 elsif ( $case eq 'plain' )    { $args{interval} = 0.5 }
+elsif ( $case eq 'configured' ) {
+
+    # A numeric configured value, as a decoded job carries it:
+    # 0.00001 stringifies 1e-05. The interval the loop is handed
+    # stands different, so the state record owes both numbers.
+    $args{job}{interval} = 0.00001;
+    $args{interval}      = 0.5;
+}
 elsif ( $case eq 'rounding' ) { $args{interval} = 0.3; $args{single_tick} = 0 }
 elsif ( $case eq 'epsilon' )  { $args{interval} = 86400; $args{single_tick} = 0 }
 # 'undef' passes no interval at all.
@@ -382,6 +390,41 @@ for my $case (
         'epsilon boundary: no loop child left standing' );
 }
 
+# Amazon Q on PR 597: the exponent extension reached the loop
+# interval regex but not the configured interval beside it. A
+# numeric job interval of 0.00001 stringifies 1e-05, the plain
+# decimal regex reads it as no interval at all, and when the
+# interval the loop runs stands different the state record
+# silently omits configured_interval, losing the one number
+# that says what was configured against what ran.
+{
+    my $configured = 0.00001;
+    ok( "$configured" =~ /e/i,
+        'configured exponent: a numeric 0.00001 stringifies in exponent form (premise)' )
+      or diag("configured=$configured");
+    my $r = _run_case( 'configured', 'issue584.configured' );
+    ok( $r->{pid}, 'configured exponent: the loop child stands spawned (premise)' );
+    ok( $r->{exited} && defined $r->{code} && $r->{code} == 0 && $r->{elapsed} < $bound_seconds,
+        "configured exponent: single_tick returns cleanly inside $bound_seconds seconds" )
+      or diag( sprintf 'exited=%s code=%s elapsed=%.2f',
+        $r->{exited}, defined $r->{code} ? $r->{code} : 'undef', $r->{elapsed} );
+    is( $r->{ticks}, 1, 'configured exponent: exactly one tick fired at once' );
+    my $state = $r->{state} || {};
+    ok( defined $state->{interval} && $state->{interval} == 0.5,
+        'configured exponent: the state record carries the interval that ran' )
+      or diag( 'state interval='
+          . ( defined $state->{interval} ? $state->{interval} : 'undef' ) );
+    ok( defined $state->{configured_interval}
+          && abs( $state->{configured_interval} - 0.00001 ) < 0.000000001,
+        'configured exponent: configured_interval stands present at 0.00001, never dropped for its exponent form' )
+      or diag( 'configured_interval='
+          . ( defined $state->{configured_interval}
+            ? $state->{configured_interval}
+            : 'undef' ) );
+    ok( $r->{pid} && !Developer::Dashboard::GoRoutine::process_running( $r->{pid} ),
+        'configured exponent: no loop child left standing' );
+}
+
 done_testing;
 
 __END__
@@ -408,7 +451,11 @@ monotonic clock so the boundary is exact. A third cell on
 the same clock pins the other side of that correction: no
 beat is counted before its deadline, so a cycle forty
 microseconds short of a day-long interval's next beat sleeps
-those forty microseconds, never a further interval.
+those forty microseconds, never a further interval. A final
+cell carries Amazon Q's finding on the same pull request: a
+numeric configured interval in exponent form stands in the
+state record as configured_interval when the interval that
+ran differs, never dropped for its spelling.
 
 =head1 WHY IT EXISTS
 
