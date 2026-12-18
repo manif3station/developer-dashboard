@@ -25,6 +25,35 @@ sub write_script {
     return $file;
 }
 
+
+# wait_process is WaitForSingleObject(INFINITE) on Windows and a
+# blocking waitpid on POSIX, so no direct child here is waited on
+# without a deadline: poll process_exited, kill on expiry, and
+# collect only a child proven exited. A regression that leaves a
+# fixture waiting on stdin then reds a cell instead of hanging
+# the leg to its fail-safe.
+sub bounded_wait {
+    my ( $pid, $seconds ) = @_;
+    my $deadline = Time::HiRes::time() + $seconds;
+    while ( Time::HiRes::time() < $deadline ) {
+        last if Developer::Dashboard::GoRoutine::process_exited($pid);
+        Time::HiRes::sleep(0.1);
+    }
+    my $finished = Developer::Dashboard::GoRoutine::process_exited($pid) ? 1 : 0;
+    if ( !$finished ) {
+        kill 'KILL', $pid;
+        my $kill_deadline = Time::HiRes::time() + 5;
+        while ( Time::HiRes::time() < $kill_deadline
+            && !Developer::Dashboard::GoRoutine::process_exited($pid) )
+        {
+            Time::HiRes::sleep(0.1);
+        }
+    }
+    eval { Developer::Dashboard::GoRoutine::wait_process($pid) }
+      if Developer::Dashboard::GoRoutine::process_exited($pid);
+    return $finished;
+}
+
 my $sleeper = write_script( 'sleeper.pl',
     "\$| = 1;\nprint qq(child alive\\n);\nsleep 120;\n" );
 
@@ -110,7 +139,7 @@ READER
 # the twins are Windows code and handle values are Win32; POSIX
 # skips named, never passes.
 SKIP: {
-    skip 'streaming twins, census and unredirected spawn are Windows-only, NOT judged here', 11
+    skip 'streaming twins, census, unredirected and write-only console spawn are Windows-only, NOT judged here', 15
       if $^O ne 'MSWin32';
 
     my $run_parent = sub {
@@ -265,7 +294,8 @@ CHILD
         my $pid = Developer::Dashboard::GoRoutine::spawn(
             [ $^X, @inc, $probe, @hv, $base, $size, $token, $control ],
             { stdout => $log, stderr => $log } );
-        Developer::Dashboard::GoRoutine::wait_process($pid);
+        my $finished = bounded_wait( $pid, 15 );
+        ok( $finished, 'census: child finished inside its deadline' );
         my $got = do { open my $f,'<',$log; local $/; <$f> // '' };
         like( $got, qr/control file=identified pipe=identified/,
             'census: identity checks identify the child own handles' )
@@ -351,15 +381,136 @@ CHILD
             }
             Time::HiRes::sleep(0.1);
         }
-        if ($pid) {
-            kill 'KILL', $pid
-              if !Developer::Dashboard::GoRoutine::process_exited($pid);
-            eval { Developer::Dashboard::GoRoutine::wait_process($pid) };
-        }
+        bounded_wait( $pid, 1 ) if $pid;
         like( $ran, qr/unredirected child ran/,
             'unredirected: child actually ran and wrote its marker' )
           or diag "marker: $ran spawn error: $spawn_error";
     }
+    # Write-only console standard handle. GetConsoleMode requires
+    # GENERIC_READ (Microsoft), so a CONOUT$ handle opened
+    # GENERIC_WRITE alone and installed as standard output fails
+    # a mode-only console test and, unfiltered, enters the handle
+    # list instead of taking NUL. Normal GetStdHandle ends are
+    # read-write; the exposed parent is one whose standard handle
+    # was set to lesser access. Judged on the engine, the site a
+    # test can stage: the menu helper has the same helper shape
+    # and no seam, and the Perl twins are not reachable this way
+    # (Manager pipes throughout, Dispatcher allows NUL only for
+    # inherited stdin). A subprocess parent allocates a console,
+    # installs the write-only end, and spawns a child that writes
+    # a unique token to its stdout and a marker file; the parent
+    # then reads its own screen buffer. NUL swallows the token, a
+    # leaked console handle paints it, and a CreateProcess
+    # refusal reds the spawn cell. No console available skips
+    # named, never passes.
+    {
+        my $token  = "DD593-WRITEONLY-$$-" . time;
+        my $marker = File::Spec->catfile( $dir, 'writeonly.marker' );
+        my $report = File::Spec->catfile( $dir, 'writeonly.report' );
+        my $child  = write_script( 'writeonly-child.pl',
+            "\$| = 1;\nprint qq(\$ARGV[1]\\n);\n"
+              . "open my \$fh, '>', \$ARGV[0] or die \$!;\n"
+              . "print \$fh qq(child ran\\n); close \$fh;\n" );
+        my $parent = write_script( 'writeonly-parent.pl', <<'PARENT' );
+require Win32::API;
+require Developer::Dashboard::GoRoutine;
+use Time::HiRes ();
+my ( $child, $marker, $token, $report, $log ) = @ARGV;
+my %api = (
+    alloc => Win32::API->new('kernel32','AllocConsole','','I'),
+    open  => Win32::API->new('kernel32','CreateFileA','PIIPIIN','N'),
+    mode  => Win32::API->new('kernel32','GetConsoleMode','NP','I'),
+    err   => Win32::API->new('kernel32','GetLastError','','I'),
+    set   => Win32::API->new('kernel32','SetStdHandle','IN','I'),
+    get   => Win32::API->new('kernel32','GetStdHandle','I','N'),
+    fill  => Win32::API->new('kernel32','FillConsoleOutputAttribute','NIIIP','I'),
+    cursor => Win32::API->new('kernel32','SetConsoleCursorPosition','NI','I'),
+    info  => Win32::API->new('kernel32','GetConsoleScreenBufferInfo','NP','I'),
+    read  => Win32::API->new('kernel32','ReadConsoleOutputCharacterA','NPIIP','I'),
+);
+my @lines;
+my $done = sub {
+    open my $fh, '>', $report or die $!;
+    print $fh "$_\n" for @lines;
+    close $fh;
+    exit 0;
+};
+$api{alloc}->Call();
+require Config;
+my $sa = ( $Config::Config{ptrsize} || 8 ) == 8
+  ? pack( 'L x4 Q L x4', 24, 0, 1 ) : pack( 'L L L', 12, 0, 1 );
+my $rw = $api{open}->Call( 'CONOUT$', 0xC0000000, 3, $sa, 3, 0, 0 );
+my $wo = $api{open}->Call( 'CONOUT$', 0x40000000, 3, $sa, 3, 0, 0 );
+if ( !$rw || !$wo || $rw == ~0 || $wo == ~0 ) {
+    push @lines, 'staging=unavailable error=' . $api{err}->Call();
+    $done->();
+}
+my $mode_buf = pack('L',0);
+my $mode_ok  = $api{mode}->Call( $wo, $mode_buf ) ? 1 : 0;
+my $mode_err = $api{err}->Call();
+my $written  = pack('L',0);
+# GENERIC_WRITE is all FillConsoleOutputAttribute asks, so this
+# proves the write-only end truly is a console screen buffer.
+my $fill_ok = $api{fill}->Call( $wo, 7, 1, 0, $written ) ? 1 : 0;
+push @lines, "staging=ready mode_ok=$mode_ok mode_error=$mode_err fill_ok=$fill_ok";
+$api{cursor}->Call( $rw, 0 );
+my $old = $api{get}->Call(-11);
+$api{set}->Call( -11, $wo );
+my $pid = eval {
+    Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, $child, $marker, $token ], { stderr => $log } );
+};
+my $spawn_error = $@ // '';
+$spawn_error =~ s/\s+/ /g;
+$api{set}->Call( -11, $old );
+my $finished = 0;
+if ($pid) {
+    my $deadline = Time::HiRes::time() + 15;
+    while ( Time::HiRes::time() < $deadline ) {
+        last if Developer::Dashboard::GoRoutine::process_exited($pid);
+        Time::HiRes::sleep(0.1);
+    }
+    $finished = Developer::Dashboard::GoRoutine::process_exited($pid) ? 1 : 0;
+    kill 'KILL', $pid if !$finished;
+}
+my $ib = "\0" x 22;
+my ( $cols, $rows ) = ( 120, 300 );
+if ( $api{info}->Call( $rw, $ib ) ) { ( $cols, $rows ) = unpack( 's s', $ib ) }
+my $cells = $cols * $rows;
+$cells = 2000000 if $cells > 2000000;
+my $buf = "\0" x $cells;
+my $got = pack('L',0);
+my $read_ok = $api{read}->Call( $rw, $buf, $cells, 0, $got ) ? 1 : 0;
+push @lines,
+  'spawn=' . ( $pid ? 'ok' : 'failed' ) . " finished=$finished error=$spawn_error";
+push @lines,
+  "buffer read_ok=$read_ok cells=" . unpack('L',$got)
+  . ' token=' . ( index( $buf, $token ) >= 0 ? 'present' : 'absent' );
+$done->();
+PARENT
+        my $log = File::Spec->catfile( $dir, 'writeonly.log' );
+        my $pid = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, @inc, $parent, $child, $marker, $token, $report, $log ],
+            { stdout => "$report.err", stderr => "$report.err" } );
+        bounded_wait( $pid, 30 );
+        my $got = do { open my $f,'<',$report; local $/; <$f> // '' };
+      SKIP: {
+        note "write-only console staging: $got";
+        skip 'no write-only console staging on this leg (see note), NOT judged', 3
+          if $got !~ /staging=ready mode_ok=0 mode_error=\d+ fill_ok=1/;
+        like( $got, qr/staging=ready mode_ok=0 mode_error=\d+ fill_ok=1/,
+            'write-only console: premise - console end GetConsoleMode cannot answer' )
+          or diag $got;
+        my $ran = do { open my $f,'<',$marker; local $/; <$f> // '' };
+        ok( $got =~ /spawn=ok finished=1/ && $ran =~ /child ran/,
+            'write-only console: spawn succeeds and child ran' )
+          or diag "$got marker: $ran";
+        like( $got, qr/buffer read_ok=1 cells=[1-9]\d* token=absent/,
+            'write-only console: child stdout took NUL, token never reached the parent console' )
+          or diag $got;
+      }
+    }
+
 }
 
 # HeapAlloc sets no last error: a failure must not report the
@@ -606,7 +757,9 @@ LEAK
     my $pid = Developer::Dashboard::GoRoutine::spawn(
         [ $^X, $echo ],
         { stdin => $in, stdout => $same, stderr => $same } );
-    Developer::Dashboard::GoRoutine::wait_process($pid);
+    my $finished = bounded_wait( $pid, 15 );
+    ok( $finished,
+        'echo: child finished inside its deadline, not waiting on stdin' );
     my $got = do { open my $f, '<', $same; local $/; <$f> // '' };
     like( $got, qr/out:hello/, 'stdin file and stdout file work' );
     # Same path opened per stream: offsets may overwrite, so
