@@ -586,6 +586,175 @@ sub _windows_command_line {
     return join( ' ', @parts );
 }
 
+# _bounded_handle_list(@specs)
+# Builds the bounded handle inheritance one streaming spawn is created
+# with (issue 593). CreateProcessA with bInheritHandles true and no
+# handle list duplicates every inheritable handle in the parent into
+# the child, not only the three standard handles in STARTUPINFO, so a
+# child that outlives its parent keeps the parent's pipes open and a
+# reader waiting on them never sees end of file. The child is therefore
+# spawned through a STARTUPINFOEX whose PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+# (0x00020002) names exactly the de-duplicated standard handles placed
+# in STARTUPINFO, and nothing else. There is no fallback: a list that
+# cannot be sized, allocated, initialised or updated dies with the
+# Windows error named, closes every handle made here, and creates no
+# child. A handle already inheritable is used as it stands; a valid
+# handle that is not is duplicated into an inheritable copy for this
+# spawn only, never mutated in place, because the parent's own handles
+# are process-global state other routines are spawning from; a missing
+# or unusable standard handle, where the spec allows it, opens NUL
+# inheritable. A pipe end this spawn opened itself must describe
+# itself, never silently become NUL. Win32::API types: N is the
+# pointer-sized unsigned, so handles, addresses, DWORD_PTR and SIZE_T
+# ride it on both pointer sizes; I is the 32-bit DWORD; P is a string
+# buffer the call reads or fills. The attribute list itself lives on
+# the process heap, because STARTUPINFOEX carries its address as a
+# value and a Perl string has no address this code may promise.
+# Input: three array references, each a handle value (0 when missing),
+# the NUL access for that end, whether NUL may stand in, and the end's
+# name for error messages.
+# Output: the three handles to place in STARTUPINFO, the attribute
+# list address, and a release code reference the caller runs as soon
+# as the spawn attempt returns, success or failure.
+sub _bounded_handle_list {
+    my ( $self, @specs ) = @_;
+    require Win32::API;
+    my $ptrsize = $Config::Config{ptrsize} || 8;
+    my $ptr     = $ptrsize == 8 ? 'Q' : 'L';
+    my %api;
+    for my $import (
+        [ GetLastError   => '',        'I' ],
+        [ GetHandleInformation => 'NP', 'I' ],
+        [ GetCurrentProcess    => '',   'N' ],
+        [ DuplicateHandle      => 'NNNPIII', 'I' ],
+        [ CreateFileA          => 'PIIPIIN', 'N' ],
+        [ CloseHandle          => 'N',  'I' ],
+        [ GetProcessHeap       => '',   'N' ],
+        [ HeapAlloc            => 'NIN', 'N' ],
+        [ HeapFree             => 'NIN', 'I' ],
+        [ InitializeProcThreadAttributeList => 'NIIP',    'I' ],
+        [ UpdateProcThreadAttribute         => 'NINPNNN', 'I' ],
+        [ DeleteProcThreadAttributeList     => 'N',       'V' ],
+      )
+    {
+        my ( $name, $in, $out ) = @{$import};
+        $api{$name} = Win32::API->new( 'kernel32', $name, $in, $out );
+        die "Could not import $name from kernel32\n" if !defined $api{$name};
+    }
+    my $heap       = $api{GetProcessHeap}->Call();
+    my $attributes = 0;
+    my @owned;
+    my $released = 0;
+    my $listed_packed = '';
+    my $release  = sub {
+        return if $released;
+        $released = 1;
+        if ($attributes) {
+            $api{DeleteProcThreadAttributeList}->Call($attributes);
+            $api{HeapFree}->Call( $heap, 0, $attributes );
+            $attributes = 0;
+        }
+        $api{CloseHandle}->Call($_) for @owned;
+        @owned = ();
+        $listed_packed = '';
+        return;
+    };
+    my $fail = sub {
+        my ( $what, $code ) = @_;
+        $release->();
+        die "Cannot bound streaming child handle inheritance: $what"
+          . " (Windows error $code)\n";
+    };
+
+    my @handles;
+    for my $spec (@specs) {
+        my ( $original, $access, $allow_nul, $name ) = @{$spec};
+        $original = 0
+          if !defined $original
+          || $original == -1
+          || $original == 0xFFFFFFFF
+          || $original == ~0;
+        my $handle = 0;
+        if ($original) {
+            my $flags_buf = pack( 'L', 0 );
+            if ( $api{GetHandleInformation}->Call( $original, $flags_buf ) ) {
+                my $flags = unpack( 'L', $flags_buf );
+                if ( $flags & 1 ) {
+                    $handle = $original;
+                }
+                else {
+                    # HANDLE_FLAG_INHERIT is clear: an inheritable copy
+                    # for this spawn only, DUPLICATE_SAME_ACCESS (2).
+                    my $copy_buf = pack( $ptr, 0 );
+                    my $process  = $api{GetCurrentProcess}->Call();
+                    $fail->( "duplicating streaming $name",
+                        $api{GetLastError}->Call() )
+                      if !$api{DuplicateHandle}
+                      ->Call( $process, $original, $process, $copy_buf,
+                        0, 1, 2 );
+                    $handle = unpack( $ptr, $copy_buf );
+                    push @owned, $handle;
+                }
+            }
+            elsif ( !$allow_nul ) {
+                $fail->( "describing streaming $name",
+                    $api{GetLastError}->Call() );
+            }
+        }
+        if ( !$handle ) {
+            $fail->( "streaming $name is missing", 6 ) if !$allow_nul;
+            # No console, or an unusable standard handle: NUL,
+            # inheritable, shared, OPEN_EXISTING (3). The security
+            # attributes are 24 bytes on 64-bit and 12 on 32-bit.
+            my $sa =
+              $ptrsize == 8
+              ? pack( 'L x4 Q L x4', 24, 0, 1 )
+              : pack( 'L L L',       12, 0, 1 );
+            my $nul = 'NUL';
+            $handle = $api{CreateFileA}->Call( $nul, $access, 3, $sa, 3, 0, 0 );
+            $fail->( "opening NUL for streaming $name",
+                $api{GetLastError}->Call() )
+              if !$handle || $handle == 0xFFFFFFFF || $handle == ~0;
+            push @owned, $handle;
+        }
+        push @handles, $handle;
+    }
+
+    # Exactly those handles, de-duplicated by value, because the list
+    # rejects a value named twice. The packed array stays alive in the
+    # release closure until the spawn attempt is over.
+    my %seen;
+    my @listed = grep { !$seen{$_}++ } @handles;
+    $listed_packed = pack( $ptr x @listed, @listed );
+
+    # The sizing call is expected to fail with
+    # ERROR_INSUFFICIENT_BUFFER (122), and that one failure is success.
+    my $size_buf = pack( $ptr, 0 );
+    my $sized    = $api{InitializeProcThreadAttributeList}->Call( 0, 1, 0, $size_buf );
+    my $code     = $api{GetLastError}->Call();
+    my $size     = unpack( $ptr, $size_buf );
+    $fail->( 'sizing the attribute list', $code || 87 )
+      if $sized || $code != 122 || !$size;
+    $attributes = $api{HeapAlloc}->Call( $heap, 8, $size );
+    # HeapAlloc sets no last error, so reading one here would name
+    # the stale 122 the sizing call left behind, not this failure.
+    # ERROR_NOT_ENOUGH_MEMORY (8) is named directly, as the native
+    # engine names it when its malloc returns NULL.
+    $fail->( 'allocating the attribute list', 8 ) if !$attributes;
+    if ( !$api{InitializeProcThreadAttributeList}->Call( $attributes, 1, 0, $size_buf ) ) {
+        my $error = $api{GetLastError}->Call();
+        $api{HeapFree}->Call( $heap, 0, $attributes );
+        $attributes = 0;
+        $fail->( 'initialising the attribute list', $error );
+    }
+    $fail->( 'listing the standard handles', $api{GetLastError}->Call() )
+      if !$api{UpdateProcThreadAttribute}->Call(
+        $attributes, 0, 0x00020002, $listed_packed,
+        length($listed_packed), 0, 0 );
+
+    return ( \@handles, $attributes, $release );
+}
+
 # _spawn_streaming_child($stdin_read, $stdout_write, $stderr_write, $command)
 # Spawns one streaming child on Windows with its standard handles connected
 # to the given CRT-backed pipe ends, with Win32::API CreateProcessA (R214).
@@ -618,7 +787,7 @@ sub _spawn_streaming_child {
     # made the pipe ends inheritable already, so CreateProcessA with
     # bInheritHandles true duplicates them into the child. In inherit mode
     # the stdin read end is undef and the parent's own STDIN handle is
-    # passed instead, made inheritable first so the child receives it.
+    # passed instead, bounded below without mutating it.
     require Win32API::File;
     require Win32::API;
     my $h_in;
@@ -627,54 +796,73 @@ sub _spawn_streaming_child {
         die "Could not resolve a Win32 HANDLE for streaming stdin\n" if !defined $h_in;
     }
     else {
-        $self->_make_stream_handle_inheritable( \*STDIN )
-          or die "Cannot make the parent STDIN inheritable by the child\n";
-        $h_in = Win32API::File::GetOsFHandle( \*STDIN );
-        die "Could not resolve a Win32 HANDLE for streaming stdin\n" if !defined $h_in;
+        # Inherit mode: the parent's own STDIN, never mutated in place
+        # (issue 593). _bounded_handle_list duplicates it when it is
+        # not inheritable and opens NUL when there is none, so a
+        # missing handle here is 0, not a death.
+        $h_in =
+          defined fileno(STDIN)
+          ? ( Win32API::File::GetOsFHandle( \*STDIN ) // 0 )
+          : 0;
     }
     my $h_out = Win32API::File::GetOsFHandle($stdout_write);
     die "Could not resolve a Win32 HANDLE for streaming stdout\n" if !defined $h_out;
     my $h_err = Win32API::File::GetOsFHandle($stderr_write);
     die "Could not resolve a Win32 HANDLE for streaming stderr\n" if !defined $h_err;
 
+    my $create = Win32::API->new( 'kernel32', 'CreateProcessA', 'PPPPIIPPPP', 'I' );
+    die "Could not import CreateProcessA from kernel32\n" if !defined $create;
+    my $close = Win32::API->new( 'kernel32', 'CloseHandle', 'N', 'I' );
+    die "Could not import CloseHandle from kernel32\n" if !defined $close;
+
+    # The bounded handle list (issue 593): exactly these standard
+    # handles, made fit for the list without mutating the parent's
+    # own, or the spawn dies before a child exists.
+    my ( $std_handles, $attributes, $release ) = $self->_bounded_handle_list(
+        [ $h_in,  0x80000000, defined $stdin_read ? 0 : 1, 'stdin' ],
+        [ $h_out, 0x40000000, 0, 'stdout' ],
+        [ $h_err, 0x40000000, 0, 'stderr' ],
+    );
+    ( $h_in, $h_out, $h_err ) = @{$std_handles};
+
     my $cmdline = $self->_windows_command_line($command);
 
-    # Build the STARTUPINFO struct with the raw pipe HANDLEs, and a blank
-    # PROCESS_INFORMATION struct for CreateProcessA to fill. The handle
-    # fields are the last three pointer-sized fields of STARTUPINFO, so
-    # their offsets depend on the pointer size: 64-bit packs them at 80,
-    # 88 and 96 in a 104-byte struct, 32-bit at 56, 60 and 64 in a
-    # 68-byte struct.
+    # Build the STARTUPINFOEX struct with the raw pipe HANDLEs and the
+    # bounded attribute list, and a blank PROCESS_INFORMATION struct
+    # for CreateProcessA to fill. The handle fields are the last three
+    # pointer-sized fields of STARTUPINFO, so their offsets depend on
+    # the pointer size: 64-bit packs them at 80, 88 and 96, the
+    # attribute list address after them at 104 in a 112-byte struct;
+    # 32-bit at 56, 60 and 64, the address at 68 in a 72-byte struct.
+    # cb is the extended size, as EXTENDED_STARTUPINFO_PRESENT expects.
     my $ptrsize = $Config::Config{ptrsize} || 8;
     my ( $startup, $procinfo );
     if ( $ptrsize == 8 ) {
-        $startup = pack( 'L x4 Q Q Q L L L L L L L L S S x4 Q Q Q Q',
-            104, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x100, 0, 0, 0,
-            $h_in, $h_out, $h_err );
+        $startup = pack( 'L x4 Q Q Q L L L L L L L L S S x4 Q Q Q Q Q',
+            112, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x100, 0, 0, 0,
+            $h_in, $h_out, $h_err, $attributes );
         $procinfo = "\0" x 24;
     }
     else {
-        $startup = pack( 'L L L L L L L L L L L L S S L L L L',
-            68, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x100, 0, 0, 0,
-            $h_in, $h_out, $h_err );
+        $startup = pack( 'L L L L L L L L L L L L S S L L L L L',
+            72, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x100, 0, 0, 0,
+            $h_in, $h_out, $h_err, $attributes );
         $procinfo = "\0" x 16;
     }
 
-    my $create = Win32::API->new( 'kernel32', 'CreateProcessA', 'PPPPIIPPPP', 'I' );
-    die "Could not import CreateProcessA from kernel32\n" if !defined $create;
-    my $close = Win32::API->new( 'kernel32', 'CloseHandle', 'P', 'I' );
-    die "Could not import CloseHandle from kernel32\n" if !defined $close;
-
-    # CREATE_NO_WINDOW (0x08000000), matching GoRoutine's spawn: the
-    # child runs with no console window, and the parent's current
-    # directory is inherited.
-    my $ok = $create->Call( 0, $cmdline, 0, 0, 1, 0x08000000,
+    # CREATE_NO_WINDOW (0x08000000) with EXTENDED_STARTUPINFO_PRESENT
+    # (0x00080000), matching GoRoutine's spawn: the child runs with no
+    # console window, inherits only the listed handles, and the
+    # parent's current directory is inherited. The error is read
+    # before the list is released, because releasing makes calls of
+    # its own; the list and any copy or NUL handle go on both paths.
+    my $get_error = Win32::API->new( 'kernel32', 'GetLastError', '', 'I' );
+    my $ok = $create->Call( 0, $cmdline, 0, 0, 1, 0x08080000,
         0, 0, $startup, $procinfo );
-    if ( !$ok ) {
-        my $get_error = Win32::API->new( 'kernel32', 'GetLastError', '', 'I' );
-        my $code = defined $get_error ? $get_error->Call() : 0;
-        die "Cannot spawn a streaming command with CreateProcessA (Windows error $code)\n";
-    }
+    my $code = !$ok && defined $get_error ? $get_error->Call() : 0;
+    $release->();
+    die "Cannot spawn a streaming command with CreateProcessA (Windows error $code)\n"
+      if !$ok;
 
     # Read the child pid and the two handles out of PROCESS_INFORMATION,
     # register the child with GoRoutine so the wait and termination API
@@ -2231,8 +2419,9 @@ sub _normalize_skill_route_spec {
 
 # skill_ajax_file_path($skill_name, $ajax_file)
 # Resolves one layered skill-local dashboards/ajax file in deepest-first order,
-# refusing any ajax file path whose segments fail the shared path validation so
-# a browser-supplied name can never address a file outside a skill ajax tree.
+# refusing any ajax file path whose segments fail the shared path validation.
+# That is segment validation only, not resolved containment: a symlink inside
+# the ajax tree can point outside it and the -f check follows it.
 # Input: skill repository name string and relative ajax file path.
 # Output: absolute file path string or undef when missing or invalid.
 sub skill_ajax_file_path {
@@ -2266,8 +2455,9 @@ sub skill_static_roots {
 # skill_static_file_path($skill_name, $type, $file)
 # Resolves one layered skill-local dashboards/public asset in deepest-first
 # order, refusing any asset type or file path whose segments fail the shared
-# path validation so a browser-supplied name can never address a file outside
-# a skill public tree.
+# path validation. That is segment validation only, not resolved containment:
+# a symlink inside the public tree can point outside it, so the serving caller
+# asserts containment against skill_static_roots before opening the file.
 # Input: skill repository name string, static asset type, and relative file path.
 # Output: absolute file path string or undef when missing or invalid.
 sub skill_static_file_path {
@@ -2661,6 +2851,229 @@ deeper project runtime files retain final precedence.
 
 =for comment FULL-POD-DOC START
 
+=head1 METHODS
+
+=head2 exec_command
+
+Takes a skill name, a command name and the command's arguments. It streams the
+skill's hooks first and then replaces this helper process with the resolved
+skill command, so interactive stdin, stdout and stderr behave exactly like a
+direct invocation. On success it never returns. What it does return is an error
+hash reference: a missing skill or command name, a skill that is not installed
+or is disabled, or a command the skill does not carry, the last three with the
+suggestion message a mistyped dotted command earns. A hook that exits non-zero
+is not such an error: its status and captured output are recorded in the hook
+result state the command is handed, and the main command runs anyway. If the
+final exec itself fails, the error hash names the command path and the system
+error; on Windows there is no such return, because the command runs as a child
+and this process exits with its status.
+
+  my $error = $dispatcher->exec_command(
+      'example', 'hello', @args );
+  # Reached only when the command did not replace this process.
+
+=head2 config_fragment
+
+Takes a skill name and returns that installed skill's decoded configuration
+wrapped under its underscored runtime key, ready to merge. An empty name, or a
+skill with no configuration, returns an empty hash reference.
+
+  my $fragment = $dispatcher->config_fragment('example');
+
+=head2 command_path, command_spec
+
+Both take a skill name and a command name and resolve one command inside the
+isolated skill CLI tree, answering undef for an empty name or a command that
+does not resolve. C<command_path> returns the executable file path alone.
+C<command_spec> returns the whole specification dispatch uses: the command
+path, the skill path, the participating skill layers and the command name.
+
+  my $path = $dispatcher->command_path( 'example', 'hello' );
+  my $spec = $dispatcher->command_spec( 'example', 'hello' );
+
+=head2 command_hook_paths
+
+Takes a skill name and a command name and returns the ordered list of absolute
+hook file paths that would execute before that resolved command, across every
+participating skill layer. An empty list when the names are empty or the command
+does not resolve; a hooks directory that cannot be read dies. Nothing is run.
+
+  my @hooks = $dispatcher->command_hook_paths( 'example', 'hello' );
+
+=head2 skill_nav_pages, all_skill_nav_pages
+
+C<skill_nav_pages> takes a skill name and returns an array reference of that
+skill's navigation pages, template or bookmark, prepared before runtime state
+is applied; an empty name or a skill with no layers returns an empty array
+reference. C<all_skill_nav_pages> takes no argument and loads every installed
+skill's navigation pages in deterministic skill order. Unchanged literal raw
+fragments reuse read-only, stat-checked documents from a bounded
+per-dispatcher cache, and a native watcher can validate an aggregate snapshot
+of them; dynamic and structured pages are read and parsed for each request, so
+a page that depends on runtime state is never served stale.
+
+  my $pages = $dispatcher->skill_nav_pages('example');
+  my $every = $dispatcher->all_skill_nav_pages;
+
+=head2 all_skill_nav_literal_items_html
+
+Takes an attribute-escaping code reference, and dies on anything else. It
+returns the pre-rendered list items for a watcher-validated aggregate of literal
+skill navigation fragments, an empty string included when the valid snapshot is
+empty. Undef when the pages are dynamic, non-aggregated or unavailable, which is
+the caller's signal to use the ordinary per-request renderer. A malformed cache,
+page, route id or escaper result dies rather than rendering something guessed.
+
+  my $items = $dispatcher->all_skill_nav_literal_items_html(
+      $escape_attribute );
+
+=head2 skill_env
+
+Takes named C<skill_name>, C<skill_path> (required; its absence dies),
+C<skill_layers> and C<command> values and
+returns the isolated environment, as a hash, that skill hooks and commands are
+run with: the skill's name, root, command and its cli, config, docker, state
+and logs roots among them. It is public so a caller outside the dispatcher, the
+WebSocket command producer in particular, builds the same base environment for a
+subscribed command instead of a second one that drifts.
+
+  my %env = $dispatcher->skill_env(
+      skill_name => 'example',
+      skill_path => $skill_path,
+      command    => 'hello',
+  );
+
+=head2 resolve_route_segments
+
+Takes an array reference of route path segments and an optional
+C<include_disabled> flag, and resolves the longest installed skill prefix in
+that slash-delimited tail, so a skill whose name itself carries a slash wins
+over a shorter one. Returns a hash reference of the skill name, the segments
+left over and the skill layers, or undef when no prefix is an installed skill.
+
+  my $route = $dispatcher->resolve_route_segments(
+      [ 'example', 'bookmarks', 'home' ] );
+
+=head2 skill_route_spec, skill_ajax_route_spec
+
+C<skill_route_spec> takes a route kind, a skill name and a relative route target
+and returns that skill's custom route definition for the kind, normalised, or
+undef when the skill declares none or a value is empty.
+C<skill_ajax_route_spec> is the same lookup with the kind fixed to ajax.
+
+  my $app_route =
+      $dispatcher->skill_route_spec( 'app', 'example', $target );
+  my $ajax_route =
+      $dispatcher->skill_ajax_route_spec( 'example', $target );
+
+=head2 resolve_custom_route_path, resolve_ajax_route_path
+
+C<resolve_custom_route_path> takes an absolute request path and returns the
+normalised custom route specification whose canonical path or one of whose
+aliases is exactly that path, across installed skills and route kinds, or undef.
+C<resolve_ajax_route_path> returns that specification only when its kind is
+ajax, so an ajax caller can never be handed a page route.
+
+  my $route = $dispatcher->resolve_custom_route_path($request_path);
+  my $ajax  = $dispatcher->resolve_ajax_route_path($request_path);
+
+=head2 skill_ajax_file_path, skill_static_file_path
+
+C<skill_ajax_file_path> takes a skill name and a relative ajax file path and
+resolves that file in the skill's layered ajax tree, deepest layer first.
+C<skill_static_file_path> takes a skill name, a static asset type and a relative
+file path and does the same for the skill's public assets. Both refuse any path
+whose segments fail the shared path validation - no absolute path, no dot or
+parent segment, and no trailing empty segment - and both return the absolute
+path of a file that exists, or undef. Repeated separators are not an empty
+segment: the shared validation splits on runs of slashes, so C<a//b> is read
+as C<a/b> and resolves wherever that file exists. Segment validation is not
+filesystem containment: a symlink inside the tree can still point outside it, and the existence check follows it,
+so a caller that needs resolved containment must assert it itself, as the web
+static-file route does before serving.
+
+  my $handler =
+      $dispatcher->skill_ajax_file_path( 'example', 'status.pl' );
+  my $asset = $dispatcher->skill_static_file_path(
+      'example', 'css', 'site.css' );
+
+=head2 new
+
+  my $dispatcher = Developer::Dashboard::SkillDispatcher->new(%args);
+
+Takes a skill manager as manager, or builds one over the paths registry
+given when no manager is handed in, the manager's own defaults applying when
+paths is absent too. Returns the dispatcher.
+
+=head2 dispatch
+
+  my $result = $dispatcher->dispatch( $skill, $command, @args );
+
+Runs one skill command captured, hooks first. A missing skill or command
+name, a skill that is not installed or is disabled, and a command the skill
+does not provide each return a hash reference with an error key carrying the
+guidance, rather than dying; version on a skill with no version command
+falls back to the native answer. Otherwise the hooks run, the skill
+environment and env layers are loaded, and the command runs with the
+remaining arguments. Returns a hash reference of stdout and stderr with the
+hooks' output in front, the command's exit_code, and the hooks results. The
+streaming, process-replacing form is exec_command.
+
+=head2 execute_hooks
+
+  my $result = $dispatcher->execute_hooks( $skill, $command, @args );
+
+Runs the runnable hook files in the command's .d directory in every skill
+layer, sorted within a layer, each with the skill environment, the results
+so far and the previous hook's result available to it, and the command's
+arguments. Returns a hash reference with hooks and result_state, the same
+captured results keyed by hook name - a name repeated across layers keyed by
+its directory too - plus last_result when any hook ran. A missing skill or
+command, an uninstalled or disabled skill, and a skill with no layers all
+return the empty form. A hooks directory that cannot be read dies. A hook
+that fails is recorded with its exit code, not treated as this call failing.
+
+=head2 get_skill_config
+
+  my $config = $dispatcher->get_skill_config($skill);
+
+Takes a skill name and returns its config/config.json merged across its
+layers, home toward the deepest, as one hash reference. A missing name, a
+skill with no layers, a config file that cannot be opened and a decoded
+config that is not a hash all return an empty hash reference; a file that
+does not parse contributes nothing. It never dies on a skill's config.
+
+=head2 get_skill_path
+
+  my $dir = $dispatcher->get_skill_path($skill);
+
+Takes a skill name and returns the installed skill's root directory through
+the manager, enabled skills only. A missing name or a skill that is not
+installed and enabled returns undef.
+
+=head2 route_response
+
+  my $response = $dispatcher->route_response(
+      skill_name => $skill, route => $route, %rest );
+
+Answers one skill web route as an array reference of status, content type
+and body. A skill with no layers, and one whose layers provide no dashboards
+directory, answer 404 plain text naming the case. The bookmarks route alone
+answers the skill's bookmark entries as JSON, 404 when it has none; a deeper
+bookmarks route is that legacy page. Any other route is a page id, the empty
+route meaning index, and the remaining arguments travel to the page response
+untouched.
+
+=head2 skill_static_roots
+
+  my @roots = $dispatcher->skill_static_roots( $skill, $type );
+
+Takes a skill name and one static asset type, and returns the
+dashboards/public directory for that type in each of the skill's lookup
+roots, for a serving caller to assert containment against. A missing skill
+or type, and a type that is not exactly one valid path segment, return an
+empty list. The directories are named, not checked for existence.
+
 =head1 PURPOSE
 
 This module executes installed skill commands and serves skill bookmark routes. It resolves a skill command path, runs any sorted hook files under C<cli/E<lt>commandE<gt>.d>, prepares the isolated skill environment, hands hook state through C<Developer::Dashboard::Runtime::Result> so oversized hook payloads spill into C<RESULT_FILE> automatically, captures stdout/stderr, and can render bookmarks under C</skill/E<lt>repoE<gt>/bookmarks/...> through the main page renderer.
@@ -2680,6 +3093,14 @@ Construct it with a skill manager, call C<dispatch> for one command invocation, 
 =head1 WHAT USES IT
 
 It is used by dotted C<d2 E<lt>repo-nameE<gt>.E<lt>commandE<gt>> dispatch routed through the C<skills> helper, by the skill bookmark web routes, by skill installation flows that later need execution, and by skill-system and web-route regression tests.
+
+=head2 DESTROY
+
+Releases the aggregate skill-nav filesystem watcher before the dispatcher is
+discarded. With no watcher it does nothing. A watcher that fails to close is
+reported with a warning naming the failure (or C<unknown watcher shutdown
+failure> when the backend gives no error), rather than leaking descriptors
+quietly. Returns nothing.
 
 =head1 EXAMPLES
 

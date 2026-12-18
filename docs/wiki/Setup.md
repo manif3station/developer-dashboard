@@ -57,9 +57,59 @@ own.
   generated environment and shell bootstrap files; `d2 shell ps` refreshes
   them later.
 
-The uninstall position - there is no product uninstall command - is
-covered in [Upgrading-and-Diagnostics](Upgrading-and-Diagnostics)
-in this wiki.
+Prerequisites, per platform. Every route needs network access to the
+package sources, CPAN and, for the default streamed target, GitHub, and a
+C compiler able to build the XS bundle: the prompt and GoRoutine have no
+Perl fallback, so an install that cannot compile is broken, not degraded.
+The distribution floor is Perl 5.40.0; the Unix bootstrap accepts an
+existing host Perl only from 5.40.5.
+
+| Platform | Must already stand | The installer installs, where missing |
+| --- | --- | --- |
+| Debian, Ubuntu | `curl` for the streamed form; `sudo` where you are not root, because the package step needs elevated access | The apt manifest: `build-essential`, `ca-certificates`, `cpanminus`, `curl`, `git`, `libcrypt-dev`, `libexpat1-dev`, `libssl-dev`, `npm`, `nodejs`, `perl`, `perlbrew`, `pkg-config`, `tmux`, `zlib1g-dev`. A host Perl below 5.40.5 gets an isolated perlbrew Perl under `~/perl5/perlbrew` |
+| Alpine | `curl` (`apk add curl` first where absent); root or `sudo` | The apk manifest: `alpine-sdk`, `ca-certificates`, `curl`, `expat-dev`, `git`, `nodejs`, `npm`, `openssl-dev`, `perl`, `perl-app-cpanminus`, `perl-dev`, `pkgconf`, `tmux`, `zlib-dev`; the same perlbrew fallback |
+| Fedora | `curl`; root or `sudo` | The dnf manifest: `ca-certificates`, `curl`, `expat-devel`, `gcc`, `gcc-c++`, `git`, `make`, `nodejs`, `openssl-devel`, `perl`, `perl-App-cpanminus`, `perl-devel`, `pkgconf-pkg-config`, `tmux`, `zlib-devel`; the same perlbrew fallback |
+| macOS | `curl`; a Perl from 5.40.5, because there is no perlbrew fallback and a Perl below it stops the installer naming the minimum | Homebrew itself where `brew` is missing, then the brew manifest: `cpanminus`, `curl`, `expat`, `git`, `node`, `openssl@3`, `perl`, `pkgconf`, `tmux` |
+| Windows | PowerShell; `winget` where Git, Strawberry Perl or Node.js is missing (the installer stops naming winget where it is absent, and falls back to the official vendor installers only where winget itself is broken); an execution policy that lets the profile run, below | Git, Strawberry Perl and Node.js LTS where needed, a downloaded `cpanm` under `~/perl5/bin`, a `make.cmd` shim to Strawberry's GNU make, and a portable Node under `~/perl5/nodejs` where the ZIP fallback is used |
+| CPAN or checkout `make install` | Everything: Perl 5.40.0 or newer, a C compiler, the CPAN dependencies, and git, Node.js and tmux for the features that call them. No shell integration is configured | Nothing system-level. `make install` also stages the private helpers into `~/.developer-dashboard/cli/` |
+
+A manifest file standing in the working directory replaces the embedded
+one for that host, as above, so the table is the default, not a promise
+about a directory carrying its own `aptfile`. Docker and the Compose
+plugin are prerequisites only for the Docker features, and nothing here
+installs either. The macOS system menu needs no extra package; its helper
+is built with the distribution against AppKit and Foundation.
+
+PowerShell execution policy, in full, because it decides whether an
+install that reported success does anything in the next session. The
+streamed form (`irm ... | iex`) runs in the current session whatever the
+policy, and the checkout form is run as
+`powershell -ExecutionPolicy Bypass -File .\install.ps1`, which bypasses
+the policy for that one process only. The profile block is another
+matter: under `Restricted` no profile script runs, and under `AllSigned`
+an unsigned profile is refused. So the installer reads the current
+user's policy and, unless it already stands at `RemoteSigned`,
+`Unrestricted` or `Bypass`, sets the current user to `RemoteSigned` -
+a change that outlives the product, as the removal account says. Where
+the current session already overrides the policy it keeps the saved
+policy and says so. Precedence decides the rest, in this order:
+`MachinePolicy` and `UserPolicy` (Group Policy), then `Process`, then
+`CurrentUser`, then `LocalMachine` - so the current user's policy
+outranks the machine's own, and a `LocalMachine` `Restricted` does not
+block a user the installer set to `RemoteSigned`. If
+`Get-ExecutionPolicy` still reads `Restricted` or `AllSigned` after the
+install, run `Get-ExecutionPolicy -List` and see which scope set it
+before assuming the machine is managed: a `Process` policy is this
+session's own, yours to change with
+`Set-ExecutionPolicy -Scope Process` or simply gone in a new session,
+and `CurrentUser` is yours too. Only a `MachinePolicy` or `UserPolicy`
+value is Group Policy, and only whoever manages the machine can lift
+that; until they do, the prompt and completion integration will not
+load. The `d2` command itself still runs where it is on `PATH`.
+
+There is no product uninstall command. The manual removal procedure,
+per platform, and exactly what is left behind are in
+[Upgrading-and-Diagnostics](Upgrading-and-Diagnostics) in this wiki.
 
 What the Unix installer writes into your shell startup files, in full. It
 picks one file from your preferred shell - `~/.bashrc` for bash, `~/.zshrc`

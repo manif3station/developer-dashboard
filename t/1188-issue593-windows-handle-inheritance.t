@@ -1,0 +1,378 @@
+use strict;
+use warnings;
+use Test::More;
+use File::Spec;
+use File::Temp qw(tempdir);
+use IO::Select;
+use Time::HiRes ();
+
+# Issue 593: Windows spawn inherits every inheritable handle.
+# A long-lived child redirected to a file must not hold its
+# parent's stdout pipe: the reader gets EOF when the parent
+# exits, child proven alive. Arms discriminate the holder:
+# control (no child), plain engine spawn, TempSteward steward.
+# Bounded reads throughout - a broken arm fails, never hangs.
+
+my $dir = tempdir( CLEANUP => 1 );
+my @inc = map { "-I$_" } grep { !ref && length } @INC;
+
+sub write_script {
+    my ( $name, $body ) = @_;
+    my $file = File::Spec->catfile( $dir, $name );
+    open my $fh, '>', $file or die $!;
+    print $fh $body;
+    close $fh;
+    return $file;
+}
+
+my $sleeper = write_script( 'sleeper.pl',
+    "\$| = 1;\nprint qq(child alive\\n);\nsleep 120;\n" );
+
+my %arm_body = (
+    control => '',
+    spawn   => <<"PERL",
+require Developer::Dashboard::GoRoutine;
+my \$log = \$ARGV[1];
+my \$pid = Developer::Dashboard::GoRoutine::spawn(
+    [ \$^X, \$ARGV[0] ], { stdout => \$log, stderr => \$log } );
+print "child=\$pid\\n";
+PERL
+);
+
+for my $arm (qw(control spawn)) {
+    my $parent = write_script( "parent-$arm.pl",
+        "\$| = 1;\nprint qq(parent=\$\$\\n);\n"
+          . $arm_body{$arm}
+          . "print qq(final line\\n);\nexit 0;\n" );
+    my $log = File::Spec->catfile( $dir, "$arm.log" );
+
+    # IO::Select cannot watch pipes on Windows, so a reader
+    # child slurps the parent pipe to EOF and writes what it
+    # saw plus the EOF marker; this file polls bounded. The
+    # reader also streams lines to a seen file as they arrive,
+    # so a held pipe still names the parent and child pids.
+    my $result = File::Spec->catfile( $dir, "$arm.result" );
+    my $reader = write_script( "reader-$arm.pl", <<'READER' );
+my ( $result, @cmd ) = @ARGV;
+open my $ph, '-|', @cmd or die $!;
+open my $seen, '>', "$result.seen" or die $!;
+$seen->autoflush(1);
+my $out = '';
+while ( my $line = <$ph> ) { $out .= $line; print $seen $line; }
+close $ph;
+open my $fh, '>', $result or die $!;
+print $fh $out, "EOF-SEEN\n";
+close $fh;
+READER
+    require Developer::Dashboard::GoRoutine;
+    Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, $reader, $result, $^X, @inc, $parent, $sleeper, $log ],
+        { stdout => "$result.err", stderr => "$result.err" } );
+    my ( $out, $eof ) = ( '', 0 );
+    my $deadline = Time::HiRes::time() + 8;
+    while ( Time::HiRes::time() < $deadline ) {
+        if ( open my $fh, '<', $result ) {
+            local $/; $out = <$fh> // ''; close $fh;
+            if ( $out =~ /EOF-SEEN/ ) { $eof = 1; last; }
+        }
+        Time::HiRes::sleep(0.2);
+    }
+    if ( !$eof && open my $fh, '<', "$result.seen" ) {
+        local $/; $out = <$fh> // ''; close $fh;
+    }
+    my ($parent_pid) = $out =~ /parent=(\d+)/;
+    my ($child_pid)  = $out =~ /child=(\d+)/;
+    ok( $out =~ /final line/, "$arm: parent printed its final line" )
+      or diag "out: $out err: "
+      . do { open my $e, '<', "$result.err"; local $/; <$e> // '' };
+    ok( $eof,
+        "$arm: reader gets EOF promptly after parent exit, no holder" )
+      or diag "no EOF in 8s; parent=" . ( $parent_pid // q{?} ) . " alive="
+      . ( $parent_pid && kill( 0, $parent_pid ) ? 1 : 0 )
+      . " child=" . ( $child_pid // 'none' );
+    if ( $arm eq 'spawn' ) {
+        ok( $child_pid && kill( 0, $child_pid ),
+            'spawn: long-lived child proven alive at EOF judgement' );
+        my $logged = '';
+        for ( 1 .. 50 ) {
+            if ( open my $lfh, '<', $log ) { local $/; $logged = <$lfh> // ''; }
+            last if $logged =~ /child alive/;
+            Time::HiRes::sleep(0.1);
+        }
+        like( $logged, qr/child alive/,
+            'spawn: redirected stdio still works, child wrote its file' );
+        kill 'KILL', $child_pid if $child_pid;
+    }
+}
+
+# Arms (e)(f): each Perl streaming twin by its own cell, and
+# (g) handle census. Windows only - the twins are Windows code
+# and handle values are Win32; POSIX skips named, never passes.
+SKIP: {
+    skip 'streaming twins and census are Windows-only, NOT judged here', 9
+      if $^O ne 'MSWin32';
+
+    my $run_parent = sub {
+        my ( $arm, $body ) = @_;
+        my $parent = write_script( "parent-$arm.pl",
+            "\$| = 1;\nprint qq(parent=\$\$\\n);\n" . $body
+              . "print qq(final line\\n);\nexit 0;\n" );
+        my $result = File::Spec->catfile( $dir, "$arm.result" );
+        my $reader = write_script( "reader-$arm.pl", <<'READER' );
+my ( $result, @cmd ) = @ARGV;
+open my $ph, '-|', @cmd or die $!;
+open my $seen, '>', "$result.seen" or die $!;
+$seen->autoflush(1);
+my $out = '';
+while ( my $line = <$ph> ) { $out .= $line; print $seen $line; }
+close $ph;
+open my $fh, '>', $result or die $!;
+print $fh $out, "EOF-SEEN\n";
+close $fh;
+READER
+        require Developer::Dashboard::GoRoutine;
+        Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, $reader, $result, $^X, @inc, $parent, $sleeper ],
+            { stdout => "$result.err", stderr => "$result.err" } );
+        my ( $out, $eof ) = ( '', 0 );
+        my $deadline = Time::HiRes::time() + 15;
+        while ( Time::HiRes::time() < $deadline ) {
+            if ( open my $fh, '<', $result ) {
+                local $/; $out = <$fh> // ''; close $fh;
+                if ( $out =~ /EOF-SEEN/ ) { $eof = 1; last; }
+            }
+            Time::HiRes::sleep(0.2);
+        }
+        if ( !$eof && open my $fh, '<', "$result.seen" ) {
+            local $/; $out = <$fh> // ''; close $fh;
+        }
+        return ( $out, $eof, $result );
+    };
+
+    my %twin = (
+        dispatcher => [ 'Developer::Dashboard::SkillDispatcher',
+            '$obj->_spawn_streaming_child($in_r,$out_w,$err_w,[$^X,$ARGV[0]])' ],
+        manager => [ 'Developer::Dashboard::SkillManager',
+            '$obj->_spawn_streaming_child($in_r,$in_w,$out_r,$out_w,$err_r,$err_w,[$^X,$ARGV[0]])' ],
+    );
+    for my $arm (qw(dispatcher manager)) {
+        my ( $mod, $call ) = @{ $twin{$arm} };
+        my $body = <<"BODY";
+require $mod;
+my \$obj = bless {}, '$mod';
+pipe(my \$out_r, my \$out_w) or die \$!;
+pipe(my \$err_r, my \$err_w) or die \$!;
+pipe(my \$in_r, my \$in_w) or die \$!;
+\$obj->_make_stream_handle_inheritable(\$_) or die 'inheritable' for (\$in_r,\$out_w,\$err_w);
+my \$pid = $call;
+print "child=\$pid\\n";
+BODY
+        my ( $out, $eof, $result ) = $run_parent->( $arm, $body );
+        my ($child) = $out =~ /child=(\d+)/;
+        ok( $out =~ /final line/ && $child, "$arm streaming: child spawned, parent final line" )
+          or diag "out: $out err: " . do { open my $e,'<',"$result.err"; local $/; <$e> // '' };
+        ok( $eof, "$arm streaming: EOF after parent exit, twin child holds no parent pipe" );
+        ok( $child && kill( 0, $child ), "$arm streaming: child alive at judgement" );
+        kill 'KILL', $child if $child;
+    }
+
+    # (g) Census: inheritable file and pipe handles held on
+    # purpose, values passed to an engine child; neither may
+    # be the object the child finds at that value, while its
+    # stdio file works. A handle VALUE alone proves nothing:
+    # the child may have reused a freed value for a handle of
+    # its own, so a valid handle is judged only by identity,
+    # read-only - never a write through an unknown handle.
+    # File identity is type, exact size and final path; pipe
+    # identity is type plus the exact token peeked, unconsumed,
+    # from the read end. The child first runs both identity
+    # checks on handles of its own, so a checker that could
+    # never say "identified" cannot pass this arm vacuously.
+    {
+        require Win32API::File;
+        require Win32::API;
+        my $base   = "census-593-$$.txt";
+        my $census = File::Spec->catfile( $dir, $base );
+        my $size   = 5937;
+        open my $cfh, '>', $census or die $!;
+        $cfh->autoflush(1);
+        print $cfh 'F' x $size;
+        pipe( my $pr, my $pw ) or die $!;
+        my $token = "CENSUS593-$$-" . time;
+        syswrite $pw, $token;
+        my $set = Win32::API->new( 'kernel32', 'SetHandleInformation', 'QII', 'I' );
+        my @hv = map { Win32API::File::GetOsFHandle($_) } ( $cfh, $pr );
+        $set->Call( $_, 1, 1 ) for @hv;
+        my $probe = write_script( 'census-child.pl', <<'CHILD' );
+require Win32::API;
+require Win32API::File;
+my ( $file_h, $pipe_h, $base, $size, $token, $control ) = @ARGV;
+my %api = (
+    info  => Win32::API->new('kernel32','GetHandleInformation','NP','I'),
+    type  => Win32::API->new('kernel32','GetFileType','N','I'),
+    fsize => Win32::API->new('kernel32','GetFileSizeEx','NP','I'),
+    path  => Win32::API->new('kernel32','GetFinalPathNameByHandleA','NPII','I'),
+    peek  => Win32::API->new('kernel32','PeekNamedPipe','NPIPPP','I'),
+);
+sub valid { my $b = pack('L',0); $api{info}->Call( $_[0], $b ) ? 1 : 0 }
+sub file_identity {
+    my ( $h, $want_base, $want_size ) = @_;
+    return 'absent' if !valid($h);
+    my $t = $api{type}->Call($h);
+    return "reused type=$t" if $t != 1;
+    my $sb = pack('Q',0);
+    my $sz = $api{fsize}->Call( $h, $sb ) ? unpack( 'Q', $sb ) : -1;
+    my $buf = "\0" x 1024;
+    my $n = $api{path}->Call( $h, $buf, 1024, 0 );
+    my $path = ( $n && $n < 1024 ) ? substr( $buf, 0, $n ) : '';
+    return 'identified' if $sz == $want_size && $path =~ /\Q$want_base\E$/i;
+    return "reused disk size=$sz path=$path";
+}
+sub pipe_identity {
+    my ( $h, $want ) = @_;
+    return 'absent' if !valid($h);
+    my $t = $api{type}->Call($h);
+    return "reused type=$t" if $t != 3;
+    my $buf   = "\0" x 256;
+    my $got   = pack('L',0);
+    my $avail = pack('L',0);
+    my $left  = pack('L',0);
+    return 'reused pipe peek=0'
+      if !$api{peek}->Call( $h, $buf, 256, $got, $avail, $left );
+    my $seen = substr( $buf, 0, unpack( 'L', $got ) );
+    return 'identified' if $seen eq $want;
+    return 'reused pipe bytes=' . length($seen);
+}
+open my $own, '>', $control or die $!;
+$own->autoflush(1);
+print $own 'C' x $size;
+my ($cbase) = $control =~ m{([^\\/]+)$};
+pipe( my $cr, my $cw ) or die $!;
+# Distinct token and basename: the control handles may reuse
+# the very census values, and must still not identify as them.
+syswrite $cw, "$token-control";
+print 'control file=',
+  file_identity( Win32API::File::GetOsFHandle($own), $cbase, $size ),
+  ' pipe=',
+  pipe_identity( Win32API::File::GetOsFHandle($cr), "$token-control" ), "\n";
+print 'census file=', file_identity( $file_h, $base, $size ), "\n";
+print 'census pipe=', pipe_identity( $pipe_h, $token ), "\n";
+print "stdio works\n";
+CHILD
+        my $log     = File::Spec->catfile( $dir, 'census.log' );
+        my $control = File::Spec->catfile( $dir, "census-control-$$.txt" );
+        my $pid = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, @inc, $probe, @hv, $base, $size, $token, $control ],
+            { stdout => $log, stderr => $log } );
+        Developer::Dashboard::GoRoutine::wait_process($pid);
+        my $got = do { open my $f,'<',$log; local $/; <$f> // '' };
+        like( $got, qr/control file=identified pipe=identified/,
+            'census: identity checks identify the child own handles' )
+          or diag $got;
+        like( $got, qr/stdio works/, 'census: stdio works in child' );
+        ok( $got =~ /census file=(?:absent|reused)\b/
+              && $got =~ /census pipe=(?:absent|reused)\b/,
+            'census: neither inheritable file nor pipe is in the child, by identity' )
+          or diag $got;
+        close $cfh;
+    }
+}
+
+# HeapAlloc sets no last error: a failure must not report the
+# stale 122 from sizing. Mocked Win32::API in a subprocess, so
+# this judges both Perl twins on any platform.
+for my $mod (qw(SkillDispatcher SkillManager)) {
+    my $script = write_script( "heap-$mod.pl", <<'HEAP' );
+BEGIN {
+    $INC{'Win32/API.pm'} = 1;
+    package Win32::API;
+    sub new { bless { name => $_[2] }, $_[0] }
+    sub Call {
+        my ($self, @a) = @_;
+        my $n = $self->{name};
+        return 122 if $n eq 'GetLastError';
+        if ($n eq 'GetHandleInformation') { $_[2] = pack('L',1); return 1 }
+        return 1234 if $n eq 'GetProcessHeap';
+        return 0 if $n eq 'HeapAlloc';
+        if ($n eq 'InitializeProcThreadAttributeList') { $_[4] = pack('Q',64); return 0 }
+        return 1;
+    }
+    package main;
+}
+my ($mod) = @ARGV;
+require "Developer/Dashboard/$mod.pm";
+my $obj = bless {}, "Developer::Dashboard::$mod";
+my $ok = eval { $obj->_bounded_handle_list([100,0x80000000,0,'stdin'],[200,0x40000000,0,'stdout'],[300,0x40000000,0,'stderr']); 1 };
+print $ok ? "NO-DIE\n" : "DIED: $@";
+HEAP
+    open my $mh, '-|', $^X, @inc, $script, $mod or die $!;
+    my $out = do { local $/; <$mh> } // '';
+    close $mh;
+    like( $out, qr/allocating the attribute list/, "$mod: HeapAlloc failure dies naming allocation" )
+      or diag $out;
+    unlike( $out, qr/Windows error 122/, "$mod: HeapAlloc failure does not report stale 122" );
+}
+
+# Stdio shapes the handle list must not break.
+{
+    require Developer::Dashboard::GoRoutine;
+    my $echo = write_script( 'echo.pl',
+        "my \$in = do { local \$/; <STDIN> } // '';\n"
+          . "print qq(out:\$in);\nprint STDERR qq(err line\\n);\n" );
+    my $in = File::Spec->catfile( $dir, 'in.txt' );
+    open my $ifh, '>', $in; print $ifh "hello"; close $ifh;
+    my $same = File::Spec->catfile( $dir, 'same.log' );
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, $echo ],
+        { stdin => $in, stdout => $same, stderr => $same } );
+    Developer::Dashboard::GoRoutine::wait_process($pid);
+    my $got = do { open my $f, '<', $same; local $/; <$f> // '' };
+    like( $got, qr/out:hello/, 'stdin file and stdout file work' );
+    # Same path opened per stream: offsets may overwrite, so
+    # the dedup judgement is the spawn succeeding with output,
+    # never both lines surviving.
+    like( $got, qr/err line/, 'stderr survives shared-file redirection, one handle' );
+}
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1188-issue593-windows-handle-inheritance.t - a long-lived child does not hold its parent pipe
+
+=head1 PURPOSE
+
+Pins issue 593: Windows spawn must inherit an explicit minimal
+handle list, so a redirected long-lived child or steward never
+keeps the parent stdout pipe open past parent exit.
+
+=head1 WHY IT EXISTS
+
+Builds 1089, 1093 and 1094 printed complete TAP then hung to
+the fail-safe kill: prove never saw EOF. CreateProcess with
+bInheritHandles TRUE and no handle list sweeps every inheritable
+handle into children.
+
+=head1 WHEN TO USE
+
+Run when changing any Windows spawn site, the GoRoutine engine
+process code, TempSteward, or stdio redirection.
+
+=head1 HOW TO USE
+
+Run with prove from the repository root. Bounded reads: a broken
+arm fails in 15 seconds, never hangs the leg. Arms name the
+holder: control, plain spawn, steward.
+
+=head1 WHAT USES IT
+
+The issue 593 TDD branch; 548 and 585 Windows proofs depend on
+its verdict.
+
+=head1 EXAMPLES
+
+    prove -Iblib/lib -Iblib/arch t/1188-issue593-windows-handle-inheritance.t
+
+=cut

@@ -486,6 +486,30 @@ exit code with a Perl-native content search that produces the same
 "file:line:content" output and flows through the same result decoding;
 everywhere C<grep> resolves, the system executable runs untouched.
 
+=head1 FUNCTIONS
+
+=head2 grep_matching_files
+
+  my @files = grep_matching_files( args => \@argv );
+
+Runs grep with -H -n in front of the caller's arguments, as an argument list
+and never as shell text, and returns the unique files that matched, in output
+order and with native separators on Windows. No arguments dies with the
+usage line, and args must be an array reference. Exit 1 returns an empty
+list, except on real Windows with no grep installed, where the built-in
+search settles whether anything matched. A grep that cannot be executed, one
+that fails above exit 1 (its STDERR printed first), and an output line whose
+file cannot be identified all die.
+
+=head2 native_grep_usage
+
+  print native_grep_usage();
+
+Takes no argument and returns the usage string for the built-in content
+search, shown for d2 of grep --help on a machine with no system grep. It
+lists exactly the options the built-in search honours and says any other
+option is reported as unsupported.
+
 =head1 PURPOSE
 
 This module adapts content grep results to the file chooser used by the

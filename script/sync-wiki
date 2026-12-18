@@ -423,11 +423,13 @@ sub generated_page {
 # in the map deliberately instead of vanishing from the wiki. A table
 # entry whose POD has gone dies too.
 my %guide_excluded = (
-    # 17 Dec 2026 ruling: the wiki is user and technical documentation
-    # only. The maintainer guide is internal release and CI process, and
-    # its Jenkins claims are unverified, so it stays out. Links to it in
-    # other POD keep their MetaCPAN target.
-    Maintainer => 'internal maintainer and CI process, unverified claims',
+    # 17 Dec 2026, reversed the same day for operator reference: the
+    # maintainer and CI topic is in, as the authored Operator-Reference
+    # page, checked against the tree. This guide is still not generated
+    # verbatim, because parts claim live machinery no definition in the
+    # tree proves and parts have gone stale; that page links it and names
+    # which is which. Links to it in other POD keep their MetaCPAN target.
+    Maintainer => 'linked and tree-checked on Operator-Reference, not generated verbatim: live claims unproven, parts stale',
 );
 
 # name, section, title, one-line map note. Order here is map order.
@@ -445,6 +447,7 @@ my @guide_meta = (
     [ 'WebSocket',   'Integrations',  'Live Streams over WebSocket',   '' ],
     [ 'Embedding',   'Integrations',  'Embedding in Perl Code',        '' ],
     [ 'FAQ',         'Help',          'Frequently Asked Questions',    'the common questions' ],
+    [ 'Errors',      'Help',          'Errors, Warnings and Exit Codes', 'every message verbatim, and the exit codes' ],
 );
 
 my $guide_dir = "$tree/lib/Developer/Dashboard/Guide";
@@ -636,7 +639,9 @@ sub cli_commands_markdown {
               . '<path...>` and `d2 of rg <rg-options> <pattern> <path...>`; '
               . 'a leading `--print` prints the matching files instead of '
               . 'opening them. Arguments after `grep` or `rg` belong to '
-              . 'that search tool, including its own `--help`.',
+              . 'that search tool, except that help after `rg` is '
+              . 'intercepted by Dashboard help routing and never '
+              . 'reaches rg; grep help is forwarded to grep.',
             'lib/Developer/Dashboard/CLI/OpenFile.pm',
             q{$argv[0] eq 'rg'},
         ],
@@ -812,7 +817,10 @@ sub cli_commands_markdown {
               . 'of public built-in commands. `d2 help <command> '
               . '[action...]` prints the catalogue entry for one command '
               . 'or action. Root commands and actions also accept '
-              . '`--help`, `-h`, or a trailing `help`.'
+              . '`--help`, `-h`, or a trailing `help`. Example: '
+              . '`d2 help path` prints the path usage, actions, '
+              . 'example and exit notes; help for a command that '
+              . 'does not exist dies non-zero naming it.'
         ],
         [   '_custom_command_path',
             '`d2 <custom-subcommand> [args...]` - a command from your own '
@@ -866,6 +874,21 @@ sub cli_commands_markdown {
               . '%d compatibility aliases.',
             scalar @commands, $action_count, scalar keys %{$aliases}
         ), '',
+        'Every command below carries a working example, its defaults '
+          . 'and the exit behaviour that differs from the shared '
+          . 'contract: a completed command exits 0; no command or an '
+          . 'unknown top-level command prints the synopsis and exits '
+          . '1; an unhandled error dies with its message on standard '
+          . 'error and a non-zero code that is not fixed (the system '
+          . 'error number, the last child status or 255), so scripts '
+          . 'test for non-zero, never one particular number. An '
+          . 'unknown action after `config`, `indicator`, `auth`, '
+          . '`page` or `action` is a silent no-op exiting 0, reports '
+          . 'such as `d2 doctor` exit 0 with the bad news in the JSON, '
+          . 'and idempotent stops and removals stay 0. Read the '
+          . 'output, not only the exit code. Forms the switchboard '
+          . 'does not run are not exhibited on this page at all; the '
+          . 'manual names them as dead.', '',
         '## Command line forms', '',
         @form_lines, '',
         @body,
@@ -905,6 +928,10 @@ my @authored_meta = (
     [ 'Dictionary',                 'Start',     'Dictionary',                 'every domain term, defined' ],
     [ 'Architecture',               'Technical', 'Architecture',               'layers, modules and how they call each other' ],
     [ 'Perl-Modules',               'Technical', 'Perl Modules',               'using Developer::Dashboard modules from Perl' ],
+    [ 'What-Makes-It-Different',    'Technical', 'What Makes It Different',    'the standouts, with evidence' ],
+    [ 'GoRoutine-in-Perl',          'Technical', 'GoRoutine in Perl',          'the Go routine model ported to Perl' ],
+    [ 'WebSocket-on-GoRoutine',     'Technical', 'WebSocket on GoRoutine',     'live streaming on that foundation' ],
+    [ 'Native-C-and-XS',            'Technical', 'Native C and XS',            'every native component and why' ],
     [ 'Upgrading-and-Diagnostics',  'Help',      'Upgrading and Diagnostics',  'upgrade, doctor and reading failures' ],
     [ 'Configuration-Reference',    'Reference', 'Configuration Reference',    'every config key and file' ],
     [ 'Environment-Variables',      'Reference', 'Environment Variables',      '' ],
@@ -913,6 +940,7 @@ my @authored_meta = (
     [ 'HTTP-API',                   'Reference', 'HTTP and API',               'routes and the machine API' ],
     [ 'Prompt-Modes',               'Reference', 'Prompt Modes',               'ps1 compact, extended and options' ],
     [ 'Platform-Differences',       'Reference', 'Platform Differences',       'macOS, Linux and Windows' ],
+    [ 'Operator-Reference',         'Project',   'Operator Reference',         'maintainer and operator reference, from the tree' ],
 );
 
 my $wiki_dir = "$tree/docs/wiki";
@@ -1082,10 +1110,11 @@ $header = rewrite_repo_paths( rewrite_links($header) );
 $header =~ s/\s+\z//;
 
 my $help_note = <<'NOTE';
-There is no standalone troubleshooting document in the repository. What
-exists: the frequently asked questions above, `d2 doctor` for auditing
-and repairing the runtime, described in [Runtime Lifecycle](Runtime)
-and [First Run](First-Run), and each guide's own error presentations.
+When something is wrong: [Errors, Warnings and Exit Codes](Errors) carries
+every message verbatim with the exit codes, the frequently asked questions
+above cover the common cases, and `d2 doctor` audits and repairs the
+runtime, described in [Runtime Lifecycle](Runtime) and
+[First Run](First-Run).
 NOTE
 
 add_page(

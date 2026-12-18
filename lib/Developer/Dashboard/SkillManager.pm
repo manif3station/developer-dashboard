@@ -146,7 +146,8 @@ sub install {
 # Input: one or more Git URLs, shorthand GitHub names, owner/repo shorthands,
 # or direct local checked-out repository paths.
 # Output: hash ref with batch success status, original sources, and individual
-# install results, or an error hash that includes completed results.
+# install results; a failure error hash whose results include the earlier
+# attempts and the failed one; or, with no source left, a bare error hash.
 sub install_many {
     my ( $self, @sources ) = @_;
     @sources = grep { defined && $_ ne '' } @sources;
@@ -2013,6 +2014,175 @@ sub _windows_command_line {
     return join( ' ', @parts );
 }
 
+# _bounded_handle_list(@specs)
+# Builds the bounded handle inheritance one streaming spawn is created
+# with (issue 593). CreateProcessA with bInheritHandles true and no
+# handle list duplicates every inheritable handle in the parent into
+# the child, not only the three standard handles in STARTUPINFO, so a
+# child that outlives its parent keeps the parent's pipes open and a
+# reader waiting on them never sees end of file. The child is therefore
+# spawned through a STARTUPINFOEX whose PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+# (0x00020002) names exactly the de-duplicated standard handles placed
+# in STARTUPINFO, and nothing else. There is no fallback: a list that
+# cannot be sized, allocated, initialised or updated dies with the
+# Windows error named, closes every handle made here, and creates no
+# child. A handle already inheritable is used as it stands; a valid
+# handle that is not is duplicated into an inheritable copy for this
+# spawn only, never mutated in place, because the parent's own handles
+# are process-global state other routines are spawning from; a missing
+# or unusable standard handle, where the spec allows it, opens NUL
+# inheritable. A pipe end this spawn opened itself must describe
+# itself, never silently become NUL. Win32::API types: N is the
+# pointer-sized unsigned, so handles, addresses, DWORD_PTR and SIZE_T
+# ride it on both pointer sizes; I is the 32-bit DWORD; P is a string
+# buffer the call reads or fills. The attribute list itself lives on
+# the process heap, because STARTUPINFOEX carries its address as a
+# value and a Perl string has no address this code may promise.
+# Input: three array references, each a handle value (0 when missing),
+# the NUL access for that end, whether NUL may stand in, and the end's
+# name for error messages.
+# Output: the three handles to place in STARTUPINFO, the attribute
+# list address, and a release code reference the caller runs as soon
+# as the spawn attempt returns, success or failure.
+sub _bounded_handle_list {
+    my ( $self, @specs ) = @_;
+    require Win32::API;
+    my $ptrsize = $Config::Config{ptrsize} || 8;
+    my $ptr     = $ptrsize == 8 ? 'Q' : 'L';
+    my %api;
+    for my $import (
+        [ GetLastError   => '',        'I' ],
+        [ GetHandleInformation => 'NP', 'I' ],
+        [ GetCurrentProcess    => '',   'N' ],
+        [ DuplicateHandle      => 'NNNPIII', 'I' ],
+        [ CreateFileA          => 'PIIPIIN', 'N' ],
+        [ CloseHandle          => 'N',  'I' ],
+        [ GetProcessHeap       => '',   'N' ],
+        [ HeapAlloc            => 'NIN', 'N' ],
+        [ HeapFree             => 'NIN', 'I' ],
+        [ InitializeProcThreadAttributeList => 'NIIP',    'I' ],
+        [ UpdateProcThreadAttribute         => 'NINPNNN', 'I' ],
+        [ DeleteProcThreadAttributeList     => 'N',       'V' ],
+      )
+    {
+        my ( $name, $in, $out ) = @{$import};
+        $api{$name} = Win32::API->new( 'kernel32', $name, $in, $out );
+        die "Could not import $name from kernel32\n" if !defined $api{$name};
+    }
+    my $heap       = $api{GetProcessHeap}->Call();
+    my $attributes = 0;
+    my @owned;
+    my $released = 0;
+    my $listed_packed = '';
+    my $release  = sub {
+        return if $released;
+        $released = 1;
+        if ($attributes) {
+            $api{DeleteProcThreadAttributeList}->Call($attributes);
+            $api{HeapFree}->Call( $heap, 0, $attributes );
+            $attributes = 0;
+        }
+        $api{CloseHandle}->Call($_) for @owned;
+        @owned = ();
+        $listed_packed = '';
+        return;
+    };
+    my $fail = sub {
+        my ( $what, $code ) = @_;
+        $release->();
+        die "Cannot bound streaming child handle inheritance: $what"
+          . " (Windows error $code)\n";
+    };
+
+    my @handles;
+    for my $spec (@specs) {
+        my ( $original, $access, $allow_nul, $name ) = @{$spec};
+        $original = 0
+          if !defined $original
+          || $original == -1
+          || $original == 0xFFFFFFFF
+          || $original == ~0;
+        my $handle = 0;
+        if ($original) {
+            my $flags_buf = pack( 'L', 0 );
+            if ( $api{GetHandleInformation}->Call( $original, $flags_buf ) ) {
+                my $flags = unpack( 'L', $flags_buf );
+                if ( $flags & 1 ) {
+                    $handle = $original;
+                }
+                else {
+                    # HANDLE_FLAG_INHERIT is clear: an inheritable copy
+                    # for this spawn only, DUPLICATE_SAME_ACCESS (2).
+                    my $copy_buf = pack( $ptr, 0 );
+                    my $process  = $api{GetCurrentProcess}->Call();
+                    $fail->( "duplicating streaming $name",
+                        $api{GetLastError}->Call() )
+                      if !$api{DuplicateHandle}
+                      ->Call( $process, $original, $process, $copy_buf,
+                        0, 1, 2 );
+                    $handle = unpack( $ptr, $copy_buf );
+                    push @owned, $handle;
+                }
+            }
+            elsif ( !$allow_nul ) {
+                $fail->( "describing streaming $name",
+                    $api{GetLastError}->Call() );
+            }
+        }
+        if ( !$handle ) {
+            $fail->( "streaming $name is missing", 6 ) if !$allow_nul;
+            # No console, or an unusable standard handle: NUL,
+            # inheritable, shared, OPEN_EXISTING (3). The security
+            # attributes are 24 bytes on 64-bit and 12 on 32-bit.
+            my $sa =
+              $ptrsize == 8
+              ? pack( 'L x4 Q L x4', 24, 0, 1 )
+              : pack( 'L L L',       12, 0, 1 );
+            my $nul = 'NUL';
+            $handle = $api{CreateFileA}->Call( $nul, $access, 3, $sa, 3, 0, 0 );
+            $fail->( "opening NUL for streaming $name",
+                $api{GetLastError}->Call() )
+              if !$handle || $handle == 0xFFFFFFFF || $handle == ~0;
+            push @owned, $handle;
+        }
+        push @handles, $handle;
+    }
+
+    # Exactly those handles, de-duplicated by value, because the list
+    # rejects a value named twice. The packed array stays alive in the
+    # release closure until the spawn attempt is over.
+    my %seen;
+    my @listed = grep { !$seen{$_}++ } @handles;
+    $listed_packed = pack( $ptr x @listed, @listed );
+
+    # The sizing call is expected to fail with
+    # ERROR_INSUFFICIENT_BUFFER (122), and that one failure is success.
+    my $size_buf = pack( $ptr, 0 );
+    my $sized    = $api{InitializeProcThreadAttributeList}->Call( 0, 1, 0, $size_buf );
+    my $code     = $api{GetLastError}->Call();
+    my $size     = unpack( $ptr, $size_buf );
+    $fail->( 'sizing the attribute list', $code || 87 )
+      if $sized || $code != 122 || !$size;
+    $attributes = $api{HeapAlloc}->Call( $heap, 8, $size );
+    # HeapAlloc sets no last error, so reading one here would name
+    # the stale 122 the sizing call left behind, not this failure.
+    # ERROR_NOT_ENOUGH_MEMORY (8) is named directly, as the native
+    # engine names it when its malloc returns NULL.
+    $fail->( 'allocating the attribute list', 8 ) if !$attributes;
+    if ( !$api{InitializeProcThreadAttributeList}->Call( $attributes, 1, 0, $size_buf ) ) {
+        my $error = $api{GetLastError}->Call();
+        $api{HeapFree}->Call( $heap, 0, $attributes );
+        $attributes = 0;
+        $fail->( 'initialising the attribute list', $error );
+    }
+    $fail->( 'listing the standard handles', $api{GetLastError}->Call() )
+      if !$api{UpdateProcThreadAttribute}->Call(
+        $attributes, 0, 0x00020002, $listed_packed,
+        length($listed_packed), 0, 0 );
+
+    return ( \@handles, $attributes, $release );
+}
+
 # _spawn_streaming_child($stdin_read, $stdin_write, $stdout_handle, $stdout_write, $stderr_handle, $stderr_write, $command)
 # Spawns one streaming child on Windows with its standard handles connected
 # to the given CRT-backed pipe ends, with Win32::API CreateProcessA (R214).
@@ -2048,44 +2218,60 @@ sub _spawn_streaming_child {
     my $h_err = Win32API::File::GetOsFHandle($stderr_write);
     die "Could not resolve a Win32 HANDLE for streaming stderr\n" if !defined $h_err;
 
+    my $create = Win32::API->new( 'kernel32', 'CreateProcessA', 'PPPPIIPPPP', 'I' );
+    die "Could not import CreateProcessA from kernel32\n" if !defined $create;
+    my $close = Win32::API->new( 'kernel32', 'CloseHandle', 'N', 'I' );
+    die "Could not import CloseHandle from kernel32\n" if !defined $close;
+
+    # The bounded handle list (issue 593): exactly these standard
+    # handles, made fit for the list without mutating the parent's
+    # own, or the spawn dies before a child exists.
+    my ( $std_handles, $attributes, $release ) = $self->_bounded_handle_list(
+        [ $h_in,  0x80000000, 0, 'stdin' ],
+        [ $h_out, 0x40000000, 0, 'stdout' ],
+        [ $h_err, 0x40000000, 0, 'stderr' ],
+    );
+    ( $h_in, $h_out, $h_err ) = @{$std_handles};
+
     my $cmdline = $self->_windows_command_line($command);
 
-    # Build the STARTUPINFO struct with the raw pipe HANDLEs, and a blank
-    # PROCESS_INFORMATION struct for CreateProcessA to fill. The handle
-    # fields are the last three pointer-sized fields of STARTUPINFO, so
-    # their offsets depend on the pointer size: 64-bit packs them at 80,
-    # 88 and 96 in a 104-byte struct, 32-bit at 56, 60 and 64 in a
-    # 68-byte struct.
+    # Build the STARTUPINFOEX struct with the raw pipe HANDLEs and the
+    # bounded attribute list, and a blank PROCESS_INFORMATION struct
+    # for CreateProcessA to fill. The handle fields are the last three
+    # pointer-sized fields of STARTUPINFO, so their offsets depend on
+    # the pointer size: 64-bit packs them at 80, 88 and 96, the
+    # attribute list address after them at 104 in a 112-byte struct;
+    # 32-bit at 56, 60 and 64, the address at 68 in a 72-byte struct.
+    # cb is the extended size, as EXTENDED_STARTUPINFO_PRESENT expects.
     my $ptrsize = $Config::Config{ptrsize} || 8;
     my ( $startup, $procinfo );
     if ( $ptrsize == 8 ) {
-        $startup = pack( 'L x4 Q Q Q L L L L L L L L S S x4 Q Q Q Q',
-            104, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x100, 0, 0, 0,
-            $h_in, $h_out, $h_err );
+        $startup = pack( 'L x4 Q Q Q L L L L L L L L S S x4 Q Q Q Q Q',
+            112, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x100, 0, 0, 0,
+            $h_in, $h_out, $h_err, $attributes );
         $procinfo = "\0" x 24;
     }
     else {
-        $startup = pack( 'L L L L L L L L L L L L S S L L L L',
-            68, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x100, 0, 0, 0,
-            $h_in, $h_out, $h_err );
+        $startup = pack( 'L L L L L L L L L L L L S S L L L L L',
+            72, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x100, 0, 0, 0,
+            $h_in, $h_out, $h_err, $attributes );
         $procinfo = "\0" x 16;
     }
 
-    my $create = Win32::API->new( 'kernel32', 'CreateProcessA', 'PPPPIIPPPP', 'I' );
-    die "Could not import CreateProcessA from kernel32\n" if !defined $create;
-    my $close = Win32::API->new( 'kernel32', 'CloseHandle', 'P', 'I' );
-    die "Could not import CloseHandle from kernel32\n" if !defined $close;
-
-    # CREATE_NO_WINDOW (0x08000000), matching GoRoutine's spawn: the
-    # child runs with no console window, and the parent's current
-    # directory is inherited (the caller chdirs before the spawn).
-    my $ok = $create->Call( 0, $cmdline, 0, 0, 1, 0x08000000,
+    # CREATE_NO_WINDOW (0x08000000) with EXTENDED_STARTUPINFO_PRESENT
+    # (0x00080000), matching GoRoutine's spawn: the child runs with no
+    # console window, inherits only the listed handles, and the
+    # parent's current directory is inherited (the caller chdirs
+    # before the spawn). The error is read before the list is
+    # released, because releasing makes calls of its own; the list
+    # and any copy or NUL handle go on both paths.
+    my $get_error = Win32::API->new( 'kernel32', 'GetLastError', '', 'I' );
+    my $ok = $create->Call( 0, $cmdline, 0, 0, 1, 0x08080000,
         0, 0, $startup, $procinfo );
-    if ( !$ok ) {
-        my $get_error = Win32::API->new( 'kernel32', 'GetLastError', '', 'I' );
-        my $code = defined $get_error ? $get_error->Call() : 0;
-        die "Cannot spawn a streaming command with CreateProcessA (Windows error $code)\n";
-    }
+    my $code = !$ok && defined $get_error ? $get_error->Call() : 0;
+    $release->();
+    die "Cannot spawn a streaming command with CreateProcessA (Windows error $code)\n"
+      if !$ok;
 
     # Read the child pid and the two handles out of PROCESS_INFORMATION,
     # register the child with GoRoutine so the wait and termination API
@@ -3554,6 +3740,162 @@ target skills root. Either guard failing aborts the install with an explicit
 refusal instead of removing or writing outside the skills tree.
 
 =for comment FULL-POD-DOC START
+
+=head1 METHODS
+
+=head2 install_progress_tasks
+
+Takes no argument and returns an array reference of the ordered progress task
+hashes, each an C<id> and a C<label>, one skill install reports against: fetching
+the source, preparing the layout, then each dependency manifest kind in turn.
+
+  my $tasks = $manager->install_progress_tasks;
+
+=head2 dependency_progress_tasks_for_skill_path
+
+Takes an installed skill root and returns only the dependency tasks that skill's
+manifest files on disk actually call for, in install order, so a board never
+shows a step that will not run.
+
+  my $tasks = $manager->dependency_progress_tasks_for_skill_path(
+      $skill_path );
+
+=head2 install_progress_tasks_for_sources
+
+Class method taking skill source strings in the order they will be installed,
+empty ones skipped, and returning the source-level progress tasks for a
+multi-skill install or a bare update-all run, one per source.
+
+  my $tasks =
+      Developer::Dashboard::SkillManager
+          ->install_progress_tasks_for_sources( 'example', 'other' );
+
+=head2 install_many
+
+Takes one or more skill sources - Git URLs, shorthand GitHub names, owner and
+repository shorthands, or direct local checked-out repository paths - and
+installs or reinstalls them in the order given. Returns a hash reference with
+the batch status, the sources and the individual results. That C<sources>
+field is the filtered list, not the arguments as given: undefined and empty
+sources are dropped before anything runs, so C<install_many('', 'example')>
+reports C<example> alone, in the success hash and the failure hash alike. No source
+left after empty ones are dropped returns an error hash reference carrying the
+error alone, with no results. A source that fails stops the batch and returns
+an error hash reference whose results hold the earlier completed attempts and
+the failed attempt itself, so a partial batch is never reported as nothing
+having happened.
+
+  my $result = $manager->install_many( 'example', 'other' );
+  warn $result->{error} if $result->{error};
+
+=head2 install_from_ddfiles
+
+Takes a directory, defaulting to the current one, and installs or reinstalls
+every source listed in its F<ddfile> and then its F<ddfile.local>, in that order,
+so a local entry can override a shared one. Returns a hash reference describing
+the manifest-driven operations, or an error hash reference when the directory
+carries neither file or a manifest's install fails.
+
+  my $result = $manager->install_from_ddfiles($directory);
+
+=head2 install_registered_skills
+
+Takes no argument and reinstalls or updates every source the home runtime
+F<ddfile> lists. Returns a hash reference describing the operations, or an error
+hash reference when that root registry is missing, when it lists no skills, or
+when an install fails - three different answers, because they need three
+different things from the operator.
+
+  my $result = $manager->install_registered_skills;
+
+=head2 registered_skill_sources
+
+Takes no argument and returns the installable source strings the home root
+F<ddfile> lists, comments and blank lines left out, or an empty list when there
+is no such file.
+
+  my @sources = $manager->registered_skill_sources;
+
+=head2 enable, disable, is_enabled
+
+C<enable> and C<disable> take a skill name and remove or write its disabled
+marker, disabling without uninstalling, and return a hash reference with the
+status, the enabled flag and the skill's metadata. A missing name, a skill that
+is not installed, or a marker that cannot be written or removed returns an error
+hash reference naming it. C<is_enabled> answers the boolean alone: true only for
+an installed skill carrying no disabled marker.
+
+  $manager->disable('example');
+  my $on = $manager->is_enabled('example');
+  $manager->enable('example');
+
+=head2 usage
+
+Takes a skill name and returns a hash reference of that installed skill's detailed
+usage metadata, disabled skills included, since asking what a disabled skill
+offers is how an operator decides whether to enable it. A missing name or an
+uninstalled skill returns an error hash reference.
+
+  my $usage = $manager->usage('example');
+
+=head2 new
+
+  my $manager = Developer::Dashboard::SkillManager->new(%args);
+
+Builds a skill manager. Paths is the registry to work over; without one a
+registry is built from HOME, USERPROFILE or the password entry, dying when
+no home directory can be found, with no workspace or project roots. Progress
+is an optional progress reporter, skip_tests is kept as a boolean, and
+clone_branch names the branch installs clone. Returns the manager.
+
+=head2 install
+
+  my $result = $manager->install($source);
+
+Installs one skill source - a Git address, a shorthand name or a local
+checked-out directory - into the skills root, then registers it in the home
+gitignore and, unless DEVELOPER_DASHBOARD_SKIP_SKILL_REGISTRY is set, in the
+root ddfile. Returns the install result hash reference with the registration
+details added. A missing source and every failure along the way return a
+hash reference with an error key instead of dying, the first failure being
+the one returned.
+
+=head2 uninstall
+
+  my $result = $manager->uninstall($repo_name);
+
+Removes one installed skill, disabled ones included, and unregisters its
+ddfile source. Returns a hash reference with success, the repo name, a
+message and what was unregistered. A missing name, a skill that is not
+installed, a resolved path outside every skills root - which is refused
+rather than removed - a removal that fails and a failed unregistration each
+return an error hash reference.
+
+=head2 update
+
+  my $result = $manager->update($repo_name);
+
+Pulls one installed skill's Git repository fast-forward only, then prepares
+its layout and installs its dependencies again. Returns a hash reference
+with success, the repo name, a message and the skill's metadata. A missing
+name, an uninstalled skill, a pull that fails, its STDERR carried in the
+error, and a dependency failure each return an error hash reference; a
+diverged checkout is never merged or reset here.
+
+=head2 list
+
+  my $skills = $manager->list;
+
+Takes no argument and returns an array reference of metadata hash references,
+one per installed skill, disabled skills included, in installed-root order.
+
+=head2 get_skill_path
+
+  my $dir = $manager->get_skill_path( $repo_name, %args );
+
+Takes a skill repo name and returns its installed root directory, the
+deepest layer that has it. Include_disabled true also answers for a disabled
+skill. A missing name or no such skill returns undef.
 
 =head1 PURPOSE
 

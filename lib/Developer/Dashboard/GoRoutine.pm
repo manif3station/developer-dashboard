@@ -2171,10 +2171,12 @@ sub is_closed {
 }
 
 # size()
-# Number of values a receive() would return at once: the queued
-# values plus the values offered by senders currently waiting to
-# hand over (the rendezvous case), matching what the count meant
-# when the queue lived in Perl.
+# Snapshot count of the queued values plus the senders registered
+# as waiting to hand over (the rendezvous case included). Only the
+# native blocking send registers a waiting sender; a send waiting
+# on the main interpreter retries the non-blocking form and is not
+# counted, so an unbuffered channel with only that sender at it
+# can read as 0.
 sub size {
     my ($self) = @_;
     $self->_check;
@@ -3303,6 +3305,18 @@ offers pidfd and the validate-and-signal step uses it) and
 C<token_source> (a string naming where the start tokens come
 from on this platform).
 
+=head2 process_session
+
+Not exported. One process's session id through getsid(2) (issue
+552). Darwin ps reports a masked session pointer, never the
+numeric id, so the syscall is the one true source on every POSIX
+host.
+
+Takes: a process id.
+
+Returns: the session id integer, or 0 where the process is gone
+or the platform has no sessions (Windows).
+
 =head1 ROUTINE HANDLE METHODS
 
 A C<go> call with triggers returns a handle object of
@@ -3374,6 +3388,110 @@ existing timeout. Returns: the handle, so calls can be chained.
 Throws: C<timeout() requires a non-negative number of seconds> when
 the value is missing, is not a number, or is out of range, in
 addition to the shared handle error above.
+
+=head1 CHANNEL HANDLE METHODS
+
+C<channel> also has an object form. C<channel()> returns a handle to an
+unbuffered channel and C<channel($n)> one buffered to C<$n> slots, a capacity
+that must be a non-negative integer or the call dies. The handle carries only
+the name of an automatically named entry in the engine registry, so a handle
+captured in a routine's closure reaches the same channel from any interpreter,
+and every operation below drops into that registry. Values cross by the same
+transport the named verbs use, and the waiting rules are the same: a wait on the
+main thread services the dispatch, a wait inside a routine stalls nothing but
+that routine. A handle that is not one dies rather than addressing some other
+channel. The six methods together:
+
+  my $ch = channel(2);            # two slots
+  $ch->send('job')->send(undef);   # send returns the handle, so sends chain
+  my $slots = $ch->capacity;       # 2
+  my $queued = $ch->size;          # snapshot: the queued values
+  my $open = $ch->is_closed;       # 0
+  $ch->close;
+  my ( $job,  $got )  = $ch->receive;   # 'job', true
+  my ( $sent, $more ) = $ch->receive;   # undef, true: undef was sent
+  my ( $end,  $live ) = $ch->receive;   # undef, false: closed and drained
+
+=head2 send
+
+Takes one value and queues it, waiting while the queue is at its slot bound, or,
+with no slots, until a receiver takes it hand to hand. Sending on a closed
+channel throws an exception. Returns the handle, so sends chain.
+
+=head2 receive
+
+Takes no argument and returns the head value, waiting while the channel is empty
+and open. A closed and drained channel answers at once: undef in scalar context,
+and undef with a false second value in list context, where a successful receive
+returns the value with a true one. That second value is how a receiver tells a
+sent undef from the end of the channel.
+
+=head2 close
+
+Closes the channel in Go's shape: receivers drain what is queued, in order, and
+then receive undef, and every routine waiting on the channel is woken. Closing a
+channel that is already closed dies. Returns the handle.
+
+=head2 is_closed
+
+Returns C<1> when the channel has been closed and C<0> while it is open. It is a
+snapshot, not a lock: another routine may close the channel between the answer
+and the act, so a sender still handles the exception C<send> throws.
+
+=head2 size
+
+Returns a snapshot count: the queued values plus the senders registered as
+waiting to hand over. Only the native blocking send, the worker-interpreter
+path, registers a waiting sender. A send waiting on the main interpreter does
+not: it retries a non-blocking send while servicing the dispatch, so it adds
+nothing to this count. An unbuffered channel whose only sender is standing at
+it on the main interpreter can therefore read as C<0>, and a full buffered
+channel does not count that sender either. A sender blocked in the native
+send is counted, the rendezvous case included.
+
+=head2 capacity
+
+Returns the channel's current slot bound, its dynamic queue size. The bound can
+be raised or lowered at any time through the named C<slot> verb, so this is the
+size now, not the size the handle was created with; C<0> is the hand-to-hand
+channel.
+
+=head1 NATIVE JOB, SUBREAPER AND HANDLE TEARDOWN
+
+=head2 close_job
+
+C<close_job($pid)> is a public XS function, not exported by default. On
+Windows it removes the job object registered for that spawned process id and
+closes its handle, returning 1 when a job was standing and 0 when none was;
+because the job is kill-on-close, any member still standing is ended by the
+close. Off Windows it always returns 0 and does nothing. GoRoutine's own
+wait and reap paths call it for you, so calling it directly is for callers
+managing a spawned process themselves.
+
+=head2 subreaper_syscall
+
+C<subreaper_syscall()> is a public XS function, not exported by default. On
+Linux it returns two numbers: the C<prctl> syscall number for the build
+architecture and C<PR_SET_CHILD_SUBREAPER> (36). It makes no call itself; the
+flag can only be set by the process that is to hold it, so a spawned wrapper
+passes the numbers to Perl's C<syscall> as its own first step. Off Linux, or
+where C<SYS_prctl> is not defined, the list is empty and no call is made.
+
+=head2 DESTROY
+
+C<Developer::Dashboard::GoRoutine::Routine::DESTROY>: releasing a routine
+handle does not stop the routine. The record and its callback are held by the
+registry, not by the handle, so the routine keeps running until it finishes
+or is cancelled; destruction only tells the registry the handle has gone.
+
+=head2 AUTOLOAD
+
+C<Developer::Dashboard::GoRoutine::Transport::DBIProxy::AUTOLOAD>: the
+receiver-side DBI proxy holds only a token and a handle kind, and every method
+call on it is marshalled to the owning interpreter, preserving context. The
+method set is therefore whatever the owner's DBI handle answers, an open set
+no fixed list can close. Its C<DESTROY> is deliberately local and empty:
+destroying a proxy never touches the owner's live handle.
 
 =head1 EXAMPLES
 
