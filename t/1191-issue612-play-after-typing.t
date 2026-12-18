@@ -80,6 +80,11 @@ my $app      = Developer::Dashboard::Web::App->new(
     pages    => $store,
     sessions => $sessions,
 );
+# One cell answers the bridge from a second app object over the
+# same home, a server restart in everything but the process: the
+# editor still comes from $app above, only the bridged answers
+# move. Unset everywhere else.
+my $bridge_app;
 
 sub _drain {
     my ($body) = @_;
@@ -147,7 +152,7 @@ sub _run_driver {
                 # literal escapes naming a different page.
                 $path = uri_unescape($path) if $ask->{decode_path};
                 my $r = eval {
-                    $app->handle(
+                    ( $bridge_app || $app )->handle(
                         path        => $path,
                         ( defined $query ? ( query => $query ) : () ),
                         method      => $method,
@@ -652,6 +657,50 @@ async function scenario(name) {
         }, e => { record.accepted = 0; record.outcome = 'bridge-error'; reject(e); });
         return;
       }
+      if (outcome === 'ack_spoof_oracle' || outcome === 'ack_spoof_stapled') {
+        // Labelled fault injection, the answer oracle and the
+        // stapled destination. Oracle: the challenge is read off
+        // the wire exactly as a proxy reads it, and the real app
+        // is asked to answer it with no instruction at all - a
+        // bare dd_autosave post to the root, storing nothing.
+        // Whatever answer that error response gives up (the
+        // challenge itself where it gives up none) is forged
+        // into a saved acknowledgement naming another page
+        // whole. Stapled: the exact bytes are bridged and the
+        // real app stores them and answers genuine, and only the
+        // destination is swapped for dot segments a browser
+        // normalises out of /app/ - the one field a crossed or
+        // rewritten answer can still choose. Neither is a success
+        // path: the first stored nothing, the second names a
+        // destination no save may open.
+        const m = wire.body.match(/dd_autosave_token=([^&]+)/);
+        const challenge = m ? decodeURIComponent(m[1]) : '';
+        const ask = outcome === 'ack_spoof_oracle'
+          ? bridgeRequest('POST', '/',
+              'dd_autosave=1&dd_autosave_token=' + encodeURIComponent(challenge),
+              'application/x-www-form-urlencoded')
+          : bridgeRequest(record.method, url, wire.body, wire.contentType);
+        ask.then(a => {
+          let genuine = null;
+          try { genuine = JSON.parse(a.body); } catch (e) { genuine = null; }
+          record.answerStatus = a.status;
+          record.oracleStatus = outcome === 'ack_spoof_oracle' ? a.status : 0;
+          record.oracleAnswered = genuine && genuine.token
+            && genuine.token !== challenge ? 1 : 0;
+          record.accepted = outcome === 'ack_spoof_stapled'
+            && a.status >= 200 && a.status < 300 ? 1 : 0;
+          const body = JSON.stringify({ saved: 1,
+            id: spec.ack_id || (genuine && genuine.id) || '',
+            token: (genuine && genuine.token) || challenge,
+            play_url: spec.ack_play_url || '' });
+          resolve({ ok: true, status: 200, url: String(url), redirected: false,
+            headers: { get: k => String(k).toLowerCase() === 'content-type'
+              ? 'application/json; charset=utf-8' : null },
+            text: () => Promise.resolve(body),
+            json: () => Promise.resolve().then(() => JSON.parse(body)) });
+        }, e => { record.accepted = 0; record.outcome = 'bridge-error'; reject(e); });
+        return;
+      }
       if (outcome === 'ok') {
         bridgeRequest(record.method, url, wire.body, wire.contentType).then(a => {
           record.answerStatus = a.status;
@@ -968,7 +1017,7 @@ async function scenario(name) {
     // believed, its destination is the render the ack opens;
     // refused, the failure is shown and nothing navigates. A
     // blur of the same text after it is the owed check.
-    nextFetchOutcome = 'ack_spoof_dest';
+    nextFetchOutcome = spec.spoof_outcome || 'ack_spoof_dest';
     typeInstruction();
     holdFetches = true;
     await blurAndWait(3000);
@@ -1161,6 +1210,107 @@ async function scenario(name) {
     }
     out.editorValue = editor.value;
     out.sourceValue = source.value;
+  }
+  else if (name === 'gate_doubt_own_nav') {
+    // The doubt meeting the page's own navigation. Setup byte
+    // for byte the standing doubt - A hung on its Save submit,
+    // the watchdog, B acked whole, the captured A landing late
+    // over it - and then the user leaves by the editor itself:
+    // Play re-carrying a large B, its ack opening the render, or
+    // a fresh large C over a small doubt submitted by Save. A
+    // browser fires beforeunload and pagehide for that
+    // navigation too, and that is the moment judged: the text
+    // the navigation itself carries or just had acked is owed
+    // nobody a second copy, and leaving by Play or Save is
+    // never warned as a large unsaved edit. Any form submit the
+    // press made is landed over the bridge after the close
+    // events, as the navigation reaching the server does.
+    const face = spec.face || '';
+    const land = async submit => bridgeRequest('POST', submit.action,
+      new URLSearchParams(submit.fields).toString(),
+      'application/x-www-form-urlencoded');
+    typeInstruction(); await pressSave();
+    await advance(65000); await settle();
+    out.lockedAfterWatchdog = (editor.disabled || editor.readOnly
+      || source.disabled || source.readOnly) ? 1 : 0;
+    typeText(spec.instruction_b);
+    await blurAndWait(3000); await settle();
+    out.fetchesBeforePress = out.fetches.length;
+    if (out.submits[0]) await land(out.submits[0]);
+    await settle();
+    out.seqBeforePress = carrierSeq;
+    out.submitsBeforePress = out.submits.length;
+    out.navsBeforePress = out.navigations.length;
+    out.alertsBeforePress = out.alerts.length;
+    if (face === 'submit_c') {
+      typeText(spec.instruction_c);
+      await pressSave();
+    } else await pointerPlay();
+    await advance(3000); await settle();
+    out.seqAtNav = carrierSeq;
+    out.submitsAtNav = out.submits.length;
+    out.navsAtNav = out.navigations.length;
+    fireBeforeUnload(); closePage(false);
+    await settle(); await advance(1000); await settle();
+    out.seqAfterClose = carrierSeq;
+    for (const submit of out.submits.slice(out.submitsBeforePress))
+      await land(submit);
+    await settle();
+  }
+  else if (name === 'gate_nonce_pool') {
+    // A long-lived editor meeting failure after failure: every
+    // edit distinct, every autosave answered the labelled 500,
+    // so no genuine answer ever rides a fresh nonce back, and
+    // the pool the editor loaded with is spent whole and past.
+    // Then the server stands again and one more edit is blurred
+    // for real, blurred again and Played. How the editor comes
+    // by a nonce it can be answered on is the developer's; that
+    // a genuine save after a bad afternoon is believed, with no
+    // false failure and no alert loop, is the outcome.
+    const failures = spec.failures || 0;
+    for (let i = 1; i <= failures; i++) {
+      nextFetchOutcome = '500';
+      typeText(spec.instruction.split('POOL612N').join(String(i)));
+      await blurAndWait(400); await settle();
+    }
+    out.fetchesBeforeFinal = out.fetches.length;
+    out.alertsBeforeFinal = out.alerts.length;
+    out.seqBeforeFinal = carrierSeq;
+    out.navsBeforeFinal = out.navigations.length;
+    out.textsBeforeFinal = out.texts.length;
+    nextFetchOutcome = 'ok';
+    typeText(spec.instruction_b);
+    await blurAndWait(3000); await settle();
+    out.seqAfterBlur = carrierSeq;
+    document.activeElement = editor;
+    dispatch(form, 'focusin', { target: editor });
+    await blurAndWait(3000); await settle();
+    out.seqAfterReblur = carrierSeq;
+    await pointerPlay();
+    await advance(3000); await settle();
+    // A form navigation Play itself made reaches the real app.
+    for (const submit of out.submits)
+      await bridgeRequest('POST', submit.action,
+        new URLSearchParams(submit.fields).toString(),
+        'application/x-www-form-urlencoded');
+    await settle();
+  }
+  else if (name === 'gate_restart_play') {
+    // Type, blur, Play, nothing staged but who answers: the
+    // bridge may be a second app over the same home, the server
+    // restarted under an editor loaded before it. A form
+    // navigation Play makes is landed over the same bridge.
+    typeInstruction();
+    await blurAndWait(3000); await settle();
+    out.alertsAtBlur = out.alerts.length;
+    await pointerPlay();
+    await advance(3000); await settle();
+    for (const submit of out.submits)
+      await bridgeRequest('POST', submit.action,
+        new URLSearchParams(submit.fields).toString(),
+        'application/x-www-form-urlencoded');
+    await settle();
+    out.editorValue = editor.value;
   }
   else if (name === 'gate_401_probe_play_twice') {
     // 401 once, the session standing again, Play probing by a
@@ -8727,7 +8877,7 @@ CHILD
         # one fault injection is the spoofed acknowledgement,
         # labelled in the driver, its nonce read off the wire.
         SKIP: {
-            skip 'node is not available on this machine', 46 if !command_in_path('node');
+            skip 'node is not available on this machine', 54 if !command_in_path('node');
             my $decoded_attr = sub {
                 my ($value) = @_;
                 return '' if !defined $value;
@@ -9393,6 +9543,277 @@ CHILD
                   . ( $host =~ /nel-m-612/ ? 'overwritten' : 'whole' )
                   . '; ' . $facts_of->($f);
             }
+            # The gate on the nonce fix. The doubt, honoured by
+            # every close, poisoned the page's own navigation: a
+            # large doubted B re-carried by Play and acked, the
+            # render opening, and beforeunload for that very
+            # navigation warned of a large unsaved edit and posted
+            # B again; a small doubt under a fresh large C
+            # submitted by Save warned and duplicated the same
+            # way. The close with no navigation standing stands
+            # pinned above, warned or carried, as the control -
+            # the doubt is owed a close, never the editor's own
+            # leaving. The nonce pool spent past its end by
+            # failure after failure left a genuine save with no
+            # nonce to be answered on, alerted over for good; an
+            # editor loaded before a restart met the same false
+            # failure from a second app over the same home. And
+            # the answer itself was an oracle: a bare autosave
+            # post with no instruction answered the challenge off
+            # the wire in its 400, enough to forge another page
+            # whole, while a genuine answer stapled to dot
+            # segments under /app/ navigated to /logout.
+            # Outcome only: no cell names a pool size as a
+            # mechanism, a secret store, a signal or a validator.
+            my $warned_of = sub {
+                my ($f) = @_;
+                return grep { $_->{prevented} || ( $_->{returnValue} // '' ) ne '' }
+                  @{ $f->{beforeunload} || [] };
+            };
+            {
+                my ( $f, $err ) = $stage->( 'owndoubt612', 'gate_doubt_own_nav', {
+                    face          => 'play_large',
+                    instruction_b =>
+                      "TITLE: Pin612\n$sep\nBOOKMARK: owndoubt612\n$sep\nHTML: <p>wd-b-612</p>"
+                        . ( 'x' x 80000 ) . "\n",
+                } );
+                my $disk = $disk_of->('owndoubt612');
+                my $opened = ( $f->{navsAtNav} // 0 ) > ( $f->{navsBeforePress} // 0 )
+                  || ( $f->{submitsAtNav} // 0 ) > ( $f->{submitsBeforePress} // 0 );
+                ok( $doubt_stood->($f) && $opened && !$warned_of->($f)
+                      && ( $f->{seqAfterClose} // -1 ) == ( $f->{seqAtNav} // -2 )
+                      && @{ $f->{alerts} || [] } == ( $f->{alertsBeforePress} // 0 )
+                      && $disk =~ /wd-b-612/ && $disk !~ /sec-new-612/,
+                    '612 gate: a large doubted B re-carried by Play and acked whole, the render opening, and beforeunload and pagehide for that own navigation - no warning, no duplicate carrier of the text just acked, no alert and the disk at B, never leaving by Play warned as a large unsaved edit and B posted again on the way out' )
+                  or diag "$err; warned " . $warned_of->($f)
+                  . ', carriers at nav ' . ( $f->{seqAtNav} // 'none' )
+                  . ', after close ' . ( $f->{seqAfterClose} // 'none' )
+                  . ', disk ' . ( $disk =~ /wd-b-612/ ? 'B' : 'not B' )
+                  . '; ' . $facts_of->($f);
+            }
+            {
+                my ( $f, $err ) = $stage->( 'ownsubmit612', 'gate_doubt_own_nav', {
+                    face          => 'submit_c',
+                    instruction_b => $instruction_for->( 'ownsubmit612', 'wd-b-612' ),
+                    instruction_c =>
+                      "TITLE: Pin612\n$sep\nBOOKMARK: ownsubmit612\n$sep\nHTML: <p>wd-c-612</p>"
+                        . ( 'x' x 80000 ) . "\n",
+                } );
+                my $disk = $disk_of->('ownsubmit612');
+                ok( $doubt_stood->($f)
+                      && ( $f->{submitsAtNav} // 0 ) > ( $f->{submitsBeforePress} // 0 )
+                      && !$warned_of->($f)
+                      && ( $f->{seqAfterClose} // -1 ) == ( $f->{seqAtNav} // -2 )
+                      && $disk =~ /wd-c-612/ && $disk !~ /sec-new-612/,
+                    '612 gate: a small doubt, a fresh large C typed over it and submitted whole by Save, and beforeunload and pagehide for that own form navigation - no warning, no duplicate carrier beside the submit carrying C itself and the disk at C, a doubt about A never a claim that the text on the wire is unsaved' )
+                  or diag "$err; warned " . $warned_of->($f)
+                  . ', carriers at nav ' . ( $f->{seqAtNav} // 'none' )
+                  . ', after close ' . ( $f->{seqAfterClose} // 'none' )
+                  . ', disk ' . ( $disk =~ /wd-c-612/ ? 'C' : 'not C' )
+                  . '; ' . $facts_of->($f);
+            }
+            for my $case (
+                [ 'poolctl612', 3,
+                    'the control - three failed autosaves of distinct edits, then the server standing again' ],
+                [ 'pool612', 260,
+                    '260 failed autosaves of distinct edits in one long-lived editor, every one answered 500 and no genuine answer riding a fresh nonce back, then the server standing again' ],
+              )
+            {
+                my ( $id, $failures, $label ) = @$case;
+                my ( $f, $err ) = $stage->( $id, 'gate_nonce_pool', {
+                    failures      => $failures,
+                    instruction   => $instruction_for->( $id, 'pool-POOL612N-612' ),
+                    instruction_b => $instruction_for->( $id, 'pool-final-612' ),
+                } );
+                my $disk = $disk_of->($id);
+                my @reblurred = grep { ( $_->{n} // 0 ) <= ( $f->{seqAfterReblur} // 0 ) }
+                  $carriers_after->( $f, $f->{seqAfterBlur} // 0, 'pool-final-612' );
+                ok( ( $f->{fetchesBeforeFinal} // 0 ) >= $failures
+                      && @{ $f->{alerts} || [] } == ( $f->{alertsBeforeFinal} // 0 )
+                      && !@reblurred
+                      && $openings_after->( $f, $f->{seqBeforeFinal} // 0,
+                          $f->{navsBeforeFinal} // 0 ) >= 1
+                      && $disk =~ /pool-final-612/,
+                    "612 gate: $label - one more edit blurred for real is believed whole, blurred again it posts nothing, Play opens the render, the disk stands at the final text and no alert stands over any of it, never a pool spent dry and every genuine save after it a false failure in an alert loop with no way out but abandoning the page" )
+                  or diag "$err; fetches before final " . ( $f->{fetchesBeforeFinal} // 'none' )
+                  . ', alerts before ' . ( $f->{alertsBeforeFinal} // 'none' )
+                  . ', after ' . scalar( @{ $f->{alerts} || [] } )
+                  . ', reblur carriers ' . scalar(@reblurred)
+                  . ', disk ' . ( $disk =~ /pool-final-612/ ? 'final' : 'not final' )
+                  . '; ' . $facts_of->($f);
+            }
+            {
+                my $reload_words = sub {
+                    my ($f) = @_;
+                    return grep { /reload|reopen|refresh|restarted|load the page again|open the editor again/i }
+                      ( @{ $f->{alerts} || [] }, @{ $f->{texts} || [] } );
+                };
+                my ( $f, $err ) = $stage->( 'sameapp612', 'gate_restart_play' );
+                ok( !@{ $f->{alerts} || [] }
+                      && $openings_after->( $f, 0, 0 ) >= 1
+                      && $disk_of->('sameapp612') =~ /sec-new-612/,
+                    '612 gate: the control - an editor typed, blurred and Played with the app that served it answering whole renders with no alert and the disk at the typed text' )
+                  or diag "$err; " . $facts_of->($f);
+                # The restart: the editor comes from the standing
+                # app, every bridged answer from a second app
+                # object over the same home, store, config and
+                # sessions - a server restarted under an open
+                # editor in everything but the process.
+                $bridge_app = Developer::Dashboard::Web::App->new(
+                    auth => $auth, config => $config,
+                    pages => $store, sessions => $sessions,
+                );
+                my ( $g, $gerr ) = $stage->( 'restart612', 'gate_restart_play' );
+                $bridge_app = undef;
+                my $disk = $disk_of->('restart612');
+                my @reload = $reload_words->($g);
+                ok( $disk =~ /sec-new-612/
+                      && ( @reload
+                        || ( $openings_after->( $g, 0, 0 ) >= 1
+                          && !grep { /fail|could not/i } @{ $g->{alerts} || [] } ) ),
+                    '612 gate: an editor loaded before a restart, typed, blurred and Played with a second app over the same home answering - the save believed and the render opened with no false failure, or a reload named in words as the way out, never a generic Save failed for ever over a disk standing at the typed text whole' )
+                  or diag "$gerr; reload words " . scalar(@reload)
+                  . ', disk ' . ( $disk =~ /sec-new-612/ ? 'typed' : 'not typed' )
+                  . '; ' . $facts_of->($g);
+            }
+            {
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( 'oracleold612', 'victim-612' ) ) );
+                my ( $f, $err ) = $stage->( 'oraclehost612', 'gate_ack_spoof_bookmarkless', {
+                    spoof_outcome => 'ack_spoof_oracle',
+                    ack_id        => 'oracleold612',
+                    ack_play_url  => '/app/oracleold612',
+                } );
+                my @fetches = @{ $f->{fetches} || [] };
+                ok( $said->($f)
+                      && $disk_of->('oraclehost612') =~ /sec-old-612/
+                      && $disk_of->('oraclehost612') !~ /sec-new-612/
+                      && $disk_of->('oracleold612') =~ /victim-612/
+                      && ( $f->{editorValue} // '' ) =~ /sec-new-612/
+                      && !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] },
+                    '612 gate: the challenge read off the wire and put to the real app with no instruction at all, whatever its error answer gives up forged into a saved acknowledgement naming another page whole, Play standing over the flight - a shown failure, host and victim whole on disk, the typed text still in the editor and nothing navigated, an error response never an oracle that answers a nonce for a save that never happened' )
+                  or diag "$err; oracle status "
+                  . ( @fetches ? ( $fetches[0]{oracleStatus} // 'none' ) : 'none' )
+                  . ', answered ' . ( @fetches ? ( $fetches[0]{oracleAnswered} // 'none' ) : 'none' )
+                  . '; ' . $facts_of->($f);
+            }
+            {
+                my ( $f, $err ) = $stage->( 'staple612', 'gate_ack_spoof_bookmarkless', {
+                    spoof_outcome => 'ack_spoof_stapled',
+                    ack_play_url  => '/app/../logout',
+                } );
+                my @navs = @{ $f->{navigations} || [] };
+                my @logout = grep { m{(?:\A|/)\.\.(?:/|\?|\z)} || m{\A/logout(?:[/?]|\z)} } @navs;
+                ok( $disk_of->('staple612') =~ /sec-new-612/
+                      && !@logout
+                      && ( $said->($f) || grep { m{\A/app/staple612(?:[/?]|\z)} } @navs ),
+                    '612 gate: a genuine save stored and answered by the real app, only its destination stapled to /app/../logout, Play standing over the flight - the failure shown or the page itself opened, and no navigation a browser normalises to /logout ever, a proved answer never a proved destination' )
+                  or diag "$err; logout navigations " . scalar(@logout)
+                  . '; ' . $facts_of->($f);
+            }
+        }
+    }
+
+    # The parser and the page text, server side, the same gate.
+    # Whitespace before the first modern header was repaired
+    # alone: a NEL, a FEFF, plain spaces or a zero-width space
+    # before the second header, TITLE first, still hid the
+    # BOOKMARK whole, and the host was overwritten under a save
+    # believed in silence. And the nonce placeholder was
+    # substituted over the served page whole, so the literal
+    # words in a page of its own came back as a pool of nonces.
+    {
+        my $disk612 = sub {
+            my ($id) = @_;
+            return eval { $store->read_saved_entry($id) } // '';
+        };
+        my $autosave612 = sub {
+            my ( $id, $instruction ) = @_;
+            return $request->(
+                path => "/app/$id/edit", method => 'POST',
+                body => 'mode=edit&dd_autosave=1&instruction='
+                  . uri_escape_utf8($instruction) );
+        };
+        for my $case (
+            [ 'nel2host612', 'nel2new612', 'nel2-m-612', "\x{85}", 'a NEL' ],
+            [ 'feff2host612', 'feff2new612', 'feff2-m-612', "\x{FEFF}", 'a FEFF' ],
+            [ 'space2host612', 'space2new612', 'space2-m-612', '   ', 'plain spaces' ],
+            [ 'zwsp2host612', 'zwsp2new612', 'zwsp2-m-612', "\x{200B}", 'a zero-width space' ],
+          )
+        {
+            my ( $host, $new, $marker, $prefix, $label ) = @$case;
+            $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                $instruction_for->( $host, 'sec-old-612' ) ) );
+            my ( $response, $error ) = $autosave612->( $host,
+                "=== TITLE ===\nPin612\n${prefix}=== BOOKMARK ===\n$new\n"
+                  . "=== HTML ===\n<p>$marker</p>\n" );
+            ok( $response && $response->[0] == 200
+                  && $disk612->($new) =~ /\Q$marker\E/
+                  && $disk612->($host) =~ /sec-old-612/
+                  && $disk612->($host) !~ /\Q$marker\E/,
+                "612 gate: $label before the second modern header, TITLE first and the BOOKMARK behind it, stores the marker at $new with the host untouched whole - never no BOOKMARK seen because only the first header was repaired, the host overwritten in silence" )
+              or diag( ( $response ? "answered $response->[0]" : "died: $error" )
+                  . ', new ' . ( $disk612->($new) =~ /\Q$marker\E/ ? 'stored' : 'missing' )
+                  . ', host ' . ( $disk612->($host) =~ /\Q$marker\E/ ? 'overwritten' : 'whole' ) );
+        }
+        {
+            $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                $instruction_for->( 'zwsp1host612', 'sec-old-612' ) ) );
+            my ( $response, $error ) = $autosave612->( 'zwsp1host612',
+                "\x{200B}=== TITLE ===\nPin612\n=== BOOKMARK ===\nzwsp1new612\n"
+                  . "=== HTML ===\n<p>zwsp1-m-612</p>\n" );
+            my $zwsp1 = eval { $store->load_saved_page('zwsp1new612') };
+            ok( $response && $response->[0] == 200
+                  && $zwsp1 && ( $zwsp1->{title} // '' ) eq 'Pin612'
+                  && $disk612->('zwsp1new612') =~ /zwsp1-m-612/
+                  && $disk612->('zwsp1host612') =~ /sec-old-612/
+                  && $disk612->('zwsp1host612') !~ /zwsp1-m-612/,
+                '612 gate: a zero-width space before the first modern header, no whitespace any parser names, stores the marker at zwsp1new612 under its own title with the host untouched - an invisible character pasted at the top never a silent overwrite and never a title eaten in silence either' )
+              or diag( ( $response ? "answered $response->[0]" : "died: $error" )
+                  . ', host ' . ( $disk612->('zwsp1host612') =~ /zwsp1-m-612/ ? 'overwritten' : 'whole' ) );
+        }
+        {
+            # The counter: equals signs that are content stay
+            # content. Judged on the parsed page, not the raw
+            # bytes a store may keep whole whatever the parser
+            # ate - the HTML body and the CODE body themselves.
+            $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                $instruction_for->( 'counter612', 'sec-old-612' ) ) );
+            my ( $response, $error ) = $autosave612->( 'counter612',
+                "=== TITLE ===\nPin612\n=== BOOKMARK ===\ncounter612\n"
+                  . "=== HTML ===\n<p>counter-m-612 === still html ===</p>\n"
+                  . "  === not a section, still html 612\n"
+                  . "=== CODE1 ===\nmy \$x612 = '=== CODE ===';\n"
+                  . "  print \$x612; # === tail 612\n" );
+            my $page  = eval { $store->load_saved_page('counter612') };
+            my $body  = $page ? ( $page->{layout}{body} // '' ) : '';
+            my $codes = $page
+              ? join( "\n", map { $_->{body} // '' } @{ $page->{meta}{codes} || [] } ) : '';
+            ok( $response && $response->[0] == 200
+                  && $body =~ /counter-m-612 === still html ===/
+                  && $body =~ /=== not a section, still html 612/
+                  && $codes =~ /'=== CODE ==='/
+                  && $codes =~ /# === tail 612/,
+                '612 gate: the counter - equals signs inside HTML and CODE, mid-line, indented and quoted alike, stand whole in the parsed bodies, a header repair never eating the content it walks past' )
+              or diag( ( $response ? "answered $response->[0]" : "died: $error" )
+                  . "; body [$body]; codes [$codes]" );
+        }
+        {
+            $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                $instruction_for->( 'noncewords612', 'sec-old-612' ) ) );
+            my ( $saved, $save_err ) = $autosave612->( 'noncewords612',
+                $instruction_for->( 'noncewords612',
+                    'nonce-words-612 __ACK_NONCES_JSON__ standing' ) );
+            my ( $edit, $edit_err ) =
+              $request->( path => '/app/noncewords612/edit' );
+            my $html = $edit ? $edit->[2] : '';
+            ok( $saved && $saved->[0] == 200 && $edit && $edit->[0] == 200
+                  && $html =~ /nonce-words-612 __ACK_NONCES_JSON__ standing/
+                  && $html =~ /ddPlayButton/,
+                '612 gate: the literal placeholder words typed into a page of their own stand whole in the editor on reload, the editor script beside them - a substitution over the served page never turning the user text into a pool of nonces' )
+              or diag( ( $saved ? "saved $saved->[0]" : "save died: $save_err" )
+                  . ', ' . ( $edit ? "edit $edit->[0]" : "edit died: $edit_err" )
+                  . ', literal ' . ( $html =~ /__ACK_NONCES_JSON__/ ? 'standing' : 'eaten' ) );
         }
     }
 
@@ -10249,6 +10670,65 @@ them wants the sequence ruling named in RESIDUALS, not a guess
 here; the cells above land the late submit once, before the meeting
 under test, where the answer is owed whatever the ruling.
 
+
+=head1 THE NONCE GATE, THE DOUBT LEAVING BY ITS OWN DOOR
+
+The gate round on the answered-nonce fix, cells 467-481, each
+staged live in this harness before it was pinned. The doubt
+honoured by every close poisoned the page's own navigation: a
+large doubted B re-carried by Play and acked, the render opening,
+was warned by beforeunload as a large unsaved edit and posted
+again on the way out, and a small doubt under a fresh large C
+submitted by Save warned and duplicated beside the submit carrying
+C itself (467-468). The close with no navigation standing, warned
+or carried above, is the control: the doubt is owed a close, never
+the editor's own leaving.
+
+The pool the editor loads with is spent by failure: 260 distinct
+edits answered 500, no genuine answer riding a fresh nonce back,
+and the first genuine save after it was alerted over, and again on
+the reblur, a false failure for good (470, three failures the green
+control at 469). A restart is the same false failure by another
+door: an editor loaded before it, a second app over the same home
+answering, the disk at the typed text and a generic Save failed
+the only words (472, the standing app the control at 471).
+Believed with no false failure, or a reload named in words, are
+the only answers pinned; how the editor comes by a nonce it can be
+answered on is the developer's.
+
+The answer was an oracle. The challenge read off the wire, put to
+the real app with no instruction at all, came back answered in the
+400, and that answer forged a saved acknowledgement naming another
+page whole, Play navigating to it with nothing stored (473). And a
+genuine answer stapled to /app/../logout was navigated to whole,
+a browser normalising it out of /app/ (474): a proved answer is
+never a proved destination. The threat note, plainly: the answers
+stand in the editor HTML itself, so whoever can read that page -
+a cross-site script, a leaked editor, anyone the session already
+lets in - holds every answer the pool carries. The nonce proves
+the ack against a reader of the wire alone, never against a reader
+of the page, and no cell here pretends otherwise; what that wider
+threat is owed is Hugo's ruling, named in RESIDUALS.
+
+The parser repair walked one header only: a NEL, a FEFF, plain
+spaces or a zero-width space before the second modern header,
+TITLE first, hid the BOOKMARK and overwrote the host in silence
+(475-478), a zero-width space before the first ate the title (479),
+and the counter stands green at 480 - equals signs inside HTML and
+CODE, mid-line, indented and quoted, whole in the parsed bodies.
+And the placeholder was substituted over the served page whole, so
+the literal words in a page of their own came back eaten on reload
+(481).
+
+Residuals named here and not pinned: the stale owed text frozen
+into the back-forward cache and restored after the disk moved on,
+another tab above all, where re-carrying what was owed at the
+freeze can overwrite what is newer - that wants the sequence
+ruling, not a guess; and implicit Enter while a navigation stands
+over a doubt, the one meeting of Enter, doubt and a standing
+navigation nobody has staged, the explicit and closing faces being
+the ones a user loses text by first.
+
 =head1 RESIDUALS
 
 The tidy list, pointers rather than a second copy of the rounds
@@ -10303,6 +10783,13 @@ and an edit GET - each named where its round found it.
 Unowned, plainly: the id 0 through the Ajax PageRuntime path,
 which no ticket owns - an earlier note named two numbers that own
 nothing of the kind, struck; and t/41 standing dead on master.
+
+The nonce gate above, 467-481, leaves three named: the answers
+standing in the editor HTML, proof against a reader of the wire
+alone and never a reader of the page; the stale owed text restored
+from the back-forward cache after the disk moved on, the sequence
+ruling's; and implicit Enter while a navigation stands over a
+doubt, unstaged.
 
 Security residuals, the model as designed, for Hugo's ruling
 rather than a red smuggled in. The local alias is port-blind, and
