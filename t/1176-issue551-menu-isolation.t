@@ -2951,6 +2951,55 @@ SKIP: {
     chdir $home or die "chdir $home: $!";
 }
 
+# Hostile read of d04368d3. Items are noted at spawn, but
+# _end_own_orphan unlinks them only when the worker is already
+# dead (twice, in that one branch). A living orphan ended at
+# the stop - monitor and watcher both dead, restarted worker
+# standing - keeps its items file for ever; restoration masks
+# it only because the verdict is rewritten on restart.
+SKIP: {
+    skip 'orphan cells need POSIX', 3 if $^O eq 'MSWin32';
+    my $dir = tempdir( CLEANUP => 1 ); my $tmp = tempdir( CLEANUP => 1 );
+    local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = File::Spec->catfile( $dir, 'menu.lock' );
+    local $ENV{TMPDIR} = $tmp;
+    my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+    my ( $stood, $same, $dead, $result ); my @items2;
+    my %pre = map { $_->{pid} => 1 } grep { $_->{ppid} == $$ }
+      @{ Developer::Dashboard::GoRoutine::process_table()->{rows} || [] };
+    my $plain = sub { opendir my $dh, $tmp or return (); my @f = grep { -f File::Spec->catfile( $tmp, $_ ) } readdir $dh; closedir $dh; return @f };
+    chdir $tmp or die "chdir $tmp: $!";
+    capture { $result = eval { _runner($command)->run_with( sub {
+        $stood = _wait_entries( $entries, 1, 20 );
+        my ($worker1) = _entries($entries);
+        my %before = map { $_ => 1 } $plain->();
+        kill 'KILL', $worker1 if $worker1 && $worker1 != $$;
+        $stood &&= _wait_entries( $entries, 2, 60 );
+        my @parents = _entry_parents($entries);
+        $same = @parents >= 2 && $parents[0] == $parents[1];
+        @items2 = map { File::Spec->catfile( $tmp, $_ ) }
+          grep { !$before{$_} } $plain->();
+        my $table = Developer::Dashboard::GoRoutine::process_table();
+        my ($monitor) = map { $_->{pid} }
+          grep { $_->{ppid} == $$ && $_->{pid} != $parents[1] && !$pre{ $_->{pid} } }
+          @{ $table->{rows} || [] };
+        kill 'KILL', $monitor if $monitor && $monitor != $$;
+        $dead = $monitor && _gone_inside( 10, $monitor );
+        kill 'KILL', $parents[1] if $parents[1] && $parents[1] != $$;
+        $dead &&= _gone_inside( 10, $parents[1] );
+        return 'served';
+    } ) } };
+    ok( $stood && $same && $dead && @items2,
+        'items stop premise: restarted worker living, monitor and watcher dead at the stop' );
+    my @left = grep { -e $_ } @items2;
+    ok( @items2 && !@left,
+        'items stop: a living orphan ended at the stop leaves no items file' )
+      or diag "items @left still stand";
+    is( $result, 'served', 'items stop: result stands' );
+    kill 'KILL', grep { $_ && $_ != $$ } ( _entries($entries), _entry_parents($entries) );
+    unlink @items2;
+    chdir $home or die "chdir $home: $!";
+}
+
 done_testing();
 
 __END__
