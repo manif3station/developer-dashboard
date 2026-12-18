@@ -956,8 +956,17 @@ sub dispatch_request {
     if ( $method eq 'GET' && $path =~ m{^/app/(.+)$} ) {
         my $render_id = $1;
         my ($params) = $self->_request_params(%args);
-        return $self->legacy_app_response( id => $render_id, %args )
-          if ( $params->{dd_render} // '' ) eq '1';
+        if ( ( $params->{dd_render} // '' ) eq '1'
+            && ( $render_id !~ m{/(?:edit|source)\z}
+              && $render_id !~ m{/action/[^/]+\z}
+              || $self->_saved_page_exists($render_id) ) )
+        {
+            # The marker names a nested render only where that
+            # page stands: an ordinary editor or source carrying
+            # it, no such nested page on disk, is that editor or
+            # source whole, never a 404 for an id nobody named.
+            return $self->legacy_app_response( id => $render_id, %args );
+        }
     }
     if ( $path =~ m{^/app/(.+)/source$} ) {
         return $self->page_source_response( id => $1, %args );
@@ -2932,6 +2941,10 @@ function ddRefreshBlockLabels() {
   });
 }
 function ddInsertBlockAfter(currentBlock) {
+  // Keydown fires on a read-only field in every browser, so a
+  // locked navigation must refuse the mint itself, never leave
+  // a fresh unlocked block behind it.
+  if (ddNavigating) return;
   const seed = ddNextBlockSeed(currentBlock);
   const newBlock = ddCreateEditorBlock(seed, ddBlocks.querySelectorAll('.editor-block').length);
   const seeded = ddDirectiveName(String(seed || '').split('\n')[0] || '');
@@ -2956,6 +2969,7 @@ function ddSectionRank(name) {
   return 50;
 }
 function ddAddSection(name) {
+  if (ddNavigating) return;
   const blocks = Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block:not(.editor-block-missing)'));
   const newBlock = ddCreateEditorBlock(name + ':', blocks.length);
   ddInsertBlockInOrder(newBlock, name);
@@ -3037,15 +3051,23 @@ function ddLockEditor(locked) {
   // until a cache restore revives it; read-only, never disabled,
   // so the form still carries its fields whole.
   ddSource.readOnly = locked;
-  Array.prototype.slice.call(
-    ddBlocks.querySelectorAll('.instruction-block-editor')
-  ).forEach(function(area) { area.readOnly = locked; });
+  // Every editable field the script builds, title included:
+  // one class read-only beside a typeable title is no lock at
+  // all, and the typing races the carrier exactly as before.
+  ['.instruction-block-editor', '.editor-title-input',
+   '.editor-title-area'].forEach(function(selector) {
+    Array.prototype.slice.call(ddBlocks.querySelectorAll(selector))
+      .forEach(function(area) { area.readOnly = locked; });
+  });
   Array.prototype.slice.call(
     ddBlocks.querySelectorAll('.editor-block')
   ).forEach(function(block) {
-    const area = block.querySelector
-      ? block.querySelector('.instruction-block-editor') : null;
-    if (area) area.readOnly = locked;
+    if (!block.querySelector) return;
+    ['.instruction-block-editor', '.editor-title-input',
+     '.editor-title-area'].forEach(function(selector) {
+      const area = block.querySelector(selector);
+      if (area) area.readOnly = locked;
+    });
   });
 }
 function ddExpectedBookmark(instruction) {
@@ -3585,6 +3607,10 @@ ddForm.addEventListener('submit', function(event) {
   // Enter is the latest edit intent, exactly as Save is: a
   // pending render standing behind a flight is superseded.
   ddPendingRender = null;
+  // And a Play standing waiting on the flight, not only a
+  // pending render behind one: Enter is the latest intent, so
+  // the ack lands and nothing renders.
+  if (ddActionWaiting) ddWaitingAction = { mode: 'edit', action: null };
   if (ddNavigating) {
     // Enter is not a second Play: no submit stands beside the
     // navigation in any mode, and a newer edit over it saves by
@@ -4903,7 +4929,7 @@ sub _action_response {
     return [ 501, 'text/plain; charset=utf-8', "Action runner is not configured\n" ] if !$self->{actions};
     my $page = $args{page};
     my $id   = $args{id} // '';
-    my ($action) = grep { ref($_) eq 'HASH' && ( $_->{id} || '' ) eq $id } @{ $page->as_hash->{actions} || [] };
+    my ($action) = grep { ref($_) eq 'HASH' && ( $_->{id} // '' ) eq $id } @{ $page->as_hash->{actions} || [] };
     return [ 404, 'text/plain; charset=utf-8', "Action not found\n" ] if !$action;
 
     my $result = eval {

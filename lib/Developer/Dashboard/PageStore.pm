@@ -612,9 +612,15 @@ sub _validated_page_id {
     # %2e%2e - is refused here in words, never acknowledged and
     # then dead; a literal percent that decode leaves valid,
     # a%20b, stands as it always did.
+    die 'Invalid page id' if $normalized eq '';
+    die 'Invalid page id' if $normalized =~ /[\x00-\x1f\x7f]/;
+    # The decoded spelling is judged for path structure only -
+    # traversal, empty components, a drive - never for controls:
+    # a standing file spelled a%0A or a%7F, percent literal in
+    # the name, holds no control on disk and no route line meets
+    # one, so refusing it vanished a page that stands whole.
     for my $spelling ( $normalized, uri_unescape($normalized) ) {
         die 'Invalid page id' if $spelling eq '';
-        die 'Invalid page id' if $spelling =~ /[\x00-\x1f\x7f]/;
         die 'Invalid page id' if $spelling =~ /\A[A-Za-z]:/;
         die 'Invalid page id'
           if grep { $_ eq '' || $_ eq '.' || $_ eq '..' } split m{[\\/]}, $spelling, -1;

@@ -1351,8 +1351,12 @@ sub _merge_saved_url_query {
         my ( $key, $value ) = split /=/, $pair, 2;
         $merged{ $bytes->( uri_unescape($key) ) } = uri_unescape( defined $value ? $value : '' );
     }
+    # The editor's own markers never leave in a redirect,
+    # saved target or incoming alike.
+    delete @merged{qw(dd_render dd_play dd_autosave dd_autosave_token)};
     for my $key ( keys %{ $params || {} } ) {
-        next if $key eq 'splat';
+        next if $key eq 'splat'
+          || $key =~ /\A(?:dd_render|dd_play|dd_autosave|dd_autosave_token)\z/;
         my $value = $params->{$key};
         $value = $value->[ -1 ] if ref($value) eq 'ARRAY';
         $merged{ $bytes->($key) } = defined $value ? $value : '';
