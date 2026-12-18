@@ -45,6 +45,37 @@ a table that reads but omits the holder leaves it unjudged, the listing is
 not tried, and when neither read succeeds, the check judges nothing and
 staging proceeds on the listener it finds.
 
+A staging refused this way, or because the realtime port could not be
+bound by this serve's companion, takes the spawned child down with it
+rather than leaving half a serve standing. Where procfs can be read -
+Linux, in practice - the child is stopped before its family is counted,
+every worker found is stopped as it is found, and the count repeats
+until nobody new appears twice running, so a worker forked while the
+start was being abandoned is caught with the rest rather than left
+holding the web port after the failure. That reach has edges: a worker
+already outside the sampled ancestry when the count ran, or one that
+appears after the count expires, is not signalled by this cleanup. The
+collected family is then killed, workers first. A member other than
+the child itself is gated on the process id and start time the last
+count read, and the foreign holders that caused the refusal are never
+signalled. That gate reads a snapshot, so a narrow window remains: an
+id recycled between that count and its signal can expose the
+replacement process to the signal, with the members standing stopped
+across the window keeping it narrow. Both loops are bounded - ten
+seconds to close the family, five to check it dead, killing survivors
+again inside that check - but the bounds are the loops' alone, not the
+whole teardown's: the wait for the child between them blocks, so a
+child wedged in the kernel can delay the failure beyond both. The
+check is an attempt, not a confirmation: a member still standing when
+its five seconds expire is left standing, with no warning for that
+alone. The warning belongs to closure: if the family cannot be proved
+closed, the command says so before it dies:
+C<Dashboard web staging cleanup incomplete: the spawned child's family
+did not close inside the census bound, so a late worker may still
+stand>. Take that warning at its word and check for a surviving worker
+on the web port before starting again. Without procfs the spawned
+child alone is killed, which is the reach the abort has there.
+
 =item *
 
 On macOS, the fork-safety guard stands at the core entry: as the command
@@ -99,11 +130,12 @@ saved error so cleanup is not abandoned at the first failed close.
 
 =item *
 
-On Windows, saved-Ajax C<stdout> and C<stderr> pipes are drained by one Perl
-reader thread per pipe because C<IO::Select> cannot reliably report anonymous
-pipe readiness there. Chunks and read errors pass through a bounded event
-queue; interrupted reads are retried, and a disconnected writer or fatal stream
-error terminates the child and joins both readers before returning.
+On Windows, saved-Ajax C<stdout> and C<stderr> pipes are drained in the main
+thread with a C<PeekNamedPipe> readiness loop on the pipes' real Win32
+handles, because C<IO::Select> cannot report anonymous pipe readiness
+there. There are no reader threads: an earlier design created and destroyed
+a pair per stream call and raced at teardown, so it was removed, and this
+page used to describe it as current.
 
 =item *
 
@@ -135,14 +167,31 @@ final 100 lines and then follows new output.
 
 =item *
 
-C<d2 serve workers N> saves the default worker count and starts
-the web service immediately when it is currently stopped. The count is
-passed to the server only on POSIX, where the Starman handler uses it; on
-Windows the Standalone server takes no worker option, so the saved count
-does not change how that listener serves. C<--host HOST> and
-C<--port PORT> can steer that auto-start path, and both
-C<d2 serve --workers N> and C<d2 restart --workers N> can still
-override the worker count for one run
+C<d2 serve workers N> saves the default worker count. Where the dashboard
+is stopped it also starts it, and that start is a defect, not a convenience:
+the host and port default to C<0.0.0.0> and C<7890> in the command itself,
+so the saved host, the saved port and saved SSL are all ignored and the
+dashboard comes up on every interface in plain HTTP. C<--host> and
+C<--port> change only the address and the port of that start: the command
+never passes SSL, so the start is plain HTTP even where both flags are
+given and saved SSL stands on. The stream listener is not handed that host
+either - it binds the saved host, so a remote browser can load the page
+and still not reach its streams. Do not use it to start anything; start
+with C<d2 serve> and set workers while running, where nothing is started.
+While running it only saves the count: it does not resize or restart the
+listener, so the running service keeps its current worker count until a
+later start reads the saved one. The count is passed
+to the server only on POSIX, where the Starman handler uses it; on Windows
+the Standalone server takes no worker option, so the saved count does not
+change how that listener serves. It is not inert even there: a background
+start compares the requested count with the running service's, with no
+platform exception, and where the running state carries a count that
+differs the service is not reused as satisfying the request and a fresh
+background start is attempted instead. Nor is C<--workers> a one-run
+override:
+every C<d2 serve> saves host, port, workers, SSL, editor and indicators, so
+a wide bind or a worker count given once stands for later restarts until
+changed
 
 =item *
 
@@ -366,7 +415,43 @@ a concurrent start does not fork a second loop.
 
 =back
 
+The serve switches are negatable, and the positive forms are how a
+saved mode is turned back. C<d2 serve --endit> is C<--editor> under its
+other name - both set the one editor flag, so C<--endit> undoes a saved
+C<--no-editor> just as C<--editor> does - and C<d2 serve --indicator>
+likewise sets the one indicators flag C<--indicators> sets, clearing a
+saved C<--no-indicator>. C<--no-foreground> keeps the ordinary
+background start where a wrapper asked for the foreground, and
+C<--no-ssl> serves plain HTTP and saves that, instead of the HTTPS a
+previous C<--ssl> left standing; C<d2 stop>, C<d2 restart> and the
+collector stop and restart forms accept the same C<--ssl> and
+C<--no-ssl> pair, so the listener being addressed is named the same way
+in every lifecycle command.
+
 =head1 Updating Runtime State
+
+What the layers add up to can be read before anything is changed:
+C<d2 config show> prints the merged runtime configuration as JSON,
+configured path aliases loaded first, which is the effective
+configuration the commands run with rather than any one layer's file -
+and, being the merged whole, it can carry whatever a layer put in it,
+so read it on the machine rather than pasting it about. Upgrading the
+install itself is C<d2 upgrade>: it downloads the canonical installer
+for the platform over HTTPS - F<install.sh> on Unix-like hosts,
+F<install.ps1> on Windows - checks the download is that installer
+before running anything, then runs it through the platform interpreter
+with its output and exit status left visible; Windows prefers C<pwsh>
+and falls back to C<powershell>. C<d2 upgrade --dry-run> prints the
+platform, the installer address and the command it would run, and
+downloads and executes nothing, which is how to see what an upgrade
+would do before letting it. That is the install; your own project
+update stays the command below. The housekeeping and audit commands
+negate in the same shape as the serve switches: C<d2 housekeeper
+--dry-run> reports the stale state, temporary files, log rotation and
+expired sessions it would clear without clearing them, and
+C<--no-dry-run> is the real sweep where a wrapper said otherwise,
+while C<d2 doctor --no-fix> audits and reports only, repairing nothing
+even where C<--fix> stood earlier on the line.
 
 Run your user-provided update command:
 
@@ -428,6 +513,14 @@ are not embedded directly in the command script. Installed copies resolve
 those helper assets from the distribution share directory, so C<d2 init>
 works after a C<cpanm> install and not just from a source checkout.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/provider-page.png" alt="The built-in system-status provider page as served in the browser: the generated overview note and the runtime paths, home, runtime, dashboards, config and cli, under the indicator chrome." /></p>
+
+=end html
+
+The system-status provider page, generated when asked for and served like any saved page.
+
 Those helper-backed built-ins
 also rewrite their live process title to C<developer-dashboard ...>, so
 process listings stay aligned with the public command names instead of
@@ -453,7 +546,7 @@ a single command.
 
 =begin html
 
-<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/serve.png" alt="A terminal session: d2 serve with the editor integrations off reports the running app as a status document listing the housekeeper, demo.clock and demo.disk collectors with their process ids, host 0.0.0.0, port 7890 and one worker." /></p>
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/serve.png" alt="A terminal session: d2 serve reports the running app as a status document listing the housekeeper, demo.clock and demo.disk collectors with their process ids, host 127.0.0.1, port 7890 and one worker." /></p>
 
 =end html
 
@@ -461,11 +554,54 @@ C<d2 serve> reports the running app: its process, its port, and the collectors i
 
 =begin html
 
-<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/doctor.png" alt="A terminal session: d2 doctor prints its audit as a document with ok true, an issue count of zero, and one entry per runtime root it checked." /></p>
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/no-editor.png" alt="A saved Reading List page served with the editor off: the page content and indicator chrome stand, with no Share, Play or View Source chrome and no edit links." /></p>
+
+=end html
+
+The same saved page under C<d2 serve --no-editor>: read-only, the editor chrome gone.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/doctor.png" alt="A terminal session: d2 doctor prints its audit as a document with ok 1 - the field is numeric, 1 where the audit is clean and 0 where issues or hook failures stand - an issue count of zero, and one entry per runtime root it checked." /></p>
 
 =end html
 
 C<d2 doctor> audits the runtime and reports every root it checked; this run is clean.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/doctor-fix.png" alt="A terminal session: d2 doctor finds two permission drifts, config.json at 0644 against 0600 and the dashboards directory at 0755 against 0700, then d2 doctor --fix reports fix_applied and both issues fixed at their expected modes." /></p>
+
+=end html
+
+Doctor with issues standing, and --fix repairing them; the issues are picked out with C<d2 jq> on the command line.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/housekeeper-dry-run.png" alt="A terminal session: d2 housekeeper --dry-run on a clean rig reports dry_run true, ok, nothing removed, and what it scanned, one state root and no stale temp files, logs or sessions." /></p>
+
+=end html
+
+A housekeeper dry run on a clean rig: what was scanned, nothing cleared.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/task-board.png" alt="A terminal session: d2 restart prints its task board, eight steps each marked OK - stop the web service, stop the demo.clock, demo.disk and housekeeper collectors, start the three collectors, start the web service - then a table of the web service and each collector restarted, with process ids and the web address 127.0.0.1 port 17890." /></p>
+
+=end html
+
+The interactive task board: every step named as it runs, then the final
+table on stdout. Source: a real C<d2 restart> on an interactive terminal
+(a tmux pane) against a fresh demo home serving on port 17890 with two
+demo collectors, captured 17 December 2026; the pane text stands beside
+the picture in the repository, which an installed guide has no copy of,
+as L<task-board-session.txt|https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/task-board-session.txt>,
+and process ids and the port are that run's own. By default a non-interactive run prints the table or JSON without the
+board; with C<DEVELOPER_DASHBOARD_PROGRESS=1> set it prints the board
+to standard error as well, plain rather than redrawn in place and
+without colour, so a script or a log can still see every step while
+standard output stays the table or JSON alone. The same override
+covers C<d2 stop>.
 
 =head1 SEE ALSO
 

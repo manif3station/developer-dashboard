@@ -1,0 +1,12 @@
+Screenshot source for helper-login.png (issue 517 coverage).
+
+Master f664bcc62. A fresh home with one helper user created for the
+capture, requested from a non-loopback address:
+
+  Web::App->handle( path => '/', remote_addr => '192.168.1.50',
+                    headers => { host => 'dashboard.example' } )
+  status 401, page body 1,121 bytes - the helper login page, which
+  is the whole of what an outsider sees.
+
+Rendered in a headless Chromium at 900 x 520. No credential stands
+in the picture or this note.

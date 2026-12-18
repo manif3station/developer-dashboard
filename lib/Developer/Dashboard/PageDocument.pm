@@ -274,10 +274,11 @@ sub legacy_instruction {
 # Output: instruction document string.
 sub instruction_text { return shift->canonical_instruction(@_) }
 
-# render_template($text, %context)
-# Expands simple [% key %] and [% parts.key %] placeholders from page context.
-# Input: template text plus flat and nested context values.
-# Output: rendered text string.
+# render_template(@ignored)
+# Compatibility no-op: renders nothing and ignores every argument after the
+# invocant. Template expansion belongs to Developer::Dashboard::PageRuntime.
+# Input: invocant, plus any text and context the caller still passes.
+# Output: the invocant unchanged.
 sub render_template { return shift; }
 
 # render_html(%opts)
@@ -863,6 +864,30 @@ returned by C<as_hash>. Use it when a caller only needs the page identifier.
 C<mode> likewise returns only the stored display mode for renderer decisions.
 
 =for comment FULL-POD-DOC START
+
+=head2 legacy_instruction
+
+Takes no arguments and serialises the document back to the older
+colon-and-separator bookmark syntax: title first, then the icon and head
+metadata when present, then the sections, joined by the separator line and
+ending with a newline. Returns that string. Despite the name this is not a
+second, older format beside a newer one: C<canonical_instruction> is this
+method under its canonical name and returns exactly this text, and
+L<Developer::Dashboard::PageStore>'s C<save_page> writes that result, so a
+page saved today is written in this colon-and-separator form.
+
+  my $text = $page->legacy_instruction;
+
+=head2 render_template
+
+A compatibility no-op. Whatever text and context it is handed, it returns its
+invocant unchanged and renders nothing: template expansion belongs to
+L<Developer::Dashboard::PageRuntime>, which owns the engine, the include roots
+and the runtime context. Callers wanting rendered output must go through the
+runtime, not this method.
+
+  my $same = $page->render_template( $text, $context );
+  # $same is $page, unchanged; nothing was rendered.
 
 =head1 PURPOSE
 

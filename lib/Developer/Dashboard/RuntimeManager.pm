@@ -7444,6 +7444,46 @@ Construct and manage the dashboard runtime.
 
 =for comment FULL-POD-DOC START
 
+=head2 start_named_collector
+
+Takes named arguments: a collector C<name>, required, and an optional progress
+callback. It starts that one collector loop, on-demand manual collectors
+included, and merges it into the supervisor's targets. A disabled collector is
+stopped and then refused by dying, and a loop that fails to start, or does not
+stay running after startup, dies naming the collector rather than reporting a
+pid that is already gone. Returns a hash reference with the collector C<name>
+and the started C<pid>.
+
+=head2 stop_target
+
+Takes a C<scope> of C<all>, C<web> or C<collector>, an optional collector
+C<name> and an optional progress callback, and stops exactly that scope: the
+whole runtime, the web service, every collector, or the one named collector.
+Returns a hash reference naming the action, the scope, the target and what was
+stopped.
+
+=head2 restart_target
+
+The restart form of C<stop_target>, taking the same scope, name and progress
+callback plus the web C<host>, C<port>, C<workers> and C<ssl> values a restarted
+service binds with, defaulting to loopback, port 7890, one worker and no SSL.
+Returns a hash reference describing the restarted entities.
+
+=head2 stop_progress_tasks
+
+Takes the same optional C<scope> and C<name> a stop will be given and returns
+an array reference of the ordered progress task hashes, each an C<id> and a
+C<label>, that stop will report against: the web task when the scope includes
+it, then one task per collector in scope, the named one or every loop currently
+running. Building the list stops nothing, but it does read the running loops.
+
+=head2 restart_progress_tasks
+
+Takes the same optional C<scope> and C<name> and returns the ordered progress
+tasks for a restart: that scope's stop tasks, then a start task per collector
+in scope - the named one, or every configured collector whose schedule is not
+manual - then the web start task when the scope includes it.
+
 =head1 PURPOSE
 
 This module manages the dashboard runtime processes. It starts, stops, and restarts the web listener, tracks the web pid, coordinates collector lifecycle around restart/stop flows, supervises managed collector loops with a watchdog, sends numeric POSIX shutdown signals for Alpine/iSH compatibility, and exposes the process-management behavior behind the serve/restart/stop command family.

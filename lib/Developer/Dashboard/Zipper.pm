@@ -389,7 +389,48 @@ Toolkit before either storing a saved handler or encoding a transient token.
 This ordering ensures the encoded payload contains executable Perl rather than
 unrendered C<[% ... %]> directives.
 
+The three underscore names are exported by default, as compatibility helpers
+for older bookmark code, and none of them executes anything:
+
+C<__cmdx($type, $code)> ignores C<$type> and returns a shell pipeline string
+that prints the encoded code and pipes it through C<base64 -d> and C<gunzip>.
+Empty or undefined code encodes to an empty token in that same pipeline. It
+needs a shell with those two commands, and the encoding is compression and
+base64 only: no encryption and no signature, so the string is not a secret
+and proves nothing about who made it.
+
+C<_cmdx($type, $code)> returns the three values C<$type>, a switch and that
+pipeline: C<-e> when the type is exactly C<perl>, C<-c> for every other
+string. C<_cmdp($type, $code)> returns the pipeline and then C<$type>. Both
+expect a string type and leave running anything to the caller.
+
 =for comment FULL-POD-DOC START
+
+=head2 saved_ajax_file_path
+
+Takes named C<runtime_root> and C<file> values and returns the file path joined
+under that runtime's F<dashboards/ajax> tree. A missing runtime root dies, and
+the file name is validated before it is joined - relative, no parent traversal,
+a restricted character set. That is name validation only, not resolved
+filesystem containment: a symlink already inside the ajax tree can still lead
+outside it, so a caller that needs containment must assert it itself. Nothing
+is created.
+
+  my $path = Developer::Dashboard::Zipper::saved_ajax_file_path(
+      runtime_root => $runtime_root,
+      file         => 'status.pl',
+  );
+
+=head2 load_saved_ajax_code
+
+Takes the same C<runtime_root> and C<file> values and returns the stored code
+of that saved Ajax handler, or undef when the file does not exist. A file that
+exists and cannot be read dies rather than reading as absent.
+
+  my $code = Developer::Dashboard::Zipper::load_saved_ajax_code(
+      runtime_root => $runtime_root,
+      file         => 'status.pl',
+  );  # undef when no such handler is stored
 
 =head1 PURPOSE
 
