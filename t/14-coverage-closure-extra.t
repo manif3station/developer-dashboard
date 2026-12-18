@@ -269,7 +269,13 @@ PAGE
     is( $exit_code, 124, 'collector command timeout returns 124' );
     ok( $timed_out, 'collector command timeout is marked as timed out' );
     is( $stdout, '', 'collector timeout leaves stdout empty' );
-    is( $stderr, '', 'collector timeout leaves stderr empty' );
+    # Issue 479: a timeout teardown names descendants it
+    # could not prove its own, never silently; those named
+    # lines are the only stderr a silent command may leave.
+    my $unnamed = $stderr;
+    $unnamed =~ s/^d2 command: descendant left alone.*\n//mg;
+    $unnamed =~ s/^d2 command: timed-out command.*\n//mg;
+    is( $unnamed, '', 'collector timeout leaves no stderr but named survivors' );
     ok( Developer::Dashboard::CollectorRunner::_cron_match( '*/5', 10 ), 'collector cron step matches divisible values' );
     ok( !Developer::Dashboard::CollectorRunner::_cron_match( '*/5', 3 ), 'collector cron step does not match unrelated values' );
     ok( !Developer::Dashboard::CollectorRunner::_cron_match( '9', 3 ), 'collector cron exact value can fail to match' );

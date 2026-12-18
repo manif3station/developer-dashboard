@@ -6699,10 +6699,18 @@ SKIP: {
     local *Developer::Dashboard::RuntimeManager::time  = sub { $now };
     local *Time::HiRes::sleep = sub { $now += $_[0] // 0 };
     local *Time::HiRes::time  = sub { $now };
+    # Proof 1216, Windows: the fake was a -e script carrying
+    # double quotes, and the Win32 command line mangles those
+    # before perl sees them, so no log was ever written and
+    # the file died opening it. A script file crosses that
+    # boundary by path alone.
+    my $fake_taskkill = "$home/taskkill479.pl";
+    open my $tk, '>', $fake_taskkill or die $!;
+    print {$tk} 'open my $f, ">>", $ENV{TK479} or exit 1;'
+      . ' print {$f} join(chr(32), @ARGV) . chr(10); exit 1;';
+    close $tk;
     local *Developer::Dashboard::RuntimeManager::_taskkill_command = sub {
-        ( $^X, '-e',
-          'open my $f, ">>", $ENV{TK479}; print {$f} "@ARGV\n"; exit 1',
-          '--' )
+        ( $^X, $fake_taskkill )
     };
     my $burst;
     my $error = eval {
@@ -6718,7 +6726,7 @@ SKIP: {
     ok( !$burst,
         'issue 479 termination: the burst that left survivors returns false' );
     my $sent = do {
-        open my $f, '<', $argv_log or die "taskkill log: $!";
+        return '' if !open my $f, '<', $argv_log;
         local $/;
         <$f>;
     } // '';

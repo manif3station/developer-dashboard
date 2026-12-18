@@ -1279,10 +1279,18 @@ like( ( eval { $runner->_run_command( source => 'true', cwd => File::Spec->catdi
     # unfired there (solo #412, test 228). Mock both builders; each
     # platform calls exactly one of them.
     local *Developer::Dashboard::CommandRunner::_windows_powershell_argv = sub { die "argv boom\n" };
+    # Issue 494 (proof 1216): a Windows box with a POSIX shell
+    # takes that route and calls neither builder, so pin the
+    # resolution absent and the PowerShell builder is the one
+    # judged there.
+    local *Developer::Dashboard::CommandRunner::_windows_posix_shell = sub { return undef };
     like( ( eval { $runner->_run_command( source => 'true', cwd => $home, timeout_ms => 1000 ); 1 } ? '' : $@ ), qr/argv boom/, '_run_command re-throws a non-timeout error from the command build' );
 }
 {
-    my ( $stdout, $stderr, $exit_code, $timed_out ) = $runner->_run_command( source => qq{$^X -e 'sleep 5'}, cwd => $home, timeout_ms => 100 );
+    # Proof 1216: $^X unquoted is a backslash path under the
+    # 494 POSIX shell on Windows, exit 127 before any timeout.
+    # perl on PATH runs on every route.
+    my ( $stdout, $stderr, $exit_code, $timed_out ) = $runner->_run_command( source => q{perl -e "sleep 5"}, cwd => $home, timeout_ms => 100 );
     is( $exit_code, 124, '_run_command reports a timeout exit code' );
     ok( $timed_out, '_run_command flags a timed-out command' );
 }
@@ -1402,7 +1410,7 @@ like( ( eval { $runner->_run_code( source => '1', cwd => File::Spec->catdir( $ho
     # survived, and the chdir back succeeded instead of dying (solo
     # #413, test 253). Give it the product's own 30s default budget;
     # the point of the test is the restore failure, not the timeout.
-    my $err = eval { $runner->_run_command( source => qq{rmdir '$old_cwd'}, cwd => $run_cwd, timeout_ms => 30000 ); 1 } ? '' : $@;
+    my $err = eval { $runner->_run_command( source => q{rmdir ../restore-old-cmd}, cwd => $run_cwd, timeout_ms => 30000 ); 1 } ? '' : $@;
     chdir $home or die $!;
     like( $err, qr/Unable to restore cwd/, '_run_command dies when it cannot chdir back to the original cwd' );
 }
