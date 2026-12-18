@@ -639,10 +639,22 @@ async function scenario(name) {
     if (!plannedByBody)
       nextFetchOutcome = String(planned).startsWith('ack_spoof') ? planned : 'ok';
     let settled = false;
-    const settleFetch = (outcome, resolve, reject) => {
+    const settleFetch = (outcome, resolveAnswer, rejectAnswer) => {
       if (settled) return;
       settled = true;
-      if (record.keepalive) keepaliveInFlight -= bytes;
+      // The quota share stands until the answer actually lands:
+      // releasing it as settling starts let a closing beacon in
+      // the same turn pass a budget the unanswered fetch still
+      // holds on the wire (CodeRabbit, PR 613). One release,
+      // whichever way the fetch ends, bridge errors included.
+      let released = false;
+      const releaseQuota = () => {
+        if (released) return;
+        released = true;
+        if (record.keepalive) keepaliveInFlight -= bytes;
+      };
+      const resolve = value => { releaseQuota(); resolveAnswer(value); };
+      const reject = error => { releaseQuota(); rejectAnswer(error); };
       record.outcome = outcome;
       if (outcome === 'reject' || outcome === 'aborted') {
         record.accepted = 0;
@@ -2804,6 +2816,19 @@ async function scenario(name) {
     out.navsBeforeFinal = out.navigations.length;
     await pointerPlay(); await advance(5000); await settle();
   }
+  else if (name === 'real_play_again_acked_get_same') {
+    // A acked for real on the blur, Play opens the render by a
+    // bare GET standing slow, and Play is pressed again on the
+    // same snapshot, no new input. The standing render is the
+    // one navigation: a second GET for the same text can run
+    // the page CODE twice where the first already started.
+    typeTitle(spec.marker_a); await blurAndWait(3000); await settle();
+    await pointerPlay();
+    noteLock();
+    out.seqBeforeFinal = carrierSeq;
+    out.navsBeforeFinal = out.navigations.length;
+    await pointerPlay(); await advance(5000); await settle();
+  }
   else if (name === 'real_typed_play_direct'
       || name === 'real_slow_save_play_retry') {
     // A skill editor, its title typed: Play straight away, the
@@ -3579,6 +3604,12 @@ SKIP: {
               or diag "node exit $exit: $err " . JSON::PP->new->encode( $played || {} );
 
             my $submission = $submissions[0] || {};
+            # A fetch already reached the real app through the
+            # bridge: its own answer is judged, never a second
+            # POST replayed here counting as the one submission
+            # (CodeRabbit, PR 613). Only a form submit, a
+            # navigation the vm captured, is replayed.
+            my $bridged = @{ $played->{fetches} || [] } && !@{ $played->{submits} || [] };
             my $destination = $submission->{action} // $submission->{url} // '';
             my ( $path, $query ) = split /\?/, $destination, 2;
             my $body = ( $submission->{body} // '' ) =~ /(?:^|&)instruction=/
@@ -3586,7 +3617,9 @@ SKIP: {
               : join '&',
               map { uri_escape($_) . '=' . uri_escape( $submission->{fields}{$_} // '' ) }
               sort keys %{ $submission->{fields} || {} };
-            my ( $response, $response_err ) = @submissions
+            my ( $response, $response_err ) = $bridged
+              ? ( [ $submission->{answerStatus} // 0, '', $submission->{answerBody} // '' ], '' )
+              : @submissions
               ? $request->(
                 path   => $path,
                 ( defined $query ? ( query => $query ) : () ),
@@ -3597,7 +3630,17 @@ SKIP: {
             is( $response && $response->[0], 200,
                 "612 route: Play on $id is answered by the save, not the source or action matcher" )
               or diag "destination $destination: $response_err";
-            like( $response ? $response->[2] : '', qr/\Q$marker\E/,
+            my $rendered_body = $response ? $response->[2] : '';
+            if ( $bridged && @{ $played->{navigations} || [] } ) {
+                my $nav = $played->{navigations}[-1];
+                $nav =~ s{\Ahttps?://[^/]+}{};
+                my ( $nav_path, $nav_query ) = split /\?/, $nav, 2;
+                my ($nav_response) = $request->(
+                    path => $nav_path,
+                    ( defined $nav_query ? ( query => $nav_query ) : () ) );
+                $rendered_body = $nav_response ? $nav_response->[2] : '';
+            }
+            like( $rendered_body, qr/\Q$marker\E/,
                 "612 route: Play on $id opens the rendered page with the typed content" );
             like( eval { $store->read_saved_entry($id) } // '', qr/\Q$marker\E/,
                 "612 route: the full nested id $id is the bookmark Play saved" );
@@ -4573,9 +4616,16 @@ CHILD
             my ($saved_capture) = $capture->( $edit_html, 'capture_save', $save_instruction );
             my @submissions = ( @{ $saved_capture->{submits} || [] }, @{ $saved_capture->{fetches} || [] } );
             my $response;
-            for my $submission (@submissions) {
+            # Fetches were bridged live and carry their own
+            # answer; only form submits are replayed, so the app
+            # never receives a second POST nobody pressed.
+            for my $submission ( @{ $saved_capture->{submits} || [] } ) {
                 my ($answer) = $follow->( $post_of->($submission) );
                 $response = $answer if $answer;
+            }
+            for my $fetch ( @{ $saved_capture->{fetches} || [] } ) {
+                $response = [ $fetch->{answerStatus} // 0, '', $fetch->{answerBody} // '' ]
+                  if defined $fetch->{answerStatus};
             }
             my $visible = $response ? $response->[2] : '';
             $visible =~ s/<script>.*?<\/script>//gs;
@@ -8018,7 +8068,7 @@ CHILD
     # page standing, stand pinned above as the other control.
     {
         SKIP: {
-            skip 'node is not available on this machine', 3 if !command_in_path('node');
+            skip 'node is not available on this machine', 4 if !command_in_path('node');
             my $decoded612 = sub {
                 my ($value) = @_;
                 return '' if !defined $value;
@@ -8137,6 +8187,26 @@ CHILD
                         || grep { ( $_->{mode} // '' ) eq 'render' } @{ $f->{submits} || [] } )
                       && !@carriers_after,
                     '612 intent: Play again over a slow Play of the same text, the control - the render already standing stays standing and the second press posts no duplicate carrier of any kind' )
+                  or diag "$err; carriers after " . scalar(@carriers_after)
+                  . '; ' . $facts612->($f);
+            }
+            {
+                # CodeRabbit PR 613, probed on the code: the acked
+                # bare GET records no submitted instruction, so
+                # the navigating branch falls to its last arm and
+                # starts the same render again, against its own
+                # no-second-navigation guard. Same snapshot only:
+                # a newer acked edit and the watchdog retry stand
+                # pinned elsewhere in this file.
+                my ( $f, $err ) = $drive612->( 'ackedget612', 'real_play_again_acked_get_same' );
+                my @carriers_after = grep { ( $_->{n} // 0 ) > ( $f->{seqBeforeFinal} // 0 ) }
+                  ( @{ $f->{submits} || [] }, @{ $f->{fetches} || [] },
+                    @{ $f->{beacons} || [] } );
+                ok( $f->{titleFound}
+                      && ( $f->{navsBeforeFinal} // 0 ) >= 1
+                      && @{ $f->{navigations} || [] } == ( $f->{navsBeforeFinal} // 0 )
+                      && !@carriers_after,
+                    '612 intent: an edit acked on the blur, Play opening the render by a slow bare GET, then Play again on the same snapshot - the standing render stays the one navigation, no second GET running the page CODE twice and no duplicate carrier' )
                   or diag "$err; carriers after " . scalar(@carriers_after)
                   . '; ' . $facts612->($f);
             }
@@ -11048,6 +11118,172 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
 
 }
 
+# PR 613 reviewer round, 18 Dec 2026. Each comment adjudicated on
+# code and probe evidence; the whole list stands in the POD. Two
+# ordinary gate faults here, two follow-ups TODO, and the double
+# render GET pinned with its own scenario above.
+{
+    my $sep613 = ':' . ( '-' x 80 ) . ':';
+    my $zh613  = "\x{4e2d}\x{6587}";
+    my $request613 = sub {
+        my (%args) = @_;
+        my $response = eval {
+            my $r = $app->handle( remote_addr => '127.0.0.1',
+                headers => { host => '127.0.0.1' }, %args );
+            [ $r->[0], $r->[1], _drain( $r->[2] ), $r->[3] || {} ];
+        };
+        return ( $response, $@ );
+    };
+    my $wire_bytes613 = sub {
+        my ($text) = @_;
+        $text //= '';
+        return utf8::is_utf8($text) ? encode( 'UTF-8', $text ) : $text;
+    };
+
+    # CodeRabbit PageRuntime 636, probed: a skill instruction is
+    # read as bytes, the captured CODE output now decodes to
+    # flagged text even for plain ASCII, and the join promotes
+    # the static UTF-8 bytes byte by byte. The plain skill page
+    # beside it, no CODE, renders exact - the control in the
+    # same cell. A branch regression on an ordinary skill page,
+    # never the non-ASCII CODE capture follow-up: the CODE here
+    # prints ASCII alone.
+    {
+        my $dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills',
+            'zhskill613', 'dashboards' );
+        make_path($dir);
+        for my $case (
+            [ 'page613',  "CODE0: print 'ok613';\n$sep613\n" ],
+            [ 'plain613', '' ],
+          )
+        {
+            my ( $name, $code ) = @$case;
+            open my $fh, '>', File::Spec->catfile( $dir, $name ) or die "seed $name: $!";
+            binmode $fh;
+            print {$fh} encode( 'UTF-8',
+                "TITLE: T613\n$sep613\nBOOKMARK: zhskill613/$name\n$sep613\n"
+                  . $code . "HTML: <p>$zh613 zh-m-613</p>\n" );
+            close $fh;
+        }
+        my ($coded) = $request613->( path => '/app/zhskill613/page613', method => 'GET' );
+        my ($plain) = $request613->( path => '/app/zhskill613/plain613', method => 'GET' );
+        my $coded_bytes = $wire_bytes613->( $coded ? $coded->[2] : '' );
+        my $plain_bytes = $wire_bytes613->( $plain ? $plain->[2] : '' );
+        ok( $plain && $plain->[0] == 200
+              && index( $plain_bytes, encode( 'UTF-8', $zh613 ) ) >= 0
+              && $coded && $coded->[0] == 200
+              && index( $coded_bytes, 'ok613' ) >= 0
+              && index( $coded_bytes, encode( 'UTF-8', $zh613 ) ) >= 0
+              && index( $coded_bytes, encode( 'UTF-8', "\x{e4}\x{b8}\x{ad}" ) ) < 0,
+            '612 skill: a skill page with Chinese static HTML and CODE printing plain ASCII renders the Chinese exact, encoded once, the CODE-less twin exact beside it, never the static bytes promoted byte by byte beside decoded capture' )
+          or diag 'coded ' . ( $coded ? $coded->[0] : 'none' )
+          . ' zh ' . ( index( $coded_bytes, encode( 'UTF-8', $zh613 ) ) >= 0 ? 1 : 0 )
+          . ' mojibake ' . ( index( $coded_bytes, encode( 'UTF-8', "\x{e4}\x{b8}\x{ad}" ) ) >= 0 ? 1 : 0 )
+          . '; plain zh ' . ( index( $plain_bytes, encode( 'UTF-8', $zh613 ) ) >= 0 ? 1 : 0 );
+    }
+
+    # CodeRabbit App 757, probed: the cafe action pinned above
+    # through handle() answers 404 through the real Dancer2 app,
+    # which calls dispatch_request direct and never meets the
+    # path decode handle() alone carries. The same provider, the
+    # same href, the server a browser actually talks to.
+    {
+        require Developer::Dashboard::ActionRunner;
+        require Developer::Dashboard::PageResolver;
+        require Developer::Dashboard::Web::DancerApp;
+        require HTTP::Request;
+        make_path( $paths->config_root );
+        open my $cfh, '>', $paths->config_root . '/config.json' or die "provider config: $!";
+        print {$cfh} '{"providers":[{"id":"actcafe613","page":{"id":"actcafe613",'
+          . '"title":"Act","layout":{"body":"act body"},"state":{"alpha":"one613"},'
+          . '"actions":[{"id":"caf\u00e9act613","label":"Cafe","kind":"builtin",'
+          . '"builtin":"page.state","safe":1}]}}]}';
+        close $cfh;
+        my $act_config  = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+        my $act_actions = Developer::Dashboard::ActionRunner->new( files => $files, paths => $paths );
+        my $act_app     = Developer::Dashboard::Web::App->new(
+            auth     => $auth,
+            config   => $act_config,
+            pages    => $store,
+            sessions => $sessions,
+            actions  => $act_actions,
+            resolver => Developer::Dashboard::PageResolver->new(
+                config => $act_config, pages => $store, paths => $paths, actions => $act_actions ),
+        );
+        local @INC = ( "$Bin/lib", @INC );
+        require Local::PSGITest;
+        my $psgi = Developer::Dashboard::Web::DancerApp->build_psgi_app( app => $act_app );
+        my $href = '/app/actcafe613/action/'
+          . uri_escape( encode( 'UTF-8', "caf\x{e9}act613" ) );
+        my $wire = eval {
+            Local::PSGITest::request( $psgi,
+                HTTP::Request->new( POST => "http://127.0.0.1$href",
+                    [ 'Content-Type' => 'application/x-www-form-urlencoded' ], '' ) );
+        };
+        ok( $wire && $wire->code == 200 && $wire->content =~ /one613/,
+            '612 dancer: a cafe action id href through the real Dancer2 dispatch, PATH_INFO percent-decoded once as bytes, runs the action whole, never 404 because only handle() decodes the path' )
+          or diag $wire ? 'answered ' . $wire->code . ': ' . substr( $wire->content, 0, 160 )
+          : "died: $@";
+        unlink $paths->config_root . '/config.json';
+    }
+
+    # CodeRabbit PageStore 190, probed true and exotic: BOOKMARK
+    # naming slash-space-demo stores a leading-space file
+    # discovery never lists and load never finds. The exotic
+    # parser and id follow-up, by the standing ruling.
+    {
+        my $saved = eval {
+            $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                "TITLE: T613\n$sep613\nBOOKMARK: / demo613\n$sep613\nHTML: <p>slashspace613</p>\n" ) );
+            1;
+        };
+        my @listed = grep { /demo613/ } $store->list_saved_pages;
+        my $loaded = @listed ? eval { $store->load_saved_page( $listed[0] ) } : undef;
+        local $TODO = 'Ryan ruling 18 Dec 2026 exotic parser/id shapes out of the 612 ordinary gate; follow-up ticket for exotic parser and id spellings, to be raised by Ryan';
+        ok( !$saved
+              || ( @listed == 1 && $loaded
+                    && ( $loaded->{layout}{body} // '' ) =~ /slashspace613/ ),
+            '612 id: a BOOKMARK naming slash-space-demo613 is refused, or stored under one canonical id discovery lists and load reads back whole, never a leading-space file no inventory can see' )
+          or diag 'saved ' . ( $saved ? 1 : 0 ) . '; listed [' . join( ',', @listed ) . ']';
+    }
+
+    # CodeRabbit Auth 559, true in the public API alone: no
+    # product caller hands add_user flagged text - the CLI argv
+    # is bytes, the web only verifies - and a flagged Latin-1
+    # record could never log in over the web on master either.
+    # The in-process round trip is still a record that verified
+    # and now does not, so it stands TODO for a credential
+    # encoding follow-up, never the ordinary gate. The legacy
+    # record is spelled exactly as master hashed it: Latin-1
+    # bytes in the single-round SHA-256.
+    {
+        require Digest::SHA;
+        $auth->add_user( username => 'latin613', password => 'password-123', role => 'helper' );
+        my ($file) = grep { -f $_ }
+          map { File::Spec->catfile( $_, 'latin613.json' ) } $paths->users_roots;
+        my $stood = 0;
+        if ($file) {
+            my $latin = "caf" . pack( 'C', 0xE9 ) . '-pass-123';
+            open my $fh, '>', $file or die "rewrite $file: $!";
+            print {$fh} JSON::PP->new->encode( {
+                username      => 'latin613',
+                role          => 'helper',
+                salt          => 'salt613',
+                password_hash => Digest::SHA::sha256_hex( join ':', 'salt613', 'latin613', $latin ),
+            } );
+            close $fh;
+            $stood = 1;
+        }
+        my $flagged = "caf\x{e9}-pass-123";
+        utf8::upgrade($flagged);
+        my $user = eval { $auth->verify_user( username => 'latin613', password => $flagged ) };
+        local $TODO = 'follow-up ticket for credential encoding compatibility, to be raised by Ryan: no product caller creates a flagged Latin-1 record and one never logged in over the web on master, so it stands out of the 612 ordinary gate';
+        ok( $stood && $user && ( $user->{username} // '' ) eq 'latin613',
+            '612 login: a standing record hashed from a flagged Latin-1 cafe password as master hashed it still verifies that password and migrates, never locked out by the UTF-8 credential bytes' )
+          or diag 'record stood ' . $stood . '; verified ' . ( $user ? 1 : 0 );
+    }
+}
+
 done_testing();
 
 __END__
@@ -12209,6 +12445,90 @@ NBSP and its kind, past the space spellings pinned; a legacy FEFF
 before BOOKMARK, master-identical; a malformed STASH half dropped
 beside a good one; an indented header inside legacy HTML; and the
 dead CODE resurrection already named above, a ruling still wanted.
+
+=head1 THE PR 613 REVIEWER ROUND, 18 DEC 2026
+
+Fifteen comments, Amazon Q three and CodeRabbit twelve, each
+adjudicated on code and probe evidence. The file stands at 529
+cells: three red gate faults below, 43 TODO in the run (two of
+them TODO passes standing from earlier rounds), 15 root skips.
+
+True gate, pinned red. CodeRabbit App 3701: an acked edit Played
+by a slow bare GET, Play again on the same snapshot starts the
+render a second time - navigations 2 after 1 in the cell, no
+carrier - against the navigating branch's own no-second-
+navigation guard, because a bare GET records no submitted
+instruction; a newer acked edit and the watchdog retry stand
+pinned elsewhere. CodeRabbit PageRuntime 636: a skill page with
+Chinese static HTML and CODE printing plain ASCII renders
+mojibake, the CODE-less twin exact - the instruction is read as
+bytes and the decoded capture, flagged even for ASCII, promotes
+them byte by byte on the join. A branch regression on an
+ordinary skill page, never the non-ASCII CODE capture follow-up,
+the CODE printing ASCII alone. CodeRabbit App 757: the cafe
+action pinned through handle() answers 404 Action not found
+through the real Dancer2 app, which calls dispatch_request
+direct and never meets the path decode handle() alone carries.
+
+True follow-up, TODO. CodeRabbit PageStore 190: slash-space-demo
+stores a leading-space file discovery never lists and load never
+finds, the exotic id shape already TODO in its autosave face at
+488-489, now TODO in its inventory face too. CodeRabbit Auth
+559: a flagged Latin-1 password record verified in-process on
+master and does not now, but no product caller hands add_user
+flagged text - the CLI argv is bytes, the web only verifies -
+and such a record never logged in over the web on master either;
+a credential encoding follow-up, the legacy record spelled
+exactly as master hashed it. Already TODO before the round, no
+second cell: CodeRabbit App 3729, the clean Play canonical
+rewrite, TODO at 219 under Ryan's pre-existing ruling; and App
+4117, the inline JSON bytes joined to a character template, the
+non-ASCII editor source TODO at 282-283, its mechanism named by
+the reviewer and the outcome already judged.
+
+True, residuals, no cell a suite machine can stand honestly.
+CodeRabbit PageStore 170: under umask 0777 the staging marker
+is created unreadable and its open, print and close unchecked,
+so a fallback staging home inside the root can list pending
+where the writer exits before the rename. PageStore 188: the
+group chown on a shared page is unchecked before and after the
+rename, so a service account that cannot assign the standing
+group saves success over a changed group. Both are the storage
+atomicity, modes and split ruling already named in RESIDUALS;
+mode bits stop nothing as root and no suite machine hands over
+a second group or a dying writer, so they stand named there,
+never a red smuggled in.
+
+Non-findings, with reasons. Amazon Q Codec 79 says itself the
+check is correct: every marker name is ASCII, single-byte
+percent decoding judges it whole, and a future non-ASCII marker
+is no fault today. CodeRabbit App 3887: a beacon answers
+nothing, so its quota share standing across a restore is the
+conservative truth the code names - the editor cannot know it
+finished, and the cost is a warning or an ordinary fetch, never
+a silent loss; retiring the reservation on a guess would
+reopen the unwarned close the standing cells pin.
+
+Comment and construct only, the developer's to tidy, no pin
+possible. Amazon Q App 1796: the _autosave_ack_response comment
+block stands over _utf8_bytes, naming the wrong signature.
+Amazon Q App 2013: my @route assigned under a postfix if is the
+documented undefined construct, though the $spec guard beside it
+means no outcome is wrong today and no warning fires in a probe;
+a plain declaration is the tidy, never a gate red.
+
+Test faults, fixed in this file. CodeRabbit t/1191 645: the
+fetch stub released its keepalive quota as settling started,
+before the bridge answered, so a beacon in the same turn could
+pass a budget the unanswered fetch still holds; the share now
+stands until the answer lands, one release whichever way the
+fetch ends. CodeRabbit t/1191 3574 and 4574: the collision and
+explicit skill Save cells replayed fetches the bridge had
+already delivered, counting one carrier over two POSTs and
+judging the second answer; bridged fetches now carry their own
+answer and only form submits are replayed, the navigation
+followed where Play opened one. Both cells stand green after
+the fix, and no standing cell moved.
 
 =head1 RESIDUALS
 
