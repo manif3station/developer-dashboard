@@ -39,17 +39,29 @@ for my $path ( sort @source_files ) {
             next;
         }
         next if $line =~ /^\s*#/;
-        $line =~ s/(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")//g;
+        $line =~ s/'[^'\\]*(?:\\.[^'\\]*)*'//g;
+        $line =~ s/"[^"\\]*(?:\\.[^"\\]*)*"/
+            join ' ', $& =~ m#([\$\@]\{[^}]*\})#g /ge;
         $line =~ s/#.*\z//;
-        # Bounded guard, not a Perl parser: same-line quote-like literals
-        # and method calls are masked; multi-line literals, nested
-        # delimiters and a -> split across lines are named residuals -
-        # a false red there is answered by restaging, never a silent pass
-        # for a real call on its own line.
-        $line =~ s/(?<![\$\@\%\w])q[qwx]?\s*(?:\{[^}]*\}|\([^)]*\)|\[[^\]]*\]|<[^>]*>|\/[^\/]*\/|![^!]*!|\|[^|]*\|)//g;
+        # Bounded guard, not a Perl parser, and the loop stops here
+        # (Ryan, 18 Dec 2026). Cheap true shapes are judged:
+        # same-line literals masked, interpolations in qq/qx and
+        # double quotes preserved, q-family method names not masked,
+        # a line carrying eval never masked, &CORE::fork caught.
+        # Named residuals, out of scope: multi-line or nested
+        # literals and interpolations, a -> split across lines,
+        # string eval through a variable or concatenation, symbol
+        # table aliases and other deliberate evasion. This guard
+        # catches ordinary direct calls; it is not an adversary.
+        if ( $line !~ /(?<![\w:\$\@\%&])eval\b/ ) {
+            $line =~ s/(->\s*|::)q[qwx]?\b/$1QMETHOD/g;
+            $line =~ s/(?<![\$\@\%\w])(q[qwx]?)\s*(?:\{[^}]*\}|\([^)]*\)|\[[^\]]*\]|<[^>]*>|\/[^\/]*\/|![^!]*!|\|[^|]*\|)/
+                do { my ( $m, $op ) = ( $&, $1 ); $op =~ m#\A(?:qq|qx)\z# ? join( ' ', $m =~ m#([\$\@]\{[^}]*\})#g ) : '' } /ge;
+        }
         $line =~ s/->\s*(?:CORE::)?fork\b//g;
         push @fork_calls, "$path:$line_number"
-          if $line =~ /(?<![\w:\$\@\%&])(?:CORE::)?fork(?:\s*\(\s*\)|(?=\s*(?:;|\/\/|\|\|)))/;
+          if $line =~ /&CORE::fork(?:\s*\(\s*\)|(?=\s*(?:;|\/\/|\|\|)))/
+          || $line =~ /(?<![\w:\$\@\%&])(?:CORE::)?fork(?:\s*\(\s*\)|(?=\s*(?:;|\/\/|\|\|)))/;
     }
     close $source_fh or die "Unable to close Perl source '$path': $!";
 }

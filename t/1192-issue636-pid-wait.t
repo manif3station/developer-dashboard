@@ -37,7 +37,11 @@ use Developer::Dashboard::GoRoutine qw(go wait_all);
 my $GR = 'Developer::Dashboard::GoRoutine';
 sub now { Time::HiRes::time() }
 sub child { my ($s,$code)=@_; $code//=5;
-  return $GR->can('spawn')->([ $^X, '-e', "select undef,undef,undef,$s; exit $code;" ], {}); }
+  my $prog = "select undef,undef,undef,$s;"
+    . q{ if ($ENV{DD636_EXIT}) { require Time::HiRes; open my $f,'>',$ENV{DD636_EXIT}; print $f Time::HiRes::time(); close $f } }
+    . " exit $code;";
+  return $GR->can('spawn')->([ $^X, '-e', $prog ], {}); }
+sub exit_ts { open my $f,'<',$ENV{DD636_EXIT} or return 0; my $v=<$f>; close $f; return $v||0 }
 sub out { my %h=@_; print "$_=$h{$_}\n" for sort keys %h; }
 # Premise probe, CodeRabbit PR640: does this platform's poll truly
 # reject 100 entries past a 64 fd limit with EINVAL? Same shape the
@@ -98,17 +102,20 @@ sub run_case {
 }
 
 # 1 lone pid wait_all
+$ENV{DD636_EXIT} = File::Spec->catfile( $dir, 'lone.exit' );
 my $r = run_case( lone => <<'PERL' );
 my $p = child(1); my $t0=now(); my $ran=0; my $at=0;
 my $alive = kill 0, $p; print "alive=$alive\n"; STDOUT->flush;
-my $r = go sub { $ran=1; $at=now()-$t0 }, { pid => $p };
+my $lat=99; my $r = go sub { $ran=1; $at=now()-$t0; my $e=exit_ts(); $lat=$e?now()-$e:99 }, { pid => $p };
 wait_all();
-out( ran=>$ran, at=>$at, status=>$r->status,
+out( ran=>$ran, at=>$at, lat=>$lat, status=>$r->status,
      code=>Developer::Dashboard::GoRoutine::wait_process($p) );
 PERL
 ok( $r->{alive}, 'premise: child alive at registration' );
 ok( !$r->{capped} && $r->{ran}, 'lone pid wait_all fires' );
-cmp_ok( $r->{at} // 99, '<', 2, 'lone pid within 1s of a 1s exit' );
+cmp_ok( $r->{lat} // 99, '<', 1, 'lone pid callback within 1s of child exit instant' );
+cmp_ok( $r->{lat} // -1, '>=', 0, 'exit instant recorded before callback' );
+delete $ENV{DD636_EXIT};
 is( $r->{status}, 'done', 'lone pid done' );
 is( $r->{code}, 5, 'status still collectable, exact code' );
 
@@ -162,17 +169,20 @@ cmp_ok( $r->{at} // 99, '<', 2, 'idle socket prompt' );
 # 5 END drain
 my $marker = File::Spec->catfile( $dir, 'end.marker' );
 $ENV{DD636_MARKER} = $marker;
+$ENV{DD636_EXIT} = File::Spec->catfile( $dir, 'end.exit' );
 $r = run_case( enddrain => <<'PERL', 15 );
 my $p=child(1);
-go sub { open my $m,'>',$ENV{DD636_MARKER}; print $m qq{ran\n}; close $m }, { pid=>$p };
+go sub { open my $m,'>',$ENV{DD636_MARKER}; print $m now(); close $m }, { pid=>$p };
 out( registered=>1 );
 PERL
 ok( !$r->{capped}, 'END drain does not sleep its 30s' );
-# Ticket AC is within 5s of the drain; wall here includes helper
-# perl startup and module load, so 6s wall is named, not a silent
-# weakening of the drain bound itself.
-cmp_ok( $r->{wall}, '<', 6, 'END drain wall under 6s including startup' );
 ok( -e $marker, 'END drain ran the callback' );
+my $cb = do { open my $f,'<',$marker; $f ? scalar <$f> : 0 };
+my $ex = do { open my $f,'<',$ENV{DD636_EXIT}; $f ? scalar <$f> : 0 };
+cmp_ok( ( $cb && $ex ) ? $cb - $ex : 99, '<', 5,
+    'END drain callback within 5s of child exit, startup excluded' );
+cmp_ok( ( $cb && $ex ) ? $cb - $ex : -1, '>=', 0, 'drain interval real' );
+delete $ENV{DD636_EXIT};
 
 # 6 controls: already exited, caller bounds, timeout beats pid
 $r = run_case( controls => <<'PERL' );
