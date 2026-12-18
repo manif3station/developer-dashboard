@@ -1667,21 +1667,26 @@ SERVICE
 # hold there is that loss is loud, pinned in the direct-path
 # cell below on the Windows leg itself.
 #
-# Code-shape residuals for Pavel, named here because no honest
-# deterministic staging exists from outside, never faked:
-# (1) the monitor and the stop trust a bare watcher pid with
-# no start token - Starman reaps a dead watcher, the pid can
-# recycle, an innocent process then reads as the watcher and
-# the stop can TERM or KILL it; 436 tokens beside pids are
-# the shape, a real recycle cannot be staged on demand.
-# (2) the dead-watcher record unlink matches pid alone, no
-# arbiter, token or generation. (5) a failed monitor spawn
-# is silent, its eval unchecked; one stderr line. (7) the
-# snapshot encode stands unguarded and a state write failure
-# is ignored; production config is plain JSON-shaped data, so
-# a coderef pin would be artificial, but the write-failure
-# half feeds the restoration loop pinned below. Stale SIGCHLD
-# comments in Runner.pm belong to the same pass.
+# Residuals standing at the token round, named here and in
+# the hostile-read report, never silent. The watcher pid now
+# carries its start token and a mismatch names nobody at the
+# monitor and at the stop, pinned below; a failed monitor
+# spawn is loud and the snapshot encode is guarded. Still
+# bare, because a real recycle cannot be staged on demand:
+# (1) the monitor pid in the service - Starman can reap a
+# dead monitor, its pid recycle, and the stop TERM or KILL
+# an innocent; (2) the service pid the watcher and monitor
+# poll - a recycled service pid keeps both alive; (3) the
+# worker file - an orphan that died and recycled before a
+# late cleanup could take that cleanup's TERM; (4) the
+# dead-watcher record unlink matches pid alone, no arbiter,
+# token or generation, so a successor at a reused pid is
+# the risk, a successor at a different pid is safe; (5) a
+# watcher note whose token could not be read at note time
+# is trusted bare. A state write failure is still ignored,
+# a watcher spawn failure leaves the watch directory, and
+# two Runner.pm comments still describe the starting and
+# exit-code shapes the code no longer has.
 SKIP: {
     skip 'runner lifecycle cells stage POSIX processes', 21
       if $^O eq 'MSWin32';
