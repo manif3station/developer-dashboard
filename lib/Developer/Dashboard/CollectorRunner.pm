@@ -2310,6 +2310,13 @@ sub _worker_process_identity {
         _bounded_system( $powershell, '-NoLogo', '-NoProfile', '-Command', $script );
         return $? >> 8;
     };
+    # Issue 618: unknown refuses at the per-pid identity
+    # scan too. No answer read as a negative answer deleted
+    # a live recorded worker as a bystander under a clean
+    # verdict, and left a live loop tokenless. Inside a
+    # stop a 124 dies by name, record and active set kept;
+    # outside one the query degrades as it always did.
+    _refuse_unknown_stop_scan( $exit_code, 'collector process identity' );
     return ( undef, undef ) if defined $exit_code && $exit_code != 0;
     return ( undef, undef ) if !defined $line;
     $line =~ s/\s+$//;
@@ -2471,6 +2478,10 @@ sub _process_creation_epoch_posix {
         _bounded_system 'ps', '-o', 'lstart=', '-p', $pid;
         return $? >> 8;
     };
+    # Issue 618: a creation time the bound ended is
+    # unknown, never the failed creation bound that reads
+    # a live recorded worker as a bystander.
+    _refuse_unknown_stop_scan( $exit_code, 'collector process creation time' );
     return if defined $exit_code && $exit_code != 0;
     return if !defined $lstart;
     $lstart =~ s/\s+/ /g;
@@ -3428,6 +3439,10 @@ sub _read_process_title {
             _bounded_system( $powershell, '-NoLogo', '-NoProfile', '-Command', $script );
             return $? >> 8;
         };
+        # Issue 618: unknown refuses. A hung title scan made
+        # a live loop unrecognized, so its stop marked it
+        # stopped and destroyed its record over it.
+        _refuse_unknown_stop_scan( $exit_code, 'collector process title' );
         return if defined $exit_code && $exit_code != 0;
         return if !defined $title;
         $title =~ s/\s+$//;
@@ -3439,6 +3454,7 @@ sub _read_process_title {
         _bounded_system 'ps', '-o', 'args=', '-p', $pid;
         return $? >> 8;
     };
+    _refuse_unknown_stop_scan( $exit_code, 'collector process title' );
     return if defined $exit_code && $exit_code != 0;
     $title =~ s/\s+$// if defined $title;
     return $title;

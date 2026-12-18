@@ -69,6 +69,7 @@ our @EXPORT_OK = qw(
     _stop_deadline_spent
     _charged_sleep
     _refuse_unknown_stop_scan
+    _rethrow_unknown_stop_scan
 );
 
 # _reap_child_process($pid)
@@ -558,6 +559,20 @@ sub _refuse_unknown_stop_scan {
     die "d2 stop: $what scan timed out or the stop deadline "
       . "is spent; who stands is unknown, refusing to report "
       . "the stop clean\n";
+}
+
+# _rethrow_unknown_stop_scan($error)
+# An eval that guards a best-effort read must not swallow
+# the refusal above: swallowed, unknown reads as unproven,
+# and unproven beside a live holder has roads that answer
+# clean. The refusal travels; every other error keeps the
+# eval's own established handling.
+sub _rethrow_unknown_stop_scan {
+    my ($error) = @_;
+    die $error
+      if defined $error
+      && $error =~ /\Ad2 stop: .* scan timed out or the stop deadline is spent;/s;
+    return 0;
 }
 
 # _bounded_system(@argv)
