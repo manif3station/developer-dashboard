@@ -476,7 +476,9 @@ sub _ssl_backend_command {
     my $running_helper = $ENV{DEVELOPER_DASHBOARD_RUNNING_HELPER};
     die 'Missing private Dashboard helper for SSL backend process'
       if !defined $running_helper || $running_helper eq '';
-    my $helper = File::Spec->catfile( dirname($running_helper), '_dashboard-core' );
+    require Developer::Dashboard::InternalCLI;
+    my $helper = Developer::Dashboard::InternalCLI::_running_helper_core_path(
+        'web-ssl-backend-foreground', $running_helper );
     return [
         $^X, $helper, 'web-ssl-backend-foreground',
         '--host',    $daemon->internal_sockhost,
@@ -2005,7 +2007,10 @@ argument vector, not a shell command. The command targets the staged
 C<_dashboard-core> dispatcher beside the running helper rather than reusing
 the command wrapper named by C<DEVELOPER_DASHBOARD_RUNNING_HELPER>; wrappers
 prepend their own command name and would otherwise recursively start SSL
-frontends. The helper reconstructs the ordinary application and serves only on
+frontends. That core is judged, never taken on the variable's word
+(issue 573): a standing core stands only where staging judges it
+managed, otherwise the shipped core, or a loud refusal naming the core,
+the operator file untouched. The helper reconstructs the ordinary application and serves only on
 the reserved internal endpoint. Startup is not considered ready until a TLS
 handshake succeeds. Readiness checks detect exited-but-unreaped child
 processes, and premature helper exit and timeout are reported as errors.

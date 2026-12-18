@@ -458,6 +458,7 @@ sub sweep_expired {
         push @deeper, $candidate;
     }
     my @unjudgeable;
+    my @unreadable;
     for my $entry (@entries) {
         next if $entry !~ /\A.+\.json\z/;
         my $file = File::Spec->catfile( $root, $entry );
@@ -481,12 +482,33 @@ sub sweep_expired {
               : "a session record in $root cannot be judged ($error) and was left standing";
             next;
         }
-        open my $fh, '<:raw', $file or next;
+        # Issue 573: a corrupt or unreadable regular record is
+        # never silent success. Skipped in silence it stood for
+        # ever with nobody told, ok true every cadence. Where the
+        # caller carries a report - the housekeeper, the one
+        # production caller - it is a fault in words at ok false,
+        # unnamed because its filename is the whole session id,
+        # the record standing: cleanup deletes nothing it cannot
+        # judge. A bare caller with no report to carry the fault
+        # keeps the standing count-only shape. A name already
+        # gone is a race, no fault either way.
+        my $fh;
+        if ( !open $fh, '<:raw', $file ) {
+            my $refusal = "$!";
+            push @unreadable,
+              "a session record in $root could not be read ($refusal) and was left standing"
+              if ( _path_judgement($file) )[0] ne 'absent';
+            next;
+        }
         local $/;
         my $json = <$fh>;
         close $fh;
         my $record = eval { json_decode($json) };
-        next if !$record || ref($record) ne 'HASH';
+        if ( !$record || ref($record) ne 'HASH' ) {
+            push @unreadable,
+              "a corrupt session record in $root cannot be judged as a record and was left standing";
+            next;
+        }
         # DD-764: a missing or empty expires_at used to be skipped here,
         # leaving such a record both immortal (from_cookie never expired
         # it) and uncollectable (cleanup never removed it). Let it fall
@@ -511,13 +533,17 @@ sub sweep_expired {
         # its filename is the whole session id.
         my $refusal = "$!";
         next if ( _path_judgement($file) )[0] eq 'absent';
-        push @unjudgeable,
+        # Report-carrying callers only, as with a corrupt record
+        # above: a bare caller keeps its count-only shape.
+        push @unreadable,
           "an expired session record in $root could not be removed ($refusal) and was left standing";
     }
     if (@unjudgeable) {
         die join( "\n", @unjudgeable ) . "\n" if ref( $args{faults} ) ne 'ARRAY';
         push @{ $args{faults} }, @unjudgeable;
     }
+    push @{ $args{faults} }, @unreadable
+      if @unreadable && ref( $args{faults} ) eq 'ARRAY';
     return $removed;
 }
 
@@ -571,8 +597,13 @@ where no copy stands or cannot be judged in any deeper root either,
 unnamed where a deeper copy may be live or storage cannot
 tell, that filename being the whole session id - the expired records
 beside it still collected, a refused expired-session unlink a fault
-in words too, the record standing and its whole id nowhere, dying
-loud where no faults sink was handed in, a corrupt record
+in words too where a faults sink was handed in, the record standing
+and its whole id nowhere, a non-regular name dying loud where no
+faults sink was handed in, a corrupt or unreadable
+regular record an unnamed fault in the report where a faults sink
+was handed in - the housekeeper, the one production caller - standing,
+the expired records beside it collected, a bare caller keeping the
+count-only shape, a corrupt record
 fails closed in C<from_cookie>,
 C<delete_unreadable_presented> lets logout end a record that stands but
 cannot be read, by the presented id, while leaving a readable record

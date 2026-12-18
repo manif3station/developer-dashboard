@@ -235,11 +235,13 @@ either - a fifo shadowing a live deeper session is an unnamed fault,
 the whole bearer token nowhere in the report or the collector log -
 the expired sessions beside it collected, C<ok> false. A refused
 expired-session unlink is never silent success either: a fault in
-words at C<ok> false, the record standing, its whole id nowhere. An
-unsupported rotation key loses no whole run: that job's log alone is
-not rotated, the fault named at C<ok> false, the cleanup that needs no
-rotation done and named; an invalid value for a supported rotation
-key is still refused explicitly before anything is touched. An aged
+words at C<ok> false, the record standing, its whole id nowhere, and a
+corrupt or unreadable regular session record is the same unnamed fault,
+standing, the expired sessions beside it collected. A rotation nobody
+can honour loses no whole run, whatever its shape - an unsupported key,
+an invalid value for a supported key, or no hash at all: that job's log
+alone is not rotated, the fault named at C<ok> false, the cleanup that
+needs no rotation done and named. An aged
 state root nobody can attribute - no runtime metadata, a corrupt or
 unreadable record, one recording no runtime root, or one recording no
 absolute runtime root - a bare name, blank space, a number or a relative

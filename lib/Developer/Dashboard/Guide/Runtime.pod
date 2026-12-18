@@ -778,7 +778,11 @@ same way: the web listener, the collector supervisor, loop and
 worker spawn the staged core only where staging judges it managed -
 a comment mentioning the internal command earns an unmarked operator
 file nothing - and otherwise the shipped core, or a loud refusal
-naming the core, the operator file untouched.
+naming the core, the operator file untouched. The SSL backend and
+system menu worker builders judge the core beside whatever
+C<DEVELOPER_DASHBOARD_RUNNING_HELPER> names through one shared judge
+the same way: an inherited variable is input, never proof of
+provenance, so it earns an unmarked standing core nothing.
 
 The web stack loads when a server is built, not when a command
 starts. The C<Developer::Dashboard::Web::App> and

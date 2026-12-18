@@ -76,29 +76,32 @@ sub run {
         push @faults, { kind => 'config', fault => "the merged config could not be loaded, so no collector log was rotated: $fault" };
     }
     else {
-        # Invalid rotation values in a config that loaded perfectly
-        # well are still rejected before anything is touched,
-        # explicitly, exactly as they always were: a stated retention
-        # nobody can honour is a configuration error the operator
-        # must fix, no storage or load fault, and dying here loses no
-        # report because no cleanup has happened yet. An unsupported
-        # rotation key is no stated retention at all (issue 573): a
-        # key this runtime does not know - a typo, or a config written
-        # for another version - died the whole real command outside
-        # every guard, no state root, no temp file, no expired session
-        # and no report. That job's log alone is not rotated, the fault
-        # stands in the report in words at ok false, and the cleanup
-        # that needs no rotation is done and named as usual.
+        # Issue 573: a rotation nobody can honour loses no whole
+        # run, whatever shape the fault takes. An unsupported key
+        # is no stated retention at all; a supported key stating a
+        # value nobody can honour - weeks "soon" - and a rotation
+        # that is no hash at all are the same seat: that job's
+        # fault in the report, in words exactly as explicitly as
+        # the old death named it, never a death before every stage
+        # losing the state roots, the temp files, the expired
+        # sessions and the report. That job's log alone is not
+        # rotated, ok is false, and the cleanup that needs no
+        # rotation is done and named as usual.
         my @honourable;
         for my $job ( @{$jobs} ) {
             if ( ref($job) ne 'HASH' || !$job->{name} ) { push @honourable, $job; next; }
             my $name = $job->{name};
+            my ($bad_shape) = grep { exists $job->{$_} && ref( $job->{$_} ) ne 'HASH' } qw(rotation rotations);
+            if ($bad_shape) {
+                push @faults, { kind => 'collector-logs',
+                    fault => "collector $bad_shape for $name must be a hash of retention values, so no log was rotated for $name" };
+                next;
+            }
             my $rotation = $self->_collector_rotation($job);
             if ( !keys %{$rotation} ) { push @honourable, $job; next; }
             my $judged = eval { $self->_collector_store->_normalize_rotation( $name, $rotation ); 1 };
             if ($judged) { push @honourable, $job; next; }
             my $fault = $@ || "the collector rotation for $name could not be judged, without a reason\n";
-            die $fault if $fault !~ /\Acollector rotation key .+ for \Q$name\E is not supported\n?\z/s;
             $fault =~ s/\s+\z//;
             push @faults, { kind => 'collector-logs', fault => "$fault, so no log was rotated for $name" };
         }
@@ -694,12 +697,15 @@ the fault only where no copy stands or cannot be judged in any deeper
 root either, so a fifo shadowing a live deeper session prints the
 whole bearer token nowhere, and a refused expired-session unlink is a
 fault in words at C<ok> false, the record standing, its whole id
-nowhere. An unsupported rotation key loses no whole run: that job's
-log alone is not rotated, the fault named under C<collector-logs> at
-C<ok> false, the cleanup that needs no rotation done and named. An
-invalid value for a supported rotation key in a
-config that loaded perfectly well is the one refusal before the stages: it
-dies explicitly before anything is touched, so there is no cleanup to lose. An expired
+nowhere, and a corrupt or unreadable regular session record is never
+silent success either: a fault in words at C<ok> false, unnamed, the
+record standing - cleanup deletes nothing it cannot judge - the
+expired sessions beside it collected. A rotation nobody can honour
+loses no whole run, whatever its shape: an unsupported key, a
+supported key stating an invalid value, or a rotation that is no hash
+at all is that job's fault under C<collector-logs> at C<ok> false, in
+words exactly as explicitly as a death would name it, that job's log
+alone not rotated, the cleanup that needs no rotation done and named. An expired
 session copy in the write-target root is left governing, and not counted in
 a dry run, where another copy stands in a deeper root - a corrupt one
 included - or storage cannot judge it: routine cleanup neither serves the
