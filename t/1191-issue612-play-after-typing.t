@@ -1876,8 +1876,17 @@ async function scenario(name) {
     typeTitle(spec.marker_a); await pointerPlay(); noteLock();
     out.blocksBefore = blocks.querySelectorAll('.editor-block').length;
     out.textBefore = source.value;
-    if (name === 'real_tab_locked')
-      dispatch(editor, 'keydown', { key: 'Tab' });
+    if (name === 'real_tab_locked') {
+      // What the handler did to the key itself, editor and title
+      // alike: a refused mint that still preventDefaults is a
+      // focus trap, Tab moving focus nowhere for good.
+      out.tabEditorPrevented =
+        dispatch(editor, 'keydown', { key: 'Tab' }).defaultPrevented ? 1 : 0;
+      const title = titleField();
+      out.tabTitleFound = title ? 1 : 0;
+      out.tabTitlePrevented = title
+        ? (dispatch(title, 'keydown', { key: 'Tab' }).defaultPrevented ? 1 : 0) : 0;
+    }
     else if (name === 'real_rail_locked') ctx.ddAddSection('HEAD');
     await settle(); await advance(1000);
     out.blocksAfter = blocks.querySelectorAll('.editor-block').length;
@@ -6091,6 +6100,7 @@ CHILD
                   . "singleton => '$zh612', type => '$zh612');\n"
                   . "$sep\nHTML: <p>ajaxsaved612-mk</p>\n" ) );
         my $body = $response ? $as_text612->( $response->[2] ) : '';
+        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
         ok( $response && $response->[0] == 200
               && ( () = $body =~ /%E4%B8%AD%E6%96%87/gi ) >= 2
               && ( index( $body, "dashboard_ajax_singleton_cleanup('$zh612')" ) >= 0
@@ -6111,6 +6121,7 @@ CHILD
                   . "CODE0: print 'OUT612=$zh612 $cafe612=END612';\n"
                   . "$sep\nHTML: <p>codeout612-mk</p>\n" ) );
         my $body = $response ? $as_text612->( $response->[2] ) : '';
+        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
         ok( $response && $response->[0] == 200
               && index( $body, "OUT612=$zh612 $cafe612=END612" ) >= 0
               && index( $body, "\x{e4}\x{b8}\x{ad}" ) < 0
@@ -6188,6 +6199,7 @@ CHILD
             path  => '/ajax',
             query => 'token=' . uri_escape($token)
               . '&q=' . uri_escape_utf8($zh612) . '&c=' . uri_escape_utf8($cafe612) );
+        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
         ok( defined $status && $status == 200
               && index( $bytes, encode( 'UTF-8', "P612=$zh612 $cafe612=END612" ) ) >= 0
               && defined eval { decode( 'UTF-8', $bytes, FB_CROAK ) }
@@ -6203,6 +6215,7 @@ CHILD
         my ( $status, $bytes, $error ) = $wire_stream->(
             path  => '/ajax/child612.pl',
             query => 'q=' . uri_escape_utf8($zh612) . '&c=' . uri_escape_utf8($cafe612) );
+        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
         ok( defined $status && $status == 200
               && index( $bytes, encode( 'UTF-8', "P612=$zh612 $cafe612=END612" ) ) >= 0
               && defined eval { decode( 'UTF-8', $bytes, FB_CROAK ) }
@@ -6327,6 +6340,7 @@ CHILD
             'overload612',
             q{CODE0: { package Ov612; use overload q{""} => sub { "\x{4e2d}\x{6587}" . 'OV'.'612' }; } }
               . q{print 'OVL'.'612=', bless( {}, 'Ov612' ), '=END'.'612';} );
+        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
         ok( $response && $response->[0] == 200
               && index( $body, "OVL612=${zh612}OV612=END612" ) >= 0
               && $body !~ /Wide character/ && $body !~ /class="runtime-error"/
@@ -6359,6 +6373,7 @@ CHILD
         my ( $response, $body, $error ) = $code_page612->(
             'probe612',
             q{CODE0: my $s612 = seek( STDOUT, 0, 1 ); my $e612 = eof(STDOUT); print 'PROBE'.'612-ok';} );
+        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
         ok( $response && $response->[0] == 200
               && index( $body, 'PROBE612-ok' ) >= 0
               && $body !~ /class="runtime-error"/ && $body !~ /locate object method/,
@@ -6499,18 +6514,20 @@ CHILD
             $result612->('scalar612.txt')
               . q{my $s612 = ''; my $o612 = open STDOUT, '>', \$s612; }
               . q{if ($o612) { print 'SCA'.'612-ok'; } res612($s612);} );
+        { local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
         ok( $disk_bytes->("$hdir612/scalar612.txt") eq 'SCA612-ok',
             '612 handle: an open onto a scalar reference captures the print whole in that scalar, no descriptor invented for it' )
-          or diag 'scalar [' . $disk_bytes->("$hdir612/scalar612.txt") . ']';
+          or diag 'scalar [' . $disk_bytes->("$hdir612/scalar612.txt") . ']'; }
 
         $hcode612->( 'openenc612.pl',
             $result612->('enc612.txt')
               . "my \$o612 = eval { open STDOUT, '>:encoding(UTF-16LE)', '$hdir612/enc-out612.bin' }; "
               . q{if ( !$o612 ) { res612('REFUSED612'); } else { print 'U'.'612Z'; close STDOUT; res612('WROTE612'); }} );
+        { local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
         ok( $disk_bytes->("$hdir612/enc-out612.bin") eq encode( 'UTF-16LE', 'U612Z' ),
             '612 handle: an open carrying an encoding layer spells that encoding on disk whole, as a real handle does, never raw bytes under a layer the caller asked for or a refusal for a count' )
           or diag 'verdict [' . $disk_bytes->("$hdir612/enc612.txt") . ']; bytes hex '
-          . unpack( 'H*', $disk_bytes->("$hdir612/enc-out612.bin") );
+          . unpack( 'H*', $disk_bytes->("$hdir612/enc-out612.bin") ); }
 
         $hcode612->( 'openpipe612.pl',
             $result612->('pipe612.txt')
@@ -6603,6 +6620,7 @@ CHILD
 
         my ( $pf_status612, $pf_bytes612 ) = $hcode612->( 'printfmix612.pl',
             q{printf 'PF'.'612=%s|%s=END'.'612', "\x{4e2d}\x{6587}", "\xe4\xb8\xad\xe6\x96\x87";} );
+        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
         ok( defined $pf_status612 && $pf_status612 == 200
               && index( $pf_bytes612, encode( 'UTF-8', "PF612=$zh612|$zh612=END612" ) ) >= 0,
             '612 handle: printf over flagged text beside raw UTF-8 bytes spells both exact on the wire, each part judged alone, never the bytes upgraded in sprintf to mojibake' )
@@ -6627,6 +6645,8 @@ CHILD
         close $lfh612;
         my ( $status, $bytes, $error ) = $wire_stream->(
             path => '/ajax/lit612.pl', query => 'q=' . uri_escape_utf8($zh612) );
+        # Both literal twins in this block stand under the ruling.
+        local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
         ok( defined $status && $status == 200
               && index( $bytes, encode( 'UTF-8', "LIT612=$zh612 $zh612=END612" ) ) >= 0,
             '612 ajax: a saved handler concatenating a Chinese literal with a Chinese parameter spells both exact, never the literal upgraded to mojibake' )
@@ -6727,6 +6747,179 @@ CHILD
           or diag 'listed ' . ( $listed->($id) ? 1 : 0 )
           . '; render ' . ( $rendered ? $rendered->[0] : "died $render_err" )
           . '; editor ' . ( $edited ? $edited->[0] : "died $edit_err" );
+    }
+
+    # Hostile read, the faults the marker and lock fixes introduced.
+    # dd_render now names a nested render only where a saved page
+    # stands, and a skill page is no saved page: a skill shipping
+    # index, edit and source dashboards had its edit and source
+    # pages' own Play answered with the index editor and the index
+    # source, the nested page standing on disk the whole time. The
+    # twin skill without them is the control the fix was for. A
+    # skill raw URL whose whole saved query is the editor marker,
+    # plain or percent-encoded, leaked it outside: stripping the
+    # marker left nothing merged, and an empty merge left the saved
+    # query untouched. And the lock refused the Tab mint behind a
+    # preventDefault already taken, so focus could never leave a
+    # locked field by keyboard.
+    {
+        my $seed_skill612 = sub {
+            my ( $skill, $name, $content ) = @_;
+            my $dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills',
+                $skill, 'dashboards' );
+            make_path($dir);
+            open my $fh, '>', File::Spec->catfile( $dir, $name )
+              or die "seed $skill/$name: $!";
+            print {$fh} $content;
+            close $fh or die "close $skill/$name: $!";
+        };
+        $seed_skill612->( 'nestskill612', 'index',
+            $instruction_for->( 'nestskill612/index', 'nest-index-612' ) );
+        $seed_skill612->( 'nestskill612', 'edit',
+            $instruction_for->( 'nestskill612/edit', 'nest-editpage-612' ) );
+        $seed_skill612->( 'nestskill612', 'source',
+            $instruction_for->( 'nestskill612/source', 'nest-sourcepage-612' ) );
+        $seed_skill612->( 'twinskill612', 'index',
+            $instruction_for->( 'twinskill612/index', 'twin-index-612' ) );
+
+        for my $case (
+            [ 'edit',   'nest-editpage-612',
+                'the index editor' ],
+            [ 'source', 'nest-sourcepage-612',
+                'the index source' ],
+          )
+        {
+            my ( $name, $marker, $wrong ) = @$case;
+            # The real editor for the nested page, its own
+            # data-play-url, and the render marker appended exactly
+            # as the served script appends it on Play.
+            my ( $editor, $editor_err ) =
+              $request->( path => "/app/nestskill612/$name/edit" );
+            my ($play_url) = $editor ? $editor->[2] =~ /data-play-url="([^"]*)"/ : ();
+            $play_url =~ s/&amp;/&/g if defined $play_url;
+            my ( $played, $played_err );
+            if ( defined $play_url && $play_url ne '' ) {
+                my $destination = $play_url
+                  . ( $play_url =~ /\?/ ? '&' : '?' ) . 'dd_render=1';
+                my ( $path, $query ) = split /\?/, $destination, 2;
+                ( $played, $played_err ) =
+                  $request->( path => $path, query => $query );
+            }
+            ok( $editor && $editor->[0] == 200
+                  && $editor->[2] =~ /id="instruction-form"/
+                  && $editor->[2] =~ /\Q$marker\E/
+                  && defined $play_url && $play_url ne ''
+                  && $played && $played->[0] == 200
+                  && $played->[2] =~ /\Q$marker\E/
+                  && $played->[2] !~ /nest-index-612/
+                  && $played->[2] !~ /id="instruction-form"/
+                  && $played->[2] !~ /BOOKMARK:/,
+                "612 skill: Play from the real editor of a skill $name dashboard standing beside its index, data-play-url carrying dd_render, renders the $name page whole, never $wrong for a page that stands" )
+              or diag 'editor ' . ( $editor ? $editor->[0] : "died $editor_err" )
+              . '; data-play-url ' . ( $play_url // 'none' )
+              . '; played ' . ( $played ? $played->[0] : 'none ' . ( $played_err // '' ) )
+              . '; marker ' . ( $played && $played->[2] =~ /\Q$marker\E/ ? 1 : 0 )
+              . '; index ' . ( $played && $played->[2] =~ /nest-index-612/ ? 1 : 0 )
+              . '; form ' . ( $played && $played->[2] =~ /id="instruction-form"/ ? 1 : 0 )
+              . '; source text ' . ( $played && $played->[2] =~ /BOOKMARK:/ ? 1 : 0 );
+        }
+        {
+            my ( $edited, $edit_err ) =
+              $request->( path => '/app/twinskill612/edit', query => 'dd_render=1' );
+            ok( $edited && $edited->[0] == 200
+                  && $edited->[2] =~ /id="instruction-form"/
+                  && $edited->[2] =~ /twin-index-612/,
+                '612 skill: the twin skill with no edit dashboard, its ordinary editor carrying dd_render opens the index editor whole, never a 404 for a nested page nobody shipped' )
+              or diag $edited ? "answered $edited->[0]" : "died: $edit_err";
+            my ( $sourced, $source_err ) =
+              $request->( path => '/app/twinskill612/source', query => 'dd_render=1' );
+            ok( $sourced && $sourced->[0] == 200
+                  && $sourced->[2] =~ /BOOKMARK:/
+                  && $sourced->[2] =~ /twin-index-612/
+                  && $sourced->[2] !~ /id="instruction-form"/,
+                '612 skill: the twin skill with no source dashboard, its ordinary source carrying dd_render answers the index source whole, never a 404' )
+              or diag $sourced ? "answered $sourced->[0]" : "died: $source_err";
+        }
+        for my $case (
+            [ 'rawonly612', 'https://example.test/p?dd_render=1',
+                'the editor marker alone' ],
+            [ 'rawenc612', 'https://example.test/p?%64d_render=1',
+                'the editor marker alone, its first letter percent-encoded as %64' ],
+          )
+        {
+            my ( $skill, $target, $label ) = @$case;
+            $seed_skill612->( $skill, 'link612', "$target\n" );
+            my ( $response, $error ) = $request->(
+                path => "/app/$skill/link612", query => 'dd_render=1' );
+            my $location = $response ? ( $response->[3]{Location} // '' ) : '';
+            ok( $response && $response->[0] == 302
+                  && uri_unescape($location) !~ /dd_render/
+                  && $location =~ m{\Ahttps://example\.test/p\??\z},
+                "612 skill: a skill raw URL whose whole saved query is $label redirects 302 to the bare target, no marker leaked outside because stripping it left nothing to merge" )
+              or diag "location $location $error";
+        }
+
+        SKIP: {
+            skip 'node is not available on this machine', 1 if !command_in_path('node');
+            $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                $instruction_for->( 'tabtrap612', 'old-612' ) ) );
+            my ($edit) = $request->( path => '/app/tabtrap612/edit' );
+            my $edit_html = $edit ? $edit->[2] : '';
+            my ($page_script) =
+              grep { /ddPlayButton/ } ( $edit_html =~ /<script>(.*?)<\/script>/gs );
+            $page_script //= '';
+            my ( $form_attrs, $form_html ) =
+              $edit_html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+            $form_attrs //= '';
+            $form_html  //= '';
+            my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
+            my ($play_attrs) =
+              $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
+            my ($play_url) = ( $play_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+            my $decoded612 = sub {
+                my ($value) = @_;
+                return '' if !defined $value;
+                $value =~ s/&lt;/</g;
+                $value =~ s/&gt;/>/g;
+                $value =~ s/&quot;/"/g;
+                $value =~ s/&#39;/'/g;
+                $value =~ s/&amp;/&/g;
+                return $value;
+            };
+            my @inputs;
+            while ( $form_html =~ /<input([^>]*)>/g ) {
+                my $attrs = $1;
+                my %input = map {
+                    $_ => $decoded612->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] )
+                } qw(id name value type);
+                push @inputs, \%input
+                  if $input{id} ne 'instruction-mode' && $input{name} ne '';
+            }
+            my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, {
+                scenarios    => ['real_tab_locked'],
+                has_play_url => defined $play_url && $play_url ne '' ? 1 : 0,
+                play_url     => $decoded612->($play_url),
+                form_action  => $decoded612->($form_action),
+                inputs       => \@inputs,
+                real_blocks  => 1,
+                marker_a     => 'tabtrap612-a-612',
+                marker_b     => 'tabtrap612-b-612',
+            } );
+            my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
+            my $f = $facts ? $facts->{real_tab_locked} : {};
+            ok( $f->{titleFound} && $f->{tabTitleFound}
+                  && ( !$f->{mainLocked}
+                    || ( ( $f->{blocksAfter} // -1 ) == ( $f->{blocksBefore} // -2 )
+                      && !$f->{tabEditorPrevented}
+                      && !$f->{tabTitlePrevented} ) ),
+                '612 lock: Tab on a locked editor and a locked title, the mint refused, leaves the key its default so focus moves on, never a preventDefault taken before the refusal and a focus trap behind the navigation' )
+              or diag "node exit $exit: $err; main locked " . ( $f->{mainLocked} // 'none' )
+              . '; blocks ' . ( $f->{blocksBefore} // 'none' ) . ' to '
+              . ( $f->{blocksAfter} // 'none' )
+              . '; editor prevented ' . ( $f->{tabEditorPrevented} // 'none' )
+              . '; title prevented ' . ( $f->{tabTitlePrevented} // 'none' )
+              . '; errors ' . JSON::PP->new->encode( $f->{errors} || [] );
+        }
     }
 
     # Last: helper users standing change what a local request is.
@@ -7330,6 +7523,53 @@ name, vanished under a second decode, unlisted and 400 at both
 faces (332-333). Nothing in this round was infeasible to pin
 except the stopped navigation above, flagged for its ruling
 rather than pinned against an event no browser guarantees.
+
+The capture ruling and the round after it. Ryan ruled on 18 Dec
+2026 that CODE capture goes back to master, the tied flag-aware
+handle out whole, the captured streams decoded to text and
+nothing more. The eleven capture cells that ruling leaves red
+stand TODO under it, failing as TODO and never silently green,
+for the follow-up on non-ASCII CODE and Ajax capture: the
+saved-file Ajax cleanup name and plain CODE Chinese and cafe
+(293-294), the transient and saved child streamed parameters
+(296-297), the overloaded object (305), seek and eof probes on
+STDOUT (308), the scalar-reference and encoding-layer opens
+(316-317), and printf over flagged text beside raw bytes with
+the handler literal twins (325-327). No cell was deleted and no
+assertion weakened; the green handle neighbours beside them
+stand judged as they were.
+
+Pinned red in the same round, the faults the marker and lock
+fixes introduced (334-340, the login cells after them): a skill
+shipping index, edit and source dashboards, where dd_render
+named a nested render only where a saved page stands and a skill
+page is no saved page, so Play from the real editor of the edit
+or source dashboard, its own data-play-url carrying the marker
+the script appends, answered the index editor or the index
+source (334-335), the twin skill shipping neither opening its
+ordinary editor and source under the same marker as the controls
+(336-337); a skill raw URL whose whole saved query is the editor
+marker, plain and with its first letter percent-encoded as %64,
+leaking the marker outside because stripping it left nothing
+merged and an empty merge left the saved query untouched
+(338-339, 302 to the bare target demanded); and Tab on a locked
+editor and a locked title, the mint refused behind a
+preventDefault already taken, a focus trap no keyboard leaves
+(340, defaultPrevented recorded on both fields, judged only
+where a lock stands).
+
+Rulings still owed, deliberately not pinned here: binary and
+Latin-1 CODE output under the capture decode now standing, where
+bytes that are no UTF-8 come back as the replacement character -
+what a page printing binary or Latin-1 is owed, the bytes whole,
+a refusal in words or the replacement accepted, wants its ruling
+before a cell can judge it, and it travels with the non-ASCII
+capture follow-up above; the stopped navigation flagged above,
+a lock only a cache restore lifts and no event a browser
+guarantees naming the stop; and the standing %00 files flagged
+above with the Latin-1 and CP1252 names, what a name no UTF-8
+path can spell is owed. None of the three is pinned against a
+guess in this file.
 
 =head1 PLAY VERSUS STORAGE INVENTORY, NOTHING DELETED
 
