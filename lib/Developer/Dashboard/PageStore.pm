@@ -115,45 +115,52 @@ sub _write_saved_page {
     # directory, claimed by mkdir alone, outside every scanned
     # tree, and removed once the rename lands.
     my $real_root = abs_path($root) || $root;
-    my $parent    = dirname($real_root);
-    my ( $staging_root, $staging_id, $staging );
-    for ( 1 .. 100 ) {
-        $staging_root = File::Spec->catdir( $parent,
-            sprintf '.dd-staging-%s-%s-%s', $$, time, ++$_saved_page_staging_seq );
-        last if mkdir( $staging_root, 0700 );
-        $staging_root = undef;
-    }
-    die "Unable to stage saved page: $!\n" if !$staging_root;
-    $staging_id = 'pending';
-    $staging    = File::Spec->catfile( $staging_root, $staging_id );
-    my $fh         = $self->_open_saved_page_at(
-        root        => $staging_root,
-        id          => $staging_id,
-        flags       => O_WRONLY | O_CREAT | O_EXCL,
-        mode        => 0600,
-        create_dirs => 1,
-        staging     => 1,
-    );
-    my $written = eval {
-        print {$fh} $content or die "Unable to write saved page: $!\n";
-        close $fh or die "Unable to write saved page: $!\n";
-        1;
+    my @old = stat $file;
+    # Sibling first; a read-only parent or a crossed device
+    # (EXDEV) falls back to staging in the page's own directory,
+    # the same filesystem by construction, so no layout kills a
+    # save the direct write made. Each claim is mkdir alone and
+    # chmodded past any umask; any failure removes what it claimed.
+    my $attempt = sub {
+        my ($home) = @_;
+        my $staging_root;
+        for ( 1 .. 100 ) {
+            $staging_root = File::Spec->catdir( $home,
+                sprintf '.dd-staging-%s-%s-%s', $$, time, ++$_saved_page_staging_seq );
+            last if mkdir( $staging_root, 0700 );
+            $staging_root = undef;
+        }
+        return ( 0, "Unable to stage saved page: $!\n" ) if !$staging_root;
+        chmod 0700, $staging_root;
+        my $staging = File::Spec->catfile( $staging_root, 'pending' );
+        my $done = eval {
+            my $fh = $self->_open_saved_page_at(
+                root => $staging_root, id => 'pending',
+                flags => O_WRONLY | O_CREAT | O_EXCL, mode => 0600,
+                create_dirs => 1, staging => 1,
+            );
+            print {$fh} $content or die "Unable to write saved page: $!\n";
+            close $fh or die "Unable to write saved page: $!\n";
+            1;
+        };
+        if ( !$done ) { my $e = $@; unlink $staging; rmdir $staging_root; return ( 0, $e ); }
+        if ( !rename $staging, $file ) {
+            my $e = "$!"; my $exdev = $!{EXDEV} ? 1 : 0;
+            unlink $staging; rmdir $staging_root;
+            return ( 0, "Unable to write saved page: $e\n", $exdev );
+        }
+        rmdir $staging_root;
+        return (1);
     };
-    if ( !$written ) {
-        my $error = $@;
-        close $fh;
-        unlink $staging;
-        rmdir $staging_root;
-        die $error;
+    my ( $ok, $error, $exdev ) = $attempt->( dirname($real_root) );
+    ( $ok, $error ) = $attempt->( dirname($file) ) if !$ok;
+    die $error if !$ok;
+    if (@old) {
+        # A shared page keeps its mode and group across the rename.
+        chmod $old[2] & 07777, $file;
+        chown -1, $old[5], $file;
     }
-    if ( !rename $staging, $file ) {
-        my $error = $!;
-        unlink $staging;
-        rmdir $staging_root;
-        die "Unable to write saved page: $error\n";
-    }
-    rmdir $staging_root;
-    $self->{paths}->secure_file_permissions($file);
+    else { $self->{paths}->secure_file_permissions($file); }
     return $file;
 }
 

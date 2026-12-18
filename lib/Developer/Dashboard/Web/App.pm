@@ -935,6 +935,16 @@ sub dispatch_request {
         return $self->page_edit_post_response( id => $play_id, %args )
           if ( $params->{dd_play} // '' ) eq '1' && exists $body_params->{instruction};
     }
+    # Issue 612 main path: after a blur autosave Play only
+    # navigates, and a plain GET for team/source or team/edit
+    # meets the source or editor matcher, never the render. The
+    # render marker names the full id, judged first.
+    if ( $method eq 'GET' && $path =~ m{^/app/(.+)$} ) {
+        my $render_id = $1;
+        my ($params) = $self->_request_params(%args);
+        return $self->legacy_app_response( id => $render_id, %args )
+          if ( $params->{dd_render} // '' ) eq '1';
+    }
     if ( $path =~ m{^/app/(.+)/source$} ) {
         return $self->page_source_response( id => $1, %args );
     }
@@ -1743,6 +1753,12 @@ sub page_edit_post_response {
             $source_kind = 'skill';
             $page->{id} = $args{id};
             $page->{meta}{source_kind} = 'skill';
+            # An autosave must never be acknowledged for a skill
+            # page nothing was stored for: refuse plainly, so the
+            # page shows the failure and Play posts the typed
+            # instruction itself instead of rendering stale.
+            return [ 409, 'text/plain; charset=utf-8', "Skill pages are read only\n" ]
+              if ( $body_params->{dd_autosave} // '' ) eq '1';
             $self->_decorate_skill_page_routes($page);
         }
         else {
@@ -2923,6 +2939,10 @@ let ddAutosavePromise = null;
 let ddSavedInstruction = null;
 let ddAutosavePlayUrl = null;
 let ddDirtyEdit = false;
+let ddGeneration = 0;
+let ddWaitingAction = null;
+let ddSubmittedInstruction = null;
+let ddPostedKeepalive = true;
 function ddCancelAutosaveTimer() {
   if (ddAutosaveTimer !== null) {
     window.clearTimeout(ddAutosaveTimer);
@@ -2943,6 +2963,7 @@ function ddEncodedForm() {
   // a beacon or fetch carrying it would lose the edit silently.
   const data = new URLSearchParams();
   new FormData(ddForm).forEach(function(value, key) { data.append(key, value); });
+  data.append('dd_autosave', '1');
   return data;
 }
 function ddUnsavedInstruction() {
@@ -2975,11 +2996,22 @@ function ddFetchAutosave() {
   // outright, so a large page saves by an ordinary fetch while
   // the page stands, and closing over a large unsaved edit
   // warns instead of dropping it (beforeunload below).
+  const generation = ddGeneration;
+  ddPostedKeepalive = body.toString().length <= 65536;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeout = controller ? window.setTimeout(function() { controller.abort(); }, 30000) : null;
   ddAutosavePromise = fetch(ddForm.action, {
-    method: 'POST', body: body, keepalive: body.toString().length <= 65536
+    method: 'POST', body: body, keepalive: ddPostedKeepalive,
+    signal: controller ? controller.signal : undefined
   }).then(function(response) {
     return response.text().then(function(text) {
-      if (!response.ok) throw new Error('autosave ' + response.status);
+      if (generation !== ddGeneration) return false;
+      // Explicit acknowledgement: only the editor for the saved
+      // page counts. A 204, a redirected login page or any other
+      // 2xx that stored nothing is a failure, never saved.
+      if (!response.ok || response.redirected
+          || text.indexOf('id="instruction-form"') < 0
+          || text.indexOf('data-play-url=') < 0) throw new Error('autosave ' + response.status);
       ddSavedInstruction = instruction;
       if (ddComposeInstruction() === ddSavedInstruction) ddDirtyEdit = false;
       // The answer is the editor for the page as saved, so a
@@ -2990,10 +3022,13 @@ function ddFetchAutosave() {
       return true;
     });
   }).catch(function() {
+    if (generation !== ddGeneration) return false;
     ddDirtyEdit = true;
     window.alert('Save failed: the edit could not be saved.');
     return false;
   }).then(function(saved) {
+    if (timeout !== null) window.clearTimeout(timeout);
+    if (generation !== ddGeneration) return false;
     ddAutosavePromise = null;
     ddPostedInstruction = null;
     const queued = ddAutosaveQueued;
@@ -3004,7 +3039,12 @@ function ddFetchAutosave() {
   return ddAutosavePromise;
 }
 function ddSubmitEditor(mode, action, explicit) {
-  if (ddNavigating || ddActionWaiting) return;
+  if (ddNavigating) return;
+  if (ddActionWaiting) {
+    // Latest intent wins: Play after a waiting Save still renders.
+    ddWaitingAction = { mode: mode, action: action };
+    return;
+  }
   const instruction = ddComposeInstruction();
   if (explicit && (ddAutosavePromise
       || (ddSavedInstruction !== null && instruction === ddSavedInstruction))) {
@@ -3015,9 +3055,21 @@ function ddSubmitEditor(mode, action, explicit) {
     // is a plain no-op that leaves every guard down, and an edit
     // typed since the snapshot is a new edit and goes whole.
     ddActionWaiting = true;
+    ddWaitingAction = { mode: mode, action: action };
+    const generation = ddGeneration;
+    const posted = ddPostedInstruction;
     const finish = function(saved) {
+      if (generation !== ddGeneration) return;
       ddActionWaiting = false;
-      if (!saved) return;
+      const latest = ddWaitingAction || { mode: mode, action: action };
+      ddWaitingAction = null;
+      mode = latest.mode; action = latest.action;
+      if (!saved) {
+        // The edit that failed is not the edit standing: try the
+        // current one whole, exactly once.
+        if (ddComposeInstruction() !== posted) ddSubmitEditor(mode, action, true);
+        return;
+      }
       if (ddComposeInstruction() !== ddSavedInstruction) {
         ddSubmitEditor(mode, action, true);
         return;
@@ -3028,7 +3080,9 @@ function ddSubmitEditor(mode, action, explicit) {
         || (ddPlayButton && ddPlayButton.getAttribute('data-play-url'))
         || ddForm.action;
       ddNavigating = true;
-      window.location.href = destination;
+      ddSubmittedInstruction = ddComposeInstruction();
+      window.location.href = destination
+        + (destination.indexOf('?') >= 0 ? '&' : '?') + 'dd_render=1';
     };
     if (ddAutosavePromise) { ddAutosavePromise.then(finish); }
     else { finish(true); }
@@ -3037,6 +3091,7 @@ function ddSubmitEditor(mode, action, explicit) {
   ddCancelAutosaveTimer();
   ddCancelReleaseTimer();
   ddNavigating = true;
+  ddSubmittedInstruction = instruction;
   if (action) ddForm.action = action;
   ddMode.value = mode;
   ddComposeInstruction();
@@ -3080,7 +3135,13 @@ window.addEventListener('beforeunload', function(event) {
   // and keepalive fetch both stop at the 64KiB quota. It is
   // never dropped silently - the save starts now and the close
   // is warned, so staying lets it land whole.
-  if (ddNavigating || !ddDirtyEdit) return;
+  if (ddAutosavePromise && !ddPostedKeepalive) {
+    event.preventDefault();
+    event.returnValue = 'A large edit is still saving.';
+    return;
+  }
+  if (!ddDirtyEdit) return;
+  if (ddNavigating && ddComposeInstruction() === ddSubmittedInstruction) return;
   if (ddUnsavedInstruction() === null) return;
   ddMode.value = 'edit';
   if (ddEncodedForm().toString().length <= 65536) return;
@@ -3097,7 +3158,7 @@ window.addEventListener('pagehide', function() {
   // sends nothing. The beacon is urlencoded, the one spelling
   // the server parses; dirty stands, so a back-forward restore
   // still knows the edit was never confirmed.
-  if (ddNavigating) return;
+  if (ddNavigating && ddComposeInstruction() === ddSubmittedInstruction) return;
   if (!ddDirtyEdit && !ddAutosaveDeferred && ddAutosaveTimer === null) return;
   ddCancelAutosaveTimer();
   ddCancelReleaseTimer();
@@ -3116,7 +3177,10 @@ window.addEventListener('pageshow', function(event) {
   // Guards and flights reset; what was saved and what is still
   // dirty stand, so an unsaved edit frozen into the cache is
   // still answered for when the restored page closes.
+  ddGeneration++;
   ddNavigating = false;
+  ddSubmittedInstruction = null;
+  ddWaitingAction = null;
   ddActionWaiting = false;
   ddActionIntent = false;
   ddAutosavePromise = null;
@@ -3125,10 +3189,17 @@ window.addEventListener('pageshow', function(event) {
   ddCancelReleaseTimer();
   ddCancelAutosaveTimer();
 });
-ddForm.addEventListener('submit', function() {
-  // An implicit Enter submit is the page leaving by that submit:
-  // closing over it must not beacon a second copy.
-  ddComposeInstruction();
+ddForm.addEventListener('submit', function(event) {
+  // Enter goes through the machine: content posted or saved is
+  // never submitted again, and a waiting Play keeps the one
+  // navigation.
+  const instruction = ddComposeInstruction();
+  if (ddAutosavePromise || ddActionWaiting || instruction === ddSavedInstruction) {
+    event.preventDefault();
+    if (ddAutosavePromise && instruction !== ddPostedInstruction) ddAutosaveQueued = true;
+    return;
+  }
+  ddSubmittedInstruction = instruction;
   ddNavigating = true;
   ddCancelAutosaveTimer();
   ddCancelReleaseTimer();
@@ -4966,7 +5037,7 @@ sub _page_with_runtime_state {
         %{ $args{body_params}  || {} },
     );
     my $request_ctx = $self->{_current_request_context} || {};
-    delete @params{ grep { exists $params{$_} } qw(token atoken id mode instruction dd_play) };
+    delete @params{ grep { exists $params{$_} } qw(token atoken id mode instruction dd_play dd_render dd_autosave) };
     $page->merge_state(\%params) if %params;
     $page->{meta}{request_context} = {
         host        => $args{headers}{host} || $request_ctx->{host} || '',
