@@ -2173,6 +2173,91 @@ SKIP: {
           . 'named loudly, never silent' );
 }
 
+# Real HTTP (Sana, visiting): the callback cells above prove
+# run_with hands a payload whole, not that the dashboard
+# serves. This stages the production route itself -
+# _dashboard-core web-foreground, its own runner around the
+# real start_web - in a fixture home with a menu opted in on
+# this platform and a directory where the lock record must
+# land. The page must answer 200 over a real socket, the
+# menu loss must be named in the service's own stderr, and
+# the service must stop bounded. Free ports for web and the
+# WebSocket companion both, so parallel proofs cannot clash.
+SKIP: {
+    skip 'real HTTP cell stages the POSIX foreground service', 4
+      if $^O eq 'MSWin32';
+    require IO::Socket::INET;
+    require Developer::Dashboard::IndicatorStore;
+    my $dir = tempdir( CLEANUP => 1 );
+    my $cfg = File::Spec->catdir( $dir, 'configs' );
+    make_path($cfg);
+    my $free_port = sub {
+        my $s = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1 )
+          or die "free port: $!";
+        my $port = $s->sockport;
+        close $s;
+        return $port;
+    };
+    my $port    = $free_port->();
+    my $ws_port = $free_port->();
+    _write( File::Spec->catfile( $cfg, 'config.json' ),
+        JSON::XS->new->canonical->encode( {
+            web => { websocket_port => $ws_port },
+            collectors => [ { name => 'build', command => 'echo ok',
+                indicator => { macmenu => 1, icon => 'B', label => 'Build' } } ],
+            indicators => [ { name => 'build',
+                indicator => { ubuntu => 1, windows => 1 } } ],
+        } ) );
+    my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+    make_path($lock);
+    my ( $service, $response );
+    {
+        local $ENV{HOME} = $dir;
+        local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $cfg;
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my $store = Developer::Dashboard::IndicatorStore->new(
+            paths => Developer::Dashboard::PathRegistry->new );
+        $store->set_indicator( 'build',
+            icon => 'B', status => 'ok', label => 'Build' );
+        my $repo = File::Spec->catdir( $Bin, '..' );
+        $service = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, "-I$repo/blib/arch", "-I$repo/blib/lib", "-I$repo/lib",
+              File::Spec->catfile( $repo, 'share', 'private-cli', '_dashboard-core' ),
+              'web-foreground', '--host', '127.0.0.1', '--port', $port,
+              '--workers', 1, '--no-ssl' ],
+            { cwd    => $dir,
+              stdout => File::Spec->catfile( $dir, 'web.out' ),
+              stderr => File::Spec->catfile( $dir, 'web.err' ) } );
+    }
+    my $until = Time::HiRes::time() + 60;
+    while ( Time::HiRes::time() < $until && !$response ) {
+        my $c = IO::Socket::INET->new(
+            PeerAddr => '127.0.0.1', PeerPort => $port, Timeout => 2 );
+        if ($c) {
+            print {$c} "GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n";
+            local $/;
+            $response = <$c>;
+            close $c;
+        }
+        select undef, undef, undef, 0.25 if !$response;
+    }
+    like( $response // '', qr/\AHTTP\/1\.[01] 200 /,
+        'real HTTP: the dashboard page answers 200 over a real '
+          . 'socket with the menu lock blocked' );
+    ok( length( $response // '' ) > 1000,
+        'real HTTP: the answer is the page whole, not a stub' );
+    like( _slurp( File::Spec->catfile( $dir, 'web.err' ) ),
+        qr/system menu could not start and the dashboard serves without it/,
+        'real HTTP: the menu loss is named in the service stderr' );
+    kill 'TERM', $service if $service && $service != $$;
+    my $stopped = $service ? _gone_inside( 20, $service ) : 0;
+    kill 'KILL', $service if $service && $service != $$ && !$stopped;
+    eval { Developer::Dashboard::GoRoutine::wait_process($service) }
+      if $service;
+    ok( $stopped, 'real HTTP: the service stops bounded on TERM' );
+}
+
 done_testing();
 
 __END__
