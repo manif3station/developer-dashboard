@@ -113,6 +113,146 @@ READER
     }
 }
 
+# Arms (e)(f): each Perl streaming twin by its own cell, and
+# (g) handle census. Windows only - the twins are Windows code
+# and handle values are Win32; POSIX skips named, never passes.
+SKIP: {
+    skip 'streaming twins and census are Windows-only, NOT judged here', 8
+      if $^O ne 'MSWin32';
+
+    my $run_parent = sub {
+        my ( $arm, $body ) = @_;
+        my $parent = write_script( "parent-$arm.pl",
+            "\$| = 1;\nprint qq(parent=\$\$\\n);\n" . $body
+              . "print qq(final line\\n);\nexit 0;\n" );
+        my $result = File::Spec->catfile( $dir, "$arm.result" );
+        my $reader = write_script( "reader-$arm.pl", <<'READER' );
+my ( $result, @cmd ) = @ARGV;
+open my $ph, '-|', @cmd or die $!;
+open my $seen, '>', "$result.seen" or die $!;
+$seen->autoflush(1);
+my $out = '';
+while ( my $line = <$ph> ) { $out .= $line; print $seen $line; }
+close $ph;
+open my $fh, '>', $result or die $!;
+print $fh $out, "EOF-SEEN\n";
+close $fh;
+READER
+        require Developer::Dashboard::GoRoutine;
+        Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, $reader, $result, $^X, @inc, $parent, $sleeper ],
+            { stdout => "$result.err", stderr => "$result.err" } );
+        my ( $out, $eof ) = ( '', 0 );
+        my $deadline = Time::HiRes::time() + 15;
+        while ( Time::HiRes::time() < $deadline ) {
+            if ( open my $fh, '<', $result ) {
+                local $/; $out = <$fh> // ''; close $fh;
+                if ( $out =~ /EOF-SEEN/ ) { $eof = 1; last; }
+            }
+            Time::HiRes::sleep(0.2);
+        }
+        if ( !$eof && open my $fh, '<', "$result.seen" ) {
+            local $/; $out = <$fh> // ''; close $fh;
+        }
+        return ( $out, $eof, $result );
+    };
+
+    my %twin = (
+        dispatcher => [ 'Developer::Dashboard::SkillDispatcher',
+            '$obj->_spawn_streaming_child($in_r,$out_w,$err_w,[$^X,$ARGV[0]])' ],
+        manager => [ 'Developer::Dashboard::SkillManager',
+            '$obj->_spawn_streaming_child($in_r,$in_w,$out_r,$out_w,$err_r,$err_w,[$^X,$ARGV[0]])' ],
+    );
+    for my $arm (qw(dispatcher manager)) {
+        my ( $mod, $call ) = @{ $twin{$arm} };
+        my $body = <<"BODY";
+require $mod;
+my \$obj = bless {}, '$mod';
+pipe(my \$out_r, my \$out_w) or die \$!;
+pipe(my \$err_r, my \$err_w) or die \$!;
+pipe(my \$in_r, my \$in_w) or die \$!;
+\$obj->_make_stream_handle_inheritable(\$_) or die 'inheritable' for (\$in_r,\$out_w,\$err_w);
+my \$pid = $call;
+print "child=\$pid\\n";
+BODY
+        my ( $out, $eof, $result ) = $run_parent->( $arm, $body );
+        my ($child) = $out =~ /child=(\d+)/;
+        ok( $out =~ /final line/ && $child, "$arm streaming: child spawned, parent final line" )
+          or diag "out: $out err: " . do { open my $e,'<',"$result.err"; local $/; <$e> // '' };
+        ok( $eof, "$arm streaming: EOF after parent exit, twin child holds no parent pipe" );
+        ok( $child && kill( 0, $child ), "$arm streaming: child alive at judgement" );
+        kill 'KILL', $child if $child;
+    }
+
+    # (g) Census: inheritable file and pipe handles held on
+    # purpose, values passed to an engine child; it must not
+    # use them, while its stdio file works.
+    {
+        require Win32API::File;
+        require Win32::API;
+        my $census = File::Spec->catfile( $dir, 'census.txt' );
+        open my $cfh, '>', $census or die $!;
+        pipe( my $pr, my $pw ) or die $!;
+        my $set = Win32::API->new( 'kernel32', 'SetHandleInformation', 'QII', 'I' );
+        my @hv = map { Win32API::File::GetOsFHandle($_) } ( $cfh, $pw );
+        $set->Call( $_, 1, 1 ) for @hv;
+        my $probe = write_script( 'census-child.pl', <<'CHILD' );
+require Win32::API;
+my $info = Win32::API->new('kernel32','GetHandleInformation','NP','I');
+my $write = Win32::API->new('kernel32','WriteFile','NPNPP','I');
+for my $h (@ARGV) {
+    my $buf = pack('L',0);
+    my $ok = $info->Call($h,$buf) ? 1 : 0;
+    print "handle $h usable=$ok\n";
+    if ($ok) { my $m='LEAKED'; my $n=pack('L',0); $write->Call($h,$m,length $m,$n,0); }
+}
+print "stdio works\n";
+CHILD
+        my $log = File::Spec->catfile( $dir, 'census.log' );
+        my $pid = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, @inc, $probe, @hv ], { stdout => $log, stderr => $log } );
+        Developer::Dashboard::GoRoutine::wait_process($pid);
+        my $got = do { open my $f,'<',$log; local $/; <$f> // '' };
+        like( $got, qr/stdio works/, 'census: stdio works in child' );
+        unlike( $got, qr/usable=1/, 'census: neither inheritable file nor pipe handle usable in child' )
+          or diag $got;
+        close $cfh;
+    }
+}
+
+# HeapAlloc sets no last error: a failure must not report the
+# stale 122 from sizing. Mocked Win32::API in a subprocess, so
+# this judges both Perl twins on any platform.
+for my $mod (qw(SkillDispatcher SkillManager)) {
+    my $script = write_script( "heap-$mod.pl", <<'HEAP' );
+BEGIN {
+    $INC{'Win32/API.pm'} = 1;
+    package Win32::API;
+    sub new { bless { name => $_[2] }, $_[0] }
+    sub Call {
+        my ($self, @a) = @_;
+        my $n = $self->{name};
+        return 122 if $n eq 'GetLastError';
+        if ($n eq 'GetHandleInformation') { $_[2] = pack('L',1); return 1 }
+        return 1234 if $n eq 'GetProcessHeap';
+        return 0 if $n eq 'HeapAlloc';
+        if ($n eq 'InitializeProcThreadAttributeList') { $_[4] = pack('Q',64); return 0 }
+        return 1;
+    }
+    package main;
+}
+my ($mod) = @ARGV;
+require "Developer/Dashboard/$mod.pm";
+my $obj = bless {}, "Developer::Dashboard::$mod";
+my $ok = eval { $obj->_bounded_handle_list([100,0x80000000,0,'stdin'],[200,0x40000000,0,'stdout'],[300,0x40000000,0,'stderr']); 1 };
+print $ok ? "NO-DIE\n" : "DIED: $@";
+HEAP
+    my $out = qx($^X @inc $script $mod 2>&1);
+    like( $out, qr/allocating the attribute list/, "$mod: HeapAlloc failure dies naming allocation" )
+      or diag $out;
+    unlike( $out, qr/Windows error 122/, "$mod: HeapAlloc failure does not report stale 122" );
+}
+
 # Stdio shapes the handle list must not break.
 {
     require Developer::Dashboard::GoRoutine;
