@@ -3080,6 +3080,105 @@ SKIP: {
 }
 
 
+# CodeRabbit majors at 15efaa042 (18 Dec 2026 18:02Z).
+# (1) Fallback pid: the absent-note stop trusts the service's
+# remembered pid bare. A reaped watcher's pid can recycle to
+# a stranger, who then takes TERM and, stopped, KILL. The
+# absent-note cell above demands the real watcher still ends,
+# so the fix must retain its identity, not drop the fallback;
+# here a remembered pid with no proven identity, naming a
+# stranger who is neither this service's child nor a watcher,
+# must name nobody. (2) Stale verdict race: the replacement
+# unlinks the old shutdown zero in its own startup, after the
+# monitor has already published it and a whole Perl module
+# load stands between. A stop in that window accepts the
+# original watcher's zero and leaves the replacement standing
+# behind success, its stopping file deleted under it. Staged
+# for real: watcher TERMed, the replacement caught and
+# STOPped from the note the monitor publishes, before any new
+# worker entry. Monitor-side invalidation, generation, or a
+# stop that never accepts a verdict while its watcher lives
+# all pass; the premise never asks for the bug.
+SKIP: {
+    skip 'watcher cells need POSIX', 5 if $^O eq 'MSWin32';
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $innocent;
+        if ( open my $pipe, '-|', '/bin/sh', '-c',
+            '"$0" -e "sleep 300" & echo $!', $^X )
+        {
+            $innocent = <$pipe>; chomp $innocent; close $pipe;
+        }
+        kill 'STOP', $innocent if $innocent && $innocent != $$;
+        select undef, undef, undef, 0.2;
+        my $row = $innocent
+          ? eval { Developer::Dashboard::GoRoutine::process_row($innocent) } : undef;
+        my $staged = $row && ( $row->{state} || '' ) =~ /\AT/
+          && ( $row->{ppid} || 0 ) != $$;
+        my $watch = { dir => $dir, pid => $innocent, monitor => undef,
+            map { $_ => File::Spec->catfile( $dir, $_ ) }
+              qw(state verdict worker watcher shutdown) };
+        $watch->{stopping_file} = File::Spec->catfile( $dir, 'stopping' );
+        my $stopped = $staged
+          ? eval { _runner( [ $^X, '-e', '1' ] )->_stop_watcher($watch) } : undef;
+        ok( $staged, 'fallback identity premise: stopped stranger, no note' );
+        ok( $innocent
+              && Developer::Dashboard::GoRoutine::process_running($innocent)
+              && ( ( eval { Developer::Dashboard::GoRoutine::process_row($innocent) }
+                    || {} )->{state} || '' ) =~ /\AT/,
+            'fallback identity: an unproven remembered pid is never signalled' )
+          or diag "stranger $innocent was signalled, stop returned "
+            . ( $stopped // 'undef' );
+        kill 'KILL', $innocent if $innocent && $innocent != $$;
+    }
+    {
+        my $dir = tempdir( CLEANUP => 1 ); my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK}
+          = File::Spec->catfile( $dir, 'menu.lock' );
+        my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        my ( $caught, $replacement, $result );
+        capture { $result = eval { _runner($command)->run_with( sub {
+            _wait_entries( $entries, 1, 20 );
+            my $note = _watch_file( $tmp, 'watcher' );
+            for my $attempt ( 1 .. 3 ) {
+                my ($watcher) = _slurp($note) =~ /\A([0-9]+)/;
+                last if !$watcher;
+                my $before = scalar _entries($entries);
+                kill 'TERM', $watcher if $watcher != $$;
+                my $until = Time::HiRes::time() + 40;
+                my $new;
+                while ( Time::HiRes::time() < $until ) {
+                    ($new) = _slurp($note) =~ /\A([0-9]+)/;
+                    last if $new && $new != $watcher;
+                    select undef, undef, undef, 0.002;
+                }
+                last if !$new || $new == $watcher;
+                kill 'STOP', $new if $new != $$;
+                select undef, undef, undef, 0.2;
+                my $state = ( ( eval {
+                    Developer::Dashboard::GoRoutine::process_row($new) } || {} )
+                    ->{state} || '' );
+                if ( $state =~ /\AT/ && _entries($entries) == $before ) {
+                    ( $caught, $replacement ) = ( 1, $new ); last;
+                }
+                kill 'CONT', $new if $new != $$;
+                _wait_entries( $entries, $before + 1, 40 );
+            }
+            return 'served';
+        } ) } };
+        ok( $caught,
+            'stale race premise: replacement stopped before any new worker' );
+        ok( $replacement && _all_gone($replacement),
+            'stale race: the stop never leaves the replacement standing '
+              . 'behind the original watcher zero' )
+          or diag "replacement $replacement still stands at return";
+        is( $result, 'served', 'stale race: result stands' );
+        kill 'KILL', grep { $_ && $_ != $$ }
+          ( $replacement, _entries($entries), _entry_parents($entries) );
+    }
+}
+
 done_testing();
 
 __END__
