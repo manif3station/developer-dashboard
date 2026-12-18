@@ -169,7 +169,10 @@ interpreter beside an unstageable home or a non-regular or unmarked staged
 helper or core - a user-owned file at either name never answers as the
 built-in and stands untouched - or a
 loud refusal - never a project shadow, an extension sibling or an unknown
-answer. Only a name no built-in claims resolves as a custom or skill command
+answer. The supervised seats judge the core the same way: the web
+listener and the collector supervisor, loop and worker spawn the staged
+core only where staging judges it managed, otherwise the shipped core
+or a loud refusal naming the core. Only a name no built-in claims resolves as a custom or skill command
 from the deepest child layer back to home, extension expansion included, and
 the resolved command is execed. Hook output
 streams to the terminal and is accumulated as JSON in `RESULT`, with
