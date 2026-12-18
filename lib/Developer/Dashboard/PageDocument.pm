@@ -89,6 +89,11 @@ sub from_json {
 sub from_instruction {
     my ( $class, $text ) = @_;
     $text = '' if !defined $text;
+    # Whitespace before the first modern header is no content: a
+    # NEL or FEFF standing there made the first header invisible,
+    # so no BOOKMARK was seen at all and the host page was
+    # overwritten whole under an ack believed in silence.
+    $text =~ s/\A[\s\x{FEFF}]+(?====)//;
 
     my $source_format = 'modern';
     my %sections;

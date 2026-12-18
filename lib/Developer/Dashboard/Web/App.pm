@@ -6,7 +6,8 @@ use warnings;
 our $VERSION = '6.59';
 
 use Capture::Tiny qw(capture);
-use Digest::SHA qw(sha256_hex);
+use Crypt::URandom qw(urandom);
+use Digest::SHA qw(sha256_hex hmac_sha256_hex);
 use Encode qw(decode encode FB_CROAK LEAVE_SRC);
 use Errno qw(EACCES ENOENT ENOTDIR EPERM);
 use File::Basename qw(dirname);
@@ -59,6 +60,9 @@ sub new {
         runtime  => $runtime,
         resolver => $args{resolver},
         sessions => $sessions,
+        # Minted at construction, before any worker fork, so every
+        # worker answering this app holds the same ack secret.
+        _ack_secret => urandom(32),
     }, $class;
 }
 
@@ -1807,17 +1811,35 @@ sub _utf8_text {
     return defined $decoded ? $decoded : $text;
 }
 
+# _ack_nonce_pair()
+# Mints one one-time acknowledgement nonce: a challenge the editor
+# may put on the wire and the answer only this server can give.
+# The answer is an HMAC under a secret that never leaves the
+# process, so reading the autosave request whole - a proxy, a
+# crossed or cached answer - yields the challenge and nothing
+# that can answer it. That is what makes an acknowledgement the
+# server's, never a substring of the instruction or a route the
+# client re-parsed: the client judges no id at all, so every
+# spelling the one parser stores and acks is believed whole.
+sub _ack_nonce_pair {
+    my ( $self, $challenge ) = @_;
+    $challenge //= unpack 'H*', urandom(16);
+    return [ $challenge,
+        substr( hmac_sha256_hex( 'dd-autosave-ack:' . $challenge, $self->{_ack_secret} ), 0, 32 ) ];
+}
+
 sub _autosave_ack_response {
     my ( $self, $status, $id, $error, $token ) = @_;
-    # The acknowledgement answers this request and names the page
-    # typed whole: the client's own token comes back, so a crossed
-    # or cached answer naming another page is no acknowledgement,
-    # and the id leaves as UTF-8 text, never the mojibake a JSON
-    # encoder makes of the bytes the form carried.
+    # The challenge that arrived is answered, never echoed: an
+    # echo is exactly what a wire reader can forge. A fresh pair
+    # rides a genuine answer so a long-lived editor never runs
+    # its pool dry.
+    my $answered = defined $token && $token =~ /\A[0-9a-f]{32}\z/;
     return [ $status, 'application/json; charset=utf-8',
         json_encode( { saved => $status == 200 ? 1 : 0,
             ( defined $id && $id ne '' ? ( id => _utf8_text($id), play_url => $self->_saved_page_href($id) ) : () ),
-            ( defined $token && $token =~ /\A[A-Za-z0-9-]{1,128}\z/ ? ( token => $token ) : () ),
+            ( $answered ? ( token => $self->_ack_nonce_pair($token)->[1],
+                            next_nonce => $self->_ack_nonce_pair ) : () ),
             ( $error ? ( error => $error ) : () ) } ) ];
 }
 
@@ -3098,7 +3120,8 @@ let ddKeepaliveHeldBytes = 0;
 let ddLoadedInstruction = null;
 let ddClosingCarrier = false;
 let ddClosingInstruction = null;
-let ddAutosaveSeq = 0;
+let ddAckNonces = __ACK_NONCES_JSON__;
+let ddRenderOwedText = null;
 let ddPendingRender = null;
 let ddRefusedInstruction = null;
 let ddSessionExpired = false;
@@ -3301,39 +3324,27 @@ function ddUnsavedInstruction() {
       || (ddSavedInstruction === null && instruction === ddLoadedInstruction)
     ? null : instruction;
 }
+function ddOwedInstruction() {
+  // Unsaved, or acked over a doubted submit of another text with
+  // no flight standing: that submit may have landed after the
+  // ack, so a close, Enter or an explicit press owes the standing
+  // text a carrier. A passive blur and a queued drain judge
+  // unsaved alone, or an ack would be re-carried for ever.
+  const unsaved = ddUnsavedInstruction();
+  if (unsaved !== null) return unsaved;
+  if (ddAutosavePromise) return null;
+  const instruction = ddComposeInstruction();
+  return ddDoubtedInstruction !== null
+      && ddDoubtedInstruction !== instruction ? instruction : null;
+}
 function ddAckDestinationStands(ack) {
-  // An acknowledgement names a destination on this origin and
-  // for this page, or it is no acknowledgement: a token read
-  // off the wire must never turn Play into a navigation to an
-  // absolute, protocol-relative or backslash spelling of
-  // another origin, nor to another page here. The server's one
-  // spelling is /app/ and the id, each segment escaped, so the
-  // destination is judged decoded against the id itself.
-  if (!/^\/app\/[^?#\\\u0000-\u0020\u007f]+$/.test(ack.play_url)) return false;
-  let segments;
-  try {
-    segments = ack.play_url.slice(5).split('/').map(function(segment) {
-      return decodeURIComponent(segment);
-    });
-  } catch (e) { return false; }
-  // Dot segments in any spelling, decoded: /app/../logout is
-  // /logout in a browser, never a page here, and no id the
-  // server stores carries one.
-  if (segments.some(function(segment) {
-    return segment === '' || segment === '.' || segment === '..';
-  })) return false;
-  // The id whole, never laundered: empty segments, dot
-  // segments and a decoded slash or backslash are ids the
-  // server refuses, so an ack naming one is no ack. The
-  // destination must name that exact id, segment for segment.
-  const idSegments = String(ack.id).split('/');
-  if (idSegments.some(function(segment) {
-    if (segment === '' || segment === '.' || segment === '..'
-        || /[\\\u0000-\u001f\u007f]/.test(segment)) return true;
-    try { return /[/\\]/.test(decodeURIComponent(segment)); }
-    catch (e) { return false; }
-  })) return false;
-  return segments.join('/') === idSegments.join('/');
+  // The nonce answer already proved this server sent the ack, so
+  // the client re-judges no id: a validator decoding percent
+  // slashes, backslashes or empty segments rejected spellings
+  // the one parser stores whole, in a re-alert loop. Only the
+  // shape a navigation may take stands: this origin, under /app/,
+  // no query, fragment, backslash or controls.
+  return /^\/app\/[^?#\\\u0000-\u0020\u007f]+$/.test(ack.play_url);
 }
 function ddFetchAutosave(force) {
   if (ddAutosavePromise) {
@@ -3358,16 +3369,12 @@ function ddFetchAutosave(force) {
   ddAutosaveDeferred = false;
   ddPostedInstruction = instruction;
   const body = ddEncodedForm();
-  const ddToken = 'dd-' + (++ddAutosaveSeq) + '-' + Date.now()
-    + '-' + Math.floor(Math.random() * 1000000000);
-  body.append('dd_autosave_token', ddToken);
-  // The server is the one parser. Re-parsing the instruction
-  // here to expect an id made every whitespace the two grammars
-  // read differently a stored save alerted over. The ack is
-  // bound by its token; its id must be the route page or a page
-  // this instruction actually names in its text, and valid
-  // whole below - never a second parse.
-  const ddRoute = ddRouteBookmark();
+  // One server-minted nonce, spent whole: the challenge goes on
+  // the wire, the answer never does until the server gives it.
+  const ddNonce = ddAckNonces.shift() || [ '', '' ];
+  body.append('dd_autosave_token', ddNonce[0]);
+  // The server is the one parser and the nonce answer is its
+  // signature: no expected id is computed here at all.
   // Fetch, never a form submit: a submit already navigating to
   // the editor cannot be turned into the render when Play lands
   // while the save stands unanswered, and posting Play anyway
@@ -3406,9 +3413,8 @@ function ddFetchAutosave(force) {
       let ack = null;
       try { ack = JSON.parse(text); } catch (e) { ack = null; }
       if (!response.ok || response.redirected || !ack || ack.saved !== 1
-          || ack.token !== ddToken
+          || !ddNonce[1] || ack.token !== ddNonce[1]
           || typeof ack.id !== 'string' || ack.id === ''
-          || (ack.id !== ddRoute && instruction.indexOf(ack.id) < 0)
           || typeof ack.play_url !== 'string' || ack.play_url === ''
           || !ddAckDestinationStands(ack)) {
         // Only an explicit 4xx refusal says nothing was stored.
@@ -3431,6 +3437,12 @@ function ddFetchAutosave(force) {
           && response.status >= 400 && response.status < 500;
         throw failure;
       }
+      if (Array.isArray(ack.next_nonce) && ack.next_nonce.length === 2
+          && ack.next_nonce.every(function(part) { return /^[0-9a-f]{32}$/.test(part); }))
+        ddAckNonces.push(ack.next_nonce);
+      // An ack never answers a doubted submit, however many
+      // carriers stand over it: the doubt stands until a restore
+      // judges it, and every close or press owes the text again.
       ddRefusedInstruction = null;
       ddSessionExpired = false;
       ddAutosavePlayUrl = ack.play_url;
@@ -3498,7 +3510,11 @@ function ddFetchAutosave(force) {
     // A failure renders nothing and strands no intent, judged
     // before the queued drain: the drain's own ack must never
     // navigate after the alert.
-    if (!saved) ddPendingRender = null;
+    if (!saved && !(queued && ddComposeInstruction() !== instruction
+        && ddRenderOwedText !== null
+        && ddRenderOwedText === ddComposeInstruction()))
+      ddPendingRender = null;
+    ddRenderOwedText = null;
     // A queued edit was never the one that failed: if what
     // stands differs from the flight, it saves now either way.
     if (queued && ddUnsavedInstruction() !== null
@@ -3548,7 +3564,16 @@ function ddSubmitEditor(mode, action, explicit) {
     }
   }
   if (explicit && mode === 'render' && ddAutosavePromise
-      && ddPendingRender !== null) return; // one parked render, one navigation
+      && ddPendingRender !== null) {
+    // One parked render, one navigation - but a newer edit typed
+    // over that flight is owed its carrier and that render, never
+    // dropped by the early return when the flight fails.
+    if (ddUnsavedInstruction() !== null) {
+      ddAutosaveQueued = true;
+      ddRenderOwedText = ddComposeInstruction();
+    }
+    return;
+  }
   if (ddSessionExpired && !ddAutosavePromise
       && ddUnsavedInstruction() !== null) {
     // The session stood expired at the last answer: an explicit
@@ -3671,7 +3696,6 @@ function ddSubmitEditor(mode, action, explicit) {
     // A doubted submit may have landed after the ack over it:
     // an explicit press re-carries the standing text whole,
     // never a bare render of the late submit or silence.
-    ddDoubtedInstruction = null;
     if (mode === 'render') ddPendingRender = action || '';
     ddFetchAutosave(true);
     return;
@@ -3793,7 +3817,7 @@ window.addEventListener('beforeunload', function(event) {
   // No submitted-text early return: unsaved judges a held
   // flight beside a revert to the submitted text exact, where
   // the flight may land last and resurrect its text.
-  if (ddUnsavedInstruction() === null) return;
+  if (ddOwedInstruction() === null) return;
   ddMode.value = 'edit';
   // The quota is cumulative: a keepalive autosave still in
   // flight holds its share, so a newer edit that fits alone
@@ -3807,7 +3831,7 @@ window.addEventListener('beforeunload', function(event) {
   // newer edit queues behind the flight and leaves when it
   // settles, with no further input.
   if (ddAutosavePromise) ddAutosaveQueued = true;
-  else ddFetchAutosave();
+  else ddFetchAutosave(true);
   event.preventDefault();
   event.returnValue = 'A large unsaved edit is still saving.';
 });
@@ -3824,7 +3848,7 @@ window.addEventListener('pagehide', function() {
   ddCancelReleaseTimer();
   ddCancelNavigationTimer();
   ddMode.value = 'edit';
-  if (ddUnsavedInstruction() === null) return;
+  if (ddOwedInstruction() === null) return;
   const body = ddEncodedForm();
   const bytes = body.toString().length;
   ddClosingCarrier = true;
@@ -3916,6 +3940,14 @@ ddForm.addEventListener('submit', function(event) {
     // fetch while the page stands.
     event.preventDefault();
     if (ddUnsavedInstruction() !== null) ddFetchAutosave();
+    return;
+  }
+  if (!ddAutosavePromise && !ddActionWaiting
+      && ddUnsavedInstruction() === null && ddOwedInstruction() !== null) {
+    // Enter over a doubted ack re-carries the standing text,
+    // exactly as Save does, never silence because it was acked once.
+    event.preventDefault();
+    ddFetchAutosave(true);
     return;
   }
   if (ddAutosavePromise || ddActionWaiting || instruction === ddSavedInstruction) {
@@ -4053,6 +4085,9 @@ HTML
     $html =~ s/__SOURCE__/$source/g;
     $html =~ s/__SOURCE_JSON__/_json_for_inline_script($raw_source)/ge;
     $html =~ s/__FORM_ACTION__/_escape_html_attr($form_action)/ge;
+    my $nonce_bytes = urandom( 16 * 256 );
+    my @ack_nonces = map { $self->_ack_nonce_pair( unpack 'H*', substr( $nonce_bytes, $_ * 16, 16 ) ) } 0 .. 255;
+    $html =~ s/__ACK_NONCES_JSON__/json_encode(\@ack_nonces)/ge;
     return $html;
 }
 
