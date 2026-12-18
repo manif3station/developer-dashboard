@@ -1347,6 +1347,39 @@ async function scenario(name) {
     await blurAndWait(3000);
     await pointerPlay();
   }
+  else if (name === 'nav_acked_newer_revert_close' || name === 'nav_acked_newer_again'
+      || name === 'nav_large_blur' || name === 'nav_large_save') {
+    // A acked for real, so Play is a bare GET navigation, slow,
+    // its beforeunload already fired clean and the page still
+    // standing and typeable. What the server acks over that
+    // navigation is newer knowledge than the submitted text.
+    typeText(spec.instruction_a); await blurAndWait(3000);
+    await pointerPlay();
+    fireBeforeUnload();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    if (!out.locked) {
+      if (name === 'nav_large_blur' || name === 'nav_large_save') {
+        typeText(spec.instruction_large);
+        if (name === 'nav_large_blur') await blurAndWait(3000);
+        else await pressSave();
+        await advance(1000); await settle();
+      } else {
+        typeText(spec.instruction_b);
+        implicitSubmit(); await settle(); await advance(1000); await settle();
+        if (name === 'nav_acked_newer_revert_close') typeText(spec.instruction_a);
+        else { implicitSubmit(); await settle(); await advance(1000); await settle(); }
+        fireBeforeUnload();
+        closePage(false); await settle();
+      }
+    }
+  }
+  else if (name === 'duplicate_modern_bookmark_close') {
+    typeText(spec.instruction); await blurAndWait(3000);
+    fireBeforeUnload(); closePage(false); await settle();
+  }
+  else if (name === 'clean_save_unknown') {
+    await pressSave(); await advance(1000); await settle();
+  }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
     type(); document.activeElement = play;
     dispatch(form, 'focusout', { relatedTarget: play, target: editor });
@@ -3966,7 +3999,7 @@ CHILD
       or diag $nul ? "answered $nul->[0]: " . substr( $nul->[2], 0, 200 ) : "died: $nul_err";
 
     SKIP: {
-        skip 'node is not available on this machine', 15 if !command_in_path('node');
+        skip 'node is not available on this machine', 22 if !command_in_path('node');
 
         my $decoded_attr = sub {
             my ($value) = @_;
@@ -4274,6 +4307,103 @@ CHILD
                 "612 marker: an empty semicolon segment through an internal bookmark, $case->[1], stands whole as filter a;;b and the marker alone is dropped" )
               or diag "query $case->[0] location $semi_location $semi_err";
         }
+
+        # Hostile read, the slow GET navigation. A acked, Play a
+        # bare GET, beforeunload already fired clean, the page
+        # still standing: the submitted text was judged pending
+        # for good, so a newer edit acked over the navigation
+        # changed nothing the page believed - a revert to the
+        # submitted text closed in silence over the newer disk,
+        # the acked newer text itself was unsaved for ever and
+        # posted again on Enter and again on close, and a large
+        # newer edit blurred or Saved left nothing at all while
+        # the page stood, no closing carrier able to take it.
+        # Beside them: duplicate modern BOOKMARK headers, the
+        # server taking the last and the page expecting the
+        # first, so a stored save alerted and stayed unsaved; a
+        # clean Save over an unknown section posting a canonical
+        # rewrite of a page nobody touched; and the marker in
+        # the middle of a semicolon value. Outcome only, the real
+        # app answering through the bridge.
+        my ( $getnav, $getnav_err ) =
+          $stage->( 'getnav612', 'nav_acked_newer_revert_close', 'getnav-a-612', 'getnav-b-612' );
+        my @getnav_a = $after->( $getnav, 'getnav-b-612', 'getnav-a-612' );
+        $replay_submits->($getnav);
+        my $getnav_disk = eval { $store->read_saved_entry('getnav612') } // '';
+        ok( $getnav->{locked} || $warned->($getnav)
+              || ( @getnav_a && $getnav_disk =~ /getnav-a-612/ && $getnav_disk !~ /getnav-b-612/ ),
+            '612 navigation: a revert to the submitted text after a newer edit was acked over a slow Play GET leaves on an accepted carrier after the newer, disk reverted, or is warned or locked, never closed in silence over the newer page' )
+          or diag "$getnav_err; " . $summary->($getnav) . '; disk holds '
+          . ( $getnav_disk =~ /getnav-b-612/ ? 'B' : $getnav_disk =~ /getnav-a-612/ ? 'A' : 'neither' );
+
+        my ( $again, $again_err ) =
+          $stage->( 'getagain612', 'nav_acked_newer_again', 'again-a-612', 'again-b-612' );
+        my @again_b = grep { $carries->( $_, 'again-b-612' ) } $carriers->($again);
+        ok( $again->{locked} || ( @again_b == 1 && !$warned->($again) ),
+            '612 navigation: a newer edit acked over a slow Play GET, Enter again and close, leaves exactly one carrier for it and no warning, never unsaved for ever beside the submitted text' )
+          or diag "$again_err; carriers for B " . scalar(@again_b) . '; ' . $summary->($again);
+
+        for my $case ( [ 'nav_large_blur', 'blurred only' ], [ 'nav_large_save', 'Saved by click' ] ) {
+            my ( $scenario, $label ) = @$case;
+            my $id = $scenario eq 'nav_large_blur' ? 'getlarge612' : 'getsavelarge612';
+            my ( $f, $err ) = $stage->( $id, $scenario, "$id-a-612", "$id-b-612",
+                { instruction_large => $instruction_for->( $id, "large-$id-612 " . ( 'x' x 80000 ) ) } );
+            ok( $f->{locked}
+                  || ( grep { ( $_->{accepted} // 1 ) && $carries->( $_, "large-$id-612" )
+                        && ( ( $_->{bytes} // 0 ) > 65536 || length( $_->{instruction} // '' ) > 65536 ) }
+                      $carriers->($f) ),
+                "612 navigation: a large newer edit during a slow Play GET, $label, leaves whole on an accepted carrier while the page stands or the editor is locked, its beforeunload long since fired" )
+              or diag "$err; " . $summary->($f);
+        }
+
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction_for->( 'dupmark612', 'dup-old-612' ) ) );
+        my $dup_before = $store->read_saved_entry('dupmark612');
+        my ( $dup, $dup_err ) = $capture->( 'dupmark612', 'duplicate_modern_bookmark_close', {
+            instruction => "=== TITLE ===\nPin612\n=== BOOKMARK ===\nfirstdup612\n"
+              . "=== BOOKMARK ===\ndupmark612\n=== HTML ===\n<p>dup-new-612</p>\n",
+        } );
+        my ($dup_first) = $carriers->($dup);
+        my $dup_disk = eval { $store->read_saved_entry('dupmark612') } // '';
+        ok( ( $dup_first && ( $dup_first->{answerStatus} // 0 ) >= 400
+                && ( $dup_first->{answerStatus} // 0 ) < 500 && $dup_disk eq $dup_before )
+              || ( !@{ $dup->{alerts} || [] } && @{ [ $carriers->($dup) ] } == 1
+                && $dup_disk =~ /dup-new-612/ ),
+            '612 bookmark: duplicate modern BOOKMARK headers save accepted with no alert and no second carrier on close, page and server naming the same page, or are refused 4xx with the previous bookmark whole' )
+          or diag "$dup_err; " . $summary->($dup);
+
+        # Nobody touched it: the disk bytes loaded whole, an
+        # unknown section and all, then Save. A canonical rewrite
+        # drops what the parser never knew.
+        my $clean_text = "TITLE: Pin612\n$sep\nBOOKMARK: clean612\n$sep\n"
+          . "FUTURE612: keep-me-612\n$sep\nHTML: <p>clean-612</p>\n";
+        $stand->( 'clean612', $clean_text );
+        my ( $clean, $clean_err ) =
+          $capture->( 'clean612', 'clean_save_unknown', { loaded_instruction => $clean_text } );
+        $replay_submits->($clean);
+        ok( !@{ [ $carriers->($clean) ] }
+              || ( eval { $store->read_saved_entry('clean612') } // '' ) eq $clean_text,
+            '612 clean: Save over a page nobody touched, unknown section and all, posts nothing or leaves the disk byte for byte, never a canonical rewrite for nothing' )
+          or diag "$clean_err; " . $summary->($clean);
+
+        if ( $marker_query eq '' ) {
+            ok( 1, '612 marker: Play adds no query marker, so none can break a semicolon value from the middle' );
+        }
+        else {
+            my ( $mid, $mid_err ) = do {
+                local $SIG{__WARN__} = sub { };
+                $request->( path => '/app/jumpdead612', query => "filter=a;$marker_query;;b" );
+            };
+            my $mid_location = $mid ? ( $mid->[3]{Location} // '' ) : '';
+            my ($mid_query) = $mid_location =~ /\?(.*)\z/;
+            my %mid_params = map { my ( $k, $v ) = split /=/, $_, 2; $k => ( $v // '' ) }
+              split /&/, ( $mid_query // '' );
+            ok( $mid && $mid->[0] == 302
+                  && uri_unescape( $mid_params{filter} // '' ) eq 'a;;b'
+                  && join( ',', sort keys %mid_params ) eq 'filter,from',
+                '612 marker: the marker in the middle of filter=a;marker;;b is dropped alone, the value stands whole as a;;b and no spurious parameter stands beside it' )
+              or diag "query filter=a;$marker_query;;b location $mid_location $mid_err";
+        }
     }
 
     # The same round, server half. An acknowledgement must name
@@ -4385,6 +4515,226 @@ CHILD
     ok( $empty && $empty->[0] == 302 && uri_unescape( $empty_params{filter} // '' ) eq 'a;;b',
         '612 marker: an empty semicolon segment through an internal bookmark, no marker in it, stands whole as filter a;;b, the control' )
       or diag "location $empty_location $empty_err";
+
+    # Hostile read, non-ASCII must work. The disjunctive cells
+    # above let a refusal in words pass for a Chinese or cafe
+    # BOOKMARK; that disjunction is the fault now, not an honest
+    # outcome, and these cells tighten it - the old cells stand
+    # as the refusal shape for the spellings beside them. Real
+    # PATH_INFO is unflagged UTF-8 bytes, percent-decoded once by
+    # the server, so every path here is those bytes, never a
+    # decoded character string a production stack never hands
+    # over. A Chinese and a cafe NFC id save, ack exact, render
+    # at the ack destination, edit and list; the same names
+    # standing on disk already list, render and edit; STASH text
+    # stands on disk encoded once; Play through the real Dancer2
+    # response carries Chinese whole; a cafe action id
+    # dispatches; and a Chinese nav fragment never kills an
+    # unrelated ASCII page.
+    my $bytes_path = sub {
+        my ($url) = @_;
+        return ( undef, undef ) if !defined $url || $url eq '';
+        my ( $path, $query ) = split /\?/, $url, 2;
+        return ( uri_unescape( utf8::is_utf8($path) ? encode( 'UTF-8', $path ) : $path ), $query );
+    };
+    my $listed = sub {
+        my ($id) = @_;
+        return grep {
+            my $name = utf8::is_utf8($_) ? $_ : eval { decode( 'UTF-8', $_, FB_CROAK ) };
+            defined $name && $name eq $id
+        } eval { $store->list_saved_pages };
+    };
+    my $root612 = dirname( $store->page_file('root612') );
+    my $disk_bytes = sub {
+        my ($file) = @_;
+        open my $fh, '<', $file or return '';
+        binmode $fh;
+        local $/;
+        return <$fh> // '';
+    };
+    my $zh612   = "\x{4e2d}\x{6587}";
+    my $cafe612 = "caf\x{e9}";
+
+    for my $case (
+        [ 'Chinese',  $zh612 . 'work612',   'zh-work-612' ],
+        [ 'cafe NFC', $cafe612 . 'work612', 'cafe-work-612' ],
+      )
+    {
+        my ( $label, $id, $marker ) = @$case;
+        my ( $response, $error ) = $autosave_utf8->( 'dead612', $instruction_for->( $id, $marker ) );
+        my $ack = $ack_of->($response);
+        my ( $path, $query ) = $bytes_path->( $ack ? $ack->{play_url} : undef );
+        my ( $followed, $edited, $resaved );
+        if ( defined $path ) {
+            ($followed) = $request->( path => $path, ( defined $query ? ( query => $query ) : () ) );
+            ($edited) = $request->( path => "$path/edit" );
+            ($resaved) = $request->(
+                path   => "$path/edit",
+                method => 'POST',
+                body   => 'mode=edit&dd_autosave=1&instruction='
+                  . uri_escape_utf8( $instruction_for->( $id, "$marker-updated" ) ),
+            );
+        }
+        my $reack = $ack_of->($resaved);
+        ok( $response && $response->[0] == 200 && $ack && ( $ack->{id} // '' ) eq $id
+              && defined $path && !utf8::is_utf8($path)
+              && $renders->( $followed, $marker )
+              && $edited && $edited->[0] == 200 && $edited->[2] =~ /id="instruction-form"/
+              && $reack && ( $reack->{id} // '' ) eq $id
+              && $disk_bytes->( $root612 . '/' . encode( 'UTF-8', $id ) ) =~ /\Q$marker-updated\E/
+              && $listed->($id),
+            "612 unicode: a $label BOOKMARK must work whole - autosave acked under the id exact, its play_url followed as unflagged UTF-8 PATH_INFO bytes renders it, the editor opens and saves it again, and it stands on disk and in the list, a refusal is a failure" )
+          or diag( ( $response ? "save answered $response->[0]" : "save died: $error" )
+          . '; ack id codepoints '
+          . ( $ack ? join( ',', map { sprintf '%X', ord } split //, $ack->{id} // '' ) : 'none' )
+          . '; followed ' . ( $followed ? $followed->[0] : 'none' )
+          . '; editor ' . ( $edited ? $edited->[0] : 'none' )
+          . '; listed ' . ( $listed->($id) ? 1 : 0 ) );
+    }
+
+    for my $case (
+        [ 'Chinese',  $zh612 . 'stand612',   'zh-stand-612' ],
+        [ 'cafe NFC', $cafe612 . 'stand612', 'cafe-stand-612' ],
+      )
+    {
+        my ( $label, $id, $marker ) = @$case;
+        my $bytes_id = encode( 'UTF-8', $id );
+        open my $fh, '>', "$root612/$bytes_id" or die "seed $label page: $!";
+        binmode $fh;
+        print {$fh} encode( 'UTF-8', $instruction_for->( $id, $marker ) );
+        close $fh or die "seed $label page: $!";
+        my ( $rendered, $render_err ) = $request->( path => "/app/$bytes_id" );
+        my ( $edited,   $edit_err )   = $request->( path => "/app/$bytes_id/edit" );
+        ok( $listed->($id) && $renders->( $rendered, $marker )
+              && $edited && $edited->[0] == 200 && $edited->[2] =~ /id="instruction-form"/
+              && $edited->[2] =~ /\Q$marker\E/,
+            "612 unicode: a standing $label file, UTF-8 bytes on disk, is listed, renders and opens in the editor over unflagged PATH_INFO bytes, never invisible or refused" )
+          or diag 'listed ' . ( $listed->($id) ? 1 : 0 )
+          . '; render ' . ( $rendered ? $rendered->[0] : "died $render_err" )
+          . '; editor ' . ( $edited ? $edited->[0] : "died $edit_err" );
+    }
+
+    # STASH encoded once: the legacy cache answered the second
+    # save with the bytes read as characters, and a JSON STASH
+    # did it on the first, title and body alike. Correct UTF-8
+    # text on disk, or its JSON escapes, never the mojibake a
+    # double encode spells.
+    my $holds_once = sub {
+        my ( $disk, $text ) = @_;
+        my $decoded = eval { decode( 'UTF-8', $disk, FB_CROAK ) };
+        return 0 if !defined $decoded;
+        my $escaped = $text;
+        $escaped =~ s/([^\x00-\x7f])/sprintf '\\u%04x', ord $1/ge;
+        return index( $decoded, $text ) >= 0 || index( lc $decoded, lc $escaped ) >= 0;
+    };
+    for my $case (
+        [ 'legacy STASH, second save', 'stashleg612',
+            "STASH: word => '$zh612 $cafe612 body612'", 2 ],
+        [ 'JSON STASH, first save', 'stashjson612',
+            "STASH: {\"word\":\"$zh612 $cafe612 body612\"}", 1 ],
+      )
+    {
+        my ( $label, $id, $stash, $saves ) = @$case;
+        my $instruction = "TITLE: $zh612 $cafe612 title612\n$sep\nBOOKMARK: $id\n$sep\n"
+          . "$stash\n$sep\nHTML: <p>$id</p>\n";
+        my $response;
+        ($response) = $autosave_utf8->( $id, $instruction ) for 1 .. $saves;
+        my $disk = $disk_bytes->( $store->page_file($id) );
+        ok( $response && $response->[0] == 200
+              && $holds_once->( $disk, "$zh612 $cafe612 title612" )
+              && $holds_once->( $disk, "$zh612 $cafe612 body612" ),
+            "612 stash: a $label stands on disk with the Chinese and cafe title and body encoded exactly once, never double-encoded mojibake" )
+          or diag( ( $response ? "save answered $response->[0]" : 'no save' )
+          . '; disk hex ' . unpack( 'H*', substr( $disk, 0, 160 ) ) );
+    }
+
+    # The Dancer2 wire whole, not the backend alone: a Play POST
+    # carrying Chinese through build_psgi_app and the repository
+    # PSGI harness, which hands PATH_INFO percent-decoded once
+    # as bytes exactly as Starman does, so the response encode
+    # is judged on the bytes a browser reads.
+    {
+        require Developer::Dashboard::Web::DancerApp;
+        require HTTP::Request;
+        local @INC = ( "$Bin/lib", @INC );
+        require Local::PSGITest;
+        my $psgi = Developer::Dashboard::Web::DancerApp->build_psgi_app( app => $app );
+        my $body = 'mode=render&instruction=' . uri_escape_utf8(
+            "TITLE: $zh612 dancer612\n$sep\nBOOKMARK: dancer612\n$sep\n"
+              . "HTML: <p>$zh612 $cafe612 wire612</p>\n" );
+        my $request612 = HTTP::Request->new(
+            POST => 'http://127.0.0.1/app/dancer612?dd_play=1',
+            [ 'Content-Type' => 'application/x-www-form-urlencoded' ], $body );
+        my $wire = eval { Local::PSGITest::request( $psgi, $request612 ) };
+        my $wire_bytes = $wire ? $wire->content : '';
+        $wire_bytes = encode( 'UTF-8', $wire_bytes ) if utf8::is_utf8($wire_bytes);
+        ok( $wire && $wire->code == 200
+              && $holds_once->( $wire_bytes, "$zh612 $cafe612 wire612" )
+              && $holds_once->( $disk_bytes->( $store->page_file('dancer612') ),
+                "$zh612 $cafe612 wire612" ),
+            '612 dancer: a Play POST with Chinese and cafe content through the real Dancer2 response encode answers 200 with the text encoded exactly once on the wire and on disk, never mojibake or a wide-character death' )
+          or diag( $wire ? 'answered ' . $wire->code . '; wire hex ' . unpack( 'H*', substr( $wire_bytes, 0, 160 ) )
+          : "died: $@" );
+    }
+
+    # A cafe action id, its href percent-decoded once to the
+    # unflagged bytes PATH_INFO carries: the page is a real
+    # config provider, the runner the real one, and the builtin
+    # action must run. Latent behind the non-ASCII refusal, it
+    # reds with it and stays red if only the refusal is lifted
+    # and the bytes never meet the action named.
+    {
+        require Developer::Dashboard::ActionRunner;
+        require Developer::Dashboard::PageResolver;
+        open my $cfh, '>', "$home/.developer-dashboard.json" or die "provider config: $!";
+        print {$cfh} '{"providers":[{"id":"actcafe612","page":{"id":"actcafe612",'
+          . '"title":"Act","layout":{"body":"act body"},"state":{"alpha":"one612"},'
+          . '"actions":[{"id":"caf\u00e9act612","label":"Cafe","kind":"builtin",'
+          . '"builtin":"page.state","safe":1}]}}]}';
+        close $cfh or die "provider config: $!";
+        my $act_config  = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+        my $act_actions = Developer::Dashboard::ActionRunner->new( files => $files, paths => $paths );
+        my $act_app     = Developer::Dashboard::Web::App->new(
+            auth     => $auth,
+            config   => $act_config,
+            pages    => $store,
+            sessions => $sessions,
+            actions  => $act_actions,
+            resolver => Developer::Dashboard::PageResolver->new(
+                config => $act_config, pages => $store, paths => $paths, actions => $act_actions ),
+        );
+        my ($href_path) = $bytes_path->(
+            '/app/actcafe612/action/' . uri_escape( encode( 'UTF-8', $cafe612 . 'act612' ) ) );
+        my $acted = eval {
+            my $r = $act_app->handle(
+                path => $href_path, method => 'POST', body => '',
+                remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' } );
+            [ $r->[0], _drain( $r->[2] ) ];
+        };
+        ok( $acted && $acted->[0] == 200 && $acted->[1] =~ /one612/,
+            '612 action: a cafe action id href, percent-decoded once to unflagged PATH_INFO bytes, dispatches and the action runs whole, never refused or unmatched' )
+          or diag $acted ? "answered $acted->[0]: " . substr( $acted->[1], 0, 160 ) : "died: $@";
+        unlink "$home/.developer-dashboard.json";
+    }
+
+    # Last, and removed after: a standing Chinese nav fragment
+    # died in discovery, so every page carrying nav, an unrelated
+    # ASCII one included, answered 500 for a file nobody asked for.
+    {
+        make_path("$root612/nav");
+        my $nav_file = $root612 . '/nav/' . encode( 'UTF-8', $zh612 . 'nav612.tt' );
+        open my $nfh, '>', $nav_file or die "seed nav fragment: $!";
+        binmode $nfh;
+        print {$nfh} encode( 'UTF-8', "<span>nav-$zh612-612</span>\n" );
+        close $nfh or die "seed nav fragment: $!";
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction_for->( 'plainnav612', 'plain-nav-612' ) ) );
+        my ( $plain, $plain_err ) = $request->( path => '/app/plainnav612' );
+        unlink $nav_file;
+        ok( $plain && $plain->[0] == 200 && $plain->[2] =~ /plain-nav-612/,
+            '612 nav: a standing Chinese nav fragment leaves an unrelated ASCII page answering 200 whole, never a 500 for a file nobody asked for' )
+          or diag $plain ? "answered $plain->[0]" : "died: $plain_err";
+    }
 }
 
 done_testing();
@@ -4662,9 +5012,54 @@ and a fetch that throws synchronously instead of rejecting,
 where every guard below it was written for a promise. Windows
 and storage excess stay out of this file's cells, as ruled.
 
+The slow GET and non-ASCII round, 213-219 and 227-235, every
+fault proven before it was pinned: a revert to the submitted
+text after a newer edit was acked over a slow Play GET closed
+in silence over the newer disk (213); that acked newer text
+unsaved for ever, three carriers for Enter again and close
+(214); a large newer edit during that navigation, blurred
+only or Saved by click, leaving nothing while the page stands
+(215-216); duplicate modern BOOKMARK headers, server last and
+page first, a stored save alerted and beaconed again (217); a
+clean Save posting a canonical rewrite that drops an unknown
+section nobody touched (218); the marker in the middle of
+filter=a;marker;;b breaking the value and spelling a spurious
+parameter (219); Chinese and cafe NFC BOOKMARKs refused 400
+(227-228) and the same names standing on disk unlisted and
+refused (229-230); STASH double-encoded on the legacy second
+save and the JSON first (231-232); Chinese Play content
+mojibake through the real Dancer2 response encode (233, the
+repository PSGI harness, PATH_INFO percent-decoded once as
+unflagged bytes as Starman hands it over); a cafe action id
+refused before dispatch (234, latent behind the non-ASCII
+refusal - lifting the refusal alone leaves the bytes unmatched
+against the action named); and a standing Chinese nav fragment
+killing an unrelated ASCII page (235). The non-ASCII cells
+tighten the disjunctive ones at 220-223 deliberately: refusal
+in words passed there and is a failure here, because non-ASCII
+ids must work; the old cells stand for the double-encoded
+spellings beside them, and every new path is unflagged UTF-8
+PATH_INFO bytes, never the decoded characters the earlier
+cells handed over.
+
+Deliberately unpinned this round, flagged so none is lost:
+standing Latin-1, CP1252 and %00 files, which want a ruling on
+what a name no UTF-8 path can spell is owed before a cell can
+judge it; token CODE parameters leaking where a transient
+token is echoed; ajax paths carrying Chinese or %252F; the
+login redirect over a non-ASCII destination; Windows and
+macOS filesystem naming, normalisation included, no POSIX cell
+proving either; keepalive quota decay over a long-lived page;
+and wire ordering whole, carriers landing out of order with no
+sequence between them, which wants the sequence ruling named
+above rather than a guess here.
+
 =head1 PLAY VERSUS STORAGE INVENTORY, NOTHING DELETED
 
-Test numbers after this rebuild, 219 cells. Play scope: 1-105
+Test numbers after this rebuild, 219 cells, then 235 with the
+slow GET and non-ASCII round above (its client cells stand at
+213-219, so the unicode cells named 213-219 in the earlier
+round now stand at 220-226). Play scope: 1-105
 (editor, state machine, ack fault injection, routes, ordinary
 POSTs), 120-128 (closing carriers), 137-158 (main path, skill,
 answer, code, marker, real rename), 172-175 (save refusals, the
