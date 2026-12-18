@@ -170,6 +170,8 @@ sub start {
     # restoration ends the orphan, never leaves it double.
     _note_pid( $self->{_watch_worker_file}, $pid )
       if $self->{_watch_worker_file};
+    _watch_state_write( $self->{_watch_worker_file} . '.items', "$items_file\n" )
+      if $self->{_watch_worker_file} && $items_file;
 
     # The claim's second phase: the record completed. The
     # worker completes it with its own identity as its first
@@ -1434,6 +1436,7 @@ sub _noted_pid {
 # standing.
 sub _end_own_orphan {
     my ( $self, $file ) = @_;
+    my $items = _watch_state_read( $file . '.items' ); chomp $items;
     require Time::HiRes;
     my $pid = _noted_pid($file);
     my @saved = map { /^([0-9]+) (.*)$/ ? { pid => $1, start_token => ( $2 eq '' ? undef : $2 ) } : () }
@@ -1443,7 +1446,9 @@ sub _end_own_orphan {
     if ( !$pid || $pid == $$ || !process_running($pid) ) {
         terminate_process( $_, 'KILL' ) for @saved_pids;
         $self->_family_gone_within( \@saved_pids, 5 ) if @saved_pids;
-        return;
+        unlink $items if $items;
+        unlink $items if $items;
+    return;
     }
     my ( $family, undef ) = $self->_close_worker_family($pid);
     my @pids = map { $_->{pid} }
@@ -1748,6 +1753,8 @@ sub watcher_main {
         }
         $named_early->() if !$restarted;
         $note_worker->();
+        _watch_state_write( $state->{verdict},
+            $restarted ? "started\t$restarted\t$self->{items_file}\n" : "none\n" );
         $since = Time::HiRes::time() if $restarted;
     }
     my $had_worker = $self->{menu_pid} ? 1 : 0;
@@ -1839,7 +1846,7 @@ sub _stop_watcher {
     eval { wait_process( $watch->{pid} ) } if $pid && $watch->{pid} && $watch->{pid} != $pid;
     unlink $watch->{state}, $watch->{verdict}, $watch->{worker},
       $watch->{watcher}, $watch->{stopping_file}, $watch->{shutdown},
-      $watch->{worker} . '.family';
+      $watch->{worker} . '.family', $watch->{worker} . '.items';
     unlink $self->{items_file} if $self->{items_file};
     unlink $1 if _watch_state_read( $watch->{verdict} ) =~ /started\t[0-9]+\t([^\n]+)/;
     rmdir $watch->{dir};
