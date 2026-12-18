@@ -1127,6 +1127,52 @@ sub wfile {
     return;
 }
 
+# A require seam proved package-true before a race leans on it
+# (proof 1230): a child under the seam requires a module that
+# requires a package-less constants file, the Win32API::File
+# and cFile.pc shape whole, and then asks File::Spec for
+# case_tolerant - on Windows that is the real Win32API::File
+# load that died, on every other leg the fixture alone still
+# reds a seam that steals the caller package. Answers whether
+# the constants landed in their own package, with the child
+# output for the diagnostic.
+sub require_seam_package_true_573 {
+    my ( $dir, $module ) = @_;
+    wfile( File::Spec->catfile( $dir, 'Fake573', 'Api.pm' ), <<'API' );
+package Fake573::Api;
+use strict;
+use warnings;
+if ( !defined &GENERIC_READ ) { require "Fake573/cFile.pc" }
+sub AUTOLOAD { die "Can't locate method $Fake573::Api::AUTOLOAD via package Fake573::Api" }
+1;
+API
+    wfile( File::Spec->catfile( $dir, 'Fake573', 'cFile.pc' ), <<'PC' );
+sub GENERIC_READ () { 1 }
+sub FS_CASE_SENSITIVE () { 2 }
+1;
+PC
+    my $script = File::Spec->catfile( $dir, 'seam-probe-573.pl' );
+    wfile( $script, <<'PROBE' );
+use strict;
+use warnings;
+require Fake573::Api;
+require File::Spec;
+print 'FS=' . Fake573::Api::FS_CASE_SENSITIVE()
+  . ' GENERIC=' . Fake573::Api::GENERIC_READ()
+  . ' CASE=' . File::Spec->case_tolerant . "\n";
+PROBE
+    my ( $out, $err, $status );
+    {
+        local $ENV{PERL5LIB};
+        local $ENV{PERL5OPT};
+        delete $ENV{PERL5LIB};
+        delete $ENV{PERL5OPT};
+        ( $out, $err, $status ) = capture { system $^X, "-I$dir", "-M$module", $script };
+    }
+    my $answer = ( $out // '' ) . ( $err // '' );
+    return ( $status == 0 && $answer =~ /^FS=2 GENERIC=1 CASE=[01]\r?$/m, "status $status, answer: $answer" );
+}
+
 # answer_body($out)
 # One command answer without its trailing line ending. A staged
 # wrapper and the shipped fallback can end the same answer CRLF
@@ -6853,7 +6899,27 @@ sub _wrap {
 BEGIN {
     *CORE::GLOBAL::require = sub (_) {
         my ($what) = @_;
-        my $answer = CORE::require($what);
+
+        # The real require runs in the CALLER package, never
+        # this seam's (proof 1230, Windows): a required file
+        # with no package line of its own takes its caller's
+        # package, and Win32API::File requires exactly such a
+        # file, cFile.pc, for its constants. Called plainly
+        # from here, FS_CASE_SENSITIVE and every sibling landed
+        # in the seam package, the module read as loaded, and
+        # File::Spec::Win32::case_tolerant died on the missing
+        # constant before any raced command reached the
+        # operation. The line directive keeps a failed require
+        # naming the place that asked for it, not this eval.
+        my ( $caller, $file, $line ) = caller();
+        $caller = 'main'
+          if !defined $caller || $caller !~ /\A[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*\z/;
+        my $where = ( defined $file && $file !~ /["\r\n]/
+              && defined $line && $line =~ /\A[0-9]+\z/ )
+          ? qq{#line $line "$file"\n} : '';
+        my $answer = eval "package $caller;\n$where" . 'CORE::require($what)';
+        my $error  = $@;
+        die $error if defined $error && $error ne '';
         _wrap() if defined $what && $what =~ m{Developer/Dashboard/Auth\.pm$};
         return $answer;
     };
@@ -6924,6 +6990,13 @@ WITNESS
             Time::HiRes::sleep(0.05);
         }
     };
+
+    {
+        my ( $true, $diag ) = require_seam_package_true_573( $wit_dir, 'RaceWitness573' );
+        ok( $true,
+            'premise: the witness require seam is package-true - a package-less constants file lands in its own module and case_tolerant answers, never the seam package' )
+          or diag($diag);
+    }
 
     # The witness proved before any race leans on it: one real
     # command, the marker must name the operation it reached. A
@@ -8124,7 +8197,27 @@ sub _wrap {
 BEGIN {
     *CORE::GLOBAL::require = sub (_) {
         my ($what) = @_;
-        my $answer = CORE::require($what);
+
+        # The real require runs in the CALLER package, never
+        # this seam's (proof 1230, Windows): a required file
+        # with no package line of its own takes its caller's
+        # package, and Win32API::File requires exactly such a
+        # file, cFile.pc, for its constants. Called plainly
+        # from here, FS_CASE_SENSITIVE and every sibling landed
+        # in the seam package, the module read as loaded, and
+        # File::Spec::Win32::case_tolerant died on the missing
+        # constant before any raced command reached the
+        # operation. The line directive keeps a failed require
+        # naming the place that asked for it, not this eval.
+        my ( $caller, $file, $line ) = caller();
+        $caller = 'main'
+          if !defined $caller || $caller !~ /\A[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*\z/;
+        my $where = ( defined $file && $file !~ /["\r\n]/
+              && defined $line && $line =~ /\A[0-9]+\z/ )
+          ? qq{#line $line "$file"\n} : '';
+        my $answer = eval "package $caller;\n$where" . 'CORE::require($what)';
+        my $error  = $@;
+        die $error if defined $error && $error ne '';
         _wrap() if defined $what && $what =~ m{Developer/Dashboard/Auth\.pm$};
         return $answer;
     };
@@ -8145,6 +8238,12 @@ BEGIN {
 }
 1;
 SEAM
+        {
+            my ( $true, $diag ) = require_seam_package_true_573( $seam_dir, 'Lock573' );
+            ok( $true,
+                'premise: the lock seam require is package-true likewise - the constants in their own module, case_tolerant answering' )
+              or diag($diag);
+        }
         my $spawn = sub {
             my ( $env, @args ) = @_;
             require IPC::Open3;
