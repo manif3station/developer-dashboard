@@ -50,6 +50,11 @@ our $COLLECTOR_SUPERVISOR_MANAGER;
 # Root of the procfs tree probed by _procfs_available; tests point it at a
 # missing directory to reach the no-procfs fallback on a Linux host.
 our $PROCFS_ROOT = '/proc';
+# Issue 479: a termination burst sets these for its own sends only -
+# one shared deadline for every process together, and no unchecked
+# Windows tree kill. Direct _send_signal callers keep their contract.
+our $_SIGNAL_DEADLINE;
+our $_SIGNAL_NO_TREE;
 
 # new(%args)
 # Constructs the runtime lifecycle manager.
@@ -985,8 +990,31 @@ sub _recorded_web_pid_trusted {
     return 1 if !$self->_pid_is_running($pid);
     my $marker = $self->_runtime_marker_judgement( { pid => $pid } );
     return 0 if defined $marker && !$marker;
-    return 1 if $self->_is_managed_web($pid);
     my $title = $self->_read_process_title($pid);
+    # Issue 479: an unmarked title naming another endpoint
+    # is a neighbour holding a recycled pid, not this serve
+    # however web-shaped it looks. The record names the
+    # endpoint; a title for a different port, or a different
+    # specific host, refuses the pid. Own marker above wins.
+    if ( !defined $marker && defined $title
+        && $title =~ /^d2 web:\s+(\S+):(\d+)$/ )
+    {
+        my ( $host, $titled_port ) = ( $1, $2 );
+        my $state = eval { $self->web_state } || {};
+        my $recorded = $state->{port};
+        return 0
+          if defined $recorded && $recorded =~ /^\d+$/
+          && $titled_port != $recorded;
+        my $recorded_host = $state->{host};
+        if ( defined $recorded_host && $recorded_host ne '' ) {
+            my %wildcard = map { $_ => 1 } qw(0.0.0.0 :: *);
+            return 0
+              if !$wildcard{$host} && !$wildcard{$recorded_host}
+              && $host ne $recorded_host;
+        }
+        return 1;
+    }
+    return 1 if $self->_is_managed_web($pid);
     return 1
       if defined $title
       && $self->_looks_like_web_process( { pid => $pid, args => $title } );
@@ -1047,7 +1075,20 @@ sub stop_web {
     }
     my $port = $state->{port};
     my $port_from_record = defined $port;
-    my @listener_pids = $self->_listener_pids_from_state($state);
+    # Issue 479: a pidfile or listener synthesis naming a
+    # positively foreign process (a python stranger, nginx)
+    # is never signalled; the number alone is not identity.
+    if ( $pid && !$pid_from_state
+        && $self->_process_positively_foreign( $pid, $port ) )
+    {
+        warn "d2 stop: pid $pid on port "
+          . ( defined $port ? $port : '?' )
+          . " is not a dashboard process; left standing\n";
+        $pid = undef;
+    }
+    my @listener_pids =
+      grep { !$self->_process_positively_foreign( $_, $port ) }
+      $self->_listener_pids_from_state($state);
     if ( !$pid && @listener_pids == 1 ) {
         $pid = $listener_pids[0];
     }
@@ -1186,6 +1227,9 @@ sub stop_web {
             # the recorded pid, the recorded listeners, or a
             # process the managed-web proofs identify may be
             # signalled here.
+            @late_listeners =
+              grep { !$self->_process_positively_foreign( $_, $port ) }
+              @late_listeners;
             if ( !$port_from_record ) {
                 my %recorded = map { $_ => 1 } @listener_pids;
                 $recorded{$pid} = 1 if $pid;
@@ -1323,6 +1367,9 @@ sub stop_web {
         # (finding 4909684017): a foreign service that holds
         # or takes the number during the stop is not this
         # stop's to kill.
+        @late_listeners =
+          grep { !$self->_process_positively_foreign( $_, $port ) }
+          @late_listeners;
         @late_listeners = $self->_proven_serve_listeners( $port, \@late_listeners )
           if !$port_from_record;
         $self->_send_signal( 'KILL', @late_listeners );
@@ -1382,15 +1429,109 @@ sub stop_web {
     return _numeric_pid($pid);
 }
 
+# _cli_serve_options($arguments)
+# Issue 479: the port and host a starter named, read the way
+# the CLI reads them. The serve options are Getopt::Long
+# host=s and port=i with its defaults, verified against
+# Getopt::Long itself: case-insensitive, unique abbreviations
+# (-p, --po, -h), one or two dashes, space or equals form,
+# the last value winning, and a standalone -- ending option
+# parsing so a --port behind it is a positional the CLI never
+# reads. -p7911 is an unknown option to the CLI, so it is not
+# read here either. Quoted Windows tokens are tolerated.
+# Input: argument string after the command (or a whole line).
+# Output: hash reference with port and host, either possibly
+# undefined.
+sub _cli_serve_options {
+    my ($arguments) = @_;
+    my $text = defined $arguments ? $arguments : '';
+    $text =~ s/(?:\A|\s)"?--"?(?:\s.*)?\z//s;
+    my %found;
+    my @ports = $text =~ /(?:^|\s)"?--?p(?:o(?:r(?:t)?)?)?(?:"?\s+"?|="?|")(\d+)(?="?(?:\s|$))/gi;
+    $found{port} = $ports[-1] + 0 if @ports;
+    my @hosts = $text =~ /(?:^|\s)"?--?h(?:o(?:s(?:t)?)?)?(?:"?\s+"?|="?|")([^\s"]+)"?(?=\s|$)/gi;
+    $found{host} = $hosts[-1] if @hosts;
+    return \%found;
+}
+
+# _serve_host_contends($host)
+# Issue 479: whether a named specific host can be this
+# runtime's. A different specific address is a neighbour.
+# A wildcard on either side still contends: that is the
+# standing green contract (t/09 wildcard title cells), and
+# tightening it to proven identity only needs those pins
+# restated first. No host named is not judged here either -
+# the tokenless and no-host starter cells claim on port and
+# marker, so no-host-is-ambiguous likewise awaits a pin
+# restatement. Both residuals are named, not denied.
+# Input: host string or undef.
+# Output: boolean.
+sub _serve_host_contends {
+    my ( $self, $host ) = @_;
+    return 1 if !defined $host || $host eq '';
+    my $configured = $self->_configured_web_host;
+    return 1 if !defined $configured || $configured eq '';
+    my %wildcard = map { $_ => 1 } qw(0.0.0.0 :: *);
+    return 1 if $wildcard{$host} || $wildcard{$configured};
+    return $host eq $configured ? 1 : 0;
+}
+
+# _process_positively_foreign($pid, $port)
+# Issue 479: positive evidence a recorded-route process is
+# somebody else - another runtime's readable marker, a web
+# title for another port, or a readable program that is not
+# perl, not a dashboard shape and not the renamed server
+# (nginx on the recorded port, a python stranger in the
+# pidfile). An opaque or perl-shaped listener is NOT proven
+# foreign by this: the standing green stop cells terminate
+# an unmarked perl listener on the recorded port, so a full
+# unproven-is-refused gate contradicts them and is not
+# smuggled in here. That residual is real and named.
+# Input: pid and optional port.
+# Output: boolean.
+sub _process_positively_foreign {
+    my ( $self, $pid, $port ) = @_;
+    return 0 if !defined $pid || $pid !~ /^\d+$/;
+    my $marker = $self->_runtime_marker_judgement( { pid => $pid } );
+    return 1 if defined $marker && !$marker;
+    return 0 if defined $marker;
+    my $title = $self->_read_process_title($pid);
+    return 0 if !defined $title || $title eq '';
+    if ( $title =~ /^d2 web:\s+(\S+):(\d+)$/ ) {
+        return 1 if defined $port && $port =~ /^\d+$/ && $2 != $port;
+        return $self->_serve_host_contends($1) ? 0 : 1;
+    }
+    return 0 if $title =~ /^d2 (?:web|collector|ajax):/;
+    return 0 if $title =~ /^(?:starman|developer-dashboard)\b/;
+    return 0 if (() = _dashboard_executable_shape($title));
+    my ($head) = $title =~ /\A"?(\S+)/;
+    $head = '' if !defined $head;
+    my ($base) = $head =~ /([^\\\/"]+)\z/;
+    $base = $head if !defined $base;
+    return 0 if $base =~ /\Aperl(?:\d+(?:\.\d+)*)?(?:\.exe)?\z/i;
+    return 0 if $base =~ /\Aqemu[-_]/i;
+    return 1;
+}
+
 # _dashboard_executable_shape($args)
 # Issue 479: the one tokeniser both web matchers judge by -
 # the starter scan and the name sweeps - so a shape one sees
 # the other sees alike. Ps args are space-joined, so a space
 # may stand only inside a path component, never before a
 # slash and never before a flag: that is what lets a spaced
-# home be read whole while dashboard words carried as
-# another program's arguments still cannot be read as the
-# executable being run. The head is an optional interpreter
+# home be read whole. RESIDUAL, stated truly (issue 479): a
+# space-joined ps line is ambiguous in principle. A line
+# whose dashboard words are another program's arguments can
+# be byte-identical to a spaced-home serve, and no reading
+# of the joined string settles it; only a marker, start
+# ticks, or an OS exe/NUL-cmdline read proves identity.
+# This shape is therefore candidacy, never proof, and an
+# unmarked legacy process may be claimed, or may survive
+# and be reported, where identity cannot be proven. The
+# green spaced-home cells and the unmarked legacy sweep
+# cells pin claiming these shapes, so refusing every
+# ambiguous line contradicts them and awaits a restatement
+# of those pins with a proven-identity source. The head is an optional interpreter
 # whose basename is perl itself, versioned or .exe as the
 # host names it - never a token merely containing perl, so
 # perlcritic and perldoc over dashboard words are another
@@ -1425,6 +1566,10 @@ sub _dashboard_executable_shape {
     my ($args) = @_;
     return () if !defined $args;
     $args =~ s/\A\s+//;
+    # Windows CommandLine quotes spaced paths; the quoted and
+    # unquoted forms must judge alike, so quotes are dropped
+    # and the spaced-component rules below do the work.
+    $args =~ tr/"//d;
     my $component  = qr{[^\/\s]+(?: +[^\/\s-][^\/\s]*)*};
     my $spaced_dir = qr{\/(?:$component\/)*};
     my $win_dir    = qr{[A-Za-z]:\\(?:[^\\\s]+(?: +[^\\\s-][^\\\s]*)*\\)*};
@@ -1465,15 +1610,39 @@ sub _dashboard_executable_shape {
             if ( $line =~ /\A--\s+(.*)\z/s ) { $line = $1; last; }
             if ( $line =~ /\A-I\s*\S+(?:\s+(.*))?\z/s ) {
                 my $plain_after = defined $1 ? $1 : '';
-                my $spaced_after;
-                if ( $line =~ /\A-I\s*${spaced_dir}$component(?:\s+(.*))?\z/s ) {
-                    $spaced_after = defined $1 ? $1 : '';
+                # A spaced -I path ends where the next flag or
+                # the executable begins, but a greedy spaced
+                # reading swallows a relative executable into
+                # its last component ('-I/home/My Home/lib
+                # bin/d2 serve' read 'lib bin' as one
+                # component). Try every split, shortest -I
+                # first, and take the first whose remainder is
+                # a flag or a dashboard executable; the -I part
+                # may carry no flag token and no space before a
+                # slash.
+                my $chosen;
+                if ( (() = $executable_shape->($plain_after)) || $plain_after =~ /\A-/ ) {
+                    $chosen = $plain_after;
                 }
-                my @plain_shape = $executable_shape->($plain_after);
-                $line =
-                  defined $spaced_after && $spaced_after ne $plain_after && !@plain_shape
-                  ? $spaced_after
-                  : $plain_after;
+                else {
+                    my $whole = $line;
+                    $whole =~ s/\A-I\s*//;
+                    my @splits;
+                    while ( $whole =~ /\s+/g ) {
+                        push @splits,
+                          [ substr( $whole, 0, $-[0] ), substr( $whole, $+[0] ) ];
+                    }
+                    for my $split (@splits) {
+                        my ( $path, $after ) = @$split;
+                        next if $path =~ /(?:\A|\s)-/;
+                        next if $path =~ /\s[\/\\]/;
+                        if ( $after =~ /\A-/ || (() = $executable_shape->($after)) ) {
+                            $chosen = $after;
+                            last;
+                        }
+                    }
+                }
+                $line = defined $chosen ? $chosen : $plain_after;
                 next;
             }
             if ( $line !~ /\A-(\S+)(?:\s+(.*))?\z/s ) { $rejected = 1; last; }
@@ -1552,9 +1721,13 @@ sub _web_start_processes_for_port {
         # by the first would tear down a serve starting on
         # another port while the one for this port walks
         # past the scan.
-        my @named_ports = $rest =~ /(?:^|\s)--p(?:o(?:rt?)?)?(?:\s+|=)(\d+)(?=\s|$)/g;
-        if (@named_ports) {
-            next if $named_ports[-1] != $port;
+        my $options = _cli_serve_options($rest);
+        if ( defined $options->{port} ) {
+            next if $options->{port} != $port;
+            # Issue 479: a specific host that is not this
+            # runtime's is a neighbour on the token road too,
+            # exactly as on the titled road.
+            next if !$self->_serve_host_contends( $options->{host} );
 
             # Issue 479, Hugo L1: a readable marker judges
             # the token road here as in the name sweeps - a
@@ -5786,7 +5959,7 @@ sub _send_signal {
         # tree as the graceful request it is on POSIX too,
         # and only the escalation to KILL forces the tree
         # down (issue 343, CodeRabbit finding 4915494939).
-        push @taskkill, '/T';
+        push @taskkill, '/T' if !$_SIGNAL_NO_TREE;
         push @taskkill, '/F' if $signal =~ /\AKILL\z/i;
         my ( $stdout, $stderr, $exit_code ) = capture {
             system @taskkill;
@@ -5814,6 +5987,7 @@ sub _send_signal {
             # never be masked by this.
             for ( 1 .. 20 ) {
                 last if !grep { $self->_pid_is_running($_) } @targets;
+                last if defined $_SIGNAL_DEADLINE && time() >= $_SIGNAL_DEADLINE;
                 sleep 0.1;
             }
             my @still_running = grep { $self->_pid_is_running($_) } @targets;
@@ -5976,91 +6150,136 @@ sub _spawn_windows_background_command {
 }
 
 
-# _pkill_perl($pattern, $exclude)
-# Kills Perl processes whose command lines match a pattern.
-# The enumerated roads send TERM, give a bounded grace, then
-# KILL the still-matching survivors; the system pkill road
-# names no pids, so it stays the one graceful send.
-# Input: regular-expression pattern string, and an optional
-# hash reference of process ids to leave unsignalled - a
-# caller that has already signalled those processes itself
-# passes them so no process is signalled twice by the one
-# caller's burst. When exclusions are given, the sends are
-# enumerated from the process table, as in the no-pkill
-# fallback below: the system pkill cannot exclude a
-# process id.
-# Output: true value.
+# _pkill_perl($pattern, $exclude, $scope)
+# Issue 479: terminates processes whose command lines match
+# a pattern, enumerated from the process table on every
+# platform. The system pkill road is gone: it named no pids,
+# so it could not honour the floor, a scope, an identity
+# recheck or an escalation, and a TERM-ignoring worker
+# survived ordinary Linux and macOS. The ladder is TERM, a
+# bounded grace, an identity recheck, then KILL of the
+# survivors, one by one: one unkillable process never aborts
+# the rest and never raises to the caller (a browser request
+# must not 500 for it), and the whole burst - every process
+# together - shares one 15 second deadline for its waits,
+# never a per-process budget. A taskkill or table read that
+# itself hangs is outside that bound; no timeout wraps the
+# external command today.
+# Floor: init, the low system pids (Windows System is 4) and
+# this process are never signalled, TERM included.
+# Scope: an optional hash reference with runtime_root. A
+# readable marker for another root is skipped and named,
+# never signalled. An unmarked match is still claimed: the
+# standing cells call this unscoped and unmarked expecting
+# termination, a titled worker's marker is usually
+# unreadable (macOS, Windows, $0), and on Windows a real
+# ajax worker carries its singleton only in its environment,
+# so its CommandLine matches no title pattern at all.
+# Proven-identity-only, and no-scope-no-kill, therefore
+# contradict the standing pins and need them restated with a
+# recorded-pid source; they are not smuggled in here.
+# Identity recheck before KILL: same pid, same owner, still
+# matching, and where start ticks or a marker were readable
+# at TERM time they must be the same ticks and marker, so a
+# recycled pid is skipped. Where neither was readable the
+# recheck is pattern and owner only - a named residual.
+# Input: pattern, optional exclusion hash, optional scope.
+# Output: 1 only when no survivor stands; 0 with the
+# survivors named in a warning otherwise. Never 1 while a
+# survivor stands.
 sub _pkill_perl {
-    my ( $self, $pattern, $exclude ) = @_;
-
-    # DD-597: system() below (the pkill path) mutates the caller's global $?
-    # as a side effect; without this guard that stays set in the caller's
-    # process after this sub returns.
+    my ( $self, $pattern, $exclude, $scope ) = @_;
     local $?;
-    my $send_enumerated = sub {
-        my @termed;
-        for my $proc ( $self->_ps_processes ) {
-            next if !$self->_proc_owned_by_current_user($proc);
-            next if $exclude && $exclude->{ $proc->{pid} };
-            next if $proc->{args} !~ /$pattern/;
-            $self->_send_signal( 'TERM', $proc->{pid} );
-            push @termed, $proc->{pid};
-        }
-
-        # A TERM alone does not terminate every matching
-        # process: on Windows it is taskkill without the
-        # force flag (issue 343), which a windowless perl
-        # refuses outright, and on POSIX a handler may
-        # ignore it (issue 479, proof 1145 test 205). The
-        # caller asked for these processes terminated, so
-        # survivors of a bounded grace take the KILL step,
-        # the same escalation the other stop paths make.
-        # Only the pids verified above are ever considered,
-        # never a fresh scan's strangers, and init and this
-        # process itself are never forced down whatever a
-        # pattern matched.
-        my @candidates = grep { $_ > 1 && $_ != $$ } @termed;
+    local $_SIGNAL_DEADLINE = time() + 15;
+    local $_SIGNAL_NO_TREE  = 1;
+    my $floor = sub { return $_[0] <= 4 || $_[0] == $$ };
+    my $ticks_of = sub {
+        my $rows = eval { $self->_proc_tree_rows };
+        return {} if !$rows;
+        return { map { $_->{pid} => $_->{ticks} } @$rows };
+    };
+    my $marker_of = sub {
+        return eval {
+            $self->_read_process_env_marker( $_[0],
+                'DEVELOPER_DASHBOARD_RUNTIME_ROOT' );
+        };
+    };
+    my @failures;
+    my $send = sub {
+        my ( $signal, $pid ) = @_;
+        my $ok = eval { $self->_send_signal( $signal, $pid ); 1 };
+        push @failures, "$signal $pid: $@" if !$ok;
+        return $ok;
+    };
+    my $wait_gone = sub {
+        my (@pids) = @_;
         for ( 1 .. 20 ) {
-            last if !grep { $self->_pid_is_running($_) } @candidates;
+            last if !grep { $self->_pid_is_running($_) } @pids;
+            last if time() >= $_SIGNAL_DEADLINE;
             sleep 0.1;
         }
-        my @survivors = grep { $self->_pid_is_running($_) } @candidates;
-        if (@survivors) {
+    };
 
-            # Identity recheck before forcing: a survivor is
-            # KILLed only while the table still shows that
-            # same pid owned by this user and matching the
-            # pattern, so a pid recycled during the grace
-            # into some other process is left standing.
-            my %survivor = map { $_ => 1 } @survivors;
-            my @verified = grep {
-                $survivor{ $_->{pid} }
-                  && $self->_proc_owned_by_current_user($_)
-                  && $_->{args} =~ /$pattern/
-            } $self->_ps_processes;
-            $self->_send_signal( 'KILL', $_->{pid} ) for @verified;
-            for ( 1 .. 20 ) {
-                last if !grep { $self->_pid_is_running( $_->{pid} ) } @verified;
-                sleep 0.1;
-            }
+    my %identity;
+    my $ticks = $ticks_of->();
+    for my $proc ( $self->_ps_processes ) {
+        my $pid = $proc->{pid};
+        next if !defined $pid || $pid !~ /^\d+$/ || $floor->($pid);
+        next if !$self->_proc_owned_by_current_user($proc);
+        next if $exclude && $exclude->{$pid};
+        next if !defined $proc->{args} || $proc->{args} !~ /$pattern/;
+        my $marker = $marker_of->($pid);
+        if ( $scope && $scope->{runtime_root}
+            && defined $marker && $marker ne ''
+            && $marker ne $scope->{runtime_root} )
+        {
+            warn "d2: pid $pid matches $pattern but belongs to "
+              . "another runtime ($marker); left standing\n";
+            next;
         }
-        return 1;
-    };
-    if (is_windows()) {
-        return $send_enumerated->();
+        $identity{$pid} = { ticks => $ticks->{$pid}, marker => $marker };
+        $send->( 'TERM', $pid );
     }
-    if ( $exclude && %$exclude ) {
-        return $send_enumerated->();
+    my @termed = sort { $a <=> $b } keys %identity;
+    return 1 if !@termed;
+    $wait_gone->(@termed);
+    my @survivors = grep { $self->_pid_is_running($_) } @termed;
+    if (@survivors) {
+        my %survivor = map { $_ => 1 } @survivors;
+        my $now_ticks = $ticks_of->();
+        my @verified;
+        for my $proc ( $self->_ps_processes ) {
+            my $pid = $proc->{pid};
+            next if !$survivor{$pid} || $floor->($pid);
+            next if !$self->_proc_owned_by_current_user($proc);
+            next if !defined $proc->{args} || $proc->{args} !~ /$pattern/;
+            my $was = $identity{$pid} || {};
+            if ( defined $was->{ticks}
+                && ( !defined $now_ticks->{$pid}
+                    || $now_ticks->{$pid} != $was->{ticks} ) )
+            {
+                warn "d2: pid $pid was recycled during the grace; "
+                  . "left standing\n";
+                next;
+            }
+            if ( defined $was->{marker} && $was->{marker} ne '' ) {
+                my $now = $marker_of->($pid);
+                next if !defined $now || $now ne $was->{marker};
+            }
+            push @verified, $pid;
+        }
+        $send->( 'KILL', $_ ) for @verified;
+        $wait_gone->(@verified);
+        @survivors = grep { $self->_pid_is_running($_) } @verified;
     }
-    my ( undef, $stderr, $exit_code ) = capture {
-        my $ok = system 'pkill', '-15', '-f', $pattern;
-        return $ok == -1 ? -1 : ($? >> 8);
-    };
-    return 1 if $exit_code == 0 || $exit_code == 1;
-    if ( $exit_code < 0 || $exit_code == 127 || ( defined $stderr && $stderr =~ /not found/i ) ) {
-        return $send_enumerated->();
+    if ( @survivors || @failures ) {
+        warn "d2: termination of $pattern left survivors ("
+          . join( ', ', @survivors ) . ")"
+          . ( @failures ? "; failures: " . join( '; ', @failures ) : '' )
+          . "\n";
+        return 0 if @survivors;
     }
-    return;
+    return 1;
 }
 
 # _find_processes_by_prefix($prefix, $rows)
@@ -6201,9 +6420,11 @@ sub _web_process_for_port {
         return $host eq $configured ? 1 : 0;
     }
     return 0 if $args =~ /^d2 web:/;
-    my @named = $args =~ /(?:^|\s)"?--p(?:o(?:rt?)?)?(?:"?\s+"?|=)(\d+)(?="?(?:\s|$))/g;
-    if (@named) {
-        return $named[-1] == $port ? 1 : 0;
+    my ( undef, undef, $rest ) = _dashboard_executable_shape($args);
+    my $options = _cli_serve_options( defined $rest ? $rest : $args );
+    if ( defined $options->{port} ) {
+        return 0 if $options->{port} != $port;
+        return $self->_serve_host_contends( $options->{host} ) ? 1 : 0;
     }
     return $self->_tokenless_own_starter( $proc, $port );
 }

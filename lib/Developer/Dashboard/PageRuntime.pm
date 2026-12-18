@@ -1618,7 +1618,14 @@ sub _kill_saved_ajax_singleton {
     my ( $self, $singleton ) = @_;
     return 1 if !defined $singleton || $singleton eq '';
     my $pattern = '^d2 ajax: ' . $self->_quote_process_pattern_literal($singleton) . '$';
-    Developer::Dashboard::RuntimeManager->_pkill_perl($pattern);
+    # Issue 479: explicit scope. A readable marker for
+    # another runtime is never signalled; see _pkill_perl for
+    # the unmarked and Windows residuals the standing pins
+    # still carry.
+    Developer::Dashboard::RuntimeManager->_pkill_perl(
+        $pattern, undef,
+        { runtime_root => $self->{paths} ? $self->{paths}->state_root : '' },
+    );
     return 1;
 }
 

@@ -165,7 +165,8 @@ sub _split_top {
 #          concatenation, or run under a variable that merely
 #          contains PERL, is not this child running.
 # input:   $text - the span; $script - the script variable name.
-# output:  a list of [ start, end ] offsets of the valid launches.
+# output:  a list of [ start, end, \@args_after_program ] for
+#          the valid launches.
 sub _script_launches {
     my ( $text, $script ) = @_;
     my @valid;
@@ -206,19 +207,224 @@ sub _script_launches {
             $program = $arg;
             last;
         }
-        push @valid, [ $start, $pos ]
+        push @valid, [ $start, $pos, [@argv] ]
           if defined $program && $program eq '$' . $script;
     }
     return @valid;
+}
+
+
+# purpose: normalise an octal chmod mode as written - 0, 000,
+#          0000 and 0o0 all remove the same access - to four
+#          octal characters.
+# input:   $mode - a literal beginning 0 or 0o. A bare decimal
+#          such as 644 is not an octal mode and never reaches here.
+# output:  the mode as four octal characters.
+sub _normalise_mode {
+    my ($mode) = @_;
+    $mode =~ s/\A0o//;
+    return sprintf '%04o', oct $mode;
+}
+
+# purpose: collect the names a path answers to, in two grades.
+#          Exact names are the same path: a plain copy, a copy
+#          in parentheses or double quotes, or a copy joined
+#          only to empty strings. Related names add paths built
+#          from a known name - catfile or catdir under it, an
+#          interpolation or concatenation continuing it with a
+#          separator, or a join on a slash - a dash or dot
+#          suffix is a sibling, not a path under it - so a
+#          lock file inside a sealed directory, or a write
+#          probe inside it, is seen to belong to that directory.
+#          One line assignments only, and a name reused in
+#          another scope of the same file is not told apart:
+#          that is a stated limit of this line scanner.
+# input:   $lines - the file's lines; @seeds - variable names.
+# output:  ( \%exact, \%related ).
+sub _path_names {
+    my ( $lines, @seeds ) = @_;
+    my %exact   = map { $_ => 1 } @seeds;
+    my %related = %exact;
+    my $changed = 1;
+    while ($changed) {
+        $changed = 0;
+        for my $line (@$lines) {
+            next if $line !~ /\$(\w+)\s*(?<![=!<>])=(?![=~>])\s*([^;]+);/;
+            my ( $name, $rhs ) = ( $1, $2 );
+            $rhs =~ s/\A\s+//;
+            $rhs =~ s/\s+\z//;
+            if ( !$exact{$name} ) {
+                my $bare = $rhs;
+                $bare =~ s/\s+//g;
+                $bare =~ s/\A\((.*)\)\z/$1/;
+                my ($copied) =
+                    $bare =~ /\A\$(\w+)\z/           ? $1
+                  : $bare =~ /\A"\$(\w+)"\z/         ? $1
+                  : $bare =~ /\A\$\{(\w+)\}\z/       ? $1
+                  : $bare =~ /\A(?:(?:''|"")\.)*\$(\w+)(?:\.(?:''|""))+\z/ ? $1
+                  : $bare =~ /\A(?:(?:''|"")\.)+\$(\w+)\z/ ? $1
+                  : undef;
+                if ( defined $copied && $exact{$copied} ) {
+                    $exact{$name} = $related{$name} = 1;
+                    $changed = 1;
+                    next;
+                }
+            }
+            next if $related{$name};
+            my ($from) =
+                $rhs =~ /\bcat(?:file|dir)\s*\(\s*\$(\w+)\b/      ? $1
+              : $rhs =~ /\A"\$\{?(\w+)\}?\//                 ? $1
+              : $rhs =~ /\A\$(\w+)\s*\.\s*['"]\//            ? $1
+              : $rhs =~ /\bjoin\s*\(?\s*['"]\/['"]\s*,\s*\$(\w+)\b/ ? $1
+              : undef;
+            if ( defined $from && $related{$from} ) {
+                $related{$name} = 1;
+                $changed = 1;
+            }
+        }
+    }
+    return ( \%exact, \%related );
+}
+
+# purpose: decide whether one launch argument hands the child a
+#          known path, or a path built from one in the argument
+#          itself. A sibling built by appending a suffix, and
+#          any other expression, do
+#          not count.
+# input:   $arg - the argument text; $related - known names.
+# output:  true when the argument carries a known path.
+sub _arg_carries_path {
+    my ( $arg, $related ) = @_;
+    my ($name) =
+        $arg =~ /\A\$(\w+)\z/                       ? $1
+      : $arg =~ /\A\$\{(\w+)\}\z/                   ? $1
+      : $arg =~ /\bcat(?:file|dir)\s*\(\s*\$(\w+)\b/ ? $1
+      : $arg =~ /\A"\$\{?(\w+)\}?[\/"]/          ? $1
+      : $arg =~ /\A\$(\w+)\s*\.\s*['"]\//      ? $1
+      : undef;
+    return defined $name && $related->{$name};
+}
+
+# purpose: decide whether a launch stands where it will run when
+#          the chmod before it has run: not inside a conditional,
+#          loop or sub block opened after the chmod - if (0) is
+#          the pinned case, and a condition this scanner cannot
+#          evaluate earns no more credit than a false one - not
+#          behind a short circuit or ternary in its own
+#          statement, and not carrying a postfix condition.
+#          A bare, do, eval or SKIP block, and any block that
+#          already enclosed the chmod, still run it.
+# input:   $after - source from the chmod; $start, $end - the
+#          launch call's offsets in it.
+# output:  true when the launch is unconditional in that sense.
+sub _launch_runs {
+    my ( $after, $start, $end ) = @_;
+    my $prefix = join "\n", map { ( _lex_line($_) )[0] } split /\n/, substr( $after, 0, $start ), -1;
+    my @stack;
+    my $pending = '';
+    for my $c ( split //, $prefix ) {
+        if ( $c eq '{' ) {
+            push @stack,
+              $pending =~ /\b(?:if|elsif|else|unless|while|until|for|foreach|sub|given|when)\b/
+              ? 'conditional' : 'block';
+            $pending = '';
+        }
+        elsif ( $c eq '}' ) { pop @stack; $pending = '' }
+        elsif ( $c eq ';' ) { $pending = '' }
+        else                { $pending .= $c }
+    }
+    return 0 if grep { $_ eq 'conditional' } @stack;
+    return 0 if $pending =~ /&&|\|\||\?|\b(?:and|or)\b/;
+    my ($tail) = substr( $after, $end ) =~ /\A([^;]*);/s;
+    $tail = join "\n", map { ( _lex_line($_) )[0] } split /\n/, $tail // '', -1;
+    return $tail !~ /\b(?:if|unless|while|until|for|foreach)\b/;
+}
+
+# purpose: read the path variable of an open, opendir or sysopen
+#          call: the handle is dropped, and the first variable
+#          left is the path, or the directory a catfile builds
+#          the path under.
+# input:   $span - the source; $at - the call's offset in it.
+# output:  the variable name, or undef where none is readable.
+sub _probe_path_var {
+    my ( $span, $at ) = @_;
+    my ($call) = substr( $span, $at ) =~ /\A([^;{]*)/s;
+    $call =~ s/\A(?:open|opendir|sysopen)\b//;
+    $call =~ s/\A\s*\(?\s*(?:my|local|our)?\s*\$\w+\s*,//;
+    my ($var) = $call =~ /\$(\w+)/;
+    return $var;
+}
+
+# purpose: decide whether a span carries a probe that can see a
+#          denial: an open, opendir or sysopen whose result
+#          drives a skip, on the chmodded path or a path built
+#          from it after the chmod, or on a sacrificial path the
+#          same span first chmodded to an owner-losing mode -
+#          the probe-once shape, where one mode-0000 directory
+#          answers for the sites after it. A probe on any other
+#          file says nothing about this denial.
+# input:   $span, $target, $chmod_at - the span, the chmodded
+#          variable with its sigil, the chmod's offset in the
+#          span; $lines - the whole file, for path names.
+# output:  true when such a probe stands.
+sub _probe_guard {
+    my ( $span, $target, $chmod_at, $lines ) = @_;
+    my ( undef, $target_related ) = _path_names( $lines, substr( $target, 1 ) );
+    my @denied;
+    while ( $span =~ /chmod\s*\(?\s*(0o[0-7]+|0[0-7]*)\s*,\s*\$(\w+)/g ) {
+        push @denied, [ $-[0], $2 ] if owner_loses( _normalise_mode($1) );
+    }
+    my %related_of;
+    my $tied = sub {
+        my ($at) = @_;
+        my $var = _probe_path_var( $span, $at );
+        return 0 if !defined $var;
+
+        # A mode restored before the attempt was not attempted
+        # under the denial, for the target and a sacrifice alike.
+        my $restored = sub {
+            my ( $from, $seed ) = @_;
+            my $seg = substr $span, $from, $at - $from;
+            $seg =~ s/\A[^;]*;//s;
+            return $seg =~ /chmod\s*\(?\s*(?:0o[0-7]+|0[0-7]*)\s*,\s*\$\Q$seed\E\b/;
+        };
+        return 1
+          if $at > $chmod_at && $target_related->{$var}
+          && !$restored->( $chmod_at, substr( $target, 1 ) );
+        for my $site (@denied) {
+            next if $site->[0] >= $at || $restored->( $site->[0], $site->[1] );
+            $related_of{ $site->[1] } //= ( _path_names( $lines, $site->[1] ) )[1];
+            return 1 if $related_of{ $site->[1] }{$var};
+        }
+        return 0;
+    };
+    my @calls;
+    while ( $span =~ /\bskip\b[^\n;]*\bif\s+\(?(open|opendir|sysopen)\b/g ) {
+        push @calls, $-[1];
+    }
+    while ( $span =~ /\bif\s*\(\s*(open|opendir|sysopen)\b/g ) {
+        my $at = $-[1];
+        push @calls, $at if substr( $span, $at, 600 ) =~ /\bskip\b/;
+    }
+    while ( $span =~ /\$(\w+)\s*=\s*(open|opendir|sysopen)\b/g ) {
+        my ( $var, $at ) = ( $1, $-[2] );
+        push @calls, $at
+          if substr( $span, $at ) =~ /\bskip\b.{0,200}?\bif\b.{0,80}?\$\Q$var\E\b/s;
+    }
+    return grep { $tied->($_) } @calls;
 }
 
 # purpose: decide whether a file stages its denials under a dropped-uid child -
 #          a spawned child script, written in the file as a heredoc, that drops
 #          from uid 0 to a non-zero uid before it runs, with the drop itself
 #          asserted, so the parent's privileges cannot defeat the denial.
-#          Fail closed throughout: a shape this line scanner cannot
-#          read certainly keeps its finding rather than earning an
-#          exemption.
+#          This is a line scanner, not a proof about arbitrary
+#          Perl: it credits only the shape spelled out below and
+#          in the fixture table, and a shape outside that spelling
+#          - a goto, an eval string, a redefinition in another
+#          file, a name reused in another scope, a multi line
+#          assignment - can still pass or fail it unseen. Within
+#          the spelling, an unreadable part keeps the finding.
 # input:   $lines - the file's comment-stripped lines; $after - the
 #          source from the chmod to the end of its span; $target -
 #          the chmodded variable; $mode - the chmod's octal mode.
@@ -237,11 +443,8 @@ sub dropped_uid_child_guard {
 
     # Names the target also answers to, so an alias cannot carry
     # the parent's own operation past the check below.
-    my %names = ( substr( $target, 1 ) => 1 );
-    for my $line (@$lines) {
-        $names{$1} = 1
-          if $line =~ /\$(\w+)\s*=\s*\$(?:@{[ join '|', map { quotemeta } keys %names ]})\b\s*;/;
-    }
+    my ( $exact, $related ) = _path_names( $lines, substr( $target, 1 ) );
+    my %names = %$exact;
 
     # Find the child scripts this file writes - a heredoc printed
     # through a handle - and bind each to the child it becomes:
@@ -257,7 +460,18 @@ sub dropped_uid_child_guard {
         my ($script) = join( "\n", @$lines ) =~
           /\bopen\s+my\s+\$\Q$handle\E\s*,\s*['"]>['"],\s*\$(\w+)/;
         next if !defined $script;
-        my @launches = _script_launches( $after, $script );
+        # The launch must run, and must hand the child the
+        # chmodded path or a path built from it - a child given
+        # no target stages no denial on it, and the real abort
+        # child is given the lock file inside the sealed
+        # directory, which is why a built path counts.
+        my @launches = grep {
+            my $before = substr $after, 0, $_->[0];
+            $before =~ s/\A[^;]*;//s;
+            $before !~ /chmod\s*\(?\s*(?:0o[0-7]+|0[0-7]*)\s*,\s*\$(?:@{[ join '|', map { quotemeta } keys %names ]})\b/
+              && _launch_runs( $after, $_->[0], $_->[1] )
+              && grep { _arg_carries_path( $_, $related ) } @{ $_->[2] }
+        } _script_launches( $after, $script );
         next if !@launches;
 
         # The exemption covers a denial exercised in the child,
@@ -280,6 +494,7 @@ sub dropped_uid_child_guard {
         # in for the drop, the assertion or the operation.
         my @child;
         my @skip;
+        my $in_pod = 0;
         for my $j ( $i + 1 .. $#$lines ) {
             my $raw = $lines->[$j];
             if (@skip) {
@@ -287,6 +502,11 @@ sub dropped_uid_child_guard {
                 next;
             }
             last if _heredoc_end( $raw, $opened->[0] );
+
+            # POD is documentation, not code the child runs: a
+            # drop written between =pod and =cut drops nothing.
+            if ( $raw =~ /\A=[A-Za-z]/ ) { $in_pod = $raw !~ /\A=cut\b/ ? 1 : 0; next }
+            next if $in_pod;
             my ( $code, $nested ) = _lex_line($raw);
             push @child, [ $j, $code, $raw ];
             push @skip, @$nested;
@@ -338,7 +558,8 @@ sub dropped_uid_child_guard {
 
             # First operation: a method call, parenthesis free or
             # not, a call to a child defined sub, or a direct
-            # filesystem op - any of them before the verified drop
+            # filesystem op, a system or exec, or a backtick or
+            #            qx command - any of them before the verified drop
             # is the denial exercised privileged. Sole exception:
             # writing a fixture heredoc through the handle on the
             # next line, which is setup, not the operation. A sub
@@ -353,7 +574,8 @@ sub dropped_uid_child_guard {
               || ( !$in_sub
                 && ( $code =~ /->\s*\w+/
                   || ( !$fixture_open
-                    && $code =~ /(?:\A|[;{=(!])\s*(?:open|sysopen|opendir|unlink|rename|mkdir|rmdir|truncate|chmod)\b/ ) ) );
+                    && $code =~ /(?:\A|[;{=(!])\s*(?:open|sysopen|opendir|unlink|rename|mkdir|rmdir|truncate|chmod|system|exec|syscall)\b/ )
+                || $raw =~ /`|\bqx\s*[({\[\/#!|]/ ) );
 
             for my $c ( split //, $code ) {
                 if ( $c eq '{' ) {
@@ -391,8 +613,14 @@ sub unguarded_denial_sites {
 
     my @findings;
     for my $i ( 0 .. $#lines ) {
-        my ( $mode, $target ) = $lines[$i] =~ /chmod \s* \(? \s* (0[0-7]{3}) \s* , \s* (\$\w+)/x
+        # A literal octal mode and one variable target, on one
+        # line: 0, 000, 0000 and 0o0 alike. A mode in a variable,
+        # a decimal literal, a list of targets and a chmod split
+        # over lines are outside what this scanner sees, and the
+        # POD below says so rather than claiming the whole suite.
+        my ( $mode, $target ) = $lines[$i] =~ /chmod \s* \(? \s* (0o[0-7]+|0[0-7]*) \s* , \s* (\$\w+)/x
           or next;
+        $mode = _normalise_mode($mode);
         my $lost = owner_loses($mode) or next;
 
         # If the chmod sits inside a SKIP block, the SKIP block IS the span - a
@@ -424,7 +652,7 @@ sub unguarded_denial_sites {
             $end = $#lines;
             for my $j ( $i + 1 .. $#lines ) {
                 my $l = $lines[$j];
-                if ( $l =~ /chmod \s* \(? \s* 0[0-7]{3} \s* , \s* \Q$target\E/x ) { $end = $j - 1; last }
+                if ( $l =~ /chmod \s* \(? \s* (?:0o[0-7]+|0[0-7]*) \s* , \s* \Q$target\E/x ) { $end = $j - 1; last }
                 $depth += ( $l =~ tr/{// ) - ( $l =~ tr/}// );
                 if ( $depth < 0 ) { $end = $j; last }
             }
@@ -449,35 +677,42 @@ sub unguarded_denial_sites {
         # Accept ONLY a probe tied to a real attempt. A bare -r/-w/-x never
         # qualifies: filetest operators are mode-bit arithmetic and answer true
         # for uid 0 whatever the mode, so they cannot see a dropped capability.
-        next if $span =~ /\buse \s+ filetest \s+ ['"]access['"]/x;
-
-        # skip ... if open(...)
-        next if $span =~ /\bskip\b [^\n]* \bif \s+ (?:open|opendir|sysopen)\b/x;
-
-        # if ( open ... ) { ... skip ... }
-        next if $span =~ /\bif \s* \( \s* (?:open|opendir|sysopen)\b .*? \bskip\b/xs;
+        # use filetest 'access' on its own is not a probe either:
+        # it changes what a later -r asks, and this scanner does
+        # not credit -r in any form. _probe_guard credits the
+        # three attempt shapes - skip if open, if (open) with a
+        # skip in the block, and a result carried in a variable
+        # to a skip - only where the attempt is on the chmodded
+        # path, a path built from it, or a sacrificial path the
+        # span first denied. The condition may sit on the next
+        # line, so none of it is line anchored.
+        my $chmod_at = $start == $i ? 0 : length( join "\n", @lines[ $start .. $i - 1 ] ) + 1;
+        next if _probe_guard( $span, $target, $chmod_at, \@lines );
 
         # skip ... if !denial_observable();  - a NAMED probe helper, accepted only
-        # when this file actually defines one that attempts an operation. The
-        # name alone is not enough: a helper that tested $> would be exactly the
-        # defect, wearing a reassuring name.
+        # when this file actually defines one that denies a path of its own and
+        # then attempts an operation on that same path. The name alone is not
+        # enough: a helper that tested $>, or opened some other file, would be
+        # exactly the defect, wearing a reassuring name.
         if ( $span =~ /\bskip\b .{0,200}? \bif \b .{0,80}? \b(\w+_observable) \s* \(/xs ) {
             my $helper = $1;
             my $whole  = join "\n", @lines;
             if ( $whole =~ /\bsub \s+ \Q$helper\E \s* \{ (.*?) \n \}/xs ) {
                 my $body = $1;
-                next if $body =~ /\b(?:open|opendir|sysopen)\b/ && $body !~ /\$>/;
+                my @body_lines = split /\n/, $body;
+                my $real = 0;
+                while ( $body =~ /chmod\s*\(?\s*(0o[0-7]+|0[0-7]*)\s*,\s*\$(\w+)/g ) {
+                    my ( $at, $denied ) = ( $-[0], $2 );
+                    next if !owner_loses( _normalise_mode($1) );
+                    my $related = ( _path_names( \@body_lines, $denied ) )[1];
+                    my $rest = substr $body, $at;
+                    while ( $rest =~ /\b(open|opendir|sysopen)\b/g ) {
+                        my $var = _probe_path_var( $rest, $-[1] );
+                        $real = 1 if defined $var && $related->{$var};
+                    }
+                }
+                next if $real && $body !~ /\$>/;
             }
-        }
-
-        # my $can = open(...) ? ... : 0;  ...  skip ... if $can;
-        # The attempt's result is carried in a variable because the mode usually
-        # has to be restored on the skip path too.
-        if ( my ($var) = $span =~ /\$(\w+) \s* = \s* (?:open|opendir|sysopen) \b/x ) {
-            # The condition may sit on the next line - `skip '...', 3\n  if !$var;`
-            # is idiomatic when the message is long, so this must not be
-            # line-anchored.
-            next if $span =~ /\bskip\b .{0,200}? \bif \b .{0,80}? \$\Q$var\E\b/xs;
         }
 
         # The dropped-uid child shape: the denial is not
@@ -489,10 +724,11 @@ sub unguarded_denial_sites {
         # privileges, which is the guard's whole intent; the
         # probe shapes above cannot see it because the drop
         # stands outside the span, in the child's text. The
-        # helper requires the whole chain: the heredoc bound
-        # to the launched child through its write target, the
-        # drop AND its assertion, and the verified drop
-        # standing before the child's first method call - a
+        # helper requires the chain spelled out in its own
+        # comments and the fixture table: the heredoc bound
+        # to a child launched unconditionally and handed the
+        # path, the drop AND its assertion, and the verified
+        # drop before the child's first operation - a
         # denial staged under a drop nobody verified, in a
         # script nothing launches, or behind the operation
         # it was meant to bite, still fails this scan.
@@ -817,9 +1053,14 @@ is( $total, 0, 'every assertion on a permission denial is guarded by a probe tha
     "Unguarded denial sites - each removes the owner's access and then asserts,\n"
       . "with nothing checking that the running process can actually be denied.\n"
       . "Under uid 0 with CAP_DAC_OVERRIDE these assertions cannot pass.\n"
-      . "Guard with the probe form already used in t/103, t/115 and t/95:\n"
+      . "Guard with the attempt probe already used in t/103, t/115 and t/95 - a\n"
+      . "bare -r, -w or -x is NOT that probe: filetest operators are mode-bit\n"
+      . "arithmetic, answer true for uid 0 whatever the mode, and this scan\n"
+      . "reports them:\n"
       . "    chmod 0000, \$file or skip 'chmod not honored on this filesystem', 1;\n"
-      . "    skip 'running as root defeats the unreadable-file open failure', 1 if -r \$file;\n"
+      . "    if ( open my \$probe, '<', \$file ) { close \$probe; skip 'this process can read a mode-0000 file, so the open failure cannot occur', 1; }\n"
+      . "The attempt must be on the chmodded path, a path built from it, or a\n"
+      . "sacrificial path the same span first denied.\n"
       . "Or stage the denial under a child that drops from uid 0 to a non-zero uid\n"
       . "before it runs, with the drop itself asserted - the t/1144 abort shape.\n\n"
       . join( "\n",
@@ -837,9 +1078,21 @@ t/168-permission-assertion-guards.t - assert that permission-denial tests can ac
 
 =head1 PURPOSE
 
-Find every place in the test suite that removes the owner's read or write access
-and then asserts on the resulting denial, without first checking that the running
-process is capable of being denied.
+Report the places this line scanner can see where a test removes the owner's
+read or write access and then asserts on the resulting denial, without first
+checking that the running process is capable of being denied. Exactly what is
+seen: a one line chmod of a literal octal mode (0, 000, 0000, 0o0 and the rest)
+on one variable, in a span that asserts or evals, credited only by an attempt
+probe on that path, a path built from it by a one line assignment, or a
+sacrificial path the span first denied, by a named observable helper that
+denies and then attempts its own path, or by the dropped-uid child shape
+below. It is not a proof about arbitrary Perl and does not claim to be fail
+closed: a mode in a variable, a decimal literal, a list of chmod targets, a
+chmod or assignment split over lines, a goto, an eval string, a redefinition
+in another file, a name reused in another scope, and denial staged by other
+means than chmod can all pass or fail it unseen. The fixture table in the file
+is the exact list of shapes proven, in both directions; the suite total says
+no more than that no site in that spelling stands unguarded.
 
 =head1 WHY IT EXISTS
 
@@ -881,7 +1134,7 @@ and excludes only itself.
 Guarded, and therefore accepted:
 
     chmod 0000, $file or skip 'chmod not honored on this filesystem', 1;
-    skip 'running as root defeats the unreadable-file open failure', 1 if -r $file;
+    if ( open my $probe, '<', $file ) { close $probe; skip 'this process can read a mode-0000 file, so the open failure cannot occur', 1; }
     like( ( eval { $runner->loop_state('x'); 1 } ? '' : $@ ), qr/Unable to read/, '...' );
 
 Also guarded: a denial staged under a dropped-uid child. Where the operation
@@ -890,11 +1143,16 @@ non-zero uid before it runs, so the denial bites whatever the parent's
 privileges. The scan accepts that shape only with the whole chain standing:
 the heredoc is bound to the launched child through its write target (the
 variable the heredoc is written to is the program the chmod's span launches),
-the drop itself is asserted (the setuid checked on its own statement, and the
-effective uid compared against the target afterwards), and the verified drop
-stands before the child's first method call, so the denial is in force before
-the operation it guards. A drop nobody verified, a drop in a script nothing
-launches, or a drop that lands after the operation, is still reported.
+the launch stands unconditional after the chmod and hands the child the
+chmodded path or a path built from it, the parent does not touch that path or
+an exact alias of it outside the launch, the drop itself is asserted (the
+setuid checked on its own statement, and the effective uid compared against
+the target afterwards), and the verified drop stands before the child's first
+method call, defined-sub call, filesystem operation, system, exec or command,
+so the denial is in force before the operation it guards. A drop nobody
+verified, a drop in a script nothing launches, in POD, a string or a nested
+heredoc, a child given no target, a launch in a conditional block, or a drop
+that lands after the operation, is still reported.
 
 Unguarded, and reported:
 
