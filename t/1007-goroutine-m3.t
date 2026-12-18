@@ -207,13 +207,11 @@ like( $bad_trigger, qr/needs a filehandle or a file descriptor/,
 is( Developer::Dashboard::GoRoutine::_cancel_routine( $bad_id, 'killed' ), 0,
     'no pending record remains after a failed go()' );
 
-# pid: the routine runs when the child exits. A lone pid trigger is
-# only checked when the wait is bounded (by a pump timeout or another
-# trigger): with nothing else registered, go_ev_wait sleeps up to an
-# hour before it looks at the pid again, so wait_all() on a lone pid
-# trigger would hang. Bounded pumps are the working shape, and the
-# test uses them. The child sleeps 0.2s so it is still running when
-# the trigger is registered.
+# pid: the routine runs when the child exits. Since issue 636 the
+# C wait slices at 25ms while pids stand, so a lone pid fires under
+# wait_all() and pump(undef) too (t/1192 pins those roads); this
+# cell keeps bounded pumps. The child sleeps 0.2s so it is still
+# running when the trigger is registered.
 my $dir = tempdir( CLEANUP => 1 );
 my $pid_child = Developer::Dashboard::GoRoutine::spawn(
     [ $^X, '-e', 'select undef, undef, undef, 0.2; exit 5;' ], {} );
