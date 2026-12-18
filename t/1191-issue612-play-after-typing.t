@@ -7305,8 +7305,19 @@ CHILD
             "CODE0: print 'J612=' . j( { name => '$zh612' } ) . '=END612';" ],
         [ 'raw UTF-8 bytes', 'rawbytes612', 'RAW612',
             q{CODE0: print "RAW612=\xe4\xb8\xad\xe6\x96\x87=END612";} ],
+        # The child programme carries no space and no quote of
+        # either kind, its bytes spelled in hex: proof 1245 on
+        # Windows answered 200 with no segment at all, and a
+        # list-form system argument holding spaces and double
+        # quotes is exactly what Win32 spawn quoting mangles,
+        # so the fixture must not stand or fall on quoting the
+        # product never promised. The child's own exit status
+        # is printed after it, so a leg that still shows no
+        # segment says whether the child ran: status 0 and no
+        # bytes is the capture losing a subprocess, a true
+        # fault, never a fixture excuse.
         [ 'a subprocess printing valid Chinese beside one invalid byte', 'mixbytes612', 'MIX612',
-            q{CODE0: system( $^X, '-e', 'binmode STDOUT; print "MIX612=\xe4\xb8\xad\xe6\x96\x87\xff=END612";' );} ],
+            q{CODE0: my $rc612 = system( $^X, '-e', 'binmode(STDOUT);print(pack(q(H*),q(4d49583631323de4b8ade69687ff3d454e44363132)))' ); print chr(10) . 'MIXRC612=' . ( defined $rc612 ? $rc612 : 'undef' );} ],
       )
     {
         my ( $label, $id, $mark, $code ) = @$case;
@@ -7320,6 +7331,9 @@ CHILD
             "612 code: $label in CODE stands in the page with the Chinese exact, encoded exactly once, never double-encoded or mojibake on the join" )
           or diag $response ? "answered $response->[0]; segment codepoints "
           . join( ',', map { sprintf '%X', ord } split //, substr( $segment, 0, 40 ) )
+          . '; child status ' . ( $body =~ /MIXRC612=(-?\d+|undef)/ ? $1 : 'none' )
+          . '; marker ' . ( index( $body, $mark ) >= 0 ? 1 : 0 )
+          . '; runtime error ' . ( $body =~ /class="runtime-error"/ ? 1 : 0 )
           : 'died: ' . substr( $error // '', 0, 160 );
     }
 
