@@ -1231,8 +1231,13 @@ static char *paths_tmpdir(void) {
         if (fs_is_dir(fixed[i]) && access(fixed[i], W_OK) == 0) return xstrdup(fixed[i]);
     return xstrdup(".");
 #else
+    /* Issue 585: File::Spec::Unix takes TMPDIR only when it is
+       an existing writable directory, else /tmp. Taking any
+       TMPDIR put the engine state root under a missing or file
+       path the Perl side had already rejected. TEMP and TMP
+       are not POSIX tmpdir names. */
     const char *t = getenv("TMPDIR");
-    if (t && *t) return xstrdup(t);
+    if (t && *t && fs_is_dir(t) && access(t, W_OK) == 0) return xstrdup(t);
     return xstrdup("/tmp");
 #endif
 }
