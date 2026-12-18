@@ -37,14 +37,6 @@ my \$pid = Developer::Dashboard::GoRoutine::spawn(
     [ \$^X, \$ARGV[0] ], { stdout => \$log, stderr => \$log } );
 print "child=\$pid\\n";
 PERL
-    steward => <<"PERL",
-require Developer::Dashboard::Platform::TempSteward;
-require File::Path;
-my \$mine = \$ARGV[1] . '-registered';
-File::Path::make_path(\$mine);
-Developer::Dashboard::Platform::TempSteward::register(\$mine);
-print "child=steward\\n";
-PERL
 );
 
 for my $arm (qw(control spawn)) {
@@ -247,7 +239,9 @@ my $obj = bless {}, "Developer::Dashboard::$mod";
 my $ok = eval { $obj->_bounded_handle_list([100,0x80000000,0,'stdin'],[200,0x40000000,0,'stdout'],[300,0x40000000,0,'stderr']); 1 };
 print $ok ? "NO-DIE\n" : "DIED: $@";
 HEAP
-    my $out = qx($^X @inc $script $mod 2>&1);
+    open my $mh, '-|', $^X, @inc, $script, $mod or die $!;
+    my $out = do { local $/; <$mh> } // '';
+    close $mh;
     like( $out, qr/allocating the attribute list/, "$mod: HeapAlloc failure dies naming allocation" )
       or diag $out;
     unlike( $out, qr/Windows error 122/, "$mod: HeapAlloc failure does not report stale 122" );
