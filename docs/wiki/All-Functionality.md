@@ -216,7 +216,7 @@ repository; no single summed feature number is claimed.
 | Dry run | The resolved stack previewed without invoking Docker | [Docker](Docker) |
 | Addons, modes, services, projects | `--addon`, `--mode`, `--service`, `--project`; addons and modes are declared in the `docker` config hash with files and environment, layered base, project, service, addon, mode | [Docker](Docker) |
 | Isolated service folders | Discovered from the resolved base config's services across home, project and skill roots | [Docker](Docker) |
-| Enable and disable | `disabled.yml` markers toggled and listed, `--enabled` and `--disabled` filters | [Docker](Docker) |
+| Enable and disable | `disabled.yml` markers toggled and listed, `--enabled` and `--disabled` filters; the negations `--no-enabled` and `--no-disabled` only switch that filter off, so alone they list everything, never the opposite view | [Docker](Docker) |
 | Development overlays | `development.compose.yml` behind a `develop.yml` marker, toggled by command | [Docker](Docker) |
 | Materialised stack | Layered files merged to a temporary Compose file, project directory preserved, UTF-8 normalised | [Docker](Docker) |
 | Compose env | `DDDC` and per-skill roots exported; participating skills' `.env` loaded, `.env.pl` not executed | [Docker](Docker) |
