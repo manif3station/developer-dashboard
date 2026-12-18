@@ -755,9 +755,14 @@ sub Local::CompletedRoutine::kill { return 1 }
     is_deeply( $spawned[0], [ [ $^X, '-e', 'exit 0' ], { process_group => 1 } ],
         'SSL frontend starts its backend with the managed process-group option' );
     is( $spawned[1][0][0], $^X, 'backend watchdog runs under the same perl' );
-    is( $spawned[1][0][-4], '-e', 'backend watchdog runs an inline program' );
-    is( $spawned[1][0][-2], $$, 'backend watchdog watches the frontend process' );
-    is( $spawned[1][0][-1], 991001, 'backend watchdog watches the spawned backend process' );
+    # Positions named from the -e marker, never counted from
+    # the end (issue 527 added the recorded start ticks after
+    # the backend pid; t/17 carries the same shape).
+    my @watchdog_argv = @{ $spawned[1][0] };
+    my ($e_at) = grep { $watchdog_argv[$_] eq '-e' } 0 .. $#watchdog_argv;
+    ok( defined $e_at, 'backend watchdog runs an inline program' );
+    is( $watchdog_argv[ $e_at + 2 ], $$, 'backend watchdog watches the frontend process' );
+    is( $watchdog_argv[ $e_at + 3 ], 991001, 'backend watchdog watches the spawned backend process' );
     is_deeply( $spawned[1][1], {}, 'backend watchdog is spawned without process-group isolation' );
     is( $handled, 1, 'accepted client is handled by one GoRoutine worker' );
     is( $routines[0]{killed}, 1, 'SSL frontend cancels a client routine during shutdown' );
@@ -2016,7 +2021,15 @@ sub Local::CompletedRoutine::kill { return 1 }
     local *Developer::Dashboard::GoRoutine::process_running = sub { push @process_events, ['running', $_[0]]; return 1 };
     local *Developer::Dashboard::GoRoutine::terminate_process = sub { push @process_events, ['terminate', @_]; return 1 };
     local *Developer::Dashboard::GoRoutine::wait_process = sub { push @process_events, ['wait', $_[0]]; return 0 };
+    local *Developer::Dashboard::GoRoutine::process_exited = sub { return 1 };
+
+    # Issue 527: the verified-group check reads the host process
+    # table, and an unrelated same-user group at a fixture pid
+    # would take real signals. Stubbed to no group here; the
+    # group behaviour itself is t/1167's, staged live.
+    local *Developer::Dashboard::Web::Server::_ssl_backend_group = sub { return 0 };
     is( Developer::Dashboard::Web::Server::_stop_ssl_backend(4242), 1, 'backend stop helper signals a known backend and waits for it' );
+
     is_deeply( \@process_events, [ ['running', 4242], ['terminate', 4242, 'TERM'], ['wait', 4242] ],
         'backend stop uses GoRoutine process inspection, termination, and wait operations' );
     {
