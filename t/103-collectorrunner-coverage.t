@@ -2176,8 +2176,25 @@ RECORDER
     local *Developer::Dashboard::CollectorRunner::_reap_child_process = sub { return 1 };
     local *Developer::Dashboard::CollectorRunner::sleep               = sub { return 0 };
     local *Developer::Dashboard::CollectorRunner::_taskkill_command   = sub { $helper_calls++; return ( $^X, $recorder ) };
+    # The filtered CIM read answers per pid, as the real one does:
+    # only the worker carries the worker argv, its command
+    # descendants are plain processes, and each live holder stands
+    # in the generation the tree listing below names for it. One
+    # answer for every pid made the proven descendants holders of
+    # another generation, whom the seam rightly refuses. The older
+    # 808083 is exact against its own row too, so the generation
+    # bound alone refuses it, never a tick mismatch. A pid nobody
+    # listed reads as no holder at all, never as the worker.
+    my %live_identity = (
+        808080 => [ "perl _dashboard-core collector-worker-foreground --name $name --loop-pid $$", 1000, '111' ],
+        808081 => [ 'cmd.exe /c perl -e sleep', 1000, '222' ],
+        808082 => [ 'perl -e sleep',            1000, '333' ],
+        808083 => [ 'perl -e sleep',            1000, '50' ],
+    );
     local *Developer::Dashboard::CollectorRunner::_worker_process_identity = sub {
-        return ( "perl _dashboard-core collector-worker-foreground --name $name --loop-pid $$", 1000, '111' );
+        my ( undef, $want ) = @_;
+        my $live_row = $live_identity{$want};
+        return $live_row ? @{$live_row} : ( undef, undef, undef );
     };
     my $tree_rows = [
         { pid => 808080, ppid => 1,      started => '111' },

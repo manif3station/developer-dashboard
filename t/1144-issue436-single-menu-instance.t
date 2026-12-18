@@ -3666,7 +3666,7 @@ SKIP: {
 # stop already is, read as source in Part B's manner because
 # the native helper cannot run in a test on this platform.
 SKIP: {
-    skip 'the wedged-helper staging needs POSIX signals', 55 if $^O eq 'MSWin32';
+    skip 'the wedged-helper staging needs POSIX signals', 59 if $^O eq 'MSWin32';
 
     my $k_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     my $k_helper = File::Spec->catfile( $k_dir, 'helper.pl' );
@@ -4411,6 +4411,133 @@ K479MID
             'issue 479: control, the proven family closes with its helper stopped' );
         $kl_end->( $kp_helper, $kp_pid );
         waitpid( $kp_pid, 0 ) if $kp_pid;
+        _write_lock('');
+
+        # The zombie root, the same close one death later. A
+        # proven worker that ends just after the reap bound,
+        # before the family close, stands unreaped at state Z
+        # under this process, its recorded token intact - and
+        # every gate the close makes answers for the corpse:
+        # the STOP is moot for an own zombie, a zombie counts
+        # as a confirmed stop, and kill 0 still answers for
+        # it. The census then walks a ppid chain the death
+        # already emptied, the helper reparented the moment
+        # the worker ended, so two quiet rounds report the
+        # family closed beside the live helper nobody named -
+        # issue 521's orphan, confirmed gone. A worker already
+        # ended can name nobody: the close is unclosed, never
+        # closed on an empty chain. The control is the proven
+        # live family directly above, censused and closed, so
+        # refusing every close fails there, not here. The
+        # record carries the worker's real token, read while
+        # it stood live, so a fix that refuses only a
+        # tokenless zombie cannot pass this.
+        my $kz_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+        my $kz_worker = File::Spec->catfile( $kz_dir, 'dying-worker.pl' );
+        open my $kzf, '>', $kz_worker or die "Unable to write 479 dying worker: $!";
+        print {$kzf} <<'K479ZOMBIE' or die "Unable to write 479 dying worker: $!";
+use strict;
+use warnings;
+use Developer::Dashboard::GoRoutine qw(spawn);
+my ( $dir, $helper ) = @ARGV;
+spawn( [ $^X, $helper, $dir ], {} );
+open my $fh, '>', "$dir/worker-ready" or die $!;
+print {$fh} "ready\n";
+close $fh or die $!;
+# Stand live, helper and all, until the test has read both
+# tokens and written the record; then end unreaped, leaving
+# the helper standing under whoever inherits it. Bounded, so
+# a test that dies first leaves no worker standing forever.
+for ( 1 .. 2400 ) {
+    last if -e "$dir/end-now";
+    select undef, undef, undef, 0.05;
+}
+exit 0;
+K479ZOMBIE
+        close $kzf or die "Unable to close 479 dying worker: $!";
+        my $kz_row = sub {
+            my ($pid) = @_;
+            return $pid
+              ? eval { Developer::Dashboard::GoRoutine::process_row($pid) }
+              : undef;
+        };
+        my $kz_pid = spawn(
+            [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch",
+              $kz_worker, $kz_dir, $k_helper ], {} );
+        my $kz_ready = $kz_pid
+          && _wait_for_file( File::Spec->catfile( $kz_dir, 'worker-ready' ), 10 )
+          && _wait_for_file( File::Spec->catfile( $kz_dir, 'helper-pid' ), 10 );
+        my ($kz_helper) = _slurp( File::Spec->catfile( $kz_dir, 'helper-pid' ) ) =~ /([0-9]+)/;
+        my $kz_live        = $kz_row->($kz_pid);
+        my $kz_helper_live = $kz_row->($kz_helper);
+        my $kz_token        = $kz_live        ? $kz_live->{start_token}        : undef;
+        my $kz_helper_token = $kz_helper_live ? $kz_helper_live->{start_token} : undef;
+        my $kz_staged = $kz_ready && $kz_helper
+          && $kz_live && ( $kz_live->{ppid} // 0 ) == $$
+          && ( $kz_live->{state} // '' ) ne 'Z'
+          && defined $kz_token && $kz_token ne ''
+          && $kz_helper_live && ( $kz_helper_live->{ppid} // 0 ) == $kz_pid
+          && defined $kz_helper_token && $kz_helper_token ne '';
+        _write_lock("$kz_pid $kz_token\n") if $kz_staged;
+        open my $kze, '>', File::Spec->catfile( $kz_dir, 'end-now' )
+          or die "Unable to release 479 dying worker: $!";
+        close $kze or die "Unable to close 479 dying worker release: $!";
+        # The premise is read, never assumed, inside a bound:
+        # the worker an unreaped zombie of this process, the
+        # helper already reparented off its chain and still
+        # live, neither stopped nor ended.
+        my ( $kz_dead, $kz_orphan );
+        for ( 1 .. 200 ) {
+            $kz_dead   = $kz_row->($kz_pid);
+            $kz_orphan = $kz_row->($kz_helper);
+            last
+              if $kz_dead && ( $kz_dead->{state} // '' ) eq 'Z'
+              && $kz_orphan && ( $kz_orphan->{ppid} // 0 ) != $kz_pid;
+            select undef, undef, undef, 0.05;
+        }
+        my $kz_premise = $kz_staged
+          && $kz_dead && ( $kz_dead->{state} // '' ) eq 'Z'
+          && ( $kz_dead->{ppid} // 0 ) == $$
+          && $kz_orphan && ( $kz_orphan->{ppid} // 0 ) != $kz_pid
+          && ( $kz_orphan->{state} // '' ) ne 'Z'
+          && ( $kz_orphan->{state} // '' ) ne 'T'
+          && process_running($kz_helper);
+        ok( $kz_premise,
+            'issue 479: the proven worker stands an unreaped zombie, its helper live and reparented (premise)' )
+          or diag 'worker row: '
+                . ( $kz_dead ? 'state=' . ( $kz_dead->{state} // q{} ) . ' ppid=' . ( $kz_dead->{ppid} // q{} ) : 'absent' )
+                . '; helper row: '
+                . ( $kz_orphan ? 'state=' . ( $kz_orphan->{state} // q{} ) . ' ppid=' . ( $kz_orphan->{ppid} // q{} ) : 'absent' )
+                . '; worker=' . ( $kz_pid // 'unknown' ) . " test=$$";
+        my $kz = _new_runner($kz_dir);
+        my ( $kz_family, $kz_family_state ) = $kz_premise
+          ? $kz->_close_worker_family($kz_pid)
+          : ( undef, undef );
+        is( $kz_family_state, 'unclosed',
+            'issue 479: a zombie worker leaves the family unclosed, never closed on the emptied chain' );
+        is_deeply( $kz_family, [],
+            'issue 479: no family is invented under a worker already ended' );
+        my $kz_after = $kz_row->($kz_helper);
+        ok( $kz_helper && process_running($kz_helper) && $kz_after
+              && ( $kz_after->{state} // '' ) ne 'T'
+              && ( $kz_after->{state} // '' ) ne 'Z'
+              && defined $kz_helper_token
+              && ( $kz_after->{start_token} // '' ) eq $kz_helper_token,
+            'issue 479: the helper no census named is left standing, untouched' );
+        # Cleanup by identity, never bare number: the helper
+        # only while its token is still the one read live, the
+        # zombie this process's own child to collect.
+        if ( $kz_after && defined $kz_helper_token
+            && ( $kz_after->{start_token} // '' ) eq $kz_helper_token )
+        {
+            kill 'CONT', $kz_helper;
+            terminate_process( $kz_helper, 'KILL' ) if process_running($kz_helper);
+        }
+        if ($kz_pid) {
+            kill 'CONT', $kz_pid;
+            terminate_process( $kz_pid, 'KILL' ) if process_running($kz_pid);
+            waitpid( $kz_pid, 0 );
+        }
         _write_lock('');
     }
 
