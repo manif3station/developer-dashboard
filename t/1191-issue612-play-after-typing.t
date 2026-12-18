@@ -25,6 +25,7 @@ use strict;
 use warnings;
 
 use Capture::Tiny qw(capture);
+use Encode qw(decode encode FB_CROAK);
 use File::Basename qw(dirname);
 use File::Path qw(make_path);
 use File::Spec;
@@ -34,7 +35,7 @@ use IO::Socket::INET ();
 use JSON::PP ();
 use MIME::Base64 qw(decode_base64 encode_base64);
 use Test::More;
-use URI::Escape qw(uri_escape uri_unescape);
+use URI::Escape qw(uri_escape uri_unescape uri_escape_utf8);
 
 use lib "$Bin/../lib";
 use lib "$Bin/../blib/lib";
@@ -317,8 +318,23 @@ async function scenario(name) {
     focus() { document.activeElement = this; }
     blur() {}
     contains(el) { return el === this || this._contains === el || this.children.includes(el); }
-    querySelector() { return null; }
-    querySelectorAll() { return []; }
+    setSelectionRange() {}
+    // Descendants by class token, so a block the real script
+    // creates - ddAddSection, the Tab insert - is found by the
+    // script's own querySelector calls exactly as a served one is.
+    querySelectorAll(sel) {
+      const want = (String(sel).match(/\.([\w-]+)/) || [])[1];
+      if (!want) return [];
+      const section = (String(sel).match(/data-section="([^"]*)"/) || [])[1];
+      const found = [];
+      const walk = el => { for (const child of el.children) {
+        if (String(child.className || '').split(/\s+/).includes(want)
+            && (section == null || child.attrs['data-section'] === section)) found.push(child);
+        walk(child); } };
+      walk(this);
+      return found;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
     click() { dispatch(this, 'click', {}); }
   }
   function dispatch(el, type, ev) {
@@ -341,7 +357,11 @@ async function scenario(name) {
   editor.value = spec.loaded_instruction || 'TITLE: Pin612';
   const block = new El('');
   block.querySelector = sel => sel.includes('instruction-block-editor') ? editor : null;
-  blocks.querySelectorAll = sel => sel.includes('editor-block') ? [block] : [];
+  blocks.querySelectorAll = sel => sel.includes('editor-block')
+    ? [block].concat(blocks.children.filter(child =>
+        String(child.className || '').split(/\s+/).includes('editor-block')
+        && !String(child.className || '').split(/\s+/).includes('editor-block-missing')))
+    : [];
   form._contains = editor;
   form.contains = el => el === form || el === editor || el === source || el === blocks || el === block;
   const play = new El('play-button');
@@ -535,7 +555,7 @@ async function scenario(name) {
         }, e => { record.accepted = 0; record.outcome = 'bridge-error'; reject(e); });
         return;
       }
-      if (outcome === 'stored_then_500') {
+      if (outcome === 'stored_then_500' || outcome === 'stored_then_redirected_404') {
         // Labelled fault injection, the 5xx after the write: the
         // exact bytes are bridged and the real app stores them
         // whole, and only then a 500 answers, as a server or a
@@ -547,7 +567,14 @@ async function scenario(name) {
           record.answerStatus = a.status;
           record.answerBody = capped(a.body);
           record.accepted = a.status >= 200 && a.status < 300 ? 1 : 0;
-          resolve({ ok: false, status: 500, url: String(url), redirected: false,
+          // The redirected half, labelled the same way: the real
+          // app stored the bytes whole, and only then the answer
+          // stands at a 404 a 302 led to, as a proxy or a moved
+          // route answers on the wire. A 4xx nobody asked this
+          // url for says nothing about the write.
+          const redirected = outcome === 'stored_then_redirected_404';
+          resolve({ ok: false, status: redirected ? 404 : 500,
+            url: redirected ? '/gone612' : String(url), redirected,
             headers: { get: k => String(k).toLowerCase() === 'content-type' ? 'text/plain; charset=utf-8' : null },
             text: () => Promise.resolve('save failed'),
             json: () => Promise.resolve().then(() => JSON.parse('save failed')) });
@@ -583,6 +610,10 @@ async function scenario(name) {
       else if (outcome === 'ack_saved_zero') { body = '{"saved":"0"}'; record.accepted = 0; }
       else if (outcome === 'ack_missing') { body = '{"saved":1}'; record.accepted = 0; }
       else if (outcome === 'ack_numeric') { body = JSON.stringify({ saved: 1, id: 'pin612', play_url: 12345 }); record.accepted = 0; }
+      // Labelled fault injection: a well-formed acknowledgement
+      // naming a different page whole, id and play_url alike,
+      // with nothing stored - a crossed or cached answer.
+      else if (outcome === 'ack_wrong_id') { body = JSON.stringify({ saved: 1, id: 'elsewhere612', play_url: '/app/elsewhere612' }); record.accepted = 0; }
       const ok = status >= 200 && status < 300;
       resolve({ ok, status, url: answerUrl, redirected,
         headers: { get: k => String(k).toLowerCase() === 'content-type' ? contentType : null },
@@ -1252,6 +1283,69 @@ async function scenario(name) {
     document.activeElement = editor;
     dispatch(form, 'focusin', { target: editor }); dispatch(editor, 'focus', {});
     await blurAndWait(3000);
+  }
+  else if (name === 'programmatic_add_section_close' || name === 'programmatic_tab_close') {
+    // An edit the page itself makes, no input event anywhere:
+    // ddAddSection as the section links call it, and
+    // ddInsertBlockAfter, the one function the editor Tab
+    // keydown calls (the stub block carries no keydown wiring of
+    // its own, so the function is called as Tab calls it). Focus
+    // stands in the new block and the page closes over it.
+    document.activeElement = editor;
+    dispatch(form, 'focusin', { target: editor }); dispatch(editor, 'focus', {});
+    if (name === 'programmatic_add_section_close') ctx.ddAddSection('HEAD');
+    else ctx.ddInsertBlockAfter(block);
+    out.composed = capped(source.value);
+    fireBeforeUnload();
+    closePage(false); await settle();
+  }
+  else if (name === 'warned_cancelled_during_navigation') {
+    // Play submitted, the navigation slow and the page still
+    // standing, a large newer edit typed over it, a close the
+    // warning stops - the user stays. No further input: the
+    // large edit must leave while the page stands, because no
+    // closing carrier can ever take it, the beacon quota
+    // refusing it whole.
+    typeText(spec.instruction_b); await pointerPlay();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    if (!out.locked) {
+      typeText(spec.instruction_large);
+      fireBeforeUnload();
+      await settle(); await advance(3000); await settle();
+    }
+  }
+  else if (name === 'enter_newer_during_navigation') {
+    // Play submitted in render mode, the navigation slow, a
+    // newer edit typed, then implicit Enter in a form field,
+    // then the page closes. Enter is not a second Play.
+    typeText(spec.instruction_b); await pointerPlay();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    if (!out.locked) {
+      typeText(spec.instruction_c);
+      implicitSubmit();
+      await settle(); await advance(1000);
+      fireBeforeUnload();
+      closePage(false); await settle();
+    }
+  }
+  else if (name === 'redirected_404_revert_play') {
+    // A acked for real, B stored whole by the real app and
+    // answered at a 404 a 302 led to, A typed back byte for
+    // byte, then Play. Only a 4xx from the url asked is a
+    // refusal; a redirected one is knowledge of nothing.
+    typeText(spec.instruction_a); await blurAndWait(3000);
+    nextFetchOutcome = 'stored_then_redirected_404';
+    typeText(spec.instruction_b); await blurAndWait(3000);
+    typeText(spec.instruction_a);
+    await pointerPlay();
+  }
+  else if (name === 'wrong_id_ack_then_play') {
+    // The edit answered by a well-formed acknowledgement naming
+    // a different page, nothing stored, then Play.
+    typeText(spec.instruction_b);
+    nextFetchOutcome = 'ack_wrong_id';
+    await blurAndWait(3000);
+    await pointerPlay();
   }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
     type(); document.activeElement = play;
@@ -3872,7 +3966,7 @@ CHILD
       or diag $nul ? "answered $nul->[0]: " . substr( $nul->[2], 0, 200 ) : "died: $nul_err";
 
     SKIP: {
-        skip 'node is not available on this machine', 6 if !command_in_path('node');
+        skip 'node is not available on this machine', 15 if !command_in_path('node');
 
         my $decoded_attr = sub {
             my ($value) = @_;
@@ -4066,7 +4160,231 @@ CHILD
                 '612 marker: a semicolon marker between two ordinary parameters through an internal bookmark is dropped and both parameters stand as their own pairs, the second never swallowed into the first' )
               or diag "query a=1;$marker_query;b=2 location $semi_location $semi_err";
         }
+
+        # Hostile read, the next round, every fault proven before
+        # it was pinned. Client: an edit the page itself makes,
+        # ddAddSection and the Tab insert, no input event anywhere,
+        # closed while focused in silence behind the dirty gate; a
+        # warned close cancelled while a slow Play navigation
+        # stands, the large newer edit saving nothing at all and
+        # no closing carrier ever able to take it; Enter over a
+        # newer edit during that navigation posting a second
+        # submit in render mode; a write stored whole and answered
+        # at a 404 a 302 led to read as an explicit refusal, the
+        # revert dropped; and a well-formed acknowledgement naming
+        # a different page accepted as saved. The real ack for the
+        # page asked stands green beside them. Synthetic answers
+        # are the labelled fault injections only, the redirected
+        # 404 over a bridged write and the wrong-id ack.
+        for my $case (
+            [ 'progadd612', 'programmatic_add_section_close',
+                'ddAddSection, as the section links call it' ],
+            [ 'progtab612', 'programmatic_tab_close',
+                'the Tab insert, ddInsertBlockAfter as the keydown calls it' ],
+          )
+        {
+            my ( $id, $scenario, $label ) = @$case;
+            my $loaded = $instruction_for->( $id, 'prog-old-612' );
+            $store->save_page( Developer::Dashboard::PageDocument->from_instruction($loaded) );
+            my ( $f, $err ) = $capture->( $id, $scenario, { loaded_instruction => $loaded } );
+            my $composed = $f->{composed} // '';
+            ok( $composed ne '' && $composed ne $loaded
+                  && ( $warned->($f)
+                    || grep { ( $_->{accepted} // 1 ) && ( $_->{instruction} // '' ) eq $composed }
+                        $carriers->($f) ),
+                "612 programmatic: $label, no input event anywhere, closed while focused leaves on an accepted carrier whole or is warned, never silent behind the dirty gate" )
+              or diag "$err; composed [$composed]; " . $summary->($f);
+        }
+
+        my ( $navlarge, $navlarge_err ) = $stage->(
+            'navlarge612', 'warned_cancelled_during_navigation', 'navlarge-a-612', 'navlarge-b-612',
+            { instruction_large =>
+                  $instruction_for->( 'navlarge612', 'large-nav-612 ' . ( 'x' x 80000 ) ) } );
+        ok( $navlarge->{locked} || $after->( $navlarge, 'navlarge-b-612', 'large-nav-612' ),
+            '612 navigation: a warned close cancelled while the Play submit navigates slowly saves the large newer edit while the page stands, never nothing at all under a beacon quota that would refuse it whole' )
+          or diag "$navlarge_err; " . $summary->($navlarge);
+
+        my ( $enternav, $enternav_err ) = $stage->(
+            'enternav612', 'enter_newer_during_navigation', 'enternav-a-612', 'enternav-b-612',
+            { instruction_c => $instruction_for->( 'enternav612', 'enternav-c-612' ) } );
+        my @render_submits = grep { ( $_->{mode} // '' ) eq 'render' } @{ $enternav->{submits} || [] };
+        ok( $enternav->{locked}
+              || ( @render_submits <= 1
+                && ( $warned->($enternav)
+                    || $after->( $enternav, 'enternav-b-612', 'enternav-c-612' ) ) ),
+            '612 enter: Enter over a newer edit during a slow Play navigation posts no second render submit, and the newer edit is carried out or warned on close' )
+          or diag "$enternav_err; " . $summary->($enternav);
+
+        my ( $gone, $gone_err ) =
+          $stage->( 'gone612page', 'redirected_404_revert_play', 'gone-a-612', 'gone-b-612' );
+        my @gone_a = $after->( $gone, 'gone-b-612', 'gone-a-612' );
+        $replay_submits->($gone);
+        my $gone_disk = eval { $store->read_saved_entry('gone612page') } // '';
+        ok( @gone_a && $gone_disk =~ /gone-a-612/ && $gone_disk !~ /gone-b-612/ && $opened->($gone),
+            '612 redirect: a revert after a write stored whole and answered at a 404 a 302 led to leaves on an accepted carrier before the render, and the disk stands reverted, a redirected 4xx never a refusal' )
+          or diag "$gone_err; " . $summary->($gone) . '; disk holds '
+          . ( $gone_disk =~ /gone-b-612/ ? 'B' : $gone_disk =~ /gone-a-612/ ? 'A' : 'neither' );
+
+        my ( $wrong, $wrong_err ) =
+          $stage->( 'ackid612', 'wrong_id_ack_then_play', 'ackid-a-612', 'ackid-b-612' );
+        $replay_submits->($wrong);
+        my $wrong_disk = eval { $store->read_saved_entry('ackid612') } // '';
+        ok( $wrong_disk =~ /ackid-b-612/ && $opened->($wrong)
+              && !( grep { /elsewhere612/ } @{ $wrong->{navigations} || [] } ),
+            '612 ack: a well-formed acknowledgement naming a different page, id and play_url alike, marks nothing saved, Play posts the standing edit whole and never opens the page the ack named' )
+          or diag "$wrong_err; " . $summary->($wrong) . '; disk holds '
+          . ( $wrong_disk =~ /ackid-b-612/ ? 'B' : 'not B' );
+
+        my ( $right, $right_err ) = $stage->(
+            'ackright612', 'capture_autosave_then_play', 'ackright-a-612', 'ackright-b-612',
+            { instruction => $instruction_for->( 'ackright612', 'ackright-b-612' ) } );
+        $replay_submits->($right);
+        my $right_disk = eval { $store->read_saved_entry('ackright612') } // '';
+        ok( $right_disk =~ /ackright-b-612/ && $opened->($right),
+            '612 ack: the real acknowledgement for the page asked still saves and opens the render, the control beside the wrong id' )
+          or diag "$right_err; " . $summary->($right);
+
+        # The empty segment is the user's too: filter=a;;b is one
+        # value with an empty segment in it, and the marker strip
+        # dropped that segment in either order. The marker is the
+        # one Play itself added above, no spelling named here.
+        for my $case (
+            [ "filter=a;;b;$marker_query", 'ordinary first' ],
+            [ "$marker_query;filter=a;;b", 'marker first' ],
+          )
+        {
+            if ( $marker_query eq '' ) {
+                ok( 1, "612 marker: Play adds no query marker, so none can drop an empty segment, $case->[1]" );
+                next;
+            }
+            my @marker_keys = map { ( split /=/, $_, 2 )[0] } split /&/, $marker_query;
+            my ( $semi, $semi_err ) = do {
+                # The strip's own uninitialized warnings over the
+                # empty segment; the Location is what is judged.
+                local $SIG{__WARN__} = sub { };
+                $request->( path => '/app/jumpdead612', query => $case->[0] );
+            };
+            my $semi_location = $semi ? ( $semi->[3]{Location} // '' ) : '';
+            my ($semi_query) = $semi_location =~ /\?(.*)\z/;
+            my %semi_params = map { my ( $k, $v ) = split /=/, $_, 2; $k => ( $v // '' ) }
+              split /&/, ( $semi_query // '' );
+            ok( $semi && $semi->[0] == 302
+                  && uri_unescape( $semi_params{filter} // '' ) eq 'a;;b'
+                  && !( grep { exists $semi_params{$_} } @marker_keys ),
+                "612 marker: an empty semicolon segment through an internal bookmark, $case->[1], stands whole as filter a;;b and the marker alone is dropped" )
+              or diag "query $case->[0] location $semi_location $semi_err";
+        }
     }
+
+    # The same round, server half. An acknowledgement must name
+    # the page typed and a play_url Play can open, in the bytes a
+    # browser and the Dancer layer actually hand over: PATH_INFO
+    # percent-decoded once and read as UTF-8, so a lone Latin-1
+    # byte is no path at all. A Chinese and a U+0100 BOOKMARK were
+    # acked under mojibake and their play_urls died on the wide
+    # character; cafe with a Latin-1 e-acute was acked mojibake
+    # and its editor carried a data-play-url no UTF-8 path can
+    # spell; and the double-encoded %252F612 and a%2500b were
+    # acked then answered 400 at the destination, the second
+    # decode judging what the save never did. Refused in words at
+    # the save with the previous bookmark whole, or named whole
+    # and rendered at the destination, are the honest outcomes.
+    my $path_info = sub {
+        my ($path) = @_;
+        return undef if !defined $path;
+        my $bytes = uri_unescape( utf8::is_utf8($path) ? encode( 'UTF-8', $path ) : $path );
+        return eval { decode( 'UTF-8', $bytes, FB_CROAK ) };
+    };
+    my $ack_of = sub {
+        my ($response) = @_;
+        return undef if !$response;
+        my $body = $response->[2] // '';
+        $body = encode( 'UTF-8', $body ) if utf8::is_utf8($body);
+        return eval { JSON::PP->new->utf8(1)->decode($body) };
+    };
+    my $follow = sub {
+        my ($url) = @_;
+        return ( undef, 'no url' ) if !defined $url || $url eq '';
+        my ( $path, $query ) = split /\?/, $url, 2;
+        my $info = $path_info->($path);
+        return ( undef, 'no UTF-8 PATH_INFO' ) if !defined $info;
+        return $request->( path => $info, ( defined $query ? ( query => $query ) : () ) );
+    };
+    my $renders = sub {
+        my ( $response, $marker ) = @_;
+        return $response && $response->[0] == 200
+          && ( $response->[1] // '' ) =~ m{text/html}
+          && $response->[2] =~ /\Q$marker\E/
+          && $response->[2] !~ /id="instruction-form"/;
+    };
+    my $autosave_utf8 = sub {
+        my ( $id, $instruction ) = @_;
+        return $request->(
+            path   => "/app/$id/edit",
+            method => 'POST',
+            body   => 'mode=edit&dd_autosave=1&instruction=' . uri_escape_utf8($instruction),
+        );
+    };
+    my %cafe;
+    for my $case (
+        [ 'a Chinese BOOKMARK', "\x{4e2d}\x{6587}612", 'zh-dead-612' ],
+        [ 'a U+0100 BOOKMARK',  "a\x{100}612",          'u100-dead-612' ],
+        [ 'a cafe Latin-1 BOOKMARK', "caf\x{e9}612",    'cafe-dead-612' ],
+        [ 'a double-encoded %252F612 BOOKMARK', '%252F612', 'dbl-dead-612' ],
+        [ 'a double-encoded a%2500b BOOKMARK',  'a%2500b',  'dblnul-dead-612' ],
+      )
+    {
+        my ( $label, $id, $marker ) = @$case;
+        $store->save_page(
+            Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( 'dead612', 'old-612' ) ) );
+        my $before = $store->read_saved_entry('dead612');
+        my ( $response, $error ) = $autosave_utf8->( 'dead612', $instruction_for->( $id, $marker ) );
+        my $ack = $ack_of->($response);
+        my ( $followed, $followed_err ) = $follow->( $ack ? $ack->{play_url} : undef );
+        %cafe = ( response => $response, ack => $ack, before => $before, marker => $marker )
+          if $marker eq 'cafe-dead-612';
+        # The cafe editor stands in its own cell just below; here
+        # the ack itself is judged, id whole and destination open.
+        ok( ( $refused_in_words->($response)
+                && ( eval { $store->read_saved_entry('dead612') } // '' ) eq $before )
+              || ( $ack && ( $ack->{id} // '' ) eq $id && $renders->( $followed, $marker ) ),
+            "612 ack: $label is refused in words at the save with the previous bookmark whole, or acked under the id typed whole with a play_url that renders it, never mojibake, a wide-character death or acked then 400" )
+          or diag( ( $response ? "save answered $response->[0]" : "save died: $error" )
+          . '; ack id codepoints '
+          . ( $ack ? join( ',', map { sprintf '%X', ord } split //, $ack->{id} // '' ) : 'none' )
+          . '; '
+          . ( $followed ? "play_url answered $followed->[0]" : 'no play_url followed ' . ( $followed_err // '' ) ) );
+        if ( $marker eq 'cafe-dead-612' ) {
+            my ( $edit, $edit_err );
+            if ( $cafe{ack} && ( $cafe{ack}{play_url} // '' ) ne '' ) {
+                my ($path) = split /\?/, $cafe{ack}{play_url}, 2;
+                my $info = $path_info->($path);
+                ( $edit, $edit_err ) = $request->( path => "$info/edit" ) if defined $info;
+            }
+            my ($play_url) = $edit ? $edit->[2] =~ /data-play-url="([^"]*)"/ : ();
+            $play_url =~ s/&amp;/&/g if defined $play_url;
+            my ( $opened, $opened_err ) = $follow->($play_url);
+            ok( $refused_in_words->( $cafe{response} ) || $renders->( $opened, $marker ),
+                '612 cafe: the editor data-play-url for a Latin-1 BOOKMARK spells a UTF-8 path that renders the typed page, or the save refused it in words, never a lone Latin-1 byte no browser path can carry' )
+              or diag 'data-play-url ' . ( $play_url // 'none' ) . '; '
+              . ( $opened ? "answered $opened->[0]" : 'not followed ' . ( $opened_err // $edit_err // '' ) );
+        }
+    }
+
+    # The control beside the empty segment: with no marker
+    # anywhere it already stands whole, so the strip is the only
+    # thing the marker cells above can blame.
+    my ( $empty, $empty_err ) = do {
+        local $SIG{__WARN__} = sub { };
+        $request->( path => '/app/jumpdead612', query => 'filter=a;;b' );
+    };
+    my $empty_location = $empty ? ( $empty->[3]{Location} // '' ) : '';
+    my ($empty_query) = $empty_location =~ /\?(.*)\z/;
+    my %empty_params = map { my ( $k, $v ) = split /=/, $_, 2; $k => ( $v // '' ) }
+      split /&/, ( $empty_query // '' );
+    ok( $empty && $empty->[0] == 302 && uri_unescape( $empty_params{filter} // '' ) eq 'a;;b',
+        '612 marker: an empty semicolon segment through an internal bookmark, no marker in it, stands whole as filter a;;b, the control' )
+      or diag "location $empty_location $empty_err";
 }
 
 done_testing();
@@ -4251,8 +4569,11 @@ which the real app then answers itself, and the
 stored-then-aborted answer, where the exact bytes are bridged and
 the real app stores them whole before the fetch rejects, the lost
 acknowledgement on the wire, the stored-then-500 beside it, the
-same bridged write answered 500 past the rename, and a 409
-refusal with nothing stored as its control. The skill 409 is the real
+same bridged write answered 500 past the rename, a 409
+refusal with nothing stored as its control, the same bridged
+write answered at a 404 a 302 led to, and a well-formed
+acknowledgement naming a different page whole with nothing
+stored. The skill 409 is the real
 app's. No stub computes a play_url, composes an instruction or
 decides saved; accepted on a bridged record reports only that the
 server answered 2xx. Converted cells all stayed green, so none
@@ -4295,11 +4616,55 @@ revert Played bare and dropped on close (199-200), the 4xx
 refusal control green beside it (201); an unedited skill page
 Played, restored and blurred alerting Save failed over the real
 409 (202); and a semicolon marker between two ordinary parameters
-through an internal bookmark swallowing the second (203).
+through an internal bookmark swallowing the second (203). The
+next round, red today except the two controls, every fault
+proven before it was pinned: an edit the page itself makes,
+ddAddSection and the Tab insert, no input event anywhere,
+closed while focused in silence behind the dirty gate (204-205,
+the composed text asserted different from what loaded, so
+neither can pass on an edit that never happened); a warned close
+cancelled while a slow Play navigation stands, the large newer
+edit saving nothing and no closing carrier ever able to take it
+(206); Enter over a newer edit during that navigation posting a
+second submit in render mode (207); a write stored whole and
+answered at a 404 a 302 led to read as an explicit refusal, the
+revert dropped and Played bare over the stored text (208); a
+well-formed acknowledgement naming a different page, id and
+play_url alike, accepted as saved and opened (209, the wrong-id
+ack an earlier round left unpinned, pinned now), the real ack
+for the page asked green beside it (210); an empty semicolon
+segment, filter=a;;b, dropped by the marker strip in either
+order (211-212), whole with no marker in it as the control
+(219); a Chinese and a U+0100 BOOKMARK acked under mojibake,
+their play_urls dying on the wide character when followed as
+PATH_INFO percent-decoded once and read as UTF-8 (213-214); a
+cafe Latin-1 BOOKMARK acked mojibake (215) whose editor
+data-play-url carries a lone Latin-1 byte no UTF-8 path can
+spell (216); and the double-encoded %252F612 and a%2500b acked
+then answered 400 at the destination (217-218). The DOM stub
+gained descendant class lookup and a dynamic block list so a
+block the real script creates stands in the page; the Tab cell
+calls ddInsertBlockAfter as the editor keydown calls it, the
+stub block carrying no keydown wiring of its own.
+
+Deliberately unpinned this round, named so none is lost, each
+wanting its own cell or machine rather than a guess here:
+Windows reserved device names, trailing dot and space, and
+alternate data stream colons in a BOOKMARK, POSIX proving
+nothing about any of them and a Windows proof wanted; a total
+path at the 1024 byte boundary, bytes and not characters, a
+multibyte id inside a character count and past a byte one; an
+action intent stuck standing, a pointerdown whose pointerup and
+pointercancel never arrive; keepalive quota bytes never released
+in the page's lifetime once a beacon has held them, a long-lived
+page closing over later edits beside a share long since sent;
+and a fetch that throws synchronously instead of rejecting,
+where every guard below it was written for a promise. Windows
+and storage excess stay out of this file's cells, as ruled.
 
 =head1 PLAY VERSUS STORAGE INVENTORY, NOTHING DELETED
 
-Test numbers after this rebuild, 203 cells. Play scope: 1-105
+Test numbers after this rebuild, 219 cells. Play scope: 1-105
 (editor, state machine, ack fault injection, routes, ordinary
 POSTs), 120-128 (closing carriers), 137-158 (main path, skill,
 answer, code, marker, real rename), 172-175 (save refusals, the
@@ -4308,7 +4673,10 @@ borderline group - server half of the save, kept with Play here),
 borderline with 172-175, the rest Play and its marker), 191-203
 (the round after: the total path, dead ack and NUL refusals
 borderline the same way, the rest Play, its marker and the skill
-blur). Storage
+blur), 204-219 (the next round: the programmatic edit,
+navigation, redirected 4xx, wrong-id ack and empty segment
+cells Play scope, the unicode, cafe and double-encoded ack
+refusals borderline the same way). Storage
 excess: 106-119 (failed write, 240
 character staging and migration, discovery at rename, terminated
 writer, staging spellings), 129-136 (trailing dot root, long root
