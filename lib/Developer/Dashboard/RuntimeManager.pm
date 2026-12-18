@@ -969,13 +969,22 @@ sub running_web {
 # (its return value, the reap list) keeps the recorded pid. A pid
 # that IS running must be identified as a web process first: pids
 # are recycled, and a live process that is not the web server is a
-# bystander the stop must never signal (R441, R445).
+# bystander the stop must never signal (R441, R445). Issue 479: a
+# readable runtime-root marker for another runtime refuses the
+# pid before any title proof, exactly as it judges the name roads
+# - a recorded pid recycled to a neighbour's titled web, another
+# marker and all, is that neighbour, however web-shaped its title.
+# The title or its port alone never refuse a recorded pid: the
+# record's authority stands whatever port the serve bound, and an
+# unmarked title carries no runtime identity either way.
 # Input: candidate pid.
 # Output: boolean true when the recorded pid may be treated as ours.
 sub _recorded_web_pid_trusted {
     my ( $self, $pid ) = @_;
     return 0 if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
     return 1 if !$self->_pid_is_running($pid);
+    my $marker = $self->_runtime_marker_judgement( { pid => $pid } );
+    return 0 if defined $marker && !$marker;
     return 1 if $self->_is_managed_web($pid);
     my $title = $self->_read_process_title($pid);
     return 1
@@ -1248,13 +1257,21 @@ sub stop_web {
     # the adopted title a qemu guest carries in its argv,
     # which the anchored pkill pattern never matched. The
     # burst dedup above binds it: a master already TERMd by
-    # pid or listener route takes no second TERM here.
+    # pid or listener route takes no second TERM here. The
+    # pids this sweep alone reaches are kept for the wait,
+    # the teardown bound and the KILL step below: a titled
+    # generation the record no longer names and no listener
+    # row lists is still this stop's serve, and a
+    # TERM-resistant one must not survive a stop that
+    # reported success (issue 479).
+    my @titled_web_pids;
     if ($sweep_port) {
         for my $proc ( $self->_find_web_processes ) {
             next if $proc->{args} !~ /^d2 web:/;
             next if $term_sent{ $proc->{pid} }++;
             next if !$self->_web_process_for_port( $proc, $sweep_port );
             $self->_send_signal( 'TERM', $proc->{pid} );
+            push @titled_web_pids, $proc->{pid};
         }
     }
     # Issue 343, CodeRabbit finding 4903789167: the recorded
@@ -1281,11 +1298,12 @@ sub stop_web {
             listener_pids => \@listener_pids,
             ajax_pids     => \@ajax_worker_pids,
             legacy_pids   => \@legacy_web_pids,
+            titled_pids   => \@titled_web_pids,
         );
         sleep $self->_runtime_poll_interval;
     }
 
-    $self->_wait_for_web_teardown_bound($pid);
+    $self->_wait_for_web_teardown_bound( $pid, @titled_web_pids );
     if ( $pid && $self->_pid_is_running($pid) ) {
         $self->_send_signal( 'KILL', $pid );
     }
@@ -1293,6 +1311,7 @@ sub stop_web {
     my @still_listening = grep { kill 0, $_ } @listener_pids;
     $self->_send_signal( 'KILL', @still_listening );
     $self->_send_signal( 'KILL', grep { $self->_pid_is_running($_) } @legacy_web_pids );
+    $self->_send_signal( 'KILL', grep { $self->_pid_is_running($_) } @titled_web_pids );
     sleep $self->_runtime_poll_interval;
     my $released = $self->_wait_for_port_release($port);
     if ( !$released && $port ) {
@@ -1310,7 +1329,7 @@ sub stop_web {
         $self->_reap_child_processes(@late_listeners);
         $self->_wait_for_port_release($port);
     }
-    $self->_reap_child_processes( $pid, @listener_pids, @legacy_web_pids, @ajax_worker_pids );
+    $self->_reap_child_processes( $pid, @listener_pids, @legacy_web_pids, @ajax_worker_pids, @titled_web_pids );
 
     # Issue 384: the teardown above stops the generation
     # this stop read at entry. A serve that is still staging
@@ -1341,7 +1360,7 @@ sub stop_web {
     # serve that is simply down until it titles or binds.
     $in_transition = 1 if $configured_port_empty;
     my @term_seeds = map { [ $_, $term_ticks{$_} ] }
-      grep { defined $_ } ( $pid, @listener_pids );
+      grep { defined $_ } ( $pid, @listener_pids, @titled_web_pids );
     $self->_stop_web_late_generations( $port, \@term_seeds, $in_transition );
 
     # Issue 343, record arm: the recorded Ajax trees are
@@ -1372,17 +1391,32 @@ sub stop_web {
 # home be read whole while dashboard words carried as
 # another program's arguments still cannot be read as the
 # executable being run. The head is an optional interpreter
-# (bare perl, a spaced absolute path ending in perl, the
-# standing relative, env and Windows arms), then perl flags
-# only - -I takes a spaced path ending where the next flag
-# or the executable begins, and -e or -E rejects the line
+# whose basename is perl itself, versioned or .exe as the
+# host names it - never a token merely containing perl, so
+# perlcritic and perldoc over dashboard words are another
+# program, and a perl-named head that is not perl refuses
+# the line whole, since the direct spaced-path reading
+# would otherwise take '/usr/bin/perldoc bin' for one spaced
+# component of the dashboard path - then perl flags only.
+# An -I whose plain token
+# already leaves the dashboard executable standing ends at
+# that token, so an absolute -I never swallows a relative
+# executable into a spaced component; a spaced -I path is
+# read whole only where the plain reading leaves no
+# executable. An -e or -E in flag position rejects the line
 # outright, because the script is the program being run and
-# everything after it is its @ARGV, however dashboard-shaped
-# - then the dashboard executable and its command. No .*
-# stands before the executable, so an editor, a grep, a
-# shell or tracing wrapper never qualifies. The dd/serve
-# script form carries the command in the executable's own
-# name; a bare developer-dashboard is the rewritten title.
+# everything after it is its @ARGV, however dashboard-shaped:
+# -l and -0 take octal digits only, so an -e behind them in
+# one cluster (-lesleep(99)) is still the script, while an e
+# inside an argument-taking flag's value is that value. Then
+# the dashboard executable and its command, with the serve
+# subcommands that are not a serve - logs and workers -
+# refused here, in the shared judging, so the late watch and
+# the name sweeps refuse them alike. No .* stands before the
+# executable, so an editor, a grep, a shell or tracing
+# wrapper never qualifies. The dd/serve script form carries
+# the command in the executable's own name; a bare
+# developer-dashboard is the rewritten title.
 # Input: process argument string.
 # Output: executable name, command, remaining arguments and
 # a bare flag, or an empty list when the line is not a
@@ -1394,8 +1428,33 @@ sub _dashboard_executable_shape {
     my $component  = qr{[^\/\s]+(?: +[^\/\s-][^\/\s]*)*};
     my $spaced_dir = qr{\/(?:$component\/)*};
     my $win_dir    = qr{[A-Za-z]:\\(?:[^\\\s]+(?: +[^\\\s-][^\\\s]*)*\\)*};
+    my $perl_name  = qr{perl(?:\d+(?:\.\d+)*)?(?:\.exe)?}i;
+    if ( $args =~ /\A(?:\S+\/env\s+)?(\S+)/ ) {
+        my ($head) = $1 =~ /([^\\\/]+)\z/;
+        return () if $head =~ /perl/i && $head !~ /\A$perl_name\z/;
+    }
+    my $executable_shape = sub {
+        my ($line) = @_;
+        return ()
+          if $line !~
+/\A($spaced_dir|$win_dir|\S*[\\\/])?(dd[\\\/]serve|d2|_dashboard-core|developer-dashboard)(?:\s+(.*))?\z/s;
+        my ( $prefix, $executable, $rest ) = ( $1, $2, defined $3 ? $3 : '' );
+        my ( $command, $arguments, $bare );
+        if ( $executable =~ /\Add[\\\/]serve\z/ ) {
+            ( $executable, $command, $arguments, $bare ) = ( 'dd/serve', 'serve', $rest, 0 );
+        }
+        else {
+            return ()
+              if $rest !~
+              /\A(serve|web-foreground|web-ssl-backend-foreground)(?:\s+(.*))?\z/s;
+            ( $command, $arguments, $bare ) =
+              ( $1, defined $2 ? $2 : '', defined $prefix ? 0 : 1 );
+        }
+        return () if $command eq 'serve' && $arguments =~ /\A(?:logs|workers)(?:\s|\z)/;
+        return ( $executable, $command, $arguments, $bare );
+    };
     my @candidates;
-    if ( $args =~ /\A(?:\S+\/env\s+)?(?:${spaced_dir}perl(?:\d[\w.]*)?(?:\.exe)?|${win_dir}perl(?:\.exe)?|\S*perl\S*)\s+(.*)\z/si ) {
+    if ( $args =~ /\A(?:\S+\/env\s+)?(?:${spaced_dir}$perl_name|${win_dir}$perl_name|(?:\S*[\\\/])?$perl_name)\s+(.*)\z/si ) {
         push @candidates, [ 1, $1 ];
     }
     push @candidates, [ 0, $args ];
@@ -1404,30 +1463,38 @@ sub _dashboard_executable_shape {
         my $rejected = 0;
         while ( $interpreted && $line =~ /\A-/ ) {
             if ( $line =~ /\A--\s+(.*)\z/s ) { $line = $1; last; }
-            if ( $line =~ /\A-I\s*(${spaced_dir}$component|\S+)(?:\s+(.*))?\z/s ) {
-                $line = defined $2 ? $2 : '';
+            if ( $line =~ /\A-I\s*\S+(?:\s+(.*))?\z/s ) {
+                my $plain_after = defined $1 ? $1 : '';
+                my $spaced_after;
+                if ( $line =~ /\A-I\s*${spaced_dir}$component(?:\s+(.*))?\z/s ) {
+                    $spaced_after = defined $1 ? $1 : '';
+                }
+                my @plain_shape = $executable_shape->($plain_after);
+                $line =
+                  defined $spaced_after && $spaced_after ne $plain_after && !@plain_shape
+                  ? $spaced_after
+                  : $plain_after;
                 next;
             }
             if ( $line !~ /\A-(\S+)(?:\s+(.*))?\z/s ) { $rejected = 1; last; }
             my ( $cluster, $after ) = ( $1, defined $2 ? $2 : '' );
-            for my $char ( split //, $cluster ) {
-                $rejected = 1 if $char eq 'e' || $char eq 'E';
-                last if $rejected || $char =~ /[IMmFildDxC0]/;
+            my @chars = split //, $cluster;
+            for ( my $i = 0; $i < @chars; $i++ ) {
+                my $char = $chars[$i];
+                if ( $char eq 'e' || $char eq 'E' ) { $rejected = 1; last; }
+                if ( $char eq 'l' || $char eq '0' ) {
+                    $i++ while $i + 1 < @chars && $chars[ $i + 1 ] =~ /[0-7]/;
+                    next;
+                }
+                last if $char =~ /[IMmFidDxC]/;
             }
             last if $rejected;
             $after =~ s/\A\S+(?:\s+|\z)// if $cluster =~ /\A[IMmFC]\z/;
             $line = $after;
         }
         next if $rejected;
-        next
-          if $line !~
-/\A($spaced_dir|$win_dir|\S*[\\\/])?(dd[\\\/]serve|d2|_dashboard-core|developer-dashboard)(?:\s+(.*))?\z/s;
-        my ( $prefix, $executable, $rest ) = ( $1, $2, defined $3 ? $3 : '' );
-        return ( 'dd/serve', 'serve', $rest, 0 ) if $executable =~ /\Add[\\\/]serve\z/;
-        next
-          if $rest !~
-          /\A(serve|web-foreground|web-ssl-backend-foreground)(?:\s+(.*))?\z/s;
-        return ( $executable, $1, defined $2 ? $2 : '', defined $prefix ? 0 : 1 );
+        my @shape = $executable_shape->($line);
+        return @shape if @shape;
     }
     return ();
 }
@@ -1752,7 +1819,7 @@ sub _stop_web_late_generations {
     return 1;
 }
 
-# _wait_for_web_teardown_bound($pid)
+# _wait_for_web_teardown_bound(@pids)
 # Issue 343, arm one: after the TERM, the control side gives
 # the web process the named ten-second teardown bound to run
 # its companion teardown and exit before any KILL touches
@@ -1762,16 +1829,20 @@ sub _stop_web_late_generations {
 # bound would end the web process around them. A web pid
 # that exits inside the bound is never KILLed; one still
 # standing at the bound takes the KILL ladder as before.
-# The bound is counted in poll intervals, not wall-clock
-# readings, so the wait is the same ten seconds of polling
-# however the clock behaves.
-# Input: web pid (or undef).
+# Issue 479: a titled generation the sweep alone reached is
+# a web master on the same terms, so it stands inside the
+# same bound, counted once for the whole set. The bound is
+# counted in poll intervals, not wall-clock readings, so the
+# wait is the same ten seconds of polling however the clock
+# behaves.
+# Input: web pids (undef entries ignored).
 # Output: true value.
 sub _wait_for_web_teardown_bound {
-    my ( $self, $pid ) = @_;
-    return 1 if !$pid;
+    my ( $self, @pids ) = @_;
+    @pids = grep { defined $_ && $_ =~ /^\d+$/ && $_ > 0 } @pids;
+    return 1 if !@pids;
     my $waited = 0;
-    while ( $self->_pid_is_running($pid) ) {
+    while ( grep { $self->_pid_is_running($_) } @pids ) {
         last if $waited >= 10;
         sleep $self->_runtime_poll_interval;
         $waited += $self->_runtime_poll_interval;
@@ -1781,9 +1852,9 @@ sub _wait_for_web_teardown_bound {
 
 # _wait_for_unix_web_shutdown(%args)
 # Checks whether Unix web shutdown still has managed web, ajax worker, legacy
-# serve, or listener processes alive before escalation to KILL.
+# serve, titled web, or listener processes alive before escalation to KILL.
 # Input: optional pid integer plus array references for listener_pids,
-# ajax_pids, and legacy_pids.
+# ajax_pids, legacy_pids, and titled_pids.
 # Output: boolean true when shutdown work is still pending.
 sub _wait_for_unix_web_shutdown {
     my ( $self, %args ) = @_;
@@ -1791,10 +1862,12 @@ sub _wait_for_unix_web_shutdown {
     my @listener_pids = @{ $args{listener_pids} || [] };
     my @ajax_pids     = @{ $args{ajax_pids}     || [] };
     my @legacy_pids   = @{ $args{legacy_pids}   || [] };
+    my @titled_pids   = @{ $args{titled_pids}   || [] };
 
     return 1 if defined $pid && $pid =~ /^\d+$/ && $pid > 0 && $self->_pid_is_running($pid);
     return 1 if grep { defined $_ && $self->_pid_is_running($_) } @ajax_pids;
     return 1 if grep { defined $_ && $self->_pid_is_running($_) } @legacy_pids;
+    return 1 if grep { defined $_ && $self->_pid_is_running($_) } @titled_pids;
     return 1 if grep { defined $_ && /^\d+$/ && kill 0, $_ } @listener_pids;
     return 0;
 }
