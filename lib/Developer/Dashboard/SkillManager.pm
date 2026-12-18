@@ -1837,9 +1837,24 @@ sub _spawn_streaming_child {
 # CollectorRunner::_terminate_command_process discipline. A GoRoutine
 # child is terminated and collected through the GoRoutine API instead:
 # waitpid cannot see a GoRoutine child on Windows, so the kill and wait
-# below would leave it running and unreaped there.
+# below would leave it running and unreaped there. Issue 479 gates
+# every send on identity: process_exited and a bare pid prove nobody
+# - a child reaped by another waiter or a SIGCHLD disposition leaves
+# a number the kernel may reissue, and the probes then read its new
+# holder - so on POSIX only a WNOHANG waitpid answering zero, the
+# kernel still holding the child unreaped and standing, takes a
+# signal, judged again at the KILL; a number standing live and not
+# ours is named, left alone, and answered false, where the caller
+# still reports its timeout. On Windows the spawn registry entry is
+# the gate, with its named limit: the native spawn closes its handle
+# and the registry reopens the bare pid, so a number reissued inside
+# that window, or an open that failed and left the entry unpinned,
+# pins nobody - a native change to close. Descendants are not
+# censused here: a streaming command's grandchildren remain a named
+# leak on POSIX, never taken by a group or tree signal on trust.
 # Input: direct command child pid integer.
-# Output: true value after bounded TERM/KILL cleanup or a no-op skip.
+# Output: true after bounded TERM/KILL cleanup or a no-op skip, false
+#         where a live pid could not be proven this process's child.
 sub _terminate_streaming_command {
     my ( $self, $pid ) = @_;
     return 1 if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
@@ -1858,7 +1873,9 @@ sub _terminate_streaming_command {
             }
             select( undef, undef, undef, 0.01 );
         }
-        if ( !$reaped ) {
+        if ( !$reaped
+            && Developer::Dashboard::GoRoutine::is_spawn_child($pid) )
+        {
             Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' );
         }
         # Collect it here: on a timeout the read loop's reap is skipped
@@ -1870,6 +1887,18 @@ sub _terminate_streaming_command {
         return 1;
     }
 
+    my $standing = waitpid( $pid, 1 );
+    return 1 if $standing == $pid;
+    if ( $standing == -1 ) {
+        my $live = eval {
+            Developer::Dashboard::GoRoutine::process_running($pid) ? 1 : 0;
+        };
+        return 1 if !$live;
+        warn "streaming command pid $pid stands live but could not be "
+          . "proven this process's own unreaped child, so it was "
+          . "left alone\n";
+        return 0;
+    }
     kill 'TERM', $pid;
     my $reaped = 0;
     for ( 1 .. 20 ) {
@@ -1880,7 +1909,7 @@ sub _terminate_streaming_command {
         }
         select( undef, undef, undef, 0.01 );
     }
-    if ( !$reaped ) {
+    if ( !$reaped && waitpid( $pid, 1 ) == 0 ) {
         kill 'KILL', $pid;
         waitpid( $pid, 0 );
     }

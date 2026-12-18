@@ -1204,9 +1204,15 @@ static SV *dd_capabilities_sv(pTHX) {
    The process now holding the pid must be the very process
    the token was captured for: its fresh start token is read
    and compared before any signal. On Linux with pidfd the
-   signal goes through the pidfd the kernel pinned at open,
-   so a pid recycled after the comparison cannot receive it;
-   the fallback is the compare-then-kill pair. A token
+   signal goes through a pidfd opened AFTER the comparison:
+   the descriptor pins whoever holds the pid at open, so it
+   closes only the window after the open, not the one between
+   the comparison and the open - a pid recycled inside that
+   first window is opened and signalled as the stranger it
+   now is (issue 479; opening first and comparing the pinned
+   process is the fix, and it needs its own pins). The
+   fallback is the compare-then-kill pair, whose window is
+   the whole gap. A token
    mismatch is a refusal, not an error; an exited process is
    an error and signals nothing. */
 static SV *dd_validate_and_signal_sv(pTHX_ UV pid, const char *token, IV signum) {

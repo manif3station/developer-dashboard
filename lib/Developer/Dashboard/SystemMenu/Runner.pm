@@ -916,6 +916,80 @@ sub _publish_instance_record {
     return 1;
 }
 
+# _worker_token($pid)
+# The worker's start token as this start recorded it (issue
+# 479): the snapshot stop stands behind where it names this
+# pid, else the completed instance record where it still
+# names this pid - the rollback roads run before the snapshot
+# is taken, and the record the worker or the claim completed
+# is the same evidence. A spawning marker names the spawner,
+# never the worker, and a successor's record at another pid
+# lends no token.
+# Input: runner object and the worker pid.
+# Output: the token, or undef.
+sub _worker_token {
+    my ( $self, $pid ) = @_;
+    my $snapshot = $self->{_instance_record};
+    return $snapshot->[1]
+      if $snapshot && $snapshot->[0] == $pid && defined $snapshot->[1];
+    my ( $record_pid, $record_token, $spawning ) =
+      $self->_read_instance_record( $self->_instance_lock_path );
+    return $record_token
+      if !$spawning && $record_pid && $record_pid == $pid;
+    return undef;
+}
+
+# _signal_worker($pid, $signal)
+# Issue 479: the one send this runner makes, gated on the
+# worker's identity at the moment of the signal. Existence
+# proved nobody - process_running and process_exited both
+# read whoever holds a reissued number, and this worker
+# stands in the serving process, where another waiter or a
+# SIGCHLD disposition can reap it - so the TERM and the KILL
+# once went to a bare pid on a liveness probe. Now a WNOHANG
+# waitpid answering zero proves the kernel still holds it as
+# this process's own unreaped child, and that child takes
+# the signal; a waitpid that collects it ends the matter,
+# the worker already ended. Where the worker is not this
+# process's child to wait on - a forked serving process
+# stopping a worker its parent spawned - the token this
+# start recorded judges it through the native
+# validate-and-signal step, so a reissued number is refused
+# at the send. No token and no unreaped child signals
+# nobody. On Windows the spawn registry entry gates the
+# native terminate, with its named limit: the native spawn
+# closes its handle and the registry reopens the bare pid,
+# so a number reissued inside that window, or an open that
+# failed and left the entry unpinned, pins nobody - closing
+# that is a native change, not this file's to make.
+# Input: runner object, the worker pid and the signal name.
+# Output: true where the signal was sent, false where
+#         nobody was signalled.
+sub _signal_worker {
+    my ( $self, $pid, $signal ) = @_;
+    return 0 if !defined $pid || $pid !~ /\A\d+\z/ || $pid <= 1 || $pid == $$;
+    if ( $^O eq 'MSWin32' ) {
+        return 0 if !Developer::Dashboard::GoRoutine::is_spawn_child($pid);
+        terminate_process( $pid, $signal );
+        return 1;
+    }
+    local $?;
+    require POSIX;
+    my $waited = waitpid( $pid, POSIX::WNOHANG() );
+    if ( $waited == 0 ) {
+        terminate_process( $pid, $signal );
+        return 1;
+    }
+    return 0 if $waited == $pid;
+    my $token = $self->_worker_token($pid);
+    return 0 if !defined $token;
+    my $result = eval {
+        Developer::Dashboard::GoRoutine::validate_and_signal(
+            $pid, $token, $signal eq 'TERM' ? 15 : 9 );
+    };
+    return $result && $result->{signalled} ? 1 : 0;
+}
+
 # _shutdown_worker()
 # Stops the spawned worker and removes its items file,
 # without touching the claim's record or the arbiter: the
@@ -930,7 +1004,12 @@ sub _publish_instance_record {
 # confirmed: an unconfirmed shutdown leaves the pid on the
 # runner, so a later stop retries the same worker - the
 # state it leaves behind, a killed child standing
-# unreaped, is exactly what the retry collects.
+# unreaped, is exactly what the retry collects. Every send
+# goes through _signal_worker (issue 479): a worker whose
+# identity cannot be proven is never signalled on its bare
+# number, and where that number still reads live the
+# shutdown stands unconfirmed and named, never a clean stop
+# over a stranger left standing or a worker left running.
 # Input: runner object.
 # Output: true when the worker stands confirmed gone -
 #         collected inside the bound, or already gone -
@@ -939,15 +1018,23 @@ sub _shutdown_worker {
     my ($self) = @_;
     my $gone = 1;
     if ( my $pid = $self->{menu_pid} ) {
-        if ( process_running($pid) ) {
-            terminate_process( $pid, 'TERM' );
+        if ( $self->_signal_worker( $pid, 'TERM' ) ) {
             if ( !$self->_reap_within( $pid, 5 ) ) {
-                terminate_process( $pid, 'KILL' ) if process_running($pid);
+                $self->_signal_worker( $pid, 'KILL' );
                 $gone = $self->_reap_within( $pid, 5 ) ? 1 : 0;
             }
         }
         else {
-            $self->_reap_within( $pid, 1 );
+
+            # Nobody was signalled: the worker had already
+            # ended, which the collection confirms, or its
+            # number stands live and unproven, which confirms
+            # nothing and is said out loud.
+            $gone = $self->_reap_within( $pid, 1 ) ? 1 : 0;
+            warn "system menu worker pid $pid could not be proven "
+              . "this runner's own worker, so it was left alone and "
+              . "the shutdown stands unconfirmed\n"
+              if !$gone;
         }
         $self->{menu_pid} = undef if $gone;
     }
