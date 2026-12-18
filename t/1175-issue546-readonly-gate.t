@@ -1577,6 +1577,852 @@ CHILD
     Developer::Dashboard::GoRoutine::wait_process($_) for @spawned;
 }
 
+# The canonical home directory appearing must not lose the
+# choice: with only ~/.d2 standing, home_runtime_path
+# selects the alias (PathRegistry _layer_dir_for) and the
+# explicit marker is saved there; the moment
+# ~/.developer-dashboard exists - any fresh layer, install
+# or other tool can create it - the selection flips to the
+# canonical name, Config _operator_config_file reads only
+# that file, finds no marker, and the repo value wins
+# again. One repo root stands throughout each cell, so a
+# marker keyed by root is judged on the same root it was
+# saved for, and nothing here asserts the marker's schema:
+# only the policy in web_settings is pinned. The symmetric
+# --editor cell stops an any-marker-means-read-only fix,
+# and the no-marker guard keeps the plain merge.
+{
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+    delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+    my $stage = sub {
+        my ($repo_no_editor) = @_;
+        my $fresh = tempdir( CLEANUP => 1 );
+        my $repo  = File::Spec->catdir( $fresh, 'repo' );
+        _wfile( File::Spec->catfile( $repo, '.developer-dashboard.json' ),
+            qq|{"web":{"no_editor":$repo_no_editor}}\n|, 0644 );
+        make_path( File::Spec->catdir( $fresh, '.d2' ) );
+        my $fpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+        my $ffiles = Developer::Dashboard::FileRegistry->new( paths => $fpaths );
+        my $fcfg   = Developer::Dashboard::Config->new(
+            files => $ffiles, paths => $fpaths, repo_root => $repo );
+        return ( $fresh, $repo, $fcfg );
+    };
+    for my $case (
+        [ 1, 'false', '--no-editor' ],
+        [ 0, 'true',  '--editor' ],
+      )
+    {
+        my ( $choice, $repo_value, $flag ) = @{$case};
+        my ( $fresh, $repo, $fcfg ) = $stage->($repo_value);
+        local $ENV{HOME} = $fresh;
+        chdir $repo or die "chdir $repo: $!";
+        my $canonical = File::Spec->catdir( $fresh, '.developer-dashboard' );
+        $fcfg->save_global_web_settings( no_editor => $choice );
+        ok( !-d $canonical && $fcfg->web_settings->{no_editor} == $choice,
+            "canonical-appears premise: only .d2 stands, explicit $flag in force" );
+        make_path($canonical);
+        my $after = $fcfg->web_settings->{no_editor};
+        chdir $home or die "chdir $home: $!";
+        is( $after, $choice,
+            "explicit $flag saved under .d2 survives .developer-dashboard appearing" );
+    }
+    my ( $fresh, $repo, $fcfg ) = $stage->('false');
+    local $ENV{HOME} = $fresh;
+    chdir $repo or die "chdir $repo: $!";
+    make_path( File::Spec->catdir( $fresh, '.developer-dashboard' ) );
+    my $normal = $fcfg->web_settings->{no_editor};
+    chdir $home or die "chdir $home: $!";
+    is( $normal, 0,
+        'canonical-appears guard: no explicit choice, the repo value still applies' );
+}
+
+# The readiness probe must knock on the requested host:
+# _port_accepting_connections takes a port only and always
+# connects to 127.0.0.1, so after the contending filter
+# has rightly excluded a 127.0.0.1 bystander from a
+# 127.0.0.2 serve, the probe re-admits it - ungated in the
+# Windows branch, and in the POSIX branch whenever the
+# recorded runtime matches, which a dead child with its
+# state standing does. The cells above stub the probe to
+# 0, so this one leaves it real: a real listener on
+# 127.0.0.1 alone, no socket on 127.0.0.2, enumeration and
+# the address map at the established seams, both branches
+# on every leg, polls bounded. The guard is the probe's
+# own reason to exist: enumeration sees nobody, the
+# requested host accepts, and the serve still reads ready,
+# so deleting the fallback is not a fix.
+{
+    chdir $home or die "chdir $home: $!";
+    # Nobody accepts, so every probe connection stays in
+    # the queue: a backlog of 1 fills on the premise and
+    # the probe then reads a live listener as dead.
+    my $listener = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 128, ReuseAddr => 1,
+    ) or die "listen: $!";
+    my $port = $listener->sockport;
+    my $accepts = sub {
+        my ($host) = @_;
+        my $sock = IO::Socket::INET->new(
+            PeerAddr => $host, PeerPort => $port, Proto => 'tcp', Timeout => 1 );
+        return 0 if !$sock;
+        close $sock;
+        return 1;
+    };
+    my $usable = $accepts->('127.0.0.1') && !$accepts->('127.0.0.2');
+    SKIP: {
+        skip 'this loopback does not separate 127.0.0.1 from 127.0.0.2', 5
+          if !$usable;
+        ok( $usable,
+            'probe premise: a real listener accepts on 127.0.0.1, nothing on 127.0.0.2' );
+        my $manager = Developer::Dashboard::RuntimeManager->new(
+            app_builder => sub { die "app_builder must not be reached\n" },
+            config => $config, files => $files, paths => $paths,
+            runner => Developer::Dashboard::CollectorRunner->new(
+                collectors => Developer::Dashboard::Collector->new( paths => $paths ),
+                config => $config, files => $files, paths => $paths ),
+        );
+        my $dead = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, '-e', 'exit 0' ], {} );
+        Developer::Dashboard::GoRoutine::wait_process($dead);
+        local $ENV{DEVELOPER_DASHBOARD_RUNTIME_STABILITY_POLLS} = 3;
+        local $ENV{DEVELOPER_DASHBOARD_RUNTIME_CONFIRMATION_POLLS} = 2;
+        my %state = ( host => '127.0.0.2', port => $port, workers => 1,
+            ssl => 0, status => 'running', pid => $dead );
+        my @listed;
+        my $windows;
+        no warnings 'redefine';
+        local *Developer::Dashboard::RuntimeManager::is_windows =
+          sub { return $windows };
+        local *Developer::Dashboard::RuntimeManager::running_web =
+          sub { return { %state } };
+        local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port =
+          sub { return @listed };
+        local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port =
+          sub { return { $$ => ['127.0.0.1'] } };
+        local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval =
+          sub { return 0.01 };
+        for my $branch ( [ 'posix', 0 ], [ 'windows', 1 ] ) {
+            my ($name) = @{$branch};
+            $windows = $branch->[1];
+            @listed = ($$);
+            $state{host} = '127.0.0.2';
+            is( $manager->_web_runtime_ready( $dead, $port, '127.0.0.2' ) ? 1 : 0, 0,
+                "readiness $name: the probe never re-admits a 127.0.0.1 bystander to a 127.0.0.2 serve" );
+            @listed = ();
+            $state{host} = '127.0.0.1';
+            is( $manager->_web_runtime_ready( $dead, $port, '127.0.0.1' ) ? 1 : 0, 1,
+                "readiness $name guard: the requested host accepting still reads ready" );
+        }
+    }
+    close $listener;
+}
+
+# One directory, two spellings, no deadlock: a relative
+# DEVELOPER_DASHBOARD_RUNTIME_LAYERS=.developer-dashboard
+# is the home runtime directory itself, but the save lock
+# cache is keyed by path string, so the layered hold
+# (.developer-dashboard/config/config.json.lock) and the
+# operator hold (the same file spelled absolute) are two
+# cache entries and two handles, and the second blocking
+# flock waits on the first for ever - in one process,
+# inside one explicit save. The save runs in a child the
+# parent bounds and kills, so the red is a failure, never
+# a hung suite; the premise names the one directory by a
+# marker file seen through both spellings, which stays
+# true whether the fix absolutises the layers or keys the
+# lock by identity.
+{
+    my $fresh = tempdir( CLEANUP => 1 );
+    local $ENV{HOME} = $fresh;
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+    local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} = '.developer-dashboard';
+    make_path( File::Spec->catdir( $fresh, '.developer-dashboard' ) );
+    _wfile( File::Spec->catfile( $fresh, '.developer-dashboard.json' ),
+        qq|{"web":{"no_editor":false}}\n|, 0644 );
+    chdir $fresh or die "chdir $fresh: $!";
+    my $fpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+    my $ffiles = Developer::Dashboard::FileRegistry->new( paths => $fpaths );
+    my $fcfg   = Developer::Dashboard::Config->new(
+        files => $ffiles, paths => $fpaths, repo_root => $fresh );
+    _wfile( File::Spec->catfile( $fpaths->runtime_root, '546-same-dir' ),
+        "same\n", 0644 );
+    ok( -e File::Spec->catfile( $fpaths->home_runtime_path, '546-same-dir' ),
+        'lock premise: the relative runtime layer is the home runtime directory' )
+      or diag 'runtime_root=' . $fpaths->runtime_root
+        . ' home_runtime_path=' . $fpaths->home_runtime_path;
+    my $done = File::Spec->catfile( $fresh, 'save-done' );
+    my $repo = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
+    my $script = File::Spec->catfile( $fresh, 'relative-save.pl' );
+    _wfile( $script, <<'CHILD', 0644 );
+use strict; use warnings;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PathRegistry;
+my ( $fresh, $done ) = @ARGV;
+$ENV{HOME} = $fresh;
+$ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} = '.developer-dashboard';
+delete $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+delete $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+delete $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+chdir $fresh or die "chdir $fresh: $!";
+my $paths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $config = Developer::Dashboard::Config->new(
+    files => $files, paths => $paths, repo_root => $fresh );
+my $saved = eval { $config->save_global_web_settings( no_editor => 1 ); 1 };
+my $error = $@ // '';
+open my $fh, '>:raw', $done or die "write $done: $!";
+print {$fh} $saved ? "ok\n" : "error: $error";
+close $fh;
+CHILD
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X,
+        '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
+        '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
+        '-I' . File::Spec->catdir( $repo, 'lib' ),
+        $script, $fresh, $done ], {} );
+    my $deadline = time() + 15;
+    select( undef, undef, undef, 0.05 ) while !-e $done && time() < $deadline;
+    Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' )
+      if !-e $done;
+    Developer::Dashboard::GoRoutine::wait_process($pid);
+    my $outcome = '';
+    if ( open my $fh, '<:raw', $done ) { local $/; $outcome = <$fh> // ''; close $fh }
+    ok( $outcome eq "ok\n",
+        'an explicit save over one directory in two spellings completes, never deadlocks' )
+      or diag $outcome eq '' ? 'no outcome inside 15 seconds: the save hung'
+        : "outcome=$outcome";
+    my $after = $fcfg->web_settings->{no_editor};
+    chdir $home or die "chdir $home: $!";
+    is( $after, 1,
+        'the relative-layer explicit --no-editor stands against the repo false' );
+}
+
+# Relative environment roots answer absolute, everywhere:
+# dashboards_root absolutises a relative
+# DEVELOPER_DASHBOARD_BOOKMARKS, but dashboards_roots and
+# dashboards_layers hand the relative string back, so the
+# same setting names one directory at save time and
+# whichever directory the working directory makes of it at
+# lookup time; config_layers does the same to a relative
+# DEVELOPER_DASHBOARD_CONFIGS that config_root and
+# config_roots absolutise. Sameness is a marker file seen
+# through every spelling, not a string, so any absolute
+# spelling of the right directory passes.
+{
+    my $fresh = tempdir( CLEANUP => 1 );
+    local $ENV{HOME} = $fresh;
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+    local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = 'pages';
+    local $ENV{DEVELOPER_DASHBOARD_CONFIGS}   = 'relative-configs';
+    chdir $fresh or die "chdir $fresh: $!";
+    my $fpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+    my $absolute_same = sub {
+        my ( $marker, @dirs ) = @_;
+        return @dirs
+          && !grep( { !File::Spec->file_name_is_absolute($_) } @dirs )
+          && !grep( { !-e File::Spec->catfile( $_, $marker ) } @dirs );
+    };
+    _wfile( File::Spec->catfile( $fpaths->dashboards_root, '546-pages' ),
+        "pages\n", 0644 );
+    my @dashboard_roots  = $fpaths->dashboards_roots;
+    my @dashboard_layers = $fpaths->dashboards_layers;
+    my @dashboards = ( $fpaths->dashboards_root, @dashboard_roots, @dashboard_layers );
+    ok( @dashboard_roots && @dashboard_layers
+          && $absolute_same->( '546-pages', @dashboards ),
+        'relative bookmarks: root, roots and layers are all absolute, one directory' )
+      or diag 'dashboards=' . join( ',', @dashboards );
+    _wfile( File::Spec->catfile( $fpaths->config_root, '546-configs' ),
+        "configs\n", 0644 );
+    my @config_roots  = $fpaths->config_roots;
+    my @config_layers = $fpaths->config_layers;
+    my @configs = ( $fpaths->config_root, @config_roots, @config_layers );
+    ok( @config_roots && @config_layers
+          && $absolute_same->( '546-configs', @configs ),
+        'relative configs: root, roots and layers are all absolute, one directory' )
+      or diag 'configs=' . join( ',', @configs );
+    # Guard: absolute settings keep naming their own
+    # directory through every accessor.
+    my $pages_dir   = File::Spec->catdir( $fresh, 'elsewhere-pages' );
+    my $configs_dir = File::Spec->catdir( $fresh, 'elsewhere-configs' );
+    local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $pages_dir;
+    local $ENV{DEVELOPER_DASHBOARD_CONFIGS}   = $configs_dir;
+    my $gpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+    _wfile( File::Spec->catfile( $gpaths->dashboards_root, '546-pages' ),
+        "pages\n", 0644 );
+    _wfile( File::Spec->catfile( $gpaths->config_root, '546-configs' ),
+        "configs\n", 0644 );
+    my @guard_pages = ( $gpaths->dashboards_root,
+        $gpaths->dashboards_roots, $gpaths->dashboards_layers );
+    my @guard_configs = ( $gpaths->config_root,
+        $gpaths->config_roots, $gpaths->config_layers );
+    chdir $home or die "chdir $home: $!";
+    ok( $absolute_same->( '546-pages', @guard_pages )
+          && $absolute_same->( '546-configs', @guard_configs ),
+        'absolute guard: absolute bookmarks and configs stay one directory each' )
+      or diag 'pages=' . join( ',', @guard_pages )
+        . ' configs=' . join( ',', @guard_configs );
+}
+
+
+# Machine clients, socket reads and the body-carried page
+# token. Every request above is loopback-admin, so the
+# api-key tier is unproven; the socket block never sends
+# either read subscription, so "reads stay" is unproven
+# there; and the root body-token cell above stands with no
+# saved index, where the fall-through no-editor answer
+# hides that the token is read from the query alone. Each
+# block builds its own home, so an api.json, a saved index
+# or a flipped setting can never reach another cell.
+{
+    require Digest::SHA;
+    require JSON::PP;
+
+    my $fresh_stack = sub {
+        my $h       = tempdir( CLEANUP => 1 );
+        my $p       = Developer::Dashboard::PathRegistry->new( home => $h );
+        my $f       = Developer::Dashboard::FileRegistry->new( paths => $p );
+        my $store   = Developer::Dashboard::PageStore->new( paths => $p );
+        my $inds    = Developer::Dashboard::IndicatorStore->new( paths => $p );
+        my $stack   = {
+            home => $h, paths => $p, files => $f, store => $store,
+            config => Developer::Dashboard::Config->new( files => $f, paths => $p ),
+            auth   => Developer::Dashboard::Auth->new( files => $f, paths => $p ),
+            sessions => Developer::Dashboard::SessionStore->new( paths => $p ),
+        };
+        my $runtime = Developer::Dashboard::PageRuntime->new( paths => $p );
+        my $prompt  = Developer::Dashboard::Prompt->new( paths => $p, indicators => $inds );
+        my $actions = Developer::Dashboard::ActionRunner->new( files => $f, paths => $p );
+        # A fresh Config per phase: the explicit choice is
+        # saved first, then the app is built over it, as the
+        # blocks above do. An app from an earlier phase is
+        # never reused after the setting flips.
+        $stack->{app} = sub {
+            my ($no_editor) = @_;
+            my $cfg = Developer::Dashboard::Config->new( files => $f, paths => $p );
+            $cfg->save_global_web_settings( no_editor => $no_editor );
+            return Developer::Dashboard::Web::App->new(
+                actions => $actions, auth => $stack->{auth}, config => $cfg,
+                pages => $store, prompt => $prompt, runtime => $runtime,
+                resolver => Developer::Dashboard::PageResolver->new(
+                    actions => $actions, config => $cfg, pages => $store, paths => $p ),
+                sessions => $stack->{sessions},
+            );
+        };
+        $stack->{count} = sub {
+            my ($name) = @_;
+            my $path = File::Spec->catfile( $h, $name );
+            return 0 if !-e $path;
+            open my $fh, '<:raw', $path or die "read $path: $!";
+            local $/;
+            my $bytes = <$fh>;
+            close $fh;
+            return scalar( () = ( $bytes // '' ) =~ /run/g );
+        };
+        return $stack;
+    };
+
+    # _req pins the loopback-admin caller, so this twin
+    # takes the caller as given and also hands back the
+    # content type and headers (the JSON denial, the index
+    # redirect's Location).
+    my $request_as = sub {
+        my ( $a, %args ) = @_;
+        my $r    = $a->handle(%args);
+        my $body = $r->[2];
+        if ( ref $body eq 'HASH' && ref $body->{stream} eq 'CODE' ) {
+            my $out = '';
+            $body->{stream}->( sub { $out .= $_[0] if defined $_[0] } );
+            $body = $out;
+        }
+        return ( $r->[0], defined $body ? $body : '', $r->[1] // '', $r->[3] || {} );
+    };
+
+    # 9a. A valid machine key is not the operator. The
+    # registered route is authorised in authorize_request
+    # and only then reaches the ajax handler, whose first
+    # line is the gate, so read-only must refuse a keyed
+    # client by name exactly as it refuses the browser.
+    # Fixture shape from t/101: config/api.json holds the
+    # sha256 of the secret beside the ajax allowlist, the
+    # headers are x-dd-api-key and x-dd-api-secret, and a
+    # non-loopback remote_addr under a non-loopback host is
+    # what makes the caller non-admin (either alone is not
+    # the point: the loopback shortcut wants both local).
+    # The action path is listed in the allowlist on purpose:
+    # registration only ever covers /ajax paths, so no key
+    # can carry an action, listed or not.
+    {
+        my $s = $fresh_stack->();
+        local $ENV{HOME} = $s->{home};
+        chdir $s->{home} or die "chdir $s->{home}: $!";
+        my $script = File::Spec->catfile( $s->{home}, 'api-action.pl' );
+        _wfile( $script, _counter_code( 'api-action.runs', 'API_ACTION_RAN' ), 0644 );
+        $s->{config}->save_global( { providers => [ {
+            id => 'acted', title => 'Acted', body => 'acted body',
+            actions => [ {
+                id => 'go', kind => 'command',
+                command => ( $^O eq 'MSWin32' ? '& ' : '' ) . "'$^X' '$script'",
+                cwd => $s->{home},
+            } ],
+        } ] } );
+        _wfile( File::Spec->catfile( $s->{paths}->dashboards_root, 'ajax', 'probe.txt' ),
+            _counter_code( 'api-ajax.runs', 'API_AJAX_RAN' ), 0700 );
+        _wfile( File::Spec->catfile( $s->{paths}->config_root, 'api.json' ),
+            '{"machine":{"secret":"'
+              . Digest::SHA::sha256_hex('machine-secret-546')
+              . '","ajax":["/ajax/probe.txt","/app/acted/action/go"]}}' . "\n",
+            0644 );
+        my %outsider = ( remote_addr => '203.0.113.7' );
+        my %keyed    = (
+            host              => 'helper.example:7890',
+            'x-dd-api-key'    => 'machine',
+            'x-dd-api-secret' => 'machine-secret-546',
+        );
+        is( $s->{auth}->trust_tier(
+                remote_addr => '203.0.113.7', host => 'helper.example:7890' ),
+            'helper',
+            'api-key premise: the caller is non-admin, never loopback' );
+        my $normal = $s->{app}->(0);
+        my ( $code, $body ) = $request_as->( $normal, %outsider,
+            path => '/ajax/probe.txt', query => 'type=text', headers => \%keyed );
+        ok( $code == 200 && $body =~ /API_AJAX_RAN/ && $s->{count}->('api-ajax.runs') == 1,
+            'api-key ajax, control: a valid key executes the registered route in normal mode' )
+          or diag "code=$code body=$body count=" . $s->{count}->('api-ajax.runs');
+        my ( $ncode, $nbody, $ntype ) = $request_as->( $normal, %outsider,
+            path => '/ajax/probe.txt', query => 'type=text',
+            headers => { host => 'helper.example:7890' } );
+        ok( $ncode == 403 && $ntype =~ m{application/json}
+              && $nbody =~ /"status"\s*:\s*"forbidden"/
+              && $s->{count}->('api-ajax.runs') == 1,
+            'api-key guard: no credentials on the registered route is the 403 JSON denial' )
+          or diag "code=$ncode type=$ntype body=$nbody count=" . $s->{count}->('api-ajax.runs');
+        my ( $acode, $abody ) = $request_as->( $normal,
+            path => '/app/acted/action/go', method => 'POST', body => '',
+            remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' } );
+        ok( $acode == 200 && $s->{count}->('api-action.runs') == 1,
+            'api-key action, control: the action itself executes for the loopback operator' )
+          or diag "code=$acode body=$abody count=" . $s->{count}->('api-action.runs');
+        my ( $kcode, $kbody ) = $request_as->( $normal, %outsider,
+            path => '/app/acted/action/go', method => 'POST', body => '',
+            headers => \%keyed );
+        ok( $kcode == 401 && $s->{count}->('api-action.runs') == 1,
+            'api-key action: a valid key never authorises an action, even listed in api.json' )
+          or diag "code=$kcode body=$kbody count=" . $s->{count}->('api-action.runs');
+        my ( $rcode, $rbody ) = $request_as->( $s->{app}->(1), %outsider,
+            path => '/ajax/probe.txt', query => 'type=text', headers => \%keyed );
+        chdir $home or die "chdir $home: $!";
+        ok( $rcode == 403 && $rbody =~ /read-only no-editor/i
+              && $s->{count}->('api-ajax.runs') == 1,
+            'api-key ajax: read-only refuses a valid machine key by name and nothing executes' )
+          or diag "code=$rcode body=$rbody count=" . $s->{count}->('api-ajax.runs');
+    }
+
+    # 9b. Socket reads stay reads. The gate refuses attach
+    # and every command but the built-in status, and the
+    # collectors stream is a read; nothing above ever sends
+    # either subscription, so a gate widened to every kind
+    # would pass the whole file while breaking the header
+    # and the status page in read-only. The block above
+    # stops every server it starts and keeps its probe
+    # lexicals inside its own SKIP, so this starts its own
+    # server the same way, read-only from the start. The
+    # command refusal on the same connection is the premise
+    # that this server really is read-only: the gate stands
+    # before command resolution, so even an absent command
+    # is refused by policy, and the two reads cannot be
+    # passing because the setting never landed.
+    SKIP: {
+        skip 'this perl is built without interpreter threads', 3
+          if !$Config::Config{useithreads};
+        require Developer::Dashboard::WebSocket;
+        my $s = $fresh_stack->();
+        local $ENV{HOME} = $s->{home};
+        chdir $s->{home} or die "chdir $s->{home}: $!";
+        $s->{auth}->add_user(
+            username => 'ws-reads-helper', password => 'ws-reads-password' );
+        my $session = $s->{sessions}->create(
+            username => 'ws-reads-helper', remote_addr => '127.0.0.1' );
+        my $port = Local::WebSocketProbe::free_port();
+        my $cfg  = Developer::Dashboard::Config->new(
+            files => $s->{files}, paths => $s->{paths} );
+        $cfg->save_global_web_settings(
+            host => '127.0.0.1', websocket_port => $port, no_editor => 1 );
+        my $server = Developer::Dashboard::WebSocket->new(
+            paths => $s->{paths}, idle_seconds => 5 );
+        $server->start;
+        my ( $sock, undef ) = Local::WebSocketProbe::ws_handshake( $port,
+            cookie => 'dashboard_session=' . $session->{session_id} );
+        my @frames;
+        if ($sock) {
+            Local::WebSocketProbe::ws_send_text( $sock, 'ws:cmd@absent.probe' );
+            Local::WebSocketProbe::ws_send_text( $sock, 'ws:collectors' );
+            Local::WebSocketProbe::ws_send_text( $sock, 'ws:cmd@d2.ws.status' );
+            @frames = Local::WebSocketProbe::ws_collect_text( $sock, 4 );
+            close $sock;
+        }
+        eval { $server->stop };
+        chdir $home or die "chdir $home: $!";
+        # Judged envelope by envelope, never on the joined
+        # text: a status row names the collectors identity
+        # inside its payload, so a text match could pass on
+        # the other subscription's frame.
+        my $json = JSON::PP->new;
+        my @envs = grep { ref $_ eq 'HASH' && defined $_->{identity} }
+          map { eval { $json->decode($_) } } @frames;
+        my $shown = substr( join( "\n", @frames ), 0, 2000 );
+        my $for   = sub { my ($id) = @_; return grep { $_->{identity} eq $id } @envs };
+        my @refused = $for->('ws:cmd@absent.probe');
+        ok( @refused && ( $refused[0]{kind} // '' ) eq 'refusal'
+              && ( $refused[0]{payload} // '' ) =~ /read-only|no-editor/i,
+            'socket reads premise: this server refuses a command as read-only' )
+          or diag "frames=$shown";
+        my @collectors = $for->('ws:collectors');
+        ok( ( grep {
+                    ( $_->{kind} // '' ) eq 'output'
+                      && ref $_->{payload} eq 'HASH'
+                      && ref $_->{payload}{array} eq 'ARRAY'
+                      && ref $_->{payload}{hash} eq 'HASH'
+                } @collectors )
+              && !( grep { ( $_->{kind} // '' ) eq 'refusal' } @collectors ),
+            'socket collectors: read-only still answers with the collectors payload, no refusal' )
+          or diag "frames=$shown";
+        my @status = $for->('ws:cmd@d2.ws.status');
+        ok( ( grep {
+                    ( $_->{kind} // '' ) eq 'output'
+                      && ref $_->{payload} eq 'HASH'
+                      && exists $_->{payload}{server_uptime_seconds}
+                      && exists $_->{payload}{live_subscriptions}
+                } @status )
+              && !( grep { ( $_->{kind} // '' ) eq 'refusal' } @status ),
+            'socket status: read-only still answers with the status summary, no refusal' )
+          or diag "frames=$shown";
+    }
+
+    # 10. The root reads its transient token from the query
+    # alone, so a body-carried token falls past the gate to
+    # whatever stands next: with no saved index that is the
+    # no-editor fall-through, which is why the cell above
+    # passes, and with a saved index it is the 302. Caller
+    # code offered in read-only must draw the refusal by
+    # name whatever carries it and whatever page stands,
+    # never a redirect that reads as though nothing was
+    # asked. Own home, so the saved index this needs can
+    # never move an earlier root cell. Normal-mode body
+    # behaviour is deliberately unpinned: honouring the
+    # body token outright and gating it only in read-only
+    # are both open fixes.
+    {
+        my $s = $fresh_stack->();
+        local $ENV{HOME} = $s->{home};
+        local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+        chdir $s->{home} or die "chdir $s->{home}: $!";
+        $s->{store}->save_page( Developer::Dashboard::PageDocument->new(
+            id => 'index', title => 'Index',
+            layout => { body => '<div>index body</div>' },
+        ) );
+        my $token = $s->{store}->encode_page(
+            Developer::Dashboard::PageDocument->from_instruction(
+                "TITLE: T\n:--------------------------------------------------------------------------------:\nHTML: transient\n:--------------------------------------------------------------------------------:\nCODE1: "
+                  . _counter_code( 'body-token.runs', 'BODY_TOKEN_RAN' ) ) );
+        my %local_caller = (
+            remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' } );
+        my $normal = $s->{app}->(0);
+        my ( $icode, $ibody, undef, $iheaders ) =
+          $request_as->( $normal, %local_caller, path => '/' );
+        ok( $icode == 302 && ( $iheaders->{Location} // '' ) eq '/app/index',
+            'body token premise: a saved index stands and the bare root redirects to it' )
+          or diag "code=$icode body=$ibody location=" . ( $iheaders->{Location} // 'none' );
+        my ( $qcode, $qbody ) = $request_as->( $normal, %local_caller,
+            path => '/', query => 'mode=render&token=' . uri_escape($token) );
+        ok( $qcode == 200 && $s->{count}->('body-token.runs') == 1,
+            'body token, control: the same token in the query executes in normal mode' )
+          or diag "code=$qcode body=$qbody count=" . $s->{count}->('body-token.runs');
+        my $ro = $s->{app}->(1);
+        my ( $gcode, $gbody, undef, $gheaders ) =
+          $request_as->( $ro, %local_caller, path => '/' );
+        ok( $gcode == 302 && ( $gheaders->{Location} // '' ) eq '/app/index',
+            'body token guard: read-only keeps the bare root redirect to the saved index' )
+          or diag "code=$gcode body=$gbody location=" . ( $gheaders->{Location} // 'none' );
+        for my $case (
+            [ 'mode=render and token', 'mode=render&token=' . uri_escape($token) ],
+            [ 'the bare token',        'token=' . uri_escape($token) ],
+          )
+        {
+            my ( $name, $form ) = @{$case};
+            my ( $code, $body ) = $request_as->( $ro, %local_caller,
+                path => '/', method => 'POST', body => $form );
+            ok( $code == 403 && $body =~ /read-only no-editor/i
+                  && $s->{count}->('body-token.runs') == 1,
+                "root body token beside a saved index ($name): read-only refuses by name, never the 302" )
+              or diag "code=$code body=$body count=" . $s->{count}->('body-token.runs');
+        }
+        chdir $home or die "chdir $home: $!";
+    }
+}
+
+# Unconfirmed reuse (Ryan's ruling): a listener whose
+# record carries no config_root - legacy state written
+# before the field, a foreground serve that wrote no
+# state, or title discovery over another runtime -
+# passes refuse_mismatched_config_listener (undefined
+# is not different) and satisfies the reuse request, so
+# the CLI preflight lets an explicit --no-editor or
+# --editor save its marker and report success against
+# a listener nobody proved reads that scope. An
+# explicit choice may only reuse a listener confirmed
+# to stand under this config directory: unconfirmed
+# dies loudly before the marker save, with no success
+# JSON. No flag asks for no choice, so plain reuse of
+# the same listener still works, and a confirmed
+# same-scope listener still takes the explicit choice.
+# Driven through the real CLI, port held by this
+# process, as the marker-order cells above; the
+# housekeeper is disabled so a successful reuse spawns
+# no collector. The marker is judged by behaviour,
+# never by schema keys: --no-editor over no repo value
+# must leave read-only off, and --editor over a repo
+# true must leave read-only on, if nothing was saved.
+{
+    my $sock = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, ReuseAddr => 1,
+    ) or die "listen: $!";
+    my $port = $sock->sockport;
+    my $repo = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
+    my $serve = sub {
+        my (%case) = @_;
+        my $fresh = tempdir( CLEANUP => 1 );
+        my $configs = File::Spec->catdir( $fresh, 'configs' );
+        my $proj    = File::Spec->catdir( $fresh, 'proj' );
+        make_path( $configs, File::Spec->catdir( $proj, '.git' ) );
+        _wfile( File::Spec->catfile( $configs, 'config.json' ),
+            qq|{"collectors":[{"name":"housekeeper","disable":1}]}\n|, 0644 );
+        _wfile( File::Spec->catfile( $proj, '.developer-dashboard.json' ),
+            qq|{"web":{"no_editor":true}}\n|, 0644 )
+          if $case{repo_true};
+        local $ENV{HOME} = $fresh;
+        local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $configs;
+        delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+        my $fpaths  = Developer::Dashboard::PathRegistry->new( home => $fresh );
+        my $ffiles  = Developer::Dashboard::FileRegistry->new( paths => $fpaths );
+        my $fconfig = Developer::Dashboard::Config->new(
+            files => $ffiles, paths => $fpaths, repo_root => $proj );
+        my $fmanager = Developer::Dashboard::RuntimeManager->new(
+            app_builder => sub { die "app_builder must not be reached\n" },
+            config => $fconfig, files => $ffiles, paths => $fpaths,
+            runner => Developer::Dashboard::CollectorRunner->new(
+                collectors => Developer::Dashboard::Collector->new( paths => $fpaths ),
+                config => $fconfig, files => $ffiles, paths => $fpaths ),
+        );
+        my %state = ( host => '127.0.0.1', port => $port, workers => 1,
+            ssl => 0, status => 'running', pid => $$ );
+        $state{config_root} = $fpaths->config_root if $case{confirmed};
+        $fmanager->_write_web_state( \%state );
+        $ffiles->write( 'web_pid', "$$\n" );
+        chdir $proj or die "chdir $proj: $!";
+        my $seen = $fmanager->running_web;
+        my ( $out, $err, $exit ) = capture {
+            system( $^X,
+                '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
+                '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
+                '-I' . File::Spec->catdir( $repo, 'lib' ),
+                File::Spec->catfile( $repo, 'bin', 'd2' ),
+                'serve', @{ $case{flags} || [] },
+                '--workers', 1, '--port', $port, '--host', '127.0.0.1' );
+        };
+        my $after = $fconfig->web_settings->{no_editor};
+        chdir $home or die "chdir $home: $!";
+        return ( $seen, $out, $err, $exit, $after );
+    };
+
+    my ( $seen, $out, $err, $exit, $after ) =
+      $serve->( flags => ['--no-editor'] );
+    ok( $seen && $seen->{pid} == $$ && !defined $seen->{config_root},
+        'unconfirmed premise: the standing listener records no config directory' );
+    ok( $exit != 0 && "$out$err" =~ /config|unconfirmed|cannot confirm/i
+          && $out !~ /"pid"\s*:/,
+        'explicit --no-editor over an unconfirmed listener dies loudly, no success JSON' )
+      or diag "exit=$exit out=$out err=$err";
+    is( $after, 0,
+        'refused unconfirmed --no-editor: no explicit choice was committed' );
+
+    ( undef, $out, $err, $exit, $after ) =
+      $serve->( flags => ['--editor'], repo_true => 1 );
+    ok( $exit != 0 && "$out$err" =~ /config|unconfirmed|cannot confirm/i
+          && $out !~ /"pid"\s*:/,
+        'explicit --editor over an unconfirmed listener dies loudly, no success JSON' )
+      or diag "exit=$exit out=$out err=$err";
+    is( $after, 1,
+        'refused unconfirmed --editor: the repo read-only stands, nothing committed' );
+
+    ( undef, $out, $err, $exit, $after ) = $serve->();
+    ok( $exit == 0 && $out =~ /"pid"\s*:\s*$$\b/ && $after == 0,
+        'guard: no explicit flag still reuses the unconfirmed listener' )
+      or diag "exit=$exit out=$out err=$err after=$after";
+
+    ( undef, $out, $err, $exit, $after ) =
+      $serve->( flags => ['--no-editor'], confirmed => 1 );
+    ok( $exit == 0 && $out =~ /"pid"\s*:\s*$$\b/ && $after == 1,
+        'guard: a confirmed same-scope listener still takes explicit --no-editor' )
+      or diag "exit=$exit out=$out err=$err after=$after";
+    close $sock;
+}
+
+# The explicit choice is confined to its project
+# (Ryan's ruling): the home marker stands unconditional
+# today, so an --editor saved in one project flips a
+# second project whose repo says read-only, under the
+# same HOME with no environment config root. The home
+# file keys the choice by root - behaviour only here,
+# no schema keys prescribed. Each project carries its
+# own .git, project layer and repo value, and every
+# save and read stands in that project, so whichever
+# root the key names, the projects differ in it. A
+# project with no choice of its own keeps its repo
+# value, and a layer carrying an explicit marker is
+# still a spoof, never provenance.
+{
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    my $fresh  = tempdir( CLEANUP => 1 );
+    local $ENV{HOME} = $fresh;
+    my $fpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+    my $ffiles = Developer::Dashboard::FileRegistry->new( paths => $fpaths );
+    my $project = sub {
+        my ( $name, $repo_no_editor ) = @_;
+        my $proj = File::Spec->catdir( $fresh, $name );
+        make_path( File::Spec->catdir( $proj, '.git' ),
+            File::Spec->catdir( $proj, '.developer-dashboard' ) );
+        _wfile( File::Spec->catfile( $proj, '.developer-dashboard.json' ),
+            '{"web":{"no_editor":' . ( $repo_no_editor ? 'true' : 'false' ) . "}}\n",
+            0644 );
+        return $proj;
+    };
+    my $in = sub {
+        my ( $proj, $code ) = @_;
+        chdir $proj or die "chdir $proj: $!";
+        my $cfg = Developer::Dashboard::Config->new(
+            files => $ffiles, paths => $fpaths, repo_root => $proj );
+        my $value = $code->($cfg);
+        chdir $home or die "chdir $home: $!";
+        return $value;
+    };
+    my $choice = sub { $in->( $_[0], sub { $_[0]->web_settings->{no_editor} } ) };
+    my $save = sub {
+        my ( $proj, $no_editor ) = @_;
+        $in->( $proj, sub { $_[0]->save_global_web_settings( no_editor => $no_editor ) } );
+    };
+    my $one   = $project->( 'proj-one',   1 );
+    my $two   = $project->( 'proj-two',   1 );
+    my $three = $project->( 'proj-three', 1 );
+    my $four  = $project->( 'proj-four',  0 );
+    ok( $choice->($one) == 1 && $choice->($two) == 1,
+        'confinement premise: both repos say read-only, no operator choice yet' );
+    $save->( $one, 0 );
+    is( $choice->($one), 0,
+        'explicit --editor beats its own project repo true' );
+    is( $choice->($two), 1,
+        'one project --editor never flips another project read-only' );
+    $save->( $two, 0 );
+    is( $choice->($two), 0,
+        'the second project takes its own explicit --editor' );
+    $save->( $two, 1 );
+    is( $choice->($two), 1,
+        'the second project takes its own explicit --no-editor' );
+    is( $choice->($one), 0,
+        'the second project --no-editor never flips the first back' );
+    is( $choice->($four), 0,
+        'a project with no choice of its own keeps its repo false' );
+    # Spoofs, beside keyed choices for other roots: a
+    # layer marker neither cancels the standing choice
+    # for its own project nor invents one where the
+    # operator never chose.
+    _wfile( File::Spec->catfile( $two, '.developer-dashboard', 'config', 'config.json' ),
+        qq|{"web":{"no_editor":0,"no_editor_explicit":1}}\n|, 0644 );
+    is( $choice->($two), 1,
+        'a project layer marker cannot cancel that project operator choice' );
+    _wfile( File::Spec->catfile( $three, '.developer-dashboard', 'config', 'config.json' ),
+        qq|{"web":{"no_editor":0,"no_editor_explicit":1}}\n|, 0644 );
+    is( $choice->($three), 1,
+        'a project layer marker invents no choice: the repo true stands' );
+}
+
+# Skill Dashboard.pm routes (Ryan's ruling): DancerApp
+# loads each skill lib/Dashboard.pm into the shared app
+# ahead of the fallback, and its before-request hook
+# authorises only - no no_editor anywhere. A skill GET
+# runs arbitrary Perl exactly as a POST does, so no
+# mutation-only line can be drawn: every
+# skill-registered route is refused in read-only, with
+# the standing wording and no side effect, while normal
+# mode runs both and core reads stay reads. The real
+# DancerApp over the real backend, the t/76 fixture
+# shape; read-only is flipped live under the built app,
+# as the socket cells flip it, so a choice captured at
+# startup cannot pass.
+{
+    chdir $home or die "chdir $home: $!";
+    require Developer::Dashboard::Web::DancerApp;
+    require HTTP::Request::Common;
+    require Local::PSGITest;
+    my $lib = File::Spec->catdir( $paths->skills_root, 'issue546-route-skill', 'lib' );
+    _wfile( File::Spec->catfile( $lib, 'Dashboard.pm' ), <<'SKILL', 0644 );
+package Local::Issue546RouteSkill;
+use strict;
+use warnings;
+use Dancer2 appname => 'DeveloperDashboard';
+my $run = sub {
+    open my $fh, '>>', $ENV{HOME} . '/skill-route.runs' or die $!;
+    print {$fh} "run\n";
+    close $fh;
+    return 'SKILL_ROUTE_RAN';
+};
+get '/issue546-skill-route' => $run;
+post '/issue546-skill-route' => $run;
+1;
+SKILL
+    $config->save_global_web_settings( no_editor => 0 );
+    my $psgi = Developer::Dashboard::Web::DancerApp->build_psgi_app(
+        app => _app($config), paths => $paths );
+    my $ask = sub {
+        my ($method) = @_;
+        my $request = $method eq 'POST'
+          ? HTTP::Request::Common::POST('http://127.0.0.1/issue546-skill-route')
+          : HTTP::Request::Common::GET('http://127.0.0.1/issue546-skill-route');
+        my $res = Local::PSGITest::request( $psgi, $request );
+        return ( $res->code, $res->content // '' );
+    };
+    for my $method (qw(GET POST)) {
+        my $before = _count('skill-route.runs');
+        my ( $code, $body ) = $ask->($method);
+        ok( $code == 200 && $body =~ /SKILL_ROUTE_RAN/
+              && _count('skill-route.runs') == $before + 1,
+            "skill Dashboard.pm $method, control: normal mode executes the route" )
+          or diag "code=$code body=$body count=" . _count('skill-route.runs');
+    }
+    $config->save_global_web_settings( no_editor => 1 );
+    for my $method (qw(GET POST)) {
+        my $before = _count('skill-route.runs');
+        my ( $code, $body ) = $ask->($method);
+        ok( $code == 403 && $body =~ /read-only no-editor/i
+              && _count('skill-route.runs') == $before,
+            "skill Dashboard.pm $method: read-only refuses by name and nothing executes" )
+          or diag "code=$code body=$body count=" . _count('skill-route.runs')
+          . " before=$before";
+    }
+    my $status = Local::PSGITest::request( $psgi,
+        HTTP::Request::Common::GET('http://127.0.0.1/system/status') );
+    is( $status->code, 200,
+        'guard: refusing skill routes leaves the core status read standing' );
+}
+
+
+
 done_testing();
 
 __END__
