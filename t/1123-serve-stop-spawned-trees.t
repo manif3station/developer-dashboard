@@ -7250,13 +7250,33 @@ MASTER
     my $cli_done = _await_exit( $cli, 120 );
     ok( $cli_done, 'background staging window: the start process settled' );
     _kill_pairs( [ _pair( $cli, 'bgwindow:cli' ) ] ) if !$cli_done;
-    my $settle_deadline = time() + 60;
+    # Issue 479 proof 1225, ARM64: the first clear poll is
+    # not settled. This cell read clear whole, and within
+    # seconds a master and its four workers held both ports
+    # - the staging helper, titled before it bound the web
+    # port and so invisible to a watch that presents only
+    # starters and web listeners once its starter is gone -
+    # and the red landed on the next cell's doomed bind.
+    # Clear must stand continuous before it is believed,
+    # so a late generation reds here, where it belongs.
+    my $settle_deadline = time() + 120;
+    my $clear_since;
     while ( time() < $settle_deadline ) {
         my $after = _masters();
         my @new = grep { !$before->{$_} } keys %$after;
-        last if !_listener_pids($port) && !_listener_pids($wsport) && !@new;
+        if ( !_listener_pids($port) && !_listener_pids($wsport) && !@new ) {
+            $clear_since = time() if !defined $clear_since;
+            last if time() - $clear_since >= 20;
+        }
+        else {
+            $clear_since = undef;
+        }
         Time::HiRes::sleep(0.5);
     }
+    my @holders = ( _listener_pids($port), _listener_pids($wsport) );
+    diag( 'background staging window holders: '
+          . join( '; ', map { "$_ " . _cmdline_of($_) } @holders ) )
+      if @holders;
     ok( !_listener_pids($port),
         'background staging window: no generation of the stopped start holds the web port' );
     ok( !_listener_pids($wsport),
@@ -7311,7 +7331,18 @@ MASTER
     my $stood = 0;
     for ( 1 .. 100 ) {
         if ( -e $fready && 2 == grep { -e $_ } glob("$fready.kid-*") ) { $stood = 1; last; }
+        # A family that exited - its bind refused by holders
+        # an earlier cell left standing, proof 1225 - will
+        # never stand; say so at once, with the holders.
+        last if process_exited($fam);
         Time::HiRes::sleep(0.2);
+    }
+    if ( !$stood ) {
+        my @holders = ( _listener_pids($port), _listener_pids($wsport) );
+        diag( 'foreign family did not stand: exited='
+              . ( process_exited($fam) ? 1 : 0 )
+              . ' holders: '
+              . join( '; ', map { "$_ " . _cmdline_of($_) } @holders ) );
     }
     ok( $stood, 'foreign family: the family stands' );
     ok( _listener_pids($port) && _listener_pids($wsport),
