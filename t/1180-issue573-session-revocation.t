@@ -1029,7 +1029,7 @@ use Digest::SHA qw(sha256_hex);
 use File::Basename qw(dirname);
 use File::Path qw(make_path);
 use File::Spec;
-use File::Temp qw(tempdir);
+use File::Temp qw(tempdir tempfile);
 use FindBin qw($Bin);
 use IO::Socket::INET ();
 use JSON::PP ();
@@ -1288,12 +1288,9 @@ sub ordinary_or_crash {
 # Output: list of ( combined output, exit code ).
 sub run_d2_cmd {
     my (@args) = @_;
-    my $status;
-    my ( $stdout, $stderr ) = capture {
-        $status = system $^X, '-I' . File::Spec->catdir( $REPO, 'lib' ),
-          File::Spec->catfile( $REPO, 'bin', 'd2' ), @args;
-    };
-    return ( $stdout . $stderr, defined $status ? $status >> 8 : -1 );
+    # Bounded through the same runner as stdin commands: an
+    # unbounded capture hangs a whole leg in silence.
+    return run_d2_stdin( '', @args );
 }
 
 # chdir_to($dir)
@@ -1451,11 +1448,28 @@ sub rename_dir_outside {
 # Output: list of ( combined output, exit code, timed out ).
 sub run_d2_bounded {
     my ( $capture, @args ) = @_;
+    return _run_d2_bounded_stdin( $capture, undef, 20, @args );
+}
+sub _run_d2_bounded_stdin {
+    my ( $capture, $stdin, $bound, @args ) = @_;
     require Errno;
     require IPC::Open3;
     open my $capture_fh, '>', $capture
       or die "Unable to open the capture file $capture: $!";
-    my $in;
+    # No pipes at all: stdin is a regular file too. Cell 31's
+    # Windows hang was the file's first Open3 pipe chain -
+    # encode slurps stdin to EOF in a grandchild bin/d2 spawns
+    # with system, after fresh-home staging spawns icacls with
+    # both pipes open - and Windows Open3 handle handling is
+    # already on record in this codebase as untrustworthy
+    # (SkillDispatcher R211). A regular file gives EOF by
+    # construction, whatever the chain does with handles.
+    my ( $stdin_fh, $stdin_path ) = tempfile( 'd2-573-in-XXXXXX', TMPDIR => 1, UNLINK => 0 );
+    binmode $stdin_fh;
+    print {$stdin_fh} ( $stdin // '' );
+    close $stdin_fh;
+    open my $stdin_read, '<', $stdin_path or die "Unable to open the stdin file $stdin_path: $!";
+    my $in       = '<&' . fileno($stdin_read);
     my $out_spec = '>&' . fileno($capture_fh);
     my $pid      = eval {
         IPC::Open3::open3( $in, $out_spec, undef, $^X,
@@ -1467,7 +1481,6 @@ sub run_d2_bounded {
         close $capture_fh;
         die "Unable to launch the bounded d2 command (@args), so no cell may judge it: $error";
     }
-    close $in;
     my ( $status, $timed_out ) = ( undef, 0 );
     my $reap = sub {
         my ($until) = @_;
@@ -1482,7 +1495,7 @@ sub run_d2_bounded {
             Time::HiRes::sleep(0.05);
         }
     };
-    $status = $reap->( Time::HiRes::time() + 20 );
+    $status = $reap->( Time::HiRes::time() + $bound );
     if ( !defined $status ) {
         $timed_out = 1;
         kill 'KILL', $pid;
@@ -1491,6 +1504,8 @@ sub run_d2_bounded {
           if !defined $status;
     }
     close $capture_fh;
+    close $stdin_read;
+    CORE::unlink($stdin_path);
     my $out = '';
     if ( open my $fh, '<:raw', $capture ) {
         $out = do { local $/; scalar <$fh> } // '';
@@ -1498,6 +1513,31 @@ sub run_d2_bounded {
     }
     my $exit = ( $status & 127 ) ? 128 + ( $status & 127 ) : $status >> 8;
     return ( $out, $exit, $timed_out );
+}
+
+# run_d2_stdin($stdin, @args)
+# Every stdin command in this file, bounded. The first Windows
+# proof past cell 25 hung after TAP 218, in cell 31's healthy
+# encode: that runner slurped an Open3 stdout pipe to EOF with
+# no bound, so any process the command leaves standing with
+# the pipe inherited - or the command itself blocking - hangs
+# the suite for ever and prints nothing. Output therefore
+# goes straight to a capture file and this process polls the
+# child itself, never EOF: a grandchild holding a handle
+# cannot stall it, and a child outliving sixty seconds is
+# killed, named in a diag, and answered as a failure the
+# calling cell reds on, never a stuck leg.
+sub run_d2_stdin {
+    my ( $stdin, @args ) = @_;
+    my ( $fh, $capture ) = tempfile( 'd2-573-stdin-XXXXXX', TMPDIR => 1, UNLINK => 0 );
+    close $fh;
+    my ( $out, $exit, $timed_out ) = _run_d2_bounded_stdin( $capture, $stdin, 60, @args );
+    CORE::unlink($capture);
+    if ($timed_out) {
+        diag("stdin command (@args) timed out at sixty seconds and was killed; output so far: $out");
+        return ( $out, -1 );
+    }
+    return ( $out, $exit );
 }
 
 # =====================================================================
@@ -3689,18 +3729,7 @@ SEAM
         my ( undef, $cookie ) = login( $rt, 'brick_user', 'brick-pass-12345' );
         # The house capture runner cannot feed a stdin command, so
         # this one drives the real d2 over its own pipes.
-        my $encode = sub {
-            require IPC::Open3;
-            my ( $in, $out );
-            my $pid = IPC::Open3::open3( $in, $out, undef, $^X,
-                '-I' . File::Spec->catdir( $REPO, 'lib' ),
-                File::Spec->catfile( $REPO, 'bin', 'd2' ), 'encode' );
-            print {$in} 'unrelated-573';
-            close $in;
-            my $text = do { local $/; <$out> };
-            waitpid $pid, 0;
-            return ( defined $text ? $text : '', $? >> 8 );
-        };
+        my $encode = sub { run_d2_stdin( 'unrelated-573', 'encode' ) };
         my ( $healthy_out, $healthy_exit ) = $encode->();
         ok( $healthy_exit == 0 && $healthy_out =~ /\S/ && ordinary( $rt, $cookie ) == 200,
             'premise: encode answers when healthy and the project session is live' )
@@ -4312,18 +4341,7 @@ SEAM
         # The house capture runner cannot feed a stdin command, so
         # this drives the real d2 over its own pipes, the cell 31
         # shape.
-        my $encode = sub {
-            require IPC::Open3;
-            my ( $in, $out );
-            my $pid = IPC::Open3::open3( $in, $out, undef, $^X,
-                '-I' . File::Spec->catdir( $REPO, 'lib' ),
-                File::Spec->catfile( $REPO, 'bin', 'd2' ), 'encode' );
-            print {$in} 'unrelated-573';
-            close $in;
-            my $text = do { local $/; <$out> };
-            waitpid $pid, 0;
-            return ( defined $text ? $text : '', $? >> 8 );
-        };
+        my $encode = sub { run_d2_stdin( 'unrelated-573', 'encode' ) };
         my ( $healthy_out, $healthy_exit ) = $encode->();
         ok( $healthy_exit == 0 && $healthy_out =~ /\S/ && ordinary( $rt, $cookie ) == 200,
             'premise: encode answers when healthy and the home session is live' )
@@ -4388,19 +4406,7 @@ SEAM
     # =================================================================
     # The stdin runner cells 31 and 39 each stage for encode, widened
     # to any command: the house capture runner cannot feed stdin.
-    my $run_d2_stdin = sub {
-        my ( $stdin, @args ) = @_;
-        require IPC::Open3;
-        my ( $in, $out );
-        my $pid = IPC::Open3::open3( $in, $out, undef, $^X,
-            '-I' . File::Spec->catdir( $REPO, 'lib' ),
-            File::Spec->catfile( $REPO, 'bin', 'd2' ), @args );
-        print {$in} $stdin;
-        close $in;
-        my $text = do { local $/; <$out> };
-        waitpid $pid, 0;
-        return ( defined $text ? $text : '', $? >> 8 );
-    };
+    my $run_d2_stdin = \&run_d2_stdin;
 
     # --- (40) A non-core built-in beside an unjudgeable home, and --
     # --- (41) no project shadow in its place -----------------------
