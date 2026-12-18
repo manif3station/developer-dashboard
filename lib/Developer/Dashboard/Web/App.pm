@@ -5733,8 +5733,11 @@ the query and body parameters merged.
 =head2 ajax_singleton_stop_response
 
 Terminates one saved-ajax singleton worker, named by the C<singleton> request
-parameter, on explicit browser page-lifecycle cleanup, and answers 204 with no
-body whether or not a worker was standing. The trust choice is deliberate: any
+parameter, on explicit browser page-lifecycle cleanup. It answers 204 with no
+body only on a clean stop verdict - no worker standing, an empty name, or the
+worker proven stopped - and 500 as plain text, C<Singleton worker did not
+stop>, while a survivor stands or the stop could not be proven clean. A clean
+204 is never answered over a worker that did not stop. The trust choice is deliberate: any
 caller who passes the normal auth gate, helper, admin or API tier alike, may stop
 any singleton by name, including one a different user started. Singleton names
 are page-defined identifiers, not per-user secrets, and within this tool's
@@ -5742,7 +5745,7 @@ local-first, small-trusted-circle model that cross-user interference between
 authenticated helpers is accepted rather than tracked.
 
   my $stopped = $app->ajax_singleton_stop_response(
-      %request, query => 'singleton=watcher' );   # 204, standing or not
+      %request, query => 'singleton=watcher' );   # 204 clean, 500 survivor
 
 =head1 PURPOSE
 

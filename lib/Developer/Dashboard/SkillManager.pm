@@ -1732,6 +1732,34 @@ sub _streaming_exit_from_status {
 # descendant does extends it.
 my $STREAMING_EXIT_GRACE_SECONDS = 5;
 
+# Issue 479: streaming groups this process itself spawned,
+# bound while the leader stands its own unreaped child and its
+# own group leader. A bare number proves no group: a foreign
+# or leaderless group, and an emptied id the kernel reissued,
+# are never signalled. The entry is deleted at teardown, so a
+# later reissue inherits nothing; the leader is held unreaped
+# through the drain, so its zombie keeps the id unreissuable
+# until the TERM, and standing members keep it after. Named
+# limits: a same-session process that deliberately joins our
+# group stands in it by its own act, and members all dying
+# and the id wrapping between probe and KILL needs a full pid
+# wrap in moments. Status stashed where teardown reaps.
+my %STREAMING_PROVEN_GROUP;
+my %STREAMING_GROUP_STATUS;
+
+# _reap_streaming($target, $pid)
+# Reaps what waitpid offers for a target, stashing the
+# leader status where teardown collects it.
+# Input: waitpid target and leader pid. Output: none.
+sub _reap_streaming {
+    my ( $target, $pid ) = @_;
+    local $?;
+    while ( ( my $reaped = waitpid( $target, 1 ) ) > 0 ) {
+        $STREAMING_GROUP_STATUS{$pid} = $? if $reaped == $pid;
+    }
+    return;
+}
+
 # _spawn_streaming_child_posix($command)
 # Spawns one streaming child off Windows in its own process
 # group, streaming its output through named pipes (issue 525).
@@ -1845,6 +1873,8 @@ sub _spawn_streaming_child_posix {
         fcntl( $handle, Fcntl::F_SETFL(), $flags & ~Fcntl::O_NONBLOCK() )
           if defined $flags;
     }
+    $STREAMING_PROVEN_GROUP{$pid} = 1
+      if getpgrp($pid) == $pid && $pid != getpgrp(0);
     return ( $pid, @handles, $dir );
 }
 
@@ -1880,37 +1910,28 @@ sub _drain_streaming_command_posix {
     my ( $self, $pid, $selector, $target_for, $timeout_ms ) = @_;
     local $?;
     my $deadline = $timeout_ms ? Time::HiRes::time() + $timeout_ms / 1000 : undef;
-    my ( $status, $exited_at, $timed_out );
+    my ( $exited_at, $timed_out );
     my $poll_exit = sub {
-        return if defined $status;
-        my $waited = waitpid( $pid, 1 );
-        if ( $waited == $pid ) {
-            $status    = $?;
-            $exited_at = Time::HiRes::time();
-        }
-        elsif ( $waited == -1 && $!{ECHILD} ) {
-            # SIGCHLD ignored: the child has ended and been
-            # auto-reaped, so no status exists to collect.
-            # Decide the call from this instant exactly as
-            # an ordinary exit is decided - grace, then the
-            # group teardown below, and never a timeout
-            # over a child that is already gone - with the
-            # exit named 255, the one honest answer for a
-            # status that cannot be read. Any other waitpid
-            # error, an interrupted call included, simply
-            # polls again on the next turn of the loop.
-            $status    = 255 << 8;
-            $exited_at = Time::HiRes::time();
-        }
+        return if defined $exited_at;
+        require Developer::Dashboard::GoRoutine;
+
+        # WNOWAIT, never a reap (issue 479): the zombie leader
+        # holds the group id unreissuable through the grace.
+        # An auto-reaped child (SIGCHLD ignored) reads exited
+        # the same way; its status is named 255 after teardown.
+        my $gone = eval {
+            Developer::Dashboard::GoRoutine::process_exited($pid) ? 1 : 0;
+        };
+        $exited_at = Time::HiRes::time() if $gone;
         return;
     };
     my $drained = eval {
         while (1) {
             $poll_exit->();
-            last if defined $status && !$selector->count;
+            last if defined $exited_at && !$selector->count;
             last if defined $exited_at
               && Time::HiRes::time() >= $exited_at + $STREAMING_EXIT_GRACE_SECONDS;
-            if ( !defined $status && defined $deadline && Time::HiRes::time() >= $deadline ) {
+            if ( !defined $exited_at && defined $deadline && Time::HiRes::time() >= $deadline ) {
                 # The deadline rechecks the child before it
                 # decides anything: a child that ended between
                 # the poll above and this instant, ECHILD ending
@@ -1919,7 +1940,7 @@ sub _drain_streaming_command_posix {
                 # is only ever reported over a child rechecked
                 # as still standing.
                 $poll_exit->();
-                if ( !defined $status ) {
+                if ( !defined $exited_at ) {
                     $timed_out = 1;
                     last;
                 }
@@ -1940,7 +1961,12 @@ sub _drain_streaming_command_posix {
     };
     my $error = $@;
     $self->_terminate_streaming_command( $pid, $pid );
+    my $status = delete $STREAMING_GROUP_STATUS{$pid};
     die $error if !$drained;
+    if ( !defined $status && !$timed_out ) {
+        my $waited = waitpid( $pid, 1 );
+        $status = $waited == $pid ? $? : ( 255 << 8 );
+    }
     return ( $timed_out ? 1 : 0, $status );
 }
 
@@ -2163,12 +2189,23 @@ sub _terminate_streaming_command {
             return 'standing';
         };
         my $state = $probe->();
+        if (   !$STREAMING_PROVEN_GROUP{$group}
+            || $group != $pid
+            || $group == getpgrp(0) )
+        {
+            return 1 if $state eq 'empty';
+            warn "streaming command process group $group stands but "
+              . "could not be proven a group this process spawned, "
+              . "so it was left alone\n";
+            return 0;
+        }
+        delete $STREAMING_PROVEN_GROUP{$group};
         for my $signal ( 'TERM', 'KILL' ) {
             last if $state ne 'standing';
             kill $signal, -$group;
             my $until = Time::HiRes::time() + 2;
             while ( Time::HiRes::time() < $until ) {
-                while ( waitpid( -$group, 1 ) > 0 ) { }
+                _reap_streaming( -$group, $pid );
                 $state = $probe->();
                 last if $state ne 'standing';
                 select( undef, undef, undef, 0.02 );
@@ -2177,8 +2214,9 @@ sub _terminate_streaming_command {
         if ( $state eq 'eperm' ) {
             warn "Warning: streaming command process group $group still has a descendant standing that cannot be signalled (EPERM); teardown left it standing\n";
         }
-        waitpid( $pid, 1 );
-        return 1;
+        _reap_streaming( $pid, $pid )
+          if !exists $STREAMING_GROUP_STATUS{$pid};
+        return $state eq 'eperm' ? 0 : 1;
     }
 
     my $is_goroutine = eval {
