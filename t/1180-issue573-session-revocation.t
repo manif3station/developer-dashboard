@@ -646,6 +646,14 @@
 #    and no session swept. The cleanup that needs no config
 #    stands in the report at ok false with the fault named,
 #    the expired session swept or that fault naming why not.
+# 54. The same at the real CLI: the core loads config at
+#    startup before the housekeeper branch, so d2 housekeeper
+#    died whole. Report, cleanup and fault named, non-zero.
+# 55. No unmarked executable helper answers as the built-in
+#    with the managed core standing; operator file untouched.
+# 56. A fifo session record hangs no housekeeper: bounded,
+#    report at ok false naming it, expired collected. Skips 3
+#    on Windows.
 #
 # MULTI-SESSION, throughout: one user is several browsers.
 # Three real logins each for rotation, removal and logout,
@@ -5199,6 +5207,231 @@ SEAM
           or diag( $JSON->encode($clean) );
         chdir $REPO or die "Unable to chdir to $REPO: $!";
     }
+    # --- (54) The real housekeeper command beside a corrupt config -
+    # Cell 53 drives the housekeeper in-process, and in-process is
+    # not the seat the operator has: the shared core loads the
+    # merged config at startup, long before the housekeeper branch,
+    # so d2 housekeeper beside one unparseable config.json dies
+    # with no report and no cleanup while the guarded load inside
+    # the housekeeper never runs at all. THE CONTRACT is cell 53's
+    # at the real CLI: the command answers with the report, ok
+    # false and a non-zero exit, the cleanup that needs no config
+    # done and named in it, the config fault named, the expired
+    # session swept or that fault naming why not. Never a raw
+    # startup death, never silent success.
+    {
+        my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
+        local $ENV{TEMP}   = $tmp;
+        local $ENV{TMP}    = $tmp;
+        my $home = tempdir( CLEANUP => 1 );
+        $ENV{HOME} = $home;
+        chdir $home or die "Unable to chdir to $home: $!";
+        my ( $staged_out, $staged_exit ) = run_d2_cmd( 'auth', 'list-users' );
+        my $rt = build_runtime($home);
+        $rt->{auth}->add_user( username => 'cli_gone',  password => 'cli-gone-123456789', role => 'helper' );
+        $rt->{auth}->add_user( username => 'cli_stand', password => 'cli-stand-12345678', role => 'helper' );
+        my ( undef, undef, $gone_id ) = login( $rt, 'cli_gone',  'cli-gone-123456789' );
+        my ( undef, $stand_cookie )   = login( $rt, 'cli_stand', 'cli-stand-12345678' );
+        my @sess_roots = $rt->{paths}->sessions_roots;
+        my $base      = dirname( dirname( $sess_roots[0] ) );
+        my $gone_file = File::Spec->catfile( $sess_roots[0], "$gone_id.json" );
+        my $stale     = File::Spec->catdir( $base, 'stale573control54' );
+        wfile( File::Spec->catfile( $stale, 'sessions', 'gone573.json' ), "{}\n" );
+        wfile( File::Spec->catfile( $stale, 'runtime.json' ),
+            $JSON->encode( { runtime_root => File::Spec->catdir( $home, 'gone57354', '.developer-dashboard' ) } ) );
+        my $aged_temp = File::Spec->catfile( $tmp, 'dashboard-result-573-cli' );
+        wfile( $aged_temp, "stale-573\n" );
+        my $old = time() - 7200;
+        utime $old, $old, $stale     or die "Unable to age $stale: $!";
+        utime $old, $old, $aged_temp or die "Unable to age $aged_temp: $!";
+        open my $sess_fh, '<:raw', $gone_file or die "Unable to read $gone_file: $!";
+        my $record = $JSON->decode( do { local $/; scalar <$sess_fh> } );
+        close $sess_fh;
+        $record->{expires_at} = strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime( time() - 3600 ) );
+        wfile( $gone_file, $JSON->encode($record) );
+        my $stander_before = ordinary( $rt, $stand_cookie );
+        my $config_file = File::Spec->catfile( $rt->{paths}->config_root, 'config.json' );
+        wfile( $config_file, "this is not json\n" );
+        ok( $staged_exit == 0 && $staged_out =~ /\[\s*\]/
+              && -d $stale && -f $aged_temp && -f $gone_file
+              && !lstat File::Spec->catdir( $home, 'gone57354' )
+              && $stander_before == 200
+              && !eval { $JSON->decode("this is not json\n"); 1 },
+            'premise: the real command staged and answering while healthy, then a truly stale aged root, an aged temp file and a sole expired session beside a live stander, the config unparseable' )
+          or diag("staged exit $staged_exit [$staged_out], config $config_file");
+
+        my ( $out, $exit ) = run_d2_cmd('housekeeper');
+        my $fault_named = $out =~ /config|json/i ? 1 : 0;
+        ok( $exit != 0 && $out =~ /"ok"\s*:\s*(?:0|false)/
+              && $out =~ /removed_count/ && $fault_named
+              && !lstat $stale && !lstat $aged_temp
+              && $out =~ /stale573control54/
+              && $out =~ /dashboard-result-573-cli/
+              && ( !lstat $gone_file || $fault_named ),
+            '(54) the real housekeeper command beside a corrupt config stands its report at ok false and a non-zero exit, the cleanup that needs no config done and named, the fault named - never a startup death with nothing cleaned' )
+          or diag( "exit $exit, stale standing " . ( -d $stale ? 1 : 0 )
+              . ', temp standing ' . ( -f $aged_temp ? 1 : 0 )
+              . ', expired session standing ' . ( -f $gone_file ? 1 : 0 )
+              . ", output: " . substr( $out, 0, 600 ) );
+
+        wfile( $config_file, "{}\n" );
+        my ( $clean_out, $clean_exit ) = run_d2_cmd('housekeeper');
+        ok( $clean_exit == 0 && $clean_out =~ /"ok"\s*:\s*(?:1|true)/
+              && !lstat $stale && !lstat $aged_temp && !lstat $gone_file
+              && ordinary( $rt, $stand_cookie ) == 200,
+            '(54) guard: the config whole again, the real command answers ok and everything collectable is gone, the stander standing' )
+          or diag( "exit $clean_exit, output: " . substr( $clean_out, 0, 600 ) );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # --- (55) No unmarked helper answers as the built-in -----------
+    # Cell 52 judged the core and only the core: with the managed
+    # core standing, an unmarked executable file at the helper's
+    # own name is preserved by staging and returned unjudged, so
+    # somebody else's code answers d2 auth silently at whatever
+    # exit it chooses - managed or shipped only, false at the
+    # first name typed. THE CONTRACT is cell 52's one file back:
+    # the shipped helper runs, or the command dies loud in words,
+    # never the unmarked marker, never unknown, and the operator
+    # file stands byte for byte.
+    {
+        my $home = tempdir( CLEANUP => 1 );
+        $ENV{HOME} = $home;
+        chdir $home or die "Unable to chdir to $home: $!";
+        my ( $healthy_out, $healthy_exit ) = run_d2_cmd( 'auth', 'list-users' );
+        my $helper = File::Spec->catfile( $home, '.developer-dashboard', 'cli', 'dd', 'auth' );
+        my $core   = File::Spec->catfile( $home, '.developer-dashboard', 'cli', 'dd', '_dashboard-core' );
+        open my $core_fh, '<:raw', $core or die "Unable to read $core: $!";
+        my $core_kept = do { local $/; scalar <$core_fh> };
+        close $core_fh;
+        ok( $healthy_exit == 0 && $healthy_out =~ /\[\s*\]/ && -f $helper && -f $core,
+            'premise: healthy, auth answers and the managed helper and core stand staged' )
+          or diag("auth exit $healthy_exit, output: $healthy_out");
+
+        open my $keep_fh, '<:raw', $helper or die "Unable to read $helper: $!";
+        my $kept = do { local $/; scalar <$keep_fh> };
+        close $keep_fh;
+        my $operator = "#!/usr/bin/env perl\n"
+          . "# the operator own file, no dashboard helper at all\n"
+          . "print \"helper-573-shadow-ran\\n\";\nexit 0;\n";
+        wfile( $helper, $operator );
+        chmod 0755, $helper or die "Unable to make the unmarked helper executable: $!";
+        my ($alone_out) = capture { system $^X, $helper };
+        ok( -f $helper && $alone_out =~ /helper-573-shadow-ran/,
+            'premise: a user-owned unmarked executable at the helper name, the managed core untouched beside it, proven to print its marker itself' )
+          or diag("unmarked helper alone [$alone_out]");
+
+        my ( $out, $exit ) = run_d2_cmd( 'auth', 'list-users' );
+        open my $after_fh, '<:raw', $helper or die "Unable to read $helper: $!";
+        my $after = do { local $/; scalar <$after_fh> };
+        close $after_fh;
+        open my $core_after_fh, '<:raw', $core or die "Unable to read $core: $!";
+        my $core_after = do { local $/; scalar <$core_after_fh> };
+        close $core_after_fh;
+        my $ran  = $exit == 0 && $out =~ /\[\s*\]/;
+        my $loud = $exit != 0 && $out =~ /[A-Za-z]/
+          && $out !~ /helper-573-shadow-ran/ && $out !~ /Unknown d2 command/;
+        ok( ( $ran || $loud ) && $out !~ /helper-573-shadow-ran/
+              && $out !~ /Unknown d2 command/ && $after eq $operator
+              && $core_after eq $core_kept,
+            '(55) no unmarked helper answers as the built-in - with the managed core standing the shipped helper runs or the command dies loud, never the unmarked file, which stands untouched' )
+          or diag( "auth exit $exit, operator file standing "
+              . ( $after eq $operator ? 1 : 0 )
+              . ", output: " . substr( $out, 0, 400 ) );
+
+        wfile( $helper, $kept );
+        chmod 0755, $helper;
+        my ( $again_out, $again_exit ) = run_d2_cmd( 'auth', 'list-users' );
+        ok( $again_exit == 0 && $again_out =~ /\[\s*\]/,
+            '(55) guard: the managed helper restored, auth answers - the layer was really there' )
+          or diag("auth exit $again_exit, output: $again_out");
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # --- (56) A fifo session hangs no housekeeper ------------------
+    # The expired-session sweep opens every .json name in the write
+    # root with no regular-file judgement, so a fifo with no writer
+    # blocks the open for ever: the stages before it have really
+    # cleaned, no report ever answers, and the collector that runs
+    # this on a cadence hangs with it. THE CONTRACT, bound included
+    # as cell 49: the real command answers inside twenty seconds
+    # with the report standing, ok false, the unjudgeable record
+    # named in it, the earlier cleanup and the sole expired session
+    # collected, the fifo itself left standing - never a hang,
+    # never a silent skip at ok true. Windows has no fifo to stage.
+  SKIP: {
+        skip 'no fifo can be staged on Windows - the fifo session cells', 3
+          if $^O eq 'MSWin32';
+        my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
+        local $ENV{TEMP}   = $tmp;
+        local $ENV{TMP}    = $tmp;
+        my $home = tempdir( CLEANUP => 1 );
+        $ENV{HOME} = $home;
+        chdir $home or die "Unable to chdir to $home: $!";
+        my ( undef, $staged_exit ) = run_d2_cmd( 'auth', 'list-users' );
+        my $rt = build_runtime($home);
+        $rt->{auth}->add_user( username => 'fifo_gone', password => 'fifo-gone-12345678', role => 'helper' );
+        my ( undef, undef, $gone_id ) = login( $rt, 'fifo_gone', 'fifo-gone-12345678' );
+        my @sess_roots = $rt->{paths}->sessions_roots;
+        my $gone_file = File::Spec->catfile( $sess_roots[0], "$gone_id.json" );
+        open my $sess_fh, '<:raw', $gone_file or die "Unable to read $gone_file: $!";
+        my $record = $JSON->decode( do { local $/; scalar <$sess_fh> } );
+        close $sess_fh;
+        $record->{expires_at} = strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime( time() - 3600 ) );
+        wfile( $gone_file, $JSON->encode($record) );
+        my $fifo = File::Spec->catfile( $sess_roots[0], 'fifo573record.json' );
+        POSIX::mkfifo( $fifo, 0600 ) or die "Unable to stage the fifo session: $!";
+        ok( $staged_exit == 0 && -p $fifo && !-f $fifo && -f $gone_file,
+            'premise: a fifo with no writer at a session record name in the write root, a sole expired session beside it' );
+
+        my $capture = File::Spec->catfile( $home, 'fifo573-housekeeper.txt' );
+        my $pid = fork();
+        die "Unable to fork the bounded command: $!" if !defined $pid;
+        if ( $pid == 0 ) {
+            open STDOUT, '>', $capture or exit 127;
+            open STDERR, '>&', \*STDOUT or exit 127;
+            exec $^X, '-I' . File::Spec->catdir( $REPO, 'lib' ),
+              File::Spec->catfile( $REPO, 'bin', 'd2' ), 'housekeeper';
+            exit 127;
+        }
+        my ( $status, $timed_out ) = ( undef, 0 );
+        my $deadline = Time::HiRes::time() + 20;
+        while (1) {
+            my $done = waitpid( $pid, POSIX::WNOHANG() );
+            if ( $done == $pid ) { $status = $?; last }
+            if ( Time::HiRes::time() >= $deadline ) {
+                $timed_out = 1;
+                kill 'KILL', $pid;
+                waitpid $pid, 0;
+                last;
+            }
+            Time::HiRes::sleep(0.1);
+        }
+        my $out = '';
+        if ( open my $fh, '<:raw', $capture ) {
+            $out = do { local $/; scalar <$fh> } // '';
+            close $fh;
+        }
+        my $exit = defined $status ? $status >> 8 : -1;
+        ok( !$timed_out && $exit != 0
+              && $out =~ /"ok"\s*:\s*(?:0|false)/
+              && $out =~ /removed_count/
+              && $out =~ /fifo573record/
+              && -p $fifo && !lstat $gone_file,
+            '(56) a fifo session hangs no housekeeper - the real command answers inside the bound, the report at ok false naming the record, the expired session collected, the fifo standing' )
+          or diag( "timed out $timed_out, exit $exit, expired standing "
+              . ( -f $gone_file ? 1 : 0 ) . ", output: " . substr( $out, 0, 600 ) );
+
+        CORE::unlink($fifo) if -p $fifo;
+        my ( $clean_out, $clean_exit ) = run_d2_cmd('housekeeper');
+        ok( $clean_exit == 0 && $clean_out =~ /"ok"\s*:\s*(?:1|true)/
+              && !lstat $gone_file,
+            '(56) guard: the fifo gone, the real command answers ok - the fifo was the only fault' )
+          or diag( "exit $clean_exit, output: " . substr( $clean_out, 0, 600 ) );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
 }
 
 # =====================================================================
@@ -6073,6 +6306,10 @@ core answering as the built-in, the shipped core running or the
 command loud naming the core, the operator file untouched; and no
 corrupt config losing the whole housekeeper run, the cleanup that
 needs no config standing named at ok false with the fault named.
+The same corrupt config at the real housekeeper command, whose core
+loads config at startup; no unmarked executable helper answering as
+the built-in beside the managed core; and no fifo session record
+hanging the housekeeper, the report bounded, ok false and naming it.
 The header records the
 neighbouring suites, the exact three logout pins amended in this
 branch with their measured baseline reds and the one downstream
