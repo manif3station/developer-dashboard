@@ -736,8 +736,11 @@ sub _bounded_handle_list {
     $fail->( 'sizing the attribute list', $code || 87 )
       if $sized || $code != 122 || !$size;
     $attributes = $api{HeapAlloc}->Call( $heap, 8, $size );
-    $fail->( 'allocating the attribute list', $api{GetLastError}->Call() )
-      if !$attributes;
+    # HeapAlloc sets no last error, so reading one here would name
+    # the stale 122 the sizing call left behind, not this failure.
+    # ERROR_NOT_ENOUGH_MEMORY (8) is named directly, as the native
+    # engine names it when its malloc returns NULL.
+    $fail->( 'allocating the attribute list', 8 ) if !$attributes;
     if ( !$api{InitializeProcThreadAttributeList}->Call( $attributes, 1, 0, $size_buf ) ) {
         my $error = $api{GetLastError}->Call();
         $api{HeapFree}->Call( $heap, 0, $attributes );
