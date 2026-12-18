@@ -36,12 +36,26 @@ use IO::Socket::INET;
 use Developer::Dashboard::GoRoutine qw(go wait_all);
 my $GR = 'Developer::Dashboard::GoRoutine';
 sub now { Time::HiRes::time() }
+# Per-child exit instant, CodeRabbit 4983778716: upper bounds timed
+# from spawn included child Perl startup, a false red on a loaded VM
+# however promptly the callback fired. Every child now stamps its
+# own file just before exit (a parent-named DD636_EXIT is consumed
+# by the first child only, so two pids never share one), and latency
+# is measured from that stamp. No stamp reads 99, never a pass.
+my %exit_file; my $child_n=0;
 sub child { my ($s,$code)=@_; $code//=5;
+  my $ef = delete $ENV{DD636_EXIT};
+  $ef //= $ARGV[0] . '.exit' . ++$child_n;
   my $prog = "select undef,undef,undef,$s;"
     . q{ if ($ENV{DD636_EXIT}) { require Time::HiRes; open my $f,'>',$ENV{DD636_EXIT}; print $f Time::HiRes::time(); close $f } }
     . " exit $code;";
-  return $GR->can('spawn')->([ $^X, '-e', $prog ], {}); }
-sub exit_ts { open my $f,'<',$ENV{DD636_EXIT} or return 0; my $v=<$f>; close $f; return $v||0 }
+  my $pid;
+  { local $ENV{DD636_EXIT}=$ef;
+    $pid = $GR->can('spawn')->([ $^X, '-e', $prog ], {}); }
+  $exit_file{$pid}=$ef; return $pid; }
+sub exit_ts { my ($p)=@_; my $path=$exit_file{$p//''} or return 0;
+  open my $f,'<',$path or return 0; my $v=<$f>; close $f; return $v||0 }
+sub lat { my ($p)=@_; my $e=exit_ts($p); return $e ? now()-$e : 99 }
 sub out { my %h=@_; print "$_=$h{$_}\n" for sort keys %h; }
 # Premise probe, CodeRabbit PR640: does this platform's poll truly
 # reject 100 entries past a 64 fd limit with EINVAL? Same shape the
@@ -106,7 +120,7 @@ $ENV{DD636_EXIT} = File::Spec->catfile( $dir, 'lone.exit' );
 my $r = run_case( lone => <<'PERL' );
 my $p = child(1); my $t0=now(); my $ran=0; my $at=0;
 my $alive = kill 0, $p; print "alive=$alive\n"; STDOUT->flush;
-my $lat=99; my $r = go sub { $ran=1; $at=now()-$t0; my $e=exit_ts(); $lat=$e?now()-$e:99 }, { pid => $p };
+my $lat=99; my $r = go sub { $ran=1; $at=now()-$t0; $lat=lat($p) }, { pid => $p };
 wait_all();
 out( ran=>$ran, at=>$at, lat=>$lat, status=>$r->status,
      code=>Developer::Dashboard::GoRoutine::wait_process($p) );
@@ -121,50 +135,50 @@ is( $r->{code}, 5, 'status still collectable, exact code' );
 
 # 2 pump(undef) progress, not early 0
 $r = run_case( pumpundef => <<'PERL' );
-my $p=child(1); my $t0=now(); my $ran=0;
-go sub { $ran=1 }, { pid=>$p };
+my $p=child(1); my $t0=now(); my $ran=0; my $lat=99;
+go sub { $ran=1; $lat=lat($p) }, { pid=>$p };
 my $prog = Developer::Dashboard::GoRoutine::pump(undef);
-out( ran=>$ran, prog=>$prog, elapsed=>now()-$t0 );
+out( ran=>$ran, prog=>$prog, elapsed=>now()-$t0, lat=>$lat );
 Developer::Dashboard::GoRoutine::wait_process($p);
 PERL
 ok( !$r->{capped} && $r->{ran}, 'pump(undef) lone pid fires' );
 cmp_ok( $r->{prog} // 0, '>=', 1, 'pump(undef) returns progress, not early 0' );
-cmp_ok( $r->{elapsed} // 99, '<', 2, 'pump(undef) within 1s of exit' );
+cmp_ok( $r->{lat} // 99, '<', 1, 'pump(undef) callback within 1s of child exit instant' );
 
 # 3 pid plus far timer, separate and combined
 $r = run_case( fartimer => <<'PERL' );
-my $p=child(1); my $t0=now(); my ($ran,$timer,$at)=(0,0,0);
-go sub { $ran=1; $at=now()-$t0 }, { pid=>$p };
+my $p=child(1); my $t0=now(); my ($ran,$timer,$at)=(0,0,0); my $lat=99;
+go sub { $ran=1; $at=now()-$t0; $lat=lat($p) }, { pid=>$p };
 my $t = go sub { $timer=1 }, { after=>30 };
 Developer::Dashboard::GoRoutine::pump(undef);
-out( ran=>$ran, timer=>$timer, at=>$at ); $t->kill;
+out( ran=>$ran, timer=>$timer, at=>$at, lat=>$lat ); $t->kill;
 Developer::Dashboard::GoRoutine::wait_process($p);
 PERL
 ok( !$r->{capped} && $r->{ran} && !$r->{timer}, 'pid beats far timer, timer not early' );
-cmp_ok( $r->{at} // 99, '<', 2, 'far timer cell prompt' );
+cmp_ok( $r->{lat} // 99, '<', 1, 'far timer callback within 1s of child exit instant' );
 
 $r = run_case( combined => <<'PERL' );
-my $p=child(1); my $t0=now(); my ($ran,$at)=(0,0);
-go sub { $ran=1; $at=now()-$t0 }, { pid=>$p, after=>30 };
+my $p=child(1); my $t0=now(); my ($ran,$at)=(0,0); my $lat=99;
+go sub { $ran=1; $at=now()-$t0; $lat=lat($p) }, { pid=>$p, after=>30 };
 Developer::Dashboard::GoRoutine::pump(undef);
-out( ran=>$ran, at=>$at );
+out( ran=>$ran, at=>$at, lat=>$lat );
 Developer::Dashboard::GoRoutine::wait_process($p);
 PERL
 ok( !$r->{capped} && $r->{ran}, 'combined after+pid fires on pid' );
-cmp_ok( $r->{at} // 99, '<', 2, 'combined prompt' );
+cmp_ok( $r->{lat} // 99, '<', 1, 'combined callback within 1s of child exit instant' );
 
 # 4 idle socket
 $r = run_case( idlesock => <<'PERL' );
 my $srv = IO::Socket::INET->new(Listen=>1,LocalAddr=>'127.0.0.1',LocalPort=>0,Proto=>'tcp',ReuseAddr=>1) or die $!;
-my $p=child(1); my $t0=now(); my ($ran,$at)=(0,0);
-go sub { $ran=1; $at=now()-$t0 }, { pid=>$p };
+my $p=child(1); my $t0=now(); my ($ran,$at)=(0,0); my $lat=99;
+go sub { $ran=1; $at=now()-$t0; $lat=lat($p) }, { pid=>$p };
 my $io = go sub { }, { readable=>$srv };
 Developer::Dashboard::GoRoutine::pump(undef);
-out( ran=>$ran, at=>$at ); $io->kill;
+out( ran=>$ran, at=>$at, lat=>$lat ); $io->kill;
 Developer::Dashboard::GoRoutine::wait_process($p);
 PERL
 ok( !$r->{capped} && $r->{ran}, 'pid plus idle socket fires' );
-cmp_ok( $r->{at} // 99, '<', 2, 'idle socket prompt' );
+cmp_ok( $r->{lat} // 99, '<', 1, 'idle socket callback within 1s of child exit instant' );
 
 # 5 END drain
 my $marker = File::Spec->catfile( $dir, 'end.marker' );
@@ -209,34 +223,48 @@ cmp_ok( $r->{tout} // 99, '<', 2, 'timeout prompt' );
 
 # 7 spin: long child, no early callback, CPU ceiling
 $r = run_case( spin => <<'PERL', 20 );
-my $p=child(4); my $t0=now(); my ($ran,$at,$exited)=(0,0,0);
-go sub { $ran=1; $at=now()-$t0;
+my $p=child(4); my $t0=now(); my ($ran,$at,$exited)=(0,0,0); my $lat=99;
+go sub { $ran=1; $at=now()-$t0; $lat=lat($p);
   $exited=Developer::Dashboard::GoRoutine::process_exited($p)?1:0 }, { pid=>$p };
 my @c0=times(); wait_all(); my @c1=times();
-out( ran=>$ran, at=>$at, exited=>$exited, cpu=>($c1[0]+$c1[1])-($c0[0]+$c0[1]) );
+out( ran=>$ran, at=>$at, lat=>$lat, exited=>$exited, cpu=>($c1[0]+$c1[1])-($c0[0]+$c0[1]) );
 Developer::Dashboard::GoRoutine::wait_process($p);
 PERL
 ok( !$r->{capped} && $r->{ran}, 'long child fires' );
 cmp_ok( $r->{at} // 0, '>=', 3.5, 'no callback before exit' );
-cmp_ok( $r->{at} // 99, '<', 5, 'long child within 1s of a 4s exit' );
+cmp_ok( $r->{lat} // 99, '<', 1, 'long child callback within 1s of its exit instant' );
 cmp_ok( $r->{cpu} // 99, '<', 0.5, 'no spin: waiter CPU under 0.5s in 4s' );
 ok( $r->{exited}, 'child truly exited inside its callback, not merely late' );
 
 # 8 EINTR: handled signal mid far-timer wait must not extend it
 SKIP: {
+    # 5, checked: the run_case clean-exit ok plus the 4 below.
     skip 'EINTR is POSIX only', 5 if $^O eq 'MSWin32';
     $r = run_case( eintr => <<'PERL', 15 );
 # Synchronised, CodeRabbit PR640: fixed delay from spawn proved no
 # ordering. Sender waits for the ready marker written at wait entry,
 # and the handler counts only signals while the wait flag stands.
-# Late enough, CodeRabbit 4983309650: signals at 2.0/2.3s, so a
-# full-timeout restart finishes past 5s and reds the 4.5 bound.
+# Signal train and a longer timer, CodeRabbit 4983778722: two
+# signals could both land before the C poll if the helper paused
+# after the marker, and repetition alone on a 3s timer does not fix
+# it - a pause P shrinks the slice to 3-P, so a full-restart mutant
+# last signalled at 2.6 ends at 5.6-P and passes a 4.5 bound once P
+# passes 1.1s. Here USR1 lands every 0.4s to ready+5.6 against a 6s
+# timer and a 7.5 bound: recomputing the remaining time ends at 6
+# however many EINTRs land, while a full restart ends at
+# 5.6+(6-P)=11.6-P, red unless the pause between marker and poll
+# exceeds 4.1s, far past the 1s slack every latency cell above
+# tolerates. No C seam closes that residue, and handler times
+# cannot: a safe handler runs only once the C wait returns. A sender
+# stretched by load pushes its last signal later, extending a mutant
+# further; signals after a correct return land with the flag down.
+# Pending safe signals coalesce, so the premise is at least 1, not 14.
 my ($signals,$in_wait)=(0,0); $SIG{USR1} = sub { $signals++ if $in_wait };
 my $parent=$$; my $ready="$ARGV[0].ready";
 my $s = Developer::Dashboard::GoRoutine::spawn(
-  [ $^X, '-e', "my \$d=time()+20; select undef,undef,undef,0.02 while !-e \$ARGV[0] && time()<\$d; select undef,undef,undef,2.0; kill 'USR1', $parent; select undef,undef,undef,0.3; kill 'USR1', $parent;", $ready ], {} );
+  [ $^X, '-e', "my \$d=time()+20; select undef,undef,undef,0.02 while !-e \$ARGV[0] && time()<\$d; for (1..14) { select undef,undef,undef,0.4; kill 'USR1', $parent }", $ready ], {} );
 my $t0=now(); my $ran=0;
-go sub { $ran=1 }, { after=>3 };
+go sub { $ran=1 }, { after=>6 };
 $in_wait=1; open my $rf,'>',$ready or die $!; close $rf;
 Developer::Dashboard::GoRoutine::pump(undef);
 $in_wait=0;
@@ -245,27 +273,28 @@ Developer::Dashboard::GoRoutine::wait_process($s);
 PERL
     ok( $r->{ran}, 'timer fires after handled signals' );
     cmp_ok( $r->{signals} // 0, '>=', 1,
-        'premise: handled signal truly delivered mid-wait' );
-    cmp_ok( $r->{elapsed} // 0, '>=', 2.8,
+        'premise: handled signal delivered while the wait flag stood' );
+    cmp_ok( $r->{elapsed} // 0, '>=', 5.8,
         'timer not early: timers unchanged below too' );
-    cmp_ok( $r->{elapsed} // 99, '<', 4.5,
-        'EINTR recomputes remaining, wait not extended' );
+    cmp_ok( $r->{elapsed} // 99, '<', 7.5,
+        'EINTR recomputes remaining, signal train does not extend the wait' );
 }
 
 # 9 two pids staggered
 $r = run_case( twopids => <<'PERL', 20 );
 my $a=child(1,3); my $b=child(3,4); my $t0=now();
-my %at; my %ex;
-go sub { $at{a}=now()-$t0; $ex{a}=Developer::Dashboard::GoRoutine::process_exited($a)?1:0 }, { pid=>$a };
-go sub { $at{b}=now()-$t0; $ex{b}=Developer::Dashboard::GoRoutine::process_exited($b)?1:0 }, { pid=>$b };
+my %at; my %ex; my %lat;
+go sub { $at{a}=now()-$t0; $lat{a}=lat($a); $ex{a}=Developer::Dashboard::GoRoutine::process_exited($a)?1:0 }, { pid=>$a };
+go sub { $at{b}=now()-$t0; $lat{b}=lat($b); $ex{b}=Developer::Dashboard::GoRoutine::process_exited($b)?1:0 }, { pid=>$b };
 wait_all();
-out( a=>$at{a}//-1, b=>$at{b}//-1, exa=>$ex{a}//0, exb=>$ex{b}//0 );
+out( a=>$at{a}//-1, b=>$at{b}//-1, lata=>$lat{a}//99, latb=>$lat{b}//99,
+     exa=>$ex{a}//0, exb=>$ex{b}//0 );
 Developer::Dashboard::GoRoutine::wait_process($a);
 Developer::Dashboard::GoRoutine::wait_process($b);
 PERL
-cmp_ok( $r->{a} // 99, '<', 2, 'first pid prompt' );
+cmp_ok( $r->{lata} // 99, '<', 1, 'first pid callback within 1s of its own exit instant' );
 cmp_ok( $r->{b} // 0, '>=', 2.5, 'second pid not early' );
-cmp_ok( $r->{b} // 99, '<', 4, 'second pid within 1s of a 3s exit' );
+cmp_ok( $r->{latb} // 99, '<', 1, 'second pid callback within 1s of its own exit instant' );
 ok( $r->{exa} && $r->{exb}, 'both children truly exited inside their callbacks' );
 
 # 10 docs: the GoRoutine POD names the ruled bound where pid is
