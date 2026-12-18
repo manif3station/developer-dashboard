@@ -925,6 +925,117 @@ SKIP: {
         'steward gate guard: the descriptor holder is left alive by the steward' );
 }
 
+# Pin 15: a path lsof has to escape is still a held path
+# (issue 587, CodeRabbit Minor on PR 569). lsof -F prints a
+# newline in a name as the two characters \n, a carriage
+# return as \r, a tab as \t and a literal backslash doubled -
+# all four probed against real lsof, 18 Dec 2026, so the
+# reviewer's "a literal backslash prints unchanged" is wrong
+# and a fix mapping only newline and carriage return would
+# still miss tab and backslash directories. The darwin scan
+# compared lsof's escaped name against the raw path, so a
+# holder under any such directory was omitted and the release
+# removed the tree under a standing process; the registry
+# encodes newline and carriage return, so these paths are
+# reachable, not hypothetical. The contract is the Linux one
+# on every leg: the holder is ended whatever the directory is
+# called. The literal backslash-n directory stands beside the
+# newline one as the collision guard: escaping that conflates
+# the two names would end its holder when the newline tree is
+# released, and that must not happen.
+SKIP: {
+    skip 'holder scan needs /proc or darwin lsof', 7
+      if !$HAS_HOLDER_SCAN;
+    my $stage = File::Spec->catdir( $SCRATCH, 'c15-stage' );
+    my $code  = <<'CHILD';
+use File::Path qw(make_path);
+require Developer::Dashboard::GoRoutine;
+make_path($ENV{STAGE});
+my %names = (
+    nl  => "dir\nname",
+    cr  => "dir\rname",
+    tab => "dir\tname",
+    bsn => 'dir\nname',
+);
+my $sleeper = q{
+    $SIG{TERM} = "IGNORE";
+    my %names = ( nl => "dir\nname", cr => "dir\rname",
+        tab => "dir\tname", bsn => 'dir\nname' );
+    my $dir = "$ENV{STAGE}/" . $names{ $ENV{TAG} };
+    open my $fh, "<", "$dir/held.txt" or die $!;
+    open my $rf, ">", $ENV{READY} or die $!;
+    print {$rf} "ready\n"; close $rf;
+    my $end = time() + 90;
+    while ( time() < $end ) { select undef, undef, undef, 0.1; }
+};
+my ( %victims, @pids );
+END { kill "KILL", @pids if @pids; }
+for my $tag ( sort keys %names ) {
+    my $dir = "$ENV{STAGE}/" . $names{$tag};
+    make_path($dir);
+    open my $hf, ">", "$dir/held.txt" or die $!;
+    print {$hf} "x"; close $hf;
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, "-e", $sleeper ],
+        {   env => { %ENV, TAG => $tag, READY => "$ENV{STAGE}/$tag.ready" },
+            stdout => "$ENV{STAGE}/$tag.out",
+            stderr => "$ENV{STAGE}/$tag.err",
+        } );
+    $victims{$tag} = $pid;
+    push @pids, $pid;
+}
+my $ready = 0;
+for ( 1 .. 300 ) {
+    $ready = ( grep { -e "$ENV{STAGE}/$_.ready" } keys %names ) == 4 ? 1 : 0;
+    last if $ready;
+    select undef, undef, undef, 0.1;
+}
+my $alive = sub {
+    my ($pid) = @_;
+    return 0 if !kill 0, $pid;
+    if ( open my $sf, "<", "/proc/$pid/stat" ) {
+        my $stat = <$sf>; close $sf;
+        my $idx = rindex( $stat, ")" );
+        my @f = split " ", substr( $stat, $idx + 1 );
+        return ( $f[0] // "Z" ) ne "Z" ? 1 : 0;
+    }
+    my $st = qx(ps -o state= -p $pid 2>/dev/null);
+    return defined $st && $st =~ /\S/ && $st !~ /Z/ ? 1 : 0;
+};
+my %r = ( ready => $ready );
+Local::TempSteward::_release( "$ENV{STAGE}/" . $names{nl} );
+$r{nl_alive}       = $alive->( $victims{nl} );
+$r{bsn_bystander}  = $alive->( $victims{bsn} );
+for my $tag (qw(cr tab bsn)) {
+    Local::TempSteward::_release( "$ENV{STAGE}/" . $names{$tag} );
+    $r{"${tag}_alive"} = $alive->( $victims{$tag} );
+}
+$r{trees_gone} = ( grep { -d "$ENV{STAGE}/" . $names{$_} } keys %names ) ? 0 : 1;
+kill "KILL", @pids;
+open my $rf, ">", "$ENV{RDV}.tmp" or die $!;
+print {$rf} "$_=$r{$_}\n" for sort keys %r;
+close $rf;
+rename "$ENV{RDV}.tmp", $ENV{RDV} or die $!;
+CHILD
+    my ( $pid, $rdv ) = _spawn_steward_child( 'escapedpath', $stage, $code );
+    my $r = _child_results( $rdv, 90 );
+    _reap($pid);
+    ok( $r->{ready},
+        'escaped path premise: a TERM-resistant holder stands under each of the newline, carriage return, tab and literal backslash-n directories' );
+    ok( defined $r->{nl_alive} && !$r->{nl_alive},
+        'escaped path: the holder under a directory whose name carries a newline is ended by the release' );
+    ok( $r->{bsn_bystander},
+        'escaped path collision guard: releasing the newline tree leaves the literal backslash-n holder alive' );
+    ok( defined $r->{cr_alive} && !$r->{cr_alive},
+        'escaped path: the holder under a carriage return directory is ended' );
+    ok( defined $r->{tab_alive} && !$r->{tab_alive},
+        'escaped path: the holder under a tab directory is ended' );
+    ok( defined $r->{bsn_alive} && !$r->{bsn_alive},
+        'escaped path: the holder under a literal backslash directory is ended' );
+    ok( $r->{trees_gone},
+        'escaped path: every escaped-name tree is removed' );
+}
+
 done_testing;
 
 __END__
