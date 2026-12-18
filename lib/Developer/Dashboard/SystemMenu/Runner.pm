@@ -1435,11 +1435,16 @@ sub _end_own_orphan {
     require Time::HiRes;
     my $pid = _noted_pid($file);
     return if !$pid || $pid == $$ || !process_running($pid);
+    my ( $family, undef ) = $self->_close_worker_family($pid);
+    my @pids = map { $_->{pid} }
+      grep { $self->_member_identity($_) eq 'stands' } @{$family};
     kill 'TERM', $pid;
     my $until = Time::HiRes::time() + 3;
     Time::HiRes::sleep(0.05)
       while process_running($pid) && Time::HiRes::time() < $until;
+    terminate_process( $_, 'KILL' ) for @pids;
     kill 'KILL', $pid if process_running($pid);
+    $self->_family_gone_within( \@pids, 5 );
     my $gone = Time::HiRes::time() + 3;
     Time::HiRes::sleep(0.05)
       while process_running($pid) && Time::HiRes::time() < $gone;
