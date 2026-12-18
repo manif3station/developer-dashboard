@@ -48,6 +48,9 @@ use Developer::Dashboard::ProcessSupervision qw(
     _dashboard_core_helper_path
     _taskkill_command
     _bounded_system
+    _stop_deadline_spent
+    _charged_sleep
+    _refuse_unknown_stop_scan
 );
 
 our $SIGNAL_RUNNER;
@@ -1850,7 +1853,7 @@ sub _terminate_loop_workers {
     for my $pid ( keys %{$active_workers} ) {
         for ( 1 .. 20 ) {
             last if !$self->_pid_is_running($pid);
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
 
         # A command child that ignores SIGTERM can still be
@@ -1907,7 +1910,7 @@ sub _terminate_loop_workers {
         # waits and reaps; it exits at once when the child is gone.
         for ( 1 .. 20 ) {
             last if !$self->_pid_is_running($pid);
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
         $self->_reap_child_process($pid);
 
@@ -2126,7 +2129,7 @@ sub _kill_proven_group_members {
         last
           if !grep { $self->_pid_is_running( $_->{pid} ) }
           @{ $census->{proven} }, @{ $census->{refused} };
-        sleep 0.1;
+        _charged_sleep 0.1;
     }
     my %survivor = map { $_ => 1 }
       grep { $self->_pid_is_running($_) }
@@ -2752,7 +2755,7 @@ sub stop_loop {
         my $grace = 20 + 20 * scalar(@state_worker_pids);
         for ( 1 .. $grace ) {
             last if !$self->_pid_is_running($pid);
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
         # On Windows the loop's SIGTERM handler can never run (Perl kill TERM
         # terminates the process without delivering the signal), so the record
@@ -2798,7 +2801,7 @@ sub stop_loop {
           if $self->_pid_is_running($pid) && !$withheld;
         for ( 1 .. 20 ) {
             last if !$self->_pid_is_running($pid);
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
         # Backstop after the loop is gone: sweep any worker the loop did not
         # reap (the KILL escalation path skips its handler). Fix A keeps the

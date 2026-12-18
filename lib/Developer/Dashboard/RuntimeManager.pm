@@ -45,6 +45,9 @@ use Developer::Dashboard::ProcessSupervision qw(
     _close_inherited_fds
     _dashboard_core_helper_path
     _bounded_system
+    _stop_deadline_spent
+    _charged_sleep
+    _refuse_unknown_stop_scan
 );
 
 our $SIGNAL_MANAGER;
@@ -660,7 +663,7 @@ sub _terminate_spawned_web_child {
         my %known = ( $pid => 1 );
         my $quiet = 0;
         my $until = time() + 10;
-        while ( $quiet < 2 && time() < $until ) {
+        while ( $quiet < 2 && time() < $until && !_stop_deadline_spent() ) {
             my $rows = $self->_proc_tree_rows or last;
             my ( %children_of, %row_of );
             for my $row ( @{$rows} ) {
@@ -710,7 +713,7 @@ sub _terminate_spawned_web_child {
             else {
                 $quiet++;
             }
-            sleep 0.02 if $quiet < 2;
+            _charged_sleep 0.02 if $quiet < 2;
         }
         warn "Dashboard web staging cleanup incomplete: the spawned child's family did not close inside the census bound, so a late worker may still stand\n"
           if $quiet < 2;
@@ -753,7 +756,7 @@ sub _terminate_spawned_web_child {
     }
     my $status = Developer::Dashboard::GoRoutine::wait_process($pid);
     my $until  = time() + 5;
-    while ( @family > 1 && time() < $until ) {
+    while ( @family > 1 && time() < $until && !_stop_deadline_spent() ) {
         my $rows = $self->_proc_tree_rows or last;
         my %row_of = map { $_->{pid} => $_ } @{$rows};
         my @standing = grep {
@@ -768,7 +771,7 @@ sub _terminate_spawned_web_child {
             $self->_checked_proof( 'spawn-family-ticks-exact', @standing ),
             $_, 'KILL' )
           for @standing;
-        sleep 0.05;
+        _charged_sleep 0.05;
     }
     if ( @family > 1 ) {
 
@@ -3504,7 +3507,7 @@ sub _stop_web_work {
             last if $remaining <= 0;
             my $interval = $self->_runtime_poll_interval;
             $interval = $remaining if $interval > $remaining;
-            sleep $interval;
+            _charged_sleep $interval;
         }
         my @win_killed;
         my @win_root = $pid && kill 0, $pid ? $win_unchanged->( 'serve', $pid ) : ();
@@ -3782,7 +3785,7 @@ sub _stop_web_work {
             legacy_pids   => \@legacy_web_pids,
             titled_pids   => \@titled_web_pids,
         );
-        sleep $self->_runtime_poll_interval;
+        _charged_sleep $self->_runtime_poll_interval;
     }
 
     $self->_wait_for_web_teardown_bound( $pid, @titled_web_pids );
@@ -4549,7 +4552,7 @@ sub _stop_web_late_generations {
                 $self->_reap_child_processes(@overdue_pids);
             }
         }
-        sleep $self->_runtime_poll_interval;
+        _charged_sleep $self->_runtime_poll_interval;
         $waited += $self->_runtime_poll_interval;
     }
 
@@ -4576,7 +4579,7 @@ sub _stop_web_late_generations {
 # bounded by a monotonic deadline, so slow polling cannot
 # extend the wait beyond ten elapsed seconds.
 # Input: web pids (undef entries ignored).
-# Output: true value.
+# Output: 1 where none stands, 0 where one stands past the bound.
 sub _wait_for_web_teardown_bound {
     my ( $self, @pids ) = @_;
     @pids = grep { defined $_ && $_ =~ /^\d+$/ && $_ > 0 } @pids;
@@ -4587,9 +4590,12 @@ sub _wait_for_web_teardown_bound {
         last if $remaining <= 0;
         my $interval = $self->_runtime_poll_interval;
         $interval = $remaining if $interval > $remaining;
-        sleep $interval;
+        _charged_sleep $interval;
     }
-    return 1;
+    # Issue 618: the verdict is who stands, never the wait
+    # itself - pids standing past the window, or past a spent
+    # shared deadline that cut the window short, are unclean.
+    return ( grep { $self->_pid_is_running($_) } @pids ) ? 0 : 1;
 }
 
 # _wait_for_unix_web_shutdown(%args)
@@ -5584,7 +5590,7 @@ sub _terminate_recorded_ajax_trees {
         for ( 1 .. 20 ) {
             last if !grep { $self->_pid_is_running( $_->{pid} ) } @live;
             last if time() >= $_SIGNAL_DEADLINE;
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
         my $kill_rows = eval { $self->_identity_rows };
         return $listing_lost->() if $had_listing && !defined $kill_rows;
@@ -5746,7 +5752,7 @@ sub _terminate_recorded_ajax_trees {
     while ( $waited < 5 ) {
         my $standing = grep { $self->_ajax_record_anything_standing( $rows, $_ ) } @active;
         last if !$standing;
-        sleep $self->_runtime_poll_interval;
+        _charged_sleep $self->_runtime_poll_interval;
         $waited += $self->_runtime_poll_interval;
         $rows = $self->_proc_tree_rows;
         if ( !defined $rows ) { $listing_failed = 1; last; }
@@ -5870,7 +5876,7 @@ sub _terminate_recorded_ajax_trees {
             }
             my $grace = 0;
             while ( $grace < 2 ) {
-                sleep $self->_runtime_poll_interval;
+                _charged_sleep $self->_runtime_poll_interval;
                 $grace += $self->_runtime_poll_interval;
             }
             $rows = $self->_proc_tree_rows;
@@ -5902,7 +5908,7 @@ sub _terminate_recorded_ajax_trees {
             $rows = $self->_proc_tree_rows;
             last if !defined $rows;
             last if !grep { $self->_ajax_record_anything_standing( $rows, $_ ) } @active;
-            sleep $self->_runtime_poll_interval;
+            _charged_sleep $self->_runtime_poll_interval;
             $settle += $self->_runtime_poll_interval;
         }
     }
@@ -6096,7 +6102,7 @@ sub _wait_for_windows_proven_port_release {
         return 1
           if !scalar $self->_proven_serve_listeners( $port, \@standing )
           && !$self->_web_start_processes_for_port($port);
-        sleep 0.1;
+        _charged_sleep 0.1;
     }
     my @standing = $self->_listener_pids_for_port( $port, 1, $host );
     return !scalar $self->_proven_serve_listeners( $port, \@standing )
@@ -6609,7 +6615,7 @@ sub _ensure_collector_pid_stopped {
         $self->_checked_proof( 'caller-proven-collector', $pid ), $pid );
     for ( 1 .. 20 ) {
         last if !$self->_pid_is_running($pid);
-        sleep 0.1;
+        _charged_sleep 0.1;
     }
 
     # Rechecked before KILL: the generation the TERM went
@@ -6624,7 +6630,7 @@ sub _ensure_collector_pid_stopped {
             $self->_checked_proof( 'token-exact-unchanged', $pid ), $pid );
         for ( 1 .. 20 ) {
             last if !$self->_pid_is_running($pid);
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
     }
 
@@ -8031,7 +8037,7 @@ sub _stop_web_pid_for_lifetime_owner {
         $self->_checked_proof( 'gate:serve', $pid ), $pid );
     for ( 1 .. 30 ) {
         return $pid if !$self->_pid_is_running($pid);
-        sleep $self->_runtime_poll_interval;
+        _charged_sleep $self->_runtime_poll_interval;
     }
     $self->_gated_signal( 'KILL',
         $self->_checked_proof( 'token-exact-unchanged', $pid ), $pid )
@@ -8308,7 +8314,7 @@ sub _stop_web_pid_as_its_watcher {
     for ( 1 .. 30 ) {
         return $refused_standing->() ? undef : $pid
           if !$self->_pid_is_running($pid);
-        sleep $self->_runtime_poll_interval;
+        _charged_sleep $self->_runtime_poll_interval;
     }
 
     # Issue 479: the final kill rechecks the generation the
@@ -8453,7 +8459,7 @@ sub _web_pid_outlives_stop_confirm {
     my $looks = $self->_web_stop_confirm_looks;
     for my $look ( 1 .. $looks ) {
         return 0 if !$self->_pid_is_running($pid);
-        sleep $self->_web_stop_confirm_pause_seconds if $look < $looks;
+        _charged_sleep $self->_web_stop_confirm_pause_seconds if $look < $looks;
     }
     return 1;
 }
@@ -8609,7 +8615,7 @@ sub _stop_collector_supervisor {
             $pid );
         for ( 1 .. 20 ) {
             last if !$self->_pid_is_running($pid);
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
 
         # Issue 479: KILL only the generation the TERM went
@@ -8621,7 +8627,7 @@ sub _stop_collector_supervisor {
             { kind => 'collector-supervisor' } );
         for ( 1 .. 20 ) {
             last if !$self->_pid_is_running($pid);
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
         $self->_reap_child_process($pid);
 
@@ -9605,7 +9611,7 @@ sub _send_signal {
                 last
                   if defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE
                   && time() >= $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE;
-                sleep 0.1;
+                _charged_sleep 0.1;
             }
             my @still_running = grep { $self->_pid_is_running($_) } @targets;
             return scalar @targets if !@still_running;
@@ -9828,7 +9834,7 @@ sub _pkill_perl {
         for ( 1 .. 20 ) {
             last if !grep { $self->_pid_is_running($_) } @pids;
             last if time() >= $_SIGNAL_DEADLINE;
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
     };
 
@@ -10277,6 +10283,7 @@ sub _ps_processes {
             );
             return $? >> 8;
         };
+        _refuse_unknown_stop_scan( $exit_code, 'PowerShell process table' );
         return if $exit_code != 0;
         return () if !defined $stdout;
         my @procs;
@@ -10293,6 +10300,7 @@ sub _ps_processes {
         _bounded_system 'ps', '-eo', 'pid=,uid=,args=';
         return $? >> 8;
     };
+    _refuse_unknown_stop_scan( $exit_code, 'ps process table' );
     return if $exit_code != 0;
     my @procs;
     for my $line ( split /\n/, $stdout ) {
@@ -10368,6 +10376,7 @@ sub _listener_pids_for_port {
         _bounded_system 'ss', '-ltnp', "( sport = :$port )";
         return $? >> 8;
     };
+    _refuse_unknown_stop_scan( $exit_code, 'ss listener' );
     my @pids;
     my $has_stdout = defined $stdout && $stdout ne '';
     if ( $exit_code == 0 && $has_stdout ) {
@@ -10941,6 +10950,7 @@ sub _listener_pids_for_port_via_lsof {
         _bounded_system 'lsof', '-nP', "-iTCP:$port", '-sTCP:LISTEN', '-Fp';
         return $? >> 8;
     };
+    _refuse_unknown_stop_scan( $exit_code, 'lsof listener' );
     return () if $exit_code != 0 || !defined $stdout || $stdout eq '';
     my %seen;
     my @pids;
@@ -10975,6 +10985,7 @@ sub _listener_pids_for_port_via_netstat {
         _bounded_system 'netstat', '-ano';
         return $? >> 8;
     };
+    _refuse_unknown_stop_scan( $exit_code, 'netstat listener' );
     return () if $exit_code != 0 || !defined $stdout || $stdout eq '';
     my %seen;
     my @pids;
@@ -11403,7 +11414,7 @@ sub _wait_for_port_release {
     # port accepts.
     for ( 1 .. 50 ) {
         return 1 if !scalar $self->_listener_pids_for_port( $port, 1, $host );
-        sleep 0.1;
+        _charged_sleep 0.1;
     }
     return !scalar $self->_listener_pids_for_port( $port, 1, $host );
 }
