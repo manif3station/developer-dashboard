@@ -377,6 +377,26 @@ go_ev_poll_remaining(struct pollfd *fds, nfds_t n, long ms)
 }
 #endif
 
+/* Issue 636: plain sleep, for a wait attempt that came back at once
+   with nothing due (see the floor in go_ev_wait). */
+static void
+go_ev_sleep_ms(long ms)
+{
+    if (ms <= 0)
+        return;
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    {
+        struct pollfd dummy;
+        dummy.fd = -1;
+        dummy.events = 0;
+        dummy.revents = 0;
+        (void)go_ev_poll_remaining(&dummy, 0, ms);
+    }
+#endif
+}
+
 static int
 go_ev_wait(long timeout_ms, int *due, int max_due)
 {
@@ -458,7 +478,8 @@ go_ev_wait(long timeout_ms, int *due, int max_due)
     {
         double wait_end = go_ev_now() + (double)wait_ms / 1000.0;
         for (;;) {
-            double remaining = wait_end - go_ev_now();
+            double slice_start = go_ev_now();
+            double remaining = wait_end - slice_start;
             long slice_ms;
             if (remaining < 0.0)
                 remaining = 0.0;
@@ -507,10 +528,12 @@ go_ev_wait(long timeout_ms, int *due, int max_due)
                             io = next;
                         }
                     }
-                    /* Issue 636: the over-limit scan is zero-timeout; without
-                       sleeping the slice it busy-spins for the whole wait. */
+                    /* Issue 636: the over-limit scan is zero-timeout, so
+                       readiness must be resampled like a pid: at most a
+                       25ms sleep here, never the whole wait, and the
+                       floor below keeps it from busy-spinning. */
                     if (count == 0 && slice_ms > 0)
-                        Sleep((DWORD)slice_ms);
+                        Sleep((DWORD)(slice_ms > 25 ? 25 : slice_ms));
                 } else {
                     fd_set read_set, write_set;
                     struct timeval tv;
@@ -648,6 +671,26 @@ go_ev_wait(long timeout_ms, int *due, int max_due)
         #else
                 Sleep((DWORD)slice_ms);
         #endif
+            }
+
+            /* Issue 636, the error road: a wait attempt can come back
+               at once with nothing due - poll failing (EINVAL past the
+               fd limit, ENOMEM), a failed Windows select, a zero-timeout
+               scan. Before the slice loop that returned to Perl; inside
+               it, unchecked, the loop busy-spins until wait_end, up to
+               the full hour. So an empty iteration stands at least
+               25ms (or to the slice end, when that is nearer) before
+               the timers and pids below are collected: no spin, a
+               transient error is retried next iteration instead of
+               slept through, and a timer due at the end is still
+               collected in this pass. A wait that blocked, or found
+               something, is untouched. */
+            if (count == 0 && slice_ms > 0) {
+                long floor_ms = slice_ms > 25 ? 25 : slice_ms;
+                double short_by = slice_start
+                    + (double)floor_ms / 1000.0 - go_ev_now();
+                if (short_by > 0.0)
+                    go_ev_sleep_ms((long)(short_by * 1000.0) + 1);
             }
 
             /* Timers that expired during the wait. Stop at max_due, as above. */
