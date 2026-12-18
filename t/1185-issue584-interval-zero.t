@@ -169,6 +169,28 @@ if ( $case eq 'worker_error_infinite' || $case eq 'worker_error_small' ) {
     exit 3;
 }
 
+if ( $case eq 'run_once_infinite' || $case eq 'run_once_small' ) {
+
+    # run_once with a real cwd, so nothing dies before the job
+    # write: a JSON number 1e999 stands numeric Inf never
+    # stringified, and write_job is handed the job interval
+    # raw. Execution after the write is stubbed, because the
+    # persisted job record is the thing under test, never the
+    # command.
+    local *Developer::Dashboard::CollectorRunner::_run_job = sub {
+        return ( 'child', '', 0, 0 );
+    };
+    my $result = $runner->run_once(
+        {
+            name     => $name,
+            command  => 'printf child',
+            cwd      => $home,
+            interval => $case eq 'run_once_infinite' ? '1e999' + 0 : 0.00001,
+        }
+    );
+    exit( $result && !$result->{exit_code} ? 0 : 3 );
+}
+
 if ( $case eq 'cadence' ) {
     my $sleeps = 0;
     local *Developer::Dashboard::CollectorRunner::_sleep_until_next_tick = sub {
@@ -259,6 +281,7 @@ sub _run_case {
         chomp $sleep_seconds if defined $sleep_seconds;
     }
     my $state = eval { $runner->loop_state($name) };
+    my $job   = eval { Developer::Dashboard::Collector->new( paths => $paths )->read_job($name) };
     return {
         pid     => $pid,
         exited  => $exited ? 1 : 0,
@@ -267,6 +290,7 @@ sub _run_case {
         ticks   => scalar @ticks,
         sleep   => $sleep_seconds,
         state   => $state,
+        job     => $job,
     };
 }
 
@@ -713,6 +737,52 @@ for my $case (
         'tiny interval: no loop child left standing' );
 }
 
+# The last raw write, CollectorRunner 145: run_once persists
+# the job before it runs, interval raw. The worker error cell
+# above dies on its missing cwd before this write, but a
+# numeric Inf job with a real cwd reaches it: the encoder
+# writes a bare inf into job.json, and read_job, the record
+# every later start re-reads, dies on it. The contract is the
+# outcome: the persisted job stands readable JSON with no
+# non-finite interval, absent or normalised, and a small
+# positive interval stands kept beside it.
+{
+    my $r = _run_case( 'run_once_infinite', 'issue584.run-once-infinite' );
+    ok( $r->{pid}, 'run_once Inf: the child stands spawned (premise)' );
+    ok( $r->{exited} && defined $r->{code} && $r->{code} == 0,
+        'run_once Inf: the run with a real cwd returns cleanly' )
+      or diag( sprintf 'exited=%s code=%s elapsed=%.2f',
+        $r->{exited}, defined $r->{code} ? $r->{code} : 'undef', $r->{elapsed} );
+    my $job = $r->{job} || {};
+    is( $job->{name}, 'issue584.run-once-infinite',
+        'run_once Inf: the persisted job stands readable JSON, never a bare inf record' );
+    ok( ( $job->{name} || '' ) eq 'issue584.run-once-infinite'
+          && ( !defined $job->{interval}
+            || ( $job->{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/
+                && $job->{interval} > 0
+                && $job->{interval} - $job->{interval} == 0 ) ),
+        'run_once Inf: no non-finite interval stands in the persisted job, absent or normalised' )
+      or diag( 'job interval='
+          . ( defined $job->{interval} ? $job->{interval} : 'undef' ) );
+    ok( $r->{pid} && !Developer::Dashboard::GoRoutine::process_running( $r->{pid} ),
+        'run_once Inf: no child left standing' );
+
+    my $c = _run_case( 'run_once_small', 'issue584.run-once-small' );
+    ok( $c->{exited} && defined $c->{code} && $c->{code} == 0,
+        'run_once control: the small interval run returns cleanly beside it' )
+      or diag( sprintf 'exited=%s code=%s elapsed=%.2f',
+        $c->{exited}, defined $c->{code} ? $c->{code} : 'undef', $c->{elapsed} );
+    my $control = $c->{job} || {};
+    ok( ( $control->{name} || '' ) eq 'issue584.run-once-small'
+          && defined $control->{interval}
+          && abs( $control->{interval} - 0.00001 ) < 0.000000001,
+        'run_once control: a small positive interval stands kept in the persisted job' )
+      or diag( 'job interval='
+          . ( defined $control->{interval} ? $control->{interval} : 'undef' ) );
+    ok( $c->{pid} && !Developer::Dashboard::GoRoutine::process_running( $c->{pid} ),
+        'run_once control: no child left standing' );
+}
+
 done_testing;
 
 __END__
@@ -763,7 +833,11 @@ record unreadable JSON. The tiny end stands pinned beside
 it on the fake clock: 1e-320 is finite and positive, one
 second over it overflows the beats division to Inf, and the
 outcome owed is readable state, finite ticks_due and a
-finite sleep, by cap, floor or fallback alike.
+finite sleep, by cap, floor or fallback alike. The last raw
+write closes the sweep: run_once must never persist a numeric
+Inf job interval into job.json, where a bare inf would leave
+the record every later start re-reads unreadable, with a
+small positive interval kept beside it.
 
 =head1 WHY IT EXISTS
 
