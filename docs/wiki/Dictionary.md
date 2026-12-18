@@ -223,9 +223,11 @@ nested skill roots for forms such as `d2 nest.level1.level2.here`. See
 
 ## Editor Workspace
 
-The browser editor's layout for a page: a section rail on the left, the
-page's blocks in the centre, and a guidance panel. Presentation only; the
-document model and save behaviour are unchanged. See [Pages](Pages).
+The browser editor's layout for a page: in a wide window, a section list,
+the page's blocks and a guidance panel side by side; at 900px or narrower,
+one column, the page's blocks first, then the section list, with the
+guidance last. Presentation only; the document model and save behaviour are
+unchanged. See [Pages](Pages).
 
 ## Envelope
 
