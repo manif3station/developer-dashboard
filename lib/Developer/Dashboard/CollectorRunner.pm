@@ -1174,39 +1174,52 @@ sub _waitpid_nonblocking {
 # its identity, a group member's descent or recorded
 # token is recomputed from the census rows, a Windows
 # descendant's chain and its root are recomputed from the
-# listing - and a tokenless proof signals nobody. The
-# snapshot is judged as captured, with no second token
-# read: the generation was read once, immediately before
-# TERM, and rechecked once at KILL (_generation_at_kill),
-# so a holder that changes in the grace is caught there;
-# reading it a third time inside the seam would only
-# widen the window it claims to close.
+# listing - and a tokenless proof signals nobody. A loop
+# or worker token is judged against the live holder here,
+# exact, at every send: digits alone prove nobody, so a
+# token that is not the generation now holding the number
+# - stale, another process's, or a number somebody typed
+# - signals nobody, and an unreadable live token fails
+# closed the same way. The callers still read the
+# generation once before TERM and recheck it at KILL
+# (_generation_at_kill) to decide what a changed holder
+# means for the record; the seam's own read is what makes
+# the proof itself unforgeable, and it stands immediately
+# before the leaf, which is the narrowest window there is.
 # Input: 'TERM', 'KILL' or 'TASKKILL', the exact pid, and
 # the proof hash reference.
-# Output: true where the gate held and the leaf was
-# called, false where nobody was signalled.
+# Output: true only where the gate held and the leaf
+# itself reported the send - a taskkill that exits
+# non-zero, a native termination that throws, or a kill
+# the kernel delivers to nobody is never a signal sent,
+# so no road above cleans a record away over it.
 sub _signal_proven {
     my ( $self, $signal, $pid, $proof ) = @_;
+    local $?;
     return 0 if $signal !~ /\A(?:TERM|KILL|TASKKILL)\z/;
     return 0 if !defined $pid || $pid !~ /\A\d+\z/ || $pid <= 1 || $pid == $$;
     return 0 if !$self->_signal_proof_holds( $pid, $proof );
     if ( $signal eq 'TASKKILL' ) {
         my @taskkill = ( _taskkill_command(), '/PID', $pid, '/F' );
-        capture { system @taskkill };
-        return 1;
+        my ( undef, undef, $status ) = capture { system @taskkill };
+        return defined $status && $status == 0 ? 1 : 0;
     }
     if ( is_windows() ) {
 
         # Perl kill never reaches a CreateProcess child (it
         # has no console to deliver the event to); the
         # native process API maps TERM and KILL onto native
-        # termination.
+        # termination. Its failures are exceptions, and a
+        # failed leaf is a send that never happened, never
+        # a death this road dies over.
         require Developer::Dashboard::GoRoutine;
-        Developer::Dashboard::GoRoutine::terminate_process( $pid, $signal );
-        return 1;
+        my $sent = eval {
+            Developer::Dashboard::GoRoutine::terminate_process( $pid, $signal );
+            1;
+        };
+        return $sent ? 1 : 0;
     }
-    kill( $signal eq 'TERM' ? 15 : 9, $pid );
-    return 1;
+    return kill( $signal eq 'TERM' ? 15 : 9, $pid ) ? 1 : 0;
 }
 
 # _signal_proof_holds($pid, $proof)
@@ -1221,9 +1234,14 @@ sub _signal_proof_holds {
     return 0 if ref($proof) ne 'HASH';
     my $kind = $proof->{kind} || '';
     if ( $kind eq 'collector-worker' ) {
-        return 0 if !_token_carries_digits( $proof->{token} );
         return 0 if ref( $proof->{identity} ) ne 'HASH';
         return 0 if !$self->_worker_pid_is_verified( $pid, $proof->{identity} );
+
+        # The token exact against the live holder, never
+        # digits alone: a verified title beside another
+        # generation's stamp is a holder nobody bound.
+        return 0
+          if !_tokens_exact( $proof->{token}, $self->_loop_start_token($pid) );
 
         # A taskkill root judged against a listing: where
         # the listing names the root, its start stamp must
@@ -1240,11 +1258,12 @@ sub _signal_proof_holds {
         return 1;
     }
     if ( $kind eq 'collector' ) {
-        return 0 if !_token_carries_digits( $proof->{token} );
         return 0 if !defined $proof->{name} || $proof->{name} eq '';
-        return ( $self->_is_managed_loop( $pid, $proof->{name} )
-              || $self->_state_confirms_managed_loop( $proof->{name}, $pid ) )
-          ? 1 : 0;
+        return 0
+          if !$self->_is_managed_loop( $pid, $proof->{name} )
+          && !$self->_state_confirms_managed_loop( $proof->{name}, $pid );
+        return _tokens_exact( $proof->{token},
+            $self->_loop_start_token($pid) ) ? 1 : 0;
     }
     if ( $kind eq 'group-member' ) {
         return $self->_census_member_proven(
@@ -2396,12 +2415,40 @@ sub stop_loop {
     # A missing pidfile does not mean nothing is running. Returning here - which
     # this did - is how a stop reported success while supervisor loops kept
     # firing every interval, and it is the same wrong assumption start_loop made.
+    # Issue 479: a state file that stands but cannot be
+    # read is not an absent collector. Every reader below
+    # eval-swallows loop_state - discovery reads no loop,
+    # the worker set reads empty, identity reads unproven -
+    # so a torn record let this stop kill what the pidfile
+    # named, or nothing at all, then mark stopped and clean
+    # both files away over workers nobody had even listed.
+    # The record is judged once, here, before any signal:
+    # unreadable dies loudly with the record retained.
+    # No state file is the absent case and stays quiet.
+    if ( -f $self->_statefile($name) ) {
+        my $readable = eval { $self->loop_state($name); 1 };
+        if ( !$readable ) {
+            my $error = $@ || 'unknown error';
+            chomp $error;
+            die "Collector '$name' loop state cannot be read, so its "
+              . "loop and workers cannot be proven stopped; record "
+              . "retained: $error\n";
+        }
+    }
     my $pid;
+    my $recorded_pid;
     if ( -f $pidfile ) {
         $pid = slurp_file($pidfile);
         chomp $pid;
+        $recorded_pid = $pid;
+
+        # An empty or torn pidfile names nobody, exactly as
+        # a missing one does: discovery below, never a stop
+        # that sweeps workers and cleans the record away
+        # while the loop the state confirms keeps firing.
+        $pid = undef if $pid !~ /\A[1-9][0-9]*\z/;
     }
-    else {
+    if ( !defined $pid ) {
         $pid = $self->_find_running_loop($name);
         if ( !defined $pid ) {
             # The process-table scan is procfs-only: on Windows opendir
@@ -2415,9 +2462,10 @@ sub stop_loop {
             # direct runs of t/153 whose stop_loop returned without
             # signalling. Fall back to the launcher-written state, the
             # same channel _adopt_existing_loop_if_running already
-            # trusts, validated the same way. The eval keeps a torn
-            # state file from turning a "nothing found" into a die,
-            # which is stop_loop's contract for an absent collector.
+            # trusts, validated the same way. A torn state file
+            # never reaches here: it died loudly at entry, above,
+            # so this eval covers only a record that went away
+            # or turned unreadable between that read and this one.
             my $state = eval { $self->loop_state($name) };
             my $state_pid = ref($state) eq 'HASH' ? $state->{pid} : undef;
             $pid = $state_pid
@@ -2425,7 +2473,14 @@ sub stop_loop {
               && "$state_pid" =~ /\A[1-9][0-9]*\z/
               && $self->_state_confirms_managed_loop( $name, $state_pid );
         }
-        return if !defined $pid;
+        # No loop found is still not nothing standing: the
+        # state may record workers of a loop already gone
+        # (or of one discovery cannot confirm), and returning
+        # here reported success over exactly those orphans.
+        # Fall through: the else road below sweeps the
+        # recorded workers and dies where any refuse or stand,
+        # and a truly absent collector - no pid, no workers,
+        # no files - still returns undef through it.
     }
     my @state_worker_pids = $self->_state_active_worker_pids($name);
     my $already_reaped = $pid ? $self->_reap_child_process($pid) : 0;
@@ -2549,7 +2604,11 @@ sub stop_loop {
         return $pid;
     }
     $self->_cleanup_loop_files($name);
-    return $pid;
+
+    # Nobody found returns what the pidfile recorded (a zero
+    # or torn entry, or undef where no pidfile stood): the
+    # discovery above is what changed, not the answer's shape.
+    return defined $pid ? $pid : $recorded_pid;
 }
 
 # running_loops()

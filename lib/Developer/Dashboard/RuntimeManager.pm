@@ -9,6 +9,7 @@ use Capture::Tiny qw(capture);
 use File::Spec;
 use IO::Socket::INET;
 use POSIX qw(close setsid);
+use Scalar::Util qw(refaddr);
 use Time::HiRes qw(sleep time);
 
 use Developer::Dashboard::Collector;
@@ -101,6 +102,15 @@ sub start_web {
     my $foreground = $args{foreground} ? 1 : 0;
 
     if ($foreground) {
+        # Issue 479 hostile eight: a foreground serve is a
+        # start, so the standing-record guard binds it too.
+        # It used to write its own record over a standing
+        # serve without asking, erasing that generation's
+        # identity and spawning a second serve beside it.
+        # Judged before anything is closed, built or bound;
+        # this process itself is the serve being started,
+        # never the standing holder it refuses over.
+        $self->_refuse_start_over_standing_record( self_is_serve => 1 );
         $self->_close_inherited_fds( preserve_harness => 1 );
         local $ENV{DEVELOPER_DASHBOARD_WEB_SERVICE} = 1;
         local $ENV{DEVELOPER_DASHBOARD_WEB_HOST}    = $host;
@@ -325,17 +335,22 @@ sub _companion_bind_failure_for {
 # usual case for a control process stopping a background web child:
 # the companion lives and dies inside the web process itself).
 # Input: none.
-# Output: true value.
+# Output: true value, or dies naming what the companion's
+# own stop was not proven to have stopped. Issue 479: the
+# object leaves this process only on a clean stop. Deleting
+# it first and warning over the death threw away the record
+# of the survivors and returned stopped over them, and a
+# second stop then read no companion as a clean one. Kept,
+# the companion repeats its verdict to the next stop. A
+# caller with more teardown to run captures the death,
+# finishes that teardown, and carries the verdict into its
+# own - stop_web's 0, the web end's death.
 sub _stop_websocket_companion {
     my ($self) = @_;
-    my $server = delete $self->{websocket_server};
+    my $server = $self->{websocket_server};
     return 1 if !$server;
-    my $stopped = eval { $server->stop; 1 };
-    if ( !$stopped ) {
-        my $error = $@ || 'unknown error';
-        chomp $error;
-        warn "Dashboard websocket companion did not stop cleanly: $error\n";
-    }
+    $server->stop;
+    delete $self->{websocket_server};
     return 1;
 }
 
@@ -398,13 +413,25 @@ sub _stop_companion_before_web_end {
         $self->_terminate_recorded_ajax_trees;
         return 1;
     }
-    $self->_stop_websocket_companion;
+    # Issue 479: a companion not proven stopped does not
+    # strand the recorded trees below, and is not swallowed
+    # by them either. The death is held while the rest of
+    # the teardown runs, then rethrown, so no caller writes
+    # a stopped final state or returns a clean end over the
+    # survivors. The one caller that cannot die - the
+    # serve's close hook, inside a close that exits the
+    # process either way - already warns the death by name
+    # and claims no stop; the producer record stands
+    # retained on disk for a later cash-out.
+    my $stopped = eval { $self->_stop_websocket_companion; 1 };
+    my $companion_error = $stopped ? undef : ( $@ || 'unknown error' );
     # Issue 343, record arm: the recorded Ajax trees end in
     # the same web-end sequence, under the same escape
     # handlers, so a direct signal to a foreground serve
     # terminates them through the serve's own teardown and
     # not only through a control side's stop.
     $self->_terminate_recorded_ajax_trees;
+    die $companion_error if defined $companion_error;
     return 1;
 }
 
@@ -413,6 +440,8 @@ sub _stop_companion_before_web_end {
 # runs its Starman runner against the frontend's internal loopback endpoint.
 # Input: internal host, internal port, and worker count.
 # Output: backend runner exit status.
+# Named residual (issue 479 register, at the signal seam):
+# the SSL watchdog is issue 527, not closed here.
 sub serve_ssl_backend_foreground {
     my ( $self, %args ) = @_;
     my $host = $args{host} // die 'Missing SSL backend host';
@@ -618,20 +647,52 @@ sub _terminate_spawned_web_child {
 # pid keeps the established clean start.
 # Input: none. Output: true, or dies naming the holder.
 sub _refuse_start_over_standing_record {
-    my ($self) = @_;
+    my ( $self, %opts ) = @_;
     my $state = eval { $self->web_state } || {};
     my $pid   = $state->{pid};
-    return 1 if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
-    return 1 if !$self->_pid_is_running($pid);
+    $pid = undef
+      if !defined $pid || $pid !~ /^\d+$/ || $pid < 1
+      || ( $opts{self_is_serve} && $pid == $$ );
+    if ( defined $pid && $self->_pid_is_running($pid) ) {
 
-    # A listing that stands and does not name the pid is
-    # that generation gone, whatever a liveness read said.
-    my $rows = eval { $self->_identity_rows };
-    return 1 if defined $rows && !grep { $_->{pid} == $pid } @$rows;
-    die "Dashboard web service record retained: recorded pid $pid is still "
-      . "standing, so its record is not cleaned away and no second serve "
-      . "is spawned beside it; stop it first\n";
+        # A listing that stands and does not name the pid is
+        # that generation gone, whatever a liveness read said.
+        my $rows = eval { $self->_identity_rows };
+        die "Dashboard web service record retained: recorded pid $pid is still "
+          . "standing, so its record is not cleaned away and no second serve "
+          . "is spawned beside it; stop it first\n"
+          if !defined $rows || grep { $_->{pid} == $pid } @$rows;
+    }
+
+    # Issue 479 hostile eight: the recorded master is not
+    # the whole serve. A dead master over a live proven
+    # listener on the recorded port - a worker that kept
+    # the socket, a generation a stop retained - was
+    # cleaned away and a second serve spawned beside the
+    # survivor, because this guard judged the master alone.
+    # A listener the central gate proves this runtime's
+    # serve retains the record exactly as a standing
+    # master does; an unproven listener is a stranger on a
+    # number, never this runtime's to retain a record for,
+    # and nothing on the port keeps the clean start.
+    my $port = $state->{port};
+    return 1 if !defined $port || $port !~ /^\d+$/ || $port < 1;
+    my @listeners = grep {
+        defined $_ && /^\d+$/ && $_ > 0
+          && !( $opts{self_is_serve} && $_ == $$ )
+          && $self->_pid_is_running($_)
+    } eval { $self->_listener_pids_for_port($port) };
+    return 1 if !@listeners;
+    my $proven = eval { $self->_identity_gate( \@listeners, kind => 'serve' ) }
+      || {};
+    my @standing = grep { $proven->{$_} } @listeners;
+    return 1 if !@standing;
+    die "Dashboard web service record retained: proven listener pid(s) "
+      . join( ', ', @standing )
+      . " still hold recorded port $port, so its record is not cleaned "
+      . "away and no second serve is spawned beside it; stop it first\n";
 }
+
 
 # _start_web_background(%args)
 # Launches the web listener as an independently supervised GoRoutine child and
@@ -1288,6 +1349,54 @@ sub _identity_records {
         'collector-supervisor' );
     $admit->( $_, 'ajax' )
       for $self->{files} ? eval { $self->_read_ajax_spawn_records } : ();
+
+    # Issue 479 hostile eight: collector loop records stand
+    # in the set too. They stood in none, so a token-exact
+    # recorded collector carrying this runtime's marker was
+    # proven the serve by the marker alone - the marker
+    # names the runtime, never the kind. Every loop record
+    # on disk (configured, pidfiled, or a loop directory
+    # left behind) is read under its file's kind, so the
+    # cross-kind refusal above judges collectors exactly as
+    # it judges the serve, the supervisor and ajax, and a
+    # collector still proves as its own kind. One unreadable
+    # loop record proves nobody and never fails the gate.
+    if ( $self->{paths} ) {
+        my %name;
+        $name{$_} = 1 for eval { $self->_configured_collector_names };
+        my $root = eval { $self->{paths}->collectors_root };
+        if ( defined $root && -d $root && opendir( my $dh, $root ) ) {
+            for my $entry ( readdir $dh ) {
+                next if $entry =~ /\A\.\.?\z/;
+                if ( $entry =~ /\A(.+)\.pid\z/ ) { $name{$1} = 1; next; }
+                $name{$entry} = 1
+                  if -f File::Spec->catfile( $root, $entry, 'loop.json' );
+            }
+            closedir $dh;
+        }
+        for my $name ( sort keys %name ) {
+            my $rec;
+            if ( $self->{runner} && eval { $self->{runner}->can('loop_state') } ) {
+                $rec = eval { $self->{runner}->loop_state($name) };
+            }
+            if ( ref $rec ne 'HASH' && defined $root ) {
+                my $file = File::Spec->catfile( $root, $name, 'loop.json' );
+                $rec = eval {
+                    open my $fh, '<', $file or die $!;
+                    local $/;
+                    my $payload = scalar <$fh>;
+                    CORE::close $fh;
+                    json_decode($payload);
+                };
+            }
+            next if ref $rec ne 'HASH';
+
+            # A loop record naming another collector is a
+            # copied record, as a wrong kind is above.
+            next if defined $rec->{name} && $rec->{name} ne $name;
+            $admit->( $rec, 'collector' );
+        }
+    }
     return @records;
 }
 
@@ -1348,6 +1457,63 @@ sub _started_not_before {
     return 0;
 }
 
+# Issue 479, Ryan ruling, the sealed identity verdict. The
+# established-basis list at the signal seam judges spelling;
+# this judges provenance. A verdict is a blessed object
+# whose signal-eligible pids live only in this lexical,
+# inside-out registry, keyed by the object's address and
+# copied at minting - no key, token or class name in the
+# object itself can name a pid into it. Only two roads in
+# this file mint one: _identity_gate, for its own judgement,
+# and _checked_proof, for a named caller check beside its
+# send (never for the gate's own basis). The _gated_*
+# wrappers read the registry copy, never the object's hash,
+# so a plain hash naming an established basis, a hash
+# blessed into the verdict class by hand, a clone, and a
+# genuine verdict with pids written into it afterwards all
+# signal nobody beyond what was minted. The hash stays
+# readable - $verdict->{$pid} - for the adoption, readiness
+# and bookkeeping readers that signal nothing. A verdict
+# minted with a vouched pid in play is adoption-only (see
+# _identity_gate): its registry copy is empty, so vouched
+# can never reach a leaf, directly or by descent from it.
+# Perl has no private subs: code that calls the private
+# _checked_proof itself is asserting it made that check,
+# exactly as its callers here do; what the seal ends is a
+# data shape - a hash from a record, a caller or a guess -
+# passing as a judgement nobody made.
+my %IDENTITY_VERDICT_SEAL;
+
+# _mint_identity_verdict(\%proven, %opts)
+# Input: pid to basis map a check in this file just made;
+# adoption_only mints a verdict no signal may ride.
+# Output: sealed verdict object, hash-readable.
+sub _mint_identity_verdict {
+    my ( $proven, %opts ) = @_;
+    my $verdict = bless { %{$proven} },
+      'Developer::Dashboard::RuntimeManager::_IdentityVerdict';
+    $IDENTITY_VERDICT_SEAL{ refaddr $verdict } =
+      $opts{adoption_only} ? {} : { %{$proven} };
+    return $verdict;
+}
+
+# _sealed_proof_map($proof)
+# Input: a claimed proof. Output: the registry copy minted
+# for it, or undef for anything this file did not mint.
+sub _sealed_proof_map {
+    my ($proof) = @_;
+    return undef
+      if ref $proof ne 'Developer::Dashboard::RuntimeManager::_IdentityVerdict';
+    return $IDENTITY_VERDICT_SEAL{ refaddr $proof };
+}
+
+# The registry entry dies with its verdict, so an address
+# Perl later reuses carries no earlier judgement.
+sub Developer::Dashboard::RuntimeManager::_IdentityVerdict::DESTROY {
+    delete $IDENTITY_VERDICT_SEAL{ refaddr $_[0] };
+    return;
+}
+
 # _identity_gate(\@pids, %opts)
 # Issue 479, THE central identity gate. Every road that
 # would signal, adopt, mint a record for, or count ready a
@@ -1375,11 +1541,12 @@ sub _started_not_before {
 # reference of pids or {pid,ticks,started} hashes), extra
 # records (array reference), the kind a record may prove
 # directly, and ancestor_kinds descent may pass through.
-# Output: hash reference of proven pids.
+# Output: sealed verdict of proven pids (hash-readable;
+# adoption-only where a vouched pid was in play).
 sub _identity_gate {
     my ( $self, $pids, %opts ) = @_;
     my @wanted = grep { defined $_ && /^\d+$/ && $_ > 0 } @{ $pids || [] };
-    return {} if !@wanted;
+    return _mint_identity_verdict( {} ) if !@wanted;
     my @records = ( $self->_identity_records, @{ $opts{records} || [] } );
     my %anchor;
     for my $a ( @{ $opts{anchors} || [] } ) {
@@ -1482,6 +1649,14 @@ sub _identity_gate {
     # still refused on another runtime's marker, a token-
     # exact record of another kind, or a record of the asked
     # kind that positively disagrees with the holder.
+    # Issue 479, Ryan ruling: vouched is an adoption and
+    # readiness word only, never general signal proof. Its
+    # one caller is _proven_ready_listener, and any verdict
+    # minted with a vouched pid in play is sealed
+    # adoption-only below - readable for the adoption
+    # judgement, empty at every signal leaf, the vouched pid
+    # and anything proven by descent from it included. A
+    # road that would signal re-judges without vouched.
     my %vouched = map { $_ => 1 }
       grep { defined $_ && /^\d+$/ && $_ > 0 } @{ $opts{vouched} || [] };
     my ( %direct, %refused );
@@ -1520,7 +1695,21 @@ sub _identity_gate {
                 return $direct{$key} = 0;
             }
         }
-        return $direct{$key} = 1 if $marker;
+        # Issue 479 hostile eight: the marker names the
+        # runtime, the start token names the generation. A
+        # holder with own marker and no readable token - a
+        # listing row carrying none, a pid no listing names,
+        # no creation epoch either - proves no generation a
+        # later KILL could recheck, so it is not direct proof
+        # here. Its record or anchor may still prove it, each
+        # token exact by construction.
+        if ($marker) {
+            my $listing = $get_rows->();
+            my $token   = defined $listing
+              ? $self->_identity_token( $pid, $listing )
+              : $self->_identity_token($pid);
+            return $direct{$key} = 1 if $token;
+        }
         for my $rec (@mine) {
             next if !$kind_ok->( $rec, $as_ancestor );
             return $direct{$key} = 1
@@ -1533,7 +1722,7 @@ sub _identity_gate {
     };
     my %proven;
     for my $pid (@wanted) {
-        if ( $is_direct->($pid) ) { $proven{$pid} = 1; next; }
+        if ( $is_direct->($pid) ) { $proven{$pid} = 'identity-gate'; next; }
 
         # Refused outright is refused whole: an ajax-recorded
         # worker parented to the serve is never the serve by
@@ -1572,15 +1761,16 @@ sub _identity_gate {
                 # The listed child, bound to the captured
                 # generation above, is the proof; the dead
                 # spawn itself is never proven as a holder.
-                $proven{$pid} = 1;
+                $proven{$pid} = 'identity-gate';
                 last;
             }
-            if ( $is_direct->( $ppid, 1 ) ) { $proven{$pid} = 1; last; }
+            if ( $is_direct->( $ppid, 1 ) ) { $proven{$pid} = 'identity-gate'; last; }
             last if $refused{"$ppid:1"};
             $cursor = $ppid;
         }
     }
-    return \%proven;
+    return _mint_identity_verdict( \%proven,
+        adoption_only => %vouched ? 1 : 0 );
 }
 
 # _spawn_anchor($pid)
@@ -1599,7 +1789,7 @@ sub _spawn_anchor {
 # _proven_own_pids(@pids)
 # The gate with no caller anchor: marker, validated record,
 # or bound descent from either.
-# Input: pids. Output: hash reference of proven pids.
+# Input: pids. Output: sealed verdict of proven pids.
 sub _proven_own_pids {
     my ( $self, @pids ) = @_;
     my $opts = @pids && ref $pids[-1] eq 'HASH' ? pop @pids : {};
@@ -1676,7 +1866,8 @@ sub _generation_state {
 # re-argued (or forgot) the proof beside its kill. Now no
 # road in this file signals except through the _gated_*
 # wrappers below, and each wrapper signals only pids the
-# proof hash it is handed names: a gate verdict, or a
+# sealed verdict it is handed was minted with: a gate
+# verdict, or a
 # _checked_proof naming the check the caller has just made
 # (token-exact recheck, bound descent, retained pair,
 # unreaped direct child, caller-proven collector). There
@@ -1687,22 +1878,79 @@ sub _generation_state {
 # the transports, so a stubbed leaf still captures exactly
 # the proven pids and nothing unproven reaches it.
 
+# Issue 479 hostile eight: the seam judges provenance, not
+# spelling. A basis is one of the checks this file actually
+# makes, named in this one list - the central gate's own
+# verdict and each caller check beside its send - and
+# anything else a caller types proves nobody, however the
+# hash was built. A new road adds its check here, in the
+# open, or its sends reach no leaf. The floor stands at the
+# seam for every transport: init and this process itself
+# are never gated targets, whatever the basis, and an
+# empty target set calls no leaf at all. The seal above
+# _identity_gate stands in front of this list: a plain
+# hash naming an established basis is still a plain hash
+# and reaches no leaf, however exactly it is spelled.
+#
+# Named residuals, ruled out of issue 479 and not closed
+# here, so no reader takes the seam for more than it is:
+# a subreaper reparenting a tree out of every walk root
+# between census and send; the handle race between a
+# generation recheck and the operating system's send
+# itself (no pidfd or held Windows handle rides the
+# proof); the SSL watchdog, issue 527; budgets counted
+# in poll intervals rather than wall-clock, so a slow
+# poll stretches the bound it names; and host-blind
+# readiness, where the port answering on loopback is not
+# the configured host proven bound.
+my %ESTABLISHED_PROOF_BASIS = map { $_ => 1 } qw(
+  identity-gate
+  spawn-anchor unreaped-direct-child bound-descent-from-spawn
+  spawn-family-ticks-exact gate-then-token-exact
+  regate-at-TERM:serve regate-at-TERM:ajax token-exact-unchanged
+  gate-or-bound-descent-this-poll generation-keyed-token-standing
+  gate-roots-token-targets-retained-pairs ajax-record-token-exact
+  gate-bound-descent gate-roots gate-fresh-at-KILL-step
+  caller-proven-collector gate:serve gate:collector-supervisor
+  gate-root-bound-descent-token-exact root-generation-exact
+  own-child-ticks-exact proven-own-match token-and-marker-rechecked
+);
+
 # _checked_proof($basis, @pids)
+# The one mint beside the gate: a caller in this file that
+# has just made a named check seals exactly the pids that
+# check proved. The gate's own basis is the gate's alone -
+# a caller check may not spell itself a gate verdict.
 # Input: the named check just made, and the pids it proved.
-# Output: proof hash reference for the _gated_* wrappers.
+# Output: sealed verdict for the _gated_* wrappers; empty
+# for a basis nobody established, or the gate's own.
 sub _checked_proof {
     my ( $self, $basis, @pids ) = @_;
-    return { map { $_ => $basis }
-          grep { defined $_ && /^\d+$/ && $_ > 0 } @pids };
+    return _mint_identity_verdict( {} )
+      if !defined $basis
+      || $basis eq 'identity-gate'
+      || !$ESTABLISHED_PROOF_BASIS{$basis};
+    return _mint_identity_verdict(
+        {   map { $_ => $basis }
+              grep { defined $_ && /^\d+$/ && $_ > 1 && $_ != $$ } @pids
+        } );
 }
 
 # _proof_targets($proof, @pids)
-# Input: proof hash reference and candidate pids.
-# Output: the candidates the proof names, in order.
+# Input: claimed proof and candidate pids.
+# Output: the candidates a sealed verdict was minted with
+# under an established basis, in order, init and this
+# process never among them. Anything this file did not
+# mint - a plain hash above all - names nobody, and an
+# adoption-only verdict names nobody here either.
 sub _proof_targets {
     my ( $self, $proof, @pids ) = @_;
-    return () if ref $proof ne 'HASH';
-    return grep { defined $_ && /^\d+$/ && $_ > 0 && $proof->{$_} } @pids;
+    my $sealed = _sealed_proof_map($proof) or return ();
+    return grep {
+        defined $_ && /^\d+$/ && $_ > 1 && $_ != $$
+          && defined $sealed->{$_}
+          && $ESTABLISHED_PROOF_BASIS{ $sealed->{$_} }
+    } @pids;
 }
 
 # _gated_signal($signal, $proof, @pids)
@@ -1711,7 +1959,7 @@ sub _proof_targets {
 sub _gated_signal {
     my ( $self, $signal, $proof, @pids ) = @_;
     my @targets = $self->_proof_targets( $proof, @pids );
-    return 0 if @pids && !@targets;
+    return 0 if !@targets;
     return $self->_send_signal( $signal, @targets );
 }
 
@@ -1819,7 +2067,18 @@ sub _escalate_proven_pids {
 # stop_web()
 # Stops the managed web service, including older compatible process shapes.
 # Input: none.
-# Output: stopped pid or undef.
+# Output, three verdicts no caller has to guess between
+# (issue 479, Ryan ruling): the stopped pid, where a named
+# serve stopped clean; undef, where the stop ended clean
+# with no named pid to report - down already, or only
+# unnamed generations cleared; and 0, where a generation
+# was left standing - proven through TERM and KILL, an
+# unproven holder of the recorded port, or a pid dropped
+# standing - warned by name above, its record retained.
+# 0 and undef are both falsy, so every established caller
+# that asks only "a stopped pid or not" reads exactly what
+# it read before; a caller that asks which not, tests
+# definedness. No pid is ever 0, and 0 is never a pid.
 sub stop_web {
     my ( $self, %args ) = @_;
     my $progress = $args{progress};
@@ -1831,7 +2090,20 @@ sub stop_web {
             label   => 'Stop dashboard web service',
         }
     );
-    $self->_stop_websocket_companion;
+    # Issue 479: a companion this process holds and cannot
+    # prove stopped does not abort the web stop - the serve
+    # is still this stop's to end - but it is part of the
+    # verdict: the cleanup judgement below retains the
+    # record and returns 0, never a stopped pid over the
+    # companion's survivors.
+    my $companion_stopped = eval { $self->_stop_websocket_companion; 1 };
+    my $companion_error;
+    if ( !$companion_stopped ) {
+        $companion_error = $@ || 'unknown error';
+        chomp $companion_error;
+        warn "d2 stop: websocket companion not proven stopped "
+          . "($companion_error); record retained, web stop continues\n";
+    }
     my $saved_state = $self->web_state || {};
     # Issue 479: a stop ends its own serve only. The sweeps
     # below used to run box-wide - every titled web and
@@ -1936,7 +2208,7 @@ sub stop_web {
         warn "d2 stop: pid $_ dropped unproven at the TERM is still "
           . "standing; record retained\n"
           for @dropped;
-        return 0 if @standing || @holders || @dropped;
+        return 0 if @standing || @holders || @dropped || $companion_error;
         $self->_cleanup_web_files;
         return 1;
     };
@@ -2196,7 +2468,7 @@ sub stop_web {
         # registry entry survived). Mirror the reap here.
         $self->_reap_child_processes( $pid, @listener_pids, @legacy_web_pids, @ajax_worker_pids );
         $self->_terminate_recorded_ajax_trees;
-        $cleanup_unless_standing->(
+        my $win_clean = $cleanup_unless_standing->(
             $win_snapshot, $pid, @listener_pids, @ajax_worker_pids,
             @legacy_web_pids, @late_escalated_win );
         $self->_progress_emit(
@@ -2207,7 +2479,17 @@ sub stop_web {
                 label   => 'Stop dashboard web service',
             }
         );
-        return _numeric_pid($pid);
+        # Issue 479 hostile eight: the cleanup judgement is
+        # the stop's verdict, not bookkeeping beside it. A
+        # generation standing through TERM and KILL, an
+        # unproven holder of the recorded port, or a pid
+        # dropped standing retains the record above and
+        # returns no stopped pid here - returning it reported
+        # a stopped serve over a live one, and every caller
+        # above (stop_target, restart) believed it. Left
+        # standing is 0, never the undef a clean down-already
+        # stop returns (the contract above stop_web).
+        return $win_clean ? _numeric_pid($pid) : 0;
     }
 
     # Issue 384, sixth CodeRabbit round, finding
@@ -2440,7 +2722,7 @@ sub stop_web {
     # Issue 479: the late escalated generations stand in
     # the cleanup judgement too - a proven late listener
     # standing through TERM and KILL retains its record.
-    $cleanup_unless_standing->( \%term_ticks,
+    my $clean = $cleanup_unless_standing->( \%term_ticks,
         $pid, @listener_pids, @titled_web_pids, @ajax_worker_pids,
         @legacy_web_pids, @late_escalated, keys %{$watch_generations} );
     $self->_progress_emit(
@@ -2451,7 +2733,11 @@ sub stop_web {
             label   => 'Stop dashboard web service',
         }
     );
-    return _numeric_pid($pid);
+    # Issue 479 hostile eight: as the Windows branch - a
+    # stop that left a generation standing returns no
+    # stopped pid, whatever it signalled, and says which
+    # not: 0 left standing, undef clean with no named pid.
+    return $clean ? _numeric_pid($pid) : 0;
 }
 
 # _cli_serve_options($arguments)
@@ -4310,6 +4596,46 @@ sub _wait_for_windows_proven_port_release {
       && !$self->_web_start_processes_for_port($port);
 }
 
+# _stop_loop_failures(@names)
+# Issue 479: stops every named collector loop, attempting
+# each whatever an earlier one did, and returns one line
+# per collector not proven stopped, naming it and the
+# runner's own error. The delegations that used to swallow
+# a dying stop_loop - start rollbacks, the supervisor's
+# exits - judge these lines instead: a caller already
+# failing carries them in its death, a caller that must
+# exit logs them and exits failed. Nobody reads an empty
+# eval as a stopped collector, and the runner retains a
+# failed collector's record either way.
+# Input: list of collector name strings.
+# Output: list of failure strings, empty when all stopped.
+sub _stop_loop_failures {
+    my ( $self, @names ) = @_;
+    my @failures;
+    for my $name (@names) {
+        my $ok = eval { $self->{runner}->stop_loop($name); 1 };
+        next if $ok;
+        my $error = $@ || 'unknown error';
+        chomp $error;
+        push @failures, "collector '$name' not proven stopped: $error";
+    }
+    return @failures;
+}
+
+# _rollback_stop_note(@names)
+# Runs one start rollback's stops and renders what they
+# could not prove stopped as the tail of the death the
+# caller is already dying with, so a failed start never
+# reads as a fleet put back the way it was found.
+# Input: list of collector name strings.
+# Output: empty string, or a note naming the survivors.
+sub _rollback_stop_note {
+    my ( $self, @names ) = @_;
+    my @failures = $self->_stop_loop_failures(@names);
+    return '' if !@failures;
+    return '; rollback left standing: ' . join( '; ', @failures );
+}
+
 # start_collectors()
 # Starts configured non-manual collectors in the background.
 # Input: none.
@@ -4344,9 +4670,7 @@ sub start_collectors {
         if ($@) {
             my $error = $@;
             chomp $error;
-            for my $started (@started) {
-                eval { $self->{runner}->stop_loop( $started->{name} ) };
-            }
+            $error .= $self->_rollback_stop_note( map { $_->{name} } @started );
             $self->_progress_emit(
                 $progress,
                 {
@@ -4358,10 +4682,8 @@ sub start_collectors {
             die "Failed to start collector '$name': $error\n";
         }
         if ( defined $pid && !$self->_collector_runtime_ready( $job->{name}, $pid ) ) {
-            for my $started (@started) {
-                eval { $self->{runner}->stop_loop( $started->{name} ) };
-            }
-            eval { $self->{runner}->stop_loop( $job->{name} ) };
+            my $rollback = $self->_rollback_stop_note(
+                ( map { $_->{name} } @started ), $job->{name} );
             $self->_progress_emit(
                 $progress,
                 {
@@ -4370,7 +4692,7 @@ sub start_collectors {
                     label   => "Start collector $name",
                 }
             );
-            die "Failed to keep collector '$name' running after startup\n";
+            die "Failed to keep collector '$name' running after startup$rollback\n";
         }
         $self->_progress_emit(
             $progress,
@@ -4426,7 +4748,7 @@ sub start_named_collector {
         die "Failed to start collector '$name': $error\n";
     }
     if ( defined $pid && !$self->_collector_runtime_ready( $name, $pid ) ) {
-        eval { $self->{runner}->stop_loop($name) };
+        my $rollback = $self->_rollback_stop_note($name);
         $self->_progress_emit(
             $progress,
             {
@@ -4435,7 +4757,7 @@ sub start_named_collector {
                 label   => "Start collector $name",
             }
         );
-        die "Failed to keep collector '$name' running after startup\n";
+        die "Failed to keep collector '$name' running after startup$rollback\n";
     }
     $self->_progress_emit(
         $progress,
@@ -4658,7 +4980,17 @@ sub _collector_pid_proven {
     # itself stands only on the runner's managed-loop shape
     # or its collector record below.
     for my $rec ( $self->_identity_records ) {
-        return 0 if $self->_record_proves_pid( $rec, $pid );
+        next if !$self->_record_proves_pid( $rec, $pid );
+
+        # Issue 479 hostile eight: collector records stand
+        # in the set now, so this collector's own token-exact
+        # record is its proof, not another process naming it.
+        # A token-exact record of another kind, or of another
+        # collector, still refuses outright.
+        return 1
+          if ( $rec->{kind} // '' ) eq 'collector'
+          && ( !defined $rec->{name} || $rec->{name} eq $name );
+        return 0;
     }
     my $runner = $self->{runner} or return 0;
     return 1
@@ -4919,6 +5251,17 @@ sub restart_all {
     };
 }
 
+# _stop_web_status($stopped)
+# stop_web's three verdicts in words: a pid stopped, 0 left
+# standing with its record retained, undef not running.
+# Input: a stop_web return. Output: status string.
+sub _stop_web_status {
+    my ($stopped) = @_;
+    return 'stopped'       if $stopped;
+    return 'left standing' if defined $stopped;
+    return 'not running';
+}
+
 # stop_target(%args)
 # Stops the requested runtime scope: all, web, all collectors, or one named collector.
 # Input: scope string, optional collector name, and optional progress callback.
@@ -4936,9 +5279,13 @@ sub stop_target {
     if ( $scope eq 'web' ) {
         my $pid = $self->stop_web( progress => $args{progress} );
         $result{web_pid} = $pid;
+        # Issue 479 hostile eight: no stopped pid is never
+        # written stopped, and the two nots read apart: 0 is
+        # a generation left standing, record retained and
+        # named in the warning; undef is not running.
         $result{web} = {
-            pid     => $pid,
-            status  => 'stopped',
+            pid     => $pid ? $pid : undef,
+            status  => _stop_web_status($pid),
             details => 'dashboard web service',
         };
         return \%result;
@@ -4967,8 +5314,8 @@ sub stop_target {
     my $stopped = $self->stop_all( progress => $args{progress} );
     $result{web_pid} = $stopped->{web_pid};
     $result{web} = {
-        pid     => $stopped->{web_pid},
-        status  => 'stopped',
+        pid     => $stopped->{web_pid} ? $stopped->{web_pid} : undef,
+        status  => _stop_web_status( $stopped->{web_pid} ),
         details => 'dashboard web service',
     };
     $result{collectors} = [
@@ -5223,10 +5570,16 @@ sub _supervise_one_collector {
         if ( !$ok ) {
             my $error = $@;    # the failed stop_loop eval always leaves a truthy $@, so it carries the message
             chomp $error;
+            # Issue 479: the verdict was already judged
+            # here - attention, no restart over the standing
+            # loop - but the attention write marked the
+            # collector not running, which is the one thing
+            # the failed stop had not proven.
             $self->_mark_collector_watchdog_attention(
                 $name,
                 $error,
-                restart_count => 0,
+                restart_count  => 0,
+                retain_running => 1,
             );
             return { bucket => 'attention', entry => { name => $name, reason => $error } };
         }
@@ -5258,9 +5611,14 @@ sub _supervise_one_collector {
     my $loop_job = $self->_loop_job_for_named_start($job);
     my $pid = eval { $self->{runner}->start_loop($loop_job) };
     my $start_error = $@;
+    my @cleanup_failures;
     if ( !$start_error && defined $pid && !$self->_collector_runtime_ready( $name, $pid ) ) {
-        eval { $self->{runner}->stop_loop($name) };
-        $start_error = "Failed to keep collector '$name' running after watchdog restart\n";
+        @cleanup_failures = $self->_stop_loop_failures($name);
+        $start_error = "Failed to keep collector '$name' running after watchdog restart"
+          . ( @cleanup_failures
+            ? '; cleanup left standing: ' . join( '; ', @cleanup_failures )
+            : '' )
+          . "\n";
     }
 
     if ($start_error) {
@@ -5268,8 +5626,13 @@ sub _supervise_one_collector {
         $self->{collectors}->write_status(
             $name,
             {
-                running                              => 0,
-                watchdog_attention_required          => 0,
+                # Issue 479: a cleanup stop that was not
+                # proven stopped writes no running verdict
+                # at all - the standing record keeps its
+                # own - and raises attention instead of
+                # clearing it over the survivor.
+                ( @cleanup_failures ? () : ( running => 0 ) ),
+                watchdog_attention_required          => @cleanup_failures ? 1 : 0,
                 watchdog_last_error                  => $start_error,
                 watchdog_last_unexpected_stop_at     => $observed_at,
                 watchdog_last_unexpected_stop_at_epoch => $observed_at_epoch,
@@ -5280,7 +5643,9 @@ sub _supervise_one_collector {
             }
         );
         $self->_log_collector_watchdog_event( $name, $start_error );
-        return undef;
+        return @cleanup_failures
+          ? { bucket => 'attention', entry => { name => $name, reason => $start_error } }
+          : undef;
     }
 
     $self->{collectors}->write_status(
@@ -5424,7 +5789,10 @@ sub _mark_collector_watchdog_attention {
     $self->{collectors}->write_status(
         $name,
         {
-            running                              => 0,
+            # retain_running (issue 479): attention over a
+            # collector not proven stopped leaves the
+            # record's running verdict standing.
+            ( $args{retain_running} ? () : ( running => 0 ) ),
             watchdog_attention_required          => 1,
             watchdog_last_error                  => $message,
             watchdog_last_unexpected_stop_at     => $observed_at,
@@ -5738,6 +6106,34 @@ sub _is_starman_worker {
     return $title =~ /\Astarman worker\b/ ? 1 : 0;
 }
 
+# _stop_supervisor_loops(@names)
+# Issue 479: the supervisor's own exits. A stop that fails
+# is not allowed to keep the supervisor alive - its parent
+# or owner is gone either way - and it is not silent, and
+# it is not a clean exit either: every loop is attempted,
+# each one not proven stopped is written to the global
+# collector log by name (best effort, as every supervisor
+# log line is: a missing line must never keep it alive)
+# and warned, its loop record retained by the runner, and
+# the caller exits failed. The evals here used to discard
+# the verdict whole and _exit(0) over the survivors.
+# Input: list of collector name strings.
+# Output: list of failure strings, empty when all stopped.
+sub _stop_supervisor_loops {
+    my ( $self, @names ) = @_;
+    my @failures = $self->_stop_loop_failures(@names);
+    for my $failure (@failures) {
+        warn "d2 collector supervisor: $failure; record retained\n";
+        eval {
+            $self->{files}->append( 'collector_log',
+                sprintf "[%s][supervisor] %s; record retained\n",
+                _now_iso8601( tz => 'utc' ), $failure );
+            1;
+        };
+    }
+    return @failures;
+}
+
 # _check_collector_supervisor_parent($targets, $parent)
 # Adopts the serve (web) pid as the supervisor's parent and exits
 # once that parent has been dead longer than the grace period, stopping
@@ -5808,10 +6204,8 @@ sub _check_collector_supervisor_parent {
     return if !defined $parent->{pid};
     $parent->{dead_since} = time if !defined $parent->{dead_since};
     return if time - $parent->{dead_since} < $self->_collector_supervisor_parent_grace_seconds;
-    for my $name ( @{$targets} ) {
-        eval { $self->{runner}->stop_loop($name); 1 };
-    }
-    $self->_shutdown_collector_supervisor('parent-gone');
+    my @failures = $self->_stop_supervisor_loops( @{$targets} );
+    $self->_shutdown_collector_supervisor( 'parent-gone', @failures ? 1 : 0 );
 }
 
 # _check_collector_supervisor_lifetime_owner($targets, $owner)
@@ -5835,9 +6229,7 @@ sub _check_collector_supervisor_parent {
 sub _check_collector_supervisor_lifetime_owner {
     my ( $self, $targets, $owner ) = @_;
     return if !$self->_lifetime_owner_is_gone($owner);
-    for my $name ( @{$targets} ) {
-        eval { $self->{runner}->stop_loop($name); 1 };
-    }
+    my @failures = $self->_stop_supervisor_loops( @{$targets} );
     my $prefix = "lifetime owner gone; lifetime owner pid $owner->{pid} is gone;";
     my ( $recorded, $stopped );
     my $finished = eval {
@@ -5863,7 +6255,8 @@ sub _check_collector_supervisor_lifetime_owner {
         }
         1;
     };
-    $self->_shutdown_collector_supervisor('lifetime-owner-gone');
+    $self->_shutdown_collector_supervisor( 'lifetime-owner-gone',
+        ( @failures || !$finished ) ? 1 : 0 );
 }
 
 # _log_collector_supervisor_lifetime_event($message)
@@ -6464,12 +6857,15 @@ sub _run_web_lifetime_owner_watcher {
     }
 }
 
-# _shutdown_collector_supervisor($status)
+# _shutdown_collector_supervisor($status, $exit_code)
 # Persists the final watchdog supervisor state and removes its pid/state files.
-# Input: final status string.
+# The supervisor's own files only: a collector its exit
+# could not prove stopped keeps its loop record (issue
+# 479), and that exit carries a failed code, not 0.
+# Input: final status string and an optional exit code.
 # Output: never returns.
 sub _shutdown_collector_supervisor {
-    my ( $self, $status ) = @_;
+    my ( $self, $status, $exit_code ) = @_;
     $self->_reap_any_child_processes;
     my $state = $self->_collector_supervisor_state || {};
     $self->_write_collector_supervisor_state(
@@ -6483,7 +6879,7 @@ sub _shutdown_collector_supervisor {
         }
     );
     $self->_cleanup_collector_supervisor_files;
-    POSIX::_exit(0);
+    POSIX::_exit( $exit_code || 0 );
 }
 
 # _stop_collector_supervisor()
@@ -7679,7 +8075,12 @@ sub _pkill_perl {
               . "another runtime ($marker); left standing\n";
             next;
         }
-        my $proven = ( defined $marker && $marker eq $scope->{runtime_root} )
+        # Issue 479 hostile eight: as the central gate, the
+        # marker here proves no generation without a readable
+        # start token beside it.
+        my $token = $token_of->($pid);
+        my $proven = ( defined $marker && $marker eq $scope->{runtime_root}
+              && defined $token )
           || ( ref $self
             && $self->_proven_own_pid( $pid, $kind ? ( kind => $kind ) : () ) );
         if ( $proven && $kind && ref $self ) {
@@ -7697,7 +8098,7 @@ sub _pkill_perl {
               . "(no own marker, no validated record); left standing\n";
             next;
         }
-        $identity{$pid} = { token => $token_of->($pid), marker => $marker };
+        $identity{$pid} = { token => $token, marker => $marker };
         $send->( 'TERM', $pid );
     }
     if ( ref $self && defined $scope->{singleton} ) {
@@ -8784,7 +9185,15 @@ sub _restart_web_with_retry {
                 );
                 return $pid;
             }
-            $self->_cleanup_web_files;
+            # Issue 479 hostile eight: a start that returned
+            # a pid minted a proven record; a ready check
+            # that then fails does not prove that generation
+            # gone. The record is cleaned only where the
+            # standing guard passes - a survivor keeps its
+            # record, and the next attempt refuses over it
+            # by name instead of spawning beside it.
+            $self->_cleanup_web_files
+              if eval { $self->_refuse_start_over_standing_record; 1 };
             $error = "Unable to confirm dashboard web service stayed running on $host:$port (pid $pid)\n";
         }
         if ( !$error ) {
@@ -8834,6 +9243,9 @@ sub _progress_emit {
 # Input: process id integer and configured TCP port integer.
 # Output: boolean true when the runtime exposed its listener and survived the
 # short confirmation window afterwards.
+# Named residual (issue 479 register, at the signal seam):
+# readiness is host-blind - the port answering on loopback
+# is not the configured host proven bound.
 sub _web_runtime_ready {
     my ( $self, $pid, $port ) = @_;
     $pid = $self->_normalized_process_id($pid);
@@ -8993,7 +9405,10 @@ sub _proven_ready_listener {
     # the one gated discovery (running_web) proved in this
     # same poll, and only where the caller says so in so
     # many words: a raw state hash handed in here vouches
-    # for nothing.
+    # for nothing. Vouched is this adoption and readiness
+    # road's word alone: the verdict it mints is sealed
+    # adoption-only, so nothing here can ride it to a
+    # signal leaf; a stop re-judges the holder without it.
     my @vouched;
     push @vouched, $running->{pid}
       if $opts->{discovery_proven}
@@ -9041,6 +9456,15 @@ sub _adopt_web_listener_pid {
     # never the wrapper's.
     delete @{$state}{qw(startticks starttime)};
     %{$state} = ( %{$state}, $self->_record_identity_fields( $listener_pid, 'serve' ) );
+
+    # Issue 479 hostile eight: a failed token read mints no
+    # record at all. The wrapper's token is deleted above,
+    # so writing anyway minted a tokenless record no later
+    # stop can prove and every later gate must refuse - a
+    # deadlock over a live serve. Nothing is written, the
+    # pidfile included, and the caller keeps the record it
+    # had; a later poll whose token read stands adopts then.
+    return if !defined $state->{startticks} && !defined $state->{starttime};
     $state->{status} = 'running';
     $state->{updated_at} = _now_iso8601( tz => "utc" );
     my $title = $self->_read_process_title($listener_pid);

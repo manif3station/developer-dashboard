@@ -411,8 +411,9 @@ sub _terminate_background_child {
     my ($pid) = @_;
     if ( is_windows() ) {
         require Developer::Dashboard::CommandRunner;
-        Developer::Dashboard::CommandRunner::terminate_command_process($pid);
-        return 1;
+        # Truthful verdict (Ryan ruling, 479): a survivor or
+        # unproven number is false here, never success.
+        return Developer::Dashboard::CommandRunner::terminate_command_process($pid) ? 1 : 0;
     }
     if ( !_own_child_standing($pid) ) {
         warn "background action supervisor: command pid "

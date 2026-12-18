@@ -139,6 +139,17 @@ sub start {
         $self->{ctx_run} = "ws:$self->{id}:run:g$self->{generation}";
         my $chan_setup = "ws:$self->{id}:setup:g$self->{generation}";
         channel( slot => $chan_setup, 1 );
+
+        # Issue 479: the teardown's verdict channel, per
+        # generation as the setup one is. The serving routine
+        # is the only witness to whether its producers
+        # stopped, and the waitgroup says only that the
+        # routine ended - a routine whose loop threw, or whose
+        # KILL left a family standing, ended exactly the same
+        # way, and stop() returned success over both.
+        $self->{chan_stop} = "ws:$self->{id}:stop:g$self->{generation}";
+        $self->{stop_error} = undef;
+        channel( slot => $self->{chan_stop}, 64 );
         context( background  => $self->{ctx_root} );
         context( with_cancel => $self->{ctx_run}, parent => $self->{ctx_root} );
         waitgroup( add => $self->{wg}, 1 );
@@ -153,6 +164,7 @@ sub start {
             listener_fd  => fileno($listener),
             chan_registry => $self->{chan_registry},
             chan_setup    => $chan_setup,
+            chan_stop     => $self->{chan_stop},
             ctx_run       => $self->{ctx_run},
             wg            => $self->{wg},
         };
@@ -234,20 +246,65 @@ sub _await_setup {
 # Cancels the serving routine's context, waits for the routine to
 # finish through the waitgroup, and closes the listener, so the
 # websocket port refuses connections once stop() returns.
+# Issue 479: the waitgroup proves the routine ended, never that
+# its producers did, so the teardown's failures ride their own
+# channel (see _report_stop_failure) and are judged here: a
+# family standing through its KILL, a teardown or serving
+# loop that threw - each
+# dies loudly, the producer record retained and the failure kept
+# on the object, so a second stop() repeats the verdict instead
+# of reading not-running as stopped. The listener closes either
+# way: the port is not what the survivors need kept.
 # Input: none.
-# Output: true value.
+# Output: true value, or dies naming what was not proven stopped.
 sub stop {
     my ($self) = @_;
+    die $self->{stop_error} if !$self->{running} && $self->{stop_error};
     return 1 if !$self->{running};
-    $self->{running} = 0;
     context( cancel => $self->{ctx_run} );
     waitgroup( wait => $self->{wg} );
+    $self->{running} = 0;
+    my @failures;
+    while ( $self->{chan_stop} ) {
+        my $failure;
+        my $which = choose(
+            { receive => $self->{chan_stop}, into => \$failure },
+            { default => 1 },
+        );
+        last if $which < 0;
+        push @failures, $failure if defined $failure && $failure ne '';
+    }
     if ( $self->{listener} ) {
-        close $self->{listener};
+        push @failures, "the websocket listener did not close: $!"
+          if !close $self->{listener};
         $self->{listener} = undef;
+    }
+    if (@failures) {
+        $self->{stop_error} =
+          "websocket server did not stop cleanly; record retained: "
+          . join( '; ', @failures ) . "\n";
+        die $self->{stop_error};
     }
     $self->{producer_map} = {};
     return 1;
+}
+
+# _report_stop_failure($cfg, $failure)
+# Issue 479: one teardown failure, from the serving routine to
+# the stop() that must judge it, over the generation's stop
+# channel. A try-send: a channel already full of failures has
+# the verdict, and the routine must never block its ending on
+# a caller who may not be stopping it at all (a force-exit or a
+# loop failure under a server nobody has stopped yet; the
+# failure stands in the channel for the stop that comes).
+# Input: configuration and failure text.
+# Output: nothing.
+sub _report_stop_failure {
+    my ( $cfg, $failure ) = @_;
+    return if !$cfg->{chan_stop};
+    chomp $failure;
+    choose( { send => [ $cfg->{chan_stop}, $failure ] }, { default => 1 } );
+    return;
 }
 
 # port()
@@ -878,6 +935,16 @@ sub _serve {
         if ( !$finished ) {
             my $err = $@ || 'unknown error';
             warn "websocket serving loop failed: $err";
+
+            # Issue 479: a loop that threw never proved its
+            # teardown - the throw may be the teardown itself,
+            # or may have skipped it whole, producers and all.
+            # The retry below serves a fresh state; it does not
+            # stop the old one's families, so the failure
+            # stands for stop() to die over.
+            _report_stop_failure( $cfg,
+                "the serving loop failed and its producers were "
+                  . "not proven stopped: $err" );
         }
         last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
         Time::HiRes::sleep(0.25);
@@ -1084,7 +1151,17 @@ sub _serve_loop {
             || keys %{ $_->{census} || {} }
             || keys %{ $_->{termination_targets} || {} } )
     } _all_producers($state);
-    _terminate_with_escalation(@commands);
+    my @failures;
+    my $terminated = eval {
+        @failures = _terminate_with_escalation(@commands);
+        1;
+    };
+    if ( !$terminated ) {
+        my $error = $@ || 'unknown error';
+        chomp $error;
+        @failures = ("the producer teardown threw: $error");
+    }
+    _report_stop_failure( $cfg, $_ ) for @failures;
     for my $producer ( _all_producers($state) ) {
         _close_producer_files($producer);
     }
@@ -1092,9 +1169,16 @@ sub _serve_loop {
         close $client->{sock};
     }
     close $listener;
-    $state->{producers} = {};
-    $state->{dying}     = [];
-    _publish_registry( $cfg, $state );
+
+    # Issue 479: an empty registry is a stopped claim. Where
+    # the teardown refused, threw or left anyone standing, the
+    # record stands as it was and nothing publishes it away;
+    # stop() dies over the channel's verdict beside it.
+    if ( !@failures ) {
+        $state->{producers} = {};
+        $state->{dying}     = [];
+        _publish_registry( $cfg, $state );
+    }
     return;
 }
 
@@ -3132,6 +3216,20 @@ sub _reap_idle {
                 _termination_completion_step($producer);
                 $producer->{killed} = 1;
             }
+
+            # Issue 479: freed only where the completion has
+            # run and its whole settled set is gone, judged by
+            # token. A descendant standing through its KILL
+            # keeps the record - for the next sweep, and for
+            # the shutdown teardown and stop() behind it -
+            # never forgotten beside its dead leader.
+            # No stored set at all is no set owed: a record
+            # whose TERM step never settled one (its pid
+            # already reaped elsewhere) frees on its leader.
+            my $set_gone = ( $producer->{killed}
+                  || !$producer->{termination_targets} )
+              && !_termination_standing( [],
+                [ $producer->{termination_targets} || {} ] );
             if ( $producer->{pid} && process_exited( $producer->{pid} ) ) {
                 # The same non-blocking collection as the tick's
                 # finalise (issue 291): the record is freed once
@@ -3141,17 +3239,17 @@ sub _reap_idle {
                 # collection is genuinely pending. A record whose
                 # completion step has not run stands for it: its
                 # stored set is still owed its KILL.
-                if ( _collect_ended_producer($producer) != 0
-                    && !$producer->{termination_targets} )
+                if ( _collect_ended_producer($producer) != 0 && $set_gone )
                 {
                     _close_producer_files($producer);
                     _forget_producer( $state, $producer );
                     $state->{dirty} = 1;
                 }
             }
-            elsif ( !$producer->{pid} && !$producer->{termination_targets} ) {
-                # Collected by an earlier step and the completion
-                # has run: nothing stands to keep the record.
+            elsif ( !$producer->{pid} && $set_gone ) {
+                # Collected by an earlier step, the completion
+                # has run and its set is gone: nothing stands
+                # to keep the record.
                 _close_producer_files($producer);
                 _forget_producer( $state, $producer );
                 $state->{dirty} = 1;
@@ -3644,8 +3742,12 @@ sub _termination_term_step {
 # stubborn leader is bound while its chain still reads - the
 # bare group KILL once took it unchecked, joiners with it. A
 # descendant born and orphaned inside the interval, its chain
-# already gone, stays the named limit. The stored set is
-# cleared, so the step runs once per termination.
+# already gone, stays the named limit. The stored set stands
+# on the record (issue 479): clearing it here was how the
+# reaper freed a record whose descendants stood through
+# their KILL, and the shutdown then had nobody left to
+# judge. The reaper's killed flag is what runs this step
+# once per termination.
 # Input: a producer record and its settled target set (default:
 # the set stored on the record by the TERM step).
 # Output: nothing.
@@ -3667,7 +3769,7 @@ sub _termination_completion_step {
         }
     }
     _signal_targets( $targets, 'KILL' );
-    delete $producer->{termination_targets};
+    $producer->{termination_targets} = $targets;
     return;
 }
 
@@ -3700,9 +3802,15 @@ sub _termination_completion_step {
 # once (see _warn_table_absent) and the proven leader's signal
 # still lands.
 # Input: producer records.
-# Output: nothing.
+# Output: the failures, empty only where everyone this
+#         termination covers is proven gone (issue 479): a
+#         family standing through its KILL. Callers that
+#         clean a record away
+#         must judge this; the shutdown teardown reports it
+#         to stop().
 sub _terminate_with_escalation {
     my (@producers) = @_;
+    return () if !@producers;
     # The signalled set is settled before the first signal:
     # one shared table scan serves every producer in the call.
     my ( $table, $rows, $absent ) = _table_snapshot();
@@ -3716,7 +3824,34 @@ sub _terminate_with_escalation {
     }
     _termination_completion_step( $producers[$_], $targets[$_] )
       for 0 .. $#producers;
-    return;
+
+    # Issue 479: the KILL is looked for, bounded, as the TERM
+    # interval is. Sending it was the end of this road, so a
+    # leader or recorded descendant standing through it - a
+    # signal the kernel delivered to nobody, a process wedged
+    # past KILL - was success by silence. A token mismatch at
+    # a send is not a survivor: that number's holder is not
+    # the recorded process, and the standing check judges
+    # every target by its token, never its number.
+    $waited = 0;
+    while ( $waited < 2 ) {
+        last if !_termination_standing( \@producers, \@targets );
+        select( undef, undef, undef, 0.05 );
+        $waited += 0.05;
+    }
+    # An absent table stays the ruled degradation (issue
+    # 325, warned once above): no descendant was ever listed
+    # standing, so none is a survivor this verdict can name.
+    my @failures;
+    if ( _termination_standing( \@producers, \@targets ) ) {
+        push @failures,
+          'producers or their recorded descendants still standing '
+          . 'after TERM and KILL: '
+          . join( ', ',
+            map { $_->{identity} // $_->{pid} // 'unnamed producer' }
+              @producers );
+    }
+    return @failures;
 }
 
 # _detach_all($state, $producer)
