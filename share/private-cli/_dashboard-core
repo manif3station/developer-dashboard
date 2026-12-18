@@ -1360,6 +1360,8 @@ elsif ( $cmd eq 'serve' ) {
         my $pid;
         my $collectors = [];
         if ( !$running ) {
+            $runtime->prepare_serve_workers_start(
+                host => $host, port => $port, workers => $saved->{workers} );
             my $served = $runtime->serve_all(
                 host    => $host,
                 port    => $port,
