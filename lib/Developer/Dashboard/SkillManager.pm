@@ -2251,43 +2251,58 @@ sub _spawn_streaming_child {
     );
     ( $h_in, $h_out, $h_err ) = @{$std_handles};
 
-    my $cmdline = $self->_windows_command_line($command);
-
-    # Build the STARTUPINFOEX struct with the raw pipe HANDLEs and the
-    # bounded attribute list, and a blank PROCESS_INFORMATION struct
-    # for CreateProcessA to fill. The handle fields are the last three
-    # pointer-sized fields of STARTUPINFO, so their offsets depend on
-    # the pointer size: 64-bit packs them at 80, 88 and 96, the
-    # attribute list address after them at 104 in a 112-byte struct;
-    # 32-bit at 56, 60 and 64, the address at 68 in a 72-byte struct.
-    # cb is the extended size, as EXTENDED_STARTUPINFO_PRESENT expects.
+    # Everything from here to the spawn attempt stands in one eval
+    # (issue 593): the attribute list is on the heap and the release
+    # closure owns any duplicate or NUL handle, so a death building
+    # the command line or the structs, or importing GetLastError,
+    # must release them before it travels. Stranded duplicates would
+    # keep the pipe ends alive in the parent, the very hold this
+    # ticket removes from children. The error code is read inside,
+    # before releasing makes calls of its own.
     my $ptrsize = $Config::Config{ptrsize} || 8;
-    my ( $startup, $procinfo );
-    if ( $ptrsize == 8 ) {
-        $startup = pack( 'L x4 Q Q Q L L L L L L L L S S x4 Q Q Q Q Q',
-            112, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x100, 0, 0, 0,
-            $h_in, $h_out, $h_err, $attributes );
-        $procinfo = "\0" x 24;
-    }
-    else {
-        $startup = pack( 'L L L L L L L L L L L L S S L L L L L',
-            72, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x100, 0, 0, 0,
-            $h_in, $h_out, $h_err, $attributes );
-        $procinfo = "\0" x 16;
-    }
+    my ( $procinfo, $ok, $code );
+    my $attempted = eval {
+        my $cmdline = $self->_windows_command_line($command);
 
-    # CREATE_NO_WINDOW (0x08000000) with EXTENDED_STARTUPINFO_PRESENT
-    # (0x00080000), matching GoRoutine's spawn: the child runs with no
-    # console window, inherits only the listed handles, and the
-    # parent's current directory is inherited (the caller chdirs
-    # before the spawn). The error is read before the list is
-    # released, because releasing makes calls of its own; the list
-    # and any copy or NUL handle go on both paths.
-    my $get_error = Win32::API->new( 'kernel32', 'GetLastError', '', 'I' );
-    my $ok = $create->Call( 0, $cmdline, 0, 0, 1, 0x08080000,
-        0, 0, $startup, $procinfo );
-    my $code = !$ok && defined $get_error ? $get_error->Call() : 0;
+        # Build the STARTUPINFOEX struct with the raw pipe HANDLEs and the
+        # bounded attribute list, and a blank PROCESS_INFORMATION struct
+        # for CreateProcessA to fill. The handle fields are the last three
+        # pointer-sized fields of STARTUPINFO, so their offsets depend on
+        # the pointer size: 64-bit packs them at 80, 88 and 96, the
+        # attribute list address after them at 104 in a 112-byte struct;
+        # 32-bit at 56, 60 and 64, the address at 68 in a 72-byte struct.
+        # cb is the extended size, as EXTENDED_STARTUPINFO_PRESENT expects.
+        my $startup;
+        if ( $ptrsize == 8 ) {
+            $startup = pack( 'L x4 Q Q Q L L L L L L L L S S x4 Q Q Q Q Q',
+                112, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x100, 0, 0, 0,
+                $h_in, $h_out, $h_err, $attributes );
+            $procinfo = "\0" x 24;
+        }
+        else {
+            $startup = pack( 'L L L L L L L L L L L L S S L L L L L',
+                72, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x100, 0, 0, 0,
+                $h_in, $h_out, $h_err, $attributes );
+            $procinfo = "\0" x 16;
+        }
+
+        # CREATE_NO_WINDOW (0x08000000) with EXTENDED_STARTUPINFO_PRESENT
+        # (0x00080000), matching GoRoutine's spawn: the child runs with no
+        # console window, inherits only the listed handles, and the
+        # parent's current directory is inherited (the caller chdirs
+        # before the spawn). The error is read before the list is
+        # released, because releasing makes calls of its own; the list
+        # and any copy or NUL handle go on both paths.
+        my $get_error = Win32::API->new( 'kernel32', 'GetLastError', '', 'I' );
+        $ok = $create->Call( 0, $cmdline, 0, 0, 1, 0x08080000,
+            0, 0, $startup, $procinfo );
+        $code = !$ok && defined $get_error ? $get_error->Call() : 0;
+        1;
+    };
+    my $death = $@;
     $release->();
+    die $death || "Streaming spawn died without naming its failure\n"
+      if !$attempted;
     die "Cannot spawn a streaming command with CreateProcessA (Windows error $code)\n"
       if !$ok;
 
@@ -2302,7 +2317,13 @@ sub _spawn_streaming_child {
     else {
         ( $h_process, $h_thread, $pid ) = unpack( 'L L L L', $procinfo );
     }
-    die "CreateProcessA returned no child process id\n" if !$pid;
+    if ( !$pid ) {
+        # A success with no pid still handed back handles; close any
+        # that stand before dying, or they leak for the parent's life.
+        $close->Call($h_process) if $h_process;
+        $close->Call($h_thread)  if $h_thread;
+        die "CreateProcessA returned no child process id\n";
+    }
     require Developer::Dashboard::GoRoutine;
     Developer::Dashboard::GoRoutine::_keep_spawn_handle($pid);
     $close->Call($h_process);
