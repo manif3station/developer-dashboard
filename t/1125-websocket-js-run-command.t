@@ -1,6 +1,5 @@
 use strict;
 use warnings;
-use Capture::Tiny qw(capture);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
@@ -384,16 +383,44 @@ sub _run_driver {
         $NODE, $DRIVER, $url, $LIB_JS, '', $deadport, 'runcmd',
         $slow_path, $slow3_path, $slow4_path, $slow5_path, $slow6_path,
         $slow8_path, $slow9_path, $slow7_path );
-    my ( $out, $err, $exit ) = capture { system(@argv) };
-    $DRIVER_EXIT   = $exit;
-    $DRIVER_STDERR = $err;
+    # Stream the driver, never capture it whole. Proof 1212,
+    # Windows: the driver is one long run of bounded cells
+    # (9 minutes 44 seconds of silence in proof 1210), and
+    # capturing its output hid every observation until exit,
+    # so the premise waits added after 1210 pushed the
+    # silence past the proof fail-safe's ten minutes and a
+    # working run was killed as a hang after test 2. Each
+    # observation is diagged as it lands: the log shows live
+    # progress, and a genuinely stuck cell is named by the
+    # last observation before it. Every wait in the driver
+    # is bounded, so silence between observations is one
+    # cell's bound, never the whole run.
     my %obs;
-    return \%obs if !defined $out;
-    for my $line ( split /\n/, $out ) {
-        next if $line !~ /^OBS (\{.*\})$/;
+    my $err_path = File::Spec->catfile( $PRIVATE_TMP, 'driver-stderr.txt' );
+    open my $saved_err, '>&', \*STDERR or die "cannot save stderr: $!";
+    open STDERR, '>', $err_path or die "cannot redirect stderr: $!";
+    my $pid = open my $dfh, '-|', @argv;
+    open STDERR, '>&', $saved_err or die "cannot restore stderr: $!";
+    close $saved_err;
+    if ( !$pid ) {
+        $DRIVER_EXIT   = -1;
+        $DRIVER_STDERR = "cannot launch the driver: $!";
+        return \%obs;
+    }
+    while ( my $line = <$dfh> ) {
+        next if $line !~ /^OBS (\{.*\})/;
         my $decoded = eval { JSON::PP->new->decode($1) };
         next if !$decoded || ref $decoded ne 'HASH';
-        $obs{ $decoded->{check} } = $decoded if $decoded->{check};
+        next if !$decoded->{check};
+        $obs{ $decoded->{check} } = $decoded;
+        diag "driver observation: $decoded->{check}";
+    }
+    close $dfh;
+    $DRIVER_EXIT = $?;
+    if ( open my $efh, '<', $err_path ) {
+        local $/;
+        $DRIVER_STDERR = <$efh> // '';
+        close $efh;
     }
     return \%obs;
 }
