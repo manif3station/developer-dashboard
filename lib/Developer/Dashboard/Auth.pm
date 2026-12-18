@@ -501,8 +501,17 @@ sub remove_user {
     die "Unknown user $username: no helper account stands to remove\n" if !@files;
     for my $file ( reverse @files ) {
         require Developer::Dashboard::PathRegistry;
-        Developer::Dashboard::PathRegistry::_windows_hold_retry( sub { unlink $file } )
-          or die "Unable to remove user $username: $!\n";
+        next if Developer::Dashboard::PathRegistry::_windows_hold_retry( sub { unlink $file } );
+        my $errno = $! + 0;
+        my $error = "$!";
+        # A copy another process removed between the judgement and
+        # the unlink - or between a Windows hold and its retry -
+        # is the goal achieved, never a loud failure over it
+        # (issue 573). ENOENT alone is not taken for it: the path
+        # is judged again, and only genuine absence passes, so a
+        # standing or unjudgeable name still dies loud.
+        next if $errno == ENOENT && ( _path_judgement($file) )[0] eq 'absent';
+        die "Unable to remove user $username: $error\n";
     }
     return 1;
 }

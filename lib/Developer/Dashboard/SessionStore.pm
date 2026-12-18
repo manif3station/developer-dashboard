@@ -146,8 +146,17 @@ sub delete {
         my ($state) = _path_judgement($file);
         next if $state eq 'absent';
         require Developer::Dashboard::PathRegistry;
-        Developer::Dashboard::PathRegistry::_windows_hold_retry( sub { unlink $file } )
-          or die "Unable to delete the session record: $!\n";
+        next if Developer::Dashboard::PathRegistry::_windows_hold_retry( sub { unlink $file } );
+        my $errno = $! + 0;
+        my $error = "$!";
+        # A copy another process deleted between the judgement and
+        # the unlink - or between a Windows hold and its retry -
+        # is a dead session and a clean logout, never a 500 over a
+        # goal achieved (issue 573). ENOENT alone is not taken for
+        # it: the path is judged again, and only genuine absence
+        # passes, so a standing or unjudgeable name still dies loud.
+        next if $errno == ENOENT && ( _path_judgement($file) )[0] eq 'absent';
+        die "Unable to delete the session record: $error\n";
     }
     return 1;
 }
