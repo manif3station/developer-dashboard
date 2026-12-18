@@ -240,9 +240,15 @@ uniformly streamed: per-command doctor hooks are not streamed, so
 doctor JSON stays clean from those, but main-gate hooks always
 stream, doctor included, and can still pollute it. The main hook
 gate is skipped only when `DEVELOPER_DASHBOARD_MAIN_GATE` stands
-true in the environment, as it does inside a hook - an empty or `0`
-value does not skip it, and inherited environment in general skips
-nothing. A `[[STOP]]`
+true in the environment - an empty or `0` value does not skip it,
+and inherited environment in general skips nothing. The gate sets
+that flag locally for its own main-gate hook loop alone, and the
+previous state is restored when the loop returns, so it stands
+true inside a main-gate hook but is not passed on by the gate to
+the per-command hooks that run afterwards. A per-command hook sees
+it true only if it already stood true before the gate, in which
+case the gate was skipped; otherwise a nested `d2` started by a
+per-command hook can run the main gate again. A `[[STOP]]`
 marker on a main-gate hook's stderr stops the invocation and `d2`
 exits 1; for per-command hooks only that marker stops the remaining
 hooks. See [CLI Reference](CLI-Reference).

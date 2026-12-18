@@ -91,8 +91,13 @@ executes until the chain is terminated with a call, the trailing
   env files and hooks do run, because the real switchboard runs
   them - except the main hook gate, which is skipped when
   `DEVELOPER_DASHBOARD_MAIN_GATE` stands true in the inherited
-  environment, as it does inside a hook. An empty or `0` value does
-  not skip the gate.
+  environment. It stands true inside a main-gate hook, where the
+  gate sets it locally for its own hook loop alone; the previous
+  state is restored when that loop returns, so per-command hooks,
+  which run afterwards, do not inherit it from the gate and see it
+  true only if it already stood true before the gate. Otherwise a
+  nested `d2` started by a per-command hook can run the main gate
+  again. An empty or `0` value does not skip the gate.
 - The paths table is cached on the handle. A long-running program
   that adds a path alias through the CLI should not expect
   `d2->paths` in the same process to pick it up.
