@@ -3369,10 +3369,8 @@ CHILD
 # status, the skill's static js, jquery. Self-contained
 # and late, its own skill and counters, because its nav
 # fragment joins every page render from here on.
-# Residual, named and deliberately not pinned: the /app
-# spelling of a skill page and nav inclusion in saved
-# page rendering still execute in read-only; that is the
-# saved-rendering residual, a separate ruling.
+# The /app spelling and nav inclusion in saved rendering
+# are pinned in the everywhere block below.
 {
     chdir $home or die "chdir $home: $!";
     my $skill = File::Spec->catdir( $paths->skills_root, 'issue546-skill-page' );
@@ -3485,6 +3483,133 @@ CHILD
     }
 }
 
+# Skill code everywhere (Ryan's ruling, widening the
+# /skill gate above): the /app spelling of a skill page
+# and the skill nav fragments that join saved page
+# rendering must not execute in read-only either, or
+# the /skill refusal is a spelling test. The boundary
+# is provenance, not rendering: the operator's own
+# saved CODE and saved nav CODE still execute in
+# read-only (scope A, unchanged), in the same response
+# whose skill nav counters must not move. One app
+# object flipped live, so a nav cache built in normal
+# mode cannot carry execution, or its absence, across
+# the flip unjudged.
+{
+    chdir $home or die "chdir $home: $!";
+    my $sep = ':' . ( '-' x 80 ) . ":\n";
+    my $page = sub {
+        my ( $id, $body, $code ) = @_;
+        return "TITLE: $id\n${sep}BOOKMARK: $id\n${sep}HTML: $body\n"
+          . ( defined $code ? "${sep}CODE1: $code" : '' );
+    };
+    _wfile( File::Spec->catfile( $paths->skills_root,
+            'issue546-skill-page', 'dashboards', 'nav', 'templ.tt' ),
+        $page->( 'navtempl',
+            '[% PERL %] open my $fh, ">>", $ENV{HOME} . "/sk-nav-tt.runs";'
+              . ' print {$fh} "run\n"; close $fh; print "SK_NAV_TT_RAN"; [% END %]' ),
+        0644 );
+    _wfile( File::Spec->catfile( $paths->dashboards_root, 'nav', 'own.tt' ),
+        $page->( 'ownnav', 'OWNNAV', _counter_code( 'own-nav.runs', 'OWN_NAV_RAN' ) ),
+        0644 );
+    ok( _count('sk-nav-tt.runs') == 0 && _count('own-nav.runs') == 0,
+        'skill everywhere premise: new nav counters stand at zero' );
+
+    my $app_base = '/app/issue546-skill-page';
+    my @app_cells = (
+        [ 'coded page', [ path => "$app_base/coded" ],       'sk-coded.runs' ],
+        [ 'index',      [ path => $app_base ],               'sk-index.runs' ],
+        [ 'deep nested', [ path => "$app_base/deep/nested" ], 'sk-nested.runs' ],
+        [ 'plain through its nav', [ path => "$app_base/plain" ], undef ],
+        [ 'template PERL', [ path => "$app_base/templ" ],    'sk-tt.runs' ],
+        [ 'POST coded',
+            [ path => "$app_base/coded", method => 'POST', body => 'x=2' ],
+            'sk-coded.runs' ],
+    );
+    # Saved renders: name, path, body marker, the saved
+    # page counter where the page itself is coded.
+    my @saved = (
+        [ 'plain saved', '/app/welcome', qr/welcome body/, undef ],
+        [ 'coded saved', '/app/coded',   qr/CODED_RAN/,    'coded.runs' ],
+        [ 'provider',    '/app/acted',   qr/acted body/,   undef ],
+    );
+    my $skill_counters = sub {
+        return join '/', map { _count($_) }
+          qw(sk-nav.runs sk-nav-tt.runs);
+    };
+
+    $config->save_global_web_settings( no_editor => 0 );
+    my $live = _app($config);
+    for my $cell (@app_cells) {
+        my ( $name, $args, $counter ) = @{$cell};
+        my $nav_before  = _count('sk-nav.runs');
+        my $tt_before   = _count('sk-nav-tt.runs');
+        my $page_before = defined $counter ? _count($counter) : 0;
+        my ( $code, $body ) = _req( $live, @{$args} );
+        ok( $code == 200 && _count('sk-nav.runs') > $nav_before
+              && _count('sk-nav-tt.runs') > $tt_before
+              && ( !defined $counter || _count($counter) > $page_before ),
+            "skill /app $name, control: normal mode executes page and both nav shapes" )
+          or diag "code=$code nav=" . $skill_counters->() . "/$nav_before/$tt_before"
+          . ( defined $counter ? " $counter=" . _count($counter) . "/$page_before" : '' )
+          . ' body=' . substr( $body, 0, 160 );
+    }
+    {
+        my ( $code, $body ) = _req( $live, path => "$app_base/away" );
+        ok( $code == 302 && $body =~ /Redirecting/,
+            'skill /app raw-url, control: normal mode redirects' )
+          or diag "code=$code body=" . substr( $body, 0, 160 );
+    }
+    for my $cell (@saved) {
+        my ( $name, $path, $marker, $counter ) = @{$cell};
+        my $nav_before = _count('sk-nav.runs');
+        my $tt_before  = _count('sk-nav-tt.runs');
+        my $own_before = _count('own-nav.runs');
+        my ( $code, $body ) = _req( $live, path => $path );
+        ok( $code == 200 && $body =~ $marker
+              && _count('sk-nav.runs') > $nav_before
+              && _count('sk-nav-tt.runs') > $tt_before
+              && _count('own-nav.runs') > $own_before,
+            "$name render, control: skill nav CODE, skill nav PERL and saved nav all execute" )
+          or diag "code=$code nav=" . $skill_counters->() . "/$nav_before/$tt_before"
+          . ' own=' . _count('own-nav.runs') . "/$own_before"
+          . ' body=' . substr( $body, 0, 160 );
+    }
+
+    $config->save_global_web_settings( no_editor => 1 );
+    for my $cell ( @app_cells,
+        [ 'raw-url redirect', [ path => "$app_base/away" ], 'sk-coded.runs' ] )
+    {
+        my ( $name, $args, $counter ) = @{$cell};
+        my $nav_before  = $skill_counters->();
+        my $page_before = defined $counter ? _count($counter) : 0;
+        my ( $code, $body ) = _req( $live, @{$args} );
+        ok( $code == 403 && $body =~ /read-only no-editor/i
+              && $skill_counters->() eq $nav_before
+              && ( !defined $counter || _count($counter) == $page_before ),
+            "skill /app $name: read-only refuses by name, no skill counter moves" )
+          or diag "code=$code nav=" . $skill_counters->() . "/$nav_before"
+          . ( defined $counter ? " $counter=" . _count($counter) . "/$page_before" : '' )
+          . ' body=' . substr( $body, 0, 160 );
+    }
+    for my $cell (@saved) {
+        my ( $name, $path, $marker, $counter ) = @{$cell};
+        my $nav_before  = $skill_counters->();
+        my $own_before  = _count('own-nav.runs');
+        my $page_before = defined $counter ? _count($counter) : 0;
+        my ( $code, $body ) = _req( $live, path => $path );
+        ok( $code == 200 && $body =~ $marker
+              && $skill_counters->() eq $nav_before
+              && _count('own-nav.runs') > $own_before
+              && ( !defined $counter || _count($counter) > $page_before ),
+            "$name render: read-only keeps the page and saved CODE, skill nav never executes" )
+          or diag "code=$code nav=" . $skill_counters->() . "/$nav_before"
+          . ' own=' . _count('own-nav.runs') . "/$own_before"
+          . ( defined $counter ? " $counter=" . _count($counter) . "/$page_before" : '' )
+          . ' body=' . substr( $body, 0, 160 );
+    }
+}
+
 done_testing();
 
 __END__
@@ -3525,10 +3650,10 @@ shapes only, while action POSTs, code-executing ajax and
 socket commands still ran, so a user given a read-only
 dashboard could execute commands. Ryan ruled the scope:
 user-triggered actions, ajax, socket commands and the
-/skill page routes are gated; saved page rendering,
-which can execute configured blocks and nav fragments,
-is unchanged and stands as a named residual, the /app
-spelling of a skill page with it.
+/skill page routes are gated; the operator's own
+saved page and nav CODE is unchanged; skill pages by
+every spelling and skill nav inside saved rendering
+never execute in read-only.
 
 =head1 WHEN TO USE
 
