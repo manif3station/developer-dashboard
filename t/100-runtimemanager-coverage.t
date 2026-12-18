@@ -717,21 +717,46 @@ is( $manager->_ensure_collector_pid_stopped( 'c', 0 ),     1, '_ensure_collector
     is( $manager->_ensure_collector_pid_stopped( 'c', 123456 ), 1, '_ensure_collector_pid_stopped ignores a foreign-namespace pid' );
 }
 {
+    # Issue 479: the caller owns the proof, this escalation owns the
+    # generation. The proven fixture stands in the listing with ticks,
+    # so TERM, the token-exact KILL and the standing die are all real.
     no warnings 'redefine';
+    my @sent;
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
-    local *Developer::Dashboard::RuntimeManager::_send_signal        = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_send_signal = sub { push @sent, [ $_[1], $_[2] ]; return 1 };
     local *Developer::Dashboard::RuntimeManager::_reap_child_process = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    my @rows = ( { pid => 123456, ppid => 1, ticks => 5000, started => 500, state => 'S' } );
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [@rows] };
 
     my @seq = ( 1, 0 );    # alive at first check, then gone during the TERM loop
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return @seq ? shift(@seq) : 0 };
     is( $manager->_ensure_collector_pid_stopped( 'c', 123456 ), 1, '_ensure_collector_pid_stopped returns after the collector dies on TERM' );
+    is_deeply( \@sent, [ [ 'TERM', 123456 ] ], 'issue 479: a collector gone on TERM takes no KILL' );
 
-    @seq = ( (1) x 21, 0 );    # survives TERM loop, then dies after KILL
+    @sent = ();
+    @seq = ( (1) x 22, 0 );    # entry, the whole TERM loop and the KILL check, then gone
     is( $manager->_ensure_collector_pid_stopped( 'c', 123456 ), 1, '_ensure_collector_pid_stopped escalates to KILL when TERM is not enough' );
+    is_deeply( \@sent, [ [ 'TERM', 123456 ], [ 'KILL', 123456 ] ],
+        'issue 479: the same generation, ticks exact, takes TERM then KILL' );
 
+    @sent = ();
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 1 };
     my $err = eval { $manager->_ensure_collector_pid_stopped( 'c', 123456 ); 1 } ? '' : $@;
-    like( $err, qr/Collector 'c' did not stop after TERM and KILL/, '_ensure_collector_pid_stopped dies when the collector never stops' );
+    like( $err, qr/Collector 'c' did not stop after TERM and KILL/, '_ensure_collector_pid_stopped dies when the proven collector never stops' );
+
+    # Issue 479 TRUE FAULT, pinned red on purpose: where no token was
+    # readable and no proof stands at the gate, the KILL is rightly
+    # withheld - but the collector the caller proved is still standing,
+    # so withheld is not success. The road must name the standing
+    # collector, never return 1 over it.
+    @sent = ();
+    @rows = ();
+    $err = eval { $manager->_ensure_collector_pid_stopped( 'c', 123456 ); 1 } ? '' : $@;
+    is_deeply( \@sent, [ [ 'TERM', 123456 ] ],
+        'issue 479: a token-unreadable holder takes no KILL on absence of evidence' );
+    like( $err, qr/Collector 'c' did not stop/,
+        'issue 479 TRUE FAULT: a standing collector whose KILL was withheld is named, never success' );
 }
 
 # --- serve_all: foreground path ---------------------------------------------
@@ -1070,62 +1095,145 @@ is( $manager->_send_signal( 'TERM', undef, 0, 'nope' ), 0, '_send_signal ignores
     is( $manager->_send_signal( 'HUP', 111 ), 0, '_send_signal Windows returns zero for a non-terminating signal failure' );
 }
 
-# --- _pkill_perl Windows path ------------------------------------------------
+# _send_signal Windows: issue 479, no send carries the unchecked tree flag.
+# A fake taskkill on PATH records the real argument list on either host.
 {
     no warnings 'redefine';
-    my @sent;
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 1 };
-    # DD-753: RuntimeManager now resolves the PowerShell executable instead of
-    # hardcoding it, so forcing is_windows is no longer enough to reach the
-    # PowerShell branch - the resolver must also yield a command. Same stub
-    # CollectorRunner's tests have always used.
-    local *Developer::Dashboard::RuntimeManager::_powershell_command = sub { return 'pwsh' };
-    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub {
-        return (
-            { pid => 1, args => 'perl match-me' },
-            { pid => 2, args => 'perl no-match' },
-            { pid => 3, args => 'perl match-me' },
-        );
-    };
-    local *Developer::Dashboard::RuntimeManager::_proc_owned_by_current_user = sub { my ( undef, $p ) = @_; return $p->{pid} == 3 ? 0 : 1 };
-    local *Developer::Dashboard::RuntimeManager::_send_signal = sub { push @sent, $_[2]; return 1 };
-    is( $manager->_pkill_perl('match-me'), 1, '_pkill_perl Windows returns true after scanning the process table' );
-    is_deeply( \@sent, [1], '_pkill_perl Windows only signals owned, matching processes' );
+    my $fakebin = tempdir( CLEANUP => 1 );
+    my $win_host = $^O eq 'MSWin32';
+    my $taskkill = File::Spec->catfile( $fakebin, $win_host ? 'taskkill.bat' : 'taskkill' );
+    my $args_file = File::Spec->catfile( $fakebin, 'taskkill.args' );
+    open my $fh, '>', $taskkill or die "Unable to write $taskkill: $!";
+    if ($win_host) {
+        print {$fh} "\@echo off\r\n";
+        print {$fh} 'echo %* > "' . $args_file . "\"\r\n";
+        print {$fh} "exit /b 0\r\n";
+    }
+    else {
+        print {$fh} "#!/bin/sh\nprintf '%s\\n' \"\$*\" > \"$args_file\"\nexit 0\n";
+    }
+    close $fh or die "Unable to close $taskkill: $!";
+    chmod 0755, $taskkill;
+    local $ENV{PATH} = join( $win_host ? ';' : ':', $fakebin, ( $ENV{PATH} || '' ) );
+    for my $signal (qw(TERM KILL)) {
+        unlink $args_file;
+        is( $manager->_send_signal( $signal, 2372, 5868 ), 2,
+            "issue 479: a Windows $signal ends each identity-checked pid by number" );
+        open my $rfh, '<', $args_file or die "Unable to read $args_file: $!";
+        my $args = do { local $/; <$rfh> };
+        close $rfh;
+        like( $args, qr{/PID 2372 /PID 5868}, "issue 479: the $signal names every checked pid" );
+        unlike( $args, qr{(?:^|\s)/T(?:\s|\z)},
+            "issue 479: a Windows $signal carries no /T, children no identity check saw are never signalled" );
+        if ( $signal eq 'KILL' ) {
+            like( $args, qr{/F}, 'issue 479: the force flag is the KILL step alone' );
+        }
+        else {
+            unlike( $args, qr{/F}, 'issue 479: a TERM carries no force flag' );
+        }
+    }
 }
 
-# --- _pkill_perl Unix path ---------------------------------------------------
+# --- _pkill_perl: issue 479 --------------------------------------------------
+# No system pkill road stands on any platform: the table is enumerated,
+# a runtime scope is required, init / the low system pids / self are
+# never signalled, a pattern is candidacy only, and only proven own
+# matches (own marker here; validated records are pinned elsewhere)
+# take TERM, then a token-rechecked KILL. Unproven and foreign matches
+# are named and left standing; a survivor makes the burst false.
 {
     no warnings 'redefine';
-    local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 0 };
-    my @cap;
-    local *Developer::Dashboard::RuntimeManager::capture = sub (&) { return @cap };
-    @cap = ( '', '', 0 );
-    is( $manager->_pkill_perl('x'), 1, '_pkill_perl Unix returns true when pkill exits zero' );
-    @cap = ( '', '', 1 );
-    is( $manager->_pkill_perl('x'), 1, '_pkill_perl Unix returns true when pkill matched nothing' );
-    @cap = ( '', 'boom', 5 );
-    is( $manager->_pkill_perl('x'), undef, '_pkill_perl Unix returns undef on an unexpected pkill failure' );
-
-    my @sent;
-    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub {
-        return (
-            { pid => 1, uid => $<, args => 'perl match-me' },
-            { pid => 2, uid => $<, args => 'perl no-match' },
-            { pid => 3, uid => $< + 1, args => 'perl match-me' },
-        );
+    my $root = $paths->state_root;
+    my ( @sent, @warnings, %alive, %markers, @procs, @rows );
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @procs };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [@rows] };
+    local *Developer::Dashboard::RuntimeManager::_proc_owned_by_current_user = sub {
+        my ( undef, $proc ) = @_;
+        return !defined $proc->{uid} || $proc->{uid} == $< ? 1 : 0;
     };
-    local *Developer::Dashboard::RuntimeManager::_proc_owned_by_current_user = sub { my ( undef, $p ) = @_; return $p->{uid} == $< ? 1 : 0 };
-    local *Developer::Dashboard::RuntimeManager::_send_signal = sub { push @sent, $_[2]; return 1 };
-    @cap = ( '', '', 127 );
-    @sent = ();
-    is( $manager->_pkill_perl('match-me'), 1, '_pkill_perl Unix falls back to a manual sweep when pkill is missing (exit 127)' );
-    is_deeply( \@sent, [1], '_pkill_perl Unix manual sweep only signals owned, matching processes' );
-    @cap = ( '', '', -1 );
-    @sent = ();
-    is( $manager->_pkill_perl('match-me'), 1, '_pkill_perl Unix falls back when the pkill system call itself fails' );
-    @cap = ( '', 'pkill: command not found', 5 );
-    @sent = ();
-    is( $manager->_pkill_perl('match-me'), 1, '_pkill_perl Unix falls back when stderr reports a missing pkill' );
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        my ( undef, $pid, $key ) = @_;
+        return $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $markers{$pid} : undef;
+    };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $alive{ $_[1] } ? 1 : 0 };
+    local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
+        my ( undef, $signal, $pid ) = @_;
+        push @sent, [ $signal, $pid ];
+        delete $alive{$pid} if $signal eq 'KILL' || $pid == 5101;
+        return 1;
+    };
+    $manager->_cleanup_web_files;
+    @procs = (
+        { pid => 1,    args => 'perl match-me' },    # init, own marker and all
+        { pid => 4,    args => 'perl match-me' },    # Windows System
+        { pid => $$,   args => 'perl match-me' },    # self
+        { pid => 5101, args => 'perl match-me' },    # proven, dies on TERM
+        { pid => 5102, args => 'perl match-me' },    # proven, needs KILL
+        { pid => 5103, args => 'perl match-me' },    # unproven title twin
+        { pid => 5104, args => 'perl match-me' },    # another runtime
+        { pid => 5105, args => 'perl no-match' },
+        { pid => 5106, uid => $< + 1, args => 'perl match-me' },
+        { pid => 5107, args => 'perl match-me' },    # excluded
+    );
+    @rows = map { +{ pid => $_, ppid => 1, ticks => 1000 + $_, started => 100, state => 'S' } }
+      ( 1, 4, $$, 5101, 5102, 5103, 5104, 5105, 5106, 5107 );
+    %markers = ( 1 => $root, 4 => $root, $$ => $root, 5101 => $root, 5102 => $root,
+        5104 => '/other-runtime', 5106 => $root, 5107 => $root );
+    %alive = map { $_ => 1 } ( 1, 4, $$, 5101, 5102, 5103, 5104, 5107 );
+
+    for my $windows ( 1, 0 ) {
+        local *Developer::Dashboard::RuntimeManager::is_windows = sub { return $windows };
+        my $where = $windows ? 'Windows' : 'Unix';
+        @sent = ();
+        is( $manager->_pkill_perl('match-me'), 0,
+            "issue 479: _pkill_perl $where with no runtime scope kills nothing and is not success" );
+        is_deeply( \@sent, [], "issue 479: no scope, no signal on $where" );
+        %alive = map { $_ => 1 } ( 1, 4, $$, 5101, 5102, 5103, 5104, 5107 );
+        @warnings = ();
+        is( $manager->_pkill_perl( 'match-me', { 5107 => 1 }, { runtime_root => $root } ), 1,
+            "issue 479: _pkill_perl $where succeeds once every proven match is gone" );
+        is_deeply( \@sent,
+            [ [ 'TERM', 5101 ], [ 'TERM', 5102 ], [ 'KILL', 5102 ] ],
+            "issue 479: $where signals only proven own matches - never init, System, self, the unproven, the foreign, another user or the excluded" );
+        ok( ( grep { /pid 5103 .*unproven.*left standing/ } @warnings ),
+            "issue 479: the unproven $where match is named and left standing" );
+        ok( ( grep { /pid 5104 .*another runtime.*left standing/ } @warnings ),
+            "issue 479: the foreign-runtime $where match is named and left standing" );
+    }
+
+    # A proven survivor through TERM and KILL: false, named, never 1.
+    {
+        local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 0 };
+        local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
+            push @sent, [ $_[1], $_[2] ];
+            return 1;
+        };
+        @procs = ( { pid => 5102, args => 'perl match-me' } );
+        %alive = ( 5102 => 1 );
+        @sent = (); @warnings = ();
+        is( $manager->_pkill_perl( 'match-me', undef, { runtime_root => $root } ), 0,
+            'issue 479: a proven survivor standing through TERM and KILL is never success' );
+        ok( ( grep { /survivors \(5102\)/ } @warnings ), 'issue 479: the survivor is named' );
+
+        # Recycled during the grace: the KILL is withheld, and the
+        # standing holder still falsifies the burst.
+        my $reads = 0;
+        local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+            $reads++;
+            my $ticks = $reads <= 1 ? 6102 : 9999;
+            return [ { pid => 5102, ppid => 1, ticks => $ticks, started => 100, state => 'S' } ];
+        };
+        @sent = (); @warnings = ();
+        is( $manager->_pkill_perl( 'match-me', undef, { runtime_root => $root } ), 0,
+            'issue 479: a holder recycled in the grace stands, so the burst is false' );
+        is_deeply( \@sent, [ [ 'TERM', 5102 ] ],
+            'issue 479: no KILL reaches the recycled holder' );
+    }
+    @procs = ();
+    is( $manager->_pkill_perl( 'match-me', undef, { runtime_root => $root } ), 1,
+        'issue 479: an empty table in scope signals nothing and succeeds, no system pkill to fail' );
 }
 
 # --- _find_processes_by_prefix (undef args) ---------------------------------
@@ -1635,43 +1743,78 @@ is( $manager->_web_runtime_ready( 0,     7890 ), 0, '_web_runtime_ready rejects 
 is( $manager->_web_runtime_ready( 5,     'x' ),  0, '_web_runtime_ready rejects a non-numeric port' );
 is( $manager->_web_runtime_ready( 5,     0 ),    0, '_web_runtime_ready rejects a port below one' );
 
-# --- _web_runtime_ready Windows branch --------------------------------------
+# --- _web_runtime_ready: issue 479 -------------------------------------------
+# Readiness is a gate road on both platforms. An enumerated listener and
+# its TCP answer prove nothing; only a listener the gate proves - own
+# marker here - is this runtime listening, and only it is adopted, its
+# own ticks moving into the record. Evidence seams only are stubbed.
 {
     no warnings 'redefine';
-    local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 1 };
-    # DD-753: RuntimeManager now resolves the PowerShell executable instead of
-    # hardcoding it, so forcing is_windows is no longer enough to reach the
-    # PowerShell branch - the resolver must also yield a command. Same stub
-    # CollectorRunner's tests have always used.
-    local *Developer::Dashboard::RuntimeManager::_powershell_command = sub { return 'pwsh' };
-    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (4321) };
-    is( $manager->_web_runtime_ready( 5, 7890 ), 1, '_web_runtime_ready Windows confirms a bound listener' );
-    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
-    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 0 };
-    is( $manager->_web_runtime_ready( 5, 7890 ), 0, '_web_runtime_ready Windows fails when nothing binds the port' );
-}
+    my $root = $paths->state_root;
+    my %markers;
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        my ( undef, $pid, $key ) = @_;
+        return $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $markers{$pid} : undef;
+    };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [
+            { pid => 1234, ppid => 1, ticks => 4200, started => 420, state => 'S' },
+            { pid => 4321, ppid => 1, ticks => 4300, started => 430, state => 'S' },
+        ];
+    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return 'd2 web: 127.0.0.1:7890' };
+    $manager->_cleanup_web_files;
+    $manager->_cleanup_collector_supervisor_files;
 
-# --- _web_runtime_ready non-Windows main loop -------------------------------
-{
-    no warnings 'redefine';
-    local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 0 };
-    local *Developer::Dashboard::RuntimeManager::running_web = sub { return { pid => 10, port => 7890 } };
-    local *Developer::Dashboard::RuntimeManager::_web_runtime_matches_pid = sub { return 0 };
-    local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
-    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (1234) };
-    my @adopted;
-    local *Developer::Dashboard::RuntimeManager::_adopt_web_listener_pid = sub { my ( undef, %a ) = @_; push @adopted, $a{listener_pid}; return $a{listener_pid} };
-    is( $manager->_web_runtime_ready( 5, undef ), 1, '_web_runtime_ready adopts a listener pid discovered from runtime state' );
-    is_deeply( \@adopted, [1234], '_web_runtime_ready hands the discovered listener pid to the adopter' );
-}
-{
-    no warnings 'redefine';
-    local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 0 };
-    local *Developer::Dashboard::RuntimeManager::running_web = sub { return { pid => 10, port => 7890 } };
-    local *Developer::Dashboard::RuntimeManager::_web_runtime_matches_pid = sub { return 0 };
-    local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { my ( undef, $p ) = @_; return $p == 1234 ? 1 : 0 };
-    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (1234) };
-    is( $manager->_web_runtime_ready( 5, 7890 ), 1, '_web_runtime_ready confirms a listener even when the startup pid is in a foreign namespace' );
+    {
+        local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 1 };
+        local *Developer::Dashboard::RuntimeManager::_powershell_command = sub { return 'pwsh' };
+        local *Developer::Dashboard::RuntimeManager::running_web = sub { return undef };
+        local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (4321) };
+        local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 1 };
+        %markers = ();
+        is( $manager->_web_runtime_ready( 5, 7890 ), 0,
+            'issue 479: an unproven Windows listener answering TCP is never this runtime ready' );
+        %markers = ( 4321 => '/other-runtime' );
+        is( $manager->_web_runtime_ready( 5, 7890 ), 0,
+            'issue 479: another runtime Windows listener is never this runtime ready' );
+        %markers = ( 4321 => $root );
+        is( $manager->_web_runtime_ready( 5, 7890 ), 1,
+            'issue 479 control: _web_runtime_ready Windows confirms the own-marker listener' );
+        local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
+        local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 0 };
+        is( $manager->_web_runtime_ready( 5, 7890 ), 0, '_web_runtime_ready Windows fails when nothing binds the port' );
+    }
+
+    {
+        local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 0 };
+        local *Developer::Dashboard::RuntimeManager::running_web = sub { return { pid => 10, port => 7890, startticks => '1111' } };
+        local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
+        local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (1234) };
+        %markers = ();
+        is( $manager->_web_runtime_ready( 5, undef ), 0,
+            'issue 479: an unproven listener from runtime state is never adopted or ready' );
+        is( $manager->web_state, undef, 'issue 479: no record is minted for the unproven listener' );
+        %markers = ( 1234 => $root );
+        is( $manager->_web_runtime_ready( 5, undef ), 1,
+            'issue 479 control: _web_runtime_ready adopts the own-marker listener discovered from runtime state' );
+        is( $manager->web_state->{pid}, 1234, 'issue 479: the adopted record names the proven listener' );
+        is( $manager->web_state->{startticks}, '4200',
+            'issue 479: the token moves with the pid, never the wrapper token beside the listener' );
+        $manager->_cleanup_web_files;
+    }
+    {
+        local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 0 };
+        local *Developer::Dashboard::RuntimeManager::running_web = sub { return { pid => 10, port => 7890 } };
+        local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { my ( undef, $p ) = @_; return $p == 1234 ? 1 : 0 };
+        local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (1234) };
+        %markers = ();
+        is( $manager->_web_runtime_ready( 5, 7890 ), 0,
+            'issue 479: a foreign-namespace startup pid proves no unproven listener' );
+        %markers = ( 1234 => $root );
+        is( $manager->_web_runtime_ready( 5, 7890 ), 1,
+            'issue 479 control: the own-marker listener confirms even when the startup pid is in a foreign namespace' );
+    }
 }
 
 # --- _adopt_web_listener_pid ------------------------------------------------
@@ -1686,8 +1829,19 @@ is( $manager->_web_runtime_ready( 5,     0 ),    0, '_web_runtime_ready rejects 
         is( $manager->_adopt_web_listener_pid( listener_pid => 5 ), undef, '_adopt_web_listener_pid rejects a foreign-namespace listener pid' );
     }
     {
+        # Issue 479: the caller gated this listener (own marker, ticks
+        # in the listing); the bookkeeping here moves its own token in.
         local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
         local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return 'd2 web: 0.0.0.0:1' };
+        local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+            return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $paths->state_root : undef;
+        };
+        local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+            return [
+                { pid => 5, ppid => 1, ticks => 500, started => 50, state => 'S' },
+                { pid => 6, ppid => 1, ticks => 600, started => 60, state => 'S' },
+            ];
+        };
         $manager->_cleanup_web_files;
         is( $manager->_adopt_web_listener_pid( listener_pid => 5, state => 'not-a-hash' ), 5, '_adopt_web_listener_pid adopts a listener pid using persisted web state' );
         is( $manager->_adopt_web_listener_pid( listener_pid => 5, state => { pid => 5 } ), undef, '_adopt_web_listener_pid skips when the state pid already matches' );
@@ -1714,27 +1868,33 @@ is( $manager->_web_runtime_ready( 5,     0 ),    0, '_web_runtime_ready rejects 
 is( $manager->_wait_for_unix_web_shutdown( listener_pids => [ undef, 'x', $$ ] ), 1, '_wait_for_unix_web_shutdown true while a listener pid still answers signals' );
 is( $manager->_wait_for_unix_web_shutdown( listener_pids => [ 999999 ] ),         0, '_wait_for_unix_web_shutdown false when a listener pid is gone' );
 
-# --- _managed_ajax_processes ------------------------------------------------
+# --- _managed_ajax_processes: issue 479 --------------------------------------
 {
     no warnings 'redefine';
     my $root = $paths->state_root;
-    local *Developer::Dashboard::RuntimeManager::_find_processes_by_prefix = sub {
-        return (
-            { pid => 1, args => 'd2 ajax: a' },
-            { pid => 2, args => 'd2 ajax: b' },
-            { pid => 3, args => 'd2 ajax: c' },
-            { pid => 4, args => 'd2 ajax: d' },
-        );
-    };
+    my @procs = (
+        { pid => 6101, args => 'd2 ajax: a' },
+        { pid => 6102, args => 'd2 ajax: b' },
+        { pid => 6103, args => 'd2 ajax: c' },
+        { pid => 6104, args => 'd2 ajax: d' },
+    );
+    local *Developer::Dashboard::RuntimeManager::_find_processes_by_prefix = sub { return @procs };
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @procs };
+    local *Developer::Dashboard::RuntimeManager::_proc_owned_by_current_user = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [] };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        my ( undef, $pid ) = @_;
-        return $root       if $pid == 1;
-        return '/other'    if $pid == 2;
-        return ''          if $pid == 3;
+        my ( undef, $pid, $key ) = @_;
+        return 'x' if $key eq 'DEVELOPER_DASHBOARD_AJAX_SINGLETON';
+        return $root    if $pid == 6101;
+        return '/other' if $pid == 6102;
+        return ''       if $pid == 6103;
         return undef;
     };
     local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { return 1 };
-    is_deeply( [ map { $_->{pid} } $manager->_managed_ajax_processes ], [1], '_managed_ajax_processes keeps only the current runtime root workers' );
+    $manager->_cleanup_web_files;
+    is_deeply( [ map { $_->{pid} } $manager->_managed_ajax_processes ], [6101],
+        'issue 479: _managed_ajax_processes claims only the own-marker worker, never foreign, empty or absent markers' );
 }
 {
     no warnings 'redefine';
@@ -1743,7 +1903,7 @@ is( $manager->_wait_for_unix_web_shutdown( listener_pids => [ 999999 ] ),       
     is_deeply( [ $manager->_managed_ajax_processes ], [], '_managed_ajax_processes tolerates a runtime with no path registry' );
 }
 
-# --- _is_managed_web ---------------------------------------------------------
+# --- _is_managed_web: issue 479 ----------------------------------------------
 is( $manager->_is_managed_web(0),      0, '_is_managed_web rejects a pid of zero' );
 is( $manager->_is_managed_web(999999), 0, '_is_managed_web rejects a dead pid' );
 {
@@ -1752,40 +1912,57 @@ is( $manager->_is_managed_web(999999), 0, '_is_managed_web rejects a dead pid' )
     is( $manager->_is_managed_web($$), 0, '_is_managed_web rejects a foreign-namespace pid' );
 }
 {
+    # The web-service environ flag and a d2 web title are shapes every
+    # runtime carries; neither is identity. Own runtime-root marker is.
     no warnings 'redefine';
+    $manager->_cleanup_web_files;
+    $manager->_cleanup_collector_supervisor_files;
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return '1' };
-    ok( $manager->_is_managed_web($$), '_is_managed_web trusts the managed-web environment marker' );
-
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return '0' };
-    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return undef };
-    is( $manager->_is_managed_web($$), 0, '_is_managed_web rejects a pid with no readable title' );
-    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return '' };
-    is( $manager->_is_managed_web($$), 0, '_is_managed_web rejects a pid with an empty title' );
-    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return 'd2 web: 0.0.0.0:1' };
-    ok( $manager->_is_managed_web($$), '_is_managed_web recognizes a managed web process title' );
-    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return 'something else' };
-    is( $manager->_is_managed_web($$), 0, '_is_managed_web rejects an unrelated process title' );
-}
-{
-    # Solo #351: the title read costs a full process-table enumeration on
-    # Windows, and the readiness waits call _is_managed_web on every poll.
-    # When persisted running state already names the pid and the live
-    # socket table confirms it owns that exact saved listener port, that
-    # is the same proof the old order used for the Starman master, so the
-    # title read is skipped. The answer is unchanged when state does not
-    # name the pid: the title read still runs, as the block above proves.
-    no warnings 'redefine';
-    local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
-    local *Developer::Dashboard::RuntimeManager::_read_settled_web_state = sub {
-        return ( { status => 'running', pid => $$, port => 7890 } );
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } ];
     };
+    my %env;
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return $env{ $_[2] } };
+    my $title;
+    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return $title };
+
+    %env = ( DEVELOPER_DASHBOARD_WEB_SERVICE => '1' );
+    $title = 'd2 web: 0.0.0.0:7890';
+    is( $manager->_is_managed_web($$), 0,
+        'issue 479: the web-service flag plus a d2 web title prove nobody' );
+    $title = undef;
+    is( $manager->_is_managed_web($$), 0, '_is_managed_web rejects a pid with no readable title' );
+    $title = '';
+    is( $manager->_is_managed_web($$), 0, '_is_managed_web rejects a pid with an empty title' );
+    $title = 'something else';
+    is( $manager->_is_managed_web($$), 0, '_is_managed_web rejects an unrelated process title' );
+    $env{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = '/other-runtime';
+    $title = 'd2 web: 0.0.0.0:7890';
+    is( $manager->_is_managed_web($$), 0,
+        'issue 479: another runtime marker refuses the titled web outright' );
+    $env{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = $paths->state_root;
+    ok( $manager->_is_managed_web($$),
+        'issue 479 control: this runtime own marker manages the web pid' );
+
+    # A tokenless running record plus the live socket table is a number
+    # on a port, not identity; the token-exact in-scope record is, and
+    # no title read is owed either way.
+    %env = ();
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return ($$) };
     my $title_calls = 0;
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { $title_calls++; return undef };
-    ok( $manager->_is_managed_web($$), '_is_managed_web trusts persisted running state plus the live socket table without a title read' );
-    is( $title_calls, 0, '_is_managed_web does not read the process title when state plus the socket table already prove the pid' );
+    my %scope = ( runtime => $paths->state_root, home => $paths->home, kind => 'serve' );
+    $manager->_write_web_state( { status => 'running', pid => $$, port => 7890, %scope } );
+    is( $manager->_is_managed_web($$), 0,
+        'issue 479: a tokenless running record plus the socket table prove nobody' );
+    $manager->_write_web_state( { status => 'running', pid => $$, port => 7890, startticks => '4999', %scope } );
+    is( $manager->_is_managed_web($$), 0,
+        'issue 479: a recycled holder, ticks moved, is not the recorded serve' );
+    $manager->_write_web_state( { status => 'running', pid => $$, port => 7890, startticks => '5000', %scope } );
+    ok( $manager->_is_managed_web($$),
+        'issue 479 control: the token-exact in-scope serve record manages the pid' );
+    is( $title_calls, 0, '_is_managed_web reads no process title at the identity gate' );
+    $manager->_cleanup_web_files;
 }
 
 # --- _detach_web_process_session --------------------------------------------
@@ -1835,92 +2012,147 @@ is_deeply( [ $manager->_listener_pids_from_state( { port => '' } ) ], [], '_list
     is_deeply( [ $manager->_listener_pids_from_state( { port => 7890 } ) ], [5], '_listener_pids_from_state maps the stored port back to live listener pids' );
 }
 
-# --- running_web scenarios ---------------------------------------------------
+# --- running_web scenarios: issue 479 ----------------------------------------
+# Discovery is a gate road: a pidfile number, a running status, a scanned
+# shape and a listener on the recorded port each prove nobody. The
+# token-exact record and the own marker beside them are the controls,
+# and an unproven holder of the recorded port keeps the record.
 {
     no warnings 'redefine';
+    my $root = $paths->state_root;
+    my %markers;
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        my ( undef, $pid, $key ) = @_;
+        return $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $markers{$pid} : undef;
+    };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } ];
+    };
+    local *Developer::Dashboard::RuntimeManager::_pid_parent = sub { return undef };
+    my %scope = ( runtime => $root, home => $paths->home, kind => 'serve' );
+
     $manager->_cleanup_web_files;
+    $manager->_cleanup_collector_supervisor_files;
     $files->write( 'web_pid', "$$\n" );
-    $manager->_write_web_state( { status => 'running', host => 'h', port => 1 } );
-    local *Developer::Dashboard::RuntimeManager::_pid_is_running    = sub { return 1 };
-    local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
+    $manager->_write_web_state( { status => 'running', host => 'h', port => 1, pid => $$, %scope } );
     {
-        local *Developer::Dashboard::RuntimeManager::_is_managed_web = sub { return 1 };
-        is( $manager->running_web->{pid}, $$, 'running_web trusts a managed pid from the pid file' );
+        local *Developer::Dashboard::RuntimeManager::_pid_is_running    = sub { return 1 };
+        local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
+        local *Developer::Dashboard::RuntimeManager::_find_web_processes = sub { return () };
+        local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { return () };
+        is( $manager->running_web, undef,
+            'issue 479: a pidfile number plus a tokenless running record discover nobody' );
+        $files->write( 'web_pid', "$$\n" );
+        $manager->_write_web_state( { status => 'running', host => 'h', port => 1, pid => $$, startticks => '4999', %scope } );
+        is( $manager->running_web, undef,
+            'issue 479: a recycled pidfile holder is never the running serve' );
+        $files->write( 'web_pid', "$$\n" );
+        $manager->_write_web_state( { status => 'running', host => 'h', port => 1, pid => $$, startticks => '5000', %scope } );
+        is( $manager->running_web->{pid}, $$,
+            'issue 479 control: running_web returns the token-exact recorded pid' );
     }
     {
-        local *Developer::Dashboard::RuntimeManager::_is_managed_web = sub { return 0 };
-        is( $manager->running_web->{pid}, $$, 'running_web trusts a saved pid when the state status is running' );
-    }
-}
-{
-    no warnings 'redefine';
-    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 0 };
-    local *Developer::Dashboard::RuntimeManager::_find_web_processes = sub { return ( { pid => 77, args => 'weird helper' } ); };
-    $manager->_write_web_state( { status => 'x', host => 'H', port => 9 } );
-    my $with = $manager->running_web;
-    is( $with->{pid},  77,  'running_web falls back to a scanned generic web process' );
-    is( $with->{host}, 'H', 'running_web keeps the saved host for a generic web process' );
-    $manager->_write_web_state( { status => 'x' } );
-    my $without = $manager->running_web;
-    is( $without->{host}, '127.0.0.1', 'running_web defaults the host for a generic web process' );
-    is( $without->{port}, 7890,      'running_web defaults the port for a generic web process' );
-}
-{
-    no warnings 'redefine';
-    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 0 };
-    local *Developer::Dashboard::RuntimeManager::_find_web_processes = sub { return (); };
-    local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { return (300); };
-    $manager->_write_web_state( { status => 'running', process_name => 'saved-name' } );
-    {
-        local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return 'live-title' };
-        is( $manager->running_web->{process_name}, 'live-title', 'running_web reads the live listener title when adopting from state' );
+        local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 0 };
+        local *Developer::Dashboard::RuntimeManager::_find_web_processes = sub {
+            return ( { pid => 76, args => 'd2 web: 127.0.0.1:7890' }, { pid => 77, args => 'weird helper' } );
+        };
+        $manager->_cleanup_web_files;
+        $manager->_write_web_state( { status => 'x', host => 'H', port => 9 } );
+        %markers = ();
+        is( $manager->running_web, undef,
+            'issue 479: a scanned titled web nobody proved is a neighbour, never discovered' );
+        $manager->_write_web_state( { status => 'x', host => 'H', port => 9 } );
+        %markers = ( 77 => $root );
+        my $with = $manager->running_web;
+        is( $with->{pid},  77,  'issue 479 control: the own-marker scanned process is discovered past the unproven title' );
+        is( $with->{host}, 'H', 'running_web keeps the saved host for a generic web process' );
+        $manager->_write_web_state( { status => 'x' } );
+        my $without = $manager->running_web;
+        is( $without->{host}, '127.0.0.1', 'running_web defaults the host for a generic web process' );
+        is( $without->{port}, 7890,      'running_web defaults the port for a generic web process' );
     }
     {
-        local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return undef };
-        is( $manager->running_web->{process_name}, 'saved-name', 'running_web keeps the saved process name when no live title exists' );
+        local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 0 };
+        local *Developer::Dashboard::RuntimeManager::_find_web_processes = sub { return (); };
+        local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { return (300); };
+        $manager->_cleanup_web_files;
+        $manager->_write_web_state( { status => 'running', port => 7890, process_name => 'saved-name' } );
+        %markers = ();
+        is( $manager->running_web, undef,
+            'issue 479: an unproven listener on the recorded port synthesises no serve' );
+        ok( $manager->web_state, 'issue 479: the unproven holder keeps the record, no clean slate over a held port' );
+        %markers = ( 300 => $root );
+        {
+            local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return 'live-title' };
+            is( $manager->running_web->{process_name}, 'live-title', 'issue 479 control: the own-marker listener is the running serve, live title read' );
+        }
+        {
+            local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return undef };
+            is( $manager->running_web->{process_name}, 'saved-name', 'running_web keeps the saved process name when no live title exists' );
+        }
     }
 }
 $manager->_cleanup_web_files;
 
-# --- stop_web (Windows path) -------------------------------------------------
+# --- stop_web (Windows path): issue 479 --------------------------------------
 {
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 1 };
-    # DD-753: RuntimeManager now resolves the PowerShell executable instead of
-    # hardcoding it, so forcing is_windows is no longer enough to reach the
-    # PowerShell branch - the resolver must also yield a command. Same stub
-    # CollectorRunner's tests have always used.
     local *Developer::Dashboard::RuntimeManager::_powershell_command = sub { return 'pwsh' };
     local *Developer::Dashboard::RuntimeManager::_progress_emit = sub { return 1 };
-    local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_wait_for_windows_web_shutdown = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } ];
+    };
     my @sig;
-    local *Developer::Dashboard::RuntimeManager::_send_signal = sub { push @sig, $_[1]; return 1 };
+    local *Developer::Dashboard::RuntimeManager::_send_signal = sub { push @sig, [ $_[1], @_[ 2 .. $#_ ] ]; return 1 };
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    my %scope = ( runtime => $paths->state_root, home => $paths->home, kind => 'serve' );
+    $manager->_cleanup_collector_supervisor_files;
 
     {
-        local *Developer::Dashboard::RuntimeManager::web_state   = sub { return { pid => $$, port => 7890, status => 'running' } };
+        # The recorded pid is this test process, proven the only way a
+        # serve is: its token-exact in-scope record. No gate is stubbed.
+        $manager->_write_web_state( { pid => $$, port => 7890, status => 'running', startticks => '5000', %scope } );
         local *Developer::Dashboard::RuntimeManager::running_web = sub { return { pid => $$, port => 7890 } };
         local *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { return 0 };
-        # R445's trust gate: the recorded pid here is this test process,
-        # which the real _is_managed_web cannot identify as a web process,
-        # so the gate must be stubbed like the running_web blocks above do.
-        local *Developer::Dashboard::RuntimeManager::_is_managed_web = sub { return 1 };
-        is( $manager->stop_web, $$, 'stop_web Windows returns the numeric pid after escalation' );
-        ok( ( grep { $_ eq 'KILL' } @sig ), 'stop_web Windows escalates a live pid to KILL' );
+        is( $manager->stop_web, $$, 'issue 479: stop_web Windows returns the proven recorded pid after escalation' );
+        is_deeply( [ grep { $_->[0] eq 'TERM' && ( $_->[1] || 0 ) == $$ } @sig ], [ [ 'TERM', $$ ] ],
+            'issue 479: the proven pid takes exactly one TERM' );
+        ok( ( grep { $_->[0] eq 'KILL' && ( $_->[1] || 0 ) == $$ } @sig ),
+            'issue 479: the same generation, ticks exact, escalates to KILL' );
+        ok( ( grep { /still standing after TERM and KILL; record retained/ } @warnings ),
+            'issue 479: a proven generation still standing keeps its record and is named' );
+        ok( $manager->web_state, 'issue 479: the record stands behind the standing generation' );
     }
     {
-        local *Developer::Dashboard::RuntimeManager::web_state   = sub { return { pid => 999999, port => 7890 } };
+        $manager->_cleanup_web_files;    # no identity continuity to inherit
+        $manager->_write_web_state( { pid => $$, port => 7890, status => 'running', %scope } );
+        local *Developer::Dashboard::RuntimeManager::running_web = sub { return undef };
+        local *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { return 1 };
+        @sig = ();
+        is( $manager->stop_web, undef,
+            'issue 479: a tokenless recorded live pid is no serve this stop can name' );
+        is_deeply( [ grep { defined $_->[1] } @sig ], [],
+            'issue 479: the unproven recorded holder takes no signal at all' );
+    }
+    {
+        $manager->_write_web_state( { pid => 999999, port => 7890, startticks => '5000', %scope } );
         local *Developer::Dashboard::RuntimeManager::running_web = sub { return { pid => 999999, port => 7890 } };
         local *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { return 1 };
         is( $manager->stop_web, 999999, 'stop_web Windows tolerates a saved pid that is already gone' );
     }
     {
-        local *Developer::Dashboard::RuntimeManager::web_state   = sub { return {} };
+        $manager->_write_web_state( {} );
         local *Developer::Dashboard::RuntimeManager::running_web = sub { return undef };
         is( $manager->stop_web, undef, 'stop_web Windows returns undef when there is no saved pid' );
     }
+    $manager->_cleanup_web_files;
 }
 
 # --- stop_web (Unix path) ----------------------------------------------------
@@ -1931,14 +2163,20 @@ $manager->_cleanup_web_files;
     local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub { return 1 };
-    local *Developer::Dashboard::RuntimeManager::_pkill_perl = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_managed_ajax_processes = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_find_legacy_web_processes = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_wait_for_unix_web_shutdown = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_reap_child_processes = sub { return 0 };
-    local *Developer::Dashboard::RuntimeManager::web_state   = sub { return { pid => $$, port => 7890, status => 'running' } };
+    local *Developer::Dashboard::RuntimeManager::_find_web_processes = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } ];
+    };
+    # Issue 479: a real token-exact record, not a bare number.
+    $manager->_write_web_state( { pid => $$, port => 7890, status => 'running', startticks => '5000',
+        runtime => $paths->state_root, home => $paths->home, kind => 'serve' } );
     local *Developer::Dashboard::RuntimeManager::running_web = sub { return { pid => $$, port => 7890 } };
     {
         local *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { return 0 };
@@ -1977,33 +2215,47 @@ $manager->_cleanup_web_files;
     }
 }
 
-# --- _start_web_windows_background ------------------------------------------
+# --- _start_web_windows_background: issue 479 --------------------------------
+# Bound descent from the tokened spawn mints; a falsy listener and no
+# listener at all are named failures, never the spawn as success.
 {
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 1 };
-    # DD-753: RuntimeManager now resolves the PowerShell executable instead of
-    # hardcoding it, so forcing is_windows is no longer enough to reach the
-    # PowerShell branch - the resolver must also yield a command. Same stub
-    # CollectorRunner's tests have always used.
     local *Developer::Dashboard::RuntimeManager::_powershell_command = sub { return 'pwsh' };
-    local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_windows_background_web_command = sub { return ('perl.exe') };
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [
+            { pid => 7000, ppid => 1,    ticks => 1000, started => 100, state => 'S' },
+            { pid => 7301, ppid => 7000, ticks => 1100, started => 101, state => 'S' },
+        ];
+    };
+    my @terminated;
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub { push @terminated, $_[0]; return 1 };
+    local *Developer::Dashboard::GoRoutine::wait_process      = sub { return 255 };
     {
         local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command = sub { return 7000 };
         local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (7301) };
-        is( $manager->_start_web_windows_background(), 7301, '_start_web_windows_background adopts the discovered listener pid with defaulted args' );
+        is( $manager->_start_web_windows_background(), 7301,
+            'issue 479: the listener proven by bound descent from the spawn is adopted with defaulted args' );
+        is( $manager->web_state->{startticks}, '1100', 'issue 479: the minted record carries the proven ticks' );
     }
     {
         local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command = sub { return 7000 };
         local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (0) };
-        is( $manager->_start_web_windows_background( host => '0.0.0.0', port => 7890, workers => 1 ), 7000, '_start_web_windows_background falls back to the spawn pid when the listener pid is falsy' );
+        my $err = eval { $manager->_start_web_windows_background( host => '0.0.0.0', port => 7890, workers => 1 ); 1 } ? '' : $@;
+        like( $err, qr/Unable to start dashboard web service/, 'issue 479: a falsy listener is a named failure, never the spawn as success' );
+        is( $manager->web_state, undef, 'issue 479: no state is minted for a falsy listener' );
     }
     {
         local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command = sub { return 7000 };
         local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
         local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 0 };
-        is( $manager->_start_web_windows_background( host => '0.0.0.0', port => 7890, workers => 1 ), 7000, '_start_web_windows_background returns the spawn pid when no listener appears' );
+        my $err = eval { $manager->_start_web_windows_background( host => '0.0.0.0', port => 7890, workers => 1 ); 1 } ? '' : $@;
+        like( $err, qr/Unable to start dashboard web service/, 'issue 479: no listener at all is a named failure, never the spawn as success' );
+        is_deeply( \@terminated, [ 7000, 7000 ], 'issue 479: only the spawns are torn down' );
     }
     {
         local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command = sub { return 0 };
@@ -2301,35 +2553,75 @@ is( $manager->_tail_text( "a\n",       5 ), "a\n",    '_tail_text clamps the sta
 
     {
         local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
-        local *Developer::Dashboard::RuntimeManager::_is_collector_supervisor = sub { return 0 };
-        is( $manager->_collector_supervisor_running, undef, '_collector_supervisor_running clears a pid that is not the supervisor' );
+        local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+        local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return 'd2 collector supervisor' };
+        local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [] };
+        is( $manager->_collector_supervisor_running, undef, 'issue 479: a pidfile number wearing the supervisor title, unproven, is cleared' );
     }
     open $fh, '>', $manager->_collector_supervisor_pidfile or die $!;
     print {$fh} "$$\n";
     close $fh;
     {
         local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
-        local *Developer::Dashboard::RuntimeManager::_is_collector_supervisor = sub { return 1 };
-        is( $manager->_collector_supervisor_running, $$, '_collector_supervisor_running returns the live supervisor pid' );
+        local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+            return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $paths->state_root : '1';
+        };
+        local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [] };
+        is( $manager->_collector_supervisor_running, $$, 'issue 479 control: own marker plus supervisor shape returns the live supervisor pid' );
     }
     $manager->_cleanup_collector_supervisor_files;
 }
 
-# --- _is_collector_supervisor ------------------------------------------------
+# --- _is_collector_supervisor: issue 479 -------------------------------------
+# The environ flag and the title are shapes every runtime supervisor
+# carries; identity is own marker (plus a shape) or the supervisor
+# record token exact, shape-free.
 is( $manager->_is_collector_supervisor(0),      0, '_is_collector_supervisor rejects a pid of zero' );
 is( $manager->_is_collector_supervisor(999999), 0, '_is_collector_supervisor rejects a dead pid' );
 {
     no warnings 'redefine';
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return '1' };
-    ok( $manager->_is_collector_supervisor($$), '_is_collector_supervisor trusts the supervisor environment marker' );
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
-    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return undef };
-    is( $manager->_is_collector_supervisor($$), 0, '_is_collector_supervisor rejects a pid with no title' );
-    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return '' };
+    $manager->_cleanup_web_files;
+    $manager->_cleanup_collector_supervisor_files;
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } ];
+    };
+    my %env;
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return $env{ $_[2] } };
+    my $title;
+    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return $title };
+
+    %env = ( DEVELOPER_DASHBOARD_COLLECTOR_SUPERVISOR => '1' );
+    is( $manager->_is_collector_supervisor($$), 0,
+        'issue 479: the supervisor environ flag alone proves nobody' );
+    $title = 'd2 collector supervisor';
+    is( $manager->_is_collector_supervisor($$), 0,
+        'issue 479: flag plus title, unproven, is a neighbour watchdog' );
+    $env{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = '/other-runtime';
+    is( $manager->_is_collector_supervisor($$), 0,
+        'issue 479: another runtime supervisor is never this runtime own' );
+    $env{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = $paths->state_root;
+    ok( $manager->_is_collector_supervisor($$),
+        'issue 479 control: own marker plus supervisor shape is the supervisor' );
+    %env = ( DEVELOPER_DASHBOARD_RUNTIME_ROOT => $paths->state_root );
+    $title = undef;
+    is( $manager->_is_collector_supervisor($$), 0,
+        'issue 479: own marker with no supervisor shape and no title is not the supervisor' );
+    $title = '';
     is( $manager->_is_collector_supervisor($$), 0, '_is_collector_supervisor rejects a pid with an empty title' );
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return '0' };
-    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return 'd2 collector supervisor' };
-    ok( $manager->_is_collector_supervisor($$), '_is_collector_supervisor matches the supervisor process title' );
+    $title = 'd2 collector supervisor';
+    ok( $manager->_is_collector_supervisor($$),
+        'issue 479 control: own marker plus the supervisor title matches' );
+
+    %env = (); $title = undef;
+    $manager->_write_collector_supervisor_state( { pid => $$, startticks => '4999',
+        runtime => $paths->state_root, home => $paths->home, kind => 'collector-supervisor' } );
+    is( $manager->_is_collector_supervisor($$), 0,
+        'issue 479: a recycled supervisor holder, ticks moved, proves nobody' );
+    $manager->_write_collector_supervisor_state( { pid => $$, startticks => '5000',
+        runtime => $paths->state_root, home => $paths->home, kind => 'collector-supervisor' } );
+    ok( $manager->_is_collector_supervisor($$),
+        'issue 479 control: the token-exact supervisor record proves the booting supervisor shape-free' );
+    $manager->_cleanup_collector_supervisor_files;
 }
 
 # --- _looks_like_collector_supervisor_process -------------------------------
@@ -2539,21 +2831,37 @@ is( $manager->_looks_like_collector_supervisor_process( {} ),  0, '_looks_like_c
 }
 $manager->_cleanup_web_files;
 
-# _start_web_windows_background: listener present but the port is not yet accepting
+# _start_web_windows_background: issue 479, a proven listener that never
+# accepts is not a serve; exhaustion is the named failure, no mint.
 {
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 1 };
-    # DD-753: RuntimeManager now resolves the PowerShell executable instead of
-    # hardcoding it, so forcing is_windows is no longer enough to reach the
-    # PowerShell branch - the resolver must also yield a command. Same stub
-    # CollectorRunner's tests have always used.
     local *Developer::Dashboard::RuntimeManager::_powershell_command = sub { return 'pwsh' };
-    local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_windows_background_web_command = sub { return ('perl.exe') };
     local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command = sub { return 7000 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (7301) };
-    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 0 };
-    is( $manager->_start_web_windows_background( host => '0.0.0.0', port => 7890, workers => 1 ), 7301, '_start_web_windows_background adopts a listener even before the port accepts connections' );
+    my $accepting = 0;
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return $accepting };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [
+            { pid => 7000, ppid => 1,    ticks => 1000, started => 100, state => 'S' },
+            { pid => 7301, ppid => 7000, ticks => 1100, started => 101, state => 'S' },
+        ];
+    };
+    my @terminated;
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub { push @terminated, $_[0]; return 1 };
+    local *Developer::Dashboard::GoRoutine::wait_process      = sub { return 255 };
+    my $err = eval { $manager->_start_web_windows_background( host => '0.0.0.0', port => 7890, workers => 1 ); 1 } ? '' : $@;
+    like( $err, qr/Unable to start dashboard web service/,
+        'issue 479: a proven listener that never accepts is a named failure, never adopted' );
+    is( $manager->web_state, undef, 'issue 479: no record stands behind the never-accepting listener' );
+    is_deeply( \@terminated, [7000], 'issue 479: only the spawn family root is torn down' );
+    $accepting = 1;
+    is( $manager->_start_web_windows_background( host => '0.0.0.0', port => 7890, workers => 1 ), 7301,
+        'issue 479 control: the same proven listener, accepting, is minted' );
+    $manager->_cleanup_web_files;
 }
 
 # running_web: a zero pid record falls through the managed-pid block (line 200)
@@ -2575,10 +2883,11 @@ $manager->_cleanup_web_files;
     $manager->_write_web_state( {} );
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
-    local *Developer::Dashboard::RuntimeManager::_is_managed_web = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [] };
     local *Developer::Dashboard::RuntimeManager::_find_web_processes = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { return () };
-    is( $manager->running_web, undef, 'running_web falls through when the pid is neither managed nor running-state' );
+    is( $manager->running_web, undef, 'issue 479: running_web falls through when nothing proves the live pidfile holder' );
     $manager->_cleanup_web_files;
 }
 
@@ -2589,8 +2898,13 @@ $manager->_cleanup_web_files;
     local *Developer::Dashboard::RuntimeManager::_find_web_processes = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { return (300) };
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return undef };
-    $manager->_write_web_state( { status => 'running' } );
-    is( $manager->running_web->{process_name}, '', 'running_web defaults the process name when nothing else is available' );
+    local *Developer::Dashboard::RuntimeManager::_pid_parent = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $paths->state_root : undef;
+    };
+    $manager->_cleanup_web_files;
+    $manager->_write_web_state( { status => 'running', port => 7890 } );
+    is( $manager->running_web->{process_name}, '', 'issue 479: the own-marker listener defaults the process name when nothing else is available' );
     $manager->_cleanup_web_files;
 }
 
@@ -2602,7 +2916,6 @@ $manager->_cleanup_web_files;
     local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub { return 1 };
-    local *Developer::Dashboard::RuntimeManager::_pkill_perl = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_managed_ajax_processes = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_find_legacy_web_processes = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 0 };
@@ -2610,7 +2923,13 @@ $manager->_cleanup_web_files;
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_reap_child_processes = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { return 0 };
-    local *Developer::Dashboard::RuntimeManager::web_state   = sub { return { pid => $$, status => 'running' } };
+    local *Developer::Dashboard::RuntimeManager::_find_web_processes = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } ];
+    };
+    $manager->_write_web_state( { pid => $$, status => 'running', startticks => '5000',
+        runtime => $paths->state_root, home => $paths->home, kind => 'serve' } );
     local *Developer::Dashboard::RuntimeManager::running_web = sub { return { pid => $$ } };
     is( $manager->stop_web, $$, 'stop_web Unix tolerates a shutdown with no listen port recorded' );
 }
@@ -2806,13 +3125,22 @@ is( $manager->_tail_text( "\n", 5 ), '', '_tail_text returns empty for a lone ne
 
 # --- WAVE 2: additional condition-side coverage -----------------------------
 
-# _managed_ajax_processes: procfs unavailable with an unmarked worker (line 387)
+# _managed_ajax_processes: issue 479, procfs unavailable upgrades nothing
 {
     no warnings 'redefine';
-    local *Developer::Dashboard::RuntimeManager::_find_processes_by_prefix = sub { return ( { pid => 9, args => 'd2 ajax: z' } ); };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_find_processes_by_prefix = sub {
+        return ( { pid => 6209, args => 'd2 ajax: z' }, { pid => 6210, args => 'd2 ajax: y' } );
+    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        my ( undef, $pid, $key ) = @_;
+        return $paths->state_root if $pid == 6210 && $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return undef;
+    };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [] };
     local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { return 0 };
-    is_deeply( [ map { $_->{pid} } $manager->_managed_ajax_processes ], [9], '_managed_ajax_processes keeps unmarked workers when procfs is unavailable' );
+    $manager->_cleanup_web_files;
+    is_deeply( [ map { $_->{pid} } $manager->_managed_ajax_processes ], [6210],
+        'issue 479: procfs unavailable never keeps an unmarked ajax title, own-marker control kept' );
 }
 
 # _collector_stop_fallback_names: undef and empty collectors root (line 861)
@@ -2941,26 +3269,43 @@ ok( $manager->_looks_like_collector_supervisor_process( { args => 'd2 collector 
     is( $manager->_replace_state_file( $src, $tgt ), 1, '_replace_state_file tolerates undef fallback error text' );
 }
 
-# _is_managed_web: an undef environment marker falls through to the title (line 2429)
+# _is_managed_web: issue 479, no marker falls through to nothing but proof
 {
     no warnings 'redefine';
+    $manager->_cleanup_web_files;
+    $manager->_cleanup_collector_supervisor_files;
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    my %env;
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return $env{ $_[2] } };
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return 'd2 web: 0.0.0.0:1' };
-    ok( $manager->_is_managed_web($$), '_is_managed_web falls through to the process title when no marker exists' );
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } ];
+    };
+    is( $manager->_is_managed_web($$), 0,
+        'issue 479: an undef marker never falls through to the process title' );
+    $env{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = $paths->state_root;
+    ok( $manager->_is_managed_web($$), 'issue 479 control: the own marker manages the titled pid' );
 }
 
-# _is_managed_web: saved state plus a live listener proves a Starman master (line 2430)
+# _is_managed_web: issue 479, a Starman title plus its port is not identity
 {
     no warnings 'redefine';
+    $manager->_cleanup_web_files;
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return 'starman master' };
-    local *Developer::Dashboard::RuntimeManager::_read_settled_web_state = sub {
-        return ( { pid => $$, port => 7890, status => 'running' }, 0 );
-    };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return ($$) };
-    ok( $manager->_is_managed_web($$), '_is_managed_web trusts a saved running Starman pid only while it owns the saved listener port' );
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } ];
+    };
+    my %scope = ( runtime => $paths->state_root, home => $paths->home, kind => 'serve' );
+    $manager->_write_web_state( { pid => $$, port => 7890, status => 'running', %scope } );
+    is( $manager->_is_managed_web($$), 0,
+        'issue 479: a tokenless saved Starman pid owning the saved port proves nobody' );
+    $manager->_write_web_state( { pid => $$, port => 7890, status => 'running', startticks => '5000', %scope } );
+    ok( $manager->_is_managed_web($$),
+        'issue 479 control: the token-exact record manages the opaque Starman pid, title notwithstanding' );
+    $manager->_cleanup_web_files;
 }
 
 # _current_perl_command: an undef $^X falls back to PATH (line 2487)
@@ -2997,12 +3342,15 @@ ok( $manager->_looks_like_collector_supervisor_process( { args => 'd2 collector 
     is( $manager->_spawn_windows_background_command('perl.exe'), 7788, '_spawn_windows_background_command skips non-numeric launcher output lines' );
 }
 
-# _pkill_perl Unix: undef stderr on an unexpected failure (line 2589)
+# _pkill_perl: issue 479, there is no external pkill to fail
 {
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 0 };
-    local *Developer::Dashboard::RuntimeManager::capture = sub (&) { return ( '', undef, 5 ) };
-    is( $manager->_pkill_perl('x'), undef, '_pkill_perl Unix returns undef when stderr is undef and the exit code is unexpected' );
+    local *Developer::Dashboard::RuntimeManager::capture = sub (&) { die "no external pkill may run\n" };
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return () };
+    is( $manager->_pkill_perl( 'x', undef, { runtime_root => $paths->state_root } ), 1,
+        'issue 479: the enumerated sweep needs no system pkill, its stderr or its exit code' );
+    is( $manager->_pkill_perl('x'), 0, 'issue 479: and no scope is still no kill, never undef success' );
 }
 
 # _find_processes_by_prefix: an args value that does not match the prefix (line 2609)
@@ -3161,10 +3509,15 @@ is( $manager->_collector_runtime_ready( undef, 1 ), 0, '_collector_runtime_ready
 {
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::running_web = sub { return { pid => 5, port => 7890 } };
-    local *Developer::Dashboard::RuntimeManager::_web_runtime_matches_pid = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (5) };
-    is( $manager->_web_runtime_ready( 5, '' ), 1, '_web_runtime_ready accepts an empty port and confirms via runtime state' );
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $paths->state_root : undef;
+    };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => 5, ppid => 1, ticks => 500, started => 50, state => 'S' } ];
+    };
+    is( $manager->_web_runtime_ready( 5, '' ), 1, 'issue 479: _web_runtime_ready accepts an empty port and confirms the own-marker listener via runtime state' );
 }
 {
     no warnings 'redefine';
@@ -3250,15 +3603,36 @@ is( $manager->_collector_runtime_ready( undef, 1 ), 0, '_collector_runtime_ready
     $manager->_cleanup_collector_supervisor_files;
 }
 
-# _stop_collector_supervisor: a running supervisor pid is escalated (line 1605)
+# _stop_collector_supervisor: issue 479, only the proven watchdog signals
 {
     no warnings 'redefine';
-    local *Developer::Dashboard::RuntimeManager::_collector_supervisor_running = sub { return 4242 };
-    local *Developer::Dashboard::RuntimeManager::_send_signal = sub { return 1 };
+    my @sent;
+    local *Developer::Dashboard::RuntimeManager::_send_signal = sub { push @sent, [ $_[1], $_[2] ]; return 1 };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 0 };
-    local *Developer::Dashboard::RuntimeManager::_reap_child_process = sub { return 1 };
-    local *Developer::Dashboard::RuntimeManager::_cleanup_collector_supervisor_files = sub { return 1 };
-    is( $manager->_stop_collector_supervisor, 4242, '_stop_collector_supervisor signals a running supervisor pid' );
+    local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return 'd2 collector supervisor' };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } ];
+    };
+    my %env;
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return $env{ $_[2] } };
+    $manager->_cleanup_web_files;
+    my $plant = sub {
+        $manager->_cleanup_collector_supervisor_files;
+        open my $fh, '>', $manager->_collector_supervisor_pidfile or die $!;
+        print {$fh} "$$\n";
+        close $fh;
+    };
+    $plant->();
+    is( $manager->_stop_collector_supervisor, undef,
+        'issue 479: an unproven titled watchdog in the pidfile is never stopped by number' );
+    is_deeply( \@sent, [], 'issue 479: the unproven watchdog takes no signal' );
+    $plant->();
+    %env = ( DEVELOPER_DASHBOARD_RUNTIME_ROOT => $paths->state_root,
+        DEVELOPER_DASHBOARD_COLLECTOR_SUPERVISOR => '1' );
+    is( $manager->_stop_collector_supervisor, $$,
+        'issue 479 control: the own-marker supervisor-shaped watchdog is stopped' );
+    is_deeply( \@sent, [ [ 'TERM', $$ ] ], 'issue 479: gone on TERM, no KILL owed' );
 }
 
 # _run_web_child: detached launcher failure propagates (line 1920)
@@ -3451,6 +3825,12 @@ is( $manager->_port_accepting_connections(0),     0, '_port_accepting_connection
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return '' };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $paths->state_root : undef;
+    };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => 8, ppid => 1, ticks => 800, started => 80, state => 'S' } ];
+    };
     $manager->_write_web_state( { pid => 1, status => 'x' } );
     is( $manager->_adopt_web_listener_pid( listener_pid => 8, state => 'not-a-hash' ), 8, '_adopt_web_listener_pid adopts using existing web state and an empty title' );
     $manager->_cleanup_web_files;
@@ -3479,12 +3859,18 @@ is( $manager->_port_accepting_connections(0),     0, '_port_accepting_connection
 {
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 0 };
+    # Gated discovery named the token-exact record on disk; the socket
+    # table merely lags, which is the one road a TCP answer may confirm.
+    $manager->_write_web_state( { pid => 5, port => 7890, status => 'running', startticks => '500',
+        runtime => $paths->state_root, home => $paths->home, kind => 'serve' } );
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => 5, ppid => 1, ticks => 500, started => 50, state => 'S' } ];
+    };
     local *Developer::Dashboard::RuntimeManager::running_web = sub { return { pid => 5, port => 7890 } };
-    local *Developer::Dashboard::RuntimeManager::_web_runtime_matches_pid = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { my ( undef, $p ) = @_; return $p == 5 ? 1 : 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 1 };
-    is( $manager->_web_runtime_ready( 5, 7890 ), 1, '_web_runtime_ready confirms via a port probe when the matching runtime has no reachable listener' );
+    is( $manager->_web_runtime_ready( 5, 7890 ), 1, 'issue 479: a lagging socket table over the gated matching record confirms via the port probe' );
 }
 
 # --- WAVE 4: remaining sides ------------------------------------------------
@@ -3599,34 +3985,56 @@ is( Developer::Dashboard::RuntimeManager::_portable_signal(15), 15, '_portable_s
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::running_web = sub { return { pid => 5 } };
-    local *Developer::Dashboard::RuntimeManager::_web_runtime_matches_pid = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
     is( $manager->_web_runtime_ready( 5, undef ), 0, '_web_runtime_ready returns zero when the running record carries no port' );
 }
 
-# _web_runtime_ready: listener found with no running record (elsif with running false)
+# _web_runtime_ready: issue 479, a listener with no running record stands
+# only on its own proof
 {
     no warnings 'redefine';
+    $manager->_cleanup_web_files;
+    $manager->_cleanup_collector_supervisor_files;
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::running_web = sub { return undef };
-    local *Developer::Dashboard::RuntimeManager::_web_runtime_matches_pid = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (1234) };
-    is( $manager->_web_runtime_ready( 5, 7890 ), 1, '_web_runtime_ready confirms a listener even with no running record, exercising the elsif guard' );
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [] };
+    my %env;
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return $env{ $_[2] } };
+    is( $manager->_web_runtime_ready( 5, 7890 ), 0,
+        'issue 479: an unproven listener with no running record is never ready, TCP answer and all' );
+    $env{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = $paths->state_root;
+    is( $manager->_web_runtime_ready( 5, 7890 ), 1,
+        'issue 479 control: the own-marker listener confirms even with no running record' );
 }
 
-# _web_runtime_ready: a matching runtime that already owns the listener pid (3072 with matches preset)
+# _web_runtime_ready: issue 479, a matching runtime adopts only the proven
+# listener (own marker, ticks in the listing), never a vouched number alone
 {
     no warnings 'redefine';
+    $manager->_cleanup_web_files;
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::running_web = sub { return { pid => 1234, port => 7890 } };
-    local *Developer::Dashboard::RuntimeManager::_web_runtime_matches_pid = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (1234) };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $paths->state_root : undef;
+    };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => 1234, ppid => 1, ticks => 4200, started => 420, state => 'S' } ];
+    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return 'd2 web: 127.0.0.1:7890' };
     my @adopted;
-    local *Developer::Dashboard::RuntimeManager::_adopt_web_listener_pid = sub { my ( undef, %a ) = @_; push @adopted, $a{listener_pid}; return $a{listener_pid} };
-    is( $manager->_web_runtime_ready( 1234, 7890 ), 1, '_web_runtime_ready adopts the listener pid for an already-matching runtime' );
-    is_deeply( \@adopted, [1234], '_web_runtime_ready adopts the listener pid when the runtime already matches' );
+    my $real_adopt = \&Developer::Dashboard::RuntimeManager::_adopt_web_listener_pid;
+    local *Developer::Dashboard::RuntimeManager::_adopt_web_listener_pid = sub {
+        my ( $self, %a ) = @_;
+        push @adopted, $a{listener_pid};
+        return $self->$real_adopt(%a);
+    };
+    is( $manager->_web_runtime_ready( 1234, 7890 ), 1, 'issue 479: _web_runtime_ready confirms the proven listener for an already-matching runtime' );
+    is_deeply( \@adopted, [1234], 'issue 479: the proven listener is handed to the adopter when the runtime already matches' );
 }
 
 # _collector_runtime_ready: a state whose pid matches but whose name differs (name check false)

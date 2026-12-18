@@ -160,6 +160,17 @@ ok(
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::sleep = sub { push @sleeps, $_[0]; return 0 };
     local *Developer::Dashboard::RuntimeManager::_collector_supervisor_running = sub { return 4242 };
+    # Issue 479: the KILL recheck needs identity, not the number.
+    # 4242 carries this runtime's own root marker; the gate itself
+    # is never stubbed, and an empty listing means no token stands
+    # in for the marker.
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [] };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        my ( undef, $pid, $key ) = @_;
+        return $paths->state_root
+          if $pid == 4242 && $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return undef;
+    };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub {
         $running_checks++;
         return $running_checks <= 22 ? 1 : 0;
@@ -256,36 +267,77 @@ ok(
 }
 
 {
+    # Issue 479: shape is candidacy, identity decides. The environ
+    # flag, the title and the helper shape are carried by every
+    # runtime's supervisor, so each alone is refused; the same shape
+    # with this runtime's own root marker, or the supervisor record's
+    # token exact, is proven. The gate is never stubbed: only the
+    # marker reader, the title and the listing (system facts) are.
+    my $root_marker;
+    my $flag;
+    my $title;
+    my $rows = [];
     no warnings 'redefine';
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return '1' };
-    ok( $manager->_is_collector_supervisor($$), 'collector supervisor marker environment wins process detection' );
-}
-
-{
-    no warnings 'redefine';
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
-    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub {
-        return 'd2 collector supervisor';
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $rows };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        my ( undef, undef, $key ) = @_;
+        return $root_marker if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return $flag        if $key eq 'DEVELOPER_DASHBOARD_COLLECTOR_SUPERVISOR';
+        return undef;
     };
-    ok( $manager->_is_collector_supervisor($$), 'collector supervisor title fallback detects the process' );
-}
+    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return $title };
 
-{
-    no warnings 'redefine';
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
-    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub {
-        return 'perl /tmp/_dashboard-core collector-supervisor-foreground';
-    };
-    ok( $manager->_is_collector_supervisor($$), 'collector supervisor helper-shape fallback detects the process' );
-}
+    $flag = '1';
+    ok( !$manager->_is_collector_supervisor($$),
+        'collector supervisor environ flag alone proves nobody' );
+    $root_marker = $paths->state_root;
+    ok( $manager->_is_collector_supervisor($$),
+        'collector supervisor flag with this runtime own marker is proven' );
+    $root_marker = '/some/other/runtime';
+    ok( !$manager->_is_collector_supervisor($$),
+        'collector supervisor flag under another runtime marker is refused' );
 
-{
-    no warnings 'redefine';
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
-    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub {
-        return 'd2 collector start alpha';
-    };
-    ok( !$manager->_is_collector_supervisor($$), 'collector supervisor detection rejects unrelated processes' );
+    ( $flag, $root_marker, $title ) = ( undef, undef, 'd2 collector supervisor' );
+    ok( !$manager->_is_collector_supervisor($$),
+        'collector supervisor title alone proves nobody' );
+    $root_marker = $paths->state_root;
+    ok( $manager->_is_collector_supervisor($$),
+        'collector supervisor title with this runtime own marker is proven' );
+
+    ( $root_marker, $title ) = ( undef, 'perl /tmp/_dashboard-core collector-supervisor-foreground' );
+    ok( !$manager->_is_collector_supervisor($$),
+        'collector supervisor helper shape alone proves nobody' );
+    $root_marker = $paths->state_root;
+    ok( $manager->_is_collector_supervisor($$),
+        'collector supervisor helper shape with this runtime own marker is proven' );
+
+    $title = 'd2 collector start alpha';
+    ok( !$manager->_is_collector_supervisor($$),
+        'collector supervisor detection rejects an unrelated shape even proven own' );
+
+    # The shape-free road: the supervisor record token exact against
+    # the listing proves a booting supervisor whose title has not
+    # landed; a tokenless record, and a token that disagrees, do not.
+    ( $root_marker, $title ) = ( undef, undef );
+    $rows = [ { pid => $$, ppid => 1, ticks => '123456', started => '1000' } ];
+    # Written straight to disk: a pre-479 tokenless record. The state
+    # writer itself now self-stamps its own pid, so it cannot make one.
+    {
+        open my $fh, '>', $manager->_collector_supervisor_statefile or die $!;
+        print {$fh} '{"pid":' . $$ . ',"status":"running","watched_names":[]}';
+        close $fh;
+    }
+    ok( !$manager->_is_collector_supervisor($$),
+        'a tokenless supervisor record proves nobody' );
+    $manager->_write_collector_supervisor_state(
+        { pid => $$, status => 'running', watched_names => [], startticks => '999999' } );
+    ok( !$manager->_is_collector_supervisor($$),
+        'a supervisor record whose token disagrees with the holder proves nobody' );
+    $manager->_write_collector_supervisor_state(
+        { pid => $$, status => 'running', watched_names => [], startticks => '123456' } );
+    ok( $manager->_is_collector_supervisor($$),
+        'the supervisor record token exact proves the holder with no shape at all' );
+    $manager->_cleanup_collector_supervisor_files;
 }
 
 {
@@ -767,7 +819,14 @@ ok(
     no warnings 'redefine';
     local *{ $files_class . '::read' } = sub { return $recorded };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $running };
-    local *Developer::Dashboard::RuntimeManager::_is_managed_web = sub { return $managed };
+    # Issue 479: identity is the own root marker read through the
+    # real gate, never a stubbed managed-web answer.
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [] };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        my ( undef, undef, $key ) = @_;
+        return $managed && $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT'
+          ? $paths->state_root : undef;
+    };
     local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
         my ( undef, $signal, @pids ) = @_;
@@ -869,7 +928,14 @@ ok(
     my @signals;
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $running };
-    local *Developer::Dashboard::RuntimeManager::_is_managed_web = sub { return $managed };
+    # Issue 479: identity is the own root marker read through the
+    # real gate, never a stubbed managed-web answer.
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [] };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        my ( undef, undef, $key ) = @_;
+        return $managed && $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT'
+          ? $paths->state_root : undef;
+    };
     local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
         my ( undef, $signal, @pids ) = @_;
@@ -1212,6 +1278,12 @@ ok(
         $web_alive = 0;
         return scalar @pids;
     };
+    # Issue 479: the listing is a system fact, stood in for like the
+    # socket table: it names the web generation the record token must
+    # match exact. The identity gate itself runs for real.
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => $web_pid, ppid => $$, ticks => '500000', started => '5000' } ];
+    };
     my $stop_line = qr/ web stopped: lifetime owner gone; lifetime owner pid \Q$owner_pid\E is gone; web pid \Q$web_pid\E is stopping\n\z/;
     my $before_stop = qr/\A\S+ watcher pid \Q$$\E is watching web pid \Q$web_pid\E for lifetime owner pid \Q$owner_pid\E\n\S+/;
 
@@ -1219,36 +1291,57 @@ ok(
     is( scalar( $class->_read_process_env_marker( $web_pid, 'DEVELOPER_DASHBOARD_WEB_SERVICE' ) ), undef,
         'real route: the process environment cannot be read, as on a host with no procfs' );
 
-    # A background web: the persisted state names the pid and its port,
-    # and the socket table confirms that pid is listening there.
+    # Issue 479, tokenless control first: a persisted state naming the
+    # pid and its port, with the socket table confirming a listener
+    # there, is candidacy only - a recycled pid listening on the port
+    # would look exactly like this.
     $manager->_cleanup_web_files;
     $manager->_write_web_state( { host => '127.0.0.1', pid => $web_pid + 0, port => $port, status => 'running', workers => 1 } );
     @listeners = ( $web_pid );
     $title     = undef;
     is( $class->_run_web_lifetime_owner_watcher( $web_pid, $watcher_log ), 0,
+        'real route: the watcher ends normally for a tokenless recorded web' );
+    is_deeply( \@signals, [],
+        'real route: a tokenless record plus a listener on its port proves nobody and is never signalled' );
+    like( $read_watcher_log->(), qr/ web not stopped: [^\n]*is not recognised as a managed dashboard web process and is left alone\n\z/,
+        'real route: the tokenless recorded pid is named as left alone' );
+
+    # A background web proven properly: the persisted state carries
+    # the start token its spawner recorded, exact against the holder.
+    unlink $watcher_log;
+    $manager->_cleanup_web_files;
+    $manager->_write_web_state( { host => '127.0.0.1', pid => $web_pid + 0, port => $port, status => 'running', workers => 1, startticks => '500000' } );
+    ( $web_alive, @signals ) = (1);
+    @listener_ports = ();
+    @titles_read    = ();
+    is( $class->_run_web_lifetime_owner_watcher( $web_pid, $watcher_log ), 0,
         'real route: the watcher called on the class name ends normally for a background web' );
     is_deeply( \@signals, ["TERM $web_pid"],
-        'real route: with no procfs the background web is proved through the persisted state and stopped with TERM' );
-    is_deeply( \@listener_ports, [$port], 'real route: the socket table was asked about the port the persisted state names' );
+        'real route: with no procfs the background web is proved by its record token exact and stopped with TERM' );
+    is_deeply( \@listener_ports, [], 'real route: the socket table is never asked - a listener is not identity' );
     is_deeply( \@titles_read, [], 'real route: the process title is not needed once the persisted state proves the web' );
     like( $read_watcher_log->(), qr/$before_stop$stop_line/,
         'real route: the watching line and the stop line are the only lines, and the stop line names the owner pid and the web pid' );
     is_deeply( [ grep { $_ ne $class } @objects ], [],
         'real route: every liveness probe ran on a real runtime manager object, never on the class name' );
 
-    # A foreground web: no persisted state names it, so the proof falls
-    # through to the process title.
+    # Issue 479: no persisted state and a perfect d2 web title. Every
+    # runtime serve carries that title, so the title alone is refused
+    # and not even read as identity.
     unlink $watcher_log;
     $manager->_cleanup_web_files;
     ( $web_alive, @signals ) = (1);
     @listener_ports = ();
     @listeners      = ();
+    @titles_read    = ();
     $title          = "d2 web: 127.0.0.1:$port";
     is( $class->_run_web_lifetime_owner_watcher( $web_pid, $watcher_log ), 0,
         'real route: the watcher ends normally for a web with no persisted state' );
-    is_deeply( \@signals, ["TERM $web_pid"], 'real route: a web with no persisted state is proved by its process title and stopped' );
-    is_deeply( \@titles_read, [$web_pid], 'real route: the process title of the web pid was read' );
-    like( $read_watcher_log->(), qr/$before_stop$stop_line/, 'real route: the stop line is written for the web proved by its title' );
+    is_deeply( \@signals, [], 'real route: a d2 web title with no marker and no record token is never signalled' );
+    is_deeply( \@titles_read, [], 'real route: the process title is not read as identity at all' );
+    like( $read_watcher_log->(),
+        qr/$before_stop web not stopped: lifetime owner gone; lifetime owner pid \Q$owner_pid\E is gone; web pid \Q$web_pid\E is not recognised as a managed dashboard web process and is left alone\n\z/,
+        'real route: the titled but unproven pid is named as left alone' );
 
     # Nothing proves the pid is a dashboard web: it is left alone, and
     # the watcher says so.
@@ -1283,7 +1376,7 @@ ok(
         };
         unlink $watcher_log;
         $manager->_cleanup_web_files;
-        $manager->_write_web_state( { host => '127.0.0.1', pid => $web_pid + 0, port => $port, status => 'running', workers => 1 } );
+        $manager->_write_web_state( { host => '127.0.0.1', pid => $web_pid + 0, port => $port, status => 'running', workers => 1, startticks => '500000' } );
         ( $web_alive, @signals ) = (1);
         @listener_ports = ();
         @titles_read    = ();
@@ -1292,19 +1385,26 @@ ok(
         is( $class->_run_web_lifetime_owner_watcher( $web_pid, $watcher_log ), 0,
             'real route: the watcher ends normally for a web whose environment marker is not readable although procfs is there' );
         is_deeply( \@signals, ["TERM $web_pid"],
-            'real route: a web with no readable marker and a Starman master title is still proved through the persisted state and stopped' );
+            'real route: a web with no readable marker and a Starman master title is still proved by its record token and stopped' );
         like( $read_watcher_log->(), qr/$before_stop$stop_line/,
             'real route: the stop line is written for the web whose marker is not readable' );
-        is( $marker_reads, 1, 'real route: the watcher uses the ordinary proof, which reads the marker once before the persisted state' );
+        is( $marker_reads, 1, 'real route: the watcher uses the ordinary gate, which reads the marker once before the record token' );
         is_deeply( \@titles_read, [], 'real route: the Starman master title is never needed once the persisted state proves the web' );
 
         # The same proof asked directly, as every other caller asks it.
         $web_alive = 1;
-        ok( $manager->_is_managed_web($web_pid), 'the managed-web proof succeeds through the persisted state when the marker is absent' );
+        ok( $manager->_is_managed_web($web_pid), 'the managed-web proof succeeds on the record token exact when the marker is absent' );
         is( $marker_reads, 2, 'the managed-web proof reads the marker once each time it is asked' );
         $manager->_cleanup_web_files;
         $marker_value = '1';
-        ok( $manager->_is_managed_web($web_pid), 'the managed-web proof still accepts the marker where it can be read' );
+        ok( !$manager->_is_managed_web($web_pid),
+            'issue 479: the old web-service flag value is not this runtime marker and proves nobody' );
+        $marker_value = '/some/other/runtime';
+        ok( !$manager->_is_managed_web($web_pid),
+            'issue 479: another runtime root marker refuses the holder outright' );
+        $marker_value = $paths->state_root;
+        ok( $manager->_is_managed_web($web_pid),
+            'the managed-web proof accepts this runtime own root marker where it can be read' );
     }
 
     unlink $watcher_log;
@@ -1547,6 +1647,12 @@ ok(
     );
     # Born under 7001 after the first listing; 7001 has ended by the
     # second listing and its row is gone, but the child still names it.
+    # Issue 479 TRUE ruling item, ruling owed: a gone member no longer
+    # anchors the walk (its number could be recycled), so this orphan
+    # is NOT walked and NOT ended today. The pins below state that
+    # current safe behaviour only - they do not claim the orphan was
+    # ended, and whether a captured-generation orphan should be
+    # reaped or named as a survivor is Ryan/Michael ruling still owed.
     my @late = ( { pid => 7009, ppid => 7001, started => '600' } );
     no warnings 'redefine';
     local $ENV{DEVELOPER_DASHBOARD_LIFETIME_PID} = $owner_pid;
@@ -1556,7 +1662,15 @@ ok(
     local *Developer::Dashboard::RuntimeManager::_web_stop_confirm_pause_seconds = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_web_lifetime_owner_watcher_object = sub { return $manager };
     local *Developer::Dashboard::RuntimeManager::_lifetime_owner_is_gone = sub { return 1 };
-    local *Developer::Dashboard::RuntimeManager::_is_managed_web         = sub { return 1 };
+    # Issue 479: the web is proven by this runtime own root marker
+    # through the real gate; its tree members stand on the bound
+    # listing walk, never on a stubbed managed-web answer.
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [] };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        my ( undef, $pid, $key ) = @_;
+        return $pid == $web_pid && $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT'
+          ? $paths->state_root : undef;
+    };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub {
         my ( undef, $pid ) = @_;
         return $pid == $web_pid ? $web_alive : 0;
@@ -1596,9 +1710,11 @@ ok(
         'spare route: a process older than the web that names its pid as parent is left alone' );
     is( scalar( grep { $_ == 7005 || $_ == 7006 } @kills ), 0,
         'spare route: a process whose start time cannot be read is left alone, with everything under it' );
-    is_deeply( [ @kills[ 3 .. $#kills ] ], [7009],
-        'spare route: a child born after the first listing is found on the next look and ended' );
-    is( scalar @listings, 3, 'spare route: the tree is listed again until a look finds nothing left, at most three times' );
+    is_deeply( [ @kills[ 3 .. $#kills ] ], [],
+        'spare route, ruling owed: a child naming a gone member is not walked and not ended - no kill on a stale number' );
+    is( scalar( grep { $_ == 7009 } @kills ), 0,
+        'spare route, ruling owed: the gone-member orphan 7009 takes no kill' );
+    is( scalar @listings, 2, 'spare route: the tree is listed again until a look finds nothing left, at most three times' );
     is( scalar( grep { /web stopped:/ } @log_at_kill ), 0,
         'spare route: no stop line is in the log at the moment of any kill' );
     like( $read_watcher_log->(),
@@ -1608,6 +1724,32 @@ ok(
         'spare route: the log names the member left alone because its parent pid was reused' );
     like( $read_watcher_log->(), qr/ web tree member left alone: [^\n]* under web pid 7000, pid 7005: a start time could not be read/,
         'spare route: the log names the member left alone because its start time could not be read' );
+    like( $read_watcher_log->(), qr/ web tree member left alone: [^\n]* under web pid 7000, pid 7001: it is gone from the listing, so nothing below it is walked/,
+        'spare route, ruling owed: the gone member is named as not walked, so the orphan below it is a known gap, not a silent success' );
+
+    # Positive control for the same loop: a child born after the first
+    # listing under a member still standing, same generation, IS
+    # found on the next look and ended, with that member again.
+    {
+        unlink $watcher_log;
+        ( $web_alive, @tree_signals ) = (1);
+        @kills = (); @listings = (); @log_at_kill = ();
+        local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows = sub {
+            push @listings, scalar @listings + 1;
+            return \@tree if @listings == 1;
+            if ( @listings == 2 ) {
+                my @rows = grep { $_->{pid} != 7000 && $_->{pid} != 7002 } @tree;
+                push @rows, @late;
+                return \@rows;
+            }
+            return [ grep { $_->{pid} != 7000 && $_->{pid} != 7001 && $_->{pid} != 7002 } @tree ];
+        };
+        is( $class->_run_web_lifetime_owner_watcher( $web_pid, $watcher_log ), 0,
+            'spare route control: the watcher ends normally when a member is still standing' );
+        is_deeply( \@kills, [ 7002, 7001, 7000, 7009, 7001 ],
+            'spare route control: a late child under a still-standing same-generation member is ended on the next look' );
+        is( scalar @listings, 3, 'spare route control: looks continue until nothing is left, at most three' );
+    }
 
     # The listing fails: the watcher says so, says what it falls back
     # to, and never claims a stop before the act.
@@ -1618,9 +1760,9 @@ ok(
     is( $class->_run_web_lifetime_owner_watcher( $web_pid, $watcher_log ), 0,
         'spare route: the watcher ends normally when the tree cannot be listed' );
     is_deeply( \@kills, [], 'spare route: with no listing nothing is ended by exact pid' );
-    is_deeply( \@tree_signals, ["TERM $web_pid"], 'spare route: with no listing the watcher falls back to the whole-tree kill' );
+    is_deeply( \@tree_signals, ["TERM $web_pid"], 'spare route: with no listing the watcher falls back to the plain proven-pid signal, never an unchecked tree kill' );
     like( $read_watcher_log->(), qr/ web tree not listed: [^\n]* falling back to a whole-tree kill of web pid 7000, which ends watcher pid \Q$$\E as well[^\n]*\n\S+ web stopped: /,
-        'spare route: the fallback line is written before the tree kill and before any stop line' );
+        'spare route: the fallback line is written before the signal and before any stop line (its whole-tree wording is stale product text, flagged)' );
 
     # Where the watcher is not a child of its web the stop is the
     # ordinary one, unchanged.

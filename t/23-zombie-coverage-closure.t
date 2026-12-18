@@ -37,20 +37,79 @@ use Developer::Dashboard::GoRoutine ();
 }
 
 {
+    # Issue 479: the forced escalation at the evidence seams only -
+    # the identity gate runs for real. CIM argv verifies the worker
+    # for this loop and carries its creation ticks, so the token
+    # captured before TERM is exact at KILL. No identity refuses the
+    # bare set named and kept; an unverified holder takes no signal;
+    # the verified holder that dies on KILL is success and cleared;
+    # the same holder standing through TERM and KILL returns 0,
+    # kept and named.
     my $runner = bless {}, 'Developer::Dashboard::CollectorRunner';
-    my %active = ( 424242 => 1 );
+    my $name   = 'zombie.forced.worker';
+    my $live   = 1;
+    my $dies   = 1;
+    my $argv   = "perl _dashboard-core collector-worker-foreground --name $name --loop-pid $$";
+    my @terminated;
     no warnings 'redefine';
-    local *Developer::Dashboard::CollectorRunner::_pid_is_running = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::is_windows          = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::_pid_is_running     = sub { return $live };
     local *Developer::Dashboard::CollectorRunner::_reap_child_process = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::sleep               = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_taskkill_command   = sub { return ( $^X, '-e', 'exit 0', '--' ) };
+    local *Developer::Dashboard::CollectorRunner::_worker_process_identity = sub { return ( $argv, 1000, '111' ) };
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub {
+        my ( $pid, $signal ) = @_;
+        push @terminated, [ $pid, $signal ];
+        $live = 0 if $dies && $signal eq 'KILL';
+        return 1;
+    };
+    my $identity = { name => $name, loop_pid => $$, recorded_at => 2000 };
+
+    my %bare = ( 424242 => 1 );
+    my @warnings;
+    my $returned;
+    {
+        local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+        $returned = $runner->_terminate_loop_workers( \%bare );
+    }
+    is( $returned, 0, '_terminate_loop_workers refuses a bare pid set with no loop identity' );
+    is_deeply( \%bare, { 424242 => 1 }, '_terminate_loop_workers keeps the set it refused without an identity' );
+    like( join( '', @warnings ), qr/no loop identity to prove them: pid 424242/,
+        '_terminate_loop_workers names the pid it left alone without an identity' );
+    is_deeply( \@terminated, [], '_terminate_loop_workers signals nobody without an identity' );
+
+    $argv = 'perl unrelated-program --name zombie.forced.worker';
+    my %bystander = ( 424242 => 1 );
+    ok( $runner->_terminate_loop_workers( \%bystander, $identity ),
+        '_terminate_loop_workers meets its purpose when the recorded holder is an unverified bystander' );
+    is_deeply( \@terminated, [], '_terminate_loop_workers signals no unverified bystander' );
+
+    $argv = "perl _dashboard-core collector-worker-foreground --name $name --loop-pid $$";
+    my %active = ( 424242 => 1 );
     ok(
-        $runner->_terminate_loop_workers( \%active ),
-        '_terminate_loop_workers still succeeds when it has to execute the forced-kill branch for a stubborn worker pid',
+        $runner->_terminate_loop_workers( \%active, $identity ),
+        '_terminate_loop_workers still succeeds when it has to execute the forced-kill branch for a stubborn verified worker pid',
     );
     is_deeply(
         \%active,
         {},
         '_terminate_loop_workers clears the active worker set after the forced-kill branch runs',
     );
+    is_deeply( \@terminated, [ [ 424242, 'TERM' ], [ 424242, 'KILL' ] ],
+        '_terminate_loop_workers TERMs then KILLs the verified token-exact holder' );
+
+    ( $live, $dies ) = ( 1, 0 );
+    my %standing = ( 424242 => 1 );
+    @warnings = ();
+    {
+        local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+        $returned = $runner->_terminate_loop_workers( \%standing, $identity );
+    }
+    is( $returned, 0, '_terminate_loop_workers never calls a worker standing through TERM and KILL a success' );
+    is_deeply( \%standing, { 424242 => 1 }, '_terminate_loop_workers keeps a standing worker in the active set' );
+    like( join( '', @warnings ), qr/worker pid 424242 still standing.*kept in the active set/,
+        '_terminate_loop_workers names the standing worker it kept' );
 }
 
 {

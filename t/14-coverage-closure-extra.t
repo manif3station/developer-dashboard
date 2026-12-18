@@ -86,6 +86,71 @@ sub _kill_child {
     return;
 }
 
+my $identity_fixture_seq = 0;
+
+# _proven_loop_state($runner, $name, $pid, %extra)
+# Issue 479: records a loop the way its spawner does - pid, name and
+# title plus the collector kind, this runtime/home scope and the live
+# holder's start token (_loop_identity_fields). A tokenless record is
+# a claim, not identity, so no fixture may be recognised from one.
+# Input: runner, collector name, live pid and extra state fields.
+# Output: merged state hash reference.
+sub _proven_loop_state {
+    my ( $runner, $name, $pid, %extra ) = @_;
+    return $runner->_write_loop_state(
+        $name,
+        {
+            pid          => $pid,
+            name         => $name,
+            process_name => $runner->_process_title($name),
+            status       => 'running',
+            %extra,
+            $runner->_loop_identity_fields($pid),
+        }
+    );
+}
+
+# _spawn_verified_worker($dir, $name, %options)
+# Spawns a worker carrying the evidence a real one carries: the
+# collector-worker-foreground argv naming this collector and this
+# process as its loop (the Windows CIM channel) and, once started,
+# the "d2 collector worker: <name>" title it sets on itself (the
+# POSIX channel). It announces readiness only after its TERM
+# disposition and title are in place, so the gate never races it.
+# The identity gate itself is never stubbed.
+# Input: directory, collector name, optional ignore_term and
+# process_group flags.
+# Output: worker pid.
+sub _spawn_verified_worker {
+    my ( $dir, $name, %options ) = @_;
+    my $ready = File::Spec->catfile( $dir, 'verified-worker-' . $$ . '-' . ++$identity_fixture_seq . '.ready' );
+    my $pid   = Developer::Dashboard::GoRoutine::spawn(
+        [
+            $^X, '-e',
+            q{my ( $name, $ready, $ignore ) = @ARGV; $SIG{TERM} = $ignore ? 'IGNORE' : 'DEFAULT'; $0 = "d2 collector worker: $name"; open my $fh, '>', $ready or die $!; print {$fh} $$; close $fh; select undef, undef, undef, 60;},
+            $name, $ready, ( $options{ignore_term} ? 1 : 0 ),
+            'collector-worker-foreground', '--name', $name, '--loop-pid', $$,
+        ],
+        { cwd => $dir, env => { HOME => $dir }, ( $options{process_group} ? ( process_group => 1 ) : () ) },
+    );
+    die "GoRoutine spawn failed: $!" if !defined $pid;
+    my $deadline = time + 30;
+    until ( -f $ready || time > $deadline ) { select undef, undef, undef, 0.02 }
+    die "verified worker fixture $name never became ready" if !-f $ready;
+    unlink $ready;
+    return $pid;
+}
+
+# _worker_identity($name)
+# The identity a product caller passes for workers of this process:
+# collector name, loop pid, and the moment the set was recorded
+# (after the workers started, as a state write is).
+# Input: collector name. Output: identity hash reference.
+sub _worker_identity {
+    my ($name) = @_;
+    return { name => $name, loop_pid => $$, recorded_at => time };
+}
+
 my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 chdir $home or die "Unable to chdir to $home: $!";
@@ -222,15 +287,17 @@ PAGE
     # POSIX::setpgid is not implemented on Windows, and the native spawn
     # layer ignores process_group there anyway, so the fixture child only
     # detaches into its own group where that call exists.
+    my $loop_ready = File::Spec->catfile( $home, "coverage-loop.$$.ready" );
+    unlink $loop_ready;
     my $child_program
         = $^O eq 'MSWin32'
-        ? q{$ENV{DEVELOPER_DASHBOARD_LOOP_NAME} = shift; $0 = shift; $SIG{TERM} = 'IGNORE'; sleep 30;}
-        : q{$ENV{DEVELOPER_DASHBOARD_LOOP_NAME} = shift; $0 = shift; POSIX::setpgid(0, 0) or die "setpgid: $!"; $SIG{TERM} = 'IGNORE'; sleep 30;};
+        ? q{$ENV{DEVELOPER_DASHBOARD_LOOP_NAME} = shift; $0 = shift; my $ready = shift; $SIG{TERM} = 'IGNORE'; open my $fh, '>', $ready or die $!; close $fh; sleep 30;}
+        : q{$ENV{DEVELOPER_DASHBOARD_LOOP_NAME} = shift; $0 = shift; my $ready = shift; POSIX::setpgid(0, 0) or die "setpgid: $!"; $SIG{TERM} = 'IGNORE'; open my $fh, '>', $ready or die $!; close $fh; sleep 30;};
     my $managed_child = Developer::Dashboard::GoRoutine::spawn(
         [
             $^X, '-MPOSIX', '-e',
             $child_program,
-            $loop_name, $process_title,
+            $loop_name, $process_title, $loop_ready,
         ],
         # The loop-name marker travels in the spawn environ as well as in
         # the post-exec $ENV assignment inside the child program: the kernel
@@ -244,26 +311,25 @@ PAGE
     open my $fh, '>', $pidfile or die $!;
     print {$fh} $managed_child;
     close $fh;
-    if ( $^O eq 'MSWin32' ) {
-        # The title is the only identity evidence this fixture carries, and
-        # it is never observable on Windows (no /proc, no ps), so the child
-        # would never be recognized and running_loops would delete its
-        # pidfile. Seed the loop state instead: that is the identity
-        # evidence a real loop carries on Windows, and it is what the
-        # state-confirmation check reads.
-        $runner->_write_loop_state(
-            $loop_name,
-            {
-                pid          => $managed_child,
-                name         => $loop_name,
-                process_name => $process_title,
-                status       => 'running',
-            }
-        );
-    }
-    # Wait BEFORE the first running_loops call, not around it. This pidfile has
-    # no loop state, so the child's process title is the only evidence of its
-    # identity, and running_loops deletes the pidfile of any same-namespace pid it
+    # Issue 479: a bare title, a name marker and a tokenless record
+    # prove no loop on any platform - every runtime's loop, and any
+    # process that sets the title, carries them. The record below is
+    # first written tokenless as the control, then the way the real
+    # spawner writes it: collector kind, this scope, and the live
+    # holder's start token. Wait for the child's own readiness first,
+    # so recognition cannot race its process group and TERM handler.
+    my $loop_deadline = time + 30;
+    until ( -f $loop_ready || time > $loop_deadline ) { select undef, undef, undef, 0.02 }
+    $runner->_write_loop_state(
+        $loop_name,
+        { pid => $managed_child, name => $loop_name, process_name => $process_title, status => 'running' }
+    );
+    ok( !$runner->_state_confirms_managed_loop( $loop_name, $managed_child ),
+        'a tokenless loop record confirms no holder, title and name notwithstanding' );
+    _proven_loop_state( $runner, $loop_name, $managed_child );
+    # Wait BEFORE the first running_loops call, not around it. The token
+    # record is the evidence of its identity, and running_loops deletes
+    # the pidfile of any same-namespace pid it
     # cannot recognize. A poll loop therefore destroys its own fixture on the
     # first iteration and can never recover, however many iterations it is given.
     ok(
@@ -352,23 +418,25 @@ PAGE
     # send the group SIGKILL unconditionally to reap it.
     my $gc_file = File::Spec->catfile( $home, "trapgc.$$" );
     unlink $gc_file;
+    # A verified worker: worker title on itself, worker argv naming
+    # this collector and loop, and a descendant that announces its
+    # own pid only after it ignores TERM, so no signal races either.
+    my $gc_name = 'coverage.group.worker';
     my $worker_source = q{
         use Developer::Dashboard::GoRoutine ();
-        my ( $gc_file, @include ) = @ARGV;
+        my ( $gc_file, $name ) = @ARGV;
+        $SIG{TERM} = 'DEFAULT';
+        $0 = "d2 collector worker: $name";
         my $gc = Developer::Dashboard::GoRoutine::spawn(
-            [ $^X, @include, '-e', q{$SIG{TERM} = 'IGNORE'; select undef, undef, undef, 60;} ],
+            [ $^X, '-e', q{$SIG{TERM} = 'IGNORE'; open my $gf, '>', $ARGV[0] or die $!; print {$gf} $$; close $gf; select undef, undef, undef, 60;}, $gc_file ],
             {},
         );
         die "GoRoutine spawn failed: $!" if !defined $gc;
-        open my $gf, '>', $gc_file or die "Unable to write descendant pid file: $!";
-        print {$gf} $gc or die "Unable to write descendant pid: $!";
-        close $gf or die "Unable to close descendant pid file: $!";
-        $SIG{TERM} = 'DEFAULT';
         select undef, undef, undef, 60;
     };
     my @include = map { '-I' . File::Spec->catdir( $repo_root, $_ ) } qw(lib blib/lib blib/arch);
     my $worker = Developer::Dashboard::GoRoutine::spawn(
-        [ $^X, @include, '-e', $worker_source, $gc_file, @include ],
+        [ $^X, @include, '-e', $worker_source, $gc_file, $gc_name, 'collector-worker-foreground', '--name', $gc_name, '--loop-pid', $$ ],
         { cwd => $home, env => { HOME => $home }, process_group => 1 },
     );
     die "GoRoutine spawn failed: $!" if !defined $worker;
@@ -377,8 +445,9 @@ PAGE
     if ( open my $gf, '<', $gc_file ) { local $/; $gc_pid = <$gf>; close $gf; }
     $gc_pid =~ s/\s+//g;
     ok( $gc_pid && kill( 0, $gc_pid ), 'SIGTERM-ignoring command child is running before termination' );
-    $runner->_terminate_loop_workers( { $worker => 1 } );
-    select undef, undef, undef, 0.3;
+    ok( $runner->_terminate_loop_workers( { $worker => 1 }, _worker_identity($gc_name) ),
+        '_terminate_loop_workers stops a verified worker whose descendant ignores TERM' );
+    for ( 1 .. 50 ) { last if !kill( 0, $gc_pid ); select undef, undef, undef, 0.1; }
     ok( !kill( 0, $gc_pid ), '_terminate_loop_workers group-SIGKILLs a SIGTERM-ignoring child left in a dead worker process group' );
     _kill_child($worker);
     unlink $gc_file;
@@ -400,13 +469,11 @@ PAGE
     close $ef;
     $runner->_write_loop_state(
         $ename,
-        {
-            pid          => $echild,
-            name         => $ename,
-            process_name => $runner->_process_title($ename),
-            status       => 'attention',
-        }
+        { pid => $echild, name => $ename, process_name => $runner->_process_title($ename), status => 'attention' }
     );
+    ok( !$runner->_state_confirms_managed_loop( $ename, $echild ),
+        'a tokenless non-whitelisted record confirms no holder on a proc-blind host either' );
+    _proven_loop_state( $runner, $ename, $echild, status => 'attention' );
     my $ret;
     {
         no warnings 'redefine';
@@ -416,7 +483,7 @@ PAGE
     }
     is( $ret, $echild, 'stop_loop returns a state-confirmed loop pid when proc/ps identity is unavailable' );
     select undef, undef, undef, 0.3;
-    ok( !kill( 0, $echild ), 'stop_loop kills a state-confirmed loop with a non-whitelisted status on proc-blind (Windows) hosts' );
+    ok( !kill( 0, $echild ), 'stop_loop kills a token-proven loop with a non-whitelisted status on proc-blind (Windows) hosts' );
     _kill_child($echild);
 }
 
@@ -427,7 +494,7 @@ SKIP: {
     # delivered to a CreateProcess child (the stopper terminates it and
     # records the receipt in the log instead), so the flag can never be
     # written and the grace cannot be measured there.
-    skip 'loop TERM grace is a Unix signal mechanism; Windows has no signal delivery to a CreateProcess child', 2 if $^O eq 'MSWin32';
+    skip 'loop TERM grace is a Unix signal mechanism; Windows has no signal delivery to a CreateProcess child', 3 if $^O eq 'MSWin32';
     # Fix B+C (Facet 2): the loop TERM grace scales with the recorded worker
     # count so the loop's own shutdown handler can finish cleaning workers
     # instead of being KILL-9'd at a fixed 2s.
@@ -491,6 +558,9 @@ SKIP: {
     print {$bf} $bchild;
     close $bf;
     $runner->_write_loop_state( $bname, { pid => $bchild } );
+    ok( !$runner->_state_confirms_managed_loop( $bname, $bchild ),
+        'the grace record without a start token confirms no holder' );
+    $runner->_write_loop_state( $bname, { pid => $bchild, $runner->_loop_identity_fields($bchild) } );
     $runner->stop_loop($bname);
     ok( -f $flag, 'stop_loop scales the loop TERM grace by worker count so the loop finishes its own worker cleanup before any KILL-9' );
     kill 9, $bchild if kill 0, $bchild;
@@ -583,13 +653,11 @@ SKIP: {
     close $dpf;
     $runner->_write_loop_state(
         $dname,
-        {
-            pid          => $dchild,
-            name         => $dname,
-            process_name => $runner->_process_title($dname),
-            status       => 'running',
-        }
+        { pid => $dchild, name => $dname, process_name => $runner->_process_title($dname), status => 'running' }
     );
+    ok( !$runner->_state_confirms_managed_loop( $dname, $dchild ),
+        'a tokenless record cannot make start_loop adopt a holder' );
+    _proven_loop_state( $runner, $dname, $dchild );
     my $spawned = 0;
     my $ret;
     {
@@ -684,20 +752,10 @@ SKIP: {
         open my $fh, '>', $runner->_pidfile($name) or die $!;
         print {$fh} $pid;
         close $fh;
-        if ( $^O eq 'MSWin32' ) {
-            # As above: a title is never observable on Windows, so seed the
-            # loop state or the first running_loops call sweeps the pidfile
-            # away before the sort has anything left to order.
-            $runner->_write_loop_state(
-                $name,
-                {
-                    pid          => $pid,
-                    name         => $name,
-                    process_name => $runner->_process_title($name),
-                    status       => 'running',
-                }
-            );
-        }
+        # Issue 479, as above on every platform: title and name marker
+        # prove nothing, so each child gets its spawner's token record
+        # or the first running_loops call sweeps its pidfile away.
+        _proven_loop_state( $runner, $name, $pid );
     }
     # Same ordering rule as the listing fixture above: every child has to be
     # recognizable before running_loops is called at all, because the first call
@@ -890,7 +948,7 @@ SKIP: {
             # readers and the marker would be a dead recognition path. The
             # runtime marker travels the same way, so the finder can scope
             # adoption to this runtime.
-            { env => { DEVELOPER_DASHBOARD_LOOP_NAME => $dispatch_name, DEVELOPER_DASHBOARD_LOOP_RUNTIME => $runner->_runtime_state_key } },
+            { env => { DEVELOPER_DASHBOARD_LOOP_NAME => $dispatch_name, DEVELOPER_DASHBOARD_LOOP_RUNTIME => $runner->_runtime_state_key, DEVELOPER_DASHBOARD_RUNTIME_ROOT => $paths->state_root } },
         ],
         'start_loop passes the prepared helper argv to the GoRoutine launcher',
     );
@@ -1026,19 +1084,31 @@ SKIP: {
 }
 
 {
-    my $child_a = Developer::Dashboard::GoRoutine::spawn(
-        [ $^X, '-e', 'sleep 30;' ], { cwd => $home, env => { HOME => $home } },
+    my $workers_name = 'coverage.verified.workers';
+    my $child_a = _spawn_verified_worker( $home, $workers_name );
+    my $child_b = _spawn_verified_worker( $home, $workers_name );
+    my $bystander = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, '-e', 'select undef, undef, undef, 60;' ], { cwd => $home, env => { HOME => $home } },
     );
-    die "GoRoutine spawn failed: $!" if !defined $child_a;
-    my $child_b = Developer::Dashboard::GoRoutine::spawn(
-        [ $^X, '-e', 'sleep 30;' ], { cwd => $home, env => { HOME => $home } },
-    );
-    die "GoRoutine spawn failed: $!" if !defined $child_b;
-    my %active = ( $child_a => 1, $child_b => 1 );
-    ok( $runner->_terminate_loop_workers( \%active ), '_terminate_loop_workers returns true after terminating active workers' );
+    die "GoRoutine spawn failed: $!" if !defined $bystander;
+    my %active = ( $child_a => 1, $child_b => 1, $bystander => 1 );
+    my @warnings;
+    my $no_identity;
+    {
+        local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+        $no_identity = $runner->_terminate_loop_workers( \%active );
+    }
+    is( $no_identity, 0, '_terminate_loop_workers refuses a bare pid set nobody vouched for' );
+    is_deeply( \%active, { $child_a => 1, $child_b => 1, $bystander => 1 },
+        '_terminate_loop_workers keeps the whole set when no loop identity proves it' );
+    like( join( '', @warnings ), qr/no loop identity to prove them: pid .*\b$child_a\b/,
+        '_terminate_loop_workers names the pids it left alone without an identity' );
+    ok( $runner->_terminate_loop_workers( \%active, _worker_identity($workers_name) ), '_terminate_loop_workers returns true after terminating active workers' );
     is_deeply( \%active, {}, '_terminate_loop_workers clears the active worker set' );
     is( waitpid( $child_a, WNOHANG ), -1, '_terminate_loop_workers reaps the first worker child it manages' );
     is( waitpid( $child_b, WNOHANG ), -1, '_terminate_loop_workers reaps the second worker child it manages' );
+    ok( kill( 0, $bystander ), '_terminate_loop_workers leaves an unverified bystander in the recorded set alive' );
+    _kill_child($bystander);
 }
 
 {
@@ -1098,13 +1168,10 @@ SKIP: {
 }
 
 {
-    my $child = Developer::Dashboard::GoRoutine::spawn(
-        [ $^X, '-e', q{$SIG{TERM} = 'IGNORE'; sleep 30;} ],
-        { cwd => $home, env => { HOME => $home }, process_group => 1 },
-    );
-    die "GoRoutine spawn failed: $!" if !defined $child;
+    my $stubborn_name = 'coverage.stubborn.worker';
+    my $child = _spawn_verified_worker( $home, $stubborn_name, ignore_term => 1, process_group => 1 );
     my %active = ( $child => 1 );
-    ok( $runner->_terminate_loop_workers( \%active ), '_terminate_loop_workers escalates to KILL when a worker ignores TERM' );
+    ok( $runner->_terminate_loop_workers( \%active, _worker_identity($stubborn_name) ), '_terminate_loop_workers escalates to KILL when a worker ignores TERM' );
     is_deeply( \%active, {}, '_terminate_loop_workers clears stubborn workers after KILL escalation' );
     my $reaped = waitpid( $child, WNOHANG );
     for ( 1 .. 20 ) {
@@ -1116,12 +1183,46 @@ SKIP: {
 }
 
 {
-    my %active = ( 424242 => 1 );
+    # The forced escalation, staged at the evidence seams only (the
+    # gate runs for real): CIM argv verifies the worker for this loop
+    # and carries its creation ticks, so the token captured before
+    # TERM is exact at KILL. A holder that then dies is success; the
+    # same holder standing through TERM and KILL is never success,
+    # never forgotten, and is named. taskkill is a harmless recorder
+    # of nothing here - its exact argv is pinned in t/103.
+    my $forced_name = 'coverage.forced.worker';
+    my $live        = 1;
+    my $dies        = 1;
     no warnings 'redefine';
-    local *Developer::Dashboard::CollectorRunner::_pid_is_running = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::is_windows          = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::_pid_is_running     = sub { return $live };
     local *Developer::Dashboard::CollectorRunner::_reap_child_process = sub { return 1 };
-    ok( $runner->_terminate_loop_workers( \%active ), '_terminate_loop_workers still returns true when the forced-kill branch runs for an already-missing pid' );
-    is_deeply( \%active, {}, '_terminate_loop_workers clears the active set after forcing the kill branch for coverage' );
+    local *Developer::Dashboard::CollectorRunner::sleep               = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_taskkill_command   = sub { return ( $^X, '-e', 'exit 0', '--' ) };
+    local *Developer::Dashboard::CollectorRunner::_worker_process_identity = sub {
+        return ( "perl _dashboard-core collector-worker-foreground --name $forced_name --loop-pid $$", 1000, '111' );
+    };
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub {
+        my ( undef, $signal ) = @_;
+        $live = 0 if $dies && $signal eq 'KILL';
+        return 1;
+    };
+    my $identity = { name => $forced_name, loop_pid => $$, recorded_at => 2000 };
+    my %active = ( 424242 => 1 );
+    ok( $runner->_terminate_loop_workers( \%active, $identity ), '_terminate_loop_workers returns true when the verified token-exact holder dies on the forced KILL' );
+    is_deeply( \%active, {}, '_terminate_loop_workers clears the active set after the forced kill branch takes the holder' );
+    ( $live, $dies ) = ( 1, 0 );
+    my %standing = ( 424242 => 1 );
+    my @warnings;
+    my $returned;
+    {
+        local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+        $returned = $runner->_terminate_loop_workers( \%standing, $identity );
+    }
+    is( $returned, 0, '_terminate_loop_workers never calls a worker standing through TERM and KILL a success' );
+    is_deeply( \%standing, { 424242 => 1 }, '_terminate_loop_workers keeps a standing worker in the active set' );
+    like( join( '', @warnings ), qr/worker pid 424242 still standing.*kept in the active set/,
+        '_terminate_loop_workers names the standing worker it kept' );
 }
 
 {

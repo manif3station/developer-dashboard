@@ -2006,10 +2006,31 @@ JSON
     local *Developer::Dashboard::RuntimeManager::_runtime_stability_polls = sub { return 2 };
     local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_configured_websocket_port = sub { return undef };
+    # Issue 479: the proven fixture, as the master-pid block
+    # above - a bare fake spawn with no listing row and no
+    # token proves no listener, so the start aborts.
+    my $tree = [ { pid => 9101, ppid => 1, ticks => 111, started => 1000 },
+                 { pid => 9102, ppid => 9101, ticks => 222, started => 2000 } ];
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $tree };
+    local *Developer::Dashboard::RuntimeManager::_pid_parent = sub {
+        return $_[1] == 9102 ? 9101 : undef;
+    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
     local *Developer::Dashboard::GoRoutine::spawn = sub { return 9101 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return ( 9102, 9101 ) };
     $manager->_start_web_background( port => 7931, workers => 2 );
     is( $command_args{host}, '127.0.0.1', '_start_web_background defaults the host to the loopback interface' );
+    $manager->_cleanup_web_files;
+    {
+        $tree = [];
+        local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 0 };
+        local *Developer::Dashboard::GoRoutine::terminate_process = sub { return 1 };
+        local *Developer::Dashboard::GoRoutine::wait_process = sub { return 9 };
+        my $error = eval { $manager->_start_web_background( port => 7931, workers => 2 ); 1 } ? '' : $@;
+        like( $error, qr/Unable to start/,
+            'issue 479 bare spawn: an unlisted tokenless spawn and its listeners mint nothing, the start dies named' );
+    }
     $manager->_cleanup_web_files;
 }
 
@@ -2026,6 +2047,15 @@ JSON
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command = sub { return 7123 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return ( 7301, 7123 ) };
+    # Issue 479: the proven Windows fixture, as the
+    # master-pid twin above, never the bare numbers.
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => 7123, ppid => 1, ticks => 111, started => 1000 },
+                 { pid => 7301, ppid => 7123, ticks => 222, started => 2000 } ];
+    };
+    local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows =
+      \&Developer::Dashboard::RuntimeManager::_proc_tree_rows;
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
     $manager->_start_web_windows_background( port => 7923, workers => 2, ssl => 0 );
     is( $command_args{host}, '127.0.0.1', '_start_web_windows_background defaults the host to the loopback interface' );
     $manager->_cleanup_web_files;
@@ -7589,7 +7619,7 @@ SKIP: {
     # without a loop start token in the loop record - the
     # pins stand red either way, and the fix owns recording
     # that token, not the test weakening the gate.
-    skip 'issue 479 hostile four collectors: staged by seam on POSIX', 6
+    skip 'issue 479 hostile four collectors: staged by seam on POSIX', 7
       if $^O eq 'MSWin32';
     my ( $tree, %marker, %live, @signals, @warnings, $loops );
     no warnings 'redefine';
@@ -7650,7 +7680,7 @@ SKIP: {
     }
 
     my $child = _spawn_perl_fixture(q{while (1) { sleep 0.1 }});
-    my ( $loop_state, $cr_title );
+    my ( $loop_state, $cr_title, %cr_marker );
     my $saved_runner = $manager->{runner};
     $manager->{runner} = bless { paths => $paths }, 'Developer::Dashboard::CollectorRunner';
     make_path( $paths->collectors_root );
@@ -7663,7 +7693,9 @@ SKIP: {
         local *Developer::Dashboard::CollectorRunner::stop_loop = sub { return $child };
         local *Developer::Dashboard::CollectorRunner::loop_state = sub { return $loop_state };
         local *Developer::Dashboard::CollectorRunner::_read_process_title = sub { return $cr_title };
-        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub { return undef };
+        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub {
+            return $cr_marker{ $_[2] };
+        };
         local *Developer::Dashboard::CollectorRunner::_same_pid_namespace = sub { return 1 };
         $tree       = [ { pid => $child, ppid => 1, ticks => 111, started => 1000 } ];
         %marker     = ();
@@ -7680,12 +7712,23 @@ SKIP: {
         $stop->('hostile479c.collector');
         is( $signalled->( undef, $child ), 0,
             'issue 479 F-C: a stale tokenless loop state naming a stranger takes zero signals' );
+        # Issue 479, pin 12: own marker alone is no collector
+        # - the serve carries it too. The control adds the
+        # managed loop shape (loop name and runtime root in
+        # the initial environ) beside the marker.
         %live       = ( $child => 1 );
         %marker     = ( $child => $paths->state_root );
+        %cr_marker  = ( DEVELOPER_DASHBOARD_RUNTIME_ROOT => $paths->state_root );
         $loop_state = undef;
         $stop->('hostile479c.collector');
+        is( $signalled->( undef, $child ), 0,
+            'issue 479 F-C marker only: own marker with no managed loop shape takes zero signals' );
+        %live       = ( $child => 1 );
+        %cr_marker  = ( DEVELOPER_DASHBOARD_RUNTIME_ROOT => $paths->state_root,
+            DEVELOPER_DASHBOARD_LOOP_NAME => 'hostile479c.collector' );
+        $stop->('hostile479c.collector');
         ok( $signalled->( 'TERM', $child ) && $signalled->( 'KILL', $child ),
-            'issue 479 F-C control: the same holder under this runtime marker is still TERMd and KILLd' );
+            'issue 479 F-C control: own marker with the managed loop shape is still TERMd and KILLd' );
     }
     $manager->{runner} = $saved_runner;
     unlink $pidfile;
@@ -8740,6 +8783,480 @@ SKIP: {
         'issue 479 Windows workers withheld: a withheld unproven worker standing is never success, and never forgotten' );
 }
 
+
+SKIP: {
+    # Issue 479, hostile read seven, the collector group.
+    # The verified worker's group takes a bare TERM before
+    # any census, so an older stranger standing in it (a
+    # group the worker never led, or a reused pgid) dies
+    # unchecked. The KILL census then admits on age alone:
+    # a younger unrecorded member parented to nobody here
+    # is KILLd for standing in the group, and a member
+    # still standing through its KILL is reported gone.
+    # Real families (a setsid worker and its own child);
+    # the census rows carry ppid so descent, not age, is
+    # what a fix can judge.
+    skip 'issue 479 hostile seven collector group: POSIX process groups', 5
+      if $^O eq 'MSWin32';
+    my $census;
+    my $cr = bless { paths => $paths, files => $files,
+        collectors => $collector_store },
+      'Developer::Dashboard::CollectorRunner';
+    no warnings 'redefine';
+    local *Developer::Dashboard::CollectorRunner::is_windows = sub { 0 };
+    local *Developer::Dashboard::CollectorRunner::sleep = sub { Time::HiRes::sleep(0.05) };
+    local *Developer::Dashboard::CollectorRunner::_pid_is_running = sub {
+        return 0 if waitpid( $_[1], 1 ) == $_[1];
+        return kill( 0, $_[1] ) ? 1 : 0;
+    };
+    local *Developer::Dashboard::CollectorRunner::_reap_child_process = sub {
+        return waitpid( $_[1], 1 ) == $_[1] ? 1 : 0;
+    };
+    local *Developer::Dashboard::CollectorRunner::_read_process_title = sub {
+        return 'd2 collector worker: hostile479g.collector';
+    };
+    local *Developer::Dashboard::CollectorRunner::_log_worker_sweep_skip = sub { 1 };
+    local *Developer::Dashboard::CollectorRunner::_process_group_census_rows = sub { return $census };
+    local *Developer::Dashboard::CollectorRunner::_loop_start_token = sub {
+        return { ticks => '111', started => '1000' };
+    };
+    my $family = sub {
+        my ( $tag, $mode ) = @_;
+        my $pidfile = File::Spec->catfile( $home, "i479h7-$tag.pid" );
+        my $termed  = File::Spec->catfile( $home, "i479h7-$tag.term" );
+        unlink $pidfile, $termed;
+        my $desc = $mode eq 'zombie'
+          ? q{exit 0}
+          : qq{\$SIG{TERM} = sub { open my \$m, '>', '$termed'; close \$m; exit 0 }; while (1) { sleep 0.1 }};
+        my $ignore = $mode eq 'zombie' ? '' : q{$SIG{CHLD} = 'IGNORE';};
+        my $worker = _spawn_perl_fixture(
+            qq{use POSIX qw(setsid); setsid(); $ignore}
+          . qq{ my \$d = open my \$fh, '-|', \$^X, '-e', q{$desc}; die \$! if !\$d;}
+          . qq{ open my \$p, '>', '$pidfile' or die \$!; print {\$p} \$d; close \$p;}
+          . q{ while (1) { sleep 0.1 }} );
+        my $child;
+        for ( 1 .. 50 ) {
+            if ( open my $fh, '<', $pidfile ) { $child = <$fh>; close $fh; }
+            last if $child && $child =~ /\A\d+\z/;
+            sleep 0.1;
+        }
+        die "family $tag never reported its child\n" if !$child;
+        sleep 0.3;
+        return ( $worker, $child + 0, $termed );
+    };
+    my $rows_for = sub {
+        my ( $worker, $child, $ppid, $ticks ) = @_;
+        return [ { pid => $worker, ppid => 1, pgid => $worker, state => 'S',
+                   ticks => 111, started => 1000 },
+                 { pid => $child, ppid => $ppid, pgid => $worker, state => 'S',
+                   ticks => $ticks, started => $ticks * 10 } ];
+    };
+    my $cleanup = sub {
+        my ( $worker, $child ) = @_;
+        kill 'KILL', $child;
+        kill 'KILL', $worker;
+        Developer::Dashboard::GoRoutine::wait_process($worker);
+    };
+    my $identity = { name => 'hostile479g.collector', loop_pid => 613_199 };
+
+    my ( $worker, $child, $termed ) = $family->( 'older', 'live' );
+    $census = $rows_for->( $worker, $child, 1, 50 );
+    { local $SIG{__WARN__} = sub { };
+      $cr->_terminate_loop_workers( { $worker => 1 }, $identity ); }
+    sleep 0.2;
+    ok( kill( 0, $child ) && !-f $termed,
+        'issue 479 collector group TERM: an older stranger in the verified worker group takes no bare group TERM' );
+    $cleanup->( $worker, $child );
+
+    ( $worker, $child, $termed ) = $family->( 'own', 'live' );
+    $census = $rows_for->( $worker, $child, $worker, 222 );
+    { local $SIG{__WARN__} = sub { };
+      $cr->_terminate_loop_workers( { $worker => 1 }, $identity ); }
+    for ( 1 .. 30 ) { last if -f $termed; sleep 0.1; }
+    ok( -f $termed,
+        'issue 479 collector group TERM control: the proven descendant of the verified worker is still TERMd' );
+    $cleanup->( $worker, $child );
+
+    ( $worker, $child, $termed ) = $family->( 'young', 'live' );
+    $census = $rows_for->( $worker, $child, 1, 222 );
+    { local $SIG{__WARN__} = sub { };
+      $cr->_kill_proven_group_members( $worker, { ticks => '111', started => '1000' } ); }
+    sleep 0.2;
+    ok( kill( 0, $child ),
+        'issue 479 group age only: a younger unrecorded member parented to nobody here is never KILLd on age' );
+    $cleanup->( $worker, $child );
+
+    ( $worker, $child, $termed ) = $family->( 'killown', 'live' );
+    $census = $rows_for->( $worker, $child, $worker, 222 );
+    my @survivors;
+    { local $SIG{__WARN__} = sub { };
+      @survivors = $cr->_kill_proven_group_members( $worker, { ticks => '111', started => '1000' } ); }
+    my $gone = 0;
+    for ( 1 .. 30 ) { $gone = !kill( 0, $child ); last if $gone; sleep 0.1; }
+    ok( $gone && !@survivors,
+        'issue 479 group age only control: the proven descendant is KILLd and no survivor stands' );
+    $cleanup->( $worker, $child );
+
+    # A member standing through its KILL, staged as an
+    # unreaped child the census still lists standing: the
+    # KILL cannot move it and kill 0 still finds it.
+    ( $worker, $child, $termed ) = $family->( 'standing', 'zombie' );
+    $census = $rows_for->( $worker, $child, $worker, 222 );
+    { local $SIG{__WARN__} = sub { };
+      @survivors = $cr->_kill_proven_group_members( $worker, { ticks => '111', started => '1000' } ); }
+    ok( scalar @survivors,
+        'issue 479 census survivor: a KILLd census member still standing is a survivor, never success' );
+    $cleanup->( $worker, $child );
+}
+
+SKIP: {
+    # Issue 479, hostile read seven, the ajax groups. The
+    # recorded tree signals its group on age alone, so a
+    # younger member a token-exact serve record names dies
+    # as ajax. PageRuntime signals a dead pid's group on
+    # the number alone, even a group that pid never led,
+    # and calls the standing group success.
+    skip 'issue 479 hostile seven ajax groups: POSIX process groups', 4
+      if $^O eq 'MSWin32';
+    my $state;
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
+    local *Developer::Dashboard::RuntimeManager::web_state = sub { return $state };
+    local *Developer::Dashboard::RuntimeManager::_collector_supervisor_state = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    my $grouped = sub {
+        my ($script) = @_;
+        my $child = _spawn_perl_fixture(
+            q{use POSIX qw(setsid); setsid(); } . ( $script || q{while (1) { sleep 0.1 }} ) );
+        for ( 1 .. 50 ) { last if ( getpgrp($child) || 0 ) == $child; sleep 0.1; }
+        return $child;
+    };
+    my $signal_ajax = sub {
+        my ( $child, $ppid ) = @_;
+        my $rec = { pid => 613_610, pgid => $child, starttime => '1000',
+            startticks => '111', kind => 'ajax', stored_pairs => [],
+            runtime => $paths->state_root, home => $paths->home,
+            file => File::Spec->catfile( $home, 'i479h7-ajax.record' ) };
+        my $rows = [ { pid => $child, ppid => $ppid, pgid => $child, state => 'S',
+                       ticks => 222, started => 2000 } ];
+        local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $rows };
+        $manager->_signal_ajax_record( $rows, $rec, [], 'KILL', getpgrp() );
+    };
+    my $serve = $grouped->();
+    $state = { pid => $serve, kind => 'serve', startticks => '222',
+        runtime => $paths->state_root, home => $paths->home,
+        host => '127.0.0.1', port => 7911, status => 'running' };
+    $signal_ajax->( $serve, 1 );
+    sleep 0.2;
+    ok( !Developer::Dashboard::GoRoutine::process_exited($serve),
+        'issue 479 ajax cross-kind: a younger group member the serve record names token exact is never group-KILLd as ajax' );
+    kill 'KILL', $serve;
+    Developer::Dashboard::GoRoutine::wait_process($serve);
+    my $own = $grouped->();
+    $state = {};
+    $signal_ajax->( $own, 613_610 );
+    ok( _poll_exited( $own, 5 ),
+        'issue 479 ajax cross-kind control: the recorded worker own bound child is still KILLd' );
+    kill 'KILL', $own;
+    Developer::Dashboard::GoRoutine::wait_process($own);
+
+    require Developer::Dashboard::PageRuntime;
+    my $runtime = Developer::Dashboard::PageRuntime->new( paths => $paths, files => $files );
+    no warnings 'once';
+    local $Developer::Dashboard::PageRuntime::SAVED_AJAX_TERM_GRACE_SECONDS = 0.2;
+    my $stranger = $grouped->(q{$SIG{TERM} = 'IGNORE'; while (1) { sleep 0.1 }});
+    sleep 0.3;
+    my $returned = $runtime->_terminate_saved_ajax_process( 613_620, $stranger );
+    sleep 0.2;
+    ok( !$returned && !Developer::Dashboard::GoRoutine::process_exited($stranger),
+        'issue 479 saved ajax reused group: a dead pid group it never led takes no TERM or KILL, and standing is not success' );
+    kill 'KILL', $stranger;
+    Developer::Dashboard::GoRoutine::wait_process($stranger);
+    my $leader = $grouped->();
+    $returned = $runtime->_terminate_saved_ajax_process( $leader, $leader );
+    ok( $returned && _poll_exited( $leader, 5 ),
+        'issue 479 saved ajax reused group control: the live leader of its own group is still terminated' );
+    kill 'KILL', $leader;
+    eval { Developer::Dashboard::GoRoutine::wait_process($leader) };
+}
+
+SKIP: {
+    # Issue 479, hostile read seven, the loop shutdown.
+    # _shutdown_loop discards _terminate_loop_workers'
+    # verdict, writes stopped and cleans both files away
+    # over workers it was just told still stand. Staged in
+    # a subprocess, because the road exits.
+    skip 'issue 479 hostile seven shutdown: staged by seam on POSIX', 2
+      if $^O eq 'MSWin32';
+    make_path( $paths->collectors_root );
+    my $run = sub {
+        my ( $name, $verdict ) = @_;
+        my $pidfile   = File::Spec->catfile( $paths->collectors_root, "$name.pid" );
+        my $statefile = File::Spec->catfile( $paths->collector_dir($name), 'loop.json' );
+        make_path( $paths->collector_dir($name) );
+        for my $pair ( [ $pidfile, "613650\n" ],
+            [ $statefile, qq{{"pid":613650,"name":"$name","status":"running"}\n} ] )
+        {
+            open my $fh, '>', $pair->[0] or die "$pair->[0]: $!";
+            print {$fh} $pair->[1];
+            close $fh;
+        }
+        my $body = qq{
+            require Developer::Dashboard::CollectorRunner;
+            no warnings 'redefine';
+            *Developer::Dashboard::CollectorRunner::_terminate_loop_workers = sub { return $verdict };
+            my \$cr = bless { paths => \$paths }, 'Developer::Dashboard::CollectorRunner';
+            \$cr->_shutdown_loop( '$name', 'stopped', { 613651 => 1 } );
+        };
+        my $child = _spawn_perl_fixture(
+            _runtime_fixture_script( $repo_lib, $body ),
+            { env => { HOME => $home,
+                  DEVELOPER_DASHBOARD_STATE_ROOT => $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} },
+              stdout => File::Spec->catfile( $home, "i479h7-$name.out" ),
+              stderr => File::Spec->catfile( $home, "i479h7-$name.err" ) } );
+        _poll_exited( $child, 20 );
+        eval { Developer::Dashboard::GoRoutine::wait_process($child) };
+        my $content = '';
+        if ( open my $fh, '<', $statefile ) { local $/; $content = <$fh> // ''; close $fh; }
+        return ( -f $pidfile, $content );
+    };
+    my ( $kept, $content ) = $run->( 'hostile479s.collector', 0 );
+    ok( $kept && $content !~ /"status"\s*:\s*"stopped"/,
+        'issue 479 shutdown survivor: workers still standing retain the loop record, never stopped and cleaned away' );
+    ( $kept, $content ) = $run->( 'hostile479t.collector', 1 );
+    ok( !$kept,
+        'issue 479 shutdown survivor control: a clean worker stop still cleans the loop files away' );
+}
+
+SKIP: {
+    # Issue 479, hostile read seven, standing but
+    # unreadable. A supervisor and a collector whose token
+    # stops reading after TERM fail the unchanged check,
+    # and both roads read that as gone: the record is
+    # cleaned away, the collector stop returns success,
+    # both while the holder stands. The Windows watcher's
+    # final listing failing returns the pid stopped.
+    skip 'issue 479 hostile seven standing: staged by seam on POSIX', 6
+      if $^O eq 'MSWin32';
+    my ( $tree, $live, $on_term, $state, $win_rows, $on_sleep );
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $tree };
+    local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows = sub { return $win_rows };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::web_state = sub { return $state || {} };
+    local *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live };
+    local *Developer::Dashboard::RuntimeManager::_reap_child_process = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::sleep = sub {
+        $on_sleep->() if $on_sleep;
+        return 0;
+    };
+    local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
+        $on_term->() if $on_term && $_[1] eq 'TERM';
+        return 1;
+    };
+
+    {
+        local *Developer::Dashboard::RuntimeManager::_stop_collector_supervisor =
+          $I479_REAL_SUPERVISOR{_stop_collector_supervisor};
+        my $child = _spawn_perl_fixture(q{while (1) { sleep 0.1 }});
+        make_path( $paths->state_root );
+        my $record = sub {
+            open my $fh, '>', $manager->_collector_supervisor_pidfile or die $!;
+            print {$fh} $child;
+            close $fh;
+            $manager->_write_collector_supervisor_state( {
+                pid => $child, process_name => 'd2 collector supervisor',
+                status => 'running', watched_names => ['alpha.collector'],
+                kind => 'collector-supervisor', startticks => '111',
+                runtime => $paths->state_root, home => $paths->home } );
+        };
+        my $row = [ { pid => $child, ppid => 1, ticks => 111, started => 1000 } ];
+        $record->();
+        $tree = $row; $live = 1; $on_term = sub { $tree = [] };
+        my $returned;
+        { local $SIG{__WARN__} = sub { }; $returned = $manager->_stop_collector_supervisor; }
+        ok( -f $manager->_collector_supervisor_pidfile && !defined $returned,
+            'issue 479 supervisor unreadable: a watchdog standing with its token unreadable retains its record, never success' );
+        $record->();
+        $tree = $row; $live = 1; $on_term = sub { $live = 0 };
+        $manager->_stop_collector_supervisor;
+        ok( !-f $manager->_collector_supervisor_pidfile,
+            'issue 479 supervisor unreadable control: a watchdog that dies leaves its files cleaned away' );
+        $on_term = undef;
+        $manager->_cleanup_collector_supervisor_files;
+        kill 'KILL', $child;
+        Developer::Dashboard::GoRoutine::wait_process($child);
+    }
+
+    $tree = [ { pid => 613_640, ppid => 1, ticks => 111, started => 1000 } ];
+    $live = 1; $on_term = sub { $tree = [] };
+    my $error = eval { $manager->_ensure_collector_pid_stopped( 'hostile479u.collector', 613_640 ); 1 } ? '' : $@;
+    ok( $error ne '',
+        'issue 479 collector unreadable: a collector standing with its token unreadable is never success' );
+    $tree = [ { pid => 613_640, ppid => 1, ticks => 111, started => 1000 } ];
+    $live = 1; $on_term = sub { $live = 0 };
+    ok( $manager->_ensure_collector_pid_stopped( 'hostile479u.collector', 613_640 ),
+        'issue 479 collector unreadable control: a collector that dies on TERM still stops clean' );
+    $on_term = undef;
+
+    {
+        local *Developer::Dashboard::RuntimeManager::_web_watcher_spares_itself = sub { 1 };
+        local *Developer::Dashboard::RuntimeManager::_web_watcher_tree_looks = sub { 1 };
+        local *Developer::Dashboard::RuntimeManager::_kill_exact_pids = sub { return 1 };
+        local *Developer::Dashboard::RuntimeManager::_collector_supervisor_state = sub { return undef };
+        my $watch = sub {
+            my ($mode) = @_;
+            $state = { pid => 613_660, kind => 'serve', startticks => '111',
+                starttime => '1000', runtime => $paths->state_root,
+                home => $paths->home, host => '127.0.0.1',
+                port => 7911, status => 'running' };
+            $tree     = [ { pid => 613_660, ppid => 1, ticks => 111, started => 1000 } ];
+            $win_rows = [ { pid => 613_660, ppid => 1, started => 1000 } ];
+            $live     = 1;
+            $on_sleep = $mode eq 'unlistable' ? sub { $win_rows = undef }
+                                              : sub { $live = 0 };
+            my $returned = $manager->_stop_web_pid_as_its_watcher( 613_660, undef, 'owner gone;' );
+            $on_sleep = undef;
+            return $returned;
+        };
+        ok( !defined $watch->('unlistable'),
+            'issue 479 watcher unlistable: a web standing through a final listing that failed is never stopped success' );
+        is( $watch->('dies'), 613_660,
+            'issue 479 watcher unlistable control: a web that dies in the wait is still stopped' );
+        $state = undef;
+    }
+}
+
+SKIP: {
+    # Issue 479, hostile read seven, the anchor tokens.
+    # C1: ticks exact with the boot-carried started shifted
+    # is the same generation, refused today for the shift.
+    # C2: no listing at all (macOS) still has the ps
+    # creation token, and an anchor exact on it proves
+    # nobody today. C3: a tokenless anchor hash, the spawn
+    # whose token capture failed, falls through the teardown
+    # recheck and KILLs whatever holds the number.
+    skip 'issue 479 hostile seven anchors: staged by seam on POSIX', 6
+      if $^O eq 'MSWin32';
+    my ( $tree, $epoch, @native );
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
+    local *Developer::Dashboard::RuntimeManager::web_state = sub { return {} };
+    local *Developer::Dashboard::RuntimeManager::_collector_supervisor_state = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $tree };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    local *Developer::Dashboard::CollectorRunner::_process_creation_epoch_posix = sub { return $epoch };
+
+    $tree = [ { pid => 613_670, ppid => 1, ticks => 111, started => 1005 } ];
+    ok( $manager->_identity_gate( [613_670],
+            anchors => [ { pid => 613_670, ticks => '111', started => '1000' } ],
+            kind => 'serve' )->{613_670},
+        'issue 479 C1: ticks exact with the started epoch shifted is still the proven spawn' );
+    $tree = [ { pid => 613_670, ppid => 1, ticks => 999, started => 1000 } ];
+    ok( !$manager->_identity_gate( [613_670],
+            anchors => [ { pid => 613_670, ticks => '111', started => '1000' } ],
+            kind => 'serve' )->{613_670},
+        'issue 479 C1 control: ticks disagreeing is refused however the epoch reads' );
+
+    $tree = undef; $epoch = 1000;
+    ok( $manager->_identity_gate( [613_670],
+            anchors => [ { pid => 613_670, started => '1000' } ],
+            kind => 'serve' )->{613_670},
+        'issue 479 C2: no listing, the ps token exact, the spawn anchor still proves its holder' );
+    $epoch = 9000;
+    ok( !$manager->_identity_gate( [613_670],
+            anchors => [ { pid => 613_670, started => '1000' } ],
+            kind => 'serve' )->{613_670},
+        'issue 479 C2 control: no listing and the ps token disagreeing proves nobody' );
+
+    {
+        local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 0 };
+        local *Developer::Dashboard::GoRoutine::terminate_process = sub {
+            push @native, [@_];
+            return 1;
+        };
+        local *Developer::Dashboard::GoRoutine::wait_process = sub { return 9 };
+        $tree = [ { pid => 613_680, ppid => 1, ticks => 999, started => 9000 } ];
+        @native = ();
+        { local $SIG{__WARN__} = sub { };
+          $manager->_terminate_spawned_web_child( 613_680, { pid => 613_680 } ); }
+        is( scalar @native, 0,
+            'issue 479 C3: a tokenless anchor hash KILLs nobody in the spawn teardown' );
+        @native = ();
+        $manager->_terminate_spawned_web_child( 613_680,
+            { pid => 613_680, ticks => '999', started => '9000' } );
+        ok( scalar( grep { $_->[0] == 613_680 && $_->[1] eq 'KILL' } @native ),
+            'issue 479 C3 control: the token-exact spawn is still KILLd in the teardown' );
+    }
+}
+
+SKIP: {
+    # Issue 479, hostile read seven, the refused Windows
+    # descendant. The exact-pid walk names a descendant it
+    # refuses and the worker road returns success over it
+    # standing, so the record is cleaned away.
+    skip 'issue 479 hostile seven windows descendant: staged by seam on POSIX', 2
+      if $^O eq 'MSWin32';
+    my $cr = bless { paths => $paths, files => $files,
+        collectors => $collector_store },
+      'Developer::Dashboard::CollectorRunner';
+    my $taskkill_log = File::Spec->catfile( $home, 'i479h7-taskkill.log' );
+    my $taskkill     = File::Spec->catfile( $home, 'i479h7-taskkill' );
+    {
+        open my $fh, '>', $taskkill or die "$taskkill: $!";
+        print {$fh} "#!$^X\nopen my \$l, '>>', \$ENV{I479H7_TASKKILL_LOG} or exit 1;\n"
+          . "print {\$l} join(q{ }, \@ARGV), qq{\\n}; close \$l;\n";
+        close $fh;
+        chmod 0755, $taskkill;
+    }
+    local $ENV{I479H7_TASKKILL_LOG} = $taskkill_log;
+    my $descendant_started;
+    no warnings 'redefine';
+    local *Developer::Dashboard::CollectorRunner::is_windows = sub { 1 };
+    local *Developer::Dashboard::CollectorRunner::sleep = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_reap_child_process = sub { 0 };
+    # The worker stands until its taskkill lands, then dies.
+    local *Developer::Dashboard::CollectorRunner::_pid_is_running = sub {
+        return -f $taskkill_log ? 0 : 1;
+    };
+    local *Developer::Dashboard::CollectorRunner::_log_worker_sweep_skip = sub { 1 };
+    local *Developer::Dashboard::CollectorRunner::_taskkill_command = sub { return $taskkill };
+    local *Developer::Dashboard::CollectorRunner::_worker_process_identity = sub {
+        return ( 'perl _dashboard-core collector-worker-foreground --name hostile479w.collector --loop-pid 613199',
+            undef, '111' );
+    };
+    local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows = sub {
+        return [ { pid => 613_690, ppid => 1, started => 111 },
+                 { pid => 613_691, ppid => 613_690, started => $descendant_started } ];
+    };
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::_loop_start_token = sub {
+        return { ticks => '111', started => '1000' };
+    };
+    my $identity = { name => 'hostile479w.collector', loop_pid => 613_199 };
+    unlink $taskkill_log;
+    $descendant_started = 50;
+    my $active = { 613_690 => 1 };
+    my $returned;
+    { local $SIG{__WARN__} = sub { };
+      $returned = $cr->_terminate_loop_workers( $active, $identity ); }
+    ok( !$returned || exists $active->{613_690},
+        'issue 479 windows refused descendant: a refused descendant standing propagates false, never cleaned-away success' );
+    unlink $taskkill_log;
+    $descendant_started = 222;
+    $active = { 613_690 => 1 };
+    { local $SIG{__WARN__} = sub { };
+      $returned = $cr->_terminate_loop_workers( $active, $identity ); }
+    my $log = '';
+    if ( open my $fh, '<', $taskkill_log ) { local $/; $log = <$fh> // ''; close $fh; }
+    ok( $returned && $log =~ /613691/ && $log =~ /613690/,
+        'issue 479 windows refused descendant control: the bound descendant and its worker are taskkilled exact and the road succeeds' );
+}
 
 done_testing;
 
