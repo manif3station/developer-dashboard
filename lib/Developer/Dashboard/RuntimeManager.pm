@@ -82,6 +82,14 @@ sub new {
 # mismatches keep the standing lifecycle.
 # Input: optional running web state already discovered.
 # Output: true value when no mismatched listener stands.
+sub _project_identity {
+    my ($self) = @_;
+    my $config = $self->{config};
+    return $config->_operator_root_key
+      if $config && $config->can('_operator_root_key');
+    return $self->{paths}->current_project_root || $self->{paths}->home;
+}
+
 sub refuse_mismatched_config_listener {
     my ( $self, $running, $explicit ) = @_;
     $running = $self->running_web if !defined $running;
@@ -95,6 +103,14 @@ sub refuse_mismatched_config_listener {
         die "Dashboard web service is already running under a different config directory "
           . "($running->{config_root}); stop it before serving under "
           . $self->{paths}->config_root . "\n";
+    }
+    if ( $explicit && $running
+        && ( !defined $running->{project_root}
+            || !_same_config_root( $running->{project_root}, $self->_project_identity ) ) )
+    {
+        die "Dashboard web service is already running for another or an "
+          . "unconfirmed project scope; stop it before serving with an "
+          . "explicit editor choice\n";
     }
     return 1;
 }
@@ -707,6 +723,8 @@ sub _start_web_background {
                 workers      => $workers + 0,
                 ssl          => $ssl + 0,
                 config_root  => $self->{paths}->config_root,
+
+                project_root => $self->_project_identity,
             };
             $self->{files}->write( 'web_pid', "$listener_pid\n" );
             $self->_write_web_state($state);
@@ -790,6 +808,8 @@ sub _start_web_windows_background {
                 workers      => $workers + 0,
                 ssl          => $ssl + 0,
                 config_root  => $self->{paths}->config_root,
+
+                project_root => $self->_project_identity,
             };
             last if $self->_port_accepting_connections( $port, $host );
         }
@@ -808,6 +828,8 @@ sub _start_web_windows_background {
             workers      => $workers + 0,
             ssl          => $ssl + 0,
             config_root  => $self->{paths}->config_root,
+
+            project_root => $self->_project_identity,
         };
         $self->{files}->write( 'web_pid', "$state->{pid}\n" );
         $self->_write_web_state($state);
@@ -849,7 +871,7 @@ sub _same_config_root {
 sub _state_for_pid {
     my ( $state, $pid ) = @_;
     my %copy = %{ $state || {} };
-    delete $copy{config_root}
+    delete @copy{qw(config_root project_root)}
       if !defined $copy{pid} || $copy{pid} != $pid;
     return \%copy;
 }
@@ -5320,6 +5342,8 @@ sub _run_web_child {
             workers      => $workers + 0,
             ssl          => $ssl + 0,
             config_root  => $self->{paths}->config_root,
+
+            project_root => $self->_project_identity,
         }
     );
 
@@ -5339,6 +5363,8 @@ sub _run_web_child {
                 bound_host => $bound_host,
                 workers    => $workers + 0,
                 config_root => $self->{paths}->config_root,
+
+                project_root => $self->_project_identity,
             }
         );
         return 1;
@@ -5355,6 +5381,8 @@ sub _run_web_child {
             bound_host => $bound_host,
             workers    => $workers + 0,
             config_root => $self->{paths}->config_root,
+
+            project_root => $self->_project_identity,
         }
     );
     return 0;
