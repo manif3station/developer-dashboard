@@ -348,8 +348,23 @@ if ( $^O eq 'MSWin32' ) {
     {
         my ( $pid, $handle ) = $held_owner->();
         kill 'KILL', $pid;
-        ok( _wait_until( sub { ( $exit_code->($handle) // 259 ) != 259 }, 10 ),
-            'handle premise: the owner has exited, exit state read from the held handle' );
+        # Termination window (proof 1186, cells 7 and 27):
+        # TerminateProcess is asynchronous, and Windows sets
+        # the exit code before it signals the process object,
+        # so a code-only premise can pass while the object
+        # stands unsignalled. The watch gives the signal
+        # priority over the code (the 259 discipline) and
+        # rightly answers alive until signalled; a single-shot
+        # verdict in that window reds a sound watch. So the
+        # premise is code AND signalled (_finished is
+        # process_exited: SYNCHRONIZE plus a zero wait).
+        # Signalled is monotonic, so the single shot below
+        # must read dead, and an alive-for-ever watch still
+        # reds. The steward and closure premises carry the
+        # same pair.
+        ok( _wait_until( sub { ( $exit_code->($handle) // 259 ) != 259 }, 10 )
+              && _wait_until( _finished($pid), 10 ),
+            'handle premise: the owner has exited and its object is signalled, exit state read from the held handle' );
         ok( kill( 0, $pid ),
             'handle premise: bare kill 0 still sees the process object' );
         ok( !$TS->can('_owner_alive')->($pid),
@@ -423,8 +438,9 @@ CHILD
         ok( !_finished($steward)->() && -d $dir,
             'steward control: a live owner is never released early, steward still standing' );
         kill 'KILL', $pid;
-        ok( _wait_until( sub { ( $exit_code->($handle) // 259 ) != 259 }, 10 ),
-            'steward premise: owner exited under the held handle' );
+        ok( _wait_until( sub { ( $exit_code->($handle) // 259 ) != 259 }, 10 )
+              && _wait_until( _finished($pid), 10 ),
+            'steward premise: owner exited and signalled under the held handle' );
         ok( _wait_until( sub { !-d $dir }, 20 ),
             'steward releases the dead owner directory within bounded polls' );
         ok( _wait_until(
@@ -500,8 +516,13 @@ CHILD
             last if $gone;
             my ( $pid, $handle ) = $held_owner->();
             kill 'KILL', $pid;
+            # Code and signalled, as the handle premise above:
+            # the loop re-stages only on a standing object, so
+            # a transient alive verdict in the termination
+            # window would otherwise be kept for ever.
             $premise = _wait_until(
-                sub { ( $exit_code->($handle) // 259 ) != 259 }, 10 );
+                sub { ( $exit_code->($handle) // 259 ) != 259 }, 10 )
+              && _wait_until( _finished($pid), 10 );
             $judged = !$TS->can('_owner_alive')->($pid) ? 1 : 0;
             $api->{close}->Call($handle);
             _stop($pid);    # collects, releasing the registry handle
@@ -509,7 +530,7 @@ CHILD
             diag("closure object still stood, re-staged (attempt $attempt)")
               if !$gone && $attempt < 3;
         }
-        ok( $premise, 'closure premise: the owner exited under the held handle' );
+        ok( $premise, 'closure premise: the owner exited and signalled under the held handle' );
         ok( $judged, 'closure: the watch judges the held owner dead' );
         ok( $gone,
             'closure: the object is gone once the known handles close, the watch kept none' );
