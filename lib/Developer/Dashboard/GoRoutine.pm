@@ -638,8 +638,9 @@ sub go (&;$) {
     # can never drift apart and let a shape through the guard onto
     # the triggered road (or refuse a plain one). An empty hash, a
     # false repeat and undefined trigger keys stay plain.
-    my $triggered_call = $opts->{repeat}
-        || grep { defined $opts->{$_} } qw(after every readable writable pid);
+    my $triggered_call = ( $opts->{repeat}
+        || grep { defined $opts->{$_} } qw(after every readable writable pid) )
+        ? 1 : 0;
 
     # Issue 635, before IO validation and before any id, record or
     # C registration: exactly the shapes that would take the
