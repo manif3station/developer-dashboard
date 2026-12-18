@@ -563,6 +563,7 @@ SKIP: {
 
     subtest 'timeout: a short timeout rejects as timeout and still cleans up' => sub {
         my $cell = $obs->{runcmd_timeout} || {};
+        diag explain $cell;   # epochs: proof 1234 fresh-run red
         ok( $cell->{settled}, 'the promise settles' );
         is( $cell->{settles}, 1, 'it settles exactly once' );
         is( ( $cell->{rejected} || {} )->{kind}, 'timeout', 'the rejection kind is timeout' );
@@ -578,6 +579,7 @@ SKIP: {
 
     subtest 'cancellation: aborting the signal rejects as cancelled and cleans up' => sub {
         my $cell = $obs->{runcmd_cancel} || {};
+        diag explain $cell;   # epochs: proof 1234 fresh-run red
         ok( $cell->{settled}, 'the promise settles' );
         is( $cell->{settles}, 1, 'it settles exactly once' );
         is( ( $cell->{rejected} || {} )->{kind}, 'cancelled', 'the rejection kind is cancelled' );
@@ -1224,6 +1226,17 @@ SKIP: {
 
     subtest 'unsent replacement withdrawn: the standing entry replays on reconnect' => sub {
         my $cell = $obs->{runcmd_unsent_replacement_withdrawn} || {};
+        diag explain $cell;
+        ok( $cell->{bStood}, 'the earlier replacement stood' );
+        ok( $cell->{aStood}, 'the standing entry stood before the drop' );
+        ok( _segments_match( $cell->{aSegments}, 'start', 'slow end' ),
+            'the standing entry replays on the reconnect and receives its run output' );
+        ok( $cell->{closingSeen},
+            'the closing frame arrives for the replayed run' );
+    };
+
+    subtest 'unsent replacement withdrawn over a raw socket: Node client or server' => sub {
+        my $cell = $obs->{runcmd_unsent_replacement_raw549} || {};
         diag explain $cell;
         ok( $cell->{bStood}, 'the earlier replacement stood' );
         ok( $cell->{aStood}, 'the standing entry stood before the drop' );
