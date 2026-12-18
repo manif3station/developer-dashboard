@@ -2891,10 +2891,13 @@ function ddLoadBlocks(text) {
 // Leaving an action without activating it, or releasing a pointer
 // that never clicked, runs the deferred autosave, so no edit is
 // dropped either. One explicit action stands per page, so a
-// double Play cannot save twice; a blur autosave already in
-// flight never drops the action that follows it, because the
-// action posts the same typed instruction in its own mode and
-// the render the user asked for must still open.
+// double Play cannot save twice. A blur autosave itself stands
+// deferred briefly, never posted at once: a Play press that
+// follows the blur inside that window cancels the pending
+// autosave and its click is the one POST of the edit, in render
+// mode, so the same edit is never saved twice and the render
+// still opens. A page restored from the back-forward cache
+// starts again with the guards down, or it could never save.
 const ddPreviewButton = document.getElementById('editor-preview-button');
 const ddSaveButton = document.getElementById('editor-save-button');
 const ddEditorActions = [ddPlayButton, ddPreviewButton, ddSaveButton].filter(function(button) { return button; });
@@ -2903,6 +2906,15 @@ let ddActionSubmitStarted = false;
 let ddActionIntent = false;
 let ddAutosaveDeferred = false;
 let ddReleaseTimer = null;
+let ddAutosaveTimer = null;
+function ddCancelAutosaveTimer() {
+  if (ddAutosaveTimer !== null) {
+    window.clearTimeout(ddAutosaveTimer);
+    ddAutosaveTimer = null;
+    return true;
+  }
+  return false;
+}
 function ddCancelReleaseTimer() {
   if (ddReleaseTimer !== null) {
     window.clearTimeout(ddReleaseTimer);
@@ -2911,6 +2923,7 @@ function ddCancelReleaseTimer() {
 }
 function ddSubmitEditor(mode, action, explicit) {
   if (explicit ? ddActionSubmitStarted : ddSubmitStarted) return;
+  ddCancelAutosaveTimer();
   ddSubmitStarted = true;
   if (explicit) ddActionSubmitStarted = true;
   if (action) ddForm.action = action;
@@ -2933,10 +2946,43 @@ ddForm.addEventListener('focusout', function(event) {
     ddAutosaveDeferred = true;
     return;
   }
-  window.setTimeout(function() {
+  // Deferred, never immediate: focus leaving to nowhere may be
+  // half of a move to Play, and an autosave posted now would
+  // make the Play click a second POST of the same edit. Action
+  // intent inside the window cancels this timer and takes the
+  // edit over as the deferred autosave its own click, or its
+  // abandoned-press timer, answers for.
+  ddCancelAutosaveTimer();
+  ddAutosaveTimer = window.setTimeout(function() {
+    ddAutosaveTimer = null;
     if (ddActionIntent) { ddAutosaveDeferred = true; return; }
     ddAutosaveEditor();
-  }, 0);
+  }, 300);
+});
+ddForm.addEventListener('focusin', function() {
+  ddCancelAutosaveTimer();
+});
+window.addEventListener('pagehide', function() {
+  // The deferred window must never swallow an edit on the way
+  // out: a pending autosave leaves as a beacon, the one post a
+  // closing page can still make.
+  if (!ddCancelAutosaveTimer() || ddSubmitStarted) return;
+  if (typeof navigator === 'undefined' || !navigator.sendBeacon) return;
+  ddMode.value = 'edit';
+  ddComposeInstruction();
+  navigator.sendBeacon(ddForm.action, new FormData(ddForm));
+});
+window.addEventListener('pageshow', function(event) {
+  // Only a back-forward cache restore revives a page whose
+  // submit-once flags already fired; an ordinary pageshow
+  // resets nothing, so the double-submit guard stands.
+  if (!event.persisted) return;
+  ddSubmitStarted = false;
+  ddActionSubmitStarted = false;
+  ddActionIntent = false;
+  ddAutosaveDeferred = false;
+  ddCancelReleaseTimer();
+  ddCancelAutosaveTimer();
 });
 ddForm.addEventListener('submit', function() {
   ddComposeInstruction();
@@ -2950,6 +2996,7 @@ ddEditorActions.forEach(function(button) {
   function ddNoteActionIntent() {
     ddActionIntent = true;
     ddCancelReleaseTimer();
+    if (ddCancelAutosaveTimer()) ddAutosaveDeferred = true;
   }
   button.addEventListener('pointerdown', ddNoteActionIntent);
   button.addEventListener('mousedown', ddNoteActionIntent);
@@ -2957,7 +3004,10 @@ ddEditorActions.forEach(function(button) {
   // abandoned press left standing must not autosave while focus
   // rests here and beat the Enter or Space that follows. Leaving
   // the action unactivated still runs the deferred autosave below.
-  button.addEventListener('focus', ddCancelReleaseTimer);
+  button.addEventListener('focus', function() {
+    ddCancelReleaseTimer();
+    if (ddCancelAutosaveTimer()) ddAutosaveDeferred = true;
+  });
   button.addEventListener('focusout', function(event) {
     if (ddForm.contains(event.relatedTarget)) {
       ddActionIntent = false;
@@ -2988,7 +3038,15 @@ window.addEventListener('pointerup', function() {
 window.addEventListener('pointercancel', function() {
   ddActionIntent = false;
   ddCancelReleaseTimer();
-  if (ddAutosaveDeferred) window.setTimeout(function() { ddAutosaveEditor(true); }, 0);
+  // Kept in the release timer, never a bare timeout: a fresh
+  // press in the same task cancels it before it can autosave
+  // under that press and beat its click.
+  if (ddAutosaveDeferred) {
+    ddReleaseTimer = window.setTimeout(function() {
+      ddReleaseTimer = null;
+      ddAutosaveEditor(true);
+    }, 0);
+  }
 });
 if (ddPlayButton) {
   ddPlayButton.addEventListener('click', function() {

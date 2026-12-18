@@ -87,9 +87,13 @@ sub save_page {
 # outright, as the no-follow open refused it before. The staging
 # basename is short and carries none of the bookmark id, so a
 # valid long id that saved directly still saves under a component
-# length limit, and its reserved shape is what discovery excludes:
-# a staging file, whole beside its target at the rename moment or
-# left by a terminated writer, never surfaces as a saved page.
+# length limit. It stands in a reserved staging directory no
+# valid page id may carry as a component, and discovery prunes
+# that directory: a staging file, whole beside its target at the
+# rename moment or left by a terminated writer, never surfaces
+# as a saved page, and no real bookmark is hidden either, because
+# the reserved name is a directory component, never a spelling a
+# saved page can take.
 # Input: dashboards root, validated relative page id, content string.
 # Output: written page file path.
 my $_saved_page_staging_seq = 0;
@@ -104,7 +108,7 @@ sub _write_saved_page {
     my ( $staging_id, $staging );
     do {
         my $basename = sprintf '.dd-pending-%s-%s-%s', $$, time, ++$_saved_page_staging_seq;
-        $staging_id = defined $directory ? "$directory/$basename" : $basename;
+        $staging_id = ( defined $directory ? "$directory/" : '' ) . ".dd-page-staging/$basename";
         $staging    = File::Spec->catfile( $root, $staging_id );
     } while ( -e $staging || -l $staging );
     my $fh         = $self->_open_saved_page_at(
@@ -113,6 +117,7 @@ sub _write_saved_page {
         flags       => O_WRONLY | O_CREAT | O_EXCL,
         mode        => 0600,
         create_dirs => 1,
+        staging     => 1,
     );
     my $written = eval {
         print {$fh} $content or die "Unable to write saved page: $!\n";
@@ -516,7 +521,7 @@ sub _validated_page_id {
     my $normalized = $self->_normalized_page_id($id);
     die 'Invalid page id' if $normalized eq '';
     die 'Invalid page id' if $normalized =~ /\A[A-Za-z]:/;
-    die 'Invalid page id' if grep { $_ eq '' || $_ eq '.' || $_ eq '..' } split m{[\\/]}, $normalized, -1;
+    die 'Invalid page id' if grep { $_ eq '' || $_ eq '.' || $_ eq '..' || $_ eq '.dd-page-staging' } split m{[\\/]}, $normalized, -1;
     return $normalized;
 }
 
@@ -620,7 +625,11 @@ sub _open_saved_page_for_write {
 sub _open_saved_page_at {
     my ( $self, %args ) = @_;
     my $root = $args{root} || die 'Invalid page path';
-    my $id = $self->_validated_page_id( $args{id} );
+    # A staging id is built here, never handed in: the validated
+    # target directory, the reserved staging component no page id
+    # may carry, and a generated basename. Containment below
+    # still judges it whole.
+    my $id = $args{staging} ? $args{id} : $self->_validated_page_id( $args{id} );
 
     my $file = File::Spec->catfile( $root, $id );
     $self->_assert_page_path_contained( $file, root => $root, for_write => ( $args{flags} & O_WRONLY ? 1 : 0 ) );
@@ -785,11 +794,17 @@ sub _saved_page_entries_for_root {
         {
             no_chdir => 1,
             wanted   => sub {
+                # Issue 612: the reserved staging directory is
+                # never walked, so a staging file is never a saved
+                # page, neither whole beside its target at the
+                # rename moment nor left by a terminated writer.
+                # No valid id carries that component, so no real
+                # bookmark hides with it.
+                if ( -d $_ && basename($_) eq '.dd-page-staging' ) {
+                    $File::Find::prune = 1;
+                    return;
+                }
                 return if !-f $_;
-                # Issue 612: a staging file is never a saved page,
-                # neither whole beside its target at the rename
-                # moment nor left standing by a terminated writer.
-                return if basename($_) =~ /\A\.dd-pending-\d+-\d+-\d+\z/;
                 return if -l $File::Find::name;
                 return if !eval { $self->_assert_page_path_contained( $File::Find::name, root => $root ); 1 };
                 my $rel = File::Spec->abs2rel( $File::Find::name, $root );
