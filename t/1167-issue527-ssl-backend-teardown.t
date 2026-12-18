@@ -492,7 +492,11 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
         my $t0 = Time::HiRes::time();
         Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
         my $elapsed = Time::HiRes::time() - $t0;
-        close $_ for @held;
+
+        # No close sweep: exit is the next thing this helper
+        # does, and closing held handles was pure cost inside
+        # the judged window (ARM 123/124). One descriptor is
+        # still free for the result.
         _spew( "$dir/result", sprintf "returned elapsed=%.2f stopper=%d\n", $elapsed, $$ );
     }
     elsif ( $mode eq 'stop-reap-retry' ) {
@@ -612,9 +616,10 @@ sub _cleanup {
 # teardown that wrongly signals the caller's group can take
 # only the stopper, never this suite.
 sub _run_helper {
-    my ( $mode, $dir ) = @_;
+    my ( $mode, $dir, $wrapper ) = @_;
     return Developer::Dashboard::GoRoutine::spawn(
-        [ $^X, "-I$Bin/../lib", "-I$Bin/../blib/lib", "-I$Bin/../blib/arch",
+        [ @{ $wrapper || [] },
+          $^X, "-I$Bin/../lib", "-I$Bin/../blib/lib", "-I$Bin/../blib/arch",
           File::Spec->catfile( $Bin, '1167-issue527-ssl-backend-teardown.t' ),
           '--helper', $mode, $dir ],
         { process_group => 1 },
@@ -1153,16 +1158,31 @@ SKIP: {
 SKIP: {
     skip 'procfs census shape', 6 if $^O ne 'linux';
     my $dir = tempdir( CLEANUP => 1 );
-    my $stopper = _run_helper( 'stop-census-emfile', $dir );
+
+    # Lower the limit, never raise the cap (ARM 123/124): a
+    # rig whose soft RLIMIT_NOFILE stands above the fill cap
+    # never reaches EMFILE, and hundreds of thousands of
+    # handles eat the judged window. 256 makes the fill
+    # about 240 handles on every rig; backend and worker
+    # inherit it, plenty for their staging.
+    my $stopper = _run_helper( 'stop-census-emfile', $dir,
+        [ '/bin/sh', '-c', 'ulimit -n 256; exec "$@"', 'sh' ] );
     ok( _wait_staging( "$dir/stopper-pid", $stopper, 40 ), 'census premise: master and worker stand' );
     my ( $backend, $worker ) = _pids($dir);
     ok( $backend && $worker && _alive($backend) && _alive($worker), 'census premise: both live' );
     _spew( "$dir/suite-ack", "premises judged\n" );
+
+    # Split clocks: the fill is staging under the two-clock
+    # wait, and only the teardown itself sits inside the
+    # flat product bound below. No new assertion - a premise
+    # that never stands reds the premise cell itself.
+    _wait_staging( "$dir/census-premise", $stopper, 20 );
     ok( _wait_file( "$dir/result", 25 ), 'census: the teardown returns bounded' );
     my $premise = _slurp("$dir/census-premise");
-    ok( $premise =~ /filled=([1-9]\d*)/ && $premise =~ /errno=24\b/
+    my ($filled) = $premise =~ /filled=(\d+)/;
+    ok( $filled && $filled < 256 && $premise =~ /errno=24\b/
           && $premise =~ /one_free=1/ && $premise =~ /group=1/,
-        'census premise: EMFILE truly reached, exactly one descriptor free, group standing' )
+        'census premise: EMFILE truly reached under the lowered limit, exactly one descriptor free, group standing' )
       or diag "premise: $premise";
     ok( $worker && _wait_dead( $worker, 5 ),
         'census: an incomplete census never orphans the resistant worker' );
