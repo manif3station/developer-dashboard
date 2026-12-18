@@ -2,7 +2,7 @@
 # HTTP and API Routes
 
 A fresh runtime binds `127.0.0.1:7890`; that is not a standing promise.
-Every serve saves its host and port, so a wider bind given once, configured
+Every plain serve saves its host and port - `serve workers` saves only the count, so a later plain serve uses the previously saved host and port - so a wider bind given once, configured
 or on the command line, persists into later plain serves, and `serve
 workers N` on a stopped dashboard starts it on `0.0.0.0:7890`
 by default, saved host and port ignored, saved SSL reloaded by the background child - a defect, and neither a

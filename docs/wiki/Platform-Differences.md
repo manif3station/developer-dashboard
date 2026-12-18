@@ -63,12 +63,9 @@ detail in [Installation](Installation).
 **Menu teardown is bounded, and a stop can die unconfirmed.** On POSIX a
 menu worker that does not end inside its TERM grace is not killed alone: it
 and the processes standing under it are stopped and censused to quiet
-first, each member judged by its start token before any signal, and the
-confirmation judges that whole family, so a wedged helper is not left
-orphaned beside a shutdown reported gone. A family that cannot be seen or
-closed is never confirmed gone, and an unconfirmed teardown stays
-unconfirmed on retry, because a later stop seeing no worker has seen no
-family either. At the helper itself the reap waits after the stop write are bounded twice - a direct stop writing to a full command pipe has no such deadline - and a
+first, each census member - the descendants, not the worker itself - judged by its start token before any signal, and the
+confirmation judges that whole family. One interval stands outside that: a worker ending after its TERM grace but before the census stops it can leave a reparented child the census misses, and shutdown can confirm beside it still running. A family that cannot be seen or
+closed is never confirmed gone and stays unconfirmed on retry; a closed family whose member had not exited before the first timeout stands recorded and can confirm on a later retry. At the helper itself the reap waits after the stop write are bounded twice - a direct stop writing to a full command pipe has no such deadline - and a
 collection that still cannot be confirmed dies with `system menu helper
 stop unconfirmed; its collection stands pending`, the helper remembered
 for a later stop rather than reported gone. On Windows the compiled layer
