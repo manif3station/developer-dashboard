@@ -5469,6 +5469,47 @@ SCRIPT
         'issue 479 spaced: other port, editor, another program arguments and a neighbour marker never qualify' );
 }
 
+{
+    # Issue 479, the same spaced-path judgement for the name
+    # sweeps: _looks_like_web_process carries the same \S+
+    # path prefixes as the starter patterns above, so a
+    # staged serve under a home path containing a space is
+    # invisible to every sweep that finds web processes by
+    # name - and it has no dd/serve arm at all, spaced or
+    # not. Same contract as the starter pins: constrain to
+    # the actual executable plus command shape, an
+    # interpreter at the head where one stands, the dashboard
+    # executable as the program being run, then the command
+    # and its options. Dashboard words carried as another
+    # program's arguments, an editor opened on a serve-named
+    # file, and the serve subcommands that are not a serve
+    # never qualify.
+    my $looks = sub {
+        my ($args) = @_;
+        return $manager->_looks_like_web_process( { pid => 610_400, args => $args } );
+    };
+    ok( $looks->('perl /home/a b/share/private-cli/_dashboard-core serve --port 7911'),
+        'issue 479 spaced sweep: _dashboard-core serve under a spaced home is a web process' );
+    ok( $looks->('/home/a b/share/private-cli/_dashboard-core serve --port 7911'),
+        'issue 479 spaced sweep: a direct _dashboard-core serve under a spaced home is a web process' );
+    ok( $looks->('perl /home/a b/dd/serve --port 7911'),
+        'issue 479 spaced sweep: dd/serve under a spaced home is a web process' );
+    ok( $looks->('perl /home/a b/bin/d2 serve --port 7911'),
+        'issue 479 spaced sweep: d2 serve under a spaced home is a web process' );
+    ok( $looks->('/home/a b/bin/d2 serve --port 7911'),
+        'issue 479 spaced sweep: a direct d2 serve under a spaced home is a web process' );
+    ok( !$looks->('vim /home/a b/d2 serve'),
+        'issue 479 spaced sweep: an editor on a serve-named file never qualifies' );
+    ok( !$looks->('vim /home/a b/dd/serve'),
+        'issue 479 spaced sweep: an editor on dd/serve never qualifies' );
+    ok( !$looks->('grep -r _dashboard-core serve --port 7911 /home/a b'),
+        'issue 479 spaced sweep: dashboard words in grep arguments never qualify' );
+    ok( !$looks->('python3 /home/a b/tool.py _dashboard-core serve --port 7911'),
+        'issue 479 spaced sweep: dashboard words in another program arguments never qualify' );
+    ok( !$looks->('perl /home/a b/bin/d2 serve logs -f'),
+        'issue 479 spaced sweep: serve logs under a spaced home is still not a web process' );
+}
+
 done_testing;
 
 __END__
