@@ -635,6 +635,17 @@
 #    helper name beside an executable jq.pl runs exact or dies
 #    loud, a custom .pl still running by its bare name. Skips 5
 #    on Windows.
+# 52. No user-owned core answers as the built-in: an unmarked
+#    regular file at the staged core name, preserved by staging
+#    and judged by a file test alone, was execed as d2 auth
+#    itself. The shipped core runs or the command dies loud
+#    naming the core, the operator file standing untouched.
+# 53. A corrupt config loses no whole housekeeper run: the
+#    preflight loads the merged config before any stage, so one
+#    unparseable config.json died with no cleanup, no report
+#    and no session swept. The cleanup that needs no config
+#    stands in the report at ok false with the fault named,
+#    the expired session swept or that fault naming why not.
 #
 # MULTI-SESSION, throughout: one user is several browsers.
 # Three real logins each for rotation, removal and logout,
@@ -5042,6 +5053,152 @@ SEAM
           or diag("jq exit $exit, output: $out");
         chdir $REPO or die "Unable to chdir to $REPO: $!";
     }
+
+    # --- (52) No user-owned core answers as the built-in -----------
+    # Cell 49 judged the core a regular file or not, and a file
+    # test was the whole judgement: staging preserves a user-owned
+    # unmarked file at the core name, quite rightly, and then the
+    # wrapper execs this interpreter on it unconditionally, so an
+    # operator file nobody staged answers d2 auth - the revocation
+    # command itself - silently, at whatever exit it chooses. The
+    # shadow family of cells 41, 45 and 51, one file over. THE
+    # CONTRACT: a built-in is managed or shipped code only. The
+    # shipped core runs, or the command dies loud naming the core,
+    # never the unmarked file's marker, never unknown, and the
+    # operator file stands byte for byte - exactness bought by
+    # restaging over somebody else's file reds here. The file is
+    # proven to print its marker itself, so silence cannot pass
+    # because the staging never could run.
+    {
+        my $home = tempdir( CLEANUP => 1 );
+        $ENV{HOME} = $home;
+        chdir $home or die "Unable to chdir to $home: $!";
+        my ( $healthy_out, $healthy_exit ) = run_d2_cmd( 'auth', 'list-users' );
+        my $core = File::Spec->catfile( $home, '.developer-dashboard', 'cli', 'dd', '_dashboard-core' );
+        ok( $healthy_exit == 0 && $healthy_out =~ /\[\s*\]/ && -f $core,
+            'premise: healthy, auth answers and the staged core stands as a file' )
+          or diag("auth exit $healthy_exit, output: $healthy_out, core $core");
+
+        open my $keep_fh, '<:raw', $core or die "Unable to read $core: $!";
+        my $kept = do { local $/; scalar <$keep_fh> };
+        close $keep_fh;
+        my $operator = "#!/usr/bin/env perl\n"
+          . "# the operator own file, no dashboard core at all\n"
+          . "print \"core-573-shadow-ran\\n\";\nexit 0;\n";
+        wfile( $core, $operator );
+        chmod 0644, $core or die "Unable to strip the core name: $!";
+        my ($alone_out) = capture { system $^X, $core };
+        ok( -f $core && $alone_out =~ /core-573-shadow-ran/,
+            'premise: a user-owned unmarked regular file at the core name, proven to print its marker itself' )
+          or diag("unmarked core alone [$alone_out]");
+
+        my ( $out, $exit ) = run_d2_cmd( 'auth', 'list-users' );
+        open my $after_fh, '<:raw', $core or die "Unable to read $core: $!";
+        my $after = do { local $/; scalar <$after_fh> };
+        close $after_fh;
+        my $ran  = $exit == 0 && $out =~ /\[\s*\]/;
+        my $loud = $exit != 0 && $out =~ /core/i
+          && $out !~ /core-573-shadow-ran/ && $out !~ /Unknown d2 command/;
+        ok( ( $ran || $loud ) && $out !~ /core-573-shadow-ran/
+              && $out !~ /Unknown d2 command/ && $after eq $operator,
+            '(52) no user-owned core answers as the built-in - the shipped core runs or the command dies loud naming the core, never the unmarked file, which stands untouched' )
+          or diag( "auth exit $exit, operator file standing "
+              . ( $after eq $operator ? 1 : 0 )
+              . ", output: " . substr( $out, 0, 400 ) );
+
+        wfile( $core, $kept );
+        chmod 0755, $core;
+        my ( $again_out, $again_exit ) = run_d2_cmd( 'auth', 'list-users' );
+        ok( $again_exit == 0 && $again_out =~ /\[\s*\]/ && -f $core,
+            '(52) guard: the managed core restored, auth answers - the layer was really there' )
+          or diag("auth exit $again_exit, output: $again_out");
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # --- (53) A corrupt config loses no whole housekeeper run ------
+    # Cells 42 and 50 guarded every stage, and the preflight
+    # before them loads the whole merged config unguarded: one
+    # unparseable config.json dies before anything is touched, so
+    # no state root, no temp file and no expired session is ever
+    # collected and no report exists to say so - the whole run
+    # lost to a file only the collector-log stage needs, under
+    # words claiming no stage loses the report. THE CONTRACT: the
+    # cleanup that needs no config is done and named, the report
+    # stands at ok false with the config fault named in it, and
+    # the expired session is swept or that named fault is why not.
+    # Never silent whole loss, and never silent success over a
+    # config nobody could read. Invalid rotation values and an
+    # unsupported collector mode are the same preflight seat, not
+    # separately driven; a fix forgiving unparseable JSON alone
+    # would slip them, and the header shape says so here.
+    {
+        require Developer::Dashboard::Housekeeper;
+        my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
+        local $ENV{TEMP}   = $tmp;
+        local $ENV{TMP}    = $tmp;
+        my $home = tempdir( CLEANUP => 1 );
+        my $rt   = build_runtime($home);
+        chdir $home or die "Unable to chdir to $home: $!";
+        $rt->{auth}->add_user( username => 'cfg_gone',  password => 'cfg-gone-123456789', role => 'helper' );
+        $rt->{auth}->add_user( username => 'cfg_stand', password => 'cfg-stand-12345678', role => 'helper' );
+        my ( undef, undef, $gone_id ) = login( $rt, 'cfg_gone',  'cfg-gone-123456789' );
+        my ( undef, $stand_cookie )   = login( $rt, 'cfg_stand', 'cfg-stand-12345678' );
+        my @sess_roots = $rt->{paths}->sessions_roots;
+        my $base      = dirname( dirname( $sess_roots[0] ) );
+        my $gone_file = File::Spec->catfile( $sess_roots[0], "$gone_id.json" );
+        my $stale     = File::Spec->catdir( $base, 'stale573control53' );
+        wfile( File::Spec->catfile( $stale, 'sessions', 'gone573.json' ), "{}\n" );
+        wfile( File::Spec->catfile( $stale, 'runtime.json' ),
+            $JSON->encode( { runtime_root => File::Spec->catdir( $home, 'gone57353', '.developer-dashboard' ) } ) );
+        my $aged_temp = File::Spec->catfile( $tmp, 'dashboard-result-573-preflight' );
+        wfile( $aged_temp, "stale-573\n" );
+        my $old = time() - 7200;
+        utime $old, $old, $stale     or die "Unable to age $stale: $!";
+        utime $old, $old, $aged_temp or die "Unable to age $aged_temp: $!";
+        open my $sess_fh, '<:raw', $gone_file or die "Unable to read $gone_file: $!";
+        my $record = $JSON->decode( do { local $/; scalar <$sess_fh> } );
+        close $sess_fh;
+        $record->{expires_at} = strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime( time() - 3600 ) );
+        wfile( $gone_file, $JSON->encode($record) );
+        my $stander_before = ordinary( $rt, $stand_cookie );
+        my $config_file = File::Spec->catfile( $rt->{paths}->config_root, 'config.json' );
+        wfile( $config_file, "this is not json\n" );
+        my $unparseable = !eval { $JSON->decode("this is not json\n"); 1 };
+        ok( -d $stale && -f $aged_temp && -f $gone_file && $unparseable
+              && !lstat File::Spec->catdir( $home, 'gone57353' )
+              && ( stat $stale )[9] <= $old && ( stat $aged_temp )[9] <= $old
+              && $stander_before == 200,
+            'premise: a truly stale aged root, an aged temp file and a sole expired session beside a live stander, the config unparseable by construction' )
+          or diag("config $config_file, gone $gone_file");
+
+        my $report = eval {
+            Developer::Dashboard::Housekeeper->new( paths => $rt->{paths} )
+              ->run( min_age_seconds => 3600 );
+        };
+        my $crash   = $@ || '';
+        my $encoded = ref $report eq 'HASH' ? $JSON->encode($report) : '';
+        my $fault_named = $encoded =~ /config|json/i ? 1 : 0;
+        ok( ref $report eq 'HASH' && !$report->{ok} && $fault_named
+              && !lstat $stale && !lstat $aged_temp
+              && $encoded =~ /stale573control53/
+              && $encoded =~ /dashboard-result-573-preflight/
+              && ( !lstat $gone_file || $fault_named ),
+            '(53) a corrupt config loses no whole housekeeper run - the cleanup that needs no config stands named in the report at ok false, the fault named, the expired session swept or that fault naming why not' )
+          or diag( "stale standing " . ( -d $stale ? 1 : 0 )
+              . ', temp standing ' . ( -f $aged_temp ? 1 : 0 )
+              . ', expired session standing ' . ( -f $gone_file ? 1 : 0 )
+              . " report [$encoded] crash [$crash]" );
+
+        wfile( $config_file, "{}\n" );
+        my $clean = Developer::Dashboard::Housekeeper->new( paths => $rt->{paths} )
+          ->run( min_age_seconds => 3600 );
+        ok( $clean->{ok} && !lstat $stale && !lstat $aged_temp && !lstat $gone_file
+              && ordinary( $rt, $stand_cookie ) == 200,
+            '(53) guard: the config whole again, everything collectable is gone at ok true and the stander stands - the corrupt config was the only fault' )
+          or diag( $JSON->encode($clean) );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
 }
 
 # =====================================================================
@@ -5911,7 +6068,12 @@ hanging no command, auth answering inside a stated bound, running or
 loud; no housekeeper stage losing the report, a refused temp removal
 after a real state removal leaving both named at ok false; and no
 extension sibling running as the built-in, the exact helper path only,
-a custom .pl still running by its bare name. The header records the
+a custom .pl still running by its bare name; no user-owned unmarked
+core answering as the built-in, the shipped core running or the
+command loud naming the core, the operator file untouched; and no
+corrupt config losing the whole housekeeper run, the cleanup that
+needs no config standing named at ok false with the fault named.
+The header records the
 neighbouring suites, the exact three logout pins amended in this
 branch with their measured baseline reds and the one downstream
 staging change, and the guards that must stay green. Every valid
