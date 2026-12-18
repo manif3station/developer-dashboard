@@ -4411,6 +4411,320 @@ is( Developer::Dashboard::RuntimeManager::_portable_signal(15), 15, '_portable_s
         'hostile nine control: an unsealed pid reaches no transport at all' );
 }
 
+# --- Issue 479, the 552 command session: provenance, setsid, verdict ------
+# The session principle, judged honestly for this one kind. A
+# command session is NOT a marker kind: the launcher setsid()s,
+# nobody can join an existing session, so its members are
+# descendants by construction and carry no marker or token of
+# their own. Three plan shapes are therefore impossible here and
+# are deliberately not pinned: an unproven neighbour inside the
+# session (no road puts one there), a cross-kind collector in a
+# command session, and a younger stranger joining it. What can
+# go wrong is the session's own provenance, and that is what
+# stands below, with the honest equivalents of the rest.
+#   A. Foreign sid provenance. _teardown_command_group takes a
+#      bare number read back from a pidfile after the leader was
+#      reaped; no token was captured while the leader stood
+#      proven. A number reissued to a new foreign session leader
+#      between the reap and the census names that foreign
+#      session, and today the teardown ends it whole. The census
+#      may discover; a bare number must not prove.
+#   B. The launcher writes its pidfile before setsid() and never
+#      checks the return. A process group leader cannot setsid,
+#      so the failure is stageable for real: today the command
+#      runs anyway, in the caller's session, under a published
+#      pid whose session never stood, and the teardown censuses
+#      that empty id and reports clean.
+#   C. A teardown refused because the session is the caller's
+#      own reports 1, clean, where nothing was proven cleaned.
+#      Refused is safe; clean is a lie. (Undef is not judged
+#      here: no command and a command that never published are
+#      different shapes, and the callers own that distinction.)
+# Equivalents: a TERM-resistant survivor of a real command gets
+# the KILL after its leader was reaped; a pid standing in one
+# session is refused under another session's proof (the recycled
+# shape, judged live at the send); a dead pid and an unreadable
+# sid prove nobody; the census still names a member whose leader
+# is gone; a zombie holds the id but no life; the caller inside
+# the session, the session kind on Windows, and a taskkill
+# through the session kind are all refused; a member still
+# standing past the bound is never reported clean. A replacement
+# born during the stop is already pinned on the real road in
+# t/1169 and is not duplicated here. Named limit: an own sleeper
+# cannot be made unkillable (KILL always lands), so the survivor
+# verdict is staged at the seam, census standing and no signal
+# delivered, never claimed as a live unkillable process.
+if ( $^O ne 'MSWin32' ) {
+    require Developer::Dashboard::CommandRunner;
+    local $ENV{PERL5OPT};
+    local $ENV{HARNESS_PERL_SWITCHES};
+    delete @ENV{qw(PERL5OPT HARNESS_PERL_SWITCHES)};
+    my $sess_dir = tempdir( CLEANUP => 1 );
+    my @sess_tracked;
+    my $write_fixture = sub {
+        my ( $name, $text ) = @_;
+        my $path = File::Spec->catfile( $sess_dir, $name );
+        open my $fh, '>', $path or die "write $path: $!";
+        print {$fh} $text;
+        close $fh;
+        return $path;
+    };
+    my $slurp = sub {
+        my ($path) = @_;
+        return undef if !open my $fh, '<', $path;
+        local $/;
+        my $text = <$fh>;
+        close $fh;
+        return $text;
+    };
+    my $wait_for = sub {
+        my ($code) = @_;
+        for ( 1 .. 100 ) {
+            my $value = $code->();
+            return $value if $value;
+            select undef, undef, undef, 0.05;
+        }
+        return undef;
+    };
+    # A zombie still answers kill 0, so life is the row's state.
+    my $live = sub {
+        my ($pid) = @_;
+        return 0 if !$pid || !kill( 0, $pid );
+        my $row = Developer::Dashboard::GoRoutine::process_row($pid);
+        return $row && ( $row->{state} || '' ) ne 'Z' ? 1 : 0;
+    };
+
+    # A foreign session, never through the CommandRunner launcher:
+    # its own leader, one live member and one zombie member. Only
+    # this test's own sleepers stand in it, so a teardown that
+    # wrongly takes it ends nothing of anyone else's.
+    my $foreign_fixture = $write_fixture->( 'foreign.pl', <<'FIXTURE' );
+use strict;
+use warnings;
+use POSIX ();
+my $sid = POSIX::setsid();
+die "setsid answered $sid for $$\n" if $sid != $$;
+my $member = open my $mh, '-|', $^X, '-e', 'sleep 60 while 1';
+my $zombie = open my $zh, '-|', $^X, '-e', 'exit 0';
+open my $out, '>', $ARGV[0] or die $!;
+print {$out} "$$ $member $zombie\n";
+close $out;
+sleep 60 while 1;
+FIXTURE
+    my $foreign_ready = File::Spec->catfile( $sess_dir, 'foreign.txt' );
+    my $foreign_spawn = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, $foreign_fixture, $foreign_ready ],
+        { cwd => $sess_dir, stdin => File::Spec->devnull() },
+    );
+    push @sess_tracked, $foreign_spawn;
+    my $foreign_line = $wait_for->( sub { $slurp->($foreign_ready) } );
+    my ( $leader, $member, $zombie ) = split ' ', ( $foreign_line || '' );
+    push @sess_tracked, grep { $_ } ( $leader, $member );
+    ok( $leader && $member && $zombie,
+        'session premise: a foreign session stands, leader, member and zombie named' );
+    is( Developer::Dashboard::GoRoutine::process_session($member), $leader,
+        'session premise: the member stands in the foreign session, not the caller' );
+    ok( $wait_for->( sub {
+            my $row = Developer::Dashboard::GoRoutine::process_row($zombie);
+            return $row && ( $row->{state} || '' ) eq 'Z';
+        } ),
+        'session premise: the exited member stands as a zombie under its leader' );
+
+    # A second session whose leader is already reaped: the census
+    # must still name its member, and its id is the other session
+    # a recycled pid is judged against below.
+    my $orphan_fixture = $write_fixture->( 'orphan.pl', <<'FIXTURE' );
+use strict;
+use warnings;
+use POSIX ();
+my $sid = POSIX::setsid();
+die "setsid answered $sid for $$\n" if $sid != $$;
+my $member = open my $mh, '-|', $^X, '-e', 'sleep 60 while 1';
+open my $out, '>', $ARGV[0] or die $!;
+print {$out} "$$ $member\n";
+close $out;
+# _exit, never a plain exit: closing the pipe handle would wait
+# for the member this leader is meant to leave standing.
+POSIX::_exit(0);
+FIXTURE
+    my $orphan_ready = File::Spec->catfile( $sess_dir, 'orphan.txt' );
+    my $orphan_spawn = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, $orphan_fixture, $orphan_ready ],
+        { cwd => $sess_dir, stdin => File::Spec->devnull() },
+    );
+    my $orphan_line = $wait_for->( sub { $slurp->($orphan_ready) } );
+    my ( $orphan_sid, $orphan_member ) = split ' ', ( $orphan_line || '' );
+    push @sess_tracked, grep { $_ } ($orphan_member);
+    Developer::Dashboard::GoRoutine::wait_process($orphan_spawn);
+    ok( $orphan_member && !$live->($orphan_sid),
+        'session premise: the second leader is reaped and its member stands on' );
+    is_deeply( [ Developer::Dashboard::CommandRunner::_session_pids($orphan_sid) ],
+        [ $orphan_member + 0 ],
+        'session: members are still judged with the leader gone' );
+    is_deeply(
+        [ sort { $a <=> $b } Developer::Dashboard::CommandRunner::_session_pids($leader) ],
+        [ sort { $a <=> $b } ( $leader + 0, $member + 0 ) ],
+        'session: the census discovers the live members and never counts the zombie' );
+
+    # The refusals, each judged live at the send.
+    is( Developer::Dashboard::CommandRunner::_session_member_proven( 'TERM', $member, $orphan_sid ),
+        0, 'session: a pid standing in one session is refused under another session proof' );
+    my $dead = do {
+        open my $ph, '-|', $^X, '-e', 'print $$' or die $!;
+        my $pid = <$ph>;
+        close $ph;
+        $pid;
+    };
+    is( Developer::Dashboard::CommandRunner::_session_member_proven( 'TERM', $dead, $leader ),
+        0, 'session: a dead pid proves nobody' );
+    for my $sid ( undef, 0, 1 ) {
+        is( Developer::Dashboard::CommandRunner::_session_member_proven( 'TERM', $member, $sid ),
+            0, 'session: an unreadable sid (' . ( defined $sid ? $sid : 'undef' ) . ') proves nobody' );
+    }
+    is( Developer::Dashboard::CommandRunner::_session_member_proven( 'TERM', $zombie, $leader ),
+        0, 'session: a zombie member is never proven live' );
+    is( Developer::Dashboard::CommandRunner::_session_member_proven( 'TERM', $$, $leader ),
+        0, 'session: the caller itself is never a session target' );
+    is( Developer::Dashboard::CommandRunner::_session_member_proven( 'INT', $member, $leader ),
+        0, 'session: the kind carries TERM and KILL only' );
+    is( Developer::Dashboard::CommandRunner::_signal_proven(
+            'TASKKILL', $member, { kind => 'session', session => $leader } ),
+        0, 'session: no taskkill ever rides the session kind' );
+    ok( $live->($member), 'session: and the member stands through every refusal' );
+    {
+        no warnings qw(redefine once);
+        local *Developer::Dashboard::CommandRunner::is_windows = sub { return 1 };
+        is( Developer::Dashboard::CommandRunner::_session_member_proven( 'TERM', $member, $leader ),
+            0, 'session: the kind is refused whole on Windows' );
+    }
+    {
+        # The caller inside the session, staged at the seam: this
+        # host may answer 0 for its own session, so the own id is
+        # stood in, never assumed from the environment.
+        no warnings qw(redefine once);
+        local *Developer::Dashboard::CommandRunner::_own_session = sub { return $leader };
+        is( Developer::Dashboard::CommandRunner::_session_member_proven( 'TERM', $member, $leader ),
+            0, 'session: a caller inside the session proves no member of it' );
+
+        # Fault C: the refused teardown must not report clean.
+        is( Developer::Dashboard::CommandRunner::_teardown_command_session($leader), 0,
+            'session fault C: an own-session teardown is unproven, never clean' );
+        ok( $live->($member),
+            'session control: the own-session refusal still signals nobody' );
+    }
+    {
+        # The survivor verdict at the seam (the named limit above):
+        # the census keeps standing and no signal is delivered.
+        no warnings qw(redefine prototype once);
+        local *Developer::Dashboard::CommandRunner::_session_pids  = sub { return ($member) };
+        local *Developer::Dashboard::CommandRunner::_signal_proven = sub { return 0 };
+        local *Developer::Dashboard::CommandRunner::sleep          = sub { return 0 };
+        is( Developer::Dashboard::CommandRunner::_teardown_command_session($leader), 0,
+            'session: a member standing past the bound is never reported clean' );
+    }
+
+    # Fault A, the bare pidfile number: this session was never a
+    # command of this process, no token was captured while any
+    # leader of ours stood proven, and the number alone is all
+    # the teardown is handed - exactly the recycled-pid shape.
+    is( Developer::Dashboard::CommandRunner::_teardown_command_group($leader), 0,
+        'session fault A: a bare session number is unproven, never a clean teardown' );
+    ok( $live->($leader),
+        'session fault A: the foreign session leader survives the bare number' );
+    ok( $live->($member),
+        'session fault A: the foreign session member survives the bare number' );
+
+    # Fault B, for real: a process group leader cannot setsid.
+    my $group_leader = $write_fixture->( 'group-leader.pl', <<'FIXTURE' );
+use strict;
+use warnings;
+setpgrp( 0, 0 ) or die "setpgrp: $!\n";
+exec { $ARGV[0] } @ARGV or die "exec: $!\n";
+FIXTURE
+    my $setsid_probe = File::Spec->catfile( $sess_dir, 'setsid-probe.txt' );
+    system { $^X } $^X, $group_leader, $^X, '-e',
+      'use POSIX (); open my $f, q(>), $ARGV[0]; print {$f} POSIX::setsid(); close $f',
+      $setsid_probe;
+    is( $slurp->($setsid_probe), '-1',
+        'session premise: setsid truly fails for a process group leader' );
+    my $failed_pidfile = File::Spec->catfile( $sess_dir, 'failed.pid' );
+    my $failed_ran     = File::Spec->catfile( $sess_dir, 'failed-ran.txt' );
+    my @failed_launcher = Developer::Dashboard::CommandRunner::command_launcher_argv(
+        $failed_pidfile, $^X, '-e',
+        'open my $f, q(>), $ARGV[0]; print {$f} $$; close $f', $failed_ran );
+    my $failed_status = do {
+        open my $save, '>&', \*STDERR or die $!;
+        open STDERR, '>', File::Spec->catfile( $sess_dir, 'failed.err' ) or die $!;
+        my $status = system { $^X } $^X, $group_leader, @failed_launcher;
+        open STDERR, '>&', $save or die $!;
+        $status;
+    };
+    isnt( $failed_status, 0,
+        'session fault B: a launcher that cannot setsid fails loudly' );
+    ok( !-e $failed_ran,
+        'session fault B: and the command never runs in the caller session' );
+    is( Developer::Dashboard::CommandRunner::command_pid_from_file($failed_pidfile), undef,
+        'session fault B: no pid is published for a session that never stood' );
+
+    # The launcher control: where setsid stands, the command is
+    # its own session leader and the pidfile names that session.
+    my $ok_pidfile = File::Spec->catfile( $sess_dir, 'ok.pid' );
+    my $ok_ready   = File::Spec->catfile( $sess_dir, 'ok.txt' );
+    my @ok_launcher = Developer::Dashboard::CommandRunner::command_launcher_argv(
+        $ok_pidfile, $^X, '-e',
+        'open my $f, q(>), $ARGV[0]; print {$f} $$; close $f; sleep 60 while 1',
+        $ok_ready );
+    my $ok_spawn = Developer::Dashboard::GoRoutine::spawn(
+        \@ok_launcher, { cwd => $sess_dir, stdin => File::Spec->devnull() } );
+    push @sess_tracked, $ok_spawn;
+    my $ok_pid = $wait_for->( sub { $slurp->($ok_ready) } );
+    ok( $ok_pid, 'session control premise: the launched command stands' );
+    is( Developer::Dashboard::GoRoutine::process_session($ok_pid), $ok_pid + 0,
+        'session control: the launched command leads its own session' );
+    is( Developer::Dashboard::CommandRunner::command_pid_from_file($ok_pidfile), $ok_pid + 0,
+        'session control: the pidfile names that session leader' );
+    kill 'KILL', $ok_pid if $ok_pid;
+
+    # The real road control, beside fault A: a command this
+    # process truly ran, its leader reaped by the run itself,
+    # leaving a plain survivor and a TERM-resistant one in its
+    # own process group. Provenance must still end both, the
+    # resistant one by KILL, and nobody outside it.
+    my $resistant = $write_fixture->( 'resistant.pl', <<'FIXTURE' );
+use strict;
+use warnings;
+setpgrp( 0, 0 );
+$SIG{TERM} = 'IGNORE';
+open my $out, '>', $ARGV[0] or die $!;
+print {$out} "$$\n";
+close $out;
+sleep 60 while 1;
+FIXTURE
+    my $plain_pidfile     = File::Spec->catfile( $sess_dir, 'plain.pid' );
+    my $resistant_pidfile = File::Spec->catfile( $sess_dir, 'resistant.pid' );
+    my ( undef, undef, $run_exit ) = Developer::Dashboard::CommandRunner::run_command(
+        source => qq{sleep 60 & echo \$! > "$plain_pidfile"; }
+          . qq{"$^X" "$resistant" "$resistant_pidfile" & }
+          . qq{while [ ! -e "$resistant_pidfile" ]; do sleep 0.05; done; echo done},
+        cwd        => $sess_dir,
+        timeout_ms => 15_000,
+    );
+    my ($plain_pid)     = ( $slurp->($plain_pidfile)     || '' ) =~ /(\d+)/;
+    my ($resistant_pid) = ( $slurp->($resistant_pidfile) || '' ) =~ /(\d+)/;
+    push @sess_tracked, grep { $_ } ( $plain_pid, $resistant_pid );
+    is( $run_exit, 0, 'session control: the real command exit stands' );
+    ok( $plain_pid && $resistant_pid,
+        'session control premise: both survivors published their pids' );
+    ok( $wait_for->( sub { !$live->($plain_pid) } ),
+        'session control: a real command survivor is torn down after its leader was reaped' );
+    ok( $wait_for->( sub { !$live->($resistant_pid) } ),
+        'session control: the TERM-resistant member gets the KILL' );
+    ok( $live->($orphan_member),
+        'session control: the session outside the command stands through the teardown' );
+
+    kill 'KILL', $_ for grep { $_ && kill( 0, $_ ) } @sess_tracked;
+}
+
 done_testing;
 
 __END__
