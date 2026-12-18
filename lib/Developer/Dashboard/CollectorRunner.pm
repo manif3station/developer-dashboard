@@ -142,7 +142,7 @@ sub run_once {
             code       => $job->{code},
             mode       => $mode,
             cwd        => $cwd,
-            interval   => $job->{interval},
+            interval   => !defined $job->{interval} ? undef : ( defined $job->{interval} && $job->{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $job->{interval} > 0 && $job->{interval} - $job->{interval} == 0 ? $job->{interval} + 0 : 30 ),
             cron       => $job->{cron},
             schedule   => $job->{schedule},
             timeout    => $job->{timeout},
@@ -190,6 +190,7 @@ sub run_once {
     }
 
     my $indicator_payload;
+    my $complete_stdout;
     my ( $stdout, $stderr, $exit_code, $timed_out ) = ( '', '', 255, 0 );
     my $ok = eval {
         ( $stdout, $stderr, $exit_code, $timed_out ) = $self->_run_job(
@@ -198,7 +199,17 @@ sub run_once {
             cwd        => $cwd,
             env        => $effective_env,
             timeout_ms => $timeout_ms,
+            complete_stdout_ref => \$complete_stdout,
         );
+        # Issue 552: templates judge the complete stdout; what
+        # is kept, persisted and returned is capped in both
+        # modes. Command mode caps inside the runner and fills
+        # the complete channel; code mode returns the whole
+        # capture, so it is the complete text and the cap lands
+        # here. Capping capped text is a no-op.
+        $complete_stdout = $stdout if !defined $complete_stdout;
+        $stdout = Developer::Dashboard::CommandRunner::capped_output($stdout);
+        $stderr = Developer::Dashboard::CommandRunner::capped_output($stderr);
 
         if ( $self->{indicators} && ref( $job->{indicator} ) eq 'HASH' ) {
             my $existing_indicator = eval {
@@ -213,7 +224,7 @@ sub run_once {
                 $self->_materialize_indicator_state(
                     job       => $job,
                     indicator => $indicator_payload,
-                    stdout    => $stdout,
+                    stdout    => $complete_stdout,
                 );
             };
             if ( !$materialized ) {
@@ -236,22 +247,93 @@ sub run_once {
         $exit_code = 255;
     }
 
-    $self->{collectors}->mark_run_finished(
-        $name,
-        exit_code => $exit_code,
-        stdout    => $stdout,
-        stderr    => $stderr,
-        started_at => $started_at,
-        output_format => $job->{output_format},
-        timed_out  => $timed_out,
-    );
-    if ($indicator_payload) {
-        $indicator_payload->{status} = $exit_code ? 'error' : 'ok';
-        $self->{indicators}->set_indicator(
-            $indicator_payload->{name},
-            %{$indicator_payload},
+    # The completion path can itself fail - the capture's
+    # write-sequence allocation, say - after the job has
+    # finished executing. The failed path still writes the
+    # final indicator state before the error rethrows, so
+    # the indicator never stands at running over a finished
+    # run; the catch-up writes the indicator only, and the
+    # run's release, already counted inside the failed
+    # completion, is never decremented a second time here.
+    # Issue 552: an error appended after the first cap cannot
+    # push persisted or returned stderr back over it.
+    $stderr = Developer::Dashboard::CommandRunner::capped_output($stderr);
+    my $committed_status;
+    my $finished = eval {
+        $self->{collectors}->mark_run_finished(
+            $name,
+            committed_identity => \$committed_status,
+            exit_code => $exit_code,
+            stdout    => $stdout,
+            stderr    => $stderr,
+            started_at => $started_at,
+            output_format => $job->{output_format},
+            timed_out  => $timed_out,
         );
+        1;
+    };
+    my $finish_error = $@;
+    if ($indicator_payload) {
+        # A post-commit failure (the log write) does not
+        # uncommit the capture: a committed zero-exit run
+        # keeps its ok state and identity, and the error
+        # still rethrows below.
+        $indicator_payload->{status} =
+          ( ( $finished || ref($committed_status) eq 'HASH' )
+            && !$exit_code ) ? 'ok' : 'error';
+        delete @{$indicator_payload}{
+            qw(terminal_capture_seq terminal_capture_domain
+              terminal_capture_marker)
+        };
+        if ( ref($committed_status) eq 'HASH' ) {
+            # The terminal write carries the completed
+            # capture's exact identity. If its own sequence
+            # allocation fails and it keeps the running
+            # record's standing number, only this exact
+            # generation - sequence, domain and marker - is
+            # confirmed by the record; the standing number
+            # is never treated as a new write.
+            # The identity comes from the status this run's
+            # own completion committed and returned, never a
+            # later read: a successor capture can land
+            # between the commit and this terminal write,
+            # and a fresh read would write the successor's
+            # generation into this run's record.
+            my $collector_status =
+              ref($committed_status) eq 'HASH' ? $committed_status : {};
+            if ( defined $collector_status->{capture_seq}
+                && defined $collector_status->{capture_domain}
+                && defined $collector_status->{last_run} )
+            {
+                $indicator_payload->{terminal_capture_seq} =
+                  $collector_status->{capture_seq};
+                $indicator_payload->{terminal_capture_domain} =
+                  $collector_status->{capture_domain};
+                $indicator_payload->{terminal_capture_marker} =
+                  $collector_status->{last_run};
+            }
+        }
+        if ($finished) {
+            $self->{indicators}->set_indicator(
+                $indicator_payload->{name},
+                %{$indicator_payload},
+            );
+        }
+        else {
+            # The catch-up write is itself unguarded by
+            # anything else on this path: its own failure
+            # must not mask the completion error, which is
+            # the primary error the caller acts on.
+            eval {
+                $self->{indicators}->set_indicator(
+                    $indicator_payload->{name},
+                    %{$indicator_payload},
+                );
+                1;
+            };
+        }
     }
+    die $finish_error if !$finished;
 
     return {
         name      => $name,
@@ -418,7 +500,7 @@ sub _run_job {
 sub start_loop {
     my ( $self, $job ) = @_;
     my $interval = $self->_effective_interval_seconds($job);
-    my $configured_interval = defined $job->{interval} ? $job->{interval} : 30;
+    my $configured_interval = defined $job->{interval} && $job->{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $job->{interval} > 0 && $job->{interval} - $job->{interval} == 0 ? $job->{interval} + 0 : 30;
     my $name = $job->{name} || die 'Collector job missing name';
     my $schedule_mode = $self->_schedule_mode($job);
     die "Collector '$name' uses manual schedule and should be run on demand" if $schedule_mode eq 'manual';
@@ -595,6 +677,9 @@ sub _start_windows_loop_process {
     if ( $schedule_mode eq 'cron' ) {
         delete $stored_job{interval};
     }
+    elsif ( defined $stored_job{interval} ) {
+        $stored_job{interval} = defined $stored_job{interval} && $stored_job{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $stored_job{interval} > 0 && $stored_job{interval} - $stored_job{interval} == 0 ? $stored_job{interval} + 0 : 30;
+    }
     $stored_job{schedule} = $schedule_mode;
     $self->{collectors}->write_job( $name, \%stored_job );
 
@@ -672,7 +757,17 @@ sub _run_loop_child {
     my $name          = $args{name}          || die 'Missing collector name';
     my $title         = $args{title};
     $title = $self->_process_title($name) if !$title;
-    my $interval      = defined $args{interval} ? $args{interval} : 30;
+    # Issue 584: the loop normalises its own interval through
+    # the _effective_interval_seconds rule, before daemonizing.
+    # Zero, negative, non-numeric or undefined falls back to
+    # thirty seconds; the anchored first due time is now, so
+    # single_tick still ticks at once and returns.
+    my $interval = defined $args{interval} && $args{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $args{interval} > 0 && $args{interval} - $args{interval} == 0
+      ? $args{interval} + 0
+      : 30;
+    my $configured_interval = defined $job->{interval}
+      ? ( $job->{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $job->{interval} - $job->{interval} == 0 ? $job->{interval} + 0 : undef )
+      : 30;
     my $schedule_mode = $args{schedule_mode} || 'interval';
     my $daemonize     = exists $args{daemonize} ? $args{daemonize} : 1;
     my $single_tick   = $args{single_tick} ? 1 : 0;
@@ -782,18 +877,32 @@ sub _run_loop_child {
             # cycle: ticks_due names the beats the schedule owed,
             # however many a long stall swallowed at once. The
             # count is arithmetic, never a loop over the beats
-            # (issue 479): a tiny interval after a stall owes
-            # beats by the million, and a non-positive interval
-            # - the direct entry tests drive, real starts floor
-            # it - never advances a due time at all, so the loop
-            # form spun forever before the first state write. A
-            # non-positive interval counts the one beat standing
-            # and re-anchors to now, so a single tick ticks once
-            # and returns, with no sleep invented for it.
+            # (issues 479 and 584): a tiny interval after a stall
+            # owes beats by the million, and a non-positive
+            # interval - the direct entry tests drive, real
+            # starts floor it - never advances a due time at all,
+            # so the loop form spun forever before the first
+            # state write. A non-positive interval counts the one
+            # beat standing and re-anchors to now, so a single
+            # tick ticks once and returns, with no sleep invented
+            # for it. Inside the positive guard the epsilon
+            # covers float representation only (about 1e-12 on
+            # the ratio), never a beat still microseconds from
+            # its deadline.
             if ( $interval > 0 ) {
-                my $beats = int( ( $cycle_now - $next_due ) / $interval ) + 1;
-                $ticks_due += $beats;
-                $next_due  += $beats * $interval;
+                my $ratio = ( $cycle_now - $next_due ) / $interval;
+                if ( $ratio - $ratio != 0 ) {
+
+                    # A tiny finite interval overflows the ratio:
+                    # cap the count and re-anchor, never Inf.
+                    $ticks_due += 1000000000000000;
+                    $next_due = $cycle_now + $interval;
+                }
+                else {
+                    my $beats = int( $ratio + 0.0000000001 ) + 1;
+                    $ticks_due += $beats;
+                    $next_due  += $beats * $interval;
+                }
             }
             else {
                 $ticks_due++;
@@ -809,7 +918,7 @@ sub _run_loop_child {
                 command      => $job->{command},
                 cwd          => $job->{cwd},
                 interval     => $interval,
-                ( $interval != ( defined $job->{interval} ? $job->{interval} : 30 ) ? ( configured_interval => ( defined $job->{interval} ? $job->{interval} : 30 ) ) : () ),
+                ( defined $configured_interval && $interval != $configured_interval ? ( configured_interval => $configured_interval ) : () ),
                 schedule     => $schedule_mode,
                 status       => 'running',
                 mode         => $execution_mode,
@@ -856,7 +965,7 @@ sub _run_loop_child {
                         command      => $job->{command},
                         cwd          => $job->{cwd},
                         interval     => $interval,
-                        ( $interval != ( defined $job->{interval} ? $job->{interval} : 30 ) ? ( configured_interval => ( defined $job->{interval} ? $job->{interval} : 30 ) ) : () ),
+                        ( defined $configured_interval && $interval != $configured_interval ? ( configured_interval => $configured_interval ) : () ),
                         schedule     => $schedule_mode,
                         status       => 'error',
                         mode         => $execution_mode,
@@ -900,6 +1009,12 @@ sub _run_loop_child {
                 );
             }
         }
+        # Issue 584: single_tick returns after its tick, never
+        # sleeping out the normalised interval first.
+        if ($single_tick) {
+            $self->_settle_single_tick_workers( \%active_workers );
+            return 1;
+        }
         if ( $schedule_mode eq 'interval' ) {
 
             # Sleep only the time the anchored schedule has
@@ -922,10 +1037,6 @@ sub _run_loop_child {
                 name           => $name,
                 lifetime_owner => $lifetime_owner,
             );
-        }
-        if ($single_tick) {
-            $self->_settle_single_tick_workers( \%active_workers );
-            return 1;
         }
     }
 }
@@ -956,7 +1067,7 @@ sub _collector_execution_policy {
 sub _effective_interval_seconds {
     my ( $self, $job ) = @_;
     $job ||= {};
-    my $interval = defined $job->{interval} && $job->{interval} =~ /^(?:\d+|\d*\.\d+)$/ && $job->{interval} > 0
+    my $interval = defined $job->{interval} && $job->{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $job->{interval} > 0 && $job->{interval} - $job->{interval} == 0
       ? $job->{interval} + 0
       : 30;
     return $interval if $job->{allow_fast_poll} || $job->{allow_fast_dashboard_poll};
@@ -1085,7 +1196,7 @@ sub _run_loop_worker {
                 process_name => $state_title,
                 command      => $job->{command},
                 cwd          => $job->{cwd},
-                interval     => $job->{interval},
+                interval     => $self->_effective_interval_seconds($job),
                 schedule     => $state_schedule,
                 status       => 'error',
                 error        => $error,
@@ -3493,7 +3604,11 @@ sub _run_code {
     my $timed_out = 0;
     my ( $stdout, $stderr, $exit_code ) = capture {
         local $SIG{ALRM} = sub { die "__COLLECTOR_TIMEOUT__\n" };
-        alarm( int( ( $timeout_ms + 999 ) / 1000 ) );
+        # Issue 552: code mode keeps the millisecond promise;
+        # Time::HiRes::alarm is unimplemented on Windows, where
+        # the whole-second alarm is the route.
+        if ( $^O eq 'MSWin32' ) { alarm( int( ( $timeout_ms + 999 ) / 1000 ) ) }
+        else { Time::HiRes::alarm( $timeout_ms / 1000 ) }
         my $result = eval $code;
         if ($@) {
             if ( $@ =~ /__COLLECTOR_TIMEOUT__/ ) {

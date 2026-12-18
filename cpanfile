@@ -58,6 +58,9 @@ on 'test' => sub {
 };
 
 on 'develop' => sub {
+    # script/sync-wiki converts the POD to the GitHub Wiki pages, and
+    # t/1166-wiki-sync.t pins that sync; neither ships in the product.
+    recommends 'Pod::Markdown';
     recommends 'DBI';
     recommends 'DBD::SQLite';
     recommends 'DBD::mysql';

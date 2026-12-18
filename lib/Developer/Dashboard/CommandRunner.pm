@@ -130,7 +130,12 @@ sub run_command {
 
         my @launcher = command_launcher_argv( $pidfile, @argv );
         local $SIG{ALRM} = sub { die "__COLLECTOR_TIMEOUT__\n" };
-        _signal_proven( 'ALRM', $$, { kind => 'self', seconds => int( ( $timeout_ms + 999 ) / 1000 ) } );
+        # Issue 552: a sub-second timeout means what it says.
+        # The whole-second alarm rounded 100 ms up to 1.01 s.
+        # The fractional seconds travel through the proven
+        # seam (issue 479), which picks the platform route.
+        _signal_proven( 'ALRM', $$,
+            { kind => 'self', seconds => $timeout_ms / 1000 } );
         my $ok = eval {
             system { $launcher[0] } @launcher;
             return exit_code_from_status($?);
@@ -150,6 +155,14 @@ sub run_command {
             return 124;
         }
         _signal_proven( 'ALRM', $$, { kind => 'self', seconds => 0 } );
+        # Issue 552: every ending tears the command session
+        # down, normal included. A collector runs on a
+        # cadence, so a descendant orphaned on a clean exit
+        # accumulates tick by tick. The launcher setsid'd, so
+        # the session is the command's own; a setsid escapee
+        # is the named limit. Every send is exact-pid through
+        # _signal_proven's session kind (issue 479).
+        _teardown_command_group( command_pid_from_file($pidfile) );
         return $ok;
             };
             1;
@@ -188,7 +201,170 @@ sub run_command {
         $exit_code = 255;
     }
 
-    return ( $stdout, $stderr, $exit_code, $timed_out );
+    # Issue 552: the complete stdout travels its own channel
+    # where the caller asks for it. A JSON icon template must
+    # judge the whole document - the cap's marker inside a
+    # large string is invalid JSON and marked a good run error
+    # 255 - while diagnostic and persisted output stay capped.
+    ${ $args{complete_stdout_ref} } = $stdout
+      if ref( $args{complete_stdout_ref} ) eq 'SCALAR';
+    # Issue 552: kept output is capped per stream, head and
+    # tail behind a named marker, so a runaway command cannot
+    # persist megabytes into the status JSON. Exit and status
+    # stand unchanged; the cap runs after the CLIXML inference
+    # above, which judges the command's own stderr.
+    return ( _capped_output($stdout), _capped_output($stderr), $exit_code, $timed_out );
+}
+
+# _teardown_command_group($pid)
+# Ends whatever still stands in a finished POSIX command's own
+# session. The launcher setsid'd, so its process group and any
+# job-control groups (set -m) all stand inside that one session;
+# a group signal would reach members no census named, so there
+# is none here (issue 479): the session is censused and each
+# member is signalled by exact pid through _signal_proven's
+# session kind. An empty session costs one census and no delay.
+# The session id cannot be reissued while the session stands,
+# and membership is re-judged live inside the seam, so a signal
+# cannot reach a foreign process. A descendant that
+# deliberately setsid'd into a new session is the named limit.
+# Input: direct command child pid integer, or undef.
+# Output: 1 where the session is empty, 0 where survivors stand
+# past the bound.
+sub _teardown_command_group {
+    my ($pid) = @_;
+    return 1 if !defined $pid || $pid !~ /^\d+$/ || $pid < 2;
+    return _teardown_command_session($pid);
+}
+
+# _session_pids($sid)
+# The processes still standing in one POSIX session. Job control
+# (set -m) puts a background job in its own process group inside
+# the launcher session, where a group teardown cannot reach it;
+# the session is the launcher's own, so its members are exactly
+# the command's survivors and no bystander outside it can match.
+# Membership is judged by getsid(2) through the native layer:
+# Darwin ps reports a masked session pointer, never the numeric
+# id (proof 1037). The pid list comes from procfs where it stands
+# and ps elsewhere.
+# Input: session id integer.
+# Output: list of member pids, the caller never included.
+sub _session_pids {
+    my ($sid) = @_;
+    local $?;    # the ps backticks must not leak a status
+    require Developer::Dashboard::GoRoutine;
+    my @pids;
+    if ( -d '/proc' ) {
+        @pids = map { m{/proc/(\d+)\z} ? $1 : () } glob('/proc/[0-9]*');
+    }
+    else {
+        my $table = `ps -axo pid= 2>/dev/null`;
+        @pids = ( defined $table ? $table : '' ) =~ /(\d+)/g;
+    }
+    # Zombies are excluded: a killed member awaiting its
+    # parent's reap holds the session id but no life, and
+    # counting it would burn the whole bounded census.
+    return grep {
+        $_ > 1 && $_ != $$
+          && Developer::Dashboard::GoRoutine::process_session($_) == $sid
+          && do {
+            my $row = Developer::Dashboard::GoRoutine::process_row($_);
+            !$row || ( $row->{state} || '' ) ne 'Z';
+          }
+    } @pids;
+}
+
+# _own_session()
+# The caller's own session id through the native getsid.
+# Input: none.
+# Output: session id integer, or 0 where it cannot be read.
+sub _own_session {
+    require Developer::Dashboard::GoRoutine;
+    return Developer::Dashboard::GoRoutine::process_session($$);
+}
+
+# _teardown_command_session($pid)
+# Ends the survivors of a command's own session after its group
+# teardown: TERM to each member, a bounded poll, then KILL where
+# any still stand. Refused whole where the session is the caller's
+# own, so a launcher that failed to setsid can never turn this on
+# the supervisor or its bystanders. A descendant that deliberately
+# setsid'd into a new session is the named limit.
+# Input: direct command child pid integer, or undef.
+# Output: 1 where the session is empty, 0 where survivors
+# stand past the bound.
+sub _teardown_command_session {
+    my ($pid) = @_;
+    return 1 if !defined $pid || $pid !~ /^\d+$/ || $pid < 2;
+    return 1 if $pid == _own_session();
+    # The census refreshes each round: a replacement started
+    # from a TERM handler stands in the same session and must
+    # not outlive the snapshot that ended its parent.
+    for ( 1 .. 5 ) {
+        my @members = _session_pids($pid);
+        return 1 if !@members;
+        _signal_proven( 'TERM', $_, { kind => 'session', session => $pid } )
+          for @members;
+        my $before = @members;
+        for ( 1 .. 50 ) {
+            @members = grep { kill 0, $_ } @members;
+            last if !@members;
+            sleep 0.01;
+        }
+        # Nothing moved: the standing members resist TERM, and
+        # further TERM rounds only delay the KILL.
+        last if @members == $before;
+    }
+    # Post-KILL the census stands until the session is empty,
+    # bounded: a member can start one last replacement between
+    # the snapshot and its KILL, and the teardown is not done
+    # while the session still holds anyone.
+    for ( 1 .. 40 ) {
+        my @standing = _session_pids($pid);
+        return 1 if !@standing;
+        _signal_proven( 'KILL', $_, { kind => 'session', session => $pid } )
+          for @standing;
+        sleep 0.05;
+    }
+    return _session_pids($pid) ? 0 : 1;
+}
+
+# capped_output($text)
+# The one cap discipline, for callers whose own capture stands outside
+# run_command (the collector code mode): see _capped_output.
+# Input: captured stream string or undef.
+# Output: the string to keep.
+sub capped_output { return _capped_output( $_[0] ) }
+
+# _capped_output($text)
+# Keeps one stream to 1,000,000 bytes: head and tail with the middle
+# elided behind a named marker carrying the true byte count, never a
+# silent cut and never a token slice. The budget is bytes, not
+# characters: a caller whose handles carry an encoding layer gets
+# decoded text back from the capture, where a character count would
+# under-read a multibyte stream and let it past the cap. Decoded text
+# is measured and cut in UTF-8 bytes, the cuts moved to character
+# boundaries so no sequence is split, and returned decoded. Output
+# under the cap, and undef, stand byte exact.
+# Input: captured stream string or undef.
+# Output: the string to keep.
+sub _capped_output {
+    my ($text) = @_;
+    return $text if !defined $text;
+    my $decoded = utf8::is_utf8($text);
+    my $bytes   = $decoded ? Encode::encode( 'UTF-8', $text ) : $text;
+    return $text if length($bytes) <= 1_000_000;
+    my $total  = length($bytes);
+    my $marker = "\n[... elided: $total bytes of output in total, middle removed ...]\n";
+    my $kept   = 1_000_000 - length($marker);
+    my $head   = int( $kept / 2 );
+    my $tail   = $total - ( $kept - $head );
+    if ($decoded) {
+        $head-- while $head > 0 && ( ord( substr( $bytes, $head, 1 ) ) & 0xC0 ) == 0x80;
+        $tail++ while $tail < $total && ( ord( substr( $bytes, $tail, 1 ) ) & 0xC0 ) == 0x80;
+    }
+    my $capped = substr( $bytes, 0, $head ) . $marker . substr( $bytes, $tail );
+    return $decoded ? Encode::decode( 'UTF-8', $capped ) : $capped;
 }
 
 # _windows_perl_inline_command($command)
@@ -571,6 +747,12 @@ sub await_command_pid {
 # Output: never returns.
 sub forward_command_signal {
     my ( $pidfile, $signal, $number, @more_files ) = @_;
+    # Issue 552: a stop stays a stop. The run's timeout alarm is
+    # disarmed before the teardown, so an alarm landing inside a
+    # resistant descendant's cleanup can never swallow the stop
+    # into a timeout 124.
+    _signal_proven( 'ALRM', $$, { kind => 'self', seconds => 0 } );
+    $SIG{ALRM} = 'IGNORE';
     my $command_pid = await_command_pid($pidfile);
     warn "d2 command: stopped command never published a pid, so "
       . "its cleanup is unproven\n"
@@ -599,6 +781,8 @@ sub forward_command_signal {
 # the leaf, not in each caller. The full inventory: the TERM and
 # KILL of a command and of each proven descendant and the
 # Windows exact-pid taskkill /F (terminate_command_process), the
+# TERM and KILL of each live member of a finished command's own
+# session (issue 552, the session kind), the
 # self re-raise that preserves a forwarded TERM, INT or HUP
 # (forward_command_signal), and the self SIGALRM timer and its
 # three cancels (run_command's timeout). No signal here is ever
@@ -616,7 +800,9 @@ sub forward_command_signal {
 # proof carries, judged as captured - the census was taken
 # while the leader stood proven, and reading the table again
 # inside the seam would only widen the window it claims to
-# close; self names this process and no other.
+# close; a session member's getsid is re-judged live here and
+# the caller must stand outside that session; self names this
+# process and no other.
 # Input: 'TERM', 'KILL', 'INT', 'HUP', 'ALRM' or 'TASKKILL',
 # the exact pid, and the proof hash reference.
 # Output: true only where the gate held and the leaf itself
@@ -630,7 +816,17 @@ sub _signal_proven {
     return 0 if !defined $pid || $pid !~ /\A\d+\z/ || ( $pid <= 1 && $pid != $$ );
     return 0 if !_signal_proof_holds( $signal, $pid, $proof );
     if ( $signal eq 'ALRM' ) {
-        alarm( $proof->{seconds} || 0 );
+
+        # Issue 552: fractional seconds mean what they say.
+        # Time::HiRes::alarm is unimplemented on Windows; the
+        # whole-second alarm, rounded up so a sub-second bound
+        # never disarms itself, is that platform's route.
+        my $seconds = $proof->{seconds} || 0;
+        $seconds = 0 if $seconds !~ /\A\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\z/;
+        if ( is_windows() ) {
+            alarm( $seconds ? int($seconds) + ( $seconds == int($seconds) ? 0 : 1 ) : 0 );
+        }
+        else { Time::HiRes::alarm($seconds) }
         return 1;
     }
     if ( $signal eq 'TASKKILL' ) {
@@ -660,7 +856,42 @@ sub _signal_proof_holds {
     if ( $kind eq 'descendant' ) {
         return _descendant_proven( $proof->{rows}, $proof->{root}, $pid, $proof->{recorded} );
     }
+    if ( $kind eq 'session' ) {
+        return _session_member_proven( $signal, $pid, $proof->{session} );
+    }
     return 0;
+}
+
+# _session_member_proven($signal, $pid, $sid)
+# Issues 479 and 552: the session kind. A finished command's
+# job-control survivors stand outside its proven subtree but
+# inside the launcher's own session, and the leader may already
+# be reaped, so neither own-child nor descent can name them.
+# Session membership can, judged live here at the moment of
+# the send: getsid(2) through the native layer must answer the
+# launcher's session for this exact pid, the caller must stand
+# outside that session (a launcher that failed to setsid can
+# never turn this on the supervisor or its bystanders), and a
+# zombie holds the id but no life. The session id cannot be
+# reissued while the session stands, and a pid reissued between
+# census and send answers its new session here, so no foreign
+# process can match. POSIX TERM and KILL only; no taskkill, no
+# group signal. A descendant that deliberately setsid'd into a
+# new session is the named limit.
+# Input: signal name, exact pid, launcher session id.
+# Output: boolean.
+sub _session_member_proven {
+    my ( $signal, $pid, $sid ) = @_;
+    return 0 if $signal !~ /\A(?:TERM|KILL)\z/ || is_windows();
+    return 0
+      if !defined $sid || $sid !~ /\A\d+\z/ || $sid < 2 || $pid == $$;
+    require Developer::Dashboard::GoRoutine;
+    return 0 if _own_session() == $sid;
+    return 0
+      if Developer::Dashboard::GoRoutine::process_session($pid) != $sid;
+    my $row = Developer::Dashboard::GoRoutine::process_row($pid);
+    return 0 if $row && ( $row->{state} || '' ) eq 'Z';
+    return 1;
 }
 
 # _own_unreaped_child($pid)
@@ -1166,7 +1397,14 @@ sub terminate_command_process {
           . "\n";
         return 0;
     }
-    return 1;
+    # The proven subtree is down; job-control survivors can
+    # still stand outside it inside the launcher's own
+    # session (issue 552). POSIX only, exact pids only, every
+    # send through _signal_proven's session kind - never the
+    # bare group KILL 479 closed. The session verdict is the
+    # return: survivors past the bound are not clean.
+    return 1 if is_windows();
+    return _teardown_command_session($pid);
 }
 
 # exit_code_from_status($status)
@@ -1191,6 +1429,147 @@ __END__
 
 Developer::Dashboard::CommandRunner - spawn, poll, signal, and terminate a
 collector-owned external command process
+
+=head1 SYNOPSIS
+
+  my ( $stdout, $stderr, $exit, $timed_out ) =
+    Developer::Dashboard::CommandRunner::run_command(
+      source     => 'echo hi',
+      cwd        => $dir,
+      env        => \%env,
+      timeout_ms => 5000,
+    );
+
+=head1 DESCRIPTION
+
+Plain functions, no object and no exports: call them fully qualified.
+C<run_command> is the whole spawn, capture, timeout and cleanup flow for one
+collector-owned shell command. The rest are its building blocks, public because
+the collector runner's signal forwarders call them directly and because the
+pid-file contract between the launcher, the timeout and the signal handler is
+only testable at that grain. A command that outlives its timeout, or whose
+owner is stopped, loses its whole subtree on both POSIX and Windows, and a
+signal death never reads as a successful exit.
+
+=head1 FUNCTIONS
+
+=head2 await_windows_command
+
+Takes a pid-file path, a timeout in milliseconds and the shell command argument
+list. Native Windows only: Perl's alarm emulation is dispatched only at
+operation boundaries there, so the timeout that guards the POSIX path never
+interrupts a synchronous C<system> and a hung command would outlive it. The
+shell is therefore spawned asynchronously, published through the same pid file
+the POSIX launcher writes for itself so signal forwarding keeps one source of
+truth, and polled against a deadline; expiry terminates the whole subtree. A
+spawn or wait failure dies. Returns the exit code and the timed-out flag, the
+code being C<124> on expiry.
+
+  my ( $exit, $timed_out ) =
+    Developer::Dashboard::CommandRunner::await_windows_command(
+        $pidfile, 5000, @shell_argv );   # native Windows only
+
+=head2 spawn_windows_command
+
+Takes the shell command argument list and starts it with the asynchronous form
+of C<system>, which returns the new process designator at once instead of
+waiting. The command inherits the caller's already-redirected stdout and
+stderr, so its output is still captured. Returns that designator, or a value
+below one when the spawn fails.
+
+  my $designator =
+    Developer::Dashboard::CommandRunner::spawn_windows_command(@shell_argv);
+
+=head2 record_command_pid
+
+Takes a pid-file path and a process id and publishes the id through the same
+pid-file contract the POSIX launcher writes for itself, so signal forwarding
+and subtree termination read one source of truth on every platform. A write or
+close failure dies. Returns true.
+
+  Developer::Dashboard::CommandRunner::record_command_pid( $pidfile, $pid );
+
+=head2 command_launcher_argv
+
+Takes a pid-file path and the shell command argument list, and returns the
+argument list of a small uninstrumented Perl launcher that records its own pid
+in that file before execing the command. That keeps the native spawn path fast
+under coverage while making the command subtree addressable. Nothing is run.
+
+  my @argv = Developer::Dashboard::CommandRunner::command_launcher_argv(
+      $pidfile, @command_argv );
+
+=head2 command_pid_from_file
+
+Takes a pid-file path and returns the positive pid recorded there, or undef
+when the path is empty, the file is absent or unreadable, or its content is not
+a positive integer.
+
+  my $pid = Developer::Dashboard::CommandRunner::command_pid_from_file($pidfile);
+  # undef when nothing usable is recorded
+
+=head2 await_command_pid
+
+Takes a pid-file path and waits briefly, in bounded steps, for the
+native-spawned launcher to record its pid, closing the startup race where an
+immediate timeout or stop signal could arrive before the subtree became
+addressable. Returns the pid, or undef when the bound runs out.
+
+  my $pid = Developer::Dashboard::CommandRunner::await_command_pid($pidfile);
+
+=head2 forward_command_signal
+
+Takes a command pid-file path, a signal name, its numeric POSIX value and any
+further temporary files the run owns. It terminates the command subtree,
+removes the pid file and those temporary files, then preserves the signal
+semantics of the process that received the external stop request by re-raising
+the signal on itself, exiting with 128 plus the signal number if that returns.
+It never returns to its caller.
+
+  # In a signal handler only: this ends the command subtree, removes
+  # the files, and then ends this process with the same signal.
+  Developer::Dashboard::CommandRunner::forward_command_signal(
+      $pidfile, 'TERM', 15, @temp_files );
+
+=head2 exit_code_from_status
+
+Takes a raw C<$?>-style wait status, or undef, and returns a non-negative exit
+code: 128 plus the signal number when the command was killed by a signal, so a
+crashed or killed run is never mistaken for a successful one, otherwise the
+child's own exit code.
+
+  my $code = Developer::Dashboard::CommandRunner::exit_code_from_status($?);
+
+=head2 run_command
+
+  my ( $stdout, $stderr, $exit_code, $timed_out ) =
+    Developer::Dashboard::CommandRunner::run_command(
+      source => $command, cwd => $dir, env => \%env, timeout_ms => $ms );
+
+Runs one shell command string and captures it. Source is the command, cwd
+the directory to run in, env an optional hash reference of extra environment
+values, and timeout_ms the bound, 30000 by default. The dashboard child
+environment is layered in, PERL5OPT and HARNESS_PERL_SWITCHES are removed,
+and the caller's working directory and $? are restored whatever happens. On
+Windows a resolved POSIX shell takes the command as written, through a
+temporary script file; otherwise PowerShell runs it, an inline perl -e going
+through a temporary file so its quoting survives. Returns STDOUT, STDERR,
+the exit code and a timed-out flag: a timeout terminates the process tree
+and reports 124 on the POSIX route, and a Windows command PowerShell could
+not resolve reports 255 rather than the 0 its plumbing produced. A cwd that
+cannot be entered or restored dies, after the run's temporary files are
+removed.
+
+=head2 terminate_command_process
+
+  Developer::Dashboard::CommandRunner::terminate_command_process($pid);
+
+Takes a process id and ends that process and its tree, returning 1. An
+undefined, non-numeric or non-positive pid is a no-op that also returns 1.
+On POSIX it sends TERM to the process group and the process, waits briefly,
+then KILLs what is left and reaps it. On Windows it runs taskkill over the
+tree and, for a child the spawn registry tracks, polls until that child is
+collected. The caller's $? is left as it was.
 
 =head1 PURPOSE
 
@@ -1219,7 +1598,14 @@ cleanup is needed - not only from CollectorRunner.
 
 Call C<run_command(source =E<gt> $shell_cmd, cwd =E<gt> $dir, env =E<gt>
 \%env, timeout_ms =E<gt> $ms)> for the whole spawn-capture-timeout-cleanup
-flow. The other nine functions are its own internal building blocks,
+flow. Every POSIX ending tears the command's own process group down,
+normal included, so no descendant is orphaned; kept output is capped
+at 1,000,000 bytes per stream, head and tail behind an elided marker
+carrying the true byte count, with the complete stdout on its own
+C<complete_stdout_ref> channel where a JSON template must judge the
+whole document; and the timeout is millisecond true,
+never rounded up to whole seconds (issue 552). The other nine
+functions are its own internal building blocks,
 exposed individually because CollectorRunner's forwarders and this
 module's own test suite call them directly too.
 
@@ -1227,6 +1613,12 @@ module's own test suite call them directly too.
 
 lib/Developer/Dashboard/CollectorRunner.pm's forwarder methods, and
 t/199-commandrunner-coverage.t.
+
+C<capped_output($text)> is the shared output cap for a caller whose
+capture stands outside C<run_command>: 1,000,000 bytes per stream,
+head and tail behind an elided marker carrying the true byte count,
+decoded text measured in UTF-8 bytes and cut at character
+boundaries, output under the cap byte exact.
 
 =head1 EXAMPLES
 

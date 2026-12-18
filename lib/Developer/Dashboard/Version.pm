@@ -13,6 +13,19 @@ __END__
 
 Developer::Dashboard::Version - lightweight distribution version metadata
 
+=head1 SYNOPSIS
+
+  use Developer::Dashboard::Version ();
+
+  print "$Developer::Dashboard::Version::VERSION\n";
+
+=head1 DESCRIPTION
+
+One scalar and nothing else: no functions, no exports, no dependencies, and no
+runtime loaded behind it. C<$Developer::Dashboard::Version::VERSION> is the
+distribution version, and L<Developer::Dashboard> aliases the same value, so the
+library, the command line and the release metadata cannot report three versions.
+
 =head1 PURPOSE
 
 Provides the Developer Dashboard version scalar without loading the dashboard

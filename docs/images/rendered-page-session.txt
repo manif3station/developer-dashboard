@@ -1,0 +1,13 @@
+Screenshot source for rendered-page.png (issue 517 coverage).
+
+Master f664bcc62. A fresh home with one saved page, reading-list,
+carrying TITLE, BOOKMARK, NOTE, a JSON STASH, an HTML body reading
+the title and stash, and a CODE1 block printing one line and hiding
+its return value:
+
+  Web::App->handle( path => '/app/reading-list',
+                    remote_addr => '127.0.0.1' )
+  status 200, page body 10,095 bytes.
+
+Rendered in a headless Chromium at 1280 x 520. Username, host and
+date-time in the chrome are volatile.

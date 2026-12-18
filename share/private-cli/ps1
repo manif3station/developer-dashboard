@@ -48,6 +48,7 @@ ps1 - private prompt helper for Developer Dashboard
 =head1 SYNOPSIS
 
   d2 ps1 [--jobs N] [--cwd DIR] [--mode compact|extended] [--color] [--max-age N]
+  d2 ps1 --mode tmux-status|tmux-status-top|tmux-status-bottom [--width N] [--no-color] [--no-indicators]
 
 =head1 DESCRIPTION
 

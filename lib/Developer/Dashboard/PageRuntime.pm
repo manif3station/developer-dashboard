@@ -2701,6 +2701,25 @@ handle the input.
 
 =for comment FULL-POD-DOC START
 
+=head2 The functions page code is given
+
+C<stash>, C<hide>, C<void>, C<stop> and C<params> are not methods of this module
+and cannot be called on it. They are generated into the two places page code
+runs - the throwaway sandpit package a CODE block is evaluated in, and the
+bootstrap a saved ajax file without a shebang is run under - so they are
+documented here, where they are made, rather than left to be found by reading a
+heredoc.
+
+C<stash> takes a hash reference and merges it into the page stash, returning that
+hash, or takes a key and returns the stashed value; no input at all dies.
+C<hide> stashes a hash the same way and returns the sentinel that tells the
+renderer to omit the value from the output. C<void> stashes what it is given and
+returns nothing, for an update with no display need. C<stop> never returns: in a
+CODE block it aborts that block's evaluation early through the internal stop
+sentinel, carrying an optional message, and in a saved ajax file it dies with
+that message plainly. C<params> returns the current request's parameters as a
+hash reference, empty when none were set.
+
 =head1 PURPOSE
 
 This module executes and renders dashboard bookmark pages. It evaluates bookmark directives, runs code blocks, exposes browser-side helper functions such as C<fetch_value>, C<stream_value>, and C<stream_data>, and returns the HTML fragments or runtime errors that the web layer displays.

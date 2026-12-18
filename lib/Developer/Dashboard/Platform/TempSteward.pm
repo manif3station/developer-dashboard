@@ -474,6 +474,69 @@ __END__
 
 Developer::Dashboard::Platform::TempSteward - the product-side steward for the platform layer's temporary directories
 
+=head1 SYNOPSIS
+
+  use Developer::Dashboard::Platform::TempSteward ();
+
+  my $dir = tempdir( CLEANUP => 1 );
+  Developer::Dashboard::Platform::TempSteward::register($dir);
+
+=head1 DESCRIPTION
+
+Plain functions, nothing exported. C<register> is the call a product process
+makes: it records one temporary directory in the shared registry with the calling
+process's pid, its start time and its suite scope, sweeps its own suite's
+dead-owner entries still standing, and starts that process's one steward. A
+directory that is not there is ignored, and a spawn failure never breaks the
+caller's own work. Normal-exit cleanup is unchanged - the ordinary temporary
+directory removal still happens first, and the steward's later release of the
+same path is a no-op - so registration changes nothing on the normal path and
+everything on the abnormal one.
+
+=head1 FUNCTIONS
+
+=head2 registry_root
+
+Takes no argument and returns the shared registry directory under the system
+temporary directory, the same one the harness steward established and in the same
+entry format, so either steward's sweep reads the other's entries correctly.
+Nothing is created.
+
+  my $root = Developer::Dashboard::Platform::TempSteward::registry_root();
+
+=head2 steward_main
+
+The steward process body, run in the child C<register> spawns and not called by
+product code. It reads its owner's pid and start time from the environment,
+validating both where they are read: a non-digit pid is treated as absent and the
+steward exits without acting, and a non-digit start time falls back to existence
+alone, so a malformed value can never manufacture a death for a live owner. It
+then polls until the owner is gone, releases that owner's registered directories,
+and returns. A directory still held when its owner dies is left standing, being
+the suite's living work rather than the dead owner's leftover; that suite's next
+registration sweep is its reaper.
+
+  # The child register spawns, in shape - product code never calls this
+  # directly; the owner arrives through the environment alone.
+  #   DD_PRODUCT_STEWARD_CHILD=1
+  #   DD_PRODUCT_STEWARD_OWNER_PID=<owner pid>
+  #   DD_PRODUCT_STEWARD_OWNER_STARTTIME=<owner start time>
+  #   perl -MDeveloper::Dashboard::Platform::TempSteward -e
+  #     'Developer::Dashboard::Platform::TempSteward::steward_main()'
+
+=head2 register
+
+  Developer::Dashboard::Platform::TempSteward::register($dir);
+
+Records one temporary directory this process owns, so the steward can
+release it when the process ends abnormally. The entry carries the path,
+this process id, its start time where the platform has one, and the scope,
+and registering also sweeps the scope and makes sure a steward stands.
+Returns nothing. It is best effort by design and never dies on the
+registry's account: an undefined argument, a path that is not a directory, a
+registry root that cannot be created and an entry that cannot be opened all
+simply register nothing.
+
 =head1 PURPOSE
 
 Registers the platform layer's own temporary directories with

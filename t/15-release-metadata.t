@@ -813,7 +813,11 @@ for my $doc ( grep { defined && $_ ne '' } ($manual) ) {
     like( $doc, qr/vim -p|C<vim -p>/, 'docs describe vim tab mode for blank-enter open-all' );
     like( $doc, qr/stream_data\(url, target, options, formatter\)|C<stream_data\(url, target, options, formatter\)>/, 'docs describe the bookmark stream_data helper' );
     like( $doc, qr/XMLHttpRequest/, 'docs describe incremental browser streaming through XMLHttpRequest' );
-    like( $doc, qr/request-specific\s+token\s+form|carry(?:ing)?\s+those\s+token\s+values\s+across\s+matching\s+placeholders|(?:`\{\{token\}\}`|C<\{\{token\}\}>|\{\{token\}\})\s+placeholders/s, 'docs describe the request-token carry-over workflow' );
+    # Issue 517: this line used to require the request-token form claim.
+    # No code in lib, share or bin reads a {{token}} placeholder, and a
+    # probe page carrying one rendered it literal with no form at all, so
+    # the claim is gone from the manual and stays gone.
+    unlike( $doc, qr/request-specific\s+token\s+form|\{\{token\}\}/s, 'docs do not claim a request-token form no code renders' );
     like( $doc, qr/below\s+the\s+response\s+`pre`|below\s+the\s+response\s+C<pre>/s, 'docs describe the response tabs below the response pre box' );
     like( $doc, qr/d2 cpan(?: <Module\.\.\.>| E<lt>Module\.\.\.E<gt>)?|C<d2 cpan E<lt>Module\.\.\.E<gt>>/, 'docs describe the runtime-local d2 cpan command' );
     like( $doc, qr/ssl_subject_alt_names/, 'docs describe configured extra SSL SAN aliases and IPs' );
@@ -954,7 +958,7 @@ for my $doc ( grep { defined && $_ ne '' } ($manual) ) {
     like( $doc, qr/install\.sh/, 'manual documents the repo bootstrap installer' );
     like( $doc, qr/cpanm --no-wget --notest Developer::Dashboard/, 'manual documents the repo bootstrap installer cpanm contract' );
     like( $doc, qr/aptfile.*apkfile.*brewfile|aptfile.*brewfile.*apkfile|apkfile.*aptfile.*brewfile|apkfile.*brewfile.*aptfile|brewfile.*aptfile.*apkfile|brewfile.*apkfile.*aptfile/is, 'manual documents the repo bootstrap package manifests' );
-    like( $doc, qr/F<install\.sh>\s+and\s+F<install\.ps1>\s+are\s+bootstrap\s+helpers\s+whose\s+primary\s+route\s+is\s+the\s+streamed\s+form\s+above;\s+running\s+them\s+from\s+a\s+checkout\s+or\s+an\s+extracted\s+tarball\s+also\s+works\.\s+They\s+ship\s+in\s+the\s+source\s+tree\s+and\s+release\s+tarball\s+for\s+that\s+checkout\s+route\.\s+CPAN\s+and\s+C<cpanm>\s+do\s+not\s+install\s+them\s+as\s+global\s+commands\./, 'manual documents install.sh and install.ps1 in one sentence as streamed primary with checkout working, not installed CPAN commands' );
+    like( $doc, qr/running\s+it\s+from\s+a\s+checkout\s+does\s+not\s+install\s+that\s+checkout\.\s+To\s+install\s+a\s+particular\s+tree\s+on\s+Windows,\s+set\s+C<DD_INSTALL_CPAN_TARGET>\s+to\s+it\s+first\.\s+That\s+is\s+the\s+opposite\s+of\s+F<install\.sh>,\s+which\s+installs\s+the\s+checkout\s+it\s+is\s+run\s+from\s+by\s+default\.\s+F<install\.sh>\s+and\s+F<install\.ps1>\s+are\s+bootstrap\s+helpers\s+whose\s+primary\s+route\s+is\s+the\s+streamed\s+form\s+above\.\s+They\s+ship\s+in\s+the\s+source\s+tree\s+and\s+release\s+tarball\.\s+CPAN\s+and\s+C<cpanm>\s+do\s+not\s+install\s+them\s+as\s+global\s+commands\./, 'manual documents install.sh and install.ps1 as streamed primary, Windows checkout not installed by default, not installed CPAN commands' );
     unlike( $doc, qr/checkout-only/i, 'manual no longer calls the bootstrap helpers checkout-only' );
     like( $doc, qr/PowerShell.*install\.ps|install\.ps.*PowerShell/is, 'manual documents install.ps1 as the Windows bootstrap entrypoint' );
     like( $doc, qr/d2 skills install/, 'manual documents skill installation' );
@@ -1174,60 +1178,18 @@ for my $command ( Developer::Dashboard::CLI::Help::command_names() ) {
 # The known-missing register: pre-existing manual gaps, triaged by hand at
 # R497. An entry fails the moment it stops being missing or stops existing
 # in the registry, so the register can only shrink and never goes stale.
-my @KNOWN_MISSING_PATHS = (
-    'ask',
-    'auth list-users',
-    'collector inspect',
-    'collector job',
-    'collector start',
-    'collector write-result',
-    'config show',
-    'decode',
-    'encode',
-    'file locate',
-    'indicator refresh-core',
-    'indicator set',
-    'page source',
-    'page urls',
-    'path cdr',
-    'path complete-cdr',
-    'path locate',
-    'shell powershell',
-    'shell pwsh',
-    'upgrade',
-);
+# Issue 517 shrank it to nothing: every built-in command path and every
+# public long option the help registry names now appears in the manual set,
+# where its subject lives, with the help catalogue staying the reference
+# for exact usage. The lists stay, empty, so a future gap has to be written
+# down here in the open - and the assertion below makes that a deliberate
+# act that fails this file, not a quiet way past the gate.
+my @KNOWN_MISSING_PATHS = ();
 
-my @KNOWN_MISSING_OPTIONS = (
-    '--claude',
-    '--codex',
-    '--color',
-    '--copilot',
-    '--cwd',
-    '--docker',
-    '--docs',
-    '--endit',
-    '--file',
-    '--gemini',
-    '--indicator',
-    '--max-age',
-    '--model',
-    '--new',
-    '--no-color',
-    '--no-dry-run',
-    '--no-edit',
-    '--no-fix',
-    '--no-foreground',
-    '--no-memory',
-    '--no-no-indicators',
-    '--no-online',
-    '--no-print',
-    '--no-ssl',
-    '--nova',
-    '--online',
-    '--output',
-    '--reset',
-    '--width',
-);
+my @KNOWN_MISSING_OPTIONS = ();
+
+ok( !@KNOWN_MISSING_PATHS && !@KNOWN_MISSING_OPTIONS,
+    'the manual known-missing register is empty: the manual covers the whole registry' );
 
 my %known_missing_path   = map { $_ => 1 } @KNOWN_MISSING_PATHS;
 my %known_missing_option = map { $_ => 1 } @KNOWN_MISSING_OPTIONS;

@@ -752,6 +752,18 @@ Construct and execute actions.
 
 =for comment FULL-POD-DOC START
 
+=head2 run_background_supervisor
+
+Class method taking one JSON string. It is the detached supervisor body for a
+background action: the payload must decode to a hash carrying C<command>,
+C<cwd>, C<timeout_ms> and C<log>, and anything else dies. It runs that trusted
+command as its child with the inherited environment and both output streams on
+the log file, in its own process group on POSIX. The stop handlers are installed
+before the child is spawned, so a stop arriving during startup is handled rather
+than lost; a stop or an expired timeout terminates the child tree and reaps it. A
+timeout of zero or less sets no deadline. Returns the child exit status, C<124>
+when the timeout expires, or C<0> after a stop request.
+
 =head1 PURPOSE
 
 This module validates and executes page actions. It decides whether a page action is a built-in d2 action or an explicit command action, enforces the saved-page trust rules, captures command output, and returns structured result hashes for the page runtime and web routes.

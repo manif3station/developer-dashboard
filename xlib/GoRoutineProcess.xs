@@ -503,3 +503,23 @@ process_table_capabilities()
     RETVAL = dd_capabilities_sv(aTHX);
   OUTPUT:
     RETVAL
+
+IV
+process_session(pid)
+    UV pid
+  CODE:
+    /* Issue 552: one process's session id through getsid(2).
+       Darwin ps reports a masked session pointer, never the
+       numeric id, so a session census cannot read it there;
+       the syscall is the one true source on every POSIX host.
+       Windows has no sessions and answers 0. */
+#ifdef _WIN32
+    RETVAL = 0;
+#else
+    {
+        pid_t sid = getsid((pid_t)pid);
+        RETVAL = sid > 0 ? (IV)sid : 0;
+    }
+#endif
+  OUTPUT:
+    RETVAL
