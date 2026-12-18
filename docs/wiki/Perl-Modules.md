@@ -90,8 +90,9 @@ executes until the chain is terminated with a call, the trailing
   and it runs in the process directory, not the handle's. Layered
   env files and hooks do run, because the real switchboard runs
   them - except the main hook gate, which is skipped when
-  `DEVELOPER_DASHBOARD_MAIN_GATE` already stands in the inherited
-  environment, as it does inside a hook.
+  `DEVELOPER_DASHBOARD_MAIN_GATE` stands true in the inherited
+  environment, as it does inside a hook. An empty or `0` value does
+  not skip the gate.
 - The paths table is cached on the handle. A long-running program
   that adds a path alias through the CLI should not expect
   `d2->paths` in the same process to pick it up.
@@ -109,14 +110,16 @@ the `.env.pl` counterpart to the `# include <skill.path>` directive.
 use Developer::Dashboard;
 
 env->include('foo.bar');      # every layer copy of foo's nested bar
-env->include('foo.bar.*');    # plus every directory under its skills/, recursively
+env->include('foo.bar.*');    # plus nested skill directories, recursively
 ```
 
 What it actually does, from `EnvInclude.pm` and `EnvLoader.pm`:
 
 - It is not one skill. Every runtime layer copy is loaded, disabled
-  skills included, and the recursive form walks directories under
-  `skills/`, not only registered sub-skills.
+  skills included, and the recursive form walks the children of each
+  skill's `skills/` directory and then their own `skills/` children,
+  not only registered sub-skills and not every directory beneath a
+  skill: an unrelated `docs/` inside a nested skill is not traversed.
 - Not every variable arrives namespaced. Only keys the files added or
   changed are merged, so if a bare `BOB=1` is already set to the same
   value, no `FOO__BOB` is created at all. Deletions are dropped, and
@@ -216,8 +219,11 @@ Points that decide real code:
   out does not run again, and the exit drain cancels repeating
   routines. Pending is an overloaded word, so do not read it as
   never ran: a repeating routine goes back to pending between runs,
-  and a callback that yielded in a channel receive is left pending
-  mid-work, to be re-dispatched when a value arrives. An opaque XS or C call that never returns cannot be
+  while a callback waiting in a channel receive on an empty channel
+  stays running and pumps on its existing call stack: when a value
+  arrives the receive returns on that stack, and the callback is not
+  left pending or re-dispatched. An opaque XS or C call that never
+  returns cannot be
   torn down safely.
 - Perl `exit` inside a routine is turned into an exception by the
   engine, so `eval { exit }` catches it and the routine continues.

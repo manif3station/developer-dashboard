@@ -73,8 +73,9 @@ were untrustworthy, and the enumerated edges replace them.
     Auth, SessionStore, Doctor, Housekeeper, DockerCompose
     SkillManager, SkillDispatcher
     RuntimeManager supervising web and collector loops; the
-      WebSocket companion starts and stops with the web, with no
-      watchdog and no restart of its own
+      WebSocket companion starts and stops with the web; its own
+      supervisor restarts the serving loop, with no outside
+      watchdog if that supervisor gives up
     SystemMenu::Runner, which calls SystemMenu; the core worker
       is what loads System::Menu
 
@@ -186,7 +187,8 @@ foreground, background child and SSL backend alike; the object it
 constructs directly is a `Web::Server::Daemon` descriptor handed to
 that server, not a second server. Its watchdog also restarts stalled
 collector loops, not only dead ones; the WebSocket companion has no
-watchdog. `UpdateManager` is dead - no production caller; the real
+outside watchdog, only its own serving-loop supervisor.
+`UpdateManager` is dead - no production caller; the real
 upgrade is `CLI::Upgrade`. `SeedSync` is an MD5 comparison only, and
 `CLI::SeededPages` has no live caller and a `page_for_id` that always
 dies.
@@ -270,16 +272,23 @@ WebSocket companion. In a managed background start a recorded bind
 failure on a realtime port of its own, or that port held by
 processes outside the serve, fails staging: the spawned web child is
 terminated and the start dies. Warning-and-continue is the
-foreground form and companion failures other than that bind, and no
-watchdog restarts a companion that dies later. Public start and stop exist on the server
+foreground form and companion failures other than that bind. A
+serving loop that exits later is restarted by the companion's own
+supervisor after a short pause while its context is live, with setup
+on a restart tried three times running; if that setup keeps failing
+the supervisor stops, and no outside watchdog restarts it. Public
+start and stop exist on the server
 object. Binary and fragmented frames are accepted, and some protocol
 errors close silently, so refusals are not always named. See
 [WebSocket](WebSocket).
 
 **A skill command.** Lookup merges per command across layers, so a
 shallower layer's command can be the one that runs; deepest-skill
-shadowing is not the whole story. Hooks run in sorted order, and
-each is given the skill environment before it runs - the skill
+shadowing is not the whole story. Skill layers run in order and
+hooks are sorted by name within each layer, not globally, so a hook
+in an earlier layer can run before an earlier-named hook in a later
+layer. Each hook is given the skill environment before it runs -
+the skill
 variables and the skill runtime layers are loaded for the hook, not
 only for the command after it. On POSIX the CLI form then
 exec-replaces the helper process with the command; on Windows it
