@@ -1403,7 +1403,8 @@ sub _read_client {
 # is not same-origin-bound: the Host must be a trusted local alias
 # through Auth's semantics, and a cross-site Origin (or Referer,
 # its legacy fallback) is refused - both with a named 403 refusal,
-# never a silent drop. Requests carrying neither Origin nor Referer
+# flushed once before the close, so a peer not reading may never
+# see it. Requests carrying neither Origin nor Referer
 # are non-browser clients and pass the source check, mirroring the
 # web layer. The session cookie is remembered for the subscription
 # gate. A client that takes the open count past MAX_CLIENTS is
@@ -1467,8 +1468,8 @@ sub _answer_handshake {
 
 # _refuse_handshake($state, $client, $cause)
 # Answers a handshake with a named 403 refusal and closes the
-# connection: the refusal always names its cause, never a silent
-# drop.
+# connection: the refusal names its cause and is flushed once
+# before the close, so a peer not reading may never see it.
 # Input: serving state, the client record, and the cause text.
 # Output: nothing.
 sub _refuse_handshake {
@@ -4743,12 +4744,15 @@ live into the gate. Loopback-exempt and ungated connections are never
 swept, and other users stream on untouched.
 
 Subscriptions arrive as one text frame after the handshake.
-Refusals are named, never silent: a malformed subscription, an
-unknown collector, arguments on a collector subscription, an
-unknown command and a security refusal each answer with a text
-frame naming the cause, and so does a frame that is neither a
-subscription nor one of the two verbs, with the connection
-staying open. One producer runs per identity; a second
+Refusals are named where the socket can carry them: a malformed
+subscription, an unknown collector, arguments on a collector
+subscription, an unknown command and a security refusal each answer
+with a text frame naming the cause, and so does a frame that is neither
+a subscription nor one of the two verbs, with the connection staying
+open. Delivery is best effort, though: every envelope queues behind
+standing output, so a backed-up or non-reading client may never see it,
+and one queued behind a backlog that then overflows is discarded with
+the connection. One producer runs per identity; a second
 subscriber joins the live stream. An identity with no listener for
 longer than the idle window is terminated and freed: for a
 collector stream the tail stops and the collector itself is never

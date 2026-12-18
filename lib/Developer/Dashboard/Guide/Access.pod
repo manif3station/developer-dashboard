@@ -143,12 +143,16 @@ The helper login page is the whole of what an outsider sees once a helper
 user exists: a username, a password, and no page names.
 
 Rotating a helper password is C<d2 auth add-user> again under the same
-username: every layered copy that stands is rewritten in place with a
+username: every copy in the visible chain is rewritten in place with a
 fresh salt and hash, and no copy is created where none stood - rotating
 a home-only account from a project makes no project shadow, so a
-home-only removal afterwards reaches everything, while a genuinely new
+home-only removal afterwards reaches everything in that chain, while a genuinely new
 account still lands in the write root. On success the old password stops working at
-once in every context; a copy storage cannot judge or will not rewrite is
+once in every context of the discovered chain only; another chain, under a
+different home, layer set or installation this process cannot see, keeps
+its old password and its old sessions standing until the command is run in
+that chain itself. A copy in the discovered chain storage cannot judge or
+will not rewrite is
 named in a loud non-zero failure, never certified rotated, and that copy
 stands as it stood until storage recovers. There is no separate change-password command.
 
@@ -158,7 +162,7 @@ excepted, so a revoked or legacy session can still end its own record: the accou
 still hold the unpredictable epoch copied into the session when it was
 issued. Rotation, C<d2 auth remove-user> and reusing a username for a
 replacement account therefore cut every session issued against the old
-record on its next request, on the ordinary routes, on a registered
+record in the discovered chain on its next request, on the ordinary routes, on a registered
 machine Ajax route (where a refused session falls through to the API key
 check, unchanged) and at WebSocket admission, layered roots included.
 Adding a helper again never resurrects a cut session, the last-helper case

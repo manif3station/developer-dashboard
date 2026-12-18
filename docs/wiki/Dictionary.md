@@ -596,7 +596,7 @@ unless `web.websocket_port` says otherwise. See [WebSocket](WebSocket).
 
 One text frame after the handshake naming what a page wants to watch, such
 as `ws:collector:demo.clock`, `ws:cmd@<dotted.command>?<args>` or
-`ws:collectors`. Refusals are named, never silent. `unsubscribe
+`ws:collectors`. Refusals are named where the socket can carry them; delivery is best effort, so a backed-up or non-reading client may never see one. `unsubscribe
 <identity>` leaves one. See [WebSocket](WebSocket).
 
 ## Switchboard
