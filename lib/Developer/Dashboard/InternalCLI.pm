@@ -87,7 +87,13 @@ sub helper_content {
     $name = $name eq '_dashboard-core' ? $name : canonical_helper_name($name);
     die "Unsupported helper command '$name'" if $name eq '';
     my $path = _helper_asset_path($name);
-    open my $fh, '<:raw', $path or die "Unable to read $path: $!";
+    # Issue 573: no shipped asset - an unmanaged staged helper
+    # standing where the fallback would be included - dies naming
+    # the helper an operator has to fix, never an empty path, and
+    # the operator body is never handed back as the asset.
+    die "Unable to run the built-in helper '$name': no shipped $name asset stands\n"
+      if !defined $path || $path eq '' || !-f $path;
+    open my $fh, '<:raw', $path or die "Unable to read the shipped $name asset $path: $!";
     my $content = do { local $/; <$fh> };
     close $fh or die "Unable to close $path: $!";
     return $content;
