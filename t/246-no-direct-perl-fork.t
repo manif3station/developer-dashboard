@@ -41,8 +41,15 @@ for my $path ( sort @source_files ) {
         next if $line =~ /^\s*#/;
         $line =~ s/(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")//g;
         $line =~ s/#.*\z//;
+        # Bounded guard, not a Perl parser: same-line quote-like literals
+        # and method calls are masked; multi-line literals, nested
+        # delimiters and a -> split across lines are named residuals -
+        # a false red there is answered by restaging, never a silent pass
+        # for a real call on its own line.
+        $line =~ s/(?<![\$\@\%\w])q[qwx]?\s*(?:\{[^}]*\}|\([^)]*\)|\[[^\]]*\]|<[^>]*>|\/[^\/]*\/|![^!]*!|\|[^|]*\|)//g;
+        $line =~ s/->\s*(?:CORE::)?fork\b//g;
         push @fork_calls, "$path:$line_number"
-          if $line =~ /(?<![\w:\$\@\%&>.-])(?:CORE::)?fork(?:\s*\(\s*\)|(?=\s*(?:;|\/\/|\|\|)))/;
+          if $line =~ /(?<![\w:\$\@\%&])(?:CORE::)?fork(?:\s*\(\s*\)|(?=\s*(?:;|\/\/|\|\|)))/;
     }
     close $source_fh or die "Unable to close Perl source '$path': $!";
 }

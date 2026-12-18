@@ -219,10 +219,12 @@ SKIP: {
 # Synchronised, CodeRabbit PR640: fixed delay from spawn proved no
 # ordering. Sender waits for the ready marker written at wait entry,
 # and the handler counts only signals while the wait flag stands.
+# Late enough, CodeRabbit 4983309650: signals at 2.0/2.3s, so a
+# full-timeout restart finishes past 5s and reds the 4.5 bound.
 my ($signals,$in_wait)=(0,0); $SIG{USR1} = sub { $signals++ if $in_wait };
 my $parent=$$; my $ready="$ARGV[0].ready";
 my $s = Developer::Dashboard::GoRoutine::spawn(
-  [ $^X, '-e', "my \$d=time()+20; select undef,undef,undef,0.02 while !-e \$ARGV[0] && time()<\$d; select undef,undef,undef,0.8; kill 'USR1', $parent; select undef,undef,undef,0.3; kill 'USR1', $parent;", $ready ], {} );
+  [ $^X, '-e', "my \$d=time()+20; select undef,undef,undef,0.02 while !-e \$ARGV[0] && time()<\$d; select undef,undef,undef,2.0; kill 'USR1', $parent; select undef,undef,undef,0.3; kill 'USR1', $parent;", $ready ], {} );
 my $t0=now(); my $ran=0;
 go sub { $ran=1 }, { after=>3 };
 $in_wait=1; open my $rf,'>',$ready or die $!; close $rf;
