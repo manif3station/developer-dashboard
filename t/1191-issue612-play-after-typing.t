@@ -1380,6 +1380,39 @@ async function scenario(name) {
   else if (name === 'clean_save_unknown') {
     await pressSave(); await advance(1000); await settle();
   }
+  else if (name === 'clean_play_unknown') {
+    // The Play twin of the clean Save: nobody touched it, Play.
+    await pointerPlay();
+  }
+  else if (name === 'acked_get_bfcache_blur_close') {
+    // A acked for real, Play a bare GET, frozen, restored, then
+    // focus in, blur away and close with no new input anywhere.
+    typeText(spec.instruction_a); await blurAndWait(3000);
+    await pointerPlay();
+    closePage(true); await settle();
+    document.visibilityState = 'visible'; document.hidden = false;
+    dispatch(window, 'pageshow', { persisted: true });
+    await advance(500);
+    document.activeElement = editor;
+    dispatch(form, 'focusin', { target: editor }); dispatch(editor, 'focus', {});
+    await blurAndWait(3000);
+    fireBeforeUnload(); closePage(false); await settle();
+  }
+  else if (name === 'postnav_large_blur' || name === 'postnav_large_save') {
+    // The POST twin of the slow GET large cells: B typed and
+    // Played, the form submit a slow navigation and the page
+    // still standing, a large newer edit blurred or Saved. No
+    // closing carrier can take it, so it leaves whole while the
+    // page stands or the submit locked the editor.
+    typeText(spec.instruction_b); await pointerPlay();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    if (!out.locked) {
+      typeText(spec.instruction_large);
+      if (name === 'postnav_large_blur') await blurAndWait(3000);
+      else await pressSave();
+      await advance(1000); await settle();
+    }
+  }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
     type(); document.activeElement = play;
     dispatch(form, 'focusout', { relatedTarget: play, target: editor });
@@ -3999,7 +4032,7 @@ CHILD
       or diag $nul ? "answered $nul->[0]: " . substr( $nul->[2], 0, 200 ) : "died: $nul_err";
 
     SKIP: {
-        skip 'node is not available on this machine', 22 if !command_in_path('node');
+        skip 'node is not available on this machine', 26 if !command_in_path('node');
 
         my $decoded_attr = sub {
             my ($value) = @_;
@@ -4386,6 +4419,44 @@ CHILD
             '612 clean: Save over a page nobody touched, unknown section and all, posts nothing or leaves the disk byte for byte, never a canonical rewrite for nothing' )
           or diag "$clean_err; " . $summary->($clean);
 
+        # Play over the same untouched page posted the canonical
+        # rewrite the clean Save was just forbidden: opened, and
+        # either no instruction carrier at all or the disk byte
+        # for byte, unknown section and all.
+        my $cleanplay_text = "TITLE: Pin612\n$sep\nBOOKMARK: cleanplay612\n$sep\n"
+          . "FUTURE612: keep-me-612\n$sep\nHTML: <p>cleanplay-612</p>\n";
+        $stand->( 'cleanplay612', $cleanplay_text );
+        my ( $cleanplay, $cleanplay_err ) = $capture->( 'cleanplay612', 'clean_play_unknown',
+            { loaded_instruction => $cleanplay_text } );
+        $replay_submits->($cleanplay);
+        ok( $opened->($cleanplay)
+              && ( !@{ [ $carriers->($cleanplay) ] }
+                || ( eval { $store->read_saved_entry('cleanplay612') } // '' ) eq $cleanplay_text ),
+            '612 clean: Play over a loaded page nobody touched, unknown section and all, opens the render and posts no instruction carrier or leaves the disk byte for byte, never a canonical rewrite for nothing' )
+          or diag "$cleanplay_err; " . $summary->($cleanplay);
+
+        # The restore forgot the ack the GET stood on, so a blur
+        # and a close with no new input posted the acked text
+        # again. One carrier in the whole scenario, the acked one.
+        my ( $bfack, $bfack_err ) =
+          $stage->( 'bfack612', 'acked_get_bfcache_blur_close', 'bfack-a-612', 'bfack-b-612' );
+        ok( @{ [ $carriers->($bfack) ] } == 1 && $opened->($bfack),
+            '612 bfcache: an acked edit Played by bare GET, frozen, restored, blurred and closed with no new input leaves exactly one carrier in the whole scenario, the restore never forgetting the ack' )
+          or diag "$bfack_err; carriers " . scalar @{ [ $carriers->($bfack) ] } . '; ' . $summary->($bfack);
+
+        for my $case ( [ 'postnav_large_blur', 'blurred only' ], [ 'postnav_large_save', 'Saved by click' ] ) {
+            my ( $scenario, $label ) = @$case;
+            my $id = $scenario eq 'postnav_large_blur' ? 'postlarge612' : 'postsavelarge612';
+            my ( $f, $err ) = $stage->( $id, $scenario, "$id-a-612", "$id-b-612",
+                { instruction_large => $instruction_for->( $id, "large-$id-612 " . ( 'x' x 80000 ) ) } );
+            ok( $f->{locked}
+                  || ( grep { ( $_->{accepted} // 1 ) && $carries->( $_, "large-$id-612" )
+                        && ( ( $_->{bytes} // 0 ) > 65536 || length( $_->{instruction} // '' ) > 65536 ) }
+                      $carriers->($f) ),
+                "612 navigation: a large newer edit during a slow Play form-submit POST, $label, leaves whole on an accepted carrier while the page stands or the editor is locked, never stranded behind the submitted text" )
+              or diag "$err; " . $summary->($f);
+        }
+
         if ( $marker_query eq '' ) {
             ok( 1, '612 marker: Play adds no query marker, so none can break a semicolon value from the middle' );
         }
@@ -4686,7 +4757,11 @@ CHILD
     {
         require Developer::Dashboard::ActionRunner;
         require Developer::Dashboard::PageResolver;
-        open my $cfh, '>', "$home/.developer-dashboard.json" or die "provider config: $!";
+        # The global config root, plainly: a repo config in a
+        # home with no project root is read by nobody, and the
+        # first shape of this cell proved only that.
+        make_path( $paths->config_root );
+        open my $cfh, '>', $paths->config_root . '/config.json' or die "provider config: $!";
         print {$cfh} '{"providers":[{"id":"actcafe612","page":{"id":"actcafe612",'
           . '"title":"Act","layout":{"body":"act body"},"state":{"alpha":"one612"},'
           . '"actions":[{"id":"caf\u00e9act612","label":"Cafe","kind":"builtin",'
@@ -4714,7 +4789,7 @@ CHILD
         ok( $acted && $acted->[0] == 200 && $acted->[1] =~ /one612/,
             '612 action: a cafe action id href, percent-decoded once to unflagged PATH_INFO bytes, dispatches and the action runs whole, never refused or unmatched' )
           or diag $acted ? "answered $acted->[0]: " . substr( $acted->[1], 0, 160 ) : "died: $@";
-        unlink "$home/.developer-dashboard.json";
+        unlink $paths->config_root . '/config.json';
     }
 
     # Last, and removed after: a standing Chinese nav fragment
@@ -4735,6 +4810,167 @@ CHILD
             '612 nav: a standing Chinese nav fragment leaves an unrelated ASCII page answering 200 whole, never a 500 for a file nobody asked for' )
           or diag $plain ? "answered $plain->[0]" : "died: $plain_err";
     }
+    # Hostile read, the encoding fix's own fallout. Decoding the
+    # form once left every consumer that still wanted bytes
+    # holding characters: the editor's ddSource came back
+    # mojibake, so one typed character re-saved the corruption
+    # (and a Chinese id forked a mojibake page beside the real
+    # one); a transient Chinese instruction died in the gzip; a
+    # saved ajax file died escaping its query; an internal
+    # bookmark to an encoded name opened a blank editor; and a
+    # helper whose password was stored as UTF-8 bytes, the CLI
+    # shape, was locked out or died at the login.
+    my $emo612 = "\x{1F600}";
+    my $as_text612 = sub {
+        my ($s) = @_;
+        $s //= '';
+        return $s if utf8::is_utf8($s);
+        return eval { decode( 'UTF-8', $s, FB_CROAK ) } // $s;
+    };
+    my $post_instruction = sub {
+        my ( $path, $instruction ) = @_;
+        return $request->(
+            path => $path, method => 'POST',
+            body => 'mode=edit&dd_autosave=1&instruction=' . uri_escape_utf8($instruction) );
+    };
+    for my $case (
+        [ 'an ASCII id with Chinese, cafe and emoji text', 'edbody612' ],
+        [ 'a Chinese id',                                  $zh612 . 'ed612' ],
+      )
+    {
+        my ( $label, $id ) = @$case;
+        my $instruction = "TITLE: $zh612 $cafe612 $emo612 t612\n$sep\nBOOKMARK: $id\n$sep\n"
+          . "HTML: <p>$zh612 $cafe612 $emo612 body612</p>\n";
+        $post_instruction->( '/app/seeded612/edit', $instruction );
+        my ($path) = $bytes_path->( '/app/' . uri_escape( encode( 'UTF-8', $id ) ) );
+        my ( $edit, $edit_err ) = $request->( path => "$path/edit" );
+        my ($json) = $edit
+          ? $as_text612->( $edit->[2] ) =~ /ddSource\.value = (".*")\s*;\nddLoadBlocks\(ddSource/s
+          : ();
+        my $source = defined $json ? eval { JSON::PP->new->decode($json) } : undef;
+        my ( $resaved, $resave_err );
+        if ( defined $source ) {
+            my $typed = $source;
+            $typed =~ s/body612<\/p>/body612X<\/p>/;
+            ( $resaved, $resave_err ) = $post_instruction->( "$path/edit", $typed );
+        }
+        my $reack = $ack_of->($resaved);
+        my $disk  = $disk_bytes->( $root612 . '/' . encode( 'UTF-8', $id ) );
+        ok( defined $source
+              && index( $source, "$zh612 $cafe612 $emo612 body612" ) >= 0
+              && index( $source, "BOOKMARK: $id" ) >= 0
+              && index( $source, "\x{e4}\x{b8}\x{ad}" ) < 0
+              && $resaved && $resaved->[0] == 200
+              && $reack && ( $reack->{id} // '' ) eq $id
+              && $holds_once->( $disk, "$zh612 $cafe612 $emo612 body612X" )
+              && index( $disk, encode( 'UTF-8', "\x{e4}\x{b8}\x{ad}" ) ) < 0,
+            "612 editor: $label loads into ddSource as the exact text, no mojibake, and one character typed from that source saves acked under the same id with the disk encoded once, never a forked mojibake page" )
+          or diag 'editor ' . ( $edit ? $edit->[0] : "died $edit_err" )
+          . '; source ' . ( defined $source ? 'decoded' : 'none' )
+          . '; resave ' . ( $resaved ? $resaved->[0] : 'none ' . ( $resave_err // '' ) )
+          . '; ack id codepoints '
+          . ( $reack ? join( ',', map { sprintf '%X', ord } split //, $reack->{id} // '' ) : 'none' );
+    }
+
+    for my $case ( [ 'edit', '' ], [ 'render', 'mode=render&' ] ) {
+        my ( $label, $prefix ) = @$case;
+        my ( $response, $error ) = $request->(
+            path  => '/',
+            query => $prefix . 'instruction=' . uri_escape_utf8(
+                "TITLE: $zh612 $emo612 t612\n$sep\nBOOKMARK: trans612\n$sep\n"
+                  . "HTML: <p>$zh612 $emo612 trans-mk612</p>\n" ) );
+        ok( $response && $response->[0] == 200
+              && index( $as_text612->( $response->[2] ), 'trans-mk612' ) >= 0,
+            "612 transient: a Chinese and emoji instruction in the query, $label, answers 200 whole, never a wide-character death in the token" )
+          or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
+    }
+    {
+        require Developer::Dashboard::Codec;
+        my ( $response, $error ) = $request->(
+            path  => '/',
+            query => 'instruction=' . uri_escape_utf8(
+                "TITLE: $cafe612 t612\n$sep\nBOOKMARK: trans612\n$sep\n"
+                  . "HTML: <p>$cafe612 cafe-mk612</p>\n" ) );
+        my ($token) = $response ? $as_text612->( $response->[2] ) =~ /token=([A-Za-z0-9%+\/=._-]+)/ : ();
+        my $payload = $token
+          ? eval { Developer::Dashboard::Codec::decode_payload( uri_unescape($token) ) }
+          : undef;
+        $payload = encode( 'UTF-8', $payload ) if defined $payload && utf8::is_utf8($payload);
+        ok( defined $payload && index( $payload, encode( 'UTF-8', $cafe612 ) ) >= 0
+              && index( $payload, "caf\xe9" ) < 0,
+            '612 transient: the cafe token payload carries the text as UTF-8 encoded exactly once, never a lone Latin-1 byte' )
+          or diag 'token ' . ( $token ? 'found' : 'none' ) . '; payload hex '
+          . ( defined $payload ? unpack( 'H*', substr( $payload, 0, 40 ) ) : 'none' );
+    }
+
+    make_path("$root612/ajax");
+    {
+        open my $afh, '>', "$root612/ajax/echo612.pl" or die "seed ajax: $!";
+        print {$afh} q{print "QS=" . ( $ENV{QUERY_STRING} // '' );};
+        close $afh;
+    }
+    for my $case (
+        [ 'GET',  { query => 'q=' . uri_escape_utf8($zh612) . '&c=' . uri_escape_utf8($cafe612) } ],
+        [ 'POST', { method => 'POST',
+                    body => 'q=' . uri_escape_utf8($zh612) . '&c=' . uri_escape_utf8($cafe612) } ],
+      )
+    {
+        my ( $label, $args ) = @$case;
+        my ( $response, $error ) = $request->( path => '/ajax/echo612.pl', %$args );
+        my $body = $response ? $as_text612->( $response->[2] ) : '';
+        ok( $response && $response->[0] == 200
+              && $body =~ /q=%E4%B8%AD%E6%96%87/i
+              && $body =~ /c=caf%C3%A9/i && $body !~ /%E9/i
+              && !$leaks->($body),
+            "612 ajax: a saved ajax file with a Chinese and cafe query, $label, runs with QUERY_STRING percent-encoded from UTF-8 exactly once, cafe as %C3%A9 never %E9, and no path leaked" )
+          or diag $response ? "answered $response->[0]: " . substr( $body, 0, 200 )
+          : 'died: ' . substr( $error // '', 0, 200 );
+    }
+
+    $post_instruction->( '/app/seeded612/edit',
+        $instruction_for->( $zh612 . 'target612', 'zh-target-mk612' ) );
+    $post_instruction->( '/app/seeded612/edit',
+        $instruction_for->( 'a b target612', 'space-target-mk612' ) );
+    for my $case (
+        [ 'an encoded Chinese id', 'jumpzhenc612',
+            '/app/' . uri_escape( encode( 'UTF-8', $zh612 . 'target612' ) ), 'zh-target-mk612' ],
+        [ 'an encoded space id', 'jumpspace612', '/app/a%20b%20target612', 'space-target-mk612' ],
+      )
+    {
+        my ( $label, $id, $target, $marker ) = @$case;
+        $stand->( $id, $target );
+        my ( $response, $error ) = $request->( path => "/app/$id", query => 'dd_render=1' );
+        ok( $renders->( $response, $marker ),
+            "612 bookmark: an internal bookmark to $label renders the target marker whole, never a blank editor for a name that stands" )
+          or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
+    }
+
+    # Last: helper users standing change what a local request is.
+    # The passwords are UTF-8 bytes, as the CLI stores them.
+    for my $case (
+        [ 'cafe',    'cafeu612', encode( 'UTF-8', $cafe612 . '-pass-123' ) ],
+        [ 'Chinese', 'zhu612',   encode( 'UTF-8', $zh612 . '-password-123' ) ],
+      )
+    {
+        my ( $label, $user, $password ) = @$case;
+        $auth->add_user( username => $user, password => $password, role => 'helper' );
+        my ( $response, $error ) = $request->(
+            path => '/login', method => 'POST', remote_addr => '203.0.113.7',
+            body => "username=$user&password=" . uri_escape($password) );
+        ok( $response && $response->[0] == 302,
+            "612 login: a helper with a $label password stored as UTF-8 bytes logs in 302, never locked out or a wide-character death" )
+          or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
+    }
+    {
+        my ( $response, $error ) = $request->(
+            path => '/login', method => 'POST', remote_addr => '203.0.113.7',
+            body => 'username=nobody612&password='
+              . uri_escape( encode( 'UTF-8', $zh612 . '-password-123' ) ) );
+        ok( $response && $response->[0] == 401,
+            '612 login: an unknown user with a Chinese password is refused 401, never a death that tells an attacker the name was wrong' )
+          or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
+    }
+
 }
 
 done_testing();
@@ -4889,6 +5125,21 @@ between them, not Play; and the pre-existing CODE shapes standing
 behind a fragment, a POST body and an edit GET, none of them a
 Play save and each wanting its own ticket rather than a cell
 smuggled into this one.
+Flagged in the encoding round and deliberately not pinned
+here: a provider page with Chinese text dying in the
+ActionRunner sha256 on render, pre-existing and no Play save;
+CODE stderr coming back mojibake while stdout stands whole;
+ajax filenames beyond ASCII, and the path an ajax failure
+leaks; the nav data-nav-id mojibake beside the nav body that
+stands; the double-encoded static name that answered on the
+legacy tolerance and now 404s, wanting a ruling on whether
+that tolerance was ever a promise; Save pressed while a Play
+waits on the same text, wanting a ruling on which intent
+wins; a lock-only large flight at the end of a navigation,
+where locking alone strands what the flight carried; and
+SkillDispatcher line 1353, the same uri_escape over characters
+the ajax cells pin, to take the same fix rather than a second
+pin spelling the module.
 
 =head1 REAL ACK, WHAT IS REAL AND WHAT IS STUBBED
 
@@ -5041,6 +5292,26 @@ ids must work; the old cells stand for the double-encoded
 spellings beside them, and every new path is unflagged UTF-8
 PATH_INFO bytes, never the decoded characters the earlier
 cells handed over.
+
+The encoding fallout round, every fault proven before it was
+pinned and red today, the rest of the file green: a clean Play
+posting the canonical rewrite the clean Save was forbidden
+(219); a bfcache restore forgetting the ack a bare GET stood
+on, blur and close posting the acked text again (220); a large
+newer edit during a slow form-submit POST, blurred or Saved,
+stranded behind the submitted text (221-222, the POST twins of
+215-216); ddSource mojibake, one typed character re-saving the
+corruption and a Chinese id forking a mojibake page (240-241);
+a transient Chinese and emoji instruction dying in the token
+gzip and a cafe token holding a lone Latin-1 byte (242-244); a
+saved ajax file dying escaping a Chinese query, GET and POST
+(245-246); an internal bookmark to an encoded Chinese or space
+id opening a blank editor (247-248); and a helper password
+stored as UTF-8 bytes locked out or dying, an unknown user
+with one dying too (249-251). The cafe action cell above was
+the tester's own fault, a repo config in a home with no project
+root and no providers read; it stands in the global config
+root now (238) and greens.
 
 Deliberately unpinned this round, flagged so none is lost:
 standing Latin-1, CP1252 and %00 files, which want a ruling on
