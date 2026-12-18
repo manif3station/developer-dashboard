@@ -45,210 +45,334 @@ sub owner_loses {
     return join '+', @lost;
 }
 
+# purpose: lex one Perl source line down to the code a line scanner may
+#          trust - string bodies blanked, heredoc openers reported - so
+#          text that only READS like a drop, an assertion or an
+#          operation, inside a quoted, q-style or heredoc body, can
+#          neither satisfy nor trip the scan. Backtick and qx bodies
+#          stay visible: they are commands that run, not data.
+# input:   $line - one comment-stripped source line.
+# output:  ( $code, \@heredocs ) - the line with each string replaced
+#          by '' and each heredoc opener by a placeholder, and the
+#          heredocs the line opens as [ tag, indented ] in order.
+sub _lex_line {
+    my ($line) = @_;
+    my $code = '';
+    my @heredocs;
+    my %pair = ( '(' => ')', '[' => ']', '{' => '}', '<' => '>' );
+    my $pos  = 0;
+    while ( $pos < length $line ) {
+        my $rest = substr $line, $pos;
+        my $prev = $pos ? substr( $line, $pos - 1, 1 ) : '';
+
+        # Every heredoc opener form writes data: quoted, double
+        # quoted, backtick, bare and indented. Recognising only
+        # <<'TAG' let the other forms smuggle a drop, or hide an
+        # operation, in a body that never runs as this program.
+        if ( $rest =~ /\A<<(~)?[ \t]*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|`([A-Za-z_]\w*)`|([A-Za-z_]\w*))/ ) {
+            push @heredocs, [ $2 // $3 // $4 // $5, $1 ? 1 : 0 ];
+            $code .= ' <<HEREDOC ';
+            $pos += length $&;
+            next;
+        }
+        if ( $rest =~ /\A(['"`])/ && $prev ne '$' ) {
+            my $quote = $1;
+            my $end   = $pos + 1;
+            while ( $end < length $line ) {
+                my $c = substr $line, $end, 1;
+                if    ( $c eq '\\' )    { $end += 2; next }
+                elsif ( $c eq $quote )  { last }
+                $end++;
+            }
+            $code .= $quote eq '`'
+              ? ' ' . substr( $line, $pos + 1, $end - $pos - 1 ) . ' '
+              : q{''};
+            $pos = $end + 1;
+            next;
+        }
+        if ( $prev !~ /[\w\$@%]/ && $rest =~ /\A(qq|qw|qr|qx|q)([(\[{<\/#!|~:;.,?\-+*%&^])/ ) {
+            my ( $op, $open ) = ( $1, $2 );
+            my $close = $pair{$open} // $open;
+            my $end   = $pos + length $&;
+            my $start = $end;
+            my $depth = 1;
+            while ( $end < length $line && $depth ) {
+                my $c = substr $line, $end, 1;
+                if    ( $c eq '\\' )                       { $end += 2; next }
+                elsif ( $close ne $open && $c eq $open )  { $depth++ }
+                elsif ( $c eq $close )                    { $depth--; last if !$depth }
+                $end++;
+            }
+            $code .= $op eq 'qx'
+              ? ' ' . substr( $line, $start, $end - $start ) . ' '
+              : q{''};
+            $pos = $end + 1;
+            next;
+        }
+        $code .= substr $line, $pos, 1;
+        $pos++;
+    }
+    return ( $code, \@heredocs );
+}
+
+# purpose: decide whether a line terminates a heredoc body.
+# input:   $line - the raw line; $heredoc - [ tag, indented ].
+# output:  true when the line is the tag alone, indented only where
+#          the opener was the indented form.
+sub _heredoc_end {
+    my ( $line, $heredoc ) = @_;
+    my ( $tag, $indented ) = @$heredoc;
+    return $indented ? $line =~ /\A\s*\Q$tag\E\s*\z/ : $line =~ /\A\Q$tag\E\s*\z/;
+}
+
+# purpose: split a call's text on its top level commas, so a launch
+#          argv can be read element by element instead of by a
+#          pattern that any later mention of a variable satisfies.
+# input:   $text - the inside of a call or an array reference.
+# output:  the elements, trimmed, a trailing empty one dropped.
+sub _split_top {
+    my ($text) = @_;
+    my @parts;
+    my $part  = '';
+    my $depth = 0;
+    my $quote = '';
+    my @chars = split //, $text;
+    for my $i ( 0 .. $#chars ) {
+        my $c = $chars[$i];
+        if ( $quote ne '' ) {
+            $part .= $c;
+            $quote = '' if $c eq $quote && ( $i == 0 || $chars[ $i - 1 ] ne '\\' );
+            next;
+        }
+        if    ( $c =~ /['"`]/ )       { $quote = $c }
+        elsif ( $c =~ /[(\[{]/ )      { $depth++ }
+        elsif ( $c =~ /[)\]}]/ )      { $depth-- }
+        elsif ( $c eq ',' && !$depth ) { push @parts, $part; $part = ''; next }
+        $part .= $c;
+    }
+    push @parts, $part;
+    @parts = map { my $p = $_; $p =~ s/\A\s+//; $p =~ s/\s+\z//; $p } @parts;
+    pop @parts while @parts && $parts[-1] eq '';
+    return @parts;
+}
+
+# purpose: find the launches in a span of source and keep the ones
+#          that run one named script AS the program, under a Perl
+#          interpreter: the interpreter first, then only flags that
+#          still run the program that follows, then the script
+#          variable itself. A script handed to another program or
+#          to -e as data, compiled only under -c, renamed by
+#          concatenation, or run under a variable that merely
+#          contains PERL, is not this child running.
+# input:   $text - the span; $script - the script variable name.
+# output:  a list of [ start, end ] offsets of the valid launches.
+sub _script_launches {
+    my ( $text, $script ) = @_;
+    my @valid;
+    while ( $text =~ /\b(?:spawn|system|exec)\s*\(/g ) {
+        my $start = $-[0];
+        my $pos   = pos $text;
+        my ( $depth, $quote ) = ( 1, '' );
+        while ( $pos < length $text && $depth ) {
+            my $c = substr $text, $pos, 1;
+            if ( $quote ne '' ) {
+                $quote = '' if $c eq $quote && substr( $text, $pos - 1, 1 ) ne '\\';
+            }
+            elsif ( $c =~ /['"`]/ ) { $quote = $c }
+            elsif ( $c eq '(' )     { $depth++ }
+            elsif ( $c eq ')' )     { $depth-- }
+            $pos++;
+        }
+        next if $depth;
+        my @args = _split_top( substr $text, pos($text), $pos - pos($text) - 1 );
+        my @argv = @args && $args[0] =~ /\A\[(.*)\]\z/s ? _split_top($1) : @args;
+        next if @argv < 2;
+        my $interpreter = shift @argv;
+        my $bare = $interpreter =~ /\A['"]([^'"]*)['"]\z/ ? $1 : undef;
+        next
+          if $interpreter ne '$^X' && $interpreter ne '$PERL'
+          && !( defined $bare && $bare =~ m{(?:\A|/)perl(?:\.exe)?\z} );
+        my $program;
+        while (@argv) {
+            my $arg = shift @argv;
+            if ( $arg =~ /\A['"](-[^'"]*)['"]\z/ ) {
+                my $flag = $1;
+                if ( $flag eq '--' ) { $program = shift @argv; last }
+                if    ( $flag eq '-I' ) { shift @argv; next }
+                elsif ( $flag =~ /\A(?:-I.+|-[wWTtUl]+|-[Mm]\S+|-0\S*)\z/s ) { next }
+                $program = undef;
+                last;
+            }
+            $program = $arg;
+            last;
+        }
+        push @valid, [ $start, $pos ]
+          if defined $program && $program eq '$' . $script;
+    }
+    return @valid;
+}
+
 # purpose: decide whether a file stages its denials under a dropped-uid child -
 #          a spawned child script, written in the file as a heredoc, that drops
 #          from uid 0 to a non-zero uid before it runs, with the drop itself
 #          asserted, so the parent's privileges cannot defeat the denial.
-# input:   $lines - the file's comment-stripped lines; $span - the chmod span
-#          under judgement, which must itself launch the child.
+#          Fail closed throughout: a shape this line scanner cannot
+#          read certainly keeps its finding rather than earning an
+#          exemption.
+# input:   $lines - the file's comment-stripped lines; $after - the
+#          source from the chmod to the end of its span; $target -
+#          the chmodded variable; $mode - the chmod's octal mode.
 # output:  true when the whole shape stands.
 sub dropped_uid_child_guard {
-    my ( $lines, $span, $target ) = @_;
+    my ( $lines, $after, $target, $mode ) = @_;
 
-    # The exemption covers a denial exercised in the child,
-    # never one the parent exercises itself: a parent file
-    # operation on the chmodded target in the span (open and
-    # kin, same statement) keeps its own guard, whatever
-    # child the span also launches.
-    return 0
-      if defined $target
-      && $span =~ /\b(?:open|opendir|sysopen|unlink|rename|mkdir|rmdir|truncate)\b[^;]*\Q$target\E\b/s;
+    # The dropped child is not the owner, and setuid alone leaves
+    # its groups standing, so every access the owner loses must be
+    # denied to group and other too: 0077, 0070, 0007 and a write
+    # denial at 0466 all let the child straight back in.
+    my ( $owner, $group, $other ) = map { substr $mode, $_, 1 } 1 .. 3;
+    for my $bit ( 4, 2 ) {
+        return 0 if !( $owner & $bit ) && ( ( $group & $bit ) || ( $other & $bit ) );
+    }
 
-    # The span must launch a child: the denial is staged under
-    # the spawn, not in this process.
-    return 0 if $span !~ /\b(?:spawn|system|exec)\s*\(/;
+    # Names the target also answers to, so an alias cannot carry
+    # the parent's own operation past the check below.
+    my %names = ( substr( $target, 1 ) => 1 );
+    for my $line (@$lines) {
+        $names{$1} = 1
+          if $line =~ /\$(\w+)\s*=\s*\$(?:@{[ join '|', map { quotemeta } keys %names ]})\b\s*;/;
+    }
 
-    # Find the child scripts this file writes - a heredoc
-    # printed through a handle - and bind each to the child it
-    # becomes: the handle's open names the script variable,
-    # and the span's launch must name that same variable as
-    # its program. An asserted drop in a heredoc the span
-    # never launches guards nothing that runs.
+    # Find the child scripts this file writes - a heredoc printed
+    # through a handle - and bind each to the child it becomes:
+    # the handle's open names the script variable, and a launch
+    # after the chmod must run that same variable as its program.
+    # An asserted drop in a heredoc nothing launches guards
+    # nothing that runs.
     for my $i ( 0 .. $#$lines ) {
-        next if $lines->[$i] !~ /print\s*\{\s*\$(\w+)\s*\}\s*<<\s*'(\w+)'/;
-        my ( $handle, $tag ) = ( $1, $2 );
+        next if $lines->[$i] !~ /print\s*\{\s*\$(\w+)\s*\}/;
+        my $handle = $1;
+        my ( undef, $opened ) = _lex_line( $lines->[$i] );
+        next if !@$opened;
         my ($script) = join( "\n", @$lines ) =~
           /\bopen\s+my\s+\$\Q$handle\E\s*,\s*['"]>['"],\s*\$(\w+)/;
         next if !defined $script;
-        # The script must be the launched program under a
-        # Perl interpreter, not a data argument (cat $script).
-        next if $span !~ /\b(?:spawn|system|exec)\s*\(\s*\[?\s*(?:\$\^X|\$\w*PERL\w*|['"]perl['"])[^;]*\$\Q$script\E\b/s;
+        my @launches = _script_launches( $after, $script );
+        next if !@launches;
 
-        # Walk the child's own lines, skipping any nested
-        # heredoc's text - a script the child itself writes is
-        # data, not the child's execution. The assertion
-        # search below skips nested text on the same terms:
-        # an assertion-shaped line inside a script the child
-        # writes verifies nothing the child does.
-        my ( $drop_at, $assert_at, $call_at );
-        my @skip;
-        my $dead = 0;
-        # Hugo L1: text order is not execution. A drop in a
-        # sub or conditional may never run, so only a drop at
-        # the child's top level - or in the one conditional
-        # that is the guard itself, if the effective uid is
-        # 0 - counts. Block depths of sub/conditional openers.
-        my $depth = 0;
-        my @blocks;
-        my @subs;
-        # Named subs exist from compile time, so a call can
-        # precede its definition in the text.
-        my %sub_names;
-        my @preskip;
-        for my $n ( $i + 1 .. $#$lines ) {
-            my $pre = $lines->[$n];
-            if (@preskip) {
-                shift @preskip if $pre =~ /\A\Q$preskip[0]\E\s*\z/;
-                next;
-            }
-            last if $pre =~ /\A\Q$tag\E\s*\z/;
-            # A sub named inside nested heredoc data is data,
-            # not a child sub (CodeRabbit 4970796832).
-            $sub_names{$1} = 1 if $pre =~ /\bsub\s+(\w+)\b[^{;]*\{/;
-            push @preskip, $pre =~ /<<\s*'(\w+)'/g;
+        # The exemption covers a denial exercised in the child,
+        # never one the parent exercises itself. Rather than
+        # enumerate the roads a parent can take to the file -
+        # open, an alias, backticks, system cat, a helper, a
+        # method - any mention of the target after the chmod
+        # statement, outside the launches that hand it to the
+        # child, keeps the parent's own guard.
+        my $rest = $after;
+        my ($chmod_end) = $after =~ /\A[^;]*;/s ? ( length $& ) : (0);
+        for my $range ( sort { $b->[0] <=> $a->[0] } [ 0, $chmod_end ], @launches ) {
+            substr( $rest, $range->[0], $range->[1] - $range->[0] ) = '';
         }
-        my $refuse = 0;
+        next if grep { $rest =~ /\$(?:\Q$_\E\b|\{\Q$_\E\})/ } keys %names;
+
+        # The child's own code lines: nested heredoc bodies are
+        # data the child writes, in every opener form, and string
+        # bodies are blanked by the lexer, so neither can stand
+        # in for the drop, the assertion or the operation.
+        my @child;
+        my @skip;
         for my $j ( $i + 1 .. $#$lines ) {
-            my $line = $lines->[$j];
+            my $raw = $lines->[$j];
             if (@skip) {
-                shift @skip if $line =~ /\A\Q$skip[0]\E\s*\z/;
+                shift @skip if _heredoc_end( $raw, $skip[0] );
                 next;
             }
-            last if $line =~ /\A\Q$tag\E\s*\z/;
-            if ($dead) {
-                # The live else/elsif of a dead if is code
-                # again: skipping it hid a call standing
-                # before the drop.
-                if ( $dead == 1 && $line =~ /\A\s*\}\s*(?:else|elsif\s*\([^)]*\))\s*\{(.*)\z/s ) {
-                    $dead = 0;
-                    $line = $1;
-                }
-                else {
-                    $dead += ( $line =~ tr/{// ) - ( $line =~ tr/}// );
-                    $dead = 0 if $dead < 0;
-                    next;
-                }
+            last if _heredoc_end( $raw, $opened->[0] );
+            my ( $code, $nested ) = _lex_line($raw);
+            push @child, [ $j, $code, $raw ];
+            push @skip, @$nested;
+        }
+
+        # The drop must be the POSIX drop: a child that defines
+        # its own setuid, under any package, has told the scanner
+        # the name cannot be trusted. A bare setuid never counts
+        # below either, imported from anywhere or shadowed.
+        next if grep { $_->[1] =~ /\bsub\s+[\w:]*\bsetuid\b/ || $_->[1] =~ /\*\s*POSIX::setuid\b/ } @child;
+        my %sub_names;
+        for my $entry (@child) {
+            $sub_names{$1} = 1 if $entry->[1] =~ /\bsub\s+(\w+)\b[^{;]*\{/;
+        }
+
+        # Walk the child in execution shape. Text order is not
+        # execution: a drop in a sub, a conditional, a loop, a
+        # do block or the else of the guard may never run, so the
+        # brace stack is kept and only the top level, or the one
+        # conditional that is the guard itself - if the effective
+        # uid is 0 - can drop or assert. The statements themselves
+        # must stand alone and unconditional, which is what shuts
+        # out a postfix condition, a short circuit and a one line
+        # block that cannot run. Dead code drops nothing: the
+        # walk stops at a top level exit, die, __END__ or __DATA__.
+        my ( $drop_at, $assert_at, $call_at, $uid );
+        my @stack;
+        my $pending = '';
+        for my $n ( 0 .. $#child ) {
+            my ( $j, $code, $raw ) = @{ $child[$n] };
+            my $trimmed = $code;
+            $trimmed =~ s/\A\s+//;
+            $trimmed =~ s/\s+\z//;
+            last if $trimmed =~ /\A__(?:END|DATA)__\z/;
+            my $eligible = !@stack || ( @stack == 1 && $stack[0] eq 'guard' );
+            my $in_sub   = grep { $_ eq 'sub' } @stack;
+            last
+              if $eligible
+              && $trimmed =~ /\A(?:exit(?:\s*\(?\s*\d*\s*\)?)?|die(?:\s+(?:''|\$!|\$\w+))?)\s*;\z/;
+
+            if ( $eligible && !defined $drop_at
+                && $trimmed =~ /\APOSIX::setuid\s*\(\s*([1-9][0-9]*)\s*\)\s+or\s+(?:die|croak)(?:\s+(?:''|\$!|\$\w+))?\s*;\z/ ) {
+                ( $drop_at, $uid ) = ( $j, $1 );
             }
-            if ( $line =~ /\bif\s*\(\s*(?:0|''|"")\s*\)\s*\{/ ) { $dead = ( $line =~ tr/{// ) - ( $line =~ tr/}// ); next; }
-            @blocks = grep { $_ <= $depth } @blocks;
-            @subs   = grep { $_ <= $depth } @subs;
-            my $in_block = @blocks ? 1 : 0;
-            my $in_sub   = @subs ? 1 : 0;
-            my $uid0_guard = $line =~ /\bif\s*\(\s*(?:\$>\s*==\s*0|!\s*\$>|0\s*==\s*\$>)\s*\)\s*\{/;
-            if ( !$uid0_guard
-                && $line =~ /\b(?:sub\s+\w+|sub|if|unless|while|until|for|foreach|elsif|else)\b[^{;]*\{/ ) {
-                $in_block = 1 if $line =~ /\{.*\bsetuid\b/;
-                push @blocks, $depth + 1;
-                if ( $line =~ /\bsub\b[^{;]*\{/ ) {
-                    $in_sub = 1;
-                    push @subs, $depth + 1;
-                    # Fail closed (4970796838): code sharing a
-                    # sub opener line - before it, or after a
-                    # same-line close - cannot be read certainly
-                    # by a line scanner, so the exemption is
-                    # refused rather than a denial suppressed.
-                    $refuse = 1
-                      if $line =~ /\S[^\n]*\bsub\b[^{;]*\{/
-                      && $line !~ /\A\s*sub\b/;
-                    $refuse = 1 if $line =~ /\}\s*;\s*\S/;
-                }
+            elsif ( $eligible && defined $drop_at && !defined $assert_at
+                && $trimmed =~ /\A\$>\s*==\s*\Q$uid\E\s+or\s+(?:die|croak)(?:\s+(?:''|\$!|\$\w+))?\s*;\z/ ) {
+                $assert_at = $j;
             }
-            my $line_depth = $depth + ( $line =~ tr/{// ) - ( $line =~ tr/}// );
-            if ( !defined $drop_at && !$in_block
-                && $line =~ /setuid\s*\(\s*([1-9][0-9]*)\s*\)\s*or\s+(?:die|croak)\b/ ) {
-                $drop_at = $j;
-                my $uid = $1;
-                # The drop asserted after the fact: the
-                # effective uid compared against the same
-                # target, with a death on mismatch. A drop
-                # nobody verifies is a hope, not a guard - if
-                # it silently failed, the child would run
-                # privileged and the denial would vanish
-                # exactly as in the unguarded shape. The
-                # assertion is read on its own line before
-                # any heredoc that line opens - an assertion
-                # carrying a heredoc message is still an
-                # assertion - and every heredoc the drop
-                # line itself opens is skipped from the
-                # start, in opener order.
-                my @askip = $line =~ /<<\s*'(\w+)'/g;
-                my $ablock = 0;
-                for my $k ( $j + 1 .. $#$lines ) {
-                    my $later = $lines->[$k];
-                    if (@askip) {
-                        shift @askip if $later =~ /\A\Q$askip[0]\E\s*\z/;
-                        next;
-                    }
-                    last if $later =~ /\A\Q$tag\E\s*\z/;
-                    if ( $ablock > 0 ) {
-                        $ablock += ( $later =~ tr/{// ) - ( $later =~ tr/}// );
-                        $ablock = 0 if $ablock < 0;
-                        next;
-                    }
-                    if ( $later =~ /\b(?:sub\s+\w+|sub|if|unless|while|until|for|foreach|elsif|else)\b[^{;]*\{/
-                        && $later !~ /\$>\s*==\s*\Q$uid\E\b[^;\n]*\bor\s+(?:die|croak)\b/ ) {
-                        $ablock = ( $later =~ tr/{// ) - ( $later =~ tr/}// );
-                        next if $ablock > 0;
-                    }
-                    if ( $later =~ /\$>\s*==\s*\Q$uid\E\b[^;\n]*\bor\s+(?:die|croak)\b/ ) {
-                        $assert_at = $k;
-                        last;
-                    }
-                    push @askip, $later =~ /<<\s*'(\w+)'/g;
-                }
-            }
-            # First operation: method call OR direct filesystem
-            # op (Hugo L1) - an open/unlink before the drop is
-            # the denial exercised privileged. Sole exception:
-            # writing a fixture heredoc through the handle on
-            # the next line, which is setup, not the operation.
-            my $fixture_open = $line =~ /\bopen\s+my\s+\$(\w+)\s*,\s*['"]>['"]/
-              && ( $lines->[ $j + 1 ] // '' ) =~ /print\s*\{\s*\$\Q$1\E\s*\}\s*<</;
-            # A sub body is declaration, not execution: an
-            # uncalled helper's open before the drop runs
-            # nothing (CodeRabbit 4969838618). Calling a
-            # child-defined sub outside a sub IS execution,
-            # so that call is the operation instead. A drop
-            # inside a sub still never counts, above.
-            # Bare-argument and ampersand forms are calls too
-            # (4970796849): helper $file; and &helper();
-            my $sub_call = !$in_sub && grep {
-                $line =~ /(?:\A|[;{=(!])\s*&?\Q$_\E\b(?:\s*(?:\(|;|\z)|\s+[\$\@\%\"\'0-9])/
-                  && $line !~ /\bsub\s+\Q$_\E\b/
+
+            # First operation: a method call, parenthesis free or
+            # not, a call to a child defined sub, or a direct
+            # filesystem op - any of them before the verified drop
+            # is the denial exercised privileged. Sole exception:
+            # writing a fixture heredoc through the handle on the
+            # next line, which is setup, not the operation. A sub
+            # body is declaration, not execution.
+            my $fixture_open = $code =~ /\bopen\s+my\s+\$(\w+)\s*,/
+              && ( $child[ $n + 1 ] ? $child[ $n + 1 ][2] : '' ) =~ /print\s*\{\s*\$\Q$1\E\s*\}\s*<</;
+            my $sub_call = !$in_sub && $trimmed !~ /\Asub\b/ && grep {
+                $code =~ /(?:\A|[;{=(!])\s*&?\Q$_\E\b(?:\s*(?:\(|;|\z)|\s+[\$\@\%\"\'0-9])/
             } keys %sub_names;
             $call_at //= $j
               if $sub_call
               || ( !$in_sub
-                && ( $line =~ /->\s*\w+\s*\(/
+                && ( $code =~ /->\s*\w+/
                   || ( !$fixture_open
-                    && $line =~ /(?:\A|[;{=(!])\s*(?:open|sysopen|opendir|unlink|rename|mkdir|rmdir|truncate|chmod)\b/ ) ) );
-            $depth = $line_depth;
-            # The line is read for what it does first; only
-            # then do the heredocs it opens take the lines
-            # that follow - the opener line is code, its
-            # bodies are data. A line can open more than
-            # one heredoc, and every one of them is tracked:
-            # their bodies arrive in opener order, and an
-            # untracked second body would be read as code.
-            push @skip, $line =~ /<<\s*'(\w+)'/g;
-        }
-        next if $refuse || !defined $drop_at || !defined $assert_at;
+                    && $code =~ /(?:\A|[;{=(!])\s*(?:open|sysopen|opendir|unlink|rename|mkdir|rmdir|truncate|chmod)\b/ ) ) );
 
-        # The verified drop must precede the guarded
-        # operation: the child's first method invocation. A
-        # child that operates first and drops afterwards
-        # stages its denial behind the operation it was
-        # meant to bite, and the denial never lands.
+            for my $c ( split //, $code ) {
+                if ( $c eq '{' ) {
+                    push @stack,
+                        $pending =~ /\bif\s*\(\s*(?:\$>\s*==\s*0|0\s*==\s*\$>|!\s*\$>)\s*\)\s*\z/ ? 'guard'
+                      : $pending =~ /\bsub\b/ ? 'sub'
+                      :                         'block';
+                    $pending = '';
+                }
+                elsif ( $c eq '}' ) { pop @stack; $pending = '' }
+                elsif ( $c eq ';' ) { $pending = '' }
+                else                { $pending .= $c }
+            }
+        }
+        next if !defined $drop_at || !defined $assert_at;
+
+        # The verified drop must precede the guarded operation: a
+        # child that operates first and drops afterwards stages
+        # its denial behind the operation it was meant to bite.
         next if defined $call_at && $assert_at > $call_at;
         return 1;
     }
@@ -372,7 +496,7 @@ sub unguarded_denial_sites {
         # denial staged under a drop nobody verified, in a
         # script nothing launches, or behind the operation
         # it was meant to bite, still fails this scan.
-        next if dropped_uid_child_guard( \@lines, $span, $target );
+        next if dropped_uid_child_guard( \@lines, join( "\n", @lines[ $i .. $end ] ), $target, $mode );
 
         push @findings, { line => $i + 1, mode => $mode, target => $target, lost => $lost };
     }

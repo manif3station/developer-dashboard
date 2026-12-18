@@ -1304,8 +1304,10 @@ sub _collectors {
 # it stretched past the fixed bounds the staging used to poll
 # against (the old fixed 120-second HTTP bound, the 30-second
 # identification window; the ticket's numbered bounds now
-# stand at 30 seconds with a 90-second cap for HTTP and
-# identification alike), while a launch that is truly dead
+# stand at 40 seconds with a 120-second cap for HTTP, so
+# the maximum never shrinks below the flat bound replaced,
+# and 30 seconds with a 90-second cap for identification),
+# while a launch that is truly dead
 # shows none of it. The fingerprint below is that progress,
 # sampled from the serve's own signals: the serve log's size
 # and mtime, the home's web state record (pid, port and the
@@ -1469,7 +1471,12 @@ sub _await_staging {
         my $ready = $ready_test->( $started + 3 * $bound );
         return $ready if $ready;
         if ( Time::HiRes::time() - $started >= 3 * $bound ) {
-            $ready = $ready_test->( $started + 3 * $bound );
+            # The conviction recheck carries no cap deadline:
+            # the HTTP road refuses unread at or after the cap,
+            # so the expired deadline would refuse the very
+            # serve this recheck promises to ask. One fresh
+            # probe under its own ten-second bound instead.
+            $ready = $ready_test->(undef);
             return $ready if $ready;
             return undef;
         }
@@ -1501,7 +1508,7 @@ sub _await_staging {
         # so an exited CLI over a clear port has nothing
         # still starting. Readiness is rechecked first.
         if ( process_exited($cli) && !_listener_pids($port) ) {
-            $ready = $ready_test->( $started + 3 * $bound );
+            $ready = $ready_test->(undef);
             return $ready if $ready;
             return undef;
         }
@@ -1513,7 +1520,7 @@ sub _await_staging {
         my $activity_closed = $now - $quiet_since >= $bound;
         next if !$cap_closed && !$activity_closed;
         next if !$cap_closed && _staging_liveness( $cli, $before );
-        $ready = $ready_test->( $started + 3 * $bound );
+        $ready = $ready_test->(undef);
         return $ready if $ready;
         return undef;
     }
@@ -1656,7 +1663,7 @@ sub _start_serve {
     my @args = ( 'serve', '--host', '127.0.0.1', '--port', $port, '--workers', $workers );
     push @args, '--foreground' if $opts{foreground};
     my $cli = _spawn_cli( $home, $log, @args );
-    my $ready = _await_serve_ready( $home, $log, $port, $cli, $before, 30 );
+    my $ready = _await_serve_ready( $home, $log, $port, $cli, $before, 40 );
     my $master;
     if ($ready) {
         # Identification polls briefly: the process-table
