@@ -35,8 +35,8 @@ page claims more than the code keeps.
 | --- | --- | --- |
 | Plain `go sub { ... }` and `go name(args)`, including the sleeping example below | **Yes** | The C engine clones the calling interpreter (`perl_clone`, compiled only under `USE_ITHREADS`) and runs the Perl callback on a native thread. Without ithreads `go()` dies synchronously, inside the module, saying it could not start an engine thread and that this Perl may have been built without interpreter threads; the same message covers other engine-thread start failures. There is no automatic threadless Perl-callback fallback |
 | `context(after => ...)` | **Yes** | Its watcher is another parallel Perl callback on the engine, with its own die if the watcher cannot start |
-| Triggered `after`, `every`, `readable`, `writable` and `pid` forms, and `repeat => 1` alone (due at the next pump) | No, in source | C only waits on timers and IO readiness and samples pids; the registry, pump and dispatch are Perl. Nothing fires unless the main interpreter pumps - directly, in `wait_all`, in the module's own channel waits, or in the exit drain - so a main program asleep in ordinary `sleep` fires no timer. Callbacks run **synchronously on the main interpreter**, not in parallel: an ordinary sleep, blocking read or CPU stretch stalls the others, while the module's own channel waits pump re-entrantly. A pid is polled, never waited on, and does not bound the wait: with no timer standing, an unbounded pid-only wait can sleep up to an hour past the exit. That is a defect, named here, not a contract |
-| `spawn(\@argv, \%options)` | No | A separate operating system process natively (`posix_spawnp` on Unix, ANSI `CreateProcessA` on Windows). Genuinely parallel because it is another process, not a routine inside this one |
+| Triggered `after`, `every`, `readable`, `writable` and `pid` forms, and `repeat => 1` alone (due at the next pump) | No, in source | C only waits on timers and IO readiness and samples pids; the Perl routine table, pump and dispatch are Perl. Nothing fires unless the main interpreter pumps - directly, in `wait_all`, in the module's own channel waits, or in the exit drain - so a main program asleep in ordinary `sleep` fires no timer. Callbacks run **synchronously on the main interpreter**, not in parallel: an ordinary sleep, blocking read or CPU stretch stalls the others, while the module's own channel waits pump re-entrantly. A pid is polled, never waited on, and does not bound the wait: with no timer standing, an unbounded pid-only wait can sleep up to an hour past the exit. That is a defect, named here, not a contract |
+| `spawn(\@argv, \%options)` | No, in source | A separate operating system process natively (`posix_spawnp` on Unix, ANSI `CreateProcessA` on Windows). Genuinely parallel because it is another process, not a routine inside this one |
 
 Two edges of that table. An unknown or misspelled option is not a
 trigger: the call is silently a plain `go`, and dies without
@@ -53,8 +53,7 @@ is pumping, not receiving requests - so arrange registration on the
 main interpreter before the work starts, or design that receiving
 loop yourself. That too is a defect for a ticket, not behaviour to use.
 The threadless paths above are read from source; no threadless run
-is shown on this page, and every program here was run on an
-ithreads Perl.
+is shown on this page.
 So the honest claim is narrower and still worth making: the engine
 core, channel and context registries, event wait and process layer
 are C cores under a Perl API - the codec, `choose`, pump, dispatch
@@ -439,8 +438,8 @@ loop at the time.
 ## Timers, sockets and processes
 
 A `go` with triggers is a service routine. It keeps a main-thread
-dispatch, driven by a C event wait that waits on timers, IO readiness
-and process exit, and it returns a handle with `status`, `is_running`,
+dispatch, driven by a Perl pump over a C wait that waits on timers and IO
+readiness and samples pids, and it returns a handle with `status`, `is_running`,
 `age`, `error`, `kill`, `cancel_requested`, `is_killed` and `timeout`.
 
 | Trigger | Fires |
@@ -449,14 +448,16 @@ and process exit, and it returns a handle with `status`, `is_running`,
 | `every => $seconds` | Each time the interval passes, until killed, failed or the process exits |
 | `readable => $fh_or_fd` | When the handle or descriptor is ready to read; sockets on Windows |
 | `writable => $fh_or_fd` | When it is ready to write |
-| `repeat => 1` | Keeps an IO trigger registered after it fires |
-| `pid => $pid` | When the named process exits |
+| `repeat => 1` | With an IO trigger, keeps it registered after it fires; alone, due at the next pump |
+| `pid => $pid` | When sampling finds the named process gone - a pid is polled, never waited on, and an unbounded pid-only wait can sleep up to an hour past the exit (the defect named above) |
 
 Triggers can be combined: the callback runs when any of them fires.
-The C loop waits with `poll` on Unix and `select` on Windows, on a
-monotonic clock, and collects due routines before any callback runs,
-so a callback that registers or cancels other routines cannot corrupt
-the lists it was dispatched from. The web frontend's SSL stepping runs
+The loop is Perl: the pump first dispatches routines made ready by a
+channel send or close, then the C wait - `poll` on Unix, `select` on
+Windows, on a monotonic clock - returns the due routine ids as a
+list, and Perl dispatches from that list, so a callback that
+registers or cancels other routines cannot corrupt the list it was
+dispatched from. The web frontend's SSL stepping runs
 as repeating routines of exactly this kind, one per accepted client,
 each stepping its own client's state machine every 0.05 seconds.
 
@@ -549,7 +550,7 @@ child exit status: 0
   C engine core            C event wait        C process layer
   (xlib/)                  (xlib/)             (xlib/)
   native threads,          timers, IO          posix_spawnp,
-  cloned interpreters,     readiness,          CreateProcess,
+  cloned interpreters,     readiness,          CreateProcessA,
   channel, waitgroup       pid sampling,       pipes, signals,
   and context registries,  monotonic clock     process table
   deadline sweeper

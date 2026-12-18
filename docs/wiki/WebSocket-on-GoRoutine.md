@@ -20,9 +20,10 @@ Dashboard adds live, bidirectional WebSocket streaming of real
 commands and logs to a synchronous Perl web application -
 Starman pre-forking its workers off Windows where more than the
 default one worker is asked for, Standalone on Windows - with the
-stream companion in the web's master process, not in a worker, with
-no extra CPAN event loop, no
-CPAN WebSocket module, no second service to deploy, and with the
+stream companion in the web's master process, not in a worker, its
+own code loading no extra CPAN event loop and no
+CPAN WebSocket module (what a dependency tree loads is not
+claimed), no second service to deploy, and with the
 process-tree supervision, identity and reconnect semantics built in
 rather than left to you. Without ithreads the companion, a plain
 `go` Perl callback, fails to start and pages serve with no live
@@ -104,8 +105,9 @@ including its named limits, is in [Live Streams over
 WebSocket](WebSocket).
 
 Because one routine owns every client, every producer and every
-identity, there are no locks, no shared variables and no cross-thread
-races over stream state. Replacement, attach, idle reaping and
+identity, there are no locks over stream state (the C registries
+underneath keep their own), no shared variables and no cross-thread
+races over that state. Replacement, attach, idle reaping and
 fan-out are ordinary sequential Perl over ordinary hashes. That is
 the quiet superpower of the foundation: GoRoutine supplies the
 parallelism at the boundary - companion beside web process, commands
@@ -426,7 +428,7 @@ lives where the state lives.
 | AnyEvent, with a WebSocket module | A long-lived, fast event-loop abstraction with a large ecosystem, condition variables, and RFC 6455 server and client modules | You adopt the loop and write in callbacks, keep connection objects alive yourself, and build everything above the message: subscriptions, sharing, reconnect semantics, supervision, lifecycle |
 | IO::Async, with Net::Async::WebSocket | A principled design - notifiers, futures, streams, child processes, timers and signals in one coherent model, with adapters to other loops | The same adoption cost in a different idiom: the loop owns the program's shape, and the dashboard layer above the socket is still yours |
 | Perl threads | Core, genuinely parallel, no extra distribution | Interpreter cloning and shared-variable discipline, plus every other layer from framing to supervision. Parallelism alone is the smallest part of this problem |
-| GoRoutine companion | Live streaming embedded in a synchronous Perl application without taking over the process, no extra CPAN event loop or WebSocket module, one state owner, channels and contexts at the boundaries, and supervision integrated with the product's own process API | Local scale by design (64 clients, one routine, select slices), plain sockets on the companion port with the web's bind and session shape, no command-output replay, and an ithreads Perl is required for the companion, and the GoRoutine XS engine ships with the product rather than being core Perl |
+| GoRoutine companion | Live streaming embedded in a synchronous Perl application without taking over the process, its own code loading no extra CPAN event loop or WebSocket module, one state owner, channels and contexts at the boundaries, and supervision integrated with the product's own process API | Local scale by design (64 clients, one routine, select slices), plain sockets on the companion port with the web's bind and session shape, no command-output replay, and an ithreads Perl is required for the companion, and the GoRoutine XS engine ships with the product rather than being core Perl |
 
 So the proud claim is also the narrow one. This is not a faster
 Mojolicious and does not try to be; at internet scale, or for a
