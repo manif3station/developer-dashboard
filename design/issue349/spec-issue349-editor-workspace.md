@@ -87,7 +87,7 @@ Role: the page blocks themselves. Mock selector: .main. It is column 2 of the la
 - Block head: flex, space-between, padding 10px 14px, background #edf2f7, bottom border 1px solid #d5dde5, font size 13px. The section name is in Consolas, monospace; the state text is #5a6d82.
 - Block field: full width, no border, padding 12px 14px, Consolas, monospace, 13px, colour #e6edf3, transparent background, line height 1.55. Exception: the TITLE input is Arial, Helvetica, sans-serif, 15px, colour #1c2733.
 - The blocks in detail:
-  - TITLE, head state text "Present - first line labels the block". Field: an input with the value "Developer Dashboard".
+  - TITLE, head state text "Present - the title of the page". Field: an input with the value "Developer Dashboard".
   - HEAD, head state text "Missing - never seeded by Tab, add it from the list". Field: placeholder text "Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty."
   - STASH, head state text "Present - empty, first line labels the block". Field: a textarea of 2 rows with the placeholder "This block is already here and empty."
   - HTML, head state text "Missing - needed for a first page". Field: placeholder text "Add an HTML block here and write what visitors will see. Start with a heading and a short paragraph - this is the main content of the page."
@@ -107,7 +107,7 @@ Role: guidance - the starting-point summary, the HEAD warning, and the Tab seque
   3. The warning box (.alert): background #fdf0ef, border 1px solid #e0b4b0, padding 10px 12px, 13px, line height 1.5. Text: "HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list on the left."
   4. h3: "How Tab works".
   5. A paragraph: "Tab seeds the next block in this sequence:"
-  6. An ordered list of seven items: TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1, CODE2.
+  6. An ordered list of seven items: TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and "CODE2, then CODE3 upward".
   7. A paragraph: "Every section in the list on the left carries its own purpose line, so you can see what each one is for before you add it."
 
 ## Page-level properties
@@ -140,3 +140,5 @@ Update, composition (14 Dec 2026): this specification is the composed form of th
 Update, issue 380 (15 Dec 2026): updated to the approved after mock of the design loop pass 11 (design/issue380/after.html, branch design/issue380-after-mock). The guidance panel gains its existing-page form: the heading reads "This page" and the summary reads "On this page: 7 blocks present (TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and CODE2). ICON and HEAD are not created yet.", with the count, the present list and the missing list computed from the page as it stands. The fresh-install form's heading and summary stand untouched.
 
 Update, issue 473 (16 Dec 2026): the note strip region (Region 5) and the note_strip entry in the page-level region order are removed from both forms of this specification, restoring the issue 368 position the issue 374 correction established. Ada's autopilot pass 14 established that the strip's return to the shipped page was merge residue from the issue 349 harness merge, whose result carried the section neither parent had; Ryan ruled the return residue, not a retention, so the removal re-applies and the records align to it. This update supersedes the composition update above, which retained the strip in this specification. The conformance checker follows the specification as it stands (issue 374): with the region gone from the specification it reports nothing for the strip, and its note-strip machinery stands gated on a specification carrying the region.
+
+Update, issue 624 (18 Dec 2026): updated to Ada passes 25 and 26 (branch design/issue624-after-mock). The How Tab works ordered list ends "CODE2, then CODE3 upward" in both views, Tab seeding CODE3 upward rather than stopping at a bare CODE2. The present single-line TITLE, an input with its prefix stripped, reads "Present - the title of the page", and empty "Present - empty, the title of the page"; multi-line TITLE and every other block keep the first-line wording unchanged. Earlier notes are history and keep the sentences they recorded.

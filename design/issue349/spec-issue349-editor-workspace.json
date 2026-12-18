@@ -306,7 +306,7 @@
           "order": 1,
           "name": "TITLE",
           "state": "present",
-          "head_state_text": "Present - first line labels the block",
+          "head_state_text": "Present - the title of the page",
           "field": {
             "element": "input",
             "value": "Developer Dashboard"
@@ -454,7 +454,7 @@
             "STASH",
             "HTML",
             "CODE1",
-            "CODE2"
+            "CODE2, then CODE3 upward"
           ]
         },
         {
@@ -480,6 +480,7 @@
     "issue_375_update": "Updated under issue 375 (14 Dec 2026) to the approved after mock of the design loop pass 7 (design/issue375/after.html, branch design/issue375-after-mock): the welcome card paragraph closes with \"The missing sections are shown below in place, so you can add them in order.\" - the self-narrating claim that the view shows the starting point honestly is removed, and the fresh install facts ahead of it stand untouched.",
     "issue_380_update": "Updated under issue 380 (15 Dec 2026) to the approved after mock of the design loop pass 11 (design/issue380/after.html, branch design/issue380-after-mock): the guidance panel gains its existing-page form - the heading reads \"This page\" and the summary reads \"On this page: 7 blocks present (TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and CODE2). ICON and HEAD are not created yet.\", with the count, the present list and the missing list computed from the page as it stands; the fresh-install form's heading and summary stand untouched.",
     "composition_note": "Composition, 14 Dec 2026: this specification is the composed form of the issue 349 harness specification over the issue 373 master. Under the composition arbitration the top_bar, left_rail and right_guidance_panel regions take the master form, while region_order, note_strip and centre_column keep the branch form. This specification therefore RETAINS the note_strip region: the issue 368 update note above records that design pass, but its removal of the note strip does not stand in this composed specification, and the page's note strip assembly stands with it. Update, issue 473 (16 Dec 2026): the note_strip region and its region_order entry are removed from this specification, restoring the issue 368 position; the retention recorded in this note does not stand.",
-    "issue_378_update": "Updated under issue 378 (15 Dec 2026) to the approved after mock of the design loop pass 10 (design/issue378/after.html, branch design/issue378-after-mock). The welcome card's middle sentence names the missing sections in emit order under their true names - HEAD, HTML and CODE1 - where it named them out of order and called CODE1 by the name CODE. Nothing else in the paragraph or the specification changes."
+    "issue_378_update": "Updated under issue 378 (15 Dec 2026) to the approved after mock of the design loop pass 10 (design/issue378/after.html, branch design/issue378-after-mock). The welcome card's middle sentence names the missing sections in emit order under their true names - HEAD, HTML and CODE1 - where it named them out of order and called CODE1 by the name CODE. Nothing else in the paragraph or the specification changes.",
+    "issue_624_update": "Updated under issue 624 (18 Dec 2026) to Ada passes 25 and 26 (branch design/issue624-after-mock): the How Tab works ordered list ends \"CODE2, then CODE3 upward\" in both views, Tab seeding CODE3 upward rather than stopping at a bare CODE2. The present single-line TITLE, an input with its prefix stripped, reads \"Present - the title of the page\", and empty \"Present - empty, the title of the page\"; multi-line TITLE and every other block keep the first-line wording unchanged. Earlier notes are history and keep the sentences they recorded."
   }
 }
