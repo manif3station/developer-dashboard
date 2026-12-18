@@ -1436,6 +1436,11 @@ sub _stop_watcher {
         while ( Time::HiRes::time() < $until ) {
             my $code = _watch_state_read( $watch->{shutdown} );
             if ( defined $code && $code =~ /\A([0-9]+)/ ) { $verdict = $1 + 0; last }
+            my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+            if ( $row && ( $row->{state} || '' ) =~ /\AT/ ) {
+                # A stopped watcher cannot take its TERM.
+                kill 'KILL', $pid;
+            }
             if ( !process_running($pid) || _process_zombie($pid) ) {
                 # A watcher dead at the stop never leaves its
                 # worker an orphan behind a success verdict.
