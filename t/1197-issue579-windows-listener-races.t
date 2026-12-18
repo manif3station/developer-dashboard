@@ -233,6 +233,21 @@ sub _with_seams {
         push @{ $scen->{terminated} }, $_[1];
         return 1;
     };
+    # KILL real pid danger (Sana): the seam pids are invented
+    # numbers that may name a real process on the leg, and a
+    # budget-exhaustion path may signal one directly rather
+    # than through _terminate_spawned_web_child (the POSIX
+    # start already does). Direct terminate and wait are
+    # stubbed and recorded in every seam, never sent.
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub {
+        $scen->{calls}{kills}++;
+        push @{ $scen->{terminated} }, $_[0];
+        return 1;
+    };
+    local *Developer::Dashboard::GoRoutine::wait_process = sub {
+        $scen->{calls}{waits}++;
+        return 0;
+    };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return };
     local *Developer::Dashboard::RuntimeManager::_powershell_command =
       sub { return 'pwsh' };
@@ -310,7 +325,7 @@ sub _diag_scen {
     my $calls = $scen->{calls} || {};
     return 'calls['
       . join( ' ', map { "$_=" . ( $calls->{$_} || 0 ) }
-          qw(spawns sleeps listeners rows accepting capture state_writes) )
+          qw(spawns sleeps listeners rows accepting capture state_writes kills waits) )
       . '] terminated=[' . join( ',', @{ $scen->{terminated} || [] } )
       . '] state_pid=' . ( ( $manager->web_state || {} )->{pid} // 'none' )
       . ( defined $error && $error ne '' ? " error=$error" : '' );
@@ -329,11 +344,10 @@ sub _refusal_cells {
       or diag "pid=" . ( $pid // 'undef' ) . ' ' . _diag_scen( $scen, $error );
     ok( _no_state(),
         "$name: no config root, no state and no pid file are left" )
-      or diag "state pid="
-      . ( ( $manager->web_state || {} )->{pid} // 'none' );
+      or diag _diag_scen( $scen, $error );
     ok( grep( { $_ == ( $scen->{spawned} || $SPAWNED ) } @{ $scen->{terminated} } ),
         "$name: the spawned child is ended, not left running unrecorded" )
-      or diag "terminated=" . join( ',', @{ $scen->{terminated} } );
+      or diag _diag_scen( $scen, $error );
     return;
 }
 
@@ -351,12 +365,12 @@ sub _refusal_cells {
         my ( $pid, $error ) = _start($scen);
         is( $pid, $SPAWNED,
             'control: the spawned listener, in the tree with its ticks, starts' )
-          or diag "error=$error";
+          or diag _diag_scen( $scen, $error );
         my $state = $manager->web_state || {};
         ok( ( $state->{pid} || 0 ) == $SPAWNED
               && ( $state->{config_root} || '' ) eq $paths->config_root,
             'control: proven ownership records the pid and the config root' )
-          or diag "state pid=" . ( $state->{pid} // 'none' );
+          or diag _diag_scen( $scen, $error );
     } );
 }
 {
@@ -368,11 +382,12 @@ sub _refusal_cells {
         my ( $pid, $error ) = _start($scen);
         is( $pid, $CHILD,
             'control: a descendant listener with ticks no older than the spawned process starts' )
-          or diag "error=$error";
+          or diag _diag_scen( $scen, $error );
         my $state = $manager->web_state || {};
         ok( ( $state->{pid} || 0 ) == $CHILD
               && ( $state->{config_root} || '' ) eq $paths->config_root,
-            'control: the proven descendant carries the recorded scope' );
+            'control: the proven descendant carries the recorded scope' )
+          or diag _diag_scen( $scen, $error );
     } );
 }
 {
@@ -480,7 +495,8 @@ for my $case (
             "transient $name: proven inside the budget, the ordinary start starts" )
           or diag _diag_scen( $scen, $error );
         is( $scen->{calls}{spawns} || 0, 1,
-            "transient $name: recovery is one spawn, never a respawn" );
+            "transient $name: recovery is one spawn, never a respawn" )
+          or diag _diag_scen( $scen, $error );
     } );
 }
 
@@ -508,9 +524,12 @@ for my $case (
 
 # Same-address foreign holder, and POSIX parity (Sana).
 # The contending control above lists the spawned listener
-# beside the foreign one, a table a held address cannot
-# give: the own child never bound. The holder alone is the
-# real start, positively foreign is permanent at once
+# beside the foreign one. That table is possible on Windows
+# after all (Sana, ReuseAddr): the product server binds with
+# ReuseAddr 1, so its child may stand beside a holder rather
+# than failing to bind, and both tables want judging - both
+# listed above, the holder alone here. Positively foreign
+# with a proven contending address is permanent at once
 # (never a budget of polls, never retryable), and a holder
 # first seen through a failed tree query must not be adopted
 # on the unproven poll before it is proven foreign.
@@ -554,6 +573,45 @@ for my $case (
     } );
 }
 
+# Permanent, the third shape (Sana): the foreign holder
+# alone with the address read empty on every poll - map
+# empty, and list empty. Address-less contends, so the
+# holder is never dropped; but a fix re-polling for a
+# consistent snapshot could defer the verdict for ever, or
+# fall out of the budget with the retryable generic start
+# failure, or (Windows today, no listener judged) return
+# the spawned pid as success. Pinned: refusal inside the
+# poll budget, one spawn, outside the retryable set, no
+# state, child ended. First poll is NOT demanded here,
+# unlike the proven-address holder: re-polling a snapshot
+# that may yet resolve is the Group C contract, and only
+# its bound is judged (four polls, room for one
+# snapshot-retry sleep a poll, never an open loop). Pinned assumption, not a ruling,
+# as the unproven permanent cell: still unresolved at
+# budget end is permanent, not twenty restarts.
+for my $case (
+    [ 'address map empty',  {} ],
+    [ 'address list empty', { $FOREIGN => [] } ],
+) {
+    my ( $name, $addrs ) = @{$case};
+    my $scen = {
+        polls     => 4,
+        listeners => sub { return ($FOREIGN) },
+        rows      => sub { return _own_rows() },
+        addrs     => $addrs,
+    };
+    _with_seams( $scen, sub {
+        my ( $pid, $error ) = _start($scen);
+        _refusal_cells( "permanent third: foreign holder alone, $name every poll",
+            $scen, $pid, $error );
+        ok( $error !~ /Address already in use|Unable to confirm dashboard web service stayed running|Unable to start dashboard web service/
+              && ( $scen->{calls}{spawns} || 0 ) == 1
+              && ( $scen->{calls}{sleeps} || 0 ) <= 8,
+            "permanent third, $name: the refusal is non-retryable and bounded by the poll budget, one spawn" )
+          or diag _diag_scen( $scen, $error );
+    } );
+}
+
 # Parity: the Windows verdict is the POSIX staging verdict
 # (issue 384), so the same three proven shapes are judged
 # on _start_web_background with procfs rows - ordinary
@@ -582,15 +640,27 @@ sub _posix_start {
       sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_terminate_spawned_web_child =
       sub { push @{ $scen->{terminated} }, $_[1]; return 1 };
+    # The POSIX budget exhaustion signals the pid directly,
+    # KILL then wait, outside _terminate_spawned_web_child:
+    # unstubbed that is a real KILL to an invented pid.
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub {
+        $scen->{calls}{kills}++;
+        push @{ $scen->{terminated} }, $_[0];
+        return 1;
+    };
+    local *Developer::Dashboard::GoRoutine::wait_process = sub {
+        $scen->{calls}{waits}++;
+        return 0;
+    };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
-      sub { return _own_rows() };
+      sub { $scen->{calls}{rows}++; return _own_rows() };
     local *Developer::Dashboard::RuntimeManager::_pid_parent = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port =
-      sub { return @{ $scen->{listeners} } };
+      sub { $scen->{calls}{listeners}++; return @{ $scen->{listeners} } };
     local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port =
       sub { return $scen->{addrs} };
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
-      sub { return 1 };
+      sub { $scen->{calls}{accepting}++; return 1 };
     $manager->_cleanup_web_files;
     my $pid = eval {
         $manager->_start_web_background(
@@ -603,13 +673,13 @@ sub _posix_start {
                  addrs => { $SPAWNED => ['127.0.0.1'] } };
     my ( $pid, $error ) = _posix_start($scen);
     is( $pid, $SPAWNED, 'parity POSIX: an ordinary proven start starts' )
-      or diag "error=$error";
+      or diag _diag_scen( $scen, $error );
     $scen = { listeners => [ $SPAWNED, $FOREIGN ],
               addrs => { $SPAWNED => ['127.0.0.1'], $FOREIGN => ['127.0.0.2'] } };
     ( $pid, $error ) = _posix_start($scen);
     is( $pid, $SPAWNED,
         'parity POSIX: a foreign 127.0.0.2 bystander does not block 127.0.0.1' )
-      or diag "error=$error";
+      or diag _diag_scen( $scen, $error );
     $scen = { listeners => [$FOREIGN],
               addrs => { $FOREIGN => ['127.0.0.1'] } };
     ( $pid, $error ) = _posix_start($scen);
@@ -617,6 +687,19 @@ sub _posix_start {
     ok( $error !~ /Address already in use|Unable to confirm dashboard web service stayed running|Unable to start dashboard web service/
           && ( $scen->{calls}{sleeps} || 0 ) == 0,
         'parity POSIX: the holder refusal is non-retryable and first-poll, as on Windows' )
+      or diag _diag_scen( $scen, $error );
+    # Parity for the permanent third: address empty every
+    # poll must refuse bounded and non-retryable here too,
+    # never fall out of the budget as the generic retryable
+    # start failure (whose direct KILL the seam stubs).
+    $scen = { listeners => [$FOREIGN], addrs => {} };
+    ( $pid, $error ) = _posix_start($scen);
+    _refusal_cells( 'parity POSIX permanent third: foreign holder alone, address empty every poll',
+        $scen, $pid, $error );
+    ok( $error !~ /Address already in use|Unable to confirm dashboard web service stayed running|Unable to start dashboard web service/
+          && ( $scen->{calls}{spawns} || 0 ) == 1
+          && ( $scen->{calls}{sleeps} || 0 ) <= 8,
+        'parity POSIX permanent third: the refusal is non-retryable and bounded by the poll budget, one spawn' )
       or diag _diag_scen( $scen, $error );
 }
 
@@ -645,7 +728,8 @@ sub _posix_start {
     _with_seams( $scen, sub {
         my ( $pid, $error ) = _start($scen);
         is( $phase, 2,
-            'generation premise: the same pid was reused with new ticks between polls' );
+            'generation premise: the same pid was reused with new ticks between polls' )
+          or diag _diag_scen( $scen, $error );
         _refusal_cells( 'generation: pid reused between selection and confirmation',
             $scen, $pid, $error );
     } );
@@ -665,7 +749,8 @@ sub _posix_start {
     _with_seams( $scen, sub {
         my ( $pid, $error ) = _start($scen);
         is( $phase, 2,
-            'generation premise: a successor took the port between polls' );
+            'generation premise: a successor took the port between polls' )
+          or diag _diag_scen( $scen, $error );
         _refusal_cells( 'generation: successor between selection and confirmation',
             $scen, $pid, $error );
     } );
@@ -708,7 +793,7 @@ sub _ready_cell {
         ok( ( $pid || 0 ) == $start_pid && $recorded
               && ( $recorded->{pid} || 0 ) == $start_pid,
             "$args{name} premise: the proven generation started and was recorded" )
-          or diag "pid=" . ( $pid // 'undef' ) . " error=$error";
+          or diag "pid=" . ( $pid // 'undef' ) . ' ' . _diag_scen( $scen, $error );
         $phase = 'ready';
         # A write witness, never a timestamp: started_at has
         # second resolution, so an adoption write in the
@@ -718,17 +803,18 @@ sub _ready_cell {
         my $ready = $manager->_web_runtime_ready( $start_pid, $PORT, '127.0.0.1' );
         my $state = $manager->web_state || {};
         $args{judge}->( $ready, $state, $recorded,
-            $scen->{calls}{state_writes} || 0 );
+            $scen->{calls}{state_writes} || 0, $scen );
     } );
     return;
 }
 
 sub _not_successor {
-    my ( $name, $ready, $state ) = @_;
-    ok( !$ready, "$name: readiness does not pass" );
+    my ( $name, $ready, $state, $scen ) = @_;
+    ok( !$ready, "$name: readiness does not pass" )
+      or diag _diag_scen($scen);
     ok( !%{$state} || ( $state->{pid} || 0 ) == $SPAWNED,
         "$name: the predecessor state and config root are never written under a successor" )
-      or diag "state pid=" . ( $state->{pid} // 'none' )
+      or diag _diag_scen($scen)
       . " config_root=" . ( $state->{config_root} // 'none' );
     return;
 }
@@ -739,10 +825,12 @@ _ready_cell(
     rows      => sub { return _own_rows() },
     judge     => sub {
         my ( $ready, $state ) = @_;
-        ok( $ready, 'control: same generation readiness succeeds' );
+        ok( $ready, 'control: same generation readiness succeeds' )
+          or diag _diag_scen( $_[4] );
         ok( ( $state->{pid} || 0 ) == $SPAWNED
               && ( $state->{config_root} || '' ) eq $paths->config_root,
-            'control: the recorded generation keeps its scope through readiness' );
+            'control: the recorded generation keeps its scope through readiness' )
+          or diag _diag_scen( $_[4] );
     },
 );
 _ready_cell(
@@ -751,7 +839,7 @@ _ready_cell(
     rows      => sub {
         return [ _row( 40000, 1, $T_OLD ), _row( $SUCCESSOR, 40000, $T_TWO ) ];
     },
-    judge => sub { _not_successor( 'generation: successor pid', $_[0], $_[1] ) },
+    judge => sub { _not_successor( 'generation: successor pid', $_[0], $_[1], $_[4] ) },
 );
 _ready_cell(
     name      => 'generation: same pid reused',
@@ -760,11 +848,12 @@ _ready_cell(
     judge     => sub {
         my ( $ready, $state ) = @_;
         ok( !$ready,
-            'generation: the recorded pid with new creation ticks is not the recorded generation' );
+            'generation: the recorded pid with new creation ticks is not the recorded generation' )
+          or diag _diag_scen( $_[4] );
         ok( $_[3] == 0
               && ( !%{$state} || ( $state->{pid} || 0 ) == $SPAWNED ),
             'generation: a reused pid gets no state write at all in failed readiness' )
-          or diag "state writes=$_[3]";
+          or diag _diag_scen( $_[4] );
     },
 );
 _ready_cell(
@@ -775,9 +864,11 @@ _ready_cell(
     judge     => sub {
         my ( $ready, $state ) = @_;
         ok( !$ready,
-            'generation: a port accepting connections, with no listener identity, is never readiness on Windows' );
+            'generation: a port accepting connections, with no listener identity, is never readiness on Windows' )
+          or diag _diag_scen( $_[4] );
         ok( ( $state->{pid} || 0 ) == $SPAWNED,
-            'generation: occupancy alone writes no adoption' );
+            'generation: occupancy alone writes no adoption' )
+          or diag _diag_scen( $_[4] );
     },
 );
 _ready_cell(
@@ -787,9 +878,11 @@ _ready_cell(
     judge     => sub {
         my ( $ready, $state ) = @_;
         ok( !$ready,
-            'generation: readiness fails closed when the tree cannot prove the generation' );
+            'generation: readiness fails closed when the tree cannot prove the generation' )
+          or diag _diag_scen( $_[4] );
         ok( !%{$state} || ( $state->{pid} || 0 ) == $SPAWNED,
-            'generation: an unproven readiness adopts nothing' );
+            'generation: an unproven readiness adopts nothing' )
+          or diag _diag_scen( $_[4] );
     },
 );
 {
@@ -811,8 +904,8 @@ _ready_cell(
             my ( $ready, $state ) = @_;
             ok( $swapped && $seen_successor >= 1,
                 'generation premise: confirmation polled again after the swap' )
-              or diag "swapped=$swapped successor reads=$seen_successor";
-            _not_successor( 'generation: swap mid-confirmation', $ready, $state );
+              or diag "swapped=$swapped successor reads=$seen_successor " . _diag_scen( $_[4] );
+            _not_successor( 'generation: swap mid-confirmation', $ready, $state, $_[4] );
         },
     );
 }
@@ -829,7 +922,7 @@ _ready_cell(
             ok( $phase == 2 && $ready,
                 'transient: one failed tree query at readiness neither passes unproven nor fails the generation' )
               or diag "phase=$phase ready=" . ( $ready ? 1 : 0 )
-              . ' state_pid=' . ( $state->{pid} // 'none' );
+              . ' ' . _diag_scen( $_[4] );
         },
     );
 }
@@ -852,7 +945,7 @@ _ready_cell(
             my ( $ready, $state ) = @_;
             ok( $phase == 2 && !$ready,
                 'transient: an unproven poll is never one of the confirmations' )
-              or diag "phase=$phase ready=" . ( $ready ? 1 : 0 );
+              or diag "phase=$phase ready=" . ( $ready ? 1 : 0 ) . ' ' . _diag_scen( $_[4] );
         },
     );
 }
@@ -870,10 +963,12 @@ _ready_cell(
     rows      => sub { return _own_rows() },
     judge     => sub {
         my ( $ready, $state ) = @_;
-        ok( $ready, 'control: descendant same generation readiness succeeds' );
+        ok( $ready, 'control: descendant same generation readiness succeeds' )
+          or diag _diag_scen( $_[4] );
         ok( ( $state->{pid} || 0 ) == $CHILD
               && ( $state->{config_root} || '' ) eq $paths->config_root,
-            'control: the recorded descendant keeps its scope through readiness' );
+            'control: the recorded descendant keeps its scope through readiness' )
+          or diag _diag_scen( $_[4] );
     },
 );
 _ready_cell(
@@ -886,11 +981,12 @@ _ready_cell(
     judge => sub {
         my ( $ready, $state, $recorded ) = @_;
         ok( !$ready,
-            'generation: the descendant pid with new ticks is not the recorded generation' );
+            'generation: the descendant pid with new ticks is not the recorded generation' )
+          or diag _diag_scen( $_[4] );
         ok( $_[3] == 0
               && ( !%{$state} || ( $state->{pid} || 0 ) == $CHILD ),
             'generation: a reused descendant pid gets no state write at all' )
-          or diag "state writes=$_[3]";
+          or diag _diag_scen( $_[4] );
     },
 );
 _ready_cell(
@@ -902,10 +998,11 @@ _ready_cell(
     },
     judge => sub {
         my ( $ready, $state ) = @_;
-        ok( !$ready, 'generation: descendant replaced by successor does not pass' );
+        ok( !$ready, 'generation: descendant replaced by successor does not pass' )
+          or diag _diag_scen( $_[4] );
         ok( !%{$state} || ( $state->{pid} || 0 ) == $CHILD,
             'generation: the descendant state is never written under a successor' )
-          or diag "state pid=" . ( $state->{pid} // 'none' );
+          or diag _diag_scen( $_[4] );
     },
 );
 _ready_cell(
@@ -917,9 +1014,11 @@ _ready_cell(
     },
     judge => sub {
         my ( $ready, $state ) = @_;
-        ok( !$ready, 'generation: descendant readiness fails closed on empty ticks' );
+        ok( !$ready, 'generation: descendant readiness fails closed on empty ticks' )
+          or diag _diag_scen( $_[4] );
         ok( !%{$state} || ( $state->{pid} || 0 ) == $CHILD,
-            'generation: unproven descendant readiness adopts nothing' );
+            'generation: unproven descendant readiness adopts nothing' )
+          or diag _diag_scen( $_[4] );
     },
 );
 
@@ -945,10 +1044,9 @@ my @snapshots = (
     [   'control: an unrelated 127.0.0.2 listener, one consistent table',
         [ $BOTH, $BOTH ], 1,
     ],
-    # The holder alone (Sana): two listeners on one address
-    # and port, or a loopback beside a wildcard, is a table
-    # no socket can produce without reuse. The real shape is
-    # the foreign holder standing and the own child unbound.
+    # The holder alone: the foreign holder standing and the
+    # own child unbound. The both-listed table ReuseAddr can
+    # give is the seam contending control in Group A.
     [   'control: a foreign listener alone on 127.0.0.1 itself',
         [ _netstat( [ '127.0.0.1', $FOREIGN ] ) ], 0,
     ],
@@ -973,11 +1071,11 @@ for my $case (@snapshots) {
         if ($allowed) {
             is( $pid, $SPAWNED,
                 "$name: the valid 127.0.0.1 start is not killed" )
-              or diag "error=$error capture calls="
-              . ( $scen->{calls}{capture} || 0 );
+              or diag _diag_scen( $scen, $error );
             my $state = $manager->web_state || {};
             is( $state->{pid}, $SPAWNED,
-                "$name: the proven listener is the one recorded" );
+                "$name: the proven listener is the one recorded" )
+              or diag _diag_scen( $scen, $error );
         }
         else {
             _refusal_cells( $name, $scen, $pid, $error );
@@ -1013,7 +1111,8 @@ for my $case (@snapshots) {
         _with_seams( $scen, sub {
             my @got = $manager->_port_listeners_contending(
                 $PORT, '127.0.0.1', $SPAWNED, $FOREIGN );
-            is_deeply( \@got, $want, "filter: $name" );
+            is_deeply( \@got, $want, "filter: $name" )
+              or diag _diag_scen($scen);
         } );
     }
 }
@@ -1035,7 +1134,8 @@ use warnings;
 use IO::Socket::INET;
 my ( $addr, $port, $ready ) = @ARGV;
 my $sock = IO::Socket::INET->new(
-    LocalAddr => $addr, LocalPort => $port, Listen => 8 );
+    LocalAddr => $addr, LocalPort => $port, Listen => 8,
+    ReuseAddr => 0 );
 open my $fh, '>', $ready or die $!;
 print {$fh} ( $sock ? "bound " . $sock->sockport . "\n" : "unbound\n" );
 close $fh;
@@ -1127,9 +1227,16 @@ SKIP: {
     skip 'real Windows listener cells: this leg is not Windows, and a skip is not a pass', 9
       if $^O ne 'MSWin32';
 
-    # No ReuseAddr anywhere: on Windows SO_REUSEADDR lets a
-    # second process bind an address already held, which
-    # would unstage the holder cell. No probed free port
+    # ReuseAddr 0, said rather than defaulted: on Windows
+    # SO_REUSEADDR lets a second process bind an address
+    # already held, which would unstage the holder cell.
+    # Named limit (Sana): the product server binds with
+    # ReuseAddr 1, so a real product child may stand beside
+    # a holder where this child cannot bind. These cells
+    # judge RuntimeManager given the table that stands, not
+    # the product bind outcome; the both-listed table is
+    # the Group A seam contending control, and no real cell
+    # is made to depend on duplicate-bind behaviour. No probed free port
     # either - closing a probe and rebinding its port is a
     # race any process on a loaded leg can win, and that was
     # a flake root: the first child of each scenario binds
@@ -1144,6 +1251,13 @@ SKIP: {
           sub { return $own_pid };
         local *Developer::Dashboard::RuntimeManager::_terminate_spawned_web_child =
           sub { return 1 };
+        # The children are this file's to end, in _end_children
+        # and END: a direct product KILL and wait here would
+        # leave the file waiting a second time on a reaped pid.
+        local *Developer::Dashboard::GoRoutine::terminate_process =
+          sub { return 1 };
+        local *Developer::Dashboard::GoRoutine::wait_process =
+          sub { return 0 };
         local *Developer::Dashboard::RuntimeManager::_runtime_stability_polls =
           sub { return 30 };
         $manager->_cleanup_web_files;
