@@ -61,10 +61,14 @@ BOOKMARK stands; after BOOKMARK, NOTE, then STASH, then HTML, whichever
 is missing; after NOTE or STASH, HTML only, never STASH from NOTE; after
 HTML or any CODE block, the highest CODE number on the page plus one.
 After ICON, HEAD or an unknown block it seeds nothing - Tab never creates
-a HEAD block. The rail always lists TITLE, ICON, HEAD, BOOKMARK, NOTE,
+a HEAD block. It also seeds nothing where the sequence is already
+satisfied: after TITLE with BOOKMARK and HTML present, after BOOKMARK
+with NOTE, STASH and HTML present, and after NOTE or STASH with HTML
+present. The rail always lists TITLE, ICON, HEAD, BOOKMARK, NOTE,
 STASH, HTML, CODE1, then the unpadded CODE2-upward sections already on
 the page; DESCRIPTION is never in it, and a section already present reads
-"Already on this page", TITLE with its first line beside it.
+"Already on this page" - "Already on this page, empty" where it
+stands empty - TITLE with its first line beside it.
 
 One whole file, `dashboards/hello`, in the order saving emits it - TITLE,
 ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then the CODE blocks, any section
@@ -116,7 +120,7 @@ Sections are emitted in this order:
 | --- | --- |
 | `TITLE:` | The page title. It is the HTML `<title>` element, the editor top bar and the rail line, and Template Toolkit exposes it as `title`, so `[% title %]` in `HTML:` shows it in the body if you want it there. A page with no title is `Untitled`. |
 | `ICON:` | The page icon name, trimmed, stored and written back on save. No renderer reads it today: nothing on the rendered page shows it, there is no icon font or icon-name vocabulary behind it, and a bare `[% icon %]` in a template is not this value. The rail always lists the section, present or not. Set it only as your own note for now. |
-| `HEAD:` | Arbitrary trusted raw HTML inserted inside the rendered document's `<head>`, after the `<title>` TITLE emits - it is not the title field, and it is not Template Toolkit rendered, so placeholders in it stand as written. Never place untrusted or user-supplied text there. Most first pages can leave it out, and it is added from the section list, never seeded by Tab. |
+| `HEAD:` | Arbitrary trusted raw HTML inserted inside the rendered document's `<head>`, after the `<title>` TITLE emits - it is not the title field, and it is not Template Toolkit rendered, so placeholders in it stand as written. Never place untrusted or user-supplied text there. Most pages can leave it out, and it is added from the section list, never seeded by Tab. |
 | `BOOKMARK:` | The saved id, normally the file name; where the two differ, this one wins on load, above. Posting a document with `BOOKMARK: some-id` in the body through the root editor saves it so `/app/some-id` resolves immediately, where the editor is enabled, the id is valid and the write succeeds; an instruction in the query string is run, not saved. |
 | `NOTE:` | The page description, and visible: a non-empty NOTE is escaped and rendered as a paragraph above the body, so it is not a private comment. |
 | `STASH:` | Page state as data. Template Toolkit reads it as `[% stash.foo %]`. Either a JSON object or the older Perl-like `key => value` literal form, with a sharp boundary: any body beginning `{` or `[` is forced through JSON, so `{ a => 1 }` and a JSON array both read as an empty stash. The older form is read as data only - nested hashes, arrays, strings, numbers and undef, with no variables, operators or subroutine calls, so nothing in a STASH can execute. A STASH that does not decode to a hash is an empty stash. Saving always writes the older form with sorted, unquoted keys, so a JSON key carrying a space or a dash can save into a file that reparses as an empty stash: keep stash keys plain identifiers. On the web, query and body parameters other than `token`, `atoken`, `id`, `mode` and `instruction` merge over the state before CODE and the template run, so a request parameter overwrites a stash key of the same name for that request; state keys also stand at the template top level and can shadow other names there. |
@@ -196,8 +200,8 @@ Rules that bite:
   beside a skill dashboard, or an explicit
   `[% INCLUDE "skills/foobar/dashboards/fragment.tt" %]`; normal bookmarks
   resolve includes from their layered dashboards roots.
-- A Template Toolkit syntax error in `HTML:` or a shared `nav/*.tt` fragment
-  shows a visible `runtime-error` block instead of leaking raw `[% ... %]`
+- Any Template Toolkit failure in `HTML:` or a shared `nav/*.tt` fragment -
+  syntax, a missing include, a method or eval that died inside it - shows a visible `runtime-error` block instead of leaking raw `[% ... %]`
   source.
 - The `Ajax` helper in a CODE block requires `jvar`, and should name its
   file: `Ajax( jvar => 'window.x', file => 'name.json', ... )` stores a
@@ -220,8 +224,11 @@ Rules that bite:
   renders.
 - Browser helpers on the page: `fetch_value(url, target, options, formatter)`,
   `stream_value(...)` and `stream_data(...)`, plus the bundled
-  `/js/jquery.js` and `/js/websocket.js` - bundled, not auto-loaded: a
-  page that wants jQuery includes it itself.
+  `/js/jquery.js` and `/js/websocket.js`. jQuery is bundled, not
+  auto-loaded: a page that wants it includes it itself.
+  `websocket.js` is auto-loaded in the top chrome whenever indicators
+  are not disabled, so a page need not include it in that case; with
+  indicators disabled the chrome emits no such script.
 - A saved bookmark whose raw content is not a document is read as a
   target, not only a redirect: an HTTP(S) URL or a scheme-relative
   `//host/path` redirects, a local token URL is resolved in place where

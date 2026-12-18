@@ -49,8 +49,9 @@ Inspect collector logs:
   d2 collector log
   d2 collector log shell.example
 
-C<d2 collector log> prints the known collector log streams.
-C<d2 collector log E<lt>nameE<gt>> prints one collector transcript.
+C<d2 collector log> prints every collector transcript joined - not a list
+of known streams. C<d2 collector log E<lt>nameE<gt>> prints one collector
+transcript.
 
 If a configured collector has not run yet, the command prints an explicit
 no-log message instead of blank output.

@@ -47,9 +47,16 @@ Run the full Perl test suite from the repository root:
 
   prove -lr t
 
-The maintained end-to-end scenario plan defines expected routes, inputs, and
-outputs. Hosted workflows provide additional platform checks and packaging
-verification.
+No GitHub Actions workflow and no Jenkinsfile or job definition stands in
+this tree: C<.github> carries a Dockerfile and nothing else. Earlier
+versions of this guide described hosted workflows, a local C<act> route
+through a C<d2 github-workflow> command that exists nowhere in the tree, a
+live Jenkins leg roster, defined Windows arm64 and Linux workflow steps,
+and a tag-triggered release workflow. None of that is in the tree, so none
+of it is claimed here. Whatever machinery runs this suite outside the tree
+- job names, legs, schedules, which machines stand - is read from that
+system at the time, never from this page. What follows is what the tree
+itself holds.
 
 Two Auth test files, C<t/57-hunt-auth.t> and
 C<t/1025-auth-legacy-rehash.t>, load the Auth chain in their own
@@ -69,21 +76,11 @@ the C<broken-loop> test before its child is stopped and the log is asserted; do
 not put it in a neighboring collector test. This avoids assuming one fixed
 sleep is enough on every hosted runner.
 
-For local GitHub Actions runs executed through C<act>, use:
-
-  d2 github-workflow --container-options "--init"
-
-The init process reaps orphaned child processes so process-group cleanup tests
-observe the expected exit behavior. This option does not skip tests or change
-their assertions.
-
-Pull requests are checked by the shared Jenkins job C<D2/testing-v1>, which
-runs the full suite on its live legs: macOS arm64, Linux amd64, Linux arm64,
-and Windows amd64. Linux and macOS install C<Devel::Cover> into the local
-dependency tree and export that tree through C<PERL5LIB> before running the
-complete suite. Coverage-gate regression tests launch child Perl processes, so
-those processes must resolve the same coverage serializer and project
-dependencies as the parent test process.
+Wherever the suite runs, coverage-gate regression tests launch child Perl
+processes, so those processes must resolve the same coverage serializer and
+project dependencies as the parent test process: install C<Devel::Cover>
+into the local dependency tree and export that tree through C<PERL5LIB>
+before the complete suite.
 
 When a MakeMaker build has created C<blib/arch>, dashboard-managed Perl
 environments put that directory ahead of installed Perl libraries. This keeps
@@ -109,43 +106,38 @@ this manual does not claim either that Windows runs without coverage
 instrumentation or that a particular run had it. It is not an end-user
 runtime dependency in any of them.
 
-On macOS ARM64, the same workflow installs Homebrew C<openssl@3>, verifies that
-its headers and C<libssl.dylib> are present for ARM64, and exports the formula
-prefix as C<OPENSSL_PREFIX> before building C<Net::SSLeay>. This makes the
-OpenSSL selection explicit for the native TLS dependency used by
-C<IO::Socket::SSL> and C<LWP::Protocol::https>. The runner log now includes
-verbose diagnostics from this focused C<Net::SSLeay> build if it fails.
+On macOS ARM64, building C<Net::SSLeay> needs an explicit OpenSSL choice:
+Homebrew C<openssl@3>, its headers and C<libssl.dylib> present for ARM64,
+and the formula prefix exported as C<OPENSSL_PREFIX>. No workflow in the
+tree does this for you; the installer routes and a checkout build are
+described in the setup page. Each platform that runs the suite must build
+the Dashboard XS extension first, and a runner whose native target is not
+available should fail rather than report skipped native tests as a pass -
+a requirement on whoever runs it, not a job definition this tree carries.
 
-Each live platform stage builds the Dashboard XS extension before running
-the suite. Unix build and coverage steps use Bash, and Windows amd64 uses
-PowerShell. A Windows arm64 leg is also defined, but its switch defaults to
-C<False>, its node is offline, and it has never been live, so it is not a
-standing proof leg and no result should be read from it; the live roster
-above is the whole roster. If it were switched on, the defined leg would use
-the native CLANGARM64 Perl and toolchain. The Windows job definitions check
-their runner architectures and fail if the native target is not available;
-they do not report skipped native tests as a pass.
-
-Checkout dependencies are installed into C<local/lib/perl5>. The Linux
-workflow adds that directory to C<PERL5LIB> before invoking C<perl Makefile.PL>,
-because the configure-time C<File::ShareDir::Install> dependency is needed
-before MakeMaker can create C<blib>. The supported system menu is macOS only
+Checkout dependencies are installed into a local tree, and that tree must
+stand in C<PERL5LIB> before C<perl Makefile.PL>, because the
+configure-time C<File::ShareDir::Install> dependency is needed before
+MakeMaker can create C<blib>. The supported system menu is macOS only
 at this time; what follows is build machinery for helper code that still
 ships, not a supported Linux or Windows menu, and no reader should configure
-one from it. Linux also installs C<libayatana-appindicator3-dev> and
-C<libgtk-3-dev> before building the native System Menu helper the code still
-carries; these provide the pkg-config libraries and headers required
-by C<native/system_menu_helper_linux.c>. On Linux, C<Makefile.PL> first
+one from it. Compiling the Linux helper source the code still carries needs the GTK 3
+and Ayatana AppIndicator development packages (C<libgtk-3-dev> and
+C<libayatana-appindicator3-dev> on a Debian-family host); no installer
+manifest in the tree brings them, though the manifests do bring
+C<pkg-config>. On Linux, C<Makefile.PL> first
 looks for C<pkg-config> itself on C<PATH>, then checks for both pkg-config
 modules. If C<pkg-config> is absent from C<PATH>, or either module is
 unavailable, it prints a notice naming that reason and omits
 the optional helper target so CPAN testers without desktop headers can still
 build and test the distribution; invoking that helper path without its helper
 still fails clearly. Set C<DD_REQUIRE_SYSTEM_MENU_HELPER=1> to require the
-native helper to build, as the Linux coverage workflow does, so the shipped
-Linux source stays compile-checked. The Windows builds use
-Perl's configured path separator when assembling the same local library path.
-Workflow regression tests check these setup requirements.
+native helper to build, so the shipped Linux source stays
+compile-checked wherever a maintainer chooses to require it. Only the
+exact value C<1> requires it, on Linux and an unsupported operating
+system; macOS and Windows are unchecked and always in C<all>. One edge
+stands outside the variable: a C<pkg-config> that exists but dies by
+signal or cannot execute dies at configure regardless.
 
 The System Menu native helper is optional only where configure can
 omit its target. On macOS the helper build is not optional:
@@ -202,26 +194,46 @@ After building a distribution, check its release metadata and kwalitee with:
 
   prove -lv t/36-release-kwalitee.t
 
-Security-sensitive changes require the OWASP ASVS 5.0 review and a cross-check
-against the OWASP Top 10, alongside repository security checks. The full
-contribution and release sequence is documented in the contributor guide.
+Security-sensitive changes require an OWASP ASVS review and a cross-check
+against the OWASP Top 10, alongside repository security checks. The
+repository checklist still lists the fourteen ASVS 4.0 chapters; OWASP
+ASVS 5.0.0 has seventeen, and the remap of the checklist and its evidence
+to those chapters is still owed, so full ASVS 5.0 coverage is not claimed.
+The full contribution and release sequence is documented in the contributor
+guide.
 
-Push a C<vX.XX> tag so the tag-triggered GitHub release workflow runs. It
-publishes tarball, checksum, and detached signature assets. The release also
-publishes a C<.intoto.jsonl> provenance asset; build provenance, not merely a
-signature, is required for the Signed-Releases Scorecard check.
+No release workflow stands in this tree, so pushing a tag runs nothing
+this page can name: no tag-triggered build, no published tarball,
+checksum, signature or provenance asset is defined here, and an earlier
+version of this guide describing one was describing machinery the tree
+does not contain. Changing C<dist.ini> alone creates no release either.
+A release is built and checked by the maintainer sequence in the
+contributor guide, with the tests and coverage gate above run before
+anything is published, by whatever machinery stands outside the tree.
 
-Changing C<dist.ini> alone does not create a GitHub Release. The pushed tag must
-match the distribution version and point at the commit containing that version.
-The release workflow runs tests and all-metric coverage before building or
-publishing; if either gate fails, the previous successful GitHub Release remains
-the latest. Check the tag's workflow run and its first failed step before
-retrying.
+Some optional native integrations are unavailable on a given machine.
+Their success and failure paths therefore need deterministic fake-backend
+tests so the coverage gate verifies the actual adapter logic without
+relying on a host library being installed.
 
-Some optional native integrations are unavailable on release runners. Their
-success and failure paths therefore need deterministic fake-backend tests so
-the coverage gate verifies the actual adapter logic without relying on a host
-library being installed.
+=head2 Known packaging defects, flagged not contract
+
+Two packaging defects stand at the commit this was checked against, named
+here so neither is read as intended. First, the META resources disagree:
+F<Makefile.PL> names C<github.mf> for the homepage, bugtracker and
+repository, while F<dist.ini> names C<github.com> in all four, so a
+MakeMaker-built distribution carries the wrong host. Second, two
+browser-automation test pairs ship against the ruling that such tests
+never ship in the CPAN release: C<t/1134-websocket-typed-frames.t> with
+its Node driver C<t/lib/Local/ws-typed-frames-driver.js>, and
+C<t/1152-websocket-error-armed-settlement.t> with
+C<t/lib/Local/ws-error-settle-driver.js>. Neither pair stands in
+F<MANIFEST.SKIP> or the F<dist.ini> gather exclusions, whose JavaScript
+lists stop at the earlier pairs, no F<MANIFEST> stands in the tree to
+save it, and the release metadata test pins the old list, so no test
+catches them. Both are product and packaging fixes owed outside this
+documentation; until they land, a distribution built from this tree
+carries both.
 
 Do not treat Scorecard as a pre-commit local gate. Finish local tests,
 documentation, security, coverage, and packaging checks, then commit and push

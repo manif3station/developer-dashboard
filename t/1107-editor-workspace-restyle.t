@@ -453,8 +453,7 @@ ok( $fresh_style =~ /\@media[^{]*\(\s*max-width:\s*900px\s*\)/i,
         'the welcome card states the fresh install facts (TITLE and an empty STASH only)' );
     my $sentence =
         'HEAD, HTML and CODE1 are shown below in place, so you can '
-      . 'add them in order. ICON, BOOKMARK and NOTE are in the list '
-      . 'on the left.';
+      . 'add them in order. ICON, BOOKMARK and NOTE are in the section list.';
     ok( $fresh =~ /<p>\Q$facts\E \Q$sentence\E<\/p>/,
         'the welcome paragraph closes with the specified sentence, word for word, at its end' );
     ok( index( $fresh_text, 'This view shows that starting point honestly' ) < 0,
@@ -491,7 +490,7 @@ ok( _rule_pairs( $saved_rules, 'background', '#16212e' ),
     ok( index( $fresh, '<h2>Getting started</h2>' ) >= 0,
         'the guidance panel on a fresh install keeps its Getting started heading' );
     ok( index( $fresh,
-            '<strong>Your starting point:</strong> 2 blocks present (TITLE and STASH), the rest are not created yet.' ) >= 0,
+            '<strong>Your starting point:</strong> 2 blocks present (TITLE and STASH). ICON, HEAD, BOOKMARK, NOTE, HTML and CODE1 are not created yet.' ) >= 0,
         'the guidance summary on a fresh install keeps its starting point text' );
 }
 
