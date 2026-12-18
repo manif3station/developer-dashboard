@@ -54,11 +54,15 @@
 // and its state handler are removed, the call leaves the
 // identity (by the unsubscribe verb where the server still
 // holds the subscription and no other one-shot call is still
-// pending on it; the server's own ending of a completed or
-// refused subscription needs no verb and answers one with a
-// refusal), and the subscription entry it created is deleted
-// once nothing remains registered on it, while a handler of
-// the page's own on a shared identity is left registered and
+// pending on it and no handler of the page's own stands on
+// the identity or its group - the page's independently owned
+// interest is never the call's to leave, so a shared entry
+// stays live and a reconnect replay still carries it; the
+// server's own ending of a completed or refused subscription
+// needs no verb and answers one with a refusal), and the
+// subscription entry it created is deleted once nothing
+// remains registered on it, while a handler of the page's
+// own on a shared identity is left registered and
 // untouched. The cleanup detaches the subscription only: it
 // does not stop the run, which continues for any remaining
 // listener and, with none, ends under the server's idle rule.
@@ -143,6 +147,19 @@
   var subscriptions = {};    // identity -> { handlers: [], live: bool }
   var stateHandlers = [];
   var pendingRunCalls = [];  // D2WS.runCommand calls still pending
+  // Set only while a one-shot call makes its own subscribe,
+  // so the entry can tell the call's handler from a handler
+  // of the page's own (issue 549). The library's other
+  // internal handlers - watches, deferred tracks, the
+  // re-stand watcher - never travel through subscribe, so
+  // pageHandlers holds the page's interest alone, never a
+  // count of everything registered.
+  var callSubscribing = false;
+
+  function pageInterestOn(identity) {
+    var sub = subscriptions[identity];
+    return !!(sub && sub.pageHandlers && sub.pageHandlers.length);
+  }
   var currentState = null;   // the last state fired, for late onstate replay
 
   // The canonical form of a subscription identity: the long
@@ -731,6 +748,21 @@
     return n;
   }
 
+  // Whether a handler of the page's own stands on a call's
+  // identity or anywhere in its replacement group. The
+  // connection holds one run for the whole group, so the
+  // page's interest under any spelling of it is interest
+  // in the held run, and a one-shot cleanup leaves none of
+  // it (issue 549).
+  function pageInterestInGroup(record) {
+    if (pageInterestOn(record.identity)) return true;
+    var order = groupDeclarations[record.name + '\n' + record.base] || [];
+    for (var i = 0; i < order.length; i++) {
+      if (pageInterestOn(order[i])) return true;
+    }
+    return false;
+  }
+
   // The latest replacement declared in each group, by group
   // key (supplied name and base command). A declaration is a
   // subscription sent for a colon-form command identity -
@@ -1097,6 +1129,10 @@
       if (deferredRetirements[i].vacated === vacated) return;
     }
     if (pendingCallsOn(vacated, null) !== 0) return;
+    // The deferred leave is a one-shot call's leave still:
+    // a handler of the page's own on the vacated identity
+    // keeps the subscription (issue 549).
+    if (pageInterestOn(vacated)) return;
     var sub = subscriptions[vacated];
     if (sub && sub.live) {
       D2WS.unsubscribe(vacated);
@@ -1343,6 +1379,10 @@
       identity = canonicalIdentity(identity);
       var sub = subscriptions[identity] || (subscriptions[identity] = { handlers: [], live: false, wireSpelling: identity });
       if (handler && sub.handlers.indexOf(handler) < 0) sub.handlers.push(handler);
+      if (handler && !callSubscribing) {
+        if (!sub.pageHandlers) sub.pageHandlers = [];
+        if (sub.pageHandlers.indexOf(handler) < 0) sub.pageHandlers.push(handler);
+      }
       if (!sub.live) {
         sub.live = true;
         sub.serverEnded = false;
@@ -1387,6 +1427,14 @@
       var sub = subscriptions[identity];
       if (!sub || !sub.live) return;
       sub.live = false;
+      // The leave ends the page's interest in the entry as
+      // it ends the subscription: a later one-shot call
+      // reviving the identity must not read a stale page
+      // handler as interest still standing (issue 549).
+      // A call's own cleanup reaches here only where no
+      // page handler stood, so nothing of the page's is
+      // cleared by it.
+      sub.pageHandlers = [];
       sub.serverEnded = false;
       sub.staleUnsubRefusal = false;
       // The entry's leave has gone out under this call:
@@ -1941,7 +1989,8 @@
           if (serverEnded) {
             if (current) current.live = false;
           } else if (record.identity.indexOf('ws:cmd@') === 0
-            && pendingCallsOn(record.identity, record) === 0) {
+            && pendingCallsOn(record.identity, record) === 0
+            && !pageInterestOn(record.identity)) {
             // A short-form identity is its own server run:
             // the identity is the command and its arguments
             // together, different arguments run side by
@@ -1963,7 +2012,8 @@
             else sendRaw('unsubscribe ' + record.identity);
             if (current) current.live = false;
           } else if (pendingCallsOn(record.identity, record) === 0
-            && pendingInGroup(record) === 0) {
+            && pendingInGroup(record) === 0
+            && !pageInterestInGroup(record)) {
             // The leave is the group's, not only this
             // call's: the server resolves an unsubscribe
             // naming any spelling of the group to the run
@@ -2182,7 +2232,9 @@
         // later call on the identity would count it as
         // pending and hold its own leave back for it.
         pendingRunCalls.push(record);
-        D2WS.subscribe(identity, handler);
+        callSubscribing = true;
+        try { D2WS.subscribe(identity, handler); }
+        finally { callSubscribing = false; }
         // A call that joins an entry with a stale-leave
         // count outstanding joined the declaration that
         // followed the leave. The count tracks the

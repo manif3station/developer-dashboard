@@ -461,7 +461,7 @@ sub _handle_send {
         }
     }
     if ( !defined $identity ) {
-        my ($token) = split /\s+/, $rest, 2;
+        my ($token) = $rest =~ /\A([^ \t\n\f\r\x0B]*)/;
         my ($parsed) = _parse_subscription( defined $token ? $token : '' );
         if ( $parsed && $client->{ended_subs}{ $parsed->{identity} } ) {
             _send_refusal( $state, $client, $token,
@@ -1940,7 +1940,7 @@ sub _route_subscription {
         # the identity it answers - the frame's own string, minus
         # any arguments part it carried.
         if ( $raw !~ /\Aws:/ ) {
-            my ($token) = split /\s+/, $raw;
+            my ($token) = $raw =~ /\A([^ \t\n\f\r\x0B]*)/;
             _queue_text( $client,
                 "Protocol error: invalid frame - '"
                   . ( defined $token ? $token : '' )
@@ -2544,7 +2544,18 @@ sub _new_command_producer {
     my $env_overlay = _command_env_overlay( $cfg, $dispatcher, $skill, $spec );
     return ( undef, "Subscription refused: the skill environment could not be loaded for command '$parsed->{command}'" )
       if !$env_overlay;
-    my @args = defined $parsed->{args} ? grep { $_ ne '' } split /\s+/, $parsed->{args} : ();
+    # Issue 549: the frame was decoded once, and decoding
+    # must not re-tokenise it. Only the ASCII separators the
+    # byte road always split on may split, so a nonbreaking
+    # space stays inside its argument. The tokens are matched
+    # rather than split out on purpose: perl's split on a
+    # whitespace-only pattern takes its special whitespace
+    # road and splits a decoded string on Unicode whitespace
+    # whatever the pattern names, /a and an explicit ASCII
+    # class included - measured on this perl. The two frame
+    # tokens above are matched the same way for the same
+    # reason.
+    my @args = defined $parsed->{args} ? $parsed->{args} =~ /([^ \t\n\f\r\x0B]+)/g : ();
     my $tmp  = File::Temp->new( UNLINK => 0, SUFFIX => '.wslog' );
     my $file = $tmp->filename;
     close $tmp;
