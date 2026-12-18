@@ -98,6 +98,20 @@ use warnings;
 # _restart_web_with_retry calls; AC7 no-lock residual
 # above still wants Ryan's ruling in the ticket.
 #
+# Transient against permanent (Sana re-attack). The
+# unproven cells above stage a failure that stands for the
+# whole poll budget, so a fix dying on the first unproven
+# poll would pass them whole - and break an ordinary start
+# whose tree query fails once, or whose newborn listener
+# reaches netstat before the tree census. Controls below
+# pin recovery inside the budget, with the premise that the
+# loop actually polled again. The other end: a listener
+# still unproven when the budget ends is a permanent
+# refusal, worded outside _restart_web_with_retry's
+# retryable set, or restart respawns the same doomed start
+# twenty times. Pinned assumption, not a ruling: recovery
+# is inside one start's poll budget, never a new spawn.
+#
 # Out of scope here, named rather than widened into: the
 # PowerShell fallback carries no addresses today, and its
 # output shape after a fix is the implementer's, so a capture
@@ -214,7 +228,7 @@ sub _with_seams {
     local *Developer::Dashboard::RuntimeManager::_windows_background_web_command =
       sub { return ('perl.exe') };
     local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command =
-      sub { return $scen->{spawned} || $SPAWNED };
+      sub { $scen->{calls}{spawns}++; return $scen->{spawned} || $SPAWNED };
     local *Developer::Dashboard::RuntimeManager::_terminate_spawned_web_child = sub {
         push @{ $scen->{terminated} }, $_[1];
         return 1;
@@ -287,6 +301,21 @@ sub _loud {
     return 0;
 }
 
+# Flake diagnosis, in the TAP itself: a red on a loaded leg
+# must say what the loop read, or the next run is a coin
+# toss with no evidence. Counts only - never a re-read,
+# which would show a later generation than the one judged.
+sub _diag_scen {
+    my ( $scen, $error ) = @_;
+    my $calls = $scen->{calls} || {};
+    return 'calls['
+      . join( ' ', map { "$_=" . ( $calls->{$_} || 0 ) }
+          qw(spawns sleeps listeners rows accepting capture state_writes) )
+      . '] terminated=[' . join( ',', @{ $scen->{terminated} || [] } )
+      . '] state_pid=' . ( ( $manager->web_state || {} )->{pid} // 'none' )
+      . ( defined $error && $error ne '' ? " error=$error" : '' );
+}
+
 sub _no_state {
     my $state   = $manager->web_state;
     my $pidfile = $files->read('web_pid');
@@ -297,7 +326,7 @@ sub _refusal_cells {
     my ( $name, $scen, $pid, $error ) = @_;
     ok( !defined $pid && _loud($error),
         "$name: the start refuses loudly, naming its subject" )
-      or diag "pid=" . ( $pid // 'undef' ) . " error=$error";
+      or diag "pid=" . ( $pid // 'undef' ) . ' ' . _diag_scen( $scen, $error );
     ok( _no_state(),
         "$name: no config root, no state and no pid file are left" )
       or diag "state pid="
@@ -424,6 +453,58 @@ for my $case (@unproven) {
     } );
 }
 
+# Transient controls: unproven on the first poll, proven
+# from the sleep that ends it. The phase premise is the
+# load-bearing half - a start adopting the unproven first
+# poll, or dying on it, never reaches phase 2.
+for my $case (
+    [ 'tree query failure', sub { return } ],
+    [ 'listener absent from the tree',
+      sub { return [ _row( $FOREIGN, 40000, $T_ONE ) ] } ],
+    [ 'empty creation ticks',
+      sub { return [ _row( $SPAWNED, 40000, '' ) ] } ],
+) {
+    my ( $name, $bad_rows ) = @{$case};
+    my $phase = 1;
+    my $scen  = {
+        listeners => sub { return ($SPAWNED) },
+        rows => sub { return $phase == 1 ? $bad_rows->() : _own_rows() },
+        on_sleep => sub { $phase = 2 },
+    };
+    _with_seams( $scen, sub {
+        my ( $pid, $error ) = _start($scen);
+        is( $phase, 2,
+            "transient $name: the loop polled again instead of adopting or dying on the unproven poll" )
+          or diag _diag_scen( $scen, $error );
+        is( $pid, $SPAWNED,
+            "transient $name: proven inside the budget, the ordinary start starts" )
+          or diag _diag_scen( $scen, $error );
+        is( $scen->{calls}{spawns} || 0, 1,
+            "transient $name: recovery is one spawn, never a respawn" );
+    } );
+}
+
+# Permanent: still unproven at budget end. The refusal must
+# stay outside the restart loop's retryable wording
+# (_restart_web_with_retry), as the 384 foreign message
+# does, or one doomed start is respawned twenty times.
+{
+    my $scen = {
+        listeners => sub { return ($SUCCESSOR) },
+        rows      => sub { return _own_rows() },
+    };
+    _with_seams( $scen, sub {
+        my ( $pid, $error ) = _start($scen);
+        ok( !defined $pid && _loud($error)
+              && $error !~ /Address already in use|Unable to confirm dashboard web service stayed running|Unable to start dashboard web service/,
+            'permanent: an unproven listener at budget end refuses outside the retryable set' )
+          or diag _diag_scen( $scen, $error );
+        is( $scen->{calls}{spawns} || 0, 1,
+            'permanent: the refusal is one spawn, ended once' )
+          or diag _diag_scen( $scen, $error );
+    } );
+}
+
 # ----------------------------------------------------------------
 # Group B: one generation, from selection to the state write.
 # The swap lands between polls of one call, driven by the
@@ -488,7 +569,7 @@ sub _ready_cell {
     my $recorded;
     my $ready_listeners = $args{listeners};
     my $scen = {
-        polls     => 6,
+        polls     => $args{polls} || 6,
         listeners => sub {
             return ($start_pid) if $phase eq 'start';
             return $ready_listeners->();
@@ -617,6 +698,46 @@ _ready_cell(
                 'generation premise: confirmation polled again after the swap' )
               or diag "swapped=$swapped successor reads=$seen_successor";
             _not_successor( 'generation: swap mid-confirmation', $ready, $state );
+        },
+    );
+}
+
+{
+    my $phase = 1;
+    _ready_cell(
+        name      => 'transient: tree failure at readiness',
+        listeners => sub { return ($SPAWNED) },
+        rows      => sub { return $phase == 1 ? undef : _own_rows() },
+        on_sleep  => sub { $phase = 2 },
+        judge     => sub {
+            my ( $ready, $state ) = @_;
+            ok( $phase == 2 && $ready,
+                'transient: one failed tree query at readiness neither passes unproven nor fails the generation' )
+              or diag "phase=$phase ready=" . ( $ready ? 1 : 0 )
+              . ' state_pid=' . ( $state->{pid} // 'none' );
+        },
+    );
+}
+
+{
+    # And the unproven poll must not count: three polls of
+    # budget, three confirmations wanted, the first tree
+    # query failed - only two proven confirmations stand,
+    # so readiness must not pass. A fix counting occupancy
+    # and checking identity once passes the recovery cell
+    # above and reds here.
+    my $phase = 1;
+    _ready_cell(
+        name      => 'transient: unproven poll never counts',
+        polls     => 3,
+        listeners => sub { return ($SPAWNED) },
+        rows      => sub { return $phase == 1 ? undef : _own_rows() },
+        on_sleep  => sub { $phase = 2 },
+        judge     => sub {
+            my ( $ready, $state ) = @_;
+            ok( $phase == 2 && !$ready,
+                'transient: an unproven poll is never one of the confirmations' )
+              or diag "phase=$phase ready=" . ( $ready ? 1 : 0 );
         },
     );
 }
@@ -816,12 +937,28 @@ while ( time() < $until ) {
 }
 CHILD
 
+# Every real child, registered at spawn and reaped in END:
+# a die, a failed premise or a harness timeout between
+# scenarios must never leave a 600-second listener holding
+# a port for the next file on the leg.
+my %REAL_CHILDREN;
+END {
+    my @pids = grep { $_ } keys %REAL_CHILDREN;
+    if (@pids) {
+        Developer::Dashboard::GoRoutine::terminate_process( $_, 'KILL' )
+          for @pids;
+        Developer::Dashboard::GoRoutine::wait_process($_) for @pids;
+    }
+    $manager->_cleanup_web_files if $manager;
+}
+
 sub _real_child {
     my ( $addr, $port, $name ) = @_;
     my $ready = File::Spec->catfile( $home, "$name.ready" );
     unlink $ready;
     my $pid = Developer::Dashboard::GoRoutine::spawn(
         [ $^X, '-e', $LISTENER_SCRIPT, $addr, $port, $ready ], {} );
+    $REAL_CHILDREN{$pid} = 1 if $pid;
     my $until = time() + 60;
     my $word  = '';
     while ( time() < $until ) {
@@ -839,7 +976,24 @@ sub _end_children {
     Developer::Dashboard::GoRoutine::terminate_process( $_, 'KILL' )
       for grep { $_ } @pids;
     Developer::Dashboard::GoRoutine::wait_process($_) for grep { $_ } @pids;
+    delete $REAL_CHILDREN{$_} for grep { $_ } @pids;
     return;
+}
+
+# Real-leg flake diagnosis: what production reads see at the
+# moment of the red - listener pids, the tree rows for the
+# pids in play with their ticks, and accepting. Without
+# this a Windows flake is undiagnosable from the TAP.
+sub _diag_real {
+    my ( $port, @pids ) = @_;
+    my @listeners = eval { $manager->_listener_pids_for_port($port) };
+    my $rows = eval { $manager->_windows_process_tree_rows } || [];
+    my %want = map { $_ => 1 } grep { $_ } ( @pids, @listeners );
+    return "port=$port listeners=[" . join( ',', @listeners ) . '] rows=['
+      . join( ' ',
+        map { "$_->{pid}/$_->{ppid}/" . ( $_->{started} // 'none' ) }
+        grep { $want{ $_->{pid} } } @{$rows} )
+      . '] state_pid=' . ( ( $manager->web_state || {} )->{pid} // 'none' );
 }
 
 sub _connects {
@@ -895,7 +1049,7 @@ SKIP: {
         my $error = $@ // '';
         is( $pid, $own,
             'real Windows: an ordinary proven start starts and records its listener' )
-          or diag "error=$error";
+          or diag "error=$error " . _diag_real( $port, $own );
         ok( $manager->_web_runtime_ready( $own, $port, '127.0.0.1' ),
             'real Windows: the same generation passes readiness on production reads' );
     } );
@@ -932,7 +1086,7 @@ SKIP: {
             my $error = $@ // '';
             is( $pid, $own2,
                 'real Windows: a foreign 127.0.0.2 listener does not block 127.0.0.1' )
-              or diag "error=$error";
+              or diag "error=$error " . _diag_real( $port, $own2, $foreign );
             my $state = $manager->web_state || {};
             is( $state->{pid}, $own2,
                 'real Windows: the own generation, never the bystander, is recorded' );
@@ -956,7 +1110,8 @@ SKIP: {
         my $error = $@ // '';
         ok( !defined $pid && $error ne '',
             'real Windows: contending foreign contention still refuses loudly' )
-          or diag "pid=" . ( $pid // 'undef' ) . " own bind word=$word3";
+          or diag "pid=" . ( $pid // 'undef' ) . " own bind word=$word3 "
+          . _diag_real( $port, $own3, $holder );
         ok( _no_state(),
             'real Windows: the refused start records no scope under the holder' );
     } );
