@@ -193,6 +193,7 @@ sub names   { map { $_->{name} } entries( $_[0] ) }
         'CODE99 summary: count and range' );
     ok( index( $g99, 'CODE50' ) < 0, 'CODE99 summary: never every name' );
     ok( index( $r99, 'CODE100' ) < 0, 'nothing invented above the highest' );
+    unlike( $g99, qr/code blocks \(CODE2-CODE98\) is not/, 'collapsed summary: the verb agrees' );
 }
 
 # --- The bound is the total missing, never one run ---

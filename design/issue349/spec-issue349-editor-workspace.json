@@ -174,7 +174,7 @@
           "tag": "missing"
         },
         {
-          "description": "Browser and search settings - add it here, Tab never creates it",
+          "description": "Browser and search settings - click to add it, Tab never creates it",
           "name": "HEAD",
           "order": 3,
           "state": "normal",

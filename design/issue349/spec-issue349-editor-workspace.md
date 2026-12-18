@@ -47,7 +47,7 @@ Identification for the harness: the leftmost region of the three-column layout, 
 | 1 | TITLE | present | Already on this page: Developer Dashboard |
 | 1 | TITLE | missing | The title of the page. |
 | 2 | ICON | missing | An icon for the page. |
-| 3 | HEAD | missing | Browser and search settings - add it here, Tab never creates it |
+| 3 | HEAD | missing | Browser and search settings - click to add it, Tab never creates it |
 | 4 | BOOKMARK | missing | A saved link that appears on the page. |
 | 5 | NOTE | missing | A note kept with the page. |
 | 6 | STASH | present and empty | Already on this page, empty |
