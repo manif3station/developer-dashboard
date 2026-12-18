@@ -3211,15 +3211,28 @@ function ddFetchAutosave() {
   return ddAutosavePromise;
 }
 function ddSubmitEditor(mode, action, explicit) {
+  if (explicit) {
+    // An activated action consumes its press whole: no release
+    // timer stands to autosave behind the click, and no intent
+    // stands to swallow a later blur of a newer edit while a
+    // slow navigation leaves the page present.
+    ddCancelReleaseTimer();
+    ddAutosaveDeferred = false;
+    ddActionIntent = false;
+  }
   if (ddNavigating) {
     // No second navigation, ever, but the page still stands:
     // an explicit action over a newer edit saves it by fetch
     // while it can, a large one included, its beforeunload
     // long since fired and no closing carrier able to take it.
-    // An unconfirmed form submit standing is the double-submit
-    // guard whole: actions never post beside their own carrier.
-    // Enter and close still rescue a newer edit over it.
-    if (ddSubmittedInstruction === null && ddUnsavedInstruction() !== null)
+    // An unconfirmed form submit standing keeps the render
+    // guard whole - Play again posts no second navigation or
+    // carrier - but Save over a newer edit is no navigation:
+    // it fetches that edit while the page stands, large included,
+    // or no closing carrier could ever take it. A bare GET
+    // carried nothing, so any action over a newer edit saves it.
+    if ((ddSubmittedInstruction === null || mode !== 'render')
+        && ddUnsavedInstruction() !== null)
       ddFetchAutosave();
     return;
   }
@@ -3291,12 +3304,12 @@ function ddSubmitEditor(mode, action, explicit) {
   ddForm.submit();
 }
 function ddAutosaveEditor(released) {
-  // A carrier-free navigation is no reason to drop a blur:
-  // unsaved is the one judge, the acked text itself fetches
-  // nothing, and a newer edit over a slow GET saves while the
-  // page stands. A form submit standing unconfirmed keeps its
-  // guard; Enter and close answer for a newer edit over it.
-  if (ddNavigating && ddSubmittedInstruction !== null) return;
+  // A navigation, carrier or none, is no reason to drop a
+  // blur: unsaved is the one judge. The submitted or acked text
+  // itself fetches nothing, so no second carrier stands beside
+  // a submit of the same text, and a newer edit over a slow GET
+  // or a slow form-submit POST saves while the page stands -
+  // a large one has no closing carrier at all.
   if (ddForm.contains(document.activeElement)) return;
   // Focus resting on an action normally means the action may
   // still be activated, so a plain blur leaves it alone. A
@@ -3411,7 +3424,10 @@ window.addEventListener('pageshow', function(event) {
   const known = ddSavedInstruction !== null ? ddSavedInstruction : ddLoadedInstruction;
   const unconfirmed = [];
   if (ddAutosavePromise) unconfirmed.push(ddPostedInstruction);
-  if (ddNavigating || ddSubmittedInstruction !== null) unconfirmed.push(ddSubmittedInstruction);
+  // A bare GET is no carrier, restore included: navigating
+  // with nothing submitted confirms nothing and doubts nothing,
+  // so the ack it stood on survives the freeze.
+  if (ddSubmittedInstruction !== null) unconfirmed.push(ddSubmittedInstruction);
   if (ddClosingCarrier) unconfirmed.push(ddClosingInstruction);
   if (unconfirmed.some(function(text) { return text !== known; })) ddForgetServerState();
   ddClosingCarrier = false;

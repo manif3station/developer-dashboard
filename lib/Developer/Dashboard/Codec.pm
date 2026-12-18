@@ -5,6 +5,7 @@ use warnings;
 
 our $VERSION = '6.59';
 
+use Encode qw(encode);
 use Exporter 'import';
 use IO::Compress::Gzip qw(gzip $GzipError);
 use IO::Uncompress::Gunzip qw(gunzip $GunzipError);
@@ -19,6 +20,11 @@ our @EXPORT_OK = qw(encode_payload decode_payload);
 sub encode_payload {
     my ($text) = @_;
     return if !defined $text;
+    # Gzip takes bytes. Text the request boundary decoded is
+    # characters, and a wide character died in the gzip while a
+    # cafe went in as a lone Latin-1 byte; flagged text is UTF-8
+    # bytes exactly once here, a byte string stands untouched.
+    $text = encode( 'UTF-8', $text ) if utf8::is_utf8($text);
 
     gzip \$text => \my $zipped
       or die "gzip failed: $GzipError";

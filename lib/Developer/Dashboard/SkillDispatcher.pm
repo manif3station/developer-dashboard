@@ -1350,7 +1350,11 @@ sub _merge_saved_url_query {
         $value = $value->[ -1 ] if ref($value) eq 'ARRAY';
         $merged{$key} = defined $value ? $value : '';
     }
-    $uri->query( join '&', map { uri_escape($_) . '=' . uri_escape( $merged{$_} ) } sort keys %merged )
+    # Escaping takes bytes, as in the ajax query: decoded text
+    # is UTF-8 exactly once, a byte string stands untouched.
+    require Encode;
+    my $bytes = sub { utf8::is_utf8( $_[0] ) ? Encode::encode( 'UTF-8', $_[0] ) : $_[0] };
+    $uri->query( join '&', map { uri_escape( $bytes->($_) ) . '=' . uri_escape( $bytes->( $merged{$_} ) ) } sort keys %merged )
       if %merged;
     return $uri->as_string;
 }

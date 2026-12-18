@@ -1640,9 +1640,16 @@ sub _query_string_from_params {
     my ($params) = @_;
     return '' if ref($params) ne 'HASH' || !%{$params};
     require URI::Escape;
+    require Encode;
+    # Percent-escaping takes bytes: params the request boundary
+    # decoded are characters, which died escaping a Chinese
+    # query and spelled cafe with a lone Latin-1 byte. Flagged
+    # text is UTF-8 bytes exactly once; bytes stand untouched.
+    my $bytes = sub { utf8::is_utf8( $_[0] ) ? Encode::encode( 'UTF-8', $_[0] ) : $_[0] };
     return join '&',
       map {
-          URI::Escape::uri_escape($_) . '=' . URI::Escape::uri_escape( defined $params->{$_} ? $params->{$_} : '' )
+          URI::Escape::uri_escape( $bytes->($_) ) . '='
+            . URI::Escape::uri_escape( $bytes->( defined $params->{$_} ? $params->{$_} : '' ) )
       } sort keys %{$params};
 }
 
