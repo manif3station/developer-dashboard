@@ -19,6 +19,7 @@ use warnings;
 
 use File::Temp qw(tempdir);
 use Test::More;
+use Time::HiRes ();
 use FindBin qw($Bin);
 use lib "$Bin/lib";
 use lib "$Bin/../lib";
@@ -247,6 +248,45 @@ sub names   { map { $_->{name} } entries( $_[0] ) }
     ok( index( $g11, 'CODE9' ) < 0, 'eleven summary: never every name' );
 }
 
+# --- Hugo L1: a huge CODE number is arithmetic, never a loop ---
+# _editor_code_gaps and the rail walked 2..highest, so one page
+# carrying CODE999999999 would hold every editor render for
+# minutes (probed 18 Dec 2026: about 1.8 seconds per million,
+# rail and guide together, for a two-kilobyte rail). The gaps
+# are known from the present numbers alone, so the render cost
+# must follow the sections on the page, never the highest
+# number. CODE19999999 stands in for the huge case: the looping
+# shape needs tens of seconds for it, the arithmetic shape
+# milliseconds, and the five second bound sits far from both,
+# so no loaded leg can confuse them and a red run still ends.
+{
+    my $s = states( CODE1 => undef, CODE999999 => 'present' );
+    my $r = rail($s);
+    is_deeply( [ grep { /^CODE/ } names($r) ],
+        [qw(CODE1 CODE2-CODE999998 CODE999999)],
+        'CODE999999 alone: one collapsed range, exact' );
+    is( by_name( $r, 'CODE2-CODE999998' )->{purpose},
+        '999997 code blocks, in number order.', 'CODE999999: count exact' );
+    ok( index( guide($s), '999997 code blocks (CODE2-CODE999998)' ) >= 0,
+        'CODE999999 summary: count and range' );
+
+    my $huge = states( CODE1 => undef, CODE19999999 => 'present' );
+    my $start = Time::HiRes::time();
+    my $rh = rail($huge);
+    my $gh = guide($huge);
+    my $elapsed = Time::HiRes::time() - $start;
+    is_deeply( [ grep { /^CODE/ } names($rh) ],
+        [qw(CODE1 CODE2-CODE19999998 CODE19999999)],
+        'huge CODE alone: one collapsed range, exact' );
+    is( by_name( $rh, 'CODE2-CODE19999998' )->{purpose},
+        '19999997 code blocks, in number order.', 'huge CODE: count exact' );
+    ok( index( $gh, '19999997 code blocks (CODE2-CODE19999998)' ) >= 0,
+        'huge CODE summary: count and range' );
+    cmp_ok( $elapsed, '<', 5,
+        'huge CODE: rail and guide render by arithmetic, never by walking the span' )
+      or diag "rail and guide took $elapsed seconds for CODE19999999";
+}
+
 done_testing();
 
 __END__
@@ -282,6 +322,8 @@ The issue 598 TDD cycle.
 CODE1 and CODE3 show CODE2 missing between them; CODE99 alone
 shows one CODE2-CODE98 entry; CODE1, CODE7 and CODE20 show
 CODE2-CODE6 and CODE8-CODE19, because the ten is the total
-missing, never one run.
+missing, never one run. CODE19999999 alone renders in well
+under five seconds, because the gaps are arithmetic over the
+present numbers, never a walk to the highest.
 
 =cut
