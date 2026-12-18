@@ -2274,6 +2274,10 @@ $manager->_cleanup_web_files;
     local *Developer::Dashboard::RuntimeManager::_windows_background_web_command = sub { return ('perl.exe') };
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    # Synthetic 7000/7301: liveness is the fixture's, never the box's.
+    # A real process under 7301 made the standing-record guard refuse
+    # correctly on a shared VM (18 Dec 2026).
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
         return [
@@ -2925,6 +2929,10 @@ $manager->_cleanup_web_files;
     my $accepting = 0;
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return $accepting };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    # Synthetic 7000/7301: liveness is the fixture's, never the box's.
+    # A real process under 7301 made the standing-record guard refuse
+    # correctly on a shared VM (18 Dec 2026).
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
         return [
