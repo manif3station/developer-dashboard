@@ -2709,6 +2709,174 @@ ok( !defined $runner->stop_loop('stop.missing'), 'stop_loop returns undef with n
         'the sleep hands the loop name, the owner state and the workers to the owner check' );
 }
 
+# ===========================================================================
+# Issue 479, CodeRabbit PR 582 findings 19 and 26: a census row is not
+# the process now holding its number. Judged by interval, not by the
+# word TOCTOU. POSIX here is fresh per phase with no sleep in it - the
+# group census before TERM, a fresh census in _kill_proven_group_members
+# after the grace, the command census before TERM and a fresh one for
+# the descendant KILL after its reap poll - and a Linux census measured
+# 5-7ms, so that much is the accepted compare-to-send instant. The seam
+# is shared with roads that are not an instant: a Windows tree listing
+# (a full CIM enumeration, seconds by this file's own note at
+# _worker_process_identity) is reused across the root's filtered CIM
+# re-verification and then one taskkill spawn per descendant, the
+# command's CIM listing across its root and descendant taskkills, and
+# on macOS ps spawns stand between census and send. A descendant that
+# ends in that window - its root is stopped first, so ending is the
+# ordinary case - and whose number is reissued is signalled on the
+# saved row alone, because neither descendant kind ever reads the live
+# holder. Every other kind in these files already does: the loop and
+# worker tokens exact against the live holder at this seam, the menu
+# member re-judged by a fresh per-process read, ActionRunner through
+# validate_and_signal. The pin is only that a holder ALREADY in another
+# generation when the seam judges it is refused; the compare-to-send
+# gap after a live read, no pidfd or held handle riding the proof,
+# stays the named residual and nothing here asks for a handle.
+# ===========================================================================
+{
+    my $cr_alive = sub {
+        my ($pid) = @_;
+        my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+        return $row && ( $row->{state} // '' ) ne 'Z' ? 1 : 0;
+    };
+    my $cr_gone = sub {
+        my ($pid) = @_;
+        for ( 1 .. 100 ) {
+            return 1 if !$cr_alive->($pid);
+            select undef, undef, undef, 0.05;
+        }
+        return $cr_alive->($pid) ? 0 : 1;
+    };
+    my $cr_end = sub {
+        my ($pid) = @_;
+        return if !$pid;
+        kill 9, $pid;
+        waitpid( $pid, 0 );
+        return;
+    };
+
+    SKIP: {
+        skip 'the group and command descendant stagings need POSIX signals', 6
+          if $^O eq 'MSWin32';
+
+        # Finding 19, group member: the row names the live number in
+        # an earlier generation, descent and group exact as the
+        # census read them. That is the reissued number, not a
+        # malformed proof, so only a live read can refuse it.
+        for my $case (qw(stale control)) {
+            my $pid  = _spawn_sleeping_loop_process( "cr582 group $case", 0 );
+            my $live = $runner->_loop_start_token($pid);
+            my %row  = %{$live};
+            if ( $case eq 'stale' ) {
+                $row{ticks}   = int( $row{ticks} / 2 )   if $row{ticks};
+                $row{started} = $row{started} - 1000    if $row{started};
+            }
+            my %leader;
+            $leader{ticks}   = int( $row{ticks} / 2 ) if $row{ticks};
+            $leader{started} = $row{started} - 10    if $row{started};
+            my $leader_pid = 999999;
+            my $rows = [
+                { pid => $leader_pid, ppid => 1, pgid => $leader_pid,
+                  state => 'S', %leader },
+                { pid => $pid, ppid => $leader_pid, pgid => $leader_pid,
+                  state => 'S', %row },
+            ];
+            my $premise = $live && $cr_alive->($pid);
+            my $sent = $runner->_signal_proven(
+                'TERM', $pid,
+                {   kind       => 'group-member',
+                    rows       => $rows,
+                    leader     => $leader_pid,
+                    generation => \%leader,
+                    recorded   => undef,
+                } );
+            if ( $case eq 'stale' ) {
+                ok( $premise,
+                    'issue 479: a live holder stands under a census row of an earlier generation (premise)' );
+                ok( !$sent && $cr_alive->($pid),
+                    'issue 479: a group member whose number was reissued since the census is never signalled on the saved row' );
+            }
+            else {
+                ok( $sent && $cr_gone->($pid),
+                    'issue 479: control, a group member still in the censused generation is signalled' );
+            }
+            $cr_end->($pid);
+        }
+
+        # Finding 26, command descendant: the recorded stamp exact
+        # against the saved row, which is all the seam reads today,
+        # and another generation holding the number live.
+        for my $case (qw(stale control)) {
+            my $pid = _spawn_sleeping_loop_process( "cr582 command $case", 0 );
+            my $all = Developer::Dashboard::CommandRunner::_process_census_rows();
+            my ($real) = grep { $_->{pid} == $pid } @{ $all || [] };
+            my $started = $real
+              ? ( $case eq 'stale' ? int( $real->{started} / 2 ) : $real->{started} )
+              : 0;
+            my $rows = [ { pid => $pid, ppid => 1, pgid => $pid, sid => $pid,
+                           state => 'S', started => "$started" } ];
+            my $premise = $real && $cr_alive->($pid);
+            my $sent = $real
+              ? Developer::Dashboard::CommandRunner::_signal_proven(
+                    'TERM', $pid,
+                    {   kind     => 'descendant',
+                        rows     => $rows,
+                        root     => 999998,
+                        recorded => { $pid => "$started" },
+                    } )
+              : undef;
+            if ( $case eq 'stale' ) {
+                ok( $premise,
+                    'issue 479: a live holder stands under a recorded descendant stamp of an earlier generation (premise)' );
+                ok( defined $sent && !$sent && $cr_alive->($pid),
+                    'issue 479: a command descendant whose number was reissued since the census is never signalled on the saved row' );
+            }
+            else {
+                ok( $sent && $cr_gone->($pid),
+                    'issue 479: control, a command descendant still in the recorded generation is signalled' );
+            }
+            $cr_end->($pid);
+        }
+    }
+
+    # Finding 19, the Windows half, where the interval is longest:
+    # the listing bounds the descendant to the root's generation,
+    # and the live CIM identity of that number is another process.
+    # Evidence seams only, in this file's manner - the listing, the
+    # filtered CIM read, the per-process row and the taskkill
+    # program - the gate itself for real.
+    {
+        my $pid        = _spawn_sleeping_loop_process( 'cr582 windows descendant', 0 );
+        my $live_ticks = '999';
+        no warnings 'redefine';
+        local *Developer::Dashboard::CollectorRunner::is_windows = sub { return 1 };
+        local *Developer::Dashboard::CollectorRunner::_taskkill_command
+          = sub { return ( $^X, '-e', 'exit 0', '--' ) };
+        local *Developer::Dashboard::CollectorRunner::_worker_process_identity = sub {
+            my ( undef, $want ) = @_;
+            return ( 'perl', 1000, $want == 808080 ? '111' : $live_ticks );
+        };
+        local *Developer::Dashboard::GoRoutine::process_row = sub {
+            my ($want) = @_;
+            return { pid => $want, ppid => 808080, state => 'S',
+                     start_token => $want == 808080 ? '111' : $live_ticks };
+        };
+        my $rows = [
+            { pid => 808080, ppid => 1,      started => '111' },
+            { pid => $pid,   ppid => 808080, started => '222' },
+        ];
+        my $proof = { kind => 'windows-descendant', rows => $rows,
+                      root => 808080, bound => '111' };
+        ok( !$runner->_signal_proven( 'TASKKILL', $pid, $proof ),
+            'issue 479: a Windows descendant reissued since the tree listing is never taskkilled on the listing alone' );
+        $live_ticks = '222';
+        ok( $runner->_signal_proven( 'TASKKILL', $pid, $proof ),
+            'issue 479: control, a Windows descendant still in the listed generation is taskkilled' );
+        $cr_end->($pid);
+    }
+}
+
 done_testing;
 
 __END__

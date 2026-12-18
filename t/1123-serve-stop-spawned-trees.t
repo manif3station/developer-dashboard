@@ -1222,36 +1222,92 @@ sub _await_port_timewait_clear {
     }
 }
 
-sub _fixture_owned {
+# Issue 479, PR 582 review: ownership is a generation,
+# never a number. This helper used to discard the start
+# tokens @known_pairs was saved with and accept a bare pid
+# or numeric ancestry match, so a fixture pid recycled to
+# an unrelated port holder - or an unrelated holder whose
+# ancestry passed through a recycled fixture number - was
+# classified as this run's and sent KILL. Every noted pair
+# carries a token by construction (_note_pid and _pair
+# record a pid only where its token was read, from the same
+# /proc stat field _start_token reads now), so requiring
+# the proving root to still stand under a saved token costs
+# no legitimate cleanup: a live fixture root, and a live
+# descendant of one, match exactly as before. A noted
+# number standing under another generation proves nothing
+# and the walk carries on above it, since the kernel's ppid
+# chain is genuine ancestry and a token-exact root higher
+# up is still proof. No readable holder token, or no
+# token-exact root inside the bound, is unproven.
+# Input: holder pid. Output: the holder's own start token
+# where ownership is proven, undef otherwise, so the caller
+# can revalidate that exact generation before it signals.
+sub _fixture_owned_token {
     my ($pid) = @_;
-    my %known = map { ( $_->[0] => 1 ) } @known_pairs;
+    my $holder_token = _start_token($pid);
+    return undef if !defined $holder_token;
+    my %known;
+    push @{ $known{ $_->[0] } }, $_->[1]
+      for grep { defined $_->[1] } @known_pairs;
     my $cur = $pid;
     for ( 1 .. 8 ) {
-        return 1 if $known{$cur};
+        if ( $known{$cur} ) {
+            my $cur_token = $cur == $pid ? $holder_token : _start_token($cur);
+            return $holder_token
+              if defined $cur_token
+              && ( grep { $_ eq $cur_token } @{ $known{$cur} } )
+              && _alive( $cur, $cur_token );
+        }
         my $parent = _ppid_of($cur);
-        return 0 if !$parent || $parent == $cur;
+        return undef if !$parent || $parent == $cur;
         $cur = $parent;
     }
-    return 0;
+    return undef;
 }
 
 sub _clear_port_holders {
     my ( $p1, $p2 ) = @_;
-    my @pids = ( _listener_pids($p1), _listener_pids($p2) );
+    my %seen;
+    my @pids = grep { !$seen{$_}++ } ( _listener_pids($p1), _listener_pids($p2) );
     return 1 if !@pids;
     # Only fixture-owned holders are signalled - a pid
-    # this run noted, or a descendant of one (CodeRabbit
-    # finding 4910254195). An unrecognized holder is left
-    # standing and named; the calling cell's premises
-    # then fail on the held port, which is the honest
-    # outcome, rather than a foreign process being killed
-    # by a test's housekeeping.
-    my @own     = grep { _fixture_owned($_) } @pids;
-    my @foreign = grep { !_fixture_owned($_) } @pids;
-    diag("clearing leftover port holders before the port cell: @own") if @own;
+    # this run noted, or a descendant of one, in either
+    # case with the proving generation still standing
+    # under its saved start token (CodeRabbit finding
+    # 4910254195, and the PR 582 review above). An
+    # unrecognized holder is left standing and named; the
+    # calling cell's premises then fail on the held port,
+    # which is the honest outcome, rather than a foreign
+    # process being killed by a test's housekeeping. One
+    # classification pass, so a holder is never judged own
+    # in one list and foreign in the other.
+    my ( @own, @foreign );
+    for my $pid (@pids) {
+        my $token = _fixture_owned_token($pid);
+        if ( defined $token ) { push @own, [ $pid, $token ] }
+        else                  { push @foreign, $pid }
+    }
+    diag( 'clearing leftover port holders before the port cell: '
+          . join( ' ', map { $_->[0] } @own ) )
+      if @own;
     diag("leaving unrecognized port holders standing: @foreign") if @foreign;
     return 0 if @foreign;
-    kill 'KILL', @own;
+    # Each holder's own generation is revalidated
+    # immediately before its signal, pid by pid: a holder
+    # that ended and whose number was recycled since the
+    # classification, or whose token can no longer be
+    # read, takes no KILL. It is left standing and the
+    # listener wait below judges the port as it stands, so
+    # a holder that simply ended clears honestly and a
+    # replacement still holding the port fails the premise.
+    my @unproven;
+    for my $pair (@own) {
+        if ( _alive( $pair->[0], $pair->[1] ) ) { kill 'KILL', $pair->[0] }
+        else                                    { push @unproven, $pair->[0] }
+    }
+    diag("leaving port holders standing whose generation no longer verifies: @unproven")
+      if @unproven;
     my $deadline = time() + 10;
     while ( time() < $deadline ) {
         return 1 if !_listener_pids($p1) && !_listener_pids($p2);

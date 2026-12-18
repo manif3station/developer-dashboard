@@ -135,7 +135,19 @@ my $manager = Developer::Dashboard::RuntimeManager->new(
             { pid => 7301, ppid => 7100, ticks => 1100, started => 101, state => 'S' },
         ];
     };
+    # Issue 479, PR 582 review: _gated_terminate takes the
+    # exact-pid taskkill backend on Windows and the GoRoutine
+    # leaf on POSIX, so stubbing the leaf alone sent these
+    # synthetic pids to a real taskkill on the Windows leg and
+    # left the recorder blind to the teardown. Both backends
+    # record into the same list; no synthetic pid reaches a
+    # real signal on either platform.
     local *Developer::Dashboard::GoRoutine::terminate_process = sub { push @terminated, $_[0]; return 1 };
+    local *Developer::Dashboard::RuntimeManager::_kill_exact_pids = sub {
+        my ( $self, @pids ) = @_;
+        push @terminated, @pids;
+        return scalar @pids;
+    };
     local *Developer::Dashboard::GoRoutine::wait_process      = sub { return 255 };
 
     {
@@ -258,7 +270,14 @@ my $manager = Developer::Dashboard::RuntimeManager->new(
             { pid => 7409, ppid => 1,    ticks => 900,  started => 99,  state => 'S' },
         ];
     };
+    # Both termination backends, one recorder, as above:
+    # Windows taskkill must never see these synthetic pids.
     local *Developer::Dashboard::GoRoutine::terminate_process = sub { push @terminated, $_[0]; return 1 };
+    local *Developer::Dashboard::RuntimeManager::_kill_exact_pids = sub {
+        my ( $self, @pids ) = @_;
+        push @terminated, @pids;
+        return scalar @pids;
+    };
     local *Developer::Dashboard::GoRoutine::wait_process      = sub { return 255 };
     local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
 
@@ -322,11 +341,19 @@ my $manager = Developer::Dashboard::RuntimeManager->new(
     };
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 0 };
     local *Developer::Dashboard::GoRoutine::spawn = sub { return 7406 };
-    local *Developer::Dashboard::GoRoutine::terminate_process = sub { return 1 };
+    my @terminated;
+    # Both termination backends, one recorder, as above.
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub { push @terminated, $_[0]; return 1 };
+    local *Developer::Dashboard::RuntimeManager::_kill_exact_pids = sub {
+        my ( $self, @pids ) = @_;
+        push @terminated, @pids;
+        return scalar @pids;
+    };
     local *Developer::Dashboard::GoRoutine::wait_process = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
     my $err = eval { $manager->_start_web_background( host => '127.0.0.1', port => 7895 ); 1 } ? '' : $@;
     like( $err, qr/Unable to start dashboard web service/, 'issue 479: a proven listener that never accepts is not minted as ready' );
+    is_deeply( \@terminated, [7406], 'issue 479: only the synthetic spawn is torn down, through a stubbed backend on either platform' );
 }
 
 # ---------------------------------------------------------------------------
@@ -350,12 +377,20 @@ my $manager = Developer::Dashboard::RuntimeManager->new(
         return [ { pid => 7403, ppid => 1, ticks => 1000, started => 100, state => 'S' } ];
     };
     local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
-    local *Developer::Dashboard::GoRoutine::terminate_process = sub { return 1 };
+    my @terminated;
+    # Both termination backends, one recorder, as above.
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub { push @terminated, $_[0]; return 1 };
+    local *Developer::Dashboard::RuntimeManager::_kill_exact_pids = sub {
+        my ( $self, @pids ) = @_;
+        push @terminated, @pids;
+        return scalar @pids;
+    };
     local *Developer::Dashboard::GoRoutine::wait_process = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 0 };
     $err = eval { $manager->_start_web_background( host => '127.0.0.1', port => 7892 ); 1 } ? '' : $@;
     like( $err, qr/Unable to start dashboard web service/, '_start_web_background reports a child that never opens its listener' );
+    is_deeply( \@terminated, [7403], 'issue 479: only the synthetic spawn is torn down, through a stubbed backend on either platform' );
 }
 
 # ---------------------------------------------------------------------------

@@ -348,7 +348,19 @@ for my $case (@env_int_cases) {
             { pid => 4322, ppid => 1,    ticks => 900,  started => 99,  state => 'S' },
         ];
     };
+    # Issue 479, PR 582 review: _gated_terminate takes the
+    # exact-pid taskkill backend on Windows and the GoRoutine
+    # leaf on POSIX, so stubbing the leaf alone sent these
+    # synthetic pids to a real taskkill on the Windows leg and
+    # left the recorder blind to the teardown. Both backends
+    # record into the same list; no synthetic pid reaches a
+    # real signal on either platform.
     local *Developer::Dashboard::GoRoutine::terminate_process = sub { push @terminated, $_[0]; return 1 };
+    local *Developer::Dashboard::RuntimeManager::_kill_exact_pids = sub {
+        my ( $self, @pids ) = @_;
+        push @terminated, @pids;
+        return scalar @pids;
+    };
     local *Developer::Dashboard::GoRoutine::wait_process      = sub { return 255 };
 
     my $pid = $manager->_start_web_windows_background(

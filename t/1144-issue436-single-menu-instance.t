@@ -3666,7 +3666,7 @@ SKIP: {
 # stop already is, read as source in Part B's manner because
 # the native helper cannot run in a test on this platform.
 SKIP: {
-    skip 'the wedged-helper staging needs POSIX signals', 48 if $^O eq 'MSWin32';
+    skip 'the wedged-helper staging needs POSIX signals', 55 if $^O eq 'MSWin32';
 
     my $k_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
     my $k_helper = File::Spec->catfile( $k_dir, 'helper.pl' );
@@ -4304,6 +4304,113 @@ K521DEAF
             'issue 521: an unconfirmed teardown does not clear the items file' );
         kill 'CONT', $pid if $pid;
         terminate_process( $pid, 'KILL' ) if $pid && process_running($pid);
+        _write_lock('');
+    }
+
+    # CodeRabbit PR 582 finding 34: no family is admitted after
+    # proof of the worker is lost. This is not the compare-to-send
+    # instant. The TERM stands proven, then the five-second reap
+    # grace runs; a worker that ends in it and is collected by
+    # another waiter leaves its number free, and a replacement
+    # holding it, children and all, is what _close_worker_family
+    # meets. _signal_worker refuses its STOP, correctly - and the
+    # census then walks the bare numeric pid anyway. The children
+    # tokens match themselves, which proves who they are, never
+    # whose they are, so a foreign family is stopped here and
+    # KILLed by the caller, which signals every standing member
+    # whatever the family state reads. Staged at the close itself,
+    # where the proof is lost: a root this process never spawned,
+    # no token naming it, standing its own helper. A worker still
+    # proven and stopped censuses as always, the control below;
+    # members independently proven in an earlier census stand
+    # recorded on the retained road and are not this shape.
+    {
+        my $kl_state = sub {
+            my ($pid) = @_;
+            my $row = $pid
+              ? eval { Developer::Dashboard::GoRoutine::process_row($pid) }
+              : undef;
+            return $row ? ( $row->{state} // '' ) : '';
+        };
+        my $kl_end = sub {
+            for my $pid (@_) {
+                next if !$pid;
+                kill 'CONT', $pid;
+                terminate_process( $pid, 'KILL' ) if process_running($pid);
+            }
+            return;
+        };
+        # A middleman stands the worker double, so the double is
+        # nobody this process can wait on and no record names it:
+        # the replacement's exact standing.
+        my $kl_mid = File::Spec->catfile( $k_dir, 'middleman.pl' );
+        open my $kmf, '>', $kl_mid or die "Unable to write 479 middleman: $!";
+        print {$kmf} <<'K479MID' or die "Unable to write 479 middleman: $!";
+use strict;
+use warnings;
+use Developer::Dashboard::GoRoutine qw(spawn);
+my ( $dir, @command ) = @ARGV;
+my $child = spawn( \@command, {} );
+open my $fh, '>', "$dir/foreign-pid" or die $!;
+print {$fh} $child;
+close $fh or die $!;
+sleep 1 while 1;
+K479MID
+        close $kmf or die "Unable to close 479 middleman: $!";
+        my $kl_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+        _write_lock('');
+        my $kl_middleman = spawn(
+            [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch",
+              $kl_mid, $kl_dir, @{ $k_command->( $kl_dir, 'wedged' ) } ], {} );
+        my $kl_ready = _wait_for_file( File::Spec->catfile( $kl_dir, 'foreign-pid' ), 10 )
+          && _wait_for_file( File::Spec->catfile( $kl_dir, 'worker-ready' ), 10 )
+          && _wait_for_file( File::Spec->catfile( $kl_dir, 'helper-pid' ), 10 );
+        my ($kl_foreign) = _slurp( File::Spec->catfile( $kl_dir, 'foreign-pid' ) ) =~ /([0-9]+)/;
+        my ($kl_helper)  = _slurp( File::Spec->catfile( $kl_dir, 'helper-pid' ) ) =~ /([0-9]+)/;
+        my $kl_row = $kl_helper
+          ? eval { Developer::Dashboard::GoRoutine::process_row($kl_helper) }
+          : undef;
+        my $kl = _new_runner($kl_dir);
+        ok( $kl_ready && $kl_row && $kl_row->{ppid} == $kl_foreign
+              && $kl_state->($kl_helper) ne 'T',
+            'issue 479: a foreign root stands its own helper, running (premise)' );
+        ok( $kl_foreign && !$kl->_signal_worker( $kl_foreign, 'STOP' ),
+            'issue 479: the worker STOP is refused, proof of the worker lost (premise)' );
+        my ( $kl_family, $kl_family_state ) = $kl_foreign
+          ? $kl->_close_worker_family($kl_foreign)
+          : ( undef, undef );
+        is_deeply( $kl_family, [],
+            'issue 479: no family is admitted under a pid whose worker proof was lost' );
+        is( $kl_family_state, 'unclosed',
+            'issue 479: a lost worker leaves the teardown unclosed, never confirmed' );
+        ok( $kl_helper && process_running($kl_helper)
+              && $kl_state->($kl_helper) ne 'T'
+              && $kl_state->($kl_foreign) ne 'T',
+            'issue 479: the foreign family is left untouched, stopped neither root nor helper' );
+        $kl_end->( $kl_helper, $kl_foreign, $kl_middleman );
+        waitpid( $kl_middleman, 0 ) if $kl_middleman;
+        _write_lock('');
+
+        # The control, same double proven: the unreaped worker of this process
+        # stopped at the close, its helper
+        # censused and stopped as found.
+        my $kp_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+        my $kp_pid = spawn( $k_command->( $kp_dir, 'wedged' ), {} );
+        my $kp_ready = $kp_pid
+          && _wait_for_file( File::Spec->catfile( $kp_dir, 'worker-ready' ), 10 )
+          && _wait_for_file( File::Spec->catfile( $kp_dir, 'helper-pid' ), 10 );
+        my ($kp_helper) = _slurp( File::Spec->catfile( $kp_dir, 'helper-pid' ) ) =~ /([0-9]+)/;
+        my $kp = _new_runner($kp_dir);
+        my ( $kp_family, $kp_family_state ) = $kp_ready
+          ? $kp->_close_worker_family($kp_pid)
+          : ( [], undef );
+        ok( $kp_ready && $kp_helper
+              && ( grep { $_->{pid} == $kp_helper } @{$kp_family} ),
+            'issue 479: control, a proven worker family is still censused and named' );
+        ok( ($kp_family_state // '') eq 'closed' && $kl_state->($kp_helper) eq 'T',
+            'issue 479: control, the proven family closes with its helper stopped' );
+        $kl_end->( $kp_helper, $kp_pid );
+        waitpid( $kp_pid, 0 ) if $kp_pid;
         _write_lock('');
     }
 
