@@ -1425,7 +1425,12 @@
     unsubscribe: function (identity) {
       identity = canonicalIdentity(identity);
       var sub = subscriptions[identity];
-      if (!sub || !sub.live) return;
+      if (!sub) return;
+      // An ended entry owes no verb, but the leave still
+      // ends the page's interest (issue 549): a helper
+      // reviving the identity must not read the stale
+      // handler as interest standing and keep its leave.
+      if (!sub.live) { sub.pageHandlers = []; return; }
       sub.live = false;
       // The leave ends the page's interest in the entry as
       // it ends the subscription: a later one-shot call
@@ -1981,8 +1986,15 @@
           // reporting live at once - no helper stands on it
           // any longer, and the deferred retirements keep
           // only their refused-branch leave outstanding.
+          // A handler of the page's own never vacated it
+          // (issue 549): the entry stays live while the
+          // replacement is unconfirmed, a confirmed
+          // replacement retires it through the deferred
+          // track, and a refused one leaves the page's
+          // entry delivering, as the server kept it.
           if (deferredAny
-            && pendingCallsOn(record.identity, record) === 0) {
+            && pendingCallsOn(record.identity, record) === 0
+            && !pageInterestOn(record.identity)) {
             retireVacatedEntry(record.identity);
           }
           var current = subscriptions[record.identity];

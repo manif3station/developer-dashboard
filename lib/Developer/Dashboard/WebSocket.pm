@@ -2537,6 +2537,16 @@ sub _command_env_overlay {
 sub _new_command_producer {
     my ( $cfg, $parsed, $dispatcher ) = @_;
     my ( $skill, $command ) = split /\./, $parsed->{command}, 2;
+    # Issue 549: the dispatcher joins these names to roots
+    # read from the process as bytes - a UTF-8 home above
+    # all - and a decoded name joined to a byte root makes
+    # perl upgrade the root's bytes as Latin-1, mojibaking
+    # the very path that stands on disk. The names cross
+    # to disk bytes here, before any join, as collector
+    # names already do; the identity and refusal words
+    # keep the decoded command.
+    $skill   = _disk_name($skill)   if defined $skill;
+    $command = _disk_name($command) if defined $command;
     my $spec = $command ? $dispatcher->command_spec( $skill, $command ) : undef;
     my $path = $spec ? $spec->{cmd_path} : undef;
     return ( undef, "Subscription refused: unknown command '$parsed->{command}'" )
