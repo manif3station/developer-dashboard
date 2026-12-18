@@ -489,6 +489,13 @@ async function scenario(name) {
     await blurAndWait(3000);
     if (name === 'capture_autosave_then_play') await pointerPlay();
   }
+  else if (name === 'capture_autosave_then_close' || name === 'capture_save') {
+    document.activeElement = editor;
+    editor.value = spec.instruction;
+    dispatch(editor, 'input', {}); dispatch(form, 'input', { target: editor });
+    if (name === 'capture_save') await pressSave();
+    else { await blurAndWait(3000); fireBeforeUnload(); closePage(false); await settle(); }
+  }
   else if (name === 'type_then_play' || name === 'save_failure') { type(); await pointerPlay(); }
   else if (name === 'double_play') { type(); await pointerPlay(); dispatch(play, 'click', {}); await settle(); await advance(1000); }
   else if (name === 'no_edit') { document.activeElement = play; dispatch(play, 'click', {}); await settle(); await advance(1000); }
@@ -803,6 +810,31 @@ async function scenario(name) {
     await pointerPlay();
     releaseFetches('500'); await settle(); await advance(3000); releaseFetches(); await settle();
   }
+  else if (name === 'enter_during_navigation') {
+    // Play submitted and the navigation is slow, the page still
+    // standing: Enter in a form field over the same content.
+    type(); await pointerPlay();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    if (!out.locked) { implicitSubmit(); await settle(); await advance(1000); }
+  }
+  else if (name === 'queued_edit_flight_fails') {
+    // First edit held unanswered, a newer edit typed and blurred
+    // so it stands queued, and the held save answers 500 with no
+    // Play anywhere: the queued edit was never the one that failed.
+    holdFetches = true;
+    type(); await blurAndWait();
+    typeText(SECOND); await blurAndWait();
+    releaseFetches('500'); await settle(); await advance(3000);
+    releaseFetches(); await settle();
+  }
+  else if (name === 'pagehide_without_beacon') {
+    // A browser with no sendBeacon at all, closing over a small
+    // unsaved edit: the fallback carrier must survive the close.
+    navigator.sendBeacon = undefined;
+    type();
+    fireBeforeUnload();
+    closePage(false); await settle();
+  }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
     type(); document.activeElement = play;
     dispatch(form, 'focusout', { relatedTarget: play, target: editor });
@@ -822,15 +854,15 @@ async function scenario(name) {
 }
 (async () => {
   const facts = {};
-  for (const name of (spec.scenarios || ['type_then_play','no_edit','blur_first','save_failure','double_play','keyboard_enter','keyboard_space','blur_save_in_flight','held_second_press','abandoned_press','overwritten_release_timer','keyboard_after_abandoned_press','bfcache_restore','pageshow_not_persisted','press_before_cancel_timer','autosave_in_flight_then_play','save_after_autosave_then_play','save_after_autosave_then_close','blur_timer_during_fetch','close_during_fetch_reblurred','play_waiting_type_then_close','bfcache_dirty_restore','fetch_500_then_play','fetch_reject_then_close','fetch_fails_while_play_waits','fetch_fails_then_play_again','large_blur','implicit_enter_then_close','large_in_flight_close','enter_during_fetch','enter_while_play_waits','save_waiting_then_play','bfcache_old_fetch_settles','bfcache_old_settle_new_flight','edit_after_play_submit_then_close','invalid_empty204_then_close','invalid_login200_then_close','play_waits_fetch_fails_newer_edit']))
+  for (const name of (spec.scenarios || ['type_then_play','no_edit','blur_first','save_failure','double_play','keyboard_enter','keyboard_space','blur_save_in_flight','held_second_press','abandoned_press','overwritten_release_timer','keyboard_after_abandoned_press','bfcache_restore','pageshow_not_persisted','press_before_cancel_timer','autosave_in_flight_then_play','save_after_autosave_then_play','save_after_autosave_then_close','blur_timer_during_fetch','close_during_fetch_reblurred','play_waiting_type_then_close','bfcache_dirty_restore','fetch_500_then_play','fetch_reject_then_close','fetch_fails_while_play_waits','fetch_fails_then_play_again','large_blur','implicit_enter_then_close','large_in_flight_close','enter_during_fetch','enter_while_play_waits','save_waiting_then_play','bfcache_old_fetch_settles','bfcache_old_settle_new_flight','edit_after_play_submit_then_close','invalid_empty204_then_close','invalid_login200_then_close','play_waits_fetch_fails_newer_edit','enter_during_navigation','queued_edit_flight_fails','pagehide_without_beacon']))
     facts[name] = await scenario(name);
   process.stdout.write(JSON.stringify(facts));
 })();
 JS
 
 SKIP: {
-    skip 'node is not available on this machine', 66 if !command_in_path('node');
-    skip 'the editor script was not served', 66 if !defined $script;
+    skip 'node is not available on this machine', 69 if !command_in_path('node');
+    skip 'the editor script was not served', 69 if !defined $script;
 
     # Block loading needs a full DOM and is not under test; the
     # wiring under test stands before it. Remove only those two
@@ -857,7 +889,7 @@ SKIP: {
       or diag "node exit $exit: $err";
 
     SKIP: {
-        skip 'the driver produced no facts', 65 if !$facts;
+        skip 'the driver produced no facts', 68 if !$facts;
 
         my $saves = sub { my ($f) = @_; return [ @{ $f->{submits} }, @{ $f->{fetches} }, @{ $f->{beacons} } ] };
         my $render_opened = sub {
@@ -1163,6 +1195,33 @@ SKIP: {
         is( scalar $carrying->( $facts->{play_waits_fetch_fails_newer_edit}, 'second-marker-612' ), 1,
             '612 failure: Play waiting on a held save that answers 500 tries the newer edit standing, exactly once, never drops it with the old' )
           or diag( JSON::PP->new->encode( $facts->{play_waits_fetch_fails_newer_edit} ) );
+
+        # Hostile read on the acknowledged machine, client half.
+        # The submit handler judged the flight, the wait and the
+        # saved snapshot, never the navigating latch, so Enter
+        # during a slow Play navigation posted the same content
+        # again. A queued newer edit was retried only when the
+        # flight it queued behind saved (saved and queued), so a
+        # 500 for the old edit discarded the new one in silence
+        # with no Play to rescue it. And the pagehide fallback
+        # where sendBeacon stands absent was a plain fetch, which
+        # a closing page aborts: small, it had an honest carrier
+        # and never asked for it. Outcome only: one save, the
+        # newer edit saved, a carrier that survives the close or
+        # a warning - no latch or flag spelling is pinned.
+        my $navigating = $facts->{enter_during_navigation};
+        ok( $navigating->{locked} || @{ $saves->($navigating) } == 1,
+            '612 latch: Enter during a slow Play navigation saves the same content exactly once, no duplicate submit' )
+          or diag( JSON::PP->new->encode($navigating) );
+        is( scalar $carrying->( $facts->{queued_edit_flight_fails}, 'second-marker-612' ), 1,
+            '612 failure: a newer edit queued behind a flight that answers 500 is saved exactly once, never discarded with the old' )
+          or diag( JSON::PP->new->encode( $facts->{queued_edit_flight_fails} ) );
+        my $no_beacon = $facts->{pagehide_without_beacon};
+        ok( $warned->($no_beacon)
+              || ( grep { $_->{keepalive} && $_->{accepted} } @{ $no_beacon->{fetches} } )
+              || $carrying->( { %$no_beacon, fetches => [], beacons => [] }, 'typed-marker-612' ),
+            '612 close: without sendBeacon a small unsaved edit leaves on a carrier that survives the close, or the close is warned, never a plain fetch the close aborts' )
+          or diag( JSON::PP->new->encode($no_beacon) );
 
         ok( !( grep { @{ $facts->{$_}{errors} } } keys %$facts ),
             'no scenario throws in the page script' )
@@ -1905,7 +1964,7 @@ CHILD
                 headers     => { host => '127.0.0.1' },
                 %args,
             );
-            [ $r->[0], $r->[1], _drain( $r->[2] ) ];
+            [ $r->[0], $r->[1], _drain( $r->[2] ), $r->[3] || {} ];
         };
         return ( $response, $@ );
     };
@@ -2011,7 +2070,7 @@ CHILD
     };
 
     SKIP: {
-        skip 'node is not available on this machine', 9 if !command_in_path('node');
+        skip 'node is not available on this machine', 16 if !command_in_path('node');
 
         for my $case ( [ 'team/source', 'main-source-612' ], [ 'team/edit', 'main-edit-612' ] ) {
             my ( $id, $marker ) = @$case;
@@ -2075,6 +2134,177 @@ CHILD
           . '; alerts ' . scalar @{ $played->{alerts} || [] };
         ok( !( grep { @{ $_->{errors} || [] } } $first, $played ),
             '612 skill: no skill capture throws in the page script' );
+        # Hostile read on the acknowledged autosave, server half.
+        # The acknowledgement was editor-shaped, so any 200 editor
+        # marked an edit saved whether anything was stored or not:
+        # an autosave post whose instruction never arrived fell
+        # through to the editor GET and answered 200 whole, and a
+        # transient page with no BOOKMARK answered the same editor
+        # with nothing on disk, so the close that followed sent
+        # nothing and dropped the edit. Both cells are bridged like
+        # the skill one above - the real app's own answer to the
+        # real captured post, handed to a fresh page byte for byte,
+        # then the page closes - so no acknowledgement spelling is
+        # pinned: a server that refuses, a page that validates what
+        # was stored, or a transient edit genuinely persisted all
+        # pass, and only marked-saved-in-silence reds. Beside them:
+        # the autosave ran the whole runtime, so blurring out of a
+        # page executed its CODE side effects; the render marker
+        # Play adds was forwarded whole by URL bookmarks, into an
+        # internal editor route it turned into a missing page and
+        # out to an external destination; and an explicit Save on
+        # a skill page answered 200 showing the new text with
+        # nothing stored, a lie the autosave refusal never covered.
+        my $not_marked_saved = sub {
+            my ($f) = @_;
+            return @{ $f->{alerts} || [] }
+              || ( grep { /fail|error|could not|read.only|not saved/i } @{ $f->{texts} || [] } )
+              || ( grep { $_->{prevented} || ( $_->{returnValue} // '' ) ne '' } @{ $f->{beforeunload} || [] } )
+              || @{ $f->{beacons} || [] }
+              || @{ $f->{fetches} || [] } > 1
+              || @{ $f->{submits} || [] };
+        };
+        my $answer_of = sub {
+            my ($post) = @_;
+            my ($response) = $follow->($post);
+            return $response
+              ? { status => $response->[0], contentType => $response->[1], body => $response->[2] }
+              : undef;
+        };
+
+        {
+            $store->save_page(
+                Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( 'ack612', 'old-612' ) ) );
+            my ($ack_edit) = $request->( path => '/app/ack612/edit' );
+            my $ack_html = $ack_edit ? $ack_edit->[2] : '';
+            my $ack_instruction = $instruction_for->( 'ack612', 'ack-new-612' );
+            my ($first) = $capture->( $ack_html, 'capture_autosave', $ack_instruction );
+            my ($post) = map { $post_of->($_) } @{ $first->{fetches} || [] };
+            if ($post) {
+                # The captured autosave with its instruction lost on
+                # the way, every other field the page sent standing.
+                $post->{body} =~ s/(?:\A|&)instruction=[^&]*//;
+                $post->{body} =~ s/\A&//;
+            }
+            my $real = $post ? $answer_of->($post) : undef;
+            my ( $closed, $closed_err ) = $capture->(
+                $ack_html, 'capture_autosave_then_close', $ack_instruction,
+                $real ? { fetch_answer => $real } : {} );
+            ok( $post && $not_marked_saved->($closed),
+                '612 answer: an autosave answered without its instruction ever arriving is never marked saved, the failure is shown or the edit still leaves on close' )
+              or diag "$closed_err; answered "
+              . ( $real ? $real->{status} : 'no autosave post captured' )
+              . '; disk ' . ( ( eval { $store->read_saved_entry('ack612') } // '' ) =~ /ack-new-612/ ? 'new' : 'old' );
+        }
+
+        {
+            local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+            my ($root_edit) = $request->( path => '/' );
+            my $root_html = $root_edit ? $root_edit->[2] : '';
+            my $transient = "TITLE: Pin612\n$sep\nHTML: <p>transient-612</p>\n";
+            my ($first) = $capture->( $root_html, 'capture_autosave', $transient );
+            my ($post) = map { $post_of->($_) } @{ $first->{fetches} || [] };
+            my $real = $post ? $answer_of->($post) : undef;
+            my ( $closed, $closed_err ) = $capture->(
+                $root_html, 'capture_autosave_then_close', $transient,
+                $real ? { fetch_answer => $real } : {} );
+            my $persisted = grep {
+                ( eval { $store->read_saved_entry($_) } // '' ) =~ /transient-612/
+            } $store->list_saved_pages;
+            ok( $persisted || $not_marked_saved->($closed)
+                  || ( !$post && ( @{ $closed->{fetches} || [] } || @{ $closed->{beacons} || [] } ) ),
+                '612 answer: a transient edit with no BOOKMARK is stored, refused in words, or still leaves on close, never marked saved and dropped' )
+              or diag "$closed_err; answered " . ( $real ? $real->{status} : 'no autosave post' );
+        }
+
+        {
+            $store->save_page(
+                Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( 'code612', 'old-612' ) ) );
+            my ($code_edit) = $request->( path => '/app/code612/edit' );
+            my $side_dir = tempdir( CLEANUP => 1 );
+            my $side     = File::Spec->catfile( $side_dir, 'ran612' );
+            my $spelled  = $side;
+            $spelled =~ s{\\}{/}g;
+            $spelled =~ s/'/\\'/g;
+            my $coded = $instruction_for->( 'code612', 'code-new-612' )
+              . "$sep\nCODE1: open my \$fh, '>', '$spelled'; print \$fh 'ran'; close \$fh;\n";
+            my ($blurred) = $capture->( $code_edit ? $code_edit->[2] : '', 'capture_autosave', $coded );
+            $follow->( $post_of->($_) ) for @{ $blurred->{fetches} || [] }, @{ $blurred->{beacons} || [] };
+            like( eval { $store->read_saved_entry('code612') } // '', qr/code-new-612/,
+                '612 code: the blur autosave of a page carrying CODE saves the typed content whole' );
+            ok( !-e $side,
+                '612 code: and runs none of it, a blur is a save and never an execution of the page side effects' );
+        }
+
+        {
+            # The internal query is whatever Play itself added: the
+            # editor destination carried no query, so every pair on
+            # the navigation it made is the page's own marker, no
+            # spelling named here. A Play that adds no query has no
+            # marker to leak and both cells stand.
+            $store->save_page(
+                Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( 'crew612', 'crew-612' ) ) );
+            my ($crew_edit) = $request->( path => '/app/crew612/edit' );
+            my ($played) = $capture->(
+                $crew_edit ? $crew_edit->[2] : '', 'capture_autosave_then_play',
+                $instruction_for->( 'crew612', 'crew-612' ) );
+            my $navigation = @{ $played->{navigations} || [] } ? $played->{navigations}[-1] : '';
+            my ( undef, $marker_query ) = split /\?/, $navigation, 2;
+            $marker_query //= '';
+            my $stand = sub {
+                my ( $id, $target ) = @_;
+                my $file = $store->page_file($id);
+                make_path( dirname($file) );
+                open my $fh, '>', $file or die "write $file: $!";
+                print {$fh} $target;
+                close $fh or die "close $file: $!";
+            };
+            $stand->( 'jump612', '/app/crew612/edit' );
+            $stand->( 'out612',  'https://example.test/bookmark?from=saved' );
+            if ( $marker_query eq '' ) {
+                ok( 1, '612 marker: Play adds no query marker, so an internal bookmark can forward none' );
+                ok( 1, '612 marker: and an external redirect can leak none' );
+            }
+            else {
+                my $query = "$marker_query&keep612=1";
+                my ( $internal, $internal_err ) = $request->( path => '/app/jump612', query => $query );
+                ok( $internal && $internal->[0] == 200 && $internal->[2] =~ /crew-612/,
+                    '612 marker: an internal bookmark to an editor route still opens that editor under the render marker, never re-dispatched as a missing render' )
+                  or diag "query $query answered "
+                  . ( $internal ? $internal->[0] : "died: $internal_err" );
+                my ( $external, $external_err ) = $request->( path => '/app/out612', query => $query );
+                my $location = $external ? ( $external->[3]{Location} // '' ) : '';
+                my @keys = map { ( split /=/, $_, 2 )[0] } split /&/, $marker_query;
+                ok( $external && $external->[0] == 302 && $location =~ /[?&]keep612=1(?:&|\z)/
+                      && !( grep { $location =~ /[?&]\Q$_\E(?:=|&|\z)/ } @keys ),
+                    '612 marker: an external redirect forwards the ordinary parameters and leaks no internal render marker' )
+                  or diag "location $location $external_err";
+            }
+        }
+
+        {
+            my ($save_tag) = $edit_html =~ /(<button[^>]*\bid="editor-save-button"[^>]*>)/;
+            my $save_instruction = $instruction_for->( 'skill612/page612', 'skill-save-612' );
+            my ($saved_capture) = $capture->( $edit_html, 'capture_save', $save_instruction );
+            my @submissions = ( @{ $saved_capture->{submits} || [] }, @{ $saved_capture->{fetches} || [] } );
+            my $response;
+            for my $submission (@submissions) {
+                my ($answer) = $follow->( $post_of->($submission) );
+                $response = $answer if $answer;
+            }
+            my $visible = $response ? $response->[2] : '';
+            $visible =~ s/<script>.*?<\/script>//gs;
+            my $on_disk = '';
+            if ( open my $dfh, '<', $skill_file ) { local $/; $on_disk = <$dfh> // ''; close $dfh }
+            ok( ( $save_tag // '' ) =~ /\bdisabled\b/
+                  || $on_disk =~ /skill-save-612/
+                  || ( !@submissions && @{ $saved_capture->{alerts} || [] } )
+                  || ( $response && ( $response->[0] < 200 || $response->[0] >= 300 ) )
+                  || $visible =~ /read.only|not saved|could not be saved|save failed/i,
+                '612 skill: an explicit Save on a skill page stores it, is refused in words, or is not offered, never 200 showing the new text over an untouched file' )
+              or diag 'answered ' . ( $response ? $response->[0] : 'nothing' )
+              . '; submissions ' . scalar @submissions;
+        }
     }
 }
 
@@ -2199,6 +2429,154 @@ CHILD
     }
 }
 
+# Hostile read on the staging fallback and the rename window. A
+# read-only parent now falls back to staging in the page's own
+# directory, inside the scanned tree with no exclusion, so the
+# discovery fault the sibling home cured stands again in exactly
+# the layout the fallback was built for: discovery at the rename
+# moment returns the staging file as a saved page, and a writer
+# terminated before the rename leaves a phantom page for good.
+# And the mode is settled after the rename - the staging file
+# takes whatever the umask left it, renamed whole, chmodded only
+# then - so a crash in that window leaves the bookmark itself
+# unreadable and unlisted under a stripping umask. Outcome only,
+# as the staging cells above: no new id at the rename moment or
+# after a terminated writer, and a page whose rename landed
+# stands readable and listed, whatever home or mode order the
+# fix chooses. POSIX permission cells, skipped as root.
+{
+    my $sep = ':' . ( '-' x 80 ) . ':';
+    my $store_at = sub {
+        my ($root) = @_;
+        local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $root;
+        return Developer::Dashboard::PageStore->new(
+            paths => Developer::Dashboard::PathRegistry->new( home => tempdir( CLEANUP => 1 ) ) );
+    };
+    my $child_source = <<'CHILD';
+use strict;
+use warnings;
+our ( $HOOK, $AFTER );
+BEGIN {
+    *CORE::GLOBAL::rename = sub {
+        my ( $from, $to ) = @_;
+        $main::HOOK->( $from, $to ) if $main::HOOK;
+        my $done = CORE::rename( $from, $to );
+        $main::AFTER->( $from, $to ) if $done && $main::AFTER;
+        return $done;
+    };
+}
+use Developer::Dashboard::PageDocument;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use File::Temp qw(tempdir);
+use POSIX ();
+my ( $root, $mode, $report, $id, $marker ) = @ARGV;
+$ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $root;
+delete $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+my $store = Developer::Dashboard::PageStore->new(
+    paths => Developer::Dashboard::PathRegistry->new( home => tempdir( CLEANUP => 1 ) ) );
+my $sep = ':' . ( '-' x 80 ) . ':';
+$HOOK = sub {
+    if ( $mode eq 'orphan' ) { POSIX::_exit(0) }
+    return if $mode ne 'discover';
+    my @ids = $store->list_saved_pages;
+    open my $fh, '>', $report or die "report $report: $!";
+    print {$fh} join( "\n", @ids );
+    close $fh or die "close $report: $!";
+};
+$AFTER = sub { POSIX::_exit(0) if $mode eq 'crash' };
+umask 0777 if $mode eq 'crash';
+$store->save_page(
+    Developer::Dashboard::PageDocument->from_instruction(
+        "TITLE: Pin612\n$sep\nBOOKMARK: $id\n$sep\nHTML: <p>$marker</p>\n" ) );
+print "SAVED\n";
+CHILD
+    my $dir        = tempdir( CLEANUP => 1 );
+    my $child_path = File::Spec->catfile( $dir, 'fallback612.pl' );
+    open my $cfh, '>', $child_path or die "write $child_path: $!";
+    print {$cfh} $child_source;
+    close $cfh or die "close $child_path: $!";
+    my $run_child = sub {
+        my ( $root, $mode, $report, $id, $marker ) = @_;
+        my ( $out, $err, $exit ) = capture {
+            system( $^X, "-I$Bin/../lib", "-I$Bin/../blib/lib", "-I$Bin/../blib/arch",
+                $child_path, $root, $mode, $report, $id, $marker );
+        };
+        return ( $out . $err, $exit );
+    };
+
+    SKIP: {
+        skip 'the read-only parent discovery cells are POSIX only', 5 if $^O eq 'MSWin32';
+        skip 'mode bits stop nothing as root, the read-only parent cannot stand', 5 if $> == 0;
+
+        my $layout = sub {
+            my $base = tempdir( CLEANUP => 1 );
+            my $root = File::Spec->catdir( $base, 'dashboards' );
+            make_path($root);
+            chmod 0555, $base or die "chmod $base: $!";
+            return ( $base, $root, -w $base ? 1 : 0 );
+        };
+        my ( $during_base, $during_root, $writable ) = $layout->();
+        if ($writable) {
+            chmod 0755, $during_base;
+            skip 'this filesystem does not enforce the read-only parent', 5;
+        }
+        my $report = File::Spec->catfile( $dir, 'during-fallback612' );
+        my ( $during_out, $during_exit ) =
+          $run_child->( $during_root, 'discover', $report, 'fallback612', 'fallback-612' );
+        chmod 0755, $during_base;
+        is( $during_exit, 0, 'setup: the read-only parent discovery child saved its page whole' )
+          or diag $during_out;
+        my $during = '';
+        if ( open my $rfh, '<', $report ) { local $/; $during = <$rfh> // ''; close $rfh }
+        is( $during, '',
+            '612 staging: discovery at the rename moment under a read-only parent returns no fallback staging page' );
+        local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $during_root;
+        is_deeply( [ $store_at->($during_root)->list_saved_pages ], ['fallback612'],
+            '612 staging: after that write the one saved page is the bookmark itself' );
+
+        my ( $orphan_base, $orphan_root ) = $layout->();
+        my ( $orphan_out, $orphan_exit ) = $run_child->(
+            $orphan_root, 'orphan', File::Spec->catfile( $dir, 'unused-fallback612' ),
+            'phantom612', 'phantom-612' );
+        chmod 0755, $orphan_base;
+        local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $orphan_root;
+        my $orphan_store = $store_at->($orphan_root);
+        ok( $orphan_exit == 0 && !-e $orphan_store->page_file('phantom612'),
+            'setup: the fallback writer terminated before the rename, the target never landed' )
+          or diag $orphan_out;
+        is_deeply( [ $orphan_store->list_saved_pages ], [],
+            '612 staging: a fallback staging file a terminated writer left under a read-only parent never surfaces as a phantom page' );
+    }
+
+    SKIP: {
+        skip 'the crash after rename cell is POSIX only', 3 if $^O eq 'MSWin32';
+        skip 'mode bits stop nothing as root, an unreadable page cannot stand', 3 if $> == 0;
+        my $base = tempdir( CLEANUP => 1 );
+        my $root = File::Spec->catdir( $base, 'dashboards' );
+        make_path($root);
+        local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $root;
+        my $store = $store_at->($root);
+        {
+            $store->save_page(
+                Developer::Dashboard::PageDocument->from_instruction(
+                    "TITLE: Pin612\n$sep\nBOOKMARK: crash612\n$sep\nHTML: <p>old-612</p>\n" ) );
+        }
+        chmod 0644, $store->page_file('crash612');
+        my ( $out, $exit ) = $run_child->(
+            $root, 'crash', File::Spec->catfile( $dir, 'unused-crash612' ),
+            'crash612', 'crash-new-612' );
+        ok( $exit == 0 && -e $store->page_file('crash612'),
+            'setup: the writer crashed after the rename landed, the bookmark stands in place' )
+          or diag $out;
+        like( eval { $store->read_saved_entry('crash612') } // '', qr/crash-new-612/,
+            '612 staging: that page stands readable whole under a stripping umask, its mode settled before it can be stranded' );
+        is_deeply( [ $store->list_saved_pages ], ['crash612'],
+            '612 staging: and it stands listed, never an unreadable page discovery drops' );
+        chmod 0644, $store->page_file('crash612');
+    }
+}
+
 done_testing();
 
 __END__
@@ -2269,6 +2647,27 @@ skipped as root. A large unposted edit on close is answered by
 the implementation's own warning; no cell demands a large
 beacon past the quota.
 
+The hostile read on the acknowledged machine adds, in the vm:
+Enter during a slow Play navigation posting the same content
+again, a newer edit queued behind a flight that answers 500
+discarded with the old, and the pagehide fallback without
+sendBeacon leaving a small edit on a plain fetch the close
+aborts. On the real app, bridged byte for byte like the skill
+cell so no acknowledgement spelling is pinned: an autosave whose
+instruction never arrived answering the 200 editor, and a
+transient no-BOOKMARK edit answered the same with nothing on
+disk, neither ever marked saved; a blur autosave saving a CODE
+page without executing its side effects; the query marker Play
+itself added, derived from its own navigation and never named,
+forwarded by no internal bookmark into a missing render and
+leaked by no external redirect; and an explicit skill Save that
+stores, refuses in words or is not offered, never 200 showing
+the new text over an untouched file. The staging cells add the
+read-only parent fallback in the scanned tree, at the rename
+moment and after a terminated writer, and a crash after the
+rename under a stripping umask leaving the page readable and
+listed.
+
 Rulings and flags, deliberately unpinned: preserving a shared
 page's mode and group across the staged rename, which wants a
 ruling on what a save owes other writers; a root on another
@@ -2284,7 +2683,24 @@ posting a stale snapshot over a newer save from elsewhere; the
 cumulative keepalive quota across flights and beacons standing
 together, whose sharing the stub would have to guess at; and a
 Windows junction in the staging path, which no POSIX cell can
-stand faithfully.
+stand faithfully. Further flags from the same read, each wanting
+a ruling or its own ticket rather than a pin here: concurrent
+tabs, where no revision stands between two editors and the last
+autosave wins over the newer save without a word; a BOOKMARK
+rename overwriting the page already standing at the new name; a
+directory swapped between the containment check and the rename,
+the time-of-check window the path-based writer cannot close
+alone; a 0444 bookmark overwritten whole, the rename needing
+only its directory; shared modes carried across unbounded, the
+old mode and group restored as they stood, setuid, setgid and
+world-writable included; a writable file in a read-only
+directory, which the direct write saved and no rename can; no
+fsync of the staging file or its directory, so a power loss can
+strand a rename over unwritten content; EXDEV and long paths
+together, the fallback home judged only where a suite can stand
+it; and Windows whole, rename over an open or existing target,
+mode bits and junctions, which the POSIX cells skip rather than
+guess at.
 
 =head1 WHY IT EXISTS
 
