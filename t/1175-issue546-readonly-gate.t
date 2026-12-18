@@ -4388,8 +4388,12 @@ CHILD
           && $out !~ /"pid"\s*:/,
         'no-flag serve from a read-only project refuses a bare unconfirmed listener, no success JSON' )
       or diag "exit=$exit out=$out err=$err";
-    ok( $standing && $standing->{pid} == $$ && $after == 1,
-        'refused bare unconfirmed serve: listener untouched, saved choice stands' );
+    ok( $standing && $standing->{pid} == $$ && $after == 1
+          && !defined $standing->{project_root}
+          && !defined $standing->{config_root},
+        'refused bare unconfirmed serve: listener untouched and still unconfirmed, saved choice stands' )
+      or diag 'project=' . ( $standing->{project_root} // 'absent' )
+      . ' config=' . ( $standing->{config_root} // 'absent' );
 
     ( $seen, $before, $out, $err, $exit, $after, $standing ) =
       $serve->( config_only => 1, repo_true => 1 );
@@ -4402,8 +4406,14 @@ CHILD
           && $out !~ /"pid"\s*:/,
         'no-flag serve read-only by repo value alone refuses config-only, project-unconfirmed state' )
       or diag "exit=$exit out=$out err=$err";
-    ok( $standing && $standing->{pid} == $$ && $after == 1,
-        'refused config-only serve: listener untouched, repo read-only stands' );
+    ok( $standing && $standing->{pid} == $$ && $after == 1
+          && !defined $standing->{project_root}
+          && defined $standing->{config_root}
+          && $standing->{config_root} eq $seen->{config_root},
+        'refused config-only serve: listener untouched, project still unconfirmed, repo read-only stands' )
+      or diag 'project=' . ( $standing->{project_root} // 'absent' )
+      . ' config=' . ( $standing->{config_root} // 'absent' )
+      . ' seen=' . ( $seen->{config_root} // 'absent' );
 
     ( $seen, $before, $out, $err, $exit, $after, $standing ) =
       $serve->( config_only => 1 );
@@ -4412,6 +4422,239 @@ CHILD
         'guard: an editable caller still reuses the config-only listener plainly with no flag' )
       or diag "exit=$exit out=$out err=$err after=$after";
     close $sock;
+}
+
+# Reviewer round at 53e87547 (CodeRabbit 6411729920).
+# A saved choice whose value is not a boolean at all
+# must fail closed like every other unreadable shape:
+# an empty string passes the shape checks, converts to
+# 0, and merged() applies it as an explicit --editor
+# over anything. Valid 0, 1, false and true keep their
+# meanings, so the fix may not close a real choice.
+# And the fail-closed read must survive an unrelated
+# save: a non-object operator web answers read-only,
+# but a plain bind or workers save that writes that
+# same file replaces web with a fresh object carrying
+# no marker, opening the project nobody repaired.
+# Ordinary writes to a separate project file, and a
+# web that is simply absent, stay ordinary.
+# Finally the interrupted split save, judged by its
+# safety contract only: a process stopped between the
+# two files of an explicit save may leave the old pair
+# or the new pair, never the new wide bind editable
+# after a --no-editor, and never the old wide bind
+# editable after a --editor to a narrow one. That is
+# cheap to hold by direction (policy first when
+# closing, bind first when opening) or by durable
+# intent; the pin prescribes neither. The stop is
+# staged in a child that exits hard immediately after
+# the first atomic file replacement of the save, so
+# no exception handler or rollback can run.
+{
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    require JSON::PP;
+    my $json = JSON::PP->new->canonical;
+    my $bytes = sub {
+        my ($file) = @_;
+        open my $fh, '<:raw', $file or die "read $file: $!";
+        local $/;
+        my $content = <$fh>;
+        close $fh;
+        return $content // '';
+    };
+    my $stage = sub {
+        my (%opts) = @_;
+        my $fresh = tempdir( CLEANUP => 1 );
+        my $repo  = File::Spec->catdir( $fresh, 'repo' );
+        if ( $opts{layer} ) {
+            _wfile( File::Spec->catfile( $repo, '.developer-dashboard',
+                    'config', 'config.json' ), $opts{layer}, 0644 );
+        }
+        else {
+            _wfile( File::Spec->catfile( $repo, '.developer-dashboard.json' ),
+                qq|{"web":{"no_editor":false}}\n|, 0644 );
+        }
+        my $cpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+        my $ccfg   = Developer::Dashboard::Config->new(
+            files => Developer::Dashboard::FileRegistry->new( paths => $cpaths ),
+            paths => $cpaths, repo_root => $repo );
+        my $file = File::Spec->catfile(
+            $cpaths->home_runtime_path, 'config', 'config.json' );
+        $ENV{HOME} = $fresh;
+        chdir $repo or die "chdir $repo: $!";
+        return ( $fresh, $repo, $cpaths, $ccfg, $file );
+    };
+
+    # Malformed saved values.
+    {
+        my ( $fresh, $repo, $cpaths, $ccfg, $file ) = $stage->();
+        $ccfg->save_global_web_settings( no_editor => 1 );
+        is( $ccfg->web_settings->{no_editor}, 1,
+            'malformed value premise: saved --no-editor in force over repo false' );
+        my $set_value = sub {
+            my ($value) = @_;
+            my $cfg = $json->decode( $bytes->($file) );
+            my @keys = keys %{ $cfg->{web}{no_editor_explicit} };
+            die 'premise lost: marker map is not one entry' if @keys != 1;
+            $cfg->{web}{no_editor_explicit}{ $keys[0] } = { no_editor => $value };
+            _wfile( $file, $json->encode($cfg) . "\n", 0644 );
+            my $settings = eval { $ccfg->web_settings };
+            return $settings ? $settings->{no_editor} : 'died';
+        };
+        my $empty = $set_value->('');
+        ok( $empty eq 'died' || $empty == 1,
+            'an empty-string saved choice fails closed, never an explicit --editor' )
+          or diag "empty string read as no_editor=$empty";
+        my $word = $set_value->('banana');
+        my $two  = $set_value->(2);
+        ok( ( $word eq 'died' || $word == 1 ) && ( $two eq 'died' || $two == 1 ),
+            'other malformed saved values stay closed too, never dropped to the repo' )
+          or diag "banana=$word two=$two";
+        my $false = $set_value->( JSON::PP::false() );
+        my $zero  = $set_value->(0);
+        my $true  = $set_value->( JSON::PP::true() );
+        my $one   = $set_value->(1);
+        ok( $false == 0 && $zero == 0 && $true == 1 && $one == 1,
+            'valid boolean guard: false, 0, true and 1 keep their exact meanings' )
+          or diag "false=$false zero=$zero true=$true one=$one";
+    }
+
+    # Unrelated saves over a fail-closed operator web.
+    for my $case (
+        [ 'bind', sub { $_[0]->save_global_web_settings( host => '0.0.0.0', port => 17891 ) } ],
+        [ 'workers', sub { $_[0]->save_global_web_workers(3) } ],
+      )
+    {
+        my ( $name, $save ) = @{$case};
+        my ( $fresh, $repo, $cpaths, $ccfg, $file ) = $stage->();
+        my $corrupt = qq|{"web":[]}\n|;
+        _wfile( $file, $corrupt, 0644 );
+        is( $ccfg->web_settings->{no_editor}, 1,
+            "unrelated $name premise: non-object operator web reads read-only over repo false" );
+        my $saved = eval { $save->($ccfg); 1 };
+        my $error = $@ // '';
+        my $after = eval { $ccfg->web_settings };
+        ok( !$after || $after->{no_editor} == 1,
+            "an unrelated $name save never erases the fail-closed operator web" )
+          or diag 'saved=' . ( $saved // 'undef' )
+          . " error=$error no_editor=$after->{no_editor}"
+          . ' operator=' . $bytes->($file);
+        ok( $saved || ( $error =~ /\S/ && $bytes->($file) eq $corrupt ),
+            "unrelated $name: a refused save is loud and leaves the file standing" )
+          or diag "error=$error operator=" . $bytes->($file);
+    }
+    {
+        my ( $fresh, $repo, $cpaths, $ccfg, $file ) = $stage->();
+        _wfile( $file, "{}\n", 0644 );
+        $ccfg->save_global_web_settings( host => '0.0.0.0', port => 17891 );
+        $ccfg->save_global_web_workers(3);
+        my $after = $ccfg->web_settings;
+        ok( $after->{host} eq '0.0.0.0' && $after->{port} == 17891
+              && $after->{workers} == 3 && $after->{no_editor} == 0,
+            'absent web guard: ordinary bind and workers saves still initialise it' )
+          or diag "host=$after->{host} port=$after->{port} workers=$after->{workers}";
+    }
+    {
+        my ( $fresh, $repo, $cpaths, $ccfg, $file ) = $stage->(
+            layer => qq|{"web":{"host":"127.0.0.1","port":17890,"no_editor":false}}\n| );
+        _wfile( $file, qq|{"web":[]}\n|, 0644 );
+        is( $ccfg->web_settings->{no_editor}, 1,
+            'separate file premise: layer active, operator web still fails closed' );
+        my $saved = eval {
+            $ccfg->save_global_web_settings( host => '0.0.0.0', port => 17891 );
+            $ccfg->save_global_web_workers(3);
+            1;
+        };
+        my $error = $@ // '';
+        my $after = $ccfg->web_settings;
+        ok( $saved && $after->{host} eq '0.0.0.0' && $after->{port} == 17891
+              && $after->{workers} == 3 && $after->{no_editor} == 1
+              && $bytes->($file) eq qq|{"web":[]}\n|,
+            'separate file guard: project writes stay ordinary and the operator stays closed' )
+          or diag "error=$error host=$after->{host} port=$after->{port}"
+          . " workers=$after->{workers} no_editor=$after->{no_editor}";
+    }
+
+    # The interrupted split save, both directions.
+    my $root = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
+    my $script = File::Spec->catfile( tempdir( CLEANUP => 1 ), 'interrupt.pl' );
+    _wfile( $script, <<'CHILD', 0644 );
+use strict;
+use warnings;
+use IO::Handle ();
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PathRegistry;
+my ( $fresh, $repo, $no_editor, $host, $port ) = @ARGV;
+$ENV{HOME} = $fresh;
+delete $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+delete $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+chdir $repo or die "chdir $repo: $!";
+my $paths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+my $cfg   = Developer::Dashboard::Config->new(
+    files => Developer::Dashboard::FileRegistry->new( paths => $paths ),
+    paths => $paths, repo_root => $repo );
+my $orig   = \&Developer::Dashboard::Config::_write_json_atomic;
+my $writes = 0;
+no warnings 'redefine';
+*Developer::Dashboard::Config::_write_json_atomic = sub {
+    my $result = $orig->(@_);
+    if ( ++$writes == 1 ) {
+        print "INTERRUPTED\n";
+        STDOUT->flush;
+        require POSIX;
+        POSIX::_exit(9);
+    }
+    return $result;
+};
+$cfg->save_global_web_settings(
+    no_editor => $no_editor + 0, host => $host, port => $port + 0 );
+print "COMPLETED\n";
+CHILD
+    my $interrupt = sub {
+        my ( $fresh, $repo, $no_editor, $host, $port ) = @_;
+        return capture {
+            system( $^X,
+                '-I' . File::Spec->catdir( $root, 'blib', 'lib' ),
+                '-I' . File::Spec->catdir( $root, 'blib', 'arch' ),
+                '-I' . File::Spec->catdir( $root, 'lib' ),
+                $script, $fresh, $repo, $no_editor, $host, $port );
+        };
+    };
+    {
+        my ( $fresh, $repo, $cpaths, $ccfg, $file ) = $stage->(
+            layer => qq|{"web":{"host":"127.0.0.1","port":17890,"no_editor":false}}\n| );
+        _wfile( $file, "{}\n", 0644 );
+        my $standing = $ccfg->web_settings;
+        my ( $out, $err, $exit ) = $interrupt->( $fresh, $repo, 1, '0.0.0.0', 17891 );
+        ok( $standing->{host} eq '127.0.0.1' && $standing->{no_editor} == 0
+              && $out =~ /INTERRUPTED/ && $out !~ /COMPLETED/ && $exit != 0,
+            'interrupted --no-editor premise: narrow and editable, stopped mid-save' )
+          or diag "exit=$exit out=$out err=$err";
+        my $after = eval { $ccfg->web_settings };
+        ok( !$after || $after->{no_editor} == 1 || $after->{host} eq '127.0.0.1',
+            'an interrupted --no-editor never leaves the new wide bind editable' )
+          or diag "host=$after->{host} port=$after->{port} no_editor=$after->{no_editor}";
+    }
+    {
+        my ( $fresh, $repo, $cpaths, $ccfg, $file ) = $stage->(
+            layer => qq|{"web":{"host":"0.0.0.0","port":17891,"no_editor":false}}\n| );
+        _wfile( $file, "{}\n", 0644 );
+        $ccfg->save_global_web_settings( no_editor => 1 );
+        my $standing = $ccfg->web_settings;
+        my ( $out, $err, $exit ) = $interrupt->( $fresh, $repo, 0, '127.0.0.1', 17890 );
+        ok( $standing->{host} eq '0.0.0.0' && $standing->{no_editor} == 1
+              && $out =~ /INTERRUPTED/ && $out !~ /COMPLETED/ && $exit != 0,
+            'interrupted --editor premise: wide and read-only, stopped mid-save' )
+          or diag "exit=$exit out=$out err=$err";
+        my $after = eval { $ccfg->web_settings };
+        ok( !$after || $after->{no_editor} == 1 || $after->{host} eq '127.0.0.1',
+            'an interrupted --editor never leaves the old wide bind editable' )
+          or diag "host=$after->{host} port=$after->{port} no_editor=$after->{no_editor}";
+    }
+    $ENV{HOME} = $home;
+    chdir $home or die "chdir $home: $!";
 }
 
 done_testing();
