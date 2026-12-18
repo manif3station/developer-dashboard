@@ -19,6 +19,7 @@ use Developer::Dashboard::GoRoutine ();
 use Developer::Dashboard::IndicatorStore;
 use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::RuntimeManager ();
+use Developer::Dashboard::SkillManager ();
 
 # Issue 584: _run_loop_child trusts its interval argument, and
 # the issue 464 anchored schedule advances the next due time by
@@ -189,6 +190,33 @@ if ( $case eq 'run_once_infinite' || $case eq 'run_once_small' ) {
         }
     );
     exit( $result && !$result->{exit_code} ? 0 : 3 );
+}
+
+if ( $case eq 'start_loop_infinite' || $case eq 'start_loop_small' ) {
+
+    # start_loop itself, with only adoption and the process
+    # spawn stubbed: the interval rules, the stored job and the
+    # starting state are the product's own. A JSON number
+    # 1e999 stands numeric Inf; the effective rule stringifies
+    # it while rejecting it, so the raw configured copy at
+    # CollectorRunner 503 lands in the starting state as the
+    # string Inf, and the stored job beside it carries the
+    # same. The control is a dashboard subcommand at 0.00001,
+    # floored to thirty, so a valid configured value that
+    # differs from the interval that ran is owed in the state.
+    delete $ENV{DEVELOPER_DASHBOARD_MIN_DASHBOARD_COMMAND_INTERVAL_SECONDS};
+    local *Developer::Dashboard::CollectorRunner::_adopt_existing_loop_if_running = sub { return undef };
+    local *Developer::Dashboard::CollectorRunner::_windows_background_loop_command = sub { return ('true') };
+    local *Developer::Dashboard::CollectorRunner::_spawn_windows_background_command = sub { return $$ };
+    my $pid = $runner->start_loop(
+        {
+            name     => $name,
+            command  => $case eq 'start_loop_small' ? 'd2 status' : 'printf child',
+            cwd      => $home,
+            interval => $case eq 'start_loop_infinite' ? '1e999' + 0 : 0.00001,
+        }
+    );
+    exit( $pid ? 0 : 3 );
 }
 
 if ( $case eq 'cadence' ) {
@@ -783,6 +811,114 @@ for my $case (
         'run_once control: no child left standing' );
 }
 
+# The last sweep, first site: start_loop copies the job
+# interval raw at CollectorRunner 503 and hands it to the loop
+# process, whose starting state writes it as
+# configured_interval whenever it differs from the effective
+# interval, while the stored job keeps the same raw value.
+# Reachable from ordinary config: a JSON number 1e999 decodes
+# numeric Inf, the effective rule stringifies it in rejecting
+# it, so the records stand readable JSON carrying the string
+# Inf as an interval no reader can use, rather than a bare
+# inf. Contract is the outcome: no non-finite interval in the
+# starting state or the stored job, absent or normalised, and
+# a valid configured 0.00001 floored to thirty stands kept.
+{
+    my $r = _run_case( 'start_loop_infinite', 'issue584.start-loop-infinite' );
+    ok( $r->{pid}, 'start_loop Inf: the child stands spawned (premise)' );
+    ok( $r->{exited} && defined $r->{code} && $r->{code} == 0,
+        'start_loop Inf: the loop start returns cleanly' )
+      or diag( sprintf 'exited=%s code=%s elapsed=%.2f',
+        $r->{exited}, defined $r->{code} ? $r->{code} : 'undef', $r->{elapsed} );
+    my $state = $r->{state} || {};
+    is( $state->{status}, 'starting',
+        'start_loop Inf: the starting state stands readable (premise)' );
+    is( $state->{interval}, 30,
+        'start_loop Inf: the interval that ran stands normalised to thirty' );
+    my $finite = sub {
+        my ($v) = @_;
+        return !defined $v
+          || ( $v =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $v > 0 && $v - $v == 0 );
+    };
+    ok( ( $state->{status} || '' ) eq 'starting' && $finite->( $state->{configured_interval} ),
+        'start_loop Inf: no non-finite configured_interval stands in the starting state, absent or normalised' )
+      or diag( 'configured_interval='
+          . ( defined $state->{configured_interval} ? $state->{configured_interval} : 'undef' ) );
+    my $job = $r->{job} || {};
+    ok( ( $job->{name} || '' ) eq 'issue584.start-loop-infinite' && $finite->( $job->{interval} ),
+        'start_loop Inf: no non-finite interval stands in the stored job' )
+      or diag( 'job interval=' . ( defined $job->{interval} ? $job->{interval} : 'undef' ) );
+    ok( $r->{pid} && !Developer::Dashboard::GoRoutine::process_running( $r->{pid} ),
+        'start_loop Inf: no child left standing' );
+
+    my $c = _run_case( 'start_loop_small', 'issue584.start-loop-small' );
+    ok( $c->{exited} && defined $c->{code} && $c->{code} == 0,
+        'start_loop control: the floored loop start returns cleanly beside it' )
+      or diag( sprintf 'exited=%s code=%s elapsed=%.2f',
+        $c->{exited}, defined $c->{code} ? $c->{code} : 'undef', $c->{elapsed} );
+    my $control = $c->{state} || {};
+    ok( ( $control->{interval} || 0 ) == 30
+          && defined $control->{configured_interval}
+          && abs( $control->{configured_interval} - 0.00001 ) < 0.000000001,
+        'start_loop control: a valid configured 0.00001 stands kept beside the floored thirty' )
+      or diag( 'interval=' . ( defined $control->{interval} ? $control->{interval} : 'undef' )
+          . ' configured=' . ( defined $control->{configured_interval} ? $control->{configured_interval} : 'undef' ) );
+    ok( $c->{pid} && !Developer::Dashboard::GoRoutine::process_running( $c->{pid} ),
+        'start_loop control: no child left standing' );
+}
+
+# The last sweep, second site: SkillManager _collector_details
+# copies a skill config interval raw at 3451 into the usage
+# metadata, and d2 skills usage -o json encodes that metadata
+# whole. Reachable from an ordinary skill config: a JSON
+# number 1e999 decodes numeric Inf never stringified on this
+# route, so the encoder writes a bare inf and the command's
+# JSON output is not JSON at all. Contract: the details
+# round-trip as JSON with no non-finite interval, absent or
+# normalised, and a small positive interval stands kept. The
+# method reads no manager state beyond the config file, so a
+# bare manager stands it.
+{
+    my $skill = File::Spec->catdir( $home, 'skill584' );
+    my $config_dir = File::Spec->catdir( $skill, 'config' );
+    require File::Path;
+    File::Path::make_path($config_dir);
+    my $write_config = sub {
+        my ($interval_json) = @_;
+        open my $fh, '>', File::Spec->catfile( $config_dir, 'config.json' )
+          or die "Unable to write skill config: $!";
+        print {$fh} '{"collectors":[{"name":"probe","command":"printf x","interval":'
+          . $interval_json . '}]}';
+        close $fh or die "Unable to close skill config: $!";
+    };
+    my $manager = bless {}, 'Developer::Dashboard::SkillManager';
+
+    $write_config->('1e999');
+    my $details = $manager->_collector_details( 'skill584', $skill );
+    is( scalar @{$details}, 1,
+        'skill details Inf: the configured collector stands listed (premise)' );
+    my $encoded = JSON::XS->new->canonical->encode($details);
+    my $round = eval { JSON::XS->new->decode($encoded) };
+    ok( $round && $round->[0]{name} eq 'probe',
+        'skill details Inf: the usage metadata round-trips as JSON, never a bare inf' )
+      or diag("encoded=$encoded");
+    my $interval = $round ? $round->[0]{interval} : 'unreadable';
+    ok( $round
+          && ( !defined $interval
+            || ( $interval =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/
+                && $interval > 0 && $interval - $interval == 0 ) ),
+        'skill details Inf: no non-finite interval stands in the details, absent or normalised' )
+      or diag( 'interval=' . ( defined $interval ? $interval : 'undef' ) );
+
+    $write_config->('0.00001');
+    my $small = $manager->_collector_details( 'skill584', $skill );
+    ok( @{$small} == 1 && defined $small->[0]{interval}
+          && abs( $small->[0]{interval} - 0.00001 ) < 0.000000001,
+        'skill details control: a small positive interval stands kept' )
+      or diag( 'interval='
+          . ( @{$small} && defined $small->[0]{interval} ? $small->[0]{interval} : 'undef' ) );
+}
+
 done_testing;
 
 __END__
@@ -837,7 +973,13 @@ finite sleep, by cap, floor or fallback alike. The last raw
 write closes the sweep: run_once must never persist a numeric
 Inf job interval into job.json, where a bare inf would leave
 the record every later start re-reads unreadable, with a
-small positive interval kept beside it.
+small positive interval kept beside it. The final sweep
+pins start_loop's raw configured copy, where a numeric Inf
+lands as the string Inf in the starting state and stored
+job, and SkillManager's collector details, where the same
+value never stringified would leave d2 skills usage -o json
+carrying a bare inf, each with a valid small interval kept
+beside it.
 
 =head1 WHY IT EXISTS
 
