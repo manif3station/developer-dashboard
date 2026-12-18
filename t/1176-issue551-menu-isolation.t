@@ -141,6 +141,9 @@ sub _wait_entries {
     return _entries($file) >= $want ? 1 : 0;
 }
 
+{ package Local::Menu551DyingStore;
+  sub list_indicators { die "store unreadable\n" }
+}
 { package Local::Menu551Store;
   sub new { bless {}, shift }
   sub list_indicators { return ( { name => 'build', icon => 'B', status => 'ok' } ) }
@@ -886,7 +889,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'runner lifecycle cells stage POSIX processes', 37
+    skip 'runner lifecycle cells stage POSIX processes', 48
       if $^O eq 'MSWin32';
 
     # Spawned, the service's own child, and $? the caller's.
@@ -1258,6 +1261,148 @@ SERVICE
         eval { Developer::Dashboard::GoRoutine::wait_process($service) }
           if $service;
     }
+    # Hostile read of the spawned shape, 17 Dec 2026.
+    # The real serving callback is Starman: Net::Server sets
+    # its own SIGCHLD reaper inside the callback, replacing
+    # anything the runner installed before it, and reaps
+    # every child. Restoration that lives only in a service
+    # SIGCHLD handler therefore never runs in production,
+    # however green a polling callback reads. This cell
+    # stages Net::Server's own shape.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        my ( $stood, $restored, $result );
+        my $old_chld = $SIG{CHLD};
+        my ( undef, $stderr ) = capture {
+            $result = eval {
+                _runner($command)->run_with( sub {
+                    require POSIX;
+                    $SIG{CHLD} = sub {
+                        1 while waitpid( -1, POSIX::WNOHANG() ) > 0;
+                    };
+                    $stood = _wait_entries( $entries, 1, 20 );
+                    my ($watcher) = _entry_parents($entries);
+                    kill 'KILL', $watcher if $watcher && $watcher != $$;
+                    $restored = _wait_entries( $entries, 2, 30 );
+                    return 'served';
+                } );
+            };
+        };
+        $SIG{CHLD} = $old_chld;
+        ok( $stood, 'server reaper premise: the worker entered' );
+        ok( $restored,
+            'server reaper: a watcher killed while the serving '
+              . 'code holds its own SIGCHLD reaper, as Net::Server '
+              . 'does, is still restored inside 30 seconds' )
+          or diag "stderr: $stderr";
+        is( $result, 'served',
+            'server reaper: the service result stands' );
+        my @left = ( _entries($entries), _entry_parents($entries) );
+        ok( _all_gone( grep { $_ != $$ } @left ) && _record_clear($lock),
+            'server reaper cleanup: no orphan, no record' );
+        kill 'KILL', grep { $_ && $_ != $$ } @left;
+    }
+
+    # A store that cannot be read is a menu failure like any
+    # other: the snapshot the watcher is handed must not die
+    # in the service before the callback.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, undef ) = _worker_command( $dir, 'standing' );
+        my $runner = _runner($command);
+        $runner->{store} = bless {}, 'Local::Menu551DyingStore';
+        my $result;
+        my ( undef, $stderr ) = capture {
+            $result = eval { $runner->run_with( sub { 'served' } ) };
+        };
+        is( $result, 'served',
+            'dying store: the dashboard serves without the menu, '
+              . 'a store read failure never stops it' );
+        like( $stderr, qr/menu/i,
+            'dying store: the loss is loud on stderr' );
+    }
+
+    # No menu opted in means no watch at all: no watcher
+    # process retrying a snapshot that can never gain an
+    # item, and the service SIGCHLD left the service's own.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        my $runner = _runner($command);
+        $runner->{config} = { collectors => [] };
+        my $mine = sub { };
+        local $SIG{CHLD} = $mine;
+        my $kept;
+        my $result = eval {
+            $runner->run_with( sub {
+                $kept = ( $SIG{CHLD} && $SIG{CHLD} == $mine ) ? 1 : 0;
+                return 'served';
+            } );
+        };
+        ok( $kept,
+            'no menu: the service SIGCHLD handler is never '
+              . 'replaced for a menu nobody opted into' );
+        ok( $result eq 'served' && !_entries($entries),
+            'no menu: the service serves and no worker stands' );
+    }
+
+    # A watcher killed inside a start that has not claimed
+    # anything - blocked on the arbiter while another
+    # service's instance stands - must never have that
+    # standing worker ended as its orphan. The instance
+    # record names the other service then, not ours.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my $dir_a = tempdir( CLEANUP => 1 );
+        my $dir_b = tempdir( CLEANUP => 1 );
+        my ( $command_a, $entries_a ) = _worker_command( $dir_a, 'standing' );
+        my ( $command_b, $entries_b ) = _worker_command( $dir_b, 'standing' );
+        my $a = _runner($command_a);
+        my $pid_a = $a->start;
+        my $stood = $pid_a && _wait_entries( $entries_a, 1, 20 );
+        ok( $stood, 'innocent premise: the standing instance stands' );
+        my ( $killed, $innocent_alive );
+        my $result = eval {
+            _runner($command_b)->run_with( sub {
+                open my $arbiter, '>>', "$lock-arbiter" or die $!;
+                flock( $arbiter, 2 ) or die $!;
+                sleep 4;
+                my $table = Developer::Dashboard::GoRoutine::process_table();
+                my ($watcher) = map { $_->{pid} }
+                  grep { $_->{ppid} == $$ && $_->{pid} != $pid_a }
+                  @{ $table->{rows} || [] };
+                if ( $watcher && $watcher != $$ ) {
+                    $killed = $watcher;
+                    kill 'KILL', $watcher;
+                    sleep 3;
+                }
+                $innocent_alive =
+                  Developer::Dashboard::GoRoutine::process_running($pid_a);
+                close $arbiter;
+                return 'served';
+            } );
+        };
+        ok( $killed,
+            'innocent premise: a yielded watcher stood to kill '
+              . 'inside its blocked retry' );
+        ok( $innocent_alive,
+            'innocent: the standing worker of another service '
+              . 'is never ended as a dead watcher orphan' );
+        $a->stop;
+        kill 'KILL', grep { $_ && $_ != $$ }
+          ( _entries($entries_a), _entries($entries_b),
+            _entry_parents($entries_b) );
+    }
+
 }
 
 done_testing();
