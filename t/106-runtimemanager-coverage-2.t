@@ -146,10 +146,41 @@ for my $case (@env_int_cases) {
     local *Developer::Dashboard::RuntimeManager::_ps_processes             = sub { return @procs };
     local *Developer::Dashboard::RuntimeManager::_proc_owned_by_current_user = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_read_process_title       = sub { return undef };
-    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows           = sub { return [] };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker  = sub {
+
+    # Issue 479 hostile eleven: the root names the runtime, never the
+    # kind, and the singleton name is candidacy, not a kind word. Every
+    # staged worker therefore carries the ajax word its spawner sets
+    # (AJAX_FILE, and no other kind word) - the empty, absent and
+    # foreign twins included, so each is refused for its root, never
+    # for a missing word - and stands in the listing with a readable
+    # start token, parent 1 so no descent is invented. The earlier
+    # reader answered the root value for every non-singleton key, so
+    # the own holder read as ajax, collector and collector-worker at
+    # once (a conflict) over an empty listing: refused twice over,
+    # neither time for the reason these cells judge. Only the named
+    # keys read now; every other kind word is absent.
+    my $listed_started = time() - 60;
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [
+            map {
+                {   pid     => $_->{pid} + 0,
+                    ppid    => 1,
+                    pgid    => $_->{pid} + 0,
+                    state   => 'S',
+                    ticks   => 1000 + $_->{pid},
+                    started => $listed_started,
+                }
+            } @procs
+        ];
+    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
         my ( $self, $pid, $key ) = @_;
-        my $table = $key eq 'DEVELOPER_DASHBOARD_AJAX_SINGLETON' ? \%singletons : \%markers;
+        return '/staged/ajax.pl' if $key eq 'DEVELOPER_DASHBOARD_AJAX_FILE';
+        my $table =
+            $key eq 'DEVELOPER_DASHBOARD_AJAX_SINGLETON' ? \%singletons
+          : $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT'   ? \%markers
+          :                                                undef;
+        return undef if !$table;
         return exists $table->{$pid} ? $table->{$pid} : undef;
     };
     local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { return $procfs };
@@ -187,8 +218,10 @@ for my $case (@env_int_cases) {
         'issue 479 TRUE FAULT: an empty runtime root claims no ajax worker by title or singleton name'
     );
 
-    # Procfs unavailable: the markerless title is still unproven, and
-    # the own-marker control beside it is still claimed.
+    # Procfs unavailable: the singleton scan never runs, the
+    # markerless title is still unproven, and the own-marker control
+    # beside it - root, ajax word and listed token - is still claimed
+    # on the title road through the gate.
     $state_root = '/root';
     $procfs     = 0;
     @procs      = (
@@ -214,12 +247,21 @@ for my $case (@env_int_cases) {
     # Issue 479: the supervisor judgement itself is real. A pidfile
     # number proves nobody; the proven fixture carries this runtime's
     # own runtime-root marker plus the supervisor shape (its environ
-    # flag), and the non-supervisor control carries the own marker
-    # with no supervisor shape at all.
+    # flag, which is also the kind word the gate asks for), and the
+    # non-supervisor control carries the own marker with no supervisor
+    # shape at all. Hostile eleven: the holder stands in the listing
+    # with a readable start token, parent 1 so no descent is invented
+    # - over the earlier empty listing the proven cell was refused
+    # for a missing generation, not judged on its root and flag, and
+    # the root-alone control below is refused for its missing kind
+    # and shape, never for a missing token. This is the flag road
+    # t/46 proves direct, not a title cell: no title stands here.
     my ( $ns, $super ) = ( 1, 1 );
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return $ns };
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return undef };
-    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows     = sub { return [] };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows     = sub {
+        return [ { pid => $$, ppid => 1, pgid => $$, state => 'S', ticks => '123456', started => '1000' } ];
+    };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
         my ( $self, $pid, $key ) = @_;
         return $paths->state_root if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';

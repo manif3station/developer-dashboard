@@ -3474,8 +3474,17 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     my $uepoch = int( Developer::Dashboard::CollectorRunner->_process_creation_epoch_posix($upid) );
     my $recfile = File::Spec->catfile( $dir, "$upid.record" );
     if ( open my $rf, '>', $recfile ) {
-        my $bogus = $uepoch + 100000;
-        print {$rf} "pid=$upid\npgid=$upid\nstarttime=$bogus\nroot=$upid\nsingleton=\npair=$rpid:$repoch\n";
+        # Issue 479: the recorded worker is the EARLIER
+        # generation of the pid, standing before its own
+        # retained child - a tree holds nobody older than
+        # its worker, so a record stamped after the child
+        # names no tree the child could belong to. The
+        # record carries its runtime, home and ajax kind,
+        # as the spawner wrote it.
+        my $earlier = $repoch - 100000;
+        print {$rf} "pid=$upid\npgid=$upid\nstarttime=$earlier\nroot=$upid\nsingleton=\n"
+          . 'runtime=' . $paths->state_root . "\n"
+          . 'home=' . $paths->home . "\nkind=ajax\npair=$rpid:$repoch\n";
         close $rf;
     }
     my $rm = bless { files => $files }, 'Developer::Dashboard::RuntimeManager';
@@ -6229,19 +6238,32 @@ package main;
         "d2 serve --port=$port" => [ $PERL, $plain_d2, 'serve', "--port=$port" ],
         "d2 serve --port $port" => [ $PERL, $plain_d2, 'serve', '--port', $port ],
     );
+    # Issue 479, the kind gate: the runtime root names the
+    # runtime, never the kind, so an own starter carries the
+    # serve word beside it, as the launcher sets both before
+    # exec - and no other kind's word, so the fixture is one
+    # kind only.
+    my %serve_env = %ENV;
+    delete @serve_env{qw(
+        DEVELOPER_DASHBOARD_AJAX_FILE DEVELOPER_DASHBOARD_LOOP_NAME
+        DEVELOPER_DASHBOARD_WORKER_RUNTIME
+        DEVELOPER_DASHBOARD_COLLECTOR_SUPERVISOR )};
+    $serve_env{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = $paths->state_root;
+    $serve_env{DEVELOPER_DASHBOARD_WEB_SERVICE}  = 1;
     for my $title (
         'vim d2 serve', "d2 serve --port=$port",
         "d2 serve --port $port", 'd2 serve' )
     {
         # Issue 479: own starters carry the runtime-root
-        # marker in their initial environ, as the launcher
-        # marks a real serve before exec.
+        # marker and the serve word in their initial environ,
+        # as the launcher marks a real serve before exec. The
+        # editor negative is handed the same environ: its $0
+        # rewrite destroys the area either way, and what it
+        # judges is the command line's anchoring.
         my $spid = Developer::Dashboard::GoRoutine::spawn(
             $starter_argv{$title}
               || [ $PERL, '-e', '$0 = $ARGV[0]; sleep 120;', $title ],
-            { process_group => 1,
-              env => { %ENV,
-                DEVELOPER_DASHBOARD_RUNTIME_ROOT => $paths->state_root } } );
+            { process_group => 1, env => \%serve_env } );
         push @sleepers, _pair( $spid, "matcher:$title" );
         # Each fixture must publish its command line
         # before it is judged (CodeRabbit finding
@@ -6296,9 +6318,7 @@ package main;
     my @rargv = ( $PERL, $plain_d2, 'serve', '--port', $other, '--port', $port );
     my $rpid = Developer::Dashboard::GoRoutine::spawn(
         \@rargv,
-        { process_group => 1,
-          env => { %ENV,
-            DEVELOPER_DASHBOARD_RUNTIME_ROOT => $paths->state_root } } );
+        { process_group => 1, env => \%serve_env } );
     push @sleepers, _pair( $rpid, 'matcher:repeated' );
     my $rdl = time() + 5;
     my $rseen = 0;
@@ -6321,9 +6341,11 @@ package main;
       $mm->_web_start_processes_for_port($other);
     ok( !( grep { $_ == $rpid } @found_first ),
         'starter matcher: a repeated port option is not a starter for its first value' );
-    # Issue 479: the same real shape with no marker and no
-    # record is a neighbour, claimed by no port.
-    my %unmarked_env = %ENV;
+    # Issue 479: the same real shape with no root and no
+    # record is a neighbour, claimed by no port. It keeps
+    # the serve word, so it is refused for naming no
+    # runtime, never for a missing kind word.
+    my %unmarked_env = %serve_env;
     delete $unmarked_env{DEVELOPER_DASHBOARD_RUNTIME_ROOT};
     my $upid = Developer::Dashboard::GoRoutine::spawn(
         [ $PERL, $plain_d2, 'serve', '--port', $port ],
