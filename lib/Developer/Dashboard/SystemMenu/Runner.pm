@@ -1386,9 +1386,11 @@ package Developer::Dashboard::SystemMenu::Runner;
 sub _watch_state_write {
     my ( $path, $text ) = @_;
     open my $fh, '>', "$path.tmp-$$" or return 0;
-    print {$fh} $text or return 0;
-    close $fh or return 0;
-    return rename( "$path.tmp-$$", $path ) ? 1 : 0;
+    my $ok = print {$fh} $text;
+    $ok = close($fh) && $ok;
+    $ok = rename( "$path.tmp-$$", $path ) && $ok;
+    unlink "$path.tmp-$$" if !$ok;
+    return $ok ? 1 : 0;
 }
 sub _watch_state_read {
     my ($path) = @_;
@@ -1513,6 +1515,11 @@ sub _start_watched {
             config => $self->{config}, indicators => \@indicators,
             platform => $self->{platform} );
     };
+    if ( my $error = $@ ) {
+        print STDERR "system menu could not start and the dashboard serves without it: $error";
+        rmdir $dir;
+        return ( undef, undef, 1 );
+    }
     if ( $items && !@{$items} ) { rmdir $dir; return ( undef, undef, 1 ) }
     my $snapshot = {
         config         => $self->{config},
@@ -1580,7 +1587,8 @@ sub _start_watched {
 sub monitor_main {
     my ( $class, $state_path ) = @_;
     require Time::HiRes;
-    my $state = JSON::XS->new->utf8->decode( _watch_state_read($state_path) );
+    my $state = eval { JSON::XS->new->utf8->decode( _watch_state_read($state_path) ) };
+    if ( !$state ) { print STDERR "system menu watch state is gone; the system menu is lost\n"; exit 2 }
     my $self  = $class->new(
         config => $state->{config}, platform => $state->{platform},
         worker_command => $state->{worker_command},
@@ -1640,7 +1648,8 @@ sub _service_alive {
 sub watcher_main {
     my ( $class, $state_path ) = @_;
     require Time::HiRes;
-    my $state = JSON::XS->new->utf8->decode( _watch_state_read($state_path) );
+    my $state = eval { JSON::XS->new->utf8->decode( _watch_state_read($state_path) ) };
+    if ( !$state ) { print STDERR "system menu watch state is gone; the system menu is lost\n"; exit 2 }
     exit 0 if $state->{stopping_file} && -e $state->{stopping_file};
     my $self  = $class->new(
         config         => $state->{config},
