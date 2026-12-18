@@ -2258,6 +2258,122 @@ SKIP: {
     ok( $stopped, 'real HTTP: the service stops bounded on TERM' );
 }
 
+# Composition with issue 521 (hostile read of the composed
+# head): 521's family census lives in the runner stop, so a
+# wedged helper under the watcher must die with its worker on
+# the normal stop - and on every other route that ends a
+# worker. The orphan routes (monitor restoration, dead
+# watcher, no verdict) end the worker pid alone today, which
+# is exactly the orphan 521 removed from the direct stop.
+SKIP: {
+    skip 'wedged helper cells need POSIX signals', 7
+      if $^O eq 'MSWin32';
+    my $wedged = sub {
+        my ($dir) = @_;
+        my $entries = File::Spec->catfile( $dir, 'entries' );
+        my $helpers = File::Spec->catfile( $dir, 'helpers' );
+        my $helper  = _write( File::Spec->catfile( $dir, 'helper.pl' ), <<'HELPER' );
+use strict; use warnings;
+my ($helpers) = @ARGV;
+open my $fh, '>>', $helpers or die $!;
+print {$fh} "$$\n"; close $fh;
+sleep 1 while 1;
+HELPER
+        my $worker = _write( File::Spec->catfile( $dir, 'wedged.pl' ), <<'WORKER' );
+use strict; use warnings;
+use Developer::Dashboard::GoRoutine qw(spawn);
+my ( $entries, $helpers, $helper ) = @ARGV;
+local $/; my $json = <STDIN>;
+$SIG{TERM} = 'IGNORE';
+spawn( [ $^X, $helper, $helpers ], {} );
+require Time::HiRes;
+open my $fh, '>>', $entries or die $!;
+print {$fh} "$$ ", Time::HiRes::time(), " ", getppid(), "\n";
+close $fh;
+sleep 1 while 1;
+WORKER
+        my $repo = File::Spec->catdir( $Bin, '..' );
+        return ( [ $^X, "-I$repo/blib/arch", "-I$repo/blib/lib", "-I$repo/lib",
+                   $worker, $entries, $helpers, $helper ], $entries, $helpers );
+    };
+    my $helper_pids = sub {
+        my ($file) = @_;
+        return _slurp($file) =~ /([0-9]+)/g;
+    };
+    my $wait_helpers = sub {
+        my ( $file, $want ) = @_;
+        my $until = Time::HiRes::time() + 20;
+        select undef, undef, undef, 0.1
+          while $helper_pids->($file) < $want && Time::HiRes::time() < $until;
+        return $helper_pids->($file);
+    };
+
+    # Normal stop: helper stopped outright, worker TERM-deaf.
+    {
+        my $dir  = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries, $helpers ) = $wedged->($dir);
+        my ( $stood, $returned_at );
+        my $result = eval {
+            _runner($command)->run_with( sub {
+                $stood = _wait_entries( $entries, 1, 20 )
+                  && $wait_helpers->( $helpers, 1 );
+                my ($helper) = $helper_pids->($helpers);
+                kill 'STOP', $helper if $helper && $helper != $$;
+                $returned_at = Time::HiRes::time();
+                return 'served';
+            } );
+        };
+        my $error = $@;
+        ok( $stood, '521 composed premise: wedged worker and helper stood' );
+        ok( ( $result // '' ) eq 'served'
+              && Time::HiRes::time() - $returned_at < 40,
+            '521 composed: the watcher stop confirms the wedged '
+              . 'family inside the verdict bound, no unconfirmed die' )
+          or diag "error: $error";
+        ok( _all_gone( _entries($entries), $helper_pids->($helpers) )
+              && _record_clear($lock),
+            '521 composed cleanup: worker, wedged helper and record all gone' );
+        kill 'KILL', grep { $_ && $_ != $$ } $helper_pids->($helpers);
+    }
+
+    # Watcher killed: restoration ends the orphan. The wedged
+    # helper must end with it, never stand beside the new menu.
+    {
+        my $dir  = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries, $helpers ) = $wedged->($dir);
+        my ( $stood, $restored, $first_helper, $result );
+        capture {
+            $result = eval {
+                _runner($command)->run_with( sub {
+                    $stood = _wait_entries( $entries, 1, 20 )
+                      && $wait_helpers->( $helpers, 1 );
+                    ($first_helper) = $helper_pids->($helpers);
+                    kill 'STOP', $first_helper
+                      if $first_helper && $first_helper != $$;
+                    my ($watcher) = _entry_parents($entries);
+                    kill 'KILL', $watcher if $watcher && $watcher != $$;
+                    $restored = _wait_entries( $entries, 2, 40 );
+                    return 'served';
+                } );
+            };
+        };
+        ok( $stood, '521 orphan premise: wedged family stood under the watcher' );
+        ok( $restored, '521 orphan: the menu was restored under a new watcher' );
+        ok( $first_helper && _gone_inside( 5, $first_helper ),
+            '521 orphan: restoration ends the wedged helper with '
+              . 'its worker, never the worker pid alone' )
+          or diag "first helper $first_helper still stands";
+        ok( ( $result // '' ) eq 'served' && _record_clear($lock),
+            '521 orphan cleanup: result stands, no record' );
+        kill 'KILL', grep { $_ && $_ != $$ }
+          ( _entries($entries), $helper_pids->($helpers) );
+    }
+}
+
 done_testing();
 
 __END__
