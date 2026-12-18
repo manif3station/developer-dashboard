@@ -407,6 +407,10 @@ static HANDLE dd_windows_redirect(const char *path, DWORD access) {
    stdin handle is the process standard handle when no stdin path was
    given and must not be closed, and a redirect handle is
    INVALID_HANDLE_VALUE when its path was not given or its open failed.
+   Stdout and stderr redirected to the one path are the one handle
+   (see dd_spawn_process), so the error end is closed only when it
+   is a handle of its own: closing the shared handle twice could
+   close whatever another routine was handed the value in between.
    The CreateProcessA failure block already closed all three; the
    earlier croak paths below must do the same, or the already-opened
    handles leak. (Q review 5979186129 on PR #82.) */
@@ -418,7 +422,8 @@ dd_close_spawn_redirects(HANDLE child_in, HANDLE child_out, HANDLE child_err,
         CloseHandle(child_in);
     if (stdout_path && child_out != INVALID_HANDLE_VALUE)
         CloseHandle(child_out);
-    if (stderr_path && child_err != INVALID_HANDLE_VALUE)
+    if (stderr_path && child_err != INVALID_HANDLE_VALUE
+        && child_err != child_out)
         CloseHandle(child_err);
 }
 
@@ -717,8 +722,25 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
         : stdin_path ? CreateFileA(stdin_path, GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit_sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL)
         : GetStdHandle(STD_INPUT_HANDLE);
+    /* Stdout and stderr redirected to the one path are the one
+       handle, opened once (issue 593, build 1126). Two opens of
+       the one file carry two file pointers, each seeked to the
+       end below, so the child's streams write over each other
+       at the same offsets - the unbuffered error line first,
+       then the buffered output flushed over it at exit - and
+       only the last writer survives. The one handle is the
+       shape a shell's 2>&1 gives a child: one file pointer, so
+       the streams follow each other, and the handle list's
+       de-duplication then names a genuinely shared handle.
+       POSIX needs no such care, because its redirects open with
+       O_APPEND and every write lands at the end whatever the
+       offsets say. The paths are compared as given; two
+       spellings of one file are still two opens, as they were. */
+    int same_redirect = stdout_path && stderr_path
+        && strcmp(stdout_path, stderr_path) == 0;
     HANDLE child_out = dd_windows_redirect(stdout_path, GENERIC_WRITE);
-    HANDLE child_err = dd_windows_redirect(stderr_path, GENERIC_WRITE);
+    HANDLE child_err = same_redirect ? child_out
+        : dd_windows_redirect(stderr_path, GENERIC_WRITE);
     if (stdin_path && child_in == INVALID_HANDLE_VALUE) {
         DWORD error = GetLastError();
         dd_close_spawn_redirects(child_in, child_out, child_err,
@@ -750,7 +772,8 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
         free(line); free(argv);
         croak("unable to seek GoRoutine child stdout");
     }
-    if (stderr_path && SetFilePointer(child_err, 0, NULL, FILE_END) == INVALID_SET_FILE_POINTER
+    if (stderr_path && !same_redirect
+        && SetFilePointer(child_err, 0, NULL, FILE_END) == INVALID_SET_FILE_POINTER
         && GetLastError() != NO_ERROR) {
         dd_close_spawn_redirects(child_in, child_out, child_err,
             stdin_path, stdout_path, stderr_path);
@@ -890,7 +913,7 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
     CloseHandle(process.hProcess);
     if (stdin_path || stdin_pipe) CloseHandle(child_in);
     if (stdout_path) CloseHandle(child_out);
-    if (stderr_path) CloseHandle(child_err);
+    if (stderr_path && !same_redirect) CloseHandle(child_err);
     if (stdin_pipe) dd_stdin_register((UV)process.dwProcessId, pipe_write);
     free(line); free(argv);
     return (UV)process.dwProcessId;
