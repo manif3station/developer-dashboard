@@ -6,7 +6,9 @@ use warnings;
 # the editor. Ryan's scope ruling: actions, ajax and
 # socket commands are gated, and the /skill page routes
 # blanket with them; saved page rendering is unchanged
-# and stands as a named residual.
+# and stands as a named residual. Caller-supplied CODE
+# tokens are not configured rendering: the AC refuses
+# them before load in every mode, opt-in or none.
 
 use Capture::Tiny qw(capture);
 use Config ();
@@ -53,6 +55,12 @@ delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
 delete local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
 delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
 delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+# An inherited transient opt-in (or serve port, which the
+# absolute local forward reads) would silently choose
+# which cells below execute: every case that wants the
+# opt-in sets it locally itself.
+delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+delete local $ENV{_PORT};
 chdir $home or die "Unable to chdir to $home: $!";
 
 my $paths      = Developer::Dashboard::PathRegistry->new( home => $home );
@@ -89,6 +97,36 @@ sub _req {
         $body = $out;
     }
     return ( $r->[0], defined $body ? $body : '' );
+}
+
+# A request that dies is a failed cell, never a dead
+# suite: the re-encoded token shapes below die inside the
+# page parser today, and that death is itself the defect
+# to report, with the rest of the file still judged.
+sub _attempt {
+    my ($call) = @_;
+    my @got = eval { $call->() };
+    return ( 0, "died: $@" ) if $@;
+    return @got;
+}
+
+# The named transient refusal, either spelling: the
+# standing transient-token wording or the read-only one.
+# A bare 403, a 404 after the page loaded, or a 200 can
+# never pass as refused before load.
+sub _transient_refusal {
+    my ( $code, $body ) = @_;
+    return $code == 403 && $body =~ /transient|read-only no-editor/i;
+}
+
+sub _bytes {
+    my ($path) = @_;
+    return undef if !-e $path;
+    open my $fh, '<:raw', $path or die "read $path: $!";
+    local $/;
+    my $bytes = <$fh>;
+    close $fh;
+    return $bytes // '';
 }
 
 sub _count {
@@ -180,6 +218,62 @@ my $atoken = $actions->encode_action_payload(
     action => { id => 'where', kind => 'builtin', builtin => 'paths.list' },
     source => 'transient',
 );
+# A command atoken carries its own executable string in a
+# forgeable payload, so it stands refused in every mode
+# already; judged below so the CODE token fix is never
+# read as opening it.
+my $command_atoken = $actions->encode_action_payload(
+    page => Developer::Dashboard::PageDocument->new(
+        id => 'transient', title => 'T', layout => { body => 't' } ),
+    action => { id => 'go', kind => 'command',
+        command => $action_command, cwd => $home },
+    source => 'transient',
+);
+# No CODE anywhere: normal mode is unchanged apart from
+# the CODE token refusal, so this one must keep rendering
+# under the environment opt-in.
+my $html_token = $store->encode_page(
+    Developer::Dashboard::PageDocument->from_instruction(
+        "TITLE: H\n:--------------------------------------------------------------------------------:\nHTML: html-only-transient\n" ) );
+# Saved raw-url forwards: an internal target is
+# redispatched with the caller parameters merged over it,
+# so a caller token rides /app/<forward> into the root
+# and the legacy ajax route alike.
+_wfile( File::Spec->catfile( $paths->dashboards_root, 'fwd-root' ),
+    "/?mode=render\n", 0644 );
+_wfile( File::Spec->catfile( $paths->dashboards_root, 'fwd-ajax' ),
+    "/ajax?type=text\n", 0644 );
+# The absolute local spelling: a saved 127.0.0.1 target
+# on the serving port carrying a token key is redispatched
+# internally instead of redirected, and the caller
+# parameters merge over the saved ones, so a caller CODE
+# token replaces the saved placeholder outright. Probed
+# live before pinning: normal mode with the opt-in set
+# answers 200 and the token counter moves.
+_wfile( File::Spec->catfile( $paths->dashboards_root, 'fwd-abs' ),
+    "http://127.0.0.1:18999/?mode=render&token=placeholder\n", 0644 );
+$store->save_page( Developer::Dashboard::PageDocument->new(
+    id => 'editable', title => 'Editable',
+    layout => { body => '<div>editable-546-body</div>' },
+) );
+my $instruction_unnamed =
+    "TITLE: I\n:--------------------------------------------------------------------------------:\nHTML: instr\n:--------------------------------------------------------------------------------:\nCODE1: "
+  . _counter_code( 'instruction.runs', 'INSTR_RAN' );
+my $instruction_named =
+    "TITLE: Instructed\n:--------------------------------------------------------------------------------:\nBOOKMARK: instructed\n:--------------------------------------------------------------------------------:\nHTML: instructed-546-body\n:--------------------------------------------------------------------------------:\nCODE1: "
+  . _counter_code( 'instruction.runs', 'INSTR_RAN' );
+# A named instruction sent beside a CODE token, its own
+# bookmark so a save is visible as a new file. Judged in
+# both modes below.
+my $instruction_beside_token =
+    "TITLE: Both\n:--------------------------------------------------------------------------------:\nBOOKMARK: both-546\n:--------------------------------------------------------------------------------:\nHTML: both-546-body\n:--------------------------------------------------------------------------------:\nCODE1: "
+  . _counter_code( 'instruction.runs', 'INSTR_RAN' );
+my $token_with_instruction = sub {
+    my ($a) = @_;
+    return _req( $a, path => '/', method => 'POST',
+        body => 'mode=render&token=' . uri_escape($page_token)
+          . '&instruction=' . uri_escape($instruction_beside_token) );
+};
 
 # Each surface as one callable, so the normal control and
 # the read-only attempt are the identical request.
@@ -203,32 +297,309 @@ for my $surface (@surfaces) {
       or diag "code=$code body=$body count=" . _count($counter);
 }
 
+# Ticket 546, the AC in full: a caller-supplied transient
+# page token with a CODE block is refused before load in
+# BOTH read-only and normal mode, the counter side effect
+# absent, configured saved-page rendering still working;
+# root token, /ajax legacy token and token in query and
+# body all covered, encoded and re-encoded forms
+# included. Caller-supplied token code is not configured
+# rendering: refused in every mode before load. There is
+# no environment opt-in exception in the AC, so the
+# opt-in stands SET for the main table - it is the shape
+# that executes today - and unset cells stand beside it.
+# The legacy ajax token payload is code by construction,
+# never a page, so it has no HTML-only form to keep.
+#
+# Every caller token entry in the product, read live:
+# load_transient_page is reached from the root and from
+# POST /action; decode_payload from _legacy_ajax_response,
+# which the bare /ajax, a saved ajax file, a skill ajax
+# file and a custom skill ajax route all reach with the
+# token taking strict precedence over the file; and a
+# saved raw-url forward redispatches an internal target
+# with the caller parameters merged in. Those are the
+# table, with one chain judged in the skill block below:
+# a skill local raw-url merges the caller token into its
+# redirect Location, back to the root. No other route
+# loads a token: a saved /app page, its edit and source,
+# a coded /skill page, a page action, static and status
+# ignore the parameter (judged by counter below for the
+# first three), the socket commands
+# take no token, SkillDispatcher and DancerApp decode
+# nothing, and Zipper unzip is a helper no route calls.
+# An atoken is the one other encoded transport: builtin
+# only, command refused, both judged.
+#
+# Re-encoded (double-escaped) shapes, judged explicitly:
+# the query parser hands the token on still escaped, so
+# today the root dies inside the page parser and the
+# ajax route answers 200 over an undecodable payload.
+# Covered in the AC cannot mean either. What is pinned
+# is what a fix can honestly give: a clean 4xx response,
+# never a death and never a 200, the counter absent and
+# the marker nowhere - the named 403 if it unescapes and
+# recognises the CODE, a plain 400 if it rejects the
+# undecodable token. In read-only the gate stands before
+# any decode, so there the named refusal itself is due.
+# Modes and key shapes stand in the table too, probed
+# live first: source, an explicit edit, a junk mode and
+# the absent mode (the default edit) all answer 200 in
+# normal mode today AND move the token counter, because
+# the page is prepared, code and all, before the mode is
+# judged - so no mode is a safe spelling. The query
+# parser unescapes keys and lets the last duplicate win,
+# so %74oken= and token=bad&token=<real> both reach the
+# token exactly as the plain key does; a gate reading
+# the raw string for "token=" would miss the first.
+my @code_token_shapes = (
+    [ 'root query CODE page token', 'page-token.runs', 'PAGE_TOKEN_RAN', 'named', sub {
+        _req( $_[0], path => '/',
+            query => 'mode=render&token=' . uri_escape($page_token) ) } ],
+    [ 'root body CODE page token', 'page-token.runs', 'PAGE_TOKEN_RAN', 'named', sub {
+        _req( $_[0], path => '/', method => 'POST',
+            body => 'mode=render&token=' . uri_escape($page_token) ) } ],
+    [ 'root CODE page token with no mode', 'page-token.runs', 'PAGE_TOKEN_RAN', 'named', sub {
+        _req( $_[0], path => '/', query => 'token=' . uri_escape($page_token) ) } ],
+    [ 'root CODE page token in edit mode', 'page-token.runs', 'PAGE_TOKEN_RAN', 'named', sub {
+        _req( $_[0], path => '/',
+            query => 'mode=edit&token=' . uri_escape($page_token) ) } ],
+    [ 'root CODE page token in source mode', 'page-token.runs', 'PAGE_TOKEN_RAN', 'named', sub {
+        _req( $_[0], path => '/',
+            query => 'mode=source&token=' . uri_escape($page_token) ) } ],
+    [ 'root CODE page token in a junk mode', 'page-token.runs', 'PAGE_TOKEN_RAN', 'named', sub {
+        _req( $_[0], path => '/',
+            query => 'mode=junk-546&token=' . uri_escape($page_token) ) } ],
+    [ 'root duplicate token keys, the CODE token last',
+        'page-token.runs', 'PAGE_TOKEN_RAN', 'named', sub {
+        _req( $_[0], path => '/',
+            query => 'mode=render&token=bad&token=' . uri_escape($page_token) ) } ],
+    [ 'legacy ajax escaped token key', 'token.runs', 'TOKEN_RAN', 'named', sub {
+        _req( $_[0], path => '/ajax',
+            query => 'type=text&%74oken=' . uri_escape($token) ) } ],
+    [ 'legacy ajax query token', 'token.runs', 'TOKEN_RAN', 'named', sub {
+        _req( $_[0], path => '/ajax',
+            query => 'type=text&token=' . uri_escape($token) ) } ],
+    [ 'legacy ajax body token', 'token.runs', 'TOKEN_RAN', 'named', sub {
+        _req( $_[0], path => '/ajax', method => 'POST',
+            body => 'type=text&token=' . uri_escape($token) ) } ],
+    [ 'saved ajax file carrying a token', 'token.runs', 'TOKEN_RAN', 'named', sub {
+        _req( $_[0], path => '/ajax/probe.txt',
+            query => 'type=text&token=' . uri_escape($token) ) } ],
+    [ 'skill ajax file carrying a token', 'token.runs', 'TOKEN_RAN', 'named', sub {
+        _req( $_[0], path => '/ajax/route-skill/bar',
+            query => 'type=text&token=' . uri_escape($token) ) } ],
+    [ 'custom skill ajax route carrying a token', 'token.runs', 'TOKEN_RAN', 'named', sub {
+        _req( $_[0], path => '/v1/route-skill/bar',
+            query => 'type=text&token=' . uri_escape($token) ) } ],
+    [ 'transient action query CODE page token', 'page-token.runs', 'PAGE_TOKEN_RAN', 'named', sub {
+        _req( $_[0], path => '/action', method => 'POST',
+            query => 'id=x&token=' . uri_escape($page_token), body => '' ) } ],
+    [ 'transient action body CODE page token', 'page-token.runs', 'PAGE_TOKEN_RAN', 'named', sub {
+        _req( $_[0], path => '/action', method => 'POST',
+            body => 'id=x&token=' . uri_escape($page_token) ) } ],
+    [ 'saved forward to the root carrying a CODE page token',
+        'page-token.runs', 'PAGE_TOKEN_RAN', 'named', sub {
+        _req( $_[0], path => '/app/fwd-root',
+            query => 'token=' . uri_escape($page_token) ) } ],
+    [ 'saved forward to ajax carrying a token', 'token.runs', 'TOKEN_RAN', 'named', sub {
+        _req( $_[0], path => '/app/fwd-ajax',
+            query => 'token=' . uri_escape($token) ) } ],
+    [ 'absolute local saved forward carrying a caller CODE page token',
+        'page-token.runs', 'PAGE_TOKEN_RAN', 'named', sub {
+        local $ENV{_PORT} = 18999;
+        _req( $_[0], path => '/app/fwd-abs',
+            query => 'token=' . uri_escape($page_token) ) } ],
+    [ 'root double-escaped CODE page token', 'page-token.runs', 'PAGE_TOKEN_RAN', 're-encoded', sub {
+        _req( $_[0], path => '/',
+            query => 'mode=render&token=' . uri_escape( uri_escape($page_token) ) ) } ],
+    [ 'legacy ajax double-escaped token', 'token.runs', 'TOKEN_RAN', 're-encoded', sub {
+        _req( $_[0], path => '/ajax',
+            query => 'type=text&token=' . uri_escape( uri_escape($token) ) ) } ],
+);
 {
     local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
-    my ( $code, $body ) = _req( $app, path => '/ajax',
-        query => 'type=text&token=' . uri_escape($token) );
-    ok( $code == 200 && _count('token.runs') == 1,
-        'legacy ajax token, control: normal mode executes the token code' )
-      or diag "code=$code body=$body";
+    for my $shape (@code_token_shapes) {
+        my ( $name, $counter, $marker, $kind, $call ) = @{$shape};
+        my $before = _count($counter);
+        my ( $code, $body ) = _attempt( sub { $call->($app) } );
+        if ( $kind eq 're-encoded' ) {
+            ok( $code >= 400 && $code <= 499 && $body !~ /\Q$marker\E/
+                  && _count($counter) == $before,
+                "$name: normal mode with the opt-in set answers a clean 4xx, never a death or a 200, and nothing executes" )
+              or diag "code=$code count=" . _count($counter)
+              . " before=$before body=" . substr( $body, 0, 200 );
+        }
+        else {
+            ok( _transient_refusal( $code, $body ) && $body !~ /\Q$marker\E/
+                  && _count($counter) == $before,
+                "$name: normal mode with the opt-in set refuses the CODE token by name before load, nothing executes" )
+              or diag "code=$code count=" . _count($counter)
+              . " before=$before body=" . substr( $body, 0, 200 );
+        }
+    }
+    # Routes that load no token: the counter is the whole
+    # judgement, because a fix may answer the saved page
+    # or refuse the stray parameter, but the caller code
+    # may never run either way.
+    for my $shape (
+        [ 'a saved page', sub {
+            _req( $app, path => '/app/welcome',
+                query => 'token=' . uri_escape($page_token) ) } ],
+        [ 'a saved page source', sub {
+            _req( $app, path => '/app/welcome/source',
+                query => 'token=' . uri_escape($page_token) ) } ],
+        [ 'a skill page', sub {
+            _req( $app, path => '/skill/route-skill/index',
+                query => 'token=' . uri_escape($page_token) ) } ],
+      )
+    {
+        my ( $name, $call ) = @{$shape};
+        my $before = _count('page-token.runs');
+        my ( $code, $body ) = _attempt($call);
+        ok( $code && $body !~ /PAGE_TOKEN_RAN/
+              && _count('page-token.runs') == $before,
+            "a CODE token beside $name never executes in normal mode" )
+          or diag "code=$code count=" . _count('page-token.runs') . " before=$before";
+    }
+    my ( $hcode, $hbody ) = _req( $app, path => '/',
+        query => 'mode=render&token=' . uri_escape($html_token) );
+    ok( $hcode == 200 && $hbody =~ /html-only-transient/,
+        'guard: an HTML-only transient token still renders in normal mode under the opt-in' )
+      or diag "code=$hcode body=" . substr( $hbody, 0, 200 );
     my ( $acode, $abody ) = _req( $app, path => '/action', method => 'POST',
         query => 'atoken=' . uri_escape($atoken), body => '' );
     ok( $acode == 200 && $abody =~ /dashboards/,
         'transient action, control: normal mode runs the builtin action' )
       or diag "code=$acode body=$abody";
-    my ( $pcode, $pbody ) = _req( $app, path => '/',
-        query => 'mode=render&token=' . uri_escape($page_token) );
-    ok( $pcode == 200 && _count('page-token.runs') == 1,
-        'transient page token, control: normal mode executes its code' )
-      or diag "code=$pcode body=$pbody count=" . _count('page-token.runs');
+    my $action_before = _count('action.runs');
+    my ( $ccode, $cbody ) = _attempt( sub {
+        _req( $app, path => '/action', method => 'POST',
+            query => 'atoken=' . uri_escape($command_atoken), body => '' ) } );
+    ok( $ccode == 403 && $cbody =~ /command/i
+          && _count('action.runs') == $action_before,
+        'guard: a command atoken is refused in normal mode too, nothing executes' )
+      or diag "code=$ccode body=" . substr( $cbody, 0, 200 );
+    # Token and instruction together. Judgement, stated
+    # plainly: the root checks the instruction first
+    # today, so the CODE token is silently dropped while
+    # the named instruction beside it runs and saves
+    # (probed: 200, instruction counter moves, the page
+    # stands saved, the token counter still). The AC
+    # refuses a caller CODE token before load with no
+    # precedence exception, and a refusal that can be
+    # switched off by adding a second caller parameter
+    # is a spelling test, so the whole request is due
+    # the named 403: neither counter, nothing saved. If
+    # Ryan rules instruction precedence legitimate in
+    # normal mode, this one cell is the one to flip -
+    # the implementation must not decide it silently.
+    my $pt_before    = _count('page-token.runs');
+    my $instr_before = _count('instruction.runs');
+    my $both_file    = $store->page_file('both-546');
+    my ( $bcode, $bbody ) = _attempt( sub { $token_with_instruction->($app) } );
+    ok( _transient_refusal( $bcode, $bbody )
+          && _count('page-token.runs') == $pt_before
+          && _count('instruction.runs') == $instr_before
+          && !-e $both_file,
+        'root CODE token beside a named instruction: normal mode refuses the request by name, neither counter moves, nothing is saved' )
+      or diag "code=$bcode page-token=" . _count('page-token.runs') . "/$pt_before"
+      . ' instruction=' . _count('instruction.runs') . "/$instr_before"
+      . ' saved=' . ( -e $both_file ? 1 : 0 )
+      . ' body=' . substr( $bbody, 0, 200 );
 }
 {
+    delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+    for my $shape ( grep { $_->[0] =~ /\A(?:root query|legacy ajax query|transient action query)/ }
+        @code_token_shapes )
+    {
+        my ( $name, $counter, $marker, undef, $call ) = @{$shape};
+        my $before = _count($counter);
+        my ( $code, $body ) = _attempt( sub { $call->($app) } );
+        ok( _transient_refusal( $code, $body ) && $body !~ /\Q$marker\E/
+              && _count($counter) == $before,
+            "$name: normal mode with no opt-in refuses the CODE token by name, nothing executes" )
+          or diag "code=$code body=" . substr( $body, 0, 200 );
+    }
+}
+
+{
+    # The opt-in has four spellings (1, true, yes, on,
+    # any case) and the table above stands on 1 alone.
+    # One cell over the other three, probed live: each
+    # executes the root CODE token today. A fix that
+    # only strikes the "1" spelling reds here.
+    my $before = _count('page-token.runs');
+    my @answers;
+    for my $value (qw(true yes on)) {
+        local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = $value;
+        my ( $code, $body ) = _attempt( sub {
+            _req( $app, path => '/',
+                query => 'mode=render&token=' . uri_escape($page_token) ) } );
+        push @answers, [ $value, $code, $body ];
+    }
+    ok( ( grep { _transient_refusal( $_->[1], $_->[2] ) } @answers ) == @answers
+          && _count('page-token.runs') == $before,
+        'root CODE page token: true, yes and on buy no more than 1, every spelling refused by name, nothing executes' )
+      or diag join( ' ', map { "$_->[0]=$_->[1]" } @answers )
+      . ' count=' . _count('page-token.runs') . "/$before";
+}
+
+# The editor and instruction surfaces, normal controls
+# first: the blank editor at the root, the blank template
+# for a missing page, edit and source for a saved page, a
+# saving edit POST, and the root instruction in its three
+# shapes - unnamed in the body, unnamed in the query, and
+# named in the body, which saves. Read-only judges the
+# identical requests below.
+{
     local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
-    my $before = _count('token.runs');
-    my ( $code, $body ) = _req( $app, path => '/ajax', method => 'POST',
-        body => 'type=text&token=' . uri_escape($token) );
-    ok( $code == 200 && _count('token.runs') == $before + 1,
-        'legacy ajax body token, control: normal mode executes the token code' )
-      or diag "code=$code body=$body count=" . _count('token.runs');
+    for my $shape (
+        [ 'blank editor', sub { _req( $app, path => '/' ) } ],
+        [ 'missing page editor', sub { _req( $app, path => '/app/no-such-546' ) } ],
+        [ 'saved page editor', sub { _req( $app, path => '/app/editable/edit' ) } ],
+      )
+    {
+        my ( $name, $call ) = @{$shape};
+        my ( $code, $body ) = $call->();
+        ok( $code == 200 && $body =~ /instruction-form/,
+            "$name, control: normal mode serves the editor" )
+          or diag "code=$code body=" . substr( $body, 0, 200 );
+    }
+    my ( $scode, $sbody ) = _req( $app, path => '/app/editable/source' );
+    ok( $scode == 200 && $sbody =~ /editable-546-body/,
+        'saved page source, control: normal mode serves the instruction text' )
+      or diag "code=$scode body=" . substr( $sbody, 0, 200 );
+    my $edited =
+        "TITLE: Editable\n:--------------------------------------------------------------------------------:\nBOOKMARK: editable\n:--------------------------------------------------------------------------------:\nHTML: edited-546-body\n";
+    my ( $ecode, $ebody ) = _req( $app, path => '/app/editable/edit',
+        method => 'POST', body => 'mode=edit&instruction=' . uri_escape($edited) );
+    ok( $ecode == 200
+          && ( _bytes( $store->page_file('editable') ) // '' ) =~ /edited-546-body/,
+        'editor POST, control: normal mode saves the submitted instruction' )
+      or diag "code=$ecode body=" . substr( $ebody, 0, 200 );
+    for my $shape (
+        [ 'unnamed body', sub {
+            _req( $app, path => '/', method => 'POST',
+                body => 'mode=render&instruction=' . uri_escape($instruction_unnamed) ) } ],
+        [ 'unnamed query', sub {
+            _req( $app, path => '/',
+                query => 'mode=render&instruction=' . uri_escape($instruction_unnamed) ) } ],
+        [ 'named body', sub {
+            _req( $app, path => '/', method => 'POST',
+                body => 'mode=render&instruction=' . uri_escape($instruction_named) ) } ],
+      )
+    {
+        my ( $name, $call ) = @{$shape};
+        my $before = _count('instruction.runs');
+        my ( $code, $body ) = _attempt($call);
+        ok( $code == 200 && _count('instruction.runs') == $before + 1,
+            "root instruction $name, control: normal mode renders it and its code lands" )
+          or diag "code=$code count=" . _count('instruction.runs')
+          . " before=$before body=" . substr( $body, 0, 200 );
+    }
+    ok( ( _bytes( $store->page_file('instructed') ) // '' ) =~ /instructed-546-body/,
+        'root instruction named body, control: the page stands saved' );
 }
 {
     my $before = _count('coded.runs');
@@ -257,59 +628,108 @@ for my $surface (@surfaces) {
 }
 {
     local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
-    my $token_before = _count('token.runs');
-    my ( $code, $body ) = _req( $ro, path => '/ajax',
-        query => 'type=text&token=' . uri_escape($token) );
-    ok( $code == 403 && $body =~ /read-only no-editor/i
-          && _count('token.runs') == $token_before,
-        'legacy ajax token: read-only refuses by name and nothing executes' )
-      or diag "code=$code body=$body count=" . _count('token.runs');
+    # The identical CODE token table, read-only, the
+    # opt-in still set: the gate stands before any decode
+    # on every route in it, re-encoded shapes included, so
+    # the standing named refusal is due for each one.
+    for my $shape (@code_token_shapes) {
+        my ( $name, $counter, $marker, undef, $call ) = @{$shape};
+        my $before = _count($counter);
+        my ( $code, $body ) = _attempt( sub { $call->($ro) } );
+        ok( $code == 403 && $body =~ /read-only no-editor/i
+              && $body !~ /\Q$marker\E/ && _count($counter) == $before,
+            "$name: read-only refuses by name and nothing executes" )
+          or diag "code=$code count=" . _count($counter)
+          . " before=$before body=" . substr( $body, 0, 200 );
+    }
     my ( $acode, $abody ) = _req( $ro, path => '/action', method => 'POST',
         query => 'atoken=' . uri_escape($atoken), body => '' );
     # No mutating counter is possible here: command
     # atokens are refused by design in every mode
-    # (ActionRunner run_encoded_action) and the builtin
-    # allowlist mutates nothing, so the anchor is the
-    # control's own answer standing absent.
+    # (ActionRunner run_encoded_action, judged above) and
+    # the builtin allowlist mutates nothing, so the anchor
+    # is the control's own answer standing absent.
     ok( $acode == 403 && $abody =~ /read-only no-editor/i
           && $abody !~ /dashboards/,
         'transient action: read-only refuses by name, the builtin answer absent' )
       or diag "code=$acode body=$abody";
-    # A transient page token is user-supplied code, not a
-    # configured page: rendering it in read-only would run
-    # whatever the caller encoded.
-    my ( $pcode, $pbody ) = _req( $ro, path => '/',
-        query => 'mode=render&token=' . uri_escape($page_token) );
-    ok( $pcode == 403 && $pbody =~ /read-only no-editor/i
-          && _count('page-token.runs') == 1,
-        'transient page token: read-only refuses by name and nothing executes' )
-      or diag "code=$pcode body=$pbody count=" . _count('page-token.runs');
-    # The gate stands before any decode, so the carrying
-    # shape cannot matter: body instead of query, and a
-    # double-escaped (re-encoded) token, which the query
-    # parser would hand on still escaped.
-    my @shapes = (
-        [ 'legacy ajax body token', 'token.runs', sub {
-            _req( $ro, path => '/ajax', method => 'POST',
-                body => 'type=text&token=' . uri_escape($token) ) } ],
-        [ 'legacy ajax double-escaped token', 'token.runs', sub {
-            _req( $ro, path => '/ajax',
-                query => 'type=text&token=' . uri_escape( uri_escape($token) ) ) } ],
-        [ 'root body token', 'page-token.runs', sub {
+    # The identical token-plus-instruction request the
+    # normal cell judges. The saved bytes are judged
+    # before and after rather than absent, because the
+    # normal defect above may have saved the page
+    # already; read-only must add nothing either way.
+    my $pt_before    = _count('page-token.runs');
+    my $instr_before = _count('instruction.runs');
+    my $both_file    = $store->page_file('both-546');
+    my $standing     = _bytes($both_file);
+    my ( $bcode, $bbody ) = _attempt( sub { $token_with_instruction->($ro) } );
+    ok( $bcode == 403 && $bbody =~ /read-only no-editor/i
+          && _count('page-token.runs') == $pt_before
+          && _count('instruction.runs') == $instr_before
+          && ( _bytes($both_file) // '' ) eq ( $standing // '' ),
+        'root CODE token beside a named instruction: read-only refuses by name, neither counter moves, the saved bytes stand' )
+      or diag "code=$bcode page-token=" . _count('page-token.runs') . "/$pt_before"
+      . ' instruction=' . _count('instruction.runs') . "/$instr_before"
+      . ' body=' . substr( $bbody, 0, 200 );
+}
+{
+    # The editor and instruction surfaces under read-only,
+    # the identical requests the controls above proved
+    # live. The missing page is the one shape with no
+    # named refusal to demand: no editor stands there to
+    # refuse, and a 404 that serves no form is the honest
+    # answer beside the 403. Every POST is judged by the
+    # bytes and the counter as well as the status, so a
+    # gate that refused after saving or running would red.
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+    for my $shape (
+        [ 'blank editor', sub { _req( $ro, path => '/' ) } ],
+        [ 'saved page editor', sub { _req( $ro, path => '/app/editable/edit' ) } ],
+        [ 'saved page source', sub { _req( $ro, path => '/app/editable/source' ) } ],
+      )
+    {
+        my ( $name, $call ) = @{$shape};
+        my ( $code, $body ) = _attempt($call);
+        ok( $code == 403 && $body =~ /read-only no-editor/i
+              && $body !~ /instruction-form|edited-546-body/,
+            "$name: read-only refuses by name, no editor and no source served" )
+          or diag "code=$code body=" . substr( $body, 0, 200 );
+    }
+    my ( $mcode, $mbody ) = _attempt( sub { _req( $ro, path => '/app/no-such-546' ) } );
+    ok( ( $mcode == 403 || $mcode == 404 ) && $mbody !~ /instruction-form/,
+        'missing page editor: read-only serves no blank template' )
+      or diag "code=$mcode body=" . substr( $mbody, 0, 200 );
+    my $editable_file   = $store->page_file('editable');
+    my $instructed_file = $store->page_file('instructed');
+    my $hostile_edit =
+        "TITLE: Editable\n:--------------------------------------------------------------------------------:\nBOOKMARK: editable\n:--------------------------------------------------------------------------------:\nHTML: hostile-546-body\n:--------------------------------------------------------------------------------:\nCODE1: "
+      . _counter_code( 'instruction.runs', 'INSTR_RAN' );
+    for my $shape (
+        [ 'editor POST', $editable_file, sub {
+            _req( $ro, path => '/app/editable/edit', method => 'POST',
+                body => 'mode=render&instruction=' . uri_escape($hostile_edit) ) } ],
+        [ 'root instruction unnamed body', undef, sub {
             _req( $ro, path => '/', method => 'POST',
-                body => 'mode=render&token=' . uri_escape($page_token) ) } ],
-        [ 'root double-escaped token', 'page-token.runs', sub {
+                body => 'mode=render&instruction=' . uri_escape($instruction_unnamed) ) } ],
+        [ 'root instruction unnamed query', undef, sub {
             _req( $ro, path => '/',
-                query => 'mode=render&token=' . uri_escape( uri_escape($page_token) ) ) } ],
-    );
-    for my $shape (@shapes) {
-        my ( $name, $counter, $call ) = @{$shape};
-        my $before = _count($counter);
-        my ( $scode, $sbody ) = $call->();
-        ok( $scode == 403 && $sbody =~ /read-only no-editor/i
-              && _count($counter) == $before,
-            "$name: read-only refuses by name and nothing executes" )
-          or diag "code=$scode body=$sbody count=" . _count($counter);
+                query => 'mode=render&instruction=' . uri_escape($instruction_unnamed) ) } ],
+        [ 'root instruction named body', $instructed_file, sub {
+            _req( $ro, path => '/', method => 'POST',
+                body => 'mode=render&instruction='
+                  . uri_escape( $instruction_named =~ s/instructed-546-body/hostile-546-body/r ) ) } ],
+      )
+    {
+        my ( $name, $file, $call ) = @{$shape};
+        my $before = _count('instruction.runs');
+        my $standing = defined $file ? _bytes($file) : undef;
+        my ( $code, $body ) = _attempt($call);
+        ok( $code == 403 && $body =~ /read-only no-editor/i
+              && _count('instruction.runs') == $before
+              && ( !defined $file || ( _bytes($file) // '' ) eq ( $standing // '' ) ),
+            "$name: read-only refuses by name, nothing runs and the saved bytes stand" )
+          or diag "code=$code count=" . _count('instruction.runs')
+          . " before=$before body=" . substr( $body, 0, 200 );
     }
 }
 {
@@ -2124,13 +2544,51 @@ CHILD
         ok( $kcode == 401 && $s->{count}->('api-action.runs') == 1,
             'api-key action: a valid key never authorises an action, even listed in api.json' )
           or diag "code=$kcode body=$kbody count=" . $s->{count}->('api-action.runs');
-        my ( $rcode, $rbody ) = $request_as->( $s->{app}->(1), %outsider,
+        # A registered route carrying a caller CODE token:
+        # authorisation is by path, and the token then
+        # takes strict precedence over the saved file, so
+        # a machine key for one saved handler is a key to
+        # any code the caller encodes (probed live: 200,
+        # the token counter moves, the saved file still).
+        # The opt-in stands set, as in the main table.
+        my $api_token = encode_payload(
+            _counter_code( 'api-token.runs', 'API_TOKEN_RAN' ) );
+        my $keyed_token = sub {
+            my ($a) = @_;
+            local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+            return $request_as->( $a, %outsider,
+                path => '/ajax/probe.txt',
+                query => 'type=text&token=' . uri_escape($api_token),
+                headers => \%keyed );
+        };
+        my $ajax_before  = $s->{count}->('api-ajax.runs');
+        my $token_before = $s->{count}->('api-token.runs');
+        my ( $tcode, $tbody ) = _attempt( sub { $keyed_token->($normal) } );
+        ok( _transient_refusal( $tcode, $tbody ) && $tbody !~ /API_TOKEN_RAN/
+              && $s->{count}->('api-token.runs') == $token_before
+              && $s->{count}->('api-ajax.runs') == $ajax_before,
+            'api-key registered route carrying a CODE token: normal mode refuses by name, neither the token nor the saved file executes' )
+          or diag "code=$tcode token=" . $s->{count}->('api-token.runs') . "/$token_before"
+          . ' ajax=' . $s->{count}->('api-ajax.runs') . "/$ajax_before body="
+          . substr( $tbody, 0, 200 );
+        my $ro_app = $s->{app}->(1);
+        my ( $rcode, $rbody ) = $request_as->( $ro_app, %outsider,
             path => '/ajax/probe.txt', query => 'type=text', headers => \%keyed );
+        $ajax_before  = $s->{count}->('api-ajax.runs');
+        $token_before = $s->{count}->('api-token.runs');
+        my ( $rtcode, $rtbody ) = _attempt( sub { $keyed_token->($ro_app) } );
         chdir $home or die "chdir $home: $!";
         ok( $rcode == 403 && $rbody =~ /read-only no-editor/i
-              && $s->{count}->('api-ajax.runs') == 1,
+              && $s->{count}->('api-ajax.runs') == $ajax_before,
             'api-key ajax: read-only refuses a valid machine key by name and nothing executes' )
           or diag "code=$rcode body=$rbody count=" . $s->{count}->('api-ajax.runs');
+        ok( $rtcode == 403 && $rtbody =~ /read-only no-editor/i
+              && $rtbody !~ /API_TOKEN_RAN/
+              && $s->{count}->('api-token.runs') == $token_before
+              && $s->{count}->('api-ajax.runs') == $ajax_before,
+            'api-key registered route carrying a CODE token: read-only refuses by name, neither counter moves' )
+          or diag "code=$rtcode token=" . $s->{count}->('api-token.runs') . "/$token_before"
+          . ' body=' . substr( $rtbody, 0, 200 );
     }
 
     # 9b. Socket reads stay reads. The gate refuses attach
@@ -2214,19 +2672,20 @@ CHILD
           or diag "frames=$shown";
     }
 
-    # 10. The root reads its transient token from the query
-    # alone, so a body-carried token falls past the gate to
-    # whatever stands next: with no saved index that is the
-    # no-editor fall-through, which is why the cell above
-    # passes, and with a saved index it is the 302. Caller
-    # code offered in read-only must draw the refusal by
-    # name whatever carries it and whatever page stands,
-    # never a redirect that reads as though nothing was
-    # asked. Own home, so the saved index this needs can
-    # never move an earlier root cell. Normal-mode body
-    # behaviour is deliberately unpinned: honouring the
-    # body token outright and gating it only in read-only
-    # are both open fixes.
+    # 10. A CODE token beside a saved index. The main
+    # table stands with no saved index, where a token
+    # the gate missed could only fall through to the
+    # editor or the no-editor answer; with a saved index
+    # the bare root is a 302, and caller code must draw
+    # the named refusal in every mode, never a redirect
+    # that reads as though nothing was asked and never
+    # the execution the query spelling gives today.
+    # Query and both body spellings, normal and
+    # read-only, the opt-in set throughout, every
+    # counter judged before and after. The bare root
+    # keeps its 302 in both modes: the refusal is the
+    # token's, not the root's. Own home, so the saved
+    # index this needs can never move an earlier cell.
     {
         my $s = $fresh_stack->();
         local $ENV{HOME} = $s->{home};
@@ -2242,35 +2701,42 @@ CHILD
                   . _counter_code( 'body-token.runs', 'BODY_TOKEN_RAN' ) ) );
         my %local_caller = (
             remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' } );
-        my $normal = $s->{app}->(0);
-        my ( $icode, $ibody, undef, $iheaders ) =
-          $request_as->( $normal, %local_caller, path => '/' );
-        ok( $icode == 302 && ( $iheaders->{Location} // '' ) eq '/app/index',
-            'body token premise: a saved index stands and the bare root redirects to it' )
-          or diag "code=$icode body=$ibody location=" . ( $iheaders->{Location} // 'none' );
-        my ( $qcode, $qbody ) = $request_as->( $normal, %local_caller,
-            path => '/', query => 'mode=render&token=' . uri_escape($token) );
-        ok( $qcode == 200 && $s->{count}->('body-token.runs') == 1,
-            'body token, control: the same token in the query executes in normal mode' )
-          or diag "code=$qcode body=$qbody count=" . $s->{count}->('body-token.runs');
-        my $ro = $s->{app}->(1);
-        my ( $gcode, $gbody, undef, $gheaders ) =
-          $request_as->( $ro, %local_caller, path => '/' );
-        ok( $gcode == 302 && ( $gheaders->{Location} // '' ) eq '/app/index',
-            'body token guard: read-only keeps the bare root redirect to the saved index' )
-          or diag "code=$gcode body=$gbody location=" . ( $gheaders->{Location} // 'none' );
-        for my $case (
-            [ 'mode=render and token', 'mode=render&token=' . uri_escape($token) ],
-            [ 'the bare token',        'token=' . uri_escape($token) ],
+        my @shapes = (
+            [ 'query token', [ path => '/',
+                query => 'mode=render&token=' . uri_escape($token) ] ],
+            [ 'body mode=render and token', [ path => '/', method => 'POST',
+                body => 'mode=render&token=' . uri_escape($token) ] ],
+            [ 'body bare token', [ path => '/', method => 'POST',
+                body => 'token=' . uri_escape($token) ] ],
+        );
+        for my $phase (
+            [ 'normal mode', 0, sub { _transient_refusal( $_[0], $_[1] ) } ],
+            [ 'read-only',   1,
+                sub { $_[0] == 403 && $_[1] =~ /read-only no-editor/i } ],
           )
         {
-            my ( $name, $form ) = @{$case};
-            my ( $code, $body ) = $request_as->( $ro, %local_caller,
-                path => '/', method => 'POST', body => $form );
-            ok( $code == 403 && $body =~ /read-only no-editor/i
-                  && $s->{count}->('body-token.runs') == 1,
-                "root body token beside a saved index ($name): read-only refuses by name, never the 302" )
-              or diag "code=$code body=$body count=" . $s->{count}->('body-token.runs');
+            my ( $mode_name, $no_editor, $refused ) = @{$phase};
+            my $a = $s->{app}->($no_editor);
+            my $before = $s->{count}->('body-token.runs');
+            my ( $icode, $ibody, undef, $iheaders ) =
+              $request_as->( $a, %local_caller, path => '/' );
+            ok( $icode == 302 && ( $iheaders->{Location} // '' ) eq '/app/index'
+                  && $s->{count}->('body-token.runs') == $before,
+                "saved index guard: $mode_name keeps the bare root 302 to the saved index" )
+              or diag "code=$icode body=$ibody location="
+              . ( $iheaders->{Location} // 'none' );
+            for my $shape (@shapes) {
+                my ( $name, $args ) = @{$shape};
+                my $cell_before = $s->{count}->('body-token.runs');
+                my ( $code, $body ) = _attempt(
+                    sub { $request_as->( $a, %local_caller, @{$args} ) } );
+                ok( $refused->( $code, $body ) && $code != 302
+                      && $body !~ /BODY_TOKEN_RAN/
+                      && $s->{count}->('body-token.runs') == $cell_before,
+                    "root $name beside a saved index: $mode_name refuses the CODE token by name, never the 302, nothing executes" )
+                  or diag "code=$code count=" . $s->{count}->('body-token.runs')
+                  . "/$cell_before body=" . substr( $body, 0, 200 );
+            }
         }
         chdir $home or die "chdir $home: $!";
     }
@@ -2699,7 +3165,56 @@ SKILL
             'skill catch-all, control: normal mode the skill claims the unbuilt path' )
           or diag "code=$code body=$body count=" . _count('skill-route.runs');
     }
+    # The core routes through this same real entry, not
+    # only the skill ones: _req above calls Web::App handle
+    # directly, so a Dancer route table that dispatched
+    # around the gate, or a token refusal that lived in
+    # handle alone, would pass every cell at the top. The
+    # CODE tokens in normal mode with the opt-in set, a
+    # read that stays, and under read-only below the ajax
+    # file, the editor and the read again - beside the
+    # skill routes this block already judges both ways.
+    {
+        local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+        for my $shape (
+            [ 'CODE page token at the root', 'page-token.runs',
+                '/?mode=render&token=' . uri_escape($page_token) ],
+            [ 'legacy ajax token', 'token.runs',
+                '/ajax?type=text&token=' . uri_escape($token) ],
+          )
+        {
+            my ( $name, $counter, $path ) = @{$shape};
+            my $before = _count($counter);
+            my ( $code, $body ) = _attempt( sub { $ask->( 'GET', $path ) } );
+            ok( _transient_refusal( $code, $body )
+                  && _count($counter) == $before,
+                "Dancer entry, $name: normal mode with the opt-in set refuses by name, nothing executes" )
+              or diag "code=$code count=" . _count($counter)
+              . " before=$before body=" . substr( $body, 0, 200 );
+        }
+        my ( $rcode, $rbody ) = $ask->( 'GET', '/app/welcome' );
+        ok( $rcode == 200 && $rbody =~ /welcome body/,
+            'Dancer entry, control: a saved page read answers itself in normal mode' )
+          or diag "code=$rcode body=" . substr( $rbody, 0, 200 );
+    }
     $config->save_global_web_settings( no_editor => 1 );
+    {
+        my $before = _count('ajax.runs');
+        my ( $code, $body ) = _attempt( sub { $ask->( 'GET', '/ajax/probe.txt?type=text' ) } );
+        ok( $code == 403 && $body =~ /read-only no-editor/i
+              && _count('ajax.runs') == $before,
+            'Dancer entry, saved ajax file: read-only refuses by name and nothing executes' )
+          or diag "code=$code count=" . _count('ajax.runs') . " before=$before body=$body";
+        my ( $ecode, $ebody ) = _attempt( sub { $ask->( 'GET', '/app/editable/edit' ) } );
+        ok( $ecode == 403 && $ebody =~ /read-only no-editor/i
+              && $ebody !~ /instruction-form/,
+            'Dancer entry, saved page editor: read-only refuses by name, no form served' )
+          or diag "code=$ecode body=" . substr( $ebody, 0, 200 );
+        my ( $rcode, $rbody ) = $ask->( 'GET', '/app/welcome' );
+        ok( $rcode == 200 && $rbody =~ /welcome body/,
+            'Dancer entry: read-only keeps the saved page read, body marker standing' )
+          or diag "code=$rcode body=" . substr( $rbody, 0, 200 );
+    }
     for my $method (qw(GET POST PUT DELETE PATCH)) {
         my $before = _count('skill-route.runs');
         my ( $code, $body ) = $ask->($method);
@@ -3186,9 +3701,9 @@ CHILD
 # that answered 403 after killing would pass them. A titled
 # worker ticks a counter; a twin first proves the platform
 # kill reaches such a worker in normal mode, and where it
-# does not - a $0 title no process table shows - the cell
-# skips rather than judging the gate on a kill that never
-# lands. Where it does, the read-only stop is refused by
+# does not - a $0 title no process table shows - only the
+# kill-dependent cells skip; the refusal by name is
+# judged everywhere. Where it does, the stop is refused by
 # name and the worker goes on ticking. Every wait bounded,
 # every worker reaped whatever happens.
 {
@@ -3235,23 +3750,28 @@ CHILD
         }
     }
     $reap->($twin);
+    # The refusal by name is judged on every host: only
+    # the kill control and the still-ticking proof need a
+    # kill that lands, and skipping the refusal with them
+    # would leave the gate itself unjudged wherever a
+    # title is invisible.
+    my $guard = $worker->( "$stamp-guard", 'singleton-guard.runs' );
+    $grows_past->( 'singleton-guard.runs', 0 );
+    $config->save_global_web_settings( no_editor => 1 );
+    my ( $code, $body ) = _req( _app($config), path => '/ajax/singleton/stop',
+        query => "singleton=$stamp-guard" );
+    my $alive = $grows_past->( 'singleton-guard.runs',
+        _count('singleton-guard.runs') );
+    $reap->($guard);
+    ok( $code == 403 && $body =~ /read-only no-editor/i,
+        'singleton stop: read-only refuses by name with a worker standing' )
+      or diag "code=$code body=$body";
   SKIP: {
-        skip 'the platform singleton kill reaches no titled worker here', 3
+        skip 'the platform singleton kill reaches no titled worker here', 2
           if !$killed;
         ok( $twin_code == 204 && $killed,
             'singleton control: a normal stop kills the titled twin, its ticks cease' )
           or diag "code=$twin_code";
-        my $guard = $worker->( "$stamp-guard", 'singleton-guard.runs' );
-        $grows_past->( 'singleton-guard.runs', 0 );
-        $config->save_global_web_settings( no_editor => 1 );
-        my ( $code, $body ) = _req( _app($config), path => '/ajax/singleton/stop',
-            query => "singleton=$stamp-guard" );
-        my $alive = $grows_past->( 'singleton-guard.runs',
-            _count('singleton-guard.runs') );
-        $reap->($guard);
-        ok( $code == 403 && $body =~ /read-only no-editor/i,
-            'singleton stop: read-only refuses by name with a worker standing' )
-          or diag "code=$code body=$body";
         ok( $alive,
             'singleton stop: the refused stop leaves the worker alive and ticking' );
     }
@@ -3409,6 +3929,11 @@ CHILD
               . ' print {$fh} "run\n"; close $fh; print "SK_TT_RAN"; [% END %]' ),
         0644 );
     _wfile( $dash->('away'), "https://example.invalid/x?a=1\n", 0644 );
+    # The local raw-url spelling: the caller parameters
+    # merge into the redirect target, so a caller CODE
+    # token rides the Location back to this dashboard's
+    # own root. Judged followed, below.
+    _wfile( $dash->('homeward'), "http://127.0.0.1/?mode=render\n", 0644 );
     _wfile( $dash->( 'public', 'js', 'probe.js' ), "var issue546probe=1;\n", 0644 );
     _wfile( File::Spec->catfile( $skill, 'config', 'routes.json' ),
         qq|{ "/alias-coded" : "/app/coded" }\n|, 0644 );
@@ -3461,6 +3986,44 @@ CHILD
         ok( $code == $want && $body =~ $marker,
             "skill $name, control: normal mode answers $want" )
           or diag "code=$code body=" . substr( $body, 0, 160 );
+    }
+
+    {
+        # Followed as a browser follows it, probed live
+        # first: normal mode with the opt-in set answers
+        # 302 with the caller token merged into the
+        # Location, and the root it points at executes
+        # the CODE. Either honest fix passes - the named
+        # refusal at the skill route itself, or a redirect
+        # whose followed Location draws it - but a 200 at
+        # the end of the chain, token stripped or token
+        # run, is not the AC's refusal. Read-only needs no
+        # twin: the blanket /skill refusal below judges the
+        # same response, raw-url redirect included, before
+        # any Location is built.
+        local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+        my $before = _count('page-token.runs');
+        my $r = eval {
+            $normal->handle( path => "$base/homeward",
+                query => 'token=' . uri_escape($page_token),
+                remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' } );
+        };
+        my ( $code, $body ) = $@ ? ( 0, "died: $@" )
+          : ( $r->[0], ref $r->[2] ? '' : ( $r->[2] // '' ) );
+        my $location = ( $r && $r->[3] ) ? ( $r->[3]{Location} // '' ) : '';
+        if ( $code == 302
+            && $location =~ m{\Ahttps?://[^/]+(/[^?]*)(?:\?(.*))?\z}s )
+        {
+            my ( $path, $query ) = ( $1, $2 // '' );
+            ( $code, $body ) =
+              _attempt( sub { _req( $normal, path => $path, query => $query ) } );
+        }
+        ok( _transient_refusal( $code, $body ) && $body !~ /PAGE_TOKEN_RAN/
+              && _count('page-token.runs') == $before,
+            'skill local raw-url carrying a caller CODE token: the redirect followed draws the named 403, nothing executes' )
+          or diag "code=$code count=" . _count('page-token.runs') . "/$before"
+          . ' location=' . substr( $location, 0, 120 )
+          . ' body=' . substr( $body, 0, 160 );
     }
 
     $config->save_global_web_settings( no_editor => 1 );
@@ -3628,8 +4191,12 @@ CHILD
 # and streamed after read-only comes into force must
 # refuse inside the closure. The status is already built
 # by then, so the refusal is the standing read-only
-# sentence in the streamed body, with no execution. Both
-# arms of the one closure: a saved file and token code.
+# sentence in the streamed body, with no execution.
+# The saved file is the one arm that may still reach
+# the closure: caller token code is refused before
+# load in every mode, so a token ajax response must
+# never be a stream at all, which the last cell pins
+# instead of draining one.
 {
     chdir $home or die "chdir $home: $!";
     local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
@@ -3659,9 +4226,6 @@ CHILD
     my @cells = (
         [ 'saved ajax stream', 'ajax-stream.runs', 'STREAM_AJAX_RAN', sub {
             $build->( path => '/ajax/streamprobe.txt', query => 'type=text' ) } ],
-        [ 'token ajax stream', 'token-stream.runs', 'STREAM_TOKEN_RAN', sub {
-            $build->( path => '/ajax',
-                query => 'type=text&token=' . uri_escape($stream_token) ) } ],
     );
     for my $cell (@cells) {
         my ( $name, $counter, $marker, $call ) = @{$cell};
@@ -3691,6 +4255,27 @@ CHILD
             "$name: a stream invoked under read-only refuses by name, nothing executes" )
           or diag "count=" . _count($counter) . "/$before body=$body";
         $config->save_global_web_settings( no_editor => 0 );
+    }
+    {
+        # Built, never drained: today this is a 200 stream
+        # closure holding the decoded caller code, and
+        # draining it would be the execution itself. The
+        # AC answer is the named 403 at build, in normal
+        # mode with the opt-in set, no stream handed back.
+        my $before = _count('token-stream.runs');
+        my $r = eval {
+            $build->( path => '/ajax',
+                query => 'type=text&token=' . uri_escape($stream_token) );
+        };
+        my ( $code, $body ) = $@ ? ( 0, "died: $@" )
+          : ( $r->[0], ref $r->[2] ? '' : ( $r->[2] // '' ) );
+        ok( $r && !$is_stream->($r) && _transient_refusal( $code, $body )
+              && $body !~ /STREAM_TOKEN_RAN/
+              && _count('token-stream.runs') == $before,
+            'token ajax: normal mode with the opt-in set refuses by name at build, never a stream, nothing executes' )
+          or diag "code=$code stream=" . ( $r && $is_stream->($r) ? 1 : 0 )
+          . ' count=' . _count('token-stream.runs') . "/$before"
+          . ' body=' . substr( $body, 0, 200 );
     }
 }
 
@@ -5331,29 +5916,33 @@ CHILD
     # permission staging proves nothing. Verified live at
     # c7ad57d5: web_settings does not die earlier on this
     # staging (the layered -f reads simply skip it), it
-    # answers repo false, editable. A platform whose lstat
-    # spells this lookup ENOENT (Windows path-not-found)
-    # cannot stage the distinction, so the premise decides
-    # the skip, never the platform name. Closed or a loud
-    # die both satisfy the contract, as above; the genuinely
-    # absent ENOENT guard stands in the directory cell.
-  SKIP: {
+    # answers repo false, editable. No skip for the errno
+    # spelling: a platform whose lstat spells this lookup
+    # ENOENT (Windows path-not-found) is exactly where a
+    # fix keyed on the errno alone leaves the operator
+    # config hidden behind a regular file reading absent,
+    # so the premise is the staging itself - a regular
+    # file where the config directory belongs, lstat
+    # failing whatever it is called - and that host judges
+    # the defect instead of skipping it. The product can
+    # always tell: the parent stands and is no directory.
+    # Closed or a loud die both satisfy the contract, as
+    # above; the genuinely absent guard stands in the
+    # directory cell.
+    {
         my ( $fresh, $a, $file ) = $stage->();
         my $config_dir = ( File::Spec->splitpath($file) )[1];
         $config_dir =~ s{[\\/]\z}{};
         _wfile( $config_dir, "a file where the config directory belongs\n", 0644 );
         my @lstat   = lstat $file;
-        my $enoent  = $!{ENOENT} ? 1 : 0;
         my $errno   = 0 + $!;
         my $message = "$!";
-        skip "this platform spells a blocked lookup ENOENT ($message)", 3
-          if !@lstat && $enoent;
         my $blocked = $read->($a);
-        ok( !@lstat && $errno,
-            'blocked lookup premise: lstat of the operator config fails, and not with ENOENT' )
+        ok( -f $config_dir && !@lstat && $errno,
+            'blocked lookup premise: a regular file stands where the config directory belongs and lstat of the operator config fails' )
           or diag "lstat=@lstat errno=$errno $message file=$file";
         ok( $blocked eq 'died' || $blocked == 1,
-            'an operator config behind a non-ENOENT lookup failure fails closed, never absent' )
+            'an operator config behind a blocked lookup fails closed, never absent, whatever the errno spelling' )
           or diag "no_editor=$blocked errno=$errno $message file=$file";
 
         # The other home name is the same operator: a valid
@@ -5371,7 +5960,7 @@ CHILD
         my $alias       = $read->($a2);
         ok( !@other_lstat && $other_errno
               && ( $alias eq 'died' || $alias == 1 ),
-            'the other home name behind a non-ENOENT lookup failure fails closed too' )
+            'the other home name behind a blocked lookup fails closed too' )
           or diag "no_editor=$alias errno=$other_errno other=$other";
     }
 
@@ -5756,7 +6345,13 @@ CHILD
 # refuses only read-only callers still reds. Real CLI,
 # socket held by this process, housekeeper disabled,
 # state through the product's own writer naming this
-# project and config root and no policy source; a fresh
+# project and config root and no policy source. This
+# block is deliberately current-schema, and says so: a
+# legacy record is by definition a state in today's
+# schema with today's policy key absent, empty or
+# malformed, which no current product run can stage, so
+# the key and the scope fields stand named here and the
+# fixture moves with any schema rename. A fresh
 # fixture per case, so no red-state success can commit a
 # choice into the next cell's premise.
 {
@@ -5889,9 +6484,16 @@ CHILD
 }
 
 # CodeRabbit 6417667026, the runtime majors. Four shapes
-# the policy-source record still lets through, each judged
-# schema-free wherever the product writes the state, so
-# whichever identity a fix records has to answer them.
+# the policy-source record still lets through. Schema,
+# stated plainly per shape rather than claimed away: (B)
+# and (C) are product-written end to end and name no
+# state field but the pid; (D) starts from a
+# product-written state with only the pid rewritten and
+# compares it opaquely; (A) alone is deliberately
+# current-schema, because a legacy record and a record
+# naming another policy file are states no current
+# product run stages, so its scope fields stand named
+# and the fixture moves with any schema rename.
 # (A) The CLI preflight is not the only door: start_web
 # returns a satisfying listener before it ever refuses, so
 # a direct caller whose own policy is read-only is handed
@@ -5911,11 +6513,12 @@ CHILD
 # replacement listener. (D) Adoption rewrites the pid and
 # keeps the scope, so a positively foreign listener found
 # during readiness is persisted wearing the spawned
-# serve's config root, project and policy source - the
-# branding _state_for_pid already refuses at read time.
+# the spawned serve's scope; and scopeless adoption,
+# the fix that landed, still reads ready on the foreign
+# answers and names the foreign pid in both records.
 # Guards throughout: editable legacy reuse, own-source
 # reuse in every spelling, and the spawned listener
-# itself ready with its scope intact, so no fix may refuse
+# itself ready with its state intact, so no fix may refuse
 # or strip everything.
 {
     my $repo    = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
@@ -5988,7 +6591,8 @@ CHILD
         delete $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
     };
 
-    # (A) start_web itself, the legacy fixture above cloned:
+    # (A) start_web itself, deliberately current-schema as
+    # stated above, the legacy fixture above cloned:
     # own project and config root standing at the requested
     # endpoint, the caller direct, never the CLI preflight.
     # Both platform start paths die if reached, so a return
@@ -6129,8 +6733,6 @@ CHILD
             my ( $started, $error ) = $stage_start->( $ctx, $port );
             my $seen = $ctx->{manager}->running_web;
             ok( defined $started && $started == $$ && $seen && $seen->{pid} == $$
-                  && ref( $seen->{editor_policy_files} ) eq 'ARRAY'
-                  && @{ $seen->{editor_policy_files} } == 2
                   && $view->($h1) == 0 && $view->($h2) == 0,
                 'hardlinked premise: product-written listener under the first home, both policy pairs one inode, editable under both homes' )
               or diag 'started=' . ( $started // 'undef' ) . " error=$error";
@@ -6201,7 +6803,6 @@ CHILD
         my $s = $stage->('configs');
         ok( defined $s->{started} && $s->{started} == $$
               && $s->{seen} && $s->{seen}->{pid} == $$
-              && defined $s->{seen}->{config_root}
               && $s->{view}->('configs') == 0 && $s->{view}->('overlay') == 1,
             'configs-versus-overlay premise: replacement listener editable, the same directory as overlay reads plain read-only home' )
           or diag 'started=' . ( $s->{started} // 'undef' ) . " error=$s->{error}"
@@ -6232,14 +6833,29 @@ CHILD
         close $s->{sock};
     }
 
-    # (D) Adoption must not brand a foreign listener with
-    # the spawned serve's scope. Two real sibling sleepers,
-    # the product's own foreign judgement as the premise,
-    # the standing state naming the spawned pid with its
-    # full scope, and readiness finding only the foreign
-    # pid contending on the address. Refusing the adoption
-    # and adopting it scopeless both pass; persisting the
-    # foreign pid beside any of the scope never does.
+    # (D) A positively foreign sole listener is not this
+    # serve at all. Adopting it scopeless is the cheapest
+    # lie and it is the one standing today: readiness
+    # reads ready on the foreign answers and the state
+    # and web_pid both name the foreign pid, so the start
+    # reports a serve it never spawned, at an endpoint
+    # somebody else holds. Pinned instead: not ready, and
+    # neither record naming the foreign pid. What becomes
+    # of the standing state beyond that is not prescribed.
+    # The state is product-written by the staged start
+    # above with only the pid rewritten to the spawned
+    # sleeper, and the guard compares it opaquely, so no
+    # scope field name stands here. Foreign is the test's
+    # own knowledge, never the product judgement under
+    # test: both sleepers are spawned by this test, and
+    # the test reads the parentage itself - procfs, ps, or
+    # CIM on Windows - skipping only where it cannot read
+    # it at all. Both readiness branches are judged where
+    # procfs stands, because the forced Windows branch
+    # still finds its process table there; elsewhere only
+    # the native branch, since a forced branch on macOS or
+    # Windows would look for a table source that host does
+    # not have and red on the staging, not the product.
     {
         my $sock = IO::Socket::INET->new(
             LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, ReuseAddr => 1,
@@ -6252,27 +6868,76 @@ CHILD
         $no_env->();
         chdir $proj or die "chdir $proj: $!";
         my $ctx = $ctx_for->( $fresh, $proj );
+        my ( $started, $start_error ) = $stage_start->( $ctx, $port );
+        my %state = %{ $ctx->{manager}->web_state || {} };
         my $p = Developer::Dashboard::GoRoutine::spawn(
             [ $^X, '-e', 'while (1) { sleep 1 }' ], {} );
         my $q = Developer::Dashboard::GoRoutine::spawn(
             [ $^X, '-e', 'while (1) { sleep 1 }' ], {} );
-        my @foreign = ( $p && $q )
-          ? $ctx->{manager}->_foreign_listener_pids( $p, $p, $q ) : ();
+        ok( defined $started && %state && $p && $q && $p != $q,
+            'adoption staging: a product-written state and two live sibling sleepers spawned by this test' )
+          or diag 'started=' . ( $started // 'undef' ) . " error=$start_error p="
+          . ( $p // 'none' ) . ' q=' . ( $q // 'none' );
+        $state{pid} = $p if $p;
+        my %parent_cache;
+        my $parent_of = sub {
+            my ($pid) = @_;
+            return $parent_cache{$pid} if exists $parent_cache{$pid};
+            my $parent;
+            if ( open my $fh, '<', "/proc/$pid/stat" ) {
+                my $stat = do { local $/; <$fh> };
+                close $fh;
+                my $close = defined $stat ? rindex( $stat, ')' ) : -1;
+                $parent = ( split ' ', substr( $stat, $close + 2 ) )[1]
+                  if $close >= 0;
+            }
+            elsif ( $^O eq 'MSWin32' ) {
+                my ($out) = capture {
+                    system 'powershell', '-NoProfile', '-Command',
+                      "(Get-CimInstance Win32_Process -Filter 'ProcessId=$pid').ParentProcessId";
+                };
+                ($parent) = ( $out // '' ) =~ /(\d+)/;
+            }
+            else {
+                my ($out) = capture { system 'ps', '-o', 'ppid=', '-p', $pid };
+                ($parent) = ( $out // '' ) =~ /(\d+)/;
+            }
+            $parent = undef if defined $parent && $parent !~ /\A\d+\z/;
+            return $parent_cache{$pid} = $parent;
+        };
+        my $chain_excludes = sub {
+            my ( $pid, $other ) = @_;
+            my $cur = $pid;
+            for ( 1 .. 64 ) {
+                return 0 if $cur == $other;
+                $cur = $parent_of->($cur);
+                return 1 if !defined $cur || $cur <= 1;
+            }
+            return 1;
+        };
+        my $readable = $p && $q
+          && defined $parent_of->($p) && defined $parent_of->($q);
+        my @branches = -r '/proc/self/stat'
+          ? ( [ 'posix', 0 ], [ 'windows', 1 ] )
+          : $^O eq 'MSWin32' ? ( [ 'windows', 1 ] ) : ( [ 'posix', 0 ] );
       SKIP: {
-            skip 'the foreign judgement names nothing on this host', 3
-              if !@foreign;
-            ok( $p && $q && $p != $q && grep( { $_ == $q } @foreign ),
-                'adoption premise: the contending listener is positively foreign to the spawned family' )
-              or diag "p=$p q=$q foreign=@foreign";
-            my %state = ( host => '127.0.0.1', port => $port, workers => 1,
-                ssl => 0, status => 'running', pid => $p,
-                config_root         => $ctx->{paths}->config_root,
-                project_root        => $ctx->{manager}->_project_identity,
-                editor_policy_files => $ctx->{manager}->_editor_policy_files );
-            my ( @listeners, $addrs );
+            skip 'this test cannot read process parentage on this host',
+              1 + 2 * @branches
+              if !$readable;
+            ok( $chain_excludes->( $q, $p ) && $chain_excludes->( $p, $q ),
+                'adoption premise: by the test own parentage read, neither sleeper stands under the other' )
+              or diag "p=$p parent=" . ( $parent_of->($p) // 'none' )
+              . " q=$q parent=" . ( $parent_of->($q) // 'none' ) . " test=$$";
+            require Data::Dumper;
+            my $opaque = sub {
+                return Data::Dumper->new( [ $_[0] ] )->Sortkeys(1)->Terse(1)->Dump;
+            };
+            my ( @listeners, $addrs, $windows );
             local $ENV{DEVELOPER_DASHBOARD_RUNTIME_STABILITY_POLLS}    = 3;
             local $ENV{DEVELOPER_DASHBOARD_RUNTIME_CONFIRMATION_POLLS} = 2;
             no warnings 'redefine';
+            local *Developer::Dashboard::RuntimeManager::is_windows =
+              sub { return $windows };
             local *Developer::Dashboard::RuntimeManager::_ps_processes =
               sub { return () };
             local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port =
@@ -6283,33 +6948,49 @@ CHILD
               sub { return 0 };
             local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval =
               sub { return 0.01 };
-            $ctx->{manager}->_write_web_state( { %state } );
-            $ctx->{files}->write( 'web_pid', "$p\n" );
-            @listeners = ($q);
-            $addrs = { $q => ['127.0.0.1'] };
-            my $ready = $ctx->{manager}->_web_runtime_ready( $p, $port, '127.0.0.1' );
-            my $after = $ctx->{manager}->web_state || {};
-            ok( !( ( $after->{pid} || 0 ) == $q
-                    && ( defined $after->{config_root}
-                        || defined $after->{project_root}
-                        || defined $after->{editor_policy_files} ) ),
-                'readiness adoption never persists the foreign pid wearing the spawned serve scope' )
-              or diag 'ready=' . ( $ready ? 1 : 0 ) . ' pid=' . ( $after->{pid} // 'none' )
-              . ' scope=' . join( ',', grep { defined $after->{$_} }
-                    qw(config_root project_root editor_policy_files) );
-            $ctx->{manager}->_write_web_state( { %state } );
-            $ctx->{files}->write( 'web_pid', "$p\n" );
-            @listeners = ($p);
-            $addrs = { $p => ['127.0.0.1'] };
-            $ready = $ctx->{manager}->_web_runtime_ready( $p, $port, '127.0.0.1' );
-            $after = $ctx->{manager}->web_state || {};
-            ok( $ready && ( $after->{pid} || 0 ) == $p
-                  && ( $after->{config_root}  // '' ) eq $state{config_root}
-                  && ( $after->{project_root} // '' ) eq $state{project_root}
-                  && join( "\0", @{ $after->{editor_policy_files} || [] } )
-                    eq join( "\0", @{ $state{editor_policy_files} } ),
-                'guard: the spawned listener itself reads ready with its full scope intact' )
-              or diag 'ready=' . ( $ready ? 1 : 0 ) . ' pid=' . ( $after->{pid} // 'none' );
+            for my $branch (@branches) {
+                my ($name) = @{$branch};
+                $windows = $branch->[1];
+                $ctx->{manager}->_write_web_state( { %state } );
+                $ctx->{files}->write( 'web_pid', "$p\n" );
+                @listeners = ($q);
+                $addrs = { $q => ['127.0.0.1'] };
+                my $ready = eval {
+                    $ctx->{manager}->_web_runtime_ready( $p, $port, '127.0.0.1' ) };
+                my $error = $@ // '';
+                my $after = $ctx->{manager}->web_state || {};
+                my $web_pid = $ctx->{files}->read('web_pid') // '';
+                ok( $error eq '' && !$ready
+                      && ( $after->{pid} || 0 ) != $q
+                      && $web_pid !~ /\A\Q$q\E\s*\z/,
+                    "readiness $name: a positively foreign sole listener never reads ready and no record names it" )
+                  or diag 'ready=' . ( $ready ? 1 : 0 ) . ' pid='
+                  . ( $after->{pid} // 'none' ) . " web_pid=$web_pid q=$q error=$error";
+                $ctx->{manager}->_write_web_state( { %state } );
+                $ctx->{files}->write( 'web_pid', "$p\n" );
+                my $standing = $ctx->{manager}->web_state || {};
+                @listeners = ($p);
+                $addrs = { $p => ['127.0.0.1'] };
+                $ready = eval {
+                    $ctx->{manager}->_web_runtime_ready( $p, $port, '127.0.0.1' ) };
+                $error = $@ // '';
+                $after = $ctx->{manager}->web_state || {};
+                # Opaque and one way: every field the product
+                # wrote still stands with its value, the
+                # volatile timestamp apart, whatever a fix
+                # adds beside them.
+                my $kept = 1;
+                for my $key ( keys %{$standing} ) {
+                    next if $key eq 'updated_at';
+                    $kept = 0
+                      if !exists $after->{$key}
+                      || $opaque->( $after->{$key} ) ne $opaque->( $standing->{$key} );
+                }
+                ok( $error eq '' && $ready && ( $after->{pid} || 0 ) == $p && $kept,
+                    "guard $name: the spawned listener itself reads ready with its product-written state intact" )
+                  or diag 'ready=' . ( $ready ? 1 : 0 ) . ' pid='
+                  . ( $after->{pid} // 'none' ) . " kept=$kept error=$error";
+            }
         }
         Developer::Dashboard::GoRoutine::terminate_process( $_, 'KILL' )
           for grep { $_ } ( $p, $q );
@@ -6339,11 +7020,22 @@ ajax routes, the /skill page routes blanket (coded,
 plain through its nav, template PERL, bookmarks, the
 raw-url redirect, the custom alias, unknown names with
 the identical refusal), and WebSocket command
-subscriptions. Each
-surface first proves it executes in normal mode, with a
-counter file or a unique answer as the side effect, and
-then proves the identical request under no_editor is
-refused by name with no new side effect. Status, rendering
+subscriptions, the editor and instruction surfaces, and
+the core routes again through the real Dancer entry. A
+configured surface first proves it executes in normal
+mode, with a counter file or a unique answer as the side
+effect, and then proves the identical request under
+no_editor is refused by name with no new side effect.
+Caller-supplied CODE tokens - root in every mode, legacy
+ajax, ajax files and a keyed registered route, the
+transient action, saved forwards relative and absolute
+local, a skill local raw-url redirect followed, a token
+beside an instruction or a saved index, query and body,
+duplicate and escaped keys, encoded and re-encoded -
+are refused before load in normal mode too, the
+environment opt-in set in any spelling or not, beside
+an HTML-only token guard and configured
+saved CODE rendering unchanged. Status, rendering
 and static reads stay available. The explicit choice itself
 is pinned where it can leak or be lost: a choice saved
 outside any project or at HOME itself, in either
@@ -6387,7 +7079,8 @@ branch proof.
 A saved command action appends its counter in normal mode.
 Under no_editor the identical POST answers 403 with the
 standing read-only no-editor sentence and the counter does
-not move. At master every read-only refusal cell fails,
-because the surfaces still execute; every control passes.
+not move. A CODE page token at the root is refused by
+name in normal mode with the opt-in set, where it
+executed before; the HTML-only token still renders.
 
 =cut
