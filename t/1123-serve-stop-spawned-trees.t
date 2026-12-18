@@ -1068,8 +1068,18 @@ sub _http_status {
     return 0 if $cap_deadline && Time::HiRes::time() >= $cap_deadline;
     require IO::Socket::INET;
     require IO::Select;
+    # The connect stands inside the caller's deadline too:
+    # a probe begun a breath before it must not spend its
+    # whole connect timeout past it.
+    my $timeout = 3;
+    if ($cap_deadline) {
+        my $remain = $cap_deadline - Time::HiRes::time();
+        return 0 if $remain <= 0;
+        $timeout = $remain if $remain < $timeout;
+    }
     my $sock = IO::Socket::INET->new(
-        PeerHost => '127.0.0.1', PeerPort => $port, Proto => 'tcp', Timeout => 3 );
+        PeerHost => '127.0.0.1', PeerPort => $port, Proto => 'tcp',
+        Timeout  => $timeout );
     return 0 if !$sock;
     $sock->autoflush(1);
     print {$sock} "GET / HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n";
@@ -1306,14 +1316,18 @@ sub _collectors {
 # identification window; the ticket's numbered bounds now
 # stand at 40 seconds with a 120-second cap for HTTP, so
 # the maximum never shrinks below the flat bound replaced,
-# and 30 seconds with a 90-second cap for identification),
-# while a launch that is truly dead
-# shows none of it. The fingerprint below is that progress,
-# sampled from the serve's own signals: the serve log's size
-# and mtime, the home's web state record (pid, port and the
-# record file's size and mtime), the listener pid set on the
-# port, the set of masters new since the launch, and the CPU
-# ticks of the CLI, the new masters and their children. The
+# and 30 seconds with a 90-second cap for identification,
+# both phases inside the one shared 180-second serve
+# deadline _start_serve sets), while a launch that is truly
+# dead shows none of it. The fingerprint below is that
+# progress, sampled from the serve's own signals only: the
+# serve log's size and mtime, the home's web state record
+# (pid, port and the record file's size and mtime), and the
+# own staging tree - its pid set, the listeners among it,
+# and its CPU ticks. A master new anywhere on the box and a
+# foreign listener on the port are neighbours, never this
+# staging's progress: pattern, novelty and port are
+# candidacy, not identity. The
 # waits in _start_serve fail only when a whole bound passes
 # with no change in the fingerprint - the bounds keep their
 # numbers, but they measure time without progress now, so a
@@ -1333,6 +1347,72 @@ sub _cpu_ticks {
     return $ticks;
 }
 
+# The own staging tree, the only processes whose activity
+# or liveness may speak for this launch. Two ties, the ones
+# _identified_master already accepts: descent from the CLI
+# this staging spawned (the CLI itself and its descendants,
+# recursively), and the detached master this home's own
+# state record corroborates - the record names its pid on
+# this port, that pid was not a master standing before the
+# launch, and it either holds the port or stands among the
+# masters new since the launch - with that
+# master's descendants. Nothing is adopted by ascending:
+# a detached master's parent can be init, whose tree is the
+# whole box. A neighbour master, however new, and a foreign
+# listener, however busy, meet neither tie and never enter.
+# Without a home and port the tree is the CLI's descent
+# alone. One /proc table per sample serves the tree, the
+# states and the children, so the readings agree.
+sub _staging_tree {
+    my ( $cli, $before, $home, $port ) = @_;
+    my ( %table, %children );
+    for my $dir ( glob('/proc/[0-9]*') ) {
+        my ($pid) = $dir =~ m{/(\d+)$};
+        next if !$pid;
+        open my $fh, '<', "$dir/stat" or next;
+        my $stat = do { local $/; <$fh> };
+        close $fh;
+        next if !$stat;
+        my $rp = rindex( $stat, ')' );
+        next if $rp < 0;
+        my @f = split ' ', substr( $stat, $rp + 2 );
+        next if @f < 2;
+        $table{$pid} = { state => $f[0], ppid => $f[1] };
+        push @{ $children{ $f[1] } }, $pid;
+    }
+    my @roots     = $cli ? ($cli) : ();
+    my @listeners = defined $port ? _listener_pids($port) : ();
+    if ( $home && defined $port ) {
+        my $state = _web_state($home);
+        if (   $state && $state->{pid} && $state->{port}
+            && $state->{port} == $port && $table{ $state->{pid} } )
+        {
+            my $spid = $state->{pid};
+            my $tied = !( $before || {} )->{$spid}
+              && grep { $_ == $spid } @listeners;
+            if ( !$tied ) {
+                my $masters = _masters();
+                $tied = $masters->{$spid} && !( $before || {} )->{$spid};
+            }
+            push @roots, $spid if $tied;
+        }
+    }
+    my %tree;
+    my @queue = @roots;
+    while (@queue) {
+        my $pid = shift @queue;
+        next if !$pid || $tree{$pid} || !$table{$pid};
+        $tree{$pid} = 1;
+        push @queue, @{ $children{$pid} || [] };
+    }
+    return {
+        tree      => \%tree,
+        table     => \%table,
+        children  => \%children,
+        listeners => [ grep { $tree{$_} } @listeners ],
+    };
+}
+
 sub _staging_fingerprint {
     my ( $home, $log, $port, $cli, $before ) = @_;
     my @parts;
@@ -1350,16 +1430,17 @@ sub _staging_fingerprint {
         my @sst = stat $file;
         push @parts, 'sfile=' . ( @sst ? "$sst[7]:$sst[9]" : 'none' );
     }
-    my @listeners = _listener_pids($port);
-    push @parts, 'listen=' . join( ',', @listeners );
-    my $after = _masters();
-    my @new = sort grep { !$before->{$_} } keys %$after;
-    push @parts, 'new=' . join( ',', @new );
-    my $ticks = _cpu_ticks($cli);
-    for my $m (@new) {
-        $ticks += _cpu_ticks($m);
-        $ticks += _cpu_ticks($_) for _children_of($m);
-    }
+    # Own tree only: a neighbour master arriving, burning
+    # ticks or binding this port moves no part of this
+    # fingerprint, so somebody else's serve can neither
+    # reset the activity clock nor hold a dead staging to
+    # its cap.
+    my $own = _staging_tree( $cli, $before, $home, $port );
+    push @parts, 'listen=' . join( ',', @{ $own->{listeners} } );
+    my @pids = sort { $a <=> $b } keys %{ $own->{tree} };
+    push @parts, 'own=' . join( ',', @pids );
+    my $ticks = 0;
+    $ticks += _cpu_ticks($_) for @pids;
     push @parts, "ticks=$ticks";
     return join( '|', @parts );
 }
@@ -1369,10 +1450,13 @@ sub _staging_fingerprint {
 # in its startup's own wait - alive, holding its descriptors,
 # no log growth, no record, no ticks - and cover build 42
 # convicted the companion-start staging in exactly that
-# phase. The liveness arm therefore samples the whole staged
-# tree from /proc, recomputed at each sample: the CLI, every
-# master new since the launch, and all of their descendants,
-# recursively, because a parked parent is only explained by
+# phase. The liveness arm therefore samples the own staged
+# tree from /proc, recomputed at each sample: the CLI and
+# its descendants, and the detached master this home's
+# state record corroborates on this port with its
+# descendants (_staging_tree, never a neighbour master or
+# a foreign listener), because a parked parent is only
+# explained by
 # the descendant it waits on. A member is explained-alive
 # when it is runnable or in uninterruptible sleep, or when
 # it sleeps in a wait the staging itself explains. A zombie
@@ -1382,31 +1466,11 @@ sub _staging_fingerprint {
 # die. This file skips whole off Linux, so the arm never runs
 # where there is no /proc.
 sub _staging_liveness {
-    my ( $cli, $before ) = @_;
-    my $masters = _masters();
-    my ( %table, %children );
-    for my $dir ( glob('/proc/[0-9]*') ) {
-        my ($pid) = $dir =~ m{/(\d+)$};
-        next if !$pid;
-        open my $fh, '<', "$dir/stat" or next;
-        my $stat = do { local $/; <$fh> };
-        close $fh;
-        next if !$stat;
-        my $rp = rindex( $stat, ')' );
-        next if $rp < 0;
-        my @f = split ' ', substr( $stat, $rp + 2 );
-        next if @f < 2;
-        $table{$pid} = { state => $f[0], ppid => $f[1] };
-        push @{ $children{ $f[1] } }, $pid;
-    }
-    my %tree;
-    my @queue = ( $cli, grep { !$before->{$_} } keys %$masters );
-    while (@queue) {
-        my $pid = shift @queue;
-        next if !$pid || $tree{$pid} || !$table{$pid};
-        $tree{$pid} = 1;
-        push @queue, @{ $children{$pid} || [] };
-    }
+    my ( $cli, $before, $home, $port ) = @_;
+    my $own      = _staging_tree( $cli, $before, $home, $port );
+    my %tree     = %{ $own->{tree} };
+    my %table    = %{ $own->{table} };
+    my %children = %{ $own->{children} };
     for my $pid ( keys %tree ) {
         my $state = $table{$pid}{state};
         return 1 if $state eq 'R' || $state eq 'D';
@@ -1457,30 +1521,56 @@ sub _staging_liveness {
 # the wait is never open-ended. Neither clock convicts on a
 # stale reading: when either closes, readiness is rechecked
 # first, and a serve that answers at the recheck is ready
-# whatever the scan that crossed the clock saw. Returns the
+# whatever the scan that crossed the clock saw. A caller may
+# also hand the wait a hard deadline shared with the phases
+# around it (_start_serve's one 180 seconds for HTTP plus
+# identification): the cap is then whichever closes first,
+# no poll, sleep or conviction recheck is given time past
+# the hard deadline, and a later phase gets only the
+# remainder. Without one the wait keeps its own clocks
+# alone, the recheck a fresh probe under its own bound.
+# Returns the
 # readiness test's true value, or undef when a clock closes
 # over a staging that still does not answer.
 sub _await_staging {
-    my ( $home, $log, $port, $cli, $before, $bound, $sample_every, $ready_test ) = @_;
+    my ( $home, $log, $port, $cli, $before, $bound, $sample_every,
+        $ready_test, $hard_deadline ) = @_;
     my $started     = Time::HiRes::time();
+    my $cap_seconds = 3 * $bound;
+    my $cap_deadline = $started + $cap_seconds;
+    if ( defined $hard_deadline && $hard_deadline < $cap_deadline ) {
+        $cap_deadline = $hard_deadline;
+        $cap_seconds  = $hard_deadline - $started;
+        $cap_seconds  = 0 if $cap_seconds < 0;
+    }
     my $last        = _staging_fingerprint( $home, $log, $port, $cli, $before );
     my $quiet_since = $started;
     my $last_beat   = $started;
     my $poll        = 0;
     while (1) {
-        my $ready = $ready_test->( $started + 3 * $bound );
+        my $ready = $ready_test->($cap_deadline);
         return $ready if $ready;
-        if ( Time::HiRes::time() - $started >= 3 * $bound ) {
-            # The conviction recheck carries no cap deadline:
-            # the HTTP road refuses unread at or after the cap,
-            # so the expired deadline would refuse the very
-            # serve this recheck promises to ask. One fresh
-            # probe under its own ten-second bound instead.
-            $ready = $ready_test->(undef);
+        if ( Time::HiRes::time() >= $cap_deadline ) {
+            # The conviction recheck never carries the cap
+            # deadline: the HTTP road refuses unread at or
+            # after the cap, so the expired deadline would
+            # refuse the very serve this recheck promises to
+            # ask. One fresh probe instead, clamped to the
+            # shared hard deadline when the caller set one -
+            # inside the budget, never past it - and under
+            # its own ten-second bound when none stands.
+            $ready = $ready_test->($hard_deadline);
             return $ready if $ready;
             return undef;
         }
-        Time::HiRes::sleep(0.5);
+        # No sleep crosses the cap either: the poll interval
+        # is clamped to what the clocks have left, so a wait
+        # whose remainder is not a whole interval still ends
+        # on its deadline, not an interval past it.
+        my $sleep  = 0.5;
+        my $remain = $cap_deadline - Time::HiRes::time();
+        $sleep = $remain if $remain < $sleep;
+        Time::HiRes::sleep($sleep) if $sleep > 0;
         $poll++;
         # A heartbeat at least once per bound, never rarer than
         # sixty seconds (issue 479, visiting hostile read),
@@ -1494,8 +1584,8 @@ sub _await_staging {
         if ( $beat_now - $last_beat >= ( $bound < 60 ? $bound : 60 ) / 2 ) {
             $last_beat = $beat_now;
             diag( sprintf
-                  'issue 479 staging heartbeat: port %d waiting %.0fs of a %ds bound, cap %ds',
-                $port, $beat_now - $started, $bound, 3 * $bound );
+                  'issue 479 staging heartbeat: port %d waiting %.0fs of a %ds bound, cap %.0fs',
+                $port, $beat_now - $started, $bound, $cap_seconds );
         }
         next if $poll % $sample_every;
         my $fp  = _staging_fingerprint( $home, $log, $port, $cli, $before );
@@ -1508,7 +1598,7 @@ sub _await_staging {
         # so an exited CLI over a clear port has nothing
         # still starting. Readiness is rechecked first.
         if ( process_exited($cli) && !_listener_pids($port) ) {
-            $ready = $ready_test->(undef);
+            $ready = $ready_test->($hard_deadline);
             return $ready if $ready;
             return undef;
         }
@@ -1516,11 +1606,12 @@ sub _await_staging {
             $last        = $fp;
             $quiet_since = $now;
         }
-        my $cap_closed      = $now - $started >= 3 * $bound;
+        my $cap_closed      = $now >= $cap_deadline;
         my $activity_closed = $now - $quiet_since >= $bound;
         next if !$cap_closed && !$activity_closed;
-        next if !$cap_closed && _staging_liveness( $cli, $before );
-        $ready = $ready_test->(undef);
+        next if !$cap_closed
+          && _staging_liveness( $cli, $before, $home, $port );
+        $ready = $ready_test->($hard_deadline);
         return $ready if $ready;
         return undef;
     }
@@ -1532,10 +1623,10 @@ sub _await_staging {
 # fourth poll. Returns 1 when the serve answers, 0 when a
 # clock closes over a staging that still does not.
 sub _await_serve_ready {
-    my ( $home, $log, $port, $cli, $before, $bound ) = @_;
+    my ( $home, $log, $port, $cli, $before, $bound, $hard_deadline ) = @_;
     my $ready = _await_staging(
         $home, $log, $port, $cli, $before, $bound, 4,
-        sub { _http_status( $port, $_[0] ) ? 1 : undef } );
+        sub { _http_status( $port, $_[0] ) ? 1 : undef }, $hard_deadline );
     return $ready ? 1 : 0;
 }
 
@@ -1658,12 +1749,24 @@ sub _configure_home_ws {
 
 sub _start_serve {
     my ( $home, $port, $workers, $tag, %opts ) = @_;
-    my $before = _masters();
+    # One shared serve deadline, set before anything is
+    # scanned or spawned: 180 seconds at most for the HTTP
+    # staging and the identification together. The HTTP wait
+    # keeps its 120-second cap inside it - never shrunk to
+    # meet the sum - its conviction recheck is clamped to
+    # the deadline, and identification gets only the
+    # remainder, so two phases each honouring their own
+    # clocks can no longer spend about 210 between them.
+    # Cleanup after a failed identification stands outside
+    # this budget; the deadline bounds the staging waits.
+    my $deadline = Time::HiRes::time() + 180;
+    my $before   = _masters();
     my $log = File::Spec->catfile( $home, 'wscratch', "serve-$tag.log" );
     my @args = ( 'serve', '--host', '127.0.0.1', '--port', $port, '--workers', $workers );
     push @args, '--foreground' if $opts{foreground};
     my $cli = _spawn_cli( $home, $log, @args );
-    my $ready = _await_serve_ready( $home, $log, $port, $cli, $before, 40 );
+    my $ready =
+      _await_serve_ready( $home, $log, $port, $cli, $before, 40, $deadline );
     my $master;
     if ($ready) {
         # Identification polls briefly: the process-table
@@ -1678,11 +1781,14 @@ sub _start_serve {
         # judged by the same two clocks as the HTTP wait, the
         # one shared judgement both phases call - 30 seconds
         # with no activity and no explained liveness, or 90
-        # seconds in total - sampled every iteration, with
-        # the tie rechecked before either clock convicts.
+        # seconds in total, and never past the remainder of
+        # the one 180-second serve deadline - sampled every
+        # iteration, with the tie rechecked before either
+        # clock convicts.
         $master = _await_staging(
             $home, $log, $port, $cli, $before, 30, 1,
-            sub { _identified_master( $home, $port, $cli, $before ) } );
+            sub { _identified_master( $home, $port, $cli, $before ) },
+            $deadline );
         if ( defined $master ) {
             _note_pid($master);
         }

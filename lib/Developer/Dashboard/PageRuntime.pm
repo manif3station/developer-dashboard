@@ -1122,14 +1122,28 @@ sub _saved_ajax_start_ticks {
 # Output: true value.
 sub _record_saved_ajax_spawn {
     my ( $self, %args ) = @_;
-    return 1 if is_windows();
     my $pid = $args{pid};
     return 1 if !defined $pid || $pid !~ /^\d+$/;
     my $paths = $self->{paths} or return 1;
     eval {
-        my $token = _saved_ajax_start_token($pid);
+        # Issue 479: Windows records too - CreationDate UTC
+        # ticks for the one pid, no process group, and the
+        # stop rechecks the ticks before TERM and KILL with
+        # no unchecked tree kill. No readable token is no
+        # record, never a guessed one.
+        my ( $token, $ticks );
+        if ( is_windows() ) {
+            require Developer::Dashboard::RuntimeManager;
+            my $identity =
+              Developer::Dashboard::RuntimeManager->_identity_token($pid);
+            $ticks = $identity ? $identity->{ticks} : undef;
+            $token = $ticks;
+        }
+        else {
+            $token = _saved_ajax_start_token($pid);
+            $ticks = _saved_ajax_start_ticks($pid);
+        }
         return 1 if !defined $token || $token !~ /^\d+$/;
-        my $ticks = _saved_ajax_start_ticks($pid);
         require Developer::Dashboard::FileRegistry;
         my $files = $self->{files}
           || Developer::Dashboard::FileRegistry->new( paths => $paths );
@@ -1138,16 +1152,19 @@ sub _record_saved_ajax_spawn {
             require File::Path;
             File::Path::make_path($dir);
         }
-        $self->_sweep_saved_ajax_spawn_records($dir);
+        $self->_sweep_saved_ajax_spawn_records($dir) if !is_windows();
         my $singleton = defined $args{singleton} ? $args{singleton} : '';
         $singleton =~ s/[\r\n]//g;
         my $record = join( "\n",
             "pid=$pid",
-            'pgid=' . ( $args{process_group} || $pid ),
+            ( is_windows() ? () : ( 'pgid=' . ( $args{process_group} || $pid ) ) ),
             "starttime=$token",
             ( defined $ticks ? ("startticks=$ticks") : () ),
             "root=$pid",
             "singleton=$singleton",
+            'runtime=' . $paths->state_root,
+            'home=' . $paths->home,
+            'kind=ajax',
             '' );
         my $final = File::Spec->catfile( $dir, "$pid.record" );
         # Issue 384, third CodeRabbit round, finding
@@ -1171,7 +1188,7 @@ sub _record_saved_ajax_spawn {
                 }
                 close $existing;
             }
-            if ( defined $owner_token && $owner_token != $token ) {
+            if ( defined $owner_token && "$owner_token" ne "$token" ) {
                 $final = File::Spec->catfile( $dir, "$pid-$ticks.record" );
             }
         }
@@ -1622,9 +1639,13 @@ sub _kill_saved_ajax_singleton {
     # another runtime is never signalled; see _pkill_perl for
     # the unmarked and Windows residuals the standing pins
     # still carry.
-    Developer::Dashboard::RuntimeManager->_pkill_perl(
+    my $manager = bless { paths => $self->{paths}, files => $self->{files} },
+      'Developer::Dashboard::RuntimeManager';
+    $manager->_pkill_perl(
         $pattern, undef,
-        { runtime_root => $self->{paths} ? $self->{paths}->state_root : '' },
+        {   runtime_root => $self->{paths} ? $self->{paths}->state_root : '',
+            singleton    => $singleton,
+        },
     );
     return 1;
 }

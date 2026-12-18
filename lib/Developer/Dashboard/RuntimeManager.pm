@@ -107,12 +107,39 @@ sub start_web {
         local $ENV{DEVELOPER_DASHBOARD_WEB_PORT}    = $port;
         local $ENV{DEVELOPER_DASHBOARD_WEB_WORKERS} = $workers;
         local $ENV{DEVELOPER_DASHBOARD_WEB_SSL}     = $ssl;
+        local $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT} =
+          $self->{paths} ? $self->{paths}->state_root : '';
         local $0 = $self->_web_process_title( $host, $port );
         my $server = $self->{app_builder}->( host => $host, port => $port, workers => $workers, ssl => $ssl );
+        # Issue 479: a foreground serve records itself -
+        # pid, start token and scope - before it serves, so
+        # a later stop proves it instead of guessing from a
+        # title. Best effort beside the serve itself.
+        eval {
+            $self->{files}->write( 'web_pid', "$$\n" );
+            $self->_write_web_state(
+                {
+                    host => $host, pid => $$ + 0, port => $port + 0,
+                    process_name => $self->_web_process_title( $host, $port ),
+                    started_at => _now_iso8601( tz => 'utc' ),
+                    status => 'running', workers => $workers + 0,
+                    ssl => $ssl + 0,
+                    $self->_record_identity_fields( $$, 'serve' ),
+                }
+            );
+            1;
+        };
         $self->_start_websocket_companion;
         my $result    = eval { $server->run };
         my $run_error = $@;
         $self->_stop_companion_before_web_end;
+        eval {
+            my $state = $self->web_state;
+            $self->_cleanup_web_files
+              if $state && ( $state->{pid} // 0 ) == $$
+              && ( $state->{status} // '' ) eq 'running';
+            1;
+        };
         die $run_error if $run_error;
         return $result;
     }
@@ -563,6 +590,7 @@ sub _start_web_background {
                 DEVELOPER_DASHBOARD_WEB_PORT    => $port,
                 DEVELOPER_DASHBOARD_WEB_WORKERS => $workers,
                 DEVELOPER_DASHBOARD_WEB_SSL     => $ssl,
+                DEVELOPER_DASHBOARD_RUNTIME_ROOT => $self->{paths} ? $self->{paths}->state_root : '',
             },
         },
     );
@@ -682,6 +710,7 @@ sub _start_web_background {
                 status       => 'running',
                 workers      => $workers + 0,
                 ssl          => $ssl + 0,
+                $self->_record_identity_fields( $listener_pid, 'serve' ),
             };
             $self->{files}->write( 'web_pid', "$listener_pid\n" );
             $self->_write_web_state($state);
@@ -709,6 +738,9 @@ sub _start_web_windows_background {
 
     $self->_cleanup_web_files;
 
+    local $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT} =
+      $self->{paths} ? $self->{paths}->state_root : '';
+    local $ENV{DEVELOPER_DASHBOARD_WEB_SERVICE} = 1;
     my @command = $self->_windows_background_web_command(
         host    => $host,
         port    => $port,
@@ -769,6 +801,7 @@ sub _start_web_windows_background {
             status       => 'running',
             workers      => $workers + 0,
             ssl          => $ssl + 0,
+            $self->_record_identity_fields( $running->{pid} ? $running->{pid} : $pid, 'serve' ),
         };
         $self->{files}->write( 'web_pid', "$state->{pid}\n" );
         $self->_write_web_state($state);
@@ -967,6 +1000,215 @@ sub running_web {
     return;
 }
 
+
+# Issue 479, proven identity. A pattern, title, port or
+# command shape is candidacy only. A pid may be signalled
+# only on (a) a record this runtime wrote - pid plus start
+# ticks or creation time, in this runtime/home scope,
+# rechecked against the live process - or (b) this
+# runtime's own DEVELOPER_DASHBOARD_RUNTIME_ROOT marker,
+# with ticks rechecked where they were readable, or
+# descent in the live tree from such a proven process
+# (a serve's workers). Unproven processes are named,
+# never signalled. Ticks: Linux procfs raw start ticks;
+# Windows CreationDate UTC ticks, carried as a string so
+# JSON never rounds them; macOS has no procfs, so the
+# token is the ps creation epoch in whole seconds - the
+# stated weakness is that a pid recycled inside the same
+# second validates there. A record with no token at all
+# is discovery, not identity.
+
+# _identity_rows()
+# One process listing carrying pid, ppid, ticks and started
+# where the platform supplies them.
+# Input: none. Output: array reference, or undef where no
+# listing could be read.
+sub _identity_rows {
+    my ($self) = @_;
+    my $rows = eval { $self->_proc_tree_rows };
+    return $rows if defined $rows;
+    if ( is_windows() ) {
+        my $win = eval { $self->_windows_process_tree_rows };
+        return undef if !$win;
+        return [ map { +{ %$_, ticks => $_->{started} } } @$win ];
+    }
+    return undef;
+}
+
+# _identity_token($pid, $rows)
+# The live start token of one pid from a listing, or the
+# whole-second creation epoch where no listing exists.
+# Input: pid, optional listing. Output: hash reference
+# with ticks and/or started, or undef.
+sub _identity_token {
+    my ( $self, $pid, $rows ) = @_;
+    return undef if !defined $pid || $pid !~ /^\d+$/;
+    if ( !defined $rows ) {
+        $rows = eval { $self->_proc_tree_rows };
+        if ( !defined $rows && is_windows() ) {
+            my $win = eval { $self->_windows_process_tree_rows($pid) };
+            $rows = $win ? [ map { +{ %$_, ticks => $_->{started} } } @$win ] : undef;
+        }
+    }
+    if ( defined $rows ) {
+        my ($row) = grep { $_->{pid} == $pid } @$rows;
+        return undef if !$row;
+        my %token;
+        $token{ticks}   = "$row->{ticks}"   if defined $row->{ticks}   && $row->{ticks}   =~ /^\d+$/;
+        $token{started} = "$row->{started}" if defined $row->{started} && $row->{started} =~ /^\d+$/;
+        return %token ? \%token : undef;
+    }
+    return undef if is_windows();
+    my $epoch = eval {
+        Developer::Dashboard::CollectorRunner->_process_creation_epoch_posix($pid);
+    };
+    return defined $epoch ? { started => int($epoch) . '' } : undef;
+}
+
+# _record_identity_fields($pid, $kind)
+# The scope and token fields a spawner writes into its
+# record immediately after spawn, from its own paths,
+# never from the process. Best effort: no readable token
+# means a named survivor later, never a failed spawn.
+# Input: pid and kind. Output: hash of record fields.
+sub _record_identity_fields {
+    my ( $self, $pid, $kind ) = @_;
+    my %fields = ( kind => $kind );
+    if ( ref $self && $self->{paths} ) {
+        $fields{runtime} = $self->{paths}->state_root;
+        $fields{home}    = $self->{paths}->home;
+    }
+    my $token = eval { $self->_identity_token($pid) };
+    if ($token) {
+        $fields{startticks} = $token->{ticks}   if defined $token->{ticks};
+        $fields{starttime}  = $token->{started} if defined $token->{started};
+    }
+    return %fields;
+}
+
+# _identity_records()
+# Every record this runtime wrote that can prove a pid:
+# the web state and the ajax spawn records.
+# Input: none. Output: list of record hash references.
+sub _identity_records {
+    my ($self) = @_;
+    return () if !ref $self;
+    my @records;
+    my $state = eval { $self->web_state };
+    push @records, $state if ref $state eq 'HASH' && $state->{pid};
+    push @records, eval { $self->_read_ajax_spawn_records } if $self->{files};
+    return @records;
+}
+
+# _record_proves_pid($rec, $pid, $rows)
+# Whether one record, in this runtime/home scope, still
+# names the live holder of a pid, token exact.
+# Input: record, pid, optional listing. Output: boolean.
+sub _record_proves_pid {
+    my ( $self, $rec, $pid, $rows ) = @_;
+    return 0 if !$rec || !defined $rec->{pid} || $rec->{pid} !~ /^\d+$/ || $rec->{pid} != $pid;
+    if ( ref $self && $self->{paths} ) {
+        return 0 if defined $rec->{runtime} && $rec->{runtime} ne $self->{paths}->state_root;
+        return 0 if defined $rec->{home}    && $rec->{home}    ne $self->{paths}->home;
+    }
+    return 0 if !defined $rec->{startticks} && !defined $rec->{starttime};
+    my $token = $self->_identity_token( $pid, $rows ) or return 0;
+    return "$rec->{startticks}" eq $token->{ticks} ? 1 : 0
+      if defined $rec->{startticks} && defined $token->{ticks};
+    return "$rec->{starttime}" eq $token->{started} ? 1 : 0
+      if defined $rec->{starttime} && defined $token->{started};
+    return 0;
+}
+
+# _proven_own_pids(@pids)
+# The subset of pids proven this runtime's own by marker,
+# by a validated record, or by live descent from either.
+# Another runtime's readable marker refuses outright.
+# Input: pids. Output: hash reference of proven pids.
+sub _proven_own_pids {
+    my ( $self, @pids ) = @_;
+    my @wanted = grep { defined $_ && /^\d+$/ && $_ > 0 } @pids;
+    return {} if !@wanted;
+    my @records = $self->_identity_records;
+    my $rows;
+    my $rows_read = 0;
+    my $get_rows = sub {
+        $rows = $self->_identity_rows if !$rows_read++;
+        return $rows;
+    };
+    my %direct;
+    my $is_direct = sub {
+        my ($pid) = @_;
+        return $direct{$pid} if exists $direct{$pid};
+        my $marker = $self->_runtime_marker_judgement( { pid => $pid } );
+        return $direct{$pid} = $marker ? 1 : 0 if defined $marker;
+        for my $rec (@records) {
+            next if !defined $rec->{pid} || $rec->{pid} !~ /^\d+$/ || $rec->{pid} != $pid;
+            return $direct{$pid} = 1 if $self->_record_proves_pid( $rec, $pid, $get_rows->() );
+        }
+        return $direct{$pid} = 0;
+    };
+    my %proven;
+    for my $pid (@wanted) {
+        if ( $is_direct->($pid) ) { $proven{$pid} = 1; next; }
+        my $marker = $self->_runtime_marker_judgement( { pid => $pid } );
+        next if defined $marker;
+        my $listing = $get_rows->() or next;
+        my %row_of = map { $_->{pid} => $_ } @$listing;
+        my $cursor = $pid;
+        my %seen;
+        for ( 1 .. 32 ) {
+            my $row = $row_of{$cursor} or last;
+            my $ppid = $row->{ppid};
+            last if !defined $ppid || $ppid <= 1 || $seen{$ppid}++;
+            if ( $is_direct->($ppid) ) { $proven{$pid} = 1; last; }
+            $cursor = $ppid;
+        }
+    }
+    return \%proven;
+}
+
+# _proven_own_pid($pid)
+# One-pid form of _proven_own_pids.
+# Input: pid. Output: boolean.
+sub _proven_own_pid {
+    my ( $self, $pid ) = @_;
+    return 0 if !defined $pid;
+    return $self->_proven_own_pids($pid)->{$pid} ? 1 : 0;
+}
+
+# _identity_snapshot(@pids)
+# The start token of each pid as it stands now, so an
+# escalation can recheck the same generation before KILL
+# even after its parent is gone.
+# Input: pids. Output: hash reference pid to token string.
+sub _identity_snapshot {
+    my ( $self, @pids ) = @_;
+    my $rows = $self->_identity_rows;
+    my %snapshot;
+    for my $pid ( grep { defined $_ && /^\d+$/ } @pids ) {
+        my $token = defined $rows ? $self->_identity_token( $pid, $rows )
+                                   : $self->_identity_token($pid);
+        $snapshot{$pid} = $token ? ( $token->{ticks} // $token->{started} ) : undef;
+    }
+    return \%snapshot;
+}
+
+# _identity_unchanged($snapshot, @pids)
+# Pids whose generation still matches the snapshot: token
+# exact where one was read; where none was readable, only
+# this runtime's own marker still standing proves it.
+# Input: snapshot hash reference and pids. Output: pids.
+sub _identity_unchanged {
+    my ( $self, $snapshot, @pids ) = @_;
+    my $now = $self->_identity_snapshot(@pids);
+    return grep {
+        defined $snapshot->{$_}
+          ? ( defined $now->{$_} && $now->{$_} eq $snapshot->{$_} )
+          : $self->_proven_own_pid($_)
+    } @pids;
+}
+
 # _recorded_web_pid_trusted($pid)
 # Decides whether a pid recorded in the web state may be signalled as
 # the managed web server. A pid that is not running needs no proof:
@@ -987,38 +1229,15 @@ sub running_web {
 sub _recorded_web_pid_trusted {
     my ( $self, $pid ) = @_;
     return 0 if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
+    # Not running needs no proof for bookkeeping; a live
+    # holder is trusted only on proven identity (issue
+    # 479): this runtime's marker, or the record's own
+    # start token still matching the live process. A title
+    # for its own endpoint, a perl shape or the number
+    # itself prove nothing, and an exact token stands
+    # whatever title the serve now carries.
     return 1 if !$self->_pid_is_running($pid);
-    my $marker = $self->_runtime_marker_judgement( { pid => $pid } );
-    return 0 if defined $marker && !$marker;
-    my $title = $self->_read_process_title($pid);
-    # Issue 479: an unmarked title naming another endpoint
-    # is a neighbour holding a recycled pid, not this serve
-    # however web-shaped it looks. The record names the
-    # endpoint; a title for a different port, or a different
-    # specific host, refuses the pid. Own marker above wins.
-    if ( !defined $marker && defined $title
-        && $title =~ /^d2 web:\s+(\S+):(\d+)$/ )
-    {
-        my ( $host, $titled_port ) = ( $1, $2 );
-        my $state = eval { $self->web_state } || {};
-        my $recorded = $state->{port};
-        return 0
-          if defined $recorded && $recorded =~ /^\d+$/
-          && $titled_port != $recorded;
-        my $recorded_host = $state->{host};
-        if ( defined $recorded_host && $recorded_host ne '' ) {
-            my %wildcard = map { $_ => 1 } qw(0.0.0.0 :: *);
-            return 0
-              if !$wildcard{$host} && !$wildcard{$recorded_host}
-              && $host ne $recorded_host;
-        }
-        return 1;
-    }
-    return 1 if $self->_is_managed_web($pid);
-    return 1
-      if defined $title
-      && $self->_looks_like_web_process( { pid => $pid, args => $title } );
-    return 0;
+    return $self->_proven_own_pid($pid);
 }
 
 # stop_web()
@@ -1078,17 +1297,22 @@ sub stop_web {
     # Issue 479: a pidfile or listener synthesis naming a
     # positively foreign process (a python stranger, nginx)
     # is never signalled; the number alone is not identity.
-    if ( $pid && !$pid_from_state
-        && $self->_process_positively_foreign( $pid, $port ) )
+    if ( $pid && !$pid_from_state && $self->_pid_is_running($pid)
+        && !$self->_proven_own_pid($pid) )
     {
         warn "d2 stop: pid $pid on port "
           . ( defined $port ? $port : '?' )
-          . " is not a dashboard process; left standing\n";
+          . " is unproven (no own marker, no validated record); left standing\n";
         $pid = undef;
     }
-    my @listener_pids =
-      grep { !$self->_process_positively_foreign( $_, $port ) }
-      $self->_listener_pids_from_state($state);
+    my @all_listeners = $self->_listener_pids_from_state($state);
+    my $proven_listeners = $self->_proven_own_pids(@all_listeners);
+    for my $unproven ( grep { !$proven_listeners->{$_} } @all_listeners ) {
+        warn "d2 stop: listener pid $unproven on port "
+          . ( defined $port ? $port : '?' )
+          . " is unproven; left standing\n";
+    }
+    my @listener_pids = grep { $proven_listeners->{$_} } @all_listeners;
     if ( !$pid && @listener_pids == 1 ) {
         $pid = $listener_pids[0];
     }
@@ -1097,7 +1321,7 @@ sub stop_web {
         # Issue 384: the record is not the only way a serve
         # can stand, and a stop that reads only the record
         # can face a standing serve it cannot name - a
-        # foreground serve writes no state at all, and a
+        # older foreground serve wrote no state, and a
         # later start that fails erases the state a stopped
         # serve left behind - and report success while
         # signalling nothing, leaving the serve's processes
@@ -1196,6 +1420,9 @@ sub stop_web {
         # and only then does the KILL below touch the web
         # pid, so the companion teardown the TERM triggered
         # inside the web process gets its bound first.
+        my $win_snapshot = $self->_identity_snapshot(
+            grep { defined $_ } ( $pid, @listener_pids, @ajax_worker_pids, @legacy_web_pids ) );
+        my $win_unchanged = sub { return $self->_identity_unchanged( $win_snapshot, @_ ) };
         my $shutdown_waited = 0;
         while ( $self->_wait_for_windows_web_shutdown( $pid, $port, \@listener_pids, !$port_from_record ) ) {
             last if $shutdown_waited >= 10;
@@ -1203,11 +1430,11 @@ sub stop_web {
             $shutdown_waited += $self->_runtime_poll_interval;
         }
         my @still_listening = grep { kill 0, $_ } @listener_pids;
-        $self->_send_signal( 'KILL', $pid ) if $pid && kill 0, $pid;
-        $self->_send_signal( 'KILL', @still_listening );
-        my @lingering_ajax = grep { $self->_pid_is_running($_) } @ajax_worker_pids;
+        $self->_send_signal( 'KILL', $pid ) if $pid && kill 0, $pid && $win_unchanged->($pid);
+        $self->_send_signal( 'KILL', $win_unchanged->(@still_listening) );
+        my @lingering_ajax = $win_unchanged->( grep { $self->_pid_is_running($_) } @ajax_worker_pids );
         $self->_send_signal( 'KILL', @lingering_ajax ) if @lingering_ajax;
-        my @lingering_legacy = grep { $self->_pid_is_running($_) } @legacy_web_pids;
+        my @lingering_legacy = $win_unchanged->( grep { $self->_pid_is_running($_) } @legacy_web_pids );
         $self->_send_signal( 'KILL', @lingering_legacy ) if @lingering_legacy;
         # Finding 4912894298: on a configuration-only port
         # the release waits judge the proven listeners, not
@@ -1227,16 +1454,7 @@ sub stop_web {
             # the recorded pid, the recorded listeners, or a
             # process the managed-web proofs identify may be
             # signalled here.
-            @late_listeners =
-              grep { !$self->_process_positively_foreign( $_, $port ) }
-              @late_listeners;
-            if ( !$port_from_record ) {
-                my %recorded = map { $_ => 1 } @listener_pids;
-                $recorded{$pid} = 1 if $pid;
-                @late_listeners =
-                  grep { $recorded{$_} || $self->_is_managed_web($_) }
-                  @late_listeners;
-            }
+            @late_listeners = grep { $self->_proven_own_pid($_) } @late_listeners;
             $self->_send_signal( 'KILL', @late_listeners );
             if ($port_from_record) {
                 $self->_wait_for_port_release($port);
@@ -1254,6 +1472,7 @@ sub stop_web {
         # Windows; micro t/989 proved the child was dead and only the
         # registry entry survived). Mirror the reap here.
         $self->_reap_child_processes( $pid, @listener_pids, @legacy_web_pids, @ajax_worker_pids );
+        $self->_terminate_recorded_ajax_trees;
         $self->_cleanup_web_files;
         $self->_progress_emit(
             $progress,
@@ -1348,14 +1567,18 @@ sub stop_web {
     }
 
     $self->_wait_for_web_teardown_bound( $pid, @titled_web_pids );
-    if ( $pid && $self->_pid_is_running($pid) ) {
+    # Issue 479: identity rechecked before KILL - the same
+    # generation the TERM went to, ticks exact where they
+    # were read, own proof still standing where they were not.
+    my $unchanged = sub { return $self->_identity_unchanged( \%term_ticks, @_ ) };
+    if ( $pid && $self->_pid_is_running($pid) && $unchanged->($pid) ) {
         $self->_send_signal( 'KILL', $pid );
     }
-    $self->_send_signal( 'KILL', @ajax_worker_pids );
+    $self->_send_signal( 'KILL', $unchanged->(@ajax_worker_pids) );
     my @still_listening = grep { kill 0, $_ } @listener_pids;
-    $self->_send_signal( 'KILL', @still_listening );
-    $self->_send_signal( 'KILL', grep { $self->_pid_is_running($_) } @legacy_web_pids );
-    $self->_send_signal( 'KILL', grep { $self->_pid_is_running($_) } @titled_web_pids );
+    $self->_send_signal( 'KILL', $unchanged->(@still_listening) );
+    $self->_send_signal( 'KILL', $unchanged->( grep { $self->_pid_is_running($_) } @legacy_web_pids ) );
+    $self->_send_signal( 'KILL', $unchanged->( grep { $self->_pid_is_running($_) } @titled_web_pids ) );
     sleep $self->_runtime_poll_interval;
     my $released = $self->_wait_for_port_release($port);
     if ( !$released && $port ) {
@@ -1367,11 +1590,7 @@ sub stop_web {
         # (finding 4909684017): a foreign service that holds
         # or takes the number during the stop is not this
         # stop's to kill.
-        @late_listeners =
-          grep { !$self->_process_positively_foreign( $_, $port ) }
-          @late_listeners;
-        @late_listeners = $self->_proven_serve_listeners( $port, \@late_listeners )
-          if !$port_from_record;
+        @late_listeners = $self->_proven_serve_listeners( $port, \@late_listeners );
         $self->_send_signal( 'KILL', @late_listeners );
         $self->_reap_child_processes(@late_listeners);
         $self->_wait_for_port_release($port);
@@ -1455,15 +1674,11 @@ sub _cli_serve_options {
 }
 
 # _serve_host_contends($host)
-# Issue 479: whether a named specific host can be this
-# runtime's. A different specific address is a neighbour.
-# A wildcard on either side still contends: that is the
-# standing green contract (t/09 wildcard title cells), and
-# tightening it to proven identity only needs those pins
-# restated first. No host named is not judged here either -
-# the tokenless and no-host starter cells claim on port and
-# marker, so no-host-is-ambiguous likewise awaits a pin
-# restatement. Both residuals are named, not denied.
+# Issue 479: whether a named host can be this runtime's,
+# judged only after identity is proven. A different
+# specific address is refused even proven own; a wildcard
+# on either side contends only for a proven process, and
+# no host named is taken only with proof.
 # Input: host string or undef.
 # Output: boolean.
 sub _serve_host_contends {
@@ -1474,43 +1689,6 @@ sub _serve_host_contends {
     my %wildcard = map { $_ => 1 } qw(0.0.0.0 :: *);
     return 1 if $wildcard{$host} || $wildcard{$configured};
     return $host eq $configured ? 1 : 0;
-}
-
-# _process_positively_foreign($pid, $port)
-# Issue 479: positive evidence a recorded-route process is
-# somebody else - another runtime's readable marker, a web
-# title for another port, or a readable program that is not
-# perl, not a dashboard shape and not the renamed server
-# (nginx on the recorded port, a python stranger in the
-# pidfile). An opaque or perl-shaped listener is NOT proven
-# foreign by this: the standing green stop cells terminate
-# an unmarked perl listener on the recorded port, so a full
-# unproven-is-refused gate contradicts them and is not
-# smuggled in here. That residual is real and named.
-# Input: pid and optional port.
-# Output: boolean.
-sub _process_positively_foreign {
-    my ( $self, $pid, $port ) = @_;
-    return 0 if !defined $pid || $pid !~ /^\d+$/;
-    my $marker = $self->_runtime_marker_judgement( { pid => $pid } );
-    return 1 if defined $marker && !$marker;
-    return 0 if defined $marker;
-    my $title = $self->_read_process_title($pid);
-    return 0 if !defined $title || $title eq '';
-    if ( $title =~ /^d2 web:\s+(\S+):(\d+)$/ ) {
-        return 1 if defined $port && $port =~ /^\d+$/ && $2 != $port;
-        return $self->_serve_host_contends($1) ? 0 : 1;
-    }
-    return 0 if $title =~ /^d2 (?:web|collector|ajax):/;
-    return 0 if $title =~ /^(?:starman|developer-dashboard)\b/;
-    return 0 if (() = _dashboard_executable_shape($title));
-    my ($head) = $title =~ /\A"?(\S+)/;
-    $head = '' if !defined $head;
-    my ($base) = $head =~ /([^\\\/"]+)\z/;
-    $base = $head if !defined $base;
-    return 0 if $base =~ /\Aperl(?:\d+(?:\.\d+)*)?(?:\.exe)?\z/i;
-    return 0 if $base =~ /\Aqemu[-_]/i;
-    return 1;
 }
 
 # _dashboard_executable_shape($args)
@@ -1526,12 +1704,9 @@ sub _process_positively_foreign {
 # of the joined string settles it; only a marker, start
 # ticks, or an OS exe/NUL-cmdline read proves identity.
 # This shape is therefore candidacy, never proof, and an
-# unmarked legacy process may be claimed, or may survive
-# and be reported, where identity cannot be proven. The
-# green spaced-home cells and the unmarked legacy sweep
-# cells pin claiming these shapes, so refusing every
-# ambiguous line contradicts them and awaits a restatement
-# of those pins with a proven-identity source. The head is an optional interpreter
+# unmarked legacy process is discovered and named, and
+# may survive a stop reported, but is never signalled:
+# only an own marker or a validated record claims it. The head is an optional interpreter
 # whose basename is perl itself, versioned or .exe as the
 # host names it - never a token merely containing perl, so
 # perlcritic and perldoc over dashboard words are another
@@ -1732,8 +1907,7 @@ sub _web_start_processes_for_port {
             # Issue 479, Hugo L1: a readable marker judges
             # the token road here as in the name sweeps - a
             # tokened neighbour is never torn down.
-            my $marker = $self->_runtime_marker_judgement($proc);
-            next if defined $marker && !$marker;
+            next if !$self->_proven_own_pid( $proc->{pid} );
         }
         elsif ( $command eq 'serve' ) {
             # Issue 384, third CodeRabbit round, finding
@@ -2074,12 +2248,19 @@ sub _managed_ajax_processes {
     my @matches;
     my %seen_pid;
     for my $proc ( $self->_find_processes_by_prefix( 'd2 ajax:', $rows ) ) {
-        my $marker = $self->_read_process_env_marker( $proc->{pid}, 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' );
-        next if defined $marker && $marker ne '' && $marker ne $runtime_root;
-        next if defined $marker && $marker eq '' && $runtime_root ne '';
-        next if !defined $marker && $self->_procfs_available && $runtime_root ne '';
+        # Issue 479: a title is not identity on any platform.
+        next if !$self->_proven_own_pid( $proc->{pid} );
         push @matches, $proc;
         $seen_pid{ $proc->{pid} } = 1;
+    }
+    for my $rec ( eval { $self->_read_ajax_spawn_records } ) {
+        my $pid = $rec->{pid};
+        next if !defined $pid || $seen_pid{$pid};
+        next if !$self->_pid_is_running($pid);
+        next if !$self->_record_proves_pid( $rec, $pid );
+        push @matches,
+          { pid => $pid + 0, args => 'd2 ajax: ' . ( $rec->{singleton} // '' ) };
+        $seen_pid{$pid} = 1;
     }
     if ( $self->_procfs_available ) {
         my @table = ref($rows) eq 'ARRAY' ? @{$rows} : $self->_ps_processes;
@@ -2202,7 +2383,7 @@ sub _read_ajax_spawn_records {
         my @stored_pairs;
         while ( my $line = <$fh> ) {
             chomp $line;
-            $rec{$1} = $2 if $line =~ /\A(pid|pgid|starttime|startticks|singleton)=(.*)\z/;
+            $rec{$1} = $2 if $line =~ /\A(pid|pgid|starttime|startticks|singleton|runtime|home|kind|root|host|port)=(.*)\z/;
             if ( $line =~ /\Apair=(\d+):(\d+)(?::(\d+))?\z/ ) {
                 push @stored_pairs,
                   [ $1 + 0, $2 + 0, defined $3 ? $3 + 0 : undef ];
@@ -2288,6 +2469,9 @@ sub _write_ajax_spawn_record {
     print {$fh} "starttime=$rec->{starttime}\n";
     print {$fh} "startticks=$rec->{startticks}\n" if defined $rec->{startticks};
     print {$fh} "singleton=$rec->{singleton}\n" if defined $rec->{singleton};
+    for my $key (qw(runtime home kind root host port)) {
+        print {$fh} "$key=$rec->{$key}\n" if defined $rec->{$key};
+    }
     my $pairs = $self->_ajax_record_retained_pairs($rec);
     for my $pair (@$pairs) {
         # Each pair carries the descendant's raw start ticks
@@ -2810,7 +2994,47 @@ sub _admit_ajax_records_published_since {
 # Output: true value.
 sub _terminate_recorded_ajax_trees {
     my ($self) = @_;
-    return 1 if is_windows();
+    if ( is_windows() ) {
+        # Issue 479: the Windows recorded road. Each record
+        # is validated on its CreationDate ticks before TERM
+        # and again before KILL, single pid only - no
+        # unchecked /T; the Job Object bounds the tree from
+        # birth. A recycled or tokenless record is named and
+        # left standing, never signalled. One shared 15
+        # second deadline for the burst.
+        local $_SIGNAL_DEADLINE = time() + 15;
+        my @records = $self->_read_ajax_spawn_records;
+        my @live;
+        for my $rec (@records) {
+            my $pid = $rec->{pid};
+            next if !$self->_pid_is_running($pid);
+            if ( !$self->_record_proves_pid( $rec, $pid ) ) {
+                warn "d2 stop: recorded ajax pid $pid is unproven or recycled; left standing\n";
+                next;
+            }
+            push @live, $rec;
+            eval { $self->_send_signal( 'TERM', $pid ); 1 };
+        }
+        return 1 if $self->{_ajax_escape_cashout} || !@live;
+        for ( 1 .. 20 ) {
+            last if !grep { $self->_pid_is_running( $_->{pid} ) } @live;
+            last if time() >= $_SIGNAL_DEADLINE;
+            sleep 0.1;
+        }
+        for my $rec (@live) {
+            my $pid = $rec->{pid};
+            if ( $self->_pid_is_running($pid) ) {
+                if ( $self->_record_proves_pid( $rec, $pid ) ) {
+                    eval { $self->_send_signal( 'KILL', $pid ); 1 };
+                }
+                else {
+                    warn "d2 stop: recorded ajax pid $pid changed generation during the grace; left standing\n";
+                }
+            }
+            unlink $rec->{file} if !$self->_pid_is_running($pid);
+        }
+        return 1;
+    }
     my @records = $self->_read_ajax_spawn_records;
     return 1 if !@records;
     my $own_group = getpgrp(0);
@@ -4602,7 +4826,7 @@ sub _stop_recorded_web_for_lifetime_owner {
     my ($self) = @_;
     my $pid = $self->_recorded_web_pid_for_lifetime_owner;
     return if !defined $pid;
-    return if !$self->_pid_is_running($pid) || !$self->_is_managed_web($pid);
+    return if !$self->_pid_is_running($pid) || !$self->_proven_own_pid($pid);
     return $self->_stop_web_pid_for_lifetime_owner($pid);
 }
 
@@ -4623,13 +4847,17 @@ sub _stop_recorded_web_for_lifetime_owner {
 # Output: the pid that was signalled, or undef when it is not stopped.
 sub _stop_web_pid_for_lifetime_owner {
     my ( $self, $pid ) = @_;
-    return if !$self->_pid_is_running($pid) || !$self->_is_managed_web($pid);
+    # Issue 479: proven identity only - a managed title or
+    # service marker is candidacy - rechecked before KILL.
+    return if !$self->_pid_is_running($pid) || !$self->_proven_own_pid($pid);
+    my $snapshot = $self->_identity_snapshot($pid);
     $self->_send_signal( 'TERM', $pid );
     for ( 1 .. 30 ) {
         return $pid if !$self->_pid_is_running($pid);
         sleep $self->_runtime_poll_interval;
     }
-    $self->_send_signal( 'KILL', $pid );
+    $self->_send_signal( 'KILL', $pid )
+      if $self->_identity_unchanged( $snapshot, $pid );
     return $pid;
 }
 
@@ -4664,7 +4892,7 @@ sub _web_watcher_tree_looks {
 # Output: array reference of hash references with pid, ppid and started
 # keys, or undef when the listing could not be made.
 sub _windows_process_tree_rows {
-    my ($self) = @_;
+    my ( $self, $only_pid ) = @_;
     local $?;
     my $powershell = _powershell_command;
     return if !length $powershell;
@@ -4674,7 +4902,10 @@ sub _windows_process_tree_rows {
             '-NoLogo',
             '-NoProfile',
             '-Command',
-            q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process | ForEach-Object { $t = ''; if ($null -ne $_.CreationDate) { $t = $_.CreationDate.ToUniversalTime().Ticks.ToString() }; [Console]::Out.WriteLine($_.ProcessId.ToString() + [char]9 + $_.ParentProcessId.ToString() + [char]9 + $t) }},
+            q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process }
+              . ( defined $only_pid && $only_pid =~ /^\d+$/
+                  ? "| Where-Object { \$_.ProcessId -eq $only_pid } " : '' )
+              . q{| ForEach-Object { $t = ''; if ($null -ne $_.CreationDate) { $t = $_.CreationDate.ToUniversalTime().Ticks.ToString() }; [Console]::Out.WriteLine($_.ProcessId.ToString() + [char]9 + $_.ParentProcessId.ToString() + [char]9 + $t) }},
         );
         return $? >> 8;
     };
@@ -5616,6 +5847,7 @@ sub _run_web_child {
             bound_host   => $bound_host,
             workers      => $workers + 0,
             ssl          => $ssl + 0,
+            $self->_record_identity_fields( $child_pid, 'serve' ),
         }
     );
 
@@ -5825,6 +6057,24 @@ sub _write_web_state {
     if ($data) {
         $payload = $data;
     }
+    # Issue 479: identity continuity. A rewrite naming the
+    # same pid without identity fields keeps the token and
+    # scope the spawner recorded; it never mints proof for
+    # a pid no record named.
+    if ( $payload->{pid} && !defined $payload->{startticks}
+        && !defined $payload->{starttime} )
+    {
+        my $existing = eval { $self->web_state };
+        if ( ref $existing eq 'HASH'
+            && ( $existing->{pid} // 0 ) == $payload->{pid} )
+        {
+            $payload = { %$payload };
+            for my $key (qw(startticks starttime runtime home kind)) {
+                $payload->{$key} = $existing->{$key}
+                  if defined $existing->{$key} && !defined $payload->{$key};
+            }
+        }
+    }
     my $file = $self->{files}->web_state;
     my $tmp = $self->_pending_web_state_file($file);
     open my $fh, '>:raw', $tmp or die "Unable to write $tmp: $!";
@@ -5954,12 +6204,11 @@ sub _send_signal {
         for my $target (@targets) {
             push @taskkill, '/PID', $target;
         }
-        # The tree flag rides on every send; the force flag
-        # is the KILL step's alone, so a TERM reaches the
-        # tree as the graceful request it is on POSIX too,
-        # and only the escalation to KILL forces the tree
-        # down (issue 343, CodeRabbit finding 4915494939).
-        push @taskkill, '/T' if !$_SIGNAL_NO_TREE;
+        # Issue 479: no send carries the tree flag - /T
+        # signals children no identity check ever saw.
+        # Children are terminated only where each is
+        # identity-checked by the caller; the force flag
+        # is the KILL step's alone.
         push @taskkill, '/F' if $signal =~ /\AKILL\z/i;
         my ( $stdout, $stderr, $exit_code ) = capture {
             system @taskkill;
@@ -6167,22 +6416,16 @@ sub _spawn_windows_background_command {
 # external command today.
 # Floor: init, the low system pids (Windows System is 4) and
 # this process are never signalled, TERM included.
-# Scope: an optional hash reference with runtime_root. A
-# readable marker for another root is skipped and named,
-# never signalled. An unmarked match is still claimed: the
-# standing cells call this unscoped and unmarked expecting
-# termination, a titled worker's marker is usually
-# unreadable (macOS, Windows, $0), and on Windows a real
-# ajax worker carries its singleton only in its environment,
-# so its CommandLine matches no title pattern at all.
-# Proven-identity-only, and no-scope-no-kill, therefore
-# contradict the standing pins and need them restated with a
-# recorded-pid source; they are not smuggled in here.
-# Identity recheck before KILL: same pid, same owner, still
-# matching, and where start ticks or a marker were readable
-# at TERM time they must be the same ticks and marker, so a
-# recycled pid is skipped. Where neither was readable the
-# recheck is pattern and owner only - a named residual.
+# Scope: a hash reference with runtime_root is required -
+# no scope, no kill. Only proven own matches are signalled
+# (own marker, or a validated record; a recorded singleton
+# worker is a candidate even where its command line carries
+# no title, the Windows ajax road). Cross-runtime and
+# unproven matches are named and left standing; an unproven
+# name alone does not falsify the burst.
+# Identity recheck before KILL: where start ticks or a
+# marker were readable at TERM time they must be the same,
+# so a recycled pid is skipped and named.
 # Input: pattern, optional exclusion hash, optional scope.
 # Output: 1 only when no survivor stands; 0 with the
 # survivors named in a warning otherwise. Never 1 while a
@@ -6190,11 +6433,11 @@ sub _spawn_windows_background_command {
 sub _pkill_perl {
     my ( $self, $pattern, $exclude, $scope ) = @_;
     local $?;
+    return 0 if !$scope || !$scope->{runtime_root};
     local $_SIGNAL_DEADLINE = time() + 15;
-    local $_SIGNAL_NO_TREE  = 1;
     my $floor = sub { return $_[0] <= 4 || $_[0] == $$ };
     my $ticks_of = sub {
-        my $rows = eval { $self->_proc_tree_rows };
+        my $rows = eval { $self->_identity_rows };
         return {} if !$rows;
         return { map { $_->{pid} => $_->{ticks} } @$rows };
     };
@@ -6229,16 +6472,34 @@ sub _pkill_perl {
         next if $exclude && $exclude->{$pid};
         next if !defined $proc->{args} || $proc->{args} !~ /$pattern/;
         my $marker = $marker_of->($pid);
-        if ( $scope && $scope->{runtime_root}
-            && defined $marker && $marker ne ''
+        if ( defined $marker && $marker ne ''
             && $marker ne $scope->{runtime_root} )
         {
             warn "d2: pid $pid matches $pattern but belongs to "
               . "another runtime ($marker); left standing\n";
             next;
         }
+        my $proven = ( defined $marker && $marker eq $scope->{runtime_root} )
+          || ( ref $self && $self->_proven_own_pid($pid) );
+        if ( !$proven ) {
+            warn "d2: pid $pid matches $pattern but is unproven "
+              . "(no own marker, no validated record); left standing\n";
+            next;
+        }
         $identity{$pid} = { ticks => $ticks->{$pid}, marker => $marker };
         $send->( 'TERM', $pid );
+    }
+    if ( ref $self && defined $scope->{singleton} ) {
+        for my $rec ( eval { $self->_read_ajax_spawn_records } ) {
+            my $pid = $rec->{pid};
+            next if !defined $pid || $floor->($pid) || $identity{$pid};
+            next if ( $rec->{singleton} // '' ) ne $scope->{singleton};
+            next if $exclude && $exclude->{$pid};
+            next if !$self->_pid_is_running($pid);
+            next if !$self->_record_proves_pid( $rec, $pid );
+            $identity{$pid} = { ticks => $ticks->{$pid}, marker => $marker_of->($pid) };
+            $send->( 'TERM', $pid );
+        }
     }
     my @termed = sort { $a <=> $b } keys %identity;
     return 1 if !@termed;
@@ -6248,15 +6509,12 @@ sub _pkill_perl {
         my %survivor = map { $_ => 1 } @survivors;
         my $now_ticks = $ticks_of->();
         my @verified;
-        for my $proc ( $self->_ps_processes ) {
-            my $pid = $proc->{pid};
-            next if !$survivor{$pid} || $floor->($pid);
-            next if !$self->_proc_owned_by_current_user($proc);
-            next if !defined $proc->{args} || $proc->{args} !~ /$pattern/;
+        for my $pid (@survivors) {
+            next if $floor->($pid);
             my $was = $identity{$pid} || {};
             if ( defined $was->{ticks}
                 && ( !defined $now_ticks->{$pid}
-                    || $now_ticks->{$pid} != $was->{ticks} ) )
+                    || "$now_ticks->{$pid}" ne "$was->{ticks}" ) )
             {
                 warn "d2: pid $pid was recycled during the grace; "
                   . "left standing\n";
@@ -6407,17 +6665,16 @@ sub _web_process_for_port {
     # $0 assignment usually overwrote the environ marker,
     # so the titled road usually falls to the host
     # comparison below; where the marker survives it wins.
-    my $marker = $self->_runtime_marker_judgement($proc);
-    return 0 if defined $marker && !$marker;
+    # Issue 479: candidacy first, identity always. No
+    # marker and no validated record is never claimed, at
+    # this address, a wildcard, or with no host; and a
+    # specific host that is not this runtime's is refused
+    # even proven own - the host must match.
+    return 0 if !$self->_proven_own_pid( $proc->{pid} );
     if ( $args =~ /^d2 web:\s+(\S+):(\d+)$/ ) {
         my ( $host, $titled ) = ( $1, $2 );
         return 0 if $titled != $port;
-        return 1 if defined $marker;
-        my $configured = $self->_configured_web_host;
-        return 1 if !defined $configured;
-        my %wildcard = map { $_ => 1 } qw(0.0.0.0 :: *);
-        return 1 if $wildcard{$host} || $wildcard{$configured};
-        return $host eq $configured ? 1 : 0;
+        return $self->_serve_host_contends($host) ? 1 : 0;
     }
     return 0 if $args =~ /^d2 web:/;
     my ( undef, undef, $rest ) = _dashboard_executable_shape($args);
@@ -6465,10 +6722,7 @@ sub _tokenless_own_starter {
     my $configured = $self->_configured_web_port;
     return 0 if !defined $configured || $configured != $port;
     return 0 if !$self->{paths} || !$proc || !$proc->{pid};
-    my $marker = $self->_read_process_env_marker( $proc->{pid},
-        'DEVELOPER_DASHBOARD_RUNTIME_ROOT' );
-    return defined $marker && $marker ne ''
-      && $marker eq $self->{paths}->state_root ? 1 : 0;
+    return $self->_proven_own_pid( $proc->{pid} );
 }
 
 # _find_legacy_web_processes($rows, $port)
@@ -6796,69 +7050,12 @@ sub _proven_serve_listeners {
     my ( $self, $port, $candidates ) = @_;
     my @cands = grep { $_ && $_ =~ /^\d+$/ } @{ $candidates || [] };
     return () if !@cands;
-    my %proven;
-    for my $pid (@cands) {
-        my $marker =
-          $self->_read_process_env_marker( $pid, 'DEVELOPER_DASHBOARD_WEB_SERVICE' );
-        $proven{$pid} = 1 if defined $marker && $marker eq '1';
-        if ( !$proven{$pid} ) {
-            my $title = $self->_read_process_title($pid);
-            $proven{$pid} = 1 if defined $title && $title =~ /^d2 web:/;
-        }
-    }
-    my $state = eval { $self->web_state };
-    if ( $state && $state->{pid} && $state->{pid} =~ /^\d+$/
-        && defined $port && defined $state->{port} && $state->{port} == $port )
-    {
-        my $recorded_pid = $state->{pid} + 0;
-        $proven{$recorded_pid} = 1 if grep { $_ == $recorded_pid } @cands;
-    }
-    my $rows = $self->_proc_tree_rows;
-    return grep { $proven{$_} } @cands if !$rows;
-    my %children_of;
-    for my $row ( @{$rows} ) {
-        push @{ $children_of{ $row->{ppid} } }, $row->{pid};
-    }
-    my $family_of = sub {
-        my ($root) = @_;
-        my %family = ( $root => 1 );
-        my @queue  = ($root);
-        while (@queue) {
-            my $p = shift @queue;
-            for my $kid ( @{ $children_of{$p} || [] } ) {
-                next if $family{$kid}++;
-                push @queue, $kid;
-            }
-        }
-        return \%family;
-    };
-    for my $starter ( $self->_web_start_processes_for_port($port) ) {
-        my $family = $family_of->( $starter->{pid} );
-        $proven{$_} = 1 for grep { $family->{$_} } @cands;
-    }
-    for my $pid (@cands) {
-        next if $proven{$pid};
-        my $family = $family_of->($pid);
-        for my $member ( keys %{$family} ) {
-            next if $member == $pid;
-            my $title = $self->_read_process_title($member);
-            if ( defined $title && $title =~ /^d2 (?:web|collector|ajax):/ ) {
-                $proven{$pid} = 1;
-                last;
-            }
-        }
-    }
-    my @queue = grep { $proven{$_} } @cands;
-    my %queued = map { $_ => 1 } @queue;
-    while (@queue) {
-        my $p = shift @queue;
-        for my $kid ( @{ $children_of{$p} || [] } ) {
-            next if $queued{$kid}++;
-            push @queue, $kid;
-            $proven{$kid} = 1;
-        }
-    }
-    return grep { $proven{$_} } @cands;
+    # Issue 479: the service marker, a web title, a record
+    # with no token and a titled family are candidacy, not
+    # identity. Only own marker, a validated record, or
+    # live descent from either proves a listener.
+    my $proven = $self->_proven_own_pids(@cands);
+    return grep { $proven->{$_} } @cands;
 }
 
 # _listener_master_pid(@listener_pids)
