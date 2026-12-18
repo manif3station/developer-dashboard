@@ -1481,6 +1481,82 @@ async function scenario(name) {
     await pointerPlay(); await pressSave();
     releaseFetches(); await settle(); await advance(3000); await settle();
   }
+  else if (name === 'late_submit_bfcache_play' || name === 'late_submit_bfcache_blur') {
+    // A Played by a slow form-submit POST, B typed over it and
+    // acked for real, and only then the captured submit lands,
+    // bridged whole in its own fields exactly as the slow
+    // navigation lands on the wire: the disk stands at A while
+    // the page believes B acked. Frozen and restored, no new
+    // input anywhere, then Play, or a focus, a blur and a close.
+    // An ack may outrank the submit for what stands unsaved, but
+    // it never confirms that submit, so the doubt it carries
+    // must survive into the cache.
+    typeText(spec.instruction_a); await pointerPlay();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    out.hadSubmit = out.submits.length ? 1 : 0;
+    if (!out.locked && out.hadSubmit) {
+      const late = out.submits[0];
+      typeText(spec.instruction_b); await blurAndWait(3000); await settle();
+      const landed = await bridgeRequest('POST', late.action,
+        new URLSearchParams(late.fields).toString(),
+        'application/x-www-form-urlencoded');
+      out.lateStatus = landed.status;
+      out.seqBeforePagehide = carrierSeq;
+      closePage(true); await settle();
+      document.visibilityState = 'visible'; document.hidden = false;
+      dispatch(window, 'pageshow', { persisted: true });
+      await advance(500);
+      out.navsBeforeFinal = out.navigations.length;
+      if (name === 'late_submit_bfcache_play') {
+        await pointerPlay();
+        await advance(3000); await settle();
+      } else {
+        document.activeElement = editor;
+        dispatch(form, 'focusin', { target: editor }); dispatch(editor, 'focus', {});
+        await blurAndWait(3000);
+        fireBeforeUnload(); closePage(false); await settle();
+      }
+    }
+  }
+  else if (name === 'unfocused_play_again_large') {
+    // Play again over a large newer edit, in a browser that
+    // never focuses the button on click: pointerdown on Play,
+    // focus leaving the editor to nowhere, relatedTarget null,
+    // the body holding focus, then the click whole. No focus
+    // ever rests on Play, so no blur away from Play can rescue
+    // a deferred edit afterwards, and no closing carrier can
+    // take a large one. The page stands and the clock runs.
+    typeText(spec.instruction_a); await pointerPlay();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    if (!out.locked) {
+      typeText(spec.instruction_large);
+      dispatch(play, 'pointerdown', {}); dispatch(play, 'mousedown', {});
+      document.activeElement = document.body;
+      dispatch(form, 'focusout', { relatedTarget: null, target: editor });
+      dispatch(editor, 'blur', { relatedTarget: null });
+      await advance(80);
+      dispatch(play, 'pointerup', {}); dispatch(window, 'pointerup', {});
+      dispatch(play, 'mouseup', {}); dispatch(play, 'click', {});
+      await settle(); await advance(5000); await settle();
+    }
+  }
+  else if (name === 'flight_deferred_large') {
+    // A Played by a slow submit, B posted and held unanswered,
+    // a large C typed and Play pressed again over it, and only
+    // then B acked for real. The press deferred C behind the
+    // flight; the ack landing is the moment it must drain,
+    // with no blur away and no new input, a large edit having
+    // no closing carrier to fall back on.
+    typeText(spec.instruction_a); await pointerPlay();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    if (!out.locked) {
+      holdFetches = true;
+      typeText(spec.instruction_b); await blurAndWait(3000);
+      typeText(spec.instruction_large);
+      await pointerPlay();
+      releaseFetches(); await settle(); await advance(5000); await settle();
+    }
+  }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
     type(); document.activeElement = play;
     dispatch(form, 'focusout', { relatedTarget: play, target: editor });
@@ -4100,7 +4176,7 @@ CHILD
       or diag $nul ? "answered $nul->[0]: " . substr( $nul->[2], 0, 200 ) : "died: $nul_err";
 
     SKIP: {
-        skip 'node is not available on this machine', 34 if !command_in_path('node');
+        skip 'node is not available on this machine', 38 if !command_in_path('node');
 
         my $decoded_attr = sub {
             my ($value) = @_;
@@ -4600,6 +4676,87 @@ CHILD
               && !( grep { ( $_->{mode} // '' ) eq 'render' } @{ $ssup->{submits} || [] } ),
             '612 intent: Save pressed after a Play waiting on the held flight, same text, is the latest intent - the ack lands and nothing renders or navigates, the twin of Play superseding a waiting Save' )
           or diag "$ssup_err; " . $summary->($ssup);
+
+        # Hostile read, the ack erasing the cache doubt and the
+        # deferred edit with no timer. An ack over a slow submit
+        # cleared the submitted text whole, so a submit landing
+        # after that ack - the disk back at A, the page believing
+        # B - left the restore doubting nothing: Play with no new
+        # input opened a bare GET over A, and a blur and a close
+        # carried nothing at all. Beside them Play again deferring
+        # a large edit with no timer standing: unfocused, no blur
+        # away from Play ever comes; held behind a flight, the ack
+        # drained only what was queued, never what was deferred.
+        # The late submit is bridged in the vm in its own captured
+        # fields, so the disk at A is the real app's doing; only
+        # submits standing after it are replayed here, never the
+        # late one a second time. A page that never submitted a
+        # form at all has no unconfirmed carrier to doubt, and an
+        # editor the submit locked typed nothing over it.
+        my $replay_after = sub {
+            my ( $f, $seq ) = @_;
+            for my $submit ( grep { ( $_->{n} // 0 ) > ( $seq // 0 ) } @{ $f->{submits} || [] } ) {
+                my $destination = $submit->{action} // '';
+                $destination =~ s{\Ahttps?://[^/]+}{};
+                my ( $path, $query ) = split /\?/, $destination, 2;
+                $request->(
+                    path   => $path,
+                    ( defined $query ? ( query => $query ) : () ),
+                    method => 'POST',
+                    body   => join '&',
+                    map { uri_escape($_) . '=' . uri_escape( $submit->{fields}{$_} // '' ) }
+                      sort keys %{ $submit->{fields} || {} },
+                );
+            }
+        };
+        for my $case (
+            [ 'bfdoubt612', 'late_submit_bfcache_play',
+                'Play with no new input re-carries the acked text and opens the render over it, never a bare GET over the late submit' ],
+            [ 'bfdoubtb612', 'late_submit_bfcache_blur',
+                'a focus, a blur and a close with no new input re-carry the acked text whole, never nothing over the late submit' ],
+          )
+        {
+            my ( $id, $scenario, $label ) = @$case;
+            my ( $f, $err ) = $stage->( $id, $scenario, "$id-a-612", "$id-b-612" );
+            my @recarried = grep { ( $_->{n} // 0 ) > ( $f->{seqBeforePagehide} // 0 )
+                  && ( $_->{accepted} // 1 ) && $carries->( $_, "$id-b-612" ) } $carriers->($f);
+            $replay_after->( $f, $f->{seqBeforePagehide} );
+            my $disk = eval { $store->read_saved_entry($id) } // '';
+            my $opened_new = $scenario ne 'late_submit_bfcache_play'
+              || @{ $f->{navigations} || [] } > ( $f->{navsBeforeFinal} // 0 )
+              || grep { ( $_->{n} // 0 ) > ( $f->{seqBeforePagehide} // 0 )
+                  && ( $_->{mode} // '' ) eq 'render' } @{ $f->{submits} || [] };
+            ok( $f->{locked} || !$f->{hadSubmit}
+                  || ( @recarried && $opened_new
+                    && $disk =~ /\Q$id-b-612\E/ && $disk !~ /\Q$id-a-612\E/ ),
+                "612 bfcache: a submit landing after the ack over it, disk back at the submitted text, frozen and restored - $label, or the editor stood locked" )
+              or diag "$err; late status " . ( $f->{lateStatus} // 'none' )
+              . '; re-carried ' . scalar(@recarried) . '; disk holds '
+              . ( $disk =~ /\Q$id-b-612\E/ ? 'B' : $disk =~ /\Q$id-a-612\E/ ? 'A' : 'neither' )
+              . '; ' . $summary->($f);
+        }
+
+        my ( $unf, $unf_err ) = $stage->(
+            'unfplay612', 'unfocused_play_again_large', 'unfplay-a-612', 'unfplay-b-612',
+            { instruction_large =>
+                  $instruction_for->( 'unfplay612', 'large-unfplay-612 ' . ( 'x' x 70000 ) ) } );
+        ok( $unf->{locked}
+              || ( grep { ( $_->{accepted} // 1 ) && $carries->( $_, 'large-unfplay-612' )
+                    && ( ( $_->{bytes} // 0 ) > 65536 || length( $_->{instruction} // '' ) > 65536 ) }
+                  $carriers->($unf) ),
+            '612 navigation: Play again over a large newer edit with no focus on the button, relatedTarget null and the body holding focus, leaves the large text whole on an accepted carrier while the page stands, before any pagehide, the deferred edit never stranded with no timer and no blur to come' )
+          or diag "$unf_err; " . $summary->($unf);
+
+        my ( $flt, $flt_err ) = $stage->(
+            'fltdefer612', 'flight_deferred_large', 'fltdefer-a-612', 'fltdefer-b-612',
+            { instruction_large =>
+                  $instruction_for->( 'fltdefer612', 'large-fltdefer-612 ' . ( 'x' x 70000 ) ) } );
+        ok( $flt->{locked}
+              || ( grep { ( $_->{accepted} // 1 ) && $carries->( $_, 'large-fltdefer-612' )
+                    && ( ( $_->{bytes} // 0 ) > 65536 || length( $_->{instruction} // '' ) > 65536 ) }
+                  $carriers->($flt) ),
+            '612 navigation: a large edit deferred by Play again behind a held flight drains whole on an accepted carrier when that flight is acked, no blur and no new input, never left standing for a closing carrier that cannot take it' )
+          or diag "$flt_err; " . $summary->($flt);
 
         if ( $marker_query eq '' ) {
             ok( 1, '612 marker: Play adds no query marker, so none can break a semicolon value from the middle' );
@@ -5187,6 +5344,14 @@ CHILD
           or diag $response ? "answered $response->[0]; url $url" : 'died: ' . substr( $error // '', 0, 160 );
     }
     {
+        # Truly transient, and said plainly: this cell first stood
+        # with a BOOKMARK and the transient environment deleted,
+        # so the page was saved, Ajax rightly demanded a file, and
+        # it was red on master and red in ASCII alike - a fixture
+        # fault, the tester's, not the product's. Transient URLs
+        # allowed for this request alone, the token path is the
+        # one under test; the saved-file shape stands just below.
+        local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
         my ( $response, $error ) = $request->(
             path => '/', method => 'POST',
             body => 'mode=render&instruction=' . uri_escape_utf8(
@@ -5200,6 +5365,77 @@ CHILD
             '612 code: the Ajax twin, a Chinese singleton and type in transient CODE, emits its URL percent-encoded from UTF-8 exactly once, never a CODE death' )
           or diag $response ? "answered $response->[0]; marker "
           . ( $body =~ /x612/ ? 'present' : 'absent' ) : 'died: ' . substr( $error // '', 0, 160 );
+    }
+
+    # The capture that never decoded. CODE output was caught as
+    # bytes and joined to a character page undecoded, so what
+    # CODE printed came back mojibake under a Wide character
+    # runtime error - a page master answered clean. The saved
+    # Ajax URL escaped whole and its cleanup name did not: the
+    # singleton the script would clean up was a mojibake name
+    # nothing was ever registered under, the runtime error beside
+    # it naming a module line. And a saved handler whose own code
+    # carries Chinese died the same wide death on the way to
+    # disk, absolute path and all in the page.
+    {
+        my ( $response, $error ) = $request->(
+            path => '/', method => 'POST',
+            body => 'mode=render&instruction=' . uri_escape_utf8(
+                "TITLE: T612\n$sep\nBOOKMARK: ajaxsaved612\n$sep\n"
+                  . "CODE0: Ajax(jvar => 'window.x612', code => 'print 1', file => 'h612.pl', "
+                  . "singleton => '$zh612', type => '$zh612');\n"
+                  . "$sep\nHTML: <p>ajaxsaved612-mk</p>\n" ) );
+        my $body = $response ? $as_text612->( $response->[2] ) : '';
+        ok( $response && $response->[0] == 200
+              && ( () = $body =~ /%E4%B8%AD%E6%96%87/gi ) >= 2
+              && ( index( $body, "dashboard_ajax_singleton_cleanup('$zh612')" ) >= 0
+                || $body =~ /dashboard_ajax_singleton_cleanup\('(?:\\u4e2d\\u6587)'\)/i )
+              && $body !~ /Wide character/ && $body !~ /class="runtime-error"/
+              && !$leaks->($body),
+            '612 code: a saved-file Ajax, file h612.pl with a Chinese singleton and type, emits the URL percent-encoded from UTF-8 exactly once and the cleanup name exact, no mojibake name, no Wide character runtime error and no path leaked' )
+          or diag $response ? "answered $response->[0]; cleanup exact "
+          . ( index( $body, "dashboard_ajax_singleton_cleanup('$zh612')" ) >= 0 ? 1 : 0 )
+          . '; wide ' . ( $body =~ /Wide character/ ? 1 : 0 )
+          : 'died: ' . substr( $error // '', 0, 160 );
+    }
+    {
+        my ( $response, $error ) = $request->(
+            path => '/', method => 'POST',
+            body => 'mode=render&instruction=' . uri_escape_utf8(
+                "TITLE: T612\n$sep\nBOOKMARK: codeout612\n$sep\n"
+                  . "CODE0: print 'OUT612=$zh612 $cafe612=END612';\n"
+                  . "$sep\nHTML: <p>codeout612-mk</p>\n" ) );
+        my $body = $response ? $as_text612->( $response->[2] ) : '';
+        ok( $response && $response->[0] == 200
+              && index( $body, "OUT612=$zh612 $cafe612=END612" ) >= 0
+              && index( $body, "\x{e4}\x{b8}\x{ad}" ) < 0
+              && $body !~ /Wide character/ && $body !~ /class="runtime-error"/,
+            '612 code: plain CODE printing Chinese and cafe stands in the page exact, encoded once, never mojibake under a Wide character runtime error' )
+          or diag $response ? "answered $response->[0]; exact "
+          . ( index( $body, "OUT612=$zh612 $cafe612=END612" ) >= 0 ? 1 : 0 )
+          . '; wide ' . ( $body =~ /Wide character/ ? 1 : 0 )
+          : 'died: ' . substr( $error // '', 0, 160 );
+    }
+    {
+        my ( $response, $error ) = $request->(
+            path => '/', method => 'POST',
+            body => 'mode=render&instruction=' . uri_escape_utf8(
+                "TITLE: T612\n$sep\nBOOKMARK: handler612\n$sep\n"
+                  . "CODE0: Ajax(jvar => 'window.y612', code => 'print \"$zh612\"', "
+                  . "file => 'hz612.pl');\n"
+                  . "$sep\nHTML: <p>handler612-mk</p>\n" ) );
+        my $body = $response ? $as_text612->( $response->[2] ) : '';
+        my $disk = $disk_bytes->("$root612/ajax/hz612.pl");
+        ok( $response && $response->[0] == 200
+              && $body =~ m{/ajax/hz612\.pl}
+              && index( $disk, encode( 'UTF-8', $zh612 ) ) >= 0
+              && $body !~ /Wide character/ && $body !~ /class="runtime-error"/
+              && !$leaks->($body),
+            '612 code: a saved handler whose code carries Chinese is written whole as UTF-8 exactly once and its URL emitted, never a Wide character runtime error leaking an absolute path into the page' )
+          or diag $response ? "answered $response->[0]; disk bytes " . length($disk)
+          . '; wide ' . ( $body =~ /Wide character/ ? 1 : 0 )
+          . '; leaks ' . ( $leaks->($body) ? 1 : 0 )
+          : 'died: ' . substr( $error // '', 0, 160 );
     }
 
     # Last: helper users standing change what a local request is.
@@ -5385,7 +5621,7 @@ smuggled into this one.
 Flagged in the encoding round and deliberately not pinned
 here: a provider page with Chinese text dying in the
 ActionRunner sha256 on render, pre-existing and no Play save;
-CODE stderr coming back mojibake while stdout stands whole;
+CODE stderr coming back mojibake, stdout pinned below;
 ajax filenames beyond ASCII, and the path an ajax failure
 leaks; the nav data-nav-id mojibake beside the nav body that
 stands; the double-encoded static name that answered on the
@@ -5414,13 +5650,43 @@ there is honest); Save unable to supersede a waiting Play over the
 same text (230, the ruling the flagged list above waited for: the
 latest intent wins); a provider page with actions dying wide in
 the action digest on a Chinese or emoji query, key or value
-(257-259, cafe the green control, and the query face only, not the
+(261-263, cafe the green control, and the query face only, not the
 pre-existing Chinese provider text above); a saved skill URL and
 the request naming the same cafe and Chinese keys in bytes and in
-text, both copies standing (261, through the real raw-url
+text, both copies standing (265, through the real raw-url
 redirect); and acmdx and Ajax in transient CODE, a Chinese
 singleton and type dying and a cafe one escaped to a lone %E9
-(262-264).
+(266-268).
+
+The hostile read on that fix. Cell 268 first stood as a fixture
+fault, the tester's own: a BOOKMARK with the transient environment
+deleted is a saved page, Ajax rightly demanded a file, and it was
+red on master and red in ASCII alike. Transient URLs allowed for
+that request alone it stands green, and the saved-file shape it
+never tested stands beside it, red: the URL escaped whole, the
+singleton cleanup name mojibake under a Wide character runtime
+error naming a module line (269). The same undecoded capture:
+plain CODE printing Chinese and cafe came back mojibake under that
+error, a page master answered clean (270), and a saved handler
+whose code carries Chinese took the wide death on the way to disk,
+absolute path in the page (271). Client, introduced by the ack
+outranking the submit and by the deferred press: the ack cleared
+the submitted text whole, so a submit landing after the ack, disk
+back at the submitted text, left the cache restore doubting
+nothing - Play with no new input a bare GET over it, a blur and a
+close carrying nothing (231-232, the late submit bridged in its
+own captured fields, so the disk is the real app's doing); and a
+large edit deferred by Play again with no timer standing,
+unfocused with relatedTarget null so no blur away from Play ever
+comes (233), or behind a held flight whose ack drained only what
+was queued, never what was deferred (234). Seven reds, all seven
+new, everything standing green. Flagged, deliberately not pinned:
+the raw ordering race itself - a slow submit and a newer fetch or
+beacon landing in either order on the wire, with no sequence,
+revision or lock between carriers for the server to judge by.
+That wants a server sequence or lock ruling, not a cell; 231-232
+pin only what the client owes without one, that a restored page
+never believes an ack confirmed a carrier nobody answered.
 
 =head1 REAL ACK, WHAT IS REAL AND WHAT IS STUBBED
 
