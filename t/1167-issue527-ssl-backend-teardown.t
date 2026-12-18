@@ -162,6 +162,11 @@ sub _spawn_backend {
         [ _self_command(), 'backend', $dir, $kind || 'resistant', $with_worker ? 1 : 0 ],
         $grouped ? { process_group => 1 } : {},
     );
+    # Identity at spawn, readiness later (CodeRabbit
+    # 4979704007): a backend dying before backend-pids must
+    # still be named, or its TERM-IGNORE worker outlives the
+    # suite holding a proof pipe.
+    _spew( "$dir/backend-spawned", "backend=$pid\n" );
     die "backend never ready: $STAGING_WHY" if !_wait_staging( "$dir/backend-pids", $pid, 40 );
     return $pid;
 }
@@ -219,6 +224,10 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
         my $worker = 0;
         if ($with_worker) {
             $worker = Developer::Dashboard::GoRoutine::spawn( [ _self_command(), $kind eq 'mixed-newline' ? 'worker-newline' : 'worker', $dir ], {} );
+            _spew( "$dir/worker-spawned", "worker=$worker\n" );
+            # Manufactured staging death: worker standing,
+            # backend-pids never written.
+            exit 0 if $kind eq 'die-after-worker';
             die "worker never ready: $STAGING_WHY" if !_wait_staging( "$dir/worker-ready", $worker, 40 );
         }
         _spew( "$dir/backend-pids",
@@ -421,6 +430,112 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
         _spew( "$dir/result",
             sprintf "returned elapsed=%.2f stopper=%d\n", Time::HiRes::time() - $t0, $$ );
     }
+    elsif ( $mode eq 'stop-wall-frozen' ) {
+
+        # CodeRabbit 4979703964: deadlines on the wall clock.
+        # The system clock cannot be stepped in a test, so the
+        # wall clock the code reads is frozen: a backward step
+        # that never recovers inside the call. Wall deadlines
+        # never expire; monotonic ones return in grace plus
+        # confirm. Premise is the stub installed and read back
+        # before the call, never a call count - after the fix
+        # deadline reads of the wall may be zero, for the right
+        # reason. Log timestamps stay wall, not judged here.
+        my $pid = _spawn_backend( $dir, 1, 0 );
+        my $frozen = 1_700_000_000;
+        {
+            no warnings 'redefine';
+            *Developer::Dashboard::Web::Server::time = sub () {$frozen};
+        }
+        my $first  = Developer::Dashboard::Web::Server::time();
+        my $second = Developer::Dashboard::Web::Server::time();
+        _spew( "$dir/wall-stub", "first=$first second=$second frozen=$frozen\n" );
+        _spew( "$dir/stopper-pid", "stopper=$$ stopper_pgid=" . getpgrp(0) . "\n" );
+        die "suite never acknowledged the premises" if !_wait_file( "$dir/suite-ack", 60 );
+        my $t0 = Time::HiRes::time();
+        Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
+        _spew( "$dir/result",
+            sprintf "returned elapsed=%.2f stopper=%d\n", Time::HiRes::time() - $t0, $$ );
+    }
+    elsif ( $mode eq 'stop-census-emfile' ) {
+
+        # CodeRabbit 4979703975, probe-proven: opendir held
+        # while every stat is opened, failures skipped, and an
+        # empty census reads group absent. One descriptor free
+        # is the whole case - the directory takes it, every
+        # stat fails EMFILE, the reaped leader ends the grace
+        # and no KILL is sent to the resistant worker.
+        # Contract: close the directory before the stat opens,
+        # and an incomplete census (non-ENOENT failure or an
+        # unparseable row while kill 0 answers) is inconclusive,
+        # never absent. ENOENT races stay ordinary, or zombie
+        # groups warn falsely - the standing zombie cells hold
+        # that. Descriptor exhaustion lives in this stopper
+        # only, never the suite.
+        my $pid = _spawn_backend( $dir, 1, 1, 'mixed' );
+        _spew( "$dir/stopper-pid", "stopper=$$ stopper_pgid=" . getpgrp(0) . "\n" );
+        die "suite never acknowledged the premises" if !_wait_file( "$dir/suite-ack", 60 );
+        my @held;
+        my $errno = 0;
+        while ( @held < 300_000 ) {
+            open my $fh, '<', '/dev/null' or do { $errno = $! + 0; last };
+            push @held, $fh;
+        }
+        my $filled = scalar @held;
+        close pop @held if @held;
+        my $probe;
+        my $one_free = open( $probe, '<', '/dev/null' ) ? 1 : 0;
+        close $probe if $one_free;
+        _spew( "$dir/census-premise",
+            "filled=$filled errno=$errno one_free=$one_free group="
+              . ( kill( 0, -$pid ) ? 1 : 0 ) . "\n" );
+        my $t0 = Time::HiRes::time();
+        Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
+        my $elapsed = Time::HiRes::time() - $t0;
+        close $_ for @held;
+        _spew( "$dir/result", sprintf "returned elapsed=%.2f stopper=%d\n", $elapsed, $$ );
+    }
+    elsif ( $mode eq 'stop-reap-retry' ) {
+
+        # CodeRabbit 4979703983: a survivor at the confirm
+        # bound was marked reaped unconditionally, so final
+        # cleanup after the signal handler was a no-op. First
+        # call: backend never reads exited, warned, bounded,
+        # NOT marked. Then it truly reads exited (the KILL
+        # landed) and a second call reaps and marks it. Cost
+        # named: a still-wedged backend pays grace plus confirm
+        # per call, about 20 s and two warnings across handler
+        # and final cleanup - bounded each time, Ryan's ruling
+        # knowingly. A stranger is re-judged first on retry.
+        my $pid = _spawn_backend( $dir, 1, 0 );
+        $SIG{__WARN__} = sub {
+            open my $fh, '>>', "$dir/warnings" or return;
+            print {$fh} @_;
+            close $fh;
+        };
+        my $real_exited = \&Developer::Dashboard::Web::Server::_ssl_backend_exited;
+        {
+            no warnings 'redefine';
+            *Developer::Dashboard::Web::Server::_ssl_backend_exited = sub {0};
+        }
+        _spew( "$dir/stopper-pid", "stopper=$$ stopper_pgid=" . getpgrp(0) . "\n" );
+        die "suite never acknowledged the premises" if !_wait_file( "$dir/suite-ack", 60 );
+        Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
+        no warnings 'once';
+        my $first_marked = $Developer::Dashboard::Web::Server::SSL_BACKEND_REAPED{$pid} ? 1 : 0;
+        {
+            no warnings 'redefine';
+            *Developer::Dashboard::Web::Server::_ssl_backend_exited = $real_exited;
+        }
+        my $t0 = Time::HiRes::time();
+        Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
+        my $second = Time::HiRes::time() - $t0;
+        my $second_marked = $Developer::Dashboard::Web::Server::SSL_BACKEND_REAPED{$pid} ? 1 : 0;
+        _spew( "$dir/result",
+            sprintf "returned first_marked=%d second_marked=%d second_elapsed=%.2f\n",
+            $first_marked, $second_marked, $second );
+    }
+
     exit 0;
 }
 
@@ -468,6 +583,10 @@ sub _pids {
     my $text = _slurp("$dir/backend-pids");
     my ($backend) = $text =~ /backend=(\d+)/;
     my ($worker)  = $text =~ /worker=(\d+)/;
+    ($backend) = _slurp("$dir/backend-spawned") =~ /backend=(\d+)/
+      if !$backend;
+    ($worker) = _slurp("$dir/worker-spawned") =~ /worker=(\d+)/
+      if !$worker;
     return ( $backend || 0, $worker || 0 );
 }
 
@@ -1012,6 +1131,103 @@ SKIP: {
     ok( defined $close && $lines[$close] =~ /^(\s*)/ && length $1 == $base,
         '586: closing brace stays at the opener level' );
 }
+
+# Frozen wall clock: monotonic deadlines still expire.
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my $stopper = _run_helper( 'stop-wall-frozen', $dir );
+    ok( _wait_staging( "$dir/stopper-pid", $stopper, 40 ), 'wall premise: resistant backend stands' );
+    my ($backend) = _pids($dir);
+    like( _slurp("$dir/wall-stub"), qr/first=1700000000 second=1700000000 frozen=1700000000/,
+        'wall premise: the frozen wall stub installed and read back' );
+    ok( $backend && _alive($backend), 'wall premise: backend live' );
+    _spew( "$dir/suite-ack", "premises judged\n" );
+    ok( _wait_file( "$dir/result", 25 ),
+        'wall: a stepped clock never stretches the bound, the teardown returns' )
+      or diag 'no result in 25 s; deadlines are reading the frozen wall';
+    ok( $backend && _wait_dead( $backend, 5 ), 'wall: and the resistant backend is down' );
+    _cleanup( $backend, $stopper );
+}
+
+# One descriptor free: the census must not read absent.
+SKIP: {
+    skip 'procfs census shape', 6 if $^O ne 'linux';
+    my $dir = tempdir( CLEANUP => 1 );
+    my $stopper = _run_helper( 'stop-census-emfile', $dir );
+    ok( _wait_staging( "$dir/stopper-pid", $stopper, 40 ), 'census premise: master and worker stand' );
+    my ( $backend, $worker ) = _pids($dir);
+    ok( $backend && $worker && _alive($backend) && _alive($worker), 'census premise: both live' );
+    _spew( "$dir/suite-ack", "premises judged\n" );
+    ok( _wait_file( "$dir/result", 25 ), 'census: the teardown returns bounded' );
+    my $premise = _slurp("$dir/census-premise");
+    ok( $premise =~ /filled=([1-9]\d*)/ && $premise =~ /errno=24\b/
+          && $premise =~ /one_free=1/ && $premise =~ /group=1/,
+        'census premise: EMFILE truly reached, exactly one descriptor free, group standing' )
+      or diag "premise: $premise";
+    ok( $worker && _wait_dead( $worker, 5 ),
+        'census: an incomplete census never orphans the resistant worker' );
+    ok( $backend && !_alive($backend), 'census: the leader is down too' );
+    _cleanup( $backend, $worker, $stopper );
+}
+
+# Survivor not marked reaped; the second call truly retries.
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my $stopper = _run_helper( 'stop-reap-retry', $dir );
+    ok( _wait_staging( "$dir/stopper-pid", $stopper, 40 ), 'reap premise: resistant backend stands' );
+    my ($backend) = _pids($dir);
+    _spew( "$dir/suite-ack", "premises judged\n" );
+    ok( _wait_file( "$dir/result", 30 ), 'reap: both calls return bounded' );
+    my $result = _slurp("$dir/result");
+    like( $result, qr/first_marked=0/,
+        'reap: a survivor at the bound is never marked reaped' );
+    like( $result, qr/second_marked=1/,
+        'reap: final cleanup retries, reaps and marks it' );
+    like( _slurp("$dir/warnings"), qr/\Q$backend\E/, 'reap: the first survivor was loud' );
+    _cleanup( $backend, $stopper );
+}
+
+# Fixture cleanup: staging death before backend-pids still
+# names both spawned processes, and cleanup downs the worker.
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my $backend_pid = Developer::Dashboard::GoRoutine::spawn(
+        [ _self_command(), 'backend', $dir, 'die-after-worker', 1 ],
+        { process_group => 1 } );
+    _spew( "$dir/backend-spawned", "backend=$backend_pid\n" );
+    ok( _wait_file( "$dir/worker-spawned", 40 ), 'fixture premise: the worker was spawned' );
+    ok( !-f "$dir/backend-pids", 'fixture premise: backend-pids never stood' );
+    my ( $backend, $worker ) = _pids($dir);
+    is( $backend, $backend_pid, 'fixture: the backend is named from spawn' );
+    ok( $worker && _alive($worker), 'fixture premise: the TERM-IGNORE worker truly stands' );
+    _cleanup( $backend, $worker );
+    ok( $worker && _wait_dead( $worker, 5 ), 'fixture: cleanup truly downs it, no proof pipe held' );
+}
+
+# Watchdog heredoc parity, source shape named as such: it
+# loads no server and cannot be stubbed from outside, so its
+# deadlines and census are judged by shape beside the live
+# watchdog cells above. Monotonic, never wall deadlines;
+# directory closed before stat opens, or incompleteness
+# named inconclusive in the code.
+{
+    my $source = _slurp( $INC{'Developer/Dashboard/Web/Server.pm'} // '' );
+    my ($heredoc) = grep { /group_running/ }
+      $source =~ /<<'WATCHER_PERL';\n(.*?)\nWATCHER_PERL/gs;
+    ok( $heredoc && $heredoc =~ /group_running/, 'watchdog shape premise: heredoc census stands' );
+    my @wall = grep { /(?:deadline|landed)/ && /Time::HiRes::time\(\)/ } split /\n/, $heredoc // '';
+    is( scalar @wall, 0, 'watchdog shape: no deadline reads the wall clock' )
+      or diag "wall deadlines: @wall";
+    like( $heredoc // '', qr/CLOCK_MONOTONIC|clock_gettime/,
+        'watchdog shape: deadlines read a monotonic clock' );
+    my ($census) = ( $heredoc // '' ) =~ /(my \$group_running = sub \{.*?)(?:my \$stranger)/s;
+    my $close_at = index( $census // '', 'closedir' );
+    my $stat_at  = index( $census // '', '/stat"' );
+    ok( ( $close_at >= 0 && $stat_at > $close_at )
+          || ( $census // '' ) =~ /ENOENT|inconclusive|incomplete/,
+        'watchdog shape: census closes the directory first, or incompleteness is inconclusive' );
+}
+
 
 done_testing();
 
