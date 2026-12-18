@@ -1086,20 +1086,35 @@ CHILD
     } );
 
     my $rc = $manager->stop_web();
-    # There is no web state, but running_web finds the live legacy
-    # web in the process table, so stop_web returns its pid.
+    # Issue 479: the return is the verdict. The fake taskkill in
+    # this section records its args and exits 0 without ending
+    # anything - by design, so the lingering checks below see live
+    # processes, and both workers are asserted still alive at the
+    # end of the block. The children are not TERM/KILL-resistant:
+    # probed live, the same child shape survives the fake untouched
+    # and dies to one real TERM. No signal is ever delivered here,
+    # so a proven generation stands through the TERM and KILL
+    # rounds and stop_web owes 0, never the pid: returning it
+    # reported a stopped serve over a live one. The record is
+    # retained with it, so a later stop still holds the identity.
+    # The delivering-taskkill control at the end of this block
+    # proves the same stop returns the pid where the signal really
+    # lands, so 0 here is not refuse-everybody.
     # On Windows the legacy worker is found only by its $0 title
     # 'd2 serve', and $0 does not change the process CommandLine
-    # there, so the real process table has no 'd2 serve' row and
-    # stop_web returns undef. Skip this check there; the call above
-    # still runs. This block localises $OS_NAME to MSWin32, so
-    # is_windows() reads true here on every leg. Guard on $^O, the
-    # real OS, so the skip fires only on real Windows. $^O is never
-    # localised in this file.
+    # there, so the real process table has no 'd2 serve' row.
+    # Skip these checks there; the call above still runs. This
+    # block localises $OS_NAME to MSWin32, so is_windows() reads
+    # true here on every leg. Guard on $^O, the real OS, so the
+    # skip fires only on real Windows. $^O is never localised in
+    # this file.
     SKIP: {
-        skip 'the legacy worker is found only by its $0 title, which does not read back on Windows', 1
+        skip 'the legacy worker is found only by its $0 title, which does not read back on Windows', 2
           if $^O eq 'MSWin32';
-        is( $rc, $legacy, 'stop_web with a live legacy web proven by its record token returns the web pid' );
+        is( $rc, 0,
+            'stop_web returns 0, not the pid, where the proven legacy web stands through undelivered TERM and KILL' );
+        is( ( $manager->web_state || {} )->{pid}, $legacy,
+            'the standing generation keeps its record, not cleaned away' );
     }
     # The Windows branch TERMs the web pid first, then the ajax and
     # legacy workers, then KILLs the web pid and the lingering
@@ -1155,6 +1170,48 @@ CHILD
         'the legacy worker is still alive: the fake taskkill ends nothing' );
     _kill_child($ajax);
     _kill_child($legacy);
+
+    # Positive control (issue 479): the identical staging with a
+    # taskkill that really delivers - TERM without /F, KILL with
+    # it, exact pid as handed in - stops the proven legacy web,
+    # returns its pid and cleans the record away. Without this,
+    # the 0 above would also pass a stop that refuses everybody.
+    # Unix shell script, so skipped on real Windows like the
+    # other fakes; the real taskkill road runs there in t/09.
+    SKIP: {
+        skip 'the delivering fake taskkill is a Unix shell script', 4
+          if $^O eq 'MSWin32';
+        my $live_bin  = tempdir( CLEANUP => 1 );
+        my $live_args = File::Spec->catfile( $live_bin, 'taskkill-args.txt' );
+        {
+            open my $fh, '>', File::Spec->catfile( $live_bin, 'taskkill' )
+              or die "Unable to write delivering taskkill: $!";
+            print {$fh} "#!/bin/sh\n";
+            print {$fh} "echo \"\$@\" >> '$live_args'\n";
+            print {$fh} "case \" \$* \" in *\" /F \"*) kill -9 \"\$2\" 2>/dev/null ;;\n";
+            print {$fh} "  *) kill -TERM \"\$2\" 2>/dev/null ;; esac\n";
+            print {$fh} "exit 0\n";
+            close $fh or die "Unable to close delivering taskkill: $!";
+            chmod 0755, File::Spec->catfile( $live_bin, 'taskkill' )
+              or die "Unable to chmod delivering taskkill: $!";
+        }
+        local $ENV{PATH} = "$live_bin$Config{path_sep}$ENV{PATH}";
+        my $stopped = _spawn_sleep( title => 'd2 serve' );
+        $manager->_write_web_state( {
+            pid => $stopped, status => 'running',
+            port => $manager->_configured_web_port,
+            $manager->_record_identity_fields( $stopped, 'serve' ),
+        } );
+        is( $manager->stop_web(), $stopped,
+            'stop_web returns the web pid where the signal really lands' );
+        is( $manager->_pid_is_running($stopped), 0,
+            'the proven legacy web is really gone after the delivering stop' );
+        ok( !-f $web_state_file,
+            'the clean stop cleans the record away' );
+        like( _read_file($live_args) // '', qr{^/PID \Q$stopped\E(?: /F)?$}m,
+            'the delivering taskkill was handed the exact proven pid' );
+        _kill_child($stopped);
+    }
 }
 
 # --- _stop_web_pid_as_its_watcher, looks loop (lines 2369-2394) -----------

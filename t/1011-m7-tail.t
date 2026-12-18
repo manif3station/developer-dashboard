@@ -1269,7 +1269,15 @@ sub _m7_read_file {
         '1006:DEVELOPER_DASHBOARD_AJAX_SINGLETON' => 'epsilon',
         '1007:DEVELOPER_DASHBOARD_AJAX_SINGLETON' => 'zeta',
     );
+    # Issue 479: the prefix is candidacy, not identity. Row 1001
+    # stands on its own markers (the gate refuses it in the
+    # prefix loop: a fabricated pid no listing names carries no
+    # token), so the marker loop judges its title like any other
+    # marked row - a readable title wins over the scanned args.
+    # Row 1008 wears the prefix with no markers at all and must
+    # never be found.
     my %title = (
+        1001 => 'd2 ajax: alpha',
         1002 => undef,
         1003 => q{},
     );
@@ -1281,6 +1289,7 @@ sub _m7_read_file {
         { pid => 1005, uid => $<, args => 'perl sleep-five.pl' },
         { pid => 1006, uid => $<, args => 'perl sleep-six.pl' },
         { pid => 1007, uid => $<, args => 'perl sleep-seven.pl' },
+        { pid => 1008, uid => $<, args => 'd2 ajax: stranger' },
     );
     my @found;
     {
@@ -1299,10 +1308,10 @@ sub _m7_read_file {
     }
     is( scalar(@found), 3, 'ajax processes macOS: the mocked procfs scan finds three' );
     is_deeply( [ map { $_->{pid} } @found ], [ 1001, 1002, 1003 ],
-        'ajax processes macOS: the prefix row and the two marked rows are found' );
+        'ajax processes macOS: the marked rows are found, the unmarked prefix stranger never' );
     is_deeply( [ map { $_->{args} } @found ],
-        [ 'd2 ajax: singleton', 'perl sleep-two.pl', 'perl sleep-three.pl' ],
-        'ajax processes macOS: an unreadable or empty title falls back to the scanned args' );
+        [ 'd2 ajax: alpha', 'perl sleep-two.pl', 'perl sleep-three.pl' ],
+        'ajax processes macOS: a readable title wins, an unreadable or empty one falls back to the scanned args' );
 }
 
 # --- _windows_process_tree_rows (lines 2236-2253) ----------------------
@@ -2242,10 +2251,22 @@ SKIP: {
               if $own_marker && $pid == 999999 && $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
             return undef;
         };
-        local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [] };
+        # Issue 479 hostile eight: the marker names the runtime,
+        # the start token names the generation. The listing is
+        # the system fact stood in for: tokened, the own-marker
+        # listener proves; unlisted, its marker alone proves no
+        # generation a later stop could recheck.
+        my $listing = [ { pid => 999999, ppid => 1, pgid => 999999,
+                          ticks => '123456', started => '1700000000' } ];
+        local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $listing };
         is( $M7_MANAGER->_web_runtime_ready( 999999, 54321 ), 0,
             'web runtime ready macOS: an unproven foreign listener never reads ready' );
         $own_marker = 1;
+        my $tokened = $listing;
+        $listing = [];
+        is( $M7_MANAGER->_web_runtime_ready( 999999, 54321 ), 0,
+            'web runtime ready macOS: an own marker with no readable token never reads ready' );
+        $listing = $tokened;
         is( $M7_MANAGER->_web_runtime_ready( 999999, 54321 ), 1,
             'web runtime ready macOS: the own-marker listener reads ready in a foreign namespace' );
     }
@@ -3098,10 +3119,19 @@ sub _m7_fake_powershell_dir {
     # (_worker_process_identity) is the system fact stood in for,
     # like the fake taskkill - verification and generation logic run
     # for real, exact pids only, no /T.
+    # The real Windows worker argv carries no --runtime (the
+    # helper accepts --name and --loop-pid only), so its runtime
+    # scope is the spawn token the loop captured and recorded
+    # beside the pid in its active set. Stage that road exactly:
+    # a bare 1 in the set proves no scope and the worker is
+    # skipped as a bystander, which is how this fixture once
+    # read a success over a standing worker.
+    my $m7_created = time() - 60;
+    my $m7_token = { ticks => '638000000000000000', started => "$m7_created" };
     my $m7_cim = sub {
         my ( undef, $pid ) = @_;
         return ( "perl _dashboard-core collector-worker-foreground --name m7w --loop-pid $$",
-            time() - 60, '638000000000000000' );
+            $m7_created, '638000000000000000' );
     };
     my $m7_identity = { name => 'm7w', loop_pid => $$, recorded_at => time() };
     my $bin_always = _m7_fake_taskkill_dir('always');
@@ -3120,7 +3150,12 @@ sub _m7_fake_powershell_dir {
             'terminate_loop_workers: the withheld worker is named' );
         no warnings qw(redefine);
         local *Developer::Dashboard::CollectorRunner::_worker_process_identity = $m7_cim;
-        is( $runner->_terminate_loop_workers( { $victim => 1 }, $m7_identity ), 1,
+        $runner->_terminate_loop_workers(
+            { $victim => { ticks => '638000000000000001', started => "$m7_created" } },
+            $m7_identity );
+        ok( $runner->_pid_is_running($victim),
+            'terminate_loop_workers: another generation token proves no scope, worker left alone' );
+        is( $runner->_terminate_loop_workers( { $victim => $m7_token }, $m7_identity ), 1,
             'terminate_loop_workers: a verified worker killed by exact pid stops' );
     }
     ok( !$runner->_pid_is_running($victim),
@@ -3135,7 +3170,7 @@ sub _m7_fake_powershell_dir {
         local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
         no warnings qw(redefine);
         local *Developer::Dashboard::CollectorRunner::_worker_process_identity = $m7_cim;
-        is( $runner->_terminate_loop_workers( { $stubborn => 1 }, $m7_identity ), 1,
+        is( $runner->_terminate_loop_workers( { $stubborn => $m7_token }, $m7_identity ), 1,
             'terminate_loop_workers: a TERM-ignoring worker stops at the escalation kill' );
     }
     ok( !$runner->_pid_is_running($stubborn),

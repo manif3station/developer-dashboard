@@ -161,10 +161,14 @@ ok(
     local *Developer::Dashboard::RuntimeManager::sleep = sub { push @sleeps, $_[0]; return 0 };
     local *Developer::Dashboard::RuntimeManager::_collector_supervisor_running = sub { return 4242 };
     # Issue 479: the KILL recheck needs identity, not the number.
-    # 4242 carries this runtime's own root marker; the gate itself
-    # is never stubbed, and an empty listing means no token stands
-    # in for the marker.
-    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [] };
+    # 4242 carries this runtime's own root marker and the listing
+    # names its generation: the marker names the runtime, the
+    # start token names the generation a KILL can recheck, and
+    # neither alone is direct proof. The gate itself is never
+    # stubbed; only the listing and the marker (system facts) are.
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => 4242, ppid => 1, ticks => '424200', started => '4242' } ];
+    };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
         my ( undef, $pid, $key ) = @_;
         return $paths->state_root
@@ -270,13 +274,18 @@ ok(
     # Issue 479: shape is candidacy, identity decides. The environ
     # flag, the title and the helper shape are carried by every
     # runtime's supervisor, so each alone is refused; the same shape
-    # with this runtime's own root marker, or the supervisor record's
-    # token exact, is proven. The gate is never stubbed: only the
-    # marker reader, the title and the listing (system facts) are.
+    # with this runtime's own root marker on a holder whose
+    # generation the listing can read, or the supervisor record's
+    # token exact, is proven. The marker with no readable token
+    # proves no generation a later KILL could recheck, pinned
+    # below so the listing row is load-bearing, not decoration.
+    # The gate is never stubbed: only the marker reader, the title
+    # and the listing (system facts) are.
     my $root_marker;
     my $flag;
     my $title;
-    my $rows = [];
+    my $listed = [ { pid => $$, ppid => 1, ticks => '123456', started => '1000' } ];
+    my $rows   = $listed;
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $rows };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
@@ -293,6 +302,10 @@ ok(
     $root_marker = $paths->state_root;
     ok( $manager->_is_collector_supervisor($$),
         'collector supervisor flag with this runtime own marker is proven' );
+    $rows = [];
+    ok( !$manager->_is_collector_supervisor($$),
+        'collector supervisor own marker with no readable generation token proves nobody' );
+    $rows        = $listed;
     $root_marker = '/some/other/runtime';
     ok( !$manager->_is_collector_supervisor($$),
         'collector supervisor flag under another runtime marker is refused' );
@@ -819,9 +832,17 @@ ok(
     no warnings 'redefine';
     local *{ $files_class . '::read' } = sub { return $recorded };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $running };
-    # Issue 479: identity is the own root marker read through the
-    # real gate, never a stubbed managed-web answer.
-    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [] };
+    # Issue 479: identity is the own root marker on a holder whose
+    # generation the listing can read, judged through the real
+    # gate, never a stubbed managed-web answer. The row alone
+    # proves nobody (the unmanaged cell below stands in the same
+    # listing), and the token is what the KILL rechecks exact.
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [
+            map { +{ pid => $_, ppid => 1, ticks => $_ . '00', started => "$_" } }
+              ( 4343, 5151, 6262 )
+        ];
+    };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
         my ( undef, undef, $key ) = @_;
         return $managed && $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT'
@@ -928,9 +949,17 @@ ok(
     my @signals;
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $running };
-    # Issue 479: identity is the own root marker read through the
-    # real gate, never a stubbed managed-web answer.
-    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [] };
+    # Issue 479: identity is the own root marker on a holder whose
+    # generation the listing can read, judged through the real
+    # gate, never a stubbed managed-web answer. The row alone
+    # proves nobody (the unmanaged cell below stands in the same
+    # listing), and the token is what the KILL rechecks exact.
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [
+            map { +{ pid => $_, ppid => 1, ticks => $_ . '00', started => "$_" } }
+              ( 4343, 5151, 6262 )
+        ];
+    };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
         my ( undef, undef, $key ) = @_;
         return $managed && $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT'
@@ -1662,18 +1691,39 @@ ok(
     local *Developer::Dashboard::RuntimeManager::_web_stop_confirm_pause_seconds = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_web_lifetime_owner_watcher_object = sub { return $manager };
     local *Developer::Dashboard::RuntimeManager::_lifetime_owner_is_gone = sub { return 1 };
-    # Issue 479: the web is proven by this runtime own root marker
-    # through the real gate; its tree members stand on the bound
-    # listing walk, never on a stubbed managed-web answer.
-    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [] };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        my ( undef, $pid, $key ) = @_;
-        return $pid == $web_pid && $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT'
-          ? $paths->state_root : undef;
+    # Issue 479: the web is proven the way a Windows watcher can
+    # prove it, through the real gate. No environ marker is
+    # readable there; the persisted serve record carries the
+    # start token its spawner recorded, exact against the holder
+    # the identity listing names (the per-pid token read on
+    # Windows, stood in for here by the listing seam, which is
+    # why that proof can still stand in the cell below where the
+    # whole-tree listing fails). Its tree members stand on the
+    # bound listing walk, never on a stubbed managed-web answer.
+    $manager->_cleanup_web_files;
+    $manager->_write_web_state(
+        {   host       => '127.0.0.1',
+            pid        => $web_pid,
+            port       => 7000,
+            status     => 'running',
+            workers    => 1,
+            startticks => '500',
+            starttime  => '500',
+            runtime    => $paths->state_root,
+            home       => $paths->home,
+            kind       => 'serve',
+        } );
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => $web_pid, ppid => 6000, ticks => '500', started => '500' } ];
     };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    # Everyone the tree listing names is standing until a kill
+    # ends the web: a refused member is not conveniently dead at
+    # the verdict, so the truthful stop below is judged on the
+    # same standing tree the walk refused members of.
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub {
         my ( undef, $pid ) = @_;
-        return $pid == $web_pid ? $web_alive : 0;
+        return $pid == $web_pid ? $web_alive : 1;
     };
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
         my ( undef, $signal, @pids ) = @_;
@@ -1717,15 +1767,43 @@ ok(
     is( scalar @listings, 2, 'spare route: the tree is listed again until a look finds nothing left, at most three times' );
     is( scalar( grep { /web stopped:/ } @log_at_kill ), 0,
         'spare route: no stop line is in the log at the moment of any kill' );
-    like( $read_watcher_log->(),
-        qr/ web stopped: lifetime owner gone; lifetime owner pid \Q$owner_pid\E is gone; web pid \Q$web_pid\E is stopping\n\z/,
-        'spare route: the stop line is written after the kills and is the last line' );
+    # Issue 479, truthful stops: the web went, but a member the
+    # walk refused (7005, its start time unreadable) is still
+    # standing, so this stop is not a success and no stop line
+    # claims one. The clean-tree control below is where the stop
+    # line is owed, after the kills and last.
+    unlike( $read_watcher_log->(), qr/ web stopped: /,
+        'spare route: no stop line is claimed over a refused tree member still standing' );
     like( $read_watcher_log->(), qr/ web tree member left alone: [^\n]* under web pid 7000, pid 7004: it is older than the process holding its parent pid/,
         'spare route: the log names the member left alone because its parent pid was reused' );
     like( $read_watcher_log->(), qr/ web tree member left alone: [^\n]* under web pid 7000, pid 7005: a start time could not be read/,
         'spare route: the log names the member left alone because its start time could not be read' );
     like( $read_watcher_log->(), qr/ web tree member left alone: [^\n]* under web pid 7000, pid 7001: it is gone from the listing, so nothing below it is walked/,
         'spare route, ruling owed: the gone member is named as not walked, so the orphan below it is a known gap, not a silent success' );
+
+    # Clean-tree control for the same stop: every listed member
+    # bound and ended, nobody refused standing, so the stop IS a
+    # success and its line is written after the kills, last.
+    {
+        unlink $watcher_log;
+        ( $web_alive, @tree_signals ) = (1);
+        @kills = (); @listings = (); @log_at_kill = ();
+        my @clean = grep { $_->{pid} != 7003 && $_->{pid} != 7004 && $_->{pid} != 7005 && $_->{pid} != 7006 } @tree;
+        local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows = sub {
+            push @listings, scalar @listings + 1;
+            return \@clean if @listings == 1;
+            return [ grep { $_->{pid} != 7000 && $_->{pid} != 7001 && $_->{pid} != 7002 } @clean ];
+        };
+        is( $class->_run_web_lifetime_owner_watcher( $web_pid, $watcher_log ), 0,
+            'spare route clean control: the watcher ends normally when the whole tree is bound' );
+        is_deeply( \@kills, [ 7002, 7001, 7000 ],
+            'spare route clean control: every bound member is ended by exact pid, deepest first, and the web pid last' );
+        is( scalar( grep { /web stopped:/ } @log_at_kill ), 0,
+            'spare route clean control: no stop line is in the log at the moment of any kill' );
+        like( $read_watcher_log->(),
+            qr/ web stopped: lifetime owner gone; lifetime owner pid \Q$owner_pid\E is gone; web pid \Q$web_pid\E is stopping\n\z/,
+            'spare route clean control: the stop line is written after the kills and is the last line' );
+    }
 
     # Positive control for the same loop: a child born after the first
     # listing under a member still standing, same generation, IS
@@ -1761,8 +1839,8 @@ ok(
         'spare route: the watcher ends normally when the tree cannot be listed' );
     is_deeply( \@kills, [], 'spare route: with no listing nothing is ended by exact pid' );
     is_deeply( \@tree_signals, ["TERM $web_pid"], 'spare route: with no listing the watcher falls back to the plain proven-pid signal, never an unchecked tree kill' );
-    like( $read_watcher_log->(), qr/ web tree not listed: [^\n]* falling back to a whole-tree kill of web pid 7000, which ends watcher pid \Q$$\E as well[^\n]*\n\S+ web stopped: /,
-        'spare route: the fallback line is written before the signal and before any stop line (its whole-tree wording is stale product text, flagged)' );
+    like( $read_watcher_log->(), qr/ web tree not listed: [^\n]* the process tree of web pid 7000 could not be listed with start times; stopping the proven web pid 7000 alone, no unchecked tree kill, so its descendants are not reached by this watcher\n\S+ web stopped: /,
+        'spare route: the fallback line says truthfully that the proven pid alone is stopped and its descendants are not reached, before any stop line' );
 
     # Where the watcher is not a child of its web the stop is the
     # ordinary one, unchanged.
@@ -1786,6 +1864,7 @@ ok(
         'start times: an unreadable child start time proves nothing' );
     is( Developer::Dashboard::RuntimeManager::_process_started_not_before( '500', undef ), 0,
         'start times: an unreadable parent start time proves nothing' );
+    $manager->_cleanup_web_files;
     unlink $watcher_log;
 }
 
