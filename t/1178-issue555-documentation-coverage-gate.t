@@ -226,6 +226,30 @@ use warnings;
 # credits only where it is a real POD block, plain and data text
 # never. The scanners are memoised, the same sources having been
 # slurped, split and comment-stripped once per face before.
+# Ruth re-attack after that (18 Dec 2026), mutation-audited: the
+# union was real. Documents are judged one at a time, a route needs
+# method or route context on its own line (every route today has a
+# method table row, so none is excused), every shell operator ends
+# d2's command and a listed foreign tool between d2 and an option,
+# on an option-alone line or in CSS text discharges nothing
+# (--line had passed on the CSS theme variable; its own open-file
+# Usage row holds it now), an environment name needs code context
+# or a table row, and a filename, italic aside, other-module link,
+# index entry or raw POD format block credits no sub. False reds
+# closed with them: bare table rows, tilde fences, Usage rows,
+# bullets, bold spans, combined and attached shorts and fence
+# continuations. Proved false and left: segment joining and a
+# longer route or environment name crediting a shorter one (whole
+# tokens already), a URL or host and port route, =comment (an
+# unknown directive, its paragraph renders), POD after __DATA__
+# (it renders) and a =head in a heredoc (tracked). Residual, named
+# and not claimed closed: an option alone in ticks on a line naming
+# no tool, a root --installdeps above all, an unlisted foreign
+# tool, a route spelling a path that already stands in a method or
+# route line of its own, an incidental verbatim call, and a
+# negated mention. No scan tells those from the product's own rows
+# without false-redding the options held by option-alone rows
+# today; the hostile read sees the addition.
 # dist.ini excludes docs/ from the distribution, so a tarball run
 # skips cleanly, as t/1166 does. Absence alone does not say tarball,
 # though: a Git checkout whose docs/wiki was deleted is damage, not
@@ -577,8 +601,17 @@ sub _heredoc_tags {
 sub _without_doc_comments {
     my ($text) = @_;
     $text =~ s/<!--.*?-->//gs;
-    $text =~ s/^=begin comment\b.*?^=end comment\b[^\n]*//gms;
-    $text =~ s/^=for comment\b.*?(?=\n\s*\n|\z)//gms;
+    # A raw format block is not a documentation row (Ruth POD): every
+    # =begin in this tree is html holding an image and its alt text,
+    # and =begin comment, man or tex and a =for paragraph render in
+    # no text a user reads here, so none of them discharges a unit.
+    # =comment is not stripped: it is an unknown directive and
+    # pod2text renders the paragraph after it, proved 18 Dec 2026.
+    # X<...> is an index entry and Z<> a zero-width mark, neither
+    # visible, so X<gatefoo()> names no sub.
+    $text =~ s/^=begin[ \t]+\w+\b.*?^=end[ \t]+\w+\b[^\n]*//gms;
+    $text =~ s/^=for[ \t]+\w+\b.*?(?=\n\s*\n|\z)//gms;
+    $text =~ s/[XZ]<[^>\n]*>//g;
     $text =~ s{https?://[^\s<>\]\)"']+}{}g;
     return $text;
 }
@@ -790,12 +823,20 @@ sub _is_wiki_template {
       && $relative ne 'docs/wiki/INVENTORY.md' ? 1 : 0;
 }
 
-my $corpus = join "\n",
+# One document at a time, never a union (Ruth, routes union): the
+# joined corpus this replaces let an unclosed fence or comment in
+# one page pair with a marker in the next, turning the prose
+# between files into code context, and a segment scan could not
+# tell which page a line stood on. Segments, options and routes
+# are judged per document below; $corpus stays only as a word set
+# for configuration keys, where no boundary can be crossed.
+my @corpus_documents = map { _without_doc_comments($_) } (
   (   map { _slurp($_) }
       grep { _is_wiki_template( _relative($_) ) } _files_under( 'docs/wiki', qr/\.md\z/ ) ),
   ( map { _slurp($_) } _files_under( 'lib', qr/\.pod\z/ ) ),
   ( map { $module_parts{$_}{pod} } @modules ),
-  $bin_pod, _slurp( _path('README.md') );
+  $bin_pod, _slurp( _path('README.md') ) );
+my $corpus = join "\n", @corpus_documents;
 # Help.pm stands in the corpus by its POD alone, through
 # %module_parts above: its whole code carried every catalogue key,
 # variable and dispatch word, so a config key or option could pass
@@ -804,7 +845,6 @@ my $corpus = join "\n",
 
 # INVENTORY.md is the coverage record, not a wiki page, and an HTML
 # comment is text no user reads: neither discharges a unit.
-$corpus = _without_doc_comments($corpus);
 my %corpus_words   = map { $_ => 1 } $corpus =~ /([A-Za-z_][A-Za-z0-9_]*)/g;
 # Option spellings are literal. Getopt::Long does not treat
 # underscore and dash alike: the specification under_score=s takes
@@ -825,26 +865,64 @@ my %corpus_words   = map { $_ => 1 } $corpus =~ /([A-Za-z_][A-Za-z0-9_]*)/g;
 # discharging a unit added tomorrow, and the segment shape is what
 # lets the option face judge whose command line an option stands in.
 # Memoised on the whole text, the corpus being asked once per route.
-my %_code_segments_cache;
+my %_code_rows_cache;
+
+# Rows of [ segment, line, kind ], parsed line by line so a segment
+# keeps the line it stood on: a route needs route context on its
+# own line and an option alone is judged against the tool its line
+# names, neither of which a bare segment union can say. Fences in
+# either mark, backslash continuations joined, a bare table row, a
+# Usage line, a bullet led by an option and a bold span are in,
+# each a legitimate shape the old scan false-redded (the open-file
+# Usage row above all, --line having passed only on a CSS variable
+# of the same spelling).
+sub _code_rows_in {
+    my ($text) = @_;
+    return $_code_rows_cache{$text} if exists $_code_rows_cache{$text};
+    my ( @rows, $fence, $continued );
+    for my $line ( split /\n/, $text ) {
+        if ( $line =~ /\A\s*(```|~~~)/ ) {
+            $fence = ( $fence && $fence eq $1 ) ? undef : ( $fence // $1 );
+            $continued = undef;
+            next;
+        }
+        if ($fence) {
+            my $joined = defined $continued ? "$continued $line" : $line;
+            if ( $joined =~ s/\\\s*\z// ) { $continued = $joined; next }
+            $continued = undef;
+            push @rows, [ $joined, $joined, 'fence' ];
+            next;
+        }
+        push @rows, [ $1, $line, 'heading' ]
+          if $line =~ /\A=(?:head[1-4]|item)\b[ \t]*(.*)\z/
+          || $line =~ /\A#{1,6} (.*)\z/;
+        push @rows, [ $1, $line, 'verbatim' ] if $line =~ /\A(?: {4,}|\t+)(\S.*)\z/;
+        push @rows, [ $line, $line, 'table' ] if $line =~ /\A\s*\|.*\|/;
+        push @rows, [ $1, $line, 'usage' ]
+          if $line =~ /\A\s*(?:[-*][ \t]+)?Usage:[ \t]*(.*)\z/;
+        push @rows, [ $1, $line, 'bullet' ]
+          if $line =~ /\A\s*[-*][ \t]+(--?[A-Za-z].*)\z/;
+        push @rows, [ $_, $line, 'inline' ] for $line =~ /`([^`\n]+)`/g;
+        push @rows, [ $_, $line, 'inline' ] for $line =~ /\*\*([^*]+)\*\*/g;
+        push @rows, [ $_, $line, 'inline' ] for $line =~ /C<([^>\n]*)>/g;
+    }
+    # A C<< span ends at its paragraph at the latest, so an unclosed
+    # one cannot swallow the prose after it into code context. Its
+    # own text is its context, it standing across lines.
+    push @rows, [ $_, $_, 'inline' ]
+      for $text =~ /C<<\s*((?:(?!\n[ \t]*\n).)*?)\s*>>/gs;
+    return $_code_rows_cache{$text} = \@rows;
+}
 
 sub _code_segments_in {
-    my ($text) = @_;
-    return $_code_segments_cache{$text}
-      if exists $_code_segments_cache{$text};
-    my $input = $text;
-    my @segments;
-    $text =~ s/^```[^\n]*\n(.*?)^```[^\n]*/
-        push @segments, split \/\n\/, $1; "\n" /gmse;
-    push @segments, $text =~ /`([^`\n]+)`/g;
-    # A C<< span ends at its paragraph at the latest, so an unclosed
-    # one cannot swallow the prose after it into code context.
-    push @segments, $text =~ /C<<\s*((?:(?!\n[ \t]*\n).)*?)\s*>>/gs;
-    push @segments, $text =~ /C<([^>\n]*)>/g;
-    push @segments, $text =~ /^(?: {4,}|\t+)(\S.*)$/gm;
-    push @segments, $text =~ /^=(?:head[1-4]|item)\b[ \t]*(.*)$/gm;
-    push @segments, $text =~ /^#{1,6} (.*)$/gm;
-    return $_code_segments_cache{$input} = \@segments;
+    return [ map { $_->[0] } @{ _code_rows_in( $_[0] ) } ];
 }
+
+# Tools whose options stand in this corpus beside d2's own. A word
+# list, named as such: an unlisted tool is the header residual. A
+# tool name inside an option is no tool, --docker above all.
+my $foreign_tool =
+  qr/(?<![-\w])(?:cpanm|cpan|pip3?|python3?|npm|yarn|pnpm|brew|apt(?:-get)?|curl|wget|rm|ssh|scp|rsync|tar|perl|prove|make|git|grep|rg|docker|systemctl)\b/;
 
 # An option is named only in code context, and only where the text
 # before it in its segment is d2's own command line or options
@@ -856,23 +934,61 @@ sub _code_segments_in {
 # list line, -c, --create and d2 log -t --tail N all still count; a
 # foreign command after a semicolon or an and-list on a d2 line is
 # a foreign command again.
+# Every shell operator ends d2's command, not the semicolon and
+# and-list alone (Ruth re-attack, mutation-proved: d2 log piped to
+# grep -f, d2 log or rm --x, a subshell cpanm and d2 wraps cpanm
+# --notest all credited before this), and a foreign tool standing
+# between d2 and the option makes it that tool's option. An option
+# alone on a line naming a foreign tool and no d2, or in CSS text,
+# is that tool's or a CSS variable: --line passed on C<--line> the
+# theme variable before this. A combined short group and an
+# attached value name their letters, -vf and -t50 being how a user
+# writes them.
 sub _options_named_in {
     my ($text) = @_;
     my %named;
-    for my $segment ( @{ _code_segments_in($text) } ) {
-        while ( $segment =~ /(?<![A-Za-z0-9_-])(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z])(?![A-Za-z0-9_-])/g ) {
-            my ( $option, $before ) = ( $1, substr $segment, 0, $-[1] );
-            $named{$option} = 1
-              if $before =~ /\bd2\b(?:(?!&&)[^;])*\z/
-              || $before =~ /\A[\s\[\(\|<]*
+    for my $row ( @{ _code_rows_in($text) } ) {
+        my ( $segment, $line, $kind ) = @$row;
+        while ( $segment =~ /(?<![A-Za-z0-9_-])(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z]\d[\w.]*|-[A-Za-z]+)(?![A-Za-z0-9_-])/g ) {
+            my ( $token, $before ) = ( $1, substr $segment, 0, $-[1] );
+            my @options =
+                $token =~ /\A--/        ? ($token)
+              : $token =~ /\A-([A-Za-z])\d/ ? ("-$1")
+              : map { "-$_" } split //, substr $token, 1;
+            my $operators = $kind eq 'table' ? qr/[^;]/ : qr/[^;|]/;
+            my $d2_led =
+              $before =~ /\bd2\b((?:(?!&&|\|\||\$\()$operators)*)\z/
+              && $1 !~ $foreign_tool;
+            my $alone = $before =~ /\A[\s\[\(\|<]*
                     (?: --?[A-Za-z][A-Za-z0-9_-]* (?:=[^\s,\|\]]*)?
                         (?:[ \t]+(?!--?[A-Za-z])[^\s,\|\]]+)?
-                        [\s,\|\/\[\(\]]* )*\z/x;
+                        [\s,\|\/\[\(\]]* )*\z/x
+              && $line !~ /\bCSS\b|var\(--/
+              && !( $line =~ $foreign_tool && $line !~ /\bd2\b/ );
+            $named{$_} = 1
+              for grep {1} ( $d2_led || $alone
+                || ( $kind eq 'usage' && $segment !~ $foreign_tool ) )
+              ? @options : ();
         }
     }
     return \%named;
 }
-my %corpus_options = %{ _options_named_in($corpus) };
+my %corpus_options;
+$corpus_options{$_} = 1
+  for map { keys %{ _options_named_in($_) } } @corpus_documents;
+# Environment credit is code context, not any word (Ruth): HOME in
+# prose and a name in an aside discharged a variable before this.
+# Every variable held today stands in a segment or a table row,
+# checked before this landed.
+sub _code_words_in {
+    my %words;
+    $words{$_} = 1
+      for map { $_->[0] =~ /([A-Za-z_][A-Za-z0-9_]*)/g } @{ _code_rows_in( $_[0] ) };
+    return \%words;
+}
+my %corpus_code_words;
+$corpus_code_words{$_} = 1
+  for map { keys %{ _code_words_in($_) } } @corpus_documents;
 
 sub _judge {
     my ( $face, $units, $missing, $floor ) = @_;
@@ -911,7 +1027,14 @@ sub _sub_documented {
     my ( $name, $pod ) = @_;
     my $n = quotemeta $name;
     return 1 if $pod =~ /^=(?:head[1-4]|item)\b[^\n]*\b$n\b/m;
-    return 1 if $pod =~ /[CBLFI]<[^>\n]*\b$n\b[^>\n]*>/;
+    # C<...> and an internal link alone (Ruth POD): F<gatefoo> is a
+    # filename, I<gatefoo> an italic aside and L<Other/gatefoo>
+    # another module's sub, and all three credited before this.
+    # B<gatefoo()> still counts by the call shape below, and a
+    # nested C<B<gatefoo>> by this line, the name standing before
+    # the first closing mark.
+    return 1 if $pod =~ /C<[^>\n]*\b$n\b[^>\n]*>/;
+    return 1 if $pod =~ m{L</?"?$n\b};
     return 1 if $pod =~ /(?:->|::)$n\b/;
     return 1 if $pod =~ /\b$n\s*\(/;
     return 1 if $pod =~ /^\s+$n\b/m;
@@ -1169,6 +1292,24 @@ sub _public_subs {
           && _without_doc_comments("=for comment x\n\nkept_word\n") =~ /kept_word/,
         'gate probe: a POD or HTML comment and a URL credit nothing, '
           . 'and the visible text after them stays' );
+    ok( !_sub_documented( 'gatefoo', 'see F<gatefoo> and I<gatefoo> and L<Other::Mod/gatefoo>' )
+          && !_sub_documented( 'gatefoo', _without_doc_comments('X<gatefoo()>') )
+          && !_sub_documented( 'gatefoo',
+            _without_doc_comments("=begin html\n\n<p>gatefoo()</p>\n\n=end html\n") )
+          && !_sub_documented( 'gatefoo',
+            _without_doc_comments("=begin man\n\ngatefoo()\n\n=end man\n") )
+          && !_sub_documented( 'gatefoo',
+            _without_doc_comments("=for html <p>gatefoo()</p>\n\n") )
+          && _sub_documented( 'gatefoo', 'C<< gatefoo >>' )
+          && _sub_documented( 'gatefoo', 'C<B<gatefoo>>' )
+          && _sub_documented( 'gatefoo', 'L</gatefoo>' )
+          && _sub_documented( 'gatefoo', "=item * gatefoo\n" )
+          && _sub_documented( 'gatefoo',
+            _without_doc_comments("=comment\n\ngatefoo()\n") ),
+        'gate probe: a filename, an italic aside, another module '
+          . 'link, an index entry and a raw format block credit no '
+          . 'sub, and C<< >>, a nested C, an internal link, an item '
+          . 'and the visible paragraph after an unknown =comment do' );
     is_deeply( \@shape, [], 'modules: every module carries NAME, SYNOPSIS and DESCRIPTION' )
       or diag join "\n  ", '', @shape;
     _judge( 'public subs', $units, [ sort @missing ], 654 );
@@ -1800,6 +1941,53 @@ ok( !_options_named_in('only `--under-score` here')->{'--under_score'}
     );
 }
 
+{
+    my $leaks = _options_named_in(
+        join "\n",
+        '```',
+        'd2 wraps cpanm --gate-wraps',
+        'd2 log | grep -f x',
+        'd2 log || rm --gate-or',
+        'd2 log $(cpanm --gate-subshell)',
+        '```',
+        '# d2 and cpanm --gate-heading',
+        'cpanm accepts `--gate-attributed` too.',
+        'theme through CSS variables such as C<--gate-css>, and',
+        '  - Usage: cpanm --gate-usage-foreign',
+    );
+    my $shapes = _options_named_in(
+        join "\n",
+        '| --gate-table | does a thing |',
+        '| d2 log | --gate-cell |',
+        '```',
+        'd2 -vf -t50',
+        'sudo d2 --gate-sudo',
+        'DD_X=1 d2 --gate-envled',
+        './bin/d2 --gate-path',
+        'd2 log \\',
+        '  100 --gate-continued',
+        '```',
+        '- --gate-bullet: does a thing',
+        '**--gate-bold** does a thing',
+        '  - Usage: open-file [--gate-usage N] [--gate-eq=5]',
+    );
+    is_deeply(
+        [ [ sort keys %$leaks ], [ sort keys %$shapes ] ],
+        [   [],
+            [   qw(--gate-bold --gate-bullet --gate-cell --gate-continued
+                  --gate-envled --gate-eq --gate-path --gate-sudo --gate-table
+                  --gate-usage -f -t -v)
+            ]
+        ],
+        'gate probe: a pipe, an or-list, a subshell, a foreign tool '
+          . 'between d2 and its option, a foreign line, a CSS variable '
+          . 'and a foreign Usage credit nothing, and a bare table row '
+          . 'and cell, combined and attached shorts, sudo, an '
+          . 'environment led and path d2, a continuation, a bullet, a '
+          . 'bold span and an own Usage row count'
+    );
+}
+
 # The ps1 engine's options, from its name table and its kind
 # function alike: an unsized or const table, an uppercase or
 # underscore name, and a boolean named only in opt_name_kind all
@@ -2357,6 +2545,16 @@ is_deeply(
       . 'itself below its own assignment and a PATH prepend are not'
 );
 
+ok( !_code_words_in('HOME and DD_GATE_PROSE in prose')->{HOME}
+      && !_code_words_in('HOME and DD_GATE_PROSE in prose')->{DD_GATE_PROSE}
+      && !_code_words_in('`DD_GATE_FOO_BAR`')->{DD_GATE_FOO}
+      && _code_words_in('`DD_GATE_BAZ`')->{DD_GATE_BAZ}
+      && _code_words_in('| DD_GATE_TABLE | a setting |')->{DD_GATE_TABLE}
+      && _code_words_in("=item C<DD_GATE_ITEM>\n")->{DD_GATE_ITEM},
+    'gate probe: an environment name in prose and a shorter name '
+      . 'inside a longer one credit nothing, and a backticked, bare '
+      . 'table and item name count whole' );
+
 # The environment sources. bin/d2 stands here once, POD out and
 # generated script text kept, and the bin walk leaves it alone:
 # the raw second pass this replaces recorded $DD_TICKET from a POD
@@ -2537,7 +2735,7 @@ is_deeply(
     is_deeply( \@stale, [], 'environment variables: no stale exclusion' ) or diag "@stale";
     my @units = grep { !$excluded{$_} } sort keys %variables;
     my @missing = map { "$_ (read in " . join( ', ', sort keys %{ $variables{$_} } ) . ')' }
-      grep { !$corpus_words{$_} } @units;
+      grep { !$corpus_code_words{$_} } @units;
     _judge( 'environment variables', scalar @units, \@missing, 110 );
 }
 
@@ -2603,21 +2801,29 @@ sub _routes_in {
 # root route must stand backticked or in C<...>.
 sub _route_documented {
     my ( $route, $text ) = @_;
-    return $text =~ /`\/`|C<\/>/ ? 1 : 0 if $route eq '/';
-    # A star goes on being path on both sides, so /files/** alone
-    # does not name /files/*. A colon only continues a path into a
-    # token name: /app/:identity names no /app, the slash already
-    # saying so, and a sentence colon after a route, "/login: does",
-    # is punctuation, not a token, so only a colon opening a name
-    # blocks the match.
-    # Code context alone (Ruth, unfalsifiable): the whole-corpus
-    # token scan this replaces took a bare prose path for a route,
-    # so text already standing in the corpus could discharge a
-    # route added tomorrow with no documentation written for it.
-    # Every route today stands backticked or in C<...> in its own
-    # rows, checked occurrence by occurrence.
-    return ( grep { /(?<![\w\/.~@*-])\Q$route\E(?![\w\/.~@*-]|:[A-Za-z_])/ }
-          @{ _code_segments_in($text) } ) ? 1 : 0;
+    # Route context on the route's own line (Ruth, union
+    # unfalsifiable, mutation-proved: a backticked /tmp on a Linux
+    # page, a Cleaning /tmp heading, ls /etc in a fence and the
+    # filesystem root all credited before this, code context alone
+    # saying nothing about whose path it was). A method, or the
+    # words route, endpoint, redirect, HTTP, URL or WebSocket, on
+    # that line is what makes a path a route row. Every route held
+    # today has a method table row in HTTP-API, the root included,
+    # checked before this landed, so no real route is excused or
+    # false-redded by it. A URL or a host and port path credits
+    # nothing: URLs are stripped per document and the digit before
+    # the slash breaks the token, both probe-held.
+    my $context =
+      qr/\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|QUERY)\b|\b(?:routes?|endpoints?|redirect\w*|HTTP|URLs?|WebSocket)\b/i;
+    for my $row ( @{ _code_rows_in($text) } ) {
+        my ( $segment, $line ) = @$row;
+        next if $line !~ $context && $segment !~ $context;
+        return 1
+          if $route eq '/'
+          ? $segment =~ m{(?:`/`|C</>|\A/\z|\s/[\s,;:.)\]]|\s/\z)}
+          : $segment =~ /(?<![\w\/.~@*-])\Q$route\E(?![\w\/.~@*-]|:[A-Za-z_])/;
+    }
+    return 0;
 }
 
 is_deeply(
@@ -2721,18 +2927,39 @@ ok( _route_documented( '/app/:id', 'the `/app/:id` route' )
       && !_route_documented( '/app/:id', 'only `/app/:identity` here' )
       && !_route_documented( '/files/*', 'only `/files/**` here' )
       && _route_documented( '/files/*', 'the `/files/*` route' )
-      && _route_documented( '/login', '    /login: does the sign in' ),
+      && _route_documented( '/login', '    GET /login: does the sign in' ),
     'gate probe: a token or splat route needs its whole token, and a '
       . 'sentence colon after a route still names it' );
 
 ok( !_route_documented( '/gate-bare', 'the /gate-bare path in prose, and /tmp/gate' )
       && !_route_documented( '/tmp', 'under /tmp in prose' )
       && _route_documented( '/gate-bare', 'the `/gate-bare` route' )
-      && _route_documented( '/gate-pod', 'C</gate-pod> answers' )
+      && _route_documented( '/gate-pod', 'the C</gate-pod> route answers' )
       && _route_documented( '/gate-fenced', "```\nGET /gate-fenced\n```" )
-      && _route_documented( '/gate-item', '=item /gate-item' ),
+      && _route_documented( '/gate-item', '=item GET /gate-item' ),
     'gate probe: a bare prose path credits no route, and a '
       . 'backticked, C<...>, fenced and item route counts' );
+
+ok( !_route_documented( '/tmp', 'cache lives in `/tmp` on Linux' )
+      && !_route_documented( '/tmp', "# Cleaning /tmp\n" )
+      && !_route_documented( '/etc', "```\nls /etc\n```" )
+      && !_route_documented( '/', 'the root `/` of the disk' )
+      && !_route_documented( '/login',
+            _without_doc_comments('the `https://x.invalid/login` route') )
+      && !_route_documented( '/login', 'the `localhost:1234/login` route' )
+      && !_route_documented( '/api', 'the `/api/x` route' )
+      && !_route_documented( '/api/x', 'the `/api` and `/x` routes' )
+      && !( grep { _route_documented( '/gate-next', $_ ) }
+            ( "```\nunclosed fence\n", "/gate-next route in the next page prose\n```\n" ) )
+      && _route_documented( '/gate-table', '| GET | /gate-table | answers |' )
+      && _route_documented( '/gate-tilde', "~~~\nGET /gate-tilde\n~~~" )
+      && _route_documented( '/gate-query', '`GET /gate-query?next=1`' )
+      && _route_documented( '/', '| GET, POST | `/` | the editor |' ),
+    'gate probe: a filesystem path in ticks, a heading or a shell '
+      . 'fence, the disk root, a URL, a host and port, a longer '
+      . 'route, joined segments and an unclosed fence in another '
+      . 'document credit no route, and a bare method table row, a '
+      . 'tilde fence, a query string and the root method row count' );
 
 {
     my %seen;
@@ -2740,7 +2967,7 @@ ok( !_route_documented( '/gate-bare', 'the /gate-bare path in prose, and /tmp/ga
         _routes_in( $module_parts{ _path('lib/Developer/Dashboard/Web/App.pm') }{code} ),
         _routes_in( $module_parts{ _path('lib/Developer/Dashboard/Web/DancerApp.pm') }{code} ),
     );
-    my @missing = grep { !_route_documented( $_, $corpus ) } @routes;
+    my @missing = grep { my $r = $_; !grep { _route_documented( $r, $_ ) } @corpus_documents } @routes;
     _judge( 'routes', scalar @routes, \@missing, 15 );
 }
 
