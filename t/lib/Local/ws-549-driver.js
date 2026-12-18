@@ -29,6 +29,67 @@ globalThis.location = { protocol: 'http:', hostname: '127.0.0.1', host: '127.0.0
 globalThis.WebSocket = FakeWS;
 (0, eval)(source);
 (async () => {
+  // Explicit close arm (Iris re-attack, 18 Dec 2026), run as
+  // its own invocation so it is independent of the watchdog
+  // arms: a page that closes the library itself must stay
+  // closed. The transport's close is the stuck one - it
+  // stands in CLOSING and never fires onclose - because a
+  // watchdog that completes any stuck close without asking
+  // whose close it was would resurrect a connection the
+  // page deliberately ended, replaying its subscriptions.
+  // The wait runs well past the five second watchdog plus
+  // the standing one second timer, on both clocks, and the
+  // late real close event is fired too: neither may open a
+  // successor or publish a state.
+  if (process.argv[3] === 'explicit-close') {
+    const states = [];
+    globalThis.D2WS.onstate((s) => states.push(s));
+    globalThis.D2WS.connect({ url: 'ws://127.0.0.1:9/ws' });
+    const only = FakeWS.all[0];
+    only.openNow();
+    globalThis.D2WS.subscribe('ws:collector:flow549', () => {});
+    let settled = 'pending', output = null;
+    globalThis.D2WS.runCommand('fix549.echo', { identity: 'explicit549' })
+      .then(() => { settled = 'resolved'; },
+            (e) => { settled = 'rejected:' + (e && e.kind);
+                     output = e && e.output; });
+    only.frame('ws:cmd:explicit549:fix549.echo', 'explicit-partial');
+    only.closeCalls = 0;
+    only.close = function () {
+      this.closeCalls++;
+      if (!this.closedAt) this.closedAt = realNow();
+      this.closed = true; this.readyState = 2;
+    };
+    // Arm the watchdog first, on a genuine stale close: a
+    // cell that only ever closes explicitly never stages a
+    // standing watchdog for the explicit close to cancel or
+    // outrank, and would pass an implementation whose armed
+    // timer fires regardless.
+    now += 46000;
+    for (let i = 0; i < 30 && !only.closeCalls; i++) { await sleep(100); now += 100; }
+    const armed = { closeCalls: only.closeCalls,
+      readyState: only.readyState, sockets: FakeWS.all.length,
+      settled, states: states.slice() };
+    globalThis.D2WS.close();
+    await sleep(100); now += 100;
+    const premise = { armed, closeCalls: only.closeCalls,
+      readyState: only.readyState, sockets: FakeWS.all.length,
+      settled, states: states.slice() };
+    // Past every bound on both clocks: the stale threshold
+    // in Date.now again, the watchdog and the standing
+    // timer in real time with slack.
+    now += 46000;
+    const t0 = realNow();
+    while (realNow() - t0 < 9000) { await sleep(100); now += 100; }
+    const afterWatchdog = { sockets: FakeWS.all.length,
+      states: states.slice() };
+    only.readyState = 3; only._fire('close', {});
+    await sleep(1500); now += 1500;
+    console.log(JSON.stringify({ explicit: { premise, afterWatchdog,
+      sockets: FakeWS.all.length, states, settled, output,
+      closeCalls: only.closeCalls } }));
+    process.exit(0);
+  }
   const states = [];
   globalThis.D2WS.onstate((s) => states.push(s));
   globalThis.D2WS.connect({ url: 'ws://127.0.0.1:9/ws' });

@@ -333,14 +333,14 @@ $server->stop if $server && $started;
 
 SKIP: {
     require Developer::Dashboard::Platform;
-    skip 'node is not available', 17
+    skip 'node is not available', 18
       if !Developer::Dashboard::Platform::command_in_path('node');
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-549-driver.js' );
     # The node driver never ships (MANIFEST.SKIP and dist.ini
     # exclude it, as every JavaScript driver), but the Perl
     # cells in this file do: in a tarball the client half is
     # a named skip, never five reds on a missing driver.
-    skip 'ws-549-driver.js is not in this tree (tarball shape)', 17
+    skip 'ws-549-driver.js is not in this tree (tarball shape)', 18
       if !-f $driver;
     my $lib = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
     my $out = '';
@@ -429,6 +429,36 @@ SKIP: {
         'watchdog: the error arm names its loss, replays, and its late close arms nothing' );
     ok( ( $w->{sockets} // 0 ) == 6 && ( $w->{normalDelay} // 0 ) >= 0.7,
         'watchdog: no busy loop - one successor per close, backoff kept' );
+    # Explicit close (Iris re-attack): its own invocation, so
+    # it stands independent of the arms above. A genuine
+    # stale close arms the watchdog first, the page then
+    # closes the library itself, and neither the armed
+    # watchdog nor the late close event may open a successor
+    # or publish a state. A control today - no watchdog
+    # stands yet - and proven to bite: an unguarded five
+    # second timer injected at the stale close opened a
+    # second socket and published reconnecting under it.
+    my $eout = '';
+    if ( open my $efh, '-|', 'node', $driver, $lib, 'explicit-close' ) {
+        local $/;
+        $eout = <$efh> // '';
+        close $efh;
+    }
+    my $x  = ( eval { JSON::PP->new->decode($eout) } // {} )->{explicit} // {};
+    my $xp2 = $x->{premise} // {};
+    my $xa  = $xp2->{armed} // {};
+    ok( ( $xa->{closeCalls} // 0 ) >= 1 && ( $xa->{readyState} // 0 ) == 2
+          && ( $xa->{sockets} // 0 ) == 1
+          && ( $xa->{settled} // '' ) eq 'pending'
+          && ( grep { $_ eq 'stale' } @{ $xa->{states} // [] } )
+          && ( $xp2->{settled} // '' ) eq 'rejected:connection'
+          && ( $x->{output} // '' ) =~ /explicit-partial/
+          && ( $x->{afterWatchdog}{sockets} // 0 ) == 1
+          && ( $x->{sockets} // 0 ) == 1
+          && join( ',', @{ $x->{states} // [] } )
+             eq join( ',', @{ $xp2->{states} // [] } ),
+        'watchdog: an explicit D2WS.close() stays closed - armed watchdog and late close open nothing, publish nothing' )
+      or diag 'explicit: ' . JSON::PP->new->canonical->encode($x);
 }
 
 
