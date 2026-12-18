@@ -751,11 +751,11 @@ sub _run_loop_child {
     # Zero, negative, non-numeric or undefined falls back to
     # thirty seconds; the anchored first due time is now, so
     # single_tick still ticks at once and returns.
-    my $interval = defined $args{interval} && $args{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $args{interval} > 0
+    my $interval = defined $args{interval} && $args{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $args{interval} > 0 && $args{interval} - $args{interval} == 0
       ? $args{interval} + 0
       : 30;
     my $configured_interval = defined $job->{interval}
-      ? ( $job->{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ ? $job->{interval} + 0 : undef )
+      ? ( $job->{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $job->{interval} - $job->{interval} == 0 ? $job->{interval} + 0 : undef )
       : 30;
     my $schedule_mode = $args{schedule_mode} || 'interval';
     my $daemonize     = exists $args{daemonize} ? $args{daemonize} : 1;
