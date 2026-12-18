@@ -837,6 +837,29 @@
 #    the operation and held out whole, one uniform record in
 #    both layers at the end under the second password alone.
 #
+# 72. CodeRabbit major, PR 581: a home auth directory readable
+#    but unable to create the account lock bricks no
+#    project-only account. The exact home lock open refused,
+#    rotation and removal of a project-only account succeed,
+#    the old session cut and no home shadow created; layered,
+#    the same refusal buys no silent project-only operation -
+#    loud in words, or whole, the older home copy never live
+#    again. Degraded-lock serialisation is a named limit:
+#    cell 71 races the healthy lock, these cells race nothing.
+# 73. CodeRabbit major, PR 581: a symlinked config overlay.
+#    Strict dies, the tolerant scan dies on the same validator,
+#    and the core loads config at startup, so --all at the
+#    real CLI cut nobody. Pinned as outcome: loud and non-zero
+#    naming the overlay, the healthy project and home sessions
+#    really cut, the link never followed, a named revoke still
+#    failing closed. The Access qualification of a faulty
+#    overlay dying before anything is attempted is superseded
+#    here and owed a correction with the fix.
+# 74. The same comment: an unjudgeable inner .git adopts no
+#    outer project. The tolerant climb must not let --all
+#    mutate an account outside the healthy chain - loud, the
+#    outer record byte for byte, its session live after.
+#
 # HOW TO USE: prove -b t/1180-issue573-session-revocation.t
 
 use strict;
@@ -8352,6 +8375,293 @@ SEAM
               . "outputs: $first_answer[0] | $second_answer[0]" );
         chdir_to($REPO);
     }
+    # --- (72) A home lock that cannot be created bricks no -------
+    # --- project-only account (CodeRabbit major, PR 581) ----------
+    # The one account lock stands at the home end and is taken
+    # before the copies are judged, so a home auth directory that
+    # reads perfectly well but will not create the lock file - a
+    # read-only home - kills the rotation and the removal of an
+    # account that stands in the project alone, its one copy
+    # writable throughout. A compromised project password then
+    # cannot be rotated or removed at all. The seam is the house
+    # in-process open refusal (cell 15), one exact path, the home
+    # .accounts.lock, refused EACCES and proven refusing in the
+    # premise; permission bits refuse no root leg, and looping
+    # the directory (cell 69) is a different fault, one where the
+    # home copies cannot even be judged. Here they can: the home
+    # end reads, the home copy is judged absent, and only the
+    # lock seat refuses. No lock location or mechanism is pinned
+    # - a lock in a writable layer, a per-copy lock, any
+    # serialisation that stands - only the outcome. HONEST LIMIT,
+    # named: serialisation under the degraded lock is not raced
+    # here; cell 71 races the healthy lock whole, and a fix that
+    # simply skipped locking whenever the home seat refused
+    # would pass these cells and still owe that race. The layered
+    # guards are the safeguard the other way: where a home copy
+    # DOES stand, the refused home lock must never buy a silent
+    # project-only operation certified whole - a rotation either
+    # fails in words or leaves one uniform record, and a removal
+    # either fails in words with the effective copy standing or
+    # removes every copy, never the effective copy gone beside
+    # the older home copy live again.
+    {
+        my $home = tempdir( CLEANUP => 1 );
+        my $rt   = $lock_layer_over->( $home, 'proj573lockro' );
+        $rt->{auth}->add_user( username => 'ro_rot', password => 'ro-rot-old-12345', role => 'helper' );
+        $rt->{auth}->add_user( username => 'ro_rm',  password => 'ro-rm-pass-12345', role => 'helper' );
+        $rt->{auth}->add_user( username => 'ro_lrot', password => 'ro-lrot-proj-123', role => 'helper' );
+        $rt->{auth}->add_user( username => 'ro_lrm',  password => 'ro-lrm-proj-1234', role => 'helper' );
+        my $home_rt = build_runtime($home);
+        $home_rt->{auth}->add_user( username => 'ro_lrot', password => 'ro-lrot-home-123', role => 'helper' );
+        $home_rt->{auth}->add_user( username => 'ro_lrm',  password => 'ro-lrm-home-1234', role => 'helper' );
+        $rt = $lock_layer_over->( $home, 'proj573lockro' );
+        my ( undef, $rot_cookie ) = login( $rt, 'ro_rot', 'ro-rot-old-12345' );
+        my ( undef, $rm_cookie )  = login( $rt, 'ro_rm',  'ro-rm-pass-12345' );
+        my @user_roots = $rt->{paths}->users_roots;
+        my $home_auth  = dirname( $user_roots[-1] );
+        my $home_lock  = File::Spec->catfile( $home_auth, '.accounts.lock' );
+        my $record     = sub { File::Spec->catfile( $user_roots[ $_[0] ], "$_[1].json" ) };
+        my $proj_probe = File::Spec->catfile( dirname( $user_roots[0] ), 'writable-573.probe' );
+        wfile( $proj_probe, "writable\n" );
+        my $proj_writable = -f $proj_probe ? 1 : 0;
+        CORE::unlink($proj_probe);
+        my $home_dh;
+        my $home_read = opendir $home_dh, $home_auth;
+        closedir $home_dh if $home_read;
+        ok( @user_roots == 2 && $home_read && $proj_writable
+              && -f $record->( 0, 'ro_rot' ) && !-e $record->( -1, 'ro_rot' )
+              && -f $record->( 0, 'ro_rm' )  && !-e $record->( -1, 'ro_rm' )
+              && ordinary( $rt, $rot_cookie ) == 200
+              && ordinary( $rt, $rm_cookie ) == 200,
+            'premise: two project-only accounts, sessions live, no home copy of either, the home auth directory readable and the project layer writable' )
+          or diag("users: @user_roots, home auth $home_auth");
+
+        my $seam_before = $SEAM_BIT_573{$home_lock} || 0;
+        my $probe_open  = do {
+            local $FAIL_OPEN_573{$home_lock} = 1;
+            open my $probe_fh, '>>', $home_lock;
+        };
+        ok( !$probe_open && ( $SEAM_BIT_573{$home_lock} || 0 ) > $seam_before
+              && -f $record->( 0, 'ro_rot' ),
+            'premise: the seam really refuses the home lock open itself, that one exact path, the project record standing beside it' )
+          or diag("home lock $home_lock");
+        my $attempt = sub {
+            my ($code) = @_;
+            local $FAIL_OPEN_573{$home_lock} = 1;
+            my $done = eval { $code->(); 1 };
+            return ( $done ? 1 : 0, $@ || '' );
+        };
+
+        my ( $rot_done, $rot_error ) = $attempt->( sub {
+            $rt->{auth}->add_user( username => 'ro_rot', password => 'ro-rot-new-45678', role => 'helper' );
+        } );
+        ok( $rot_done,
+            '(72) rotating a project-only account succeeds beside a home lock that cannot be created - never dead at a lock in a layer the account does not stand in' )
+          or diag("rotation error: $rot_error");
+        my ( $new_code, $new_cookie ) = login( $rt, 'ro_rot', 'ro-rot-new-45678' );
+        my ($old_code) = login( $rt, 'ro_rot', 'ro-rot-old-12345' );
+        ok( $new_code == 302 && ordinary( $rt, $new_cookie ) == 200
+              && $old_code == 401 && ordinary( $rt, $rot_cookie ) == 401
+              && !-e $record->( -1, 'ro_rot' ),
+            '(72) the new password stands, the old password and the old session are cut, and no home copy was created - never a shadow bought by the fallback' )
+          or diag("new login $new_code, old login $old_code, rotation error: $rot_error");
+
+        my ( $rm_done, $rm_error ) = $attempt->( sub { $rt->{auth}->remove_user('ro_rm') } );
+        ok( $rm_done,
+            '(72) removing a project-only account succeeds beside the same refused home lock' )
+          or diag("removal error: $rm_error");
+        my ($gone_code) = login( $rt, 'ro_rm', 'ro-rm-pass-12345' );
+        ok( !-e $record->( 0, 'ro_rm' ) && !-e $record->( -1, 'ro_rm' )
+              && ordinary( $rt, $rm_cookie ) == 401 && $gone_code == 401,
+            '(72) the project copy is really gone, its session cut and its password refused, no copy left in any layer' )
+          or diag("removed login $gone_code, removal error: $rm_error");
+
+        my ( $lrot_code, undef ) = login( $rt, 'ro_lrot', 'ro-lrot-proj-123' );
+        my ($lrot_home_code) = login( $rt, 'ro_lrot', 'ro-lrot-home-123' );
+        ok( -f $record->( 0, 'ro_lrot' ) && -f $record->( -1, 'ro_lrot' )
+              && -f $record->( 0, 'ro_lrm' ) && -f $record->( -1, 'ro_lrm' )
+              && $lock_slurp->( $record->( 0, 'ro_lrot' ) ) ne $lock_slurp->( $record->( -1, 'ro_lrot' ) )
+              && $lrot_code == 302 && $lrot_home_code == 401,
+            'premise: two layered accounts, a divergent copy in each layer, the project copy governing' )
+          or diag("layered project login $lrot_code, home password $lrot_home_code");
+
+        my ( $grot_done, $grot_error ) = $attempt->( sub {
+            $rt->{auth}->add_user( username => 'ro_lrot', password => 'ro-lrot-new-4567', role => 'helper' );
+        } );
+        my $uniform = eval {
+            -f $record->( 0, 'ro_lrot' ) && -f $record->( -1, 'ro_lrot' )
+              && $JSON->encode( $JSON->decode( $lock_slurp->( $record->( 0, 'ro_lrot' ) ) ) )
+              eq $JSON->encode( $JSON->decode( $lock_slurp->( $record->( -1, 'ro_lrot' ) ) ) );
+        };
+        my ($grot_new) = login( $rt, 'ro_lrot', 'ro-lrot-new-4567' );
+        ok( ( !$grot_done && $grot_error =~ /[A-Za-z]/ )
+              || ( $grot_done && $uniform && $grot_new == 302 ),
+            '(72) guard: a layered rotation beside the refused home lock fails in words or leaves one uniform record under the new password - never the project copy alone certified whole' )
+          or diag("done $grot_done, uniform " . ( $uniform ? 1 : 0 ) . ", new login $grot_new, error: $grot_error");
+
+        my ( $grm_done, $grm_error ) = $attempt->( sub { $rt->{auth}->remove_user('ro_lrm') } );
+        my ($grm_home_code) = login( $rt, 'ro_lrm', 'ro-lrm-home-1234' );
+        ok( !( !-e $record->( 0, 'ro_lrm' ) && -e $record->( -1, 'ro_lrm' ) )
+              && $grm_home_code != 302
+              && ( $grm_done
+                ? ( !-e $record->( 0, 'ro_lrm' ) && !-e $record->( -1, 'ro_lrm' ) )
+                : $grm_error =~ /[A-Za-z]/ ),
+            '(72) guard: a layered removal beside the refused home lock fails in words with the effective copy standing, or removes every copy - the older home copy never live again' )
+          or diag("done $grm_done, home password login $grm_home_code, error: $grm_error");
+        chdir_to($REPO);
+    }
+
+    # --- (73) A faulty config overlay cuts nobody in --all --------
+    # (CodeRabbit major, PR 581). DEVELOPER_DASHBOARD_CONFIG_OVERLAY
+    # naming a symbolic link: strict discovery dies over it, as it
+    # should, and the tolerant scan --all falls back to calls the
+    # same validator uncaught and dies again, so the incident
+    # command cuts nobody at all and every healthy base session
+    # keeps its epoch. Measured at the real CLI when this was
+    # written, the fault is wider still: the core loads config at
+    # startup, so even an unrelated command dies over the overlay
+    # before any auth seat is reached. The pin is therefore the
+    # real command and its outcome alone, wherever the fix stands:
+    # --all beside the symlinked overlay is loud and non-zero,
+    # naming the overlay, AND the healthy project and home
+    # sessions are really cut. The Access words that qualified a
+    # faulty overlay as dying before anything is attempted are
+    # superseded by this cell and owed a correction with the fix.
+    # The strict seats stay strict: a named revoke beside the same
+    # overlay fails closed, cutting nothing, never best effort by
+    # the back door; and the link is never followed, its target
+    # standing empty throughout.
+  SKIP: {
+        my $ov_tree = tempdir( CLEANUP => 1 );
+        my $ov_real = File::Spec->catdir( $ov_tree, 'real-overlay' );
+        my $ov_link = File::Spec->catdir( $ov_tree, 'link-overlay' );
+        make_path($ov_real);
+        my $linked = eval { symlink $ov_real, $ov_link } && -l $ov_link ? 1 : 0;
+        skip 'no symlink can be staged here, so no symlinked config overlay - the faulty overlay cells', 6
+          if !$linked;
+        my $home    = tempdir( CLEANUP => 1 );
+        my $home_rt = build_runtime($home);
+        $home_rt->{auth}->add_user( username => 'ov_home', password => 'ov-home-1234567', role => 'helper' );
+        my ( undef, $home_cookie ) = login( $home_rt, 'ov_home', 'ov-home-1234567' );
+        my $rt = $lock_layer_over->( $home, 'proj573overlay' );
+        $rt->{auth}->add_user( username => 'ov_proj', password => 'ov-proj-1234567', role => 'helper' );
+        my ( undef, $proj_cookie ) = login( $rt, 'ov_proj', 'ov-proj-1234567' );
+        my @user_roots = $rt->{paths}->users_roots;
+        run_d2_cmd( 'auth', 'list-users' );
+        ok( @user_roots == 2
+              && -f File::Spec->catfile( $user_roots[0],  'ov_proj.json' )
+              && -f File::Spec->catfile( $user_roots[-1], 'ov_home.json' )
+              && ordinary( $rt, $proj_cookie ) == 200
+              && ordinary( $rt, $home_cookie ) == 200,
+            'premise: a healthy project account and a healthy home account, both sessions live, the command runtime already staged' )
+          or diag("users: @user_roots");
+        my $overlay_entries = sub {
+            opendir my $dh, $ov_real or die "Unable to open $ov_real: $!";
+            my @entries = grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+            closedir $dh;
+            return @entries;
+        };
+        ok( -l $ov_link && -d $ov_real && !$overlay_entries->(),
+            'premise: the overlay name is a symbolic link to an empty directory, the shape the validator refuses' );
+        my $under_overlay = sub {
+            local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} = $ov_link;
+            return run_d2_cmd(@_);
+        };
+
+        my ( $out, $exit ) = $under_overlay->( 'auth', 'revoke-sessions', '--all' );
+        ok( $exit != 0 && $out =~ /overlay/i,
+            '(73) --all beside a symlinked config overlay is loud and non-zero, naming the overlay - never a success certified over a layer nobody may read' )
+          or diag("exit $exit, output: $out");
+        my ( $proj_code, $proj_crash ) = ordinary_or_crash( $rt, $proj_cookie );
+        my ( $home_code, $home_crash ) = ordinary_or_crash( $rt, $home_cookie );
+        ok( $proj_code == 401 && $proj_crash eq '' && $home_code == 401 && $home_crash eq '',
+            '(73) both healthy base sessions were really cut beside the faulty overlay - the incident command reaches the reachable accounts, startup included, never dead whole at the validator' )
+          or diag("exit $exit, project route $proj_code $proj_crash, home route $home_code $home_crash, output: $out");
+        my ( $fresh, $fresh_cookie ) = login( $rt, 'ov_proj', 'ov-proj-1234567' );
+        ok( $fresh == 302 && ordinary( $rt, $fresh_cookie ) == 200 && !$overlay_entries->(),
+            '(73) guard: the base password stands and a fresh login works, and the link was never followed - its target stands empty' )
+          or diag("fresh login $fresh, overlay target: " . join( ', ', $overlay_entries->() ));
+
+        my ( $named_out, $named_exit ) = $under_overlay->( 'auth', 'revoke-sessions', 'ov_proj' );
+        ok( $named_exit != 0 && $named_out =~ /overlay/i
+              && ordinary( $rt, $fresh_cookie ) == 200,
+            '(73) guard: a named revoke beside the same overlay still fails closed, loud and cutting nothing - only the bulk seat is best effort' )
+          or diag("exit $named_exit, output: $named_out");
+        chdir_to($REPO);
+    }
+
+    # --- (74) An unjudgeable inner .git adopts no outer project ---
+    # (CodeRabbit, in the same PR 581 comment.) A project inside
+    # another, each found through its own .git: loop the inner
+    # marker and strict discovery dies loud, but the tolerant
+    # walk --all falls back to reads the loop as no project here,
+    # climbs to the OUTER .git, and adopts a project the healthy
+    # chain never contained - so the incident command mutates
+    # accounts outside its own chain, cutting sessions it had no
+    # business touching. The contract is only the boundary: loud,
+    # and the outer record untouched byte for byte with its
+    # session live after the restore. Whether the inner and home
+    # accounts are cut beside an unjudgeable marker is the fix's
+    # honest choice and is not pinned here.
+  SKIP: {
+        skip 'no symlink loop can be staged here, so no cannot-tell path - the inner marker cells', 5
+          if !$lock_loops_work;
+        my $home  = tempdir( CLEANUP => 1 );
+        my $outer = tempdir( CLEANUP => 1 );
+        my $inner = File::Spec->catdir( $outer, 'inner573' );
+        make_path( File::Spec->catdir( $outer, '.git' ) );
+        make_path( File::Spec->catdir( $outer, '.developer-dashboard' ) );
+        make_path( File::Spec->catdir( $inner, '.git' ) );
+        make_path( File::Spec->catdir( $inner, '.developer-dashboard' ) );
+        my $to_dir = sub {
+            my ($dir) = @_;
+            $ENV{HOME} = $home;
+            chdir_to($dir);
+            my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+            my $rt = build_runtime( $home, $paths );
+            chdir_to($dir);
+            return $rt;
+        };
+        my $outer_rt = $to_dir->($outer);
+        $outer_rt->{auth}->add_user( username => 'git_outer', password => 'git-outer-123456', role => 'helper' );
+        my ( undef, $outer_cookie ) = login( $outer_rt, 'git_outer', 'git-outer-123456' );
+        my $outer_users = ( $outer_rt->{paths}->users_roots )[0];
+        run_d2_cmd( 'auth', 'list-users' );
+        my $rt = $to_dir->($inner);
+        $rt->{auth}->add_user( username => 'git_inner', password => 'git-inner-123456', role => 'helper' );
+        my ( undef, $inner_cookie ) = login( $rt, 'git_inner', 'git-inner-123456' );
+        my @user_roots = $rt->{paths}->users_roots;
+        run_d2_cmd( 'auth', 'list-users' );
+        my $outer_record = File::Spec->catfile( $outer_users, 'git_outer.json' );
+        ok( @user_roots == 2 && !grep( { $_ eq $outer_users } @user_roots )
+              && -f $outer_record
+              && ordinary( $rt, $inner_cookie ) == 200,
+            'premise: the healthy inner chain is the inner project and the home alone - the outer account stands outside it, the inner session live' )
+          or diag("inner users: @user_roots, outer users $outer_users");
+
+        my $git_dir = File::Spec->catdir( $inner, '.git' );
+        my $aside   = $git_dir . '-573-aside';
+        my $before  = $lock_slurp->($outer_record);
+        rename_dir_outside( $git_dir, $aside, $inner, 'set the inner .git aside' );
+        $lock_make_loop->($git_dir) or die "Unable to stage the inner .git loop: $!";
+        ok( $lock_indeterminate->($git_dir) && -f $outer_record,
+            'premise: the inner .git cannot be judged, the outer account standing behind the climb' );
+
+        my ( $out, $exit ) = run_d2_cmd( 'auth', 'revoke-sessions', '--all' );
+        ok( $exit != 0 && $out =~ /[A-Za-z]/,
+            '(74) --all beside an unjudgeable inner .git is loud and non-zero, never a success certified over a marker nobody could judge' )
+          or diag("exit $exit, output: $out");
+        ok( $lock_slurp->($outer_record) eq $before,
+            '(74) the outer record stands untouched byte for byte - the tolerant walk adopts no project outside the chain and the bulk command mutates nothing there' )
+          or diag("exit $exit, output: $out");
+
+        CORE::unlink($git_dir);
+        rename_dir_outside( $aside, $git_dir, $outer, 'restore the inner .git' );
+        my $restored_rt = $to_dir->($outer);
+        is( ordinary( $restored_rt, $outer_cookie ), 200,
+            '(74) guard: restored, the outer session is live in its own project - the account really stood at risk and was not cut' );
+        chdir_to($REPO);
+    }
 }
 
 done_testing();
@@ -8520,7 +8830,14 @@ a fifo shadows a deeper copy; invalid rotation losing no whole run
 at the real CLI; a refused session unlink never ok true; an inherited
 RUNNING_HELPER spawning no unmarked core at the SSL and menu builders;
 an invalid rotation value losing no whole run; and a corrupt regular
-session record never ok true.
+session record never ok true. The CodeRabbit majors on PR 581 are
+pinned likewise: a home lock that cannot be created bricking no
+project-only rotation or removal, layered copies never silently
+half done beside it; a symlinked config overlay beside which the
+bulk command at the real CLI stays loud naming the overlay and
+still cuts the healthy base sessions, strict seats failing
+closed; and an unjudgeable inner project marker adopting no outer
+project into the bulk command.
 The header records the
 neighbouring suites, the exact three logout pins amended in this
 branch with their measured baseline reds and the one downstream
