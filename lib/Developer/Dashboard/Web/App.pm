@@ -4579,7 +4579,10 @@ sub _legacy_ajax_allowed {
 # ajax_singleton_stop_response(%args)
 # Terminates one saved-Ajax singleton worker on explicit browser page-lifecycle cleanup.
 # Input: normalized request params containing one singleton name.
-# Output: response array reference with a no-content status.
+# Output: response array reference - no-content only when
+# the stop verdict is clean, an error status while a
+# survivor stands (issue 479: never a clean 204 over a
+# worker that did not stop).
 # Trust note (DD-626, Q-028): any caller who passes the normal auth gate -
 # helper, admin, or API tier alike - may stop ANY singleton by name, including
 # one a different user started. Singleton names are page-defined identifiers,
@@ -4591,7 +4594,9 @@ sub ajax_singleton_stop_response {
     my ( $self, %args ) = @_;
     my ($params) = $self->_request_params(%args);
     my $singleton = $self->{runtime}->_normalize_saved_ajax_singleton( $params->{singleton} );
-    $self->{runtime}->_kill_saved_ajax_singleton($singleton) if $singleton ne '';
+    return [ 500, 'text/plain; charset=utf-8', "Singleton worker did not stop\n" ]
+      if $singleton ne ''
+      && !$self->{runtime}->_kill_saved_ajax_singleton($singleton);
     return [ 204, 'text/plain; charset=utf-8', '' ];
 }
 
