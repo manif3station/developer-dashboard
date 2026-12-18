@@ -8058,9 +8058,27 @@ CHILD
     # reads ready on the foreign answers and the state
     # and web_pid both name the foreign pid, so the start
     # reports a serve it never spawned, at an endpoint
-    # somebody else holds. Pinned instead: not ready, and
-    # neither record naming the foreign pid. What becomes
-    # of the standing state beyond that is not prescribed.
+    # somebody else holds. Ryan's ruling, 18 Dec 2026:
+    # contention refuses loudly, no wait. Not-ready is not
+    # that contract - readiness would burn its whole
+    # stability budget (300 polls in production) and the
+    # restart caller would clean up and retry a port
+    # somebody else holds, saying only that the serve
+    # could not be confirmed. The start paths already
+    # refuse a contending foreign listener by name, even
+    # beside the spawned serve (the contention block
+    # above), so readiness may not be weaker: any
+    # positively foreign contending listener - sole, or
+    # beside the own child in either order, wildcard or
+    # unreadable address - dies at the first observation
+    # naming the processes holding the port, with no poll
+    # sleep taken and neither record naming the foreign
+    # pid. The die stands outside the restart caller's
+    # eval, so it cannot be retried into a wait either.
+    # What becomes of the standing state beyond that is
+    # not prescribed. A foreign listener on another
+    # specific address never contends and must not kill
+    # the serve, exactly as at start.
     # The state is product-written by the staged start
     # above with only the pid rewritten to the spawned
     # sleeper, and the guard compares it opaquely, so no
@@ -8170,7 +8188,7 @@ CHILD
           : $^O eq 'MSWin32' ? ( [ 'windows', 1 ] ) : ( [ 'posix', 0 ] );
       SKIP: {
             skip 'this test cannot read process parentage on this host',
-              1 + 4 * @branches
+              1 + 8 * @branches
               if !$readable;
             ok( $chain_excludes->( $q, $p ) && $chain_excludes->( $p, $q )
                   && !$chain_excludes->( $r, $p ) && $chain_excludes->( $r, $q ),
@@ -8203,35 +8221,76 @@ CHILD
             # list alone cannot pass both.
             local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
               sub { return 1 };
+            # No wait, judged as a fact and not a clock:
+            # every readiness poll sleep reads this seam, so
+            # a refusal that first polls, confirms or burns
+            # the stability budget counts here however fast
+            # the stub makes it.
+            my $waits = 0;
             local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval =
-              sub { return 0.01 };
+              sub { $waits++; return 0.01 };
             for my $branch (@branches) {
                 my ($name) = @{$branch};
                 $windows = $branch->[1];
-                $ctx->{manager}->_write_web_state( { %state } );
-                $ctx->{files}->write( 'web_pid', "$p\n" );
-                @listeners = ($q);
-                $addrs = { $q => ['127.0.0.1'] };
-                my $ready = eval {
-                    $ctx->{manager}->_web_runtime_ready( $p, $port, '127.0.0.1' ) };
-                my $error = $@ // '';
-                my $after = $ctx->{manager}->web_state || {};
-                my $web_pid = $ctx->{files}->read('web_pid') // '';
-                ok( $error eq '' && !$ready
-                      && ( $after->{pid} || 0 ) != $q
-                      && $web_pid !~ /\A\Q$q\E\s*\z/,
-                    "readiness $name: a positively foreign sole listener never reads ready and no record names it" )
-                  or diag 'ready=' . ( $ready ? 1 : 0 ) . ' pid='
-                  . ( $after->{pid} // 'none' ) . " web_pid=$web_pid q=$q error=$error";
+                # Every contending shape the start paths
+                # refuse, at readiness: sole, beside the own
+                # child in either enumeration order (a fix
+                # judging only the first listener, or only a
+                # sole one, reds), wildcard, and an address
+                # that could not be read (a hand-rolled
+                # same-address check reds where the standing
+                # contending contract passes). Loud is the
+                # established start wording naming the
+                # processes holding the port, this foreign
+                # pid among them - a bare not-ready, a
+                # generic timeout or a die that names nobody
+                # all red - and no wait is zero poll sleeps.
+                for my $cell (
+                    [ 'a positively foreign sole listener',
+                        [ $q ], { $q => ['127.0.0.1'] } ],
+                    [ 'the foreign listener first, the own child beside it',
+                        [ $q, $r ],
+                        { $q => ['127.0.0.1'], $r => ['127.0.0.1'] } ],
+                    [ 'the own child first, the foreign listener beside it',
+                        [ $r, $q ],
+                        { $q => ['127.0.0.1'], $r => ['127.0.0.1'] } ],
+                    [ 'a wildcard foreign listener',
+                        [ $q ], { $q => ['0.0.0.0'] } ],
+                    [ 'a foreign listener whose address could not be read',
+                        [ $q ], {} ],
+                  )
+                {
+                    my ( $cell_name, $listening, $map ) = @{$cell};
+                    $ctx->{manager}->_write_web_state( { %state } );
+                    $ctx->{files}->write( 'web_pid', "$p\n" );
+                    @listeners = @{$listening};
+                    $addrs     = $map;
+                    $waits     = 0;
+                    my $ready = eval {
+                        $ctx->{manager}->_web_runtime_ready( $p, $port, '127.0.0.1' ) };
+                    my $error   = $@ // '';
+                    my $after   = $ctx->{manager}->web_state || {};
+                    my $web_pid = $ctx->{files}->read('web_pid') // '';
+                    ok( !defined $ready
+                          && $error =~ /held by process/
+                          && $error =~ /\b\Q$q\E\b/
+                          && $waits == 0
+                          && ( $after->{pid} || 0 ) != $q
+                          && $web_pid !~ /\A\Q$q\E\s*\z/,
+                        "readiness $name, $cell_name: contention refuses loudly by name, no wait, no record naming it" )
+                      or diag 'ready=' . ( defined $ready ? ( $ready ? 1 : 0 ) : 'undef' )
+                      . ' pid=' . ( $after->{pid} // 'none' )
+                      . " web_pid=$web_pid q=$q waits=$waits error=$error";
+                }
                 $ctx->{manager}->_write_web_state( { %state } );
                 $ctx->{files}->write( 'web_pid', "$p\n" );
                 my $standing = $ctx->{manager}->web_state || {};
                 @listeners = ($p);
                 $addrs = { $p => ['127.0.0.1'] };
-                $ready = eval {
+                my $ready = eval {
                     $ctx->{manager}->_web_runtime_ready( $p, $port, '127.0.0.1' ) };
-                $error = $@ // '';
-                $after = $ctx->{manager}->web_state || {};
+                my $error = $@ // '';
+                my $after = $ctx->{manager}->web_state || {};
                 # Opaque and one way: every field the product
                 # wrote still stands with its value, the
                 # volatile timestamp apart, whatever a fix
@@ -8247,24 +8306,31 @@ CHILD
                     "guard $name: the spawned listener itself reads ready with its product-written state intact" )
                   or diag 'ready=' . ( $ready ? 1 : 0 ) . ' pid='
                   . ( $after->{pid} // 'none' ) . " kept=$kept error=$error";
-                # The descendant, and the descendant beside
-                # the foreigner named first. Adoption must
+                # The descendant alone, and the descendant
+                # beside a foreign listener on another
+                # specific address: that listener could never
+                # have taken this bind, so a fix refusing
+                # every foreign pid on the port, contention
+                # or not, reds the second cell. Adoption must
                 # land on the serve's own child with the
                 # product-written state intact - the pid, the
                 # timestamp and the process name are the only
                 # fields a real adoption may move - and no
                 # record may name the foreign pid.
                 for my $cell (
-                    [ 'the spawned serve own child', [ $r ] ],
-                    [ 'the foreign listener first, the own child beside it', [ $q, $r ] ],
+                    [ 'the spawned serve own child',
+                        [ $r ], { $r => ['127.0.0.1'] } ],
+                    [ 'a foreign listener on another specific address beside the own child',
+                        [ $q, $r ],
+                        { $q => ['127.0.0.2'], $r => ['127.0.0.1'] } ],
                   )
                 {
-                    my ( $cell_name, $listening ) = @{$cell};
+                    my ( $cell_name, $listening, $map ) = @{$cell};
                     $ctx->{manager}->_write_web_state( { %state } );
                     $ctx->{files}->write( 'web_pid', "$p\n" );
                     my $cell_standing = $ctx->{manager}->web_state || {};
                     @listeners = @{$listening};
-                    $addrs = { map { $_ => ['127.0.0.1'] } @listeners };
+                    $addrs     = $map;
                     my $cell_ready = eval {
                         $ctx->{manager}->_web_runtime_ready( $p, $port, '127.0.0.1' ) };
                     my $cell_error = $@ // '';
