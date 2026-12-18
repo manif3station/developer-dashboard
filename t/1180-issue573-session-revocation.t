@@ -807,6 +807,13 @@
 # dangling name keeping the bypass. The bounded runner dies on
 # a launch failure, so no cell judges a command that never ran.
 #
+# 67. Hugo L1, the legacy login race: the derivation seam runs
+# the real PBKDF2 whole, spawns the real rotation, removal or
+# revocation command into the window behind it with a bounded
+# wait, and only then answers - so a stale rename reds, a
+# re-read refusal passes, and a per-account lock serialises
+# without deadlocking the pin. The epoch backfill seat too.
+#
 # HOW TO USE: prove -b t/1180-issue573-session-revocation.t
 
 use strict;
@@ -6733,6 +6740,214 @@ HOLDER573
         }
         chdir_to( $REPO );
     }
+}
+
+# =====================================================================
+# (67) Hugo L1: the legacy login race. A legacy login reads the
+# record, pays the PBKDF2 derivation (about 0.6 seconds), then
+# renames a record built from that stale read, with no lock and
+# no re-read. A rotation, revocation or removal landing in that
+# window is overwritten or recreated, and the login walks away
+# with a fresh-epoch session: the old password stands again, a
+# removed account returns, a revoked epoch resurrects. The epoch
+# backfill is the same seat - the derivation is the verify, the
+# rename is the backfill. THE CONTRACT: the record is re-read
+# before the rename and a changed or vanished record refuses the
+# stale write, under a per-account lock; a removed account is
+# never recreated. Either honest order passes: re-read refusal
+# (the raced login gets no live session) or lock serialisation
+# (the incident command lands after the login and still wins).
+# The seam is the derivation itself, wrapped in process: the
+# real derivation runs whole, then the real d2 command is spawned
+# as a child and given a bounded thirty seconds to land in the
+# window before the derivation answers. A locking fix holds the
+# child at the lock, the bound expires, the login finishes, and
+# the child then lands - so the pin can never deadlock the fix
+# it asks for. Whether the child landed in the window is diagged,
+# never asserted, for exactly that reason.
+# =====================================================================
+{
+    my $home = tempdir( CLEANUP => 1 );
+    my $rt   = build_runtime($home);
+    $rt->{auth}->add_user( username => 'race_stand', password => 'race-stand-12345', role => 'helper' );
+    my ( undef, $stand_cookie ) = login( $rt, 'race_stand', 'race-stand-12345' );
+    # Stage the CLI in this home once, so a child command in the
+    # window is the command itself, never first-run staging.
+    run_d2_cmd( 'auth', 'list-users' );
+
+    my $legacy = sub {
+        my ( $name, $pass, %extra ) = @_;
+        my $salt = "legacy-salt-for-$name";
+        my $file = File::Spec->catfile( $rt->{paths}->users_root, "$name.json" );
+        wfile( $file, $JSON->encode( {
+            username      => $name,
+            role          => 'helper',
+            salt          => $salt,
+            password_hash => sha256_hex( join ':', $salt, $name, $pass ),
+            updated_at    => '2026-01-01T00:00:00Z',
+            %extra,
+        } ) );
+        return $file;
+    };
+
+    # Spawn one real d2 command without waiting: file stdin and
+    # capture, no pipes, the standing runner shape.
+    my $spawn_d2 = sub {
+        my (@args) = @_;
+        require IPC::Open3;
+        my ( $cfh, $capture ) = tempfile( 'd2-573-race-XXXXXX', TMPDIR => 1, UNLINK => 0 );
+        my ( $ifh, $in_path ) = tempfile( 'd2-573-race-in-XXXXXX', TMPDIR => 1, UNLINK => 0 );
+        close $ifh;
+        open my $in_read, '<', $in_path or die "Unable to open $in_path: $!";
+        my $pid = IPC::Open3::open3( '<&' . fileno($in_read), '>&' . fileno($cfh), undef,
+            $^X, '-I' . File::Spec->catdir( $REPO, 'lib' ),
+            File::Spec->catfile( $REPO, 'bin', 'd2' ), @args );
+        die "Unable to launch the raced d2 command (@args)" if !$pid;
+        return { pid => $pid, capture => $capture, cfh => $cfh,
+            in_read => $in_read, in_path => $in_path, args => \@args };
+    };
+    my $wait_child = sub {
+        my ( $child, $bound ) = @_;
+        my $until = Time::HiRes::time() + $bound;
+        while (1) {
+            my $done = waitpid( $child->{pid}, POSIX::WNOHANG() );
+            if ( $done == $child->{pid} ) {
+                my $status = $?;
+                close $child->{cfh};
+                close $child->{in_read};
+                CORE::unlink( $child->{in_path} );
+                my $out = '';
+                if ( open my $fh, '<:raw', $child->{capture} ) {
+                    $out = do { local $/; scalar <$fh> } // '';
+                    close $fh;
+                }
+                CORE::unlink( $child->{capture} );
+                return ( $out, ( $status & 127 ) ? 128 + ( $status & 127 ) : $status >> 8 );
+            }
+            return if Time::HiRes::time() >= $until;
+            Time::HiRes::sleep(0.05);
+        }
+    };
+
+    # One raced login: the first derivation of the login runs
+    # whole, the incident command is spawned into the window
+    # behind it, and only then does the derivation answer.
+    my $raced_login = sub {
+        my ( $name, $pass, @command ) = @_;
+        my $real  = \&Developer::Dashboard::Auth::_pbkdf2_hmac_sha256_hex;
+        my $fired = 0;
+        my ( $child, $in_window, @child_answer );
+        my @login_answer;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::Auth::_pbkdf2_hmac_sha256_hex = sub {
+                my $derived = $real->(@_);
+                if ( !$fired++ ) {
+                    $child = $spawn_d2->(@command);
+                    @child_answer = $wait_child->( $child, 30 );
+                    $in_window = @child_answer ? 1 : 0;
+                }
+                return $derived;
+            };
+            @login_answer = login( $rt, $name, $pass );
+        }
+        die "the derivation seam never fired for $name, so nothing was raced" if !$fired;
+        if ( !@child_answer ) {
+            @child_answer = $wait_child->( $child, 60 );
+            if ( !@child_answer ) {
+                kill 'KILL', $child->{pid};
+                $wait_child->( $child, 5 );
+                die "the raced command (@command) never finished, in the window or after it";
+            }
+        }
+        return ( @login_answer, @child_answer, $in_window );
+    };
+
+    # Rotation in the window.
+    my $rot_file = $legacy->( 'race_rot', 'race-rot-old-1234' );
+    ok( -f $rot_file && ordinary( $rt, $stand_cookie ) == 200,
+        'premise: a legacy single-round account standing, the stander live beside it' );
+    my ( $rot_code, $rot_cookie, undef, $rot_out, $rot_exit, $rot_window ) = $raced_login->(
+        'race_rot', 'race-rot-old-1234', 'auth', 'add-user', 'race_rot', 'race-rot-new-5678' );
+    my ( $new_code, $new_cookie ) = login( $rt, 'race_rot', 'race-rot-new-5678' );
+    my ($old_code) = login( $rt, 'race_rot', 'race-rot-old-1234' );
+    ok( $rot_exit == 0 && $new_code == 302 && ordinary( $rt, $new_cookie ) == 200
+          && $old_code == 401 && ordinary( $rt, $rot_cookie ) == 401
+          && ordinary( $rt, $stand_cookie ) == 200,
+        '(67) a rotation in the legacy derivation window is never overwritten - the new password stands, the old is refused, the raced login holds no live session' )
+      or diag( "child exit $rot_exit in-window $rot_window, raced login $rot_code, new $new_code, old $old_code, "
+          . "raced cookie " . ordinary( $rt, $rot_cookie ) . ", child output: $rot_out" );
+
+    # Removal in the window.
+    my $gone_file = $legacy->( 'race_gone', 'race-gone-pass-12' );
+    my ( $gone_code, $gone_cookie, undef, $gone_out, $gone_exit, $gone_window ) = $raced_login->(
+        'race_gone', 'race-gone-pass-12', 'auth', 'remove-user', 'race_gone' );
+    my ($gone_again) = login( $rt, 'race_gone', 'race-gone-pass-12' );
+    ok( $gone_exit == 0 && !lstat $gone_file && $gone_again == 401
+          && ordinary( $rt, $gone_cookie ) == 401 && ordinary( $rt, $stand_cookie ) == 200,
+        '(67) a removal in the window is never recreated - no record stands, the password is refused, the raced login holds nothing' )
+      or diag( "child exit $gone_exit in-window $gone_window, raced login $gone_code, record standing "
+          . ( lstat $gone_file ? 1 : 0 ) . ", login again $gone_again, child output: $gone_out" );
+
+    # Revocation in the window, a live session bound to the
+    # legacy record own epoch standing before it.
+    my $epoch = 'e573' x 16;
+    $legacy->( 'race_rev', 'race-rev-pass-123', session_epoch => $epoch );
+    my $rev_id = 'b1573' x 12 . 'b157';
+    wfile( File::Spec->catfile( $rt->{paths}->sessions_root, "$rev_id.json" ),
+        $JSON->encode( {
+            session_id    => $rev_id,
+            username      => 'race_rev',
+            role          => 'helper',
+            remote_addr   => $REMOTE,
+            session_epoch => $epoch,
+            created_at    => strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime( time() - 600 ) ),
+            expires_at    => strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime( time() + 6 * 3600 ) ),
+            updated_at    => strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime( time() - 600 ) ),
+        } ) );
+    my $rev_cookie = "dashboard_session=$rev_id";
+    ok( ordinary( $rt, $rev_cookie ) == 200,
+        'premise: a session bound to the legacy record epoch is live before the race' );
+    my ( $rev_code, $raced_cookie, undef, $rev_out, $rev_exit, $rev_window ) = $raced_login->(
+        'race_rev', 'race-rev-pass-123', 'auth', 'revoke-sessions', 'race_rev' );
+    my ( $fresh_code, $fresh_cookie ) = login( $rt, 'race_rev', 'race-rev-pass-123' );
+    ok( $rev_exit == 0 && ordinary( $rt, $rev_cookie ) == 401
+          && ordinary( $rt, $raced_cookie ) == 401
+          && $fresh_code == 302 && ordinary( $rt, $fresh_cookie ) == 200
+          && ordinary( $rt, $stand_cookie ) == 200,
+        '(67) a revocation in the window never resurrects - the old epoch stays cut, the raced login holds nothing, the password logs in fresh' )
+      or diag( "child exit $rev_exit in-window $rev_window, raced login $rev_code, old cookie "
+          . ordinary( $rt, $rev_cookie ) . ", raced cookie " . ordinary( $rt, $raced_cookie )
+          . ", fresh $fresh_code, child output: $rev_out" );
+
+    # The epoch backfill seat: a stretched epoch-less record,
+    # the derivation is the verify itself.
+    $rt->{auth}->add_user( username => 'race_bf', password => 'race-bf-pass-1234', role => 'helper' );
+    my $bf_file = File::Spec->catfile( $rt->{paths}->users_root, 'race_bf.json' );
+    {
+        open my $fh, '<:raw', $bf_file or die "Unable to read $bf_file: $!";
+        my $record = $JSON->decode( do { local $/; scalar <$fh> } );
+        close $fh;
+        delete $record->{session_epoch};
+        wfile( $bf_file, $JSON->encode($record) );
+    }
+    my ( $bf_code, $bf_cookie, undef, $bf_out, $bf_exit, $bf_window ) = $raced_login->(
+        'race_bf', 'race-bf-pass-1234', 'auth', 'remove-user', 'race_bf' );
+    my ($bf_again) = login( $rt, 'race_bf', 'race-bf-pass-1234' );
+    ok( $bf_exit == 0 && !lstat $bf_file && $bf_again == 401
+          && ordinary( $rt, $bf_cookie ) == 401 && ordinary( $rt, $stand_cookie ) == 200,
+        '(67) the epoch backfill likewise - a removal during the verify derivation is never recreated by the backfill rename' )
+      or diag( "child exit $bf_exit in-window $bf_window, raced login $bf_code, record standing "
+          . ( lstat $bf_file ? 1 : 0 ) . ", login again $bf_again, child output: $bf_out" );
+
+    # Guard: an unraced legacy login still upgrades and lives.
+    $legacy->( 'race_calm', 'race-calm-pass-12' );
+    my ( $calm_code, $calm_cookie ) = login( $rt, 'race_calm', 'race-calm-pass-12' );
+    ok( $calm_code == 302 && ordinary( $rt, $calm_cookie ) == 200
+          && ordinary( $rt, $stand_cookie ) == 200,
+        '(67) guard: an unraced legacy login still works whole, the stander standing' )
+      or diag("calm login $calm_code");
+    chdir_to( $REPO );
 }
 
 # =====================================================================
