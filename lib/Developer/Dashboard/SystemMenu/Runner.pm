@@ -1151,10 +1151,6 @@ sub _end_own_orphan {
     my $note = _watch_state_read($file);
     my $pid;
     if ( defined $note && $note =~ /\A([0-9]+)/ ) { $pid = $1 + 0 }
-    elsif ( defined $note && $note =~ /\Astarting/ ) {
-        my ($record) = $self->_read_instance_record( $self->_instance_lock_path );
-        $pid = $record;
-    }
     return if !$pid || $pid == $$ || !process_running($pid);
     kill 'TERM', $pid;
     my $until = Time::HiRes::time() + 3;
@@ -1200,28 +1196,51 @@ sub _start_watched {
         state   => File::Spec->catfile( $dir, 'state.json' ),
         verdict => File::Spec->catfile( $dir, 'verdict' ),
         worker  => File::Spec->catfile( $dir, 'worker' ),
+        watcher => File::Spec->catfile( $dir, 'watcher' ),
+        stopping_file => File::Spec->catfile( $dir, 'stopping' ),
+        shutdown => File::Spec->catfile( $dir, 'shutdown' ),
         pid     => undef,
         stopping => 0,
     };
+    my @indicators = eval { $self->{store}->list_indicators };
+    if ( my $error = $@ ) {
+        print STDERR
+          "system menu could not start and the dashboard serves without it: $error";
+        return ( undef, undef, 1 );
+    }
+    my $items = eval {
+        Developer::Dashboard::SystemMenu->items_for_platform(
+            config => $self->{config}, indicators => \@indicators,
+            platform => $self->{platform} );
+    };
+    return ( undef, undef, 1 ) if $items && !@{$items};
     my $snapshot = {
         config         => $self->{config},
         platform       => $self->{platform},
         worker_command => $self->{worker_command},
-        indicators     => [ $self->{store}->list_indicators ],
+        indicators     => \@indicators,
         service        => $$,
         verdict        => $watch->{verdict},
         worker         => $watch->{worker},
+        watcher        => $watch->{watcher},
+        stopping_file  => $watch->{stopping_file},
+        shutdown       => $watch->{shutdown},
+        state          => $watch->{state},
     };
     _watch_state_write( $watch->{state},
         JSON::XS->new->utf8->canonical->encode($snapshot) );
-    $watch->{previous_chld} = $SIG{CHLD};
-    $SIG{CHLD} = sub { $self->_restore_watcher($watch) };
     $watch->{pid} = eval { $self->_spawn_watcher($watch) };
     if ( !$watch->{pid} ) {
         print STDERR "system menu watcher could not start: $@";
-        $SIG{CHLD} = $watch->{previous_chld};
         return ( undef, undef, 1 );
     }
+    _watch_state_write( $watch->{watcher}, "$watch->{pid}\n" );
+    $watch->{monitor} = eval {
+        my @inc = map { "-I$_" } grep { !ref && length } @INC;
+        spawn( [ $^X, @inc, '-MDeveloper::Dashboard::SystemMenu::Runner',
+                 '-e', 'Developer::Dashboard::SystemMenu::Runner->monitor_main($ARGV[0])',
+                 $watch->{state} ], {} );
+    };
     my $until = Time::HiRes::time() + 60;
     my $line;
     while ( Time::HiRes::time() < $until ) {
@@ -1238,32 +1257,57 @@ sub _start_watched {
     return ( $watch, $started, 1 );
 }
 
-# _restore_watcher(\%watch)
-# The service's SIGCHLD handler: a watcher that died under a
-# live service is named loudly, its orphaned worker ended
-# never left double, and a new watcher spawned over the same
-# state, so the menu is restored without the serving code
-# pumping anything. Any other child's death is not this
-# handler's business.
-sub _restore_watcher {
-    my ( $self, $watch ) = @_;
-    local $?;
-    return if $watch->{stopping} || $watch->{restoring} || !$watch->{pid};
-    my $dead = !process_running( $watch->{pid} )
-      || eval { Developer::Dashboard::GoRoutine::process_exited( $watch->{pid} ) };
-    return if !$dead;
-    $watch->{restoring} = 1;
-    eval { wait_process( $watch->{pid} ) };
-    print STDERR
-      "system menu watcher $watch->{pid} ended under the live service; "
-      . "restoring the menu under a new watcher\n";
-    $self->_end_own_orphan( $watch->{worker} );
-    unlink $watch->{verdict};
-    $watch->{pid} = eval { $self->_spawn_watcher($watch) };
-    print STDERR "system menu watcher could not be restored: $@"
-      if !$watch->{pid};
-    $watch->{restoring} = 0;
-    return;
+# monitor_main($state_path)
+# The monitor process (issue 551 hostile read): restoration
+# cannot live in a service SIGCHLD handler, because the real
+# serving callback is Starman and Net::Server installs its
+# own reaper inside it. A sibling monitor polls the watcher
+# instead: a watcher dead under a live service is named
+# loudly, its orphan ended, a new watcher spawned over the
+# same state. The monitor ends with the service or the stop.
+sub monitor_main {
+    my ( $class, $state_path ) = @_;
+    require Time::HiRes;
+    my $state = JSON::XS->new->utf8->decode( _watch_state_read($state_path) );
+    my $self  = $class->new(
+        config => $state->{config}, platform => $state->{platform},
+        worker_command => $state->{worker_command},
+        store => Developer::Dashboard::SystemMenu::Runner::SnapshotStore->new( $state->{indicators} ),
+    );
+    $SIG{TERM} = sub { exit 0 };
+    while ( _service_alive( $state->{service} ) && !-e $state->{stopping_file} ) {
+        my $note = _watch_state_read( $state->{watcher} );
+        my $pid = defined $note && $note =~ /\A([0-9]+)/ ? $1 + 0 : undef;
+        if ( $pid && ( !process_running($pid)
+                || eval { Developer::Dashboard::GoRoutine::process_exited($pid) }
+                || _process_zombie($pid) ) )
+        {
+            eval { wait_process($pid) };
+            print STDERR
+              "system menu watcher $pid ended under the live service; "
+              . "restoring the menu under a new watcher\n";
+            $self->_end_own_orphan( $state->{worker} );
+            unlink $state->{verdict};
+            my $new = eval { $self->_spawn_watcher( { state => $state_path } ) };
+            if ($new) { _watch_state_write( $state->{watcher}, "$new\n" ) }
+            else { print STDERR "system menu watcher could not be restored: $@"; Time::HiRes::sleep(1) }
+        }
+        Time::HiRes::sleep(0.1);
+    }
+    exit 0;
+}
+
+# _process_zombie($pid) / _service_alive($pid)
+# A zombie row is a dead process its parent never reaped,
+# whatever kill 0 says.
+sub _process_zombie {
+    my ($pid) = @_;
+    my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+    return $row && ( $row->{state} || '' ) =~ /\AZ/ ? 1 : 0;
+}
+sub _service_alive {
+    my ($pid) = @_;
+    return process_running($pid) && !_process_zombie($pid);
 }
 
 # watcher_main($state_path)
@@ -1290,7 +1334,7 @@ sub watcher_main {
     my $stopping = 0;
     $SIG{TERM} = sub { $stopping = 1 };
     $SIG{INT}  = sub { $stopping = 1 };
-    my $service_gone = sub { getppid() != $state->{service} || !process_running( $state->{service} ) };
+    my $service_gone = sub { !_service_alive( $state->{service} ) };
     my $note_worker = sub {
             _watch_state_write( $state->{worker},
             ( $self->{menu_pid} || '' ) . "\n" );
@@ -1364,7 +1408,9 @@ sub watcher_main {
     }
     my $had_worker = $self->{menu_pid} ? 1 : 0;
     my $stopped    = eval { $self->stop };
-    exit( $had_worker && !$stopped ? 2 : 0 );
+    my $code = $had_worker && !$stopped ? 2 : 0;
+    _watch_state_write( $state->{shutdown}, "$code\n" ) if $state->{shutdown};
+    exit $code;
 }
 
 # _stop_watcher(\%watch)
@@ -1379,33 +1425,34 @@ sub _stop_watcher {
     local $?;
     require Time::HiRes;
     $watch->{stopping} = 1;
-    $SIG{CHLD} = $watch->{previous_chld};
-    my $pid = $watch->{pid};
+    _watch_state_write( $watch->{stopping_file}, "stopping\n" );
+    kill 'TERM', $watch->{monitor} if $watch->{monitor};
+    my $note = _watch_state_read( $watch->{watcher} );
+    my $pid = defined $note && $note =~ /\A([0-9]+)/ ? $1 + 0 : $watch->{pid};
     my $verdict;
     if ($pid) {
         kill 'TERM', $pid;
         my $until = Time::HiRes::time() + 40;
         while ( Time::HiRes::time() < $until ) {
-            if ( !process_running($pid)
-                || eval { Developer::Dashboard::GoRoutine::process_exited($pid) } )
-            {
-                $verdict = eval { wait_process($pid) };
-                last;
-            }
+            my $code = _watch_state_read( $watch->{shutdown} );
+            if ( defined $code && $code =~ /\A([0-9]+)/ ) { $verdict = $1 + 0; last }
+            if ( !process_running($pid) || _process_zombie($pid) ) { $verdict = 0; last }
             Time::HiRes::sleep(0.05);
         }
-        if ( !defined $verdict ) {
-            kill 'KILL', $pid;
-            eval { wait_process($pid) };
-        }
+        kill 'KILL', $pid if !defined $verdict;
+        eval { wait_process($pid) };
     }
-    unlink $watch->{state}, $watch->{verdict}, $watch->{worker};
+    eval { wait_process( $watch->{monitor} ) } if $watch->{monitor};
+    eval { wait_process( $watch->{pid} ) } if $watch->{pid};
+    unlink $watch->{state}, $watch->{verdict}, $watch->{worker},
+      $watch->{watcher}, $watch->{stopping_file}, $watch->{shutdown};
     rmdir $watch->{dir};
     return 0 if $pid && ( !defined $verdict || $verdict != 0 );
     $self->{menu_pid}   = undef;
     $self->{items_file} = undef;
     return 1;
 }
+
 
 # run_with($callback)
 # Runs one foreground service while the configured native menu worker is active,
