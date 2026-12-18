@@ -977,6 +977,8 @@ async function scenario(name) {
     document.activeElement = editor;
     dispatch(form, 'focusin', { target: editor });
     await blurAndWait(3000); await settle();
+    out.editorValue = editor.value;
+    out.sourceValue = source.value;
   }
   else if (name === 'gate_feff_blur_twice') {
     // The FEFF edge spelled here, where a wide character costs
@@ -1058,6 +1060,107 @@ async function scenario(name) {
     for (const submit of out.submits.slice(out.submitsBeforePress))
       await land(submit);
     await settle();
+  }
+  else if (name === 'gate_doubt_face') {
+    // The doubt above in every other face it can be met in. The
+    // setup is the standing one byte for byte - A hung on its
+    // Save submit, the watchdog unlocking the editor, B typed
+    // and acked whole by fetch, the captured A submit landing
+    // late over the bridge so the disk stands at A under an ack
+    // that never answered that submit - and only the meeting
+    // differs, named by the spec: the page closed over it,
+    // implicit Enter, a re-carry refused 409 or answered 500
+    // before Play, a re-carry held unanswered across a bfcache
+    // restore, and C typed over a held Play re-carry that then
+    // answers 500. The 409 and the 500 are the standing
+    // labelled fault injections, spent on the re-carry alone and
+    // cleared after it; everything else is answered by the real
+    // app, and a form navigation any press itself makes is
+    // landed over the bridge, so the disk judges either honest
+    // carrier. The bfcache flight is never released: what Play
+    // does after the restore, it does with that answer still
+    // outstanding.
+    const face = spec.face || '';
+    const land = async submit => bridgeRequest('POST', submit.action,
+      new URLSearchParams(submit.fields).toString(),
+      'application/x-www-form-urlencoded');
+    typeInstruction(); await pressSave();
+    await advance(65000); await settle();
+    out.lockedAfterWatchdog = (editor.disabled || editor.readOnly
+      || source.disabled || source.readOnly) ? 1 : 0;
+    typeText(spec.instruction_b);
+    await blurAndWait(3000); await settle();
+    out.fetchesBeforePress = out.fetches.length;
+    if (out.submits[0]) await land(out.submits[0]);
+    await settle();
+    out.seqBeforePress = carrierSeq;
+    out.submitsBeforePress = out.submits.length;
+    const noteFinal = () => {
+      out.seqBeforeFinal = carrierSeq;
+      out.submitsBeforeFinal = out.submits.length;
+      out.alertsBeforeFinal = out.alerts.length;
+      out.textsBeforeFinal = out.texts.length;
+      out.navsBeforeFinal = out.navigations.length;
+    };
+    noteFinal();
+    if (face === 'close') {
+      fireBeforeUnload(); closePage(false);
+      await settle(); await advance(1000); await settle();
+    } else if (face === 'enter') {
+      document.activeElement = editor;
+      dispatch(form, 'focusin', { target: editor });
+      implicitSubmit();
+      await settle(); await advance(3000); await settle();
+      for (const submit of out.submits.slice(out.submitsBeforePress))
+        await land(submit);
+      await settle();
+    } else if (face === 'refused409' || face === 'control500') {
+      nextFetchOutcome = face === 'refused409' ? '409' : '500';
+      await pressSave();
+      await advance(3000); await settle();
+      nextFetchOutcome = 'ok';
+      for (const submit of out.submits.slice(out.submitsBeforePress))
+        await land(submit);
+      await settle();
+      noteFinal();
+      await pointerPlay();
+      await advance(3000); await settle();
+      for (const submit of out.submits.slice(out.submitsBeforeFinal))
+        await land(submit);
+      await settle();
+    } else if (face === 'bfcache') {
+      holdFetches = true;
+      await pressSave();
+      await advance(1000); await settle();
+      closePage(true); await settle();
+      document.visibilityState = 'visible'; document.hidden = false;
+      dispatch(window, 'pageshow', { persisted: true });
+      await advance(500); await settle();
+      noteFinal();
+      await pointerPlay();
+      await advance(3000); await settle();
+      for (const submit of out.submits.slice(out.submitsBeforeFinal))
+        await land(submit);
+      await settle();
+    } else if (face === 'newer_failure') {
+      holdFetches = true;
+      await pointerPlay();
+      out.lockedAfterPlay = (editor.disabled || editor.readOnly
+        || source.disabled || source.readOnly) ? 1 : 0;
+      if (!out.lockedAfterPlay) typeText(spec.instruction_c);
+      await pointerPlay();
+      out.seqBeforeFailure = carrierSeq;
+      releaseOne('500');
+      holdFetches = false;
+      await settle(); await advance(5000); await settle();
+      releaseFetches();
+      await settle(); await advance(3000); await settle();
+      for (const submit of out.submits.slice(out.submitsBeforePress))
+        await land(submit);
+      await settle();
+    }
+    out.editorValue = editor.value;
+    out.sourceValue = source.value;
   }
   else if (name === 'gate_401_probe_play_twice') {
     // 401 once, the session standing again, Play probing by a
@@ -8624,7 +8727,7 @@ CHILD
         # one fault injection is the spoofed acknowledgement,
         # labelled in the driver, its nonce read off the wire.
         SKIP: {
-            skip 'node is not available on this machine', 29 if !command_in_path('node');
+            skip 'node is not available on this machine', 46 if !command_in_path('node');
             my $decoded_attr = sub {
                 my ($value) = @_;
                 return '' if !defined $value;
@@ -9007,6 +9110,288 @@ CHILD
                       && !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] },
                     "612 gate: a spoofed acknowledgement with the nonce off the wire naming $label, an id the server refuses 400 whole, is a shown failure, nothing believed saved and Play over the flight navigating nowhere" )
                   or diag "$err; " . $facts_of->($f);
+            }
+
+            # The gate round on the fix for that round, every cell
+            # probed live in this harness before it was pinned. The
+            # doubted hung submit is honoured by an explicit Play
+            # or Save alone: closing over it, implicit Enter, a
+            # re-carry refused 409 and the doubt cleared before its
+            # outcome was known, and a re-carry held across a
+            # bfcache restore all lose B or render A bare in
+            # silence, and a newer edit over a held Play re-carry
+            # is dropped by the early return when that flight
+            # answers 500. The acknowledgement is believed on a
+            # substring or a route, never on the page the one
+            # parser names: a TITLE word, an HTML link, the stale
+            # route under a rename, the first of two BOOKMARKs and
+            # an invalid percent spelling are all believed and
+            # navigated to, while spellings the server stores and
+            # acks correct - an /app/ BOOKMARK, a percent spelling
+            # of a slash or a backslash, a literal backslash - are
+            # rejected by the client in a re-alert loop. And a NEL
+            # before the first modern header makes the parser see
+            # no BOOKMARK at all, the host overwritten whole under
+            # an ack the client believes. Outcome only throughout:
+            # no cell names a state shape, a signal or a parser,
+            # and the caveat on what a wire spoofer can still do
+            # stands in the POD.
+            my $disk_of = sub {
+                my ($id) = @_;
+                return eval { $store->read_saved_entry($id) } // '';
+            };
+            my $carrying = sub {
+                my ( $record, $marker ) = @_;
+                return ( $record->{instruction} // '' ) =~ /\Q$marker\E/
+                  || ( $record->{body} // '' ) =~ /\Q$marker\E/;
+            };
+            my $carriers_after = sub {
+                my ( $f, $seq, $marker ) = @_;
+                return grep { ( $_->{n} // 0 ) > $seq && $carrying->( $_, $marker ) }
+                  ( @{ $f->{fetches} || [] }, @{ $f->{submits} || [] },
+                    @{ $f->{beacons} || [] } );
+            };
+            my $guaranteed_after = sub {
+                my ( $f, $seq, $marker ) = @_;
+                my @beacons = grep { ( $_->{n} // 0 ) > $seq && $_->{accepted}
+                      && $carrying->( $_, $marker ) } @{ $f->{beacons} || [] };
+                my @keepalive = grep { ( $_->{n} // 0 ) > $seq && $_->{accepted}
+                      && $_->{keepalive} && ( $_->{outcome} // '' ) ne 'held'
+                      && $carrying->( $_, $marker ) } @{ $f->{fetches} || [] };
+                return ( @beacons, @keepalive );
+            };
+            my $shown_after_final = sub {
+                my ($f) = @_;
+                my @alerts = @{ $f->{alerts} || [] };
+                my @texts  = @{ $f->{texts}  || [] };
+                return grep { /fail|refus|could not|may not|unconfirm|not saved/i }
+                  ( @alerts[ ( $f->{alertsBeforeFinal} // 0 ) .. $#alerts ],
+                    @texts[ ( $f->{textsBeforeFinal} // 0 ) .. $#texts ] );
+            };
+            my $doubt_stood = sub {
+                my ($f) = @_;
+                return !$f->{lockedAfterWatchdog}
+                  && ( $f->{submitsBeforePress} // 0 ) >= 1
+                  && ( $f->{fetchesBeforePress} // 0 ) >= 1;
+            };
+            my $openings_after = sub {
+                my ( $f, $seq, $navs_before ) = @_;
+                return ( @{ $f->{navigations} || [] } - $navs_before )
+                  + grep { ( $_->{n} // 0 ) > $seq && ( $_->{mode} // '' ) eq 'render' }
+                      @{ $f->{submits} || [] };
+            };
+            for my $case (
+                [ 'wdclose612', $instruction_for->( 'wdclose612', 'wd-b-612' ),
+                    'closed over, beforeunload and pagehide alike' ],
+                [ 'wdlarge612',
+                    "TITLE: Pin612\n$sep\nBOOKMARK: wdlarge612\n$sep\nHTML: <p>wd-b-612</p>"
+                      . ( 'x' x 80000 ) . "\n",
+                    'a B past the 64KiB closing quota closed over' ],
+              )
+            {
+                my ( $id, $instruction_b, $label ) = @$case;
+                my ( $f, $err ) = $stage->( $id, 'gate_doubt_face', {
+                    face          => 'close',
+                    instruction_b => $instruction_b,
+                } );
+                my $disk   = $disk_of->($id);
+                my $warned = grep { $_->{prevented} || ( $_->{returnValue} // '' ) ne '' }
+                  @{ $f->{beforeunload} || [] };
+                my @carried = $guaranteed_after->( $f, $f->{seqBeforePress} // 0, 'wd-b-612' );
+                ok( $doubt_stood->($f)
+                      && ( $warned || ( @carried && $disk =~ /wd-b-612/ ) ),
+                    "612 gate: A hung, the watchdog, B acked whole and the captured A submit landing late over it, $label - B is warned for or carried out by a closing carrier the browser guarantees, with the disk at B where it is carried, never no beacon, no fetch and no warning under an ack that never answered the doubted submit" )
+                  or diag "$err; warned " . ( $warned ? 1 : 0 )
+                  . ', carried ' . scalar(@carried) . ', disk '
+                  . ( $disk =~ /wd-b-612/ ? 'B' : $disk =~ /sec-new-612/ ? 'A' : 'old' )
+                  . '; ' . $facts_of->($f);
+            }
+            {
+                my ( $f, $err ) = $stage->( 'wdenter612', 'gate_doubt_face', {
+                    face          => 'enter',
+                    instruction_b => $instruction_for->( 'wdenter612', 'wd-b-612' ),
+                } );
+                my $disk = $disk_of->('wdenter612');
+                my @carried = $carriers_after->( $f, $f->{seqBeforePress} // 0, 'wd-b-612' );
+                ok( $doubt_stood->($f) && @carried
+                      && $disk =~ /wd-b-612/ && $disk !~ /sec-new-612/
+                      && !@{ $f->{navigations} || [] },
+                    '612 gate: that same doubt met by implicit Enter in a form field re-carries B whole and the disk stands at B, Enter an edit intent exactly as Save is, never silence because the standing text was acked once' )
+                  or diag "$err; carried " . scalar(@carried) . ', disk '
+                  . ( $disk =~ /wd-b-612/ ? 'B' : $disk =~ /sec-new-612/ ? 'A' : 'old' )
+                  . '; ' . $facts_of->($f);
+            }
+            {
+                my ( $f, $err ) = $stage->( 'wd409612', 'gate_doubt_face', {
+                    face          => 'refused409',
+                    instruction_b => $instruction_for->( 'wd409612', 'wd-b-612' ),
+                } );
+                my $disk = $disk_of->('wd409612');
+                my @carried = $carriers_after->( $f, $f->{seqBeforeFinal} // 0, 'wd-b-612' );
+                my $landed = grep { ( $_->{n} // 0 ) > ( $f->{seqBeforePress} // 0 )
+                      && ( $_->{n} // 0 ) <= ( $f->{seqBeforeFinal} // 0 )
+                      && $carrying->( $_, 'wd-b-612' ) } @{ $f->{submits} || [] };
+                ok( $doubt_stood->($f)
+                      && ( ( $disk =~ /wd-b-612/ && ( @carried || $landed ) )
+                        || ( $shown_after_final->($f)
+                          && !$openings_after->( $f, $f->{seqBeforeFinal} // 0,
+                              $f->{navsBeforeFinal} // 0 ) ) ),
+                    '612 gate: the doubt re-carried by Save and that carrier refused 409 with nothing stored, then Play - B carried again whole with the disk at B, or the failure shown with no navigation, never the doubt cleared before its outcome was known and a bare render opened over A' )
+                  or diag "$err; carried " . scalar(@carried) . ', disk '
+                  . ( $disk =~ /wd-b-612/ ? 'B' : $disk =~ /sec-new-612/ ? 'A' : 'old' )
+                  . '; ' . $facts_of->($f);
+            }
+            {
+                my ( $f, $err ) = $stage->( 'wdbf612', 'gate_doubt_face', {
+                    face          => 'bfcache',
+                    instruction_b => $instruction_for->( 'wdbf612', 'wd-b-612' ),
+                } );
+                my $disk = $disk_of->('wdbf612');
+                my @carried = $carriers_after->( $f, $f->{seqBeforeFinal} // 0, 'wd-b-612' );
+                my @closing = $guaranteed_after->( $f, $f->{seqBeforePress} // 0, 'wd-b-612' );
+                my $navs = @{ $f->{navigations} || [] } - ( $f->{navsBeforeFinal} // 0 );
+                ok( $doubt_stood->($f)
+                      && ( ( @closing && $disk =~ /wd-b-612/ )
+                        || ( @carried && !$navs )
+                        || ( $shown_after_final->($f)
+                          && !$openings_after->( $f, $f->{seqBeforeFinal} // 0,
+                              $f->{navsBeforeFinal} // 0 ) ) ),
+                    '612 gate: the doubt re-carried by a fetch held unanswered, the page frozen and restored with that flight never released, then Play - a closing carrier with the disk at B, B carried again, or the outstanding save shown, never a restore resetting the doubt whole and a bare render of A with no alert' )
+                  or diag "$err; carried " . scalar(@carried) . ', disk '
+                  . ( $disk =~ /wd-b-612/ ? 'B' : $disk =~ /sec-new-612/ ? 'A' : 'old' )
+                  . '; ' . $facts_of->($f);
+            }
+            {
+                my ( $f, $err ) = $stage->( 'wd500612', 'gate_doubt_face', {
+                    face          => 'control500',
+                    instruction_b => $instruction_for->( 'wd500612', 'wd-b-612' ),
+                } );
+                my $disk = $disk_of->('wd500612');
+                my @carried = $carriers_after->( $f, $f->{seqBeforeFinal} // 0, 'wd-b-612' );
+                ok( $doubt_stood->($f) && @carried && $disk =~ /wd-b-612/
+                      && $openings_after->( $f, $f->{seqBeforeFinal} // 0,
+                          $f->{navsBeforeFinal} // 0 ) == 1,
+                    '612 gate: the control - the doubt re-carried by Save and answered 500, then Play carries B whole, the disk stands at B and exactly one render opens, the 409 and bfcache cells above judged against a failure face that already works' )
+                  or diag "$err; carried " . scalar(@carried) . ', disk '
+                  . ( $disk =~ /wd-b-612/ ? 'B' : $disk =~ /sec-new-612/ ? 'A' : 'old' )
+                  . '; ' . $facts_of->($f);
+            }
+            {
+                my ( $f, $err ) = $stage->( 'wdnewer612', 'gate_doubt_face', {
+                    face          => 'newer_failure',
+                    instruction_b => $instruction_for->( 'wdnewer612', 'wd-b-612' ),
+                    instruction_c => $instruction_for->( 'wdnewer612', 'wd-c-612' ),
+                } );
+                my $disk = $disk_of->('wdnewer612');
+                my @carried = $carriers_after->( $f, $f->{seqBeforePress} // 0, 'wd-c-612' );
+                ok( $doubt_stood->($f)
+                      && ( $f->{lockedAfterPlay}
+                        ? @{ $f->{alerts} || [] } && !@{ $f->{navigations} || [] }
+                        : @carried == 1 && $disk =~ /wd-c-612/
+                          && $openings_after->( $f, $f->{seqBeforePress} // 0, 0 ) == 1 ),
+                    '612 gate: Play re-carrying the doubted B by a fetch held unanswered, C typed over that flight in an unlocked editor, Play again and only then the B flight answering 500 - exactly one carrier takes C, the disk stands at C and its ack opens exactly one render, a locked editor excusing the typing and never the newer edit dropped by an early return, tried zero times' )
+                  or diag "$err; C carriers " . scalar(@carried) . ', disk '
+                  . ( $disk =~ /wd-c-612/ ? 'C' : $disk =~ /wd-b-612/ ? 'B'
+                      : $disk =~ /sec-new-612/ ? 'A' : 'old' )
+                  . '; ' . $facts_of->($f);
+            }
+            for my $case (
+                [ 'ackapphost612', '/app/ackapp612', 'ack-app-612', ['ackapp612'],
+                    'a BOOKMARK of /app/ackapp612, stored at ackapp612 and acked correct, the empty first segment no refusal' ],
+                [ 'ackpcthost612', 'a%2Fb612', 'ack-pct-612', ['a%2Fb612'],
+                    'a BOOKMARK of a%2Fb612, stored under that spelling whole with its href escaped again, a validator decoding the percent slash no refusal' ],
+                [ 'ackbsphost612', 'a%5Cb612', 'ack-bsp-612', ['a%5Cb612'],
+                    'a BOOKMARK of a%5Cb612, stored under that spelling whole, a validator decoding the percent backslash no refusal' ],
+              )
+            {
+                my ( $host, $bookmark, $marker, $pages, $label ) = @$case;
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( $host, 'sec-old-612' ) ) );
+                my ( $f, $err ) = $capture->( $host, 'gate_ws_blur_twice',
+                    { instruction => $instruction_for->( $bookmark, $marker ) } );
+                my @fetches = @{ $f->{fetches} || [] };
+                my $stored = grep { $disk_of->($_) =~ /\Q$marker\E/ } @$pages;
+                ok( @fetches == 1 && ( $fetches[0]{answerStatus} // 0 ) == 200
+                      && !@{ $f->{alerts} || [] } && !@{ $f->{errors} || [] }
+                      && !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] }
+                      && $stored,
+                    "612 gate: $label - blurred and blurred again it is one autosave believed whole with no alert and the marker on disk, never a save stored and acked correct and alerted over on every blur" )
+                  or diag "$err; stored " . ( $stored ? 1 : 0 ) . '; ' . $facts_of->($f);
+            }
+            {
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( 'ackbshost612', 'sec-old-612' ) ) );
+                my ( $f, $err ) = $capture->( 'ackbshost612', 'gate_ws_blur_twice',
+                    { instruction => $instruction_for->( 'bsa612\bsb612', 'ack-bs-612' ) } );
+                my $stored = grep { $disk_of->($_) =~ /ack-bs-612/ } 'bsa612\bsb612', 'bsa612/bsb612';
+                ok( $feff_honest->( $f, $stored ),
+                    '612 gate: a BOOKMARK with a literal backslash, the Windows spelling, blurred and blurred again, is believed whole with the marker on disk or refused in words once - never stored and acked correct and rejected by the client in a re-alert loop with no way out but abandoning the page' )
+                  or diag "$err; stored " . ( $stored ? 1 : 0 ) . '; ' . $facts_of->($f);
+            }
+            for my $victim (qw(Pin612 linked612 dupold612 renamed612)) {
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( $victim, 'victim-612' ) ) );
+            }
+            for my $case (
+                [ 'spoofpin612', $bookmarkless->('sec-new-612'), 'Pin612', '/app/Pin612',
+                    'Pin612', 'a word of the TITLE and nothing the parser names a page' ],
+                [ 'spooflink612',
+                    "TITLE: Pin612\n$sep\nHTML: <p>sec-new-612</p><a href=\"/app/linked612\">there</a>\n",
+                    'linked612', '/app/linked612', 'linked612',
+                    'a page the HTML merely links to' ],
+                [ 'renamehost612', $instruction_for->( 'renamed612', 'sec-new-612' ),
+                    'renamehost612', '/app/renamehost612', 'renamed612',
+                    'the stale route itself under a BOOKMARK renaming the page to renamed612' ],
+                [ 'duphost612',
+                    "TITLE: Pin612\n$sep\nBOOKMARK: dupold612\n$sep\nBOOKMARK: dupnew612\n$sep\nHTML: <p>sec-new-612</p>\n",
+                    'dupold612', '/app/dupold612', 'dupold612',
+                    'the first of two BOOKMARKs, where the one parser names dupnew612' ],
+                [ 'spoofpct612', "TITLE: Pin612\n$sep\nHTML: <p>%2F% sec-new-612</p>\n",
+                    '%2F%', '/app/%252F%25', undef,
+                    'the invalid percent spelling %2F% carried in the HTML, a decode that throws no pass' ],
+              )
+            {
+                my ( $id, $instruction, $ack_id, $play_url, $victim, $label ) = @$case;
+                my ( $f, $err ) = $stage->( $id, 'gate_ack_spoof_bookmarkless', {
+                    instruction  => $instruction,
+                    ack_id       => $ack_id,
+                    ack_play_url => $play_url,
+                } );
+                my $disk = $disk_of->($id);
+                ok( $said->($f) && $disk =~ /sec-old-612/ && $disk !~ /sec-new-612/
+                      && ( !defined $victim
+                        || ( $disk_of->($victim) =~ /victim-612/
+                          && $disk_of->($victim) !~ /sec-new-612/ ) )
+                      && ( $f->{editorValue} // '' ) =~ /sec-new-612/
+                      && !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] },
+                    "612 gate: a spoofed acknowledgement with the nonce off the wire and nothing stored, naming $label, is a shown failure, the host and the named page whole on disk, the typed text still standing in the editor and Play over the flight navigating nowhere, a substring of the instruction never the page" )
+                  or diag "$err; " . $facts_of->($f);
+            }
+            {
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( 'nelleadhost612', 'sec-old-612' ) ) );
+                my ( $f, $err ) = $capture->( 'nelleadhost612', 'gate_ws_blur_twice', {
+                    instruction =>
+                      "NEL612TOK=== BOOKMARK ===\nnelnew612\n=== HTML ===\n<p>nel-m-612</p>\n",
+                } );
+                my @fetches = @{ $f->{fetches} || [] };
+                my @said    = $said->($f);
+                my $host    = $disk_of->('nelleadhost612');
+                my $refused = @fetches
+                  && ( $fetches[0]{answerStatus} // 0 ) >= 400
+                  && ( $fetches[0]{answerStatus} // 0 ) < 500
+                  && ( $fetches[0]{answerBody} // '' ) =~ /[A-Za-z]{3,}/;
+                ok( @fetches == 1 && !@{ $f->{navigations} || [] }
+                      && !@{ $f->{submits} || [] }
+                      && $host =~ /sec-old-612/ && $host !~ /nel-m-612/
+                      && ( ( ( $fetches[0]{answerStatus} // 0 ) == 200
+                            && !@{ $f->{alerts} || [] } && !@{ $f->{errors} || [] }
+                            && $disk_of->('nelnew612') =~ /nel-m-612/ )
+                        || ( $refused && @said == 1 ) ),
+                    '612 gate: a NEL before the first modern BOOKMARK header, blurred and blurred again, stores the marker at nelnew612 with the host whole and no alert, or is refused in words once with the host whole - never no BOOKMARK seen at all, the host overwritten whole under an ack believed in silence' )
+                  or diag "$err; host "
+                  . ( $host =~ /nel-m-612/ ? 'overwritten' : 'whole' )
+                  . '; ' . $facts_of->($f);
             }
         }
     }
@@ -9810,6 +10195,59 @@ travel with the split - beside the existing failed write, staging
 home, discovery, marker,
 modes, read-only parent and umask cells, with the EXDEV and
 Windows flags above carried over unpinned.
+
+=head1 THE DOUBT IN EVERY MEETING, THE ACK NAMES THE PARSED PAGE
+
+The gate round on the fix for the session, ack and watchdog round,
+cells 450-466, each probed live in this harness before it was
+pinned. The doubted hung submit was honoured by an explicit Play or
+Save alone. Closing over it, small and past the 64KiB quota alike,
+sent no beacon, no fetch and no warning; implicit Enter was silence;
+a re-carry refused 409 cleared the doubt before its outcome was
+known, and Play then opened a bare render over A; a re-carry held
+unanswered across a bfcache restore was reset whole by the restore,
+Play rendering A bare with no alert; and C typed over a held Play
+re-carry, Play pressed again, was dropped by the early return when
+the B flight answered 500, tried zero times against the standing
+invariant that a newer edit is tried once. The 500 twin of the 409
+cell stands as the green control: Play carries B whole and one
+render opens. A passive blur meeting the doubt is not pinned
+separately; the explicit and closing faces are the ones a user
+loses text by.
+
+The acknowledgement was believed on a substring of the instruction
+or on the route, never on the page the one parser names, so a
+spoofed ack with the nonce off the wire and nothing stored was
+believed and navigated to naming a word of the TITLE, a page the
+HTML merely links to, the stale route itself under a rename, the
+first of two BOOKMARKs where the parser names the second, and the
+invalid percent spelling %2F% carried in the HTML. The victim
+pages stand real on disk first, %2F% alone having no victim to
+stand, the server refusing that id whole. Away from the spoof, the
+same validator rejected spellings the server stores and acks
+correct - a BOOKMARK of /app/ackapp612, a%2Fb612 and a%5Cb612 under
+their own spellings, and a literal backslash, the Windows spelling,
+judged as the honest disjunction, believed whole or refused in
+words once. And a NEL before the first modern BOOKMARK header made
+the parser see no BOOKMARK at all, the host overwritten whole under
+an ack believed in silence; believed at the named page with the
+host whole, or refused in words once, are the only answers pinned.
+
+The caveat, plainly: a wire spoofer acking the correct id, the one
+the parser truly names, with the nonce read off the wire and
+nothing stored, is undetectable from the client as it stands, and
+no cell here pretends otherwise. What the pins demand is narrower
+and owed: never another page, and never a stale one. Answering
+that wants a server-bound signal or true matching against the
+parsed page; which shape is the developer's, and no cell names a
+mechanism, a signal spelling or a parser.
+
+Residual, named and not pinned: the ordering twin, a doubt
+re-carry acked whole and the doubted submit landing after that
+success too. Carriers landing out of order with no revision between
+them wants the sequence ruling named in RESIDUALS, not a guess
+here; the cells above land the late submit once, before the meeting
+under test, where the answer is owed whatever the ruling.
 
 =head1 RESIDUALS
 
