@@ -54,28 +54,52 @@ sub run {
         expired_sessions  => 0,
     };
 
-    # Invalid rotation configuration is rejected before anything is
-    # touched, explicitly: a configuration error is no storage fault,
-    # and dying here loses no report because no cleanup has happened.
-    for my $job ( @{ $self->_config->collectors || [] } ) {
-        next if ref($job) ne 'HASH';
-        my $name = $job->{name} || next;
-        my $rotation = $self->_collector_rotation($job);
-        next if !keys %{$rotation};
-        $self->_collector_store->_normalize_rotation( $name, $rotation );
-    }
     my $held = [];
+    my @faults;
+    # Issue 573: a config nobody can load loses no whole run. The
+    # preflight loaded the merged config unguarded before any stage,
+    # so one unparseable config.json - a file only the collector-log
+    # stage needs - died with no state root, no temp file and no
+    # expired session collected and no report to say so. The load is
+    # judged alone now, whatever it dies of: unparseable JSON, an
+    # unsupported collector mode, a bad multiple value, storage
+    # refusing the read. The fault stands in the report under
+    # config, ok false, the collector-log stage alone does not run,
+    # and every cleanup that needs no config - state roots, temp
+    # files, the expired-session sweep - is done and named as usual.
+    # Never silent whole loss, never silent success over a config
+    # nobody could read.
+    my $jobs = eval { $self->_config->collectors || [] };
+    if ( !defined $jobs ) {
+        my $fault = $@ || "the merged config could not be loaded, without a reason\n";
+        $fault =~ s/\s+\z//;
+        push @faults, { kind => 'config', fault => "the merged config could not be loaded, so no collector log was rotated: $fault" };
+    }
+    else {
+        # Invalid rotation values in a config that loaded perfectly
+        # well are still rejected before anything is touched,
+        # explicitly, exactly as they always were: a stated retention
+        # nobody can honour is a configuration error the operator
+        # must fix, no storage or load fault, and dying here loses no
+        # report because no cleanup has happened yet.
+        for my $job ( @{$jobs} ) {
+            next if ref($job) ne 'HASH';
+            my $name = $job->{name} || next;
+            my $rotation = $self->_collector_rotation($job);
+            next if !keys %{$rotation};
+            $self->_collector_store->_normalize_rotation( $name, $rotation );
+        }
+    }
     # Issue 573: no stage loses the report. Each stage records its
     # removals into the report as they happen and is guarded alone, so
     # a refusal in any one - a temp unlink storage refuses after a
     # real state removal, a rotation fault - leaves the cleanup done
     # named, the fault named beside it, ok false, and the later stages
     # still run. Never cleaned and lost, never silent success.
-    my @faults;
     my @stages = (
         [ 'state-roots', sub { $self->_cleanup_state_roots( min_age_seconds => $min_age_seconds, scanned => $scanned, dry_run => $dry_run, held => $held, removed_sink => $removed ) } ],
         [ 'temp-files', sub { $self->_cleanup_temp_files( min_age_seconds => $min_age_seconds, scanned => $scanned, dry_run => $dry_run, removed_sink => $removed ) } ],
-        [ 'collector-logs', sub { $self->_rotate_collector_logs( scanned => $scanned, now_epoch => $args{now_epoch}, dry_run => $dry_run, removed_sink => $removed ) } ],
+        ( defined $jobs ? [ 'collector-logs', sub { $self->_rotate_collector_logs( jobs => $jobs, scanned => $scanned, now_epoch => $args{now_epoch}, dry_run => $dry_run, removed_sink => $removed ) } ] : () ),
     );
     for my $stage (@stages) {
         my $done = eval { $stage->[1]->(); 1 };
@@ -133,12 +157,16 @@ sub _sweep_expired_sessions {
 
 # _rotate_collector_logs(%args)
 # Applies configured collector log retention rules through the collector storage layer.
-# Input: scanned hash reference, optional now_epoch integer, and optional dry_run boolean.
+# Input: scanned hash reference, optional now_epoch integer, optional dry_run
+# boolean, and optional jobs array reference - the collectors the caller
+# already loaded and judged, so a run never loads the merged config twice;
+# absent, the config is loaded here as it always was.
 # Output: list of collector-log rotation summary hash references.
 sub _rotate_collector_logs {
     my ( $self, %args ) = @_;
     my @rotated;
-    for my $job ( @{ $self->_config->collectors || [] } ) {
+    my $jobs = exists $args{jobs} ? $args{jobs} : $self->_config->collectors;
+    for my $job ( @{ $jobs || [] } ) {
         next if ref($job) ne 'HASH';
         my $name = $job->{name} || next;
         my $rotation = $self->_collector_rotation($job);
@@ -620,12 +648,18 @@ removals that were done and the fault in C<faults>, with C<ok> false, rather
 than dying whole after the cleanup or reporting silent success; every other
 stage is guarded the same way, its removals recorded as they happen, so no
 stage fault - a refused temp unlink, a rotation fault - loses the report.
-Each fault stands in C<faults> under its stage name - C<state-roots>,
-C<temp-files>, C<collector-logs> or C<expired-sessions> - C<ok> is false
-where any stage faulted, the later stages still run, and C<held> and
-C<faults> stand in the report only where they have something to name.
-Invalid rotation configuration is the one refusal before the stages: it dies
-before anything is touched, so there is no cleanup to lose. An expired
+Each fault stands in C<faults> under its stage name - C<config>,
+C<state-roots>, C<temp-files>, C<collector-logs> or C<expired-sessions> -
+C<ok> is false where any stage faulted, the later stages still run, and
+C<held> and C<faults> stand in the report only where they have something to
+name. A merged config nobody can load loses no whole run either: one
+unparseable F<config.json>, an unsupported collector mode or any other load
+fault stands in the report under C<config> at C<ok> false, the collector-log
+stage alone does not run, and the cleanup that needs no config - state roots,
+temp files, the expired-session sweep - is done and named as usual, never
+silent whole loss and never silent success. Invalid rotation values in a
+config that loaded perfectly well are the one refusal before the stages: they
+die explicitly before anything is touched, so there is no cleanup to lose. An expired
 session copy in the write-target root is left governing, and not counted in
 a dry run, where another copy stands in a deeper root - a corrupt one
 included - or storage cannot judge it: routine cleanup neither serves the

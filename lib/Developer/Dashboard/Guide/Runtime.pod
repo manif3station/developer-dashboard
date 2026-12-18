@@ -761,7 +761,9 @@ those user-space files while refreshing the home-only dd namespace.
 
 The public C<d2> entrypoint also stays thin for all built-in commands. It only stages and execs helper assets from F<share/private-cli/>, or,
 beside a home runtime that can stage no helper or a staged core that is no
-regular file, runs the shipped asset through its own interpreter instead,
+regular file or no managed file - an unmarked operator core never answers
+as the built-in and stands untouched - runs the shipped asset through its
+own interpreter instead,
 so a looped, file-shaped or otherwise unstageable home bricks no unrelated
 command while auth still fails loud over it; a canonical built-in is
 terminal either way, its exact path only, never a project shadow or an

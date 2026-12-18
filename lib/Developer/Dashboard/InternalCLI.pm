@@ -618,6 +618,26 @@ sub _managed_helper_file_current {
     return $content =~ /^\Q@{[ _managed_helper_version_marker() ]}\E\r?$/m ? 1 : 0;
 }
 
+# _staged_helper_is_managed($path, $name)
+# Judges whether one staged helper file is dashboard-managed at all
+# (issue 573): the ownership marker, or a recognised pre-marker
+# managed shape, exactly the judgement staging itself makes before
+# it may touch a target. A regular file test alone was no judgement:
+# staging preserves a user-owned unmarked file at the core name,
+# quite rightly, and a switchboard that then execed it let an
+# operator file nobody staged answer d2 auth itself. This reads
+# only; it never restages, chmods or otherwise touches the file.
+# Input: helper file path string and helper name string.
+# Output: boolean true when the file stands and is managed.
+sub _staged_helper_is_managed {
+    my ( $path, $name ) = @_;
+    return 0 if !defined $path || $path eq '' || !-f $path;
+    open my $fh, '<:raw', $path or die "Unable to read $path: $!";
+    my $content = do { local $/; <$fh> };
+    close $fh or die "Unable to close $path: $!";
+    return _is_dashboard_managed_helper( $content, $name ) ? 1 : 0;
+}
+
 # _helper_asset_path($name)
 # Resolves one private helper asset path from the repo share tree during
 # development or from the installed distribution share dir after install.
@@ -869,7 +889,12 @@ stripped of its executable bit has the bit restored, off Windows, where a
 shebang needs one. Only a file proven managed reaches that repair - a
 user-owned target is never chmodded, and a standing non-file is preserved,
 never copied over; what the switchboard then does with it, shipped core or a
-loud refusal, is C<bin/d2>'s seat.
+loud refusal, is C<bin/d2>'s seat. A user-owned unmarked regular file at the
+staged core name is preserved the same way and never restaged over: managed
+is judged by the ownership marker or a recognised pre-marker managed shape,
+the judgement staging itself makes, and an unmarked core never answers as
+the built-in - the shipped core runs instead, the operator file byte for
+byte as it stood.
 
 =for comment FULL-POD-DOC START
 

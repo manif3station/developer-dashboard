@@ -494,7 +494,9 @@ those files.
 A canonical built-in name is never an unknown subcommand. Once one matches,
 dispatch is terminal: the managed helper at its exact path, the shipped
 asset through the interpreter where the home can stage no helper or the
-staged core is no regular file, or a loud refusal in words - never a custom
+staged core is no regular file or no managed file - an unmarked operator
+file at the core name never answers as the built-in and is never restaged
+over - or a loud refusal in words - never a custom
 command of the same name, never an extension sibling beside an unrunnable
 helper, and never an unknown-command answer. Extension expansion belongs
 to custom commands alone.

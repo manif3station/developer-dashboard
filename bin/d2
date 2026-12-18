@@ -571,18 +571,26 @@ sub _builtin_helper_command {
 # Issue 573: the core a core helper delegates to is judged too.
 # Staging preserves a standing non-file silently, so a fifo,
 # directory or dangling core hung or broke every core command, the
-# revocation command included, with no bound. Where the staged core
-# is no regular file, the shipped core runs through this interpreter
-# instead - never a copy over the standing name - or dies loud.
+# revocation command included, with no bound. A regular file test
+# was still not the whole judgement: staging preserves a user-owned
+# unmarked file at the core name, quite rightly, and execing it let
+# an operator file nobody staged answer d2 auth itself, silently, at
+# whatever exit it chose. A built-in is managed or shipped code
+# only, managed judged as staging judges it - the ownership marker
+# or a recognised pre-marker shape. Where the staged core is no
+# regular file, or no managed file, the shipped core runs through
+# this interpreter instead - never a copy or a restage over the
+# standing name, the operator file byte for byte as it stood - or
+# dies loud naming the core.
 # Input: helper name and path registry.
 # Output: shipped core command list, or empty when the staged core stands.
 sub _shipped_core_command {
     my ( $helper, $paths ) = @_;
     return () if !Developer::Dashboard::InternalCLI::_helper_uses_dashboard_core($helper);
     my $core = Developer::Dashboard::InternalCLI::dashboard_core_path( paths => $paths );
-    return () if -f $core;
+    return () if Developer::Dashboard::InternalCLI::_staged_helper_is_managed( $core, '_dashboard-core' );
     my $asset = Developer::Dashboard::InternalCLI::_helper_asset_path('_dashboard-core');
-    die "Unable to run built-in d2 command '$helper': the staged core $core is no regular file and the shipped core is not there\n"
+    die "Unable to run built-in d2 command '$helper': the staged core $core is no managed core file and the shipped core is not there\n"
       if !defined $asset || $asset eq '' || !-f $asset;
     $shipped_helper_assets{$asset} = 1;
     return ( $asset, $helper );
@@ -994,8 +1002,13 @@ A built-in is its exact path only - no extension sibling beside an
 unrunnable helper name ever runs in its place - and where the staged
 core a helper delegates to is no regular file, a fifo, directory or
 dangling name, the shipped core runs through this interpreter rather
-than hanging the command. A custom command of no built-in name keeps
-its extension expansion.
+than hanging the command. No user-owned core answers as the built-in
+either: an unmarked regular file at the staged core name, preserved by
+staging, is never execed and never restaged over - managed is judged
+by the ownership marker or a recognised pre-marker shape, the shipped
+core runs through this interpreter or the command dies loud naming the
+core, and the operator file stands byte for byte. A custom command of
+no built-in name keeps its extension expansion.
 
 Built-in help requests are resolved through the shared CLI help catalog after
 the established main and per-command hook gates have run, but before a helper
