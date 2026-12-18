@@ -293,6 +293,53 @@ if ( @ARGV && $ARGV[0] eq '--helper' ) {
 
         # Exit at once: the frontend disappearing is the trigger.
     }
+
+    elsif ( $mode eq 'stop-dstate' || $mode eq 'stop-group-survivor' ) {
+
+        # Hostile read, issue 527: after KILL the helper called
+        # unbounded wait_process, so a D-state backend hung stop
+        # forever, and group death after KILL was never confirmed.
+        # Contract: TERM grace 5 s (ticket), KILL, then confirm
+        # death inside 5 s - the watchdog's kill bound - polling
+        # exited and group; reap only what is seen exited (or bound
+        # the wait itself); a survivor is warned loudly by pid, and
+        # the call returns. Never an unbounded wait, never silent
+        # success beside a survivor.
+        # D-state cannot be staged from userland, so its two
+        # observable facts are staged exactly: the backend never
+        # reads exited, and a blocking wait on it blocks. The wait
+        # stub sleeps, so an alarm-bounded wait still passes.
+        # Group survivor: leader truly reaped, group never reads
+        # down. Warnings are captured, not inherited stderr.
+        my $pid = $mode eq 'stop-dstate'
+          ? _spawn_backend( $dir, 1, 0 )
+          : _spawn_backend( $dir, 1, 1, 'mixed' );
+        $SIG{__WARN__} = sub {
+            open my $fh, '>>', "$dir/warnings" or return;
+            print {$fh} @_;
+            close $fh;
+        };
+        if ( $mode eq 'stop-dstate' ) {
+            no warnings 'redefine';
+            *Developer::Dashboard::Web::Server::_ssl_backend_exited = sub {0};
+            *Developer::Dashboard::GoRoutine::wait_process = sub {
+                _spew( "$dir/blocking-wait", "waited on $_[0]\n" );
+                sleep 60;
+                return 0;
+            };
+        }
+        else {
+            no warnings 'redefine';
+            *Developer::Dashboard::Web::Server::_ssl_backend_group_running =
+              sub { $_[0] ? 1 : 0 };
+        }
+        _spew( "$dir/stopper-pid", "stopper=$$ stopper_pgid=" . getpgrp(0) . "\n" );
+        die "suite never acknowledged the premises" if !_wait_file( "$dir/suite-ack", 60 );
+        my $t0 = Time::HiRes::time();
+        Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
+        _spew( "$dir/result",
+            sprintf "returned elapsed=%.2f stopper=%d\n", Time::HiRes::time() - $t0, $$ );
+    }
     exit 0;
 }
 
@@ -793,6 +840,58 @@ SKIP: {
       or diag 'watchdog log: ' . _slurp("$dir/watchdog.log");
     like( $line // '', qr/backend_alive=0/, 'bracket zombie: and logs it dead' );
     _cleanup( $backend, $holder );
+}
+
+# D-state after KILL: bounded return, loud survivor.
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my $stopper = _run_helper( 'stop-dstate', $dir );
+    ok( _wait_file( "$dir/backend-pids", 20 ), 'dstate premise: resistant backend stands' );
+    my ($backend) = _pids($dir);
+    ok( $backend && _alive($backend), 'dstate premise: live and recorded' );
+    _wait_file( "$dir/stopper-pid", 10 );
+    _spew( "$dir/suite-ack", "premises judged\n" );
+    my $returned = _wait_file( "$dir/result", 25 );
+    ok( $returned, 'dstate: stop returns bounded after KILL, never hangs in the wait' )
+      or diag( 'no result in 25 s; blocking wait: ' . _slurp("$dir/blocking-wait") );
+    my ($elapsed) = _slurp("$dir/result") =~ /elapsed=([0-9.]+)/;
+    cmp_ok( $elapsed || 999, '<', 20, 'dstate: grace plus confirm, no more' );
+    like( _slurp("$dir/warnings"), qr/\Q$backend\E/,
+        'dstate: the survivor is warned loudly by pid, not silent success' );
+    _cleanup( $backend, $stopper );
+}
+
+# Group never down after KILL: confirmed, loud, bounded.
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my $stopper = _run_helper( 'stop-group-survivor', $dir );
+    ok( _wait_file( "$dir/backend-pids", 20 ), 'survivor premise: master and worker stand' );
+    my ( $backend, $worker ) = _pids($dir);
+    ok( $backend && $worker && _alive($backend) && _alive($worker),
+        'survivor premise: both live' );
+    _wait_file( "$dir/stopper-pid", 10 );
+    _spew( "$dir/suite-ack", "premises judged\n" );
+    ok( _wait_file( "$dir/result", 25 ), 'survivor: the teardown returns bounded' );
+    my ($elapsed) = _slurp("$dir/result") =~ /elapsed=([0-9.]+)/;
+    cmp_ok( $elapsed || 999, '<', 20, 'survivor: inside grace plus confirm' );
+    cmp_ok( $elapsed || 0, '>=', 7.5,
+        'survivor: death was truly confirmed after KILL, not assumed at the signal' );
+    like( _slurp("$dir/warnings"), qr/\Q$backend\E/,
+        'survivor: the standing group is warned loudly by id' );
+    _cleanup( $backend, $worker, $stopper );
+}
+
+# Control: a clean stop warns about no survivor.
+{
+    my @warnings;
+    my $pid = Developer::Dashboard::GoRoutine::spawn( [ $^X, '-e', 'sleep 60' ], { process_group => 1 } );
+    {
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
+        Developer::Dashboard::Web::Server::_stop_ssl_backend($pid);
+    }
+    ok( !_alive($pid), 'quiet control: the child is down' );
+    is( scalar( grep { /\Q$pid\E/ } @warnings ), 0,
+        'quiet control: no survivor warning on a clean stop' );
 }
 
 done_testing();
