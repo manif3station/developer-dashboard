@@ -824,6 +824,19 @@
 # readable mismatch guard beside it. Cell 25 likewise: --all
 # beside an unjudgeable layer still cuts reachable accounts.
 #
+# 69. The account lock at a broken home end: the home auth
+#    directory itself looped, --all still cuts the reachable
+#    project account, judged after the restore, and stays loud
+#    over the home account behind it.
+# 70. No shipped asset beside an unmanaged staged helper, at
+#    the public helper_content seat in a fake install tree:
+#    the death names the helper, never an empty path, and the
+#    operator body is never the asset.
+# 71. Concurrent rotations serialised: the first held between
+#    its copies by a rename seam, the second witnessed into
+#    the operation and held out whole, one uniform record in
+#    both layers at the end under the second password alone.
+#
 # HOW TO USE: prove -b t/1180-issue573-session-revocation.t
 
 use strict;
@@ -7865,6 +7878,373 @@ sub lan_ip {
             }
         }
         eval { $server->stop } if $server;
+    }
+}
+
+# =====================================================================
+# (69)-(71) The account lock and the unmanaged asset, hostile.
+# The lock stands at the home end, so a home end storage cannot
+# judge must not abandon the reachable accounts --all promises
+# to cut (69); an unmanaged staged helper beside no shipped
+# asset must die naming the helper, never reading an empty path
+# (70); and two rotations of one layered account, the first
+# held between its copies, must serialise to one uniform record
+# (71).
+# =====================================================================
+{
+    require Errno;
+    my $lock_indeterminate = sub {
+        my ($path) = @_;
+        my @stat = stat $path;
+        my $errno = $! + 0;
+        return !@stat && $errno != 0 && $errno != Errno::ENOENT()
+          && !-f $path && !-e $path && lstat $path ? 1 : 0;
+    };
+    my $lock_make_loop = sub {
+        my ($path) = @_;
+        my $name = ( File::Spec->splitpath($path) )[2];
+        return eval { symlink $name, $path } ? 1 : 0;
+    };
+    my $lock_loops_work = do {
+        my $probe_dir = tempdir( CLEANUP => 1 );
+        my $probe     = File::Spec->catfile( $probe_dir, 'loop573lock' );
+        $lock_make_loop->($probe) && $lock_indeterminate->($probe) ? 1 : 0;
+    };
+    my $lock_layer_over = sub {
+        my ( $home, $proj_name ) = @_;
+        my $proj = File::Spec->catdir( $home, $proj_name );
+        make_path( File::Spec->catdir( $proj, '.developer-dashboard' ) );
+        $ENV{HOME} = $home;
+        chdir_to($proj);
+        my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+        my $rt = build_runtime( $home, $paths );
+        chdir_to($proj);
+        return $rt;
+    };
+    my $lock_slurp = sub {
+        my ($path) = @_;
+        open my $fh, '<:raw', $path or die "Unable to read $path: $!";
+        local $/;
+        my $text = scalar <$fh>;
+        close $fh;
+        return defined $text ? $text : '';
+    };
+
+    # --- (69) --all beside a broken home end cuts the reachable --
+    # The Access contract: --all is best effort then loud, every
+    # account the reachable roots enumerate attempted, accounts
+    # behind an unjudgeable layer uncut and never certified. The
+    # one account lock stands in the home-end auth directory, so
+    # looping THAT directory - not the users root under it, which
+    # cell 21 loops and which leaves the lock seat healthy - is
+    # the shape that can abandon a healthy project account: the
+    # lock open dies before its copy is ever attempted. The cut
+    # is judged only after the home end is restored, so a check
+    # failing closed over the loop itself can never pass this
+    # vacuously; the home session standing after is why the
+    # loudness was owed. A named revoke is not pinned here:
+    # strict seats may fail closed whole.
+  SKIP: {
+        skip 'no symlink loop can be staged here, so no cannot-tell path - the broken home end cells', 5
+          if !$lock_loops_work;
+        my $home    = tempdir( CLEANUP => 1 );
+        my $home_rt = build_runtime($home);
+        $home_rt->{auth}->add_user( username => 'lock_home_hidden', password => 'lock-home-123456', role => 'helper' );
+        my ( undef, $home_cookie ) = login( $home_rt, 'lock_home_hidden', 'lock-home-123456' );
+        my $rt = $lock_layer_over->( $home, 'proj573lockend' );
+        $rt->{auth}->add_user( username => 'lock_proj_cut', password => 'lock-proj-123456', role => 'helper' );
+        my ( undef, $proj_cookie ) = login( $rt, 'lock_proj_cut', 'lock-proj-123456' );
+        my @user_roots = $rt->{paths}->users_roots;
+        my $home_auth  = dirname( $user_roots[-1] );
+        run_d2_cmd( 'auth', 'list-users' );
+        ok( @user_roots == 2
+              && -f File::Spec->catfile( $user_roots[0], 'lock_proj_cut.json' )
+              && !-e File::Spec->catfile( $user_roots[-1], 'lock_proj_cut.json' )
+              && -f File::Spec->catfile( $user_roots[-1], 'lock_home_hidden.json' )
+              && ordinary( $rt, $proj_cookie ) == 200
+              && ordinary( $rt, $home_cookie ) == 200,
+            'premise: a healthy project account and a home account, both sessions live, the command runtime already staged' )
+          or diag("users: @user_roots");
+
+        my $aside = $home_auth . '-573-aside';
+        rename_dir_outside( $home_auth, $aside, File::Spec->catdir( $home, 'proj573lockend' ), 'set the home auth aside' );
+        $lock_make_loop->($home_auth) or die "Unable to stage the home auth loop: $!";
+        my $opened = opendir my $probe_dh, $user_roots[-1];
+        my $open_errno = $! + 0;
+        closedir $probe_dh if $opened;
+        ok( $lock_indeterminate->($home_auth) && !$opened && $open_errno != Errno::ENOENT()
+              && -f File::Spec->catfile( $user_roots[0], 'lock_proj_cut.json' ),
+            'premise: the home-end auth directory cannot be judged or opened, neither failure ENOENT, the project record still reachable' )
+          or diag("opendir errno $open_errno, home auth $home_auth");
+
+        my ( $out, $exit ) = run_d2_cmd( 'auth', 'revoke-sessions', '--all' );
+        ok( $exit != 0 && $out =~ /[A-Za-z]/,
+            '(69) --all beside a broken home end is loud and non-zero, never a success certified over the unseen home accounts' )
+          or diag("exit $exit, output: $out");
+
+        CORE::unlink($home_auth);
+        rename_dir_outside( $aside, $home_auth, File::Spec->catdir( $home, 'proj573lockend' ), 'restore the home auth' );
+        my ( $cut_code, $cut_crash ) = ordinary_or_crash( $rt, $proj_cookie );
+        ok( $cut_code == 401 && $cut_crash eq '',
+            '(69) the reachable project session was really cut while the home end stood broken - dead after the restore, never abandoned at the lock' )
+          or diag("exit $exit, project route $cut_code, crash $cut_crash, output: $out");
+        my ( $fresh, $fresh_cookie ) = login( $rt, 'lock_proj_cut', 'lock-proj-123456' );
+        ok( $fresh == 302 && ordinary( $rt, $fresh_cookie ) == 200
+              && ordinary( $rt, $home_cookie ) == 200,
+            '(69) guard: the project password stands and a fresh login works, and the home session behind the loop really stood uncut, which is why the loudness was owed' );
+        chdir_to($REPO);
+    }
+
+    # --- (70) No shipped asset dies naming the helper -------------
+    # Honest seat, named: the public helper_content of the real
+    # InternalCLI module, copied byte for byte into a fake
+    # install tree that ships no share asset at all - the real
+    # d2 chain cannot stage this, because the checkout it runs
+    # from always ships one. The staged home root holds an
+    # unmanaged core beside an unmanaged doctor, the shape that
+    # makes that root the fallback: the operator body must never
+    # be handed back as the asset, and the death must name the
+    # helper an operator has to go and fix, never an empty path
+    # ("Unable to read :"). Where a Developer-Dashboard dist is
+    # really installed on the leg a shipped asset stands, so
+    # the cell skips by name rather than judging it.
+    {
+        my $tree    = tempdir( CLEANUP => 1 );
+        my $lib     = File::Spec->catdir( $tree, 'lib' );
+        my $module  = File::Spec->catfile( $lib, 'Developer', 'Dashboard', 'InternalCLI.pm' );
+        my $shipped = File::Spec->catfile( $REPO, 'lib', 'Developer', 'Dashboard', 'InternalCLI.pm' );
+        wfile( $module, $lock_slurp->($shipped) );
+        my $fake_home = File::Spec->catdir( $tree, 'home' );
+        my $staged    = File::Spec->catdir( $fake_home, '.developer-dashboard', 'cli', 'dd' );
+        my $core_body   = "#!/usr/bin/env perl\nprint \"OPERATOR573 core\\n\";\n";
+        my $doctor_body = "#!/usr/bin/env perl\nprint \"OPERATOR573 doctor\\n\";\n";
+        wfile( File::Spec->catfile( $staged, '_dashboard-core' ), $core_body );
+        wfile( File::Spec->catfile( $staged, 'doctor' ),          $doctor_body );
+        my $script = File::Spec->catfile( $tree, 'probe.pl' );
+        wfile( $script, <<'PROBE' );
+use strict;
+use warnings;
+my $dist = eval { require File::ShareDir; File::ShareDir::dist_dir('Developer-Dashboard') };
+print 'DIST=' . ( defined $dist && $dist ne '' ? $dist : 'none' ) . "\n";
+require Developer::Dashboard::InternalCLI;
+print 'INC=' . ( $INC{'Developer/Dashboard/InternalCLI.pm'} || '' ) . "\n";
+my $content = eval { Developer::Dashboard::InternalCLI::helper_content('doctor') };
+my $error = $@ || '';
+$error =~ s/\s+/ /g;
+print "ERROR=$error\n";
+print 'CONTENT=' . ( defined $content ? $content : 'undef' ) . "\n";
+PROBE
+        my ( $out, $err, $status );
+        {
+            local $ENV{HOME} = $fake_home;
+            local $ENV{PERL5LIB};
+            local $ENV{PERL5OPT};
+            delete $ENV{PERL5LIB};
+            delete $ENV{PERL5OPT};
+            ( $out, $err, $status ) = capture { system $^X, "-I$lib", $script };
+        }
+        my $answer = ( $out // '' ) . ( $err // '' );
+      SKIP: {
+            skip 'a Developer-Dashboard dist is installed on this leg, so a shipped asset stands - the missing asset cells', 3
+              if $answer !~ /^DIST=none$/m;
+            my ($inc) = $answer =~ /^INC=(.*)$/m;
+            ( $inc = defined $inc ? $inc : '' ) =~ s{\\}{/}g;
+            my $module_norm = $module;
+            $module_norm =~ s{\\}{/}g;
+            ok( $lock_slurp->($module) eq $lock_slurp->($shipped)
+                  && $inc eq $module_norm
+                  && !-e File::Spec->catdir( $tree, 'share' )
+                  && !-e File::Spec->catdir( $lib, 'auto' ),
+                'premise: the real module whole in a tree shipping no asset, an unmanaged core and doctor staged at home' )
+              or diag("status $status, answer: $answer");
+            my ($error) = $answer =~ /^ERROR=(.*)$/m;
+            $error = '' if !defined $error;
+            ok( $error =~ /doctor/ && $error !~ /Unable to read\s*:/
+                  && $answer =~ /^CONTENT=undef$/m && $answer !~ /OPERATOR573/,
+                '(70) helper_content with no shipped asset dies naming the helper, never an empty path, and never hands back the operator body' )
+              or diag("status $status, answer: $answer");
+            ok( $lock_slurp->( File::Spec->catfile( $staged, 'doctor' ) ) eq $doctor_body
+                  && $lock_slurp->( File::Spec->catfile( $staged, '_dashboard-core' ) ) eq $core_body,
+                '(70) guard: both operator files stand untouched, byte for byte' );
+        }
+    }
+
+    # --- (71) Concurrent rotations serialise, one uniform record -
+    # Deterministic, not a race hoped for: a PERL5OPT seam in
+    # the first real rotation holds it between its two copies -
+    # the first record rename lands, the second is held before
+    # it lands, a marker saying so - and only then is the second
+    # real rotation launched, carrying the cell 67 progress
+    # witness so a slow start is never read as a lock. Without
+    # serialisation the second rotation finishes whole inside
+    # the hold and the first then lands its stale copy over one
+    # layer: a split account, both commands exit 0. With it,
+    # the second is still in its operation thirty seconds from
+    # reaching it (one derivation at most, the cell 67 line),
+    # and the final record is uniform in both layers under the
+    # second password alone. Either copy order passes: exactly
+    # one copy moved at the hold is all the premise asks.
+    {
+        my $home = tempdir( CLEANUP => 1 );
+        my $rt   = $lock_layer_over->( $home, 'proj573lockrace' );
+        $rt->{auth}->add_user( username => 'lock_race', password => 'lock-race-proj-1', role => 'helper' );
+        my $home_rt = build_runtime($home);
+        $home_rt->{auth}->add_user( username => 'lock_race', password => 'lock-race-home-1', role => 'helper' );
+        $rt = $lock_layer_over->( $home, 'proj573lockrace' );
+        my ( undef, $cookie ) = login( $rt, 'lock_race', 'lock-race-proj-1' );
+        my @user_roots = $rt->{paths}->users_roots;
+        my @records = map { File::Spec->catfile( $_, 'lock_race.json' ) } @user_roots;
+        run_d2_cmd( 'auth', 'list-users' );
+        my @before = map { $lock_slurp->($_) } @records;
+        ok( @user_roots == 2 && $before[0] ne $before[1] && ordinary( $rt, $cookie ) == 200,
+            'premise: one layered account, a copy in each layer and the two divergent, its session live' )
+          or diag("users: @user_roots");
+
+        my $seam_dir = tempdir( CLEANUP => 1 );
+        wfile( File::Spec->catfile( $seam_dir, 'Lock573.pm' ), <<'SEAM' );
+package Lock573;
+use strict;
+use warnings;
+sub _note {
+    my ( $path, $what ) = @_;
+    return if !defined $path || $path eq '';
+    if ( open my $fh, '>>', $path ) { print {$fh} "$what\n"; close $fh }
+    return;
+}
+my $wrapped = 0;
+sub _wrap {
+    return if $wrapped++;
+    my $pkg  = 'Developer::Dashboard::Auth';
+    my $real = $pkg->can('add_user') or return;
+    no strict 'refs';
+    no warnings 'redefine';
+    *{"${pkg}::add_user"} = sub { _note( $ENV{DD573_LOCK_MARKER}, 'reached add_user' ); return $real->(@_) };
+    return;
+}
+BEGIN {
+    *CORE::GLOBAL::require = sub (_) {
+        my ($what) = @_;
+        my $answer = CORE::require($what);
+        _wrap() if defined $what && $what =~ m{Developer/Dashboard/Auth\.pm$};
+        return $answer;
+    };
+    my $renames = 0;
+    *CORE::GLOBAL::rename = sub ($$) {
+        my ( $from, $to ) = @_;
+        if ( ( $ENV{DD573_LOCK_HOLD} || '' ) ne ''
+            && defined $to && $to =~ m{[/\\]lock_race\.json\z} && ++$renames == 2 )
+        {
+            _note( $ENV{DD573_LOCK_HOLD}, 'held between copies' );
+            my $until = time() + 180;
+            while ( !-e $ENV{DD573_LOCK_RELEASE} && time() < $until ) {
+                select undef, undef, undef, 0.05;
+            }
+        }
+        return CORE::rename( $from, $to );
+    };
+}
+1;
+SEAM
+        my $spawn = sub {
+            my ( $env, @args ) = @_;
+            require IPC::Open3;
+            local $ENV{PERL5LIB} = join( $Config::Config{path_sep}, $seam_dir, $ENV{PERL5LIB} );
+            local $ENV{PERL5OPT} = join( ' ',
+                grep { defined $_ && $_ ne '' } ( $ENV{PERL5OPT}, '-MLock573' ) );
+            local @ENV{ keys %{$env} } = @{$env}{ keys %{$env} };
+            my ( $cfh, $capture ) = tempfile( 'd2-573-lock-XXXXXX', TMPDIR => 1, UNLINK => 0 );
+            my ( $ifh, $in_path ) = tempfile( 'd2-573-lock-in-XXXXXX', TMPDIR => 1, UNLINK => 0 );
+            close $ifh;
+            open my $in_read, '<', $in_path or die "Unable to open $in_path: $!";
+            my $pid = IPC::Open3::open3( '<&' . fileno($in_read), '>&' . fileno($cfh), undef,
+                $^X, '-I' . File::Spec->catdir( $REPO, 'lib' ),
+                File::Spec->catfile( $REPO, 'bin', 'd2' ), @args );
+            die "Unable to launch the concurrent d2 command (@args)" if !$pid;
+            return { pid => $pid, capture => $capture, cfh => $cfh,
+                in_read => $in_read, in_path => $in_path, args => \@args };
+        };
+        my $poll = sub {
+            my ($child) = @_;
+            return @{ $child->{answer} } if $child->{answer};
+            my $done = waitpid( $child->{pid}, POSIX::WNOHANG() );
+            return if $done != $child->{pid};
+            my $status = $?;
+            close $child->{cfh};
+            close $child->{in_read};
+            CORE::unlink( $child->{in_path} );
+            my $out = -e $child->{capture} ? $lock_slurp->( $child->{capture} ) : '';
+            CORE::unlink( $child->{capture} );
+            $child->{answer} = [ $out, ( $status & 127 ) ? 128 + ( $status & 127 ) : $status >> 8 ];
+            return @{ $child->{answer} };
+        };
+        my $wait_for = sub {
+            my ( $child, $bound ) = @_;
+            my $until = Time::HiRes::time() + $bound;
+            while (1) {
+                my @answer = $poll->($child);
+                return @answer if @answer;
+                return if Time::HiRes::time() >= $until;
+                Time::HiRes::sleep(0.05);
+            }
+        };
+        my $held    = File::Spec->catfile( $seam_dir, 'held.marker' );
+        my $release = File::Spec->catfile( $seam_dir, 'release' );
+        my $marker  = File::Spec->catfile( $seam_dir, 'second.marker' );
+        my $first   = $spawn->(
+            { DD573_LOCK_HOLD => $held, DD573_LOCK_RELEASE => $release, DD573_LOCK_MARKER => '' },
+            'auth', 'add-user', 'lock_race', 'lock-race-first-2' );
+        my $until = Time::HiRes::time() + 120;
+        while ( !-e $held ) {
+            my @answer = $poll->($first);
+            die "the first rotation finished without standing between its copies, so nothing was held: @answer"
+              if @answer;
+            if ( Time::HiRes::time() >= $until ) {
+                wfile( $release, "go\n" );
+                die 'the first rotation never stood between its copies in 120 seconds - inconclusive, never a lock';
+            }
+            Time::HiRes::sleep(0.05);
+        }
+        my @mid   = map { $lock_slurp->($_) } @records;
+        my $moved = grep { $mid[$_] ne $before[$_] } 0, 1;
+        my $second = $spawn->(
+            { DD573_LOCK_HOLD => '', DD573_LOCK_RELEASE => $release, DD573_LOCK_MARKER => $marker },
+            'auth', 'add-user', 'lock_race', 'lock-race-second-3' );
+        $until = Time::HiRes::time() + 120;
+        while ( !-e $marker ) {
+            my @answer = $poll->($second);
+            if ( @answer || Time::HiRes::time() >= $until ) {
+                wfile( $release, "go\n" );
+                die "the second rotation never reached the account operation while the first stood held - inconclusive: @answer";
+            }
+            Time::HiRes::sleep(0.05);
+        }
+        ok( $moved == 1 && $lock_slurp->($held) =~ /^held between copies$/m
+              && $lock_slurp->($marker) =~ /^reached add_user$/m,
+            'premise: the first rotation really stands between its copies, exactly one moved, and the second has reached the account operation itself' )
+          or diag("copies moved $moved");
+
+        my @second_early = $wait_for->( $second, 30 );
+        my @still = map { $lock_slurp->($_) } @records;
+        wfile( $release, "go\n" );
+        ok( !@second_early && $still[0] eq $mid[0] && $still[1] eq $mid[1],
+            '(71) the second rotation is held out whole while the first stands between its copies - not finished thirty seconds from reaching the operation, no copy touched' )
+          or diag("second answered inside the hold: @second_early");
+
+        my @first_answer  = $wait_for->( $first,  120 );
+        my @second_answer = @second_early ? @second_early : $wait_for->( $second, 120 );
+        die 'a concurrent rotation never finished after the release'
+          if !@first_answer || !@second_answer;
+        my @final = map { $JSON->decode( $lock_slurp->($_) ) } @records;
+        my ( $second_code, $second_cookie ) = login( $rt, 'lock_race', 'lock-race-second-3' );
+        my ($first_code) = login( $rt, 'lock_race', 'lock-race-first-2' );
+        ok( $first_answer[1] == 0 && $second_answer[1] == 0
+              && $JSON->encode( $final[0] ) eq $JSON->encode( $final[1] )
+              && $second_code == 302 && ordinary( $rt, $second_cookie ) == 200
+              && $first_code == 401 && ordinary( $rt, $cookie ) == 401,
+            '(71) both rotations exit 0 over one uniform record in both layers, the second password alone standing and the old session cut - never a split account' )
+          or diag( "exits $first_answer[1] and $second_answer[1], second login $second_code, first login $first_code, "
+              . "outputs: $first_answer[0] | $second_answer[0]" );
+        chdir_to($REPO);
     }
 }
 
