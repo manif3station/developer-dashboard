@@ -3088,19 +3088,24 @@ sub _editor_rail_state_line {
 # [first, last] pairs.
 sub _editor_code_gaps {
     my ($states) = @_;
-    my $highest = 0;
-    for my $name ( keys %$states ) {
-        if ( $name =~ /\ACODE(\d+)\z/ && $1 > $highest ) { $highest = $1; }
-    }
+    # Arithmetic over the present numbers, never a walk of the
+    # span: one huge CODE number must not hold the render.
+    my @present = sort { $a <=> $b }
+      grep { $_ >= 2 }
+      map { /\ACODE(\d+)\z/ && ( $states->{$_} || 'missing' ) ne 'missing' ? $1 + 0 : () }
+      keys %$states;
+    my $highest = @present ? $present[-1] : ( $states->{CODE1} ? 1 : 0 );
     my @runs;
     my $total = 0;
-    for my $n ( 2 .. $highest ) {
-        next if ( $states->{"CODE$n"} || 'missing' ) ne 'missing';
-        $total++;
-        if ( @runs && $runs[-1][1] == $n - 1 ) { $runs[-1][1] = $n; }
-        else { push @runs, [ $n, $n ]; }
+    my $next  = 2;
+    for my $n (@present) {
+        if ( $n > $next ) {
+            push @runs, [ $next, $n - 1 ];
+            $total += $n - $next;
+        }
+        $next = $n + 1;
     }
-    return ( $highest, $total, \@runs );
+    return ( $highest, $total, \@runs, \@present );
 }
 
 # _editor_gap_label($run)
@@ -3125,17 +3130,19 @@ sub _editor_rail_html {
     my ( $states, $first, $bodies ) = @_;
     my @names = @EDITOR_SECTION_ORDER;
     my %gap_purpose;
-    my ( $highest, $gap_total, $gap_runs ) = _editor_code_gaps($states);
-    my %run_at = map { $_->[0] => $_ } @$gap_runs;
-    for my $n ( 2 .. $highest ) {
-        if ( ( $states->{"CODE$n"} || 'missing' ) ne 'missing' ) {
-            push @names, "CODE$n";
+    my ( $highest, $gap_total, $gap_runs, $code_present ) = _editor_code_gaps($states);
+    my @code_items = sort { $a->[0] <=> $b->[0] }
+      ( ( map { [ $_, 'present' ] } @$code_present ), ( map { [ $_->[0], 'run', $_ ] } @$gap_runs ) );
+    for my $item (@code_items) {
+        if ( $item->[1] eq 'present' ) { push @names, "CODE$item->[0]"; next; }
+        my $run = $item->[2];
+        if ( $gap_total <= 10 ) {
+            for my $n ( $run->[0] .. $run->[1] ) {
+                push @names, "CODE$n";
+                $gap_purpose{"CODE$n"} = 'A code block, in number order.';
+            }
         }
-        elsif ( $gap_total <= 10 ) {
-            push @names, "CODE$n";
-            $gap_purpose{"CODE$n"} = 'A code block, in number order.';
-        }
-        elsif ( my $run = $run_at{$n} ) {
+        else {
             my $label = _editor_gap_label($run);
             push @names, $label;
             my $count = $run->[1] - $run->[0] + 1;
@@ -3271,10 +3278,8 @@ sub _editor_intro_html {
 sub _editor_guide_html {
     my ($states) = @_;
     my @listed = @EDITOR_SECTION_ORDER;
-    my ( $highest, $gap_total, $gap_runs ) = _editor_code_gaps($states);
-    for my $n ( 2 .. $highest ) {
-        push @listed, "CODE$n" if ( $states->{"CODE$n"} || 'missing' ) ne 'missing';
-    }
+    my ( $highest, $gap_total, $gap_runs, $code_present ) = _editor_code_gaps($states);
+    push @listed, map { "CODE$_" } @$code_present;
     my @present = grep { ( $states->{$_} || 'missing' ) ne 'missing' } @listed;
     my @missing = grep { ( $states->{$_} || 'missing' ) eq 'missing' } @listed;
     if ( $gap_total && $gap_total <= 10 ) {
