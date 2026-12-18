@@ -110,7 +110,7 @@ my $tick_job = {
 };
 my $firehose_job = {
     name     => 'ws.firehose',
-    command  => q{perl -e "print q(x) x 1048576, qq(\n)"},
+    command  => q{perl -e "print time(), q(-), int(rand(1e9)), q( ), q(x) x 1048576, qq(\n)"},
     cwd      => 'home',
     interval => 1,
 };
@@ -181,7 +181,7 @@ ok( @loop_pids == 2, 'finding 1: both fixture collector loops start' );
 Time::HiRes::sleep(2.4);
 
 my $server = $LOADED
-  ? Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 2 )
+  ? Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 2, liveness_seconds => 600 )
   : undef;
 my $started = $server && eval { $server->start; 1 };
 SKIP: {
@@ -191,7 +191,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'server did not start', 4 if !$started;
+    skip 'server did not start', 6 if !$started;
 
     # The slow client first, while the server is fresh: it reads,
     # pauses, and reads again, and is never dropped.
@@ -207,6 +207,41 @@ SKIP: {
         'finding 1: the slow client producer is still registered' );
     close $slow;
 
+    # Premise, load-bearing (issue 549 round): the firehose really
+    # produces large, changing output. Issue 552 caps one run at
+    # 1,000,000 bytes, under MAX_OUT_BUFFER, and the collector poll
+    # dedupes identical content, so the old identical one-megabyte
+    # line could never overflow anything: one capped delivery,
+    # then silence. The run stamp makes every run differ; assert
+    # the combined file is large and its head moves before judging
+    # the drop. Liveness is set far away above, so only the
+    # overflow path can end this client.
+    my $combined = File::Spec->catfile(
+        $paths->collector_dir('ws.firehose'), 'combined' );
+    my $head_of = sub {
+        open my $fh, '<:raw', $combined or return undef;
+        my $n = read $fh, my $buf, 64;
+        close $fh;
+        return $n ? $buf : undef;
+    };
+    my $first_head = $head_of->();
+    my $premise    = 0;
+    for ( 1 .. 60 ) {
+        Time::HiRes::sleep(0.5);
+        my $head = $head_of->();
+        if (   defined $first_head
+            && defined $head
+            && $head ne $first_head
+            && ( -s $combined ) > 900_000 )
+        {
+            $premise = 1;
+            last;
+        }
+        $first_head = $head if !defined $first_head;
+    }
+    ok( $premise,
+        'finding 1 premise: the firehose output is large and changes between runs' );
+
     # The overflow client: it subscribes to the firehose and never
     # reads. Its out-buffer overflows, the flush attempts fail, and
     # the drop must follow: producer emptied, idle-stamped and reaped,
@@ -214,7 +249,7 @@ SKIP: {
     my ( $dead, undef ) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $dead, 'ws:collector:ws.firehose' );
     my $dropped = 0;
-    for ( 1 .. 40 ) {
+    for ( 1 .. 120 ) {
         Time::HiRes::sleep(0.5);
         if ( $server->producer_count('ws:collector:ws.firehose') == 0 ) { $dropped = 1; last; }
     }
@@ -279,7 +314,8 @@ pin follows whatever fields the implementation keeps on it.
 
 =head1 EXAMPLES
 
-The firehose collector prints a one-megabyte line every second; the
+The firehose collector prints a stamped one-megabyte line every
+second, so no two runs dedupe and the capped runs keep coming; the
 overflow case subscribes and never reads, then polls producer_count
 until the drop and the idle reap show, and checks the server closed
 the socket. The slow control subscribes to the one-line-per-second
