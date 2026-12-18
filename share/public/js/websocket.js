@@ -33,8 +33,9 @@
 // including the close the library itself makes when 45 seconds
 // of silence marks the connection stale, so a call still
 // silent at the stale mark rejects this way, carrying the
-// output collected before the silence; on a half-open socket
-// the close event timing is the browser's), timeout
+// output collected before the silence; a close event that
+// has not arrived within five seconds is completed by the
+// library's own bounded watchdog, below), timeout
 // (options.timeoutMs
 // elapsed; absent, the helper sets no timeout of its own),
 // cancelled (options.signal, an AbortSignal, aborted; an
@@ -137,12 +138,27 @@
 // clock, and 45 seconds of silence marks the connection stale
 // through onstate and closes it (issue 549), so the standing
 // reconnect replaces it instead of a half-open socket standing
-// for ever.
+// for ever. A transport can also stand in CLOSING and deliver
+// its close event very late, or never - measured on Windows,
+// where a raw close was answered in 2 ms and the built-in
+// client's close event took about 28.8 seconds, the run's
+// output lost meanwhile. So every close this library asks
+// for, every error whose close has not followed, and every
+// socket found standing in CLOSING carries a five second
+// watchdog: if the close event has not arrived by then, the
+// library runs the close event's own path itself, once -
+// pending calls settle as a connection failure carrying what
+// they collected, the standing one second reconnect is armed,
+// and the subscriptions replay. A close event inside the
+// bound is untouched, a late one publishes and arms nothing,
+// and an explicit D2WS.close() is never completed this way:
+// the page that closed the library stays closed.
 (function (global) {
   'use strict';
 
   var LIVENESS_IDENTITY = 'ws:liveness';
   var STALE_AFTER_MS = 45000;
+  var CLOSE_WATCHDOG_MS = 5000;
 
   var subscriptions = {};    // identity -> { handlers: [], live: bool }
   var stateHandlers = [];
@@ -261,6 +277,12 @@
   // whose close path is no longer the latest has no
   // recovery decision left to publish or arm.
   var closePathGeneration = 0;
+  // Bumped by an explicit D2WS.close(), so a close
+  // watchdog armed before it - including one whose socket
+  // the close path already detached, out of the explicit
+  // close's reach - can never complete a close in a later
+  // session (issue 549).
+  var watchdogSession = 0;
   var connectOptions = {};
   var hasConnected = false;
   var lastFrameAt = 0;
@@ -362,6 +384,16 @@
   }
 
   function checkStale() {
+    // A socket found standing in CLOSING, whoever asked
+    // for that close, carries the bounded watchdog
+    // (issue 549): this interval is what sees a close the
+    // library never asked for. Arming is idempotent, so
+    // the socket a stale or error close already armed
+    // keeps its first bound.
+    if (socket && socket.readyState === 2) {
+      if (socket._d2ArmCloseWatchdog) socket._d2ArmCloseWatchdog();
+      return;
+    }
     if (!socket || socket.readyState !== 1 || stale || !lastFrameAt) return;
     if (Date.now() - lastFrameAt >= STALE_AFTER_MS) {
       stale = true;
@@ -374,7 +406,13 @@
       // answered the stale state by closing the library
       // leaves no socket standing here.
       if (socket && socket.readyState === 1) {
-        try { socket.close(); } catch (err) {}
+        var closing = socket;
+        try { closing.close(); } catch (err) {}
+        // The close event may already have run, in which
+        // case the arming is a no-op; if the transport
+        // stands in CLOSING withholding it, the watchdog
+        // completes the close at the bound.
+        if (closing._d2ArmCloseWatchdog) closing._d2ArmCloseWatchdog();
       }
     }
   }
@@ -1243,10 +1281,17 @@
     // close state the pending calls settle on. The
     // routine runs once per socket, under this guard: the
     // second of the two events delivers nothing. The
-    // reconnect stays the close event's own - no
-    // reconnect is armed off the error.
+    // reconnect stays the close event's own - the error
+    // arms no reconnect itself, only the bounded watchdog
+    // that completes the close if its event never lands
+    // (issue 549).
     var closePathRan = false;
     var ownClosePathGeneration = 0;
+    var watchdogTimer = null;
+    var closeRecoveryRan = false;
+    function cancelCloseWatchdog() {
+      if (watchdogTimer) { global.clearTimeout(watchdogTimer); watchdogTimer = null; }
+    }
     function runClosePath() {
       if (closePathRan) return false;
       closePathRan = true;
@@ -1321,6 +1366,7 @@
     // subscription flags clear, since the marks armed on
     // this connection are not the successor's to answer.
     ws._d2Retire = function () {
+      cancelCloseWatchdog();
       closePathRan = true;
       connecting = false;
       Object.keys(subscriptions).forEach(function (identity) {
@@ -1328,7 +1374,17 @@
         subscriptions[identity].serverEnded = false;
       });
     };
-    ws.onclose = function () {
+    // The close event's whole recovery, run by the event
+    // itself or, at the five second bound, by the watchdog
+    // in its place (issue 549) - one routine, so a completed
+    // close settles, publishes and arms exactly as a
+    // delivered one does. Once per socket: a late real event
+    // after the watchdog, even inside the reconnect window
+    // before a successor stands, publishes and arms nothing
+    // a second time.
+    function completeClose() {
+      if (closeRecoveryRan) return;
+      closeRecoveryRan = true;
       runClosePath();
       if (closedByUser) return;
       // A close that arrives after a successor socket has
@@ -1362,10 +1418,37 @@
       if (reconnectTimer) { global.clearTimeout(reconnectTimer); reconnectTimer = null; }
       reconnectTimer = global.setTimeout(openSocket, 1000);
       fireState('reconnecting');
+    }
+    // The bounded close watchdog (issue 549). Armed when a
+    // close is asked for, when an error's close has not
+    // followed, or when the stale interval finds the socket
+    // standing in CLOSING; the first arming stands, so the
+    // bound runs from the close, never from a later look.
+    // A socket whose recovery already ran arms nothing, and
+    // the session mark leaves an explicit close final even
+    // for a watchdog whose socket was already detached.
+    ws._d2ArmCloseWatchdog = function () {
+      if (watchdogTimer || closeRecoveryRan || closedByUser) return;
+      if (typeof global.setTimeout !== 'function') return;
+      var session = watchdogSession;
+      watchdogTimer = global.setTimeout(function () {
+        watchdogTimer = null;
+        if (closedByUser || session !== watchdogSession) return;
+        completeClose();
+      }, CLOSE_WATCHDOG_MS);
+    };
+    ws.onclose = function () {
+      cancelCloseWatchdog();
+      completeClose();
     };
     ws.onerror = function () {
       runClosePath();
       try { ws.close(); } catch (err) {}
+      // The close path cleared the stale interval, so no
+      // poll will ever see this socket standing in CLOSING:
+      // the watchdog is armed here, explicitly, or an error
+      // whose close event never lands stands for ever.
+      ws._d2ArmCloseWatchdog();
     };
   }
 
@@ -2312,6 +2395,7 @@
       // detached socket is closed through its own close()
       // once the settles are done.
       closedByUser = true;
+      watchdogSession++;
       var ws = socket;
       socket = null;
       // The retirement settles the socket's once-guard:
