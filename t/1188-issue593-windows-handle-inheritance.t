@@ -59,7 +59,8 @@ sub bounded_wait {
 }
 
 my $sleeper = write_script( 'sleeper.pl',
-    "\$| = 1;\nprint qq(child alive\\n);\nsleep 120;\n" );
+    "\$| = 1;\nSTDERR->autoflush(1);\n"
+      . "print qq(child alive\\n);\nprint STDERR qq(child stderr\\n);\nsleep 120;\n" );
 
 my %arm_body = (
     control => '',
