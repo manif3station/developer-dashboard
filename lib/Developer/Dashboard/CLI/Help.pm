@@ -40,11 +40,11 @@ my %COMMANDS = (
         usage => 'd2 auth <add-user|list-users|remove-user|list-sessions|revoke-sessions> [arguments]',
         description => 'Manage browser dashboard helper users.',
         actions => {
-            'add-user'    => [ 'd2 auth add-user <username> <password>', 'Add a helper login; adding an existing username again rotates its password in place in every layered copy that stands, creating no shadow copy, and revokes its issued sessions; exactly two arguments.' ],
-            'list-users'  => [ 'd2 auth list-users', 'List configured helper users by username and role only, no arguments; a corrupt governing account or a standing users root it cannot open is a loud failure, never a clean incomplete list.' ],
-            'remove-user' => [ 'd2 auth remove-user <username>', 'Remove a helper login, exactly one username, every layered copy deepest first so a refusal resurrects nothing; an unknown user is an error, and its sessions are refused from the next request.' ],
+            'add-user'    => [ 'd2 auth add-user <username> <password>', 'Add a helper login; adding an existing username again rotates its password in place in every layered copy that stands, creating no shadow copy, and revokes its issued sessions; exactly two arguments. A copy or layer storage cannot judge is loud and non-zero, never skipped into success.' ],
+            'list-users'  => [ 'd2 auth list-users', 'List configured helper users by username and role only, no arguments; a corrupt governing account or a standing users root it cannot open is a loud failure, never a clean incomplete list; so is a governing copy storage cannot judge - the governing copy only, deeper shadowed copies not judged for the list.' ],
+            'remove-user' => [ 'd2 auth remove-user <username>', 'Remove a helper login, exactly one username, every layered copy deepest first so a refusal resurrects nothing; an unknown user is an error, and its sessions are refused from the next request. An unjudgeable copy or layer stops it loud with nothing removed.' ],
             'list-sessions' => [ 'd2 auth list-sessions', 'List standing helper sessions, no arguments, by username, expiry and an 8-character session id prefix, never a whole session id; a corrupt record or a standing sessions root it cannot open or read is a loud failure, never a clean empty list.' ],
-            'revoke-sessions' => [ 'd2 auth revoke-sessions <username>|--all', 'Revoke every session of one helper, or of everyone with --all, exactly one target, no extra arguments, password unchanged; revoke is accepted as a spelling of this action. An unknown user is an error, and --all cuts every session it can and still exits non-zero naming any account it could not and any standing users root it could not open or read; an account copy storage cannot judge is loud in a named revoke too, never certified cut.' ],
+            'revoke-sessions' => [ 'd2 auth revoke-sessions <username>|--all', 'Revoke every session of one helper, or of everyone with --all, exactly one target, no extra arguments, password unchanged; revoke is accepted at the command seat alone, no help action or completion candidate. An unknown user is an error, and --all cuts every session it can and still exits non-zero naming any account it could not and any standing users root it could not open or read; an account copy storage cannot judge is loud in a named revoke too, never certified cut.' ],
         },
     },
     collector => {
@@ -120,7 +120,7 @@ my %COMMANDS = (
         },
     },
     files => { usage => 'd2 files [-o json|table]', description => 'List effective named file aliases.' },
-    housekeeper => { usage => 'd2 housekeeper [--dry-run]', description => 'Clean dashboard-managed stale runtime state.' },
+    housekeeper => { usage => 'd2 housekeeper [--dry-run]', description => 'Clean dashboard-managed stale runtime state, rotate collector logs and sweep expired sessions; what cannot be judged is held and named, never stale, and any stage fault is named at ok false with a non-zero exit.' },
     indicator => {
         usage => 'd2 indicator <set|list|refresh-core> [arguments]',
         description => 'Manage prompt and dashboard indicators.',
@@ -229,7 +229,7 @@ my %COMMANDS = (
     tomq => { usage => 'd2 tomq [file] [query]', description => 'Query TOML input. File and query may come in either order, and with no file standard input is read; the query is a dotted path, or a Perl expression over $d, and no query prints the whole input, structures as JSON and scalars plain. The first argument naming an existing file is taken as the input file, so a plain query that also names a file is read as that file instead of querying standard input; write it quoted for the shell as \'$d.foo\' to keep it a query, provided no file of that literal name exists either. The $d. form takes only letters, digits and underscores in each segment, so a hash key with other punctuation needs a Perl expression with the key quoted, such as \'$d->{"my-key"}\', under the same no-such-file condition.' },
     upgrade => { usage => 'd2 upgrade [--dry-run]', description => 'Download and run the canonical dashboard installer.' },
     version => { usage => 'd2 version', description => 'Print the installed Developer Dashboard version.' },
-    which => { usage => 'd2 which [--edit] <cmd>|<skill>.<cmd>|<skill>.<sub-skill>.<cmd>', description => 'Resolve a built-in, layered or nested skill command and show the file behind it and its hook chain; --edit opens that file instead.' },
+    which => { usage => 'd2 which [--edit] <cmd>|<skill>.<cmd>|<skill>.<sub-skill>.<cmd>', description => 'Resolve a built-in, layered or nested skill command and show the file behind it and its hook chain; --edit opens that file instead. A built-in line names its staged path judged no further, not proof that file runs.' },
     workspace => {
         usage => 'd2 workspace <name> [-c|-C] [-d|--docker]',
         description => 'Create or attach to a tmux workspace session. Docker mode uses the Compose service named workspace, which must mount the alias at /workspace. A stopped service starts without building by default; uppercase -C requests a cached build with live progress. Running containers are reused. The name may instead come from WORKSPACE_REF or TICKET_REF, and the options may stand before or after it. -C is rejected without -d or --docker, and Docker is rejected without -c or -C and a registered path alias, so the valid forms are plain, -c alone, and -c or -C with Docker.',

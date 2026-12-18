@@ -839,7 +839,7 @@ Dispatch the path helper command.
 
 =head1 PURPOSE
 
-This module is the command runtime behind C<d2 paths> and C<d2 path ...>. It prints the active runtime roots, resolves named aliases, persists alias add/delete operations, computes the JSON payload used by shell helpers such as C<cdr> and C<which_dir>, and returns the live completion candidates used by the C<cdr> shell functions.
+This module is the command runtime behind C<d2 paths> and C<d2 path ...>. It prints the active runtime roots, resolves named aliases, persists alias add/delete operations, computes the JSON payload used by shell helpers such as C<cdr> and C<which_dir>, and returns the live completion candidates used by the C<cdr> shell functions. Its discovery is tolerant: a layer storage cannot judge is unlisted, and unlisted is never evidence it is absent; auth judges strict.
 
 =head1 WHY IT EXISTS
 

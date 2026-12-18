@@ -552,8 +552,8 @@ resolve the exact configured or scoped file target directly.
 The hashed `state_root`, `collectors_root`, `indicators_root`, and
 `sessions_root` paths live under the shared temp state tree, not inside the
 layered runtime config tree. If a reboot or temp cleanup removes one of those
-hashed state roots, the path registry recreates them automatically the next
-time dashboard code resolves them.
+hashed state roots, the path registry recreates them on a write
+resolution; a read-only resolution names them and ensures nothing.
 
 Its `runtime.json` metadata is rewritten
 only when missing, stale, or not owner-only; an unchanged owner-owned regular
@@ -567,7 +567,11 @@ Use `d2 which <target>` to inspect what `d2` would
 execute before you run it. The command prints one
 `COMMAND /full/path` line for the resolved file and then one
 `HOOK /full/path` line for each participating hook in runtime execution
-order.
+order. For a custom or skill command that file runs; for a
+canonical built-in `which` names the staged helper path judged no
+further, so beside an unmarked or non-regular name or an unstageable
+home, where dispatch runs shipped code or dies loud, it is not proof
+that file runs.
 
 That works for built-in helpers such as `jq`, layered custom commands
 such as `layered-tool`, single-level skill commands such as
@@ -596,7 +600,9 @@ Audit runtime permissions:
 
 The doctor command also checks staged helper drift under
 `~/.developer-dashboard/cli/dd/` and repairs dashboard-managed helper content
-with `--fix` when the installed helper assets are current. On Debian-family
+with `--fix` when the installed helper assets are current; an unmarked
+file at a helper name is reported stale and a fifo or directory missing,
+each preserved unfixed, clearing the name yours. On Debian-family
 bash hosts it also repairs dashboard-managed shell bootstrap lines that were
 previously appended after the non-interactive `return` guard in
 `~/.bashrc`.
@@ -667,10 +673,16 @@ Helper sessions show a Logout link in the page chrome. Logging out ends only
 the session presented and keeps the account; rotation, removal, username
 reuse and an explicit revoke cut issued sessions on their next request, a
 live WebSocket connection included. Account output carries username and role
-only, no salt, hash or session epoch ever printed, and a session id only
-ever as its first 8 characters. An unknown user, an extra argument and a
-listing that would be incomplete are all loud non-zero errors, and
-`d2 auth revoke` is accepted as a spelling of `revoke-sessions`. Helper page views also show the
+only, no salt, hash or session epoch ever printed. Auth output carries a
+session id only as its first 8 characters; the housekeeper names a
+non-regular or dangling session name whole only where no deeper copy
+stands or cannot be judged, so no live id is printed. An unknown user, an extra argument and a
+listing that would be incomplete are all loud non-zero errors. A
+layer or copy storage cannot judge is loud on the auth and
+session roads and skipped only by unrelated tolerant discovery,
+so a revoke is never certified over an unseen copy, while an
+unrelated command such as `d2 encode` still answers; and
+`d2 auth revoke` is accepted at the command seat alone, no help action or completion candidate. Helper page views also show the
 helper username in the top-right chrome instead of the local system account.
 Exact-loopback admin requests do not show a Logout link.
 

@@ -35,7 +35,10 @@ CLI hooks are inherited across the full chain instead of only a single
 project-or-home split. That contract is described in
 [Namespacing](Namespacing); [EnvFiles](EnvFiles) covers the same chain
 for environment files, [Skills](Skills) for skill lookup, and
-[Collectors](Collectors) for collector state.
+[Collectors](Collectors) for collector state. Existing means
+judged: a layer name storage cannot judge is skipped by tolerant
+ordinary discovery, not absent; the auth and session roads are
+strict and loud over it.
 
 **Code layers** are the groups of modules below: entry points, command
 helpers, registries and configuration, stores, pages, collectors, the
@@ -105,7 +108,7 @@ Inheritance is almost absent: `Developer::Dashboard` inherits from
 their Plack and Starman parents. Everything else composes.
 
 The composition root you can read is `share/private-cli/_dashboard-core`,
-the staged helper behind most built-in commands. In order, it builds:
+the private core behind most built-in commands, staged where managed and shipped through the interpreter where not. In order, it builds:
 
 1. `PathRegistry`, then `FileRegistry` from it.
 2. `IndicatorStore` and `Collector` from the paths, then
@@ -142,7 +145,7 @@ through the shared guard in `PathsRegistryArg`.
 
 | Layer | Modules | Responsibility | Calls |
 | --- | --- | --- | --- |
-| Entry points | `bin/d2`; `Developer::Dashboard`, `Handle`; `app.psgi` | `d2` is a thin switchboard: bootstrap, the main hook gate, layered per-command hooks, staging built-in helpers, resolving the effective command from the deepest child layer back to home, then exec. `use Developer::Dashboard` exports `d2()` and the GoRoutine functions, and makes `env->include(...)` available. | `bin/d2` loads `CLI::Help`, `InternalCLI`, `CLI::Suggest`, `Runtime::Result`, `Platform`, `EnvLoader`, `EnvAudit`, `PathRegistry`, `SkillManager` and friends, then execs a helper, a custom command or a skill command. `Handle` builds `PathRegistry`, `FileRegistry` and `Config` for in-process paths, and shells out to `d2` for everything else. |
+| Entry points | `bin/d2`; `Developer::Dashboard`, `Handle`; `app.psgi` | `d2` is a thin switchboard: bootstrap, the main hook gate, layered per-command hooks, staging built-in helpers, resolving a canonical built-in terminal at its exact path (managed, shipped through the interpreter, or loud; never shadow or sibling) and only an unclaimed name layered custom or skill, then exec. `use Developer::Dashboard` exports `d2()` and the GoRoutine functions, and makes `env->include(...)` available. | `bin/d2` loads `CLI::Help`, `InternalCLI`, `CLI::Suggest`, `Runtime::Result`, `Platform`, `EnvLoader`, `EnvAudit`, `PathRegistry`, `SkillManager` and friends, then execs a helper, a custom command or a skill command. `Handle` builds `PathRegistry`, `FileRegistry` and `Config` for in-process paths, and shells out to `d2` for everything else. |
 | Command helpers | `share/private-cli/*` (including `_dashboard-core`), `InternalCLI`, `CLI::*` | The real built-in command implementations, staged under `~/.developer-dashboard/cli/dd/` instead of exposed as global commands. `CLI::Help` is the canonical help and action catalog that help and completion share; the rest cover paths and files, open-file, structured data queries, skills, which, completion, suggestions, progress, runtime control, upgrade, API keys, ask, source, ticket and table helpers. | Helpers load the runtime services and the `CLI::*` module for their command. `CLI::*` modules call `PathRegistry`, `FileRegistry`, `Config`, `JSON`, `Platform` and, where relevant, `SkillManager` and `SkillDispatcher`. `CLI::OpenFile` composes its chooser, grep, ripgrep, Java source and utility modules. |
 | Registries, config, env | `PathRegistry`, `FileRegistry`, `Config`, `EnvLoader`, `EnvAudit`, `EnvInclude`, `PerlEnv`, `PathIdentity`, `PathsRegistryArg`, `Runtime::Result` | The central logical directory registry used across the runtime, shell helpers and background services, including the runtime layer chain; logical file names mapped to concrete files; global and repo-local configuration merged by logical identity, so deeper layers override fields without discarding inherited defaults; layered `.env` and `.env.pl` loading with provenance; hook `RESULT` and `LAST_RESULT` accessors. Discovery is tolerant everywhere except the auth seat: the users and sessions roots alone are strict, dying loud over a layer or project marker storage cannot judge, reusing no tolerant snapshot, and read-only resolution ensures nothing, so a session recheck stays a read and an unstageable home bricks no unrelated command. | `Config` calls `JSON` and `FileRegistry`. `EnvLoader` calls `EnvAudit`, `EnvInclude`, `PerlEnv` and `PathIdentity`. `PathRegistry` is near the bottom: `JSON`, `PathIdentity` and the older `Folder` wrapper. |
 | Stores | `PageStore`, `Collector`, `IndicatorStore` and `IndicatorStore::Watch`, `SessionStore`, `Auth` | File-backed state, one owner per kind: saved page documents and transient encoded page transport; collector job definitions, status, latest outputs and log transcripts with retention; small status indicators for the prompt and dashboard views; helper login sessions on disk; the local-first trust model and helper user records. | Stores take the paths registry and call `JSON`, `Codec`, `TimeUtils`, `IsoTimestamp` and similar small helpers. `Auth` calls `Crypto::PBKDF2` for password stretching. `IndicatorStore` calls `CronSchedule`, its optional filesystem `Watch`, and `Collector`. |
@@ -172,7 +175,10 @@ loud refusal - never a project shadow, an extension sibling or an unknown
 answer. The supervised seats judge the core the same way: the web
 listener and the collector supervisor, loop and worker spawn the staged
 core only where staging judges it managed, otherwise the shipped core
-or a loud refusal naming the core; the SSL backend and system menu
+or a loud refusal naming the core - an absent staged name, or a managed
+core not advertising itself, keeping the staged-path fallback where no
+shipped core advertises either, a spawn failure never a judged refusal;
+the SSL backend and system menu
 worker builders judge the core beside whatever the inherited
 running-helper variable names through one shared judge the same way,
 the variable earning an unmarked standing core nothing. Only a name no built-in claims resolves as a custom or skill command

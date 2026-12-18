@@ -125,8 +125,10 @@ are checked first; a custom path only after the smart route misses. See
 ## d2
 
 The one public command: a thin switchboard that runs the main gate and
-layered hooks, stages dashboard-managed helpers, resolves the effective
-command from the deepest child layer back to home, and execs it. See
+layered hooks, stages dashboard-managed helpers, resolves a canonical
+built-in terminal at its exact path - managed, shipped through the
+interpreter, or loud, never shadow or sibling - and only an unclaimed
+name layered custom or skill, and execs it. See
 [CLI-Reference](CLI-Reference).
 
 ## DD-OOP-LAYERS
@@ -137,7 +139,10 @@ existing `.developer-dashboard/` and `.d2/` runtime directory
 participates; at the same depth `.developer-dashboard/` has priority and
 is the write target. The deepest root takes writes; pages, nav, config,
 collectors, indicators, auth state, Docker folders, skills and hooks are
-inherited across the full chain. See [Namespacing](Namespacing).
+inherited across the full chain. Existing means judged: an
+unjudgeable layer name is skipped by tolerant ordinary discovery,
+never absent, and loud on the strict auth and session roads.
+See [Namespacing](Namespacing).
 
 ## DDDC
 
@@ -283,8 +288,9 @@ hooks. See [Namespacing](Namespacing).
 
 The built-in collector that is always present, every 900 seconds in Perl
 code: it removes stale hashed runtime state roots and leftover temp
-files, and rotates collector log transcripts where a collector defines
-`rotation`. See [Collectors](Collectors).
+files, rotates collector log transcripts where a collector defines
+`rotation`, and sweeps expired sessions; what cannot be judged is
+held and named, never stale. See [Collectors](Collectors).
 
 ## Identity
 
@@ -455,8 +461,9 @@ See [Runtime](Runtime) and [FAQ](FAQ).
 
 One `.developer-dashboard/` or `.d2/` directory in the chain. The hashed
 `state_root`, `collectors_root`, `indicators_root` and `sessions_root`
-live under the shared temp state tree instead, and are recreated
-automatically if a reboot or temp cleanup removes them. See
+live under the shared temp state tree instead, and are recreated on a
+write resolution if a reboot or temp cleanup removes them; read-only
+resolution names them and ensures nothing. See
 [Manual](Manual).
 
 ## Sandpit
@@ -596,6 +603,9 @@ instead of silent restart churn. See [Runtime](Runtime).
 
 `d2 which <target>`, which prints the resolved command file and each
 participating hook in runtime execution order, before you run anything.
+A custom or skill file is the file that runs; a canonical built-in's
+staged path is judged no further, and where dispatch would run shipped
+code or die loud `which` still names it, so it is not proof.
 `--edit` opens the resolved file instead. See [Manual](Manual).
 
 ## Workspace

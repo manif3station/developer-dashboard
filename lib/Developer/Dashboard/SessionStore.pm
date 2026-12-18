@@ -569,7 +569,10 @@ Developer::Dashboard::SessionStore - file-backed browser sessions
 =head1 SYNOPSIS
 
   my $sessions = Developer::Dashboard::SessionStore->new(paths => $paths);
-  my $session  = $sessions->create(username => 'mvu');
+  my $session  = $sessions->create(
+      username => 'mvu', remote_addr => $remote_addr );
+  # against a standing account; an epoch-less account mints a
+  # session that fails closed at check time
 
 =head1 DESCRIPTION
 

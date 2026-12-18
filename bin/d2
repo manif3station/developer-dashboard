@@ -896,6 +896,8 @@ d2 - thin command switchboard for Developer Dashboard
   d2 auth add-user <username> <password>
   d2 auth list-users
   d2 auth remove-user <username>
+  d2 auth list-sessions
+  d2 auth revoke-sessions <username>|--all
   d2 page new [id] [title]
   d2 page save <id>
   d2 page list
@@ -973,7 +975,10 @@ stages dashboard-managed built-in helpers under F<~/.developer-dashboard/cli/dd/
 
 =item *
 
-resolves the effective command from the deepest child layer back to home
+resolves a canonical built-in terminal at its exact path - managed,
+shipped through the interpreter, or loud, never a shadow or sibling -
+and only an unclaimed name as a layered custom or skill command,
+deepest child layer back to home
 
 =item *
 
@@ -982,7 +987,8 @@ execs the resolved helper or custom command
 =back
 
 The real built-in command implementations live outside this entrypoint, either
-in private staged helper scripts under F<share/private-cli/> or in reusable
+in private helper scripts under F<share/private-cli/>, staged where managed
+and shipped where not, or in reusable
 Perl modules loaded by those helpers.
 
 A canonical built-in is terminal: once one matches, it runs or fails loud
@@ -1021,12 +1027,14 @@ no built-in name keeps its extension expansion.
 
 Built-in help requests are resolved through the shared CLI help catalog after
 the established main and per-command hook gates have run, but before a helper
-body is dispatched. Root commands and actions accept C<--help>, C<-h>, or a
+body is dispatched. Root commands and catalogued actions accept C<--help>, C<-h>, or a
 trailing C<help>; the global form is C<d2 help E<lt>commandE<gt>
 [action...]>. Bare C<d2 help>, C<d2 --help>, and C<d2
 -h> print a concise index of public built-in commands instead of this full
 manual. Shell completion calls the same catalog-backed C<d2
-complete> command for public command, action, and option candidates.
+complete> command for public command, action, and option candidates. The
+one alias exception, C<d2 auth revoke>, stands at the command seat alone:
+no catalogue action, no completion candidate, its help forms errors.
 
 =head2 The main gate
 

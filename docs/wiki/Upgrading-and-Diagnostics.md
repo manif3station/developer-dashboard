@@ -97,13 +97,17 @@ structured document - a clean run reads ok true with an issue count of zero.
 It checks that directories are owner-only, that files are readable only by
 the owner unless they are meant to stay owner-executable, and that staged
 dashboard-managed helpers under `~/.developer-dashboard/cli/dd/` still match
-the currently shipped helper assets.
+the currently shipped helper assets. The audit is tolerant and
+two-way only: a root or helper storage cannot judge reads as not
+existing or helpers missing, never evidence it is absent; the
+auth and session roads judge strict for themselves.
 
 `--fix` repairs what the audit found: it applies the expected 0700 and 0600
 policy where needed, restages drifted helpers through the managed helper path
 when the installed assets are current, and on Debian-family bash hosts also
 repairs dashboard-managed shell bootstrap lines previously appended after the
-non-interactive `return` guard in `~/.bashrc`.
+non-interactive `return` guard in `~/.bashrc`. It repairs managed
+content only: an unmarked file at a helper name is reported stale and a fifo or directory missing, each preserved unfixed - clearing the name is yours.
 
 Two more checks ride in the same report. Where an SSL certificate stands,
 the doctor reports it expired as a failure, near expiry inside
@@ -129,7 +133,10 @@ roots and dashboard temp files past their minimum age, rotates collector log
 transcripts by their configured lines or window, and sweeps expired helper
 sessions, and it reports what it scanned and what it removed. `--dry-run`
 reports what a real run would scan, hold, remove and rotate, and removes
-and rotates nothing itself - read that first where the state tree holds something you are unsure
+and rotates nothing itself, though it still ensures the state base and
+roots and `runtime.json`, the sessions root and the log lock; refusals
+are only met on a real run, so the preview is a judgement, not a
+promise - read that first where the state tree holds something you are unsure
 about. An aged state root nobody can attribute - no runtime metadata, a
 corrupt or unreadable record, one recording no runtime root, or one recording
 no absolute runtime root - a bare name, blank space, a number or a relative
@@ -145,8 +152,10 @@ still run. A merged config nobody can load, one unparseable `config.json` or
 an unsupported collector mode, is that `config` fault: no collector log is
 rotated, and the cleanup that needs no config is done and named as usual,
 at the real `d2 housekeeper` command included - the shared core defers its
-startup config loads for that command alone, and every other command still
-dies loud at startup over such a config; a rotation nobody can honour
+startup config loads for that command alone, and every other shared-core
+command still dies loud at startup over such a config, the collector run
+of the housekeeper included, while help, version, a dedicated helper
+such as `d2 jq` and a custom command never load it; a rotation nobody can honour
 loses no whole run, whatever its shape - an unsupported key, an invalid
 value for a supported key, or no hash at all: that job's log alone is
 not rotated, the fault named at `ok` false, the cleanup that needs no
