@@ -2195,8 +2195,14 @@ CHILD
 # to stand under this config directory: unconfirmed
 # dies loudly before the marker save, with no success
 # JSON. No flag asks for no choice, so plain reuse of
-# the same listener still works, and a confirmed
-# same-scope listener still takes the explicit choice.
+# the same listener still works. A record carrying
+# config_root alone is still not confirmed for an
+# explicit choice: the marker is keyed by project root,
+# so a config directory names no project, and legacy
+# config-only state is project-unconfirmed and refuses
+# the same way. The confirmed same-project guard stands
+# in the next block, where the product writes the state
+# itself, so no state key is prescribed here.
 # Driven through the real CLI, port held by this
 # process, as the marker-order cells above; the
 # housekeeper is disabled so a successful reuse spawns
@@ -2237,7 +2243,7 @@ CHILD
         );
         my %state = ( host => '127.0.0.1', port => $port, workers => 1,
             ssl => 0, status => 'running', pid => $$ );
-        $state{config_root} = $fpaths->config_root if $case{confirmed};
+        $state{config_root} = $fpaths->config_root if $case{config_only};
         $fmanager->_write_web_state( \%state );
         $ffiles->write( 'web_pid', "$$\n" );
         chdir $proj or die "chdir $proj: $!";
@@ -2282,10 +2288,150 @@ CHILD
       or diag "exit=$exit out=$out err=$err after=$after";
 
     ( undef, $out, $err, $exit, $after ) =
-      $serve->( flags => ['--no-editor'], confirmed => 1 );
-    ok( $exit == 0 && $out =~ /"pid"\s*:\s*$$\b/ && $after == 1,
-        'guard: a confirmed same-scope listener still takes explicit --no-editor' )
-      or diag "exit=$exit out=$out err=$err after=$after";
+      $serve->( flags => ['--no-editor'], config_only => 1 );
+    ok( $exit != 0
+          && "$out$err" =~ /project|scope|config|unconfirmed|cannot confirm/i
+          && $out !~ /"pid"\s*:/,
+        'explicit --no-editor over config-only, project-unconfirmed state dies loudly, no success JSON' )
+      or diag "exit=$exit out=$out err=$err";
+    is( $after, 0,
+        'refused config-only --no-editor: no explicit choice was committed' );
+    close $sock;
+}
+
+# Same config root, different project: the explicit
+# marker is keyed by project root in the shared config
+# file, but the reuse preflight judges config_root
+# alone and the state written at start records no
+# project identity. Project B sharing HOME and
+# DEVELOPER_DASHBOARD_CONFIGS with the standing
+# listener for project A (repo false, editable) can
+# therefore save B's own --no-editor marker and report
+# success while A stays editable: the listener never
+# reads B's choice. Schema-free: the product writes
+# the state for A through its own start_web, at the
+# established seams (contention block above: both
+# background commands, both spawns, listener
+# enumeration and address map, the accepting probe,
+# the websocket port), so whichever branch this
+# platform takes and whatever identity a fix records,
+# it is the product's own record that is judged. The
+# spawned pid is this process, which really holds the
+# socket, so running_web's first arm (live pid file,
+# running state) discovers it in the real CLI exactly
+# as the fixtures above; the process table is narrowed
+# to nobody for the start alone, as the stale-state
+# cell narrows it, so a parallel serve on the proof
+# machine can never stand in for the absent listener.
+# Cwd, repo root and .git all name A at start and the
+# caller at the CLI, so any honest identity agrees.
+# No plain-reuse cell for B: a recorded different
+# config directory already refuses with no flag, so
+# whether a recorded different project does the same
+# or only refuses an explicit choice is the fix's
+# ruling to make, not a behaviour this pin prescribes.
+# The plain controls above carry no recorded project
+# and no explicit flag, so they stand either way.
+{
+    my $sock = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, ReuseAddr => 1,
+    ) or die "listen: $!";
+    my $port = $sock->sockport;
+    my $repo = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
+    my $fresh   = tempdir( CLEANUP => 1 );
+    my $configs = File::Spec->catdir( $fresh, 'configs' );
+    my $proj_a  = File::Spec->catdir( $fresh, 'proj-a' );
+    my $proj_b  = File::Spec->catdir( $fresh, 'proj-b' );
+    make_path( $configs, File::Spec->catdir( $proj_a, '.git' ),
+        File::Spec->catdir( $proj_b, '.git' ) );
+    _wfile( File::Spec->catfile( $configs, 'config.json' ),
+        qq|{"collectors":[{"name":"housekeeper","disable":1}]}\n|, 0644 );
+    _wfile( File::Spec->catfile( $proj_a, '.developer-dashboard.json' ),
+        qq|{"web":{"no_editor":false}}\n|, 0644 );
+    local $ENV{HOME} = $fresh;
+    local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $configs;
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    my $fpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+    my $ffiles = Developer::Dashboard::FileRegistry->new( paths => $fpaths );
+    my $choice = sub {
+        my ($proj) = @_;
+        chdir $proj or die "chdir $proj: $!";
+        return Developer::Dashboard::Config->new(
+            files => $ffiles, paths => $fpaths, repo_root => $proj )
+          ->web_settings->{no_editor};
+    };
+    my $fconfig = Developer::Dashboard::Config->new(
+        files => $ffiles, paths => $fpaths, repo_root => $proj_a );
+    my $fmanager = Developer::Dashboard::RuntimeManager->new(
+        app_builder => sub { die "app_builder must not be reached\n" },
+        config => $fconfig, files => $ffiles, paths => $fpaths,
+        runner => Developer::Dashboard::CollectorRunner->new(
+            collectors => Developer::Dashboard::Collector->new( paths => $fpaths ),
+            config => $fconfig, files => $ffiles, paths => $fpaths ),
+    );
+    chdir $proj_a or die "chdir $proj_a: $!";
+    my ( $started, $start_error );
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::RuntimeManager::_ps_processes =
+          sub { return () };
+        local *Developer::Dashboard::RuntimeManager::_windows_background_web_command =
+          sub { return ('perl.exe') };
+        local *Developer::Dashboard::RuntimeManager::_background_web_command =
+          sub { return ('perl') };
+        local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command =
+          sub { return $$ };
+        local *Developer::Dashboard::GoRoutine::spawn = sub { return $$ };
+        local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port =
+          sub { return ($$) };
+        local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port =
+          sub { return { $$ => ['127.0.0.1'] } };
+        local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+          sub { return 1 };
+        local *Developer::Dashboard::RuntimeManager::_configured_websocket_port =
+          sub { return undef };
+        local *Developer::Dashboard::RuntimeManager::_terminate_spawned_web_child =
+          sub { return 1 };
+        $started = eval {
+            $fmanager->start_web( host => '127.0.0.1', port => $port,
+                workers => 1, ssl => 0 );
+        };
+        $start_error = $@ // '';
+    }
+    my $seen = $fmanager->running_web;
+    ok( defined $started && $started == $$ && $seen && $seen->{pid} == $$
+          && defined $seen->{config_root}
+          && $seen->{config_root} eq $fpaths->config_root
+          && $choice->($proj_a) == 0 && $choice->($proj_b) == 0,
+        'project premise: product-written listener for editable A, shared config root, B has no choice' )
+      or diag "started=" . ( $started // 'undef' ) . " error=$start_error";
+    my $serve = sub {
+        my ($proj) = @_;
+        chdir $proj or die "chdir $proj: $!";
+        my ( $out, $err, $exit ) = capture {
+            system( $^X,
+                '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
+                '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
+                '-I' . File::Spec->catdir( $repo, 'lib' ),
+                File::Spec->catfile( $repo, 'bin', 'd2' ),
+                'serve', '--no-editor',
+                '--workers', 1, '--port', $port, '--host', '127.0.0.1' );
+        };
+        return ( $out, $err, $exit );
+    };
+    my ( $out, $err, $exit ) = $serve->($proj_b);
+    ok( $exit != 0
+          && "$out$err" =~ /project|scope|config|unconfirmed|cannot confirm/i
+          && $out !~ /"pid"\s*:/,
+        'explicit --no-editor from another project under the same config root dies loudly, no success JSON' )
+      or diag "exit=$exit out=$out err=$err";
+    ok( $choice->($proj_b) == 0 && $choice->($proj_a) == 0,
+        'refused other-project --no-editor: nothing committed for B, A untouched' );
+    ( $out, $err, $exit ) = $serve->($proj_a);
+    ok( $exit == 0 && $out =~ /"pid"\s*:\s*$$\b/ && $choice->($proj_a) == 1,
+        'guard: the listener own project still takes explicit --no-editor and it lands' )
+      or diag "exit=$exit out=$out err=$err";
+    chdir $home or die "chdir $home: $!";
     close $sock;
 }
 
