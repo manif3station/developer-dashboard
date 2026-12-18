@@ -4482,12 +4482,31 @@ my $timeout_job = {
     # that never ran, judged as a timeout that never fired
     # (build 1173, 127 not 124). The pin is the runner's bound,
     # not the interpreter's path.
-    command    => q{perl -e 'open my $f, q(>), $ARGV[0] or die $!; print $f q(started794); close $f or die $!; sleep 60' "} . _shell_path($timeout_marker) . '"',
+    # A flushed marker before the sleep, and a bound with room
+    # for a loaded box to start a shell and a perl inside it:
+    # 200ms from spawn judged a timeout over a command that may
+    # never have run at all, shell startup under load greening
+    # it whole. The marker is closed before the sleep, so the
+    # kill cannot lose it, and thirty seconds of sleep against a
+    # three second bound leaves the elapsed time load-bearing.
+    # chr(62) is the write mode spelled so no shell in the chain
+    # can read it as a redirection.
+    command    => q{perl -e 'open my $f, chr(62), $ENV{DD573_TIMEOUT_MARKER} or die $!; print $f qq(started794\n); close $f or die $!; sleep 60'},
     cwd        => 'home',
+    env        => { DD573_TIMEOUT_MARKER => $timeout_marker },
     timeout_ms => 5000,
 };
+my $timeout_start  = Time::HiRes::time();
 my $timeout_result = $runner->run_once($timeout_job);
-ok( -f $timeout_marker, 'the timed out perl genuinely started (marker written before sleep)' );
+my $timeout_elapsed = Time::HiRes::time() - $timeout_start;
+my $timeout_ran = do {
+    open my $fh, '<:raw', $timeout_marker or undef;
+    $fh ? do { local $/; my $text = scalar <$fh>; close $fh; $text } : undef;
+};
+ok( defined $timeout_ran && $timeout_ran =~ /\Astarted794\r?\n\z/ && $timeout_elapsed < 20,
+    'premise: the timed out command really ran - its marker was flushed before the sleep, and the bound cut it short' )
+  or diag( 'marker ' . ( defined $timeout_ran ? "[$timeout_ran]" : 'absent' )
+      . " elapsed $timeout_elapsed exit $timeout_result->{exit_code}" );
 is( $timeout_result->{exit_code}, 124, 'collector runner enforces timeouts' );
 ok( $timeout_result->{timed_out}, 'collector runner marks timed out jobs' );
 
