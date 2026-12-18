@@ -1368,12 +1368,46 @@ sub _census_row_still_live_holder {
     my ($row) = grep { $_->{pid} == $pid } @{ $proof->{rows} };
     return 0 if !$row;
     if ( $kind eq 'group-member' ) {
+
+        # The live read comes from the census source itself,
+        # read again at the send, never a different per-process
+        # source: a row and its re-read then carry the same
+        # token shape from the same table (procfs ticks, or the
+        # ps start where procfs is absent), so a proven
+        # descendant still in its censused generation is
+        # signalled and only a number genuinely reissued since
+        # the census - another token in the fresh table, or no
+        # row at all - is refused. Judging the row against a
+        # second source refused the proven descendant whenever
+        # the two sources disagreed on shape or rounding, which
+        # left it standing through TERM and KILL alike.
+        my $fresh = $self->_process_group_census_rows or return 0;
+        my ($live) = grep { $_->{pid} == $pid } @{$fresh};
+        return 0 if !$live;
         return _tokens_exact(
             { ticks => $row->{ticks}, started => $row->{started} },
-            $self->_loop_start_token($pid) ) ? 1 : 0;
+            { ticks => $live->{ticks}, started => $live->{started} } )
+          ? 1 : 0;
     }
     return 0
       if !defined $row->{started} || $row->{started} !~ /\A\d+\z/;
+
+    # Windows, the same rule: the listing source read again
+    # at the send, one pid through its CIM -Filter, never a
+    # full enumeration and never a second source's shape
+    # judged against the row. A fresh listing that names the
+    # number in another generation, or does not name it at
+    # all, refuses. Only where no listing can be made does
+    # the filtered per-process CIM identity judge, exact.
+    my $fresh = eval {
+        require Developer::Dashboard::RuntimeManager;
+        Developer::Dashboard::RuntimeManager->_windows_process_tree_rows($pid);
+    };
+    if ($fresh) {
+        my ($live) = grep { $_->{pid} == $pid } @{$fresh};
+        return $live && ( $live->{started} // '' ) eq "$row->{started}"
+          ? 1 : 0;
+    }
     my ( undef, undef, $ticks ) = $self->_worker_process_identity($pid);
     return defined $ticks && "$ticks" eq "$row->{started}" ? 1 : 0;
 }
