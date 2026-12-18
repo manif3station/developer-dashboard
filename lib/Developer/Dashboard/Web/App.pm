@@ -3078,6 +3078,27 @@ sub _editor_rail_state_line {
     return 'Not on this page yet';
 }
 
+# _editor_canonical_states($states)
+# One entry per CODE number: CODE03 and CODE3 are the same block,
+# the canonical label stands, and a present spelling beats an
+# empty or missing one.
+# Input: section states hash reference.
+# Output: new hash reference.
+sub _editor_canonical_states {
+    my ($states) = @_;
+    my %out;
+    my %rank = ( missing => 0, 'present and empty' => 1, present => 2 );
+    for my $name ( keys %$states ) {
+        my $key = $name =~ /\ACODE(\d+)\z/ ? 'CODE' . ( $1 + 0 ) : $name;
+        if ( !exists $out{$key}
+            || ( $rank{ $states->{$name} } // 0 ) > ( $rank{ $out{$key} } // 0 ) )
+        {
+            $out{$key} = $states->{$name};
+        }
+    }
+    return \%out;
+}
+
 # _editor_code_gaps($states)
 # The CODE gaps below the highest present number (issue 598):
 # CODE1 excluded, the total missing deciding the bound, never
@@ -3128,6 +3149,7 @@ sub _editor_gap_label {
 # Output: HTML string.
 sub _editor_rail_html {
     my ( $states, $first, $bodies ) = @_;
+    $states = _editor_canonical_states($states);
     my @names = @EDITOR_SECTION_ORDER;
     my %gap_purpose;
     my ( $highest, $gap_total, $gap_runs, $code_present ) = _editor_code_gaps($states);
@@ -3277,6 +3299,7 @@ sub _editor_intro_html {
 # Output: HTML string.
 sub _editor_guide_html {
     my ($states) = @_;
+    $states = _editor_canonical_states($states);
     my @listed = @EDITOR_SECTION_ORDER;
     my ( $highest, $gap_total, $gap_runs, $code_present ) = _editor_code_gaps($states);
     push @listed, map { "CODE$_" } @$code_present;
