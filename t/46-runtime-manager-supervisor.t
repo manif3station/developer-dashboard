@@ -72,6 +72,31 @@ sub _spawn_perl_fixture {
     );
 }
 
+# Issue 479 hostile eleven: the runtime root names the
+# runtime, never the kind, so a marker fixture must stage
+# the kind word a real spawner sets beside it - in this
+# file a serve WEB_SERVICE 1, the supervisor its flag at
+# 1. Root alone is no kind's proof any more, and a stub
+# answering one value to every key stages conflicting
+# kind words, not a holder. Only the staged kind's word
+# reads: every other kind word is absent, as the spawners
+# leave it, so no fixture is two kinds. The same shape as
+# t/09's centralised helper, the kinds this file stages.
+my %I479_KIND_WORD = (
+    serve                  => [ DEVELOPER_DASHBOARD_WEB_SERVICE          => '1' ],
+    'collector-supervisor' => [ DEVELOPER_DASHBOARD_COLLECTOR_SUPERVISOR => '1' ],
+);
+
+# _kind_marker_value($kind, $key)
+# The one kind word a staged holder of this kind carries.
+# Input: kind string and environ key.
+# Output: the word's value, or undef for every other key.
+sub _kind_marker_value {
+    my ( $kind, $key ) = @_;
+    my $word = $I479_KIND_WORD{$kind} or die "staged kind '$kind' has no word\n";
+    return $key eq $word->[0] ? $word->[1] : undef;
+}
+
 my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
@@ -161,19 +186,22 @@ ok(
     local *Developer::Dashboard::RuntimeManager::sleep = sub { push @sleeps, $_[0]; return 0 };
     local *Developer::Dashboard::RuntimeManager::_collector_supervisor_running = sub { return 4242 };
     # Issue 479: the KILL recheck needs identity, not the number.
-    # 4242 carries this runtime's own root marker and the listing
-    # names its generation: the marker names the runtime, the
-    # start token names the generation a KILL can recheck, and
-    # neither alone is direct proof. The gate itself is never
-    # stubbed; only the listing and the marker (system facts) are.
+    # The running seam above hands over the pid its own gate
+    # judgement proved, and the listing names its generation,
+    # so the start token is what the KILL rechecks exact. 4242
+    # is staged kind-complete all the same - this runtime's
+    # root with the supervisor flag beside it, never root
+    # alone - so no road in this cell stands on a holder the
+    # gate would refuse.
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
         return [ { pid => 4242, ppid => 1, ticks => '424200', started => '4242' } ];
     };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
         my ( undef, $pid, $key ) = @_;
+        return undef if $pid != 4242;
         return $paths->state_root
-          if $pid == 4242 && $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
-        return undef;
+          if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return _kind_marker_value( 'collector-supervisor', $key );
     };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub {
         $running_checks++;
@@ -273,23 +301,41 @@ ok(
 {
     # Issue 479: shape is candidacy, identity decides. The environ
     # flag, the title and the helper shape are carried by every
-    # runtime's supervisor, so each alone is refused; the same shape
-    # with this runtime's own root marker on a holder whose
-    # generation the listing can read, or the supervisor record's
-    # token exact, is proven. The marker with no readable token
-    # proves no generation a later KILL could recheck, pinned
-    # below so the listing row is load-bearing, not decoration.
-    # The gate is never stubbed: only the marker reader, the title
-    # and the listing (system facts) are.
+    # runtime's supervisor, so each alone is refused. Hostile
+    # eleven: the root names the runtime, never the kind, so
+    # root plus a title is no longer identity either - and a
+    # booting supervisor deletes its own environ flag, so the
+    # title and helper roads are staged the way they can still
+    # stand in life (t/100's shape): identity by bound descent
+    # from the proven serve (root and serve word, token in the
+    # listing, child not older), no supervisor flag standing
+    # to short-circuit past the shape, so the shape alone
+    # decides those cells and nothing is vacuous. The flag
+    # with this runtime's root on a holder whose generation
+    # the listing can read, or the supervisor record's token
+    # exact, is proven direct. The marker with no readable
+    # token proves no generation a later KILL could recheck,
+    # pinned below so the listing row is load-bearing, not
+    # decoration. The gate is never stubbed: only the marker
+    # reader, the title and the listing (system facts) are.
     my $root_marker;
     my $flag;
     my $title;
     my $listed = [ { pid => $$, ppid => 1, ticks => '123456', started => '1000' } ];
-    my $rows   = $listed;
+    my $serve_parent = $$ == 424242 ? 424243 : 424242;
+    my $descended = [
+        { pid => $serve_parent, ppid => 1,             ticks => '100000', started => '900' },
+        { pid => $$,            ppid => $serve_parent, ticks => '123456', started => '1000' },
+    ];
+    my $rows = $listed;
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $rows };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        my ( undef, undef, $key ) = @_;
+        my ( undef, $pid, $key ) = @_;
+        if ( $pid == $serve_parent ) {    # the proven serve parent, shape cells only
+            return $paths->state_root if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+            return _kind_marker_value( 'serve', $key );
+        }
         return $root_marker if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
         return $flag        if $key eq 'DEVELOPER_DASHBOARD_COLLECTOR_SUPERVISOR';
         return undef;
@@ -313,17 +359,20 @@ ok(
     ( $flag, $root_marker, $title ) = ( undef, undef, 'd2 collector supervisor' );
     ok( !$manager->_is_collector_supervisor($$),
         'collector supervisor title alone proves nobody' );
-    $root_marker = $paths->state_root;
+    ( $root_marker, $rows ) = ( $paths->state_root, $descended );
     ok( $manager->_is_collector_supervisor($$),
-        'collector supervisor title with this runtime own marker is proven' );
+        'collector supervisor title under this runtime proven serve is proven, no flag to short-circuit it' );
 
-    ( $root_marker, $title ) = ( undef, 'perl /tmp/_dashboard-core collector-supervisor-foreground' );
+    ( $root_marker, $rows, $title ) =
+      ( undef, $listed, 'perl /tmp/_dashboard-core collector-supervisor-foreground' );
     ok( !$manager->_is_collector_supervisor($$),
         'collector supervisor helper shape alone proves nobody' );
-    $root_marker = $paths->state_root;
+    ( $root_marker, $rows ) = ( $paths->state_root, $descended );
     ok( $manager->_is_collector_supervisor($$),
-        'collector supervisor helper shape with this runtime own marker is proven' );
+        'collector supervisor helper shape under this runtime proven serve is proven, no flag to short-circuit it' );
 
+    # Still descended and root-marked, so identity stands and
+    # the unrelated shape is the only thing refused below.
     $title = 'd2 collector start alpha';
     ok( !$manager->_is_collector_supervisor($$),
         'collector supervisor detection rejects an unrelated shape even proven own' );
@@ -832,11 +881,14 @@ ok(
     no warnings 'redefine';
     local *{ $files_class . '::read' } = sub { return $recorded };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $running };
-    # Issue 479: identity is the own root marker on a holder whose
-    # generation the listing can read, judged through the real
-    # gate, never a stubbed managed-web answer. The row alone
-    # proves nobody (the unmanaged cell below stands in the same
-    # listing), and the token is what the KILL rechecks exact.
+    # Issue 479: identity is the own root marker with the serve
+    # word beside it, on a holder whose generation the listing
+    # can read, judged through the real gate, never a stubbed
+    # managed-web answer. Every holder carries the serve word,
+    # managed or not, so the unmanaged cell below - standing in
+    # the same listing - is refused for its missing root, never
+    # for a missing word, and the token is what the KILL
+    # rechecks exact.
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
         return [
             map { +{ pid => $_, ppid => 1, ticks => $_ . '00', started => "$_" } }
@@ -845,8 +897,9 @@ ok(
     };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
         my ( undef, undef, $key ) = @_;
-        return $managed && $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT'
-          ? $paths->state_root : undef;
+        return $managed ? $paths->state_root : undef
+          if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return _kind_marker_value( 'serve', $key );
     };
     local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
@@ -949,11 +1002,14 @@ ok(
     my @signals;
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $running };
-    # Issue 479: identity is the own root marker on a holder whose
-    # generation the listing can read, judged through the real
-    # gate, never a stubbed managed-web answer. The row alone
-    # proves nobody (the unmanaged cell below stands in the same
-    # listing), and the token is what the KILL rechecks exact.
+    # Issue 479: identity is the own root marker with the serve
+    # word beside it, on a holder whose generation the listing
+    # can read, judged through the real gate, never a stubbed
+    # managed-web answer. Every holder carries the serve word,
+    # managed or not, so the unmanaged cell below - standing in
+    # the same listing - is refused for its missing root, never
+    # for a missing word, and the token is what the KILL
+    # rechecks exact.
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
         return [
             map { +{ pid => $_, ppid => 1, ticks => $_ . '00', started => "$_" } }
@@ -962,8 +1018,9 @@ ok(
     };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
         my ( undef, undef, $key ) = @_;
-        return $managed && $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT'
-          ? $paths->state_root : undef;
+        return $managed ? $paths->state_root : undef
+          if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return _kind_marker_value( 'serve', $key );
     };
     local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
@@ -1397,11 +1454,20 @@ ok(
         my $real_procfs  = '/proc';
         my $marker_reads = 0;
         my $marker_value;
+        my $serve_word;
         local $Developer::Dashboard::ProcessSupervision::PROCFS_ROOT = $real_procfs;
         local $Developer::Dashboard::RuntimeManager::PROCFS_ROOT     = $real_procfs;
+        # Issue 479 hostile eleven: key-aware, never one value
+        # to every key - that stub staged the root as an ajax
+        # file, a loop name and a worker runtime at once, a
+        # conflict no spawner leaves. The root is the cell's
+        # own, the serve word stands only where a cell stages
+        # it, and every other kind word is absent.
         local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+            my ( undef, undef, $key ) = @_;
             $marker_reads++;
-            return $marker_value;
+            return $marker_value if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+            return $serve_word ? _kind_marker_value( 'serve', $key ) : undef;
         };
         unlink $watcher_log;
         $manager->_cleanup_web_files;
@@ -1425,15 +1491,20 @@ ok(
         ok( $manager->_is_managed_web($web_pid), 'the managed-web proof succeeds on the record token exact when the marker is absent' );
         is( $marker_reads, 2, 'the managed-web proof reads the marker once each time it is asked' );
         $manager->_cleanup_web_files;
-        $marker_value = '1';
+        # The serve word stands from here on, so each twin is
+        # judged on its root alone: no root, another runtime's
+        # root, then this runtime's - never refused for a
+        # missing word.
+        $serve_word   = 1;
+        $marker_value = undef;
         ok( !$manager->_is_managed_web($web_pid),
-            'issue 479: the old web-service flag value is not this runtime marker and proves nobody' );
+            'issue 479: the old web-service flag alone is not this runtime marker and proves nobody' );
         $marker_value = '/some/other/runtime';
         ok( !$manager->_is_managed_web($web_pid),
             'issue 479: another runtime root marker refuses the holder outright' );
         $marker_value = $paths->state_root;
         ok( $manager->_is_managed_web($web_pid),
-            'the managed-web proof accepts this runtime own root marker where it can be read' );
+            'the managed-web proof accepts this runtime own root marker with the serve word where it can be read' );
     }
 
     unlink $watcher_log;

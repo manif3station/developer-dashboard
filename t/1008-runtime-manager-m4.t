@@ -369,6 +369,13 @@ my $powershell_log = File::Spec->catfile( $fakebin, 'powershell-log.txt' );
 # can find it. Skip the whole block where /proc is not available,
 # the same shape as the looks-loop skip. The block holds six
 # checks: the found case asserts both the count and the pid.
+# Issue 479: every staged worker also carries AJAX_FILE, the
+# ajax kind word PageRuntime::_saved_ajax_env sets beside the
+# singleton and the root in a real worker - only that kind's
+# word, no other - so the found worker is a whole ajax
+# holder, and each refused twin is refused for the marker
+# its cell names, never for a missing kind word. The plain
+# process stays bare: no marker at all is its point.
 SKIP: {
     skip 'the ajax second loop needs /proc (procfs)', 6
       unless $manager->_procfs_available;
@@ -376,6 +383,7 @@ SKIP: {
     my $root = $paths->state_root;
     my $ajax = _spawn_sleep(
         env => {
+            DEVELOPER_DASHBOARD_AJAX_FILE      => '/staged/ajax.pl',
             DEVELOPER_DASHBOARD_AJAX_SINGLETON => '1',
             DEVELOPER_DASHBOARD_RUNTIME_ROOT   => $root,
         },
@@ -395,6 +403,7 @@ SKIP: {
 
     my $wrong_root = _spawn_sleep(
         env => {
+            DEVELOPER_DASHBOARD_AJAX_FILE      => '/staged/ajax.pl',
             DEVELOPER_DASHBOARD_AJAX_SINGLETON => '1',
             DEVELOPER_DASHBOARD_RUNTIME_ROOT   => '/somewhere/else',
         },
@@ -406,6 +415,7 @@ SKIP: {
 
     my $empty_singleton = _spawn_sleep(
         env => {
+            DEVELOPER_DASHBOARD_AJAX_FILE      => '/staged/ajax.pl',
             DEVELOPER_DASHBOARD_AJAX_SINGLETON => '',
             DEVELOPER_DASHBOARD_RUNTIME_ROOT   => $root,
         },
@@ -417,6 +427,7 @@ SKIP: {
 
     my $empty_marker = _spawn_sleep(
         env => {
+            DEVELOPER_DASHBOARD_AJAX_FILE      => '/staged/ajax.pl',
             DEVELOPER_DASHBOARD_AJAX_SINGLETON => '1',
             DEVELOPER_DASHBOARD_RUNTIME_ROOT   => '',
         },
@@ -698,20 +709,35 @@ SKIP: {
           unless $manager->_procfs_available;
 
         # Issue 479 controls: the old WEB_SERVICE flag alone, and
-        # another runtime root, prove nobody; this runtime own root
-        # marker in the real environ is the proof. Gate never stubbed.
+        # another runtime root, prove nobody. Kind-proven markers
+        # (hostile eleven): the root alone proves no kind either,
+        # so a staged serve carries WEB_SERVICE 1, the word its
+        # real spawner sets beside this runtime's root, and only
+        # that kind's word; the foreign twin carries the same
+        # word, so it is refused for its root, never for a
+        # missing word. The flag alone stays flag alone: a kind
+        # word with no root is its point. The children are real,
+        # so their start token reads from procfs for real, the
+        # simulated-Windows fallback included (_identity_rows
+        # reads the proc tree first). Gate never stubbed.
         my $flagged = _spawn_sleep(
             env => { DEVELOPER_DASHBOARD_WEB_SERVICE => '1' } );
         is( $manager->_stop_web_pid_as_its_watcher( $flagged, $log_path, '' ), undef,
             'issue 479: the WEB_SERVICE flag alone is left alone' );
         _kill_child($flagged);
         my $neighbour = _spawn_sleep(
-            env => { DEVELOPER_DASHBOARD_RUNTIME_ROOT => '/some/other/runtime' } );
+            env => {
+                DEVELOPER_DASHBOARD_WEB_SERVICE  => '1',
+                DEVELOPER_DASHBOARD_RUNTIME_ROOT => '/some/other/runtime',
+            } );
         is( $manager->_stop_web_pid_as_its_watcher( $neighbour, $log_path, '' ), undef,
             'issue 479: another runtime root marker is left alone' );
         _kill_child($neighbour);
         my $web = _spawn_sleep(
-            env => { DEVELOPER_DASHBOARD_RUNTIME_ROOT => $paths->state_root } );
+            env => {
+                DEVELOPER_DASHBOARD_WEB_SERVICE  => '1',
+                DEVELOPER_DASHBOARD_RUNTIME_ROOT => $paths->state_root,
+            } );
         is( $manager->_stop_web_pid_as_its_watcher( $web, $log_path, '' ), $web,
             'the ordinary stop ends a managed web at runtime $OS_NAME' );
         # The stop has already waited for the web to go, but the reap
@@ -727,7 +753,10 @@ SKIP: {
         ok( $gone, 'the web is gone after the ordinary stop' );
 
         my $spared = _spawn_sleep(
-            env => { DEVELOPER_DASHBOARD_RUNTIME_ROOT => $paths->state_root } );
+            env => {
+                DEVELOPER_DASHBOARD_WEB_SERVICE  => '1',
+                DEVELOPER_DASHBOARD_RUNTIME_ROOT => $paths->state_root,
+            } );
         {
             local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
             is( $manager->_stop_web_pid_as_its_watcher( $spared, $log_path, '' ), $spared,
@@ -1067,9 +1096,18 @@ CHILD
     my $root = $paths->state_root;
     # The ajax worker is found by the markers alone: a title would
     # need $0, and $0 loses the /proc environ view the markers are
-    # read from.
+    # read from. Issue 479: AJAX_FILE rides beside the singleton,
+    # as PageRuntime::_saved_ajax_env sets it in a real worker.
+    # The singleton scan is candidacy; stop_web regates every
+    # ajax pid at the TERM under kind ajax, and the root plus
+    # singleton without the kind word proves no kind there, so
+    # a singleton-only fixture was dropped at the TERM and
+    # never reached the taskkill list below. Only the ajax
+    # word stands - no WEB_SERVICE, so no ambient word is
+    # needed for the specific one to name the role.
     my $ajax = _spawn_sleep(
         env => {
+            DEVELOPER_DASHBOARD_AJAX_FILE      => '/staged/ajax.pl',
             DEVELOPER_DASHBOARD_AJAX_SINGLETON => '1',
             DEVELOPER_DASHBOARD_RUNTIME_ROOT   => $root,
         },
