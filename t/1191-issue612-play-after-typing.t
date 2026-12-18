@@ -129,7 +129,7 @@ const FORM_ACTION = spec.form_action || '/app/pin612/edit';
 const MARKER = 'typed-marker-612';
 
 async function scenario(name) {
-  const out = { submits: [], fetches: [], navigations: [], alerts: [], texts: [], errors: [] };
+  const out = { submits: [], fetches: [], beacons: [], navigations: [], alerts: [], texts: [], errors: [] };
   let now = 0, seq = 0;
   const timers = new Map();
   function setTimeoutStub(fn, ms) { const id = ++seq; timers.set(id, { fn, due: now + (ms || 0) }); return id; }
@@ -218,27 +218,104 @@ async function scenario(name) {
   form.submit = () => out.submits.push({ action: String(form.action), mode: mode.value, instruction: source.value, fields: formFields() });
   form.requestSubmit = () => { const ev = dispatch(form, 'submit', {}); if (!ev.defaultPrevented) form.submit(); };
 
-  const document = { activeElement: null, body: new El('body'),
+  const document = { activeElement: null, body: new El('body'), listeners: {},
+    visibilityState: 'visible', hidden: false,
     getElementById: id => byId[id] || null,
     createElement: () => new El(''), querySelector: () => null, querySelectorAll: () => [],
-    addEventListener() {} };
+    addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
+    removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter(f => f !== fn); } };
   const location = { _href: FORM_ACTION,
     get href() { return this._href; },
     set href(v) { this._href = String(v); out.navigations.push(String(v)); },
     assign(v) { out.navigations.push(String(v)); }, replace(v) { out.navigations.push(String(v)); } };
+  // True wire encoding, the one a browser puts on the socket:
+  // FormData leaves as multipart/form-data with a boundary,
+  // URLSearchParams as urlencoded, a Blob under its own type, a
+  // bare string as text/plain. The closing-page cells replay
+  // these exact bytes and content type to the real app, so a
+  // beacon the server cannot parse loses the edit here exactly
+  // as it does on the wire, and either honest fix - urlencoded
+  // from the page, or a server that learns multipart - passes.
+  class FormDataStub {
+    constructor(from) {
+      this.pairs = [];
+      if (from === form) for (const [k, v] of Object.entries(formFields())) this.pairs.push([k, String(v)]);
+    }
+    append(k, v) { this.pairs.push([String(k), String(v)]); }
+    set(k, v) { this.delete(k); this.append(k, v); }
+    delete(k) { this.pairs = this.pairs.filter(pair => pair[0] !== String(k)); }
+    get(k) { const hit = this.pairs.find(pair => pair[0] === String(k)); return hit ? hit[1] : null; }
+    getAll(k) { return this.pairs.filter(pair => pair[0] === String(k)).map(pair => pair[1]); }
+    has(k) { return this.pairs.some(pair => pair[0] === String(k)); }
+    entries() { return this.pairs.map(pair => pair.slice())[Symbol.iterator](); }
+    keys() { return this.pairs.map(pair => pair[0])[Symbol.iterator](); }
+    values() { return this.pairs.map(pair => pair[1])[Symbol.iterator](); }
+    forEach(fn) { for (const [k, v] of this.pairs) fn(v, k, this); }
+    [Symbol.iterator]() { return this.entries(); }
+  }
+  class BlobStub {
+    constructor(parts, opts) { this.parts = (parts || []).map(part => String(part)); this.type = (opts && opts.type) || ''; }
+    get size() { return this.parts.join('').length; }
+    text() { return Promise.resolve(this.parts.join('')); }
+  }
+  class HeadersStub {
+    constructor(init) { this.map = {}; if (init) for (const [k, v] of Object.entries(init)) this.set(k, v); }
+    set(k, v) { this.map[String(k).toLowerCase()] = String(v); }
+    append(k, v) { this.set(k, v); }
+    get(k) { return this.map[String(k).toLowerCase()] || null; }
+    has(k) { return String(k).toLowerCase() in this.map; }
+  }
+  function declaredType(headers) {
+    if (!headers) return '';
+    if (typeof headers.get === 'function') return headers.get('content-type') || '';
+    for (const k of Object.keys(headers)) if (k.toLowerCase() === 'content-type') return String(headers[k]);
+    return '';
+  }
+  function wireEncode(data, headers) {
+    const declared = declaredType(headers);
+    if (data == null) return { body: '', contentType: declared };
+    if (data instanceof FormDataStub) {
+      const boundary = '----Pin612FormBoundary7MA4YWxkTrZu0gW';
+      const body = data.pairs.map(([k, v]) =>
+        '--' + boundary + '\r\nContent-Disposition: form-data; name="' + k + '"\r\n\r\n' + v + '\r\n').join('')
+        + '--' + boundary + '--\r\n';
+      return { body, contentType: declared || 'multipart/form-data; boundary=' + boundary };
+    }
+    if (data instanceof URLSearchParams)
+      return { body: data.toString(), contentType: declared || 'application/x-www-form-urlencoded;charset=UTF-8' };
+    if (data instanceof BlobStub) return { body: data.parts.join(''), contentType: declared || data.type };
+    return { body: String(data), contentType: declared || 'text/plain;charset=UTF-8' };
+  }
+  // The in-flight cell holds fetch answers back until it says so:
+  // a slow server, the save posted and unanswered, the page still
+  // standing and clickable, exactly the window under test.
+  let holdFetches = name === 'autosave_in_flight_then_play';
+  const heldFetches = [];
+  function releaseFetches() { holdFetches = false; while (heldFetches.length) heldFetches.shift()(); }
   const fetchStub = (url, opts) => {
-    let body = '';
-    if (opts && opts.body) body = typeof opts.body === 'string' ? opts.body : (opts.body._dump ? opts.body._dump() : String(opts.body));
-    out.fetches.push({ url: String(url), method: (opts && opts.method) || 'GET', body, mode: mode.value, instruction: source.value, fields: formFields() });
+    const wire = wireEncode(opts && opts.body, opts && opts.headers);
+    out.fetches.push({ url: String(url), method: (opts && opts.method) || 'GET', body: wire.body,
+      contentType: wire.contentType, mode: mode.value, instruction: source.value, fields: formFields() });
     const ok = name !== 'save_failure';
-    return Promise.resolve({ ok, status: ok ? 200 : 500, text: () => Promise.resolve(ok ? 'ok' : 'save failed'), json: () => Promise.resolve({}) });
+    const answer = { ok, status: ok ? 200 : 500, url: String(url), redirected: false,
+      headers: { get: () => null },
+      text: () => Promise.resolve(ok ? 'ok' : 'save failed'), json: () => Promise.resolve({}) };
+    if (holdFetches) return new Promise(resolve => heldFetches.push(() => resolve(answer)));
+    return Promise.resolve(answer);
   };
-  class FormDataStub { constructor() { this.parts = []; } append(k, v) { this.parts.push(k + '=' + v); } set(k, v) { this.append(k, v); } _dump() { return this.parts.join('&') + '&instruction=' + source.value + '&mode=' + mode.value; } }
+  const navigator = { sendBeacon(url, data) {
+    const wire = wireEncode(data);
+    out.beacons.push({ url: String(url), method: 'POST', body: wire.body, contentType: wire.contentType,
+      mode: mode.value, instruction: source.value, fields: formFields() });
+    return true;
+  } };
   const window = { setTimeout: setTimeoutStub, clearTimeout: clearTimeoutStub, listeners: {}, addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
-    location, document, fetch: fetchStub, alert: m => out.alerts.push(String(m)) };
+    removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter(f => f !== fn); },
+    location, document, navigator, fetch: fetchStub, alert: m => out.alerts.push(String(m)) };
   const ctx = { document, window, location, console, fetch: fetchStub, FormData: FormDataStub,
+    Blob: BlobStub, Headers: HeadersStub,
     setTimeout: setTimeoutStub, clearTimeout: clearTimeoutStub, setInterval: () => 0, clearInterval() {},
-    requestAnimationFrame: fn => setTimeoutStub(fn, 0), alert: window.alert, URL, URLSearchParams, navigator: {} };
+    requestAnimationFrame: fn => setTimeoutStub(fn, 0), alert: window.alert, URL, URLSearchParams, navigator };
   window.window = window;
   vm.createContext(ctx);
   vm.runInContext(script, ctx);
@@ -357,6 +434,66 @@ async function scenario(name) {
     dispatch(window, 'pointerup', {}); dispatch(play, 'click', {});
     await settle(); await advance(1000);
   }
+  else if (name === 'autosave_in_flight_then_play') {
+    // The deferral has already fired and its save stands posted
+    // and unanswered - a slow server, the page still present -
+    // when Play is pressed whole, pointer order and all. Only
+    // then does the server answer. Deferring the blur save only
+    // shrinks this window, it never closes it.
+    type(); document.activeElement = document.body;
+    dispatch(form, 'focusout', { relatedTarget: document.body, target: editor });
+    dispatch(editor, 'blur', { relatedTarget: document.body });
+    await advance(1000);
+    dispatch(play, 'pointerdown', {}); dispatch(play, 'mousedown', {});
+    document.activeElement = play;
+    dispatch(play, 'focusin', { relatedTarget: null }); dispatch(play, 'focus', { relatedTarget: null });
+    await advance(80);
+    dispatch(play, 'pointerup', {}); dispatch(window, 'pointerup', {}); dispatch(play, 'mouseup', {});
+    dispatch(play, 'click', {});
+    await settle();
+    releaseFetches();
+    await settle(); await advance(2000);
+    releaseFetches(); await settle();
+  }
+  else if (name.indexOf('capture_close_') === 0) {
+    // A page closing over an unsaved edit, in the order a browser
+    // closes it. Whatever save leaves - beacon, fetch or a submit
+    // already made - is captured with its true wire bytes for the
+    // Perl side to replay to the real route.
+    document.activeElement = editor;
+    editor.value = spec.instruction;
+    dispatch(editor, 'input', {}); dispatch(form, 'input', { target: editor });
+    if (name === 'capture_close_after_blur') {
+      document.activeElement = document.body;
+      dispatch(form, 'focusout', { relatedTarget: document.body, target: editor });
+      dispatch(editor, 'blur', { relatedTarget: document.body });
+      await advance(100);
+    } else if (name === 'capture_close_after_abandoned_press') {
+      dispatch(play, 'pointerdown', {}); dispatch(play, 'mousedown', {});
+      document.activeElement = play;
+      dispatch(form, 'focusout', { relatedTarget: play, target: editor });
+      await advance(80);
+      dispatch(window, 'pointerup', {});
+      await advance(100);
+    } else {
+      // Blur, then focus back into the form inside the deferral
+      // window, then close while still focused: the focusin
+      // cancelled the one timer the edit stood on.
+      document.activeElement = document.body;
+      dispatch(form, 'focusout', { relatedTarget: document.body, target: editor });
+      await advance(100);
+      document.activeElement = editor;
+      dispatch(form, 'focusin', { target: editor, relatedTarget: document.body });
+      dispatch(editor, 'focus', {});
+      await advance(1000);
+    }
+    document.visibilityState = 'hidden'; document.hidden = true;
+    dispatch(document, 'visibilitychange', {});
+    dispatch(window, 'beforeunload', {});
+    dispatch(window, 'pagehide', { persisted: false });
+    dispatch(window, 'unload', {});
+    await settle();
+  }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
     type(); document.activeElement = play;
     dispatch(form, 'focusout', { relatedTarget: play, target: editor });
@@ -376,15 +513,15 @@ async function scenario(name) {
 }
 (async () => {
   const facts = {};
-  for (const name of (spec.scenarios || ['type_then_play','no_edit','blur_first','save_failure','double_play','keyboard_enter','keyboard_space','blur_save_in_flight','held_second_press','abandoned_press','overwritten_release_timer','keyboard_after_abandoned_press','bfcache_restore','pageshow_not_persisted','press_before_cancel_timer']))
+  for (const name of (spec.scenarios || ['type_then_play','no_edit','blur_first','save_failure','double_play','keyboard_enter','keyboard_space','blur_save_in_flight','held_second_press','abandoned_press','overwritten_release_timer','keyboard_after_abandoned_press','bfcache_restore','pageshow_not_persisted','press_before_cancel_timer','autosave_in_flight_then_play']))
     facts[name] = await scenario(name);
   process.stdout.write(JSON.stringify(facts));
 })();
 JS
 
 SKIP: {
-    skip 'node is not available on this machine', 34 if !command_in_path('node');
-    skip 'the editor script was not served', 34 if !defined $script;
+    skip 'node is not available on this machine', 37 if !command_in_path('node');
+    skip 'the editor script was not served', 37 if !defined $script;
 
     # Block loading needs a full DOM and is not under test; the
     # wiring under test stands before it. Remove only those two
@@ -411,13 +548,13 @@ SKIP: {
       or diag "node exit $exit: $err";
 
     SKIP: {
-        skip 'the driver produced no facts', 33 if !$facts;
+        skip 'the driver produced no facts', 36 if !$facts;
 
-        my $saves = sub { my ($f) = @_; return [ @{ $f->{submits} }, @{ $f->{fetches} } ] };
+        my $saves = sub { my ($f) = @_; return [ @{ $f->{submits} }, @{ $f->{fetches} }, @{ $f->{beacons} } ] };
         my $render_opened = sub {
             my ($f) = @_;
             return 1 if grep { ( $_->{mode} // '' ) eq 'render' } @{ $f->{submits} };
-            return 1 if grep { /pin612-render-destination/ } @{ $f->{navigations} };
+            return 1 if grep { /pin612-render-destination/ || m{\A/app/pin612(?:\?|\z)} } @{ $f->{navigations} };
             return 1 if grep { ( $_->{action} // '' ) =~ /pin612-render-destination/ } @{ $f->{submits} };
             return 0;
         };
@@ -518,6 +655,30 @@ SKIP: {
           or diag( JSON::PP->new->encode($cancel) );
         ok( $typed_saved->($cancel) && $render_opened->($cancel),
             '612 timer: that press opens the render with the typed content, no edit submit first' );
+
+        # Hostile read, second fault: the deferral only shrinks
+        # the in-flight window CodeRabbit named, it never closes
+        # it. Blur, wait the deferral out so the autosave stands
+        # posted and unanswered on a slow server, then press Play
+        # whole. The explicit action judged only its own flag, so
+        # the same edit posted twice. R2 says no duplicate submit
+        # and the render still opens, so both stand here together:
+        # blocking Play behind the edit submit keeps the count and
+        # loses the render, and this cell reds either way. Said
+        # plainly, it may force the autosave onto fetch - posted
+        # once, awaited by Play, then the render opened - because
+        # a form submit already navigating to the editor cannot
+        # be turned into the render. Any mechanism with that
+        # outcome passes; no spelling is pinned.
+        my $slow = $facts->{autosave_in_flight_then_play};
+        is( scalar @{ $saves->($slow) }, 1,
+            '612 in flight: Play pressed while the fired blur autosave stands unanswered posts no second save of the same edit' )
+          or diag( JSON::PP->new->encode($slow) );
+        ok( $typed_saved->($slow),
+            '612 in flight: the one save in that window carries the typed content' );
+        ok( $render_opened->($slow),
+            '612 in flight: that Play press still opens the rendered page once the server answers, never dropped' )
+          or diag( JSON::PP->new->encode($slow) );
 
         ok( !( grep { @{ $facts->{$_}{errors} } } keys %$facts ),
             'no scenario throws in the page script' )
@@ -921,6 +1082,173 @@ CHILD
         '612 staging: valid saved-page ids are never hidden from discovery by the staging exclusion' );
 }
 
+# Hostile read, first fault: the pagehide beacon was lost on the
+# wire. The handler sent navigator.sendBeacon(action, new
+# FormData(form)), and FormData leaves a browser as
+# multipart/form-data, while the server parses urlencoded only -
+# _parse_query splits on & and =, and no multipart reader stands
+# anywhere in lib - so an edit pending in the deferral window on
+# navigation or close was posted in a spelling nothing could read
+# and lost. Two more closings lost the same edit with no beacon
+# at all, because the handler answered only for the blur timer:
+# an abandoned press, whose edit stands on the deferred flag and
+# the release timer, and a blur undone by focus back into the
+# form inside the window, whose focusin cancelled the one timer
+# the edit stood on, closed while still focused. Master saved
+# that last edit at the blur itself, so the deferral brought the
+# loss in; a dirty edit answered for on the way out covers all
+# three, and no narrower timer list covers the third.
+#
+# Outcome only, as the route cells above: serve the real editor,
+# run its real script, close the page in browser order, capture
+# whatever save leaves with its true wire bytes and content type
+# (the vm encodes FormData multipart, URLSearchParams
+# urlencoded, a Blob under its own type), replay that exact post
+# to the real app, and judge the bookmark on disk. Urlencoded
+# from the page, a server that learns multipart, a keepalive
+# fetch or a save already made before the close all pass. One
+# caveat the replay cannot judge: it hands the app the content
+# type a browser sent, and DancerApp forwards no content type
+# today, so a multipart fix must carry it through there too.
+{
+    my $sep = ':' . ( '-' x 80 ) . ':';
+    my $instruction_for = sub {
+        my ( $id, $marker ) = @_;
+        return "TITLE: Pin612\n$sep\nBOOKMARK: $id\n$sep\nHTML: <p>$marker</p>\n";
+    };
+    my $request = sub {
+        my (%args) = @_;
+        my $response = eval {
+            my $r = $app->handle(
+                remote_addr => '127.0.0.1',
+                headers     => { host => '127.0.0.1' },
+                %args,
+            );
+            [ $r->[0], $r->[1], _drain( $r->[2] ) ];
+        };
+        return ( $response, $@ );
+    };
+    my $decoded_attr = sub {
+        my ($value) = @_;
+        return '' if !defined $value;
+        $value =~ s/&lt;/</g;
+        $value =~ s/&gt;/>/g;
+        $value =~ s/&quot;/"/g;
+        $value =~ s/&#39;/'/g;
+        $value =~ s/&amp;/&/g;
+        return $value;
+    };
+
+    SKIP: {
+        skip 'node is not available on this machine', 9 if !command_in_path('node');
+
+        for my $case (
+            [ 'capture_close_after_blur', 'close612', 'beacon-612',
+                'closing inside the blur deferral window' ],
+            [ 'capture_close_after_abandoned_press', 'abandon612', 'abandoned-612',
+                'closing over an abandoned press, its release timer still standing' ],
+            [ 'capture_close_after_refocus', 'refocus612', 'refocus-612',
+                'closing while focused after focus came back inside the window' ],
+          )
+        {
+            my ( $scenario, $id, $marker, $label ) = @$case;
+            $store->save_page(
+                Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( $id, 'old-612' ) ) );
+            my ( $edit, $edit_err ) = $request->( path => "/app/$id/edit" );
+            is( $edit && $edit->[0], 200, "setup: $id serves its editor whole for the closing cell" )
+              or diag $edit_err;
+            my $edit_html = $edit ? $edit->[2] : '';
+            my ($page_script) = grep { /ddPlayButton/ } ( $edit_html =~ /<script>(.*?)<\/script>/gs );
+            $page_script //= '';
+            $page_script =~ s/^ddSource\.value = .*;$//m;
+            $page_script =~ s/^ddLoadBlocks\(ddSource\.value\);$//m;
+            my ( $form_attrs, $form_html ) =
+              $edit_html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+            $form_attrs //= '';
+            $form_html  //= '';
+            my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
+            my ($play_attrs) = $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
+            my ($play_url) = ( $play_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+            my @inputs;
+            while ( $form_html =~ /<input([^>]*)>/g ) {
+                my $attrs = $1;
+                my %input = map { $_ => $decoded_attr->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] ) } qw(id name value type);
+                push @inputs, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+            }
+
+            my $dir = tempdir( CLEANUP => 1 );
+            my $write = sub {
+                my ( $name, $content ) = @_;
+                my $path = File::Spec->catfile( $dir, $name );
+                open my $fh, '>', $path or die "write $path: $!";
+                print {$fh} $content;
+                close $fh or die "close $path: $!";
+                return $path;
+            };
+            my $spec = {
+                scenarios    => [$scenario],
+                has_play_url => defined $play_url && $play_url ne '' ? 1 : 0,
+                play_url     => $decoded_attr->($play_url),
+                form_action  => $decoded_attr->($form_action),
+                inputs       => \@inputs,
+                instruction  => $instruction_for->( $id, $marker ),
+            };
+            my ( $out, $err, $exit ) = capture {
+                system( 'node', $write->( 'driver.js', $driver ), $write->( 'editor.js', $page_script ),
+                    $write->( 'spec.json', JSON::PP->new->encode($spec) ) );
+            };
+            my $facts  = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
+            my $closed = $facts ? $facts->{$scenario} : {};
+
+            # Every save the page made, in its true wire shape: a
+            # form submit urlencoded as a browser posts it, a
+            # fetch or beacon in the exact bytes and content type
+            # the vm encoded for it.
+            my @posts = (
+                ( map {
+                        my $submit = $_;
+                        +{  destination => $submit->{action},
+                            method      => 'POST',
+                            contentType => 'application/x-www-form-urlencoded',
+                            body        => join '&',
+                            map { uri_escape($_) . '=' . uri_escape( $submit->{fields}{$_} // '' ) }
+                              sort keys %{ $submit->{fields} || {} },
+                        }
+                    } @{ $closed->{submits} || [] } ),
+                ( map { +{ destination => $_->{url}, method => $_->{method} || 'POST',
+                            contentType => $_->{contentType} // '', body => $_->{body} // '' } }
+                      @{ $closed->{fetches} || [] }, @{ $closed->{beacons} || [] } ),
+            );
+            is( scalar @posts, 1, "612 close: $label sends exactly one save of the typed edit" )
+              or diag "node exit $exit: $err " . JSON::PP->new->encode( $closed || {} );
+
+            my @answers;
+            for my $post (@posts) {
+                my $destination = $post->{destination} // '';
+                $destination =~ s{\Ahttps?://[^/]+}{};
+                my ( $path, $query ) = split /\?/, $destination, 2;
+                my ( $response, $response_err ) = $request->(
+                    path    => $path,
+                    ( defined $query ? ( query => $query ) : () ),
+                    method  => $post->{method},
+                    body    => $post->{body},
+                    headers => {
+                        host           => '127.0.0.1',
+                        'content-type' => $post->{contentType},
+                        'Content-Type' => $post->{contentType},
+                    },
+                );
+                push @answers, $response ? $response->[0] : "died: $response_err";
+            }
+            like( eval { $store->read_saved_entry($id) } // '', qr/\Q$marker\E/,
+                "612 close: $label leaves the typed edit saved on disk, replayed in the exact wire encoding the page sent" )
+              or diag 'posted '
+              . join( ', ', map { "$_->{method} $_->{destination} as $_->{contentType}" } @posts )
+              . '; answered ' . join( ', ', @answers );
+        }
+    }
+}
+
 done_testing();
 
 __END__
@@ -944,6 +1272,18 @@ bookmark intact. The staging round adds a
 240-character id saving and migrating, discovery at the rename
 moment and after a terminated writer, and the two release timer
 paths a second release or fresh keyboard focus must invalidate.
+The hostile read round adds the two faults the deferred autosave
+left standing: Play pressed while the fired blur autosave stands
+unanswered on a slow server posts no second save and still opens
+the render, which said plainly may force the autosave onto fetch,
+awaited by Play, since a form submit already navigating to the
+editor cannot be turned into the render; and a page closing over
+an unsaved edit - inside the blur deferral window, over an
+abandoned press, or focused again after the focusin cancelled the
+timer - leaves the typed edit on disk when the save it sent is
+replayed to the real app in its true wire encoding, FormData
+multipart included, never in a spelling the server was assumed
+to read.
 
 =head1 WHY IT EXISTS
 
