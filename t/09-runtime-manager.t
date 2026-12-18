@@ -5510,6 +5510,80 @@ SCRIPT
         'issue 479 spaced sweep: serve logs under a spaced home is still not a web process' );
 }
 
+{
+    # Issue 479, the spaced shape the launcher actually
+    # spawns, and the title it then stands under. The pins
+    # above space only the dashboard executable, but
+    # _background_web_command is the current perl, then
+    # _perl_library_args (one -I per @INC entry), then the
+    # _dashboard-core helper: a home path with a space
+    # spaces the interpreter and the -I paths as well, and
+    # the standing (?:\s+-\S+)* flag run and \S*perl\S*
+    # interpreter read neither. Once running, _dashboard-core
+    # rewrites $0 to 'developer-dashboard <cmd> <argv>' for
+    # every command but serve and restart, so web-foreground
+    # and web-ssl-backend-foreground stand under that title
+    # for most of their life; the starter scan already accepts
+    # the title, the name sweep does not. Contract: sweep and
+    # starter judge one shape alike - spaced interpreter,
+    # spaced -I paths and spaced executable recognised, the
+    # rewritten foreground titles recognised, serve logs
+    # never a web process under any name, and a perl -e line
+    # never a starter (the -e script is the program being
+    # run and everything after it is its @ARGV, however
+    # dashboard-shaped; the starter scan claims that line
+    # today). Port and marker judging stay exactly as they
+    # are.
+    # Tokeniser hint for the fix: one shared tokeniser for
+    # both matchers, not a wider pattern in each, and never
+    # .* before the executable - that readmits the editor,
+    # grep and -e lines the pins above exclude. Ps args are
+    # space-joined, so a space may stand only inside a path
+    # component, never before a slash (the standing spaced
+    # path rule). Read the head as: an optional interpreter
+    # (bare perl, or a spaced absolute path ending in /perl
+    # or /perl.exe; the standing relative and Windows arms,
+    # bin/d2 and perl.exe among them, kept), then perl
+    # flags only, where -I takes a spaced path ending where
+    # the next flag or the executable path begins and -e/-E
+    # rejects the line outright as a dashboard executable
+    # shape (the separate $0 = 'd2 web: ...' arm stands),
+    # then the dashboard executable and its command. The
+    # title arm is its own anchored shape: developer-dashboard
+    # plus a foreground command, with the logs/workers
+    # exclusion kept if serve is carried for old titles.
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7911 };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    my $spaced_interpreter =
+      '/home/a b/perl5/bin/perl -I/home/a b/perl5/lib -I/usr/lib /home/a b/.developer-dashboard/cli/_dashboard-core web-foreground --port 7911';
+    my @staged = (
+        { pid => 610_501, uid => $< + 0, args => $spaced_interpreter },
+        { pid => 610_502, uid => $< + 0,
+            args => 'perl -e sleep(99) /home/a b/bin/d2 serve --port 7911' },
+    );
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @staged };
+    my $looks = sub {
+        my ($args) = @_;
+        return $manager->_looks_like_web_process( { pid => 610_500, args => $args } );
+    };
+    ok( $looks->('/usr/bin/perl -I/home/a b/perl5/lib/perl5 -I/usr/lib/perl5 /home/a b/.developer-dashboard/cli/_dashboard-core web-foreground --host 0.0.0.0 --port 7911 --workers 1'),
+        'issue 479 spaced sweep: spaced -I library paths before a spaced _dashboard-core web-foreground are a web process' );
+    ok( $looks->($spaced_interpreter),
+        'issue 479 spaced sweep: a spaced interpreter with spaced -I paths is a web process' );
+    my @found = map { $_->{pid} } $manager->_web_start_processes_for_port(7911);
+    ok( ( grep { $_ == 610_501 } @found ),
+        'issue 479 spaced: the spaced interpreter web-foreground is a starter claimed on its port' );
+    ok( $looks->('developer-dashboard web-foreground --host 0.0.0.0 --port 7911 --workers 1'),
+        'issue 479 title sweep: the rewritten developer-dashboard web-foreground title is a web process' );
+    ok( $looks->('developer-dashboard web-ssl-backend-foreground --port 7911'),
+        'issue 479 title sweep: the rewritten developer-dashboard web-ssl-backend-foreground title is a web process' );
+    ok( !$looks->('developer-dashboard serve logs -f'),
+        'issue 479 title sweep: serve logs under the developer-dashboard name is still not a web process' );
+    ok( !( grep { $_ == 610_502 } @found ),
+        'issue 479 spaced: a perl -e script carrying dashboard words in its arguments is never a starter' );
+}
+
 done_testing;
 
 __END__
