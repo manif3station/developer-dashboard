@@ -1,0 +1,847 @@
+use strict;
+use warnings;
+
+# Issue 579: Windows listener lifecycle races, taken out of
+# 546 (PR 554, CodeRabbit findings 1, 3 and 4) whole.
+# Three shapes, one design, as ruled by Ryan on 18 Dec 2026:
+# the generation token is the pid plus its creation ticks
+# (the _windows_process_tree_rows "started" digits, the same
+# identity the stop side already judges pid reuse by), and
+# every unproven or changed identity fails closed, loudly.
+#
+#   1. Unproven pid adoption. _foreign_listener_pids judges
+#      only positive foreignness: a tree query failure
+#      returns no foreign pids, a listener absent from the
+#      tree is not foreign, and the family walk never reads
+#      the creation ticks at all. _start_web_windows_background
+#      then records the caller's config root under a listener
+#      it has no evidence it spawned. Absence of evidence is
+#      not ownership: no scope is recorded without the
+#      listener standing in the tree, in the spawned family,
+#      with readable ticks that do not predate the spawned
+#      process.
+#   2. Generation handoff. Selection, readiness and state
+#      writes never confirm the same listener generation.
+#      The Windows readiness branch counts port occupancy
+#      alone as listening, forces a runtime match whenever
+#      any running state stands, and _adopt_web_listener_pid
+#      copies that state whole - config root included - under
+#      whatever pid holds the port now. A successor, or the
+#      same pid reused with new ticks, must never pass
+#      readiness and never inherit the predecessor's state.
+#   3. Address snapshots. 546 already landed the contending
+#      filter and a netstat address source, and t/1175 pins
+#      that contract, so the plain 127.0.0.2 cell below is a
+#      regression control, green at the 546 head. What stands
+#      open is that enumeration and addresses are two
+#      separate netstat calls: a listener replaced, gone, or
+#      unreadable between them is address-less, address-less
+#      contends, and an unrelated 127.0.0.2 listener kills a
+#      valid 127.0.0.1 start after all. One consistent
+#      snapshot, or a re-poll that reaches one, is the
+#      contract pinned here; the filter itself is never
+#      stubbed.
+#
+# Seam choices. Groups A and B use the established t/09 and
+# t/1175 method seams (spawn, listener enumeration, address
+# map, accepting probe, poll budgets), plus the one identity
+# source the ruling names, _windows_process_tree_rows, with
+# _proc_tree_rows stood down as it stands on Windows. The
+# platform is forced through Platform::OS_NAME, the t/09
+# precedent, so the seam cells run on every leg. Generation
+# cells go start-to-readiness in one scenario and never name
+# a token field: whatever the fix records at selection, in
+# state or in the manager, readiness is judged against it.
+# Group C stubs only capture, the t/09 precedent, and feeds
+# real netstat text through the real enumeration, the real
+# address reader and the real contending filter. Group D is
+# real Windows only, skipped by name elsewhere - a skip is
+# not a pass - with real child listeners, real netstat, real
+# tree rows and the real accepting probe; only the spawn and
+# terminate seams stand, so the children are this file's to
+# end. Error text is asserted loosely, loud and naming its
+# subject, never as an invented exact sentence.
+#
+# Named residual (AC7). No lock is taken across selection,
+# confirmation and the state write, so a listener can still
+# be replaced after the last identity check and before, or
+# just after, the write lands. These pins close every window
+# a check can see - selection, each confirmation poll, the
+# adoption write - and the window between the final check
+# and the write, plus the standing state of a generation
+# replaced after a true write, is the residual for Ryan's
+# ruling in the ticket, never silently left. The same class
+# covers a process recycled between a tree census and a
+# signal on the stop side.
+#
+# Out of scope here, named rather than widened into: the
+# PowerShell fallback carries no addresses today, and its
+# output shape after a fix is the implementer's, so a capture
+# stub cannot pin it without inventing that shape; netstat
+# -p tcp is IPv4-shaped, so an IPv6 host still falls back
+# port-only; the companion port, foreground start, restart
+# retry policy, running_web synthesis and the stop and
+# release waits keep their standing contracts. Questions for
+# Ryan stand in the report that carries this file.
+
+use File::Spec;
+use File::Temp qw(tempdir);
+use IO::Socket::INET;
+use Test::More;
+
+use Developer::Dashboard::Collector;
+use Developer::Dashboard::CollectorRunner;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::GoRoutine ();
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::Platform ();
+use Developer::Dashboard::RuntimeManager;
+
+my $home = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home;
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+delete local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+delete local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
+delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+chdir $home or die "Unable to chdir to $home: $!";
+
+my $paths   = Developer::Dashboard::PathRegistry->new( home => $home );
+my $files   = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $config  = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+my $manager = Developer::Dashboard::RuntimeManager->new(
+    app_builder => sub { die "app_builder must not be reached\n" },
+    config      => $config,
+    files       => $files,
+    paths       => $paths,
+    runner      => Developer::Dashboard::CollectorRunner->new(
+        collectors => Developer::Dashboard::Collector->new( paths => $paths ),
+        config => $config, files => $files, paths => $paths ),
+);
+
+my $PORT    = 17983;
+my $SPAWNED = 41001;
+my $CHILD   = 41002;
+my $FOREIGN = 41003;
+my $SUCCESSOR = 41004;
+
+# Creation ticks as _windows_process_tree_rows gives them: a
+# plain run of digits, empty when the system gives none.
+my $T_OLD = '638000000000000000';
+my $T_ONE = '638100000000000000';
+my $T_TWO = '638200000000000000';
+
+sub _row {
+    my ( $pid, $ppid, $started ) = @_;
+    return { pid => $pid, ppid => $ppid, started => $started };
+}
+
+sub _own_rows {
+    return [
+        _row( $SPAWNED, 40000, $T_ONE ),
+        _row( $CHILD,   $SPAWNED, $T_ONE ),
+        _row( $FOREIGN, 40000, $T_ONE ),
+    ];
+}
+
+my $ORIG_LISTENERS = \&Developer::Dashboard::RuntimeManager::_listener_pids_for_port;
+my $ORIG_ADDRS     = \&Developer::Dashboard::RuntimeManager::_listener_addrs_for_port;
+my $ORIG_CAPTURE   = \&Developer::Dashboard::RuntimeManager::capture;
+my $ORIG_RUNNING   = \&Developer::Dashboard::RuntimeManager::running_web;
+
+# One scenario, every seam read from it, so a cell states
+# only what differs. listeners, rows, accepting and running
+# are coderefs, which is what lets a generation swap land
+# between two polls of one call. capture_seq, when present,
+# stands the enumeration and address stubs down entirely:
+# the real netstat readers run on the text the sequence
+# hands each capture call, and the last entry repeats, so a
+# fix that re-polls for a consistent snapshot reaches one.
+sub _with_seams {
+    my ( $scen, $code ) = @_;
+    $scen->{terminated} = [];
+    $scen->{calls}      = {};
+    no warnings 'redefine';
+    local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+    local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval =
+      sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_runtime_stability_polls =
+      sub { return $scen->{polls} || 4 };
+    local *Developer::Dashboard::RuntimeManager::_runtime_confirmation_polls =
+      sub { return $scen->{confirmation} || 3 };
+    local *Developer::Dashboard::RuntimeManager::_windows_background_web_command =
+      sub { return ('perl.exe') };
+    local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command =
+      sub { return $scen->{spawned} || $SPAWNED };
+    local *Developer::Dashboard::RuntimeManager::_terminate_spawned_web_child = sub {
+        push @{ $scen->{terminated} }, $_[1];
+        return 1;
+    };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return };
+    local *Developer::Dashboard::RuntimeManager::_powershell_command =
+      sub { return 'pwsh' };
+    local *Developer::Dashboard::RuntimeManager::_same_pid_namespace =
+      sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running =
+      sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_read_process_title =
+      sub { return };
+    local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows = sub {
+        $scen->{calls}{rows}++;
+        return $scen->{rows}->();
+    };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub {
+        return $ORIG_LISTENERS->(@_) if $scen->{capture_seq};
+        $scen->{calls}{listeners}++;
+        return $scen->{listeners}->();
+    };
+    local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port = sub {
+        return $ORIG_ADDRS->(@_) if $scen->{capture_seq};
+        return $scen->{addrs}
+          || { map { $_ => ['127.0.0.1'] } ( $SPAWNED, $CHILD, $FOREIGN, $SUCCESSOR ) };
+    };
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub {
+        $scen->{calls}{accepting}++;
+        return $scen->{accepting} ? $scen->{accepting}->() : 1;
+    };
+    local *Developer::Dashboard::RuntimeManager::running_web = sub {
+        return $ORIG_RUNNING->(@_) if !$scen->{running};
+        return $scen->{running}->();
+    };
+    local *Developer::Dashboard::RuntimeManager::capture = sub (&) {
+        my ($inner) = @_;
+        return $ORIG_CAPTURE->($inner) if !$scen->{capture_seq};
+        $scen->{calls}{capture}++;
+        my $seq = $scen->{capture_seq};
+        my $at  = $scen->{calls}{capture} - 1;
+        $at = $#{$seq} if $at > $#{$seq};
+        return @{ $seq->[$at] };
+    };
+    return $code->();
+}
+
+sub _start {
+    my ( $scen, %args ) = @_;
+    $manager->_cleanup_web_files;
+    my $pid = eval {
+        $manager->_start_web_windows_background(
+            host => $args{host} || '127.0.0.1', port => $PORT,
+            workers => 1, ssl => 0 );
+    };
+    my $error = $@ // '';
+    return ( $pid, $error );
+}
+
+# Loud, and naming its subject: a sentence about the listener
+# or the port, carrying the port or one of the pids in play.
+# The exact words are Ryan's and the implementer's, not
+# invented here.
+sub _loud {
+    my ($error) = @_;
+    return 0 if !defined $error || $error eq '';
+    return 0 if $error !~ /listener|process|port|identity|proven|ownership|generation|start/i;
+    return 1 if $error =~ /\Q$PORT\E/;
+    return 1 if grep { $error =~ /\Q$_\E/ } ( $SPAWNED, $CHILD, $FOREIGN, $SUCCESSOR );
+    return 0;
+}
+
+sub _no_state {
+    my $state   = $manager->web_state;
+    my $pidfile = $files->read('web_pid');
+    return ( !$state || !%{$state} ) && ( !defined $pidfile || $pidfile eq '' );
+}
+
+sub _refusal_cells {
+    my ( $name, $scen, $pid, $error ) = @_;
+    ok( !defined $pid && _loud($error),
+        "$name: the start refuses loudly, naming its subject" )
+      or diag "pid=" . ( $pid // 'undef' ) . " error=$error";
+    ok( _no_state(),
+        "$name: no config root, no state and no pid file are left" )
+      or diag "state pid="
+      . ( ( $manager->web_state || {} )->{pid} // 'none' );
+    ok( grep( { $_ == ( $scen->{spawned} || $SPAWNED ) } @{ $scen->{terminated} } ),
+        "$name: the spawned child is ended, not left running unrecorded" )
+      or diag "terminated=" . join( ',', @{ $scen->{terminated} } );
+    return;
+}
+
+# ----------------------------------------------------------------
+# Group A: positive ownership evidence, or no scope at all.
+# The two success controls stand first, so a fix that refuses
+# everything goes red here, not green.
+# ----------------------------------------------------------------
+{
+    my $scen = {
+        listeners => sub { return ($SPAWNED) },
+        rows      => sub { return _own_rows() },
+    };
+    _with_seams( $scen, sub {
+        my ( $pid, $error ) = _start($scen);
+        is( $pid, $SPAWNED,
+            'control: the spawned listener, in the tree with its ticks, starts' )
+          or diag "error=$error";
+        my $state = $manager->web_state || {};
+        ok( ( $state->{pid} || 0 ) == $SPAWNED
+              && ( $state->{config_root} || '' ) eq $paths->config_root,
+            'control: proven ownership records the pid and the config root' )
+          or diag "state pid=" . ( $state->{pid} // 'none' );
+    } );
+}
+{
+    my $scen = {
+        listeners => sub { return ($CHILD) },
+        rows      => sub { return _own_rows() },
+    };
+    _with_seams( $scen, sub {
+        my ( $pid, $error ) = _start($scen);
+        is( $pid, $CHILD,
+            'control: a descendant listener with ticks no older than the spawned process starts' )
+          or diag "error=$error";
+        my $state = $manager->web_state || {};
+        ok( ( $state->{pid} || 0 ) == $CHILD
+              && ( $state->{config_root} || '' ) eq $paths->config_root,
+            'control: the proven descendant carries the recorded scope' );
+    } );
+}
+{
+    my $scen = {
+        listeners => sub { return ( $SPAWNED, $FOREIGN ) },
+        rows      => sub { return _own_rows() },
+    };
+    _with_seams( $scen, sub {
+        my ( $pid, $error ) = _start($scen);
+        _refusal_cells(
+            'control: a contending listener positively outside the family',
+            $scen, $pid, $error );
+    } );
+}
+
+my @unproven = (
+    [   'tree query failure',
+        { listeners => sub { return ($SPAWNED) }, rows => sub { return } },
+    ],
+    [   'listener absent from the tree',
+        {   listeners => sub { return ($SUCCESSOR) },
+            rows      => sub { return _own_rows() },
+        },
+    ],
+    [   'spawned listener with empty creation ticks',
+        {   listeners => sub { return ($SPAWNED) },
+            rows      => sub { return [ _row( $SPAWNED, 40000, '' ) ] },
+        },
+    ],
+    [   'descendant listener with empty creation ticks',
+        {   listeners => sub { return ($CHILD) },
+            rows      => sub {
+                return [
+                    _row( $SPAWNED, 40000,    $T_ONE ),
+                    _row( $CHILD,   $SPAWNED, '' ),
+                ];
+            },
+        },
+    ],
+    [   'descendant older than the spawned process, so the pid was reused',
+        {   listeners => sub { return ($CHILD) },
+            rows      => sub {
+                return [
+                    _row( $SPAWNED, 40000,    $T_ONE ),
+                    _row( $CHILD,   $SPAWNED, $T_OLD ),
+                ];
+            },
+        },
+    ],
+);
+for my $case (@unproven) {
+    my ( $name, $scen ) = @{$case};
+    _with_seams( $scen, sub {
+        my ( $pid, $error ) = _start($scen);
+        _refusal_cells( "unproven: $name", $scen, $pid, $error );
+    } );
+}
+
+# ----------------------------------------------------------------
+# Group B: one generation, from selection to the state write.
+# The swap lands between polls of one call, driven by the
+# accepting probe: the first poll selects the proven listener
+# and finds the port not yet accepting, and every later read
+# sees the next generation. An identity captured at spawn, at
+# first sight, or at selection all see the change; only a
+# start that never captures one, or captures it from the
+# successor itself, adopts.
+# ----------------------------------------------------------------
+{
+    my $phase = 1;
+    my $scen  = {
+        listeners => sub { return ($SPAWNED) },
+        rows      => sub {
+            return [
+                _row( $SPAWNED, 40000, $phase == 1 ? $T_ONE : $T_TWO ) ];
+        },
+        accepting => sub {
+            if ( $phase == 1 ) { $phase = 2; return 0 }
+            return 1;
+        },
+    };
+    _with_seams( $scen, sub {
+        my ( $pid, $error ) = _start($scen);
+        is( $phase, 2,
+            'generation premise: the same pid was reused with new ticks between polls' );
+        _refusal_cells( 'generation: pid reused between selection and confirmation',
+            $scen, $pid, $error );
+    } );
+}
+{
+    my $phase = 1;
+    my $scen  = {
+        listeners => sub { return $phase == 1 ? ($SPAWNED) : ($SUCCESSOR) },
+        rows      => sub {
+            return $phase == 1
+              ? [ _row( $SPAWNED, 40000, $T_ONE ) ]
+              : [ _row( 40000, 1, $T_OLD ) ];
+        },
+        accepting => sub {
+            if ( $phase == 1 ) { $phase = 2; return 0 }
+            return 1;
+        },
+    };
+    _with_seams( $scen, sub {
+        my ( $pid, $error ) = _start($scen);
+        is( $phase, 2,
+            'generation premise: a successor took the port between polls' );
+        _refusal_cells( 'generation: successor between selection and confirmation',
+            $scen, $pid, $error );
+    } );
+}
+
+# Readiness, start to finish. The start is the proven control
+# above; only then does the scenario change, and readiness is
+# judged against whatever identity selection recorded. The
+# running state handed to readiness is the state the start
+# itself wrote, copied fresh each read, and the file stands
+# too, so a fix reading either sees the same record.
+sub _ready_cell {
+    my (%args) = @_;
+    my $phase = 'start';
+    my $recorded;
+    my $ready_listeners = $args{listeners};
+    my $scen = {
+        polls     => 6,
+        listeners => sub {
+            return ($SPAWNED) if $phase eq 'start';
+            return $ready_listeners->();
+        },
+        rows => sub {
+            return _own_rows() if $phase eq 'start';
+            return $args{rows}->();
+        },
+        accepting => sub {
+            return 1 if $phase eq 'start';
+            return defined $args{accepting} ? $args{accepting} : 1;
+        },
+        running => sub { return $recorded ? { %{$recorded} } : undef },
+    };
+    _with_seams( $scen, sub {
+        my ( $pid, $error ) = _start($scen);
+        $recorded = $manager->web_state;
+        ok( ( $pid || 0 ) == $SPAWNED && $recorded
+              && ( $recorded->{pid} || 0 ) == $SPAWNED,
+            "$args{name} premise: the proven generation started and was recorded" )
+          or diag "pid=" . ( $pid // 'undef' ) . " error=$error";
+        $phase = 'ready';
+        my $ready = $manager->_web_runtime_ready( $SPAWNED, $PORT, '127.0.0.1' );
+        my $state = $manager->web_state || {};
+        $args{judge}->( $ready, $state, $recorded );
+    } );
+    return;
+}
+
+sub _not_successor {
+    my ( $name, $ready, $state ) = @_;
+    ok( !$ready, "$name: readiness does not pass" );
+    ok( !%{$state} || ( $state->{pid} || 0 ) == $SPAWNED,
+        "$name: the predecessor state and config root are never written under a successor" )
+      or diag "state pid=" . ( $state->{pid} // 'none' )
+      . " config_root=" . ( $state->{config_root} // 'none' );
+    return;
+}
+
+_ready_cell(
+    name      => 'control: same generation',
+    listeners => sub { return ($SPAWNED) },
+    rows      => sub { return _own_rows() },
+    judge     => sub {
+        my ( $ready, $state ) = @_;
+        ok( $ready, 'control: same generation readiness succeeds' );
+        ok( ( $state->{pid} || 0 ) == $SPAWNED
+              && ( $state->{config_root} || '' ) eq $paths->config_root,
+            'control: the recorded generation keeps its scope through readiness' );
+    },
+);
+_ready_cell(
+    name      => 'generation: successor pid',
+    listeners => sub { return ($SUCCESSOR) },
+    rows      => sub {
+        return [ _row( 40000, 1, $T_OLD ), _row( $SUCCESSOR, 40000, $T_TWO ) ];
+    },
+    judge => sub { _not_successor( 'generation: successor pid', $_[0], $_[1] ) },
+);
+_ready_cell(
+    name      => 'generation: same pid reused',
+    listeners => sub { return ($SPAWNED) },
+    rows      => sub { return [ _row( $SPAWNED, 40000, $T_TWO ) ] },
+    judge     => sub {
+        my ( $ready, $state ) = @_;
+        ok( !$ready,
+            'generation: the recorded pid with new creation ticks is not the recorded generation' );
+        my $recorded = $_[2] || {};
+        ok( !%{$state}
+              || ( ( $state->{pid} || 0 ) == $SPAWNED
+                && ( $state->{started_at} || '' ) eq ( $recorded->{started_at} || '' )
+                && ( $state->{config_root} || '' ) eq ( $recorded->{config_root} || '' ) ),
+            'generation: a reused pid gets no fresh adoption write over the recorded state' );
+    },
+);
+_ready_cell(
+    name      => 'generation: occupancy alone',
+    listeners => sub { return () },
+    rows      => sub { return _own_rows() },
+    accepting => 1,
+    judge     => sub {
+        my ( $ready, $state ) = @_;
+        ok( !$ready,
+            'generation: a port accepting connections, with no listener identity, is never readiness on Windows' );
+        ok( ( $state->{pid} || 0 ) == $SPAWNED,
+            'generation: occupancy alone writes no adoption' );
+    },
+);
+_ready_cell(
+    name      => 'generation: tree failure at readiness',
+    listeners => sub { return ($SPAWNED) },
+    rows      => sub { return },
+    judge     => sub {
+        my ( $ready, $state ) = @_;
+        ok( !$ready,
+            'generation: readiness fails closed when the tree cannot prove the generation' );
+        ok( !%{$state} || ( $state->{pid} || 0 ) == $SPAWNED,
+            'generation: an unproven readiness adopts nothing' );
+    },
+);
+{
+    my $reads = 0;
+    _ready_cell(
+        name      => 'generation: swap mid-confirmation',
+        listeners => sub {
+            $reads++;
+            return $reads <= 1 ? ($SPAWNED) : ($SUCCESSOR);
+        },
+        rows => sub {
+            return $reads <= 1
+              ? _own_rows()
+              : [ _row( 40000, 1, $T_OLD ), _row( $SUCCESSOR, 40000, $T_TWO ) ];
+        },
+        judge => sub {
+            my ( $ready, $state ) = @_;
+            ok( $reads >= 2,
+                'generation premise: confirmation read the port again after the swap' )
+              or diag "listener reads=$reads";
+            _not_successor( 'generation: swap mid-confirmation', $ready, $state );
+        },
+    );
+}
+
+# ----------------------------------------------------------------
+# Group C: one consistent address snapshot. Only capture is
+# stubbed; the enumeration, the address reader and the
+# contending filter are the product's own, reading real
+# netstat text. The last capture entry repeats, so a single
+# snapshot and a re-poll to consistency both pass, and only a
+# start that judges one call's pids by another call's
+# addresses, once, fails.
+# ----------------------------------------------------------------
+sub _netstat {
+    my (@lines) = @_;
+    my $text = "\nActive Connections\n\n  Proto  Local Address          Foreign Address        State           PID\n";
+    $text .= "  TCP    $_->[0]:$PORT    0.0.0.0:0    LISTENING    $_->[1]\n" for @lines;
+    return [ $text, '', 0 ];
+}
+
+my $BOTH = _netstat( [ '127.0.0.1', $SPAWNED ], [ '127.0.0.2', $FOREIGN ] );
+
+my @snapshots = (
+    [   'control: an unrelated 127.0.0.2 listener, one consistent table',
+        [ $BOTH, $BOTH ], 1,
+    ],
+    [   'control: a foreign listener on 127.0.0.1 itself',
+        [   _netstat( [ '127.0.0.1', $SPAWNED ], [ '127.0.0.1', $FOREIGN ] ),
+            _netstat( [ '127.0.0.1', $SPAWNED ], [ '127.0.0.1', $FOREIGN ] ),
+        ],
+        0,
+    ],
+    [   'control: a wildcard foreign listener',
+        [   _netstat( [ '127.0.0.1', $SPAWNED ], [ '0.0.0.0', $FOREIGN ] ),
+            _netstat( [ '127.0.0.1', $SPAWNED ], [ '0.0.0.0', $FOREIGN ] ),
+        ],
+        0,
+    ],
+    [   'snapshot: the 127.0.0.2 listener gone by the address call',
+        [ $BOTH, _netstat( [ '127.0.0.1', $SPAWNED ] ), $BOTH ], 1,
+    ],
+    [   'snapshot: the address call fails after enumeration',
+        [ $BOTH, [ '', 'netstat failed', 1 ], $BOTH ], 1,
+    ],
+);
+for my $case (@snapshots) {
+    my ( $name, $seq, $allowed ) = @{$case};
+    my $scen = {
+        capture_seq => $seq,
+        rows        => sub { return _own_rows() },
+    };
+    _with_seams( $scen, sub {
+        my ( $pid, $error ) = _start($scen);
+        if ($allowed) {
+            is( $pid, $SPAWNED,
+                "$name: the valid 127.0.0.1 start is not killed" )
+              or diag "error=$error capture calls="
+              . ( $scen->{calls}{capture} || 0 );
+            my $state = $manager->web_state || {};
+            is( $state->{pid}, $SPAWNED,
+                "$name: the proven listener is the one recorded" );
+        }
+        else {
+            _refusal_cells( $name, $scen, $pid, $error );
+        }
+    } );
+}
+
+# ----------------------------------------------------------------
+# Group D: real Windows, the deciding leg. Real child
+# listeners, real netstat, real tree rows with real creation
+# ticks, the real accepting probe. Only the spawn and
+# terminate seams stand, because the children are this file's
+# to start and end; everything the fix judges is production.
+# The ordinary start stands first, so a secure start that
+# does not start cannot ship. Skipped by name elsewhere: a
+# skip is not a pass, and the seam groups above are the
+# no-regression evidence on the other legs.
+# ----------------------------------------------------------------
+my $LISTENER_SCRIPT = <<'CHILD';
+use strict;
+use warnings;
+use IO::Socket::INET;
+my ( $addr, $port, $ready ) = @ARGV;
+my $sock = IO::Socket::INET->new(
+    LocalAddr => $addr, LocalPort => $port, Listen => 8, ReuseAddr => 1 );
+open my $fh, '>', $ready or die $!;
+print {$fh} ( $sock ? "bound\n" : "unbound\n" );
+close $fh;
+my $until = time() + 120;
+while ( time() < $until ) {
+    if ($sock) {
+        $sock->timeout(0.2);
+        my $peer = $sock->accept;
+        close $peer if $peer;
+    }
+    else { select undef, undef, undef, 0.2 }
+}
+CHILD
+
+sub _real_child {
+    my ( $addr, $port, $name ) = @_;
+    my $ready = File::Spec->catfile( $home, "$name.ready" );
+    unlink $ready;
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, '-e', $LISTENER_SCRIPT, $addr, $port, $ready ], {} );
+    my $until = time() + 20;
+    select( undef, undef, undef, 0.05 ) while !-e $ready && time() < $until;
+    my $word = '';
+    if ( open my $fh, '<', $ready ) { $word = <$fh> // ''; close $fh }
+    chomp $word;
+    return ( $pid, $word );
+}
+
+sub _end_children {
+    my (@pids) = @_;
+    Developer::Dashboard::GoRoutine::terminate_process( $_, 'KILL' )
+      for grep { $_ } @pids;
+    Developer::Dashboard::GoRoutine::wait_process($_) for grep { $_ } @pids;
+    return;
+}
+
+sub _connects {
+    my ( $addr, $port ) = @_;
+    my $sock = IO::Socket::INET->new(
+        PeerAddr => $addr, PeerPort => $port, Proto => 'tcp', Timeout => 2 );
+    return 0 if !$sock;
+    close $sock;
+    return 1;
+}
+
+SKIP: {
+    skip 'real Windows listener cells: this leg is not Windows, and a skip is not a pass', 9
+      if $^O ne 'MSWin32';
+
+    my $probe = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, ReuseAddr => 1 )
+      or die "listen: $!";
+    my $port = $probe->sockport;
+    close $probe;
+
+    my $run_real = sub {
+        my ( $own_pid, $code ) = @_;
+        no warnings 'redefine';
+        local *Developer::Dashboard::RuntimeManager::_windows_background_web_command =
+          sub { return ('perl.exe') };
+        local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command =
+          sub { return $own_pid };
+        local *Developer::Dashboard::RuntimeManager::_terminate_spawned_web_child =
+          sub { return 1 };
+        local *Developer::Dashboard::RuntimeManager::_runtime_stability_polls =
+          sub { return 30 };
+        $manager->_cleanup_web_files;
+        return $code->();
+    };
+
+    # The ordinary start, nothing else on the port.
+    my ( $own, $word ) = _real_child( '127.0.0.1', $port, 'ordinary' );
+    ok( $word eq 'bound' && _connects( '127.0.0.1', $port ),
+        'real Windows premise: the own child listener is bound and accepting' );
+    $run_real->( $own, sub {
+        my $pid = eval {
+            $manager->_start_web_windows_background(
+                host => '127.0.0.1', port => $port, workers => 1, ssl => 0 );
+        };
+        my $error = $@ // '';
+        is( $pid, $own,
+            'real Windows: an ordinary proven start starts and records its listener' )
+          or diag "error=$error";
+        ok( $manager->_web_runtime_ready( $own, $port, '127.0.0.1' ),
+            'real Windows: the same generation passes readiness on production reads' );
+    } );
+    _end_children($own);
+
+    # An unrelated listener on 127.0.0.2, proven by connecting
+    # to both addresses before the start is judged.
+    my ( $foreign, $fword ) = _real_child( '127.0.0.2', $port, 'bystander' );
+  SKIP: {
+        skip 'real Windows: this host does not bind 127.0.0.2, named rather than passed', 3
+          if $fword ne 'bound';
+        my ( $own2, $word2 ) = _real_child( '127.0.0.1', $port, 'beside' );
+        ok( $word2 eq 'bound'
+              && _connects( '127.0.0.1', $port )
+              && _connects( '127.0.0.2', $port ),
+            'real Windows premise: both addresses accept on the one port' );
+        $run_real->( $own2, sub {
+            my $pid = eval {
+                $manager->_start_web_windows_background(
+                    host => '127.0.0.1', port => $port, workers => 1, ssl => 0 );
+            };
+            my $error = $@ // '';
+            is( $pid, $own2,
+                'real Windows: a foreign 127.0.0.2 listener does not block 127.0.0.1' )
+              or diag "error=$error";
+            my $state = $manager->web_state || {};
+            is( $state->{pid}, $own2,
+                'real Windows: the own generation, never the bystander, is recorded' );
+        } );
+        _end_children($own2);
+    }
+    _end_children($foreign);
+
+    # The contending control: the foreign listener holds the
+    # requested address itself, so the own child cannot bind.
+    my ( $holder, $hword ) = _real_child( '127.0.0.1', $port, 'holder' );
+    my ( $own3,   $word3 ) = _real_child( '127.0.0.1', $port, 'refused' );
+    ok( $hword eq 'bound' && _connects( '127.0.0.1', $port ),
+        'real Windows premise: the foreign listener holds the requested address' );
+    $run_real->( $own3, sub {
+        my $pid = eval {
+            $manager->_start_web_windows_background(
+                host => '127.0.0.1', port => $port, workers => 1, ssl => 0 );
+        };
+        my $error = $@ // '';
+        ok( !defined $pid && $error ne '',
+            'real Windows: contending foreign contention still refuses loudly' )
+          or diag "pid=" . ( $pid // 'undef' ) . " own bind word=$word3";
+        ok( _no_state(),
+            'real Windows: the refused start records no scope under the holder' );
+    } );
+    _end_children( $own3, $holder );
+}
+
+$manager->_cleanup_web_files;
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1183-issue579-windows-listener-races.t - Windows listener
+ownership, generation and address snapshot pins
+
+=head1 PURPOSE
+
+Pins issue 579 whole: no configuration scope is recorded for
+a Windows listener without positive ownership evidence (the
+listener in the process tree, in the spawned family, with
+readable creation ticks no older than the spawned process);
+tree failure, an absent pid, empty ticks and a reused pid all
+fail closed loudly with no state left; readiness and adoption
+are bound to the generation that passed selection, the pid
+plus its creation ticks, so occupancy alone, a successor, a
+reused pid, a tree failure and a swap mid-confirmation never
+pass and never inherit the predecessor's state or config
+root; and the address judgement reads one consistent
+snapshot, so an unrelated 127.0.0.2 listener cannot kill a
+valid 127.0.0.1 start through a second netstat call, while
+same-address and wildcard contention still refuse. Success
+controls stand in every group, so refusing everything fails.
+Real Windows cells run the production reads against real
+child listeners; they skip by name elsewhere.
+
+=head1 WHY IT EXISTS
+
+CodeRabbit on PR 554 found three listener lifecycle races
+beside the 546 read-only gate, judged true by the 546 tester
+and taken out of 546 so the gate was not held open by the
+next race: absence of evidence treated as ownership, editor
+policy scope carried across a generation handoff, and
+unfiltered Windows addresses. 546 landed the contending
+filter; the two-call snapshot, the unproven adoption and the
+generation handoff stood. Ryan ruled the design on 18 Dec
+2026: pid plus creation ticks, fail closed.
+
+=head1 WHEN TO USE
+
+Run when changing the Windows start path, the foreign or
+proven listener judgements, the process tree rows, readiness
+or adoption, listener enumeration, the address reader or the
+contending filter.
+
+=head1 HOW TO USE
+
+prove -Iblib/lib -Iblib/arch -Ilib t/1183-issue579-windows-listener-races.t
+
+The Windows leg is the deciding leg for the real cells; the
+seam groups run everywhere.
+
+=head1 WHAT USES IT
+
+The issue 579 cycle: June's pins, the second-tester pin
+attack, Stefan's implementation, the hostile read and the
+branch proof on all legs.
+
+=head1 EXAMPLES
+
+A listener absent from the tree is adopted with the caller's
+config root at the 546 head, so that cell is red; the proven
+spawned listener beside it starts and records its scope, so
+the control is green. A successor taking the port after
+selection passes readiness on occupancy at the 546 head and
+inherits the predecessor's state; after the fix readiness
+fails and no successor write stands.
+
+=cut
