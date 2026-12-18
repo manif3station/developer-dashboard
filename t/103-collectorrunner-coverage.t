@@ -1410,8 +1410,66 @@ like( ( eval { $runner->_run_code( source => '1', cwd => File::Spec->catdir( $ho
     # survived, and the chdir back succeeded instead of dying (solo
     # #413, test 253). Give it the product's own 30s default budget;
     # the point of the test is the restore failure, not the timeout.
-    my $err = eval { $runner->_run_command( source => q{rmdir ../restore-old-cmd}, cwd => $run_cwd, timeout_ms => 30000 ); 1 } ? '' : $@;
+    #
+    # The remover is perl, not a bare rmdir. rmdir is no shell builtin:
+    # on POSIX it is /bin/rmdir, in PowerShell an alias, but on the
+    # issue 494 route it is a coreutils binary in Git's usr/bin - and
+    # that route spawns the shell by absolute path, non-login, from
+    # the well-known locations precisely when the Windows PATH may
+    # not carry usr/bin at all. A non-login sh never sources
+    # /etc/profile, and the child PATH dashboard_child_env builds is
+    # the inherited Windows PATH plus the current perl, so nothing
+    # puts usr/bin on it: bare rmdir can exit 127, command not found,
+    # while the neighbouring cells pass because true and printf are
+    # builtins and perl is PATH-repaired. That fits the shape seen on
+    # Windows at 79ef3224e (test 256, err empty, the _run_code twin
+    # below passing in-process), and the old fixture discarded the
+    # run's return value, so the shell's stderr and exit code that
+    # would have named it were thrown away. perl on PATH runs on
+    # every route (see the timeout cell above), the double-quoted -e
+    # form is the one the PowerShell route rewrites to a temp file,
+    # and the code carries no shell metacharacter a double-quoted
+    # string would expand. The target travels as an absolute
+    # forward-slash path, so the removal owes nothing to the shell's
+    # own cwd or to a relative spelling either - this cell judges
+    # the restore failure, not cwd delivery. The bounded retry
+    # covers a transient Windows handle on the directory (indexer,
+    # antivirus); it cannot paper over a locked or non-empty one,
+    # which still stands after it and is named by the diag below.
+    my $target = $old_cwd;
+    $target =~ s{\\}{/}g;
+    my $source = qq{perl -e "for (1..50) { last if rmdir q{$target}; select undef, undef, undef, 0.1 } print -d q{$target} ? q{still-present} : q{removed}; exit(-d q{$target} ? 3 : 0)"};
+    my @result;
+    my $err = eval { @result = $runner->_run_command( source => $source, cwd => $run_cwd, timeout_ms => 30000 ); 1 } ? '' : $@;
     chdir $home or die $!;
+    if ( -d $old_cwd ) {
+
+        # The run only returns at all when the restore succeeded, so
+        # its stdout, stderr, exit code and timed-out flag stand here
+        # exactly when they are needed: 127 with a shell error is a
+        # missing remover, exit 3 with an empty listing a held
+        # directory, a listing with names a directory that was never
+        # empty. Never discard them again.
+        my @names;
+        if ( opendir my $dh, $old_cwd ) {
+            @names = grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+            closedir $dh;
+        }
+        diag(   'restore-old-cmd survived the command: err=['
+              . $err
+              . '] stdout=['
+              . ( $result[0] // '' )
+              . '] stderr=['
+              . ( $result[1] // '' )
+              . '] exit=['
+              . ( $result[2] // '' )
+              . '] timed_out=['
+              . ( $result[3] // '' )
+              . '] contents=['
+              . join( ',', @names )
+              . ']' );
+    }
+    ok( !-d $old_cwd, 'premise: the command really removed the original cwd' );
     like( $err, qr/Unable to restore cwd/, '_run_command dies when it cannot chdir back to the original cwd' );
 }
 {

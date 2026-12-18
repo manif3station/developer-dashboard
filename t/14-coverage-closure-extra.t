@@ -261,21 +261,72 @@ PAGE
 {
     my $timeout_dir = File::Spec->catdir( $home, 'timeout-run' );
     make_path($timeout_dir);
+
+    # Issue 479, proofs 1216 and 1225: this cell used to time a
+    # 50 ms bound against a two second sleep, which on Windows
+    # stages a race, not a teardown. The teardown's one census
+    # is a fresh powershell reading the CIM process table, and
+    # that takes seconds on the Windows box, the same order as
+    # the tree's whole life: the root stood as the runner's own
+    # unreaped child when the teardown began, yet by the time
+    # the census enumerated, the tree had ended on its own, so
+    # no census named the command (1225) or the census caught
+    # descendants whose root it no longer named (1216). The
+    # product's answer there is the honest 479 one - uncensused
+    # is unknown, never clean, and nobody is signalled on a
+    # number no census proved - so stripping those warnings
+    # here would mask exactly what 479 promises to name. The
+    # fixture instead stages what the cell claims: a tree
+    # established well before the bound (the shell's cold start
+    # on Windows is why its bound is the longer one) and alive
+    # long past any census, publishing the sleeping process's
+    # own pid first. A clean teardown of that tree owes empty
+    # stderr exact, no named survivor excused, and the
+    # published process provably down. The command stays one
+    # plain perl statement with no dollar sign in it, so the
+    # POSIX shell, the Git shell script file and the PowerShell
+    # perl-inline rewrite all run the same bytes; the pid file
+    # is relative, against the run's own cwd.
+    my $descendant_file = File::Spec->catfile( $timeout_dir, 'timeout-descendant.pid' );
+    unlink $descendant_file;
     my ( $stdout, $stderr, $exit_code, $timed_out ) = $runner->_run_command(
-        source     => q{perl -e "sleep 2"},
+        source => q{perl -MPOSIX -e "open F, '>', 'timeout-descendant.pid' or die; print F POSIX::getpid(); close F; sleep 60"},
         cwd        => $timeout_dir,
-        timeout_ms => 50,
+        timeout_ms => $^O eq 'MSWin32' ? 8_000 : 2_000,
     );
     is( $exit_code, 124, 'collector command timeout returns 124' );
     ok( $timed_out, 'collector command timeout is marked as timed out' );
     is( $stdout, '', 'collector timeout leaves stdout empty' );
-    # Issue 479: a timeout teardown names descendants it
-    # could not prove its own, never silently; those named
-    # lines are the only stderr a silent command may leave.
-    my $unnamed = $stderr;
-    $unnamed =~ s/^d2 command: descendant left alone.*\n//mg;
-    $unnamed =~ s/^d2 command: timed-out command.*\n//mg;
-    is( $unnamed, '', 'collector timeout leaves no stderr but named survivors' );
+    is( $stderr, '', 'collector timeout teardown of a standing tree leaves stderr empty exact, no survivor named' );
+    my $descendant_pid;
+    if ( open my $pid_fh, '<', $descendant_file ) {
+        my $published = <$pid_fh>;
+        close $pid_fh;
+        $descendant_pid = $1 if defined $published && $published =~ /\A(\d+)\s*\z/;
+    }
+    ok( $descendant_pid, 'collector timeout premise: the sleeping process published its own pid before the bound' );
+    my $descendant_down = 0;
+    if ($descendant_pid) {
+        for ( 1 .. 100 ) {
+            if ( eval { Developer::Dashboard::GoRoutine::process_exited($descendant_pid) } ) {
+                $descendant_down = 1;
+                last;
+            }
+
+            # A POSIX zombie is dead but still answers kill 0,
+            # and process_exited reads a non-child zombie that
+            # way; procfs names the state where it stands.
+            if ( open my $st, '<', "/proc/$descendant_pid/stat" ) {
+                my $stat = <$st>;
+                close $st;
+                my ($state) = defined $stat ? $stat =~ /.*\)\s+(\w)/ : ();
+                if ( defined $state && $state eq 'Z' ) { $descendant_down = 1; last; }
+            }
+            select undef, undef, undef, 0.1;
+        }
+    }
+    ok( $descendant_down, 'collector timeout: the published sleeping process is provably down after the teardown' );
+    _kill_child($descendant_pid) if $descendant_pid && !$descendant_down;
     ok( Developer::Dashboard::CollectorRunner::_cron_match( '*/5', 10 ), 'collector cron step matches divisible values' );
     ok( !Developer::Dashboard::CollectorRunner::_cron_match( '*/5', 3 ), 'collector cron step does not match unrelated values' );
     ok( !Developer::Dashboard::CollectorRunner::_cron_match( '9', 3 ), 'collector cron exact value can fail to match' );
