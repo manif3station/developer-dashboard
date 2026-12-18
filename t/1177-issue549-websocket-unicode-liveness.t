@@ -105,7 +105,7 @@ sub _payloads {
 }
 
 SKIP: {
-    skip 'server did not start', 20 if !$started;
+    skip 'server did not start', 21 if !$started;
 
     my ($sock) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $sock, 'ws:collector:ws.unicode' );
@@ -226,8 +226,13 @@ SKIP: {
         }
     }
     ok( defined $ping_at && $ping_at < 4.5, 'a protocol ping rides the liveness beat, measured' );
-    ok( defined $drop_at && $drop_at >= 5 && $drop_at < 10,
-        'the drop lands at the bound, measured, not at once' );
+    # Six second bound, two seconds of explicit scheduling
+    # allowance for a loaded leg; the exact boundary is
+    # held by the controlled tick cells below, never by
+    # asking a wire clock for one 0.05 second loop slice.
+    ok( defined $drop_at && $drop_at >= 5 && $drop_at < 8,
+        'the drop lands at the bound, measured, not at once' )
+      or diag 'drop_at: ' . ( $drop_at // 'never' );
     close $raw;
     # Stdin: Unicode sent to a command reaches it as the same
     # UTF-8 bytes and echoes back as itself.
@@ -248,8 +253,14 @@ SKIP: {
         Local::WebSocketProbe::ws_send_text( $busy, 'ws:collector:no-such-one' );
         Time::HiRes::sleep(1);
     }
+    # Drain whatever the interval buffered, then ask under a
+    # distinct identity: only a fresh answer proves the
+    # client still stands, never an early refusal left in
+    # the buffer by a socket since dropped.
+    Local::WebSocketProbe::ws_collect_text( $busy, 1 );
+    Local::WebSocketProbe::ws_send_text( $busy, 'ws:collector:no-such-fresh549' );
     my @busy_envs = _payloads( Local::WebSocketProbe::ws_collect_text( $busy, 3 ) );
-    ok( ( grep { ( $_->{identity} // '' ) eq 'ws:collector:no-such-one' } @busy_envs ),
+    ok( ( grep { ( $_->{identity} // '' ) eq 'ws:collector:no-such-fresh549' } @busy_envs ),
         'a busy client is never dropped by the liveness clock' );
     close $busy;
     my ($argcmd) = Local::WebSocketProbe::ws_handshake( $port, cookie => $COOKIE );
@@ -261,6 +272,19 @@ SKIP: {
         'a Unicode command argument reaches argv as UTF-8 bytes' )
       or diag 'args: ' . join( ' | ', map { encode_utf8($_) } @args );
     close $argcmd;
+    # Decoding once must not re-tokenise: a nonbreaking
+    # space inside an argument was one argument on the byte
+    # road, and stays one. Only the ASCII separators the
+    # protocol always split on may split.
+    my ($nbsp) = Local::WebSocketProbe::ws_handshake( $port, cookie => $COOKIE );
+    Local::WebSocketProbe::ws_send_text( $nbsp,
+        encode_utf8("ws:cmd\@wsfixture549.echo?a\x{00A0}b c") );
+    my @nbsp_args = map { $_->{payload} // '' }
+      _payloads( Local::WebSocketProbe::ws_collect_text( $nbsp, 5 ) );
+    ok( ( grep { $_ eq "args: a\x{00A0}b c" } @nbsp_args ),
+        'a nonbreaking space stays inside its argument, ASCII alone splits' )
+      or diag 'nbsp: ' . join( ' | ', map { encode_utf8($_) } @nbsp_args );
+    close $nbsp;
     my ($uskill) = Local::WebSocketProbe::ws_handshake( $port, cookie => $COOKIE );
     Local::WebSocketProbe::ws_send_text( $uskill,
         encode_utf8("ws:cmd\@caf\x{00E9}skill549.echo") );
@@ -272,6 +296,29 @@ SKIP: {
     close $uskill;
 }
 
+{
+    # Controlled boundary: just under the bound the tick
+    # pings and the client stands; at the bound the same
+    # tick drops it. No wire clock, no scheduling window.
+    my $tick = Developer::Dashboard::WebSocket->can('_tick_liveness');
+    my $made = sub {
+        my ($silence) = @_;
+        open my $sock, '>', File::Spec->catfile( $home, "tick549-$$" ) or die $!;
+        my $client = { fd => 549, phase => 'open', sock => $sock,
+            subs => {}, out => '', liveness_seq => 0,
+            last_received_at => Time::HiRes::time() - $silence,
+            last_sent_at => time() };
+        return ( { clients => { 549 => $client }, producers => {} }, $client );
+    };
+    my ( $under, $under_client ) = $made->(5.5);
+    $tick->( { liveness_seconds => 6 }, $under );
+    ok( $under->{clients}{549}, 'controlled tick: under the bound the client stands' );
+    close $under_client->{sock};
+    my ($at) = $made->(6.5);
+    $tick->( { liveness_seconds => 6 }, $at );
+    ok( !$at->{clients}{549}, 'controlled tick: at the bound the client is dropped' );
+}
+
 # Let the idle window reap the echo commands before stop:
 # stopping with a command steward still standing left it
 # holding the Windows leg after every cell had passed.
@@ -280,14 +327,14 @@ $server->stop if $server && $started;
 
 SKIP: {
     require Developer::Dashboard::Platform;
-    skip 'node is not available', 5
+    skip 'node is not available', 6
       if !Developer::Dashboard::Platform::command_in_path('node');
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-549-driver.js' );
     # The node driver never ships (MANIFEST.SKIP and dist.ini
     # exclude it, as every JavaScript driver), but the Perl
     # cells in this file do: in a tarball the client half is
     # a named skip, never five reds on a missing driver.
-    skip 'ws-549-driver.js is not in this tree (tarball shape)', 5
+    skip 'ws-549-driver.js is not in this tree (tarball shape)', 6
       if !-f $driver;
     my $lib = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
     my $out = '';
@@ -305,6 +352,11 @@ SKIP: {
         'client half: states run stale then reconnected' );
     ok( ( $obs->{reconnectDelay} // 0 ) >= 0.7,
         'client half: reconnect waits its backoff, never a hot loop' );
+    ok( ( $obs->{sharedSettled} // '' ) eq 'rejected:connection'
+          && ( grep { /shared549/ } @{ $obs->{replaySent} // [] } ),
+        'client half: one-shot cleanup keeps the ordinary shared interest live' )
+      or diag 'shared: ' . ( $obs->{sharedSettled} // '?' )
+        . ' replay: ' . join( ' | ', @{ $obs->{replaySent} // [] } );
 }
 
 

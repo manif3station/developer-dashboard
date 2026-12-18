@@ -30,6 +30,15 @@ globalThis.WebSocket = FakeWS;
   const first = FakeWS.all[0];
   first.openNow();
   globalThis.D2WS.subscribe('ws:collector:flow549', () => {});
+  // Shared identity: an ordinary handler and a pending
+  // one-shot call stand on the one named run. The stale
+  // close rejects the call; its cleanup must not revoke
+  // the ordinary handler's independently owned interest.
+  globalThis.D2WS.subscribe('ws:cmd:shared549:fix549.echo', () => {});
+  let sharedSettled = 'pending';
+  globalThis.D2WS.runCommand('fix549.echo', { identity: 'shared549' })
+    .then(() => { sharedSettled = 'resolved'; },
+          (e) => { sharedSettled = 'rejected:' + (e && e.kind); });
   const closedAt0 = realNow();
   now += 46000;
   await sleep(1600);
@@ -39,6 +48,7 @@ globalThis.WebSocket = FakeWS;
   if (FakeWS.all.length >= 2 && first.closedAt) reconnectDelay = (FakeWS.all[1].bornAt - first.closedAt) / 1000;
   let replayed = false;
   if (FakeWS.all[1]) { FakeWS.all[1].openNow(); await sleep(400); replayed = FakeWS.all[1].sent.indexOf('ws:collector:flow549') >= 0; }
-  console.log(JSON.stringify({ states, staleClosed, sockets: FakeWS.all.length, replayed, reconnectDelay }));
+  const replaySent = FakeWS.all[1] ? FakeWS.all[1].sent : [];
+  console.log(JSON.stringify({ states, staleClosed, sockets: FakeWS.all.length, replayed, reconnectDelay, sharedSettled, replaySent }));
   process.exit(0);
 })();
