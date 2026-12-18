@@ -304,6 +304,39 @@ async function scenario(name) {
     dispatch(window, 'pointerup', {});
     await advance(1500);
   }
+  else if (name === 'overwritten_release_timer') {
+    type();
+    dispatch(play, 'pointerdown', {}); dispatch(play, 'mousedown', {});
+    document.activeElement = document.body;
+    dispatch(form, 'focusout', { relatedTarget: null, target: editor });
+    await advance(80);
+    dispatch(window, 'pointerup', {});
+    await advance(100);
+    dispatch(document.body, 'pointerdown', {}); dispatch(window, 'pointerdown', {});
+    await advance(50);
+    dispatch(window, 'pointerup', {});
+    await advance(100);
+    dispatch(play, 'pointerdown', {}); dispatch(play, 'mousedown', {});
+    await advance(500);
+    dispatch(window, 'pointerup', {}); dispatch(play, 'click', {});
+    await settle(); await advance(1000);
+  }
+  else if (name === 'keyboard_after_abandoned_press') {
+    type();
+    dispatch(save, 'pointerdown', {}); dispatch(save, 'mousedown', {});
+    document.activeElement = save;
+    dispatch(form, 'focusout', { relatedTarget: save, target: editor });
+    await advance(80);
+    dispatch(window, 'pointerup', {});
+    await advance(100);
+    dispatch(save, 'focusout', { relatedTarget: play });
+    document.activeElement = play;
+    dispatch(play, 'focusin', { relatedTarget: save }); dispatch(play, 'focus', { relatedTarget: save });
+    await advance(700);
+    const ev = dispatch(play, 'keydown', { key: 'Enter' });
+    if (!ev.defaultPrevented) dispatch(play, 'click', {});
+    await settle(); await advance(1000);
+  }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
     type(); document.activeElement = play;
     dispatch(form, 'focusout', { relatedTarget: play, target: editor });
@@ -323,15 +356,15 @@ async function scenario(name) {
 }
 (async () => {
   const facts = {};
-  for (const name of (spec.scenarios || ['type_then_play','no_edit','blur_first','save_failure','double_play','keyboard_enter','keyboard_space','blur_save_in_flight','held_second_press','abandoned_press']))
+  for (const name of (spec.scenarios || ['type_then_play','no_edit','blur_first','save_failure','double_play','keyboard_enter','keyboard_space','blur_save_in_flight','held_second_press','abandoned_press','overwritten_release_timer','keyboard_after_abandoned_press']))
     facts[name] = await scenario(name);
   process.stdout.write(JSON.stringify(facts));
 })();
 JS
 
 SKIP: {
-    skip 'node is not available on this machine', 24 if !command_in_path('node');
-    skip 'the editor script was not served', 24 if !defined $script;
+    skip 'node is not available on this machine', 28 if !command_in_path('node');
+    skip 'the editor script was not served', 28 if !defined $script;
 
     # Block loading needs a full DOM and is not under test; the
     # wiring under test stands before it. Remove only those two
@@ -358,7 +391,7 @@ SKIP: {
       or diag "node exit $exit: $err";
 
     SKIP: {
-        skip 'the driver produced no facts', 23 if !$facts;
+        skip 'the driver produced no facts', 27 if !$facts;
 
         my $saves = sub { my ($f) = @_; return [ @{ $f->{submits} }, @{ $f->{fetches} } ] };
         my $render_opened = sub {
@@ -433,6 +466,19 @@ SKIP: {
             '612 Minor: an abandoned press with Play focused still saves once' );
         ok( $typed_saved->($abandoned),
             '612 Minor: the abandoned press save carries the typed content, no lost edit' );
+
+        my $overwritten = $facts->{overwritten_release_timer};
+        is( scalar @{ $saves->($overwritten) }, 1,
+            '612 timer: a second release never orphans the first timer to autosave under a held Play press' )
+          or diag( JSON::PP->new->encode($overwritten) );
+        ok( $typed_saved->($overwritten) && $render_opened->($overwritten),
+            '612 timer: the held Play press after two releases opens the render with the typed content' );
+        my $shift_tab = $facts->{keyboard_after_abandoned_press};
+        is( scalar @{ $saves->($shift_tab) }, 1,
+            '612 timer: fresh keyboard focus on Play invalidates the abandoned press timer' )
+          or diag( JSON::PP->new->encode($shift_tab) );
+        ok( $typed_saved->($shift_tab) && $render_opened->($shift_tab),
+            '612 timer: Enter on Play after an abandoned Save press opens the render, no edit submit first' );
 
         ok( !( grep { @{ $facts->{$_}{errors} } } keys %$facts ),
             'no scenario throws in the page script' )
@@ -681,6 +727,139 @@ CHILD
     }
 }
 
+
+# CodeRabbit staging Minors on PR 613, both true on the code.
+# The staging name is the bookmark id plus pid, time, sequence and
+# .pending (PageStore.pm:98), so a valid 240-character id that
+# saved directly before now dies on a 255-byte component limit,
+# in save_page and in legacy migration through the same writer.
+# The staging file also sits in the scanned dashboards tree with
+# no exclusion, so discovery during the write, or after a writer
+# terminated before the rename, returns it as a saved page.
+#
+# Neither pin names a staging spelling. The long id must simply
+# save where a direct file stands. Discovery is judged in a child
+# whose rename hook lists the saved pages at the one moment the
+# staging file stands whole beside its target, and in a child
+# terminated at that same moment: no new id may appear either
+# way, whatever namespace or directory the fix chooses.
+{
+    my $sep = ':' . ( '-' x 80 ) . ':';
+    my $instruction_for = sub {
+        my ( $id, $marker ) = @_;
+        return "TITLE: Pin612\n$sep\nBOOKMARK: $id\n$sep\nHTML: <p>$marker</p>\n";
+    };
+
+    my $long_id   = 'a' x 240;
+    my $long_file = $store->page_file($long_id);
+    make_path( dirname($long_file) );
+    my $direct = eval {
+        open my $fh, '>', $long_file or die "direct $long_file: $!";
+        print {$fh} $instruction_for->( $long_id, 'old-612' ) or die $!;
+        close $fh or die $!;
+        1;
+    };
+    SKIP: {
+        skip 'this filesystem cannot stand a 240-character bookmark at all', 4 if !$direct;
+        ok( -f $long_file,
+            'setup: a 240-character bookmark id stands saved directly on this filesystem' );
+        my $saved = eval {
+            $store->save_page(
+                Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( $long_id, 'long-new-612' ) ) );
+            1;
+        };
+        ok( $saved, '612 staging: updating that bookmark never dies on the staging basename' )
+          or diag $@;
+        like( eval { $store->read_saved_entry($long_id) } // '', qr/long-new-612/,
+            '612 staging: the long bookmark carries the new content whole' );
+
+        my $legacy_id = 'b' x 240;
+        my $legacy    = File::Spec->catfile( dirname($long_file), 'legacy612.json' );
+        open my $lfh, '>', $legacy or die "write $legacy: $!";
+        print {$lfh} JSON::PP->new->encode( { id => $legacy_id, title => 'Legacy612' } );
+        close $lfh or die "close $legacy: $!";
+        my $migrated = eval { $store->migrate_legacy_json_pages } || [];
+        ok( ( grep { $_->{id} eq $legacy_id } @$migrated ) && -f $store->page_file($legacy_id),
+            '612 staging: legacy migration of a 240-character id lands through the same writer' )
+          or diag $@;
+    }
+
+    my $child_source = <<'CHILD';
+use strict;
+use warnings;
+our $HOOK;
+BEGIN {
+    *CORE::GLOBAL::rename = sub {
+        my ( $from, $to ) = @_;
+        $main::HOOK->( $from, $to ) if $main::HOOK;
+        return CORE::rename( $from, $to );
+    };
+}
+use Developer::Dashboard::PageDocument;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use POSIX ();
+my ( $home, $mode, $report ) = @ARGV;
+$ENV{HOME} = $home;
+delete $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+delete $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+my $store = Developer::Dashboard::PageStore->new( paths => $paths );
+my $sep = ':' . ( '-' x 80 ) . ':';
+$HOOK = sub {
+    if ( $mode eq 'orphan' ) { POSIX::_exit(0) }
+    my @ids = $store->list_saved_pages;
+    open my $fh, '>', $report or die "report $report: $!";
+    print {$fh} join( "\n", @ids );
+    close $fh or die "close $report: $!";
+};
+$store->save_page(
+    Developer::Dashboard::PageDocument->from_instruction(
+        "TITLE: Pin612\n$sep\nBOOKMARK: stage612\n$sep\nHTML: <p>stage-612</p>\n" ) );
+print "SAVED\n";
+CHILD
+    my $dir = tempdir( CLEANUP => 1 );
+    my $child_path = File::Spec->catfile( $dir, 'stage612.pl' );
+    open my $cfh, '>', $child_path or die "write $child_path: $!";
+    print {$cfh} $child_source;
+    close $cfh or die "close $child_path: $!";
+    my $run_child = sub {
+        my ( $child_home, $mode, $report ) = @_;
+        my ( $out, $err, $exit ) = capture {
+            system( $^X, "-I$Bin/../lib", "-I$Bin/../blib/lib", "-I$Bin/../blib/arch",
+                $child_path, $child_home, $mode, $report );
+        };
+        return ( $out . $err, $exit );
+    };
+    my $store_for = sub {
+        my ($child_home) = @_;
+        return Developer::Dashboard::PageStore->new(
+            paths => Developer::Dashboard::PathRegistry->new( home => $child_home ) );
+    };
+
+    my $during_home   = tempdir( CLEANUP => 1 );
+    my $during_report = File::Spec->catfile( $dir, 'during612' );
+    my ( $during_out, $during_exit ) = $run_child->( $during_home, 'discover', $during_report );
+    is( $during_exit, 0, 'setup: the discovery child saved its page whole' ) or diag $during_out;
+    my $during_ids = '';
+    if ( open my $rfh, '<', $during_report ) { local $/; $during_ids = <$rfh> // ''; close $rfh }
+    is( $during_ids, '',
+        '612 staging: discovery at the rename moment returns no staging page, concurrent enumeration stays clean' );
+    is_deeply( [ $store_for->($during_home)->list_saved_pages ], ['stage612'],
+        '612 staging: after the write the one saved page is the bookmark itself' );
+
+    my $orphan_home = tempdir( CLEANUP => 1 );
+    my ( $orphan_out, $orphan_exit ) =
+      $run_child->( $orphan_home, 'orphan', File::Spec->catfile( $dir, 'unused612' ) );
+    my $orphan_store = $store_for->($orphan_home);
+    ok( $orphan_exit == 0 && !-e $orphan_store->page_file('stage612'),
+        'setup: the writer terminated before the rename, the target never landed' )
+      or diag $orphan_out;
+    is_deeply( [ $orphan_store->list_saved_pages ], [],
+        '612 staging: a staging file a terminated writer left never surfaces as a saved page' );
+}
+
 done_testing();
 
 __END__
@@ -700,7 +879,10 @@ CodeRabbit Major round adds the route collisions (nested source
 and action ids, replaying the submission the real script makes),
 ordinary forwarded POSTs staying on the legacy path, and a real
 failed write under a file size limit dying with the previous
-bookmark intact.
+bookmark intact. The staging round adds a
+240-character id saving and migrating, discovery at the rename
+moment and after a terminated writer, and the two release timer
+paths a second release or fresh keyboard focus must invalidate.
 
 =head1 WHY IT EXISTS
 
