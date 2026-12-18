@@ -717,15 +717,23 @@ is( $manager->_ensure_collector_pid_stopped( 'c', 0 ),     1, '_ensure_collector
     is( $manager->_ensure_collector_pid_stopped( 'c', 123456 ), 1, '_ensure_collector_pid_stopped ignores a foreign-namespace pid' );
 }
 {
-    # Issue 479: the caller owns the proof, this escalation owns the
-    # generation. The proven fixture stands in the listing with ticks,
-    # so TERM, the token-exact KILL and the standing die are all real.
+    # Issue 479 hostile ten: the holder is judged at the send, never
+    # taken on the caller's word, so the fixture carries the runner's
+    # own managed-loop proof for this name and pid alone, and stands
+    # in the listing with ticks: TERM, the token-exact KILL and the
+    # standing die are all real. No marker and no record stand, so
+    # the token-unreadable cell below still has no gate proof to
+    # carry a KILL on absence.
     no warnings 'redefine';
     my @sent;
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub { push @sent, [ $_[1], $_[2] ]; return 1 };
     local *Developer::Dashboard::RuntimeManager::_reap_child_process = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    local *Local::Runner::_is_managed_loop = sub {
+        my ( undef, $pid, $name ) = @_;
+        return $pid == 123456 && $name eq 'c' ? 1 : 0;
+    };
     my @rows = ( { pid => 123456, ppid => 1, ticks => 5000, started => 500, state => 'S' } );
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [@rows] };
 
@@ -1218,11 +1226,20 @@ is( $manager->_send_signal( 'TERM', undef, 0, 'nope' ), 0, '_send_signal ignores
         ok( ( grep { /survivors \(5102\)/ } @warnings ), 'issue 479: the survivor is named' );
 
         # Recycled during the grace: the KILL is withheld, and the
-        # standing holder still falsifies the burst.
-        my $reads = 0;
+        # standing holder still falsifies the burst. The generation
+        # moves when the TERM is sent, not after a counted number of
+        # listing reads: the scan and the at-send recheck both read
+        # the token before the TERM, and both must see the proven
+        # generation or this cell would test a recycle before the
+        # TERM instead of the grace it names.
+        my $recycled = 0;
+        local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
+            push @sent, [ $_[1], $_[2] ];
+            $recycled = 1 if $_[1] eq 'TERM';
+            return 1;
+        };
         local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
-            $reads++;
-            my $ticks = $reads <= 1 ? 6102 : 9999;
+            my $ticks = $recycled ? 9999 : 6102;
             return [ { pid => 5102, ppid => 1, ticks => $ticks, started => 100, state => 'S' } ];
         };
         @sent = (); @warnings = ();
@@ -1752,9 +1769,15 @@ is( $manager->_web_runtime_ready( 5,     0 ),    0, '_web_runtime_ready rejects 
     no warnings 'redefine';
     my $root = $paths->state_root;
     my %markers;
+    # Hostile ten: root names the runtime, WEB_SERVICE names the
+    # serve. Every staged process here is a serve, so the word
+    # stands throughout: no root still proves nobody, and another
+    # runtime's root still refuses for its own reason.
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
         my ( undef, $pid, $key ) = @_;
-        return $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $markers{$pid} : undef;
+        return $markers{$pid} if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return 1 if $key eq 'DEVELOPER_DASHBOARD_WEB_SERVICE';
+        return undef;
     };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
         return [
@@ -1798,8 +1821,8 @@ is( $manager->_web_runtime_ready( 5,     0 ),    0, '_web_runtime_ready rejects 
         %markers = ( 1234 => $root );
         is( $manager->_web_runtime_ready( 5, undef ), 1,
             'issue 479 control: _web_runtime_ready adopts the own-marker listener discovered from runtime state' );
-        is( $manager->web_state->{pid}, 1234, 'issue 479: the adopted record names the proven listener' );
-        is( $manager->web_state->{startticks}, '4200',
+        is( ( $manager->web_state || {} )->{pid}, 1234, 'issue 479: the adopted record names the proven listener' );
+        is( ( $manager->web_state || {} )->{startticks}, '4200',
             'issue 479: the token moves with the pid, never the wrapper token beside the listener' );
         $manager->_cleanup_web_files;
     }
@@ -1834,7 +1857,9 @@ is( $manager->_web_runtime_ready( 5,     0 ),    0, '_web_runtime_ready rejects 
         local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
         local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return 'd2 web: 0.0.0.0:1' };
         local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-            return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $paths->state_root : undef;
+            return $paths->state_root if $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+            return 1 if $_[2] eq 'DEVELOPER_DASHBOARD_WEB_SERVICE';
+            return undef;
         };
         local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
             return [
@@ -2021,9 +2046,15 @@ is_deeply( [ $manager->_listener_pids_from_state( { port => '' } ) ], [], '_list
     no warnings 'redefine';
     my $root = $paths->state_root;
     my %markers;
+    # Hostile ten: root names the runtime, WEB_SERVICE names the
+    # serve. Every staged process here is a serve, so the word
+    # stands throughout: no root still proves nobody, and another
+    # runtime's root still refuses for its own reason.
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
         my ( undef, $pid, $key ) = @_;
-        return $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $markers{$pid} : undef;
+        return $markers{$pid} if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return 1 if $key eq 'DEVELOPER_DASHBOARD_WEB_SERVICE';
+        return undef;
     };
     # Issue 479 hostile eight: the marker names the runtime,
     # the start token names the generation, so a marked holder
@@ -2251,7 +2282,12 @@ $manager->_cleanup_web_files;
         ];
     };
     my @terminated;
-    local *Developer::Dashboard::GoRoutine::terminate_process = sub { push @terminated, $_[0]; return 1 };
+    # Hostile ten: on Windows the gated terminate takes the
+    # exact-pid transport, never the job-wide leaf. The job leaf
+    # is captured under its own name, so reaching it reds here.
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub { push @terminated, "job:$_[0]"; return 1 };
+    local *Developer::Dashboard::RuntimeManager::_kill_exact_pids =
+      sub { my ( undef, @p ) = @_; push @terminated, @p; return scalar @p };
     local *Developer::Dashboard::GoRoutine::wait_process      = sub { return 255 };
     {
         local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command = sub { return 7000 };
@@ -2581,8 +2617,13 @@ is( $manager->_tail_text( "a\n",       5 ), "a\n",    '_tail_text clamps the sta
     close $fh;
     {
         local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
+        # Hostile ten: the one supervisor word beside the root.
+        # Answering 1 to every key staged the ajax, loop, worker
+        # and supervisor words at once, which names no one role.
         local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-            return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $paths->state_root : '1';
+            return $paths->state_root if $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+            return '1' if $_[2] eq 'DEVELOPER_DASHBOARD_COLLECTOR_SUPERVISOR';
+            return undef;
         };
         # Hostile eight: marker plus readable start token.
         local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
@@ -2603,11 +2644,19 @@ is( $manager->_is_collector_supervisor(999999), 0, '_is_collector_supervisor rej
     no warnings 'redefine';
     $manager->_cleanup_web_files;
     $manager->_cleanup_collector_supervisor_files;
-    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
-        return [ { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } ];
-    };
+    my @rows = ( { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } );
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [@rows] };
     my %env;
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return $env{ $_[2] } };
+    my $serve_parent = $$ == 424242 ? 424243 : 424242;
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        my ( undef, $pid, $key ) = @_;
+        if ( $pid == $serve_parent ) {    # the proven serve parent, title cells only
+            return $paths->state_root if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+            return 1 if $key eq 'DEVELOPER_DASHBOARD_WEB_SERVICE';
+            return undef;
+        }
+        return $env{$key};
+    };
     my $title;
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return $title };
 
@@ -2624,6 +2673,17 @@ is( $manager->_is_collector_supervisor(999999), 0, '_is_collector_supervisor rej
     ok( $manager->_is_collector_supervisor($$),
         'issue 479 control: own marker plus supervisor shape is the supervisor' );
     %env = ( DEVELOPER_DASHBOARD_RUNTIME_ROOT => $paths->state_root );
+    # Hostile ten: root plus title is no longer identity, and a
+    # booting supervisor deletes its own environ word, so the
+    # title road is staged the way it can still stand in life:
+    # identity by bound descent from the proven serve (root and
+    # serve word, token in the listing, child not older), no
+    # supervisor flag to short-circuit past the title. The title
+    # alone then decides the three cells below, nothing vacuous.
+    @rows = (
+        { pid => $serve_parent, ppid => 1,             ticks => 4000, started => 400, state => 'S' },
+        { pid => $$,            ppid => $serve_parent, ticks => 5000, started => 500, state => 'S' },
+    );
     $title = undef;
     is( $manager->_is_collector_supervisor($$), 0,
         'issue 479: own marker with no supervisor shape and no title is not the supervisor' );
@@ -2634,6 +2694,7 @@ is( $manager->_is_collector_supervisor(999999), 0, '_is_collector_supervisor rej
         'issue 479 control: own marker plus the supervisor title matches' );
 
     %env = (); $title = undef;
+    @rows = ( { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } );
     $manager->_write_collector_supervisor_state( { pid => $$, startticks => '4999',
         runtime => $paths->state_root, home => $paths->home, kind => 'collector-supervisor' } );
     is( $manager->_is_collector_supervisor($$), 0,
@@ -2872,7 +2933,12 @@ $manager->_cleanup_web_files;
         ];
     };
     my @terminated;
-    local *Developer::Dashboard::GoRoutine::terminate_process = sub { push @terminated, $_[0]; return 1 };
+    # Hostile ten: on Windows the gated terminate takes the
+    # exact-pid transport, never the job-wide leaf. The job leaf
+    # is captured under its own name, so reaching it reds here.
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub { push @terminated, "job:$_[0]"; return 1 };
+    local *Developer::Dashboard::RuntimeManager::_kill_exact_pids =
+      sub { my ( undef, @p ) = @_; push @terminated, @p; return scalar @p };
     local *Developer::Dashboard::GoRoutine::wait_process      = sub { return 255 };
     my $err = eval { $manager->_start_web_windows_background( host => '0.0.0.0', port => 7890, workers => 1 ); 1 } ? '' : $@;
     like( $err, qr/Unable to start dashboard web service/,
@@ -2921,14 +2987,16 @@ $manager->_cleanup_web_files;
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_pid_parent = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $paths->state_root : undef;
+        return $paths->state_root if $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return 1 if $_[2] eq 'DEVELOPER_DASHBOARD_WEB_SERVICE';    # hostile ten: the serve word beside the root
+        return undef;
     };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
         return [ { pid => 300, ppid => 1, ticks => 5003, started => 503, state => 'S' } ];
     };
     $manager->_cleanup_web_files;
     $manager->_write_web_state( { status => 'running', port => 7890 } );
-    is( $manager->running_web->{process_name}, '', 'issue 479: the own-marker listener defaults the process name when nothing else is available' );
+    is( ( $manager->running_web || {} )->{process_name}, '', 'issue 479: the own-marker listener defaults the process name when nothing else is available' );
     $manager->_cleanup_web_files;
 }
 
@@ -3158,6 +3226,7 @@ is( $manager->_tail_text( "\n", 5 ), '', '_tail_text returns empty for a lone ne
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
         my ( undef, $pid, $key ) = @_;
         return $paths->state_root if $pid == 6210 && $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return '/x.pl' if $key eq 'DEVELOPER_DASHBOARD_AJAX_FILE';    # hostile ten: the ajax word; no root still proves nobody
         return undef;
     };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
@@ -3313,6 +3382,7 @@ ok( $manager->_looks_like_collector_supervisor_process( { args => 'd2 collector 
     is( $manager->_is_managed_web($$), 0,
         'issue 479: an undef marker never falls through to the process title' );
     $env{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = $paths->state_root;
+    $env{DEVELOPER_DASHBOARD_WEB_SERVICE}  = 1;    # hostile ten: the serve word beside the root
     ok( $manager->_is_managed_web($$), 'issue 479 control: the own marker manages the titled pid' );
 }
 
@@ -3541,7 +3611,9 @@ is( $manager->_collector_runtime_ready( undef, 1 ), 0, '_collector_runtime_ready
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (5) };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $paths->state_root : undef;
+        return $paths->state_root if $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return 1 if $_[2] eq 'DEVELOPER_DASHBOARD_WEB_SERVICE';    # hostile ten: the serve word beside the root
+        return undef;
     };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
         return [ { pid => 5, ppid => 1, ticks => 500, started => 50, state => 'S' } ];
@@ -3860,7 +3932,9 @@ is( $manager->_port_accepting_connections(0),     0, '_port_accepting_connection
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return '' };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $paths->state_root : undef;
+        return $paths->state_root if $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return 1 if $_[2] eq 'DEVELOPER_DASHBOARD_WEB_SERVICE';    # hostile ten: the serve word beside the root
+        return undef;
     };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
         return [ { pid => 8, ppid => 1, ticks => 800, started => 80, state => 'S' } ];
@@ -4042,6 +4116,7 @@ is( Developer::Dashboard::RuntimeManager::_portable_signal(15), 15, '_portable_s
     is( $manager->_web_runtime_ready( 5, 7890 ), 0,
         'issue 479: an unproven listener with no running record is never ready, TCP answer and all' );
     $env{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = $paths->state_root;
+    $env{DEVELOPER_DASHBOARD_WEB_SERVICE}  = 1;    # hostile ten: the serve word beside the root
     is( $manager->_web_runtime_ready( 5, 7890 ), 1,
         'issue 479 control: the own-marker listener confirms even with no running record' );
 }
@@ -4056,7 +4131,9 @@ is( Developer::Dashboard::RuntimeManager::_portable_signal(15), 15, '_portable_s
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (1234) };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $paths->state_root : undef;
+        return $paths->state_root if $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return 1 if $_[2] eq 'DEVELOPER_DASHBOARD_WEB_SERVICE';    # hostile ten: the serve word beside the root
+        return undef;
     };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
         return [ { pid => 1234, ppid => 1, ticks => 4200, started => 420, state => 'S' } ];

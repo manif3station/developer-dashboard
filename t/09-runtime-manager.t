@@ -156,24 +156,91 @@ sub _probe_free_web_port {
     return $port;
 }
 
-# _own_runtime_marker_reader($root, @pids)
-# Issue 479: the _read_process_env_marker seam with the
-# named pids carrying this runtime's own marker - the
-# positive identity proof a kill cell needs - and every
-# other read falling through to the real reader, so no
-# other evidence in the cell is faked.
-# Input: this runtime's state root and the proven pids.
+# Issue 479 hostile ten: the runtime root names the
+# runtime, never the kind, so a marker fixture must stage
+# the kind word a real spawner sets beside it - serve
+# WEB_SERVICE 1, ajax its AJAX_FILE, a collector loop its
+# LOOP_NAME, the supervisor its flag at 1. Root alone is
+# no kind's proof any more, and a cell still staging root
+# alone would be refused for the missing word, not for
+# the reason it was written to judge. Only the staged
+# kind's word reads: every other kind word is absent, as
+# the spawners leave it, so no fixture is two kinds.
+my %I479_KIND_WORD = (
+    serve                  => [ DEVELOPER_DASHBOARD_WEB_SERVICE          => '1' ],
+    ajax                   => [ DEVELOPER_DASHBOARD_AJAX_FILE            => '/staged/ajax.pl' ],
+    collector              => [ DEVELOPER_DASHBOARD_LOOP_NAME            => 'staged.collector' ],
+    'collector-supervisor' => [ DEVELOPER_DASHBOARD_COLLECTOR_SUPERVISOR => '1' ],
+);
+my %I479_KIND_KEY = map { $_->[0] => 1 } values %I479_KIND_WORD;
+$I479_KIND_KEY{DEVELOPER_DASHBOARD_WORKER_RUNTIME} = 1;
+
+# _kind_marker_value($kind, $key)
+# The one kind word a staged holder of this kind carries.
+# Input: kind string and environ key.
+# Output: the word's value, or undef for every other key.
+sub _kind_marker_value {
+    my ( $kind, $key ) = @_;
+    my $word = $I479_KIND_WORD{$kind} or die "staged kind '$kind' has no word\n";
+    return $key eq $word->[0] ? $word->[1] : undef;
+}
+
+# _staged_marker_reader(\%marker, \%kind)
+# Issue 479: the _read_process_env_marker seam over a
+# cell's own marker hash - own, foreign, empty and absent
+# roots exactly as the cell stages them, read live so a
+# cell restaging its hash mid-run is seen - with each
+# holder carrying its kind word. The kind hash names the
+# exceptions by pid and the cell's kind under '*', serve
+# where neither stands, so an unmarked or foreign twin
+# carries the same word as the proven holder beside it
+# and is refused for its root, never for a missing word.
+# Input: marker hash reference, optional kind hash reference.
 # Output: code reference for the marker seam.
-sub _own_runtime_marker_reader {
-    my ( $root, @pids ) = @_;
+sub _staged_marker_reader {
+    my ( $marker, $kind ) = @_;
+    $kind ||= {};
+    return sub {
+        my ( undef, $pid, $key ) = @_;
+        return $marker->{$pid}
+          if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return _kind_marker_value( $kind->{$pid} // $kind->{'*'} // 'serve', $key );
+    };
+}
+
+# _own_kind_marker_reader($root, $kind, @pids)
+# Issue 479: the _read_process_env_marker seam with the
+# named pids carrying this runtime's own root and their
+# kind word - the positive identity proof a kill cell
+# needs. A kind word the staged holder does not carry
+# reads absent, never whatever its real environ inherited;
+# every other read falls through to the real reader, so
+# no other evidence in the cell is faked.
+# Input: this runtime's state root, the pids' kind, the pids.
+# Output: code reference for the marker seam.
+sub _own_kind_marker_reader {
+    my ( $root, $kind, @pids ) = @_;
     my %own  = map { $_ => 1 } @pids;
     my $real = \&Developer::Dashboard::RuntimeManager::_read_process_env_marker;
     return sub {
         my ( $self, $pid, $key ) = @_;
-        return $root
-          if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' && $own{$pid};
+        if ( $own{$pid} ) {
+            return $root if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+            return _kind_marker_value( $kind, $key ) if $I479_KIND_KEY{$key};
+        }
         return $self->$real( $pid, $key );
     };
+}
+
+# _own_runtime_marker_reader($root, @pids)
+# The serve form above: every caller left on it stages a
+# serve, a listener or a web burst. An ajax or collector
+# cell names its kind through _own_kind_marker_reader.
+# Input: this runtime's state root and the proven pids.
+# Output: code reference for the marker seam.
+sub _own_runtime_marker_reader {
+    my ( $root, @pids ) = @_;
+    return _own_kind_marker_reader( $root, 'serve', @pids );
 }
 
 # _fake_proc_tree_rows(@pids)
@@ -951,13 +1018,13 @@ $files->write( 'web_pid', "$pid\n" );
             { pid => 510_003, args => 'd2 ajax: unmarked-runtime' },
         );
     };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        my ( undef, $pid, $key ) = @_;
-        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
-        return $paths->state_root if $pid == 510_001;
-        return '/tmp/other-runtime-root' if $pid == 510_002;
-        return undef;
-    };
+    # Issue 479 hostile ten: all three carry the ajax word,
+    # so the foreign and unmarked twins are refused for
+    # their root, not for a missing kind.
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader(
+        { 510_001 => $paths->state_root, 510_002 => '/tmp/other-runtime-root' },
+        { '*' => 'ajax' } );
     local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(510_001, 510_002, 510_003) };
     is_deeply(
@@ -2131,7 +2198,11 @@ JSON
         %forwarded = %args;
         return 9905;
     };
-    local *Developer::Dashboard::RuntimeManager::stop_web = sub { return 0 };
+    # Issue 479 hostile nine: stop 0 is a generation left
+    # standing, and no start runs over it (pinned at the
+    # end of this file), so the host default is judged over
+    # a stop that stopped its serve.
+    local *Developer::Dashboard::RuntimeManager::stop_web = sub { return 9904 };
     $manager->restart_target( scope => 'web' );
     is( $forwarded{host}, '127.0.0.1', 'restart_target defaults the web host to the loopback interface' );
 }
@@ -2157,9 +2228,8 @@ JSON
         return ( { pid => 4242, args => 'perl some-unrelated-command' } );
     };
     my %marker;
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $marker{ $_[1] } : undef;
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( \%marker );
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(4242) };
     local *Developer::Dashboard::RuntimeManager::_collector_supervisor_state = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records = sub { return () };
@@ -2202,7 +2272,7 @@ JSON
         ok( Developer::Dashboard::GoRoutine::process_running($ajax_pid),
             'issue 479: stop_all signals no unmarked ajax singleton a scan merely named' );
         local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
-          _own_runtime_marker_reader( $paths->state_root, $ajax_pid );
+          _own_kind_marker_reader( $paths->state_root, 'ajax', $ajax_pid );
         $manager->stop_all;
     }
     for ( 1 .. 20 ) {
@@ -2233,7 +2303,7 @@ JSON
               ? ( { pid => $stubborn_ajax, args => "d2 ajax: $ajax_name" } ) : ();
         };
         local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
-          _own_runtime_marker_reader( $paths->state_root, $stubborn_ajax );
+          _own_kind_marker_reader( $paths->state_root, 'ajax', $stubborn_ajax );
         $manager->stop_web;
     }
     my $ajax_stopped = _poll_exited( $stubborn_ajax, 30 );
@@ -2299,7 +2369,7 @@ END {
           ? ( { pid => $ajax_pid, args => "d2 ajax: $ajax_name" } ) : ();
     };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
-      _own_runtime_marker_reader( $paths->state_root, $ajax_pid );
+      _own_kind_marker_reader( $paths->state_root, 'ajax', $ajax_pid );
     my $restart_with_ajax = $manager->restart_all( host => '0.0.0.0', port => $restart_port );
     ok( $restart_with_ajax->{web_pid} > 0, 'restart_all still restarts the web service when singleton ajax workers are present' );
     for ( 1 .. 20 ) {
@@ -2366,11 +2436,8 @@ END {
     ok( !Developer::Dashboard::GoRoutine::process_exited($legacy_web),
         'stop_web leaves an unmarked tokenless legacy serve standing, neighbour-safe' );
     local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7890 };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        my ( undef, $pid, $key ) = @_;
-        return $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' && $pid == $legacy_web
-          ? $paths->state_root : undef;
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( { $legacy_web => $paths->state_root } );
     my $legacy_state = $manager->running_web;
     is( $legacy_state->{pid}, $legacy_web, 'running_web control: a marked legacy d2 serve process is discovered' );
     is( $legacy_state->{host}, '127.0.0.1', 'legacy web discovery falls back to the default host when no state file exists' );
@@ -3059,10 +3126,8 @@ END {
     # Issue 479 hostile four: the listener here is this
     # runtime's own, proven by its marker - an unmarked
     # stranger in the same shape is refused in the F-A cells.
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        return $_[1] == 9912 && $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT'
-          ? $paths->state_root : undef;
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( { 9912 => $paths->state_root } );
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(9912) };
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub {
         my ( undef, $pid ) = @_;
@@ -3195,10 +3260,8 @@ END {
     # Issue 479 hostile four: the listener here is this
     # runtime's own, proven by its marker - an unmarked
     # stranger in the same shape is refused in the F-A cells.
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        return $_[1] == 9911 && $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT'
-          ? $paths->state_root : undef;
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( { 9911 => $paths->state_root } );
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(9911) };
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub {
         my ( undef, $pid ) = @_;
@@ -3230,10 +3293,8 @@ END {
     # Issue 479 hostile four: the listener here is this
     # runtime's own, proven by its marker - an unmarked
     # stranger in the same shape is refused in the F-A cells.
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        return $_[1] == 9912 && $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT'
-          ? $paths->state_root : undef;
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( { 9912 => $paths->state_root } );
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(9912) };
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_adopt_web_listener_pid = sub {
@@ -3307,10 +3368,8 @@ END {
     # Issue 479 hostile four: the listener here is this
     # runtime's own, proven by its marker - an unmarked
     # stranger in the same shape is refused in the F-A cells.
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        return $_[1] == 9909 && $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT'
-          ? $paths->state_root : undef;
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( { 9909 => $paths->state_root } );
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(9909) };
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub {
         my ( undef, $port ) = @_;
@@ -4170,9 +4229,8 @@ TCP6
     local *Developer::Dashboard::RuntimeManager::_find_web_processes = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { return 1 };
     my %marker;
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $marker{ $_[1] } : undef;
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( \%marker );
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
         return [ { pid => 333_333, ppid => 1, ticks => 111, started => 1000 } ];
     };
@@ -5310,9 +5368,8 @@ SCRIPT
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
         return [ { pid => 8080, ppid => 1, ticks => 111, started => 1000 } ];
     };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $marker{ $_[1] } : undef;
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( \%marker );
     ok( !$manager->_web_runtime_ready( 4321, 7890 ) && $sleep_calls == 2,
         '_web_runtime_ready: an unproven Windows listener never counts ready, however it comes and goes' );
     ( $polls, $sleep_calls ) = ( 0, 0 );
@@ -5750,11 +5807,8 @@ SCRIPT
         610_103 => undef,
         610_104 => '',
     );
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        my ( undef, $pid, $key ) = @_;
-        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
-        return $marker{$pid};
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( \%marker );
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(610_101, 610_102, 610_103, 610_104) };
     my $tokenless = sub { return { pid => $_[0], uid => $< + 0, args => 'd2 serve' } };
     ok( $manager->_web_process_for_port( $tokenless->(610_101), 7911 ),
@@ -5813,11 +5867,8 @@ SCRIPT
         610_202 => '/tmp/other-runtime-root',
         610_203 => undef,
     );
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        my ( undef, $pid, $key ) = @_;
-        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
-        return $marker{$pid};
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( \%marker );
     my $proc = sub { return { pid => $_[0], uid => $< + 0, args => $_[1] } };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(610_201, 610_202, 610_203) };
     ok( $manager->_web_process_for_port( $proc->( 610_201, 'd2 web: 127.0.0.1:7911' ), 7911 ),
@@ -5875,11 +5926,8 @@ SCRIPT
         610_303 => $paths->state_root,
         610_309 => '/tmp/other-runtime-root',
     );
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        my ( undef, $pid, $key ) = @_;
-        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
-        return $marker{$pid};
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( \%marker );
     my $proc = sub { return { pid => $_[0], uid => $< + 0, args => $_[1] } };
     my @staged = (
         $proc->( 610_301,
@@ -6067,11 +6115,8 @@ SCRIPT
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7911 };
     my %marker = map { $_ => $paths->state_root } ( 610_601, 610_603, 610_607 );
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        my ( undef, $pid, $key ) = @_;
-        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
-        return $marker{$pid};
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( \%marker );
     my $proc = sub { return { pid => $_[0], uid => $< + 0, args => $_[1] } };
     my %args = (
         610_601 => 'd2 serve workers 2 --port 7911',
@@ -6168,11 +6213,8 @@ SKIP: {
     local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7911 };
     local *Developer::Dashboard::RuntimeManager::_configured_web_host = sub { return '127.0.0.1' };
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @rows };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        my ( undef, $pid, $key ) = @_;
-        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
-        return $marker{$pid};
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( \%marker );
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return $title{ $_[1] } };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live{ $_[1] } ? 1 : 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
@@ -6420,11 +6462,8 @@ SKIP: {
     local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7911 };
     local *Developer::Dashboard::RuntimeManager::_configured_web_host = sub { return '127.0.0.1' };
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @rows };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        my ( undef, $pid, $key ) = @_;
-        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
-        return $marker{$pid};
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( \%marker );
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return $title{ $_[1] } };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live{ $_[1] } ? 1 : 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return @listeners };
@@ -6544,11 +6583,8 @@ SKIP: {
           ? [ map { { pid => $_->{pid}, ppid => 1, ticks => $ticks } } @rows ]
           : [];
     };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        my ( undef, $pid, $key ) = @_;
-        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
-        return $marker{$pid};
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( \%marker, { '*' => 'ajax' } );
     local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
         my ( undef, $signal, @pids ) = @_;
@@ -6646,7 +6682,7 @@ SKIP: {
         return [ map { { pid => $_->{pid}, ppid => 1, ticks => 111 } } @rows ];
     };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
-      _own_runtime_marker_reader( $paths->state_root, map { $_->{pid} } @rows );
+      _own_kind_marker_reader( $paths->state_root, 'ajax', map { $_->{pid} } @rows );
     local *Developer::Dashboard::RuntimeManager::sleep = sub { $now += $_[0] };
     local *Developer::Dashboard::RuntimeManager::time  = sub { $now };
     local *Time::HiRes::sleep = sub { $now += $_[0] // 0 };
@@ -6764,11 +6800,8 @@ SKIP: {
     local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7911 };
     local *Developer::Dashboard::RuntimeManager::_configured_web_host = sub { return '127.0.0.1' };
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @rows };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        my ( undef, $pid, $key ) = @_;
-        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
-        return $marker{$pid};
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( \%marker );
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return $title{ $_[1] } };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live{ $_[1] } ? 1 : 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return @listeners };
@@ -6881,11 +6914,8 @@ SKIP: {
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @rows };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $tree };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live{ $_[1] } ? 1 : 0 };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        my ( undef, $pid, $key ) = @_;
-        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
-        return $marker{$pid};
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( \%marker, { '*' => 'ajax' } );
     local *Developer::Dashboard::CollectorRunner::_process_creation_epoch_posix = sub { return $epoch };
     local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
@@ -7031,11 +7061,8 @@ SKIP: {
     local *Developer::Dashboard::RuntimeManager::_configured_web_host = sub { return '127.0.0.1' };
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @rows };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $tree };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        my ( undef, $pid, $key ) = @_;
-        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
-        return $marker{$pid};
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( \%marker );
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return $title{ $_[1] } };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live{ $_[1] } ? 1 : 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
@@ -7139,11 +7166,8 @@ SKIP: {
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @rows };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $tree };
     local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows = sub { return $tree };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        my ( undef, $pid, $key ) = @_;
-        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
-        return $marker{$pid};
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( \%marker, { 611_010 => 'collector' } );
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return $title{ $_[1] } };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live{ $_[1] } ? 1 : 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return @listeners };
@@ -7322,11 +7346,8 @@ SKIP: {
     local *Developer::Dashboard::RuntimeManager::_configured_web_host = sub { return '127.0.0.1' };
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @rows };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $tree };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        my ( undef, $pid, $key ) = @_;
-        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
-        return $marker{$pid};
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( \%marker, { 611_110 => 'ajax', 611_141 => 'ajax', 611_142 => 'ajax' } );
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return $title{ $_[1] } };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live{ $_[1] } ? 1 : 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return @listeners };
@@ -7558,11 +7579,8 @@ SKIP: {
         my ($row) = grep { $_->{pid} == $pid } @{ $tree || [] };
         return $row ? $row->{ppid} : undef;
     };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        my ( undef, $pid, $key ) = @_;
-        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
-        return $marker{$pid};
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( \%marker );
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return 'starman master' };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return @listeners };
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 1 };
@@ -7678,11 +7696,8 @@ SKIP: {
         my ($row) = grep { $_->{pid} == $pid } @{ $tree || [] };
         return $row ? $row->{ppid} : undef;
     };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        my ( undef, $pid, $key ) = @_;
-        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
-        return $marker{$pid};
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( \%marker );
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return 'starman master' };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live{ $_[1] } ? 1 : 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return @listeners };
@@ -7873,11 +7888,8 @@ SKIP: {
     local *Developer::Dashboard::RuntimeManager::_configured_web_host = sub { return '127.0.0.1' };
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @rows };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $tree };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        my ( undef, $pid, $key ) = @_;
-        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
-        return $marker{$pid};
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( \%marker );
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return 'd2 web: 127.0.0.1:7911' };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live{ $_[1] } ? 1 : 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return @listeners };
@@ -8317,9 +8329,8 @@ SKIP: {
     local *Developer::Dashboard::RuntimeManager::_configured_web_host = sub { '127.0.0.1' };
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @rows };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $tree };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $marker{ $_[1] } : undef;
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( \%marker );
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { 'd2 web: 127.0.0.1:7911' };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live{ $_[1] } ? 1 : 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub {
@@ -8501,9 +8512,8 @@ SKIP: {
     local *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records = sub { return @ajax };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $tree };
     local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows = sub { return $tree };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $marker{ $_[1] } : undef;
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( \%marker );
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { 1 };
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { 1 };
@@ -8625,6 +8635,16 @@ SKIP: {
             push @native, [@_];
             return 1;
         };
+        # Issue 479 hostile ten: the Windows gated leaf is
+        # the exact-pid transport, never the job-wide native
+        # one, so the teardown is seen at both leaves - a
+        # recycled holder must reach neither, the same
+        # generation must still reach one.
+        local *Developer::Dashboard::RuntimeManager::_kill_exact_pids = sub {
+            my ( undef, @pids ) = @_;
+            push @native, map { [ $_, 'exact' ] } @pids;
+            return scalar @pids;
+        };
         local *Developer::Dashboard::GoRoutine::wait_process = sub { return 9 };
         my $teardown = sub {
             my ($recycled) = @_;
@@ -8705,9 +8725,8 @@ SKIP: {
         $on_rows->() if $on_rows;
         return $tree;
     };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $marker{ $_[1] } : undef;
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( \%marker );
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live{ $_[1] } ? 1 : 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return @listeners };
@@ -9237,16 +9256,27 @@ SKIP: {
         Developer::Dashboard::GoRoutine::wait_process($child);
     }
 
-    $tree = [ { pid => 613_640, ppid => 1, ticks => 111, started => 1000 } ];
-    $live = 1; $on_term = sub { $tree = [] };
-    my $error = eval { $manager->_ensure_collector_pid_stopped( 'hostile479u.collector', 613_640 ); 1 } ? '' : $@;
-    ok( $error ne '',
-        'issue 479 collector unreadable: a collector standing with its token unreadable is never success' );
-    $tree = [ { pid => 613_640, ppid => 1, ticks => 111, started => 1000 } ];
-    $live = 1; $on_term = sub { $live = 0 };
-    ok( $manager->_ensure_collector_pid_stopped( 'hostile479u.collector', 613_640 ),
-        'issue 479 collector unreadable control: a collector that dies on TERM still stops clean' );
-    $on_term = undef;
+    {
+        # Issue 479 hostile nine: the escalation judges the
+        # holder itself now, so a bare pid is left standing
+        # unproven before any TERM - that refusal is pinned
+        # at the end of this file. These cells judge the
+        # token that stops reading, so the managed-loop
+        # proof stands, exactly as the proven control there
+        # stages it; without it the control below would pass
+        # on the unproven return, no TERM ever sent.
+        local *Developer::Dashboard::RuntimeManager::_collector_pid_proven = sub { 1 };
+        $tree = [ { pid => 613_640, ppid => 1, ticks => 111, started => 1000 } ];
+        $live = 1; $on_term = sub { $tree = [] };
+        my $error = eval { $manager->_ensure_collector_pid_stopped( 'hostile479u.collector', 613_640 ); 1 } ? '' : $@;
+        ok( $error ne '',
+            'issue 479 collector unreadable: a collector standing with its token unreadable is never success' );
+        $tree = [ { pid => 613_640, ppid => 1, ticks => 111, started => 1000 } ];
+        $live = 1; $on_term = sub { $live = 0 };
+        ok( $manager->_ensure_collector_pid_stopped( 'hostile479u.collector', 613_640 ),
+            'issue 479 collector unreadable control: a collector that dies on TERM still stops clean' );
+        $on_term = undef;
+    }
 
     {
         local *Developer::Dashboard::RuntimeManager::_web_watcher_spares_itself = sub { 1 };
@@ -9527,9 +9557,8 @@ SKIP: {
     local *Developer::Dashboard::RuntimeManager::_collector_supervisor_state = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $tree };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $paths->state_root : undef;
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( { 613_821 => $paths->state_root } );
     my $identity = { name => 'hostile479h8.collector', loop_pid => 613_199 };
     ok( !$cr->_signal_proof_holds( 613_820,
             { kind => 'collector-worker', token => { ticks => '1' },
@@ -9599,10 +9628,8 @@ SKIP: {
     local *Developer::Dashboard::RuntimeManager::_configured_web_host = sub { '127.0.0.1' };
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @rows };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $tree };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' && $_[1] == 613_840
-          ? $paths->state_root : undef;
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( { 613_840 => $paths->state_root } );
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { 'd2 web: 127.0.0.1:7911' };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live{ $_[1] } ? 1 : 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
@@ -9697,9 +9724,14 @@ SKIP: {
     local *Developer::Dashboard::RuntimeManager::_collector_supervisor_state = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $tree };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $paths->state_root : undef;
-    };
+    # Issue 479 hostile ten: each holder carries its own
+    # kind word beside the root - the loop its LOOP_NAME,
+    # the serve its flag - so the cross-kind refusals are
+    # judged on kind, not on a word nobody staged.
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader(
+        { 613_850 => $paths->state_root, 613_851 => $paths->state_root },
+        { 613_850 => 'collector' } );
     $state = {};
     $tree = [ { pid => 613_850, ppid => 1, ticks => 111, started => 1000 } ];
     ok( !$own->_identity_gate( [613_850], kind => 'serve' )->{613_850},
@@ -9735,10 +9767,8 @@ SKIP: {
     local *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { 1 };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $tree };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' && $_[1] == 613_861
-          ? $paths->state_root : undef;
-    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( { 613_861 => $paths->state_root } );
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live{ $_[1] } ? 1 : 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return @listeners };
     local *Developer::Dashboard::RuntimeManager::_close_inherited_fds = sub { 1 };
