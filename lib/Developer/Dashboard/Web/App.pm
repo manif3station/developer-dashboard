@@ -902,6 +902,14 @@ sub authorize_request {
 # Output: array reference of status code, content type, body, and optional headers hash.
 sub dispatch_request {
     my ( $self, %args ) = @_;
+    # The one path decode stands where every server arrives,
+    # never handle() alone: the real Dancer2 dispatch calls
+    # this direct with PATH_INFO percent-decoded once as bytes,
+    # so a cafe action id in text met byte spelling and 404ed
+    # on the server a browser talks to. Flagged text and a path
+    # that is no UTF-8 stand as they arrived, so an internal
+    # forward or handle()'s own decode is never decoded twice.
+    $args{path} = _utf8_text( $args{path} ) if defined $args{path};
     my $path   = $args{path} || '/';
     my $method = uc( $args{method} || 'GET' );
 
@@ -3111,6 +3119,7 @@ let ddSessionExpired = false;
 let ddNavigationTimer = null;
 let ddNavigationNotice = null;
 let ddNavigationInstruction = null;
+let ddNavigationMode = null;
 function ddLockEditor(locked) {
   // A navigation standing is the page leaving: what is typed
   // into it races a carrier nobody can order - the slow submit
@@ -3219,7 +3228,7 @@ function ddShowNavigationNotice(words) {
   }
   ddNavigationNotice.textContent = words;
 }
-function ddBeginNavigation() {
+function ddBeginNavigation(mode) {
   // The guard holds, never a brick. A navigation locks the
   // editor and posts no duplicate while it stands honestly in
   // flight, but no event a browser guarantees names Esc, Stop or
@@ -3239,6 +3248,7 @@ function ddBeginNavigation() {
   // beforeunload and pagehide fire for the editor's own leaving
   // too, and that text is owed nobody a second copy or a warning.
   ddNavigationInstruction = ddComposeInstruction();
+  ddNavigationMode = mode || null;
   if (ddNavigationNotice) ddNavigationNotice.textContent = '';
   ddCancelNavigationTimer();
   const generation = ddGeneration;
@@ -3556,7 +3566,7 @@ function ddFetchAutosave(force) {
           || (action ? action.replace(/([?&])dd_play=1&?/, '$1').replace(/[?&]$/, '') : null)
           || (ddPlayButton && ddPlayButton.getAttribute('data-play-url'))
           || ddEditorFormAction;
-        ddBeginNavigation();
+        ddBeginNavigation('render');
         window.location.href = destination
           + (destination.indexOf('?') >= 0 ? '&' : '?') + 'dd_render=1';
       }
@@ -3641,7 +3651,7 @@ function ddSubmitEditor(mode, action, explicit) {
       if (action) ddForm.action = action;
       ddMode.value = 'render';
       ddComposeInstruction();
-      ddBeginNavigation();
+      ddBeginNavigation('render');
       ddForm.submit();
     } else if (ddSubmittedInstruction !== null && mode === 'render') {
       if (ddUnsavedInstruction() !== null) {
@@ -3687,18 +3697,32 @@ function ddSubmitEditor(mode, action, explicit) {
       // the disk may not honour.
       if (mode === 'render') ddPendingRender = action || '';
       ddFetchAutosave(true);
-    } else if (mode === 'render' && ddSubmittedInstruction === null) {
+    } else if (mode === 'render' && ddSubmittedInstruction === null
+        && !(ddNavigationMode === 'render'
+          && ddComposeInstruction() === ddNavigationInstruction)) {
       // Acked text, no carrier standing and no doubt naming
-      // another text: Play opens the render, never silence
-      // because a slow bare GET is already headed there - the
-      // press asks for the render of the text standing now.
-      let destination = ddAutosavePlayUrl
-        || (action ? action.replace(/([?&])dd_play=1&?/, '$1').replace(/[?&]$/, '') : null)
-        || (ddPlayButton && ddPlayButton.getAttribute('data-play-url'))
-        || ddEditorFormAction;
-      ddBeginNavigation();
-      window.location.href = destination
-        + (destination.indexOf('?') >= 0 ? '&' : '?') + 'dd_render=1';
+      // another text: Play opens the render of the text standing
+      // now - a newer edit acked over a slow navigation, or an
+      // edit navigation that rendered nothing. But a bare GET
+      // records no submitted instruction, so the navigation
+      // itself must name what it renders: the same snapshot
+      // already rendering is the one navigation, never a second
+      // GET running the page CODE twice where the first started.
+      // The watchdog clears the navigation whole, so a stopped
+      // render still retries on a fresh press. A flight standing
+      // is unacked text: the render parks behind it and its ack
+      // opens it, never a bare GET over the older disk.
+      if (ddAutosavePromise) {
+        ddPendingRender = action || '';
+      } else {
+        let destination = ddAutosavePlayUrl
+          || (action ? action.replace(/([?&])dd_play=1&?/, '$1').replace(/[?&]$/, '') : null)
+          || (ddPlayButton && ddPlayButton.getAttribute('data-play-url'))
+          || ddEditorFormAction;
+        ddBeginNavigation('render');
+        window.location.href = destination
+          + (destination.indexOf('?') >= 0 ? '&' : '?') + 'dd_render=1';
+      }
     }
     return;
   }
@@ -3758,7 +3782,7 @@ function ddSubmitEditor(mode, action, explicit) {
         || (action ? action.replace(/([?&])dd_play=1&?/, '$1').replace(/[?&]$/, '') : null)
         || (ddPlayButton && ddPlayButton.getAttribute('data-play-url'))
         || ddForm.action;
-      ddBeginNavigation();
+      ddBeginNavigation('render');
       // A bare GET is no carrier: what it renders stands acked
       // already, and recording the text as submitted made it
       // pending for good - a newer edit acked over the slow
@@ -3775,7 +3799,7 @@ function ddSubmitEditor(mode, action, explicit) {
   }
   ddCancelAutosaveTimer();
   ddCancelReleaseTimer();
-  ddBeginNavigation();
+  ddBeginNavigation(mode);
   ddSubmittedInstruction = instruction;
   ddSubmittedMode = mode;
   if (action) ddForm.action = action;
@@ -3990,7 +4014,7 @@ ddForm.addEventListener('submit', function(event) {
   }
   ddSubmittedInstruction = instruction;
   ddSubmittedMode = 'edit';
-  ddBeginNavigation();
+  ddBeginNavigation('edit');
   ddCancelAutosaveTimer();
   ddCancelReleaseTimer();
 });

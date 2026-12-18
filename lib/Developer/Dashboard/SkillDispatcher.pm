@@ -6,6 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Config ();
+use Encode qw(decode FB_CROAK FB_DEFAULT LEAVE_SRC);
 use Developer::Dashboard::DirEntries qw(sorted_dir_entries);
 use IPC::Open3 qw(open3);
 use File::Spec;
@@ -1493,7 +1494,19 @@ sub _read_skill_page_instruction {
     my $instruction = <$fh>;
     my $closed = ref($close_callback) eq 'CODE' ? $close_callback->($fh) : close $fh;
     die "Unable to close $file: $!" if !$closed;
-    return $instruction;
+    return $instruction if !defined $instruction;
+    # Text inside, bytes only at the disk, skill pages exactly
+    # as saved ones: read as bytes, a Chinese static page stood
+    # whole only until captured CODE output decoded to text
+    # beside it - plain ASCII capture included - and the join
+    # promoted the static UTF-8 bytes byte by byte into
+    # mojibake. One decode at this read, the saved-page shape:
+    # valid UTF-8 exact, older-invalid bytes the replacement a
+    # UTF-8 page can honestly show. The cache comparison and
+    # raw_instruction both take this same text, so they still
+    # meet each other whole.
+    return eval { decode( 'UTF-8', $instruction, FB_CROAK | LEAVE_SRC ) }
+      // decode( 'UTF-8', $instruction, FB_DEFAULT );
 }
 
 # _skill_nav_fingerprint($stat)
