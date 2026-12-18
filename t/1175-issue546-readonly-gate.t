@@ -4290,6 +4290,130 @@ CHILD
     close $sock;
 }
 
+# Unconfirmed listener, read-only caller, no flag
+# (Ryan's ruling, 18 Dec 2026, extending the no-flag
+# cross-project cells above): a listener recording no
+# project_root cannot be told from another project's
+# editable listener, so a caller whose own full web
+# settings are read-only must refuse it flaglessly too,
+# not report success against a scope nobody proved.
+# Both unconfirmed shapes are judged, because a fix
+# keyed only on a defined-but-different project_root,
+# or only on the missing config directory, leaves the
+# other open: bare legacy state carrying neither field,
+# read-only by a saved choice over repo false; and
+# config-only state naming this very config directory
+# but no project, read-only by repo value alone with
+# no marker at all, so the caller's mode must come
+# from its full web settings, never the marker map.
+# The boundary guards stand in the same shapes: an
+# editable caller still reuses the config-only
+# listener plainly here, as the bare-shape editable
+# guard above already proves, and the refused serves
+# leave listener and choice standing. Driven through
+# the real CLI against the socket this process holds,
+# housekeeper disabled, state written through the
+# product's own writer exactly as the unconfirmed
+# explicit block above; the saved choice is committed
+# before any state stands, so no preflight could have
+# refused it.
+{
+    my $sock = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, ReuseAddr => 1,
+    ) or die "listen: $!";
+    my $port = $sock->sockport;
+    my $repo = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
+    my $serve = sub {
+        my (%case) = @_;
+        my $fresh = tempdir( CLEANUP => 1 );
+        my $configs = File::Spec->catdir( $fresh, 'configs' );
+        my $proj    = File::Spec->catdir( $fresh, 'proj' );
+        make_path( $configs, File::Spec->catdir( $proj, '.git' ) );
+        _wfile( File::Spec->catfile( $configs, 'config.json' ),
+            qq|{"collectors":[{"name":"housekeeper","disable":1}]}\n|, 0644 );
+        _wfile( File::Spec->catfile( $proj, '.developer-dashboard.json' ),
+            $case{repo_true}
+            ? qq|{"web":{"no_editor":true}}\n|
+            : qq|{"web":{"no_editor":false}}\n|, 0644 );
+        local $ENV{HOME} = $fresh;
+        local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $configs;
+        delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+        my $fpaths  = Developer::Dashboard::PathRegistry->new( home => $fresh );
+        my $ffiles  = Developer::Dashboard::FileRegistry->new( paths => $fpaths );
+        my $mkconfig = sub {
+            return Developer::Dashboard::Config->new(
+                files => $ffiles, paths => $fpaths, repo_root => $proj );
+        };
+        chdir $proj or die "chdir $proj: $!";
+        $mkconfig->()->save_global_web_settings( no_editor => 1 )
+          if $case{saved};
+        my $before  = $mkconfig->()->web_settings->{no_editor};
+        my $fconfig = $mkconfig->();
+        my $fmanager = Developer::Dashboard::RuntimeManager->new(
+            app_builder => sub { die "app_builder must not be reached\n" },
+            config => $fconfig, files => $ffiles, paths => $fpaths,
+            runner => Developer::Dashboard::CollectorRunner->new(
+                collectors => Developer::Dashboard::Collector->new( paths => $fpaths ),
+                config => $fconfig, files => $ffiles, paths => $fpaths ),
+        );
+        my %state = ( host => '127.0.0.1', port => $port, workers => 1,
+            ssl => 0, status => 'running', pid => $$ );
+        $state{config_root} = $fpaths->config_root if $case{config_only};
+        $fmanager->_write_web_state( \%state );
+        $ffiles->write( 'web_pid', "$$\n" );
+        my $seen = $fmanager->running_web;
+        my ( $out, $err, $exit ) = capture {
+            system( $^X,
+                '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
+                '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
+                '-I' . File::Spec->catdir( $repo, 'lib' ),
+                File::Spec->catfile( $repo, 'bin', 'd2' ),
+                'serve',
+                '--workers', 1, '--port', $port, '--host', '127.0.0.1' );
+        };
+        my $after   = $mkconfig->()->web_settings->{no_editor};
+        my $standing = $fmanager->running_web;
+        chdir $home or die "chdir $home: $!";
+        return ( $seen, $before, $out, $err, $exit, $after, $standing );
+    };
+
+    my ( $seen, $before, $out, $err, $exit, $after, $standing ) =
+      $serve->( saved => 1 );
+    ok( $seen && $seen->{pid} == $$ && !defined $seen->{project_root}
+          && !defined $seen->{config_root} && $before == 1,
+        'unconfirmed no-flag premise: bare legacy listener, caller read-only by saved choice over repo false' );
+    ok( $exit != 0
+          && "$out$err" =~ /already running/i
+          && "$out$err" =~ /project|read-only|no-editor|editor|scope|unconfirmed/i
+          && $out !~ /"pid"\s*:/,
+        'no-flag serve from a read-only project refuses a bare unconfirmed listener, no success JSON' )
+      or diag "exit=$exit out=$out err=$err";
+    ok( $standing && $standing->{pid} == $$ && $after == 1,
+        'refused bare unconfirmed serve: listener untouched, saved choice stands' );
+
+    ( $seen, $before, $out, $err, $exit, $after, $standing ) =
+      $serve->( config_only => 1, repo_true => 1 );
+    ok( $seen && $seen->{pid} == $$ && !defined $seen->{project_root}
+          && defined $seen->{config_root} && $before == 1,
+        'config-only no-flag premise: this config directory, no project recorded, caller read-only by repo alone' );
+    ok( $exit != 0
+          && "$out$err" =~ /already running/i
+          && "$out$err" =~ /project|read-only|no-editor|editor|scope|unconfirmed/i
+          && $out !~ /"pid"\s*:/,
+        'no-flag serve read-only by repo value alone refuses config-only, project-unconfirmed state' )
+      or diag "exit=$exit out=$out err=$err";
+    ok( $standing && $standing->{pid} == $$ && $after == 1,
+        'refused config-only serve: listener untouched, repo read-only stands' );
+
+    ( $seen, $before, $out, $err, $exit, $after, $standing ) =
+      $serve->( config_only => 1 );
+    ok( $seen && !defined $seen->{project_root} && $before == 0
+          && $exit == 0 && $out =~ /"pid"\s*:\s*$$\b/ && $after == 0,
+        'guard: an editable caller still reuses the config-only listener plainly with no flag' )
+      or diag "exit=$exit out=$out err=$err after=$after";
+    close $sock;
+}
+
 done_testing();
 
 __END__
