@@ -4407,8 +4407,16 @@ close $stale_pid;
 ok( !defined $runner->stop_loop('missing-loop'), 'stop_loop returns undef when no pidfile exists' );
 
 my $timeout_job = {
-    name       => 'timeout.collector',
-    command    => "$^X -e 'sleep 2'",
+    name => 'timeout.collector',
+    # Bare perl, as the env job below spells it, never $^X: this
+    # is a shell command, and on Windows $^X is a backslash path.
+    # Where a POSIX shell takes the run (issue 494) those
+    # backslashes are escapes, the name that reaches the shell
+    # exists nowhere, and the shell exits 127 at once - a command
+    # that never ran, judged as a timeout that never fired
+    # (build 1173, 127 not 124). The pin is the runner's bound,
+    # not the interpreter's path.
+    command    => q{perl -e 'sleep 2'},
     cwd        => 'home',
     timeout_ms => 200,
 };

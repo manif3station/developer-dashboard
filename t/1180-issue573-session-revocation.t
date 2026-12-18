@@ -1245,6 +1245,54 @@ sub chdir_to {
 # this one is registered after File::Temp was loaded.
 END { chdir $REPO if defined $REPO && -d $REPO }
 
+# rename_dir_outside($from, $to, $back_to, $what)
+# The one directory rename this file stages with. Build 1173
+# died at cell 25 on Windows renaming the project layer
+# aside: the premise before it was green, and the working
+# directory stood in the project, not inside the layer - so
+# the holder was no cwd of this process inside the target,
+# and Windows names no holder. A directory there is refused
+# whole while any handle stands in it: a child command just
+# run over it, or a scanner reading what that command wrote,
+# holds it transiently in a way no POSIX leg can show. The
+# staging therefore stands outside every throwaway tree (the
+# checkout), retries a refusal of that class alone - EACCES,
+# EPERM or EBUSY - for a bounded twenty seconds, and stands
+# back in the directory the caller names, spelled as the
+# caller spelled it, so discovery judges the same paths it
+# judged before. No other error is retried, a hold that
+# outlives the bound still dies loud with its errno and
+# attempt count, and every premise after the rename is
+# asserted exactly as before: this waits out a lock, it
+# weakens no pin. Every populated-directory set-aside and
+# restore in this file goes through here, not cell 25 alone,
+# so the next proof cannot die the same death one cell on.
+# Input: source directory, destination, directory to stand
+# in after, words naming the move for the death.
+# Output: true, or dies.
+sub rename_dir_outside {
+    my ( $from, $to, $back_to, $what ) = @_;
+    require Errno;
+    chdir_to( $REPO );
+    my $deadline = Time::HiRes::time() + 20;
+    my $attempts = 0;
+    my ( $done, $error, $errno );
+    while (1) {
+        $attempts++;
+        $done = CORE::rename( $from, $to );
+        last if $done;
+        ( $error, $errno ) = ( "$!", $! + 0 );
+        last if $errno != Errno::EACCES() && $errno != Errno::EPERM()
+          && $errno != Errno::EBUSY();
+        last if Time::HiRes::time() >= $deadline;
+        Time::HiRes::sleep(0.25);
+    }
+    die "Unable to $what: $error (errno $errno, $attempts attempts, $from to $to)"
+      if !$done;
+    chdir_to( $back_to ) if defined $back_to;
+    return 1;
+}
+
 # run_d2_bounded($capture, @args)
 # The real d2 command under a twenty second bound, for the
 # fifo cells whose defect is a command that blocks for ever:
@@ -2877,7 +2925,7 @@ SEAM
           or diag("users: @user_roots");
 
         my $aside = $user_roots[0] . '-573-aside';
-        CORE::rename( $user_roots[0], $aside ) or die "Unable to set the root aside: $!";
+        rename_dir_outside( $user_roots[0], $aside, File::Spec->catdir( $home, 'proj573root' ), 'set the root aside' );
         $make_loop->( $user_roots[0] ) or die "Unable to stage the root loop: $!";
         my $opened = opendir my $probe_dh, $user_roots[0];
         my $open_errno = $! + 0;
@@ -2893,7 +2941,7 @@ SEAM
           or diag("exit $exit, cuttable route $cut_code, crash $cut_crash, output: $out");
 
         CORE::unlink( $user_roots[0] );
-        CORE::rename( $aside, $user_roots[0] ) or die "Unable to restore the root: $!";
+        rename_dir_outside( $aside, $user_roots[0], File::Spec->catdir( $home, 'proj573root' ), 'restore the root' );
         is( ordinary( $rt, $hidden_cookie ), 200,
             '(21) guard: the hidden session was really behind that root - restored, it stands, which is why the loudness was owed' );
         chdir_to( $REPO );
@@ -3109,7 +3157,7 @@ SEAM
 
         my $layer_dir = File::Spec->catdir( $home, 'proj573disc', '.developer-dashboard' );
         my $aside     = $layer_dir . '-573-aside';
-        CORE::rename( $layer_dir, $aside ) or die "Unable to set the layer aside: $!";
+        rename_dir_outside( $layer_dir, $aside, File::Spec->catdir( $home, 'proj573disc' ), 'set the layer aside' );
         $make_loop->($layer_dir) or die "Unable to stage the layer loop: $!";
         ok( $indeterminate->($layer_dir) && -d $aside,
             'premise: the project layer directory cannot be judged - stat fails, not with ENOENT, the name standing' );
@@ -3130,7 +3178,7 @@ SEAM
           or diag("exit $all_exit, output: $all_out");
 
         CORE::unlink($layer_dir);
-        CORE::rename( $aside, $layer_dir ) or die "Unable to restore the layer: $!";
+        rename_dir_outside( $aside, $layer_dir, File::Spec->catdir( $home, 'proj573disc' ), 'restore the layer' );
         is( ordinary( $rt, $proj_cookie ), 200,
             '(25) guard: the shadow was really at risk - restored, the project session stands, which is why the loudness was owed' );
         chdir_to( $REPO );
@@ -3510,7 +3558,7 @@ SEAM
 
         my $layer_dir = File::Spec->catdir( $home, 'proj573brick', '.developer-dashboard' );
         my $aside     = $layer_dir . '-573-aside';
-        CORE::rename( $layer_dir, $aside ) or die "Unable to set the layer aside: $!";
+        rename_dir_outside( $layer_dir, $aside, File::Spec->catdir( $home, 'proj573brick' ), 'set the layer aside' );
         $make_loop->($layer_dir) or die "Unable to stage the layer loop: $!";
         ok( $indeterminate->($layer_dir) && -d $aside,
             'premise: the discovered layer cannot be judged, the name standing' );
@@ -3532,7 +3580,7 @@ SEAM
           or diag("login $login_code, crash: $login_crash");
 
         CORE::unlink($layer_dir);
-        CORE::rename( $aside, $layer_dir ) or die "Unable to restore the layer: $!";
+        rename_dir_outside( $aside, $layer_dir, File::Spec->catdir( $home, 'proj573brick' ), 'restore the layer' );
         is( ordinary( $rt, $cookie ), 200,
             '(31) guard: restored, the project session stands - the layer was really there' );
         chdir_to( $REPO );
@@ -3580,7 +3628,7 @@ SEAM
 
         my $git_dir = File::Spec->catdir( $proj, '.git' );
         my $aside   = $git_dir . '-573-aside';
-        CORE::rename( $git_dir, $aside ) or die "Unable to set .git aside: $!";
+        rename_dir_outside( $git_dir, $aside, $proj, 'set .git aside' );
         $make_loop->($git_dir) or die "Unable to stage the .git loop: $!";
         ok( $indeterminate->($git_dir)
               && -f File::Spec->catfile( $user_roots[0], 'git_user.json' ),
@@ -3594,7 +3642,7 @@ SEAM
             '(32) a revoke beside an unjudgeable .git is loud, never exit 0 certifying a project it never saw' )
           or diag("exit $rev_exit, output: $rev_out");
         CORE::unlink($git_dir);
-        CORE::rename( $aside, $git_dir ) or die "Unable to restore .git: $!";
+        rename_dir_outside( $aside, $git_dir, $proj, 'restore .git' );
         is( ordinary( $to_proj->(), $proj_cookie ), 200,
             '(32) guard: the hidden session was really at risk - .git restored, it stands' );
 
@@ -3612,7 +3660,7 @@ SEAM
 
         my $layer_dir = File::Spec->catdir( $home2, 'proj573dangle', '.developer-dashboard' );
         my $layer_aside = $layer_dir . '-573-aside';
-        CORE::rename( $layer_dir, $layer_aside ) or die "Unable to set the layer aside: $!";
+        rename_dir_outside( $layer_dir, $layer_aside, File::Spec->catdir( $home2, 'proj573dangle' ), 'set the layer aside' );
         symlink( File::Spec->catdir( $home2, 'no-such-layer-573' ), $layer_dir )
           or die "Unable to stage the dangling layer: $!";
         ok( $standing_absent->($layer_dir) && -d $layer_aside,
@@ -3626,7 +3674,7 @@ SEAM
             '(32) a revoke beside a dangling layer name is loud, never exit 0 over a standing name called absent' )
           or diag("exit $rev_exit, output: $rev_out");
         CORE::unlink($layer_dir);
-        CORE::rename( $layer_aside, $layer_dir ) or die "Unable to restore the layer: $!";
+        rename_dir_outside( $layer_aside, $layer_dir, File::Spec->catdir( $home2, 'proj573dangle' ), 'restore the layer' );
         is( ordinary( $rt2, $dl_cookie ), 200,
             '(32) guard: restored, the project session stands - which is why the loudness was owed' );
         chdir_to( $REPO );
@@ -3956,7 +4004,7 @@ SEAM
 
         my $users_dir = $user_roots[0];
         my $aside     = $users_dir . '-573-aside';
-        CORE::rename( $users_dir, $aside ) or die "Unable to set the users directory aside: $!";
+        rename_dir_outside( $users_dir, $aside, File::Spec->catdir( $home, 'proj573di' ), 'set the users directory aside' );
         symlink( File::Spec->catdir( $home, 'no-such-users-573' ), $users_dir )
           or die "Unable to stage the dangling users directory: $!";
         ok( $standing_absent->($users_dir)
@@ -3975,7 +4023,7 @@ SEAM
           or diag("exit $rev_exit, output: $rev_out");
 
         CORE::unlink($users_dir);
-        CORE::rename( $aside, $users_dir ) or die "Unable to restore the users directory: $!";
+        rename_dir_outside( $aside, $users_dir, File::Spec->catdir( $home, 'proj573di' ), 'restore the users directory' );
         # Not the old cookie standing: a best-effort-then-loud
         # revoke may honestly cut every judgeable session before
         # it dies, and pinning the cookie alive would red that
@@ -4001,7 +4049,7 @@ SEAM
 
         my $sess_dir   = $sess_roots[0];
         my $sess_aside = $sess_dir . '-573-aside';
-        CORE::rename( $sess_dir, $sess_aside ) or die "Unable to set the sessions directory aside: $!";
+        rename_dir_outside( $sess_dir, $sess_aside, File::Spec->catdir( $shome, 'proj573dis' ), 'set the sessions directory aside' );
         symlink( File::Spec->catdir( $shome, 'no-such-sessions-573' ), $sess_dir )
           or die "Unable to stage the dangling sessions directory: $!";
         ok( $standing_absent->($sess_dir) && $absent_to_both->($snearer)
@@ -4012,7 +4060,7 @@ SEAM
             '(37) a dangling nearer sessions directory fails closed - never the deeper copy served, no exception' )
           or diag("route $scode, crash: $scrash");
         CORE::unlink($sess_dir);
-        CORE::rename( $sess_aside, $sess_dir ) or die "Unable to restore the sessions directory: $!";
+        rename_dir_outside( $sess_aside, $sess_dir, File::Spec->catdir( $shome, 'proj573dis' ), 'restore the sessions directory' );
         is( ordinary( $srt, $scookie ), 200,
             '(37) guard: the restored nearer session governs again' );
         chdir_to( $REPO );
@@ -4133,7 +4181,7 @@ SEAM
 
         my $layer_dir = File::Spec->catdir( $home, '.developer-dashboard' );
         my $aside     = $layer_dir . '-573-aside';
-        CORE::rename( $layer_dir, $aside ) or die "Unable to set the home layer aside: $!";
+        rename_dir_outside( $layer_dir, $aside, $home, 'set the home layer aside' );
         $make_loop->($layer_dir) or die "Unable to stage the home loop: $!";
         ok( $indeterminate->($layer_dir) && -d $aside,
             'premise: the home layer cannot be judged, the name standing' );
@@ -4166,7 +4214,7 @@ SEAM
           or diag("encode exit $exit, output: $out");
 
         CORE::unlink($layer_dir);
-        CORE::rename( $aside, $layer_dir ) or die "Unable to restore the home layer: $!";
+        rename_dir_outside( $aside, $layer_dir, $home, 'restore the home layer' );
         is( ordinary( $rt, $cookie ), 200,
             '(39) guard: restored, the home session stands - the layer was really there' );
         chdir_to( $REPO );
@@ -4238,7 +4286,7 @@ SEAM
           or diag("jq exit $healthy_exit, output: $healthy_out");
 
         my $aside = $layer_dir . '-573-aside';
-        CORE::rename( $layer_dir, $aside ) or die "Unable to set the home layer aside: $!";
+        rename_dir_outside( $layer_dir, $aside, $proj, 'set the home layer aside' );
         symlink( File::Spec->catdir( $home, 'no-such-home-573' ), $layer_dir )
           or die "Unable to stage the dangling home layer: $!";
         ok( $standing_absent->($layer_dir) && -d $aside,
@@ -4255,7 +4303,7 @@ SEAM
           or diag("exit $auth_exit, output: $auth_out");
 
         CORE::unlink($layer_dir);
-        CORE::rename( $aside, $layer_dir ) or die "Unable to restore the home layer: $!";
+        rename_dir_outside( $aside, $layer_dir, $proj, 'restore the home layer' );
         my $shadow = File::Spec->catfile( $proj, '.developer-dashboard', 'cli', 'jq' );
         wfile( $shadow, "#!/usr/bin/env perl\nprint \"shadow-573-ran\\n\";\n" );
         chmod 0755, $shadow or die "Unable to make the project shadow executable: $!";
@@ -4266,7 +4314,7 @@ SEAM
             'premise: healthy, the built-in wins - a real executable project cli/jq, proven to print its marker itself, never runs' )
           or diag("shadow alone [$shadow_out], jq exit $exit, output: $out");
 
-        CORE::rename( $layer_dir, $aside ) or die "Unable to set the home layer aside again: $!";
+        rename_dir_outside( $layer_dir, $aside, $proj, 'set the home layer aside again' );
         symlink( File::Spec->catdir( $home, 'no-such-home-573' ), $layer_dir )
           or die "Unable to stage the dangling home layer again: $!";
         ok( $standing_absent->($layer_dir) && -x $shadow,
@@ -4277,7 +4325,7 @@ SEAM
           or diag( "jq exit $exit, output: " . substr( $out, 0, 400 ) );
 
         CORE::unlink($layer_dir);
-        CORE::rename( $aside, $layer_dir ) or die "Unable to restore the home layer: $!";
+        rename_dir_outside( $aside, $layer_dir, $proj, 'restore the home layer' );
         ( $out, $exit ) = $jq->();
         ok( $exit == 0 && $out =~ /\Ajq-573-ok\r?\n\z/,
             '(41) guard: restored, the built-in answers again - the layer was really there' )
@@ -4379,7 +4427,7 @@ SEAM
 
         my $layer_dir = File::Spec->catdir( $home, '.developer-dashboard' );
         my $aside     = $layer_dir . '-573-aside';
-        CORE::rename( $layer_dir, $aside ) or die "Unable to set the home layer aside: $!";
+        rename_dir_outside( $layer_dir, $aside, File::Spec->catdir( $home, 'proj573hk2' ), 'set the home layer aside' );
         symlink( File::Spec->catdir( $home, 'no-such-home-573' ), $layer_dir )
           or die "Unable to stage the dangling home layer: $!";
         ok( $standing_absent->($layer_dir) && -d $aside,
@@ -4405,7 +4453,7 @@ SEAM
               . ( -f $second_temp ? 1 : 0 ) . ', nearer standing ' . ( -f $nearer ? 1 : 0 ) );
 
         CORE::unlink($layer_dir);
-        CORE::rename( $aside, $layer_dir ) or die "Unable to restore the home layer: $!";
+        rename_dir_outside( $aside, $layer_dir, File::Spec->catdir( $home, 'proj573hk2' ), 'restore the home layer' );
         ok( ordinary( $rt, $cookie ) == 401 && ordinary( $rt, $stand_cookie ) == 200,
             '(42) guard: restored, the expired session stays dead over its live deeper copy and the stander stands - cleanup resurrected nothing' );
         chdir_to( $REPO );
@@ -4434,7 +4482,7 @@ SEAM
           or diag("encode exit $healthy_exit, output: $healthy_out");
 
         my $aside = $layer_dir . '-573-aside';
-        CORE::rename( $layer_dir, $aside ) or die "Unable to set the home layer aside: $!";
+        rename_dir_outside( $layer_dir, $aside, $home, 'set the home layer aside' );
         wfile( $layer_dir, "not a layer\n" );
         ok( -f $layer_dir && !-d $layer_dir && -d $aside,
             'premise: the home name stands as a regular file - judged perfectly well, usable as no layer' );
@@ -4459,7 +4507,7 @@ SEAM
           or diag("exit $auth_exit, output: $auth_out");
 
         CORE::unlink($layer_dir);
-        CORE::rename( $aside, $layer_dir ) or die "Unable to restore the home layer: $!";
+        rename_dir_outside( $aside, $layer_dir, $home, 'restore the home layer' );
         ( $out, $exit ) = $encode->();
         ok( $exit == 0 && $out =~ /\A[A-Za-z0-9+\/=]+\s*\z/ && -d $layer_dir,
             '(43) guard: restored, encode answers again - the layer was really there' )
@@ -4528,7 +4576,7 @@ SEAM
         utime $old, $old, $stale      or die "Unable to age $stale: $!";
         utime $old, $old, $state_root or die "Unable to age $state_root: $!";
         my $aside = $layer_dir . '-573-aside';
-        CORE::rename( $layer_dir, $aside ) or die "Unable to set the project layer aside: $!";
+        rename_dir_outside( $layer_dir, $aside, File::Spec->catdir( $home, 'proj573hk3' ), 'set the project layer aside' );
         $make_loop->($layer_dir) or die "Unable to stage the project loop: $!";
         ok( $indeterminate->($layer_dir) && -d $aside && -f $session
               && !lstat File::Spec->catdir( $home, 'gone573' )
@@ -4554,7 +4602,7 @@ SEAM
               . " report [$encoded] crash [$crash]" );
 
         CORE::unlink($layer_dir);
-        CORE::rename( $aside, $layer_dir ) or die "Unable to restore the project layer: $!";
+        rename_dir_outside( $aside, $layer_dir, File::Spec->catdir( $home, 'proj573hk3' ), 'restore the project layer' );
         my ($again) = login( $layer_over->( $home, 'proj573hk3' ), 'hk3_user', 'hk3-pass-12345678' );
         is( $again, 302,
             '(44) guard: restored, the layer and its account stand - the project was really there' );
