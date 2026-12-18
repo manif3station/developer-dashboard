@@ -755,7 +755,7 @@ sub _run_loop_child {
       ? $args{interval} + 0
       : 30;
     my $configured_interval = defined $job->{interval}
-      ? ( $job->{interval} =~ /^(?:\d+|\d*\.\d+)$/ ? $job->{interval} + 0 : undef )
+      ? ( $job->{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ ? $job->{interval} + 0 : undef )
       : 30;
     my $schedule_mode = $args{schedule_mode} || 'interval';
     my $daemonize     = exists $args{daemonize} ? $args{daemonize} : 1;
