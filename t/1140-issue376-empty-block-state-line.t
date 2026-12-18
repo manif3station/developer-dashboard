@@ -18,6 +18,7 @@ use warnings;
 
 use Test::More;
 
+use Capture::Tiny qw(capture);
 use FindBin qw($Bin);
 use File::Spec;
 use File::Temp qw(tempdir);
@@ -67,8 +68,22 @@ sub slurp {
 # The state function the served page runs, evaluated as it
 # ships: the functions it is built from, lifted out of
 # App.pm and run under node against empty and filled texts.
-my $NODE = `command -v node 2>/dev/null`;
-chomp $NODE;
+# Node discovery the way t/1124 does it, never through a shell
+# (issue 624 pin attack): the suite also runs natively on
+# Windows, where there is no command builtin and no /dev/null
+# and the executable is node.exe, so a POSIX shell probe would
+# skip this group in silence on a leg that has node. The driver
+# likewise runs list-form with its streams captured.
+sub _find_node {
+  for my $dir ( File::Spec->path ) {
+    for my $name ( 'node', 'node.exe' ) {
+      my $candidate = File::Spec->catfile( $dir, $name );
+      return $candidate if -f $candidate && -x $candidate;
+    }
+  }
+  return undef;
+}
+my $NODE = _find_node();
 SKIP: {
   skip 'node is not available', 8 unless $NODE;
 
@@ -94,7 +109,8 @@ const cases = ['', '   \n  ', 'STASH: \n', 'LABEL: hello\nsome body\n'];
 console.log(JSON.stringify(cases.map((c) => ddBlockStateText(c))));
 JS
   close($fh);
-  my $out = `"$NODE" "$driver" 2>/dev/null`;
+  my ( $out, $err, $node_status ) = capture { system( $NODE, $driver ) };
+  diag("node driver status $node_status: $err") if $node_status;
   my $got = eval { JSON::XS->new->decode($out) };
   is( $got->[0], $NEW, 'an empty block reads the new state line' );
   isnt( $got->[0], $OLD, 'an empty block no longer reads the old state line' );

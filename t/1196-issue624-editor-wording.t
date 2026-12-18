@@ -29,16 +29,20 @@
 # Ada's pack does not name that edge, and the ticket's one
 # conditional in the state function implies it.
 #
-# One stated limit: the rendered page is not driven here. The
-# served list is read server-side, the shipped state functions
-# are run under node as they stand, and the conformance
-# specification moves in the same change, so the rendered
-# conformance gate holds the assembled page to both strings
+# The state functions are lifted from the page as served, not
+# from the module beside it, and the call site is driven too:
+# ddCreateEditorBlock builds the block, its head and its input
+# listener over a minimal document, so a correct state function
+# that nothing calls, or a head written some other way, still
+# goes red. One stated limit: the assembled page is not rendered
+# here - the conformance specification moves in the same change,
+# so the rendered conformance gate holds it to both strings
 # wherever its script-executing read is staged.
 
 use strict;
 use warnings;
 
+use Capture::Tiny qw(capture);
 use File::Spec;
 use File::Temp qw(tempdir);
 use JSON::XS ();
@@ -217,23 +221,49 @@ my @cases = (
     [ "   \n  ",                   $EMPTY_FIRST, 'a whitespace-only block stands unchanged' ],
 );
 
-my $NODE = `command -v node 2>/dev/null`;
-chomp $NODE;
-my @required = qw(ddTrimSectionText ddBlockBody ddDirectiveName ddBlockStateText);
-my $node_pins = scalar(@required) + 1 + scalar(@cases) + 2;
+# Node discovery the way t/1124 does it, never through a shell:
+# the suite also runs natively on Windows, where there is no
+# command builtin and no /dev/null, the executable is node.exe,
+# and a POSIX shell probe would skip this whole group in silence
+# on a leg that has node standing on its PATH. Both names are
+# sought, node first; a candidate must be a regular executable
+# file. The driver likewise runs list-form with its streams
+# captured, so no shell, quoting or redirection spelling stands
+# between the pin and the leg.
+sub _find_node {
+    for my $dir ( File::Spec->path ) {
+        for my $name ( 'node', 'node.exe' ) {
+            my $candidate = File::Spec->catfile( $dir, $name );
+            return $candidate if -f $candidate && -x $candidate;
+        }
+    }
+    return undef;
+}
+
+my $NODE = _find_node();
+my @required = qw(ddTrimSectionText ddBlockBody ddDirectiveName
+  ddBlockStateText ddBlockText ddSetBlockHead ddCreateEditorBlock);
+my $call_site_pins = 10;
+my $node_pins = scalar(@required) + 1 + scalar(@cases) + 2 + $call_site_pins;
 SKIP: {
     skip 'node is not available, so the shipped state functions cannot be run', $node_pins
       unless $NODE;
 
-    my $app_pm = slurp( File::Spec->catfile( $ROOT, 'lib', 'Developer',
-        'Dashboard', 'Web', 'App.pm' ) );
+    # Lifted from the existing page as served above, so the
+    # script under test is the script the browser is handed,
+    # never a module copy that might not be the one emitted.
+    my $app_pm = $html_b;
 
-    # The state function and everything it is built from: the
-    # required four, then any further page function a lifted body
-    # calls, so a helper standing behind the conditional is run
-    # as it ships rather than dying undefined in the driver.
+    # The state function and everything it is built from, then
+    # any further page function a lifted body calls, so a helper
+    # standing behind the conditional is run as it ships rather
+    # than dying undefined in the driver. ddCreateEditorBlock is
+    # lifted apart below without chasing its calls: composition,
+    # insertion, overlay rendering and directive assist are the
+    # seats beside the call site, not the call site, and the
+    # driver stands named no-ops in for them.
     my %fn;
-    my @queue = @required;
+    my @queue = grep { $_ ne 'ddCreateEditorBlock' } @required;
     while ( my $name = shift @queue ) {
         next if exists $fn{$name};
         my ($body) = $app_pm =~ /(function \Q$name\E\b.*?\n\})/s;
@@ -241,9 +271,11 @@ SKIP: {
         next unless $body;
         push @queue, grep { !exists $fn{$_} } $body =~ /\b(dd[A-Z][A-Za-z0-9]*)\s*\(/g;
     }
+    my ($create) = $app_pm =~ /(function ddCreateEditorBlock\b.*?\n\})/s;
+    $fn{ddCreateEditorBlock} = $create;
     my $found = 1;
     for my $name (@required) {
-        ok( $fn{$name}, "App.pm carries $name" ) or $found = 0;
+        ok( $fn{$name}, "the served page carries $name" ) or $found = 0;
     }
     skip 'the state functions were not all found', $node_pins - scalar(@required)
       unless $found;
@@ -260,12 +292,73 @@ SKIP: {
     print {$fh} <<'JS';
 const fs = require('fs');
 const cases = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-console.log(JSON.stringify(cases.map((c) => ddBlockStateText(c))));
+
+// The call site, driven: a minimal document carrying only what
+// ddCreateEditorBlock touches - elements with a class, children,
+// attributes, listeners and a class query - plus named no-ops for
+// the seats beside it. The block, its head spans, its widget and
+// its input listener are all the shipped code's own, so the state
+// line read back is the one the page writes.
+let ddBlockSeq = 0;
+function ddComposeInstruction() {}
+function ddInsertBlockAfter() {}
+function ddRenderEditor() {}
+function ddApplyDirectiveAssist() {}
+function makeEl(tag) {
+  const el = { tag: tag, className: '', children: [], listeners: {},
+               attributes: {}, textContent: '', value: '' };
+  el.appendChild = function(child) { el.children.push(child); return child; };
+  el.setAttribute = function(name, value) { el.attributes[name] = value; };
+  el.addEventListener = function(type, fn) { el.listeners[type] = fn; };
+  el.querySelector = function(selector) {
+    const wanted = selector.replace(/^\./, '');
+    for (const child of el.children) {
+      if (String(child.className).split(/\s+/).indexOf(wanted) >= 0) return child;
+      const deep = child.querySelector(selector);
+      if (deep) return deep;
+    }
+    return null;
+  };
+  return el;
+}
+const document = { createElement: makeEl };
+function stateOf(block) { return block.querySelector('.editor-block-state').textContent; }
+function fire(el, type) { el.listeners[type](); }
+
+const heads = {};
+const title = ddCreateEditorBlock('TITLE: My Page', 0);
+const input = title.querySelector('.editor-title-input');
+heads.title_input_value = input ? input.value : null;
+heads.title_name = title.querySelector('.editor-block-name').textContent;
+heads.title_state = stateOf(title);
+input.value = '';
+fire(input, 'input');
+heads.title_emptied_state = stateOf(title);
+input.value = 'Typed Again';
+fire(input, 'input');
+heads.title_retyped_state = stateOf(title);
+heads.seed_state = stateOf(ddCreateEditorBlock('TITLE:', 0));
+const multi = ddCreateEditorBlock('TITLE: My\nPage', 0);
+const area = multi.querySelector('.editor-title-area');
+heads.multi_area = area ? 1 : 0;
+heads.multi_state = stateOf(multi);
+area.value = 'TITLE: My Page\n';
+fire(area, 'input');
+heads.edited_down_state = stateOf(multi);
+heads.stash_state = stateOf(ddCreateEditorBlock('STASH: kept data', 0));
+
+console.log(JSON.stringify({
+  states: cases.map((c) => ddBlockStateText(c)),
+  heads: heads,
+}));
 JS
     close($fh);
 
-    my $out = `"$NODE" "$driver" "$cases_path" 2>/dev/null`;
-    my $got = eval { JSON::XS->new->decode($out) };
+    my ( $out, $err, $node_status ) = capture { system( $NODE, $driver, $cases_path ) };
+    diag("node driver status $node_status: $err") if $node_status;
+    my $answer = eval { JSON::XS->new->decode($out) };
+    $answer = {} if ref($answer) ne 'HASH';
+    my $got = $answer->{states};
     is( ref($got) eq 'ARRAY' ? scalar(@$got) : -1, scalar(@cases),
         'the shipped state functions answer every case under node' );
     $got = [] if ref($got) ne 'ARRAY';
@@ -277,6 +370,30 @@ JS
         'the filled TITLE input never carries first-line text' );
     unlike( $got->[1] // '', qr/first line/,
         'the empty TITLE input never carries first-line text' );
+
+    # The call site: the head ddCreateEditorBlock writes, and
+    # rewrites from its own listeners, never the function alone.
+    my $heads = ref( $answer->{heads} ) eq 'HASH' ? $answer->{heads} : {};
+    is( $heads->{title_input_value}, 'My Page',
+        'call site: the single-line TITLE builds its stripped input' );
+    is( $heads->{title_name}, 'TITLE',
+        'call site: the head names the TITLE block' );
+    is( $heads->{title_state}, $TITLE_FULL,
+        'call site: the built TITLE head reads the title of the page' );
+    is( $heads->{title_emptied_state}, $TITLE_EMPTY,
+        'call site: emptying the TITLE input rewrites the head empty' );
+    is( $heads->{title_retyped_state}, $TITLE_FULL,
+        'call site: typing the TITLE again rewrites the head filled' );
+    is( $heads->{seed_state}, $TITLE_EMPTY,
+        'call site: a seeded empty TITLE head reads empty, the title of the page' );
+    is( $heads->{multi_area}, 1,
+        'call site: the multi-line TITLE keeps its textarea' );
+    is( $heads->{multi_state}, $FIRST_LINE,
+        'call site: the multi-line TITLE head keeps the first-line wording' );
+    is( $heads->{edited_down_state}, $TITLE_FULL,
+        'call site: a TITLE edited down to one line takes the single-line wording' );
+    is( $heads->{stash_state}, $FIRST_LINE,
+        'call site: a STASH head stands unchanged' );
 }
 
 # ----------------------------------------------------------------
@@ -366,8 +483,10 @@ as part of the issue 624 branch proof.
 Run it with prove from the repository root. It serves the
 blank editor and a saved page from a temporary home, reads
 App.pm and the specification files from the checkout beside
-it, and evaluates the shipped state functions under node,
-skipping that group, by name, when node is not available.
+it, and evaluates the shipped state functions and their block-building
+call site under node, found on the PATH as node or node.exe
+without a shell, skipping that group, by name, when no node
+stands there.
 
 =head1 WHAT USES IT
 
