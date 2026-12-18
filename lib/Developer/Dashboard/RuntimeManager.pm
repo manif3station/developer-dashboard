@@ -719,8 +719,11 @@ sub _start_web_background {
         sleep $self->_runtime_poll_interval;
     }
 
-    Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' );
-    my $exit = Developer::Dashboard::GoRoutine::wait_process($pid);
+    # Issue 479: poll exhaustion tears down the spawned
+    # family, as every other staging failure arm does -
+    # KILLing the child alone left a worker it forked
+    # standing behind a failed start.
+    my $exit = $self->_terminate_spawned_web_child($pid);
     die "Unable to start dashboard web service on $host:$port (child $pid exited with status $exit); see $log and $log.stderr\n";
 }
 
@@ -1186,6 +1189,13 @@ sub _proven_own_pids {
             last if !defined $ppid || $ppid <= 1 || $seen{$ppid}++;
             my $parent = $row_of{$ppid} or last;
             last if !_started_not_before( $row, $parent );
+            # Issue 479: another runtime's readable marker
+            # mid-chain breaks the walk - descent through a
+            # neighbour's process to an own grandparent
+            # proves the neighbour's family, not ours.
+            my $parent_marker =
+              $self->_runtime_marker_judgement( { pid => $ppid } );
+            last if defined $parent_marker && !$parent_marker;
             if ( $is_direct->($ppid) ) { $proven{$pid} = 1; last; }
             $cursor = $ppid;
         }
@@ -1338,6 +1348,38 @@ sub stop_web {
           . " is unproven; left standing\n";
     }
     my @listener_pids = grep { $proven_listeners->{$_} } @all_listeners;
+    # Issue 479: the record is cleaned away only when the
+    # stop leaves nothing standing it is answerable for.
+    # A proven generation still standing through TERM and
+    # KILL (same token the TERM went to), or an unproven
+    # listener still holding the recorded port, keeps the
+    # record and is named - deleting it reported a clean
+    # stop over a live serve and threw away the identity
+    # a later stop needs.
+    my @unproven_recorded = $port_from_record
+      ? grep { !$proven_listeners->{$_} } @all_listeners
+      : ();
+    my $cleanup_unless_standing = sub {
+        my ( $snapshot, @pids ) = @_;
+        my %seen;
+        my @standing = grep {
+            defined $_ && /^\d+$/ && $_ > 0 && !$seen{$_}++
+              && $self->_pid_is_running($_)
+              && $self->_identity_unchanged( $snapshot, $_ )
+        } @pids;
+        warn "d2 stop: proven pid $_ still standing after TERM and KILL; "
+          . "record retained, not cleaned away\n"
+          for @standing;
+        my @holders =
+          grep { $self->_pid_is_running($_) } @unproven_recorded;
+        warn "d2 stop: unproven listener pid $_ on port "
+          . ( defined $port ? $port : '?' )
+          . " still holds the recorded port; record retained\n"
+          for @holders;
+        return 0 if @standing || @holders;
+        $self->_cleanup_web_files;
+        return 1;
+    };
     if ( !$pid && @listener_pids == 1 ) {
         $pid = $listener_pids[0];
     }
@@ -1413,13 +1455,10 @@ sub stop_web {
         # branch below (issue 343, finding 4903465772): the
         # saved pid ordinarily stands in the listener list
         # too, and one stop delivers one TERM per process.
-        $self->_send_signal( 'TERM', $pid ) if $pid;
         my %term_sent;
         $term_sent{$pid} = 1 if $pid;
         my @listener_terms =
           grep { !$term_sent{$_}++ } @listener_pids;
-        $self->_send_signal( 'TERM', @listener_terms )
-          if @listener_terms;
         # The POSIX branch below stops the saved ajax singleton workers
         # with the web service; the Windows branch never did, so stop_all
         # left them running (build #243 failed t/09 test 170 on Windows
@@ -1432,12 +1471,23 @@ sub stop_web {
         my @stop_scan = $self->_ps_processes;
         my @ajax_workers = $self->_managed_ajax_processes( \@stop_scan );
         my @ajax_worker_pids = map { $_->{pid} } @ajax_workers;
-        $self->_send_signal( 'TERM', @ajax_worker_pids ) if @ajax_worker_pids;
         # Same gap as the ajax workers above: the POSIX branch also
         # stops legacy d2 serve processes, the Windows branch never
         # did, so a stubborn legacy child survived stop_web (build
         # #246 failed t/09 test 186 on Windows). Mirror it the same way.
         my @legacy_web_pids = map { $_->{pid} } $self->_find_legacy_web_processes( \@stop_scan, $sweep_port );
+        # Issue 479 F2: every generation is read BEFORE the
+        # TERM burst, as on POSIX. A snapshot taken after
+        # TERM judges the KILL against whatever holder the
+        # TERM left behind, so a pid recycled in the grace
+        # validated itself.
+        my $win_snapshot = $self->_identity_snapshot(
+            grep { defined $_ } ( $pid, @listener_pids, @ajax_worker_pids, @legacy_web_pids ) );
+        my $win_unchanged = sub { return $self->_identity_unchanged( $win_snapshot, @_ ) };
+        $self->_send_signal( 'TERM', $pid ) if $pid;
+        $self->_send_signal( 'TERM', @listener_terms )
+          if @listener_terms;
+        $self->_send_signal( 'TERM', @ajax_worker_pids ) if @ajax_worker_pids;
         $self->_send_signal( 'TERM', @legacy_web_pids ) if @legacy_web_pids;
         # Issue 343, arm one: the shutdown wait is the web
         # pid's teardown bound - it polls until the shutdown
@@ -1445,9 +1495,6 @@ sub stop_web {
         # and only then does the KILL below touch the web
         # pid, so the companion teardown the TERM triggered
         # inside the web process gets its bound first.
-        my $win_snapshot = $self->_identity_snapshot(
-            grep { defined $_ } ( $pid, @listener_pids, @ajax_worker_pids, @legacy_web_pids ) );
-        my $win_unchanged = sub { return $self->_identity_unchanged( $win_snapshot, @_ ) };
         my $shutdown_waited = 0;
         while ( $self->_wait_for_windows_web_shutdown( $pid, $port, \@listener_pids, !$port_from_record ) ) {
             last if $shutdown_waited >= 10;
@@ -1498,7 +1545,8 @@ sub stop_web {
         # registry entry survived). Mirror the reap here.
         $self->_reap_child_processes( $pid, @listener_pids, @legacy_web_pids, @ajax_worker_pids );
         $self->_terminate_recorded_ajax_trees;
-        $self->_cleanup_web_files;
+        $cleanup_unless_standing->(
+            $win_snapshot, $pid, @listener_pids, @ajax_worker_pids, @legacy_web_pids );
         $self->_progress_emit(
             $progress,
             {
@@ -1521,6 +1569,19 @@ sub stop_web {
     my %term_ticks = $term_rows
       ? map { $_->{pid} => $_->{ticks} } @$term_rows
       : ();
+    # Issue 479 F2: where procfs is absent that listing is
+    # empty, so a pid's generation (its creation epoch) is
+    # captured here, before its TERM, for every pid the
+    # listing did not name - a KILL recheck with no token
+    # fell back to the marker, and a pid recycled in the
+    # grace, marker and all, took the KILL.
+    my $capture_generation = sub {
+        my @missing = grep { defined $_ && /^\d+$/ && !exists $term_ticks{$_} } @_;
+        return if !@missing;
+        my $snapshot = $self->_identity_snapshot(@missing);
+        $term_ticks{$_} = $snapshot->{$_} for @missing;
+    };
+    $capture_generation->( $pid, @listener_pids );
     # Issue 343, CodeRabbit finding 4903465772, adjudicated
     # accepted with the widened scope: the TERM burst is
     # deduplicated across all three of its routes, so one
@@ -1568,6 +1629,7 @@ sub stop_web {
                   if $self->_titled_web_candidate_for_port( $proc, $sweep_port );
                 next;
             }
+            $capture_generation->( $proc->{pid} );
             $self->_send_signal( 'TERM', $proc->{pid} );
             push @titled_web_pids, $proc->{pid};
         }
@@ -1582,14 +1644,30 @@ sub stop_web {
     $self->_census_recorded_ajax_trees;
     my @ajax_workers = $self->_managed_ajax_processes;
     my @ajax_worker_pids = map { $_->{pid} } @ajax_workers;
+    $capture_generation->(@ajax_worker_pids);
     $self->_send_signal( 'TERM', @ajax_worker_pids );
+    my %ajax_termed = map { $_ => 1 } @ajax_worker_pids;
     my @legacy_web_pids = map { $_->{pid} } $self->_find_legacy_web_processes( undef, $sweep_port );
+    $capture_generation->(@legacy_web_pids);
     $self->_send_signal( 'TERM', @legacy_web_pids );
     my $watch_ajax_workers = @ajax_worker_pids ? 1 : 0;
     for ( 1 .. 5 ) {
         if ($watch_ajax_workers) {
             @ajax_workers = $self->_managed_ajax_processes;
             @ajax_worker_pids = map { $_->{pid} } @ajax_workers;
+            # Issue 479: a worker first read in the wait was
+            # born during this stop. It takes its own TERM,
+            # generation captured first, and the wait and
+            # teardown bound below are its grace - never a
+            # KILL read straight out of the wait with no
+            # TERM before it. Only TERMd workers reach the
+            # KILL step.
+            my @born = grep { !$ajax_termed{$_} } @ajax_worker_pids;
+            if (@born) {
+                $capture_generation->(@born);
+                $self->_send_signal( 'TERM', @born );
+                $ajax_termed{$_} = 1 for @born;
+            }
         }
         last if !$self->_wait_for_unix_web_shutdown(
             pid           => $pid,
@@ -1609,7 +1687,8 @@ sub stop_web {
     if ( $pid && $self->_pid_is_running($pid) && $unchanged->($pid) ) {
         $self->_send_signal( 'KILL', $pid );
     }
-    $self->_send_signal( 'KILL', $unchanged->(@ajax_worker_pids) );
+    $self->_send_signal( 'KILL',
+        $unchanged->( grep { $ajax_termed{$_} } @ajax_worker_pids ) );
     my @still_listening = grep { kill 0, $_ } @listener_pids;
     $self->_send_signal( 'KILL', $unchanged->(@still_listening) );
     $self->_send_signal( 'KILL', $unchanged->( grep { $self->_pid_is_running($_) } @legacy_web_pids ) );
@@ -1671,7 +1750,9 @@ sub stop_web {
     # finders above.
     $self->_terminate_recorded_ajax_trees;
 
-    $self->_cleanup_web_files;
+    $cleanup_unless_standing->( \%term_ticks,
+        $pid, @listener_pids, @titled_web_pids, @ajax_worker_pids,
+        @legacy_web_pids );
     $self->_progress_emit(
         $progress,
         {
@@ -2105,6 +2186,7 @@ sub _stop_web_late_generations {
             # the helper it spawned is this serve arriving,
             # before it holds the port or any state names it.
             my %children_of;
+            my %row_of = map { $_->{pid} => $_ } @{$rows};
             for my $row ( @{$rows} ) {
                 push @{ $children_of{ $row->{ppid} } }, $row->{pid};
             }
@@ -2115,6 +2197,20 @@ sub _stop_web_late_generations {
                     my $p = shift @queue;
                     for my $kid ( @{ $children_of{$p} || [] } ) {
                         next if $seen{$kid}++;
+                        # Issue 479 F5: ppid alone is a number,
+                        # not a parent. Every hop binds as
+                        # descent proof does - the kid started
+                        # not before the process holding its
+                        # parent pid, and another runtime's
+                        # marker breaks the family there - so
+                        # an older orphan naming a reused
+                        # starter pid is never signalled.
+                        next
+                          if !$row_of{$p}
+                          || !_started_not_before( $row_of{$kid}, $row_of{$p} );
+                        my $kid_marker =
+                          $self->_runtime_marker_judgement( { pid => $kid } );
+                        next if defined $kid_marker && !$kid_marker;
                         push @queue, $kid;
                         $present{ $genkey->($kid) } = $kid;
                     }
@@ -3618,6 +3714,14 @@ sub stop_collectors {
                 label   => "Stop collector $name",
             }
         );
+        my $loop_marker = defined $loop->{pid}
+          ? $self->_runtime_marker_judgement( { pid => $loop->{pid} } )
+          : undef;
+        my $proven_snapshot =
+          $loop->{runner_proven} && defined $loop->{pid}
+          && !( defined $loop_marker && !$loop_marker )
+          ? $self->_identity_snapshot( $loop->{pid} )
+          : undef;
         my $pid = eval { $self->{runner}->stop_loop($name) };
         if ($@) {
             my $error = $@;
@@ -3632,7 +3736,28 @@ sub stop_collectors {
             );
             die "Failed to stop collector '$name': $error\n";
         }
-        $self->_ensure_collector_pid_stopped( $name, $loop->{pid} );
+        # Issue 479: the confirmation signals only a holder
+        # proven this collector - the runner-proven
+        # generation captured before stop_loop, token exact
+        # where one was read, or proof standing now. A
+        # pidfile number the runner refused is named and
+        # left standing, never TERMd and KILLd here.
+        if ( defined $loop->{pid} && $loop->{pid} =~ /^\d+$/
+            && $self->_pid_is_running( $loop->{pid} )
+            && !(
+                ( $proven_snapshot
+                    && ( !defined $proven_snapshot->{ $loop->{pid} }
+                        || $self->_identity_unchanged(
+                            $proven_snapshot, $loop->{pid} ) ) )
+                || $self->_collector_pid_proven( $name, $loop->{pid} )
+            ) )
+        {
+            warn "d2 stop: collector '$name' pidfile pid $loop->{pid} is unproven "
+              . "(no own marker, no managed-loop proof); left standing\n";
+        }
+        else {
+            $self->_ensure_collector_pid_stopped( $name, $loop->{pid} );
+        }
         if ( $args{structured} && !defined $loop->{pid} ) {
             # The command layer's stop (d2 collector stop, and the
             # stop half of d2 collector restart - the callers that
@@ -3667,6 +3792,29 @@ sub stop_collectors {
     return @names;
 }
 
+# _collector_pid_proven($name, $pid)
+# Issue 479: whether a live holder is proven this
+# collector now - this runtime's proven identity, or the
+# runner's own managed-loop or state proof for this name,
+# the same gate stop_loop itself holds. Another runtime's
+# readable marker refuses outright. A pidfile number alone
+# proves nothing.
+# Input: collector name and pid. Output: boolean.
+sub _collector_pid_proven {
+    my ( $self, $name, $pid ) = @_;
+    my $marker = $self->_runtime_marker_judgement( { pid => $pid } );
+    return 0 if defined $marker && !$marker;
+    return 1 if $self->_proven_own_pid($pid);
+    my $runner = $self->{runner} or return 0;
+    return 1
+      if $runner->can('_is_managed_loop')
+      && eval { $runner->_is_managed_loop( $pid, $name ) };
+    return 1
+      if $runner->can('_state_confirms_managed_loop')
+      && eval { $runner->_state_confirms_managed_loop( $name, $pid ) };
+    return 0;
+}
+
 # _ensure_collector_pid_stopped($name, $pid)
 # Forces one targeted collector pid fully down after the runner has performed its
 # own stop work so restart flows cannot get stuck behind a loop that survived
@@ -3678,14 +3826,24 @@ sub _ensure_collector_pid_stopped {
     return 1 if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
     return 1 if !$self->_same_pid_namespace($pid);
     return 1 if !$self->_pid_is_running($pid);
-
+    # The caller owns the proof (issue 479: stop_collectors
+    # admits only a runner-proven generation or a holder
+    # _collector_pid_proven proves); this escalation
+    # captures that generation before TERM and rechecks it
+    # before KILL.
+    my $snapshot = $self->_identity_snapshot($pid);
     $self->_send_signal( 'TERM', $pid );
     for ( 1 .. 20 ) {
         last if !$self->_pid_is_running($pid);
         sleep 0.1;
     }
 
-    if ( $self->_pid_is_running($pid) ) {
+    # Rechecked before KILL: the generation the TERM went
+    # to, token exact where one was read.
+    if ( $self->_pid_is_running($pid)
+        && ( !defined $snapshot->{$pid}
+            || $self->_identity_unchanged( $snapshot, $pid ) ) )
+    {
         $self->_send_signal( 'KILL', $pid );
         for ( 1 .. 20 ) {
             last if !$self->_pid_is_running($pid);
@@ -3694,7 +3852,12 @@ sub _ensure_collector_pid_stopped {
     }
 
     $self->_reap_child_process($pid);
-    die "Collector '$name' did not stop after TERM and KILL\n" if $self->_pid_is_running($pid);
+    # A changed token is a different holder, not this
+    # collector standing: only the same generation dies here.
+    die "Collector '$name' did not stop after TERM and KILL\n"
+      if $self->_pid_is_running($pid)
+      && ( !defined $snapshot->{$pid}
+        || $self->_identity_unchanged( $snapshot, $pid ) );
     return 1;
 }
 
@@ -3721,7 +3884,12 @@ sub _collector_stop_targets {
     $wanted ||= {};
     my %wanted = %{$wanted};
     my @running = $self->{runner}->running_loops;
-    my @targets = grep {
+    # Issue 479: a loop the runner itself lists as running
+    # is one its own gate proved (managed-loop or state
+    # proof); a pidfile or state fallback below is a number
+    # until proven. The provenance rides with the target so
+    # the stop confirmation never has to guess it back.
+    my @targets = map { +{ %$_, runner_proven => 1 } } grep {
         my $name = $_->{name};
         $name && ( !%wanted || $wanted{$name} );
     } @running;
@@ -5051,7 +5219,13 @@ sub _kill_exact_pids {
 sub _stop_web_pid_as_its_watcher {
     my ( $self, $pid, $log_path, $prefix ) = @_;
     return $self->_stop_web_pid_for_lifetime_owner($pid) if !$self->_web_watcher_spares_itself;
-    return if !$self->_pid_is_running($pid) || !$self->_is_managed_web($pid);
+    # Issue 479: proven identity only, as the ordinary
+    # lifetime-owner stop already holds. _is_managed_web
+    # answers a bare d2 web title, and a title is candidacy:
+    # an unmarked, unrecorded titled process lost its whole
+    # tree to this watcher. This runtime's marker, its
+    # validated record, or descent from either is the proof.
+    return if !$self->_pid_is_running($pid) || !$self->_proven_own_pid($pid);
     $prefix = '' if !defined $prefix;
     my $rows = $self->_windows_process_tree_rows;
     my ($root) = grep { $_->{pid} == $pid } @{ $rows || [] };
@@ -7703,14 +7877,14 @@ sub _web_runtime_ready {
             # the Windows listening and confirmation shape unchanged.
             if (@listener_pids) {
                 my $matches_runtime = $running ? $self->_web_runtime_matches_pid( $running, $pid, $port ) : 0;
-                if ( !$matches_runtime && !$self->_same_pid_namespace($pid) ) {
-                    $matches_runtime = 0;
-                }
-                elsif ( !$matches_runtime && $running ) {
-                    $matches_runtime = 1;
-                }
-                if ($matches_runtime) {
-                    my $listener_pid = $self->_preferred_listener_pid( $pid, @listener_pids );
+                # Issue 479: any running record is not a match
+                # for any listener. Adoption needs the
+                # listener proven this runtime's own.
+                my $listener_pid = $self->_preferred_listener_pid( $pid, @listener_pids );
+                if ( $running
+                    && ( $matches_runtime || $self->_same_pid_namespace($pid) )
+                    && $self->_listener_adoption_proven( $running, $pid, $listener_pid ) )
+                {
                     $self->_adopt_web_listener_pid(
                         listener_pid => $listener_pid,
                         state        => $running,
@@ -7754,13 +7928,16 @@ sub _web_runtime_ready {
             if (@listener_pids) {
                 $listening = 1;
                 $listener_pid = $self->_preferred_listener_pid( $pid, @listener_pids );
-                if ( !$matches_runtime && !$self->_same_pid_namespace($pid) ) {
-                    $matches_runtime = 0;
-                }
-                elsif ( !$matches_runtime && $running ) {
+                # Issue 479: any running record is not a match
+                # for any listener. Adoption needs the
+                # listener proven this runtime's own, or a
+                # foreign listener is minted into this
+                # runtime's record and a later stop proves it.
+                if ( $running
+                    && ( $matches_runtime || $self->_same_pid_namespace($pid) )
+                    && $self->_listener_adoption_proven( $running, $pid, $listener_pid ) )
+                {
                     $matches_runtime = 1;
-                }
-                if ($matches_runtime) {
                     $self->_adopt_web_listener_pid(
                         listener_pid => $listener_pid,
                         state        => $running,
@@ -7780,6 +7957,35 @@ sub _web_runtime_ready {
         sleep $self->_runtime_poll_interval;
     }
     return 0;
+}
+
+# _listener_adoption_proven($running, $startup_pid, $listener_pid)
+# Issue 479: readiness may mint this runtime's record, token
+# and all, only for a listener proven its own - a later stop
+# would prove whatever was minted. Another runtime's
+# readable marker refuses outright, whatever record stands.
+# The startup pid itself, the recorded pid itself, and an
+# unmarked replacement listener where the record still names
+# the startup pid this process spawned are the spawn's own
+# evidence; anything else - a record naming some other pid
+# beside a listener nobody proved - needs this runtime's
+# marker, a validated record, or descent from either.
+# Input: running record, startup pid, listener pid.
+# Output: boolean.
+sub _listener_adoption_proven {
+    my ( $self, $running, $startup_pid, $listener_pid ) = @_;
+    return 0 if !$running || !defined $listener_pid;
+    my $marker =
+      $self->_runtime_marker_judgement( { pid => $listener_pid } );
+    return 0 if defined $marker && !$marker;
+    return 1 if defined $marker && $marker;
+    my $recorded = $running->{pid};
+    return 1 if defined $startup_pid && $listener_pid == $startup_pid;
+    return 1
+      if defined $recorded && $recorded =~ /^\d+$/
+      && ( $listener_pid == $recorded
+        || ( defined $startup_pid && $recorded == $startup_pid ) );
+    return $self->_proven_own_pid($listener_pid);
 }
 
 # _adopt_web_listener_pid(%args)
