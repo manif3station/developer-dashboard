@@ -1483,17 +1483,20 @@ sub _read_skill_page_instruction {
 # move it (a relatime or strictatime atime update), so a fingerprint carrying
 # it can miss on the very next load, and under strictatime no stat-read-stat
 # loop ever settles because every read moves it again. Device, inode, mode,
-# size, and high-resolution mtime name every ordinary edit, rewrite, replace,
-# or chmod; whole-second timestamps keep the unsettled byte compare in
-# _load_skill_page. The one shape this cannot see is a same-size rewrite whose
-# mtime is then restored exactly, which ctime could not separate from a read
-# either.
+# uid, gid, size, and high-resolution mtime name every ordinary edit,
+# rewrite, replace, chmod, or chown: ownership is not a read, so dropping
+# ctime must not lose it, and a settled fragment chowned away drops here
+# rather than standing cached. Whole-second timestamps keep the unsettled
+# byte compare in _load_skill_page. What this still cannot see is a
+# same-size rewrite whose mtime is then restored exactly, which ctime could
+# not separate from a read either, and metadata stat does not name at all,
+# such as an ACL or extended attribute change.
 # Input: stat array reference returned while resolving the existing page path.
-# Output: NUL-separated device, inode, mode, size, and mtime fingerprint.
+# Output: NUL-separated device, inode, mode, uid, gid, size, mtime fingerprint.
 sub _skill_nav_fingerprint {
     my ($stat) = @_;
     return if ref($stat) ne 'ARRAY' || @{$stat} < 11;
-    return join "\0", @{$stat}[ 0, 1, 2, 7, 9 ];
+    return join "\0", @{$stat}[ 0, 1, 2, 4, 5, 7, 9 ];
 }
 
 # _skill_nav_fingerprint_as_read($file, $fingerprint, $instruction)
@@ -2393,8 +2396,9 @@ sub _skill_nav_directory_fingerprint {
     return if !-d $directory;
     # No ctime, as in _skill_nav_fingerprint: listing the directory can
     # move its atime and so its ctime, and the child names below already
-    # name every add, removal, or rename.
-    my $identity = join "\0", @stat[ 0, 1, 2, 7, 9 ];
+    # name every add, removal, or rename. Uid and gid stay, as there: a
+    # chown is not a listing.
+    my $identity = join "\0", @stat[ 0, 1, 2, 4, 5, 7, 9 ];
     # Directory timestamps move coarsely on Windows: a file added in the same
     # tick leaves the stat identity unchanged, so the inventory kept serving
     # a stale file list. Fold the sorted child entry names into the
