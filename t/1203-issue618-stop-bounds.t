@@ -25,7 +25,13 @@ use warnings;
 # ruling now stands: 180 seconds, RuntimeManager, shared, so
 # $Developer::Dashboard::RuntimeManager::STOP_CEILING_SECONDS
 # is 180, stop_all sets one deadline both phases inherit, and
-# nested bursts never reset it. Coverage is dead globally per
+# nested bursts never reset it. The direct entries carry the
+# same ceiling (Iris re-attack): stop_web and stop_collectors
+# called alone - the CLI stop/restart roads - set one 180
+# second deadline when none stands, inherit a standing one
+# exact and leave it standing, and clear only their own, on
+# a die as on a return, so no spent deadline leaks into later
+# commands. Coverage is dead globally per
 # 18 Dec 2026, not held.
 #
 # Every hung cell runs in a child driver under a hard parent
@@ -122,6 +128,52 @@ my @warnings;
 $SIG{__WARN__} = sub { push @warnings, @_ };
 my $rt = bless {}, 'Developer::Dashboard::RuntimeManager';
 my $cr = bless {}, 'Developer::Dashboard::CollectorRunner';
+
+my @seen;
+my $see = sub { push @seen, $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE };
+my $setup_web = sub {
+    *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
+    *Developer::Dashboard::RuntimeManager::_progress_emit = sub { 1 };
+    *Developer::Dashboard::RuntimeManager::_stop_websocket_companion = sub { $see->(); 1 };
+    *Developer::Dashboard::RuntimeManager::web_state = sub { {} };
+    *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { 7890 };
+    *Developer::Dashboard::RuntimeManager::running_web = sub { undef };
+    *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { () };
+    *Developer::Dashboard::RuntimeManager::_proven_own_pids = sub { {} };
+    *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { () };
+    *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { [] };
+    *Developer::Dashboard::RuntimeManager::_find_web_processes = sub { () };
+    *Developer::Dashboard::RuntimeManager::_census_recorded_ajax_trees = sub { 1 };
+    *Developer::Dashboard::RuntimeManager::_managed_ajax_processes = sub { () };
+    *Developer::Dashboard::RuntimeManager::_find_legacy_web_processes = sub { () };
+    *Developer::Dashboard::RuntimeManager::_wait_for_unix_web_shutdown = sub { 0 };
+    *Developer::Dashboard::RuntimeManager::_wait_for_web_teardown_bound = sub { 1 };
+    *Developer::Dashboard::RuntimeManager::_identity_unchanged = sub { () };
+    *Developer::Dashboard::RuntimeManager::_runtime_poll_interval = sub { 0.01 };
+    *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { 1 };
+    *Developer::Dashboard::RuntimeManager::_reap_child_processes = sub { 1 };
+    *Developer::Dashboard::RuntimeManager::_web_start_processes_for_port = sub { () };
+    *Developer::Dashboard::RuntimeManager::_stop_web_late_generations = sub { $see->(); {} };
+    *Developer::Dashboard::RuntimeManager::_terminate_recorded_ajax_trees = sub { $see->(); 1 };
+    *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { 1 };
+    *Developer::Dashboard::RuntimeManager::_gated_signal = sub { 1 };
+    *Developer::Dashboard::RuntimeManager::_checked_proof = sub { {} };
+};
+my $setup_col = sub {
+    *Developer::Dashboard::RuntimeManager::_collector_stop_targets = sub { $see->(); () };
+    *Developer::Dashboard::RuntimeManager::_stop_collector_supervisor = sub { $see->(); 1 };
+    *Developer::Dashboard::RuntimeManager::_remove_collector_supervisor_targets = sub { $see->(); 1 };
+};
+my $same_seen = sub {
+    @seen >= 2 && defined $seen[0]
+      && !grep { !defined $_ || $_ != $seen[0] } @seen;
+};
+my $encode = sub {
+    my ( $before, $after_ok, $extra ) = @_;
+    return 'undef' if !@seen || !defined $seen[0];
+    sprintf '%d/%d/%d/%d', int( $seen[0] - $before + 0.5 ),
+      $same_seen->() ? 1 : 0, $after_ok ? 1 : 0, $extra ? 1 : 0;
+};
 my $t0 = time();
 my $result = eval {
     if ( $cell eq 'send' ) { $rt->_send_signal( 'KILL', 618001 ) }
@@ -162,6 +214,46 @@ my $result = eval {
         *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
         *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 0 };
         my $t = $rt->_read_process_title(618001); defined $t ? length $t : 'undef' }
+    elsif ( $cell eq 'directweb' ) {
+        $setup_web->();
+        my $before = time(); my $ret = $rt->stop_web;
+        $encode->( $before,
+            !defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE,
+            !defined $ret ) }
+    elsif ( $cell eq 'directcol' || $cell eq 'directcolnames' ) {
+        $setup_col->();
+        my $before = time();
+        my @ret = $cell eq 'directcol' ? $rt->stop_collectors
+          : $rt->stop_collectors( names => ['x618'], structured => 1 );
+        $encode->( $before,
+            !defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE,
+            !@ret ) }
+    elsif ( $cell eq 'directall' ) {
+        $setup_web->(); $setup_col->();
+        my $before = time(); my $ret = $rt->stop_all;
+        $encode->( $before,
+            !defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE,
+            ref $ret eq 'HASH' ) }
+    elsif ( $cell eq 'inheritweb' || $cell eq 'inheritcol' ) {
+        my $preset = $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE;
+        if ( $cell eq 'inheritweb' ) { $setup_web->(); $rt->stop_web }
+        else { $setup_col->(); $rt->stop_collectors }
+        my $after = $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE;
+        sprintf '%d/%d/%d',
+          ( @seen >= 2 && defined $preset
+              && !grep { !defined $_ || $_ != $preset } @seen ) ? 1 : 0,
+          ( defined $after && defined $preset && $after == $preset ) ? 1 : 0,
+          scalar @seen }
+    elsif ( $cell eq 'diecol' ) {
+        $setup_col->();
+        *Developer::Dashboard::RuntimeManager::_stop_collector_supervisor =
+          sub { $see->(); die "sentinel618\n" };
+        my $before = time();
+        my $ok = eval { $rt->stop_collectors; 1 };
+        my $died = !$ok && $@ =~ /sentinel618/;
+        $encode->( $before,
+            !defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE,
+            $died ) }
     else { die "unknown cell $cell" }
 };
 my $err = $@ || '';
@@ -329,6 +421,33 @@ for my $cell (qw(netstat lsof cmdcensus colcensus posixps title)) {
     my $r = _run( 'ajax', FAKE618_MODE => 'fail', FAKE618_DEADLINE => 4 );
     is( $r->{result}, 0, 'caller: survivor keeps stop verdict false' );
     like( $r->{text}, qr/618001/, 'caller: survivor named in the verdict' );
+}
+
+# Iris re-attack: direct entries, not stop_all alone. The
+# witnesses stand inside the real stop work (companion, late
+# watch and ajax cash-out for web; targets and supervisor for
+# collectors), so a deadline set beside the work, reset per
+# phase, or cleared early reds. Empty stops are the control:
+# clean undef / empty list beside the ceiling, so refusing
+# everything cannot pass.
+for my $cell (qw(directweb directcol directcolnames directall)) {
+    my $r = _run( $cell, FAKE618_MODE => 'ok' );
+    like( $r->{result} || '', qr/\A(?:179|180)\/1\/1\/1\z/,
+        "$cell: one 180s deadline through every phase, cleared after, clean return" )
+      or diag "$cell=$r->{result} $r->{text}";
+    is( $r->{err}, '', "$cell: direct stop not fatal" );
+}
+for my $cell (qw(inheritweb inheritcol)) {
+    my $r = _run( $cell, FAKE618_MODE => 'ok', FAKE618_DEADLINE => 37 );
+    like( $r->{result} || '', qr/\A1\/1\/\d+\z/,
+        "$cell: a standing deadline inherited exact and left standing, never reset or cleared" )
+      or diag "$cell=$r->{result} $r->{text}";
+}
+{
+    my $r = _run( 'diecol', FAKE618_MODE => 'ok' );
+    like( $r->{result} || '', qr/\A(?:179|180)\/1\/1\/1\z/,
+        'diecol: own deadline cleared on a die too, no spent deadline leaked' )
+      or diag "diecol=$r->{result} $r->{text}";
 }
 
 done_testing();
