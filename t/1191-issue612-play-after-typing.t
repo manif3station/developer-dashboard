@@ -313,8 +313,11 @@ async function scenario(name) {
     getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
     removeAttribute(k) { delete this.attrs[k]; }
     appendChild(c) { this.children.push(c); c.parentNode = this; return c; }
-    insertBefore(c) { return this.appendChild(c); }
-    remove() {}
+    insertBefore(c, ref) { const i = this.children.indexOf(ref);
+      if (i < 0) return this.appendChild(c);
+      this.children.splice(i, 0, c); c.parentNode = this; return c; }
+    remove() { if (this.parentNode) this.parentNode.children =
+      this.parentNode.children.filter(child => child !== this); }
     focus() { document.activeElement = this; }
     blur() {}
     contains(el) { return el === this || this._contains === el || this.children.includes(el); }
@@ -350,20 +353,35 @@ async function scenario(name) {
   const source = new El('instruction-source');
   const mode = new El('instruction-mode'); mode.value = 'edit';
   const blocks = new El('instruction-blocks');
-  const editor = new El('');
+  let editor = new El('');
   // A cell may stage the page as it loaded, the disk bytes the
   // block loading lines would have put here; the rest keep the
   // standing fixture text.
   editor.value = spec.loaded_instruction || 'TITLE: Pin612';
   const block = new El('');
-  block.querySelector = sel => sel.includes('instruction-block-editor') ? editor : null;
-  blocks.querySelectorAll = sel => sel.includes('editor-block')
-    ? [block].concat(blocks.children.filter(child =>
-        String(child.className || '').split(/\s+/).includes('editor-block')
-        && !String(child.className || '').split(/\s+/).includes('editor-block-missing')))
-    : [];
-  form._contains = editor;
-  form.contains = el => el === form || el === editor || el === source || el === blocks || el === block;
+  // Real-blocks cells keep the served ddSource and ddLoadBlocks
+  // lines and no stub block at all: the script builds the title
+  // input or title area, the bookmark and the HTML editors
+  // itself, wired as the browser wires them. The standing stub
+  // spelled a TITLE inside an instruction-block-editor, a field
+  // no served page carries, so a lock over that class alone
+  // answered locked while the real title stood typeable - the
+  // locked disjunction was vacuous exactly where it mattered.
+  if (spec.real_blocks) {
+    const inside = (root, el) => root === el
+      || root.children.some(child => inside(child, el));
+    form.contains = el => !!el && (el === form || el === source
+      || el === mode || inside(blocks, el) || form.children.includes(el));
+  } else {
+    block.querySelector = sel => sel.includes('instruction-block-editor') ? editor : null;
+    blocks.querySelectorAll = sel => sel.includes('editor-block')
+      ? [block].concat(blocks.children.filter(child =>
+          String(child.className || '').split(/\s+/).includes('editor-block')
+          && !String(child.className || '').split(/\s+/).includes('editor-block-missing')))
+      : [];
+    form._contains = editor;
+    form.contains = el => el === form || el === editor || el === source || el === blocks || el === block;
+  }
   const play = new El('play-button');
   if (spec.has_play_url) { play.dataset.playUrl = PLAY_URL; play.attrs['data-play-url'] = PLAY_URL; }
   const save = new El('editor-save-button');
@@ -657,6 +675,41 @@ async function scenario(name) {
   window.window = window;
   vm.createContext(ctx);
   vm.runInContext(script, ctx);
+  if (spec.real_blocks)
+    editor = blocks.querySelector('.instruction-block-editor') || editor;
+  // The real editable fields, title included, and locked judged
+  // over every one of them: a lock naming one class is no lock
+  // while another field still takes typing.
+  function titleField() {
+    return blocks.querySelector('.editor-title-input')
+      || blocks.querySelector('.editor-title-area');
+  }
+  function editableFields() {
+    return blocks.querySelectorAll('.instruction-block-editor')
+      .concat(blocks.querySelectorAll('.editor-title-input'))
+      .concat(blocks.querySelectorAll('.editor-title-area'));
+  }
+  function fieldLocked(el) { return !!(el && (el.disabled || el.readOnly)); }
+  function allLocked() {
+    const fields = editableFields();
+    return fields.length && fields.every(fieldLocked) ? 1 : 0;
+  }
+  function typeTitle(value) {
+    const field = titleField();
+    document.activeElement = field;
+    dispatch(form, 'focusin', { target: field });
+    field.value = String(field.className || '').includes('editor-title-area')
+      ? 'TITLE: ' + value + '\nsecond-line-612' : value;
+    dispatch(field, 'input', {}); dispatch(form, 'input', { target: field });
+  }
+  function noteLock() {
+    out.locked = allLocked();
+    out.mainLocked = fieldLocked(editor) || fieldLocked(source) ? 1 : 0;
+    out.titleFound = titleField() ? 1 : 0;
+    out.titleLocked = fieldLocked(titleField()) ? 1 : 0;
+    out.titleClass = titleField() ? String(titleField().className || '') : '';
+    out.hadSubmit = out.submits.length ? 1 : 0;
+  }
 
   function type() {
     document.activeElement = editor;
@@ -1813,6 +1866,105 @@ async function scenario(name) {
       releaseFetches(); await settle(); await advance(5000); await settle();
     }
   }
+  else if (name === 'real_title_lock' || name === 'real_tab_locked'
+      || name === 'real_rail_locked') {
+    // The served blocks whole: Play submits and the navigation
+    // stands slow. The title field the script itself built, Tab
+    // in a locked editor (keydown fires on a read-only field in
+    // every browser), and the rail HEAD link exactly as its
+    // onclick calls ddAddSection.
+    typeTitle(spec.marker_a); await pointerPlay(); noteLock();
+    out.blocksBefore = blocks.querySelectorAll('.editor-block').length;
+    out.textBefore = source.value;
+    if (name === 'real_tab_locked')
+      dispatch(editor, 'keydown', { key: 'Tab' });
+    else if (name === 'real_rail_locked') ctx.ddAddSection('HEAD');
+    await settle(); await advance(1000);
+    out.blocksAfter = blocks.querySelectorAll('.editor-block').length;
+    out.textAfter = source.value;
+    out.unlockedFields = editableFields().filter(el => !fieldLocked(el)).length;
+  }
+  else if (name === 'real_play_over_held_save') {
+    // A Played by a slow submit, B typed in the real title and
+    // Saved, its flight held unanswered, Play pressed over that
+    // flight, and only then the real ack. The posted text is not
+    // unsaved, so the press found nothing to do and was dropped.
+    typeTitle(spec.marker_a); await pointerPlay(); noteLock();
+    if (!out.locked) {
+      holdFetches = true;
+      typeTitle(spec.marker_b); await pressSave();
+      out.navsBeforeFinal = out.navigations.length;
+      out.seqBeforeFinal = carrierSeq;
+      await pointerPlay();
+      releaseFetches(); await settle(); await advance(3000); await settle();
+    }
+  }
+  else if (name === 'real_get_over_unacked_flight') {
+    // A acked, Play a bare GET standing slow, B typed in the
+    // title and blurred, its flight held, Play again. The acked
+    // arm never asked whether a flight stood, so a bare GET
+    // opened over a disk still holding A.
+    typeTitle(spec.marker_a); await blurAndWait(3000); await settle();
+    await pointerPlay(); noteLock();
+    if (!out.locked) {
+      holdFetches = true;
+      typeTitle(spec.marker_b); await blurAndWait(3000);
+      out.navsBeforeFinal = out.navigations.length;
+      out.seqBeforeFinal = carrierSeq;
+      await pointerPlay();
+      out.navsWhileHeld = out.navigations.length;
+      releaseFetches(); await settle(); await advance(3000); await settle();
+    }
+  }
+  else if (name === 'real_doubt_enter') {
+    // A Played by a slow submit, B acked over it, the captured
+    // submit landing late whole, disk back at A, then Enter in
+    // the form with no new input. Play and Save honour the
+    // doubt; Enter judged unsaved alone and said nothing.
+    typeTitle(spec.marker_a); await pointerPlay(); noteLock();
+    if (!out.locked && out.hadSubmit) {
+      const late = out.submits[0];
+      typeTitle(spec.marker_b); await blurAndWait(3000); await settle();
+      const landed = await bridgeRequest('POST', late.action,
+        new URLSearchParams(late.fields).toString(),
+        'application/x-www-form-urlencoded');
+      out.lateStatus = landed.status;
+      out.seqBeforeFinal = carrierSeq;
+      out.navsBeforeFinal = out.navigations.length;
+      document.activeElement = titleField();
+      dispatch(form, 'focusin', { target: titleField() });
+      implicitSubmit();
+      await settle(); await advance(3000); await settle();
+    }
+  }
+  else if (name === 'real_deferred_play_strands'
+      || name === 'real_deferred_play_refocus') {
+    // A small B Played over a slow submit, no flight in front of
+    // it: the press deferred the edit with no timer standing, so
+    // a page left standing saved and rendered nothing, ever. The
+    // twin refocuses the form - the user resumed editing, the
+    // deferred flag cleared - and an ordinary blur later fired
+    // the stale pending render nobody still asked for. Fetches
+    // stand held over the refocus twin's press, so a press that
+    // posts at once is judged at the same moment.
+    typeTitle(spec.marker_a); await pointerPlay(); noteLock();
+    if (!out.locked) {
+      if (name === 'real_deferred_play_refocus') holdFetches = true;
+      typeTitle(spec.marker_b);
+      out.navsBeforeFinal = out.navigations.length;
+      out.seqBeforeFinal = carrierSeq;
+      await pointerPlay();
+      if (name === 'real_deferred_play_refocus') {
+        dispatch(play, 'focusout', { relatedTarget: titleField() });
+        document.activeElement = titleField();
+        dispatch(form, 'focusin', { target: titleField() });
+        out.navsBeforeFinal = out.navigations.length;
+        releaseFetches(); await settle();
+        await blurAndWait(3000); await settle();
+      }
+      await advance(5000); await settle();
+    }
+  }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
     type(); document.activeElement = play;
     dispatch(form, 'focusout', { relatedTarget: play, target: editor });
@@ -2160,8 +2312,13 @@ SKIP: {
         is( scalar @{ $accepted->( $facts->{enter_while_play_waits} ) }, 1,
             '612 enter: Enter while Play waits on the fetch still saves exactly once' )
           or diag( JSON::PP->new->encode( $facts->{enter_while_play_waits} ) );
-        is( @{ $facts->{enter_while_play_waits}{submits} } + @{ $facts->{enter_while_play_waits}{navigations} }, 1,
-            '612 enter: and exactly one navigation follows, never the submit and the render competing' );
+        # Enter is the latest edit intent, exactly as Save is in
+        # the save-supersedes cell below: this cell once demanded
+        # the one navigation, and the hostile read ruled that
+        # navigation the fault - a waiting Play, not only a
+        # pending render, is superseded by the Enter after it.
+        is( @{ $facts->{enter_while_play_waits}{submits} } + @{ $facts->{enter_while_play_waits}{navigations} }, 0,
+            '612 enter: and no navigation follows at all, Enter superseding the waiting Play exactly as Save does, never a render the latest intent never asked for' );
 
         my $swallowed = $facts->{save_waiting_then_play};
         ok( $render_opened->($swallowed),
@@ -4095,8 +4252,10 @@ CHILD
             my $edit_html = $edit ? $edit->[2] : '';
             my ($page_script) = grep { /ddPlayButton/ } ( $edit_html =~ /<script>(.*?)<\/script>/gs );
             $page_script //= '';
-            $page_script =~ s/^ddSource\.value = .*;$//m;
-            $page_script =~ s/^ddLoadBlocks\(ddSource\.value\);$//m;
+            if ( !( $extra || {} )->{real_blocks} ) {
+                $page_script =~ s/^ddSource\.value = .*;$//m;
+                $page_script =~ s/^ddLoadBlocks\(ddSource\.value\);$//m;
+            }
             my ( $form_attrs, $form_html ) =
               $edit_html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
             $form_attrs //= '';
@@ -4432,7 +4591,7 @@ CHILD
       or diag $nul ? "answered $nul->[0]: " . substr( $nul->[2], 0, 200 ) : "died: $nul_err";
 
     SKIP: {
-        skip 'node is not available on this machine', 53 if !command_in_path('node');
+        skip 'node is not available on this machine', 62 if !command_in_path('node');
 
         my $decoded_attr = sub {
             my ($value) = @_;
@@ -4450,8 +4609,10 @@ CHILD
             my $edit_html = $edit ? $edit->[2] : '';
             my ($page_script) = grep { /ddPlayButton/ } ( $edit_html =~ /<script>(.*?)<\/script>/gs );
             $page_script //= '';
-            $page_script =~ s/^ddSource\.value = .*;$//m;
-            $page_script =~ s/^ddLoadBlocks\(ddSource\.value\);$//m;
+            if ( !( $extra || {} )->{real_blocks} ) {
+                $page_script =~ s/^ddSource\.value = .*;$//m;
+                $page_script =~ s/^ddLoadBlocks\(ddSource\.value\);$//m;
+            }
             my ( $form_attrs, $form_html ) =
               $edit_html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
             $form_attrs //= '';
@@ -5199,6 +5360,108 @@ CHILD
               || ( $ent_disk =~ /enterpend-b-612/ && !$rendered_after->($ent) ),
             '612 intent: Enter in the form after a Play waiting on the held flight, same text, is the latest intent exactly as Save is - the ack lands, the text stands on disk and nothing renders' )
           or diag "$ent_err; disk B " . ( $ent_disk =~ /enterpend-b-612/ ? 1 : 0 ) . '; ' . $summary->($ent);
+
+        # Hostile read, the lock that locked one class. The served
+        # page builds a title input (a title area over two lines)
+        # beside the instruction editors, and the harness stub
+        # spelled the title inside an editor, so locked answered
+        # true while the real title took typing whole. These cells
+        # keep the served load lines and no stub block, locked is
+        # judged over every editable field, and the state machine
+        # behind the leak is driven through the title itself: a
+        # lock over every field passes each one honestly, and so
+        # does a machine that answers the typing right. Tab and
+        # the rail are judged only where a lock stands at all.
+        my $real = sub {
+            my ( $id, $scenario, $raw ) = @_;
+            if ( defined $raw ) { $stand->( $id, $raw ) }
+            else {
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( $id, 'old-612' ) ) );
+            }
+            return $capture->( $id, $scenario, {
+                real_blocks => 1,
+                marker_a    => "$id-a-612",
+                marker_b    => "$id-b-612",
+            } );
+        };
+        for my $case (
+            [ 'titlein612', 'the title input', 'editor-title-input', undef ],
+            [ 'titlearea612', 'the title area over two lines', 'editor-title-area',
+                "TITLE: Old612\nsecond-line-612\n$sep\nBOOKMARK: titlearea612\n$sep\nHTML: <p>area-612</p>\n" ],
+          )
+        {
+            my ( $id, $label, $class, $raw ) = @$case;
+            my ( $f, $err ) = $real->( $id, 'real_title_lock', $raw );
+            ok( $f->{titleFound} && ( $f->{titleClass} // '' ) =~ /\Q$class\E/
+                  && ( !$f->{mainLocked} || $f->{titleLocked} ),
+                "612 lock: $label the served script itself built stands locked beside the editors while the Play navigation stands slow, or no lock stands at all, never one class read-only and the title typeable" )
+              or diag "$err; title class " . ( $f->{titleClass} // 'none' )
+              . '; main locked ' . ( $f->{mainLocked} // 'none' )
+              . '; title locked ' . ( $f->{titleLocked} // 'none' ) . '; ' . $summary->($f);
+        }
+        for my $case (
+            [ 'tablock612', 'real_tab_locked',
+                'Tab in a locked editor mints no block, keydown firing on a read-only field in every browser, never a fresh unlocked block behind the navigation' ],
+            [ 'raillock612', 'real_rail_locked',
+                'the rail HEAD link while locked adds no section, never an unlocked HEAD minted behind the navigation' ],
+          )
+        {
+            my ( $id, $scenario, $label ) = @$case;
+            my ( $f, $err ) = $real->( $id, $scenario );
+            ok( $f->{titleFound}
+                  && ( !$f->{mainLocked}
+                    || ( ( $f->{blocksAfter} // -1 ) == ( $f->{blocksBefore} // -2 )
+                      && ( $f->{textAfter} // '' ) eq ( $f->{textBefore} // 'x' ) ) ),
+                "612 lock: $label" )
+              or diag "$err; blocks " . ( $f->{blocksBefore} // 'none' ) . ' to '
+              . ( $f->{blocksAfter} // 'none' ) . '; unlocked fields '
+              . ( $f->{unlockedFields} // 'none' ) . '; ' . $summary->($f);
+        }
+        {
+            my ( $f, $err ) = $real->( 'heldsave612', 'real_play_over_held_save' );
+            my $disk = eval { $store->read_saved_entry('heldsave612') } // '';
+            ok( $f->{locked} || ( $disk =~ /heldsave612-b-612/ && $rendered_after->($f) ),
+                '612 intent: Play pressed over a held Save flight of the standing text, the real ack then landing, opens the render over that text, never dropped because the posted text was not unsaved' )
+              or diag "$err; disk B " . ( $disk =~ /heldsave612-b-612/ ? 1 : 0 ) . '; ' . $summary->($f);
+        }
+        {
+            my ( $f, $err ) = $real->( 'getflight612', 'real_get_over_unacked_flight' );
+            my $disk = eval { $store->read_saved_entry('getflight612') } // '';
+            ok( $f->{locked}
+                  || ( ( $f->{navsWhileHeld} // -1 ) == ( $f->{navsBeforeFinal} // -2 )
+                    && $disk =~ /getflight612-b-612/ && $rendered_after->($f) ),
+                '612 intent: Play again over an unacked flight of the standing text navigates nowhere while that flight stands, then opens the render at its ack, never a bare GET over a disk still holding the older page' )
+              or diag "$err; navs before " . ( $f->{navsBeforeFinal} // 'none' )
+              . '; while held ' . ( $f->{navsWhileHeld} // 'none' )
+              . '; disk B ' . ( $disk =~ /getflight612-b-612/ ? 1 : 0 ) . '; ' . $summary->($f);
+        }
+        {
+            my ( $f, $err ) = $real->( 'doubtenter612', 'real_doubt_enter' );
+            $replay_after->( $f, $f->{seqBeforeFinal} );
+            my $disk = eval { $store->read_saved_entry('doubtenter612') } // '';
+            ok( $f->{locked} || !$f->{hadSubmit}
+                  || ( $disk =~ /doubtenter612-b-612/ && $disk !~ /doubtenter612-a-612/ ),
+                '612 doubt: Enter with no new input over a doubted ack, the late submit standing on disk, re-carries the standing text whole exactly as Play and Save do, never silent because unsaved alone was judged' )
+              or diag "$err; late status " . ( $f->{lateStatus} // 'none' )
+              . '; disk holds ' . ( $disk =~ /doubtenter612-b-612/ ? 'B' : $disk =~ /doubtenter612-a-612/ ? 'A' : 'neither' )
+              . '; ' . $summary->($f);
+        }
+        {
+            my ( $f, $err ) = $real->( 'deferstrand612', 'real_deferred_play_strands' );
+            my $disk = eval { $store->read_saved_entry('deferstrand612') } // '';
+            ok( $f->{locked} || ( $disk =~ /deferstrand612-b-612/ && $rendered_after->($f) ),
+                '612 intent: a small edit Played over a slow submit, no flight in front of it and no blur ever coming, saves whole and opens the render while the page stands, never deferred with no timer for good' )
+              or diag "$err; disk B " . ( $disk =~ /deferstrand612-b-612/ ? 1 : 0 ) . '; ' . $summary->($f);
+        }
+        {
+            my ( $f, $err ) = $real->( 'deferrefocus612', 'real_deferred_play_refocus' );
+            my $disk = eval { $store->read_saved_entry('deferrefocus612') } // '';
+            ok( $f->{locked}
+                  || ( $disk =~ /deferrefocus612-b-612/ && !$rendered_after->($f) ),
+                '612 intent: a deferred Play, the form refocused and editing resumed, then an ordinary blur - the text saves whole and nothing renders, the stale pending render never firing on a blur nobody Played' )
+              or diag "$err; disk B " . ( $disk =~ /deferrefocus612-b-612/ ? 1 : 0 ) . '; ' . $summary->($f);
+        }
 
         if ( $marker_query eq '' ) {
             ok( 1, '612 marker: Play adds no query marker, so none can break a semicolon value from the middle' );
@@ -6163,6 +6426,309 @@ CHILD
           : 'died: ' . substr( $error // '', 0, 160 );
     }
 
+    # Hostile read, the tied handle's OPEN and its neighbours.
+    # OPEN handed its arguments to open in scalar context, so a
+    # three-argument open opened the count: a file named 2 in the
+    # working directory, append, dup, pipe list, scalar and
+    # encoding all broken or refused for the wrong reason, and
+    # no pipe pid ever answered. A pipe close waited on a child
+    # whose write end the standard descriptor still held; a
+    # daemon redirecting to /dev/null held the stream pipes; a
+    # second close killed a descriptor since reused; the read
+    # faces died naming the handle's own internals; syswrite
+    # wrote a negative length, swallowed an offset past the
+    # string and claimed bytes for characters; and printf
+    # joined text and bytes in sprintf first, mojibake on the
+    # wire. Saved Ajax children throughout, verdicts in files
+    # the child writes itself where its STDOUT stands redirected,
+    # alarms where a fault hangs so the cell reds instead of the
+    # suite. POSIX faces, plainly: fork, descriptors and pipes.
+    SKIP: {
+        skip 'fork, descriptors and pipes are POSIX faces here', 13
+          if $^O eq 'MSWin32';
+        my $hdir612 = File::Spec->catdir( $home, 'handle612' );
+        make_path($hdir612);
+        open my $sink612, '>', "$hdir612/sink612.pl" or die "seed sink: $!";
+        print {$sink612} q{local $/; my $in = <STDIN> // ''; open my $o, '>', $ARGV[0] or exit 3; print {$o} $in; close $o;};
+        close $sink612;
+        # A redirection or a close ends the stream pipe, and the
+        # parent tidying a finished stream must not race the
+        # child still writing its verdict: the child holds a dup
+        # of the stream until its own last line. The daemon cell
+        # below holds nothing, that being its whole point.
+        my $hcode612 = sub {
+            my ( $name, $code ) = @_;
+            return $saved612->( $name,
+                q{require POSIX; my $keep612 = POSIX::dup(1); } . $code
+                  . q{ POSIX::close($keep612);} );
+        };
+        my $result612 = sub {
+            my ($name) = @_;
+            return q~sub res612 { open my $r612, '>', '~ . "$hdir612/$name"
+              . q~' or return; print {$r612} $_[0]; close $r612; } ~;
+        };
+
+        make_path("$hdir612/cwd612");
+        $hcode612->( 'openfile612.pl',
+            "chdir '$hdir612/cwd612'; my \$o612 = open STDOUT, '>', '$hdir612/out612.txt'; "
+              . q{if ($o612) { print 'FILE'.'612-ok'; }} );
+        ok( $disk_bytes->("$hdir612/out612.txt") eq 'FILE612-ok'
+              && !-e "$hdir612/cwd612/2",
+            '612 handle: a three-argument open to a file writes that file whole and mints no file named 2 in the working directory, the argument count never the destination' )
+          or diag 'file [' . $disk_bytes->("$hdir612/out612.txt") . ']; cwd 2 '
+          . ( -e "$hdir612/cwd612/2" ? 1 : 0 );
+
+        open my $seed612, '>', "$hdir612/app612.txt" or die "seed append: $!";
+        print {$seed612} 'OLD612-';
+        close $seed612;
+        $hcode612->( 'openapp612.pl',
+            "my \$o612 = open STDOUT, '>>', '$hdir612/app612.txt'; "
+              . q{if ($o612) { print 'NEW'.'612'; }} );
+        ok( $disk_bytes->("$hdir612/app612.txt") eq 'OLD612-NEW612',
+            '612 handle: a three-argument append keeps what stood and adds whole, never truncated or refused' )
+          or diag 'file [' . $disk_bytes->("$hdir612/app612.txt") . ']';
+
+        $hcode612->( 'opendup612.pl',
+            "open my \$f612, '>', '$hdir612/dup612.txt'; "
+              . q{my $o612 = open STDOUT, '>&', $f612; if ($o612) { print 'DUP'.'612-ok'; }} );
+        ok( $disk_bytes->("$hdir612/dup612.txt") eq 'DUP612-ok',
+            '612 handle: a three-argument dup onto a standing handle writes through it whole' )
+          or diag 'file [' . $disk_bytes->("$hdir612/dup612.txt") . ']';
+
+        $hcode612->( 'openscalar612.pl',
+            $result612->('scalar612.txt')
+              . q{my $s612 = ''; my $o612 = open STDOUT, '>', \$s612; }
+              . q{if ($o612) { print 'SCA'.'612-ok'; } res612($s612);} );
+        ok( $disk_bytes->("$hdir612/scalar612.txt") eq 'SCA612-ok',
+            '612 handle: an open onto a scalar reference captures the print whole in that scalar, no descriptor invented for it' )
+          or diag 'scalar [' . $disk_bytes->("$hdir612/scalar612.txt") . ']';
+
+        $hcode612->( 'openenc612.pl',
+            $result612->('enc612.txt')
+              . "my \$o612 = eval { open STDOUT, '>:encoding(UTF-16LE)', '$hdir612/enc-out612.bin' }; "
+              . q{if ( !$o612 ) { res612('REFUSED612'); } else { print 'U'.'612Z'; close STDOUT; res612('WROTE612'); }} );
+        ok( $disk_bytes->("$hdir612/enc-out612.bin") eq encode( 'UTF-16LE', 'U612Z' ),
+            '612 handle: an open carrying an encoding layer spells that encoding on disk whole, as a real handle does, never raw bytes under a layer the caller asked for or a refusal for a count' )
+          or diag 'verdict [' . $disk_bytes->("$hdir612/enc612.txt") . ']; bytes hex '
+          . unpack( 'H*', $disk_bytes->("$hdir612/enc-out612.bin") );
+
+        $hcode612->( 'openpipe612.pl',
+            $result612->('pipe612.txt')
+              . q{require POSIX; $SIG{ALRM} = sub { res612('HANG612'); POSIX::_exit(0); }; alarm 4; }
+              . "my \$p612 = open STDOUT, '|-' , \$^X, '$hdir612/sink612.pl', '$hdir612/pipe-out612.txt'; "
+              . q{if ($p612) { print 'PIPE'.'612-ok'; close STDOUT; } alarm 0; }
+              . q{res612( 'pid=' . ( defined $p612 ? $p612 : 'undef' ) );} );
+        my ($pipe_pid612) = $disk_bytes->("$hdir612/pipe612.txt") =~ /pid=(\d+)/;
+        ok( defined $pipe_pid612 && $pipe_pid612 > 1
+              && $disk_bytes->("$hdir612/pipe-out612.txt") eq 'PIPE612-ok',
+            '612 handle: a list pipe open answers the child pid itself and the child takes the print whole, never a count, a bare true or a hang at the close' )
+          or diag 'verdict [' . $disk_bytes->("$hdir612/pipe612.txt") . ']; sink ['
+          . $disk_bytes->("$hdir612/pipe-out612.txt") . ']';
+
+        $hcode612->( 'pipeclose612.pl',
+            $result612->('pipeclose612.txt')
+              . q{require POSIX; $SIG{ALRM} = sub { res612('HANG612'); POSIX::_exit(0); }; }
+              . "my \$o612 = open STDOUT, \"| \$^X $hdir612/sink612.pl $hdir612/close-out612.txt\"; "
+              . q{if ($o612) { print 'CLOSE'.'612-ok'; alarm 4; close STDOUT; alarm 0; } res612('DONE612');} );
+        ok( $disk_bytes->("$hdir612/pipeclose612.txt") eq 'DONE612'
+              && $disk_bytes->("$hdir612/close-out612.txt") eq 'CLOSE612-ok',
+            '612 handle: closing a pipe STDOUT ends it, the child seeing end of file and the close returning, never a wait on a child whose write end the standard descriptor still holds' )
+          or diag 'verdict [' . $disk_bytes->("$hdir612/pipeclose612.txt") . ']; sink ['
+          . $disk_bytes->("$hdir612/close-out612.txt") . ']';
+
+        require Time::HiRes;
+        my $daemon_started612 = Time::HiRes::time();
+        my ( $daemon_status612, $daemon_bytes612 ) = $saved612->( 'daemonnull612.pl',
+            q{print 'DAEN'.'612-ok'; my $p612 = fork(); }
+              . q{if ( defined $p612 && !$p612 ) { open STDOUT, '>', '/dev/null'; open STDERR, '>', '/dev/null'; sleep 6; exit 0; }} );
+        my $daemon_elapsed612 = Time::HiRes::time() - $daemon_started612;
+        ok( defined $daemon_status612 && $daemon_status612 == 200
+              && index( $daemon_bytes612, 'DAEN612-ok' ) >= 0 && $daemon_elapsed612 < 3,
+            '612 handle: a daemon redirecting both standard handles to /dev/null and sleeping past the request holds no stream pipe, the old dup gone with the redirection' )
+          or diag 'answered ' . ( $daemon_status612 // 'none' ) . '; elapsed '
+          . sprintf( '%.2f', $daemon_elapsed612 );
+
+        $hcode612->( 'doubleclose612.pl',
+            $result612->('doubleclose612.txt')
+              . q{close STDOUT; }
+              . "open my \$f612, '>', '$hdir612/reused612.txt'; "
+              . q{my $fd612 = fileno($f612); close STDOUT; }
+              . q{my $ok612 = print {$f612} 'REUSED'.'612-ok'; close $f612; }
+              . q{res612( 'fd=' . ( $fd612 // 'none' ) . ' ok=' . ( $ok612 ? 1 : 0 ) );} );
+        ok( $disk_bytes->("$hdir612/reused612.txt") eq 'REUSED612-ok',
+            '612 handle: a second close of STDOUT kills nothing, a file since opened on the reused descriptor writing whole' )
+          or diag 'verdict [' . $disk_bytes->("$hdir612/doubleclose612.txt") . ']; file ['
+          . $disk_bytes->("$hdir612/reused612.txt") . ']';
+
+        my ( $read_status612, $read_bytes612 ) = $hcode612->( 'readfaces612.pl',
+            q{my @e612; my $b612 = ''; }
+              . q{eval { my $x612 = <STDOUT>; 1 } or push @e612, $@; }
+              . q{eval { getc(STDOUT); 1 } or push @e612, $@; }
+              . q{eval { sysread( STDOUT, $b612, 10 ); 1 } or push @e612, $@; }
+              . q{eval { read( STDOUT, $b612, 10 ); 1 } or push @e612, $@; }
+              . q{print 'READ'.'612=' . ( grep { /locate object method|StreamHandle/ } @e612 ) . '=END'.'612';} );
+        ok( defined $read_status612 && $read_status612 == 200
+              && index( $read_bytes612, 'READ612=0=END612' ) >= 0
+              && $read_bytes612 !~ /locate object method|StreamHandle/,
+            '612 handle: the read faces of STDOUT - readline, getc, sysread and read - answer as a write handle answers, never a death naming the tied internals' )
+          or diag 'answered ' . ( $read_status612 // 'none' ) . '; bytes '
+          . substr( $read_bytes612, 0, 160 );
+
+        my ( $sw_status612, $sw_bytes612 ) = $hcode612->( 'syswriteshapes612.pl',
+            q{print 'OFF'.'612='; syswrite( STDOUT, 'abcdef', 3, 2 ); }
+              . q{print '=NEGOFF'.'612='; syswrite( STDOUT, 'abcdef', 2, -2 ); }
+              . q{my $n612 = eval { syswrite( STDOUT, 'ZZZZZZ', -2 ) }; }
+              . q{my $neg612 = ( $@ || !defined $n612 ) ? 'refused' : 'wrote'; }
+              . q{my $p612 = eval { syswrite( STDOUT, 'QQQ', 2, 10 ) }; }
+              . q{my $past612 = ( $@ || !defined $p612 ) ? 'refused' : 'wrote'; }
+              . q{print '=NEG'.'612=' . $neg612 . '=PAST'.'612=' . $past612 . '=END'.'612';} );
+        ok( defined $sw_status612 && $sw_status612 == 200
+              && index( $sw_bytes612, 'OFF612=cde=NEGOFF612=ef=NEG612=refused=PAST612=refused=END612' ) >= 0
+              && $sw_bytes612 !~ /ZZZ|QQQ/,
+            '612 handle: syswrite honours its offset, a negative one included, and refuses a negative length and an offset past the string in the open, never bytes written for either or silence' )
+          or diag 'answered ' . ( $sw_status612 // 'none' ) . '; bytes '
+          . substr( $sw_bytes612, 0, 200 );
+
+        my ( $wide_status612, $wide_bytes612 ) = $hcode612->( 'syswritewide612.pl',
+            q{print 'W'.'612='; my $n612 = eval { syswrite( STDOUT, "\x{4e2d}\x{6587}" ) }; }
+              . q{my $v612 = ( $@ || !defined $n612 ) ? 'refused' : $n612; }
+              . q{print '=RET'.'612=' . $v612 . '=END'.'612';} );
+        ok( defined $wide_status612 && $wide_status612 == 200
+              && ( index( $wide_bytes612, 'W612==RET612=refused=END612' ) >= 0
+                || index( $wide_bytes612,
+                    encode( 'UTF-8', "W612=$zh612" ) . '=RET612=2=END612' ) >= 0 ),
+            '612 handle: a wide syswrite is refused whole or writes the characters exact claiming the characters it consumed, never a byte count no retry loop can spend' )
+          or diag 'answered ' . ( $wide_status612 // 'none' ) . '; bytes hex '
+          . unpack( 'H*', substr( $wide_bytes612, 0, 80 ) );
+
+        my ( $pf_status612, $pf_bytes612 ) = $hcode612->( 'printfmix612.pl',
+            q{printf 'PF'.'612=%s|%s=END'.'612', "\x{4e2d}\x{6587}", "\xe4\xb8\xad\xe6\x96\x87";} );
+        ok( defined $pf_status612 && $pf_status612 == 200
+              && index( $pf_bytes612, encode( 'UTF-8', "PF612=$zh612|$zh612=END612" ) ) >= 0,
+            '612 handle: printf over flagged text beside raw UTF-8 bytes spells both exact on the wire, each part judged alone, never the bytes upgraded in sprintf to mojibake' )
+          or diag 'answered ' . ( $pf_status612 // 'none' ) . '; bytes hex '
+          . unpack( 'H*', substr( $pf_bytes612, 0, 80 ) );
+    }
+
+    # Hostile read, the regressions beside the handle. A handler
+    # literal concatenated with a decoded parameter upgraded the
+    # literal bytes to mojibake, saved and token alike; the
+    # render marker hijacked an ordinary edit and source into a
+    # 404 for a nested id nobody named; a skill raw URL forwarded
+    # the editor marker outside; an action id of 0 was falsy and
+    # answered 404; and standing pages spelled a%0A and a%7F,
+    # percent literal in the file name, vanished under a second
+    # decode.
+    {
+        my $lit612 = "print 'LIT612=$zh612 ' . ( params()->{q} // '' ) . '=END612';";
+        open my $lfh612, '>', "$root612/ajax/lit612.pl" or die "seed literal ajax: $!";
+        binmode $lfh612;
+        print {$lfh612} encode( 'UTF-8', $lit612 );
+        close $lfh612;
+        my ( $status, $bytes, $error ) = $wire_stream->(
+            path => '/ajax/lit612.pl', query => 'q=' . uri_escape_utf8($zh612) );
+        ok( defined $status && $status == 200
+              && index( $bytes, encode( 'UTF-8', "LIT612=$zh612 $zh612=END612" ) ) >= 0,
+            '612 ajax: a saved handler concatenating a Chinese literal with a Chinese parameter spells both exact, never the literal upgraded to mojibake' )
+          or diag 'answered ' . ( $status // 'none' ) . '; bytes hex '
+          . unpack( 'H*', substr( $bytes, 0, 80 ) ) . '; ' . substr( $error // '', 0, 120 );
+
+        local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+        my $token612 = Developer::Dashboard::Codec::encode_payload($lit612);
+        my ( $t_status, $t_bytes, $t_error ) = $wire_stream->(
+            path  => '/ajax',
+            query => 'token=' . uri_escape($token612) . '&q=' . uri_escape_utf8($zh612) );
+        ok( defined $t_status && $t_status == 200
+              && index( $t_bytes, encode( 'UTF-8', "LIT612=$zh612 $zh612=END612" ) ) >= 0,
+            '612 ajax: the token twin, a Chinese literal concatenated with a Chinese parameter exact on the wire, never mojibake' )
+          or diag 'answered ' . ( $t_status // 'none' ) . '; bytes hex '
+          . unpack( 'H*', substr( $t_bytes, 0, 80 ) ) . '; ' . substr( $t_error // '', 0, 120 );
+    }
+    {
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction_for->( 'hijack612', 'hijack-612' ) ) );
+        my ( $edited, $edit_err ) =
+          $request->( path => '/app/hijack612/edit', query => 'dd_render=1' );
+        ok( $edited && $edited->[0] == 200 && $edited->[2] =~ /id="instruction-form"/,
+            '612 marker: an ordinary editor carrying dd_render opens the editor whole, the marker naming a nested render only where that page stands, never a 404' )
+          or diag $edited ? "answered $edited->[0]" : "died: $edit_err";
+        my ( $sourced, $source_err ) =
+          $request->( path => '/app/hijack612/source', query => 'dd_render=1' );
+        ok( $sourced && $sourced->[0] == 200 && $sourced->[2] =~ /hijack-612/,
+            '612 marker: an ordinary source carrying dd_render answers the source whole, never a 404 for a nested id nobody named' )
+          or diag $sourced ? "answered $sourced->[0]" : "died: $source_err";
+    }
+    {
+        my $raw_dir612 = File::Spec->catdir( $home, '.developer-dashboard', 'skills',
+            'rawmark612', 'dashboards' );
+        make_path($raw_dir612);
+        open my $rfh612, '>', File::Spec->catfile( $raw_dir612, 'link612' )
+          or die "seed skill raw url: $!";
+        print {$rfh612} "https://example.test/p?keep=1\n";
+        close $rfh612 or die "close skill raw url: $!";
+        my ( $response, $error ) = $request->(
+            path => '/app/rawmark612/link612', query => 'dd_render=1&extra=2' );
+        my $location = $response ? ( $response->[3]{Location} // '' ) : '';
+        ok( $response && $response->[0] == 302 && $location !~ /dd_render/
+              && $location =~ /[?&]keep=1(?:&|\z)/ && $location =~ /[?&]extra=2(?:&|\z)/,
+            '612 skill: a skill raw URL redirects with the editor marker stripped and every ordinary pair whole, never the marker leaked outside' )
+          or diag "location $location $error";
+    }
+    {
+        require Developer::Dashboard::ActionRunner;
+        require Developer::Dashboard::PageResolver;
+        make_path( $paths->config_root );
+        open my $cfh612, '>', $paths->config_root . '/config.json'
+          or die "provider config: $!";
+        print {$cfh612} '{"providers":[{"id":"actzero612","page":{"id":"actzero612",'
+          . '"title":"Act","layout":{"body":"act body"},"state":{"alpha":"zero612"},'
+          . '"actions":[{"id":"0","label":"Zero","kind":"builtin",'
+          . '"builtin":"page.state","safe":1}]}}]}';
+        close $cfh612 or die "provider config: $!";
+        my $act_config612  = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+        my $act_actions612 = Developer::Dashboard::ActionRunner->new( files => $files, paths => $paths );
+        my $act_app612     = Developer::Dashboard::Web::App->new(
+            auth     => $auth,
+            config   => $act_config612,
+            pages    => $store,
+            sessions => $sessions,
+            actions  => $act_actions612,
+            resolver => Developer::Dashboard::PageResolver->new(
+                config => $act_config612, pages => $store, paths => $paths,
+                actions => $act_actions612 ),
+        );
+        my $acted612 = eval {
+            my $r = $act_app612->handle(
+                path => '/app/actzero612/action/0', method => 'POST', body => '',
+                remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' } );
+            [ $r->[0], _drain( $r->[2] ) ];
+        };
+        my $acted_err612 = $@;
+        unlink $paths->config_root . '/config.json';
+        ok( $acted612 && $acted612->[0] == 200 && $acted612->[1] =~ /zero612/,
+            '612 action: an action id of 0 dispatches and runs whole, falsy never missing, never a 404' )
+          or diag $acted612 ? "answered $acted612->[0]: " . substr( $acted612->[1], 0, 160 )
+          : 'died: ' . substr( $acted_err612 // '', 0, 160 );
+    }
+    for my $case (
+        [ 'a%0A612', 'pct-lf-612' ],
+        [ 'a%7F612', 'pct-del-612' ],
+      )
+    {
+        my ( $id, $marker ) = @$case;
+        open my $pfh612, '>', "$root612/$id" or die "seed $id page: $!";
+        print {$pfh612} $instruction_for->( $id, $marker );
+        close $pfh612 or die "seed $id page: $!";
+        my ( $rendered, $render_err ) = $request->( path => "/app/$id" );
+        my ( $edited,   $edit_err )   = $request->( path => "/app/$id/edit" );
+        ok( $listed->($id) && $renders->( $rendered, $marker )
+              && $edited && $edited->[0] == 200 && $edited->[2] =~ /id="instruction-form"/,
+            "612 standing: a page file spelled $id, percent literal in the name, is listed, renders and opens in the editor, never vanished under a second decode" )
+          or diag 'listed ' . ( $listed->($id) ? 1 : 0 )
+          . '; render ' . ( $rendered ? $rendered->[0] : "died $render_err" )
+          . '; editor ' . ( $edited ? $edited->[0] : "died $edit_err" );
+    }
+
     # Last: helper users standing change what a local request is.
     # The passwords are UTF-8 bytes, as the CLI stores them.
     for my $case (
@@ -6682,6 +7248,88 @@ the tied contract, pre-existing and not this round's; the minor
 handle faces and performance of the tied shape; and reserved
 parameter names beside the autosave fields. None is pinned here
 and none should be read as standing green.
+
+=head1 THE LOCK THAT LOCKED ONE CLASS, OPEN IN SCALAR CONTEXT
+
+The hostile read on the locked navigation. The harness itself was
+half the fault: its stub spelled a TITLE inside an
+instruction-block-editor and removed the served load lines, so
+locked answered true over a field no served page carries while
+the real title input took typing whole, and every locked
+disjunction behind it was vacuous exactly where it mattered. The
+real-blocks cells (250-258) keep the served ddSource and
+ddLoadBlocks lines and no stub block, the script building and
+wiring its own title input, title area, bookmark and HTML
+editors, and locked is judged over every editable field. A lock
+over every field passes each honestly, and so does a machine that
+answers the typing right; Tab and the rail are judged only where
+a lock stands at all. Red today, all nine: the title input and
+the title area unlocked beside locked editors (250-251); Tab in a
+locked editor minting a fresh unlocked block, keydown firing on a
+read-only field in every browser (252); the rail HEAD link adding
+an unlocked section while locked (253); Play over a held Save
+flight of the standing text dropped, the posted text not unsaved
+(254); the acked arm opening a bare GET over an unacked flight,
+disk still holding the older page (255, judged while the flight
+stands held, not after); Enter silent over a doubted ack where
+Play and Save re-carry (256); a small deferred Play stranded with
+no timer and no blur ever coming (257); and the stale pending
+render firing on an ordinary blur after the form was refocused
+and editing resumed (258, fetches held over the press so a press
+that posts at once is judged at the same moment). Cell 65 is
+rejudged, not new: it once demanded the one navigation after
+Enter while Play waited, and that navigation is the fault - Enter
+supersedes a waiting Play exactly as Save does, so no navigation
+follows at all.
+
+Flagged for a ruling, deliberately no cell: a navigation the user
+stops. The lock stands from the moment the page navigates and
+only a cache restore lifts it, so a stopped or aborted navigation
+leaves a read-only editor for good, and no event a browser
+guarantees names that stop - pinning an invented one would prove
+the stub, not the browser. That wants a ruling, a watchdog that
+lifts the lock where the page still stands past a bound or the
+brick accepted in words, before any cell can be honest.
+
+Server, the tied handle's OPEN and its neighbours (313-325, saved
+Ajax children, POSIX faces skipping on Windows, alarms where a
+fault hangs so the cell reds instead of the suite, and the child
+holding a dup of the stream until its verdict stands so a parent
+tidying a finished stream races nothing). OPEN handed its
+arguments to open in scalar context, so a three-argument open
+opened the count: a file, append, dup, scalar reference and an
+encoding layer all broken (313-317, the encoding demanded whole
+as a real handle spells it, a refusal for a count being no
+honest refusal), and no pipe pid ever answered (318). A pipe
+close waited on a child whose write end the standard descriptor
+still held (319); a daemon redirecting both handles to /dev/null
+held the stream pipes through the old dup (320); a second close
+killed a descriptor since reused by a file (321); the read faces
+died naming the tied internals (322); syswrite wrote a negative
+length and swallowed an offset past the string beside a warning
+naming the handle file, its honest offsets the control in the
+same cell (323); a wide syswrite claimed six bytes for two
+characters, judged as refusal whole or the characters exact
+claiming what it consumed (324); and printf joined flagged text
+and raw bytes in sprintf first, the bytes mojibake (325).
+Flagged low, no cell: the rest of the binmode table - raw, bytes,
+utf8, unix, perlio, pop and encoding(UTF-8) alone and stacked,
+an invalid layer, and binmode with no layer at all. The two
+re-spelling layers stand pinned above; the table is bookkeeping
+beside them and none of it should be read as standing green.
+
+The regressions beside them (326-333), red today: a handler
+literal concatenated with a decoded parameter upgraded to
+mojibake, saved and token alike (326-327); dd_render hijacking an
+ordinary edit and source into a 404 for a nested id nobody named,
+the marker naming a nested render only where that page stands
+(328-329); a skill raw URL forwarding the editor marker outside
+(330); an action id of 0 falsy and answered 404 (331); and
+standing pages spelled a%0A and a%7F, percent literal in the file
+name, vanished under a second decode, unlisted and 400 at both
+faces (332-333). Nothing in this round was infeasible to pin
+except the stopped navigation above, flagged for its ruling
+rather than pinned against an event no browser guarantees.
 
 =head1 PLAY VERSUS STORAGE INVENTORY, NOTHING DELETED
 
