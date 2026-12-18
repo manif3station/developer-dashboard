@@ -5824,6 +5824,251 @@ SKIP: {
         'issue 479 stop scope: a TERM-resistant titled-only own serve is KILLd before the stop reports success' );
 }
 
+{
+    # Issue 479, pkill escalation, hostile read. The
+    # enumerated road TERMs, waits its bounded grace, then
+    # KILLs the still-matching survivors one by one. Two
+    # faults stand in that ladder. First, the KILL send
+    # itself can die: on Windows _send_signal dies when
+    # taskkill fails and the target still stands after its
+    # own wait, and that die ends the loop, so every later
+    # survivor is never KILLd and the caller takes an
+    # exception for a termination it asked to be carried
+    # through. One survivor refusing its KILL must not
+    # spare the rest. Second, the TERM burst has no floor
+    # at all: a pattern matching init, this process itself
+    # and a low system pid TERMs all three today, and the
+    # KILL step, which spares only init and this process,
+    # still KILLs the system pid. No pattern this runtime
+    # sweeps by may signal init, itself or a system pid;
+    # the ordinary matching process beside them is the
+    # control, so a floor cannot pass by signalling
+    # nothing. Staged through the seams the Windows pkill
+    # cell above already mocks - the table standing across
+    # both reads, liveness, the captured signal sender -
+    # with sleep held, so the grace is bounded and no real
+    # process is ever signalled.
+    my ( @rows, @signals, $kill_dies_for );
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @rows };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
+        my ( undef, $signal, @pids ) = @_;
+        push @signals, [ $signal, @pids ];
+        die "Failed to stop Windows process ids $kill_dies_for: access is denied\n"
+          if $signal eq 'KILL' && defined $kill_dies_for
+          && grep { $_ == $kill_dies_for } @pids;
+        return scalar @pids;
+    };
+    my $signalled = sub {
+        my ( $wanted, $pid ) = @_;
+        return scalar grep {
+            my ( $signal, @pids ) = @{$_};
+            ( !defined $wanted || $signal eq $wanted ) && grep { $_ == $pid } @pids;
+        } @signals;
+    };
+    @rows = map { { pid => $_, uid => $< + 0, args => 'd2 web: 127.0.0.1:7911' } }
+      ( 610_801, 610_802 );
+    @signals       = ();
+    $kill_dies_for = 610_801;
+    my $error = eval { $manager->_pkill_perl('^d2 web:'); 1 } ? '' : $@;
+    is( $error, '',
+        'issue 479 pkill escalation: a KILL send dying on the first survivor raises no exception to the caller' );
+    ok( $signalled->( 'KILL', 610_802 ),
+        'issue 479 pkill escalation: the second survivor is still KILLd after the first survivor KILL died' );
+    @rows = map { { pid => $_, uid => $< + 0, args => 'd2 web: 127.0.0.1:7911' } }
+      ( 1, $$, 4, 610_803 );
+    @signals       = ();
+    $kill_dies_for = undef;
+    $manager->_pkill_perl('^d2 web:');
+    my %touched = map { $_ => 1 } map { @{$_}[ 1 .. $#{$_} ] } @signals;
+    is_deeply( [ sort { $a <=> $b } keys %touched ], [610_803],
+        'issue 479 pkill floor: init, this process and a low system pid are never signalled, only the ordinary match' );
+    ok( $signalled->( 'KILL', 610_803 ),
+        'issue 479 pkill floor premise: the ordinary matching survivor still takes its KILL' );
+}
+
+{
+    # Issue 479, the token roads judged by both callers
+    # alike - the late watch and the legacy sweep. A titled
+    # web is held to its host where no marker is readable,
+    # but a starter naming its endpoint in tokens is judged
+    # by the port alone today, so an unmarked neighbour
+    # serve on another host at this runtime's port number
+    # is claimed by both roads; the own-host line beside it
+    # is the control. A spaced -I before a relative
+    # executable is invisible to both: the plain -I token
+    # leaves no executable and the spaced reading swallows
+    # the relative path into the library path, though the
+    # spaced contract already pins the absolute shapes. The
+    # port token itself is read narrower than the CLI reads
+    # it: -p and --PORT are real serves the CLI parses, and
+    # neither road sees them, while a --port standing after
+    # the -- separator is a positional argument the CLI
+    # never reads as the option, and both roads take it as
+    # the last token today. No marker is readable for any
+    # line here, so the tokens are the whole evidence.
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7911 };
+    local *Developer::Dashboard::RuntimeManager::_configured_web_host = sub { return '127.0.0.1' };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    my %args = (
+        610_811 => 'd2 serve --host 192.168.1.50 --port 7911',
+        610_812 => 'd2 serve --host 127.0.0.1 --port 7911',
+        610_813 => 'perl -I/home/My Home/lib bin/d2 serve --port 7911',
+        610_814 => 'd2 serve -p 7911',
+        610_815 => 'd2 serve --PORT 7911',
+        610_816 => 'd2 serve --port 7000 -- --port 7911',
+    );
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub {
+        return map { { pid => $_, uid => $< + 0, args => $args{$_} } }
+          sort { $a <=> $b } keys %args;
+    };
+    my %late  = map { $_->{pid} => 1 } $manager->_web_start_processes_for_port(7911);
+    my %sweep = map { $_->{pid} => 1 } $manager->_find_legacy_web_processes( undef, 7911 );
+    ok( !$late{610_811},
+        'issue 479 token host: an unmarked serve naming another host at this port is never a starter in the late watch' );
+    ok( !$sweep{610_811},
+        'issue 479 token host: an unmarked serve naming another host at this port is never claimed by the sweep' );
+    ok( $late{610_812} && $sweep{610_812},
+        'issue 479 token host control: the same serve naming this runtime host is claimed by both roads' );
+    ok( $late{610_813},
+        'issue 479 spaced relative: a spaced -I before a relative bin/d2 serve is a starter claimed on its port' );
+    ok( $sweep{610_813},
+        'issue 479 spaced relative: a spaced -I before a relative bin/d2 serve is claimed by the sweep' );
+    ok( $late{610_814} && $sweep{610_814},
+        'issue 479 port shapes: a serve the CLI started with -p is claimed by both roads' );
+    ok( $late{610_815} && $sweep{610_815},
+        'issue 479 port shapes: a serve the CLI started with --PORT is claimed by both roads' );
+    ok( !$late{610_816},
+        'issue 479 port shapes: a --port after the -- separator never claims the late watch for that port' );
+    ok( !$sweep{610_816},
+        'issue 479 port shapes: a --port after the -- separator never claims the sweep for that port' );
+}
+
+SKIP: {
+    # Issue 479, stop scope, the recorded routes. The name
+    # roads are scoped to this runtime's own serve, but
+    # three recorded routes still trust a number alone.
+    # A recorded pid recycled to an unmarked neighbour
+    # titled for another host and another port is trusted
+    # because its title looks like a web process at all,
+    # where the marked shape above is refused; the same
+    # record holding its own endpoint is the control. A
+    # pidfile naming a live stranger is adopted whenever
+    # the state says running, with no dashboard identity
+    # asked of it. A foreign listener standing on the
+    # recorded port after the recorded pid is gone is
+    # signalled by the number alone, the ownership gate
+    # the configured port already carries never applied to
+    # the recorded one. Last, the positive the gates must
+    # not lose: the recorded pid gone, nothing listening,
+    # this runtime's own legacy serve reached by the sweep
+    # alone and still live after its TERM takes its KILL,
+    # and the neighbour on another port beside it takes
+    # nothing. Staged through the same seams as the stop
+    # scope cells above, the listener table varied per
+    # shape and the pidfile written for real, so the
+    # assertions name the signals a stop sends and the
+    # cells cannot hang.
+    skip 'issue 479 stop scope recorded routes: the titled and legacy sweeps judged here are the POSIX branch', 7
+      if $^O eq 'MSWin32';
+    $manager->_cleanup_web_files;
+    my ( $state, @rows, %title, %live, @listeners, @signals );
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::web_state = sub { return $state };
+    local *Developer::Dashboard::RuntimeManager::_stop_websocket_companion = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7911 };
+    local *Developer::Dashboard::RuntimeManager::_configured_web_host = sub { return '127.0.0.1' };
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @rows };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return $title{ $_[1] } };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live{ $_[1] } ? 1 : 0 };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return @listeners };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ map { { pid => $_->{pid}, ppid => 1, ticks => 111 } } @rows ];
+    };
+    local *Developer::Dashboard::RuntimeManager::_census_recorded_ajax_trees = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_managed_ajax_processes = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_terminate_recorded_ajax_trees = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_reap_child_processes = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
+        my ( undef, $signal, @pids ) = @_;
+        push @signals, [ $signal, @pids ];
+        return scalar @pids;
+    };
+    my $signalled = sub {
+        my ( $wanted, $pid ) = @_;
+        return scalar grep {
+            my ( $signal, @pids ) = @{$_};
+            ( !defined $wanted || $signal eq $wanted ) && grep { $_ == $pid } @pids;
+        } @signals;
+    };
+    my $row = sub { return { pid => $_[0], uid => $< + 0, args => $_[1] } };
+
+    $state = { pid => 610_821, host => '127.0.0.1', port => 7911, status => 'running' };
+    @rows = ( $row->( 610_821, 'd2 web: 192.168.1.50:7000' ) );
+    %title = ( 610_821 => 'd2 web: 192.168.1.50:7000' );
+    %live = ( 610_821 => 1 );
+    @listeners = ();
+    @signals   = ();
+    $manager->stop_web;
+    is( $signalled->( undef, 610_821 ), 0,
+        'issue 479 stop scope: a recorded pid recycled to an unmarked neighbour titled for another endpoint is never signalled' );
+
+    $state = { pid => 610_822, host => '127.0.0.1', port => 7911, status => 'running' };
+    @rows = ( $row->( 610_822, 'd2 web: 127.0.0.1:7911' ) );
+    %title = ( 610_822 => 'd2 web: 127.0.0.1:7911' );
+    %live = ( 610_822 => 1 );
+    @signals = ();
+    $manager->stop_web;
+    ok( $signalled->( 'TERM', 610_822 ),
+        'issue 479 stop scope control: a recorded pid still titled for its own recorded endpoint is trusted and stopped' );
+
+    $state = { port => 7911, status => 'running' };
+    @rows = ( $row->( 610_823, 'python3 -m http.server 7911' ) );
+    %title = ( 610_823 => 'python3 -m http.server 7911' );
+    %live = ( 610_823 => 1 );
+    @signals = ();
+    $files->write( 'web_pid', "610823\n" );
+    $manager->stop_web;
+    $files->remove('web_pid');
+    is( $signalled->( undef, 610_823 ), 0,
+        'issue 479 stop scope: a pidfile naming a live stranger with no dashboard identity is never signalled' );
+
+    $state = { pid => 610_824, host => '127.0.0.1', port => 7911, status => 'running' };
+    @rows = ( $row->( 610_825, 'nginx: worker process' ) );
+    %title = ( 610_825 => 'nginx: worker process' );
+    %live = ( 610_825 => 1 );
+    @listeners = (610_825);
+    @signals   = ();
+    $manager->stop_web;
+    is( $signalled->( undef, 610_825 ), 0,
+        'issue 479 stop scope: a foreign listener with no dashboard identity on the recorded port is never signalled' );
+
+    $state = { pid => 610_826, host => '127.0.0.1', port => 7911, status => 'running' };
+    @rows = (
+        $row->( 610_827, 'perl -Ilib bin/d2 serve --port 7911' ),
+        $row->( 610_828, 'perl -Ilib bin/d2 serve --port 7000' ),
+    );
+    %title = ();
+    %live = ( 610_827 => 1, 610_828 => 1 );
+    @listeners = ();
+    @signals   = ();
+    $manager->stop_web;
+    ok( $signalled->( 'TERM', 610_827 ),
+        'issue 479 legacy sweep: the own legacy serve the sweep alone reaches takes its TERM' );
+    ok( $signalled->( 'KILL', 610_827 ),
+        'issue 479 legacy sweep: the own legacy serve still live after its TERM takes its KILL' );
+    is( $signalled->( undef, 610_828 ), 0,
+        'issue 479 legacy sweep: the neighbour legacy serve on another port is never signalled' );
+}
+
 done_testing;
 
 __END__

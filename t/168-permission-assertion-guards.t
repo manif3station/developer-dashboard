@@ -744,6 +744,44 @@ my @fixtures = (
         _dropped_fixture( mode => '0007' ) ],
     [ 'chmod 0466 write denial under a dropped child is reported', 1,
         _dropped_fixture( mode => '0466' ) ],
+    # Issue 479, hostile read of the exemption itself. A child
+    # handed no target stages no denial on it, a launch inside
+    # a block that cannot run launches nothing, and a drop
+    # written in POD is documentation, not code the child
+    # runs. A probe that opens another file says nothing about
+    # this denial, the modes 0 and 000 remove the same access
+    # 0000 does, an alias built by concatenation is the target
+    # under another name, and a system call before the drop is
+    # the operation exercised privileged, on the same terms as
+    # an open.
+    [ 'dropped child launched without the target is reported', 1,
+        _dropped_fixture( launch => q{my $pid = spawn( [ $^X, '-Ilib', $script ], {} );} ) ],
+    [ 'launch inside a block that cannot run is reported', 1,
+        _dropped_fixture( launch => _fixture_lines(
+            'if (0) {',
+            q{    my $pid = spawn( [ $^X, '-Ilib', $script, $target ], {} );},
+            '}' ) ) ],
+    [ 'drop and assertion in POD are reported', 1,
+        _dropped_fixture( child => _fixture_lines(
+            '=pod', '', $fx_drop, $fx_assert, '', '=cut', '', $fx_op ) ) ],
+    [ 'probe opening another file is reported', 1,
+        _fixture_lines(
+            'chmod 0000, $target or die "chmod";',
+            q{skip 'denial not observable', 1 if open my $fh, '<', $other;},
+            q{ok( $result, 'denial' );} ) ],
+    [ 'chmod 0 unguarded denial is reported', 1,
+        _fixture_lines( 'chmod 0, $target or die "chmod";', q{ok( $result, 'denial' );} ) ],
+    [ 'chmod 000 unguarded denial is reported', 1,
+        _fixture_lines( 'chmod 000, $target or die "chmod";', q{ok( $result, 'denial' );} ) ],
+    [ 'parent open through an alias built by concatenation is reported', 1,
+        _dropped_fixture(
+            prelude => q{my $alias = $target . '';},
+            parent  => _fixture_lines(
+                q{open my $pfh, '<', $alias or die "read";},
+                'my $data = <$pfh>;' ) ) ],
+    [ 'system before the drop is reported', 1,
+        _dropped_fixture( child => _fixture_lines(
+            q{system( 'cat', $path );}, $fx_drop, $fx_assert, $fx_op ) ) ],
 );
 
 my $fixture_dir = tempdir( CLEANUP => 1 );
