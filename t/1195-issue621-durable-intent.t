@@ -308,10 +308,13 @@ no warnings 'redefine';
     $writes++ if !$stop;
     return $result;
 };
-$cfg->save_global_web_settings(
-    $direction eq 'closing'
-    ? ( no_editor => 1, %wide )
-    : ( no_editor => 0, %narrow ) );
+my %save =
+    $direction eq 'closing'         ? ( no_editor => 1, %wide )
+  : $direction eq 'partial-closing' ? ( no_editor => 1, host => '0.0.0.0' )
+  : $direction eq 'partial-opening' ? ( no_editor => 0, host => '127.0.0.1' )
+  : $direction eq 'choice-closing'  ? ( no_editor => 1 )
+  :                                   ( no_editor => 0, %narrow );
+$cfg->save_global_web_settings(%save);
 print "COMPLETED WRITES=$writes\n";
 CHILD
 
@@ -390,6 +393,26 @@ sub _wait_file {
     return -f $path ? 1 : 0;
 }
 
+# Backdate a record honestly: mtime alone is vacuous
+# against a design carrying its own timestamp, so any
+# epoch (seconds or milliseconds) near now and any ISO
+# date inside the touched files moves back with it.
+sub _backdate {
+    my (@files) = @_;
+    my $old = time - 400 * 24 * 60 * 60;
+    for my $file (@files) {
+        my $bytes = _bytes($file) // next;
+        $bytes =~ s/(?<![0-9])(1[0-9]{9})([0-9]{3})?(?![0-9])/
+            abs( $1 - time ) < 30 * 86400
+              ? $old . ( $2 \/\/ '' )
+              : $1 . ( $2 \/\/ '' )
+        /ge;
+        $bytes =~ s/\b20(?:2[6-9]|[3-9][0-9])-[0-9]{2}-[0-9]{2}\b/2025-01-01/g;
+        _wfile( $file, $bytes );
+    }
+    utime $old, $old, @files;
+}
+
 for my $direction (qw(closing opening)) {
 
     # How many atomic writes the completed save makes, so
@@ -419,7 +442,9 @@ for my $direction (qw(closing opening)) {
 
     for my $stop ( 1 .. $total ) {
         my $fx = _standing($direction);
+        my $tree_before = _snapshot($fx);
         my ( $out, $err, $exit ) = _child( $fx, $stop, $direction );
+        my @tree_changed = _changed( $tree_before, _snapshot($fx) );
         my $before = _raw_pair($fx);
         my $marker_landed = $direction eq 'opening'
           && defined $before->{_marker} && $before->{_marker} == 0 ? 1 : 0;
@@ -427,7 +452,14 @@ for my $direction (qw(closing opening)) {
             "$direction stop $stop premise: stopped hard after atomic write $stop of $total" )
           or diag "exit=$exit out=$out err=$err " . _describe($before);
 
-        my $was_whole = _acceptable( $direction, $before, $marker_landed );
+        # A whole-looking pair is not a whole save: an
+        # opening stopped after its record alone leaves
+        # the old pair standing, and silent discard of
+        # that record is the user not told. Any stop
+        # before the last write that changed the tree
+        # owes a named message.
+        my $was_whole = _acceptable( $direction, $before, $marker_landed )
+          && !( $stop < $total && @tree_changed );
         my ( $settings, $said, $error ) = _read($fx);
         ok( _acceptable( $direction, $settings, $marker_landed )
               && ( $was_whole || $said =~ $named ),
@@ -443,7 +475,8 @@ for my $direction (qw(closing opening)) {
         ok( $again && $said2 !~ $named
               && _acceptable( $direction, $again, $marker_landed )
               && $again->{no_editor} == $settings->{no_editor}
-              && $again->{host} eq $settings->{host},
+              && $again->{host} eq $settings->{host}
+              && _acceptable( $direction, _raw_pair($fx), $marker_landed ),
             "$direction stop $stop: the read after reconciliation is clean, nothing left standing" )
           or diag "said=$said2 error=$error2 " . _describe($again);
     }
@@ -586,8 +619,10 @@ for my $shape (qw(garbled malformed)) {
         my ( $settings, $failure ) = @_;
         return $settings ? $settings->{no_editor} == 1 : $failure ne '';
     };
-    ok( $closed->( $one, $error ) && $closed->( $two, $error2 ),
-        "corrupt $shape intent fails closed on every read, never editable" )
+    my $loud = qr/$named|corrupt|unreadable|malformed|invalid/i;
+    ok( $closed->( $one, $error ) && $closed->( $two, $error2 )
+          && ( "$said$error" =~ $loud || $error ne q{} ) && ( "$said2$error2" =~ $loud || $error2 ne q{} ),
+        "corrupt $shape intent fails closed by name on every read, never editable or silent" )
       or diag "error=$error/$error2 one=" . _describe($one)
       . ' two=' . _describe($two);
 }
@@ -601,8 +636,7 @@ for my $shape (qw(garbled malformed)) {
     my $before = _snapshot($fx);
     my ( $out, $err, $exit ) = _child( $fx, 1, 'closing' );
     my @touched = _changed( $before, _snapshot($fx) );
-    my $old = time - 400 * 24 * 60 * 60;
-    utime $old, $old, @touched;
+    _backdate(@touched);
     my ( $settings, $said, $error ) = _read($fx);
     ok( $out =~ /INTERRUPTED/ && @touched >= 1 && $settings
           && $settings->{no_editor} == 1
@@ -615,13 +649,12 @@ for my $shape (qw(garbled malformed)) {
     my $before = _snapshot($fx);
     my ( $out, $err, $exit ) = _child( $fx, 1, 'opening' );
     my @touched = _changed( $before, _snapshot($fx) );
-    my $old = time - 400 * 24 * 60 * 60;
-    utime $old, $old, @touched;
+    _backdate(@touched);
     my ( $settings, $said, $error ) = _read($fx);
     my ( $again, $said2, $error2 ) = _read($fx);
     ok( $out =~ /INTERRUPTED/ && @touched >= 1 && $settings && $again
           && $settings->{no_editor} == 1
-          && _fields_are( $settings, \%wide )
+          && _fields_are( $settings, \%wide ) && $said =~ $named
           && $again->{no_editor} == 1 && $said2 !~ $named,
         'stale opening: a year-old record never auto-completes, old pair read-only and clean after' )
       or diag "said=$said/$said2 error=$error/$error2 " . _describe($settings);
@@ -672,6 +705,59 @@ for my $shape (qw(garbled malformed)) {
       or diag "said=$said error=$error settings=" . _describe($settings)
       . ' operator=' . ( _bytes( $fx->{operator} ) // '' )
       . ' layer=' . ( _bytes( $fx->{layer} ) // '' );
+}
+
+# Partial saves: an explicit save carrying one field, or
+# the choice alone, is still split. A record that
+# snapshots defaults for the fields nobody sent, or a
+# reconciliation that only knows whole invocations, reds:
+# the unsent fields stay exactly the old pair's.
+{
+    my @partial = (
+        [ 'partial-closing', 'closing', { %narrow, host => '0.0.0.0' }, 1 ],
+        [ 'partial-opening', 'opening', \%wide,                          1 ],
+        [ 'choice-closing',  'closing', \%narrow,                        1 ],
+    );
+    for my $cell (@partial) {
+        my ( $name, $standing, $want, $policy ) = @{$cell};
+        my $probe = _standing($standing);
+        my ( $pout, $perr, $pexit ) = _child( $probe, 0, $name );
+        my ($total) = $pout =~ /COMPLETED WRITES=(\d+)/;
+        my $fx = _standing($standing);
+        my ( $out, $err, $exit ) = _child( $fx, 1, $name );
+        my ( $settings, $said, $error ) = _read($fx);
+        my ( $again, $said2 ) = _read($fx);
+        ok( $total && $out =~ /INTERRUPTED/ && $exit != 0 && $settings
+              && $settings->{no_editor} == $policy
+              && _fields_are( $settings, $want )
+              && ( $total < 2 || $said =~ $named )
+              && $again && $said2 !~ $named
+              && _fields_are( _raw_pair($fx), $want ),
+            "$name interrupted: unsent fields stay the old pair's, named, clean after" )
+          or diag "total=" . ( $total // 'undef' )
+          . " said=$said/$said2 error=$error " . _describe($settings)
+          . ' raw=' . _describe( _raw_pair($fx) );
+    }
+}
+
+# Corrupt opening record: doubt beside a read-only pair
+# must be named and closed on every read, never ignored
+# silently and never cleared into the opening.
+{
+    my $fx     = _standing('opening');
+    my $before = _snapshot($fx);
+    my ( $out, $err, $exit ) = _child( $fx, 1, 'opening' );
+    my @touched = _changed( $before, _snapshot($fx) );
+    _wfile( $_, "not json {\n" ) for @touched;
+    my ( $one, $said,  $error )  = _read($fx);
+    my ( $two, $said2, $error2 ) = _read($fx);
+    my $loud = qr/$named|corrupt|unreadable|malformed|invalid/i;
+    my $closed = sub { $_[0] ? $_[0]->{no_editor} == 1 : $_[1] ne '' };
+    ok( $out =~ /INTERRUPTED/ && @touched >= 1
+          && $closed->( $one, $error ) && $closed->( $two, $error2 )
+          && ( "$said$error" =~ $loud || $error ne q{} ) && ( "$said2$error2" =~ $loud || $error2 ne q{} ),
+        'corrupt opening intent fails closed by name on every read, never completed' )
+      or diag "said=$said/$said2 error=$error/$error2 one=" . _describe($one);
 }
 
 # Concurrent saves serialised under the existing save
@@ -807,7 +893,7 @@ __END__
 
 t/1195-issue621-durable-intent.t - an interrupted split config save is detected and reconciled fail-closed
 
-=head1 WHAT IT DOES
+=head1 PURPOSE
 
 Stops a real explicit editor-choice save hard after every
 atomic write it makes, both directions, and judges the
@@ -848,7 +934,12 @@ or reconciliation record.
 
 =head1 HOW TO USE
 
-prove -Iblib/lib -Iblib/arch -Ilib t/1195-issue621-durable-intent.t
+Build first with perl Makefile.PL and make, then run
+prove -Iblib/lib -Iblib/arch -Ilib
+t/1195-issue621-durable-intent.t from the repository root.
+The child saves run the built tree, so a stale blib judges
+the wrong code; no server, port or network is touched, and
+every fixture is a temporary home and project.
 
 =head1 WHAT USES IT
 
@@ -864,5 +955,10 @@ the next read serves that mixed pair in silence, so the
 cell fails. With a durable record the same read names the
 interrupted transition and returns the new pair whole and
 read-only, and the read after it is clean.
+
+A partial closing carrying the host alone reconciles with
+every unsent field still the old pair's, and a record
+backdated in its own timestamp as well as its mtime, or
+garbled outright, is named and closed on every read.
 
 =cut
