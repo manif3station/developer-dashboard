@@ -291,10 +291,13 @@ if ( $^O eq 'MSWin32' ) {
             } );
         # Asserted, never merely waited for: an owner dead at
         # staging would let the blind and 259 cells judge a
-        # process that never stood living.
-        my $ready_ok = _wait_until( sub { -f $ready }, 15 );
-        ok( $ready_ok && _slurp($ready) =~ /\A$pid\s*\z/
-              && !_finished($pid)->(),
+        # process that never stood living. The wait is for the
+        # content, never existence: the child creates the file
+        # before it prints, so a file standing empty or half
+        # written under load would false-red a premise whose
+        # owner is in fact standing (Maya's re-attack).
+        my $ready_ok = _wait_until( sub { _slurp($ready) =~ /\A$pid\s*\z/ }, 15 );
+        ok( $ready_ok && !_finished($pid)->(),
             "$name premise: the owner reported ready under its own pid and stands living" );
         return ( $pid, $release );
     };
@@ -768,17 +771,29 @@ CHILD
 # on Windows, collected on POSIX where a zombie reads alive).
 {
     my $dead = _spawn_sleeper();
+    my ( $dead_handle, $close_handle );
     if ( $^O eq 'MSWin32' ) {
 
-        # Exited, never collected: the spawn registry handle
-        # stands, so the number cannot be reused by a living
-        # stranger between the staging and the second sweep,
-        # which is exactly the false red a collected dead pid
-        # invites on a busy leg. Exit state must still read
-        # dead under that handle - that is this ticket.
+        # This test's own OpenProcess handle, opened while
+        # the owner lives and held explicitly across both
+        # sweeps and the END child (Maya's re-attack), never
+        # the spawn registry's: that registry falls back to
+        # no handle at all when its open fails or
+        # Win32::Process is unavailable, so an uncollected
+        # owner there holds nothing and its number can be
+        # reused by a living stranger between the staging
+        # and the second sweep - exactly the false red a
+        # collected dead pid invites on a busy leg. Exit
+        # state must still read dead under this handle -
+        # that is this ticket. Closed only after the owner
+        # is collected at the end of the block.
+        require Win32::API;
+        my $open = Win32::API->new( 'kernel32', 'OpenProcess', 'NIN', 'Q' );
+        $close_handle = Win32::API->new( 'kernel32', 'CloseHandle', 'Q', 'I' );
+        $dead_handle = $open && $open->Call( 0x1000, 0, $dead );
         kill 'KILL', $dead;
-        ok( _wait_until( _finished($dead), 10 ),
-            'space premise: the dead owner exited, its number held against reuse' );
+        ok( $dead_handle && _wait_until( _finished($dead), 10 ),
+            'space premise: the dead owner exited, its number held by this test handle against reuse' );
     }
     else {
         # POSIX is the mirror: an uncollected zombie reads
@@ -885,6 +900,7 @@ CHILD
         'under a space root the normal exit drops its own entry, nothing left behind' );
     ok( -d $own, 'control: the directory itself is the caller cleanup, not the END drop' );
     _stop($dead);    # collect the held Windows owner at last
+    $close_handle->Call($dead_handle) if $dead_handle && $close_handle;
 }
 
 # WAIT_FAILED at the Win32::API seam (Maya's attack).
