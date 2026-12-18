@@ -183,6 +183,28 @@ SKIP: {
         'changed during prime: next load serves new bytes, never stale under new identity' );
 }
 
+# Ownership is not a read: dropping ctime must not lose the
+# chown guard. A settled 0600 fragment chowned away leaves
+# device, inode, mode, size and mtime standing, so uid and
+# gid themselves must name the change. Staged on stat arrays
+# because a test cannot chown to another user portably.
+{
+    my @stat = Time::HiRes::stat($file);
+    my $fp   = Developer::Dashboard::SkillDispatcher::_skill_nav_fingerprint( \@stat );
+    my @ctime_only = @stat;
+    $ctime_only[10] += 60;
+    is( Developer::Dashboard::SkillDispatcher::_skill_nav_fingerprint( \@ctime_only ),
+        $fp, 'ownership control: ctime alone still does not move the fingerprint' );
+    my @uid = @stat;
+    $uid[4] += 1;
+    isnt( Developer::Dashboard::SkillDispatcher::_skill_nav_fingerprint( \@uid ),
+        $fp, 'ownership: a uid change drops the cached fragment' );
+    my @gid = @stat;
+    $gid[5] += 1;
+    isnt( Developer::Dashboard::SkillDispatcher::_skill_nav_fingerprint( \@gid ),
+        $fp, 'ownership: a gid change drops the cached fragment' );
+}
+
 done_testing();
 
 __END__
