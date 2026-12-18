@@ -2360,7 +2360,12 @@ CHILD
 # mutation-only line can be drawn: every
 # skill-registered route is refused in read-only, with
 # the standing wording and no side effect, while normal
-# mode runs both and core reads stay reads. The real
+# mode runs them and core reads stay reads. Every method
+# a skill can register stands here, not only GET and POST:
+# PUT, DELETE and PATCH on the same route, and HEAD on a
+# GET-only route, where the handler still runs and only
+# the body is dropped, so HEAD is judged by status and
+# counter alone. The real
 # DancerApp over the real backend, the t/76 fixture
 # shape; read-only is flipped live under the built app,
 # as the socket cells flip it, so a choice captured at
@@ -2384,20 +2389,24 @@ my $run = sub {
 };
 get '/issue546-skill-route' => $run;
 post '/issue546-skill-route' => $run;
+put '/issue546-skill-route' => $run;
+del '/issue546-skill-route' => $run;
+patch '/issue546-skill-route' => $run;
+get '/issue546-skill-get-only' => $run;
 1;
 SKILL
     $config->save_global_web_settings( no_editor => 0 );
     my $psgi = Developer::Dashboard::Web::DancerApp->build_psgi_app(
         app => _app($config), paths => $paths );
+    require HTTP::Request;
     my $ask = sub {
-        my ($method) = @_;
-        my $request = $method eq 'POST'
-          ? HTTP::Request::Common::POST('http://127.0.0.1/issue546-skill-route')
-          : HTTP::Request::Common::GET('http://127.0.0.1/issue546-skill-route');
-        my $res = Local::PSGITest::request( $psgi, $request );
+        my ( $method, $path ) = @_;
+        $path = '/issue546-skill-route' if !defined $path;
+        my $res = Local::PSGITest::request( $psgi,
+            HTTP::Request->new( $method => 'http://127.0.0.1' . $path ) );
         return ( $res->code, $res->content // '' );
     };
-    for my $method (qw(GET POST)) {
+    for my $method (qw(GET POST PUT DELETE PATCH)) {
         my $before = _count('skill-route.runs');
         my ( $code, $body ) = $ask->($method);
         ok( $code == 200 && $body =~ /SKILL_ROUTE_RAN/
@@ -2405,8 +2414,15 @@ SKILL
             "skill Dashboard.pm $method, control: normal mode executes the route" )
           or diag "code=$code body=$body count=" . _count('skill-route.runs');
     }
+    {
+        my $before = _count('skill-route.runs');
+        my ($code) = $ask->( 'HEAD', '/issue546-skill-get-only' );
+        ok( $code == 200 && _count('skill-route.runs') == $before + 1,
+            'skill Dashboard.pm HEAD on a GET-only route, control: the handler runs' )
+          or diag "code=$code count=" . _count('skill-route.runs') . " before=$before";
+    }
     $config->save_global_web_settings( no_editor => 1 );
-    for my $method (qw(GET POST)) {
+    for my $method (qw(GET POST PUT DELETE PATCH)) {
         my $before = _count('skill-route.runs');
         my ( $code, $body ) = $ask->($method);
         ok( $code == 403 && $body =~ /read-only no-editor/i
@@ -2415,12 +2431,438 @@ SKILL
           or diag "code=$code body=$body count=" . _count('skill-route.runs')
           . " before=$before";
     }
+    {
+        my $before = _count('skill-route.runs');
+        my ($code) = $ask->( 'HEAD', '/issue546-skill-get-only' );
+        ok( $code == 403 && _count('skill-route.runs') == $before,
+            'skill Dashboard.pm HEAD on a GET-only route: read-only refuses, nothing executes' )
+          or diag "code=$code count=" . _count('skill-route.runs') . " before=$before";
+    }
     my $status = Local::PSGITest::request( $psgi,
         HTTP::Request::Common::GET('http://127.0.0.1/system/status') );
     is( $status->code, 200,
         'guard: refusing skill routes leaves the core status read standing' );
 }
 
+
+# Confinement, the spellings and scopes the keyed marker
+# still leaks through. The marker is keyed by root, but a
+# choice saved outside any project stands under the empty
+# key and the read falls back to it for every project with
+# no choice of its own, so an outside --editor cancels a
+# repo true it was never aimed at. The save also writes
+# the plain web.no_editor beside the marker, so a second
+# project whose repo says nothing about the editor reads
+# the first project's choice out of the plain merge. The
+# key is a canonicalised string, never a resolved one, so
+# the same project reached through a symlinked working
+# directory misses its own choice. And the operator files
+# are read primary first, so an empty-key choice in the
+# canonical home answers before the project-specific
+# choice standing under .d2 is ever looked at. Behaviour
+# only, no schema keys: fresh objects in every phase, so
+# no memoised root or layer selection can carry one phase
+# into the next, and each cell stands under its own HOME.
+{
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+    delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+    local $ENV{PWD} = $home;
+    my $phase = sub {
+        my ( $fresh, $dir, $code, %args ) = @_;
+        chdir $dir or die "chdir $dir: $!";
+        $ENV{PWD} = $dir;
+        my $fpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+        my $fcfg   = Developer::Dashboard::Config->new(
+            files => Developer::Dashboard::FileRegistry->new( paths => $fpaths ),
+            paths => $fpaths, %args );
+        my $value = $code->( $fcfg, $fpaths );
+        chdir $home or die "chdir $home: $!";
+        $ENV{PWD} = $home;
+        return $value;
+    };
+    my $project = sub {
+        my ( $fresh, $name, $repo_json, %opt ) = @_;
+        my $proj = File::Spec->catdir( $fresh, $name );
+        make_path( File::Spec->catdir( $proj, '.git' ) );
+        make_path( File::Spec->catdir( $proj, '.developer-dashboard' ) )
+          if !$opt{no_layer};
+        _wfile( File::Spec->catfile( $proj, '.developer-dashboard.json' ),
+            $repo_json, 0644 );
+        return $proj;
+    };
+    my $choice = sub {
+        my ( $fresh, $dir, %args ) = @_;
+        return $phase->( $fresh, $dir,
+            sub { $_[0]->web_settings->{no_editor} }, %args );
+    };
+    my $save = sub {
+        my ( $fresh, $dir, $no_editor, %args ) = @_;
+        $phase->( $fresh, $dir,
+            sub { $_[0]->save_global_web_settings( no_editor => $no_editor ) },
+            %args );
+        return;
+    };
+
+    # Outside any project: the choice belongs to that scope
+    # alone, never to a project that never chose.
+    {
+        my $fresh = tempdir( CLEANUP => 1 );
+        local $ENV{HOME} = $fresh;
+        my $proj = $project->( $fresh, 'proj', qq|{"web":{"no_editor":true}}\n| );
+        my $outside = File::Spec->catdir( $fresh, 'outside' );
+        make_path($outside);
+        my $root = $phase->( $fresh, $outside,
+            sub { $_[1]->current_project_root } );
+      SKIP: {
+            skip 'the temporary directory stands inside a git project here', 4
+              if defined $root;
+            ok( !defined $root,
+                'outside premise: no project root stands over the outside directory' );
+            is( $choice->( $fresh, $proj, repo_root => $proj ), 1,
+                'outside premise: the repo true stands, no operator choice yet' );
+            $save->( $fresh, $outside, 0 );
+            is( $choice->( $fresh, $outside ), 0,
+                'guard: the outside --editor still answers outside any project' );
+            is( $choice->( $fresh, $proj, repo_root => $proj ), 1,
+                'an --editor saved outside any project never overrides a project repo true' );
+        }
+    }
+
+    # The plain value beside the marker: a project whose
+    # repo says nothing must not inherit another project's
+    # explicit choice through the merged home config.
+    {
+        my $fresh = tempdir( CLEANUP => 1 );
+        local $ENV{HOME} = $fresh;
+        my $one = $project->( $fresh, 'proj-one', qq|{"web":{"no_editor":false}}\n| );
+        my $two = $project->( $fresh, 'proj-two', qq|{"other":1}\n| );
+        is( $choice->( $fresh, $two, repo_root => $two ), 0,
+            'plain-leak premise: a repo silent on the editor reads read-only off' );
+        $save->( $fresh, $one, 1, repo_root => $one );
+        is( $choice->( $fresh, $one, repo_root => $one ), 1,
+            'plain-leak control: the explicit --no-editor beats its own repo false' );
+        is( $choice->( $fresh, $two, repo_root => $two ), 0,
+            'one project --no-editor never leaks into a silent project as a plain value' );
+    }
+
+    # One project, two spellings: no repo_root is handed in,
+    # so the root is the working directory's own, logical
+    # symlink spelling and all.
+    {
+        my $fresh = tempdir( CLEANUP => 1 );
+        local $ENV{HOME} = $fresh;
+        my $real = $project->( $fresh, 'proj-real', qq|{"web":{"no_editor":false}}\n| );
+        _wfile( File::Spec->catfile( $real, '546-same-project' ), "same\n", 0644 );
+        my $link = File::Spec->catdir( $fresh, 'proj-link' );
+        my $linked = eval { symlink( $real, $link ) or die $!; 1 };
+      SKIP: {
+            skip 'this platform gives the test no directory symlink', 3
+              if !$linked;
+            ok( -e File::Spec->catfile( $link, '546-same-project' ),
+                'symlink premise: the link names the project itself' );
+            $save->( $fresh, $real, 1 );
+            is( $choice->( $fresh, $real ), 1,
+                'symlink control: the explicit --no-editor stands in the real directory' );
+            is( $choice->( $fresh, $link ), 1,
+                'the same project through a symlinked working directory keeps its choice' );
+        }
+    }
+
+    # The combination: a project-specific choice under .d2,
+    # the canonical home appearing, then an outside choice
+    # landing in that canonical file. The specific choice
+    # must still answer for its project.
+    {
+        my $fresh = tempdir( CLEANUP => 1 );
+        local $ENV{HOME} = $fresh;
+        make_path( File::Spec->catdir( $fresh, '.d2' ) );
+        my $proj = $project->( $fresh, 'proj', qq|{"web":{"no_editor":false}}\n|,
+            no_layer => 1 );
+        my $outside = File::Spec->catdir( $fresh, 'outside' );
+        make_path($outside);
+        my $root = $phase->( $fresh, $outside,
+            sub { $_[1]->current_project_root } );
+      SKIP: {
+            skip 'the temporary directory stands inside a git project here', 4
+              if defined $root;
+            ok( !defined $root,
+                'canonical-outside premise: no project root over the outside directory' );
+            $save->( $fresh, $proj, 1, repo_root => $proj );
+            my $canonical = File::Spec->catdir( $fresh, '.developer-dashboard' );
+            ok( !-d $canonical
+                  && $choice->( $fresh, $proj, repo_root => $proj ) == 1,
+                'canonical-outside premise: only .d2 stands, the project choice in force' );
+            make_path($canonical);
+            $save->( $fresh, $outside, 0 );
+            is( $choice->( $fresh, $outside ), 0,
+                'guard: the outside --editor answers outside after the canonical appears' );
+            is( $choice->( $fresh, $proj, repo_root => $proj ), 1,
+                'a .d2 project choice survives the canonical appearing and an outside --editor' );
+        }
+    }
+}
+
+# One directory, a symlinked spelling, no deadlock: the
+# relative-layer cell above, with the second spelling an
+# absolute symlink to the home runtime instead. Absolutising
+# cannot save this one - both spellings already stand
+# absolute - so the save lock must know one file by more
+# than its string, or the operator hold waits on the layered
+# hold for ever in one process. Today the save never reaches
+# the lock: layer discovery matches the home runtime to the
+# symlinked layer by identity and then dies because it is
+# no lexical descendant of that spelling - one defect
+# standing in front of the other, and the cell asks only
+# that the explicit save completes and stands, whichever
+# order they fall in. The premise therefore names the one
+# directory through the filesystem, never through the layer
+# discovery under test. The save runs in a child the parent
+# bounds and kills, so the red is a failure, never a hung
+# suite.
+{
+    my $fresh = tempdir( CLEANUP => 1 );
+    local $ENV{HOME} = $fresh;
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+    my $runtime = File::Spec->catdir( $fresh, '.developer-dashboard' );
+    make_path($runtime);
+    my $link = File::Spec->catdir( $fresh, 'runtime-link' );
+    my $linked = eval { symlink( $runtime, $link ) or die $!; 1 };
+  SKIP: {
+        skip 'this platform gives the test no directory symlink', 3
+          if !$linked;
+        local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} = $link;
+        _wfile( File::Spec->catfile( $fresh, '.developer-dashboard.json' ),
+            qq|{"web":{"no_editor":false}}\n|, 0644 );
+        chdir $fresh or die "chdir $fresh: $!";
+        my $fpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+        my $ffiles = Developer::Dashboard::FileRegistry->new( paths => $fpaths );
+        my $fcfg   = Developer::Dashboard::Config->new(
+            files => $ffiles, paths => $fpaths, repo_root => $fresh );
+        _wfile( File::Spec->catfile( $link, '546-same-dir' ), "same\n", 0644 );
+        ok( -e File::Spec->catfile( $runtime, '546-same-dir' ),
+            'lock-symlink premise: the symlinked runtime layer is the home runtime' );
+        my $done = File::Spec->catfile( $fresh, 'save-done' );
+        my $repo = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
+        my $script = File::Spec->catfile( $fresh, 'symlink-save.pl' );
+        _wfile( $script, <<'CHILD', 0644 );
+use strict; use warnings;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PathRegistry;
+my ( $fresh, $done, $link ) = @ARGV;
+$ENV{HOME} = $fresh;
+$ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS} = $link;
+delete $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+delete $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+delete $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+chdir $fresh or die "chdir $fresh: $!";
+my $paths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $config = Developer::Dashboard::Config->new(
+    files => $files, paths => $paths, repo_root => $fresh );
+my $saved = eval { $config->save_global_web_settings( no_editor => 1 ); 1 };
+my $error = $@ // '';
+open my $fh, '>:raw', $done or die "write $done: $!";
+print {$fh} $saved ? "ok\n" : "error: $error";
+close $fh;
+CHILD
+        my $pid = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X,
+            '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
+            '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
+            '-I' . File::Spec->catdir( $repo, 'lib' ),
+            $script, $fresh, $done, $link ], {} );
+        my $deadline = time() + 15;
+        select( undef, undef, undef, 0.05 ) while !-e $done && time() < $deadline;
+        Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' )
+          if !-e $done;
+        Developer::Dashboard::GoRoutine::wait_process($pid);
+        my $outcome = '';
+        if ( open my $fh, '<:raw', $done ) { local $/; $outcome = <$fh> // ''; close $fh }
+        ok( $outcome eq "ok\n",
+            'an explicit save over a symlinked runtime layer completes, never deadlocks' )
+          or diag $outcome eq '' ? 'no outcome inside 15 seconds: the save hung'
+            : "outcome=$outcome";
+        my $after = eval { $fcfg->web_settings->{no_editor} };
+        my $read_error = $@ // '';
+        chdir $home or die "chdir $home: $!";
+        is( $after, 1,
+            'the symlinked-layer explicit --no-editor stands against the repo false' )
+          or diag "read error: $read_error";
+    }
+    chdir $home or die "chdir $home: $!";
+}
+
+# The readiness probe must knock on the requested family
+# too: _port_accepting_connections maps every host carrying
+# a colon to 127.0.0.1, so a dead ::1 child beside a real
+# 127.0.0.1 bystander reads ready in both branches, and a
+# real ::1 listener nobody enumerated never reads ready at
+# all. Enumeration stands empty at the established seam, so
+# what is judged is the probe alone. Named, not pinned here:
+# an enumerated bystander is a different question, because
+# contention for a colon host stands port-only today and
+# every listed pid contends, whatever family it bound.
+{
+    chdir $home or die "chdir $home: $!";
+    my $have_ip = eval { require IO::Socket::IP; 1 };
+    my $accepts = sub {
+        my ( $host, $port ) = @_;
+        my $sock = $host =~ /:/
+          ? ( $have_ip && IO::Socket::IP->new(
+                PeerHost => $host, PeerPort => $port, Proto => 'tcp', Timeout => 1 ) )
+          : IO::Socket::INET->new(
+                PeerAddr => $host, PeerPort => $port, Proto => 'tcp', Timeout => 1 );
+        return 0 if !$sock;
+        close $sock;
+        return 1;
+    };
+    my $v6 = $have_ip && IO::Socket::IP->new(
+        LocalHost => '::1', LocalPort => 0, Listen => 128, ReuseAddr => 1 );
+    $v6 = undef if $v6 && $accepts->( '127.0.0.1', $v6->sockport );
+    my $listener;
+    for ( 1 .. 5 ) {
+        $listener = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 128, ReuseAddr => 1,
+        ) or die "listen: $!";
+        last if !$v6 || $listener->sockport != $v6->sockport;
+        close $listener;
+        $listener = undef;
+    }
+    my $port = $listener->sockport;
+    my $usable = $accepts->( '127.0.0.1', $port ) && !$accepts->( '::1', $port );
+  SKIP: {
+        skip 'this loopback does not separate 127.0.0.1 from ::1', 5
+          if !$usable;
+        ok( $usable,
+            'ipv6 premise: a real listener accepts on 127.0.0.1, nothing on ::1' );
+        my $manager = Developer::Dashboard::RuntimeManager->new(
+            app_builder => sub { die "app_builder must not be reached\n" },
+            config => $config, files => $files, paths => $paths,
+            runner => Developer::Dashboard::CollectorRunner->new(
+                collectors => Developer::Dashboard::Collector->new( paths => $paths ),
+                config => $config, files => $files, paths => $paths ),
+        );
+        my $dead = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, '-e', 'exit 0' ], {} );
+        Developer::Dashboard::GoRoutine::wait_process($dead);
+        local $ENV{DEVELOPER_DASHBOARD_RUNTIME_STABILITY_POLLS} = 3;
+        local $ENV{DEVELOPER_DASHBOARD_RUNTIME_CONFIRMATION_POLLS} = 2;
+        my %state = ( host => '::1', port => $port, workers => 1,
+            ssl => 0, status => 'running', pid => $dead );
+        my $windows;
+        no warnings 'redefine';
+        local *Developer::Dashboard::RuntimeManager::is_windows =
+          sub { return $windows };
+        local *Developer::Dashboard::RuntimeManager::running_web =
+          sub { return { %state } };
+        local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port =
+          sub { return () };
+        local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port =
+          sub { return {} };
+        local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval =
+          sub { return 0.01 };
+        for my $branch ( [ 'posix', 0 ], [ 'windows', 1 ] ) {
+            my ($name) = @{$branch};
+            $windows = $branch->[1];
+            $state{port} = $port;
+            is( $manager->_web_runtime_ready( $dead, $port, '::1' ) ? 1 : 0, 0,
+                "readiness $name: the probe never re-admits a 127.0.0.1 bystander to a ::1 serve" );
+        }
+      SKIP: {
+            skip 'no ::1 listener stands on this platform', 2 if !$v6;
+            for my $branch ( [ 'posix', 0 ], [ 'windows', 1 ] ) {
+                my ($name) = @{$branch};
+                $windows = $branch->[1];
+                $state{port} = $v6->sockport;
+                is( $manager->_web_runtime_ready( $dead, $v6->sockport, '::1' ) ? 1 : 0, 1,
+                    "readiness $name guard: a real ::1 listener accepting still reads ready" );
+            }
+        }
+    }
+    close $listener if $listener;
+    close $v6 if $v6;
+}
+
+# The singleton stop, with a worker to lose: the cells at
+# the top refuse a stop nobody stands behind, so a gate
+# that answered 403 after killing would pass them. A titled
+# worker ticks a counter; a twin first proves the platform
+# kill reaches such a worker in normal mode, and where it
+# does not - a $0 title no process table shows - the cell
+# skips rather than judging the gate on a kill that never
+# lands. Where it does, the read-only stop is refused by
+# name and the worker goes on ticking. Every wait bounded,
+# every worker reaped whatever happens.
+{
+    chdir $home or die "chdir $home: $!";
+    $config->save_global_web_settings( no_editor => 0 );
+    my $stamp = 'ISSUE546-' . $$ . '-' . int( rand(1_000_000) );
+    my $worker = sub {
+        my ( $name, $counter ) = @_;
+        return Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, '-e',
+              '$0 = "d2 ajax: ' . $name . '"; my $f = shift @ARGV;'
+              . ' while (1) { open my $fh, ">>", $f or die $!;'
+              . ' print {$fh} "run\n"; close $fh;'
+              . ' select undef, undef, undef, 0.05 }',
+              File::Spec->catfile( $home, $counter ) ], {} );
+    };
+    my $reap = sub {
+        my ($pid) = @_;
+        eval { Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' ) };
+        eval { Developer::Dashboard::GoRoutine::wait_process($pid) };
+        return;
+    };
+    my $grows_past = sub {
+        my ( $counter, $mark ) = @_;
+        my $deadline = Time::HiRes::time() + 10;
+        select( undef, undef, undef, 0.05 )
+          while _count($counter) <= $mark && Time::HiRes::time() < $deadline;
+        return _count($counter) > $mark ? 1 : 0;
+    };
+    my $twin = $worker->( "$stamp-twin", 'singleton-twin.runs' );
+    my $ticking = $grows_past->( 'singleton-twin.runs', 0 );
+    my ($twin_code) = _req( _app($config), path => '/ajax/singleton/stop',
+        query => "singleton=$stamp-twin" );
+    my $killed = 0;
+    if ($ticking) {
+        my $deadline = Time::HiRes::time() + 6;
+        my $last     = _count('singleton-twin.runs');
+        my $stable   = Time::HiRes::time();
+        while ( Time::HiRes::time() < $deadline ) {
+            select( undef, undef, undef, 0.05 );
+            my $now = _count('singleton-twin.runs');
+            if ( $now != $last ) { $last = $now; $stable = Time::HiRes::time(); next }
+            if ( Time::HiRes::time() - $stable >= 0.8 ) { $killed = 1; last }
+        }
+    }
+    $reap->($twin);
+  SKIP: {
+        skip 'the platform singleton kill reaches no titled worker here', 3
+          if !$killed;
+        ok( $twin_code == 204 && $killed,
+            'singleton control: a normal stop kills the titled twin, its ticks cease' )
+          or diag "code=$twin_code";
+        my $guard = $worker->( "$stamp-guard", 'singleton-guard.runs' );
+        $grows_past->( 'singleton-guard.runs', 0 );
+        $config->save_global_web_settings( no_editor => 1 );
+        my ( $code, $body ) = _req( _app($config), path => '/ajax/singleton/stop',
+            query => "singleton=$stamp-guard" );
+        my $alive = $grows_past->( 'singleton-guard.runs',
+            _count('singleton-guard.runs') );
+        $reap->($guard);
+        ok( $code == 403 && $body =~ /read-only no-editor/i,
+            'singleton stop: read-only refuses by name with a worker standing' )
+          or diag "code=$code body=$body";
+        ok( $alive,
+            'singleton stop: the refused stop leaves the worker alive and ticking' );
+    }
+}
 
 
 done_testing();
@@ -2442,7 +2884,13 @@ surface first proves it executes in normal mode, with a
 counter file or a unique answer as the side effect, and
 then proves the identical request under no_editor is
 refused by name with no new side effect. Status, rendering
-and static reads stay available.
+and static reads stay available. The explicit choice itself
+is pinned where it can leak or be lost: a choice saved
+outside any project, the plain value beside the marker, a
+project reached through a symlink, the canonical home
+appearing beside .d2, and a symlinked runtime layer in the
+save lock; and the readiness probe where a 127.0.0.1
+bystander must never answer for a ::1 serve.
 
 =head1 WHY IT EXISTS
 
