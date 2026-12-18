@@ -168,7 +168,10 @@ check, unchanged) and at WebSocket admission, layered roots included.
 Adding a helper again never resurrects a cut session, the last-helper case
 included, and a session record from before epochs existed fails closed, so
 everyone logs in again at upgrade; a legacy account mints its epoch on that
-login, and the login is refused with a named C<500> if the write fails. A live
+login, and the login is refused with a named C<500> if the write fails. That
+login write re-reads the record first: a rotation, revocation or removal
+landing during the derivation is never overwritten or recreated by the
+stale record, and the raced login holds no live session. A live
 WebSocket connection the gate admitted is session-bound: a sweep about once
 a second, and a recheck before every send, end it when the login
 no longer stands, named by a best-effort C<session_revoked>

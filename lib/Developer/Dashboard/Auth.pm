@@ -221,6 +221,36 @@ sub verify_user {
     return $self->_ensure_session_epoch( $verified, $user_file );
 }
 
+# _record_still_stands($user, $file)
+# Re-reads one account record just before a login write built from an
+# earlier read (issue 573, Hugo L1): the derivation between the read
+# and the rename is about 0.6 seconds, and a rotation, revocation or
+# removal landing in that window must never be overwritten or
+# recreated by the stale record - the old password standing again, a
+# removed account returning, a revoked epoch resurrecting. Only the
+# exact record that was verified, still present as a regular file and
+# decoding to the same canonical record, may be written over; changed,
+# vanished, corrupt or unjudgeable all refuse the stale write, and the
+# login then holds no live session against the record as it stands.
+# No lock is taken here alone, because the other account writers take
+# none and a lock one writer holds serialises nothing; the re-read
+# narrows the window from the derivation to the rename itself.
+# Input: verified user hash reference, record file path.
+# Output: boolean.
+sub _record_still_stands {
+    my ( $user, $file ) = @_;
+    my ($state) = _path_judgement($file);
+    return 0 if $state ne 'present';
+    my $standing = eval {
+        open my $fh, '<:raw', $file or die "Unable to read $file: $!";
+        my $content = do { local $/; scalar <$fh> };
+        close $fh;
+        json_decode($content);
+    };
+    return 0 if !$standing || ref $standing ne 'HASH';
+    return json_encode($standing) eq json_encode($user) ? 1 : 0;
+}
+
 # _upgrade_legacy_record($user, $password, $file)
 # Rehashes a legacy single-round SHA-256 record to the PBKDF2 scheme at the
 # moment its owner has just proven the password, and stores the upgraded
@@ -257,6 +287,8 @@ sub _upgrade_legacy_record {
               ? $user->{session_epoch} : _mint_session_epoch(),
             updated_at      => _now_iso8601( tz => "utc" ),
         };
+        die "the account record changed or vanished during the derivation, so the stale upgrade is refused\n"
+          if !_record_still_stands( $user, $file );
         my $tmp = $self->_pending_user_file($file);
         $self->{paths}->atomic_write_secure( $tmp, $file, json_encode($record) );
         $record;
@@ -582,6 +614,7 @@ sub _store_user_record {
 sub _ensure_session_epoch {
     my ( $self, $user, $file ) = @_;
     return $user if _valid_session_epoch( $user->{session_epoch} );
+    return $user if !_record_still_stands( $user, $file );
     my $record = { %{$user}, session_epoch => _mint_session_epoch(),
         updated_at => _now_iso8601( tz => "utc" ) };
     my $stored = eval { $self->_store_user_record( $record, $file ) };
@@ -1105,7 +1138,10 @@ before stretching was introduced used a single-round salted SHA-256 hash and
 are still accepted, so tightening the scheme never locks out an established
 helper user; when the owner of such a record next logs in successfully, the
 record is rehashed to the stretched scheme and stored, so only records whose
-owners never log in remain on the old hash.
+owners never log in remain on the old hash. The record is re-read just
+before that write, and before an epoch backfill alike: a rotation,
+revocation or removal landing during the derivation refuses the stale
+write, so it is never overwritten or recreated.
 
 New and existing PBKDF2 helper-password hashes use 210,000 HMAC-SHA256 rounds.
 When the compiled Dashboard XS extension and a compatible system
