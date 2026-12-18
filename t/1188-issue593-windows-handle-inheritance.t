@@ -72,18 +72,33 @@ print "child=\$pid\\n";
 PERL
 );
 
-# The defect premise itself: the parent stdout pipe write end
-# must be inheritable, or inherit-everything goes green silently.
+# The defect premise itself, staged not assumed: the parent
+# stdout pipe write end is made inheritable on purpose before
+# any spawn, then read back, or inherit-everything could go
+# green silently on a pipe Perl happened to create private.
+# Build 1114 red showed this pipe inheritable as Perl made it,
+# but the premise must not ride on that accident. Spliced into
+# every EOF parent below; a staging that cannot set and read
+# back HANDLE_FLAG_INHERIT dies naming itself, never passes.
 my $inherit_note = <<'NOTE';
 if ( $^O eq 'MSWin32' ) {
     require Win32::API;
     require Win32API::File;
     my $info = Win32::API->new('kernel32','GetHandleInformation','NP','I');
-    my $buf = pack('L',0);
+    my $set  = Win32::API->new('kernel32','SetHandleInformation','NII','I');
     my $h = Win32API::File::GetOsFHandle( \*STDOUT );
-    print 'stdinherit=',
-      ( $h && $info->Call( $h, $buf ) ? ( unpack('L',$buf) & 1 ) : 'unknown' ),
-      "\n";
+    my $read = sub {
+        my $buf = pack('L',0);
+        return $h && $info->Call( $h, $buf )
+          ? ( unpack('L',$buf) & 1 ) : 'unknown';
+    };
+    print 'stdinherit_before=', $read->(), "\n";
+    my $set_ok = $h && $set->Call( $h, 1, 1 ) ? 1 : 0;
+    my $after  = $read->();
+    print "stdinherit=$after\n";
+    die "premise staging failed: handle=" . ( $h // 'undef' )
+      . " set=$set_ok readback=$after\n"
+      if !$set_ok || $after ne '1';
 }
 else { print "stdinherit=na\n" }
 NOTE
@@ -91,6 +106,7 @@ NOTE
 for my $arm (qw(control spawn)) {
     my $parent = write_script( "parent-$arm.pl",
         "\$| = 1;\nprint qq(parent=\$\$\\n);\n"
+          . $inherit_note
           . $arm_body{$arm}
           . "print qq(final line\\n);\nexit 0;\n" );
     my $log = File::Spec->catfile( $dir, "$arm.log" );
@@ -174,7 +190,7 @@ SKIP: {
     my $run_parent = sub {
         my ( $arm, $body ) = @_;
         my $parent = write_script( "parent-$arm.pl",
-            "\$| = 1;\nprint qq(parent=\$\$\\n);\n" . $body
+            "\$| = 1;\nprint qq(parent=\$\$\\n);\n" . $inherit_note . $body
               . "print qq(final line\\n);\nexit 0;\n" );
         my $result = File::Spec->catfile( $dir, "$arm.result" );
         my $reader = write_script( "reader-$arm.pl", <<'READER' );
