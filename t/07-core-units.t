@@ -4473,8 +4473,16 @@ ok( !defined $runner->stop_loop('missing-loop'), 'stop_loop returns undef when n
 my $timeout_marker = File::Spec->catfile( $home, 'timeout-started-794' );
 unlink $timeout_marker;
 my $timeout_job = {
-    name       => 'timeout.collector',
-    command    => $perl_shell . q{ -e 'open my $f, q(>), $ARGV[0] or die $!; print $f q(started794); close $f or die $!; sleep 60' "} . _shell_path($timeout_marker) . '"',
+    name => 'timeout.collector',
+    # Bare perl, as the env job below spells it, never $^X: this
+    # is a shell command, and on Windows $^X is a backslash path.
+    # Where a POSIX shell takes the run (issue 494) those
+    # backslashes are escapes, the name that reaches the shell
+    # exists nowhere, and the shell exits 127 at once - a command
+    # that never ran, judged as a timeout that never fired
+    # (build 1173, 127 not 124). The pin is the runner's bound,
+    # not the interpreter's path.
+    command    => q{perl -e 'open my $f, q(>), $ARGV[0] or die $!; print $f q(started794); close $f or die $!; sleep 60' "} . _shell_path($timeout_marker) . '"',
     cwd        => 'home',
     timeout_ms => 5000,
 };
