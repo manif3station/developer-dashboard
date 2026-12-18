@@ -21,6 +21,7 @@ use warnings;
 # entry and makes no gap, however it is spelled; the other
 # sections stand exactly as if it were absent.
 
+use Cwd qw(getcwd);
 use File::Temp qw(tempdir);
 use Test::More;
 use Time::HiRes ();
@@ -32,6 +33,7 @@ use lib "$Bin/../blib/arch";
 use Developer::Dashboard::Auth;
 use Developer::Dashboard::Config;
 use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PageDocument;
 use Developer::Dashboard::PageStore;
 use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::SessionStore;
@@ -91,27 +93,82 @@ sub names   { map { $_->{name} } entries( $_[0] ) }
 {
     my $home = tempdir( CLEANUP => 1 );
     local $ENV{HOME} = $home;
+    # The neighbouring editor fixtures' hygiene, both halves
+    # (CodeRabbit on PR 606): an inherited SSL-proxy marker
+    # makes this plain loopback request read as a proxied
+    # backend one, and the checkout this file runs from is a
+    # runtime layer of its own, so a saved page there stands
+    # in the lookup path. Clear the marker, and serve from
+    # inside the temporary home, as t/1187 does.
+    delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
     delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
     delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+    my $cwd = getcwd();
+    chdir $home or die "Unable to chdir to $home: $!";
     my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
     my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $store = Developer::Dashboard::PageStore->new( paths => $paths );
     my $app   = Developer::Dashboard::Web::App->new(
         auth     => Developer::Dashboard::Auth->new( files => $files, paths => $paths ),
         config   => Developer::Dashboard::Config->new( files => $files, paths => $paths ),
-        pages    => Developer::Dashboard::PageStore->new( paths => $paths ),
+        pages    => $store,
         sessions => Developer::Dashboard::SessionStore->new( paths => $paths ) );
-    my $res  = $app->handle( path => '/', remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' } );
-    my $html = $res->[2];
-    if ( ref $html eq 'HASH' && ref $html->{stream} eq 'CODE' ) {
-        my $out = ''; $html->{stream}->( sub { $out .= $_[0] if defined $_[0] } ); $html = $out;
-    }
-    is( $res->[0], 200, 'fresh editor serves' );
+    my $get = sub {
+        my ($path) = @_;
+        my $res  = $app->handle( path => $path, remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' } );
+        my $html = $res->[2];
+        if ( ref $html eq 'HASH' && ref $html->{stream} eq 'CODE' ) {
+            my $out = ''; $html->{stream}->( sub { $out .= $_[0] if defined $_[0] } ); $html = $out;
+        }
+        return ( $res->[0], $html // '' );
+    };
+    my ( $status, $html ) = $get->('/');
+    is( $status, 200, 'fresh editor serves' );
     like( $html, qr/\.editor-rail-add\s*\{[^}]*cursor:\s*pointer/s,
         'CSS: the add entry carries cursor pointer' );
     like( $html, qr/\.editor-rail-add\s+\.editor-rail-name\s*\{[^}]*text-decoration:\s*underline/s,
         'CSS: the add entry name is underlined' );
     unlike( $html, qr/\.editor-rail-entry\s*\{[^}]*cursor:\s*pointer/s,
         'CSS: plain entries gain no pointer' );
+
+    # CodeRabbit on PR 606: the centre placeholder must read
+    # the same CODE1 identity as the rail and guide. A page
+    # carrying CODE01 and no CODE1 has its first code block,
+    # so the rail states CODE1 present; the centre must not
+    # still offer a missing CODE1 placeholder beside it.
+    # Judged on the served page, so the canonical identity
+    # may be shared at any seam. The control page with no
+    # code block at all keeps its placeholder, so a fix that
+    # simply drops the placeholder reds here.
+    for my $case (
+        [ code01page => [ { id => 'CODE01', body => 'print 1' } ] ],
+        [ nocodepage => [] ],
+      )
+    {
+        $store->save_page( Developer::Dashboard::PageDocument->new(
+            id          => $case->[0],
+            title       => 'Placeholder Page',
+            description => 'A note body',
+            layout      => { body => '<p>body</p>' },
+            state       => { project => 'demo' },
+            meta        => { codes => $case->[1] },
+        ) );
+    }
+    my ( $s01, $h01 ) = $get->('/app/code01page/edit');
+    is( $s01, 200, 'CODE01 page: its editor serves' );
+    ok( index( $h01, 'CODE01' ) >= 0,
+        'CODE01 page premise: the saved spelling reaches the editor' );
+    is( by_name( $h01, 'CODE1' )->{state}, 'present',
+        'CODE01 page premise: the rail states CODE1 present' );
+    ok( index( $h01,
+            '<section class="editor-block editor-block-missing" data-section="CODE1">' ) < 0,
+        'CODE01 page: no missing CODE1 placeholder contradicts the rail' );
+    my ( $snone, $hnone ) = $get->('/app/nocodepage/edit');
+    is( $snone, 200, 'no-code page: its editor serves' );
+    ok( index( $hnone,
+            '<section class="editor-block editor-block-missing" data-section="CODE1">' ) >= 0,
+        'no-code page: the missing CODE1 placeholder stands' );
+    chdir $cwd or die "Unable to chdir back to $cwd: $!";
 }
 
 # --- HEAD present and empty: unchanged controls ---
