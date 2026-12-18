@@ -191,11 +191,21 @@ my $ORIG_WRITE     = \&Developer::Dashboard::RuntimeManager::_write_web_state;
 # One scenario, every seam read from it, so a cell states
 # only what differs. listeners, rows, accepting and running
 # are coderefs, which is what lets a generation swap land
-# between two polls of one call. capture_seq, when present,
-# stands the enumeration and address stubs down entirely:
-# the real netstat readers run on the text the sequence
-# hands each capture call, and the last entry repeats, so a
-# fix that re-polls for a consistent snapshot reaches one.
+# between two polls of one call. capture, when present, is
+# a coderef too (Sana, odd/even exact), never a sequence
+# indexed by the raw capture count: a sequence assumes the
+# exact number and parity of capture calls a poll makes -
+# enumeration, PowerShell fallback, addresses, any re-read
+# a fix adds or drops - so a correct fix making one call a
+# poll, or three, shifts every later entry and the cell
+# stages something else entirely. The coderef is handed
+# the seat asking (enum, addrs, fallback or other, from
+# the calling sub), the poll (sleeps so far, the one
+# deterministic boundary) and that seat's own count, and
+# answers from those alone. Extra, fewer or reordered
+# calls in other seats cannot move it; a new single-
+# snapshot sub reads as other and gets the consistent
+# table, which is exactly the fix shape that should pass.
 # Hang bound (Sana, alarm): the seam sleep returns at once,
 # so a fix whose re-poll loop is unbounded - snapshot retry
 # without the poll budget, readiness without its polls -
@@ -240,6 +250,28 @@ sub _alarm_bounded {
     alarm 0;
     die $error if !$ok;
     return wantarray ? @out : $out[0];
+}
+
+sub _capture_answer {
+    my ( $scen, $seat ) = @_;
+    $scen->{calls}{capture}++;
+    _read_bound($scen);
+    my $n = ++$scen->{capture_seat}{$seat};
+    return $scen->{capture}->( $seat, $scen->{calls}{sleeps} || 0, $n );
+}
+sub _capture_stub {
+    my ($scen) = @_;
+    return sub (&) {
+        my ($inner) = @_;
+        return $ORIG_CAPTURE->($inner) if !$scen->{capture};
+        my $caller = ( caller(1) )[3] || '';
+        my $seat =
+            $caller =~ /_listener_addrs/   ? 'addrs'
+          : $caller =~ /via_netstat/       ? 'enum'
+          : $caller =~ /_listener_pids_for_port\z/ ? 'fallback'
+          :                                  'other';
+        return @{ _capture_answer( $scen, $seat ) };
+    };
 }
 
 sub _with_seams {
@@ -310,13 +342,13 @@ sub _with_seams {
     };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub {
         _read_bound($scen);
-        return $ORIG_LISTENERS->(@_) if $scen->{capture_seq};
+        return $ORIG_LISTENERS->(@_) if $scen->{capture};
         $scen->{calls}{listeners}++;
         return $scen->{listeners}->();
     };
     local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port = sub {
         _read_bound($scen);
-        return $ORIG_ADDRS->(@_) if $scen->{capture_seq};
+        return $ORIG_ADDRS->(@_) if $scen->{capture};
         return $scen->{addrs}
           || { map { $_ => ['127.0.0.1'] } ( $SPAWNED, $CHILD, $FOREIGN, $SUCCESSOR ) };
     };
@@ -329,15 +361,7 @@ sub _with_seams {
         return $ORIG_RUNNING->(@_) if !$scen->{running};
         return $scen->{running}->();
     };
-    local *Developer::Dashboard::RuntimeManager::capture = sub (&) {
-        my ($inner) = @_;
-        return $ORIG_CAPTURE->($inner) if !$scen->{capture_seq};
-        $scen->{calls}{capture}++; _read_bound($scen);
-        my $seq = $scen->{capture_seq};
-        my $at  = $scen->{calls}{capture} - 1;
-        $at = $#{$seq} if $at > $#{$seq};
-        return @{ $seq->[$at] };
-    };
+    local *Developer::Dashboard::RuntimeManager::capture = _capture_stub($scen);
     return _alarm_bounded( 60, $code );
 }
 
@@ -763,7 +787,7 @@ sub _posix_start {
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
       sub { $scen->{calls}{rows}++; return _own_rows() };
     local *Developer::Dashboard::RuntimeManager::_pid_parent = sub { return undef };
-    # Capture parity: with capture_seq the real ss
+    # Capture parity: with capture the real ss
     # enumeration runs on the text handed to capture, as
     # Group C runs the real netstat readers; only the /proc
     # union is stood down, so no real holder on the leg can
@@ -772,17 +796,9 @@ sub _posix_start {
     local *Developer::Dashboard::RuntimeManager::command_in_path = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port_via_proc =
       sub { return () };
-    local *Developer::Dashboard::RuntimeManager::capture = sub (&) {
-        my ($inner) = @_;
-        return $ORIG_CAPTURE->($inner) if !$scen->{capture_seq};
-        $scen->{calls}{capture}++; _read_bound($scen);
-        my $seq = $scen->{capture_seq};
-        my $at  = $scen->{calls}{capture} - 1;
-        $at = $#{$seq} if $at > $#{$seq};
-        return @{ $seq->[$at] };
-    };
+    local *Developer::Dashboard::RuntimeManager::capture = _capture_stub($scen);
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub {
-        return $ORIG_LISTENERS->(@_) if $scen->{capture_seq};
+        return $ORIG_LISTENERS->(@_) if $scen->{capture};
         $scen->{calls}{listeners}++;
         return @{ $scen->{listeners} };
     };
@@ -1157,8 +1173,9 @@ _ready_cell(
 # Group C: one consistent address snapshot. Only capture is
 # stubbed; the enumeration, the address reader and the
 # contending filter are the product's own, reading real
-# netstat text. The last capture entry repeats, so a single
-# snapshot and a re-poll to consistency both pass, and only a
+# netstat text. Capture answers by seat and poll, never by
+# raw call count, so a single snapshot and a re-poll to
+# consistency both pass at any calls-per-poll, and only a
 # start that judges one call's pids by another call's
 # addresses, once, fails.
 # ----------------------------------------------------------------
@@ -1170,31 +1187,65 @@ sub _netstat {
 }
 
 my $BOTH = _netstat( [ '127.0.0.1', $SPAWNED ], [ '127.0.0.2', $FOREIGN ] );
+# Capture coderef shapes (Sana, odd/even exact): constant;
+# one bad address read, the address seat's first, however
+# many enumeration, fallback or other calls stand around
+# it; and a whole first poll bad, every seat, however many
+# calls that poll makes, consistent from the sleep ending it.
+sub _cap_always { my ($v)=@_; return sub { return $v } }
+sub _cap_addrs_once { my ($bad,$good)=@_;
+    return sub { my ($seat,$poll,$n)=@_;
+        return ( $seat eq 'addrs' && $n == 1 ) ? $bad : $good } }
+sub _cap_first_poll { my ($bad,$good)=@_;
+    return sub { my ($seat,$poll,$n)=@_; return $poll == 0 ? $bad : $good } }
+# The seam itself, proven deterministic under interleavings
+# a sequence would shift on: odd and even call counts,
+# extra seats, and a poll of one call against a poll of five.
+{
+    my $bad = [ '', 'bad', 1 ];
+    for my $extra ( 0, 1, 2, 5 ) {
+        my $scen = { calls => {}, capture => _cap_addrs_once( $bad, $BOTH ) };
+        _capture_answer( $scen, $_ ) for ( ('enum','fallback','other') x 2 )[ 0 .. $extra-1 ];
+        my $first = _capture_answer( $scen, 'addrs' );
+        my $again = _capture_answer( $scen, 'addrs' );
+        ok( $first == $bad && $again == $BOTH,
+            "capture coderef: $extra calls in other seats never move the one bad address read" );
+    }
+    for my $calls ( 1, 2, 5 ) {
+        my $scen = { calls => {}, capture => _cap_first_poll( $bad, $BOTH ) };
+        my @first = map { _capture_answer( $scen, 'enum' ) } 1 .. $calls;
+        $scen->{calls}{sleeps}++;
+        ok( ( grep { $_ == $bad } @first ) == $calls
+              && _capture_answer( $scen, 'enum' ) == $BOTH
+              && _capture_answer( $scen, 'addrs' ) == $BOTH,
+            "capture coderef: a first poll of $calls calls is bad whole, the next consistent" );
+    }
+}
 
 my @snapshots = (
     [   'control: an unrelated 127.0.0.2 listener, one consistent table',
-        [ $BOTH, $BOTH ], 1,
+        _cap_always($BOTH), 1,
     ],
     # The holder alone: the foreign holder standing and the
     # own child unbound. The both-listed table ReuseAddr can
     # give is the seam contending control in Group A.
     [   'control: a foreign listener alone on 127.0.0.1 itself',
-        [ _netstat( [ '127.0.0.1', $FOREIGN ] ) ], 0,
+        _cap_always( _netstat( [ '127.0.0.1', $FOREIGN ] ) ), 0,
     ],
     [   'control: a wildcard foreign listener alone',
-        [ _netstat( [ '0.0.0.0', $FOREIGN ] ) ], 0,
+        _cap_always( _netstat( [ '0.0.0.0', $FOREIGN ] ) ), 0,
     ],
     [   'snapshot: the 127.0.0.2 listener gone by the address call',
-        [ $BOTH, _netstat( [ '127.0.0.1', $SPAWNED ] ), $BOTH ], 1,
+        _cap_addrs_once( _netstat( [ '127.0.0.1', $SPAWNED ] ), $BOTH ), 1,
     ],
     [   'snapshot: the address call fails after enumeration',
-        [ $BOTH, [ '', 'netstat failed', 1 ], $BOTH ], 1,
+        _cap_addrs_once( [ '', 'netstat failed', 1 ], $BOTH ), 1,
     ],
 );
 for my $case (@snapshots) {
     my ( $name, $seq, $allowed ) = @{$case};
     my $scen = {
-        capture_seq => $seq,
+        capture => $seq,
         rows        => sub { return _own_rows() },
     };
     _with_seams( $scen, sub {
@@ -1258,19 +1309,18 @@ for my $case (@snapshots) {
 # unpinned - and the last is a live hole at the 546 head,
 # where a Windows start that never saw a listener returns
 # the spawned pid as success, unrecorded and unproven.
-# Sequences carry the PowerShell fallback's call too (a
-# failed or empty netstat with the port accepting asks
-# it), and the last entry repeats, so one snapshot and
-# two calls both reach the consistent table.
+# The whole first poll is bad in every seat, fallback
+# included, at any call count; consistency stands from
+# the sleep ending it.
 {
     my $fail  = [ '', 'netstat failed', 1 ];
     my $empty = _netstat();
     for my $case (
-        [ 'enumeration fails first', [ $fail, $fail, $BOTH, $BOTH ] ],
-        [ 'empty table while the child binds', [ $empty, $fail, $BOTH, $BOTH ] ],
+        [ 'enumeration fails first', _cap_first_poll( $fail, $BOTH ) ],
+        [ 'empty table while the child binds', _cap_first_poll( $empty, $BOTH ) ],
     ) {
         my ( $name, $seq ) = @{$case};
-        my $scen = { capture_seq => $seq, rows => sub { return _own_rows() } };
+        my $scen = { capture => $seq, rows => sub { return _own_rows() } };
         _with_seams( $scen, sub {
             my ( $pid, $error ) = _start($scen);
             is( $pid, $SPAWNED,
@@ -1281,7 +1331,7 @@ for my $case (@snapshots) {
               or diag _diag_scen( $scen, $error );
         } );
     }
-    my $scen = { capture_seq => [ $fail ], rows => sub { return _own_rows() } };
+    my $scen = { capture => _cap_always($fail), rows => sub { return _own_rows() } };
     _with_seams( $scen, sub {
         my ( $pid, $error ) = _start($scen);
         _refusal_cells( 'capture permanent: no listener ever seen, capture fails every poll',
@@ -1309,7 +1359,7 @@ for my $case (@snapshots) {
             '', 0 ];
     };
     my $fail = [ '', '', 1 ];
-    my $scen = { capture_seq => [ $fail, $ss->($SPAWNED) ],
+    my $scen = { capture => _cap_first_poll( $fail, $ss->($SPAWNED) ),
                  addrs => { $SPAWNED => ['127.0.0.1'] } };
     my ( $pid, $error ) = _posix_start($scen);
     ok( ( $scen->{calls}{capture} || 0 ) >= 2,
@@ -1318,11 +1368,11 @@ for my $case (@snapshots) {
     is( $pid, $SPAWNED,
         'capture parity POSIX: a failed ss first, then the own listener starts' )
       or diag _diag_scen( $scen, $error );
-    $scen = { capture_seq => [ $ss->($FOREIGN) ],
+    $scen = { capture => _cap_always( $ss->($FOREIGN) ),
               addrs => { $FOREIGN => ['127.0.0.1'] } };
     ( $pid, $error ) = _posix_start($scen);
     _refusal_cells( 'capture parity POSIX: the ss holder alone', $scen, $pid, $error );
-    $scen = { capture_seq => [ $fail ], addrs => {} };
+    $scen = { capture => _cap_always($fail), addrs => {} };
     ( $pid, $error ) = _posix_start($scen);
     _refusal_cells( 'capture parity POSIX: capture fails every poll, no listener ever',
         $scen, $pid, $error );
@@ -1355,7 +1405,7 @@ for my $case (@snapshots) {
           && ( $scen->{calls}{sleeps} || 0 ) == 0,
         'Windows cap: a no-sleep listener loop reds at the read cap, no alarm needed' )
       or diag _diag_scen( $scen, $error );
-    $scen = { capture_seq => [ _netstat() ], rows => sub { return _own_rows() } };
+    $scen = { capture => _cap_always( _netstat() ), rows => sub { return _own_rows() } };
     $error = '';
     _with_seams( $scen, sub {
         eval {
