@@ -505,6 +505,121 @@ for my $case (
     } );
 }
 
+
+# Same-address foreign holder, and POSIX parity (Sana).
+# The contending control above lists the spawned listener
+# beside the foreign one, a table a held address cannot
+# give: the own child never bound. The holder alone is the
+# real start, positively foreign is permanent at once
+# (never a budget of polls, never retryable), and a holder
+# first seen through a failed tree query must not be adopted
+# on the unproven poll before it is proven foreign.
+for my $case (
+    [ 'same-address', '127.0.0.1' ],
+    [ 'wildcard',     '0.0.0.0' ],
+) {
+    my ( $name, $addr ) = @{$case};
+    my $scen = {
+        listeners => sub { return ($FOREIGN) },
+        rows      => sub { return _own_rows() },
+        addrs     => { $FOREIGN => [$addr] },
+    };
+    _with_seams( $scen, sub {
+        my ( $pid, $error ) = _start($scen);
+        _refusal_cells( "holder alone, $name foreign", $scen, $pid, $error );
+        ok( $error !~ /Address already in use|Unable to confirm dashboard web service stayed running|Unable to start dashboard web service/,
+            "holder alone, $name: the refusal stays outside the retryable set" )
+          or diag _diag_scen( $scen, $error );
+        ok( ( $scen->{calls}{spawns} || 0 ) == 1
+              && ( $scen->{calls}{sleeps} || 0 ) == 0,
+            "holder alone, $name: positively foreign refuses on the first poll, one spawn" )
+          or diag _diag_scen( $scen, $error );
+    } );
+}
+{
+    my $phase = 1;
+    my $scen  = {
+        listeners => sub { return ($FOREIGN) },
+        rows => sub { return $phase == 1 ? undef : _own_rows() },
+        addrs    => { $FOREIGN => ['127.0.0.1'] },
+        on_sleep => sub { $phase = 2 },
+    };
+    _with_seams( $scen, sub {
+        my ( $pid, $error ) = _start($scen);
+        is( $phase, 2,
+            'holder through a tree failure: the unproven poll is never adopted' )
+          or diag _diag_scen( $scen, $error );
+        _refusal_cells( 'holder proven foreign after a tree failure',
+            $scen, $pid, $error );
+    } );
+}
+
+# Parity: the Windows verdict is the POSIX staging verdict
+# (issue 384), so the same three proven shapes are judged
+# on _start_web_background with procfs rows - ordinary
+# starts, a 127.0.0.2 bystander does not block, and the
+# same-address holder alone refuses loudly, non-retryable,
+# first poll, no state, child ended. Only proven shapes:
+# 579's fail-closed unproven contract is Windows-scoped,
+# and no POSIX unproven behaviour is pinned or widened here.
+sub _posix_start {
+    my ($scen) = @_;
+    $scen->{terminated} = [];
+    $scen->{calls}      = {};
+    no warnings 'redefine';
+    local $Developer::Dashboard::Platform::OS_NAME = 'linux';
+    local *Developer::Dashboard::RuntimeManager::sleep = sub {
+        $scen->{calls}{sleeps}++; return 0;
+    };
+    local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval = sub {0};
+    local *Developer::Dashboard::RuntimeManager::_runtime_stability_polls = sub {4};
+    local *Developer::Dashboard::RuntimeManager::_background_web_command =
+      sub { return ('perl') };
+    local *Developer::Dashboard::GoRoutine::spawn = sub {
+        $scen->{calls}{spawns}++; return $SPAWNED;
+    };
+    local *Developer::Dashboard::RuntimeManager::_configured_websocket_port =
+      sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_terminate_spawned_web_child =
+      sub { push @{ $scen->{terminated} }, $_[1]; return 1 };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+      sub { return _own_rows() };
+    local *Developer::Dashboard::RuntimeManager::_pid_parent = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port =
+      sub { return @{ $scen->{listeners} } };
+    local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port =
+      sub { return $scen->{addrs} };
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+      sub { return 1 };
+    $manager->_cleanup_web_files;
+    my $pid = eval {
+        $manager->_start_web_background(
+            host => '127.0.0.1', port => $PORT, workers => 1, ssl => 0 );
+    };
+    return ( $pid, $@ // '' );
+}
+{
+    my $scen = { listeners => [$SPAWNED],
+                 addrs => { $SPAWNED => ['127.0.0.1'] } };
+    my ( $pid, $error ) = _posix_start($scen);
+    is( $pid, $SPAWNED, 'parity POSIX: an ordinary proven start starts' )
+      or diag "error=$error";
+    $scen = { listeners => [ $SPAWNED, $FOREIGN ],
+              addrs => { $SPAWNED => ['127.0.0.1'], $FOREIGN => ['127.0.0.2'] } };
+    ( $pid, $error ) = _posix_start($scen);
+    is( $pid, $SPAWNED,
+        'parity POSIX: a foreign 127.0.0.2 bystander does not block 127.0.0.1' )
+      or diag "error=$error";
+    $scen = { listeners => [$FOREIGN],
+              addrs => { $FOREIGN => ['127.0.0.1'] } };
+    ( $pid, $error ) = _posix_start($scen);
+    _refusal_cells( 'parity POSIX: same-address holder alone', $scen, $pid, $error );
+    ok( $error !~ /Address already in use|Unable to confirm dashboard web service stayed running|Unable to start dashboard web service/
+          && ( $scen->{calls}{sleeps} || 0 ) == 0,
+        'parity POSIX: the holder refusal is non-retryable and first-poll, as on Windows' )
+      or diag _diag_scen( $scen, $error );
+}
+
 # ----------------------------------------------------------------
 # Group B: one generation, from selection to the state write.
 # The swap lands between polls of one call, driven by the
@@ -830,17 +945,15 @@ my @snapshots = (
     [   'control: an unrelated 127.0.0.2 listener, one consistent table',
         [ $BOTH, $BOTH ], 1,
     ],
-    [   'control: a foreign listener on 127.0.0.1 itself',
-        [   _netstat( [ '127.0.0.1', $SPAWNED ], [ '127.0.0.1', $FOREIGN ] ),
-            _netstat( [ '127.0.0.1', $SPAWNED ], [ '127.0.0.1', $FOREIGN ] ),
-        ],
-        0,
+    # The holder alone (Sana): two listeners on one address
+    # and port, or a loopback beside a wildcard, is a table
+    # no socket can produce without reuse. The real shape is
+    # the foreign holder standing and the own child unbound.
+    [   'control: a foreign listener alone on 127.0.0.1 itself',
+        [ _netstat( [ '127.0.0.1', $FOREIGN ] ) ], 0,
     ],
-    [   'control: a wildcard foreign listener',
-        [   _netstat( [ '127.0.0.1', $SPAWNED ], [ '0.0.0.0', $FOREIGN ] ),
-            _netstat( [ '127.0.0.1', $SPAWNED ], [ '0.0.0.0', $FOREIGN ] ),
-        ],
-        0,
+    [   'control: a wildcard foreign listener alone',
+        [ _netstat( [ '0.0.0.0', $FOREIGN ] ) ], 0,
     ],
     [   'snapshot: the 127.0.0.2 listener gone by the address call',
         [ $BOTH, _netstat( [ '127.0.0.1', $SPAWNED ] ), $BOTH ], 1,
