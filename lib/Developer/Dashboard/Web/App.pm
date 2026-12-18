@@ -3292,6 +3292,9 @@ sub _editor_guide_html {
         return $items[0] . ' and ' . $items[1] if @items == 2;
         return join( ', ', @items[ 0 .. $#items - 1 ] ) . ' and ' . $items[-1];
     };
+    # A collapsed gap item stands for many sections; the verb
+    # agrees with the sections, never the item count.
+    my $missing_sections = @missing + ( $gap_total > 10 ? $gap_total - 1 : 0 );
     my $list = $list_for->(@present);
     my @others = grep { $_ ne 'TITLE' && $_ ne 'STASH' } @EDITOR_SECTION_ORDER;
     my $blank =
@@ -3307,7 +3310,7 @@ sub _editor_guide_html {
           . ( $count == 1 ? ' block present' : ' blocks present' )
           . ( $count ? " ($list)" : '' )
           . ( @missing
-              ? '. ' . $list_for->(@missing) . ( @missing == 1 ? ' is not created yet.' : ' are not created yet.' )
+              ? '. ' . $list_for->(@missing) . ( $missing_sections == 1 ? ' is not created yet.' : ' are not created yet.' )
               : ' - every section is on this page.' );
     }
     else {
@@ -3318,7 +3321,7 @@ sub _editor_guide_html {
           . ( $count == 1 ? ' block present' : ' blocks present' )
           . ( $count ? " ($list)" : '' )
           . ( @missing
-              ? '. ' . $list_for->(@missing) . ( @missing == 1 ? ' is not created yet.' : ' are not created yet.' )
+              ? '. ' . $list_for->(@missing) . ( $missing_sections == 1 ? ' is not created yet.' : ' are not created yet.' )
               : ' - every section is on this page.' );
     }
     my $alert = '';
