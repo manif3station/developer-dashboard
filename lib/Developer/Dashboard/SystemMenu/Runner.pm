@@ -968,13 +968,13 @@ sub _worker_token {
 sub _signal_worker {
     my ( $self, $pid, $signal ) = @_;
     return 0 if !defined $pid || $pid !~ /\A\d+\z/ || $pid <= 1 || $pid == $$;
-    return 0 if $signal !~ /\A(?:TERM|KILL|STOP)\z/;
+    return 0 if $signal !~ /\A(?:TERM|KILL|STOP|CONT)\z/;
     if ( $^O eq 'MSWin32' ) {
 
         # No STOP on Windows, and no family census owed
         # there either (issue 521): refused, never mapped
         # onto a terminate.
-        return 0 if $signal eq 'STOP';
+        return 0 if $signal eq 'STOP' || $signal eq 'CONT';
         return 0 if !Developer::Dashboard::GoRoutine::is_spawn_child($pid);
         terminate_process( $pid, $signal );
         return 1;
@@ -1000,6 +1000,7 @@ sub _signal_worker {
     my $waited = waitpid( $pid, POSIX::WNOHANG() );
     if ( $waited == 0 ) {
         return kill( POSIX::SIGSTOP(), $pid ) ? 1 : 0 if $signal eq 'STOP';
+        return kill( POSIX::SIGCONT(), $pid ) ? 1 : 0 if $signal eq 'CONT';
         terminate_process( $pid, $signal );
         return 1;
     }
@@ -1011,6 +1012,7 @@ sub _signal_worker {
             $pid, $token,
             $signal eq 'TERM' ? POSIX::SIGTERM()
             : $signal eq 'STOP' ? POSIX::SIGSTOP()
+            : $signal eq 'CONT' ? POSIX::SIGCONT()
             :                     POSIX::SIGKILL() );
     };
     return $result && $result->{signalled} ? 1 : 0;
@@ -1044,6 +1046,43 @@ sub _signal_member {
     }
     terminate_process( $pid, 'KILL' );
     return 1;
+}
+
+# _shutdown_snapshot($pid)
+# Issue 479: the TERM, with the family named first while
+# the worker still stands live to name it. A worker that
+# ends inside or just past the reap grace leaves its
+# children reparented and unnamed, and a census over the
+# zombie closes on the emptied chain beside a live helper
+# - so the proven worker is stopped, its descendants read
+# with their tokens, and only then sent TERM and continued
+# so its handler runs. The snapshot is spent only where
+# the worker has ended by the KILL step; a live worker
+# earns the fresh close. Its named limit: a child born
+# between the continue and the worker's end stands in no
+# snapshot - the worker is already under its TERM then,
+# which is what keeps the window the handler's own. No
+# snapshot (Windows, absent table, worker already ended
+# or unproven at the STOP) leaves the TERM exactly as it
+# stood.
+# Input: runner object and the worker's process id.
+# Output: a hash carrying the snapshot family or undef
+#         inside it, or false where nobody was signalled.
+sub _shutdown_snapshot {
+    my ( $self, $pid ) = @_;
+    my $family;
+    if (   $^O ne 'MSWin32'
+        && $self->_signal_worker( $pid, 'STOP' )
+        && $self->_stop_confirmed($pid)
+        && !$self->_member_gone($pid) )
+    {
+        $family = $self->_worker_descendants($pid);
+        $family = undef if $self->_member_gone($pid);
+    }
+    my $termed = $self->_signal_worker( $pid, 'TERM' );
+    $self->_signal_worker( $pid, 'CONT' ) if $^O ne 'MSWin32';
+    return 0 if !$termed;
+    return { family => $family };
 }
 
 # _shutdown_worker()
@@ -1113,7 +1152,11 @@ sub _shutdown_worker {
             $gone = ( $readable && $reaped && $family_gone ) ? 1 : 0;
             $self->{_closed_teardown} = undef if $gone;
         }
-        elsif ( $self->_signal_worker( $pid, 'TERM' ) ) {
+        elsif ( my $snapshot = $self->_shutdown_snapshot($pid) ) {
+            # _shutdown_snapshot sends the TERM itself, after
+            # naming the family while the worker still stood
+            # live to name it (see there); a false answer
+            # means nobody was signalled.
 
             # Issue 479 wins the entry: only a worker proven
             # this runner's own at the TERM send earns the
@@ -1133,7 +1176,17 @@ sub _shutdown_worker {
                 # and the confirmation judges the whole family,
                 # so the claim and items file clear only on a
                 # teardown that left nothing standing.
-                my ( $family, $state ) = $self->_close_worker_family($pid);
+                # A worker still live earns the fresh close,
+                # births through the grace and all. A worker
+                # ended inside or just past the reap bound
+                # can name nobody now, so the family named
+                # before the TERM stands in its place - and
+                # where no snapshot stood, the close answers
+                # unclosed over the corpse, never closed.
+                my ( $family, $state )
+                  = $self->_member_gone($pid) && $snapshot->{family}
+                  ? ( $snapshot->{family}, 'closed' )
+                  : $self->_close_worker_family( $pid, $snapshot->{family} );
                 my @pids;
                 my @members;
                 my @standing;
@@ -1289,7 +1342,12 @@ sub _member_identity {
 #         retained (quiet, an identity unreadable) or
 #         unclosed.
 sub _close_worker_family {
-    my ( $self, $pid ) = @_;
+    my ( $self, $pid, $snapshot ) = @_;
+    # A pid the pre-TERM snapshot named under another token
+    # has moved since: whoever holds it now is not the child
+    # that stood there, and the fresh census must not launder
+    # it back into the family under its new token.
+    my %named = map { $_->{pid} => $_->{start_token} } @{ $snapshot || [] };
     return ( [], 'closed' ) if $^O eq 'MSWin32';
     require Time::HiRes;
     my $unclosed   = 0;
@@ -1304,14 +1362,36 @@ sub _close_worker_family {
         # and the worker still standing are all owed before
         # the table is read - _stop_confirmed alone also
         # answers for a worker already gone, whose number
-        # may stand reissued.
+        # may stand reissued. A zombie worker is gone in
+        # the same way, however intact its record: the
+        # STOP is moot for an own zombie, a zombie counts
+        # as a confirmed stop and kill 0 still answers for
+        # it, yet its children reparented the moment it
+        # ended, so the chain the census would walk stands
+        # already emptied and two quiet rounds would close
+        # the family beside a live helper nobody named. A
+        # worker already ended can name nobody: unclosed,
+        # with only members an earlier proven round named.
         return ( \@family, 'unclosed' )
           if !$self->_signal_worker( $pid, 'STOP' )
           || !$self->_stop_confirmed($pid)
-          || !process_running($pid);
+          || $self->_member_gone($pid);
         my $found = $self->_worker_descendants($pid);
         return ( \@family, 'unclosed' ) if !defined $found;
-        my @new = grep { !$seen{ $_->{pid} }++ } @{$found};
+
+        # The worker can end inside the table read itself -
+        # stopped, so only an outside KILL ends it, but
+        # that KILL empties the chain exactly the same.
+        # Judged again before the round counts, so no
+        # quiet round is ever taken over a corpse.
+        return ( \@family, 'unclosed' ) if $self->_member_gone($pid);
+        my @new = grep {
+            !$seen{ $_->{pid} }++
+              && !( exists $named{ $_->{pid} }
+                && defined $named{ $_->{pid} }
+                && ( !defined $_->{start_token}
+                    || $_->{start_token} ne $named{ $_->{pid} } ) )
+        } @{$found};
         if ( !@new ) {
             # Two quiet rounds, never one: a fork in flight
             # when its parent stopped can land after a single
