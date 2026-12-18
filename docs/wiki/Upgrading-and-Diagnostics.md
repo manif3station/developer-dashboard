@@ -600,7 +600,12 @@ transcripts by their configured lines or window, and sweeps expired helper
 sessions, and it reports what it scanned and what it removed. `--dry-run`
 reports exactly what a real run would scan, remove and rotate, and changes
 nothing - read that first where the state tree holds something you are unsure
-about. The web log is not rotated by it, or by anything else in the product:
+about. An aged state root nobody can attribute - no runtime metadata, a
+corrupt or unreadable record, or one recording no runtime root - is never
+deleted unconditionally: it is held whole and named in the report under
+`held`, path and reason, as is a root whose recorded layer storage cannot
+judge. Only a layer confirmed absent is stale, so judging an orphan the
+report names is yours. The web log is not rotated by it, or by anything else in the product:
 collector transcripts have a retention policy, the web log simply grows, and
 trimming it is yours.
 

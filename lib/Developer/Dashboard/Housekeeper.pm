@@ -54,7 +54,8 @@ sub run {
         expired_sessions  => 0,
     };
 
-    push @{$removed}, $self->_cleanup_state_roots( min_age_seconds => $min_age_seconds, scanned => $scanned, dry_run => $dry_run );
+    my $held = [];
+    push @{$removed}, $self->_cleanup_state_roots( min_age_seconds => $min_age_seconds, scanned => $scanned, dry_run => $dry_run, held => $held );
     push @{$removed}, $self->_cleanup_temp_files( min_age_seconds => $min_age_seconds, scanned => $scanned, dry_run => $dry_run );
     push @{$removed}, $self->_rotate_collector_logs( scanned => $scanned, now_epoch => $args{now_epoch}, dry_run => $dry_run );
     # Issue 573: the expired-session sweep asks the strict session roots,
@@ -89,6 +90,7 @@ sub run {
         scanned          => $scanned,
         removed          => $removed,
         removed_count    => scalar @{$removed},
+        ( @{$held} ? ( held => $held ) : () ),
         ( @faults ? ( faults => \@faults ) : () ),
     };
 }
@@ -130,7 +132,9 @@ sub _rotate_collector_logs {
 
 # _cleanup_state_roots(%args)
 # Removes stale hashed runtime state roots from the shared temp state tree.
-# Input: min_age_seconds integer, scanned hash reference, and optional dry_run boolean.
+# Input: min_age_seconds integer, scanned hash reference, optional dry_run
+# boolean, and optional held array reference - an aged root storage cannot
+# attribute or judge is pushed there, path and reason, instead of removed.
 # Output: list of removed (or would-be-removed) item hash references.
 sub _cleanup_state_roots {
     my ( $self, %args ) = @_;
@@ -149,7 +153,13 @@ sub _cleanup_state_roots {
         next if !-d $dir;
         $args{scanned}{state_roots}++;
         next if $active_roots{$dir};
-        next if !$self->_state_root_is_stale( $dir, $args{min_age_seconds} );
+        my ( $verdict, $reason ) = $self->_state_root_verdict( $dir, $args{min_age_seconds} );
+        if ( $verdict eq 'held' ) {
+            push @{ $args{held} }, { kind => 'state-root', path => $dir, reason => $reason }
+              if $args{held};
+            next;
+        }
+        next if $verdict ne 'stale';
         push @removed, $self->_remove_tree( $dir, 'state-root', dry_run => $args{dry_run} );
     }
     closedir $dh;
@@ -237,34 +247,62 @@ sub _collector_rotation {
     return \%rotation;
 }
 
+# _state_root_verdict($dir, $min_age_seconds)
+# Judges one hashed runtime state root for cleanup.
+# Input: state root directory path and minimum-age integer.
+# Output: 'stale' when the root should be removed, 'held' plus a reason in
+# words when an aged root cannot be attributed or judged and must stand
+# whole, or 'kept' for a root cleanup simply leaves alone.
+sub _state_root_verdict {
+    my ( $self, $dir, $min_age_seconds ) = @_;
+    return 'kept' if !$self->_path_is_old_enough( $dir, $min_age_seconds );
+    return 'kept' if $self->_state_root_has_live_collectors($dir);
+
+    # Issue 573: no metadata is cannot-tell, never stale. An aged root
+    # with no runtime.json, a corrupt one, or one recording no runtime
+    # root was stale unconditionally, sessions included, even where the
+    # real layer was looped, dangling or a dead mount - nobody could say
+    # whose state it was, and the answer taken was deletion, ok true.
+    # Each such root is held whole and named in the report so the
+    # operator can judge the orphan; held silently for ever is no answer
+    # either.
+    my $metadata = eval { $self->_read_state_metadata($dir) };
+    if ( !$metadata ) {
+        return ( 'held', 'its runtime metadata stands but cannot be read, so nobody can say whose state it is' )
+          if $@;
+        my $file = File::Spec->catfile( $dir, 'runtime.json' );
+        return ( 'held', 'its runtime metadata is corrupt or not a record, so nobody can say whose state it is' )
+          if -f $file;
+        return ( 'held', 'its runtime metadata name stands but cannot be judged, so nobody can say whose state it is' )
+          if lstat $file;
+        return ( 'held', 'no runtime metadata stands, so nobody can say whose state it is' );
+    }
+    my $runtime_root = $metadata->{runtime_root};
+    return ( 'held', 'its runtime metadata records no runtime root, so nobody can say whose state it is' )
+      if !defined $runtime_root || ref $runtime_root || $runtime_root eq '';
+    # Issue 573: cannot-tell is never stale. Tolerant discovery
+    # skips a layer it cannot judge, so that layer's aged state
+    # root is no active root, and one file test of the recorded
+    # runtime root answers not-a-directory for a loop, a dangling
+    # name and a dead mount alike - the whole root, sessions
+    # included, went as routine cleanup in the same report whose
+    # strict sweep named the layer unjudgeable. A root whose layer
+    # storage cannot judge is held whole, and named like the
+    # unattributable ones; only confirmed absence, or a standing
+    # name judged perfectly well as no directory, is stale.
+    return ( 'held', 'the layer its runtime metadata records cannot be judged by storage' )
+      if $self->{paths}->path_unjudgeable($runtime_root);
+    return -d $runtime_root ? 'kept' : 'stale';
+}
+
 # _state_root_is_stale($dir, $min_age_seconds)
 # Checks whether one hashed runtime state root is old enough and no longer needed.
 # Input: state root directory path and minimum-age integer.
 # Output: boolean true when the state root should be removed.
 sub _state_root_is_stale {
     my ( $self, $dir, $min_age_seconds ) = @_;
-    return 0 if !$self->_path_is_old_enough( $dir, $min_age_seconds );
-    return 0 if $self->_state_root_has_live_collectors($dir);
-
-    my $metadata = $self->_read_state_metadata($dir);
-    if ($metadata) {
-        my $runtime_root = $metadata->{runtime_root} || '';
-        return 1 if $runtime_root eq '';
-        # Issue 573: cannot-tell is never stale. Tolerant discovery
-        # skips a layer it cannot judge, so that layer's aged state
-        # root is no active root, and one file test of the recorded
-        # runtime root answers not-a-directory for a loop, a dangling
-        # name and a dead mount alike - the whole root, sessions
-        # included, went as routine cleanup in the same report whose
-        # strict sweep named the layer unjudgeable. A root whose layer
-        # storage cannot judge is held whole; only confirmed absence,
-        # or a standing name judged perfectly well as no directory,
-        # is stale.
-        return 0 if $self->{paths}->path_unjudgeable($runtime_root);
-        return -d $runtime_root ? 0 : 1;
-    }
-
-    return 1;
+    my ($verdict) = $self->_state_root_verdict( $dir, $min_age_seconds );
+    return $verdict eq 'stale' ? 1 : 0;
 }
 
 # _state_root_has_live_collectors($dir)
@@ -533,7 +571,11 @@ removals that were done and the fault in C<faults>, with C<ok> false, rather
 than dying whole after the cleanup or reporting silent success. An aged state
 root whose recorded layer storage cannot judge is likewise held whole, sessions
 standing, never removed as stale: only confirmed absence, or a standing name
-judged as no directory, is stale.
+judged as no directory, is stale. No metadata is cannot-tell too: an aged root
+with no F<runtime.json>, a corrupt or unreadable one, or one recording no
+runtime root is held whole, never deleted unconditionally, and every held root
+stands in the report under C<held>, path and reason, so the operator can judge
+the orphan - held silently for ever is no answer either.
 
 =head1 WHAT USES IT
 

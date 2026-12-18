@@ -217,7 +217,12 @@ inherited store, and a sole expired session is collected as before.
 Beside a layer storage cannot judge the housekeeper loses no report:
 the cleanup that can be done is done and named, the session sweep
 touches no session, the fault stands in the report in words with
-C<ok> false, and C<d2 housekeeper> exits non-zero over it.
+C<ok> false, and C<d2 housekeeper> exits non-zero over it. An aged
+state root nobody can attribute - no runtime metadata, a corrupt or
+unreadable record, or one recording no runtime root - is held whole,
+sessions standing, never deleted unconditionally, and named in the
+report under C<held> with its reason, as is a root whose recorded
+layer storage cannot judge; only a layer confirmed absent is stale.
 An indeterminate nearer session copy is never served from
 the deeper one, an unknown removal is an error, and every auth action
 refuses an extra argument loudly before acting, the listings included.
