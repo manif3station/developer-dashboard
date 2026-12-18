@@ -106,6 +106,120 @@ static int write_all_win(HANDLE h, const char *buf, size_t len)
     }
     return 1;
 }
+/* Bounded handle inheritance for the menu helper (issue 593),
+   the same rule the GoRoutine engine spawn follows, kept here
+   in this header's own names because the menu XS builds against
+   this header alone. CreateProcess with bInheritHandles TRUE
+   and no handle list duplicates every inheritable handle in the
+   parent into the helper, so a helper that outlives its parent
+   keeps the parent's pipes open and a reader waiting on them
+   never sees end of file. The helper is spawned through a
+   STARTUPINFOEX whose PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+   (0x00020002) names exactly the de-duplicated standard
+   handles in STARTUPINFO. There is no fallback: a list that
+   cannot be built fails the spawn with the Windows error named.
+   The system menu is macOS only as a product ruling, but this
+   Windows helper still builds, and an unbounded spawn left in
+   shipped code is the defect issue 593 exists to remove. */
+
+/* One standard handle made fit for the handle list, which may
+   only contain inheritable handles: already inheritable as it
+   stands, valid but not inheritable duplicated into a copy for
+   this spawn only (the parent's own handle is never mutated,
+   that being process-global state), and a missing or unusable
+   standard handle - no console - replaced with NUL when
+   allow_nul says it came from the parent's standard handles.
+   A pipe this spawn opened itself must describe itself, never
+   silently become NUL. A copy or NUL handle is returned in
+   *owned for the caller to close after the attempt. Returns
+   the handle for STARTUPINFO, or NULL with *error set. */
+static HANDLE menu_inheritable_handle(HANDLE original, DWORD access,
+                                      int allow_nul, HANDLE *owned,
+                                      DWORD *error)
+{
+    DWORD flags = 0;
+    *owned = NULL;
+    if (original != NULL && original != INVALID_HANDLE_VALUE) {
+        if (GetHandleInformation(original, &flags)) {
+            HANDLE copy = NULL;
+            if (flags & HANDLE_FLAG_INHERIT) return original;
+            if (!DuplicateHandle(GetCurrentProcess(), original,
+                                 GetCurrentProcess(), &copy, 0, TRUE,
+                                 DUPLICATE_SAME_ACCESS)) {
+                *error = GetLastError();
+                return NULL;
+            }
+            *owned = copy;
+            return copy;
+        }
+        if (!allow_nul) {
+            *error = GetLastError();
+            return NULL;
+        }
+    }
+    else if (!allow_nul) {
+        *error = ERROR_INVALID_HANDLE;
+        return NULL;
+    }
+    {
+        SECURITY_ATTRIBUTES sa;
+        HANDLE nul;
+        sa.nLength = sizeof(sa);
+        sa.lpSecurityDescriptor = NULL;
+        sa.bInheritHandle = TRUE;
+        nul = CreateFileW(L"NUL", access,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (nul == INVALID_HANDLE_VALUE) {
+            *error = GetLastError();
+            return NULL;
+        }
+        *owned = nul;
+        return nul;
+    }
+}
+
+/* The attribute list carrying one handle list, or NULL with
+   *error set. The sizing call is expected to fail with
+   ERROR_INSUFFICIENT_BUFFER (122) and that one failure is
+   success; any other outcome, or an allocation, initialise or
+   update failure, is the spawn's failure with nothing left
+   allocated. The handles array must stay alive until
+   CreateProcess has returned, and a list handed out is released
+   with DeleteProcThreadAttributeList and free on both paths. */
+static LPPROC_THREAD_ATTRIBUTE_LIST
+menu_handle_attribute_list(HANDLE *handles, int count, DWORD *error)
+{
+    SIZE_T size = 0;
+    LPPROC_THREAD_ATTRIBUTE_LIST list;
+    if (InitializeProcThreadAttributeList(NULL, 1, 0, &size)
+        || GetLastError() != ERROR_INSUFFICIENT_BUFFER || size == 0) {
+        *error = GetLastError();
+        if (*error == ERROR_SUCCESS) *error = ERROR_INVALID_PARAMETER;
+        return NULL;
+    }
+    list = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(size);
+    if (list == NULL) {
+        *error = ERROR_NOT_ENOUGH_MEMORY;
+        return NULL;
+    }
+    if (!InitializeProcThreadAttributeList(list, 1, 0, &size)) {
+        *error = GetLastError();
+        free(list);
+        return NULL;
+    }
+    if (!UpdateProcThreadAttribute(list, 0,
+                                   PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                   handles,
+                                   (SIZE_T)count * sizeof(HANDLE),
+                                   NULL, NULL)) {
+        *error = GetLastError();
+        DeleteProcThreadAttributeList(list);
+        free(list);
+        return NULL;
+    }
+    return list;
+}
 #else
 static void close_helper_state_unlocked(void)
 {
