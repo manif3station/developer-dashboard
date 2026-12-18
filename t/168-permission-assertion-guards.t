@@ -103,10 +103,20 @@ sub dropped_uid_child_guard {
         # Named subs exist from compile time, so a call can
         # precede its definition in the text.
         my %sub_names;
+        my @preskip;
         for my $n ( $i + 1 .. $#$lines ) {
-            last if $lines->[$n] =~ /\A\Q$tag\E\s*\z/;
-            $sub_names{$1} = 1 if $lines->[$n] =~ /\bsub\s+(\w+)\b[^{;]*\{/;
+            my $pre = $lines->[$n];
+            if (@preskip) {
+                shift @preskip if $pre =~ /\A\Q$preskip[0]\E\s*\z/;
+                next;
+            }
+            last if $pre =~ /\A\Q$tag\E\s*\z/;
+            # A sub named inside nested heredoc data is data,
+            # not a child sub (CodeRabbit 4970796832).
+            $sub_names{$1} = 1 if $pre =~ /\bsub\s+(\w+)\b[^{;]*\{/;
+            push @preskip, $pre =~ /<<\s*'(\w+)'/g;
         }
+        my $refuse = 0;
         for my $j ( $i + 1 .. $#$lines ) {
             my $line = $lines->[$j];
             if (@skip) {
@@ -141,6 +151,15 @@ sub dropped_uid_child_guard {
                 if ( $line =~ /\bsub\b[^{;]*\{/ ) {
                     $in_sub = 1;
                     push @subs, $depth + 1;
+                    # Fail closed (4970796838): code sharing a
+                    # sub opener line - before it, or after a
+                    # same-line close - cannot be read certainly
+                    # by a line scanner, so the exemption is
+                    # refused rather than a denial suppressed.
+                    $refuse = 1
+                      if $line =~ /\S[^\n]*\bsub\b[^{;]*\{/
+                      && $line !~ /\A\s*sub\b/;
+                    $refuse = 1 if $line =~ /\}\s*;\s*\S/;
                 }
             }
             my $line_depth = $depth + ( $line =~ tr/{// ) - ( $line =~ tr/}// );
@@ -200,8 +219,10 @@ sub dropped_uid_child_guard {
             # child-defined sub outside a sub IS execution,
             # so that call is the operation instead. A drop
             # inside a sub still never counts, above.
+            # Bare-argument and ampersand forms are calls too
+            # (4970796849): helper $file; and &helper();
             my $sub_call = !$in_sub && grep {
-                $line =~ /(?:\A|[;{=(!])\s*\Q$_\E\s*(?:\(|;|\z)/
+                $line =~ /(?:\A|[;{=(!])\s*&?\Q$_\E\b(?:\s*(?:\(|;|\z)|\s+[\$\@\%\"\'0-9])/
                   && $line !~ /\bsub\s+\Q$_\E\b/
             } keys %sub_names;
             $call_at //= $j
@@ -220,7 +241,7 @@ sub dropped_uid_child_guard {
             # untracked second body would be read as code.
             push @skip, $line =~ /<<\s*'(\w+)'/g;
         }
-        next if !defined $drop_at || !defined $assert_at;
+        next if $refuse || !defined $drop_at || !defined $assert_at;
 
         # The verified drop must precede the guarded
         # operation: the child's first method invocation. A

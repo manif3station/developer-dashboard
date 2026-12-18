@@ -5421,6 +5421,54 @@ SCRIPT
         'issue 479 L1: the late watch never claims a tokened neighbour marker' );
 }
 
+{
+    # Issue 479, CodeRabbit 4970796823: the starter patterns
+    # use \S* path prefixes, so a staged _dashboard-core or
+    # dd/serve under a home path containing a space is missed
+    # and stop_web can report stopped before it binds - a
+    # regression from preserving the raw argv. Ps args are
+    # space-joined, so the fix must constrain to the actual
+    # executable plus command shape: an interpreter at the
+    # head, the dashboard executable as the program being
+    # run, then the command and its options. Dashboard words
+    # carried as another program's arguments, and an editor
+    # opened on a serve-named file, never qualify, spaced or
+    # not. Port and marker judging stay exactly as they are.
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7911 };
+    my %marker = ( 610_309 => '/tmp/other-runtime-root' );
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        my ( undef, $pid, $key ) = @_;
+        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return $marker{$pid};
+    };
+    my $proc = sub { return { pid => $_[0], uid => $< + 0, args => $_[1] } };
+    my @staged = (
+        $proc->( 610_301,
+            'perl /home/a b/share/private-cli/_dashboard-core serve --port 7911' ),
+        $proc->( 610_302,
+            'perl /home/a b/share/private-cli/_dashboard-core serve --port 7000' ),
+        $proc->( 610_303, 'perl /home/a b/dd/serve --port 7911' ),
+        $proc->( 610_304, 'perl /home/a b/dd/serve --port 7000' ),
+        $proc->( 610_305, 'vim /home/a b/d2 serve' ),
+        $proc->( 610_306,
+            'grep -r _dashboard-core serve --port 7911 /home/a b' ),
+        $proc->( 610_307,
+            'python3 /home/a b/tool.py _dashboard-core serve --port 7911' ),
+        $proc->( 610_308, 'vim /home/a b/dd/serve' ),
+        $proc->( 610_309,
+            'perl /home/a b/share/private-cli/_dashboard-core serve --port 7911' ),
+    );
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @staged };
+    my @found = map { $_->{pid} } $manager->_web_start_processes_for_port(7911);
+    ok( ( grep { $_ == 610_301 } @found ),
+        'issue 479 spaced: _dashboard-core serve under a spaced home is a starter' );
+    ok( ( grep { $_ == 610_303 } @found ),
+        'issue 479 spaced: dd/serve under a spaced home is a starter' );
+    is_deeply( \@found, [ 610_301, 610_303 ],
+        'issue 479 spaced: other port, editor, another program arguments and a neighbour marker never qualify' );
+}
+
 done_testing;
 
 __END__
