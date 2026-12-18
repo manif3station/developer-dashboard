@@ -371,6 +371,153 @@ ok( $tls_ok, 'issue 547 premise: the ssl server starts' ) or diag $tls_error;
     eval { $s2->stop };
 }
 
+# The re-proof, loudly. _prove_ssl_pair runs again in the
+# serving setup and on the supervisor's recovery road, with
+# the digest start() proved, so a pair left expired, rotated
+# or deleted across that gap is a named certificate death,
+# never a silent adoption on loadability alone. Judged at
+# the private seam on purpose: the gap itself - between the
+# start proof and the setup inside the serving routine, or
+# between a failure and its recovery - cannot be staged from
+# outside without racing the routine, and a pin that races
+# proves the race, not the proof. The start and companion
+# deaths above and below judge the same sentinel whole.
+{
+    my $dir = tempdir( CLEANUP => 1 );
+    my $sentinel = Developer::Dashboard::WebSocket::CERTIFICATE_DEATH();
+    my $file_digest = sub {
+        my ($file) = @_;
+        require Digest::SHA;
+        open my $fh, '<', $file or die $!;
+        binmode $fh;
+        my $sha = Digest::SHA->new(256);
+        $sha->addfile($fh);
+        close $fh;
+        return $sha->hexdigest;
+    };
+    my $prove = sub {
+        my (@args) = @_;
+        my @got = eval { Developer::Dashboard::WebSocket::_prove_ssl_pair(@args) };
+        return ( \@got, $@ // '' );
+    };
+
+    my ( $cert, $key ) = _make_pair( $dir, 'issue547-reproved' );
+    my $digest = $file_digest->($cert);
+    my ( $got, $error ) = $prove->( $cert, $key, $digest );
+    ok( $got->[0] && $got->[1] eq $digest && !$error,
+        'control: the same pair against its proved digest re-proves, context and digest returned' )
+      or diag $error;
+
+    # Left expired across the gap: the very pair start proved,
+    # digest matching, validity gone by the time setup or a
+    # recovery asks again.
+    my ( $old_cert, $old_key ) = _make_pair( $dir, 'issue547-reproved-expired',
+        not_before => time() - 10 * 86400, not_after => time() - 86400 );
+    ( $got, $error ) = $prove->( $old_cert, $old_key, $file_digest->($old_cert) );
+    ok( !@$got, 'issue 547: an expired pair fails the re-proof, no context adopted' );
+    like( $error, qr/^\Q$sentinel\E.*expired/is,
+        'issue 547: and it dies loudly, the certificate sentinel naming the expiry' );
+
+    # Rotated across the gap: a perfectly valid new pair is
+    # still not the pair this start proved.
+    my ( $new_cert, $new_key ) = _make_pair( $dir, 'issue547-rotated' );
+    ( $got, $error ) = $prove->( $new_cert, $new_key, $digest );
+    ok( !@$got, 'issue 547: a rotated valid pair fails the re-proof, never adopted mid-serve' );
+    like( $error, qr/^\Q$sentinel\E.*(?:not the pair|rotated)/is,
+        'issue 547: and the rotation death carries the certificate sentinel' );
+
+    ( $got, $error ) = $prove->(
+        File::Spec->catfile( $dir, 'gone.crt' ),
+        File::Spec->catfile( $dir, 'gone.key' ), $digest );
+    ok( !@$got, 'issue 547: a missing pair fails the re-proof' );
+    like( $error, qr/^\Q$sentinel\E/,
+        'issue 547: and the missing pair dies with the certificate sentinel, never a bare throw' );
+}
+
+# Certificate readings are freed on every road. A parsed
+# certificate here is a raw OpenSSL pointer, not an object:
+# IO::Socket::SSL::Utils hands back the X509 address itself
+# and nothing destroys it when the Perl scalar goes, so a
+# reading not passed to X509_free leaks for the life of the
+# process - probed at about 82 megabytes over twenty
+# thousand guard calls, and the guard runs at every SSL
+# server construction. Judged by counting X509_free at its
+# seam, deterministic on every leg, rather than by resident
+# memory, which an allocator may keep or return as it
+# pleases. CERT_asHash can truly die on a readable
+# certificate (an unknown subjectAltName type is its own
+# die), so that death is staged at the seam: it must become
+# a named certificate death with the reading freed, never a
+# bare throw that skips the cleanup - and never silence,
+# which would let an expired pair with a strange name slip
+# the window guard whole.
+{
+    require Developer::Dashboard::Web::Server;
+    require Net::SSLeay;
+    my $dir      = tempdir( CLEANUP => 1 );
+    my $sentinel = Developer::Dashboard::WebSocket::CERTIFICATE_DEATH();
+    my $real_free = \&Net::SSLeay::X509_free;
+    my $counted = sub {
+        my ($code) = @_;
+        my $frees = 0;
+        no warnings qw(redefine prototype once);
+        local *Net::SSLeay::X509_free = sub ($) { $frees++; $real_free->(@_) };
+        my $ok = eval { $code->(); 1 };
+        return ( $ok, $@ // '', $frees );
+    };
+    my $guard = sub {
+        Developer::Dashboard::Web::Server::_die_if_existing_ssl_pair_outside_validity(@_);
+    };
+
+    my ( $cert, $key ) = _make_pair( $dir, 'issue547-freed' );
+    my ( $ok, $error, $frees ) = $counted->(
+        sub { Developer::Dashboard::WebSocket::_prove_ssl_pair( $cert, $key ) } );
+    is( $frees, 1,
+        'control: a proved pair frees its own leaf reading, the context keeping its reference' );
+
+    ( $ok, $error, $frees ) = $counted->( sub { $guard->( $cert, $key ) } );
+    ok( $ok, 'control: the window guard passes a pair inside its window' );
+    is( $frees, 1,
+        'issue 547: and frees the certificate it read, no leak per construction' );
+
+    my ( $old_cert, $old_key ) = _make_pair( $dir, 'issue547-freed-expired',
+        not_before => time() - 10 * 86400, not_after => time() - 86400 );
+    ( $ok, $error, $frees ) = $counted->( sub { $guard->( $old_cert, $old_key ) } );
+    ok( !$ok && $error =~ /expired/i,
+        'control: the window guard still dies on the expired pair' );
+    is( $frees, 1, 'issue 547: and the expired reading is freed on the way out' );
+
+    # A key that is not the certificate's: the context load
+    # fails, and our leaf reading is still ours to free. One
+    # certificate staged, so no chain ownership is in play.
+    my ( undef, $other_key ) = _make_pair( $dir, 'issue547-other' );
+    ( $ok, $error, $frees ) = $counted->(
+        sub { Developer::Dashboard::WebSocket::_prove_ssl_pair( $cert, $other_key ) } );
+    ok( !$ok && $error =~ /^\Q$sentinel\E/,
+        'control: a mismatched key dies with the certificate sentinel' );
+    is( $frees, 1,
+        'issue 547: and the leaf reading is freed when the context load fails' );
+
+    {
+        no warnings qw(redefine prototype once);
+        local *IO::Socket::SSL::Utils::CERT_asHash =
+          sub { die "unknown type 99 in subjectAltName\n" };
+
+        ( $ok, $error, $frees ) = $counted->(
+            sub { Developer::Dashboard::WebSocket::_prove_ssl_pair( $cert, $key ) } );
+        like( $error, qr/^\Q$sentinel\E.*\Q$cert\E/s,
+            'issue 547: a certificate whose standing cannot be read dies with the sentinel naming it, never a bare throw' );
+        is( $frees, 1,
+            'issue 547: and that reading is freed, the throw skips no cleanup' );
+
+        ( $ok, $error, $frees ) = $counted->( sub { $guard->( $cert, $key ) } );
+        ok( !$ok && $error =~ /\Q$cert\E/,
+            'issue 547: the window guard dies naming a certificate it cannot read, never silence and never a bare throw' )
+          or diag $error;
+        is( $frees, 1, 'issue 547: and frees that reading too' );
+    }
+}
+
 # An unusable certificate dies at start, named, and the
 # port never serves plain behind the failure.
 {
