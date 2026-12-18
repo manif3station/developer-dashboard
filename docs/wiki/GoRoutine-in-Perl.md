@@ -131,10 +131,13 @@ wait groups and contexts. Developer Dashboard took that shape
 seriously and built it for Perl, in C, under a plain Perl API. The
 Go proverb holds here in full: do not communicate by sharing memory;
 share memory by communicating. Between plain routines there are no
-shared Perl variables; a triggered callback is not copied anywhere -
-the routine table retains its code reference and it runs on the main
-interpreter, seeing that interpreter's variables and closures as
-they stand when it fires. Shared things do stand, named: the C channel,
+shared Perl variables; a main-registered triggered callback is not
+copied anywhere - the main interpreter's routine table retains its
+code reference and it runs on that interpreter, seeing its variables
+and closures as they stand when it fires. One registered inside a
+plain `go` worker is the unsupported, unsafe case named above: it
+sits in the worker clone's table and is never dispatched. Shared
+things do stand, named: the C channel,
 waitgroup and context registries (context values themselves cross by
 value), a handle sent on a channel as the same open stream, and a
 database proxy executing against the owner's live handle, all set
@@ -676,10 +679,11 @@ Proud and true means naming the edges.
   A code snapshot reads the closure pad through core `B`, whose layout
   is specific to the Perl version in use. Database handle proxies pass
   method calls only, not attribute access, and the owner services calls
-  while it waits. None of this copying applies to a triggered
-  callback: its code reference is retained in the main interpreter's
-  routine table and dispatched there, so it closes over the main
-  interpreter's variables live.
+  while it waits. None of this copying applies to a main-registered
+  triggered callback: its code reference is retained in the main
+  interpreter's routine table and dispatched there, so it closes over
+  the main interpreter's variables live. A worker-registered one is
+  never dispatched at all, as above.
 - **There is no whole-program deadlock detector.** Two routines each
   waiting on a channel only the other can feed will wait, as they would
   in most languages. The drain at exit is no rescue either: its
