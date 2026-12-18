@@ -61,10 +61,14 @@ BOOKMARK stands; after BOOKMARK, NOTE, then STASH, then HTML, whichever
 is missing; after NOTE or STASH, HTML only, never STASH from NOTE; after
 HTML or any CODE block, the highest CODE number on the page plus one.
 After ICON, HEAD or an unknown block it seeds nothing - Tab never creates
-a HEAD block. The rail always lists TITLE, ICON, HEAD, BOOKMARK, NOTE,
+a HEAD block. It also seeds nothing where the sequence is already
+satisfied: after TITLE with BOOKMARK and HTML present, after BOOKMARK
+with NOTE, STASH and HTML present, and after NOTE or STASH with HTML
+present. The rail always lists TITLE, ICON, HEAD, BOOKMARK, NOTE,
 STASH, HTML, CODE1, then the unpadded CODE2-upward sections already on
 the page; DESCRIPTION is never in it, and a section already present reads
-"Already on this page", TITLE with its first line beside it.
+"Already on this page" - "Already on this page, empty" where it
+stands empty - TITLE with its first line beside it.
 
 One whole file, `dashboards/hello`, in the order saving emits it - TITLE,
 ICON, HEAD, BOOKMARK, NOTE, STASH, HTML, then the CODE blocks, any section
@@ -220,8 +224,11 @@ Rules that bite:
   renders.
 - Browser helpers on the page: `fetch_value(url, target, options, formatter)`,
   `stream_value(...)` and `stream_data(...)`, plus the bundled
-  `/js/jquery.js` and `/js/websocket.js` - bundled, not auto-loaded: a
-  page that wants jQuery includes it itself.
+  `/js/jquery.js` and `/js/websocket.js`. jQuery is bundled, not
+  auto-loaded: a page that wants it includes it itself.
+  `websocket.js` is auto-loaded in the top chrome whenever indicators
+  are not disabled, so a page need not include it in that case; with
+  indicators disabled the chrome emits no such script.
 - A saved bookmark whose raw content is not a document is read as a
   target, not only a redirect: an HTTP(S) URL or a scheme-relative
   `//host/path` redirects, a local token URL is resolved in place where
