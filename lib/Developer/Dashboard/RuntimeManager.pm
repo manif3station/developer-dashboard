@@ -3481,7 +3481,7 @@ sub _loop_job_for_named_start {
     my %loop_job = %{$job || {}};
     my $schedule = _job_schedule( \%loop_job );
     if ( $schedule eq 'manual' ) {
-        $loop_job{interval} = 30 if !defined $loop_job{interval} || $loop_job{interval} !~ /^\d+$/ || $loop_job{interval} < 1;
+        $loop_job{interval} = defined $loop_job{interval} && $loop_job{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $loop_job{interval} > 0 && $loop_job{interval} - $loop_job{interval} == 0 ? $loop_job{interval} + 0 : 30;
         $loop_job{schedule} = 'interval';
     }
     return \%loop_job;

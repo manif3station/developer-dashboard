@@ -871,9 +871,19 @@ sub _run_loop_child {
             # The epsilon covers float representation only
             # (about 1e-12 on the ratio), never a beat still
             # microseconds from its deadline.
-            my $beats = int( ( $cycle_now - $next_due ) / $interval + 0.0000000001 ) + 1;
-            $ticks_due += $beats;
-            $next_due  += $beats * $interval;
+            my $ratio = ( $cycle_now - $next_due ) / $interval;
+            if ( $ratio - $ratio != 0 ) {
+
+                # A tiny finite interval overflows the ratio:
+                # cap the count and re-anchor, never Inf.
+                $ticks_due += 1000000000000000;
+                $next_due = $cycle_now + $interval;
+            }
+            else {
+                my $beats = int( $ratio + 0.0000000001 ) + 1;
+                $ticks_due += $beats;
+                $next_due  += $beats * $interval;
+            }
         }
         $self->_write_loop_state(
             $name,
@@ -1022,7 +1032,7 @@ sub _collector_execution_policy {
 sub _effective_interval_seconds {
     my ( $self, $job ) = @_;
     $job ||= {};
-    my $interval = defined $job->{interval} && $job->{interval} =~ /^(?:\d+|\d*\.\d+)$/ && $job->{interval} > 0
+    my $interval = defined $job->{interval} && $job->{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $job->{interval} > 0 && $job->{interval} - $job->{interval} == 0
       ? $job->{interval} + 0
       : 30;
     return $interval if $job->{allow_fast_poll} || $job->{allow_fast_dashboard_poll};
@@ -1127,7 +1137,7 @@ sub _run_loop_worker {
                 process_name => $state_title,
                 command      => $job->{command},
                 cwd          => $job->{cwd},
-                interval     => $job->{interval},
+                interval     => $self->_effective_interval_seconds($job),
                 schedule     => $state_schedule,
                 status       => 'error',
                 error        => $error,
