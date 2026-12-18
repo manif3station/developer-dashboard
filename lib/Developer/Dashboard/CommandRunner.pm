@@ -15,6 +15,18 @@ use File::Spec ();
 use Config qw(%Config);
 use Developer::Dashboard::Platform qw(command_in_path is_windows shell_command_argv);
 
+# Issue 479: sessions this process has proven its own, by
+# session id. An entry stands only between the moment of proof
+# and its teardown - never for the life of the process, or a
+# number reissued long after would inherit the proof. Proof is
+# one of two captures: the launcher's pidfile record carrying
+# the one-run nonce this process generated before the spawn
+# (clean ending, leader already reaped), or the root standing
+# as this process's own unreaped child and its own session
+# leader (terminate, captured before anything is signalled).
+# A bare session number is in neither, so it proves nobody.
+my %PROVEN_SESSION;
+
 # DD-947: extracted from CollectorRunner.pm's command-execution cluster
 # (run_command through exit_code_from_status) - confirmed zero instance-
 # state ($self->{...}) dependency before extraction, so every function
@@ -129,6 +141,14 @@ sub run_command {
         }
 
         my @launcher = command_launcher_argv( $pidfile, @argv );
+        # Issue 479: the one-run session proof. The launcher
+        # deletes it from its environment before the exec, so
+        # the command itself never sees it, and writes it into
+        # the private pidfile beside its pid only after setsid
+        # stood. That record is what still proves the session
+        # ours after system() has reaped the leader.
+        my $session_nonce = _session_nonce();
+        local $ENV{DD_COMMAND_SESSION_PROOF} = $session_nonce;
         local $SIG{ALRM} = sub { die "__COLLECTOR_TIMEOUT__\n" };
         # Issue 552: a sub-second timeout means what it says.
         # The whole-second alarm rounded 100 ms up to 1.01 s.
@@ -162,7 +182,8 @@ sub run_command {
         # the session is the command's own; a setsid escapee
         # is the named limit. Every send is exact-pid through
         # _signal_proven's session kind (issue 479).
-        _teardown_command_group( command_pid_from_file($pidfile) );
+        _teardown_command_group(
+            _proven_session_from_pidfile( $pidfile, $session_nonce ) );
         return $ok;
             };
             1;
@@ -237,6 +258,56 @@ sub _teardown_command_group {
     return _teardown_command_session($pid);
 }
 
+# _session_nonce()
+# One run's unguessable session proof, 32 hex characters.
+# Input: none. Output: hex string.
+sub _session_nonce {
+    my $bytes = '';
+    if ( open my $fh, '<:raw', '/dev/urandom' ) {
+        my $read = sysread( $fh, $bytes, 16 );
+        close $fh;
+        $bytes = '' if !defined $read || $read != 16;
+    }
+    $bytes = pack( 'V4', $$, int( time() * 1000 ), int( rand(2**31) ),
+        int( rand(2**31) ) )
+      if $bytes eq '';
+    return unpack( 'H*', $bytes );
+}
+
+# _proven_session_from_pidfile($pidfile, $nonce)
+# Issue 479: binds a finished run's session to this process.
+# The pidfile is this run's private tempfile and the record
+# must carry the exact nonce generated before the spawn, which
+# only the launcher ever held; the launcher wrote it after
+# setsid stood, so the number was a session of ours. The leader
+# was reaped by the run itself, so a live process holding that
+# number now is a reissue and the session is refused whole.
+# While any original member stands the id cannot be reissued,
+# so members censused under a bound, leaderless session are
+# the command's own. Named limit: a session that emptied, was
+# reissued, and lost its new leader again, all inside the
+# moments between the reap and this read, reads as ours; pid
+# reissue needs a full wrap, and no road here widens that
+# window past one file read.
+# Input: pid-file path, this run's nonce.
+# Output: proven session id, or undef.
+sub _proven_session_from_pidfile {
+    my ( $pidfile, $nonce ) = @_;
+    return if !defined $nonce || $nonce !~ /\A[0-9a-f]{32}\z/;
+    return if !defined $pidfile || $pidfile eq '' || !-f $pidfile;
+    open my $fh, '<', $pidfile or return;
+    my $record = <$fh>;
+    close $fh;
+    return
+      if !defined $record
+      || $record !~ /\A(\d+) \Q$nonce\E\s*\z/
+      || $1 < 2;
+    my $sid = 0 + $1;
+    return if kill 0, $sid;
+    $PROVEN_SESSION{$sid} = 1;
+    return $sid;
+}
+
 # _session_pids($sid)
 # The processes still standing in one POSIX session. Job control
 # (set -m) puts a background job in its own process group inside
@@ -296,7 +367,27 @@ sub _own_session {
 sub _teardown_command_session {
     my ($pid) = @_;
     return 1 if !defined $pid || $pid !~ /^\d+$/ || $pid < 2;
-    return 1 if $pid == _own_session();
+    if ( $pid == _own_session() || !$PROVEN_SESSION{$pid} ) {
+
+        # Issue 479: refused is safe, clean would be a lie.
+        # The caller's own session and a bare number nobody
+        # proved ours signal nobody; standing members are an
+        # unproven teardown, an empty census is truly empty.
+        delete $PROVEN_SESSION{$pid};
+        return _session_pids($pid) ? 0 : 1;
+    }
+    my $verdict = _teardown_proven_session($pid);
+    delete $PROVEN_SESSION{$pid};
+    return $verdict;
+}
+
+# _teardown_proven_session($pid)
+# The bounded TERM-then-KILL census for a session already
+# proven this process's own; the registry entry stands for
+# exactly this span, so every send re-judges it at the seam.
+# Input: proven session id. Output: 1 empty, 0 survivors.
+sub _teardown_proven_session {
+    my ($pid) = @_;
     # The census refreshes each round: a replacement started
     # from a TERM handler stands in the same session and must
     # not outlive the snapshot that ended its parent.
@@ -701,10 +792,16 @@ use strict;
 use warnings;
 use POSIX ();
 my $pidfile = shift @ARGV;
+my $proof = delete $ENV{DD_COMMAND_SESSION_PROOF};
+if ( $^O ne 'MSWin32' ) {
+    my $sid = POSIX::setsid();
+    die "Unable to start the collector command in its own session: $!\n"
+      if $sid != $$;
+}
 open my $pid_fh, '>', $pidfile or die "Unable to write collector command pid file $pidfile: $!";
-print {$pid_fh} $$;
+print {$pid_fh} $$
+  . ( defined $proof && $proof =~ /\A[0-9a-f]{32}\z/ ? " $proof" : '' );
 close $pid_fh or die "Unable to close collector command pid file $pidfile: $!";
-POSIX::setsid() if $^O ne 'MSWin32';
 exec { $ARGV[0] } @ARGV or die "Unable to exec collector command: $!";
 PERL
     return ( $^X, '-e', $launcher, $pidfile, @argv );
@@ -720,8 +817,8 @@ sub command_pid_from_file {
     open my $fh, '<', $pidfile or return;
     my $pid = <$fh>;
     close $fh;
-    return if !defined $pid || $pid !~ /^(\d+)$/ || $pid < 1;
-    return 0 + $pid;
+    return if !defined $pid || $pid !~ /\A(\d+)(?: [0-9a-f]{32})?\s*\z/ || $1 < 1;
+    return 0 + $1;
 }
 
 # await_command_pid($pidfile)
@@ -886,7 +983,7 @@ sub _session_member_proven {
     return 0
       if !defined $sid || $sid !~ /\A\d+\z/ || $sid < 2 || $pid == $$;
     require Developer::Dashboard::GoRoutine;
-    return 0 if _own_session() == $sid;
+    return 0 if _own_session() == $sid || !$PROVEN_SESSION{$sid};
     return 0
       if Developer::Dashboard::GoRoutine::process_session($pid) != $sid;
     my $row = Developer::Dashboard::GoRoutine::process_row($pid);
@@ -1246,6 +1343,15 @@ sub terminate_command_process {
         return 0;
     }
 
+    # Issue 479: the session is bound now, while the root
+    # stands proven this process's own unreaped child - and
+    # only where it leads its own session, never the caller's.
+    if ( !is_windows() ) {
+        require Developer::Dashboard::GoRoutine;
+        $PROVEN_SESSION{$pid} = 1
+          if Developer::Dashboard::GoRoutine::process_session($pid) == $pid
+          && _own_session() != $pid;
+    }
     my $rows = _process_census_rows();
     my ( $proven, $refused ) = ( [], [] );
     my $censused = $rows && ( grep { $_->{pid} == $pid } @{$rows} ) ? 1 : 0;
@@ -1395,6 +1501,7 @@ sub terminate_command_process {
             ( $undelivered ? "$undelivered signal(s) undelivered" : () ),
           )
           . "\n";
+        delete $PROVEN_SESSION{$pid};
         return 0;
     }
     # The proven subtree is down; job-control survivors can
