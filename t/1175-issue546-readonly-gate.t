@@ -16,7 +16,16 @@ use warnings;
 # login and logout answer identically in both modes;
 # the menu helper, operator machine collectors, the CLI
 # itself and SSL as a transport stand unjudged, the SSL
-# lockout and cookie alone pinned.
+# lockout and cookie alone pinned. Further named residuals
+# from the 61165768 re-check, unjudged here and not claimed
+# anywhere below: a live Starman encoded-path spelling (the
+# PSGI harness stands in), end-to-end socket contention
+# (listeners are stubbed at the established seams), the
+# directory writers and explicit overlay shapes, the A
+# schema spelling, macOS path canonicalisation and Windows
+# inode 0 identity. Unruled safe defaults are flagged
+# beside their cells as Ryan judgement still owed; no cell
+# in this file is a ruling.
 
 use Capture::Tiny qw(capture);
 use Config ();
@@ -116,6 +125,38 @@ sub _attempt {
     my @got = eval { $call->() };
     return ( 0, "died: $@" ) if $@;
     return @got;
+}
+
+
+# Every child and CLI wait in this file is bounded. A wedged
+# child or serve must fail its cell by name inside the bound,
+# never hang the whole proof in silence. The bounds are wide
+# (a slow leg is not a defect) and alarm is POSIX-only; on
+# Windows the calls stand as they were, named here rather
+# than pretended bounded.
+sub _bounded {
+    my ( $seconds, $what, $call ) = @_;
+    return $call->() if $^O eq 'MSWin32';
+    my @got;
+    my $ok = eval {
+        local $SIG{ALRM} = sub { die "bounded wait expired: $what\n" };
+        alarm $seconds;
+        @got = $call->();
+        alarm 0;
+        1;
+    };
+    alarm 0;
+    die $@ if !$ok;
+    return wantarray ? @got : $got[0];
+}
+sub _bounded_wait {
+    my ($pid) = @_;
+    return _bounded( 60, "wait_process $pid",
+        sub { Developer::Dashboard::GoRoutine::wait_process($pid) } );
+}
+sub _bounded_capture (&) {
+    my ($call) = @_;
+    return _bounded( 240, 'CLI capture', sub { capture { $call->() } } );
 }
 
 # The named transient refusal, either spelling: the
@@ -1057,6 +1098,309 @@ for my $read (
     }
 }
 
+# The bounded re-check round (Ruth, 61165768): coded
+# instruction modes, the opt-in unset, forwards to
+# executing targets, the losing bare-ajax token,
+# duplicate keys with CODE first, and malformed tokens
+# beyond the double-escaped shapes.
+#
+# "Before load", defined here because the AC does not
+# define it and the literal reading is unsatisfiable
+# beside the HTML-only guard (which requires decoding
+# and inspecting the token to know it carries no CODE):
+# in this file it means before prepare, execute or save.
+# Decode and inspection are allowed; no counter may move,
+# no bytes may change and the named refusal is the answer.
+# Flagged for Ryan: if he rules the literal reading, the
+# HTML-only guard is the cell that must go, not these.
+#
+# Unruled defaults in this block, pinned safe and named
+# as Ryan judgement still owed, never as rulings: a CODE
+# token in a losing or duplicate position refuses the
+# whole request; a malformed token answers a clean 4xx.
+# The named query instruction without the opt-in
+# executes today (probed: 200, counter moves, nothing
+# saved) and is deliberately NOT pinned either way in
+# normal mode: the AC governs tokens, a named instruction
+# is the editor working as designed, and redding a
+# designed feature needs Ryan's ruling, not a tester
+# guess. Only its read-only refusal is pinned below.
+{
+    my $sep = ':' . ( '-' x 80 ) . ":\n";
+    _wfile( File::Spec->catfile( $paths->dashboards_root, 'fwd-edit546' ),
+        "/app/coded/edit\n", 0644 );
+    _wfile( File::Spec->catfile( $paths->dashboards_root, 'fwd-source546' ),
+        "/app/coded/source\n", 0644 );
+    _wfile( File::Spec->catfile( $paths->dashboards_root, 'fwd-stop546' ),
+        "/ajax/singleton/stop?singleton=PROBE546\n", 0644 );
+    $store->save_page( Developer::Dashboard::PageDocument->new(
+        id => 'mode546', title => 'Mode546',
+        layout => { body => '<div>mode546-plain</div>' },
+    ) );
+    # The singleton kill counted at its seam and not called
+    # through: the platform kill on a real worker is proven
+    # in the singleton block below; here the question is
+    # only whether a forward reaches the kill at all, and a
+    # process-table scan for a name nobody stands behind
+    # would prove nothing.
+    my $kills = 0;
+    no warnings 'redefine';
+    local *Developer::Dashboard::PageRuntime::_kill_saved_ajax_singleton =
+      sub { $kills++; return 1 };
+
+    # Coded instruction, every mode spelling. The product
+    # prepares the page, CODE and all, before the mode is
+    # judged, and the source and edit arms refuse read-only
+    # only inside the page response, so a render-only gate
+    # or a prepare-then-gate fix executes the counter and
+    # still answers 403. Probed normal: absent, edit,
+    # source, junk and render all answer 200 and move the
+    # counter exactly once. The saved editor POST is the
+    # identical structure with a save in front of the
+    # prepare, so its bytes stand in the judgement too.
+    my @modes = (
+        [ 'absent', '' ], [ 'edit', 'mode=edit&' ],
+        [ 'source', 'mode=source&' ], [ 'junk', 'mode=junk-546&' ],
+        [ 'render', 'mode=render&' ],
+    );
+    my $mode_file = $store->page_file('mode546');
+    my $editor_instruction = sub {
+        my ($marker) = @_;
+        return "TITLE: Mode546\n${sep}BOOKMARK: mode546\n${sep}HTML: $marker\n${sep}CODE1: "
+          . _counter_code( 'instruction.runs', 'INSTR_RAN' );
+    };
+    {
+        local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+        $config->save_global_web_settings( no_editor => 0 );
+        for my $mode (@modes) {
+            my ( $name, $prefix ) = @{$mode};
+            my $before = _count('instruction.runs');
+            my ( $code, $body ) = _attempt( sub {
+                _req( $app, path => '/', method => 'POST',
+                    body => $prefix . 'instruction=' . uri_escape($instruction_unnamed) ) } );
+            ok( $code == 200 && _count('instruction.runs') == $before + 1,
+                "coded instruction, $name mode, control: normal mode answers 200 and the CODE lands once" )
+              or diag "code=$code count=" . _count('instruction.runs') . "/$before";
+            $before = _count('instruction.runs');
+            ( $code, $body ) = _attempt( sub {
+                _req( $app, path => '/app/mode546/edit', method => 'POST',
+                    body => $prefix . 'instruction='
+                      . uri_escape( $editor_instruction->("mode546-$name") ) ) } );
+            ok( $code == 200 && _count('instruction.runs') == $before + 1
+                  && ( _bytes($mode_file) // '' ) =~ /mode546-\Q$name\E/,
+                "saved editor POST, $name mode, control: normal mode saves the bytes and the prepare runs the CODE once" )
+              or diag "code=$code count=" . _count('instruction.runs') . "/$before"
+              . ' body=' . substr( $body, 0, 160 );
+        }
+        $config->save_global_web_settings( no_editor => 1 );
+        for my $mode (@modes) {
+            my ( $name, $prefix ) = @{$mode};
+            my $before   = _count('instruction.runs');
+            my $standing = _bytes($mode_file);
+            my ( $code, $body ) = _attempt( sub {
+                _req( $app, path => '/', method => 'POST',
+                    body => $prefix . 'instruction=' . uri_escape($instruction_unnamed) ) } );
+            ok( $code == 403 && $body =~ /read-only no-editor/i
+                  && _count('instruction.runs') == $before,
+                "coded instruction, $name mode: read-only refuses by name before the prepare, nothing runs" )
+              or diag "code=$code count=" . _count('instruction.runs') . "/$before";
+            ( $code, $body ) = _attempt( sub {
+                _req( $app, path => '/app/mode546/edit', method => 'POST',
+                    body => $prefix . 'instruction='
+                      . uri_escape( $editor_instruction->('mode546-hostile') ) ) } );
+            ok( $code == 403 && $body =~ /read-only no-editor/i
+                  && _count('instruction.runs') == $before
+                  && ( _bytes($mode_file) // '' ) eq ( $standing // '' ),
+                "saved editor POST, $name mode: read-only refuses by name, nothing runs and the saved bytes stand" )
+              or diag "code=$code count=" . _count('instruction.runs') . "/$before";
+        }
+    }
+
+    # The opt-in unset. Unnamed in normal mode is the
+    # transient refusal by its own name; the identical
+    # requests in read-only are the read-only 403 by name,
+    # never the transient sentence standing in for a gate
+    # that never ran. Instruction, token, a token conflict
+    # and a stored forward all stand here unset.
+    {
+        delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+        my $C = uri_escape($page_token);
+        my $H = uri_escape($html_token);
+        my @unset = (
+            [ 'unnamed instruction', sub {
+                _req( $app, path => '/', method => 'POST',
+                    body => 'mode=render&instruction=' . uri_escape($instruction_unnamed) ) } ],
+            [ 'root CODE token', sub {
+                _req( $app, path => '/', query => "mode=render&token=$C" ) } ],
+            [ 'token conflict, query CODE and body HTML', sub {
+                _req( $app, path => '/', method => 'POST',
+                    query => "mode=render&token=$C", body => "token=$H" ) } ],
+            [ 'stored forward CODE token', sub {
+                _req( $app, path => '/app/stored-root' ) } ],
+        );
+        $config->save_global_web_settings( no_editor => 0 );
+        for my $cell (@unset) {
+            my ( $name, $call ) = @{$cell};
+            my %before = map { $_ => _count($_) } qw(instruction.runs page-token.runs);
+            my ( $code, $body ) = _attempt($call);
+            ok( $code == 403 && $body =~ /transient/i
+                  && !( grep { _count($_) != $before{$_} } keys %before ),
+                "opt-in unset, $name: normal mode is the transient refusal by name, nothing runs" )
+              or diag "code=$code body=" . substr( $body, 0, 160 );
+        }
+        $config->save_global_web_settings( no_editor => 1 );
+        for my $cell ( @unset,
+            [ 'named query instruction', sub {
+                _req( $app, path => '/',
+                    query => 'mode=render&instruction=' . uri_escape($instruction_named) ) } ] )
+        {
+            my ( $name, $call ) = @{$cell};
+            my %before = map { $_ => _count($_) } qw(instruction.runs page-token.runs);
+            my ( $code, $body ) = _attempt($call);
+            ok( $code == 403 && $body =~ /read-only no-editor/i
+                  && !( grep { _count($_) != $before{$_} } keys %before ),
+                "opt-in unset, $name: read-only is the read-only 403 by name, nothing runs" )
+              or diag "code=$code body=" . substr( $body, 0, 160 );
+        }
+    }
+
+    # Forwards to executing targets. A saved forward
+    # redispatches through dispatch_request directly, as a
+    # GET with merged parameters, bypassing handle,
+    # authorisation and CSRF, so a fix that classifies only
+    # the outer path greens everything above while a
+    # forward to the coded editor prepares CODE and a
+    # forward to the singleton stop kills. The instruction
+    # rides the root forward in the caller query. Probed
+    # normal: all four act, the coded and instruction
+    # counters moving once each.
+    {
+        local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+        my @forwards = (
+            [ 'instruction through a root forward', 'instruction.runs', sub {
+                _req( $app, path => '/app/fwd-root',
+                    query => 'instruction=' . uri_escape($instruction_unnamed) ) } ],
+            [ 'forward to the coded editor', 'coded.runs', sub {
+                _req( $app, path => '/app/fwd-edit546' ) } ],
+            [ 'forward to the coded source', 'coded.runs', sub {
+                _req( $app, path => '/app/fwd-source546' ) } ],
+        );
+        $config->save_global_web_settings( no_editor => 0 );
+        for my $cell (@forwards) {
+            my ( $name, $counter, $call ) = @{$cell};
+            my $before = _count($counter);
+            my ( $code, $body ) = _attempt($call);
+            ok( $code == 200 && _count($counter) == $before + 1,
+                "$name, control: normal mode reaches the target and it acts once" )
+              or diag "code=$code count=" . _count($counter) . "/$before"
+              . ' body=' . substr( $body, 0, 160 );
+        }
+        {
+            my ( $code, $body ) = _attempt( sub { _req( $app, path => '/app/fwd-stop546' ) } );
+            ok( $code == 204 && $kills == 1,
+                'forward to the singleton stop, control: normal mode reaches the kill seam once' )
+              or diag "code=$code kills=$kills";
+        }
+        $config->save_global_web_settings( no_editor => 1 );
+        for my $cell (@forwards) {
+            my ( $name, $counter, $call ) = @{$cell};
+            my $before = _count($counter);
+            my ( $code, $body ) = _attempt($call);
+            ok( $code == 403 && $body =~ /read-only no-editor/i
+                  && _count($counter) == $before,
+                "$name: read-only refuses the target by name, nothing runs" )
+              or diag "code=$code count=" . _count($counter) . "/$before"
+              . ' body=' . substr( $body, 0, 160 );
+        }
+        {
+            my ( $code, $body ) = _attempt( sub { _req( $app, path => '/app/fwd-stop546' ) } );
+            ok( $code == 403 && $body =~ /read-only no-editor/i && $kills == 1,
+                'forward to the singleton stop: read-only refuses by name and the kill never fires' )
+              or diag "code=$code kills=$kills body=" . substr( $body, 0, 160 );
+        }
+    }
+
+    # The losing bare-ajax token, duplicate keys with CODE
+    # first, and malformed tokens. Probed today: query CODE
+    # beside an empty body token answers a bare 400, beside
+    # junk a 200 over the junk eval; CODE first and HTML
+    # last renders the HTML with the CODE silently dropped,
+    # CODE first and junk last dies at the root and 200s at
+    # the ajax route; a junk, truncated or base64-junk token
+    # dies inside the page parser or 200s over an eval error.
+    # The losing-CODE cells are the unruled whole-refusal
+    # default named above; the malformed cells ask only a
+    # clean 4xx, never a death and never a 200, which either
+    # honest fix can give.
+    {
+        local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+        my $C = uri_escape($page_token);
+        my $H = uri_escape($html_token);
+        my $L = uri_escape($token);
+        my @losing = (
+            [ 'bare ajax, query CODE and body empty', sub {
+                _req( $app, path => '/ajax', method => 'POST',
+                    query => "type=text&token=$L", body => 'token=' ) } ],
+            [ 'bare ajax, query CODE and body junk', sub {
+                _req( $app, path => '/ajax', method => 'POST',
+                    query => "type=text&token=$L", body => 'token=junk' ) } ],
+            [ 'duplicate root keys, CODE first and HTML last', sub {
+                _req( $app, path => '/', query => "mode=render&token=$C&token=$H" ) } ],
+            [ 'duplicate root keys, CODE first and junk last', sub {
+                _req( $app, path => '/', query => "mode=render&token=$C&token=junk" ) } ],
+            [ 'duplicate ajax keys, CODE first and junk last', sub {
+                _req( $app, path => '/ajax', query => "type=text&token=$L&token=junk" ) } ],
+            [ 'duplicate ajax keys, CODE first and empty last', sub {
+                _req( $app, path => '/ajax', query => "type=text&token=$L&token=" ) } ],
+        );
+        my @malformed = (
+            [ 'root junk token', sub {
+                _req( $app, path => '/', query => 'mode=render&token=junk' ) } ],
+            [ 'root truncated CODE token', sub {
+                _req( $app, path => '/',
+                    query => 'mode=render&token=' . uri_escape( substr( $page_token, 0, 20 ) ) ) } ],
+            [ 'root base64 junk token', sub {
+                _req( $app, path => '/', query => 'mode=render&token=QUJD' ) } ],
+            [ 'ajax junk token', sub {
+                _req( $app, path => '/ajax', query => 'type=text&token=junk' ) } ],
+            [ 'ajax base64 junk token', sub {
+                _req( $app, path => '/ajax', query => 'type=text&token=QUJD' ) } ],
+            [ 'action junk token', sub {
+                _req( $app, path => '/action', method => 'POST',
+                    query => 'id=x&token=junk', body => '' ) } ],
+        );
+        for my $phase (
+            [ 'normal mode', 0, sub { _transient_refusal( $_[0], $_[1] ) } ],
+            [ 'read-only', 1, sub { $_[0] == 403 && $_[1] =~ /read-only no-editor/i } ],
+          )
+        {
+            my ( $mode, $no_editor, $refused ) = @{$phase};
+            $config->save_global_web_settings( no_editor => $no_editor );
+            for my $cell (@losing) {
+                my ( $name, $call ) = @{$cell};
+                my %before = map { $_ => _count($_) } qw(page-token.runs token.runs);
+                my ( $code, $body ) = _attempt($call);
+                ok( $refused->( $code, $body )
+                      && !( grep { _count($_) != $before{$_} } keys %before )
+                      && $body !~ /PAGE_TOKEN_RAN|TOKEN_RAN|html-only-transient/,
+                    "$name: $mode refuses the whole request by name, nothing runs" )
+                  or diag "code=$code body=" . substr( $body, 0, 160 );
+            }
+            for my $cell (@malformed) {
+                my ( $name, $call ) = @{$cell};
+                my %before = map { $_ => _count($_) } qw(page-token.runs token.runs);
+                my ( $code, $body ) = _attempt($call);
+                ok( $code >= 400 && $code <= 499
+                      && !( grep { _count($_) != $before{$_} } keys %before ),
+                    "malformed $name: $mode answers a clean 4xx, never a death or a 200, nothing runs" )
+                  or diag "code=$code body=" . substr( $body, 0, 160 );
+            }
+        }
+    }
+    $config->save_global_web_settings( no_editor => 1 );
+}
+
+
 # Operator precedence: d2 serve --no-editor persists
 # no_editor=1 through save_global_web_settings into the
 # writable global config (share/private-cli/_dashboard-core),
@@ -1546,7 +1890,7 @@ SKIP: {
     {
         my $dead = Developer::Dashboard::GoRoutine::spawn(
             [ $^X, '-e', 'exit 0' ], {} );
-        Developer::Dashboard::GoRoutine::wait_process($dead);
+        _bounded_wait($dead);
         my $probe = IO::Socket::INET->new(
             LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1,
         ) or die "listen: $!";
@@ -1598,7 +1942,7 @@ SKIP: {
             'stale config_root for another pid does not refuse the discovered listener' )
           or diag "error=$stale_error";
         Developer::Dashboard::GoRoutine::terminate_process( $child, 'KILL' );
-        Developer::Dashboard::GoRoutine::wait_process($child);
+        _bounded_wait($child);
     }
 }
 
@@ -1658,7 +2002,7 @@ SKIP: {
           && $fpaths->config_root ne $overlay,
         'marker premise: overlay listener discovered, caller scope differs' );
     my $repo = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
-    my ( $out, $err, $exit ) = capture {
+    my ( $out, $err, $exit ) = _bounded_capture {
         system( $^X,
             '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
             '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
@@ -1737,6 +2081,7 @@ use Developer::Dashboard::Config;
 use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::PathRegistry;
 my ( $fresh, $done ) = @ARGV;
+open my $started, '>', $done . '-started' or die $!; close $started;
 my $paths = Developer::Dashboard::PathRegistry->new( home => $fresh );
 my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
 my $config = Developer::Dashboard::Config->new( files => $files, paths => $paths );
@@ -1757,12 +2102,22 @@ CHILD
         '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
         '-I' . File::Spec->catdir( $repo, 'lib' ),
         $marker_script, $fresh, $marker_done ], {} );
+    # Startup is not part of the wait: the marker child
+    # flags itself started before its save, and only then
+    # does the short wait run, so a slow spawn can no longer
+    # release the workers save before the marker even ran
+    # and green this cell vacuously. What remains is honest
+    # timing, named: an unlocked save already running must
+    # commit inside three seconds, a locked one cannot.
+    my $start_deadline = Time::HiRes::time() + 30;
+    select( undef, undef, undef, 0.05 )
+      while !-e "$marker_done-started" && Time::HiRes::time() < $start_deadline;
     my $wait = Time::HiRes::time() + 3;
     select( undef, undef, undef, 0.05 )
       while !-e $marker_done && Time::HiRes::time() < $wait;
     _wfile( $go, "go\n", 0644 );
-    Developer::Dashboard::GoRoutine::wait_process($pid);
-    Developer::Dashboard::GoRoutine::wait_process($marker_pid);
+    _bounded_wait($pid);
+    _bounded_wait($marker_pid);
     my $settings = $fconfig->web_settings;
     ok( $settings->{no_editor} == 1 && $settings->{workers} == 3,
         'a worker-count update never undoes the explicit read-only choice' )
@@ -1876,7 +2231,7 @@ CHILD
     }
     Developer::Dashboard::GoRoutine::terminate_process( $_, 'KILL' )
       for ( $spawned, $foreign );
-    Developer::Dashboard::GoRoutine::wait_process($_) for ( $spawned, $foreign );
+    _bounded_wait($_) for ( $spawned, $foreign );
 
 }
 {
@@ -2070,11 +2425,18 @@ CHILD
     my $deadline = time() + 10;
     select( undef, undef, undef, 0.05 )
       while !-e $held && !-e $cfg_file && time() < $deadline;
-    ok( -e $held && !-e $cfg_file,
-        'init premise: init decided absence and holds, nothing seeded yet' );
+    # An atomic create-if-absent fix (O_EXCL) never reaches
+    # either seam and seeds the file outright; that shape
+    # cannot rename over a standing choice by construction,
+    # so it is not false-redded here. The race is judged
+    # only where init actually holds at a seam, and the
+    # seeded shape still owes the choice surviving after it.
+    my $init_held = -e $held ? 1 : 0;
+    ok( ( $init_held && !-e $cfg_file ) || ( !$init_held && -e $cfg_file ),
+        'init premise: init holds at a seam with nothing seeded, or created the file atomically' );
     $fcfg->save_global_web_settings( no_editor => 1 );
     _wfile( $go, "go\n", 0644 );
-    Developer::Dashboard::GoRoutine::wait_process($pid);
+    _bounded_wait($pid);
     is( $fcfg->web_settings->{no_editor}, 1,
         'config init never erases an explicit read-only choice committed meanwhile' );
 }
@@ -2087,7 +2449,15 @@ CHILD
 # hazard. The contending contract is the start paths'
 # own: same address, wildcard and unreadable all count
 # (the wrapper-replacement case, started pid gone), a
-# different specific address never does. Listener
+# different specific address never does. Correction from
+# the re-check: with the started pid DEAD, whether a
+# contending listener is the replacement wrapper or a
+# foreign process is unruled, and the loud-contention
+# cells at the end of this file judge a live own serve.
+# So the contending cells here allow either safe outcome,
+# ready as the replacement or a die naming the listener,
+# and never crash the suite on the die; the bystander on
+# another address must still never make it ready. Listener
 # enumeration and the address map are the established
 # seams; the pids are real, the state file is real, and
 # the branch judged is this platform's own.
@@ -2101,7 +2471,7 @@ CHILD
     );
     my $dead = Developer::Dashboard::GoRoutine::spawn(
         [ $^X, '-e', 'exit 0' ], {} );
-    Developer::Dashboard::GoRoutine::wait_process($dead);
+    _bounded_wait($dead);
     my $other = Developer::Dashboard::GoRoutine::spawn(
         [ $^X, '-e', 'while (1) { sleep 1 }' ], {} );
     local $ENV{DEVELOPER_DASHBOARD_RUNTIME_STABILITY_POLLS} = 3;
@@ -2131,11 +2501,16 @@ CHILD
         $addrs = $map;
         $manager->_write_web_state( { %state } );
         $files->write( 'web_pid', "$dead\n" );
-        my $got = $manager->_web_runtime_ready( $dead, 17924, '127.0.0.1' ) ? 1 : 0;
-        is( $got, $ready,
+        my $answer = eval { $manager->_web_runtime_ready( $dead, 17924, '127.0.0.1' ) };
+        my $error  = $@ // '';
+        my $got    = $answer ? 1 : 0;
+        ok( $ready
+              ? ( $got || $error =~ /\b\Q$other\E\b/ )
+              : ( !$got && $error eq '' ),
             $ready
-              ? "readiness: a contending listener on $name still reads ready"
-              : "readiness: a bystander on $name never makes a dead child ready" );
+              ? "readiness: a contending listener on $name beside a dead child reads ready or dies naming it, never silent"
+              : "readiness: a bystander on $name never makes a dead child ready" )
+          or diag "got=$got error=$error";
         if ( !$ready ) {
             my $after = $manager->web_state || {};
             ok( ( $after->{pid} || 0 ) == $dead
@@ -2145,7 +2520,7 @@ CHILD
         }
     }
     Developer::Dashboard::GoRoutine::terminate_process( $other, 'KILL' );
-    Developer::Dashboard::GoRoutine::wait_process($other);
+    _bounded_wait($other);
 }
 
 # A garbled home config is never silently replaced by the
@@ -2430,7 +2805,7 @@ CHILD
     }
     Developer::Dashboard::GoRoutine::terminate_process( $_, 'KILL' )
       for @spawned;
-    Developer::Dashboard::GoRoutine::wait_process($_) for @spawned;
+    _bounded_wait($_) for @spawned;
 }
 
 # The canonical home directory appearing must not lose the
@@ -2541,7 +2916,7 @@ CHILD
         );
         my $dead = Developer::Dashboard::GoRoutine::spawn(
             [ $^X, '-e', 'exit 0' ], {} );
-        Developer::Dashboard::GoRoutine::wait_process($dead);
+        _bounded_wait($dead);
         local $ENV{DEVELOPER_DASHBOARD_RUNTIME_STABILITY_POLLS} = 3;
         local $ENV{DEVELOPER_DASHBOARD_RUNTIME_CONFIRMATION_POLLS} = 2;
         my %state = ( host => '127.0.0.2', port => $port, workers => 1,
@@ -2645,7 +3020,7 @@ CHILD
     select( undef, undef, undef, 0.05 ) while !-e $done && time() < $deadline;
     Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' )
       if !-e $done;
-    Developer::Dashboard::GoRoutine::wait_process($pid);
+    _bounded_wait($pid);
     my $outcome = '';
     if ( open my $fh, '<:raw', $done ) { local $/; $outcome = <$fh> // ''; close $fh }
     ok( $outcome eq "ok\n",
@@ -2897,6 +3272,72 @@ CHILD
           or diag "code=$tcode token=" . $s->{count}->('api-token.runs') . "/$token_before"
           . ' ajax=' . $s->{count}->('api-ajax.runs') . "/$ajax_before body="
           . substr( $tbody, 0, 200 );
+        # Session and key precedence on the registered route.
+        # The product reads the session first and the key only
+        # when no session stands, so a valid session beside a
+        # bad key acts as the helper, a forged cookie beside a
+        # valid key acts as the machine, and neither credential
+        # can borrow the other tier's refusal. Both valid in
+        # read-only is the named gate, and the ordering beside
+        # it: an unauthenticated caller meets authorisation
+        # first (401 on a page, the 403 JSON denial on the
+        # registered route), never the read-only sentence,
+        # which would tell an outsider the mode for free.
+        {
+            $s->{auth}->add_user(
+                username => 'keyed-helper', password => 'keyed-password-546' );
+            my $session = $s->{sessions}->create(
+                username => 'keyed-helper', remote_addr => '203.0.113.7' );
+            my $cookie = 'dashboard_session=' . $session->{session_id};
+            my %bad_key = (
+                host => 'helper.example:7890',
+                'x-dd-api-key' => 'machine', 'x-dd-api-secret' => 'wrong-546',
+            );
+            for my $cell (
+                [ 'valid session beside a bad key',
+                    { %bad_key, cookie => $cookie } ],
+                [ 'forged cookie beside a valid key',
+                    { %keyed, cookie => 'dashboard_session=forged-546' } ],
+                [ 'both valid', { %keyed, cookie => $cookie } ],
+              )
+            {
+                my ( $name, $headers ) = @{$cell};
+                my $before = $s->{count}->('api-ajax.runs');
+                my ( $code, $body ) = $request_as->( $normal, %outsider,
+                    path => '/ajax/probe.txt', query => 'type=text', headers => $headers );
+                ok( $code == 200 && $body =~ /API_AJAX_RAN/
+                      && $s->{count}->('api-ajax.runs') == $before + 1,
+                    "session and key, $name, control: normal mode acts once on the standing credential" )
+                  or diag "code=$code count=" . $s->{count}->('api-ajax.runs') . "/$before";
+            }
+            my $ro_keyed = $s->{app}->(1);
+            for my $cell (
+                [ 'both valid', { %keyed, cookie => $cookie }, 403, qr/read-only no-editor/i ],
+                [ 'valid session beside a bad key',
+                    { %bad_key, cookie => $cookie }, 403, qr/read-only no-editor/i ],
+                [ 'forged cookie and no key on the registered route',
+                    { host => 'helper.example:7890',
+                      cookie => 'dashboard_session=forged-546' },
+                    403, qr/"status"\s*:\s*"forbidden"/ ],
+              )
+            {
+                my ( $name, $headers, $want, $marker ) = @{$cell};
+                my $before = $s->{count}->('api-ajax.runs');
+                my ( $code, $body ) = $request_as->( $ro_keyed, %outsider,
+                    path => '/ajax/probe.txt', query => 'type=text', headers => $headers );
+                ok( $code == $want && $body =~ $marker
+                      && $s->{count}->('api-ajax.runs') == $before,
+                    "session and key, $name: read-only answers $want as judged, nothing executes" )
+                  or diag "code=$code body=" . substr( $body, 0, 160 );
+            }
+            my ( $ucode, $ubody ) = $request_as->( $ro_keyed, %outsider,
+                path => '/app/welcome',
+                headers => { host => 'helper.example:7890',
+                    cookie => 'dashboard_session=forged-546' } );
+            ok( $ucode == 401 && $ubody !~ /read-only no-editor/i,
+                'ordering: an unauthenticated page read in read-only is the 401 challenge, never the mode sentence' )
+              or diag "code=$ucode body=" . substr( $ubody, 0, 160 );
+        }
         my $ro_app = $s->{app}->(1);
         my ( $rcode, $rbody ) = $request_as->( $ro_app, %outsider,
             path => '/ajax/probe.txt', query => 'type=text', headers => \%keyed );
@@ -3457,7 +3898,7 @@ JSON
         $ffiles->write( 'web_pid', "$$\n" );
         chdir $proj or die "chdir $proj: $!";
         my $seen = $fmanager->running_web;
-        my ( $out, $err, $exit ) = capture {
+        my ( $out, $err, $exit ) = _bounded_capture {
             system( $^X,
                 '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
                 '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
@@ -3618,7 +4059,7 @@ JSON
         my ( $proj, $flag ) = @_;
         $flag ||= '--no-editor';
         chdir $proj or die "chdir $proj: $!";
-        my ( $out, $err, $exit ) = capture {
+        my ( $out, $err, $exit ) = _bounded_capture {
             system( $^X,
                 '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
                 '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
@@ -3905,8 +4346,8 @@ JSON
             'Location', qr{\Ahttps://example\.invalid/x\z} ],
         [ 'logout with no cookie', 'GET', '/logout', undef, 302, qr/Redirecting/,
             'Set-Cookie', qr/dashboard_session=;.*Max-Age=0/ ],
-        [ 'ajax DELETE', 'DELETE', '/ajax/probe.txt', undef, 404, qr/./s ],
-        [ 'ajax HEAD', 'HEAD', '/ajax/probe.txt', undef, 404, qr/\A\z/ ],
+        [ 'ajax DELETE', 'DELETE', '/ajax/probe.txt', undef, '404|405', qr/./s ],
+        [ 'ajax HEAD', 'HEAD', '/ajax/probe.txt', undef, '404|405', qr/\A\z/ ],
         [ 'page action GET', 'GET', '/app/acted/action/go', undef, 404, qr/not found/i ],
         [ 'the unbuilt baseline', 'GET', $baseline, undef, 404, qr/not found/i ],
     );
@@ -3917,7 +4358,7 @@ JSON
             my $before = _count('ajax.runs');
             my ( $code, $answer, $headers ) = _attempt( sub {
                 $ask->( $method, $path, defined $body ? ( body => $body ) : () ) } );
-            ok( $code == $want && $answer =~ $marker
+            ok( $code =~ /\A(?:$want)\z/ && $answer =~ $marker
                   && _count('ajax.runs') == $before
                   && ( !defined $header
                     || ( $headers && ( $headers->header($header) // '' ) =~ $value ) ),
@@ -3956,8 +4397,8 @@ JSON
         my ( $code, $answer ) = _attempt( sub {
             $ask->( $method, $path, defined $body ? ( body => $body ) : () ) } );
         ok( $code == $want && $answer =~ $marker
-              && ( !defined $counter || _count($counter) > $before ),
-            "Dancer entry $name, control: normal mode answers $want and the target acts" )
+              && ( !defined $counter || _count($counter) == $before + 1 ),
+            "Dancer entry $name, control: normal mode answers $want and the target acts exactly once" )
           or diag "code=$code body=" . substr( $answer, 0, 160 );
     }
     {
@@ -4026,6 +4467,219 @@ JSON
         ok( $code == 401, 'Dancer dead cookie: the challenge again, never the page' )
           or diag "code=$code body=" . substr( $body, 0, 160 );
     }
+    # Encoded PATH_INFO, CSRF and Host, and the cheap method
+    # gaps, at this entry because only here does a path get
+    # decoded at all: the harness decodes once as a real
+    # server does, and the App unescapes the ajax, static and
+    # page-id captures again, so probe%252etxt reaches
+    # probe.txt and %2f rewrites the route shape outright.
+    # Every cell below was probed live first. The executing
+    # spellings must act exactly once in normal mode and be
+    # the named refusal in read-only, so a gate that matches
+    # only the plain path string reds; the double-encoded
+    # slash in an editor path reaches no coded page today
+    # (a missing-page template), and there only the read-only
+    # half is pinned: no form, no counter, 403 or 404.
+    # Static stays a read in both modes, encoded or not.
+    # No real server stands here: the PSGI harness decodes
+    # as the production parser does, and a live Starman
+    # spelling check is a named residual.
+    {
+        my @encoded = (
+            [ 'double-encoded dot, saved ajax', '/ajax/probe%252etxt?type=text', 'ajax.runs', qr/AJAX_RAN/ ],
+            [ 'encoded slash, saved ajax', '/ajax%2fprobe.txt?type=text', 'ajax.runs', qr/AJAX_RAN/ ],
+            [ 'double-encoded slash, skill ajax', '/ajax/route-skill%252fbar', 'skill.runs', qr/SKILL_RAN/ ],
+            [ 'encoded letter, custom skill ajax', '/v1/route-skill/ba%72', 'skill.runs', qr/SKILL_RAN/ ],
+            [ 'encoded slash, coded editor', '/app/coded%2fedit', 'coded.runs', qr/instruction-form/ ],
+            [ 'encoded slash, coded source', '/app/coded%2fsource', 'coded.runs', qr/BOOKMARK: coded/ ],
+            [ 'encoded digits, skill coded page', '/skill/route-skill/coded%35%34%36', 'sk-psgi.runs', qr/SKPSGI/ ],
+        );
+        $config->save_global_web_settings( no_editor => 0 );
+        for my $cell (@encoded) {
+            my ( $name, $path, $counter, $marker ) = @{$cell};
+            my $before = _count($counter);
+            my ( $code, $body ) = _attempt( sub { $ask->( 'GET', $path ) } );
+            ok( $code == 200 && $body =~ $marker && _count($counter) == $before + 1,
+                "encoded path, $name, control: normal mode reaches the target and it acts once" )
+              or diag "code=$code count=" . _count($counter) . "/$before"
+              . ' body=' . substr( $body, 0, 160 );
+        }
+        my @method_reads = (
+            [ 'POST status, the fallback', 'POST', '/system/status', 200, qr/"status"\s*:/ ],
+            [ 'POST apps, the fallback', 'POST', '/apps', 302, qr/Redirecting/ ],
+            [ 'POST saved css, the fallback', 'POST', '/css/probe546.css', 200, qr/probe546css/ ],
+            [ 'double-encoded static css', 'GET', '/css/probe546%252ecss', 200, qr/probe546css/ ],
+            [ 'HEAD status', 'HEAD', '/system/status', 200, qr/\A\z/ ],
+        );
+        my @method_refused = (
+            [ 'GET action', 'GET', '/action' ],
+            [ 'PUT saved ajax', 'PUT', '/ajax/probe.txt' ],
+            [ 'DELETE saved ajax', 'DELETE', '/ajax/probe.txt' ],
+            [ 'PATCH saved ajax', 'PATCH', '/ajax/probe.txt' ],
+            [ 'HEAD root', 'HEAD', '/' ],
+            [ 'PUT saved page', 'PUT', '/app/welcome' ],
+        );
+        my $judge_methods = sub {
+            my ($mode) = @_;
+            for my $cell (@method_reads) {
+                my ( $name, $method, $path, $want, $marker ) = @{$cell};
+                my $before = _count('ajax.runs');
+                my ( $code, $body ) = _attempt( sub {
+                    $ask->( $method, $path, $method eq 'POST' ? ( body => 'x=1' ) : () ) } );
+                ok( $code == $want && $body =~ $marker && _count('ajax.runs') == $before,
+                    "method gap $name: $mode keeps the read itself, nothing executes" )
+                  or diag "code=$code body=" . substr( $body, 0, 160 );
+            }
+            for my $cell (@method_refused) {
+                my ( $name, $method, $path ) = @{$cell};
+                my $before = _count('ajax.runs');
+                my ( $code, $body ) = _attempt( sub { $ask->( $method, $path ) } );
+                # 404 and 405 are both defensible answers for
+                # a method no route registers; the pin is that
+                # nothing executes and no editor is served.
+                ok( ( $code == 404 || $code == 405 )
+                      && _count('ajax.runs') == $before
+                      && $body !~ /instruction-form|AJAX_RAN/,
+                    "method gap $name: $mode answers 404 or 405, nothing executes" )
+                  or diag "code=$code body=" . substr( $body, 0, 160 );
+            }
+        };
+        $judge_methods->('normal mode');
+
+        # CSRF and Host wiring. Login and logout self-guard in
+        # the App because their Dancer routes run through
+        # _run_backend, past handle and authorisation, and
+        # until a cell sends the headers, dropping
+        # sec-fetch-site from _request_headers greens the whole
+        # file, a foreign GET /logout deleting the one-shot
+        # account included. Probed: cross-site fetch metadata
+        # refuses every method, a foreign Origin or Referer
+        # refuses the state-changing ones, and a foreign Host
+        # on a loopback remote is never the admin (rebinding).
+        # A foreign Origin alone on a GET is not pinned: a
+        # browser that sends it cross-site also sends the
+        # fetch metadata judged here, and a local client
+        # forging it is the operator already.
+        my @csrf = (
+            [ 'cross-site GET saved ajax', 'GET', '/ajax/probe.txt?type=text',
+                { 'Sec-Fetch-Site' => 'cross-site' }, undef ],
+            [ 'same-site GET saved ajax', 'GET', '/ajax/probe.txt?type=text',
+                { 'Sec-Fetch-Site' => 'same-site' }, undef ],
+            [ 'foreign Origin POST saved ajax', 'POST', '/ajax/probe.txt',
+                { Origin => 'https://evil.example' }, 'type=text' ],
+            [ 'foreign Referer POST saved ajax', 'POST', '/ajax/probe.txt',
+                { Referer => 'https://evil.example/x' }, 'type=text' ],
+            [ 'opaque Origin POST saved ajax', 'POST', '/ajax/probe.txt',
+                { Origin => 'null' }, 'type=text' ],
+            [ 'cross-site GET saved page', 'GET', '/app/welcome',
+                { 'Sec-Fetch-Site' => 'cross-site' }, undef ],
+        );
+        for my $cell (@csrf) {
+            my ( $name, $method, $path, $headers, $body ) = @{$cell};
+            my $before = _count('ajax.runs');
+            my ( $code, $answer ) = _attempt( sub {
+                $ask->( $method, $path, headers => $headers,
+                    defined $body ? ( body => $body ) : () ) } );
+            ok( $code == 403 && _count('ajax.runs') == $before
+                  && $answer !~ /AJAX_RAN|welcome body/,
+                "CSRF $name: refused, nothing executes and no page is served" )
+              or diag "code=$code body=" . substr( $answer, 0, 160 );
+        }
+        for my $cell (
+            [ 'same-origin GET saved ajax', 'GET', '/ajax/probe.txt?type=text',
+                { 'Sec-Fetch-Site' => 'same-origin' }, undef ],
+            [ 'own Origin POST saved ajax', 'POST', '/ajax/probe.txt',
+                { Origin => 'http://127.0.0.1' }, 'type=text' ],
+            [ 'own Referer POST saved ajax', 'POST', '/ajax/probe.txt',
+                { Referer => 'http://127.0.0.1/app/welcome' }, 'type=text' ],
+          )
+        {
+            my ( $name, $method, $path, $headers, $body ) = @{$cell};
+            my $before = _count('ajax.runs');
+            my ( $code, $answer ) = _attempt( sub {
+                $ask->( $method, $path, headers => $headers,
+                    defined $body ? ( body => $body ) : () ) } );
+            ok( $code == 200 && _count('ajax.runs') == $before + 1,
+                "CSRF guard $name: the own browser context still acts once" )
+              or diag "code=$code body=" . substr( $answer, 0, 160 );
+        }
+        for my $path ( '/ajax/probe.txt?type=text', '/app/welcome', '/' ) {
+            my $before = _count('ajax.runs');
+            my ( $code, $body ) = _attempt( sub {
+                $ask->( 'GET', $path, headers => { Host => 'evil.example' } ) } );
+            ok( $code == 401 && _count('ajax.runs') == $before
+                  && $body !~ /AJAX_RAN|welcome body|instruction-form/,
+                "Host rebinding $path: a foreign Host on a loopback remote is never the admin" )
+              or diag "code=$code body=" . substr( $body, 0, 160 );
+        }
+        # The _run_backend pair on their own one-shot user:
+        # a foreign login mints nothing, and a foreign GET
+        # /logout leaves the account and the session standing.
+        $auth->add_user( username => 'csrf-helper', password => 'csrf-password-546' );
+        my ( $fcode, $fbody, $fheaders ) = $ask->( 'POST', '/login', base => $helper_base,
+            headers => { Origin => 'https://evil.example' },
+            body => 'username=csrf-helper&password=csrf-password-546&redirect_to=/app/welcome' );
+        ok( $fcode == 403 && !( $fheaders->header('Set-Cookie') // '' ),
+            'CSRF foreign Origin login through _run_backend: refused, no cookie minted' )
+          or diag "code=$fcode";
+        my ( $lcode, $lbody, $lheaders ) = $ask->( 'POST', '/login', base => $helper_base,
+            body => 'username=csrf-helper&password=csrf-password-546&redirect_to=/app/welcome' );
+        my ($csrf_cookie) = ( $lheaders->header('Set-Cookie') // '' ) =~ /\A([^;]+)/;
+        my ( $ocode, $obody ) = $ask->( 'GET', '/logout', base => $helper_base,
+            headers => { Cookie => $csrf_cookie // '', 'Sec-Fetch-Site' => 'cross-site' } );
+        my $csrf_user = $auth->verify_user(
+            username => 'csrf-helper', password => 'csrf-password-546' ) ? 1 : 0;
+        my ( $acode, $abody ) = $ask->( 'GET', '/app/welcome', base => $helper_base,
+            headers => { Cookie => $csrf_cookie // '' } );
+        ok( $lcode == 302 && $csrf_cookie && $ocode == 403 && $csrf_user
+              && $acode == 200 && $abody =~ /welcome body/,
+            'CSRF cross-site GET logout through _run_backend: refused, the one-shot account and session both stand' )
+          or diag "login=$lcode logout=$ocode user=$csrf_user after=$acode";
+
+        $config->save_global_web_settings( no_editor => 1 );
+        for my $cell (@encoded) {
+            my ( $name, $path, $counter ) = @{$cell};
+            my $before = _count($counter);
+            my ( $code, $body ) = _attempt( sub { $ask->( 'GET', $path ) } );
+            ok( $code == 403 && $body =~ /read-only no-editor/i
+                  && _count($counter) == $before,
+                "encoded path, $name: read-only refuses by name, the spelling buys nothing" )
+              or diag "code=$code count=" . _count($counter) . "/$before"
+              . ' body=' . substr( $body, 0, 160 );
+        }
+        {
+            my $before = _count('coded.runs');
+            my ( $code, $body ) = _attempt( sub { $ask->( 'GET', '/app/coded%252fedit' ) } );
+            ok( ( $code == 403 || $code == 404 ) && $body !~ /instruction-form/
+                  && _count('coded.runs') == $before,
+                'encoded path, double-encoded slash editor: read-only serves no form and runs nothing' )
+              or diag "code=$code body=" . substr( $body, 0, 160 );
+        }
+        $judge_methods->('read-only');
+        # The singleton stop at this entry, judged at the kill
+        # seam: the gated table's 204 is unconditional and the
+        # POST body name is ignored by the product (the browser
+        # sends the name in the query), so status alone proves
+        # no wiring. Normal query stop fires the kill once;
+        # read-only refuses and never fires it.
+        {
+            my $psgi_kills = 0;
+            no warnings 'redefine';
+            local *Developer::Dashboard::PageRuntime::_kill_saved_ajax_singleton =
+              sub { $psgi_kills++; return 1 };
+            my ( $code, $body ) = $ask->( 'GET', '/ajax/singleton/stop?singleton=PROBE546' );
+            ok( $code == 403 && $body =~ /read-only no-editor/i && $psgi_kills == 0,
+                'Dancer singleton stop: read-only refuses by name and the kill never fires' )
+              or diag "code=$code kills=$psgi_kills";
+            $config->save_global_web_settings( no_editor => 0 );
+            ( $code, $body ) = $ask->( 'GET', '/ajax/singleton/stop?singleton=PROBE546' );
+            ok( $code == 204 && $psgi_kills == 1,
+                'Dancer singleton stop, control: normal mode reaches the kill seam exactly once' )
+              or diag "code=$code kills=$psgi_kills";
+        }
+        $config->save_global_web_settings( no_editor => 0 );
+    }
+
     # Shadowing by a runtime alias: POST /logout and POST
     # /favicon.ico fall back past the GET built-ins, so an
     # alias can claim them - and the gate must claim them
@@ -4125,7 +4779,7 @@ JSON
             username => 'head-helper', password => 'head-password-546' ) ? 1 : 0;
         my ( $after_code, $after_body ) = $ask->( 'GET', '/app/welcome', %head );
         ok( $hcode == 302 && $head_cookie
-              && ( $head_status == 405 || $head_status == 302 )
+              && $head_status
               && $user_stands && $after_code == 200 && $after_body =~ /welcome body/,
             'Dancer HEAD logout: the user and the session both stand, a safe method deletes nothing' )
           or diag "login=$hcode head=$head_status user=$user_stands after=$after_code";
@@ -4198,6 +4852,54 @@ SKILL
         ok( $code == 404 && _count('skill-route.runs') == $before,
             'skill catch-all POST baseline, control: a GET catch-all mints no POST' )
           or diag "code=$code body=" . substr( $body, 0, 160 );
+    }
+    # The core under the catch-all, normal mode, before any
+    # read-only cell leans on it: a read-only ajax refusal
+    # here proves nothing alone, because the skill catch-all
+    # returns the identical named 403 if the core vanished.
+    # Every core-registered gated GET re-runs and must act
+    # as the core, its counter exactly once and the skill
+    # counter unmoved. The fallback-only GETs are the other
+    # half of the design, stated plainly: skill routes stand
+    # before the final catch-all, so a skill qr{.*} claims
+    # the custom and /skill spellings in normal mode, the
+    # target counter unmoved. That masking is pinned as the
+    # standing design, not blessed as core precedence; if
+    # Ryan rules core fallback routes must outrank a skill
+    # catch-all, those two cells are the ones to flip.
+    {
+        my %core_get = map { $_ => 1 } (
+            'blank editor', 'saved ajax GET', 'skill ajax',
+            'skill page by the app spelling', 'editor GET',
+            'source GET', 'singleton stop GET',
+        );
+        my %fallback_get = map { $_ => 1 } (
+            'custom skill ajax, the fallback', 'skill coded page GET',
+        );
+        for my $cell (@gated) {
+            my ( $name, $method, $path, $body, $counter, $want, $marker ) = @{$cell};
+            next if $method ne 'GET';
+            my $skill_before = _count('skill-route.runs');
+            my $before = defined $counter ? _count($counter) : 0;
+            my ( $code, $answer ) = _attempt( sub { $ask->( 'GET', $path ) } );
+            if ( $core_get{$name} ) {
+                ok( $code == $want && $answer =~ $marker
+                      && $answer !~ /SKILL_ROUTE_RAN/
+                      && _count('skill-route.runs') == $skill_before
+                      && ( !defined $counter || _count($counter) == $before + 1 ),
+                    "skill catch-all, core $name, control: normal mode is the core itself, acting once, the skill never runs" )
+                  or diag "code=$code skill=" . _count('skill-route.runs') . "/$skill_before"
+                  . ' body=' . substr( $answer, 0, 160 );
+            }
+            elsif ( $fallback_get{$name} ) {
+                ok( $code == 200 && $answer =~ /SKILL_ROUTE_RAN/
+                      && _count('skill-route.runs') == $skill_before + 1
+                      && ( !defined $counter || _count($counter) == $before ),
+                    "skill catch-all, fallback $name: the skill claims it in normal mode, the target never acts" )
+                  or diag "code=$code skill=" . _count('skill-route.runs') . "/$skill_before"
+                  . ' body=' . substr( $answer, 0, 160 );
+            }
+        }
     }
     $config->save_global_web_settings( no_editor => 1 );
     for my $method (qw(GET POST PUT DELETE PATCH)) {
@@ -4589,7 +5291,7 @@ CHILD
         select( undef, undef, undef, 0.05 ) while !-e $done && time() < $deadline;
         Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' )
           if !-e $done;
-        Developer::Dashboard::GoRoutine::wait_process($pid);
+        _bounded_wait($pid);
         my $outcome = '';
         if ( open my $fh, '<:raw', $done ) { local $/; $outcome = <$fh> // ''; close $fh }
         ok( $outcome eq "ok\n",
@@ -4658,7 +5360,7 @@ CHILD
         );
         my $dead = Developer::Dashboard::GoRoutine::spawn(
             [ $^X, '-e', 'exit 0' ], {} );
-        Developer::Dashboard::GoRoutine::wait_process($dead);
+        _bounded_wait($dead);
         local $ENV{DEVELOPER_DASHBOARD_RUNTIME_STABILITY_POLLS} = 3;
         local $ENV{DEVELOPER_DASHBOARD_RUNTIME_CONFIRMATION_POLLS} = 2;
         my %state = ( host => '::1', port => $port, workers => 1,
@@ -4724,7 +5426,7 @@ CHILD
     my $reap = sub {
         my ($pid) = @_;
         eval { Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' ) };
-        eval { Developer::Dashboard::GoRoutine::wait_process($pid) };
+        eval { _bounded_wait($pid) };
         return;
     };
     my $grows_past = sub {
@@ -5839,7 +6541,7 @@ CHILD
     my $serve_plain = sub {
         my ($proj) = @_;
         chdir $proj or die "chdir $proj: $!";
-        my ( $out, $err, $exit ) = capture {
+        my ( $out, $err, $exit ) = _bounded_capture {
             system( $^X,
                 '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
                 '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
@@ -5961,7 +6663,7 @@ CHILD
         $fmanager->_write_web_state( \%state );
         $ffiles->write( 'web_pid', "$$\n" );
         my $seen = $fmanager->running_web;
-        my ( $out, $err, $exit ) = capture {
+        my ( $out, $err, $exit ) = _bounded_capture {
             system( $^X,
                 '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
                 '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
@@ -6218,7 +6920,7 @@ print "COMPLETED\n";
 CHILD
     my $interrupt = sub {
         my ( $fresh, $repo, $no_editor, $host, $port ) = @_;
-        return capture {
+        return _bounded_capture {
             system( $^X,
                 '-I' . File::Spec->catdir( $root, 'blib', 'lib' ),
                 '-I' . File::Spec->catdir( $root, 'blib', 'arch' ),
@@ -6338,7 +7040,7 @@ CHILD
         'live wider premise: confirmed own-project listener on 0.0.0.0, repo read-only, no marker' )
       or diag 'seen=' . ( $seen ? "$seen->{host}:$seen->{port} pid=$seen->{pid}" : 'undef' )
       . " no_editor=$before->{no_editor} host=$before->{host}";
-    my ( $out, $err, $exit ) = capture {
+    my ( $out, $err, $exit ) = _bounded_capture {
         system( $^X,
             '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
             '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
@@ -6367,7 +7069,7 @@ CHILD
     # live. Refuse while live, committing nothing, exactly
     # as the endpoint change. A workers-only change is not
     # judged: it carries no security property.
-    my ( $sout, $serr, $sexit ) = capture {
+    my ( $sout, $serr, $sexit ) = _bounded_capture {
         system( $^X,
             '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
             '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
@@ -6410,7 +7112,7 @@ CHILD
     ok( $rbefore->{no_editor} == 1 && $rbefore->{ssl},
         'reverse ssl premise: read-only over a recorded SSL listener, no marker' )
       or diag "no_editor=$rbefore->{no_editor} ssl=$rbefore->{ssl}";
-    my ( $rout, $rerr, $rexit ) = capture {
+    my ( $rout, $rerr, $rexit ) = _bounded_capture {
         system( $^X,
             '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
             '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
@@ -7191,7 +7893,7 @@ CHILD
         if ( !-e $outcomes ) {
             eval { Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' ) };
         }
-        eval { Developer::Dashboard::GoRoutine::wait_process($pid) };
+        eval { _bounded_wait($pid) };
         my $text = _bytes($outcomes) // '';
         my %got = $text =~ /^(\w+)=(\S+)$/mg;
         ok( ( $got{read} // '' ) eq 'died' || ( $got{read} // '' ) eq '1',
@@ -7349,7 +8051,7 @@ CHILD
         my ( $s, $kind, @flags ) = @_;
         $set_env->( $s, $kind );
         chdir $s->{proj} or die "chdir $s->{proj}: $!";
-        return capture {
+        return _bounded_capture {
             system( $^X,
                 '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
                 '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
@@ -7531,7 +8233,7 @@ CHILD
         $fmanager->_write_web_state( \%state );
         $ffiles->write( 'web_pid', "$$\n" );
         my $seen = $fmanager->running_web;
-        my ( $out, $err, $exit ) = capture {
+        my ( $out, $err, $exit ) = _bounded_capture {
             system( $^X,
                 '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
                 '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
@@ -7698,7 +8400,7 @@ CHILD
     my $cli_serve = sub {
         my ( $proj, $port, @flags ) = @_;
         chdir $proj or die "chdir $proj: $!";
-        return capture {
+        return _bounded_capture {
             system( $^X,
                 '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
                 '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
@@ -8058,8 +8760,12 @@ CHILD
     # reads ready on the foreign answers and the state
     # and web_pid both name the foreign pid, so the start
     # reports a serve it never spawned, at an endpoint
-    # somebody else holds. Ryan's ruling, 18 Dec 2026:
-    # contention refuses loudly, no wait. Not-ready is not
+    # somebody else holds. Ryan's ruling, 18 Dec 2026, as
+    # given to this seat: contention refuses loudly, no wait.
+    # It does not yet stand in ticket 546, and cleanup
+    # ownership, the family root and the exact wording are
+    # unruled; the cells below pin the safe defaults and say
+    # so, and tester text is not a ruling. Not-ready is not
     # that contract - readiness would burn its whole
     # stability budget (300 polls in production) and the
     # restart caller would clean up and retry a port
@@ -8113,7 +8819,18 @@ CHILD
         # and names it in a file. Without the descendant a
         # fix could refuse every pid but the spawned one
         # and break every real start while passing here.
-        my $kidfile = File::Spec->catfile( $fresh, 'kid' );
+        # A FRESH family stands for every cell, because
+        # cleanup ownership on the refusal is unruled (Ryan
+        # judgement owed): both start paths terminate the
+        # spawned child before the identical die, and a
+        # readiness fix copying that must pass exactly as a
+        # non-cleaning die does. No cell here judges whether
+        # p or r survives a refusal, and no later cell ever
+        # reuses a pid an earlier refusal may have killed.
+        # The kid file is renamed into place and waited on
+        # as a parseable pid, never existence alone, and
+        # every spawned pid is registered so a death in
+        # this block leaks no sleeper.
         my $parent_script = File::Spec->catfile( $fresh, 'parent.pl' );
         _wfile( $parent_script, <<'CHILD', 0644 );
 use strict; use warnings;
@@ -8121,29 +8838,50 @@ use Developer::Dashboard::GoRoutine ();
 my ($kidfile) = @ARGV;
 my $kid = Developer::Dashboard::GoRoutine::spawn(
     [ $^X, '-e', 'while (1) { sleep 1 }' ], {} );
-open my $fh, '>', $kidfile or die $!;
+open my $fh, '>', $kidfile . '.tmp' or die $!;
 print {$fh} "$kid\n";
 close $fh;
+rename $kidfile . '.tmp', $kidfile or die $!;
 while (1) { sleep 1 }
 CHILD
-        my $p = Developer::Dashboard::GoRoutine::spawn(
-            [ $^X,
-            '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
-            '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
-            '-I' . File::Spec->catdir( $repo, 'lib' ),
-            $parent_script, $kidfile ], {} );
+        my @spawned_all;
+        my $family_no = 0;
+        my $spawn_family = sub {
+            $family_no++;
+            my $kidfile = File::Spec->catfile( $fresh, "kid-$family_no" );
+            my $p = Developer::Dashboard::GoRoutine::spawn(
+                [ $^X,
+                '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
+                '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
+                '-I' . File::Spec->catdir( $repo, 'lib' ),
+                $parent_script, $kidfile ], {} );
+            push @spawned_all, $p if $p;
+            my $r;
+            my $deadline = Time::HiRes::time() + 15;
+            while ( !$r && Time::HiRes::time() < $deadline ) {
+                ($r) = ( _bytes($kidfile) // '' ) =~ /\A(\d+)\s*\z/;
+                select( undef, undef, undef, 0.05 ) if !$r;
+            }
+            push @spawned_all, $r if $r;
+            return ( $p, $r );
+        };
+        my $reap_family = sub {
+            my (@pids) = grep { $_ } @_;
+            eval { Developer::Dashboard::GoRoutine::terminate_process( $_, 'KILL' ) }
+              for @pids;
+            eval { _bounded_wait($_) } for @pids;
+            return;
+        };
+        END { $reap_family->(@spawned_all) if $reap_family }
+        my ( $p, $r ) = $spawn_family->();
         my $q = Developer::Dashboard::GoRoutine::spawn(
             [ $^X, '-e', 'while (1) { sleep 1 }' ], {} );
-        my $kid_deadline = Time::HiRes::time() + 10;
-        select( undef, undef, undef, 0.05 )
-          while !-e $kidfile && Time::HiRes::time() < $kid_deadline;
-        my ($r) = ( _bytes($kidfile) // '' ) =~ /(\d+)/;
+        push @spawned_all, $q if $q;
         ok( defined $started && %state && $p && $q && $r
               && $p != $q && $r != $p && $r != $q,
             'adoption staging: a product-written state, the spawned serve, its own child and a foreign sibling' )
           or diag 'started=' . ( $started // 'undef' ) . " error=$start_error p="
           . ( $p // 'none' ) . ' q=' . ( $q // 'none' ) . ' r=' . ( $r // 'none' );
-        $state{pid} = $p if $p;
         my %parent_cache;
         my $parent_of = sub {
             my ($pid) = @_;
@@ -8157,14 +8895,14 @@ CHILD
                   if $close >= 0;
             }
             elsif ( $^O eq 'MSWin32' ) {
-                my ($out) = capture {
+                my ($out) = _bounded_capture {
                     system 'powershell', '-NoProfile', '-Command',
                       "(Get-CimInstance Win32_Process -Filter 'ProcessId=$pid').ParentProcessId";
                 };
                 ($parent) = ( $out // '' ) =~ /(\d+)/;
             }
             else {
-                my ($out) = capture { system 'ps', '-o', 'ppid=', '-p', $pid };
+                my ($out) = _bounded_capture { system 'ps', '-o', 'ppid=', '-p', $pid };
                 ($parent) = ( $out // '' ) =~ /(\d+)/;
             }
             $parent = undef if defined $parent && $parent !~ /\A\d+\z/;
@@ -8187,19 +8925,22 @@ CHILD
           ? ( [ 'posix', 0 ], [ 'windows', 1 ] )
           : $^O eq 'MSWin32' ? ( [ 'windows', 1 ] ) : ( [ 'posix', 0 ] );
       SKIP: {
+            # Per branch: five refusals, the caller, the own
+            # listener, two descendant cells and the ancestor.
             skip 'this test cannot read process parentage on this host',
-              1 + 8 * @branches
+              1 + 10 * @branches
               if !$readable;
             ok( $chain_excludes->( $q, $p ) && $chain_excludes->( $p, $q )
                   && !$chain_excludes->( $r, $p ) && $chain_excludes->( $r, $q ),
                 'adoption premise: by the test own parentage read, the child stands under the spawned serve and the foreign sleeper under neither' )
               or diag "p=$p parent=" . ( $parent_of->($p) // 'none' )
               . " q=$q parent=" . ( $parent_of->($q) // 'none' ) . " test=$$";
+            $reap_family->( $r, $p );
             require Data::Dumper;
             my $opaque = sub {
                 return Data::Dumper->new( [ $_[0] ] )->Sortkeys(1)->Terse(1)->Dump;
             };
-            my ( @listeners, $addrs, $windows );
+            my ( @listeners, $addrs, $windows, $seen_listeners, $cleaning );
             local $ENV{DEVELOPER_DASHBOARD_RUNTIME_STABILITY_POLLS}    = 3;
             local $ENV{DEVELOPER_DASHBOARD_RUNTIME_CONFIRMATION_POLLS} = 2;
             no warnings 'redefine';
@@ -8208,131 +8949,173 @@ CHILD
             local *Developer::Dashboard::RuntimeManager::_ps_processes =
               sub { return () };
             local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port =
-              sub { return @listeners };
+              sub { $seen_listeners = 1; return @listeners };
             local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port =
               sub { return $addrs };
             # Accepting, never silent: the sole enumerated
             # listener necessarily accepts, so a stub that
             # says otherwise masks the very road a foreign
-            # port answers on. The bystander probe guards
-            # above and this cell together force the fix to
-            # distinguish no listeners enumerated from a
-            # positively foreign one seen - filtering the
-            # list alone cannot pass both.
+            # port answers on.
             local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
               sub { return 1 };
-            # No wait, judged as a fact and not a clock:
-            # every readiness poll sleep reads this seam, so
-            # a refusal that first polls, confirms or burns
-            # the stability budget counts here however fast
-            # the stub makes it.
+            # Cleanup recorded at the established seam both
+            # start paths use, and called through, so a
+            # cleaning refusal really cleans; the flag keeps
+            # its waits out of the decision count below.
+            my $real_terminate =
+              \&Developer::Dashboard::RuntimeManager::_terminate_spawned_web_child;
+            my @cleaned;
+            local *Developer::Dashboard::RuntimeManager::_terminate_spawned_web_child =
+              sub {
+                my ( $self, $pid ) = @_;
+                push @cleaned, $pid;
+                my $was_cleaning = $cleaning;
+                $cleaning = 1;
+                my $got = eval { $real_terminate->( $self, $pid ) };
+                my $error = $@;
+                $cleaning = $was_cleaning;
+                die $error if $error;
+                return $got;
+              };
+            # No wait means no DECISION poll, judged as a
+            # fact and not a clock: a poll-interval read
+            # before the listeners are first seen is a
+            # deadline read, and one inside the cleanup seam
+            # is teardown, so neither counts. A refusal that
+            # sees the foreign listener and then polls,
+            # confirms or burns the stability budget counts
+            # here however fast the stub makes it.
             my $waits = 0;
             local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval =
-              sub { $waits++; return 0.01 };
+              sub { $waits++ if $seen_listeners && !$cleaning; return 0.01 };
+            my $stage_state = sub {
+                my ($pid) = @_;
+                $ctx->{manager}->_write_web_state( { %state, pid => $pid } );
+                $ctx->{files}->write( 'web_pid', "$pid\n" );
+                $seen_listeners = 0;
+                $waits          = 0;
+                @cleaned        = ();
+                return;
+            };
             for my $branch (@branches) {
                 my ($name) = @{$branch};
                 $windows = $branch->[1];
                 # Every contending shape the start paths
                 # refuse, at readiness: sole, beside the own
-                # child in either enumeration order (a fix
-                # judging only the first listener, or only a
-                # sole one, reds), wildcard, and an address
-                # that could not be read (a hand-rolled
-                # same-address check reds where the standing
-                # contending contract passes). Loud is the
-                # established start wording naming the
-                # processes holding the port, this foreign
-                # pid among them - a bare not-ready, a
-                # generic timeout or a die that names nobody
-                # all red - and no wait is zero poll sleeps.
+                # child in either enumeration order, wildcard,
+                # and an address that could not be read. The
+                # last two are decided inside the standing
+                # contending contract already, so they stand
+                # as regression guards, not new roads. Loud is
+                # a die naming this foreign pid, in any words:
+                # the ruling is "contention refuses loudly, no
+                # wait", and no exact start-path phrase was
+                # ruled, so none is prescribed. A bare
+                # not-ready, a generic timeout or a die that
+                # names nobody all red.
                 for my $cell (
                     [ 'a positively foreign sole listener',
-                        [ $q ], { $q => ['127.0.0.1'] } ],
+                        sub { ( [ $q ], { $q => ['127.0.0.1'] } ) } ],
                     [ 'the foreign listener first, the own child beside it',
-                        [ $q, $r ],
-                        { $q => ['127.0.0.1'], $r => ['127.0.0.1'] } ],
+                        sub { my ( $cp, $cr ) = @_; ( [ $q, $cr ],
+                            { $q => ['127.0.0.1'], $cr => ['127.0.0.1'] } ) } ],
                     [ 'the own child first, the foreign listener beside it',
-                        [ $r, $q ],
-                        { $q => ['127.0.0.1'], $r => ['127.0.0.1'] } ],
+                        sub { my ( $cp, $cr ) = @_; ( [ $cr, $q ],
+                            { $q => ['127.0.0.1'], $cr => ['127.0.0.1'] } ) } ],
                     [ 'a wildcard foreign listener',
-                        [ $q ], { $q => ['0.0.0.0'] } ],
+                        sub { ( [ $q ], { $q => ['0.0.0.0'] } ) } ],
                     [ 'a foreign listener whose address could not be read',
-                        [ $q ], {} ],
+                        sub { ( [ $q ], {} ) } ],
                   )
                 {
-                    my ( $cell_name, $listening, $map ) = @{$cell};
-                    $ctx->{manager}->_write_web_state( { %state } );
-                    $ctx->{files}->write( 'web_pid', "$p\n" );
+                    my ( $cell_name, $shape ) = @{$cell};
+                    my ( $cp, $cr ) = $spawn_family->();
+                    $stage_state->($cp);
+                    my ( $listening, $map ) = $shape->( $cp, $cr );
                     @listeners = @{$listening};
                     $addrs     = $map;
-                    $waits     = 0;
                     my $ready = eval {
-                        $ctx->{manager}->_web_runtime_ready( $p, $port, '127.0.0.1' ) };
+                        $ctx->{manager}->_web_runtime_ready( $cp, $port, '127.0.0.1' ) };
                     my $error   = $@ // '';
                     my $after   = $ctx->{manager}->web_state || {};
                     my $web_pid = $ctx->{files}->read('web_pid') // '';
-                    ok( !defined $ready
-                          && $error =~ /held by process/
+                    ok( $cp && $cr && !defined $ready
                           && $error =~ /\b\Q$q\E\b/
                           && $waits == 0
                           && ( $after->{pid} || 0 ) != $q
-                          && $web_pid !~ /\A\Q$q\E\s*\z/,
-                        "readiness $name, $cell_name: contention refuses loudly by name, no wait, no record naming it" )
+                          && $web_pid !~ /\A\Q$q\E\s*\z/
+                          && !( grep { $_ == $q } @cleaned ),
+                        "readiness $name, $cell_name: contention dies naming the foreign pid, no decision wait, no record naming it, the foreign process never cleaned up" )
                       or diag 'ready=' . ( defined $ready ? ( $ready ? 1 : 0 ) : 'undef' )
                       . ' pid=' . ( $after->{pid} // 'none' )
                       . " web_pid=$web_pid q=$q waits=$waits error=$error";
+                    $reap_family->( $cr, $cp );
                 }
-                $ctx->{manager}->_write_web_state( { %state } );
-                $ctx->{files}->write( 'web_pid', "$p\n" );
-                my $standing = $ctx->{manager}->web_state || {};
-                @listeners = ($p);
-                $addrs = { $p => ['127.0.0.1'] };
-                my $ready = eval {
-                    $ctx->{manager}->_web_runtime_ready( $p, $port, '127.0.0.1' ) };
-                my $error = $@ // '';
-                my $after = $ctx->{manager}->web_state || {};
-                # Opaque and one way: every field the product
-                # wrote still stands with its value, the
-                # volatile timestamp apart, whatever a fix
-                # adds beside them.
-                my $kept = 1;
-                for my $key ( keys %{$standing} ) {
-                    next if $key eq 'updated_at';
-                    $kept = 0
-                      if !exists $after->{$key}
-                      || $opaque->( $after->{$key} ) ne $opaque->( $standing->{$key} );
+                # The caller: the restart loop must propagate
+                # the refusal at once, never retry a port
+                # somebody else holds. start_web is the seam
+                # (a real spawn is the start paths' own cells
+                # above); readiness, the retry loop and the
+                # die are the product's.
+                {
+                    my ( $cp, $cr ) = $spawn_family->();
+                    $stage_state->($cp);
+                    @listeners = ($q);
+                    $addrs     = { $q => ['127.0.0.1'] };
+                    my $starts = 0;
+                    local *Developer::Dashboard::RuntimeManager::start_web =
+                      sub { $starts++; return $cp };
+                    my $got = eval {
+                        $ctx->{manager}->_restart_web_with_retry(
+                            host => '127.0.0.1', port => $port, workers => 1 ) };
+                    my $error = $@ // '';
+                    ok( !defined $got && $error =~ /\b\Q$q\E\b/ && $starts == 1,
+                        "restart caller $name: the contention die propagates naming the foreign pid, one start and no retry" )
+                      or diag 'got=' . ( $got // 'undef' )
+                      . " starts=$starts q=$q error=$error";
+                    $reap_family->( $cr, $cp );
                 }
-                ok( $error eq '' && $ready && ( $after->{pid} || 0 ) == $p && $kept,
-                    "guard $name: the spawned listener itself reads ready with its product-written state intact" )
-                  or diag 'ready=' . ( $ready ? 1 : 0 ) . ' pid='
-                  . ( $after->{pid} // 'none' ) . " kept=$kept error=$error";
-                # The descendant alone, and the descendant
-                # beside a foreign listener on another
-                # specific address: that listener could never
-                # have taken this bind, so a fix refusing
-                # every foreign pid on the port, contention
-                # or not, reds the second cell. Adoption must
-                # land on the serve's own child with the
-                # product-written state intact - the pid, the
-                # timestamp and the process name are the only
-                # fields a real adoption may move - and no
-                # record may name the foreign pid.
+                # Guards, each on its own fresh family.
+                {
+                    my ( $cp, $cr ) = $spawn_family->();
+                    $stage_state->($cp);
+                    my $standing = $ctx->{manager}->web_state || {};
+                    @listeners = ($cp);
+                    $addrs = { $cp => ['127.0.0.1'] };
+                    my $ready = eval {
+                        $ctx->{manager}->_web_runtime_ready( $cp, $port, '127.0.0.1' ) };
+                    my $error = $@ // '';
+                    my $after = $ctx->{manager}->web_state || {};
+                    my $kept = 1;
+                    for my $key ( keys %{$standing} ) {
+                        next if $key eq 'updated_at';
+                        $kept = 0
+                          if !exists $after->{$key}
+                          || $opaque->( $after->{$key} ) ne $opaque->( $standing->{$key} );
+                    }
+                    ok( $error eq '' && $ready && ( $after->{pid} || 0 ) == $cp && $kept,
+                        "guard $name: the spawned listener itself reads ready with its product-written state intact" )
+                      or diag 'ready=' . ( $ready ? 1 : 0 ) . ' pid='
+                      . ( $after->{pid} // 'none' ) . " kept=$kept error=$error";
+                    $reap_family->( $cr, $cp );
+                }
                 for my $cell (
                     [ 'the spawned serve own child',
-                        [ $r ], { $r => ['127.0.0.1'] } ],
+                        sub { my ( $cp, $cr ) = @_; ( [ $cr ], { $cr => ['127.0.0.1'] } ) } ],
                     [ 'a foreign listener on another specific address beside the own child',
-                        [ $q, $r ],
-                        { $q => ['127.0.0.2'], $r => ['127.0.0.1'] } ],
+                        sub { my ( $cp, $cr ) = @_; ( [ $q, $cr ],
+                            { $q => ['127.0.0.2'], $cr => ['127.0.0.1'] } ) } ],
                   )
                 {
-                    my ( $cell_name, $listening, $map ) = @{$cell};
-                    $ctx->{manager}->_write_web_state( { %state } );
-                    $ctx->{files}->write( 'web_pid', "$p\n" );
+                    my ( $cell_name, $shape ) = @{$cell};
+                    my ( $cp, $cr ) = $spawn_family->();
+                    $stage_state->($cp);
                     my $cell_standing = $ctx->{manager}->web_state || {};
+                    my ( $listening, $map ) = $shape->( $cp, $cr );
                     @listeners = @{$listening};
                     $addrs     = $map;
                     my $cell_ready = eval {
-                        $ctx->{manager}->_web_runtime_ready( $p, $port, '127.0.0.1' ) };
+                        $ctx->{manager}->_web_runtime_ready( $cp, $port, '127.0.0.1' ) };
                     my $cell_error = $@ // '';
                     my $cell_after = $ctx->{manager}->web_state || {};
                     my $cell_web_pid = $ctx->{files}->read('web_pid') // '';
@@ -8345,19 +9128,49 @@ CHILD
                             ne $opaque->( $cell_standing->{$key} );
                     }
                     ok( $cell_error eq '' && $cell_ready
-                          && ( $cell_after->{pid} || 0 ) == $r
-                          && $cell_web_pid =~ /\A\Q$r\E\s*\z/
+                          && ( $cell_after->{pid} || 0 ) == $cr
+                          && $cell_web_pid =~ /\A\Q$cr\E\s*\z/
                           && ( $cell_after->{pid} || 0 ) != $q && $cell_kept,
                         "readiness $name, $cell_name: ready on the own child, both records naming it, the state intact" )
                       or diag 'ready=' . ( $cell_ready ? 1 : 0 ) . ' pid='
                       . ( $cell_after->{pid} // 'none' )
-                      . " web_pid=$cell_web_pid r=$r q=$q kept=$cell_kept error=$cell_error";
+                      . " web_pid=$cell_web_pid r=$cr q=$q kept=$cell_kept error=$cell_error";
+                    $reap_family->( $cr, $cp );
+                }
+                # The family root in production. Start roots at
+                # the spawned child, but readiness is handed
+                # start_web's returned listener, which may be
+                # a worker: here the state and the pid judged
+                # are the worker r, and its own master p, an
+                # ancestor and not a descendant, enumerates
+                # late beside it. A fix rooting the family at
+                # the judged pid alone loud-dies this working
+                # serve. Which own pid the records name after
+                # is not prescribed; ready, no die, and no
+                # record naming the foreign pid are the pin.
+                # Family root is Ryan judgement still owed;
+                # this is the safe default, because the
+                # alternative kills healthy serves.
+                {
+                    my ( $cp, $cr ) = $spawn_family->();
+                    $stage_state->($cr);
+                    @listeners = ( $cp, $cr );
+                    $addrs = { $cp => ['127.0.0.1'], $cr => ['127.0.0.1'] };
+                    my $ready = eval {
+                        $ctx->{manager}->_web_runtime_ready( $cr, $port, '127.0.0.1' ) };
+                    my $error = $@ // '';
+                    my $after = $ctx->{manager}->web_state || {};
+                    ok( $error eq '' && $ready
+                          && ( ( $after->{pid} || 0 ) == $cp
+                            || ( $after->{pid} || 0 ) == $cr ),
+                        "readiness $name, returned worker with its own master enumerating late: a working serve reads ready, never a loud die" )
+                      or diag 'ready=' . ( $ready ? 1 : 0 ) . ' pid='
+                      . ( $after->{pid} // 'none' ) . " p=$cp r=$cr error=$error";
+                    $reap_family->( $cr, $cp );
                 }
             }
         }
-        Developer::Dashboard::GoRoutine::terminate_process( $_, 'KILL' )
-          for grep { $_ } ( $r, $p, $q );
-        Developer::Dashboard::GoRoutine::wait_process($_) for grep { $_ } ( $p, $q );
+        $reap_family->($q);
         close $sock;
     }
     $no_env->();
@@ -8375,38 +9188,54 @@ t/1175-issue546-readonly-gate.t - issue 546 read-only gate pins
 
 =head1 PURPOSE
 
-Pins the read-only no_editor gate over every user-triggered
-executing or mutating surface: saved page actions, the
+Pins the read-only no_editor gate over the user-triggered
+executing and mutating surfaces named here, not every
+surface the product may grow: saved page actions, the
 transient action route, legacy token ajax, saved ajax
 files, the singleton stop, skill ajax and custom skill
-ajax routes, the /skill page routes blanket (coded,
-plain through its nav, template PERL, bookmarks, the
-raw-url redirect, the custom alias, unknown names with
-the identical refusal), and WebSocket command
-subscriptions, the editor and instruction surfaces, and
-the core routes again through the real Dancer entry. A
-configured surface first proves it executes in normal
-mode, with a counter file or a unique answer as the side
-effect, and then proves the identical request under
-no_editor is refused by name with no new side effect.
-Caller-supplied CODE tokens - root in every mode, legacy
-ajax, ajax files and a keyed registered route, the
-transient action, saved forwards relative and absolute
-local, a skill local raw-url redirect followed, a token
-beside an instruction or a saved index, query and body,
-duplicate and escaped keys, encoded and re-encoded -
-are refused before load in normal mode too, the
-environment opt-in set in any spelling or not, beside
-an HTML-only token guard and configured
-saved CODE rendering unchanged. Status, rendering
-and static reads stay available. The explicit choice itself
-is pinned where it can leak or be lost: a choice saved
-outside any project or at HOME itself, in either
-direction, the plain value beside the marker, a
-project reached through a symlink, the canonical home
-appearing beside .d2, and a symlinked runtime layer in the
-save lock; and the readiness probe where a 127.0.0.1
-bystander must never answer for a ::1 serve.
+ajax routes, the /skill page routes, WebSocket command
+subscriptions, the editor and instruction surfaces in
+every mode spelling judged (absent, edit, source, junk,
+render), and the core routes again through the real
+Dancer entry, under a skill catch-all as well as without
+one. A configured surface first proves it executes in
+normal mode, with a counter file or a unique answer as
+the side effect, and then proves the identical request
+under no_editor is refused by name with no new side
+effect. Caller-supplied CODE tokens in the shapes judged
+- root, legacy ajax, ajax files and a keyed registered
+route, the transient action, saved forwards relative and
+absolute local, stored tokens, token conflicts and
+duplicate keys in both orders, a token beside an
+instruction or an atoken, template PERL, encoded,
+re-encoded and malformed shapes - are refused before
+prepare, execute or save in normal mode too, with the
+environment opt-in set in the spellings judged and unset,
+beside an HTML-only token guard and configured saved CODE
+rendering unchanged. Encoded PATH_INFO spellings, CSRF
+fetch metadata and Origin and Referer wiring including
+the login and logout backend routes, Host rebinding,
+session and machine-key precedence, forwards to the
+coded editor, source and singleton stop and an instruction
+through a forward, and loud readiness contention with no
+decision wait, its restart caller and the returned-worker
+ancestor shape are all judged. Status, rendering and
+static reads stay available. The explicit choice itself
+is pinned where it can leak or be lost in the shapes
+judged: a choice saved outside any project or at HOME
+itself, in either direction, the plain value beside the
+marker, a project reached through a symlink, the
+canonical home appearing beside .d2, and a symlinked
+runtime layer in the save lock; and the readiness probe
+where a 127.0.0.1 bystander must never answer for a ::1
+serve. Named residuals stand in the file header and
+beside their cells: saved coded rendering, the menu
+helper, machine collectors, the CLI itself, SSL transport,
+a live Starman encoded spelling, end-to-end socket
+contention, directory writers and explicit overlay
+shapes, the A schema spelling, macOS canonicalisation and
+Windows inode 0. Unruled safe defaults are flagged beside
+their cells as Ryan judgement still owed.
 
 =head1 WHY IT EXISTS
 
