@@ -1420,8 +1420,22 @@ sub _terminate_saved_ajax_process {
     return 1 if !$pid;
     my $owns_group = !is_windows() && defined $process_group && $process_group =~ /^\d+$/ && $process_group > 0;
     return 1 if !$owns_group && !kill 0, $pid;
+
+    # Issue 479: once the worker pid is reaped or seen gone
+    # it is never signalled bare again, on either platform.
+    # The grace wait reaps the child the moment it exits,
+    # so a group still standing at the deadline used to
+    # read not-drained and KILL whatever a kill 0 found
+    # holding the reissued number. The wait now reports
+    # the reap itself; an unreaped direct child cannot have
+    # its number reissued, which is a stronger bound than
+    # the spawn record's whole-second token, so no record
+    # read stands between the reap and the refusal. The
+    # owned group keeps its existing signals while it
+    # stands: descendants are what the group exists for.
+    my $pid_gone = ( kill 0, $pid ) ? 0 : 1;
     kill 15, -$process_group if $owns_group;
-    if ( is_windows() ) {
+    if ( !$pid_gone && is_windows() ) {
         # Perl kill TERM never reaches a CreateProcess child (it has no
         # console to deliver the event to), so terminate through the native
         # process API, which maps TERM onto native termination. The
@@ -1429,15 +1443,17 @@ sub _terminate_saved_ajax_process {
         require Developer::Dashboard::GoRoutine;
         Developer::Dashboard::GoRoutine::terminate_process( $pid, 'TERM' );
     }
-    else {
+    elsif ( !$pid_gone ) {
         kill 15, $pid;
     }
-    my $drained = $self->_await_saved_ajax_exit( $pid, ( $owns_group ? $process_group : undef ), $status_ref );
+    my $drained = $self->_await_saved_ajax_exit( $pid, ( $owns_group ? $process_group : undef ), $status_ref, \$pid_gone );
     kill 9, -$process_group if $owns_group && !$drained;
 
-    # Only signal the worker again when the window really expired: a drained
-    # wait has already reaped it, and a reaped pid can be reissued by the OS.
-    if ( !$drained && kill 0, $pid ) {
+    # Only signal the worker again when the window really
+    # expired with the unreaped child still holding its
+    # number: a drained or reaped wait has released it,
+    # and a reaped pid can be reissued by the OS.
+    if ( !$drained && !$pid_gone && kill 0, $pid ) {
         if ( is_windows() ) {
             require Developer::Dashboard::GoRoutine;
             Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' );
@@ -1449,20 +1465,23 @@ sub _terminate_saved_ajax_process {
     return 1;
 }
 
-# _await_saved_ajax_exit($pid, $process_group, $status_ref)
+# _await_saved_ajax_exit($pid, $process_group, $status_ref, $gone_ref)
 # Waits out the SIGTERM grace window after a saved-Ajax worker was signalled,
 # reaping the worker the moment it exits so its own TERM handler is never cut
 # short and the caller does not block on a second wait. Elapsed wall-clock time
 # bounds the wait, so the escalation is deterministic instead of depending on a
 # fixed number of poll iterations.
 # Input: worker pid, owned POSIX process-group id or undef for direct-pid
-# cleanup, and an optional scalar reference that receives the reaped wait status.
+# cleanup, an optional scalar reference that receives the reaped wait status,
+# and an optional scalar reference set true the moment the worker is reaped
+# or seen gone (issue 479: from then on its number may be reissued, so the
+# caller never signals it bare again; a true value on entry stands).
 # Output: true when the worker and any owned group went away inside the window,
 # false when the window expired with something still alive.
 sub _await_saved_ajax_exit {
-    my ( $self, $pid, $process_group, $status_ref ) = @_;
+    my ( $self, $pid, $process_group, $status_ref, $gone_ref ) = @_;
     my $deadline = Time::HiRes::time() + $SAVED_AJAX_TERM_GRACE_SECONDS;
-    my $reaped   = 0;
+    my $reaped   = ref($gone_ref) eq 'SCALAR' && ${$gone_ref} ? 1 : 0;
     while (1) {
         if ( !$reaped ) {
             my ( $exited, $status ) = $self->_saved_ajax_child_exited($pid);
@@ -1475,6 +1494,7 @@ sub _await_saved_ajax_exit {
         # A reaped worker can still have live descendants in the group it led,
         # and those descendants are exactly what the grace window exists for.
         my $worker_gone = $reaped || !kill 0, $pid;
+        ${$gone_ref} = 1 if $worker_gone && ref($gone_ref) eq 'SCALAR';
         my $group_alive = defined $process_group && kill 0, -$process_group;
         return 1 if $worker_gone && !$group_alive;
         return 0 if Time::HiRes::time() >= $deadline;
