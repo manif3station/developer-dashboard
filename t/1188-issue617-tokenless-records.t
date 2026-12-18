@@ -998,7 +998,11 @@ SKIP: {
     ok( kill( 0, $innocent ), '617 legacy: the mismatched stranger stands' );
 }
 
-# Legacy STARTS, each kind alone (Ruth repeat: the kinds had
+# Legacy STARTS, each kind alone (not duplicated by the
+# combined real road below: alone plus a second drive here,
+# own token-exact records there; the collector legacy is
+# housekeeper, the loop a serve actually spawns, never an
+# invented name no road reads) (Ruth repeat: the kinds had
 # a stop road only; a fix refusing a start over a supervisor,
 # loop or ajax legacy, or silently adopting its stranger,
 # passed). Each kind gets its own home and stranger: the real
@@ -1022,9 +1026,9 @@ SKIP: {
                 { pid => $stranger, status => 'running', watched_names => [] } );
         }
         elsif ( $kind eq 'collector' ) {
-            my $ld = $pp->collector_dir('i617.start'); make_path($ld) if !-d $ld;
+            my $ld = $pp->collector_dir('housekeeper'); make_path($ld) if !-d $ld;
             _write_raw( File::Spec->catfile( $ld, 'loop.json' ),
-                { pid => $stranger, status => 'running', name => 'i617.start' } );
+                { pid => $stranger, status => 'running', name => 'housekeeper' } );
         }
         else {
             my $ad = $ff->ajax_spawn_records_dir; make_path($ad) if !-d $ad;
@@ -1160,10 +1164,24 @@ SKIP: {
 # spawned for real beside a tokenless legacy record, its
 # record read while the worker stands.
 SKIP: {
-    skip 'real serve and ajax roads are POSIX here; Windows owed named', 9
+    skip 'real serve and ajax roads are POSIX here; Windows owed named', 12
       if $^O eq 'MSWin32';
     my $h = tempdir( CLEANUP => 1 );
     my ( $m, $pp, $ff, undef, $rr ) = _manager($h);
+    # Legacy planted in the real road, not a clean home
+    # (Ruth repeat): a tokenless supervisor record and a
+    # tokenless housekeeper loop record, distinct strangers,
+    # standing before the serve. A serve that adopts the
+    # stranger as its supervisor, never spawns the loop
+    # because a live pid stands in its record, or silently
+    # clobbers either, cannot pass a clean-home cell.
+    my $sup_stranger  = _sleeper();
+    my $loop_stranger = _sleeper();
+    _write_raw( $m->_collector_supervisor_statefile,
+        { pid => $sup_stranger, status => 'running', watched_names => [] } );
+    my $hk = $pp->collector_dir('housekeeper'); make_path($hk) if !-d $hk;
+    _write_raw( File::Spec->catfile( $hk, 'loop.json' ),
+        { pid => $loop_stranger, status => 'running', name => 'housekeeper' } );
     my $port = _free_port();
     my ( $serve, $served ) = _real_foreground_serve( $h, $port, 'real-records' );
     my ( $sup, $loop, $loop_name );
@@ -1174,17 +1192,17 @@ SKIP: {
         if ( opendir my $dh, $base ) {
             for my $name ( grep { !/\A\./ } readdir $dh ) {
                 my $state = eval { $rr->loop_state($name) };
-                if ( $state && $state->{pid} && kill( 0, $state->{pid} ) ) {
+                if ( $name eq 'housekeeper' && $state && $state->{pid} && $state->{pid} != $loop_stranger && kill( 0, $state->{pid} ) ) {
                     ( $loop, $loop_name ) = ( $state, $name );
                 }
             }
             closedir $dh;
         }
-        last if $sup && $sup->{pid} && kill( 0, $sup->{pid} ) && $loop;
+        last if $sup && $sup->{pid} && $sup->{pid} != $sup_stranger && kill( 0, $sup->{pid} ) && $loop;
         sleep 0.25;
     }
     ok( $served && $sup && $sup->{pid} && kill( 0, $sup->{pid} ) && $loop,
-        '617 real premise: a real serve stands a live supervisor and a live collector loop' )
+        '617 real: a real serve over planted legacy stands its OWN live supervisor and housekeeper loop, never the strangers' )
       or diag "supervisor=" . ( $sup ? $sup->{pid} // 'none' : 'none' )
       . " loop=" . ( $loop_name // 'none' );
     my %sup_token = $sup && $sup->{pid}
@@ -1208,8 +1226,17 @@ SKIP: {
       ? eval { $m->_identity_gate( [ $loop->{pid} ], kind => 'collector' ) } || {} : {};
     ok( $sup && $loop && $gate_sup->{ $sup->{pid} } && $gate_loop->{ $loop->{pid} },
         '617 real: both real records prove their processes to the own gate' );
-    my ($exited) = _real_d2_stop($h);
+    my ( $exited, $stop_out ) = _real_d2_stop($h);
     ok( $exited && !_listener_stands($port), '617 real: that serve stops and is gone' );
+    my $seq = _slurp617( "$h/out-real-records", "$h/err-real-records" ) . $stop_out;
+    like( $seq, qr/(?:tokenless|legacy|unproven)[^\n]*\b$sup_stranger\b|\b$sup_stranger\b[^\n]*(?:tokenless|legacy|unproven)/i,
+        '617 real: the planted supervisor legacy is named by its own pid, never silently clobbered' )
+      or diag "sequence output: $seq";
+    like( $seq, qr/(?:tokenless|legacy|unproven)[^\n]*\b$loop_stranger\b|\b$loop_stranger\b[^\n]*(?:tokenless|legacy|unproven)/i,
+        '617 real: the planted housekeeper legacy is named by its own pid' )
+      or diag "sequence output: $seq";
+    ok( kill( 0, $sup_stranger ) && kill( 0, $loop_stranger ),
+        '617 real: both planted strangers stand through the real serve and stop' );
     _cleanup_instance( $m, $serve );
 
     # Real ajax: the product stream spawns a saved file; a
