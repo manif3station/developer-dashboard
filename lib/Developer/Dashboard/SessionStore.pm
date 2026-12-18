@@ -145,7 +145,9 @@ sub delete {
     for my $file ( reverse $self->_session_file_candidates($session_id) ) {
         my ($state) = _path_judgement($file);
         next if $state eq 'absent';
-        unlink $file or die "Unable to delete the session record: $!\n";
+        require Developer::Dashboard::PathRegistry;
+        Developer::Dashboard::PathRegistry::_windows_hold_retry( sub { unlink $file } )
+          or die "Unable to delete the session record: $!\n";
     }
     return 1;
 }
