@@ -1371,15 +1371,38 @@ my $clean_exit_manager = Developer::Dashboard::RuntimeManager->new(
             stderr => "$home/web-child-startup.err",
         },
     );
-    my $startup_line = '';
-    for ( 1 .. 30 ) {
+    # Issue 479, proof 1233: the web child now writes its 'starting'
+    # identity record before the startup line, and on Windows that
+    # record captures its start token through a fresh CIM process
+    # census plus the state write's icacls spawns, which held the
+    # line past the old 3 second poll there. This is a readiness
+    # bound, not behaviour: the line judged below is unchanged, and
+    # a child that never reports still reds, at 10 seconds, with its
+    # stderr named. Poll to a deadline, not a count, so slow file
+    # reads on a loaded leg do not stretch or shrink the bound, and
+    # wait for the whole line so a partial syswrite is never judged.
+    my $startup_line    = '';
+    my $startup_started = Time::HiRes::time();
+    my $startup_deadline = $startup_started + 10;
+    while ( Time::HiRes::time() < $startup_deadline ) {
         if ( -f $startup_path ) {
             open my $startup_fh, '<', $startup_path or die "Unable to read $startup_path: $!";
             $startup_line = <$startup_fh> // '';
             close $startup_fh or die "Unable to close $startup_path: $!";
-            last if $startup_line ne '';
+            last if $startup_line =~ /\n\z/ || $startup_line =~ /^err:/;
         }
         sleep 0.1;
+    }
+    if ( $startup_line !~ /^ok\|/ ) {
+        my $startup_err = '';
+        if ( open my $err_fh, '<', "$home/web-child-startup.err" ) {
+            local $/;
+            $startup_err = <$err_fh> // '';
+            close $err_fh;
+        }
+        diag sprintf 'startup line after %.1fs: child pid %s, line [%s], child stderr [%s]',
+          Time::HiRes::time() - $startup_started, $signal_pid, $startup_line,
+          substr( $startup_err, 0, 500 );
     }
     like( $startup_line, qr/^ok\|\d+\|0\.0\.0\.0\|7906\n\z/, '_run_web_child reports startup before waiting for signals' );
     # The startup line is written before _write_web_state, and on Windows
