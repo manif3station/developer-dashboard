@@ -1271,7 +1271,19 @@ sub _member_identity {
 # always did; on POSIX an absent table, or a census that
 # runs out of rounds still finding members, leaves the
 # family unclosed and the teardown unconfirmed - unseen
-# and unclosed are never gone.
+# and unclosed are never gone. Issue 479: the census is
+# owed only while the worker itself stands proven and
+# held stopped. The TERM can stand proven and the worker
+# still end inside the reap grace, collected by another
+# waiter, its number reissued children and all before
+# this close runs; a member token then proves who a child
+# is, never whose it is, so walking the bare pid would
+# stop a foreign family for the caller to KILL. A refused
+# or unconfirmed worker STOP, or a worker no longer
+# standing, therefore admits nobody new - unclosed, with
+# only members an earlier proven round already named -
+# and the proof is made again before every census round,
+# so a worker lost mid-census admits nobody further.
 # Input: runner object and the worker's process id.
 # Output: the family array reference and its state - closed,
 #         retained (quiet, an identity unreadable) or
@@ -1282,12 +1294,21 @@ sub _close_worker_family {
     require Time::HiRes;
     my $unclosed   = 0;
     my $unreadable = 0;
-    $unclosed = 1 if !$self->_signal_worker( $pid, 'STOP' );
-    $unclosed = 1 if !$self->_stop_confirmed($pid);
     my @family;
     my %seen;
     my $quiet = 0;
     for ( 1 .. 20 ) {
+
+        # Issue 479: no census under a pid whose worker
+        # proof was lost. The proven STOP, its confirmation
+        # and the worker still standing are all owed before
+        # the table is read - _stop_confirmed alone also
+        # answers for a worker already gone, whose number
+        # may stand reissued.
+        return ( \@family, 'unclosed' )
+          if !$self->_signal_worker( $pid, 'STOP' )
+          || !$self->_stop_confirmed($pid)
+          || !process_running($pid);
         my $found = $self->_worker_descendants($pid);
         return ( \@family, 'unclosed' ) if !defined $found;
         my @new = grep { !$seen{ $_->{pid} }++ } @{$found};
