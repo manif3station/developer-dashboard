@@ -12,7 +12,7 @@ use Fcntl qw(:DEFAULT :mode);
 use File::Find ();
 use File::Spec;
 use File::Basename qw(basename dirname);
-use URI::Escape qw(uri_escape);
+use URI::Escape qw(uri_escape uri_unescape);
 use Time::HiRes ();
 use bytes ();
 
@@ -102,6 +102,18 @@ my $_saved_page_staging_seq = 0;
 sub _write_saved_page {
     my ( $self, $root, $id, $content ) = @_;
     my $file = File::Spec->catfile( $root, $id );
+    # The whole path, not only its components: legal components
+    # can still stand past what the filesystem holds, and the
+    # mkdir that met that died carrying the absolute path whole
+    # to the browser. The platform limit where it names one
+    # (4096 on Linux, 1024 on macOS), a plain bound where it
+    # does not, judged before anything is stat-ed or created.
+    # Windows names 260 there while long paths stand enabled on
+    # the machines here, so it takes the plain bound instead.
+    my $path_limit = is_windows() ? 1024
+      : ( eval { require POSIX; POSIX::PATH_MAX() } || 1024 );
+    die 'Invalid page path'
+      if ( is_windows() ? length($file) : bytes::length($file) ) >= $path_limit;
     $self->_assert_page_path_contained( $file, root => $root, for_write => 1 );
     die 'Invalid page path' if -l $file || -d $file;
 
@@ -575,9 +587,23 @@ sub _validated_page_id {
       && $id =~ m{\A[A-Za-z0-9_-][A-Za-z0-9_.-]*\z};
 
     my $normalized = $self->_normalized_page_id($id);
-    die 'Invalid page id' if $normalized eq '';
-    die 'Invalid page id' if $normalized =~ /\A[A-Za-z]:/;
-    die 'Invalid page id' if grep { $_ eq '' || $_ eq '.' || $_ eq '..' } split m{[\\/]}, $normalized, -1;
+    # An id is valid only if the filesystem can hold it whole and
+    # the page it names can be opened again. A control character
+    # does neither: a NUL truncates the path at the filesystem,
+    # so the write lands on a standing page under a lying name,
+    # and a newline meets no route line at the destination. The
+    # dispatcher also judges the id decoded once more than
+    # PATH_INFO, so a spelling that decode rejects - %2F alone,
+    # %2e%2e - is refused here in words, never acknowledged and
+    # then dead; a literal percent that decode leaves valid,
+    # a%20b, stands as it always did.
+    for my $spelling ( $normalized, uri_unescape($normalized) ) {
+        die 'Invalid page id' if $spelling eq '';
+        die 'Invalid page id' if $spelling =~ /[\x00-\x1f\x7f]/;
+        die 'Invalid page id' if $spelling =~ /\A[A-Za-z]:/;
+        die 'Invalid page id'
+          if grep { $_ eq '' || $_ eq '.' || $_ eq '..' } split m{[\\/]}, $spelling, -1;
+    }
     return $normalized;
 }
 

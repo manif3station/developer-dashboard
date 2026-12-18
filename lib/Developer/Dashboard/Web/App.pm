@@ -2991,6 +2991,7 @@ let ddPostedBytes = 0;
 let ddKeepaliveHeldBytes = 0;
 let ddLoadedInstruction = null;
 let ddClosingCarrier = false;
+let ddClosingInstruction = null;
 const ddEditorFormAction = ddForm.action;
 function ddForgetServerState() {
   // A carrier whose answer was lost, discarded or never owed
@@ -3032,8 +3033,14 @@ function ddUnsavedInstruction() {
   // to what loaded or was acked while a different text stands
   // posted is a real newer edit, or the flight would resurrect
   // the reverted text in silence.
-  if (ddPostedInstruction !== null)
-    return instruction === ddPostedInstruction ? null : instruction;
+  // A form submit navigating slowly is the same pending state:
+  // the page still stands and can be typed in, and the submit
+  // landing after a close would resurrect a revert judged
+  // against what loaded instead of what was submitted.
+  const pending = ddPostedInstruction !== null ? ddPostedInstruction
+    : (ddNavigating ? ddSubmittedInstruction : null);
+  if (pending !== null)
+    return instruction === pending ? null : instruction;
   return instruction === ddSavedInstruction
       || (ddSavedInstruction === null && instruction === ddLoadedInstruction)
     ? null : instruction;
@@ -3089,10 +3096,13 @@ function ddFetchAutosave() {
       if (!response.ok || response.redirected || !ack || ack.saved !== 1
           || typeof ack.id !== 'string' || ack.id === ''
           || typeof ack.play_url !== 'string' || ack.play_url === '') {
-        // Only an explicit refusal says nothing was stored. A
-        // 2xx without the acknowledgement may have stored it.
+        // Only an explicit 4xx refusal says nothing was stored.
+        // A 2xx without the acknowledgement may have stored it,
+        // and a 5xx says the answer failed, never that the write
+        // did: a server or proxy dying past the rename answers
+        // 500 over a disk standing at the posted text whole.
         const failure = new Error('autosave ' + response.status);
-        failure.ddRefused = !response.ok;
+        failure.ddRefused = response.status >= 400 && response.status < 500;
         throw failure;
       }
       ddAutosavePlayUrl = ack.play_url;
@@ -3267,6 +3277,7 @@ window.addEventListener('pagehide', function() {
   const body = ddEncodedForm();
   const bytes = body.toString().length;
   ddClosingCarrier = true;
+  ddClosingInstruction = ddComposeInstruction();
   if (typeof navigator !== 'undefined' && navigator.sendBeacon
       && navigator.sendBeacon(ddForm.action, body)) {
     // A beacon holds its share of the one cumulative quota and
@@ -3291,9 +3302,19 @@ window.addEventListener('pageshow', function(event) {
   // carrier standing unconfirmed at the freeze may have stored
   // its text while this page slept, and its answer is discarded
   // below, so the remembered server state goes with it.
-  if (ddAutosavePromise || ddNavigating || ddSubmittedInstruction !== null
-      || ddClosingCarrier) ddForgetServerState();
+  // Only a carrier of a different text makes the disk unknown:
+  // an unedited page Played and restored carried what loaded,
+  // stored or refused the disk stands there either way, and
+  // forgetting it would post a save nobody made and alert over
+  // its refusal.
+  const known = ddSavedInstruction !== null ? ddSavedInstruction : ddLoadedInstruction;
+  const unconfirmed = [];
+  if (ddAutosavePromise) unconfirmed.push(ddPostedInstruction);
+  if (ddNavigating || ddSubmittedInstruction !== null) unconfirmed.push(ddSubmittedInstruction);
+  if (ddClosingCarrier) unconfirmed.push(ddClosingInstruction);
+  if (unconfirmed.some(function(text) { return text !== known; })) ddForgetServerState();
   ddClosingCarrier = false;
+  ddClosingInstruction = null;
   // The form stands as the editor loaded it, never in the mode
   // or at the destination a pre-freeze Play left standing, or
   // implicit Enter would submit that render again.
@@ -4814,8 +4835,22 @@ sub _strip_editor_markers {
         my @segments = split /;/, $part, -1;
         if ( !grep { $is_marker->($_) } @segments ) { push @parts, $part; next; }
         $stripped = 1;
-        my @kept = grep { $_ ne '' && !$is_marker->($_) } @segments;
-        push @parts, join ';', @kept if @kept;
+        # The kept segments go back as pairs the parser reads as
+        # pairs: a segment carrying '=' starts a pair, one
+        # without continues the value before it, and the pairs
+        # join with '&'. Rejoining with ';' folded the pair after
+        # a marker into the value before it, because nothing
+        # downstream splits a semicolon.
+        my @kept;
+        for my $segment (@segments) {
+            next if $segment eq '';
+            if ( $is_marker->($segment) ) { push @kept, undef; next; }
+            if ( @kept && defined $kept[-1] && index( $segment, '=' ) < 0 ) {
+                $kept[-1] .= ';' . $segment;
+            }
+            else { push @kept, $segment; }
+        }
+        push @parts, join '&', grep { defined } @kept if grep { defined } @kept;
     }
     return $stripped ? join( '&', grep { $_ ne '' } @parts ) : $query;
 }
