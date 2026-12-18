@@ -7,6 +7,7 @@ our $VERSION = '6.59';
 
 use Capture::Tiny qw(capture);
 use Digest::SHA qw(sha256_hex);
+use Encode qw(decode encode FB_CROAK);
 use Errno qw(EACCES ENOENT ENOTDIR EPERM);
 use File::Basename qw(dirname);
 use File::ShareDir qw(dist_dir);
@@ -897,7 +898,12 @@ sub dispatch_request {
     my $method = uc( $args{method} || 'GET' );
 
     if ( $path =~ m{^/app/(.+)$} ) {
-        my $invalid_id = $self->_invalid_saved_page_id_response( uri_unescape($1) );
+        # PATH_INFO stands decoded once already, and validation
+        # judges one decode past it. Decoding again here judged a
+        # third spelling the save never did, so a double-encoded
+        # BOOKMARK was acknowledged and then answered 400 at the
+        # destination it named.
+        my $invalid_id = $self->_invalid_saved_page_id_response($1);
         return $invalid_id if $invalid_id;
     }
 
@@ -1225,7 +1231,7 @@ sub root_response {
     my $headers = $args{headers} || {};
 
     if ( ( $body_params->{dd_autosave} // '' ) eq '1' && !exists $body_params->{instruction} ) {
-        return $self->_autosave_ack_response( 400, undef, 'instruction missing' );
+        return $self->_autosave_ack_response( 400, undef, 'instruction missing', $body_params->{dd_autosave_token} );
     }
     if ( exists $body_params->{instruction} || exists $params->{instruction} ) {
         return _no_editor_response() if $self->_editor_disabled;
@@ -1249,8 +1255,8 @@ sub root_response {
         }
         if ( ( $body_params->{dd_autosave} // '' ) eq '1' ) {
             return $source_kind eq 'saved'
-              ? $self->_autosave_ack_response( 200, $page_id )
-              : $self->_autosave_ack_response( 409, undef, 'no BOOKMARK to save' );
+              ? $self->_autosave_ack_response( 200, $page_id, undef, $body_params->{dd_autosave_token} )
+              : $self->_autosave_ack_response( 409, undef, 'no BOOKMARK to save', $body_params->{dd_autosave_token} );
         }
         $page->{meta}{source_kind} = $source_kind;
         my $mode = $params->{mode} || $body_params->{mode} || 'edit';
@@ -1764,11 +1770,30 @@ sub page_source_response {
 # in JSON, so no editor-shaped 200 can mark an unstored edit
 # saved and no CODE side effect runs on a blur.
 # Input: saved boolean, page id. Output: response array reference.
+sub _utf8_bytes {
+    my ($text) = @_;
+    return '' if !defined $text;
+    return utf8::is_utf8($text) ? encode( 'UTF-8', $text ) : $text;
+}
+
+sub _utf8_text {
+    my ($text) = @_;
+    return $text if !defined $text || utf8::is_utf8($text);
+    my $decoded = eval { decode( 'UTF-8', $text, FB_CROAK ) };
+    return defined $decoded ? $decoded : $text;
+}
+
 sub _autosave_ack_response {
-    my ( $self, $status, $id, $error ) = @_;
+    my ( $self, $status, $id, $error, $token ) = @_;
+    # The acknowledgement answers this request and names the page
+    # typed whole: the client's own token comes back, so a crossed
+    # or cached answer naming another page is no acknowledgement,
+    # and the id leaves as UTF-8 text, never the mojibake a JSON
+    # encoder makes of the bytes the form carried.
     return [ $status, 'application/json; charset=utf-8',
         json_encode( { saved => $status == 200 ? 1 : 0,
-            ( defined $id && $id ne '' ? ( id => $id, play_url => $self->_saved_page_href($id) ) : () ),
+            ( defined $id && $id ne '' ? ( id => _utf8_text($id), play_url => $self->_saved_page_href($id) ) : () ),
+            ( defined $token && $token =~ /\A[A-Za-z0-9-]{1,128}\z/ ? ( token => $token ) : () ),
             ( $error ? ( error => $error ) : () ) } ) ];
 }
 
@@ -1781,7 +1806,7 @@ sub page_edit_post_response {
     return _no_editor_response() if $self->_editor_disabled;
     my ( $params, $body_params ) = $self->_request_params(%args);
     my $instruction = exists $body_params->{instruction} ? $body_params->{instruction} : $params->{instruction};
-    return $self->_autosave_ack_response( 400, undef, 'instruction missing' )
+    return $self->_autosave_ack_response( 400, undef, 'instruction missing', $body_params->{dd_autosave_token} )
       if ( $body_params->{dd_autosave} // '' ) eq '1' && !defined $instruction;
     if ( defined $instruction ) {
         my $existing_page = $self->_load_editable_named_page( $args{id} );
@@ -1812,7 +1837,7 @@ sub page_edit_post_response {
                 die $@;
             }
         }
-        return $self->_autosave_ack_response( 200, $page->id )
+        return $self->_autosave_ack_response( 200, $page->id, undef, $body_params->{dd_autosave_token} )
           if ( $body_params->{dd_autosave} // '' ) eq '1';
         my $mode = $params->{mode} || $body_params->{mode} || 'edit';
         my $request_path = $args{path} ? $args{path} : '/app/' . $args{id} . '/edit';
@@ -2982,7 +3007,6 @@ let ddAutosaveTimer = null;
 let ddAutosavePromise = null;
 let ddSavedInstruction = null;
 let ddAutosavePlayUrl = null;
-let ddDirtyEdit = false;
 let ddGeneration = 0;
 let ddWaitingAction = null;
 let ddSubmittedInstruction = null;
@@ -2992,6 +3016,22 @@ let ddKeepaliveHeldBytes = 0;
 let ddLoadedInstruction = null;
 let ddClosingCarrier = false;
 let ddClosingInstruction = null;
+let ddAutosaveSeq = 0;
+function ddExpectedBookmark(instruction) {
+  // The page this instruction asks to save, last BOOKMARK
+  // winning as the server parses it, or null where it names
+  // none and the route id stands.
+  let expected = null;
+  ddSplitInstruction(instruction).forEach(function(section) {
+    if (ddDirectiveName(section.split('\n')[0] || '') === 'BOOKMARK')
+      expected = ddBlockBody(section);
+  });
+  if (expected === null) {
+    const modern = String(instruction).match(/^===\s*BOOKMARK\s*===\s*$([\s\S]*?)(?=^===\s*[A-Z][A-Z0-9.]*\s*===|$(?![\s\S]))/m);
+    if (modern) expected = ddTrimSectionText(modern[1]);
+  }
+  return expected === '' ? null : expected;
+}
 const ddEditorFormAction = ddForm.action;
 function ddForgetServerState() {
   // A carrier whose answer was lost, discarded or never owed
@@ -3046,7 +3086,6 @@ function ddUnsavedInstruction() {
     ? null : instruction;
 }
 function ddFetchAutosave() {
-  if (ddNavigating) return null;
   if (ddAutosavePromise) {
     // Asked for during a flight: remembered, never discarded.
     // When the answer lands the current instruction is judged
@@ -3057,12 +3096,21 @@ function ddFetchAutosave() {
   }
   ddCancelAutosaveTimer();
   ddMode.value = 'edit';
-  const instruction = ddComposeInstruction();
-  if (instruction === ddSavedInstruction
-      || (ddSavedInstruction === null && instruction === ddLoadedInstruction)) return null;
+  // Unsaved is the one judge, navigation included: a submit
+  // navigating slowly leaves a live editor, and a newer or
+  // reverted edit over it - even one byte for byte what loaded -
+  // saves here while the page stands, because no closing carrier
+  // can take a large one at all. The submitted text itself is
+  // never posted again.
+  const instruction = ddUnsavedInstruction();
+  if (instruction === null) return null;
   ddAutosaveDeferred = false;
   ddPostedInstruction = instruction;
   const body = ddEncodedForm();
+  const ddToken = 'dd-' + (++ddAutosaveSeq) + '-' + Date.now()
+    + '-' + Math.floor(Math.random() * 1000000000);
+  body.append('dd_autosave_token', ddToken);
+  const ddExpected = ddExpectedBookmark(instruction);
   // Fetch, never a form submit: a submit already navigating to
   // the editor cannot be turned into the render when Play lands
   // while the save stands unanswered, and posting Play anyway
@@ -3078,10 +3126,17 @@ function ddFetchAutosave() {
   ddKeepaliveHeldBytes += heldBytes;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timeout = controller ? window.setTimeout(function() { controller.abort(); }, 30000) : null;
-  ddAutosavePromise = fetch(ddForm.action, {
-    method: 'POST', body: body, keepalive: ddPostedKeepalive,
-    signal: controller ? controller.signal : undefined
-  }).then(function(response) {
+  // The editor route always, never wherever a Play submit left
+  // the form pointing, and a fetch that throws where it stands
+  // is a lost answer exactly as a rejection is.
+  let ddFlight;
+  try {
+    ddFlight = fetch(ddEditorFormAction, {
+      method: 'POST', body: body, keepalive: ddPostedKeepalive,
+      signal: controller ? controller.signal : undefined
+    });
+  } catch (e) { ddFlight = Promise.reject(e); }
+  ddAutosavePromise = ddFlight.then(function(response) {
     return response.text().then(function(text) {
       if (generation !== ddGeneration) return false;
       // The structured acknowledgement, required whole, with no
@@ -3094,7 +3149,9 @@ function ddFetchAutosave() {
       let ack = null;
       try { ack = JSON.parse(text); } catch (e) { ack = null; }
       if (!response.ok || response.redirected || !ack || ack.saved !== 1
+          || ack.token !== ddToken
           || typeof ack.id !== 'string' || ack.id === ''
+          || (ddExpected !== null && ack.id !== ddExpected)
           || typeof ack.play_url !== 'string' || ack.play_url === '') {
         // Only an explicit 4xx refusal says nothing was stored.
         // A 2xx without the acknowledgement may have stored it,
@@ -3102,13 +3159,16 @@ function ddFetchAutosave() {
         // did: a server or proxy dying past the rename answers
         // 500 over a disk standing at the posted text whole.
         const failure = new Error('autosave ' + response.status);
-        failure.ddRefused = response.status >= 400 && response.status < 500;
+        // Only an unredirected 4xx from the url asked: a 404 a
+        // 302 led to, over a write stored whole, says nothing
+        // about the write at all.
+        failure.ddRefused = !response.redirected
+          && response.status >= 400 && response.status < 500;
         throw failure;
       }
       ddAutosavePlayUrl = ack.play_url;
       ddSavedInstruction = instruction;
       ddClosingCarrier = false;
-      if (ddComposeInstruction() === ddSavedInstruction) ddDirtyEdit = false;
       return true;
     });
   }).catch(function(error) {
@@ -3116,7 +3176,6 @@ function ddFetchAutosave() {
     // A lost answer - network, abort, timeout - is not a
     // refusal: the server may stand at the posted text whole.
     if (!error || !error.ddRefused) ddForgetServerState();
-    ddDirtyEdit = true;
     window.alert('Save failed: the edit could not be saved.');
     return false;
   }).then(function(saved) {
@@ -3196,6 +3255,10 @@ function ddSubmitEditor(mode, action, explicit) {
   ddForm.submit();
 }
 function ddAutosaveEditor(released) {
+  // Blur and press timers never fight a navigation standing: the
+  // double-submit guard stands whole. Close and Enter, which
+  // demand an answer for a newer edit, call the fetch directly.
+  if (ddNavigating) return;
   if (ddForm.contains(document.activeElement)) return;
   // Focus resting on an action normally means the action may
   // still be activated, so a plain blur leaves it alone. A
@@ -3205,8 +3268,10 @@ function ddAutosaveEditor(released) {
   if (!released && ddEditorActions.indexOf(document.activeElement) >= 0) return;
   ddFetchAutosave();
 }
-ddForm.addEventListener('input', function() { ddDirtyEdit = true; });
-ddForm.addEventListener('change', function() { ddDirtyEdit = true; });
+// No dirty flag anywhere: the standing text against saved,
+// posted and loaded is the one truth. A flag an input event sets
+// misses every edit the page itself makes - a section added, a
+// block inserted by Tab - and those closed in silence.
 ddForm.addEventListener('focusout', function(event) {
   if (ddActionIntent || ddEditorActions.indexOf(event.relatedTarget) >= 0) {
     ddAutosaveDeferred = true;
@@ -3239,7 +3304,6 @@ window.addEventListener('beforeunload', function(event) {
     event.returnValue = 'A large edit is still saving.';
     return;
   }
-  if (!ddDirtyEdit) return;
   if (ddNavigating && ddComposeInstruction() === ddSubmittedInstruction) return;
   if (ddUnsavedInstruction() === null) return;
   ddMode.value = 'edit';
@@ -3266,10 +3330,9 @@ window.addEventListener('pagehide', function() {
   // while Play waited on a slow fetch. Content already posted
   // gets no second copy, and a page leaving by its own submit
   // sends nothing. The beacon is urlencoded, the one spelling
-  // the server parses; dirty stands, so a back-forward restore
-  // still knows the edit was never confirmed.
+  // the server parses; the closing carrier stands recorded, so
+  // a back-forward restore knows it was never confirmed.
   if (ddNavigating && ddComposeInstruction() === ddSubmittedInstruction) return;
-  if (!ddDirtyEdit && !ddAutosaveDeferred && ddAutosaveTimer === null) return;
   ddCancelAutosaveTimer();
   ddCancelReleaseTimer();
   ddMode.value = 'edit';
@@ -3279,7 +3342,7 @@ window.addEventListener('pagehide', function() {
   ddClosingCarrier = true;
   ddClosingInstruction = ddComposeInstruction();
   if (typeof navigator !== 'undefined' && navigator.sendBeacon
-      && navigator.sendBeacon(ddForm.action, body)) {
+      && navigator.sendBeacon(ddEditorFormAction, body)) {
     // A beacon holds its share of the one cumulative quota and
     // answers nothing, so the share stands: a restored page
     // closing over a different large edit must see it, or that
@@ -3289,7 +3352,7 @@ window.addEventListener('pagehide', function() {
   }
   const keepalive = ddKeepaliveHeldBytes + bytes <= 65536;
   if (keepalive) ddKeepaliveHeldBytes += bytes;
-  fetch(ddForm.action, { method: 'POST', body: body, keepalive: keepalive });
+  try { fetch(ddEditorFormAction, { method: 'POST', body: body, keepalive: keepalive }); } catch (e) {}
 });
 window.addEventListener('pageshow', function(event) {
   // Only a back-forward cache restore revives a page whose
@@ -3337,7 +3400,14 @@ ddForm.addEventListener('submit', function(event) {
   // never submitted again, and a waiting Play keeps the one
   // navigation.
   const instruction = ddComposeInstruction();
-  if (ddNavigating && instruction === ddSubmittedInstruction) { event.preventDefault(); return; }
+  if (ddNavigating) {
+    // Enter is not a second Play: no submit stands beside the
+    // navigation in any mode, and a newer edit over it saves by
+    // fetch while the page stands.
+    event.preventDefault();
+    if (ddUnsavedInstruction() !== null) ddFetchAutosave();
+    return;
+  }
   if (ddAutosavePromise || ddActionWaiting || instruction === ddSavedInstruction) {
     event.preventDefault();
     if (ddAutosavePromise && instruction !== ddPostedInstruction) ddAutosaveQueued = true;
@@ -4091,7 +4161,7 @@ sub _render_page_html {
     for my $action ( @{ $page->as_hash->{actions} || [] } ) {
         next if ref($action) ne 'HASH' || !$action->{id};
         my $saved_action_url = $self->_saved_page_href( $page->id // '' );
-        $saved_action_url .= '/action/' . uri_escape( $action->{id} ) if $saved_action_url ne '';
+        $saved_action_url .= '/action/' . uri_escape( _utf8_bytes( $action->{id} ) ) if $saved_action_url ne '';
         my $atoken = $self->{actions}
           ? $self->{actions}->encode_action_payload(
               action => $action,
@@ -4797,7 +4867,7 @@ sub _legacy_app_response {
         %incoming_params,
         %{ $args{body_params}  || {} },
     );
-    delete @forward_params{qw(dd_render dd_play dd_autosave)};
+    delete @forward_params{qw(dd_render dd_play dd_autosave dd_autosave_token)};
     _resolve_legacy_selected_params(\%forward_params);
     my $query = _build_query( \%forward_params );
     return $self->dispatch_request(
@@ -4824,10 +4894,10 @@ sub _strip_editor_markers {
     my ($query) = @_;
     return '' if !defined $query;
     my $is_marker = sub {
-        my $name = ( split /=/, $_[0], 2 )[0];
+        my $name = ( split /=/, $_[0], 2 )[0] // '';
         $name =~ s/\+/ /g;
         $name =~ s/%([0-9A-Fa-f]{2})/chr hex $1/ge;
-        return $name =~ /\A(?:dd_render|dd_play|dd_autosave)\z/;
+        return $name =~ /\A(?:dd_render|dd_play|dd_autosave|dd_autosave_token)\z/;
     };
     my @parts;
     my $stripped = 0;
@@ -4843,7 +4913,9 @@ sub _strip_editor_markers {
         # downstream splits a semicolon.
         my @kept;
         for my $segment (@segments) {
-            next if $segment eq '';
+            # An empty segment is the user's too: filter=a;;b is
+            # one value, and the empty piece continues it exactly
+            # as any segment without '=' does.
             if ( $is_marker->($segment) ) { push @kept, undef; next; }
             if ( @kept && defined $kept[-1] && index( $segment, '=' ) < 0 ) {
                 $kept[-1] .= ';' . $segment;
@@ -5065,7 +5137,7 @@ sub _build_query {
     return '' if ref($params) ne 'HASH' || !%{$params};
     return join '&',
       map {
-          URI::Escape::uri_escape($_) . '=' . URI::Escape::uri_escape( defined $params->{$_} ? $params->{$_} : '' )
+          URI::Escape::uri_escape( _utf8_bytes($_) ) . '=' . URI::Escape::uri_escape( _utf8_bytes( defined $params->{$_} ? $params->{$_} : '' ) )
       } sort keys %{$params};
 }
 
@@ -5241,7 +5313,7 @@ sub _page_with_runtime_state {
         %{ $args{body_params}  || {} },
     );
     my $request_ctx = $self->{_current_request_context} || {};
-    delete @params{ grep { exists $params{$_} } qw(token atoken id mode instruction dd_play dd_render dd_autosave) };
+    delete @params{ grep { exists $params{$_} } qw(token atoken id mode instruction dd_play dd_render dd_autosave dd_autosave_token) };
     $page->merge_state(\%params) if %params;
     $page->{meta}{request_context} = {
         host        => $args{headers}{host} || $request_ctx->{host} || '',
@@ -5328,7 +5400,7 @@ sub _saved_page_href {
     my ( $self, $id ) = @_;
     my $normalized = $self->_normalized_saved_page_id($id);
     return '' if $normalized eq '';
-    return '/app/' . join '/', map { uri_escape($_) } split m{/+}, $normalized;
+    return '/app/' . join '/', map { uri_escape( _utf8_bytes($_) ) } split m{/+}, $normalized;
 }
 
 # _top_chrome_html($page, $urls)

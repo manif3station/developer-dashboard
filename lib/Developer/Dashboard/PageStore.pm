@@ -6,7 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 use utf8;
 
-use Encode qw(decode FB_CROAK FB_DEFAULT);
+use Encode qw(decode encode FB_CROAK FB_DEFAULT);
 use Cwd qw(abs_path);
 use Fcntl qw(:DEFAULT :mode);
 use File::Find ();
@@ -101,6 +101,7 @@ my $_saved_page_staging_seq = 0;
 
 sub _write_saved_page {
     my ( $self, $root, $id, $content ) = @_;
+    $content = encode( 'UTF-8', $content ) if defined $content && utf8::is_utf8($content);
     my $file = File::Spec->catfile( $root, $id );
     # The whole path, not only its components: legal components
     # can still stand past what the filesystem holds, and the
@@ -586,6 +587,16 @@ sub _validated_page_id {
       if defined $id && !ref($id)
       && $id =~ m{\A[A-Za-z0-9_-][A-Za-z0-9_.-]*\z};
 
+    # One on-disk spelling, whatever boundary the id crossed:
+    # a form carries UTF-8 bytes, PATH_INFO and a decoded file
+    # carry text, and the two must name the one file. Text leaves
+    # as its UTF-8 bytes; bytes past ASCII that are no UTF-8 at
+    # all - a lone Latin-1 byte - name no page any browser path
+    # can spell, and are refused in words.
+    $id = encode( 'UTF-8', $id ) if defined $id && utf8::is_utf8($id);
+    die 'Invalid page id'
+      if defined $id && $id =~ /[^\x00-\x7f]/
+      && !defined eval { decode( 'UTF-8', $id, FB_CROAK ) };
     my $normalized = $self->_normalized_page_id($id);
     # An id is valid only if the filesystem can hold it whole and
     # the page it names can be opened again. A control character
