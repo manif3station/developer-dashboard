@@ -633,13 +633,18 @@ sub go (&;$) {
     $opts = {} unless defined $opts;
     die "go() options must be a hash reference" unless ref($opts) eq 'HASH';
 
+    # One classification, judged once: the worker refusal and the
+    # plain/triggered fork below read the same verdict, so the two
+    # can never drift apart and let a shape through the guard onto
+    # the triggered road (or refuse a plain one). An empty hash, a
+    # false repeat and undefined trigger keys stay plain.
+    my $triggered_call = $opts->{repeat}
+        || grep { defined $opts->{$_} } qw(after every readable writable pid);
+
     # Issue 635, before IO validation and before any id, record or
     # C registration: exactly the shapes that would take the
-    # triggered road below are refused in a worker. An empty hash,
-    # a false repeat and undefined trigger keys stay plain.
-    _refuse_triggered_in_worker('triggered go()')
-        if $opts->{repeat}
-        || grep { defined $opts->{$_} } qw(after every readable writable pid);
+    # triggered road below are refused in a worker.
+    _refuse_triggered_in_worker('triggered go()') if $triggered_call;
 
     # Validate the IO triggers before creating the record (R135): a
     # failed go() must not leave a pending record with no triggers,
@@ -658,9 +663,7 @@ sub go (&;$) {
     # ruling). Triggered routines (after, every, readable, writable,
     # pid) are services: they keep the main-thread dispatch below,
     # which is also what the product's one go() call site uses.
-    if ( !$opts->{repeat}
-        && !grep { defined $opts->{$_} } qw(after every readable writable pid) )
-    {
+    if ( !$triggered_call ) {
         my $rc = _eng_go($code);
         die "go() could not start an engine thread "
             . "(this perl may have been built without interpreter threads)"
@@ -1980,11 +1983,11 @@ sub context {
 
     if ( $verb eq 'after' ) {
 
-        # Issue 635: the watcher is started for main's dispatch
-        # discipline, so a worker may not start one. Cancelling a
-        # context from a worker stays in: that state is the locked
-        # C registry by name, not a cloned record.
-        _refuse_triggered_in_worker('context(after)');
+        # Issue 635: no worker guard here. The watcher is a plain
+        # engine routine standing on named channels in the locked
+        # registry - no triggered id, no cloned record, nothing in
+        # main's scheduler - so a worker may start one, and the
+        # stop sub it is returned works from the worker's hand.
         my ( $name, $code ) = @rest;
         die "context(after) needs a name and a code reference"
             unless defined $name && ref $code eq 'CODE';
@@ -3041,11 +3044,13 @@ calling it before the context is done prevents the run. The
 boundary is exact: a stop that has completed before the
 watcher commits to firing always wins, and the code never
 runs; a stop that is still racing the firing can lose, as in
-Go, and the code runs. C<after> is started from the main
-interpreter only: inside a plain routine it throws, naming the
-worker restriction. Cancelling a context from a routine stays
-allowed and effective, since context state lives by name in the
-locked registry.
+Go, and the code runs. C<after> may be started inside a plain
+routine too: the watcher is itself a plain routine standing on
+named channels, with no triggered routine and no cloned record,
+and the stop function returned to the routine wins over a later
+cancel. Cancelling a context from a routine is likewise allowed
+and effective, since context state lives by name in the locked
+registry.
 
 Values:
 
