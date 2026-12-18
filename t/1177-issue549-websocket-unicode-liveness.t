@@ -299,14 +299,20 @@ SKIP: {
 {
     # Controlled boundary: just under the bound the tick
     # pings and the client stands; at the bound the same
-    # tick drops it. No wire clock, no scheduling window.
+    # tick drops it. No wire clock, no scheduling window:
+    # the clock the tick reads is frozen for the whole
+    # block, so a pause between building the fixture and
+    # ticking it can never walk the under-bound client
+    # over the bound on a loaded leg.
+    my $frozen = Time::HiRes::time();
+    local *Time::HiRes::time = sub { $frozen };
     my $tick = Developer::Dashboard::WebSocket->can('_tick_liveness');
     my $made = sub {
         my ($silence) = @_;
         open my $sock, '>', File::Spec->catfile( $home, "tick549-$$" ) or die $!;
         my $client = { fd => 549, phase => 'open', sock => $sock,
             subs => {}, out => '', liveness_seq => 0,
-            last_received_at => Time::HiRes::time() - $silence,
+            last_received_at => $frozen - $silence,
             last_sent_at => time() };
         return ( { clients => { 549 => $client }, producers => {} }, $client );
     };
@@ -327,14 +333,14 @@ $server->stop if $server && $started;
 
 SKIP: {
     require Developer::Dashboard::Platform;
-    skip 'node is not available', 6
+    skip 'node is not available', 8
       if !Developer::Dashboard::Platform::command_in_path('node');
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-549-driver.js' );
     # The node driver never ships (MANIFEST.SKIP and dist.ini
     # exclude it, as every JavaScript driver), but the Perl
     # cells in this file do: in a tarball the client half is
     # a named skip, never five reds on a missing driver.
-    skip 'ws-549-driver.js is not in this tree (tarball shape)', 6
+    skip 'ws-549-driver.js is not in this tree (tarball shape)', 8
       if !-f $driver;
     my $lib = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
     my $out = '';
@@ -357,6 +363,21 @@ SKIP: {
         'client half: one-shot cleanup keeps the ordinary shared interest live' )
       or diag 'shared: ' . ( $obs->{sharedSettled} // '?' )
         . ' replay: ' . join( ' | ', @{ $obs->{replaySent} // [] } );
+    ok( ( $obs->{deferSettled} // '' ) eq 'rejected:cancelled'
+          && ( grep { $_ eq 'before' } @{ $obs->{deferGot} // [] } )
+          && ( grep { $_ eq 'after-refusal' } @{ $obs->{deferGot} // [] } )
+          && !( $obs->{deferLeaves} // 1 ),
+        'client half: a refused replacement leaves the page entry live and delivering' )
+      or diag 'deferred: settled=' . ( $obs->{deferSettled} // '?' )
+        . ' got=' . join( ',', @{ $obs->{deferGot} // [] } )
+        . ' leaves=' . ( $obs->{deferLeaves} // '?' );
+    ok( ( $obs->{endedFirst} // '' ) eq 'resolved:line1'
+          && ( $obs->{endedSecond} // '' ) eq 'rejected:timeout'
+          && ( $obs->{endedLeaves} // 0 ) >= 1,
+        'client half: leaving an ended entry clears page interest, so a revived helper still leaves' )
+      or diag 'ended: first=' . ( $obs->{endedFirst} // '?' )
+        . ' second=' . ( $obs->{endedSecond} // '?' )
+        . ' leaves=' . ( $obs->{endedLeaves} // '?' );
 }
 
 
@@ -403,19 +424,25 @@ SKIP: {
 
 # A UTF-8 home root joined to a decoded skill name.
 SKIP: {
-    skip 'server not loaded', 1 if !$LOADED;
+    skip 'server not loaded', 3 if !$LOADED;
     my $uhome = File::Spec->catdir( Local::WebSocketProbe::make_home(),
         encode_utf8("caf\x{00E9}home549") );
     make_path($uhome);
     local $ENV{HOME} = $uhome;
-    my ( $upaths, $uconfig ) = Local::WebSocketProbe::paths_and_config($uhome);
+    # Built directly, never through paths_and_config: that
+    # road reads the folder registry, whose paths object is
+    # cached from the first home this process stood in, so
+    # this cell once judged the ASCII home above and passed
+    # on nothing. The premise below holds the staging.
+    my $upaths  = Developer::Dashboard::PathRegistry->new( home => $uhome );
+    my $uconfig = Developer::Dashboard::Config->for_paths($upaths);
     my $ufiles = Developer::Dashboard::FileRegistry->new( paths => $upaths );
     my $uauth = Developer::Dashboard::Auth->new( paths => $upaths, files => $ufiles );
     $uauth->add_user( username => 'ws-helper', password => 'ws-helper-password' );
     my $usessions = Developer::Dashboard::SessionStore->new( paths => $upaths );
     my $usession = $usessions->create( username => 'ws-helper', remote_addr => '127.0.0.1' );
     my $ucookie = 'dashboard_session=' . $usession->{session_id};
-    my $udir = $upaths->skill_root( encode_utf8("caf\x{00E9}skill549") );
+    my $udir = $upaths->skill_root( encode_utf8("caf\x{00E9}uhome549") );
     make_path( File::Spec->catdir( $udir, 'cli' ) );
     open my $sf, '>', File::Spec->catfile( $udir, 'SKILL.md' ) or die $!;
     print {$sf} "# u\n"; close $sf;
@@ -423,6 +450,12 @@ SKIP: {
     print {$ef} "#!$^X\n\$| = 1;\nprint qq(args: home\\n);\nsleep 5;\n";
     close $ef;
     chmod 0755, File::Spec->catfile( $udir, 'cli', 'echo' );
+    open my $cf, '>', File::Spec->catfile( $udir, 'cli', encode_utf8("caf\x{00E9}cho") ) or die $!;
+    print {$cf} "#!$^X\n\$| = 1;\nprint qq(args: home\\n);\nsleep 5;\n";
+    close $cf;
+    chmod 0755, File::Spec->catfile( $udir, 'cli', encode_utf8("caf\x{00E9}cho") );
+    ok( $upaths->home eq $uhome && index( $udir, $uhome ) == 0,
+        'premise: the registry and the skill stand in the UTF-8 home itself' );
     my $uport = Local::WebSocketProbe::free_port();
     Local::WebSocketProbe::set_web_config( $uconfig, { websocket_port => $uport } );
     my $userver = Developer::Dashboard::WebSocket->new(
@@ -430,18 +463,31 @@ SKIP: {
     my $ustarted = eval { $userver->start; 1 };
     if ( !$ustarted ) {
         fail('a Unicode skill under a UTF-8 home runs');
+        fail('a Unicode command under a UTF-8 home runs');
         diag "utf8 home server did not start: $@";
     }
     else {
         my ($uc) = Local::WebSocketProbe::ws_handshake( $uport, cookie => $ucookie );
         Local::WebSocketProbe::ws_send_text( $uc,
-            encode_utf8("ws:cmd\@caf\x{00E9}skill549.echo") );
+            encode_utf8("ws:cmd\@caf\x{00E9}uhome549.echo") );
         my @uruns = map { $_->{payload} // '' }
           _payloads( Local::WebSocketProbe::ws_collect_text( $uc, 6 ) );
         ok( ( grep { !ref $_ && $_ =~ /\Aargs:/ } @uruns ),
             'a Unicode skill under a UTF-8 home runs' )
           or diag 'uhome: ' . join( ' | ', map { ref $_ ? 'obj' : encode_utf8($_) } @uruns );
         close $uc;
+        # The command segment crosses the same boundary: a
+        # decoded name joined to a byte root mojibakes the
+        # root, whichever segment carries the characters.
+        my ($ucc) = Local::WebSocketProbe::ws_handshake( $uport, cookie => $ucookie );
+        Local::WebSocketProbe::ws_send_text( $ucc,
+            encode_utf8("ws:cmd\@caf\x{00E9}uhome549.caf\x{00E9}cho") );
+        my @ucruns = map { $_->{payload} // '' }
+          _payloads( Local::WebSocketProbe::ws_collect_text( $ucc, 6 ) );
+        ok( ( grep { !ref $_ && $_ =~ /\Aargs:/ } @ucruns ),
+            'a Unicode command under a UTF-8 home runs' )
+          or diag 'uhome command: ' . join( ' | ', map { ref $_ ? 'obj' : encode_utf8($_) } @ucruns );
+        close $ucc;
         Time::HiRes::sleep(8);
         $userver->stop;
     }
