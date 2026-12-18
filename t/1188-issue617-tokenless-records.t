@@ -174,11 +174,21 @@ sub _spawn_held_starter {
     my $deadline = time() + 90;
     sleep 0.1 while time() < $deadline && !-e "$hold.held"
       && !Developer::Dashboard::GoRoutine::process_exited($starter);
+    # The file can stand a breath before its one line is
+    # flushed; wait briefly for a newline-ended read so a
+    # correct seam is never faulted for the race, while
+    # wrong content still stands to be judged exact.
     my $content = '';
-    if ( open my $fh, '<', "$hold.held" ) { local $/; $content = <$fh> // ''; CORE::close $fh }
+    my $flush = time() + 5;
+    while (1) {
+        if ( open my $fh, '<', "$hold.held" ) { local $/; $content = <$fh> // ''; CORE::close $fh }
+        last if $content =~ /\n\z/ || time() >= $flush || !-e "$hold.held";
+        sleep 0.05;
+    }
+    my $held_at = time();
     my $held = $content eq "$starter\n"
       && !Developer::Dashboard::GoRoutine::process_exited($starter) ? 1 : 0;
-    return ( $starter, $held, $content );
+    return ( $starter, $held, $content, $held_at );
 }
 
 sub _free_port {
@@ -200,6 +210,41 @@ sub _listens_within {
         sleep 0.25;
     }
     return 0;
+}
+
+# Timing floors (cross-pair attack: a seam that writes the
+# held file and proceeds at once passed both exit cells,
+# and a single no-listener probe a breath after the held
+# file proves nothing, since a serve takes seconds to
+# listen). Load only stretches these windows, never
+# shrinks them: no listener may stand at any poll inside
+# a floor window, and the bound cell judges when the
+# first listener actually stood.
+sub _listener_stands {
+    my ($port) = @_;
+    my $sock = IO::Socket::INET->new(
+        PeerAddr => '127.0.0.1', PeerPort => $port, Proto => 'tcp', Timeout => 2 );
+    CORE::close $sock if $sock;
+    return $sock ? 1 : 0;
+}
+
+sub _no_listener_until {
+    my ( $port, $until ) = @_;
+    while ( time() < $until ) {
+        return 0 if _listener_stands($port);
+        sleep 0.25;
+    }
+    return _listener_stands($port) ? 0 : 1;
+}
+
+sub _first_listener_within {
+    my ( $port, $seconds ) = @_;
+    my $deadline = time() + $seconds;
+    while ( time() < $deadline ) {
+        return time() if _listener_stands($port);
+        sleep 0.25;
+    }
+    return undef;
 }
 
 # Real d2 stop in one isolated home, bounded. Returns
@@ -583,18 +628,21 @@ sub _complete_record {
 # AC1: the real workers starter, held by the demanded seam
 # after its record, before any helper.
 SKIP: {
-    skip 'real workers road is POSIX here; Windows owed named', 11
+    skip 'real workers road is POSIX here; Windows owed named', 12
       if $^O eq 'MSWin32';
     my $port  = _free_port();
     my $home2 = tempdir( CLEANUP => 1 );
     my $hold  = "$home2/hold";
-    my ( $starter, $held, $held_pid ) = _spawn_held_starter( $home2, $port, $hold, undef );
+    my ( $starter, $held, $held_pid, $held_at ) = _spawn_held_starter( $home2, $port, $hold, undef );
     ok( $held,
         '617 AC1: the hold seam holds the real workers starter after its record, before the helper' )
       or diag "held file: $held_pid starter=$starter exited="
       . ( Developer::Dashboard::GoRoutine::process_exited($starter) ? 1 : 0 );
     is( $held_pid, "$starter\n",
         '617 AC1: the held file carries exactly the starter pid and one newline, nothing else' );
+    ok( $held && _no_listener_until( $port, $held_at + 10 )
+          && !Developer::Dashboard::GoRoutine::process_exited($starter),
+        '617 AC1: the hold sustains a full 10 seconds, no listener at any poll and the starter still standing, never an instant proceed' );
     my $listener = IO::Socket::INET->new(
         PeerAddr => '127.0.0.1', PeerPort => $port, Proto => 'tcp', Timeout => 2 );
     ok( $held && !$listener,
@@ -649,22 +697,36 @@ SKIP: {
 
 # The seam itself, both exits (cross-pair attack: a bound
 # named in a comment and a release file nobody reads would
-# have passed the cell above). Release first, on the
-# contract default bound, so only the release file can free
-# it inside the cell; then a short test-mode bound with no
-# release file ever written, so only expiry can. Either way
-# the road must proceed to a real listener, never die and
-# never wait for ever. That the hold truly holds is the
-# AC1 cell above (no listener, no helper, neighbour stop
-# leaves it standing), so an instant release cannot pass
-# this file whole.
+# have passed the cell above; then, a seam that writes the
+# held file and proceeds at once passed both exits, since
+# the release was written immediately and the bound cell
+# judged only that a listener eventually stood). Now each
+# exit carries a timing floor load cannot shrink. Release:
+# the default bound, a full 12 seconds with no listener at
+# any poll and the starter standing before the release
+# file exists, so only the release can free it. Bound: 20
+# seconds counted from the held file, no release ever, and
+# the first listener judged by when it stood, at least 17
+# seconds after the held file (the 3 seconds allow the
+# timer its start beside the write, never an instant or
+# token wait) and inside a generous deadline, so expiry
+# proceeds to a real serve, never dies and never waits for
+# ever. Held content is judged exact in both cells, not
+# only inside the helper.
 SKIP: {
-    skip 'real workers road is POSIX here; Windows owed named', 6
+    skip 'real workers road is POSIX here; Windows owed named', 10
       if $^O eq 'MSWin32';
     my $home6 = tempdir( CLEANUP => 1 );
     my $port6 = _free_port();
-    my ( $starter6, $held6 ) = _spawn_held_starter( $home6, $port6, "$home6/hold", undef );
+    my ( $starter6, $held6, $content6, $held_at6 )
+      = _spawn_held_starter( $home6, $port6, "$home6/hold", undef );
     ok( $held6, '617 seam: held exactly before the release file' );
+    is( $content6, "$starter6\n",
+        '617 seam: the release cell held file carries exactly the starter pid and one newline' );
+    ok( $held6 && _no_listener_until( $port6, $held_at6 + 12 )
+          && !Developer::Dashboard::GoRoutine::process_exited($starter6)
+          && !-e "$home6/hold.release",
+        '617 seam: held a full 12 seconds with no listener and no release file, never an instant proceed' );
     _write_raw( "$home6/hold.release", "release\n" ) if $held6;
     ok( $held6 && _listens_within( $port6, 120 ),
         '617 seam: the release file frees the starter to a real listener' );
@@ -674,10 +736,18 @@ SKIP: {
 
     my $home7 = tempdir( CLEANUP => 1 );
     my $port7 = _free_port();
-    my ( $starter7, $held7 ) = _spawn_held_starter( $home7, $port7, "$home7/hold", 15 );
+    my ( $starter7, $held7, $content7, $held_at7 )
+      = _spawn_held_starter( $home7, $port7, "$home7/hold", 20 );
     ok( $held7 && !-e "$home7/hold.release",
         '617 seam: held exactly, no release file standing' );
-    ok( $held7 && _listens_within( $port7, 150 ),
+    is( $content7, "$starter7\n",
+        '617 seam: the bound cell held file carries exactly the starter pid and one newline' );
+    my $first7 = $held7 ? _first_listener_within( $port7, 180 ) : undef;
+    ok( $held7 && defined $first7 && $first7 - $held_at7 >= 17,
+        '617 seam: no listener before the bound floor, the 20 second hold is really waited' )
+      or diag 'first listener after held: '
+      . ( defined $first7 ? sprintf( '%.1f seconds', $first7 - $held_at7 ) : 'never' );
+    ok( $held7 && defined $first7 && !-e "$home7/hold.release",
         '617 seam: the bound expires without a release file and the road serves, never waits for ever' );
     my ($stopped7) = _real_d2_stop($home7);
     ok( $stopped7, '617 seam: the bound-freed serve stops bounded' );
