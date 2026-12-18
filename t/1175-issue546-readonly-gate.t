@@ -4,7 +4,8 @@ use warnings;
 # Issue 546: read-only no_editor must refuse every
 # user-triggered executing or mutating surface, not only
 # the editor. Ryan's scope ruling: actions, ajax and
-# socket commands are gated; page rendering is unchanged
+# socket commands are gated, and the /skill page routes
+# blanket with them; saved page rendering is unchanged
 # and stands as a named residual.
 
 use Capture::Tiny qw(capture);
@@ -265,8 +266,14 @@ for my $surface (@surfaces) {
       or diag "code=$code body=$body count=" . _count('token.runs');
     my ( $acode, $abody ) = _req( $ro, path => '/action', method => 'POST',
         query => 'atoken=' . uri_escape($atoken), body => '' );
-    ok( $acode == 403 && $abody =~ /read-only no-editor/i,
-        'transient action: read-only refuses by name' )
+    # No mutating counter is possible here: command
+    # atokens are refused by design in every mode
+    # (ActionRunner run_encoded_action) and the builtin
+    # allowlist mutates nothing, so the anchor is the
+    # control's own answer standing absent.
+    ok( $acode == 403 && $abody =~ /read-only no-editor/i
+          && $abody !~ /dashboards/,
+        'transient action: read-only refuses by name, the builtin answer absent' )
       or diag "code=$acode body=$abody";
     # A transient page token is user-supplied code, not a
     # configured page: rendering it in read-only would run
@@ -313,13 +320,20 @@ for my $surface (@surfaces) {
       or diag "code=$code body=$body";
 }
 
-# Reads stay reads.
-is( ( _req( $ro, path => '/system/status' ) )[0], 200,
-    'read-only keeps the status read' );
-is( ( _req( $ro, path => '/app/welcome' ) )[0], 200,
-    'read-only keeps page rendering' );
-is( ( _req( $ro, path => '/js/jquery.js' ) )[0], 200,
-    'read-only keeps static assets' );
+# Reads stay reads, body and all: a 200 error page or an
+# empty shell must not pass as the read itself.
+for my $read (
+    [ '/system/status', qr/"status"\s*:/, 'the status read' ],
+    [ '/app/welcome',   qr/welcome body/,  'page rendering' ],
+    [ '/js/jquery.js',  qr/jQuery/,        'static assets' ],
+  )
+{
+    my ( $path, $marker, $name ) = @{$read};
+    my ( $code, $body ) = _req( $ro, path => $path );
+    ok( $code == 200 && $body =~ $marker,
+        "read-only keeps $name, body marker standing" )
+      or diag "code=$code body=" . substr( $body, 0, 200 );
+}
 {
     # Scope A, stated as a guard: a configured saved page
     # is not caller code, so its CODE block still renders
@@ -457,7 +471,7 @@ is( ( _req( $ro, path => '/js/jquery.js' ) )[0], 200,
 # refused subscription holds nothing, so the send verb
 # has no command to reach.
 SKIP: {
-    skip 'this perl is built without interpreter threads', 10
+    skip 'this perl is built without interpreter threads', 13
       if !$Config::Config{useithreads};
     require Developer::Dashboard::WebSocket;
     my $cli = File::Spec->catdir( $paths->skill_root('wsfixture'), 'cli' );
@@ -571,6 +585,53 @@ SKIP: {
           && $answer =~ /"identity"\s*:\s*"\Q$spaced\E"/,
         'socket spaced args: the read-only send refusal is addressed to the full identity' )
       or diag "frames=$answer";
+
+    # The send verb itself, load-bearing: a command that
+    # reads its stdin proves normal delivery by counter
+    # and by its enveloped echo, so the read-only refusal
+    # below is judged against a send known to land, never
+    # a verb that may have dropped the input anyway.
+    _wfile( File::Spec->catfile( $cli, 'eater' ),
+        "#!$^X\nuse strict; use warnings;\n\$| = 1;\n"
+          . "print \"EATER_RAN\\n\";\n"
+          . "while ( my \$line = <STDIN> ) { chomp \$line;"
+          . " open my \$fh, '>>', \$ENV{HOME} . '/ws-stdin.runs' or die \$!;"
+          . " print {\$fh} \"run\\n\"; close \$fh;"
+          . " print \"ATE:\$line\\n\" }\n",
+        0755 );
+    my $eport = Local::WebSocketProbe::free_port();
+    my $ecfg = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+    $ecfg->save_global_web_settings(
+        host => '127.0.0.1', websocket_port => $eport, no_editor => 0 );
+    my $eserver = Developer::Dashboard::WebSocket->new( paths => $paths, idle_seconds => 5 );
+    $eserver->start;
+    my ( $esock, undef ) =
+      Local::WebSocketProbe::ws_handshake( $eport, cookie => $cookie );
+    my ( $eheld, $eanswer, $erefused ) = ( '', '', '' );
+    if ($esock) {
+        Local::WebSocketProbe::ws_send_text( $esock, 'ws:cmd:eat:wsfixture.eater' );
+        $eheld = join "\n", Local::WebSocketProbe::ws_collect_text( $esock, 3 );
+        Local::WebSocketProbe::ws_send_text( $esock,
+            'send ws:cmd:eat:wsfixture.eater hello546' );
+        $eanswer = join "\n", Local::WebSocketProbe::ws_collect_text( $esock, 3 );
+        $ecfg->save_global_web_settings(
+            host => '127.0.0.1', websocket_port => $eport, no_editor => 1 );
+        Local::WebSocketProbe::ws_send_text( $esock,
+            'send ws:cmd:eat:wsfixture.eater again546' );
+        $erefused = join "\n", Local::WebSocketProbe::ws_collect_text( $esock, 3 );
+        close $esock;
+    }
+    eval { $eserver->stop };
+    ok( $eheld =~ /EATER_RAN/,
+        'socket send, premise: the stdin reader is held and running' )
+      or diag "frames=$eheld";
+    ok( $eanswer =~ /ATE:hello546/ && $eanswer =~ /"identity"\s*:/,
+        'socket send, control: normal input reaches stdin and echoes enveloped' )
+      or diag "frames=$eanswer";
+    ok( $erefused =~ /read-only|no-editor/i && $erefused !~ /ATE:again546/
+          && _count('ws-stdin.runs') == 1,
+        'socket send: read-only refuses by name and no second line reaches stdin' )
+      or diag "frames=$erefused count=" . _count('ws-stdin.runs');
 
     # Attach against a standing run: a refused attach with
     # nothing standing cannot tell policy from absence, so
@@ -713,7 +774,8 @@ SKIP: {
             workers => 1, ssl => 0 );
     };
     my $error = $@ // '';
-    ok( !defined $returned && $error =~ /config/i,
+    ok( !defined $returned
+          && $error =~ /already running under a different config directory/,
         'start_web: a listener under another config directory dies loudly by name' )
       or diag "returned=" . ( $returned // 'undef' ) . " error=$error";
     my $state_after;
@@ -892,7 +954,8 @@ SKIP: {
             File::Spec->catfile( $repo, 'bin', 'd2' ),
             'serve', '--editor', '--port', $port, '--host', '127.0.0.1' );
     };
-    ok( $exit != 0 && "$out$err" =~ /config/i,
+    ok( $exit != 0
+          && "$out$err" =~ /already running under a different config directory/,
         'refused serve: the CLI refuses the mismatched listener by name' )
       or diag "exit=$exit out=$out err=$err";
     my $saved = '';
@@ -1043,15 +1106,28 @@ CHILD
               or diag "started=" . ( $started // 'undef' ) . " error=$error";
         }
     }
-    $addrs = { $spawned => ['127.0.0.1'], $foreign => ['127.0.0.2'] };
-    my $posix = eval {
-        $manager->_start_web_background(
-            host => '127.0.0.1', port => 17923, workers => 1, ssl => 0 );
-    };
-    my $posix_error = $@ // '';
-    is( $posix, $spawned,
-        'posix start: a foreign listener on another specific address does not kill the serve' )
-      or diag "error=$posix_error";
+    # The POSIX path judges the same contract, every case,
+    # never only the allowed one: a filter dropped from
+    # one start path alone must fail here.
+    for my $case (@cases) {
+        my ( $name, $host, $map, $allowed ) = @{$case};
+        $addrs = $map;
+        my $started = eval {
+            $manager->_start_web_background(
+                host => $host, port => 17923, workers => 1, ssl => 0 );
+        };
+        my $error = $@ // '';
+        if ($allowed) {
+            is( $started, $spawned,
+                "posix start: a foreign listener on $name does not kill the serve" )
+              or diag "error=$error";
+        }
+        else {
+            ok( !defined $started && $error =~ /held by process/,
+                "posix start: a foreign listener on $name still refuses loudly" )
+              or diag "started=" . ( $started // 'undef' ) . " error=$error";
+        }
+    }
     Developer::Dashboard::GoRoutine::terminate_process( $_, 'KILL' )
       for ( $spawned, $foreign );
     Developer::Dashboard::GoRoutine::wait_process($_) for ( $spawned, $foreign );
@@ -1079,6 +1155,24 @@ CHILD
     ok( $real->{$$} && grep( { $_ eq '127.0.0.1' } @{ $real->{$$} } ),
         'address source: a real listener is attributed to its bound address on this platform' )
       or diag 'addrs=' . join( ',', keys %{$real} );
+    # A second real listener on another specific address,
+    # same port: one attribution could be a constant, two
+    # distinct ones cannot. Where the loopback does not
+    # separate the addresses the bind itself fails.
+  SKIP: {
+        my $second = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.2', LocalPort => $sock->sockport,
+            Listen => 1, ReuseAddr => 1 );
+        skip 'this loopback does not separate 127.0.0.1 from 127.0.0.2', 1
+          if !$second;
+        my $both = $manager->_listener_addrs_for_port( $sock->sockport );
+        ok( $both->{$$}
+              && grep( { $_ eq '127.0.0.1' } @{ $both->{$$} } )
+              && grep( { $_ eq '127.0.0.2' } @{ $both->{$$} } ),
+            'address source: two listeners on one port keep their distinct addresses' )
+          or diag 'addrs=' . join( ',', @{ $both->{$$} || [] } );
+        close $second;
+    }
     close $sock;
 }
 
@@ -1230,8 +1324,8 @@ CHILD
     my $deadline = time() + 10;
     select( undef, undef, undef, 0.05 )
       while !-e $held && !-e $cfg_file && time() < $deadline;
-    ok( -e $held || -e $cfg_file,
-        'init premise: init decided absence and holds, or already seeded' );
+    ok( -e $held && !-e $cfg_file,
+        'init premise: init decided absence and holds, nothing seeded yet' );
     $fcfg->save_global_web_settings( no_editor => 1 );
     _wfile( $go, "go\n", 0644 );
     Developer::Dashboard::GoRoutine::wait_process($pid);
@@ -1298,9 +1392,9 @@ CHILD
               : "readiness: a bystander on $name never makes a dead child ready" );
         if ( !$ready ) {
             my $after = $manager->web_state || {};
-            ok( ( $after->{pid} || 0 ) != $other
-                  && ( $files->read('web_pid') // '' ) !~ /^\Q$other\E\s*\z/,
-                'readiness: the bystander pid is never adopted into web state' )
+            ok( ( $after->{pid} || 0 ) == $dead
+                  && ( $files->read('web_pid') // '' ) =~ /^\Q$dead\E\s*\z/,
+                'readiness: the state still names the dead child, bystander never adopted' )
               or diag 'state pid=' . ( $after->{pid} // 'none' );
         }
     }
@@ -1442,8 +1536,8 @@ CHILD
     ok( grep( { $_ == 111 } @numeric ) && !grep( { $_ == 222 } @numeric ),
         'hostname guard: a numeric host still excludes another specific address' );
     my @named = $manager->_port_listeners_contending( 17925, 'myhost', 111, 222 );
-    ok( grep( { $_ == 111 } @named ),
-        'a hostname host never filters out the listener it bound' )
+    ok( grep( { $_ == 111 } @named ) && grep( { $_ == 222 } @named ),
+        'a hostname host falls back port-only: both listeners stand contending' )
       or diag 'contending=' . join( ',', @named );
 }
 
@@ -1560,7 +1654,7 @@ CHILD
         ok( !$signalled->( 'TERM', $bystander ) && !$signalled->( 'KILL', $bystander ),
             "stop $name: a bystander on another specific address is never signalled" )
           or diag 'signals=' . join( ';', map { join( ',', @{$_} ) } @signals );
-        ok( $polls_after_late <= 3,
+        ok( $polls_after_late >= 1 && $polls_after_late <= 3,
             "stop $name: the port releases once our own listeners are gone, bystander standing" )
           or diag "polls_after_late=$polls_after_late";
     }
@@ -2266,7 +2360,7 @@ CHILD
       $serve->( flags => ['--no-editor'] );
     ok( $seen && $seen->{pid} == $$ && !defined $seen->{config_root},
         'unconfirmed premise: the standing listener records no config directory' );
-    ok( $exit != 0 && "$out$err" =~ /config|unconfirmed|cannot confirm/i
+    ok( $exit != 0 && "$out$err" =~ /its config directory is unconfirmed/
           && $out !~ /"pid"\s*:/,
         'explicit --no-editor over an unconfirmed listener dies loudly, no success JSON' )
       or diag "exit=$exit out=$out err=$err";
@@ -2275,7 +2369,7 @@ CHILD
 
     ( undef, $out, $err, $exit, $after ) =
       $serve->( flags => ['--editor'], repo_true => 1 );
-    ok( $exit != 0 && "$out$err" =~ /config|unconfirmed|cannot confirm/i
+    ok( $exit != 0 && "$out$err" =~ /its config directory is unconfirmed/
           && $out !~ /"pid"\s*:/,
         'explicit --editor over an unconfirmed listener dies loudly, no success JSON' )
       or diag "exit=$exit out=$out err=$err";
@@ -2290,7 +2384,7 @@ CHILD
     ( undef, $out, $err, $exit, $after ) =
       $serve->( flags => ['--no-editor'], config_only => 1 );
     ok( $exit != 0
-          && "$out$err" =~ /project|scope|config|unconfirmed|cannot confirm/i
+          && "$out$err" =~ /another or an unconfirmed project scope/
           && $out !~ /"pid"\s*:/,
         'explicit --no-editor over config-only, project-unconfirmed state dies loudly, no success JSON' )
       or diag "exit=$exit out=$out err=$err";
@@ -2597,6 +2691,14 @@ SKILL
             'skill Dashboard.pm HEAD on a GET-only route, control: the handler runs' )
           or diag "code=$code count=" . _count('skill-route.runs') . " before=$before";
     }
+    {
+        my $before = _count('skill-route.runs');
+        my ( $code, $body ) = $ask->( 'GET', '/issue546-no-builtin-here' );
+        ok( $code == 200 && $body =~ /SKILL_ROUTE_RAN/
+              && _count('skill-route.runs') == $before + 1,
+            'skill catch-all, control: normal mode the skill claims the unbuilt path' )
+          or diag "code=$code body=$body count=" . _count('skill-route.runs');
+    }
     $config->save_global_web_settings( no_editor => 1 );
     for my $method (qw(GET POST PUT DELETE PATCH)) {
         my $before = _count('skill-route.runs');
@@ -2614,10 +2716,18 @@ SKILL
             'skill Dashboard.pm HEAD on a GET-only route: read-only refuses, nothing executes' )
           or diag "code=$code count=" . _count('skill-route.runs') . " before=$before";
     }
-    my $status = Local::PSGITest::request( $psgi,
-        HTTP::Request::Common::GET('http://127.0.0.1/system/status') );
-    is( $status->code, 200,
-        'skill catch-all: a built-in route Dancer selected is never refused as a skill route' );
+    {
+        my $before = _count('skill-route.runs');
+        my $status = Local::PSGITest::request( $psgi,
+            HTTP::Request::Common::GET('http://127.0.0.1/system/status') );
+        my $body = $status->content // '';
+        ok( $status->code == 200 && $body =~ /"status"\s*:/
+              && $body !~ /SKILL_ROUTE_RAN/
+              && _count('skill-route.runs') == $before,
+            'skill catch-all: a built-in route answers itself, the skill never runs' )
+          or diag "code=" . $status->code . " count=" . _count('skill-route.runs')
+          . " before=$before body=" . substr( $body, 0, 200 );
+    }
     {
         my $before = _count('skill-route.runs');
         my ( $code, $body ) = $ask->( 'GET', '/issue546-no-builtin-here' );
@@ -2688,6 +2798,23 @@ SKILL
             %args );
         return;
     };
+    # The skip is the test's own ancestor walk, never the
+    # product's current_project_root: a product that
+    # invents a root over a bare temporary directory must
+    # fail the premise below, not skip itself green.
+    my $git_above = sub {
+        my ($dir) = @_;
+        for ( 1 .. 64 ) {
+            return 1 if -e File::Spec->catfile( $dir, '.git' );
+            my @parts = File::Spec->splitdir($dir);
+            pop @parts;
+            my $up = File::Spec->catdir(@parts);
+            $up = File::Spec->rootdir if $up eq '';
+            return 0 if $up eq $dir;
+            $dir = $up;
+        }
+        return 0;
+    };
 
     # Outside any project: the choice belongs to that scope
     # alone, never to a project that never chose.
@@ -2700,15 +2827,18 @@ SKILL
         my $root = $phase->( $fresh, $outside,
             sub { $_[1]->current_project_root } );
       SKIP: {
-            skip 'the temporary directory stands inside a git project here', 4
-              if defined $root;
+            skip 'the temporary directory stands inside a git project here', 5
+              if $git_above->($outside);
             ok( !defined $root,
                 'outside premise: no project root stands over the outside directory' );
             is( $choice->( $fresh, $proj, repo_root => $proj ), 1,
                 'outside premise: the repo true stands, no operator choice yet' );
+            $save->( $fresh, $outside, 1 );
+            is( $choice->( $fresh, $outside ), 1,
+                'outside control: --no-editor outside takes effect there' );
             $save->( $fresh, $outside, 0 );
             is( $choice->( $fresh, $outside ), 0,
-                'guard: the outside --editor still answers outside any project' );
+                'guard: the outside --editor flips it back, never the plain default' );
             is( $choice->( $fresh, $proj, repo_root => $proj ), 1,
                 'an --editor saved outside any project never overrides a project repo true' );
         }
@@ -2777,8 +2907,8 @@ SKILL
         my $root = $phase->( $fresh, $outside,
             sub { $_[1]->current_project_root } );
       SKIP: {
-            skip 'the temporary directory stands inside a git project here', 4
-              if defined $root;
+            skip 'the temporary directory stands inside a git project here', 5
+              if $git_above->($outside);
             ok( !defined $root,
                 'canonical-outside premise: no project root over the outside directory' );
             $save->( $fresh, $proj, 1, repo_root => $proj );
@@ -2787,9 +2917,12 @@ SKILL
                   && $choice->( $fresh, $proj, repo_root => $proj ) == 1,
                 'canonical-outside premise: only .d2 stands, the project choice in force' );
             make_path($canonical);
+            $save->( $fresh, $outside, 1 );
+            is( $choice->( $fresh, $outside ), 1,
+                'canonical-outside control: --no-editor outside takes effect there' );
             $save->( $fresh, $outside, 0 );
             is( $choice->( $fresh, $outside ), 0,
-                'guard: the outside --editor answers outside after the canonical appears' );
+                'guard: the outside --editor flips it back after the canonical appears' );
             is( $choice->( $fresh, $proj, repo_root => $proj ), 1,
                 'a .d2 project choice survives the canonical appearing and an outside --editor' );
         }
@@ -2813,7 +2946,7 @@ SKILL
             sub { $_[1]->current_project_root } );
       SKIP: {
             skip 'the temporary directory stands inside a git project here', 6
-              if defined $root;
+              if $git_above->($fresh);
             ok( !defined $root,
                 'home-cwd premise: no project root stands over HOME itself' );
             is( $choice->( $fresh, $proj, repo_root => $proj ), 1,
@@ -2847,7 +2980,7 @@ SKILL
             sub { $_[1]->current_project_root } );
       SKIP: {
             skip 'the temporary directory stands inside a git project here', 5
-              if defined $root;
+              if $git_above->($fresh);
             ok( !defined $root,
                 'home-cwd reverse premise: no project root stands over HOME itself' );
             is( $choice->( $fresh, $proj, repo_root => $proj ), 0,
@@ -3209,7 +3342,147 @@ CHILD
     delete local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
     is( $cfg3->()->web_settings->{no_editor}, 1,
         'CONFIGS 0 selects no root, so provenance stands at home, never the project layer' );
+    my $layer_file = File::Spec->catfile( $proj,
+        '.developer-dashboard', 'config', 'config.json' );
+    my $layer_bytes = '';
+    if ( open my $lfh, '<:raw', $layer_file ) {
+        local $/; $layer_bytes = <$lfh> // ''; close $lfh;
+    }
+    ok( -d File::Spec->catdir( $proj, '.developer-dashboard' )
+          && $layer_bytes !~ /no_editor_explicit/,
+        'CONFIGS 0: the standing project layer carries no provenance marker' )
+      or diag "layer=$layer_bytes";
     chdir $home or die "chdir $home: $!";
+}
+
+# The /skill page routes (Ryan's ruling: gated, blanket,
+# inside skill_route_response). A skill page is not a
+# configured saved page the operator placed: its CODE
+# blocks, its nav fragment and its template PERL all
+# execute for whoever asks, a plain page included through
+# the nav alone, and the custom routes.json alias lands
+# in the same response. So read-only refuses the whole
+# route by name - executing shapes, the bookmarks JSON
+# and the raw-url redirect alike, and unknown skill or
+# bookmark with the identical refusal, never an oracle
+# for what is installed. Reads that execute nothing stay:
+# status, the skill's static js, jquery. Self-contained
+# and late, its own skill and counters, because its nav
+# fragment joins every page render from here on.
+# Residual, named and deliberately not pinned: the /app
+# spelling of a skill page and nav inclusion in saved
+# page rendering still execute in read-only; that is the
+# saved-rendering residual, a separate ruling.
+{
+    chdir $home or die "chdir $home: $!";
+    my $skill = File::Spec->catdir( $paths->skills_root, 'issue546-skill-page' );
+    my $sep = ':' . ( '-' x 80 ) . ":\n";
+    my $page = sub {
+        my ( $id, $body, $code ) = @_;
+        return "TITLE: $id\n${sep}BOOKMARK: $id\n${sep}HTML: $body\n"
+          . ( defined $code ? "${sep}CODE1: $code" : '' );
+    };
+    my $dash = sub { File::Spec->catfile( $skill, 'dashboards', @_ ) };
+    _wfile( File::Spec->catfile( $skill, 'config', 'config.json' ),
+        qq|{"skill_name":"issue546-skill-page"}\n|, 0644 );
+    _wfile( $dash->('index'),
+        $page->( 'index', 'SKIDX', _counter_code( 'sk-index.runs', 'SK_INDEX_RAN' ) ), 0644 );
+    _wfile( $dash->('coded'),
+        $page->( 'coded', 'SKCODED', _counter_code( 'sk-coded.runs', 'SK_CODED_RAN' ) ), 0644 );
+    _wfile( $dash->('plain'), $page->( 'plain', 'SKPLAIN' ), 0644 );
+    _wfile( $dash->( 'deep', 'nested' ),
+        $page->( 'nested', 'SKNESTED', _counter_code( 'sk-nested.runs', 'SK_NESTED_RAN' ) ), 0644 );
+    _wfile( $dash->( 'nav', 'probe.tt' ),
+        $page->( 'nav', 'SKNAV', _counter_code( 'sk-nav.runs', 'SK_NAV_RAN' ) ), 0644 );
+    _wfile( $dash->('templ'),
+        $page->( 'templ',
+            '[% PERL %] open my $fh, ">>", $ENV{HOME} . "/sk-tt.runs";'
+              . ' print {$fh} "run\n"; close $fh; print "SK_TT_RAN"; [% END %]' ),
+        0644 );
+    _wfile( $dash->('away'), "https://example.invalid/x?a=1\n", 0644 );
+    _wfile( $dash->( 'public', 'js', 'probe.js' ), "var issue546probe=1;\n", 0644 );
+    _wfile( File::Spec->catfile( $skill, 'config', 'routes.json' ),
+        qq|{ "/alias-coded" : "/app/coded" }\n|, 0644 );
+    ok( -e $dash->('coded') && -e $dash->( 'nav', 'probe.tt' )
+          && _count('sk-coded.runs') == 0 && _count('sk-nav.runs') == 0,
+        'skill page premise: fixtures stand, no counter has moved' );
+
+    my $base = '/skill/issue546-skill-page';
+    # Name, request, the page counter (undef where the nav
+    # is the whole execution). The nav counter is judged
+    # in every cell beside it.
+    my @cells = (
+        [ 'coded page',        [ path => "$base/coded" ],            'sk-coded.runs' ],
+        [ 'double-slash index', [ path => "$base//" ],               'sk-index.runs' ],
+        [ 'bookmarks coded',   [ path => "$base/bookmarks/coded" ],  'sk-coded.runs' ],
+        [ 'deep nested',       [ path => "$base/deep/nested" ],      'sk-nested.runs' ],
+        [ 'nav fragment itself', [ path => "$base/nav/probe.tt" ],   undef ],
+        [ 'plain page through its nav', [ path => "$base/plain" ],   undef ],
+        [ 'template PERL',     [ path => "$base/templ" ],            'sk-tt.runs' ],
+        [ 'slashed coded',     [ path => "$base//coded//" ],         'sk-coded.runs' ],
+        [ 'POST coded', [ path => "$base/coded", method => 'POST', body => 'x=2' ],
+            'sk-coded.runs' ],
+        [ 'custom alias',      [ path => '/alias-coded' ],           'sk-coded.runs' ],
+        [ 'custom alias POST', [ path => '/alias-coded', method => 'POST', body => 'x=1' ],
+            'sk-coded.runs' ],
+    );
+    $config->save_global_web_settings( no_editor => 0 );
+    my $normal = _app($config);
+    for my $cell (@cells) {
+        my ( $name, $args, $counter ) = @{$cell};
+        my $nav_before  = _count('sk-nav.runs');
+        my $page_before = defined $counter ? _count($counter) : 0;
+        my ( $code, $body ) = _req( $normal, @{$args} );
+        ok( $code == 200 && _count('sk-nav.runs') > $nav_before
+              && ( !defined $counter || _count($counter) > $page_before ),
+            "skill $name, control: normal mode executes, nav and page counters move" )
+          or diag "code=$code nav=" . _count('sk-nav.runs') . "/$nav_before"
+          . ( defined $counter ? " $counter=" . _count($counter) . "/$page_before" : '' )
+          . ' body=' . substr( $body, 0, 160 );
+    }
+    my @nonexec = (
+        [ 'bookmarks JSON', [ path => "$base/bookmarks" ], 200, qr/"coded"/ ],
+        [ 'raw-url redirect', [ path => "$base/away" ],    302, qr/Redirecting/ ],
+        [ 'unknown skill', [ path => '/skill/issue546-no-such/coded' ], 404, qr/not found/i ],
+        [ 'missing bookmark', [ path => "$base/missing" ],  404, qr/not found/i ],
+    );
+    for my $cell (@nonexec) {
+        my ( $name, $args, $want, $marker ) = @{$cell};
+        my ( $code, $body ) = _req( $normal, @{$args} );
+        ok( $code == $want && $body =~ $marker,
+            "skill $name, control: normal mode answers $want" )
+          or diag "code=$code body=" . substr( $body, 0, 160 );
+    }
+
+    $config->save_global_web_settings( no_editor => 1 );
+    my $gated = _app($config);
+    for my $cell ( @cells, map { [ $_->[0], $_->[1], 'sk-coded.runs' ] } @nonexec ) {
+        my ( $name, $args, $counter ) = @{$cell};
+        my $nav_before  = _count('sk-nav.runs');
+        my $page_before = defined $counter ? _count($counter) : 0;
+        my ( $code, $body ) = _req( $gated, @{$args} );
+        ok( $code == 403 && $body =~ /read-only no-editor/i
+              && _count('sk-nav.runs') == $nav_before
+              && ( !defined $counter || _count($counter) == $page_before ),
+            "skill $name: read-only refuses by name, both counters unmoved" )
+          or diag "code=$code nav=" . _count('sk-nav.runs') . "/$nav_before"
+          . ( defined $counter ? " $counter=" . _count($counter) . "/$page_before" : '' )
+          . ' body=' . substr( $body, 0, 160 );
+    }
+    for my $read (
+        [ '/system/status', qr/"status"\s*:/, 'status' ],
+        [ '/js/issue546-skill-page/probe.js', qr/issue546probe/, 'skill static js' ],
+        [ '/js/jquery.js', qr/jQuery/, 'jquery' ],
+      )
+    {
+        my ( $path, $marker, $name ) = @{$read};
+        my $nav_before = _count('sk-nav.runs');
+        my ( $code, $body ) = _req( $gated, path => $path );
+        ok( $code == 200 && $body =~ $marker
+              && _count('sk-nav.runs') == $nav_before,
+            "skill gate guard: read-only keeps $name, nothing executes" )
+          or diag "code=$code body=" . substr( $body, 0, 160 );
+    }
 }
 
 done_testing();
@@ -3226,7 +3499,11 @@ Pins the read-only no_editor gate over every user-triggered
 executing or mutating surface: saved page actions, the
 transient action route, legacy token ajax, saved ajax
 files, the singleton stop, skill ajax and custom skill
-ajax routes, and WebSocket command subscriptions. Each
+ajax routes, the /skill page routes blanket (coded,
+plain through its nav, template PERL, bookmarks, the
+raw-url redirect, the custom alias, unknown names with
+the identical refusal), and WebSocket command
+subscriptions. Each
 surface first proves it executes in normal mode, with a
 counter file or a unique answer as the side effect, and
 then proves the identical request under no_editor is
@@ -3247,9 +3524,11 @@ read-only: no_editor blocked the editor, source and save
 shapes only, while action POSTs, code-executing ajax and
 socket commands still ran, so a user given a read-only
 dashboard could execute commands. Ryan ruled the scope:
-user-triggered actions, ajax and socket commands are
-gated; page rendering, which can execute configured
-blocks, is unchanged and stands as a named residual.
+user-triggered actions, ajax, socket commands and the
+/skill page routes are gated; saved page rendering,
+which can execute configured blocks and nav fragments,
+is unchanged and stands as a named residual, the /app
+spelling of a skill page with it.
 
 =head1 WHEN TO USE
 
