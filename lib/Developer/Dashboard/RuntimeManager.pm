@@ -79,6 +79,55 @@ sub new {
     }, $class;
 }
 
+# _write_web_starting_record($host, $port, $workers, $ssl)
+# Issue 479, proof 1225: the staging helper titles itself
+# before it binds, and the $0 rewrite destroys the environ
+# marker - so between the title and the running record it
+# was provable by nothing: a stop in that window warned it
+# unproven, its late watch presented only starters and web
+# listeners, and the helper bound both ports behind a stop
+# that reported success. The identity record therefore
+# stands before the title, as 'starting': pid, start token
+# and scope, no web_pid, never a running claim - a stop
+# proves the titled helper token-exact from it, and the
+# running record replaces it before the serve serves.
+# Best effort beside the serve itself.
+# Input: host, port, workers, ssl. Output: true value.
+sub _write_web_starting_record {
+    my ( $self, $host, $port, $workers, $ssl ) = @_;
+    eval {
+        $self->_write_web_state(
+            {
+                host => $host, pid => $$ + 0, port => $port + 0,
+                process_name => $self->_web_process_title( $host, $port ),
+                started_at => _now_iso8601( tz => 'utc' ),
+                status => 'starting', workers => $workers + 0,
+                ssl => $ssl + 0,
+                $self->_record_identity_fields( $$, 'serve' ),
+            }
+        );
+        1;
+    };
+    return 1;
+}
+
+# _clear_own_web_starting_record()
+# A start that dies before its running record takes its
+# starting record with it, where the record still names
+# this process - a successor's record is never touched.
+# Input: none. Output: true value.
+sub _clear_own_web_starting_record {
+    my ($self) = @_;
+    eval {
+        my $state = $self->web_state;
+        $self->_cleanup_web_files
+          if $state && ( $state->{pid} // 0 ) == $$
+          && ( $state->{status} // '' ) eq 'starting';
+        1;
+    };
+    return 1;
+}
+
 # start_web(%args)
 # Starts the dashboard web service in foreground or background mode.
 # Input: host, port, worker count, ssl flag, and foreground options.
@@ -119,8 +168,13 @@ sub start_web {
         local $ENV{DEVELOPER_DASHBOARD_WEB_SSL}     = $ssl;
         local $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT} =
           $self->{paths} ? $self->{paths}->state_root : '';
+        $self->_write_web_starting_record( $host, $port, $workers, $ssl );
         local $0 = $self->_web_process_title( $host, $port );
-        my $server = $self->{app_builder}->( host => $host, port => $port, workers => $workers, ssl => $ssl );
+        my $server = eval { $self->{app_builder}->( host => $host, port => $port, workers => $workers, ssl => $ssl ) };
+        if ( my $build_error = $@ ) {
+            $self->_clear_own_web_starting_record;
+            die $build_error;
+        }
         # Issue 479: a foreground serve records itself -
         # pid, start token and scope - before it serves, so
         # a later stop proves it instead of guessing from a
@@ -2827,7 +2881,8 @@ sub stop_web {
     # serve that is simply down until it titles or binds.
     $in_transition = 1 if $configured_port_empty;
     my @term_seeds = map { [ $_, $term_ticks{$_} ] }
-      grep { defined $_ } ( $pid, @listener_pids, @titled_web_pids, @late_escalated );
+      grep { defined $_ }
+      ( $pid, @listener_pids, @titled_web_pids, @legacy_web_pids, @late_escalated );
     my $watch_generations =
       $self->_stop_web_late_generations( $port, \@term_seeds, $in_transition ) || {};
     $watch_generations = {} if ref $watch_generations ne 'HASH';
@@ -3208,6 +3263,7 @@ sub _stop_web_late_generations {
     # the earlier serve's overdue mark.
     my %termed_at;
     my %seed_term_at;
+    my %seed_generation;
     for my $old ( @{ $already_termed || [] } ) {
         next if !defined $old;
         if ( ref $old eq 'ARRAY' ) {
@@ -3215,6 +3271,7 @@ sub _stop_web_late_generations {
             next if !defined $seed_pid || $seed_pid !~ /^\d+$/;
             next if !defined $seed_ticks;
             $seed_term_at{"$seed_pid:$seed_ticks"} = -20;
+            $seed_generation{$seed_pid} = $seed_ticks;
         }
     }
     # The generation last read with its ticks for each pid
@@ -3271,7 +3328,8 @@ sub _stop_web_late_generations {
         # takes its TERM on this poll's proof and no KILL.
         if ( !defined $rows ) {
             my $snapshot =
-              $self->_identity_snapshot( @standing, @starters, @listeners );
+              $self->_identity_snapshot( @standing, @starters, @listeners,
+                keys %admitted, keys %seed_generation );
             $ticks_of{$_} = $snapshot->{$_}
               for grep { defined $snapshot->{$_} } keys %$snapshot;
         }
@@ -3295,6 +3353,37 @@ sub _stop_web_late_generations {
                   && $admitted_ticks ne $ticks_of{$pid};
             }
             $present{ $genkey->($pid) } = $pid;
+        }
+        # Issue 479, proof 1225: a generation this watch
+        # admitted, or the main stop TERMd and seeded, is
+        # present while that generation stands - token
+        # exact, never a zombie - whatever it now presents
+        # as. The staging helper titles itself before it
+        # binds: once its starter is gone it is neither a
+        # starter nor a web listener, and a watch that
+        # presented only those read clear over it and let
+        # it bind both ports behind the stop. A replacement
+        # under the number carries other ticks and is never
+        # presented on the earlier generation's admission.
+        {
+            my %row_of = $rows ? map { $_->{pid} => $_ } @{$rows} : ();
+            for my $known ( \%admitted, \%seed_generation ) {
+                for my $pid ( keys %{$known} ) {
+                    my $ticks = $known->{$pid};
+                    next if !defined $ticks;
+                    if ($rows) {
+                        my $row = $row_of{$pid} or next;
+                        next if ( $row->{state} // '' ) eq 'Z';
+                        next if !defined $row->{ticks} || $row->{ticks} ne $ticks;
+                    }
+                    else {
+                        next
+                          if !defined $ticks_of{$pid}
+                          || $ticks_of{$pid} ne $ticks;
+                    }
+                    $present{"$pid:$ticks"} = $pid;
+                }
+            }
         }
         if ( @starters && $rows ) {
             # A starter's family is part of the generation:
@@ -7666,6 +7755,7 @@ sub _run_web_child {
     $ENV{DEVELOPER_DASHBOARD_WEB_PORT}    = $port;
     $ENV{DEVELOPER_DASHBOARD_WEB_WORKERS} = $workers;
     $ENV{DEVELOPER_DASHBOARD_WEB_SSL}     = $ssl;
+    $self->_write_web_starting_record( $host, $port, $workers, $ssl );
     local $0 = $self->_web_process_title( $host, $port );
     local $SIGNAL_MANAGER = $self;
     my $shutdown = sub {
@@ -7677,14 +7767,16 @@ sub _run_web_child {
     local $SIG{HUP}  = $shutdown;
 
     my $server = eval { $self->{app_builder}->( host => $host, port => $port, workers => $workers, ssl => $ssl ) };
-    if ($@) {
-        $self->_write_startup_pipe_message( $writer, "err: $@" );
+    if ( my $start_error = $@ ) {
+        $self->_clear_own_web_starting_record;
+        $self->_write_startup_pipe_message( $writer, "err: $start_error" );
         return 1;
     }
 
     my $daemon = eval { $server->start_daemon };
-    if ($@) {
-        $self->_write_startup_pipe_message( $writer, "err: $@" );
+    if ( my $start_error = $@ ) {
+        $self->_clear_own_web_starting_record;
+        $self->_write_startup_pipe_message( $writer, "err: $start_error" );
         return 1;
     }
 
