@@ -5,10 +5,11 @@ use warnings;
 # a test, not by memory. Adopted by the Priya/Lucas pair from the
 # closed PR 562 record after verification against master, with
 # routes and underscore exported names ruled in by Ryan (18 Dec
-# 2026) and floors tightened to about 95 percent of the counts at
-# adoption, so a partial scanner break fails instead of passing a
-# fifth smaller. Legitimate growth never fails a floor; a floor is
-# raised in the same change that proves a face genuinely shrank.
+# 2026). Floors stand at the EXACT count of each face, by ruling,
+# not a percentage of it: a scanner that loses even one unit fails
+# instead of passing a twentieth smaller. Growth never fails a
+# floor, and the floor rises with it; a genuine removal lowers its
+# own floor in the same change, named there, never silently.
 #
 # The 17 Dec 2026 counted audit found documentation partial and in
 # places false, with no test holding any of the numbers, so 100
@@ -87,7 +88,11 @@ use warnings;
 #      literal DancerApp route table (get/post/any and friends),
 #      either
 #      quote style or side of eq, each named
-#      as a whole token in the documentation corpus (the coverage
+#      as a whole token in code context in the documentation corpus
+#      - backticked, C<...>, fenced, verbatim or a heading or item,
+#      never a bare token in prose, where a filesystem path or an
+#      aside already standing in the corpus would discharge a new
+#      route unfalsifiably (the coverage
 #      lists under docs/coverage are deliberately NOT corpus: a
 #      route added only to a coverage list is not documented). The
 #      root route must stand backticked or in C<...>, a bare slash
@@ -203,6 +208,24 @@ use warnings;
 # documented by name in its module POD where two packages share
 # the name (Handle AUTOLOAD is one heading covering both, read and
 # true today; the check is by name per module, not per package).
+# Ruth round after that (18 Dec 2026), judged: a route or an option
+# named only as a bare prose token, or an option standing only in
+# prior text about another tool (cpanm --notest, python -m pip, a
+# shell -f), credits nothing - both faces now take code context
+# alone, and an option there must be led by d2 or by options alone,
+# so a foreign command line discharges no d2 spelling. Every route
+# and option today survives that on its own documentation, checked
+# occurrence by occurrence, the single letters included. Residual,
+# named: a new route spelling a short path already standing in
+# code context on its own, a backticked /tmp above all, and a
+# backticked option in a page about another tool, can still pass;
+# no mechanical scan tells those from the product's own rows, and
+# the hostile read sees the addition. A shell self-default,
+# PERLBREW_ROOT="${PERLBREW_ROOT:-...}", is an inherited environment
+# read, not a local, and is held. Text after __END__ or __DATA__
+# credits only where it is a real POD block, plain and data text
+# never. The scanners are memoised, the same sources having been
+# slurped, split and comment-stripped once per face before.
 # dist.ini excludes docs/ from the distribution, so a tarball run
 # skips cleanly, as t/1166 does. Absence alone does not say tarball,
 # though: a Git checkout whose docs/wiki was deleted is damage, not
@@ -296,12 +319,22 @@ sub _gate_input_verdict {
 
 sub _path { return File::Spec->catfile( $repo, split m{/}, $_[0] ) }
 
+# Memoised scanners (Ruth, uncached): the same module was slurped,
+# split and comment-stripped once per face that reads it, the core
+# and the big modules several times over, at seconds a pass. Each
+# text cache is keyed by the whole input, so a hit is the same text,
+# a file is read once a run, and Perl hands the caller its own string, so
+# a caller editing what it got cannot poison the cache. A probe
+# below holds that last point.
+my %_slurp_cache;
+
 sub _slurp {
     my ($path) = @_;
+    return $_slurp_cache{$path} if exists $_slurp_cache{$path};
     open my $fh, '<:encoding(UTF-8)', $path or die "read $path: $!";
     my $text = do { local $/; <$fh> };
     close $fh;
-    return defined $text ? $text : '';
+    return $_slurp_cache{$path} = defined $text ? $text : '';
 }
 
 # File::Find joins descendant names with a forward slash even on
@@ -454,8 +487,13 @@ sub _token_end {
 # never defines, and a trailing comment did the same. A hash inside
 # a token shape not named here truncates its own line, which is the
 # stated limit of a scanner that is not a Perl parser.
+my %_without_comments_cache;
+
 sub _code_without_comments {
     my ($text) = @_;
+    return $_without_comments_cache{$text}
+      if exists $_without_comments_cache{$text};
+    my $input = $text;
     my @lines;
     for my $line ( split /\n/, $text, -1 ) {
         my ( $out, $index ) = ( '', 0 );
@@ -473,7 +511,7 @@ sub _code_without_comments {
         }
         push @lines, $out;
     }
-    return join "\n", @lines;
+    return $_without_comments_cache{$input} = join "\n", @lines;
 }
 
 # The heredoc tags one code line opens, each as [ tag, indented ],
@@ -550,8 +588,13 @@ sub _without_doc_comments {
 # generated-script text not being the module's own declarations. The
 # environment face keeps them, because a generated runner really
 # does read those variables.
+my %_split_pod_cache;
+
 sub _split_pod {
     my ( $text, $skip_heredocs ) = @_;
+    my $cache_key = ( $skip_heredocs ? 1 : 0 ) . "\0" . $text;
+    return @{ $_split_pod_cache{$cache_key} }
+      if exists $_split_pod_cache{$cache_key};
     my ( @code, @pod, @heredoc );
     my ( $in_pod, $ended ) = ( 0, 0 );
     for my $line ( split /\n/, $text ) {
@@ -578,8 +621,21 @@ sub _split_pod {
             push @code, $line if !$skip_heredocs;
             next;
         }
-        if ( !$ended && $line =~ /\A__(?:END|DATA)__\s*\z/ ) { $ended = 1; next }
-        if ($ended) { push @pod, $line; next }
+        if ( !$ended && $line =~ /\A__(?:END|DATA)__\s*\z/ ) {
+            ( $ended, $in_pod ) = ( 1, 0 );
+            next;
+        }
+        if ($ended) {
+            # Only a real POD block after the marker is documentation
+            # (Ruth __END__ credit). Every line of the tail went to
+            # POD before this, so plain notes, a data section and the
+            # text after a =cut - none of it rendered anywhere -
+            # discharged a sub, an export or a corpus word exactly as
+            # a published heading did.
+            $in_pod = $line =~ /\A=cut\b/ ? 0 : 1 if $line =~ /\A=[a-zA-Z]/;
+            push @pod, $line if $in_pod;
+            next;
+        }
         # A line opening =word is POD in Perl itself, not a guess;
         # =cut closes the block and is itself code, so the state is
         # settled before the line is filed, in one step.
@@ -589,7 +645,9 @@ sub _split_pod {
             push @heredoc, _heredoc_tags( _code_without_comments($line) );
         }
     }
-    return ( join( "\n", @code ), _without_doc_comments( join( "\n", @pod ) ) );
+    $_split_pod_cache{$cache_key} =
+      [ join( "\n", @code ), _without_doc_comments( join( "\n", @pod ) ) ];
+    return @{ $_split_pod_cache{$cache_key} };
 }
 
 my @modules = _files_under( 'lib', qr/\.pm\z/ );
@@ -757,10 +815,62 @@ my %corpus_words   = map { $_ => 1 } $corpus =~ /([A-Za-z_][A-Za-z0-9_]*)/g;
 # it as an alias, which face 4 enumerates as its own name. A long
 # option may be uppercase, so the corpus alphabet matches the
 # specification one.
+# The code context of one documentation text, as segments: a fenced
+# block line by line, a backticked span, a C<...> or C<< ... >>
+# span, a verbatim line (four spaces or a tab, POD and markdown
+# alike, a two-space list continuation being prose), and a heading
+# or item line. Prose stands in none of them. A route and an option
+# are credited from here alone (Ruth): a bare token in prose is
+# unfalsifiable, a filesystem path or an aside already in the corpus
+# discharging a unit added tomorrow, and the segment shape is what
+# lets the option face judge whose command line an option stands in.
+# Memoised on the whole text, the corpus being asked once per route.
+my %_code_segments_cache;
+
+sub _code_segments_in {
+    my ($text) = @_;
+    return $_code_segments_cache{$text}
+      if exists $_code_segments_cache{$text};
+    my $input = $text;
+    my @segments;
+    $text =~ s/^```[^\n]*\n(.*?)^```[^\n]*/
+        push @segments, split \/\n\/, $1; "\n" /gmse;
+    push @segments, $text =~ /`([^`\n]+)`/g;
+    # A C<< span ends at its paragraph at the latest, so an unclosed
+    # one cannot swallow the prose after it into code context.
+    push @segments, $text =~ /C<<\s*((?:(?!\n[ \t]*\n).)*?)\s*>>/gs;
+    push @segments, $text =~ /C<([^>\n]*)>/g;
+    push @segments, $text =~ /^(?: {4,}|\t+)(\S.*)$/gm;
+    push @segments, $text =~ /^=(?:head[1-4]|item)\b[ \t]*(.*)$/gm;
+    push @segments, $text =~ /^#{1,6} (.*)$/gm;
+    return $_code_segments_cache{$input} = \@segments;
+}
+
+# An option is named only in code context, and only where the text
+# before it in its segment is d2's own command line or options
+# alone (Ruth, options in prior text). The corpus-wide token scan
+# this replaces discharged --notest on cpanm --notest, -m on python
+# -m pip and -f on a shell line, text that stood before the d2
+# spelling ever landed and would have held a new one green with no
+# documentation at all. A backticked or C<...> spelling, an option
+# list line, -c, --create and d2 log -t --tail N all still count; a
+# foreign command after a semicolon or an and-list on a d2 line is
+# a foreign command again.
 sub _options_named_in {
     my ($text) = @_;
-    return { map { $_ => 1 }
-          $text =~ /(?<![A-Za-z0-9_-])(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z])(?![A-Za-z0-9_-])/g };
+    my %named;
+    for my $segment ( @{ _code_segments_in($text) } ) {
+        while ( $segment =~ /(?<![A-Za-z0-9_-])(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z])(?![A-Za-z0-9_-])/g ) {
+            my ( $option, $before ) = ( $1, substr $segment, 0, $-[1] );
+            $named{$option} = 1
+              if $before =~ /\bd2\b(?:(?!&&)[^;])*\z/
+              || $before =~ /\A[\s\[\(\|<]*
+                    (?: --?[A-Za-z][A-Za-z0-9_-]* (?:=[^\s,\|\]]*)?
+                        (?:[ \t]+(?!--?[A-Za-z])[^\s,\|\]]+)?
+                        [\s,\|\/\[\(\]]* )*\z/x;
+        }
+    }
+    return \%named;
 }
 my %corpus_options = %{ _options_named_in($corpus) };
 
@@ -990,6 +1100,46 @@ sub _public_subs {
 }
 
 {
+    my $fixture = join "\n",
+      'package Probe::Tail;',
+      'sub tail_plain { return 1 }',
+      'sub tail_pod { return 1 }',
+      'sub tail_after_cut { return 1 }',
+      '__END__',
+      'Plain notes: tail_plain() and GATE_TAIL_WORD, rendered nowhere.',
+      '',
+      '=head1 NAME',
+      '',
+      '=head2 tail_pod',
+      '',
+      '=cut',
+      '',
+      'tail_after_cut() in plain text again.',
+      '';
+    my ( $code, $pod ) = _split_pod( $fixture, 1 );
+    my ($data_pod) = ( _split_pod(
+            join( "\n", 'sub data_probe { 1 }', '__DATA__',
+                'data_probe() GATE_DATA_WORD', '=head2 data_pod_probe', '' ),
+            1 ) )[1];
+    ok( !_sub_documented( 'tail_plain', $pod )
+          && _sub_documented( 'tail_pod', $pod )
+          && !_sub_documented( 'tail_after_cut', $pod )
+          && $pod !~ /GATE_TAIL_WORD/
+          && $data_pod !~ /GATE_DATA_WORD|data_probe\(\)/
+          && $data_pod =~ /data_pod_probe/,
+        'gate probe: only a real POD block after __END__ or __DATA__ '
+          . 'credits a unit, plain, data and after-cut text never' );
+    my $stripped = _code_without_comments('gate_cache_x # note');
+    $stripped =~ s/gate_cache_x/poisoned/;
+    my ( $again_code, $again_pod ) = _split_pod( $fixture, 1 );
+    ok( _code_without_comments('gate_cache_x # note') eq 'gate_cache_x '
+          && $again_code eq $code && $again_pod eq $pod
+          && _slurp( _path('xlib/Ps1Engine.h') ) eq _slurp( _path('xlib/Ps1Engine.h') ),
+        'gate probe: the memoised scanners answer the same text '
+          . 'twice, and a caller editing its copy poisons no cache' );
+}
+
+{
     my ( @missing, @shape );
     my $units = 0;
     for my $path (@modules) {
@@ -1021,7 +1171,7 @@ sub _public_subs {
           . 'and the visible text after them stays' );
     is_deeply( \@shape, [], 'modules: every module carries NAME, SYNOPSIS and DESCRIPTION' )
       or diag join "\n  ", '', @shape;
-    _judge( 'public subs', $units, [ sort @missing ], 621 );
+    _judge( 'public subs', $units, [ sort @missing ], 654 );
 }
 
 # Literals compared with one of the named variables, either quote
@@ -1249,7 +1399,7 @@ my %aliases = %{ _helper_aliases_in($internal_cli) };
           if !_alias_documented( $alias, $bin_pod );
     }
     _judge( 'CLI commands and aliases',
-        scalar(@helpers) + 2 + scalar( keys %aliases ), \@missing, 44 );
+        scalar(@helpers) + 2 + scalar( keys %aliases ), \@missing, 47 );
 }
 
 # Internal dispatch names, excluded from the action and option faces:
@@ -1606,12 +1756,49 @@ is_deeply(
       . 'closing parenthesis in a string or a pattern truncates nothing'
 );
 
-ok( !_options_named_in('only --under-score here')->{'--under_score'}
-      && _options_named_in('the --under_score spelling')->{'--under_score'}
-      && !_options_named_in('only --under_score here')->{'--under-score'}
-      && _options_named_in('the --under-score spelling')->{'--under-score'},
+ok( !_options_named_in('only `--under-score` here')->{'--under_score'}
+      && _options_named_in('the `--under_score` spelling')->{'--under_score'}
+      && !_options_named_in('only `--under_score` here')->{'--under-score'}
+      && _options_named_in('the `--under-score` spelling')->{'--under-score'},
     'gate probe: an underscore and a hyphen are distinct option '
       . 'spellings, as Getopt::Long itself judges them' );
+
+{
+    my $foreign = _options_named_in(
+        join "\n",
+        '```',
+        'cpanm --no-wget --notest Developer::Dashboard',
+        'python -m pip install --user x',
+        'd2 stop; cpanm --gate-after-semicolon x',
+        'd2 stop && rm -f gate',
+        '```',
+        'Prose naming --gate-prose and -t here, and C<serve --gate-bareword>.',
+    );
+    my $own = _options_named_in(
+        join "\n",
+        'The `--gate-ticked` spelling and C<-g> and C<--gate-pod>.',
+        '```',
+        'd2 log -t --tail 50 --gate-d2',
+        '    --gate-led N --gate-second',
+        '```',
+        '=item --gate-item',
+        '',
+        '    d2 workspace demo [-c] --gate-verbatim',
+        'A `-c, --gate-paired` pair.',
+    );
+    is_deeply(
+        [ [ sort keys %$foreign ], [ sort keys %$own ] ],
+        [   [],
+            [   qw(--gate-d2 --gate-item --gate-led --gate-paired --gate-pod
+                  --gate-second --gate-ticked --gate-verbatim --tail -c -g -t)
+            ]
+        ],
+        'gate probe: an option in prior text about another tool, in '
+          . 'prose, or after a semicolon or an and-list on a d2 line '
+          . 'credits nothing, and a backticked, C<...>, d2-led, '
+          . 'option-led, item and verbatim spelling counts'
+    );
+}
 
 # The ps1 engine's options, from its name table and its kind
 # function alike: an unsized or const table, an uppercase or
@@ -1676,7 +1863,7 @@ is_deeply(
 
     my @units   = sort keys %options;
     my @missing = grep { !$corpus_options{$_} } @units;
-    _judge( 'CLI options', scalar @units, \@missing, 71 );
+    _judge( 'CLI options', scalar @units, \@missing, 75 );
 }
 
 # ---- 5. Configuration keys ------------------------------------------
@@ -1985,7 +2172,7 @@ is_deeply(
     is_deeply( \@stale, [], 'configuration keys: no stale exclusion' )
       or diag join "\n  ", '', map { s/\0/ /r } @stale;
     my ( $units, $missing ) = _config_key_verdict( \%keys, \%excluded, \%corpus_words );
-    _judge( 'configuration keys', $units, $missing, 104 );
+    _judge( 'configuration keys', $units, $missing, 110 );
 }
 
 # ---- 6. Environment variables ---------------------------------------
@@ -2058,6 +2245,26 @@ sub _env_names_in {
     # cannot be told from one, which the header names.
     my %assigned = map { $_ => 1 }
       $text =~ /^\s*(?:export\s+|local\s+)?([A-Z_][A-Z0-9_]*)=/gm;
+    # A self-default is not a local (Ruth PERLBREW): the first
+    # assignment of PERLBREW_ROOT="${PERLBREW_ROOT:-...}" reads the
+    # inherited value and honours it as an override, and excusing
+    # every assigned name left both perlbrew variables in no
+    # denominator although the wiki documents them. First assignment
+    # only, in source order: a name set plainly above and defaulted
+    # from itself below is its own local, and a PATH-style prepend
+    # or a :+ test is not a default and stays as it was.
+    my %seen_assignment;
+    while ( $text =~ /^\s*(?:export\s+|local\s+)?([A-Z_][A-Z0-9_]*)=(.*)$/gm ) {
+        my ( $name, $rhs ) = ( $1, $2 );
+        # The assignment ends at its statement: LOCAL=1; echo
+        # "${LOCAL:-}" defaults a local in the next command, and a
+        # self-default marker stands before any semicolon inside its
+        # own quoted value, so cutting there loses no real one.
+        $rhs =~ s/(?:;|&&).*\z//s;
+        $names{$name} = 1
+          if !$seen_assignment{$name} && $rhs =~ /\$\{\Q$name\E:?[=-]/;
+        $seen_assignment{$name} = 1;
+    }
     while ( $text =~ /\$\{([A-Z_][A-Z0-9_]*):?[-+?=]/g ) {
         $names{$1} = 1 if !$assigned{$1};
     }
@@ -2131,6 +2338,23 @@ is_deeply(
     'gate probe: Python os.environ get, subscript, setdefault, bare '
       . 'environ and os.getenv reads and a defined-or or or-assign '
       . 'environment literal are units, and a Python comment is not'
+);
+
+is_deeply(
+    [   _env_names_in(
+            join "\n",
+            q{PERLBREW_PROBE="${PERLBREW_PROBE:-$HOME/perlbrew}"},
+            q{export SEEDED_PROBE="${SEEDED_PROBE:=x}"},
+            q{LOCAL_PROBE=1},
+            q{LOCAL_PROBE="${LOCAL_PROBE:-2}"},
+            q{PATH_PROBE="/opt/bin:$PATH_PROBE"},
+            q{echo "${LOCAL_PROBE:-}"},
+        )
+    ],
+    [qw(PERLBREW_PROBE SEEDED_PROBE)],
+    'gate probe: a shell self-default on a first assignment is an '
+      . 'inherited environment read, and a local defaulted from '
+      . 'itself below its own assignment and a PATH prepend are not'
 );
 
 # The environment sources. bin/d2 stands here once, POD out and
@@ -2314,7 +2538,7 @@ is_deeply(
     my @units = grep { !$excluded{$_} } sort keys %variables;
     my @missing = map { "$_ (read in " . join( ', ', sort keys %{ $variables{$_} } ) . ')' }
       grep { !$corpus_words{$_} } @units;
-    _judge( 'environment variables', scalar @units, \@missing, 102 );
+    _judge( 'environment variables', scalar @units, \@missing, 110 );
 }
 
 # ---- 7. Routes -------------------------------------------------------
@@ -2386,7 +2610,14 @@ sub _route_documented {
     # saying so, and a sentence colon after a route, "/login: does",
     # is punctuation, not a token, so only a colon opening a name
     # blocks the match.
-    return $text =~ /(?<![\w\/.~@*-])\Q$route\E(?![\w\/.~@*-]|:[A-Za-z_])/ ? 1 : 0;
+    # Code context alone (Ruth, unfalsifiable): the whole-corpus
+    # token scan this replaces took a bare prose path for a route,
+    # so text already standing in the corpus could discharge a
+    # route added tomorrow with no documentation written for it.
+    # Every route today stands backticked or in C<...> in its own
+    # rows, checked occurrence by occurrence.
+    return ( grep { /(?<![\w\/.~@*-])\Q$route\E(?![\w\/.~@*-]|:[A-Za-z_])/ }
+          @{ _code_segments_in($text) } ) ? 1 : 0;
 }
 
 is_deeply(
@@ -2490,9 +2721,18 @@ ok( _route_documented( '/app/:id', 'the `/app/:id` route' )
       && !_route_documented( '/app/:id', 'only `/app/:identity` here' )
       && !_route_documented( '/files/*', 'only `/files/**` here' )
       && _route_documented( '/files/*', 'the `/files/*` route' )
-      && _route_documented( '/login', '/login: does the sign in' ),
+      && _route_documented( '/login', '    /login: does the sign in' ),
     'gate probe: a token or splat route needs its whole token, and a '
       . 'sentence colon after a route still names it' );
+
+ok( !_route_documented( '/gate-bare', 'the /gate-bare path in prose, and /tmp/gate' )
+      && !_route_documented( '/tmp', 'under /tmp in prose' )
+      && _route_documented( '/gate-bare', 'the `/gate-bare` route' )
+      && _route_documented( '/gate-pod', 'C</gate-pod> answers' )
+      && _route_documented( '/gate-fenced', "```\nGET /gate-fenced\n```" )
+      && _route_documented( '/gate-item', '=item /gate-item' ),
+    'gate probe: a bare prose path credits no route, and a '
+      . 'backticked, C<...>, fenced and item route counts' );
 
 {
     my %seen;
@@ -2501,7 +2741,7 @@ ok( _route_documented( '/app/:id', 'the `/app/:id` route' )
         _routes_in( $module_parts{ _path('lib/Developer/Dashboard/Web/DancerApp.pm') }{code} ),
     );
     my @missing = grep { !_route_documented( $_, $corpus ) } @routes;
-    _judge( 'routes', scalar @routes, \@missing, 14 );
+    _judge( 'routes', scalar @routes, \@missing, 15 );
 }
 
 # ---- 8. Underscore exported names ------------------------------------
@@ -2574,7 +2814,7 @@ is_deeply(
               if !_sub_documented( $name, $pod );
         }
     }
-    _judge( 'exported names', $units, [ sort @missing ], 133 );
+    _judge( 'exported names', $units, [ sort @missing ], 140 );
 }
 
 done_testing();
