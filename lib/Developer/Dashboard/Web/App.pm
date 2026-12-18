@@ -2675,7 +2675,12 @@ function ddOverlayHtml(text) {
   return html;
 }
 function ddTrimSectionText(text) {
-  return String(text).replace(/^\s+/, '').replace(/\s+$/, '');
+  // The server's whitespace, never JavaScript's: JS \s eats a
+  // FEFF edge Perl keeps whole, so a FEFF-edged id stored and
+  // acked correct was rejected here and alerted on every blur,
+  // and a NEL edge Perl trims would stand the other way. One
+  // trim shape both sides: Perl's White_Space, FEFF no part.
+  return String(text).replace(/^[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/, '').replace(/[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/, '');
 }
 function ddSplitInstruction(text) {
   const source = String(text || '').replace(/\r\n/g, '\n');
@@ -2701,7 +2706,7 @@ function ddSplitInstruction(text) {
 }
 function ddBlockBody(text) {
   const lines = String(text || '').split('\n');
-  const first = (lines[0] || '').replace(/^([A-Za-z][A-Za-z0-9.]*)\s*:\s*/, '');
+  const first = (lines[0] || '').replace(/^([A-Za-z][A-Za-z0-9.]*)[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*:[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]*/, '');
   return ddTrimSectionText([first].concat(lines.slice(1)).join('\n'));
 }
 function ddBlockStateText(text) {
@@ -3151,6 +3156,25 @@ function ddExpectedBookmark(instruction) {
   return expected === '' ? null : expected;
 }
 const ddEditorFormAction = ddForm.action;
+function ddRouteBookmark() {
+  // A bookmarkless instruction saves the page its editor route
+  // names, so an expected id always stands: without it a
+  // spoofed acknowledgement named its own page, or dot segments
+  // a browser normalises to /logout, and was believed whole.
+  // The form action is /app/ and the escaped id and /edit, the
+  // id greedy so a nested id ending in edit stands whole; the
+  // root names no page, and the server acks nothing there
+  // without a BOOKMARK.
+  const path = String(ddEditorFormAction || '')
+    .replace(/^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/]+/, '');
+  const match = path.match(/^\/app\/(.+)\/edit(?:[?#].*)?$/);
+  if (!match) return null;
+  try {
+    return match[1].split('/').map(function(segment) {
+      return decodeURIComponent(segment);
+    }).join('/');
+  } catch (e) { return null; }
+}
 function ddForgetServerState() {
   // A carrier whose answer was lost, discarded or never owed
   // may have stored its text whole: what loaded or was acked
@@ -3288,8 +3312,13 @@ function ddAckDestinationStands(ack) {
       return decodeURIComponent(segment);
     });
   } catch (e) { return false; }
-  if (segments.some(function(segment) { return segment === ''; })) return false;
-  const id = String(ack.id).replace(/^\s+|\s+$/g, '')
+  // Dot segments in any spelling, decoded: /app/../logout is
+  // /logout in a browser, never a page here, and no id the
+  // server stores carries one.
+  if (segments.some(function(segment) {
+    return segment === '' || segment === '.' || segment === '..';
+  })) return false;
+  const id = ddTrimSectionText(ack.id)
     .replace(/^\/+app\/+/, '').replace(/^\/+/, '');
   return segments.join('/') === id.split(/\/+/)
     .filter(function(segment) { return segment !== ''; }).join('/');
@@ -3320,7 +3349,8 @@ function ddFetchAutosave(force) {
   const ddToken = 'dd-' + (++ddAutosaveSeq) + '-' + Date.now()
     + '-' + Math.floor(Math.random() * 1000000000);
   body.append('dd_autosave_token', ddToken);
-  const ddExpected = ddExpectedBookmark(instruction);
+  const ddNamed = ddExpectedBookmark(instruction);
+  const ddExpected = ddNamed !== null ? ddNamed : ddRouteBookmark();
   // Fetch, never a form submit: a submit already navigating to
   // the editor cannot be turned into the render when Play lands
   // while the save stands unanswered, and posting Play anyway
@@ -3361,7 +3391,7 @@ function ddFetchAutosave(force) {
       if (!response.ok || response.redirected || !ack || ack.saved !== 1
           || ack.token !== ddToken
           || typeof ack.id !== 'string' || ack.id === ''
-          || (ddExpected !== null && ack.id !== ddExpected)
+          || ddExpected === null || ack.id !== ddExpected
           || typeof ack.play_url !== 'string' || ack.play_url === ''
           || !ddAckDestinationStands(ack)) {
         // Only an explicit 4xx refusal says nothing was stored.
@@ -3488,6 +3518,17 @@ function ddSubmitEditor(mode, action, explicit) {
     ddCancelReleaseTimer();
     ddAutosaveDeferred = false;
     ddActionIntent = false;
+    if (mode !== 'render') {
+      // Save is the latest intent, exactly as Enter is, judged
+      // before every no-op: a render parked behind a held probe
+      // is superseded even where the posted text is not unsaved
+      // and the press itself posts nothing, and a newer edit
+      // standing over that flight drains by fetch on its ack,
+      // never rendering and never a form navigation for a Save.
+      ddPendingRender = null;
+      if (ddAutosavePromise && ddUnsavedInstruction() !== null)
+        ddAutosaveQueued = true;
+    }
   }
   if (ddSessionExpired && !ddAutosavePromise
       && ddUnsavedInstruction() !== null) {
