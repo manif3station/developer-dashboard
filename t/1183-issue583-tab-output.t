@@ -40,9 +40,21 @@ sub _slurp {
 my $core = _slurp( File::Spec->catfile( $root, 'share', 'private-cli', '_dashboard-core' ) );
 my ($list_block) = $core =~ /elsif \( \$action eq 'list' \) \{\s*\n\s*my \$output = 'table';(.*?)\n\s*my \@records/s;
 ok( defined $list_block, 'premise: the collector list parser block stands in the core dispatch' );
-my @specs = defined $list_block ? ( $list_block =~ /'([A-Za-z0-9|_-]+(?:=[a-z])?)'\s*=>/g ) : ();
+# The call is asserted whole, whitespace-normalised, so a
+# spec in any spelling the extractor below cannot read -
+# 'verbose!', 'n+', 'x=s@', double-quoted - still reds here
+# rather than passing unseen. Canonical spellings only:
+# Getopt::Long also parses unambiguous abbreviations such
+# as --ou, which no catalogue lists.
+my ($call) = defined $list_block ? ( $list_block =~ /(GetOptionsFromArray\s*\(.*?\);)/s ) : ();
+my $call_flat = defined $call ? $call : '';
+$call_flat =~ s/\s+/ /g;
+is( $call_flat, q{GetOptionsFromArray( \@ARGV, 'o|output=s' => \$output );},
+    'premise: the parser call whole is the single o|output spec' );
+my @specs = defined $list_block
+  ? ( $list_block =~ /['"]([A-Za-z0-9|_-]+(?:=[a-z][@%]?|!|\+)?)['"]\s*=>/g ) : ();
 is_deeply( \@specs, ['o|output=s'],
-    'premise: the parser accepts exactly o|output, no other option' )
+    'premise: the parser canonical option set is exactly o|output' )
   or diag "specs=@specs";
 my @parser_tokens;
 for my $spec (@specs) {
@@ -58,28 +70,32 @@ is_deeply( \@options, [qw(--output -o -h --help)],
 is_deeply(
     [ sort grep { $_ ne '-h' && $_ ne '--help' } @options ],
     [ sort @parser_tokens ],
-    'catalogued collector list options equal the parser accepted set' );
+    'catalogued collector list options equal the parser canonical set' );
 
 # The completion path the suite exercises. Collector names
-# are supplied empty so no live store can stand in.
+# are supplied empty so no live store can stand in. Candidate
+# lists are exact, order included, so Complete pushing a
+# stray option reds here, not only in the catalogue cell.
+# Named follow-ups, not this ticket: alias contexts such as
+# collector logs offer help flags only, --output= offers
+# nothing, and option values are never completed.
 for my $case (
-    [ '-',    [qw(--output -o)] ],
-    [ '--o',  [qw(--output)] ],
-    [ '-o',   [qw(-o)] ],
-    [ '--',   [qw(--output --help)] ],
+    [ [qw(d2 collector list -)],          [qw(--output -o -h --help)] ],
+    [ [qw(d2 collector list --o)],        [qw(--output)] ],
+    [ [qw(d2 collector list -o)],         [qw(-o)] ],
+    [ [qw(d2 collector list --)],         [qw(--output --help)] ],
+    [ [qw(d2 collector list -o json -)],  [qw(--output -o -h --help)] ],
   )
 {
-    my ( $current, $wanted ) = @{$case};
+    my ( $words, $wanted ) = @{$case};
     my @candidates = Developer::Dashboard::CLI::Complete::complete(
-        words           => [ 'd2', 'collector', 'list', $current ],
-        index           => 3,
+        words           => $words,
+        index           => $#{$words},
         collector_names => sub { () },
     );
-    for my $token ( @{$wanted} ) {
-        ok( ( grep { $_ eq $token } @candidates ),
-            "TAB d2 collector list $current offers $token" )
-          or diag "candidates=@candidates";
-    }
+    is_deeply( \@candidates, $wanted,
+        "TAB @{$words} offers exactly @{$wanted}" )
+      or diag "candidates=@candidates";
 }
 
 # Duplicate-key guard over %OPTIONS source text: the built
@@ -89,7 +105,11 @@ sub _options_keys {
     my ($text) = @_;
     my ($block) = $text =~ /my \%OPTIONS = \((.*?)\n\);/s;
     return () if !defined $block;
-    return $block =~ /^\s*(?:'([^']+)'|([A-Za-z][\w-]*))\s*=>/mg;
+    # Single-quoted, double-quoted or bare keys, at a line
+    # start, after a comma or after the opening paren, so
+    # two keys on one line are both read. Values carry no
+    # fat comma, so every => in the block names a key.
+    return $block =~ /(?:^|[,\n(])\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z][\w-]*))\s*=>/g;
 }
 
 sub _duplicate_keys {
@@ -102,7 +122,7 @@ sub _duplicate_keys {
 
 my $help = _slurp( File::Spec->catfile( $root, 'lib', 'Developer', 'Dashboard', 'CLI', 'Help.pm' ) );
 my @keys = grep { defined $_ } _options_keys($help);
-ok( @keys > 30, 'premise: the %OPTIONS source block was read whole' )
+ok( @keys >= 45, 'premise: the %OPTIONS source block was read whole' )
   or diag 'keys=' . scalar @keys;
 is_deeply( [ _duplicate_keys($help) ], [],
     'no duplicate key stands in %OPTIONS source' )
@@ -115,6 +135,18 @@ is( scalar( grep { $_ eq 'serve workers' } @keys ), 1,
       or die 'mutation anchor missing';
     is_deeply( [ _duplicate_keys($mutated) ], ['serve workers'],
         'mutation: re-adding a duplicate serve workers reds the guard' );
+}
+for my $case (
+    [ q{"serve workers" => [qw(--host)],}, 'serve workers', 'double-quoted duplicate' ],
+    [ q{doctor => [qw(--fix)], files => [qw(-o)],}, 'doctor,files', 'two bare duplicates on one line' ],
+  )
+{
+    my ( $injected, $wanted, $name ) = @{$case};
+    my $mutated = $help;
+    $mutated =~ s/(my \%OPTIONS = \()/$1\n    $injected/
+      or die 'mutation anchor missing';
+    is( join( ',', _duplicate_keys($mutated) ), $wanted,
+        "mutation: $name reds the guard" );
 }
 is_deeply(
     [ Developer::Dashboard::CLI::Help::options_for( 'serve', 'workers' ) ],
@@ -135,21 +167,47 @@ is_deeply(
     }
     push @contexts, map { [ 'docker development', $_ ] }
       Developer::Dashboard::CLI::Help::actions_for('docker development');
+
+    # Count premises first: this guard judged 110 contexts,
+    # 110 usage blocks and 134 tokens when hardened. A help
+    # surface that dies wholesale, or a Usage format that
+    # moves, must red here rather than pass on an empty
+    # missing list having judged nothing.
+    ok( @contexts >= 100, 'premise: at least 100 help contexts stand' )
+      or diag 'contexts=' . scalar @contexts;
+    my ( @dead, @usageless, %judged );
+    my $tokens = 0;
     for my $context (@contexts) {
         my ( $command, $action ) = @{$context};
+        my $where = $command . ( defined $action ? " $action" : '' );
         my $text = eval { Developer::Dashboard::CLI::Help::help_text( $command, $action ) };
-        next if !defined $text;
-        my ($usage) = $text =~ /^Usage:\s+(.*)$/m;
-        next if !defined $usage;
+        if ( !defined $text ) { push @dead, "$where: $@"; next; }
+
+        # The whole Usage paragraph, not its first line, so a
+        # wrapped usage string cannot hide an option below.
+        my ($usage) = $text =~ /^Usage:\s+(.*?)(?:\n\s*\n|\z)/ms;
+        if ( !defined $usage ) { push @usageless, $where; next; }
         my %offered = map { $_ => 1 }
           Developer::Dashboard::CLI::Help::options_for( $command, $action );
         my %seen;
-        for my $token ( $usage =~ /(?<![\w-])(--[a-z][a-z-]*|-[a-zA-Z])(?![\w-])/g ) {
+
+        # Digits and single-dash long forms included, so --x1
+        # and -output are judged, not skipped by the regex.
+        for my $token ( $usage =~ /(?<![\w-])(--[a-zA-Z][\w-]*|-[a-zA-Z][\w-]*)(?![\w-])/g ) {
             next if $seen{$token}++;
-            push @missing, "$command " . ( $action // '' ) . " $token"
-              if !$offered{$token};
+            $tokens++;
+            $judged{"$where $token"} = 1;
+            push @missing, "$where $token" if !$offered{$token};
         }
     }
+    is_deeply( \@dead, [], 'premise: help_text answers for every context' )
+      or diag join( "\n", @dead );
+    is_deeply( \@usageless, [], 'premise: every context carries a Usage block' )
+      or diag join( "\n", @usageless );
+    ok( $tokens >= 120, 'premise: at least 120 usage option tokens were judged' )
+      or diag "tokens=$tokens";
+    ok( $judged{'collector list --output'} && $judged{'collector list -o'},
+        'premise: collector list --output and -o were among the tokens judged' );
     is_deeply( \@missing, [],
         'every usage-line option is offered by the completion catalogue' )
       or diag join( "\n", @missing );
