@@ -32,9 +32,36 @@ branch directly from on-disk git metadata instead of shelling out to
 C<git branch>, so repeated prompt renders stay lightweight on slower hosts such
 as iSH.
 
-Working-directory lookup uses C<Cwd::getcwd> for the ordinary physical
-path; it preserves a distinct logical C<$PWD> only after confirming that both
-paths identify the same directory.
+C<d2 ps1> runs in the compiled native C engine, with no Perl fallback: an
+install whose compiled extension cannot be loaded is broken, not degraded.
+Its working-directory lookup uses the operating system's own C<getcwd> for
+the ordinary physical path; it preserves a distinct logical C<$PWD> only
+after confirming that both paths identify the same directory.
+
+The renderer takes the facts a shell knows and the dashboard does not.
+C<--cwd E<lt>directoryE<gt>> renders for that directory instead of the
+process's own, C<--jobs> carries the shell's job count, and
+C<--max-age E<lt>secondsE<gt>> sets how old an indicator may be before
+it counts as stale - 300 seconds unless told otherwise.
+C<--width E<lt>cellsE<gt>> is read by the tmux status modes, where a
+status line wider than that many terminal cells is treated as
+overflowing. Colour is off unless asked for: C<--color> turns the
+escape sequences on and C<--no-color> turns them off again, and in the
+same negatable shape C<--no-no-indicators> undoes an earlier
+C<--no-indicators>, so a wrapper that appends its own switches after
+yours can put the indicators back rather than only taking them away.
+The option names keep their code spellings, C<--color> included.
+
+Indicators can also be set by hand. C<d2 indicator set E<lt>nameE<gt>
+E<lt>labelE<gt> E<lt>iconE<gt> E<lt>statusE<gt>> stores one
+prompt-visible indicator under that name and prints it as JSON - all
+four arguments are required, and setting the same name again replaces
+it, which makes it the way a script of your own reports into the
+prompt. C<d2 indicator refresh-core [directory]> recomputes the
+built-in project and Git indicators for that directory, the current
+one by default, and prints them as JSON; Docker is deliberately not a
+core indicator, so a Docker indicator exists only where a collector
+was configured to produce one.
 
 If the workspace workflow seeded
 C<WORKSPACE_REF> or the older
@@ -60,6 +87,17 @@ Generate shell bootstrap:
   d2 shell zsh
   d2 shell sh
   d2 shell ps
+  d2 shell powershell
+  d2 shell pwsh
+
+C<ps> is short for C<powershell>, and C<d2 shell powershell> and
+C<d2 shell pwsh> print the same PowerShell bootstrap - the two names
+exist because Windows PowerShell and the cross-platform C<pwsh> are
+different programs to install the bootstrap into, not different
+bootstraps. Either form also caches the bootstrap and its environment
+under the runtime, so a later PowerShell start can load the cached
+copy. With no shell named, C<d2 shell> prints the bootstrap for the
+machine's native shell.
 
 The generated shell helper keeps the same bookmark-aware C<cdr>, C<dd_cdr>,
 C<d2>,
@@ -110,6 +148,14 @@ come from the live runtime instead of a hardcoded shell list, so built-in
 commands, layered custom CLI commands, and installed dotted skill commands
 all show up in suggestions.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/shell-completion.png" alt="Interactive bash completion: d2 collector and Tab offers inspect, job, list, log, output, restart, run, start, status, stop and write-result from the live runtime." /></p>
+
+=end html
+
+Tab completion in bash, candidates coming from the live runtime.
+
 For bash, the generated helper captures
 completion payloads first instead of relying on process substitution, which
 keeps completion responsive on macOS and inside packaged install-test shells.
@@ -147,9 +193,10 @@ The repository-only Windows verification assets follow the same layered
 approach: fast forced-Windows unit coverage in C<t/>, a real Strawberry Perl
 host smoke in the source checkout, and a host-side rerun helper that delegates
 to the QEMU launcher for release-grade Windows compatibility claims. The
-supported baseline on Windows is PowerShell plus Strawberry Perl. Git Bash is
-optional. Scoop is optional. They are setup helpers, not runtime requirements
-for the installed C<d2> command.
+supported baseline on Windows is PowerShell plus Strawberry Perl. Git is
+brought by the installer and is not merely a setup helper: where its C<sh>
+is found, that shell takes every collector command-mode run on the machine,
+before PowerShell. No Scoop code stands in the product.
 
 In the Dockur-backed path, the launcher
 stages the Strawberry Perl MSI from the Linux host into the OEM bundle and can

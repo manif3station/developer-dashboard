@@ -49,8 +49,9 @@ Inspect collector logs:
   d2 collector log
   d2 collector log shell.example
 
-C<d2 collector log> prints the known collector log streams.
-C<d2 collector log E<lt>nameE<gt>> prints one collector transcript.
+C<d2 collector log> prints every collector transcript joined - not a list
+of known streams. C<d2 collector log E<lt>nameE<gt>> prints one collector
+transcript.
 
 If a configured collector has not run yet, the command prints an explicit
 no-log message instead of blank output.
@@ -60,10 +61,42 @@ C<watchdog_last_unexpected_stop_at>, C<watchdog_last_restart_at>, and
 C<watchdog_attention_required>, so repeated collector crashes are visible
 instead of looking like silent disappearance.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/collector-watchdog.png" alt="A terminal session: d2 collector status demo.disk after its loop was killed and the watchdog restarted it, showing watchdog_restart_count 1, the unexpected-stop and restart times, and watchdog_status running." /></p>
+
+=end html
+
+Watchdog metadata standing in a collector status record after a real unexpected stop and restart.
+
 Collector status timestamps and collector log headers use the machine's local
 system time with an explicit numeric timezone offset such as C<+0100>, so the
 visible timestamps line up with cron scheduling on the same machine instead of
 looking one hour behind during daylight-saving transitions.
+
+One collector can be read at three depths. C<d2 collector job
+E<lt>nameE<gt>> prints the stored job snapshot as JSON, not the complete
+current configuration: it is whatever the last run or loop start wrote
+under that name, so it can lag an edited config, and the snapshot a
+single run writes carries only the fields that run used - settings such
+as C<multiple> and C<rotation> are absent from it. A configured collector
+with no stored job yet returns an empty object, C<{}>, exactly as an
+unknown name does. The config file, not this output, is the whole current
+configuration. C<d2 collector inspect
+E<lt>nameE<gt>> prints job, latest output and status together in one
+JSON document, which is the one to reach for when a collector looks
+wrong and you do not yet know which of the three is lying. Status and
+output on their own stay available as above. To start one collector's
+loop without touching the web service or the others, C<d2 collector start
+E<lt>nameE<gt>> starts that named collector and prints its
+process id; a disabled collector is refused by name rather than
+started, and C<d2 collector run E<lt>nameE<gt>> remains the single
+run, not a loop. C<d2 collector write-result E<lt>nameE<gt>
+E<lt>exit-codeE<gt>> is plumbing, not a way to run anything: it reads
+standard input and stores it as that collector's result under the exit
+code given, with no standard error recorded, for a wrapper that has
+already run the work itself and wants the dashboard to hold the
+outcome.
 
 Collector jobs support two execution fields:
 
@@ -71,14 +104,38 @@ Collector jobs support two execution fields:
 
 =item *
 
-C<command> runs a shell command string through the native platform shell:
-C<sh -lc> on Unix-like systems and PowerShell on Windows
+C<command> runs a shell command string. On POSIX the shell is chosen
+from C<$SHELL> where one stands, by its final path component: bash,
+zsh, sh, powershell and pwsh are the accepted selectors (C<ps> and
+the C<.exe> spellings of the last two count as those two), and a
+C<$SHELL> naming anything else, fish included, is refused by name
+as an unsupported shell rather than quietly replaced - it does
+not fall back to a shell on the path. The chosen name, not the
+C<$SHELL> path, is what runs, so it must stand on the path: C<SHELL=/usr/bin/pwsh> with
+C<pwsh> on the path runs the collector under PowerShell. Only an
+unset or empty C<$SHELL> falls back, to bash where the path holds
+it, else zsh where the path holds that, else sh. Bash, zsh and sh
+run with C<-c> and no login
+flag, so no login startup files are read; powershell and pwsh run
+with C<-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass
+-Command>. On Windows a POSIX shell
+found on the path or in the well-known Git locations takes every
+command-mode run - Git C<sh> on an ordinary install, since the installer
+brings Git - and PowerShell serves only where no such shell stands
 
 =item *
 
 C<code> runs Perl code directly inside the collector runtime
 
 =back
+
+A run is bounded. The timeout is C<timeout_ms> where a non-zero one
+stands, else C<timeout> seconds, else 30 seconds, and a millisecond
+value means what it says for a command: a sub-second bound is not
+rounded up to a whole second. What an ending tears down, the
+non-timeout error that is rethrown before that teardown, and the cap
+on kept output - which leaves the exit code and status unchanged -
+are set out in full below, before the menu bar item.
 
 A collector may use C<interval> polling or a standard five-field local-time
 C<cron> expression in F<config/config.json>. The fields are minute, hour,
@@ -142,6 +199,18 @@ For example, run a report at 09:00 on weekdays:
 
 Cron loops poll once per second and deduplicate execution within each matching
 minute. They use the machine's local time and timezone.
+
+An interval loop's ticks are anchored to a fixed schedule instead: the loop's
+start, then one due time every interval after it, rather than a full interval
+slept after each run's work. The schedule reads a monotonic clock, so a
+wall-clock step - an NTP correction, for example - does not stretch or shorten
+the cadence. A loop that wakes late ticks at once, subject to its singleton or
+multiple limit below; due times missed entirely during a stall are skipped,
+not replayed as a catch-up burst, and the next tick stands at its anchored
+time. For diagnosis the loop's recorded state, as C<loop_state> returns it,
+carries the C<ticks_due> and C<ticks_fired> counts and, once a tick has fired,
+C<last_tick_slip_ms>, the last fired tick's lateness in milliseconds. They are
+state fields, not a C<d2 collector list> column.
 
 A collector's C<cwd> may be an absolute or relative directory, a built-in
 directory accessor such as C<home>, a configured C<path_aliases> name, or a
@@ -304,9 +373,90 @@ Collector indicators follow the collector exit code automatically: C<0>
 stores an C<ok> indicator state and any non-zero exit code stores C<error>. When C<indicator.name> is omitted, the collector name is reused
 automatically.
 
-When C<indicator.label> is omitted, it defaults to that same
-name. Configured collector indicators are seeded immediately, so prompt and
-page status strips show them before the first collector run.
+The indicator name is an identity key, never display text.
+That is C<indicator.name> where one stands, and the collector
+name reused where it is omitted, so the comparison is against
+the indicator name, not always the collector's. An omitted
+C<indicator.label>, and a label equal to the indicator name,
+count as no label at all: the indicator name is never shown on
+the C<d2 ps1> line, in the menu below or in the page's top
+status strip, and without a different label those surfaces
+carry the status glyph and the icon alone, apart from any
+alias configured for the strip. Differing from the indicator
+name is necessary for a label to appear, not enough on every
+surface, so a label equal to the collector name, where the
+indicator carries a different name of its own, is treated
+exactly as any other real label and no further. The menu entry
+below and C<d2 ps1 --mode extended> carry a real label in
+full. The default compact C<d2 ps1> line carries the icon
+where one stands and only the label's first character where
+none does, so the full label never stands there. The page's
+top status strip shows one text value, the first non-empty of
+the configured alias, the icon and the real label, so a real
+label shows there only where neither alias nor icon stands.
+Configured collector indicators
+are seeded immediately, so prompt and page status strips
+show them before the first collector run.
+
+Fourteen status words have an exact icon mapping: C<yes>, C<running>,
+C<secure>, C<ok> and C<clean> in the healthy family, and
+C<wrong>, C<stopped>, C<paused>, C<insecure>, C<reloading>,
+C<missing>, C<error>, C<dirty> and C<down> in the other. C<none> is not a
+fifteenth mapping: it stands in neither family and is unmapped like any
+other unknown word. That set is not closed: the store validates nothing,
+any word is carried, and an unknown word falls back to the icon supplied
+on the record, or to nothing where none was supplied - it never gets an
+icon of its own. Matching is case-insensitive. C<yes>, C<secure>, C<wrong>, C<insecure>, C<reloading>
+and C<down> are produced by nothing in the product; they are settable with
+C<d2 indicator set> only. Paused sits in the error icon family with a pause
+glyph. A collector
+schedule that is none of interval, cron or manual takes the cron
+due check only, not the full cron path, explicit schedule winning
+even where bogus. Polling stays governed by the effective interval: a
+collector declaring C<schedule> C<bogus>, beside C<cron> C<* * * * *> and
+C<interval> 120, polls every 120 seconds and asks the cron due check at
+each poll, where the same collector declaring C<schedule> C<cron> polls
+every second. The bogus word itself is what does that; leave it out and
+the cron expression makes it a cron collector. Startup validation of
+the cron expression is skipped too, so a missing or malformed
+expression does not stop the loop starting; it is simply never due.
+
+Which capture is newest is decided by sequence, not by clock.
+Collector and indicator writes take numbers from one standing
+counter in the state root, the records carry their sequence and
+counter domain, and menu capture ownership is
+ordered by that sequence inside one domain, with a three-way consistency
+check across status, sidecar and marker. The domain is the state root's
+basename, its final path component, not the root itself, so two state
+roots with the same basename collide in one domain name and their numbers
+are not told apart by it. Modification time decides only across domains
+or where numbering is missing, never as a general fallback inside a
+numbered domain. A counter that stands is never
+reset. The reader fails only on an unreadable, non-number, empty or maximum
+counter, preserved as it stands; it does not detect a torn number, so 123
+torn to 12 would be accepted and numbers reissued. The atomic rename is
+what prevents that tear, not the reader. What a failure stops differs by
+writer, so do not read one as the other: a collector capture fails before
+any output is replaced and no completion is recorded, though status is
+rewritten by the release callback so the previous result is not entire in
+every failure, while an indicator write still lands,
+carrying its previous sequence where one stands and taking no
+new number where none does - a terminal indicator state is not
+lost to a counter that is unavailable at that moment.
+
+A collector command leaves no descendant behind on an ordinary ending.
+On POSIX a command ending normally, a clean or nonzero exit included,
+and a timeout, tear down the command's own process group and session,
+TERM then KILL, a descendant that deliberately put itself in a new
+session being the named limit. That is not every ending: a non-timeout
+error thrown out of the run is rethrown before the teardown, so that path
+leaves the group standing. Kept output is capped at 1,000,000 bytes per
+stream, head and tail behind an elided marker carrying the true byte
+count, under the cap byte exact, while the indicator template still
+judges the complete stdout. The timeout is not rounded up to whole
+seconds on POSIX; a Windows shell command is held to its millisecond
+deadline by a 20 millisecond poll, while a Windows Perl C<code> collector
+keeps the whole-second alarm rounded up.
 
 =head2 The macOS menu bar item
 
@@ -323,32 +473,51 @@ its symbol with its count beside it, in this order: a green
 circle for good (an C<ok> state and nothing else), a red
 circle for done (an C<error> state and nothing else), an
 orange circle for collecting (C<running>) and a pause symbol
-for not started (a collector that has never run). A bucket
-whose count is zero does not show at all. Every opted-in
-collector sits in exactly one of the four, so the counts
-always add up to the number that opted in. The face is
+for not started, which is every other status word: a collector
+that has never run, a paused one, and any word that is not
+C<ok>, C<error> or C<running> all land there. A bucket
+whose count is zero does not show at all. Every listed entry
+sits in exactly one of the four, so the counts add up to the
+number of listed entries, not to the number that opted in:
+a disabled or user-stopped opted-in collector is not a member
+and is counted nowhere. The face is
 chosen in this order: the see-no-evil monkey when at least
 one collector is done; otherwise the monkey when at least
 one is collecting; otherwise the hear-no-evil monkey when at
 least one is not started; otherwise the plain monkey face
-when at least one is good; and the speak-no-evil monkey, on
-its own, when all four counts are zero.
+when at least one is good. A fifth face, the speak-no-evil monkey for all
+four counts zero, stands in the code and is unreachable as a live case:
+no opted-in collector means no menu item at all, below, so there is no
+title for it to stand in. Do not wait to see it.
 
 Clicking the item lists the opted-in collectors in
 configuration order. Each entry is a live menu item, not
 greyed text, and shows its collector the way C<d2 ps1> shows
 it: the status glyph, then the icon - the rendered icon
 where the configured icon is a template, never the template
-itself - then the label. On macOS the opt-in is a move, not
-a copy: a collector with C<macmenu> true leaves the
+itself - then the label, when the label differs from the
+indicator name; with no label, or a label equal to that name,
+the entry is the status glyph and the icon alone, and the
+indicator name never stands in for the label. On macOS the opt-in is a
+move, not a copy: a collector with C<macmenu> true leaves the
 C<d2 ps1> line, to save terminal space, while the menu
 carries it. On any other platform, where no system menu
 renders the collector, the opt-in changes nothing: the
 collector stays on the C<d2 ps1> line exactly as if it
 had not opted in. The page's status strip follows the prompt:
-where a system menu renders the collector, it leaves the
-strip as it leaves the prompt, and on any other platform
-it shows in the strip exactly as it shows on the prompt.
+on macOS the collector leaves the strip as it leaves the
+prompt, and on any other platform it shows in the strip
+exactly as it shows on the prompt. A user-stopped collector
+is the exception on the strip: the move never takes it, so it
+stays there. Neither filter checks whether a menu or its
+helper is actually running, so on macOS with no helper
+standing, a
+C<macmenu> collector that is not user-stopped is invisible on
+the prompt, the strip and the menu bar alike. The user-stopped
+exception above still stands there: unless its prompt
+visibility is off it remains in the strip, though it stays out of the
+prompt. That is a defect, named as one, not a contract to
+build on.
 
 =begin html
 
@@ -357,37 +526,48 @@ it shows in the strip exactly as it shows on the prompt.
 =end html
 
 The entries are interactive. Clicking an entry runs that
-entry's collector once, on demand: the run is the collector's
+entry's collector once, on demand, where a persisted job
+stands for it: the run is the collector's
 own command or code, and it changes neither the collector's
-schedule nor its configuration. When the run completes, the
+schedule nor its configuration. The click re-reads the job
+store rather than the configuration, so a listed collector
+that has never run and that no loop has persisted a job for -
+a manual collector before its first run is the plain case -
+does nothing when clicked. A scheduled loop persists its job
+when it starts, and a run persists its own, so in ordinary
+use the gap is the never-run collector, not the scheduled
+one; run it once from
+the command line and the entry's click stands from then on.
+When the run completes, the
 entry updates at once, in place, presenting the fresh
 result exactly as a rebuilt menu would present it: the
 entry's text recomposed from the new capture, with the
-fresh status. Moving the pointer over
-an entry opens the entry's submenu, whose one item shows
-the hint: a summary of the last captured result for that
-collector. Moving the pointer away closes the submenu.
-Clicking the hint item opens a window with the full last
-captured detail, in a scrollable view, with a close button
-that dismisses it. Choosing the hint item closes the menu,
-as choosing any menu item does. The window stands
-modeless: while it stands, choosing another entry's hint
-item makes the standing window that entry's, showing its
-full last captured detail in place of the first, and
-opening it disturbs no running collector. Hovering and opening the detail window never run
-anything themselves: both show the last captured result,
-exactly as it stands. The hint and the detail keep pace
-with the entry: after a click-run they take the fresh
-capture at once, as the entry does, and whenever a newer
-result is captured while the menu stands they refresh to
-it - a hint already on screen updates its text where it
-stands.
+fresh status. Resting the pointer on
+an entry shows its hint as a tooltip: a summary of the last
+captured result for that collector. Option-clicking an entry
+opens a window with the full last captured detail, in a
+scrollable view, with a close button that dismisses it, and
+runs nothing. It is a native window beside that button, so the window's
+own close, resizing and scrolling stand too, none of them an entry
+interaction and none of them running anything. The window stands modeless: while it stands,
+Option-clicking another entry makes the standing window that
+entry's, showing its full last captured detail in place of
+the first, and opening it disturbs no running collector.
+Hovering and opening the detail window never run anything
+themselves: both show the last captured result, exactly as
+it stands. The tooltip and the Option-click detail belong to
+the collector entries inside the menu: the D2 menu-bar item
+itself carries no hint or detail, and clicking it only lists
+the collectors. The hint and the detail keep pace with the entry:
+after a click-run they take the fresh capture at once, as
+the entry does, and whenever a newer result is captured
+while the menu stands they refresh to it.
 
-=begin html
-
-<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/mac-system-menu-hint.png" alt="The Builds entry highlighted in the open D2 menu, its hint showing in full beside it: the ok state, the capture time, and the last captured summary line for the builds collector." /></p>
-
-=end html
+No picture of the tooltip or of the Option-click detail window
+stands here yet: both captures are gated on a Mac rig running
+the current helper, and the earlier hint picture showed a
+submenu the product no longer has, so it was removed rather
+than left standing as current behaviour.
 
 A click-run that fails shows the failure on the entry in the
 same way a scheduled failure is shown, and the hint and the
@@ -426,9 +606,35 @@ outside its window reads as paused. Edits to F<config.json>
 land on the running service with no restart - a collector
 added, removed or toggled takes effect on the menu's own
 cycle. The counts and the listed statuses move as collectors
-change state, with no restart. The menu item is macOS only;
-Windows and Ubuntu keep their existing system menu
-behaviour.
+change state, with no restart. The supported system menu is
+macOS only. On Windows, Ubuntu and every other platform
+there is no supported system menu for collectors:
+C<macmenu> changes nothing there, and the collector stays
+on the C<d2 ps1> line and in the page's status strip exactly
+as if it had not opted in, as above.
+
+A menu that stops moving names itself. The menu worker
+overwrites one small diagnostic record in the runtime state
+root on each refresh cycle,
+F<system-menu-poll-heartbeat-E<lt>pidE<gt>.json>, named for
+the worker's own pid. It records the cycle's C<outcome> -
+C<advanced> when the cycle's refresh computation returned a
+fresh summary, C<skipped-failed> when that computation failed
+and skipped the beat, with the C<error> text when the failure
+carries one, or C<membership-changed> when the listed set
+changed - beside the C<cycle> count, a
+C<stamp> and the worker C<pid>. A cycle that finds the
+service ended is not a refresh cycle and writes no new
+record. The write is best effort: a heartbeat that cannot
+be written never takes the menu down. C<advanced> is written
+as soon as the fresh summary stands, before that summary is
+turned into the helper's wire items and before any icon, hint
+or detail update is handed to the menu, so it proves the
+refresh computation returned, not that the cycle reached the
+menu: a failure in those later steps leaves the C<advanced>
+record standing for a cycle the menu never received. Only a
+membership change overwrites it, with C<membership-changed>,
+later in the same cycle.
 
 Before a
 collector has produced real output it appears as missing.

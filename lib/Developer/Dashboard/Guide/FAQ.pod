@@ -25,8 +25,17 @@ The current distribution implements the core runtime, page engine, action runner
 
 What remains intentionally lightweight is breadth, not architecture:
 
-- provider pages and action handlers are implemented in a compact v1 form
-- bookmark-file pages are supported, with Template Toolkit rendering and one clean sandpit package per page run so C<CODE*> blocks can share state within a bookmark render without leaking runtime globals into later requests
+=over 4
+
+=item *
+
+Provider pages and action handlers are implemented in a compact v1 form.
+
+=item *
+
+Bookmark-file pages are supported, with Template Toolkit rendering and one clean sandpit package per page run so C<CODE*> blocks can share state within a bookmark render without leaking runtime globals into later requests.
+
+=back
 
 =head1 How is the browser UI served?
 

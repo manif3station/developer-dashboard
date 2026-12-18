@@ -5,6 +5,7 @@ use warnings;
 
 our $VERSION = '6.59';
 
+use Capture::Tiny qw(capture);
 use File::Basename qw(dirname);
 use File::Spec;
 use File::Temp qw(tempfile);
@@ -710,42 +711,91 @@ sub _table_row {
 }
 
 # _start_ticks($pid)
-# One process's start ticks from the platform's token
-# source read per process - the collector's portable read,
-# whose values are the table's own start tokens on POSIX -
-# or undef when they cannot be read.
+# One process's start token from the platform's token
+# source read per process. On a platform with procfs the
+# read is the collector's portable one - the procfs start
+# ticks, whose values are the table's own start tokens
+# there - and its undef stands as the source's verdict:
+# a token unreadable on a platform that has one is an
+# undecided lookup, never decided by a value from
+# another space. Where the platform has no procfs - the
+# seam's root itself absent, the macOS shape - the read
+# routes through the native layer's per-pid read, which
+# answers in the table's own token space on that
+# platform (the sysctl start time at microsecond
+# granularity), so a record the table wrote and a record
+# this mode writes are judged in the one space. A
+# coarser substitute is no substitute: a whole-second
+# start string can never match the table's token for the
+# same process, and judging by it would decide a standing
+# worker another process and take its record over.
 # Input: runner object and a process id.
-# Output: the start ticks, or undef.
+# Output: the start token, or undef.
 sub _start_ticks {
     my ( $self, $pid ) = @_;
     require Developer::Dashboard::CollectorRunner;
-    return Developer::Dashboard::CollectorRunner->_process_start_ticks_posix($pid);
+    my $ticks = Developer::Dashboard::CollectorRunner->_process_start_ticks_posix($pid);
+    return $ticks if defined $ticks;
+    return undef if -d $Developer::Dashboard::CollectorRunner::PROCFS_ROOT;
+    return undef if !defined $pid || $pid !~ /\A[0-9]+\z/;
+    my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+    return $row ? $row->{start_token} : undef;
 }
 
 # _start_state($pid)
 # One process's state letter from the same per-process
 # source the start ticks ride on - the procfs stat read's
-# state field - so the degraded mode's identity judgement
-# reads the state with the token: a process at state Z has
-# ended and stands unreaped, and is not a standing instance
-# whatever its token says, in this mode as in the table's.
-# An empty string where the state cannot be read (no
-# procfs on the platform), where the token comparison
-# alone judges, as it did before the state rode along.
+# state field, taken through the collector's procfs root
+# seam so the read stands where every other procfs read in
+# the collector stands - so the degraded mode's identity
+# judgement reads the state with the token: a process at
+# state Z has ended and stands unreaped, and is not a
+# standing instance whatever its token says, in this mode
+# as in the table's. Where the seam's stat cannot be read
+# (no procfs on the platform), the state falls back to the
+# platform's own per-process state read, ps, whose first
+# state letter is the table's one letter. An empty string
+# only where neither read can answer, where the token
+# comparison alone judges, as it did before the state rode
+# along.
 # Input: runner object and a process id.
 # Output: the state letter, or an empty string.
 sub _start_state {
     my ( $self, $pid ) = @_;
     return '' if !defined $pid || $pid !~ /\A[0-9]+\z/;
-    open my $fh, '<', "/proc/$pid/stat" or return '';
-    local $/;
-    my $stat = <$fh>;
-    close $fh;
-    return '' if !defined $stat;
-    my $rp = rindex( $stat, ')' );
-    return '' if $rp < 0;
-    my @fields = split /\s+/, substr( $stat, $rp + 2 );
-    return $fields[0] || '';
+    require Developer::Dashboard::CollectorRunner;
+    my $stat = Developer::Dashboard::CollectorRunner->_read_proc_file(
+        "$Developer::Dashboard::CollectorRunner::PROCFS_ROOT/$pid/stat" );
+    if ( defined $stat ) {
+        my $rp = rindex( $stat, ')' );
+        return '' if $rp < 0;
+        my @fields = split /\s+/, substr( $stat, $rp + 2 );
+        return $fields[0] || '';
+    }
+    return $self->_platform_state($pid);
+}
+
+# _platform_state($pid)
+# One process's state letter from the platform's own
+# per-process read, ps, for the platforms procfs does not
+# reach: the first letter of the state ps reports, the
+# same one letter the process table carries (Z for a
+# zombie). An empty string where ps cannot answer - the
+# process is gone, or ps itself failed.
+# Input: runner object and a process id.
+# Output: the state letter, or an empty string.
+sub _platform_state {
+    my ( $self, $pid ) = @_;
+    return '' if !defined $pid || $pid !~ /\A[0-9]+\z/;
+    local $?;
+    my ( $state, undef, $exit_code ) = capture {
+        system 'ps', '-o', 'state=', '-p', $pid;
+        return $? >> 8;
+    };
+    return '' if defined $exit_code && $exit_code != 0;
+    return '' if !defined $state;
+    $state =~ s/\s+//g;
+    return substr( $state, 0, 1 );
 }
 
 # _own_start_token($mode)
@@ -889,11 +939,89 @@ sub _shutdown_worker {
     my ($self) = @_;
     my $gone = 1;
     if ( my $pid = $self->{menu_pid} ) {
-        if ( process_running($pid) ) {
+        if ( $self->{_unconfirmed_pid} && $self->{_unconfirmed_pid} == $pid ) {
+            # Issue 521: a teardown that could not close the
+            # family stays unconfirmed on retry. The worker
+            # may stand dead by then, but its children stand
+            # reparented and unnamed, so a later stop seeing
+            # no worker has seen no family either.
+            $self->_reap_within( $pid, 1 );
+            return 0;
+        }
+        if ( $self->{_closed_teardown}
+            && $self->{_closed_teardown}{pid} == $pid )
+        {
+            # Issue 521: the closed family's members stand
+            # recorded, so the retry judges them by name - a
+            # retry that saw only the dead worker would
+            # confirm beside a member still standing.
+            my @pids;
+            my $readable = 1;
+            for my $member ( @{ $self->{_closed_teardown}{family} } ) {
+                my $identity = $self->_member_identity($member);
+                $readable = 0 if $identity eq 'unreadable';
+                next if $identity ne 'stands';
+                push @pids, $member->{pid};
+                terminate_process( $member->{pid}, 'KILL' )
+                  if !$self->_member_gone( $member->{pid} );
+            }
+            # Hugo L1: a collected worker is done - its pid may
+            # stand recycled by a stranger, so the retry never
+            # signals or re-reaps it.
+            my $reaped = $self->{_closed_teardown}{collected} ? 1 : 0;
+            if ( !$reaped ) {
+                terminate_process( $pid, 'KILL' ) if process_running($pid);
+                $reaped = $self->_reap_within( $pid, 5 );
+                $self->{_closed_teardown}{collected} = 1 if $reaped;
+            }
+            my $family_gone = $self->_family_gone_within( \@pids, 5 );
+            $gone = ( $readable && $reaped && $family_gone ) ? 1 : 0;
+            $self->{_closed_teardown} = undef if $gone;
+        }
+        elsif ( process_running($pid) ) {
             terminate_process( $pid, 'TERM' );
             if ( !$self->_reap_within( $pid, 5 ) ) {
+                # Issue 521: close the worker's family before
+                # the KILL - worker stopped, members stopped
+                # as found, census to quiet - while the
+                # children still stand
+                # named as its own. Killing the worker pid
+                # alone orphaned a wedged helper - stopped,
+                # so neither the stop op nor a stdin EOF could
+                # move it - and reported the shutdown gone
+                # beside it. The family dies with the worker,
+                # and the confirmation judges the whole family,
+                # so the claim and items file clear only on a
+                # teardown that left nothing standing.
+                my ( $family, $state ) = $self->_close_worker_family($pid);
+                my @pids;
+                my @members;
+                for my $member ( @{$family} ) {
+                    my $identity = $self->_member_identity($member);
+                    $state = 'retained'
+                      if $identity eq 'unreadable' && $state eq 'closed';
+                    push @members, $member
+                      if $identity eq 'stands' || $identity eq 'unreadable';
+                    push @pids, $member->{pid} if $identity eq 'stands';
+                }
+                terminate_process( $_, 'KILL' ) for @pids;
                 terminate_process( $pid, 'KILL' ) if process_running($pid);
-                $gone = $self->_reap_within( $pid, 5 ) ? 1 : 0;
+                my $reaped      = $self->_reap_within( $pid, 5 );
+                my $family_gone = $self->_family_gone_within( \@pids, 5 );
+                $gone
+                  = ( $state eq 'closed' && $reaped && $family_gone )
+                  ? 1
+                  : 0;
+                # Only the unclosed family is unretryable - it
+                # may hold members no census named. A closed
+                # family, and a quiet census whose only fault
+                # was an unreadable identity, stand recorded:
+                # a transient read failure must not wedge
+                # every later retry.
+                $self->{_unconfirmed_pid} = $pid if $state eq 'unclosed';
+                $self->{_closed_teardown}
+                  = { pid => $pid, family => \@members, collected => $reaped ? 1 : 0 }
+                  if $state ne 'unclosed' && !$gone;
             }
         }
         else {
@@ -912,6 +1040,191 @@ sub _shutdown_worker {
         $self->{items_file} = undef;
     }
     return $gone;
+}
+
+# _worker_descendants($pid)
+# Every process standing under the worker in one process
+# table read, children and below, taken before the KILL
+# step while the worker still names them as its own - after
+# it dies they stand reparented and unnamed. This process
+# and the worker itself never stand in the family. A table
+# that cannot be read answers undef, never an empty family:
+# unseen is not gone. Each member carries the start token
+# the census read, so its identity can be judged again
+# before any signal reaches it.
+# Input: runner object and the worker's process id.
+# Output: array reference of member hashes, or undef when
+#         the table stands absent or unreadable.
+sub _worker_descendants {
+    my ( $self, $pid ) = @_;
+    my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
+    return undef if !$table || $table->{table_absent};
+    my %children;
+    my %token;
+    for my $row ( @{ $table->{rows} || [] } ) {
+        next if !$row->{pid} || !$row->{ppid} || $row->{pid} == $row->{ppid};
+        push @{ $children{ $row->{ppid} } }, $row->{pid};
+        $token{ $row->{pid} } = $row->{start_token};
+    }
+    my @family;
+    my %seen = ( $pid => 1, $$ => 1 );
+    my @queue = ($pid);
+    while (@queue) {
+        my $parent = shift @queue;
+        for my $child ( @{ $children{$parent} || [] } ) {
+            next if $seen{$child}++;
+            push @family, { pid => $child, start_token => $token{$child} };
+            push @queue,  $child;
+        }
+    }
+    return \@family;
+}
+
+# _member_identity($member)
+# One censused member judged by its start token against a
+# fresh per-process read, fail-closed. A pid whose token
+# has moved is a recycled pid holding a foreign process,
+# never the worker child, and drops out of the family. An
+# identity that cannot be read - no token in the census, no
+# row, no token in the row - is never signalled either, and
+# leaves the family unclosed: unproven is not the child,
+# and not gone.
+# Input: runner object and the member hash.
+# Output: stands, moved, unreadable or gone - a member that
+#         has exited is ended, not unreadable forever.
+sub _member_identity {
+    my ( $self, $member ) = @_;
+    return 'gone' if !process_running( $member->{pid} );
+    return 'unreadable'
+      if !defined $member->{start_token} || $member->{start_token} eq '';
+    my $row = eval { Developer::Dashboard::GoRoutine::process_row( $member->{pid} ) };
+    return 'unreadable' if !$row || !defined $row->{start_token};
+    return $row->{start_token} eq $member->{start_token} ? 'stands' : 'moved';
+}
+
+# _close_worker_family($pid)
+# The full issue 515 discipline around the census: the
+# worker is stopped first, so it births nothing through
+# the window; every member is stopped as it is found, so a
+# forking child births nothing further either; and the
+# census repeats, bounded, until a round finds nobody new
+# - a fork already in flight when its parent stopped lands
+# in a later round and is stopped there. One census with
+# no STOP let a worker still spawning birth children all
+# through the family KILL that no census ever named. The
+# platform split: on Windows there is no process table by
+# design and the helper stop is already bounded in the XS,
+# so no census is owed and the worker reap confirms as it
+# always did; on POSIX an absent table, or a census that
+# runs out of rounds still finding members, leaves the
+# family unclosed and the teardown unconfirmed - unseen
+# and unclosed are never gone.
+# Input: runner object and the worker's process id.
+# Output: the family array reference and its state - closed,
+#         retained (quiet, an identity unreadable) or
+#         unclosed.
+sub _close_worker_family {
+    my ( $self, $pid ) = @_;
+    return ( [], 'closed' ) if $^O eq 'MSWin32';
+    require Time::HiRes;
+    my $unclosed   = 0;
+    my $unreadable = 0;
+    kill 'STOP', $pid;
+    $unclosed = 1 if !$self->_stop_confirmed($pid);
+    my @family;
+    my %seen;
+    my $quiet = 0;
+    for ( 1 .. 20 ) {
+        my $found = $self->_worker_descendants($pid);
+        return ( \@family, 'unclosed' ) if !defined $found;
+        my @new = grep { !$seen{ $_->{pid} }++ } @{$found};
+        if ( !@new ) {
+            # Two quiet rounds, never one: a fork in flight
+            # when its parent stopped can land after a single
+            # quiet read, and the second round is where it is
+            # named.
+            return ( \@family,
+                $unclosed ? 'unclosed' : $unreadable ? 'retained' : 'closed' )
+              if ++$quiet >= 2;
+            Time::HiRes::sleep(0.05);
+            next;
+        }
+        $quiet = 0;
+        for my $member (@new) {
+            my $identity = $self->_member_identity($member);
+            if ( $identity eq 'unreadable' ) {
+                $unreadable = 1;
+                push @family, $member;
+                next;
+            }
+            if ( $identity eq 'gone' ) {
+                $unclosed = 1;
+                next;
+            }
+            next if $identity ne 'stands';
+            kill 'STOP', $member->{pid};
+            $unclosed = 1 if !$self->_stop_confirmed( $member->{pid} );
+            push @family, $member;
+        }
+        Time::HiRes::sleep(0.05);
+    }
+    return ( \@family, 'unclosed' );
+}
+
+# _stop_confirmed($pid)
+# A STOP judged by the process state, never by the signal's
+# delivery alone: stopped, zombie or gone inside a short
+# bound confirms it; a member still running past the bound
+# leaves the family unclosed, because a running member can
+# still birth children no census has named.
+# Input: runner object and the member's process id.
+# Output: true when the stop stands confirmed.
+sub _stop_confirmed {
+    my ( $self, $pid ) = @_;
+    require Time::HiRes;
+    for ( 1 .. 25 ) {
+        return 1 if !process_running($pid);
+        my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+        return 1
+          if $row && ( ( $row->{state} // '' ) eq 'T'
+            || ( $row->{state} // '' ) eq 'Z' );
+        Time::HiRes::sleep(0.02);
+    }
+    return 0;
+}
+
+# _family_gone_within($family, $seconds)
+# Polls the censused family, up to the bound, until no
+# member stands running. An empty family stands gone at
+# once, so a worker with no children confirms exactly as
+# it did before the census existed.
+# Input: runner object, the family array reference and the
+#        bound in seconds.
+# Output: true when the whole family stands gone inside
+#         the bound.
+sub _family_gone_within {
+    my ( $self, $family, $seconds ) = @_;
+    require Time::HiRes;
+    my $tries = int( $seconds / 0.05 );
+    for ( 1 .. $tries ) {
+        return 1 if !grep { !$self->_member_gone($_) } @{$family};
+        Time::HiRes::sleep(0.05);
+    }
+    return ( !grep { !$self->_member_gone($_) } @{$family} ) ? 1 : 0;
+}
+
+# _member_gone($pid)
+# One family member judged ended: no longer running, or
+# standing as a zombie - a zombie helper has already ended
+# and only its record waits on a parent that may never reap
+# it, so running forever is the one thing it is not.
+# Input: runner object and the member's process id.
+# Output: true when the member stands ended.
+sub _member_gone {
+    my ( $self, $pid ) = @_;
+    return 1 if !process_running($pid);
+    my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+    return ( $row && ( $row->{state} // '' ) eq 'Z' ) ? 1 : 0;
 }
 
 # _spawned_child_exited($pid)
@@ -1110,6 +1423,108 @@ __END__
 
 Developer::Dashboard::SystemMenu::Runner - opt-in native indicator menu lifecycle
 
+=head1 SYNOPSIS
+
+  my $runner = Developer::Dashboard::SystemMenu::Runner->new(
+      config   => $config,
+      store    => $indicator_store,
+      platform => 'macos',
+  );
+  my $worker = $runner->start;
+  $runner->stop if $worker;
+
+  $runner->run_with( sub { $service->serve } );
+
+=head1 DESCRIPTION
+
+The lifecycle around the projection. C<new> requires a config hash reference, a
+store that can list indicators and a non-empty platform string, and dies naming
+whichever is wrong; a worker command may be supplied as an array reference.
+C<start> spawns the native menu in its own plain worker process, out of the
+GoRoutine engine, and returns undef having spawned nothing in two cases an
+operator should not read as failure: no visible configured indicators, and a live
+instance already standing, the menu being a singleton per machine. C<stop> shuts
+the worker down and clears the instance claim only when that claim still names
+this runner's own start exactly, since a takeover may already have replaced it
+with a successor's; it returns C<0> when no worker was standing, true on a
+confirmed shutdown, and undef when the worker's end could not be confirmed inside
+the bound, leaving the record for the next contender to judge rather than
+reporting a clean stop that did not happen. C<run_with> takes a code reference,
+runs that foreground service while the menu worker is active, and stops and joins
+the worker on a normal return or an exception alike.
+
+=head1 METHODS
+
+=head2 new
+
+  my $runner = Developer::Dashboard::SystemMenu::Runner->new(
+      config => \%config, store => $store, platform => $platform );
+
+Builds the runner that stands the configured menu in its own worker process.
+Config must be a hash reference, store must provide list_indicators, and
+platform must be a non-empty string; each refusal dies naming the argument.
+Worker_command is an optional array reference replacing the private
+system-menu helper command, which is how tests stand in for the worker.
+Returns the runner, with nothing started.
+
+=head2 start
+
+  my $pid = $runner->start;
+
+Starts the menu worker when this platform has visible configured items,
+claiming the machine-wide menu instance first: a live instance already
+standing means this start yields, spawns nothing and returns undef, as does a
+platform with no items. The claim stands as a spawning marker before the
+spawn and is completed with the worker's own identity after it, so no crash
+leaves a worker no record names. Returns the worker process id, or undef when
+nothing stands, a worker that ended inside the claim window included. A
+runner already active dies, and a marker, record, arbiter or spawn failure
+unwinds the claim and the worker before dying with the reason - as far as
+the unwind can be confirmed. Where a rollback shutdown cannot confirm the
+worker's exit, the worker pid, its items file and the claim are left standing
+rather than cleared under a worker that may still run, and the caller
+retries C<stop> to finish it. Claim cleanup is not guaranteed on one further
+path: where reopening or taking the validation arbiter fails - the worker
+not yet published and its spawning marker still standing included - the
+worker is shut down and the failure dies, but the claim is not removed, even
+where that shutdown is confirmed. A later start judges the standing marker
+by its spawner, like any other.
+
+=head2 stop
+
+  my $stopped = $runner->stop;
+
+Shuts this runner's worker down and clears the instance record only when it
+still stands exactly as this runner's start left it, pid and token or
+generation together, so a successor's record is never cleared here. Returns
+0 when no worker was started, 1 when the worker is confirmed gone, and undef
+when its end could not be confirmed inside the shutdown bound, the record
+left standing for a worker that may still be running. On POSIX, a worker that
+does not end inside its TERM grace is not killed alone: it and the processes
+standing under it are stopped and censused to quiet first, each member judged
+by its start token before any signal, and the confirmation judges that whole
+family, so a wedged helper is not left orphaned beside a shutdown reported
+gone; a family the census cannot see or close is not confirmed gone. One
+interval stands outside that: a worker that ends after its TERM grace but
+before the census stops it can leave a child reparented away from its pid,
+so the census names nobody and the empty family confirms gone beside that
+child still running. On
+Windows there is no process table by design, so no census stands and the
+worker reap confirms. Record keeping is best
+effort: stop is called on unwind paths and does not die on its account.
+
+=head2 run_with
+
+  my $result = $runner->run_with( sub { ... } );
+
+Takes a code reference for the foreground service, dying when given anything
+else, starts the menu, runs the callback in scalar context, and stops the
+worker on normal return and on exception alike. Returns the callback's scalar
+result. A service error propagates, carrying a shutdown failure with it when
+both happened; a worker this run started whose shutdown could not be
+confirmed dies rather than letting the result stand over it. A start that
+yielded to a standing instance started nothing, so its result stands.
+
 =head1 PURPOSE
 
 This module maps the configured Dashboard indicators for one operating system
@@ -1128,8 +1543,14 @@ indicator, and it retains one explicit stop-and-wait lifecycle for enabled
 menus. The worker is a separate process because the foreground callback blocks
 in the web server (Starman for plain HTTP, the SSL frontend for HTTPS), and
 neither server loop pumps the GoRoutine engine: a timer routine driving the
-menu would never fire. The menu items are plain data (name and icon only, no
-code references), so they travel to the worker as JSON on its stdin.
+menu would never fire. The projected menu items are plain data, with no
+code references, so they travel to the worker as JSON on its stdin. On
+macOS that projection is the one C<D2> summary item - its C<name>,
+C<counts>, C<title> and C<menu>, each listed collector carrying its
+C<name>, C<icon>, C<label> and C<status> - and the click, hint and detail
+the helper needs are built in the worker when it turns the summary into
+wire items, never carried across. Name and icon alone is only the shape
+the unsupported C<windows> and C<ubuntu> selectors project.
 
 =head1 WHEN TO USE
 
@@ -1168,15 +1589,25 @@ error).
 
 =head1 EXAMPLES
 
-An opt-in macOS configuration can select the build indicator:
+An opt-in macOS configuration selects the build collector through the
+collector's own indicator hash, the sole route in on that platform:
 
     {
-        indicators => [
-            { name => 'build', indicator => { macos => 1 } },
+        collectors => [
+            { name => 'build', indicator => { macmenu => 1, icon => 'B' } },
         ],
     }
 
-The same runner accepts C<windows> or C<ubuntu> as its platform key. Tests may
+That projects the one C<D2> summary item listing C<build>, reading as not
+started until it has a current state. The top-level C<indicators> array
+plays no part on macOS: a top-level C<{ name =E<gt> 'build', indicator =E<gt>
+{ macos =E<gt> 1 } }> entry there selects nothing and projects an empty
+array, and a collector whose configuration disables it is no menu member
+either, whatever its indicator says.
+
+The supported system menu is macOS only at this time. The same runner still
+accepts C<windows> or C<ubuntu> as its platform key in code, but those keys
+are not a supported configuration route. Tests may
 pass a C<worker_command> array reference to substitute a fake worker process
 instead of the private helper; production callers omit it. A disabled
 configuration returns no worker and does not spawn a process.

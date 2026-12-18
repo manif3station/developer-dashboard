@@ -414,32 +414,115 @@ sub serve_ssl_backend_foreground {
 # test 346 on the ARM64 leg). The family is read from the
 # process rows; without rows the child alone is taken,
 # which is the reach the abort had.
+#
+# Issue 515: one census of a running family is not the
+# family. The master can still be starting its workers,
+# or respawning one, while the census walks, and a worker
+# forked during or after it is invisible to the kill and
+# holds the web port forever once its master is gone
+# (build 962 test 455, workers ppid 1 in accept through a
+# 90-second watch). So the child is stopped before any
+# census, every member a census finds is stopped as it is
+# found, and the census repeats until it finds nobody new
+# with everyone standing stopped twice running - a fork
+# already inside the kernel when its parent was stopped
+# can land after the census that saw the parent stopped,
+# which is what the second quiet census is for. Only a
+# closed family is killed, in reverse with the child
+# last, and every member is then verified dead by pid and
+# start ticks, survivors killed again inside the bound: a
+# pid standing under different ticks is a new process and
+# is never touched. Ticks are captured once, at first
+# sight, and every kill but the child's own is gated on
+# them: a member whose ticks were never read, or whose
+# pid stands under other ticks in the last census, is
+# gone and is never killed by bare pid. The child itself
+# is unreaped, so its pid cannot have been recycled. Both
+# loops are bounded, so a member
+# wedged in the kernel delays the teardown by the bound
+# and no more. Expiry is not closure: a family that never
+# closed inside the census bound may hold a worker forked
+# after the last census, so the teardown warns that
+# cleanup is incomplete rather than treating the collected
+# family as complete in silence. The ticks gate reads a
+# census snapshot, so a pid recycled between that census
+# and its signal is a narrow remaining window; the members
+# stand stopped across it, which is what keeps it narrow.
 # Input: spawned child pid.
 # Output: the child's wait status.
 sub _terminate_spawned_web_child {
     my ( $self, $pid ) = @_;
     my @family = ($pid);
-    my $rows   = $self->_proc_tree_rows;
-    if ($rows) {
-        my %children_of;
-        for my $row ( @{$rows} ) {
-            push @{ $children_of{ $row->{ppid} } }, $row->{pid};
-        }
-        my @queue = ($pid);
-        my %seen  = ( $pid => 1 );
-        while (@queue) {
-            my $p = shift @queue;
-            for my $kid ( @{ $children_of{$p} || [] } ) {
-                next if $seen{$kid}++;
-                push @queue, $kid;
-                push @family, $kid;
+    my %ticks;
+    my %last;
+    if ( $self->_procfs_available ) {
+        kill 'STOP', $pid;
+        my %known = ( $pid => 1 );
+        my $quiet = 0;
+        my $until = time() + 10;
+        while ( $quiet < 2 && time() < $until ) {
+            my $rows = $self->_proc_tree_rows or last;
+            my ( %children_of, %row_of );
+            for my $row ( @{$rows} ) {
+                push @{ $children_of{ $row->{ppid} } }, $row->{pid};
+                $row_of{ $row->{pid} } = $row;
             }
+            my @queue = ($pid);
+            my %seen  = ( $pid => 1 );
+            my @new;
+            while (@queue) {
+                my $p = shift @queue;
+                for my $kid ( @{ $children_of{$p} || [] } ) {
+                    next if $seen{$kid}++;
+                    push @queue, $kid;
+                    push @new, $kid if !$known{$kid}++;
+                }
+            }
+            %last = %row_of;
+            $ticks{$_} = $row_of{$_}{ticks}
+              for grep { $row_of{$_} && !exists $ticks{$_} } @family, @new;
+            if (@new) {
+                kill 'STOP', @new;
+                push @family, @new;
+                $quiet = 0;
+            }
+            elsif ( grep { $row_of{$_} && $row_of{$_}{state} !~ /\A[TtZX]\z/ } @family ) {
+                $quiet = 0;
+            }
+            else {
+                $quiet++;
+            }
+            sleep 0.02 if $quiet < 2;
         }
+        warn "Dashboard web staging cleanup incomplete: the spawned child's family did not close inside the census bound, so a late worker may still stand\n"
+          if $quiet < 2;
     }
     for my $member ( reverse @family ) {
+        next
+          if $member != $pid
+          && !( defined $ticks{$member}
+            && $last{$member}
+            && defined $last{$member}{ticks}
+            && $last{$member}{ticks} == $ticks{$member} );
         Developer::Dashboard::GoRoutine::terminate_process( $member, 'KILL' );
     }
-    return Developer::Dashboard::GoRoutine::wait_process($pid);
+    my $status = Developer::Dashboard::GoRoutine::wait_process($pid);
+    my $until  = time() + 5;
+    while ( @family > 1 && time() < $until ) {
+        my $rows = $self->_proc_tree_rows or last;
+        my %row_of = map { $_->{pid} => $_ } @{$rows};
+        my @standing = grep {
+            $row_of{$_}
+              && defined $ticks{$_}
+              && defined $row_of{$_}{ticks}
+              && $row_of{$_}{ticks} == $ticks{$_}
+              && $row_of{$_}{state} ne 'Z'
+        } @family[ 1 .. $#family ];
+        last if !@standing;
+        Developer::Dashboard::GoRoutine::terminate_process( $_, 'KILL' ) for @standing;
+        sleep 0.05;
+    }
+    return $status;
 }
 
 # _start_web_background(%args)
@@ -7211,6 +7294,46 @@ instead of reusing the one already running.
 Construct and manage the dashboard runtime.
 
 =for comment FULL-POD-DOC START
+
+=head2 start_named_collector
+
+Takes named arguments: a collector C<name>, required, and an optional progress
+callback. It starts that one collector loop, on-demand manual collectors
+included, and merges it into the supervisor's targets. A disabled collector is
+stopped and then refused by dying, and a loop that fails to start, or does not
+stay running after startup, dies naming the collector rather than reporting a
+pid that is already gone. Returns a hash reference with the collector C<name>
+and the started C<pid>.
+
+=head2 stop_target
+
+Takes a C<scope> of C<all>, C<web> or C<collector>, an optional collector
+C<name> and an optional progress callback, and stops exactly that scope: the
+whole runtime, the web service, every collector, or the one named collector.
+Returns a hash reference naming the action, the scope, the target and what was
+stopped.
+
+=head2 restart_target
+
+The restart form of C<stop_target>, taking the same scope, name and progress
+callback plus the web C<host>, C<port>, C<workers> and C<ssl> values a restarted
+service binds with, defaulting to loopback, port 7890, one worker and no SSL.
+Returns a hash reference describing the restarted entities.
+
+=head2 stop_progress_tasks
+
+Takes the same optional C<scope> and C<name> a stop will be given and returns
+an array reference of the ordered progress task hashes, each an C<id> and a
+C<label>, that stop will report against: the web task when the scope includes
+it, then one task per collector in scope, the named one or every loop currently
+running. Building the list stops nothing, but it does read the running loops.
+
+=head2 restart_progress_tasks
+
+Takes the same optional C<scope> and C<name> and returns the ordered progress
+tasks for a restart: that scope's stop tasks, then a start task per collector
+in scope - the named one, or every configured collector whose schedule is not
+manual - then the web start task when the scope includes it.
 
 =head1 PURPOSE
 

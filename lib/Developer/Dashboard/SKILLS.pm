@@ -107,8 +107,13 @@ tree-copy fallback when it is not. Each explicit install, including every
 source in a multi-source command, also appends the exact source to the home
 root F<~/.developer-dashboard/ddfile> unless the same non-comment entry
 already exists. Bare C<d2 skills install> reads that root F<ddfile>
-and reinstalls every listed source, which gives operators one update command
-for all registered skills. Install prints a progress rundown before long work
+and reinstalls every listed source into the home skills root. It is not one
+update command for every installed copy: a copy an explicit install placed
+in a deeper project layer is not refreshed by it, and lookup checks the
+deepest layer first, so that stale copy can shadow the updated home copy
+until the source is installed again from inside that layer, and sources a
+C<--ddfile> manifest installed are not registered in the root F<ddfile> at
+all. Install prints a progress rundown before long work
 starts and defaults to a table summary with each skill's F<.env> C<VERSION>
 before and after the install; first-time installs from that root F<ddfile>
 still report C<installed> even when the skill ships no F<.env> C<VERSION>
@@ -263,16 +268,66 @@ segments must always belong to a skill.
 
 Optional C<config/routes.json> metadata can also publish canonical custom
 paths for skill-local C<dashboards/> pages, C<dashboards/ajax/*> handlers, and
-C<dashboards/public/*> assets. The schema is a JSON object whose keys are the
+C<dashboards/public/*> assets. The flat schema is a JSON object whose keys are the
 public custom paths and whose values are either one smart local route string
-such as C</ajax/status> or an object with C<to> plus an optional C<type>. When
+such as C</ajax/status> or an object with C<to> plus an optional C<type>; a
+typed schema with aliases also stands, below, and one file must not mix
+them. When
 this metadata exists, skill pages emit the declared canonical custom Ajax path
 instead of the default C</ajax/E<lt>repo-nameE<gt>/...> url. The smart
 longest-prefix C</app/...>, C</ajax/...>, C</js/...>, C</css/...>, and
-C</others/...> routes still stay the parent resolvers, custom paths are
-fallback-only after smart route lookup misses, and a total miss still returns
-the normal C<404>. Ajax custom routes default to C<json> unless an explicit
-C<type> such as C<html>, C<text>, or a raw mime type string is supplied.
+C</others/...> routes still stay the parent resolvers.
+
+A custom path is reached only where no dispatcher pattern matches at
+all, which is stricter than fallback after a miss: a missing smart-route
+target, an exact route and C<POST /action> return their handler result,
+404 included, and never fall through, so a declared custom path under a
+matching pattern is silently dead and C</> is unreachable as one. Two
+schemas stand and one file must not mix them: the flat public-path schema
+above, and a typed C<{version: 1, kind: {target: {path, aliases, type}}}>
+schema with aliases. An invalid or mixed file, an unknown typed
+top-level key, an unknown field in a flat object entry, a duplicate
+target within one flat file, or a duplicate path or alias among the
+entries kept for one skill and kind dies rather than being skipped.
+Duplicate-target rejection stops at that one flat manifest: where two
+layers of the same skill declare the same target for one kind, the
+first layer in lookup order wins and the later entry is silently
+skipped before its paths are checked, so only the winning definition
+is available and no error is raised. An extra field inside a typed entry is not checked at all: it
+is silently ignored, so a misspelt C<tyep> does not fail and simply
+leaves the configured type unset. Precedence is runtime before
+skills, then skill name,
+then kind order app, ajax, js, css, others; across skills the first match
+wins. A flat skill Ajax entry defaults to C<json> and a typed one has no
+such default; flat refuses C<type> for app, js and css, typed for app only,
+and a typed js or css type is applied to a served skill asset. A configured
+skill type also applies to the direct smart path, not only the alias. A
+missing skill Ajax file under a custom route keeps the configured type on
+the saved fallback, where a missing static asset drops it. A runtime route
+is re-dispatched and that escapes the declared kind, as-built behaviour to
+know and not a design to build on: an app target ending C</edit> or
+C</source>, a POST C<x/action/y>, an ajax C<singleton/stop> and a js
+C<jquery.js> dispatch as those routes, and a skill app target of
+C<bookmarks> returns the JSON bookmark list.
+
+A flat skill-owned Ajax custom route defaults to C<json> unless an
+explicit C<type> is supplied, any scalar the Ajax type map accepts or a raw
+mime type, and a request that carries its own C<type> parameter
+does not get the configured one. That request-level override is Ajax only:
+a static asset never reads a request C<type>. This flat schema refuses
+C<type> for app, js and css targets, so beside Ajax only an C</others/>
+target may declare one, and a served skill C<others> asset uses that
+configured type even where the request carries C<?type=...>, or the kind and
+extension type where none stands. That configured type belongs to a
+served skill asset only: where the skill asset is missing and a runtime
+asset of the same name answers instead, the configured type is dropped
+and the response type is inferred from the runtime asset's kind and
+extension. A runtime-level C<routes.json> route is
+different: it is re-dispatched to its smart path without the configured
+type, so its Ajax alias to a normal saved handler answers C<text/plain>
+unless the request itself sets C<type>, while its static alias still ignores
+a request C<type> and the smart path's own skill metadata, where it lands on
+a skill asset, or its kind and extension decides.
 
 =over 4
 
@@ -305,6 +360,14 @@ skills root as the current skill install target.
 Optional Debian-family system package declaration. When present, Developer
 Dashboard checks each listed package first, prints only the missing packages,
 and installs those through C<sudo apt-get install -y>.
+
+=item B<wingetfile>
+
+Optional Windows package declaration, one winget package id per line. When
+present on a Windows host, Developer Dashboard installs each listed id
+through C<winget install --id ... --exact --accept-package-agreements
+--accept-source-agreements --disable-interactivity>. On any other host it
+is skipped.
 
 =item B<brewfile>
 
@@ -697,13 +760,17 @@ a C<cpanfile.local> when that skill also needs a skill-local C<./perl5> tree.
 Yes. Ship a C<ddfile> for dependent skills, a C<ddfile.local> for dependent
 skills that must stay at the current install level, an C<aptfile> for
 Debian-family packages, an C<apkfile> for Alpine packages, a C<dnfile> for
-Fedora packages, a C<brewfile> for
+Fedora packages, a C<wingetfile> for Windows packages (one winget package
+id per line, installed by exact id), a C<brewfile> for
 macOS packages, or a C<package.json> for Node dependencies that should land under
 C<$HOME/node_modules>. The
 explicit operator manifest order for C<d2 skills install --ddfile> is
-the deferred C<ddfile -> ddfile.local> pass, while the automatic per-skill
-dependency order is C<aptfile -> apkfile -> dnfile -> brewfile -> package.json ->
-cpanfile -> cpanfile.local -> ddfile -> ddfile.local>.
+the deferred C<< ddfile -> ddfile.local >> pass, while the automatic per-skill
+dependency order is C<< aptfile -> apkfile -> dnfile -> wingetfile ->
+brewfile -> package.json -> requirements.txt -> cpanfile ->
+cpanfile.local -> Makefile -> dockerfile -> ddfile -> ddfile.local >>. Each system-package
+step runs only on its own host kind, so a C<wingetfile> does nothing off
+Windows.
 
 =head2 Where is the long-form guide?
 

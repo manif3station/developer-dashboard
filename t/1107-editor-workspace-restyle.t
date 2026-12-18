@@ -439,7 +439,11 @@ ok( $fresh_style =~ /\@media[^{]*\(\s*max-width:\s*900px\s*\)/i,
 # The closing-sentence pin is scoped to the welcome paragraph
 # itself (CodeRabbit nitpick on PR 412, adjudicated in): the
 # sentence must follow the facts and end that paragraph, not
-# merely appear somewhere on the fetched page.
+# merely appear somewhere on the fetched page. Issue 526 moves
+# the closing itself: the centre holds HEAD, HTML and CODE1
+# only, so the welcome names those below and ICON, BOOKMARK
+# and NOTE in the list on the left (the structural premises
+# stand in t/1141).
 {
     my $facts =
         'On a fresh install the blank editor contains only two blocks: '
@@ -448,7 +452,8 @@ ok( $fresh_style =~ /\@media[^{]*\(\s*max-width:\s*900px\s*\)/i,
     ok( index( $fresh_text, $facts ) >= 0,
         'the welcome card states the fresh install facts (TITLE and an empty STASH only)' );
     my $sentence =
-      'The missing sections are shown below in place, so you can add them in order.';
+        'HEAD, HTML and CODE1 are shown below in place, so you can '
+      . 'add them in order. ICON, BOOKMARK and NOTE are in the section list.';
     ok( $fresh =~ /<p>\Q$facts\E \Q$sentence\E<\/p>/,
         'the welcome paragraph closes with the specified sentence, word for word, at its end' );
     ok( index( $fresh_text, 'This view shows that starting point honestly' ) < 0,
@@ -485,7 +490,7 @@ ok( _rule_pairs( $saved_rules, 'background', '#16212e' ),
     ok( index( $fresh, '<h2>Getting started</h2>' ) >= 0,
         'the guidance panel on a fresh install keeps its Getting started heading' );
     ok( index( $fresh,
-            '<strong>Your starting point:</strong> 2 blocks present (TITLE and STASH), the rest are not created yet.' ) >= 0,
+            '<strong>Your starting point:</strong> 2 blocks present (TITLE and STASH). ICON, HEAD, BOOKMARK, NOTE, HTML and CODE1 are not created yet.' ) >= 0,
         'the guidance summary on a fresh install keeps its starting point text' );
 }
 

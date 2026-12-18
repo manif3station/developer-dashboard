@@ -347,6 +347,105 @@ opt-in Maven Central download fallback (DD-914).
 
 =for comment FULL-POD-DOC START
 
+=head1 FUNCTIONS
+
+All ten names are exported only on request. They are internal and unstable:
+callable from Perl, but their arguments, cache layout and behaviour may
+change with the open-file command and carry no compatibility promise. Where
+a C<paths> path registry is named it is required, and its absence dies with
+C<Missing path registry>. The download helpers make real network requests
+when called directly; only C<_java_archive_source_matches> holds them behind
+its C<online> option.
+
+=head2 _java_archive_source_matches
+
+Takes C<paths>, C<roots>, C<name>, C<relative> and C<online>. It extracts
+matches for the relative source path from every candidate local archive and
+returns them deduplicated. Only when nothing local matches and C<online> is
+true does it try Maven Central; with no match and no C<online> it prints a
+notice naming C<--online> to standard error. A missing C<name> or
+C<relative> returns an empty list.
+
+=head2 _candidate_java_source_archives
+
+Takes C<paths> and C<roots> and walks each archive root in full, returning
+files whose names end in C<.jar>, C<.war>, C<src.zip> or C<source.zip>,
+case-insensitively, each exact path once. The filter also names
+C<-sources.jar> and C<-src.jar> explicitly, but C<.jar> already covers both:
+they widen nothing and carry no priority, because the single name test only
+admits or rejects a file and archives stay in the order the walk reaches
+them. There is no pruning or depth limit, so a large cache tree is walked
+whole on every call.
+
+=head2 _java_source_archive_roots
+
+Takes C<paths> and C<roots> and returns the existing directories among the
+given roots with exact C<@INC> entries removed, the home F<.m2/repository>
+and F<.gradle/caches> directories, and C<$ENV{JAVA_HOME}> and
+C<$ENV{JDK_HOME}> when set, deduplicated in that order. An C<@INC> directory
+spelled differently from its C<@INC> entry is not recognised and stays in.
+
+=head2 _extract_java_sources_from_archive
+
+Takes C<paths>, C<archive> and C<relative>. An archive L<Archive::Zip> cannot
+read returns an empty list. Each matching member is written to its cache
+path, creating directories and overwriting any file already there; a member
+whose name escapes the cache is skipped, and a target that cannot be opened
+for writing dies. Returns the extracted paths.
+
+=head2 _matching_java_archive_entries
+
+Takes an L<Archive::Zip> object as C<zip> and a C<relative> path, and returns
+member names equal to that path or ending in it at a slash boundary.
+Backslashes in the relative path become slashes first; the comparison is
+case-sensitive. A missing zip or relative path returns an empty list.
+
+=head2 _contained_cache_path
+
+C<_contained_cache_path($root, @segments)> splits the segments on slashes and
+backslashes, drops empty and dot parts, lets C<..> cancel a part already
+kept, and returns the path under C<$root>, or undef when the segments climb
+above the root or leave nothing. The check is lexical only: it never consults
+the filesystem, so a symlink already inside the root can still lead outside
+it, and the root itself is trusted as given.
+
+=head2 _cached_archive_source_path
+
+Takes C<paths>, C<archive> and C<entry>, the last two required, and returns
+the entry placed under a digest directory in the cache's
+F<open-file/java-sources> tree, or undef when the entry escapes it. The digest
+is of the archive path and entry name, not of any content, so a changed
+archive at the same path reuses the same location. Nothing is created.
+
+=head2 _download_java_source_matches
+
+Takes C<paths>, C<name> and C<relative>, searches Maven Central for the class,
+considers only documents offering a C<-sources.jar>, and returns the first
+downloaded archive's extracted matches, stopping there. No document, no
+sources jar or no matching member returns an empty list.
+
+=head2 _maven_search_documents
+
+C<_maven_search_documents($name)> queries the Maven Central search service for
+the fully qualified class name, at most twenty rows, with a ten second
+timeout and no retry or credentials. An empty name, a failed request, invalid
+JSON or a top level that is not a JSON object returns an empty list. A missing
+or null C<response>, and a missing or false C<docs> within a C<response>
+object, also return an empty list. Those are the only shape checks: the nested
+fields are not type checked, so a C<response> that is present but is neither
+an object nor null, or a true C<docs> that is not an array, raises an exception
+that propagates to the caller rather than returning an empty list.
+
+=head2 _download_maven_source_jar
+
+Takes C<paths> and one search document as C<doc>, and returns the local
+sources jar under the cache's F<open-file/maven-sources> tree, downloading it
+from Maven Central with a twenty second timeout when absent. A document
+without group, artefact or version, coordinates that escape the cache, or a
+failed transfer returns undef. A file already present is returned as it
+stands, with no freshness or integrity check, and the coordinates go into
+the download address as given.
+
 =head1 PURPOSE
 
 Resolves a fully qualified Java class name (e.g. C<javax.jws.WebService>) to

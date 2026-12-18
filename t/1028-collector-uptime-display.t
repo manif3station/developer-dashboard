@@ -135,6 +135,43 @@ sub _list_row_wait {
     return _list_row($name);
 }
 
+# The bracket slack the relative uptime cells judge with (issue
+# 506): about two seconds of wall-clock slack plus the display's
+# sub-second truncation. The cells bracket the rendered figure
+# between instants the test itself observes, so the slack never
+# has to absorb a subprocess boot - under coverage
+# instrumentation each list spawn is a fresh perl loading the
+# whole application, tens of seconds a spawn, and the absolute
+# bounds this replaces were sized for plain runs.
+my $BRACKET_SLACK = 3;
+
+# _list_row_wait_bracketed($name)
+# The _list_row_wait poll, returning also the wall instants
+# bracketing the single spawn that rendered the row it returns:
+# the figure in the row was stamped inside that spawn, so a cell
+# can judge the rendered age against the span the test measured
+# rather than an absolute bound instrumentation can stretch
+# past.
+# Input: collector name string.
+# Output: the row hash reference, the epoch before the rendering
+#         spawn, and the epoch after it.
+sub _list_row_wait_bracketed {
+    my ($name) = @_;
+    for ( 1 .. 40 ) {
+        my $before = time();
+        my $row    = _list_row($name);
+        my $after  = time();
+        return ( $row, $before, $after )
+          if $row
+          && ( $row->{Working} || '' ) eq 'yes'
+          && defined _uptime_seconds( $row->{Uptime} );
+        sleep 0.5;
+    }
+    my $before = time();
+    my $row    = _list_row($name);
+    return ( $row, $before, time() );
+}
+
 # _uptime_seconds($cell)
 # Parses one rendered Uptime cell back into seconds.
 # Input: cell string.
@@ -241,15 +278,29 @@ my $fresh_job = {
     interval => 3600,
 };
 $store->write_job($fresh_job);
-my $fresh_started = _start_loop($fresh_job);
+my $fresh_before_start = time();
+my $fresh_started      = _start_loop($fresh_job);
+my $fresh_after_start  = time();
 ok( $fresh_started, 'the fresh loop starts' );
-my $fresh_row = _list_row_wait('fresh.loop');
+my ( $fresh_row, $fresh_before_list, $fresh_after_list ) = _list_row_wait_bracketed('fresh.loop');
 is( $fresh_row->{Working}, 'yes', 'the fresh loop row shows Working yes' );
 my $fresh_seconds = _uptime_seconds( $fresh_row->{Uptime} );
 ok( defined $fresh_seconds, 'the fresh loop renders an uptime from its start-only state' )
     or diag "Uptime cell: $fresh_row->{Uptime}";
-ok( defined $fresh_seconds && $fresh_seconds < 120, 'the fresh loop uptime is its real, young age' )
-    or diag "Uptime cell: $fresh_row->{Uptime}";
+
+# The young age judged relative to the measured span (issue
+# 506): the seed was stamped inside the start, the figure inside
+# the rendering spawn, so the true age sits between the spawn's
+# opening minus the start's return and the spawn's close minus
+# the start's call, at any instrumentation speed. A fabricated
+# figure lands outside the bracket either way.
+ok( defined $fresh_seconds
+      && $fresh_seconds >= $fresh_before_list - $fresh_after_start - $BRACKET_SLACK
+      && $fresh_seconds <= $fresh_after_list - $fresh_before_start + $BRACKET_SLACK,
+    'the fresh loop uptime is its real, young age' )
+    or diag "Uptime cell: $fresh_row->{Uptime} bracket: "
+      . ( $fresh_before_list - $fresh_after_start - $BRACKET_SLACK ) . ' to '
+      . ( $fresh_after_list - $fresh_before_start + $BRACKET_SLACK );
 
 # The recorded-value state: the seed backdated by 390 seconds
 # through the runner's own merge path (the same write the loop's
@@ -258,12 +309,28 @@ ok( defined $fresh_seconds && $fresh_seconds < 120, 'the fresh loop uptime is it
 # interval above), so no tick write can interleave them; tick
 # carrying of a recorded value is exercised by the loss-route setup
 # below, which waits for the carry explicitly.
-$runner->_write_loop_state( 'fresh.loop', { started_at => _iso_local( time() - 390 ) } );
-my $backdated_row     = _list_row('fresh.loop');
-my $backdated_seconds = _uptime_seconds( $backdated_row->{Uptime} );
-ok( defined $backdated_seconds && $backdated_seconds >= 386 && $backdated_seconds <= 405,
+my $backdate_stamp_epoch = time() - 390;
+$runner->_write_loop_state( 'fresh.loop', { started_at => _iso_local($backdate_stamp_epoch) } );
+my $backdate_before_list = time();
+my $backdated_row        = _list_row('fresh.loop');
+my $backdate_after_list  = time();
+my $backdated_seconds    = _uptime_seconds( $backdated_row->{Uptime} );
+
+# The recorded value judged against the minted stamp and the
+# single spawn that rendered it (issue 506): the figure was
+# stamped inside that spawn, so the true age sits between the
+# spawn's opening and close, each minus the stamp. The loop's
+# young seed rendered instead lands far below the bracket, and a
+# fabricated figure outside it either way - where the absolute
+# 386 to 405 window this replaces left fifteen seconds of
+# headroom over a spawn instrumentation stretches past that.
+ok( defined $backdated_seconds
+      && $backdated_seconds >= $backdate_before_list - $backdate_stamp_epoch - $BRACKET_SLACK
+      && $backdated_seconds <= $backdate_after_list - $backdate_stamp_epoch + $BRACKET_SLACK,
     'the backdated loop renders its recorded uptime in the 6m 30s shape' )
-    or diag "Uptime cell: $backdated_row->{Uptime}";
+    or diag "Uptime cell: $backdated_row->{Uptime} bracket: "
+      . ( $backdate_before_list - $backdate_stamp_epoch - $BRACKET_SLACK ) . ' to '
+      . ( $backdate_after_list - $backdate_stamp_epoch + $BRACKET_SLACK );
 $runner->stop_loop('fresh.loop');
 
 # The recreated-after-loss state: the demanding pin. The loop is
@@ -281,11 +348,21 @@ my $loss_job = {
     interval => 1,
 };
 $store->write_job($loss_job);
-my $loss_started = _start_loop($loss_job);
+my $loss_before_start = time();
+my $loss_started      = _start_loop($loss_job);
 ok( $loss_started, 'the loss-route loop starts' );
-my $carried = _backdate_carried( 'loss.loop', _iso_local( time() - 390 ) );
-diag 'the loss-route backdate was not carried by a tick inside the bound'
-    if !$carried;
+my $carried        = _backdate_carried( 'loss.loop', _iso_local( time() - 390 ) );
+my $carry_observed = time();
+
+# The carry as a load-bearing premise of its own (issue 506,
+# the visiting attack's fault): the recreated-age cell below
+# anchors its lower bracket on the observed carry, so the carry
+# must be proven, not assumed. Unasserted, a backdate standing
+# on disk uncarried passes the 386 floor while a slow loop's
+# own seed can still land after the carry instant, and a correct
+# product renders below the anchor. With the carry proven here,
+# the loop's seed predates the anchor by construction.
+ok( $carried, 'a tick carried the loss-route backdate before the loss' );
 my $pre_loss_row     = _list_row_wait('loss.loop');
 my $pre_loss_seconds = _uptime_seconds( $pre_loss_row->{Uptime} );
 ok( defined $pre_loss_seconds && $pre_loss_seconds >= 386, 'the loss-route loop shows its uptime before the loss' )
@@ -298,13 +375,29 @@ for ( 1 .. 60 ) {
     sleep 0.5;
 }
 ok( $recreated, 'the living loop recreates its state file after the loss' );
-my $loss_row = _list_row_wait('loss.loop');
+my ( $loss_row, $loss_before_list, $loss_after_list ) = _list_row_wait_bracketed('loss.loop');
 is( $loss_row->{Working}, 'yes', 'the loss-route loop still shows Working yes after the loss' );
 my $loss_seconds = _uptime_seconds( $loss_row->{Uptime} );
 ok( defined $loss_seconds, 'the recreated state still renders an uptime, not the dash' )
     or diag "Uptime cell: $loss_row->{Uptime}";
-ok( defined $loss_seconds && $loss_seconds < 120, 'the recreated uptime is the loop real age, not a fabricated figure' )
-    or diag "Uptime cell: $loss_row->{Uptime}";
+
+# The recreated age bracketed by the measured route (issue
+# 506): no greater than the whole span from the start's call to
+# the rendering spawn's close, which convicts the backdate kept
+# and any fabricated figure above it; and no less than the
+# rendering spawn's opening minus the observed backdate carry,
+# the lower anchor - the loop's own seed predates the carry, so
+# a loop reseeded at the recreation renders an age that starts
+# after the carry and lands below the anchor. The absolute 120
+# this replaces was crossed by spawn latency alone in cover
+# run 42, with no product fault behind it.
+ok( defined $loss_seconds
+      && $loss_seconds <= $loss_after_list - $loss_before_start + $BRACKET_SLACK
+      && $loss_seconds >= $loss_before_list - $carry_observed - $BRACKET_SLACK,
+    'the recreated uptime is the loop real age, not a fabricated figure' )
+    or diag "Uptime cell: $loss_row->{Uptime} bracket: "
+      . ( $loss_before_list - $carry_observed - $BRACKET_SLACK ) . ' to '
+      . ( $loss_after_list - $loss_before_start + $BRACKET_SLACK );
 $runner->stop_loop('loss.loop');
 
 # The fences: no loop, no uptime - and no uptime fabricated from a

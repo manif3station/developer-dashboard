@@ -74,7 +74,13 @@ app.psgi - PSGI entrypoint for Developer Dashboard
 =head1 DESCRIPTION
 
 This PSGI bootstrap builds the standard dashboard web stack and exposes it for
-running under C<plackup -s Starman>.
+running under C<plackup -s Starman>. The PSGI host owns the listener:
+C<psgi_app> returns a code reference and binds nothing, so the host and
+port this file passes to the server object - C<DEVELOPER_DASHBOARD_WEB_HOST>
+and C<DEVELOPER_DASHBOARD_WEB_PORT>, defaulting to C<127.0.0.1> and C<7890>
+- do not choose where C<plackup> listens. Name the address on the
+C<plackup> command line, as the examples do, or C<plackup> uses its own
+defaults.
 
 =for comment FULL-POD-DOC START
 
@@ -102,15 +108,20 @@ It is used by C<plackup>, by PSGI-oriented smoke tests, and by contributors who 
 
 Example 1:
 
-  plackup -s Starman app.psgi
+  plackup -s Starman --host 127.0.0.1 -p 7890 app.psgi
 
-Start the dashboard through PSGI with the default Starman host and port.
+Start the dashboard through PSGI on the dashboard's usual address. Without
+C<--host> and C<-p>, C<plackup> listens on its own defaults, not on 7890.
+The host option is C<--host> (or C<-o>); C<-h> is C<plackup>'s help flag
+and selects no address.
 
 Example 2:
 
-  DEVELOPER_DASHBOARD_WEB_PORT=7891 plackup -s Starman app.psgi
+  plackup -s Starman --host 127.0.0.1 -p 7891 app.psgi
 
-Boot the same PSGI app on an explicit alternate port while debugging browser behavior.
+Boot the same PSGI app on an explicit alternate port while debugging browser
+behavior. C<DEVELOPER_DASHBOARD_WEB_PORT> alone would not move the listener:
+it only sets the port recorded on the server object this file builds.
 
 Example 3:
 

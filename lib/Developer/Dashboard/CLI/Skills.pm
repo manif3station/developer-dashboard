@@ -489,14 +489,29 @@ Developer::Dashboard::CLI::Skills - lightweight skills helper dispatch
 
 =head1 SYNOPSIS
 
-  use Developer::Dashboard::CLI::Skills qw(run_skills_command);
-  run_skills_command(command => 'skills', args => \@ARGV);
+  use Developer::Dashboard::CLI::Skills ();
+  Developer::Dashboard::CLI::Skills::run_skills_command(
+      command => 'skills', args => \@ARGV );
 
 =head1 DESCRIPTION
 
 Implements the staged C<d2 skills> helper so the public entrypoint can
 hand off skill management to a dedicated Perl module instead of embedding the
 action parsing inline.
+
+=head1 FUNCTIONS
+
+=head2 run_skills_command
+
+  my $code = Developer::Dashboard::CLI::Skills::run_skills_command(
+      command => $name, args => \@argv );
+
+Runs d2 skills. Command and an args array reference are required. The first
+argument picks install, uninstall, enable, disable, list, usage or the
+internal _exec dispatch, the rest are that action's own arguments, and the
+action's numeric exit code is returned: 0 on success, 1 when the action
+reports an error, 2 for a usage error the action prints itself. An unknown
+or missing action dies naming it, with the skills usage line.
 
 =for comment FULL-POD-DOC START
 

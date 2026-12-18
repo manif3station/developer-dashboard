@@ -1,0 +1,6 @@
+Issue 555 pictures finish, Linux, branch code at 3c9b0476b (master
+413db3b91 code), isolated demo home only, no personal data. Times,
+process ids and demo paths are volatile. The saved reading-list page after d2 stop web and
+d2 serve --no-editor, screenshotted in headless Chromium; the served
+HTML carries no edit chrome. Chrome username, address and date-time
+are volatile.

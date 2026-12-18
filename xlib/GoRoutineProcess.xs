@@ -451,6 +451,18 @@ process_table()
     RETVAL
 
 SV *
+process_row(pid)
+    UV pid
+  CODE:
+    /* The per-pid companion to the table read: one process's
+       row from the native per-pid read, reached by its
+       fully-qualified name at the point of use, as the table
+       read is, so a test can stand it down the same way. */
+    RETVAL = dd_proc_row_sv(aTHX_ pid);
+  OUTPUT:
+    RETVAL
+
+SV *
 descendants_of(rows, root)
     AV *rows
     UV root
@@ -473,5 +485,25 @@ SV *
 process_table_capabilities()
   CODE:
     RETVAL = dd_capabilities_sv(aTHX);
+  OUTPUT:
+    RETVAL
+
+IV
+process_session(pid)
+    UV pid
+  CODE:
+    /* Issue 552: one process's session id through getsid(2).
+       Darwin ps reports a masked session pointer, never the
+       numeric id, so a session census cannot read it there;
+       the syscall is the one true source on every POSIX host.
+       Windows has no sessions and answers 0. */
+#ifdef _WIN32
+    RETVAL = 0;
+#else
+    {
+        pid_t sid = getsid((pid_t)pid);
+        RETVAL = sid > 0 ? (IV)sid : 0;
+    }
+#endif
   OUTPUT:
     RETVAL
