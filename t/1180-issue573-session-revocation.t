@@ -1048,6 +1048,7 @@ use Developer::Dashboard::IndicatorStore;
 use Developer::Dashboard::PageRuntime;
 use Developer::Dashboard::PageStore;
 use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::Platform qw(is_runnable_file);
 use Developer::Dashboard::Prompt;
 use Developer::Dashboard::SessionStore;
 use Developer::Dashboard::Web::App;
@@ -1082,10 +1083,27 @@ my $WS_BOUND    = 10;
 sub wfile {
     my ( $path, $content ) = @_;
     make_path( dirname($path) );
-    open my $fh, '>', $path or die "Unable to write $path: $!";
+    # Raw: a fixture is the exact bytes named. Text mode on
+    # Windows landed CRLF, so every raw read-back byte equality
+    # (operator files untouched, cells 43, 52, 55, 57, 61)
+    # failed where nothing had touched the file - build 1195.
+    open my $fh, '>:raw', $path or die "Unable to write $path: $!";
     print {$fh} $content;
     close $fh or die "Unable to close $path: $!";
     return;
+}
+
+# answer_body($out)
+# One command answer without its trailing line ending. A staged
+# wrapper and the shipped fallback can end the same answer CRLF
+# against LF on Windows (build 1195, cells 39 and 43), which
+# moves a length by one while the answer itself stands. Only
+# the trailing ending goes; every other byte is still judged.
+sub answer_body {
+    my ($out) = @_;
+    $out = '' if !defined $out;
+    $out =~ s/\r?\n\z//;
+    return $out;
 }
 
 # Every runtime this file builds, kept so its filesystem
@@ -3746,9 +3764,9 @@ SEAM
         # Not byte for byte: the codec gzips, and a gzip header
         # carries the time. The same shape and length is the answer.
         ok( $exit == 0 && $out =~ /\A[A-Za-z0-9+\/=]+\s*\z/
-              && length($out) == length($healthy_out),
+              && length( answer_body($out) ) == length( answer_body($healthy_out) ),
             '(31) an unrelated command still runs beside an unjudgeable layer - encode answers as it did when healthy, never bricked at startup' )
-          or diag("encode exit $exit, output: $out");
+          or diag( "encode exit $exit, body lengths " . length( answer_body($out) ) . " against healthy " . length( answer_body($healthy_out) ) . ", output: $out" );
         my ( $auth_out, $auth_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', '--all' );
         ok( $auth_exit != 0 && $auth_out =~ /[A-Za-z]/,
             '(31) guard: auth beside the same layer still fails loud, never certifying over it' )
@@ -4358,9 +4376,9 @@ SEAM
         # Not byte for byte: the codec gzips, and a gzip header
         # carries the time. The same shape and length is the answer.
         ok( $exit == 0 && $out =~ /\A[A-Za-z0-9+\/=]+\s*\z/
-              && length($out) == length($healthy_out),
+              && length( answer_body($out) ) == length( answer_body($healthy_out) ),
             '(39) an unrelated command still runs beside an unjudgeable home - encode answers as it did when healthy, never bricked at startup' )
-          or diag("encode exit $exit, output: $out");
+          or diag( "encode exit $exit, body lengths " . length( answer_body($out) ) . " against healthy " . length( answer_body($healthy_out) ) . ", output: $out" );
         my ( $auth_out, $auth_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', '--all' );
         ok( $auth_exit != 0 && $auth_out =~ /[A-Za-z]/,
             '(39) guard: auth beside the same home still fails loud, never certifying over it' )
@@ -4377,9 +4395,9 @@ SEAM
             'premise: the home name stands and stat calls it ENOENT - a dangling name, not an absent one' );
         ( $out, $exit ) = $encode->();
         ok( $exit == 0 && $out =~ /\A[A-Za-z0-9+\/=]+\s*\z/
-              && length($out) == length($healthy_out),
+              && length( answer_body($out) ) == length( answer_body($healthy_out) ),
             '(39) an unrelated command still runs beside a dangling home likewise' )
-          or diag("encode exit $exit, output: $out");
+          or diag( "encode exit $exit, body lengths " . length( answer_body($out) ) . " against healthy " . length( answer_body($healthy_out) ) . ", output: $out" );
 
         CORE::unlink($layer_dir);
         rename_dir_outside( $aside, $layer_dir, $home, 'restore the home layer' );
@@ -4465,7 +4483,7 @@ SEAM
         chmod 0755, $shadow or die "Unable to make the project shadow executable: $!";
         my ($shadow_out) = capture { system $^X, $shadow };
         ( $out, $exit ) = $jq->();
-        ok( -x $shadow && $shadow_out =~ /shadow-573-ran/
+        ok( is_runnable_file($shadow) && $shadow_out =~ /shadow-573-ran/
               && $exit == 0 && $out =~ /\Ajq-573-ok\r?\n\z/,
             'premise: healthy, the built-in wins - a real executable project cli/jq, proven to print its marker itself, never runs' )
           or diag("shadow alone [$shadow_out], jq exit $exit, output: $out");
@@ -4473,7 +4491,7 @@ SEAM
         rename_dir_outside( $layer_dir, $aside, $proj, 'set the home layer aside again' );
         symlink( File::Spec->catdir( $home, 'no-such-home-573' ), $layer_dir )
           or die "Unable to stage the dangling home layer again: $!";
-        ok( $standing_absent->($layer_dir) && -x $shadow,
+        ok( $standing_absent->($layer_dir) && is_runnable_file($shadow),
             'premise: the home dangling again, the shadow still standing executable' );
         ( $out, $exit ) = $jq->();
         ok( $exit == 0 && $out =~ /\Ajq-573-ok\r?\n\z/ && $out !~ /shadow-573-ran/,
@@ -4654,9 +4672,9 @@ SEAM
             defined $held && $held eq "not a layer\n";
         };
         ok( $exit == 0 && $out =~ /\A[A-Za-z0-9+\/=]+\s*\z/
-              && length($out) == length($healthy_out) && $file_stands,
+              && length( answer_body($out) ) == length( answer_body($healthy_out) ) && $file_stands,
             '(43) an unrelated command still runs beside a regular-file home - encode answers as it did when healthy, never bricked at the ensure, and the operator file stands untouched' )
-          or diag( "encode exit $exit, output: " . substr( $out, 0, 400 ) );
+          or diag( "encode exit $exit, body lengths " . length( answer_body($out) ) . " against healthy " . length( answer_body($healthy_out) ) . ", file stands " . ( $file_stands ? 1 : 0 ) . ", output: " . substr( $out, 0, 400 ) );
         my ( $auth_out, $auth_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', '--all' );
         ok( $auth_exit != 0 && $auth_out =~ /[A-Za-z]/,
             '(43) guard: auth beside the same home still fails loud, never certifying over a file' )
@@ -4667,7 +4685,7 @@ SEAM
         ( $out, $exit ) = $encode->();
         ok( $exit == 0 && $out =~ /\A[A-Za-z0-9+\/=]+\s*\z/ && -d $layer_dir,
             '(43) guard: restored, encode answers again - the layer was really there' )
-          or diag("encode exit $exit, output: $out");
+          or diag( "encode exit $exit, body lengths " . length( answer_body($out) ) . " against healthy " . length( answer_body($healthy_out) ) . ", output: $out" );
         chdir_to( $REPO );
     }
 
