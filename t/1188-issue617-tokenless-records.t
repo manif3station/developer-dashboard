@@ -66,9 +66,21 @@ use warnings;
 # not running, after minting the complete starter record
 # and before serve_all spawns any helper, when DD_TEST_MODE
 # stands and DD_TEST_HOLD_SERVE_WORKERS names a path, write
-# "<path>.held" carrying the starter pid and wait, bounded,
-# until "<path>.release" stands. Test-mode only, so no
-# production start can be held by an environment variable.
+# "<path>.held" carrying exactly the starter pid and one
+# newline, nothing else, and wait until "<path>.release"
+# stands or the bound expires, then proceed with the serve
+# either way. The bound is 600 seconds unless
+# DD_TEST_HOLD_SERVE_WORKERS_BOUND names a positive number
+# of seconds in test mode; an unbounded wait, a release
+# road nobody reads, and a bound that dies instead of
+# serving are all faults, each pinned below. Test-mode
+# only, so no production start can be held by an
+# environment variable. No helper while held means more
+# than no listener: no descendant of the starter in the
+# native table and no own identity record naming another
+# live pid, since a helper can stand unlistening, and a
+# detached one still names the starter as parent while it
+# lives or stands in its own record.
 # Until seam and record land the cell is red by design: the
 # starter serves and exits, no held file, and every
 # stoppable cell requires the held premise so an exited
@@ -133,6 +145,61 @@ sub _write_raw {
     open my $fh, '>:raw', $file or die "$file: $!";
     print {$fh} ref $data ? json_encode($data) : $data;
     CORE::close $fh;
+}
+
+# One real serve-workers starter in an isolated home, hold
+# seam armed. A bound, when given, rides the test-mode
+# override; without one the contract default stands, so a
+# release cell cannot be passed by the bound expiring.
+sub _spawn_held_starter {
+    my ( $home, $port, $hold, $bound ) = @_;
+    my $starter;
+    {
+        local $ENV{HOME} = $home;
+        local $ENV{DEVELOPER_DASHBOARD_LIFETIME_PID} = $$;
+        local $ENV{DD_TEST_MODE} = 1;
+        local $ENV{DD_TEST_HOLD_SERVE_WORKERS} = $hold;
+        local $ENV{DD_TEST_HOLD_SERVE_WORKERS_BOUND} = $bound;
+        delete $ENV{DD_TEST_HOLD_SERVE_WORKERS_BOUND} if !defined $bound;
+        local $ENV{PERL5LIB} = join ':',
+          grep { defined && $_ ne '' }
+          ( File::Spec->catdir( $repo, 'blib', 'arch' ),
+            File::Spec->catdir( $repo, 'blib', 'lib' ), $ENV{PERL5LIB} );
+        $starter = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, "-I$repo/lib", "$repo/bin/d2", 'serve', 'workers', '2',
+              '--host', '127.0.0.1', '--port', $port ],
+            { stdout => "$home/out", stderr => "$home/err" } );
+    }
+    push @own, $starter;
+    my $deadline = time() + 90;
+    sleep 0.1 while time() < $deadline && !-e "$hold.held"
+      && !Developer::Dashboard::GoRoutine::process_exited($starter);
+    my $content = '';
+    if ( open my $fh, '<', "$hold.held" ) { local $/; $content = <$fh> // ''; CORE::close $fh }
+    my $held = $content eq "$starter\n"
+      && !Developer::Dashboard::GoRoutine::process_exited($starter) ? 1 : 0;
+    return ( $starter, $held, $content );
+}
+
+sub _free_port {
+    my $probe = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, Proto => 'tcp' )
+      or die "cannot find a port: $!";
+    my $port = $probe->sockport;
+    CORE::close $probe;
+    return $port;
+}
+
+sub _listens_within {
+    my ( $port, $seconds ) = @_;
+    my $deadline = time() + $seconds;
+    while ( time() < $deadline ) {
+        my $sock = IO::Socket::INET->new(
+            PeerAddr => '127.0.0.1', PeerPort => $port, Proto => 'tcp', Timeout => 2 );
+        if ($sock) { CORE::close $sock; return 1 }
+        sleep 0.25;
+    }
+    return 0;
 }
 
 # Real d2 stop in one isolated home, bounded. Returns
@@ -516,48 +583,41 @@ sub _complete_record {
 # AC1: the real workers starter, held by the demanded seam
 # after its record, before any helper.
 SKIP: {
-    skip 'real workers road is POSIX here; Windows owed named', 9
+    skip 'real workers road is POSIX here; Windows owed named', 11
       if $^O eq 'MSWin32';
-    my $probe = IO::Socket::INET->new(
-        LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, Proto => 'tcp' )
-      or die "cannot find a port: $!";
-    my $port = $probe->sockport;
-    CORE::close $probe;
+    my $port  = _free_port();
     my $home2 = tempdir( CLEANUP => 1 );
     my $hold  = "$home2/hold";
-    my $starter;
-    {
-        local $ENV{HOME} = $home2;
-        local $ENV{DEVELOPER_DASHBOARD_LIFETIME_PID} = $$;
-        local $ENV{DD_TEST_MODE} = 1;
-        local $ENV{DD_TEST_HOLD_SERVE_WORKERS} = $hold;
-        local $ENV{PERL5LIB} = join ':',
-          grep { defined && $_ ne '' }
-          ( File::Spec->catdir( $repo, 'blib', 'arch' ),
-            File::Spec->catdir( $repo, 'blib', 'lib' ), $ENV{PERL5LIB} );
-        $starter = Developer::Dashboard::GoRoutine::spawn(
-            [ $^X, "-I$repo/lib", "$repo/bin/d2", 'serve', 'workers', '2',
-              '--host', '127.0.0.1', '--port', $port ],
-            { stdout => "$home2/out", stderr => "$home2/err" } );
-    }
-    push @own, $starter;
-    my $deadline = time() + 90;
-    sleep 0.1 while time() < $deadline && !-e "$hold.held"
-      && !Developer::Dashboard::GoRoutine::process_exited($starter);
-    my $held_pid = '';
-    if ( open my $fh, '<', "$hold.held" ) { local $/; $held_pid = <$fh> // ''; CORE::close $fh }
-    my $held = $held_pid =~ /\b$starter\b/
-      && !Developer::Dashboard::GoRoutine::process_exited($starter) ? 1 : 0;
+    my ( $starter, $held, $held_pid ) = _spawn_held_starter( $home2, $port, $hold, undef );
     ok( $held,
         '617 AC1: the hold seam holds the real workers starter after its record, before the helper' )
       or diag "held file: $held_pid starter=$starter exited="
       . ( Developer::Dashboard::GoRoutine::process_exited($starter) ? 1 : 0 );
+    is( $held_pid, "$starter\n",
+        '617 AC1: the held file carries exactly the starter pid and one newline, nothing else' );
     my $listener = IO::Socket::INET->new(
         PeerAddr => '127.0.0.1', PeerPort => $port, Proto => 'tcp', Timeout => 2 );
     ok( $held && !$listener,
         '617 premise: no helper stands on the port while the starter is held' );
     CORE::close $listener if $listener;
     my ($m2) = _manager($home2);
+    {
+        my $table = eval { Developer::Dashboard::GoRoutine::process_table() } || {};
+        my @rows  = @{ $table->{rows} || [] };
+        my ($own_row) = grep { $_->{pid} == $starter } @rows;
+        my @descendants = $own_row
+          ? @{ Developer::Dashboard::GoRoutine::descendants_of( \@rows, $starter ) || [] }
+          : ('no starter row');
+        my @recorded = grep {
+            $_->{pid} && $_->{pid} =~ /\A\d+\z/ && $_->{pid} != $starter
+              && kill( 0, $_->{pid} )
+        } eval { $m2->_identity_records };
+        ok( $held && !$table->{table_absent} && $own_row && !@descendants && !@recorded,
+            '617 premise: no helper process stands while held, no descendant and no own record naming another live pid' )
+          or diag "descendants=@descendants recorded="
+          . join( ',', map { $_->{pid} } @recorded )
+          . " table_absent=" . ( $table->{table_absent} ? 1 : 0 );
+    }
     my $verdict = eval { $m2->_identity_gate( [ $starter, $innocent ], kind => 'serve' ) } || {};
     ok( $held && $verdict->{$starter},
         '617 AC1: the workers starter that starts the web service is provable pre-helper by its own instance' );
@@ -585,6 +645,43 @@ SKIP: {
         '617 AC1: the workers starter is stoppable by its own instance pre-helper' );
     ok( kill( 0, $innocent ), '617 AC1: the own stop signals no innocent' );
     kill 'KILL', $starter;
+}
+
+# The seam itself, both exits (cross-pair attack: a bound
+# named in a comment and a release file nobody reads would
+# have passed the cell above). Release first, on the
+# contract default bound, so only the release file can free
+# it inside the cell; then a short test-mode bound with no
+# release file ever written, so only expiry can. Either way
+# the road must proceed to a real listener, never die and
+# never wait for ever. That the hold truly holds is the
+# AC1 cell above (no listener, no helper, neighbour stop
+# leaves it standing), so an instant release cannot pass
+# this file whole.
+SKIP: {
+    skip 'real workers road is POSIX here; Windows owed named', 6
+      if $^O eq 'MSWin32';
+    my $home6 = tempdir( CLEANUP => 1 );
+    my $port6 = _free_port();
+    my ( $starter6, $held6 ) = _spawn_held_starter( $home6, $port6, "$home6/hold", undef );
+    ok( $held6, '617 seam: held exactly before the release file' );
+    _write_raw( "$home6/hold.release", "release\n" ) if $held6;
+    ok( $held6 && _listens_within( $port6, 120 ),
+        '617 seam: the release file frees the starter to a real listener' );
+    my ($stopped6) = _real_d2_stop($home6);
+    ok( $stopped6, '617 seam: the released serve stops bounded' );
+    kill 'KILL', $starter6;
+
+    my $home7 = tempdir( CLEANUP => 1 );
+    my $port7 = _free_port();
+    my ( $starter7, $held7 ) = _spawn_held_starter( $home7, $port7, "$home7/hold", 15 );
+    ok( $held7 && !-e "$home7/hold.release",
+        '617 seam: held exactly, no release file standing' );
+    ok( $held7 && _listens_within( $port7, 150 ),
+        '617 seam: the bound expires without a release file and the road serves, never waits for ever' );
+    my ($stopped7) = _real_d2_stop($home7);
+    ok( $stopped7, '617 seam: the bound-freed serve stops bounded' );
+    kill 'KILL', $starter7;
 }
 
 # Ruth attack: a real stop over legacy alone. The serve
