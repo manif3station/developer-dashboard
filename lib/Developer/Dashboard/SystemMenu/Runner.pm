@@ -1122,11 +1122,10 @@ package Developer::Dashboard::SystemMenu::Runner;
 # written whole by rename so a reader never reads a torn line.
 sub _watch_state_write {
     my ( $path, $text ) = @_;
-    open my $fh, '>', "$path.tmp-$$" or return;
-    print {$fh} $text;
-    close $fh;
-    rename "$path.tmp-$$", $path;
-    return;
+    open my $fh, '>', "$path.tmp-$$" or return 0;
+    print {$fh} $text or return 0;
+    close $fh or return 0;
+    return rename( "$path.tmp-$$", $path ) ? 1 : 0;
 }
 sub _watch_state_read {
     my ($path) = @_;
@@ -1210,7 +1209,11 @@ sub _start_watched {
     return if $^O eq 'MSWin32';
     require File::Temp;
     require Time::HiRes;
-    my $dir = File::Temp::tempdir( 'd2-menu-watch-XXXXXX', TMPDIR => 1, CLEANUP => 0 );
+    my $dir = eval { File::Temp::tempdir( 'd2-menu-watch-XXXXXX', TMPDIR => 1, CLEANUP => 0 ) };
+    if ( !$dir ) {
+        print STDERR "system menu could not start and the dashboard serves without it: $@";
+        return ( undef, undef, 1 );
+    }
     my $watch = {
         dir     => $dir,
         state   => File::Spec->catfile( $dir, 'state.json' ),
@@ -1254,7 +1257,11 @@ sub _start_watched {
         rmdir $dir;
         return ( undef, undef, 1 );
     }
-    _watch_state_write( $watch->{state}, $encoded );
+    if ( !_watch_state_write( $watch->{state}, $encoded ) ) {
+        print STDERR "system menu could not start and the dashboard serves without it: state write failed\n";
+        rmdir $dir;
+        return ( undef, undef, 1 );
+    }
     $watch->{pid} = eval { $self->_spawn_watcher($watch) };
     if ( !$watch->{pid} ) {
         print STDERR "system menu watcher could not start: $@";
@@ -1358,6 +1365,7 @@ sub watcher_main {
     my ( $class, $state_path ) = @_;
     require Time::HiRes;
     my $state = JSON::XS->new->utf8->decode( _watch_state_read($state_path) );
+    exit 0 if $state->{stopping_file} && -e $state->{stopping_file};
     my $self  = $class->new(
         config         => $state->{config},
         platform       => $state->{platform},
