@@ -25,6 +25,8 @@ use strict;
 use warnings;
 
 use Capture::Tiny qw(capture);
+use File::Basename qw(dirname);
+use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
@@ -39,6 +41,7 @@ use lib "$Bin/../blib/arch";
 use Developer::Dashboard::Auth;
 use Developer::Dashboard::Config;
 use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PageDocument;
 use Developer::Dashboard::PageStore;
 use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::Platform qw(command_in_path);
@@ -121,8 +124,8 @@ const fs = require('fs');
 const vm = require('vm');
 const script = fs.readFileSync(process.argv[2], 'utf8');
 const spec = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
-const PLAY_URL = '/app/pin612-render-destination';
-const FORM_ACTION = '/app/pin612/edit';
+const PLAY_URL = spec.play_url || '/app/pin612-render-destination';
+const FORM_ACTION = spec.form_action || '/app/pin612/edit';
 const MARKER = 'typed-marker-612';
 
 async function scenario(name) {
@@ -192,11 +195,29 @@ async function scenario(name) {
   const play = new El('play-button');
   if (spec.has_play_url) { play.dataset.playUrl = PLAY_URL; play.attrs['data-play-url'] = PLAY_URL; }
   const save = new El('editor-save-button');
-  form.submit = () => out.submits.push({ action: String(form.action), mode: mode.value, instruction: source.value });
-  form.requestSubmit = () => { const ev = dispatch(form, 'submit', {}); if (!ev.defaultPrevented) form.submit(); };
-
   const byId = { 'instruction-form': form, 'instruction-source': source, 'instruction-mode': mode,
     'instruction-blocks': blocks, 'play-button': play, 'editor-save-button': save };
+  mode.name = 'mode'; source.name = 'instruction';
+  for (const input of (spec.inputs || [])) {
+    const el = new El(input.id || '');
+    el.name = input.name || ''; el.value = input.value || ''; el.type = input.type || '';
+    form.appendChild(el);
+    if (input.id) byId[input.id] = el;
+  }
+  function formFields() {
+    const fields = { mode: mode.value, instruction: source.value };
+    for (const el of form.children) if (el.name) fields[el.name] = String(el.value == null ? '' : el.value);
+    return fields;
+  }
+  form.querySelector = sel => {
+    const name = (sel.match(/\[name=["']?([^"'\]]+)/) || [])[1];
+    if (name) return form.children.find(el => el.name === name) || (name === 'mode' ? mode : name === 'instruction' ? source : null);
+    const id = (sel.match(/#([\w-]+)/) || [])[1];
+    return id ? (byId[id] || null) : null;
+  };
+  form.submit = () => out.submits.push({ action: String(form.action), mode: mode.value, instruction: source.value, fields: formFields() });
+  form.requestSubmit = () => { const ev = dispatch(form, 'submit', {}); if (!ev.defaultPrevented) form.submit(); };
+
   const document = { activeElement: null, body: new El('body'),
     getElementById: id => byId[id] || null,
     createElement: () => new El(''), querySelector: () => null, querySelectorAll: () => [],
@@ -208,7 +229,7 @@ async function scenario(name) {
   const fetchStub = (url, opts) => {
     let body = '';
     if (opts && opts.body) body = typeof opts.body === 'string' ? opts.body : (opts.body._dump ? opts.body._dump() : String(opts.body));
-    out.fetches.push({ url: String(url), method: (opts && opts.method) || 'GET', body, mode: mode.value, instruction: source.value });
+    out.fetches.push({ url: String(url), method: (opts && opts.method) || 'GET', body, mode: mode.value, instruction: source.value, fields: formFields() });
     const ok = name !== 'save_failure';
     return Promise.resolve({ ok, status: ok ? 200 : 500, text: () => Promise.resolve(ok ? 'ok' : 'save failed'), json: () => Promise.resolve({}) });
   };
@@ -238,7 +259,13 @@ async function scenario(name) {
     await settle(); await advance(1000);
   }
 
-  if (name === 'type_then_play' || name === 'save_failure') { type(); await pointerPlay(); }
+  if (name === 'capture_play') {
+    document.activeElement = editor;
+    editor.value = spec.instruction;
+    dispatch(editor, 'input', {}); dispatch(form, 'input', { target: editor });
+    await pointerPlay();
+  }
+  else if (name === 'type_then_play' || name === 'save_failure') { type(); await pointerPlay(); }
   else if (name === 'double_play') { type(); await pointerPlay(); dispatch(play, 'click', {}); await settle(); await advance(1000); }
   else if (name === 'no_edit') { document.activeElement = play; dispatch(play, 'click', {}); await settle(); await advance(1000); }
   else if (name === 'blur_first') {
@@ -265,7 +292,7 @@ async function scenario(name) {
 }
 (async () => {
   const facts = {};
-  for (const name of ['type_then_play','no_edit','blur_first','save_failure','double_play','keyboard_enter','keyboard_space'])
+  for (const name of (spec.scenarios || ['type_then_play','no_edit','blur_first','save_failure','double_play','keyboard_enter','keyboard_space']))
     facts[name] = await scenario(name);
   process.stdout.write(JSON.stringify(facts));
 })();
@@ -365,6 +392,247 @@ SKIP: {
     }
 }
 
+# CodeRabbit Majors on PR 613, judged on the code and all three true.
+#
+# 1. Play must not render after a failed write: save_page opened
+#    with O_TRUNC and checked neither print nor close, so a write
+#    that failed part way returned the pathname as success, the
+#    old bookmark was gone and Play rendered the in-memory page.
+#    Pre-existing in the editor POST; the Play route inherits it,
+#    and R2 (failure shown, no lost edit) covers it.
+# 2. An instruction field alone does not make a Play save: a saved
+#    URL bookmark forwards POST parameters to its destination, and
+#    the branch sent any instruction body to the editor handler -
+#    a plain field died in the parser and a valid document
+#    overwrote the bookmark.
+# 3. Nested ids collide with the source and action routes:
+#    team/source Play posted to /app/team/source and answered 404
+#    from the source matcher; team/action/run died in the action
+#    matcher looking for page team. Neither edit was saved.
+#
+# The collision cells are mechanism-free: they serve the real edit
+# page, run its real script in the vm above, capture whatever
+# submission Play actually makes - destination, query and every
+# form field, hidden or added - and replay that submission to the
+# app. A dedicated endpoint, an editor discriminator, a reordered
+# dispatch or the edit route all pass if the full id saves and
+# renders; no spelling is pinned.
+{
+    my $sep = ':' . ( '-' x 80 ) . ':';
+    my $instruction_for = sub {
+        my ( $id, $marker ) = @_;
+        return "TITLE: Pin612\n$sep\nBOOKMARK: $id\n$sep\nHTML: <p>$marker</p>\n";
+    };
+    my $request = sub {
+        my (%args) = @_;
+        my $response = eval {
+            my $r = $app->handle(
+                remote_addr => '127.0.0.1',
+                headers     => { host => '127.0.0.1' },
+                %args,
+            );
+            [ $r->[0], $r->[1], _drain( $r->[2] ), $r->[3] || {} ];
+        };
+        return ( $response, $@ );
+    };
+    my $decoded_attr = sub {
+        my ($value) = @_;
+        return '' if !defined $value;
+        $value =~ s/&lt;/</g;
+        $value =~ s/&gt;/>/g;
+        $value =~ s/&quot;/"/g;
+        $value =~ s/&#39;/'/g;
+        $value =~ s/&amp;/&/g;
+        return $value;
+    };
+
+    my @collisions;
+    for my $case ( [ 'team/source', 'new-source-612' ], [ 'team/action/run', 'new-action-612' ] ) {
+        my ( $id, $marker ) = @$case;
+        $store->save_page(
+            Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( $id, 'old-612' ) ) );
+        my ( $edit, $edit_err ) = $request->( path => "/app/$id/edit" );
+        is( $edit && $edit->[0], 200, "setup: the nested id $id serves its editor whole" )
+          or diag $edit_err;
+        push @collisions, { id => $id, marker => $marker, html => $edit ? $edit->[2] : '' };
+    }
+
+    SKIP: {
+        skip 'node is not available on this machine', 8 if !command_in_path('node');
+
+        for my $case (@collisions) {
+            my ( $id, $marker, $edit_html ) = @{$case}{qw(id marker html)};
+            my ($page_script) = grep { /ddPlayButton/ } ( $edit_html =~ /<script>(.*?)<\/script>/gs );
+            $page_script //= '';
+            $page_script =~ s/^ddSource\.value = .*;$//m;
+            $page_script =~ s/^ddLoadBlocks\(ddSource\.value\);$//m;
+            my ( $form_attrs, $form_html ) =
+              $edit_html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+            $form_attrs //= '';
+            $form_html  //= '';
+            my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
+            my ($play_attrs) = $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
+            my ($play_url) = ( $play_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+            my @inputs;
+            while ( $form_html =~ /<input([^>]*)>/g ) {
+                my $attrs = $1;
+                my %input = map { $_ => $decoded_attr->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] ) } qw(id name value type);
+                push @inputs, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+            }
+
+            my $dir = tempdir( CLEANUP => 1 );
+            my $write = sub {
+                my ( $name, $content ) = @_;
+                my $path = File::Spec->catfile( $dir, $name );
+                open my $fh, '>', $path or die "write $path: $!";
+                print {$fh} $content;
+                close $fh or die "close $path: $!";
+                return $path;
+            };
+            my $spec = {
+                scenarios    => ['capture_play'],
+                has_play_url => defined $play_url && $play_url ne '' ? 1 : 0,
+                play_url     => $decoded_attr->($play_url),
+                form_action  => $decoded_attr->($form_action),
+                inputs       => \@inputs,
+                instruction  => $instruction_for->( $id, $marker ),
+            };
+            my ( $out, $err, $exit ) = capture {
+                system( 'node', $write->( 'driver.js', $driver ), $write->( 'editor.js', $page_script ),
+                    $write->( 'spec.json', JSON::PP->new->encode($spec) ) );
+            };
+            my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
+            my $played = $facts ? $facts->{capture_play} : {};
+            my @submissions = ( @{ $played->{submits} || [] }, @{ $played->{fetches} || [] } );
+            is( scalar @submissions, 1, "612 route: Play on $id makes exactly one submission to replay" )
+              or diag "node exit $exit: $err " . JSON::PP->new->encode( $played || {} );
+
+            my $submission = $submissions[0] || {};
+            my $destination = $submission->{action} // $submission->{url} // '';
+            my ( $path, $query ) = split /\?/, $destination, 2;
+            my $body = ( $submission->{body} // '' ) =~ /(?:^|&)instruction=/
+              ? $submission->{body}
+              : join '&',
+              map { uri_escape($_) . '=' . uri_escape( $submission->{fields}{$_} // '' ) }
+              sort keys %{ $submission->{fields} || {} };
+            my ( $response, $response_err ) = @submissions
+              ? $request->(
+                path   => $path,
+                ( defined $query ? ( query => $query ) : () ),
+                method => 'POST',
+                body   => $body,
+              )
+              : ( undef, 'no submission captured' );
+            is( $response && $response->[0], 200,
+                "612 route: Play on $id is answered by the save, not the source or action matcher" )
+              or diag "destination $destination: $response_err";
+            like( $response ? $response->[2] : '', qr/\Q$marker\E/,
+                "612 route: Play on $id opens the rendered page with the typed content" );
+            like( eval { $store->read_saved_entry($id) } // '', qr/\Q$marker\E/,
+                "612 route: the full nested id $id is the bookmark Play saved" );
+        }
+    }
+
+    # Ordinary render POSTs keep the legacy path. No editor field
+    # beyond the forwarded instruction itself stands in these
+    # bodies, so any honest Play discriminator leaves them alone.
+    my $forward_file = $store->page_file('forward612');
+    make_path( dirname($forward_file) );
+    my $forward_target = 'https://example.test/bookmark?from=saved';
+    my $stand_forward = sub {
+        open my $fh, '>', $forward_file or die "write $forward_file: $!";
+        print {$fh} $forward_target;
+        close $fh or die "close $forward_file: $!";
+    };
+    $stand_forward->();
+    my ( $plain, $plain_err ) =
+      $request->( path => '/app/forward612', method => 'POST', body => 'instruction=Keep+upright' );
+    is( $plain && $plain->[0], 302, '612 ordinary POST: a forwarded instruction field still redirects' )
+      or diag $plain_err;
+    like( $plain ? ( $plain->[3]{Location} // '' ) : '', qr/[?&]instruction=Keep%20upright(?:&|\z)/,
+        '612 ordinary POST: the instruction field is forwarded to the destination, not parsed' );
+    is( $store->read_saved_entry('forward612'), $forward_target,
+        '612 ordinary POST: the URL bookmark stands untouched' );
+
+    $stand_forward->();
+    my ( $document, $document_err ) = $request->(
+        path   => '/app/forward612',
+        method => 'POST',
+        body   => 'instruction=' . uri_escape( $instruction_for->( 'forward612', 'hijack-612' ) ),
+    );
+    is( $document && $document->[0], 302,
+        '612 ordinary POST: even a valid bookmark document in a forwarded field redirects' )
+      or diag $document_err;
+    is( $store->read_saved_entry('forward612'), $forward_target,
+        '612 ordinary POST: a forwarded document never overwrites the bookmark' );
+
+    # Failed write, staged for real: a child under a one-block file
+    # size limit saves a page far past the limit. SIGXFSZ is ignored
+    # so the write itself fails, as a full disk would fail it. The
+    # save must die where the editor handler can show it - a falsy
+    # return would still read as success there - and the previous
+    # bookmark must stand byte for byte.
+    $store->save_page(
+        Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( 'write612', 'old-612' ) ) );
+    my $before = $store->read_saved_entry('write612');
+    like( $before, qr/old-612/, 'setup: the bookmark a failed Play write must preserve stands saved' );
+
+    SKIP: {
+        skip 'the file size limit staging is POSIX only', 2 if $^O eq 'MSWin32';
+
+        my $child_source = <<'CHILD';
+use strict;
+use warnings;
+use Developer::Dashboard::PageDocument;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+my ( $home, $mode ) = @ARGV;
+$ENV{HOME} = $home;
+$SIG{XFSZ} = 'IGNORE';
+if ( $mode eq 'probe' ) {
+    my $probe = "$home/probe612";
+    open my $fh, '>', $probe or die "probe open: $!";
+    print {$fh} 'x' x 8000;
+    close $fh;
+    print 'PROBE ', -s $probe, "\n";
+    exit 0;
+}
+my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+my $store = Developer::Dashboard::PageStore->new( paths => $paths );
+my $sep = ':' . ( '-' x 80 ) . ':';
+my $marker = 'new-612 ' . ( 'x' x 8000 );
+my $page = Developer::Dashboard::PageDocument->from_instruction(
+    "TITLE: Pin612\n$sep\nBOOKMARK: write612\n$sep\nHTML: <p>$marker</p>\n" );
+my $saved = eval { $store->save_page($page) };
+print $@ ? "DIED $@" : 'RETURNED ' . ( defined $saved ? $saved : 'undef' ) . "\n";
+CHILD
+        my $dir = tempdir( CLEANUP => 1 );
+        my $child_path = File::Spec->catfile( $dir, 'write612.pl' );
+        open my $cfh, '>', $child_path or die "write $child_path: $!";
+        print {$cfh} $child_source;
+        close $cfh or die "close $child_path: $!";
+        my $limited_child = sub {
+            my ($mode) = @_;
+            my ( $out, $err ) = capture {
+                system( 'sh', '-c', 'ulimit -f 1; exec "$@"', 'sh', $^X,
+                    "-I$Bin/../lib", "-I$Bin/../blib/lib", "-I$Bin/../blib/arch",
+                    $child_path, $home, $mode );
+            };
+            return $out . $err;
+        };
+        my ($probe_size) = $limited_child->('probe') =~ /PROBE (\d+)/;
+        skip 'this machine does not enforce the file size limit', 2
+          if !defined $probe_size || $probe_size >= 8000;
+
+        my $outcome = $limited_child->('save');
+        like( $outcome, qr/^DIED \S/m,
+            '612 failed write: a save that cannot be written dies, never reports success to render from' )
+          or diag $outcome;
+        is( eval { $store->read_saved_entry('write612') }, $before,
+            '612 failed write: the previous bookmark stands intact, byte for byte' );
+    }
+}
+
 done_testing();
 
 __END__
@@ -379,7 +647,12 @@ Pin issue 612: typing in the editor then pressing top-bar Play saves
 the typed content exactly once and opens the rendered page, with the
 no-edit, blur-first, save-failure, double-Play and keyboard cells
 honest, data-play-url read or removed, and the button carrying the
-exact title and aria-label "Open the rendered page".
+exact title and aria-label "Open the rendered page". The
+CodeRabbit Major round adds the route collisions (nested source
+and action ids, replaying the submission the real script makes),
+ordinary forwarded POSTs staying on the legacy path, and a real
+failed write under a file size limit dying with the previous
+bookmark intact.
 
 =head1 WHY IT EXISTS
 
