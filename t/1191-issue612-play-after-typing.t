@@ -273,13 +273,27 @@ async function scenario(name) {
   const timers = new Map();
   function setTimeoutStub(fn, ms) { const id = ++seq; timers.set(id, { fn, due: now + (ms || 0) }); return id; }
   function clearTimeoutStub(id) { timers.delete(id); }
+  // An interval is a timer that stands again, and Date and
+  // performance read the same virtual clock the timers do: a
+  // bound the page keeps by a timeout, by polling on an interval
+  // or by comparing stamps is judged the same way, and no honest
+  // mechanism is redded because the stub swallowed its clock.
+  function setIntervalStub(fn, ms) { const id = ++seq;
+    const every = Math.max(1, ms || 0);
+    timers.set(id, { fn, due: now + every, every }); return id; }
+  const epoch612 = Date.now();
+  class VirtualDate612 extends Date {
+    constructor(...args) { super(...(args.length ? args : [epoch612 + now])); }
+    static now() { return epoch612 + now; }
+  }
   async function advance(ms) {
     const end = now + ms;
     for (;;) {
       let next = null;
       for (const [id, t] of timers) if (t.due <= end && (!next || t.due < next.t.due)) next = { id, t };
       if (!next) break;
-      timers.delete(next.id); now = Math.max(now, next.t.due);
+      if (next.t.every) next.t.due += next.t.every; else timers.delete(next.id);
+      now = Math.max(now, next.t.due - (next.t.every || 0));
       try { next.t.fn(); } catch (e) { out.errors.push(String(e)); }
       await settle();
     }
@@ -307,6 +321,10 @@ async function scenario(name) {
     }
     get textContent() { return this._text; }
     set textContent(v) { this._text = String(v); if (this._text) out.texts.push(this._text); }
+    get innerText() { return this._text; }
+    set innerText(v) { this.textContent = v; }
+    get innerHTML() { return this._text; }
+    set innerHTML(v) { this.textContent = String(v).replace(/<[^>]*>/g, ' '); }
     addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); }
     removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter(f => f !== fn); }
     setAttribute(k, v) { this.attrs[k] = String(v); }
@@ -408,10 +426,16 @@ async function scenario(name) {
   form.submit = () => out.submits.push({ n: ++carrierSeq, action: String(form.action), mode: mode.value, instruction: source.value, fields: formFields() });
   form.requestSubmit = () => { const ev = dispatch(form, 'submit', {}); if (!ev.defaultPrevented) form.submit(); };
 
+  // Every id the real served page carries, so a status element
+  // the page ships stands here too; no id is invented.
+  for (const id of (spec.page_ids || [])) if (!byId[id]) byId[id] = new El(id);
   const document = { activeElement: null, body: new El('body'), listeners: {},
     visibilityState: 'visible', hidden: false,
     getElementById: id => byId[id] || null,
-    createElement: () => new El(''), querySelector: () => null, querySelectorAll: () => [],
+    createElement: () => new El(''),
+    querySelector: sel => { const id = (String(sel).match(/#([\w-]+)/) || [])[1];
+      return id ? (byId[id] || null) : null; },
+    querySelectorAll: () => [],
     addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
     removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter(f => f !== fn); } };
   const location = { _href: FORM_ACTION,
@@ -666,11 +690,15 @@ async function scenario(name) {
   } };
   const window = { setTimeout: setTimeoutStub, clearTimeout: clearTimeoutStub, listeners: {}, addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
     removeEventListener(type, fn) { this.listeners[type] = (this.listeners[type] || []).filter(f => f !== fn); },
-    location, document, navigator, fetch: fetchStub, alert: m => out.alerts.push(String(m)) };
+    setInterval: setIntervalStub, clearInterval: clearTimeoutStub,
+    location, document, navigator, fetch: fetchStub, alert: m => out.alerts.push(String(m)),
+    confirm: m => { out.alerts.push(String(m)); return true; } };
   const ctx = { document, window, location, console, fetch: fetchStub, FormData: FormDataStub,
     Blob: BlobStub, Headers: HeadersStub,
-    setTimeout: setTimeoutStub, clearTimeout: clearTimeoutStub, setInterval: () => 0, clearInterval() {},
-    requestAnimationFrame: fn => setTimeoutStub(fn, 0), alert: window.alert, URL, URLSearchParams, navigator,
+    setTimeout: setTimeoutStub, clearTimeout: clearTimeoutStub,
+    setInterval: setIntervalStub, clearInterval: clearTimeoutStub,
+    Date: VirtualDate612, performance: { now: () => now },
+    requestAnimationFrame: fn => setTimeoutStub(fn, 16), alert: window.alert, URL, URLSearchParams, navigator,
     AbortController: AbortControllerStub };
   window.window = window;
   vm.createContext(ctx);
@@ -2038,6 +2066,88 @@ async function scenario(name) {
       await settle(); await advance(1000); await settle();
     } else {
       await pressSave(); await advance(3000); await settle();
+    }
+  }
+  else if (name === 'real_slow_play_control_5s'
+      || name.startsWith('real_stopped_')) {
+    // A navigation that never lands. The vm captures a form submit
+    // or a location change and lands neither, which is exactly
+    // the page a user is left on after Esc or Stop on a slow
+    // Play, or a server that hangs: no pageshow, persisted or
+    // otherwise, ever arrives, because no browser guarantees one
+    // for a stop. Only time passes. The control stands about
+    // five seconds, a slow Play still honestly in flight, and
+    // Play again must post no duplicate. The stopped cells stand
+    // ten virtual minutes, well past the thirty seconds the
+    // page's own fetch abort already treats as unanswered, with
+    // a benign focus and visibility change at the end so a bound
+    // checked on return to the page is judged as kindly as a
+    // timer. Nothing is clicked, typed or closed inside the hold,
+    // so any carrier or navigation there is the page acting on
+    // its own. Typing after the hold is attempted only where the
+    // fields stand typeable, as a browser allows it: a stub that
+    // typed into a read-only field would prove the stub.
+    const stopped = name.startsWith('real_stopped_');
+    if (!stopped || name.startsWith('real_stopped_play_')) {
+      typeTitle(spec.marker_a);
+      await pointerPlay();
+    } else if (name.startsWith('real_stopped_save_')) {
+      typeTitle(spec.marker_a);
+      await pressSave();
+    } else if (name.startsWith('real_stopped_noedit_')) {
+      document.activeElement = play;
+      dispatch(play, 'click', {});
+      await settle(); await advance(1000);
+    } else {
+      // Acked first, then Play: today a bare GET carrying
+      // nothing, the editor locked over a navigation that owes
+      // no save at all. Judged on the page left standing, never
+      // on which carrier the press chose.
+      typeTitle(spec.marker_a);
+      await blurAndWait(3000);
+      await pointerPlay();
+    }
+    noteLock();
+    out.lockedAtHold = allLocked();
+    out.seqAtHold = carrierSeq;
+    out.navsAtHold = out.navigations.length;
+    out.submitsAtHold = out.submits.length;
+    const alertsAtHold = out.alerts.length;
+    const textsAtHold = out.texts.length;
+    if (!stopped) {
+      await advance(3000);
+      dispatch(play, 'click', {});
+      await settle(); await advance(1000);
+      out.seqAfterHold = carrierSeq;
+      out.navsAfterHold = out.navigations.length;
+      out.lockedAfterHold = allLocked();
+    } else {
+      await advance(600000);
+      dispatch(window, 'focus', {});
+      dispatch(document, 'visibilitychange', {});
+      await advance(1000); await settle();
+      const fields = editableFields();
+      out.fieldsAfterHold = fields.length;
+      out.unlockedAfterHold =
+        fields.length && fields.every(el => !fieldLocked(el)) ? 1 : 0;
+      out.lockedAfterHold = allLocked();
+      out.seqAfterHold = carrierSeq;
+      out.navsAfterHold = out.navigations.length;
+      out.wordsAfterHold = out.alerts.slice(alertsAtHold)
+        .concat(out.texts.slice(textsAtHold));
+      out.seqBeforeFinal = carrierSeq;
+      out.navsBeforeFinal = out.navigations.length;
+      if (name.endsWith('_close')) {
+        fireBeforeUnload(); closePage(false);
+        await settle(); await advance(1000); await settle();
+      } else if (name.endsWith('_retry_play')) {
+        await pointerPlay(); await advance(3000); await settle();
+      } else if (name.endsWith('_type_save')) {
+        if (out.unlockedAfterHold) typeTitle(spec.marker_b);
+        await pressSave(); await advance(3000); await settle();
+      } else {
+        await pressSave(); await advance(3000); await settle();
+      }
     }
   }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
@@ -7671,6 +7781,216 @@ CHILD
         }
     }
 
+    # The stopped or hung navigation, ruled at last. The editor
+    # locks read-only the moment the page navigates and the one
+    # unlock standing is a persisted pageshow, so Esc or Stop on
+    # a slow CODE Play - or a server that simply hangs - leaves
+    # a brick: typing dead, Play and Save answering nothing over
+    # the submitted text, and a close unwarned with no carrier,
+    # so text whose POST never stored is lost in silence. A
+    # stopped Save and a stopped bare GET over acked text brick
+    # the same way, the GET owing no save at all. No event a
+    # browser guarantees names a stop, so no event is pinned:
+    # only time passes. Outcome, never spelling: inside about
+    # five seconds a slow Play is still in flight and Play again
+    # posts no duplicate; after ten virtual minutes, well past
+    # the thirty seconds the page's own fetch abort treats as
+    # unanswered, the editor stands unlocked, the doubted state
+    # is shown in words, an alert or visible text, nothing was
+    # re-submitted on the page's own initiative inside the hold,
+    # a close warns or re-carries the doubted text, and an
+    # explicit press can retry it. The bound inside those two
+    # marks, and whether a timer, a poll or a stamp keeps it, is
+    # the developer's; the vm clock drives timeouts, intervals,
+    # Date and performance alike. The first navigation is never
+    # replayed: never landing is the case.
+    {
+        SKIP: {
+            skip 'node is not available on this machine', 8 if !command_in_path('node');
+            my $decoded612 = sub {
+                my ($value) = @_;
+                return '' if !defined $value;
+                $value =~ s/&lt;/</g;
+                $value =~ s/&gt;/>/g;
+                $value =~ s/&quot;/"/g;
+                $value =~ s/&#39;/'/g;
+                $value =~ s/&amp;/&/g;
+                return $value;
+            };
+            my $drive612 = sub {
+                my ( $id, $scenario ) = @_;
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( $id, 'old-612' ) ) );
+                my ($edit) = $request->( path => "/app/$id/edit" );
+                my $edit_html = $edit ? $edit->[2] : '';
+                my ($page_script) =
+                  grep { /ddPlayButton/ } ( $edit_html =~ /<script>(.*?)<\/script>/gs );
+                $page_script //= '';
+                my ( $form_attrs, $form_html ) =
+                  $edit_html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+                $form_attrs //= '';
+                $form_html  //= '';
+                my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
+                my ($button_attrs) =
+                  $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
+                my ($play_url) = ( $button_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+                my @inputs;
+                while ( $form_html =~ /<input([^>]*)>/g ) {
+                    my $attrs = $1;
+                    my %input = map {
+                        $_ => $decoded612->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] )
+                    } qw(id name value type);
+                    push @inputs, \%input
+                      if $input{id} ne 'instruction-mode' && $input{name} ne '';
+                }
+                my %ids612;
+                my @page_ids612 = grep { !$ids612{$_}++ }
+                  ( $edit_html =~ /\bid="([^"]+)"/g );
+                my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, {
+                    scenarios    => [$scenario],
+                    has_play_url => defined $play_url && $play_url ne '' ? 1 : 0,
+                    play_url     => $decoded612->($play_url),
+                    form_action  => $decoded612->($form_action),
+                    inputs       => \@inputs,
+                    page_ids     => \@page_ids612,
+                    real_blocks  => 1,
+                    marker_a     => "$id-a-612",
+                    marker_b     => "$id-b-612",
+                } );
+                my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
+                return ( $facts ? $facts->{$scenario} : {}, "node exit $exit: $err" );
+            };
+            # Submits after the hold, replayed to the real app
+            # whole; the stopped first navigation never is, so
+            # nothing it alone carried can pass a cell.
+            my $replay_after612 = sub {
+                my ($f) = @_;
+                my @answered;
+                for my $submit ( grep { ( $_->{n} // 0 ) > ( $f->{seqBeforeFinal} // 0 ) }
+                    @{ $f->{submits} || [] } )
+                {
+                    my $destination = $submit->{action} // '';
+                    $destination =~ s{\Ahttps?://[^/]+}{};
+                    my ( $path, $query ) = split /\?/, $destination, 2;
+                    my ($response) = $request->(
+                        path   => $path,
+                        ( defined $query ? ( query => $query ) : () ),
+                        method => 'POST',
+                        body   => join '&',
+                        map { uri_escape($_) . '=' . uri_escape( $submit->{fields}{$_} // '' ) }
+                          sort keys %{ $submit->{fields} || {} },
+                    );
+                    push @answered, [ $submit, $response ];
+                }
+                return \@answered;
+            };
+            my $rendered_typed612 = sub {
+                my ( $f, $marker, $answered ) = @_;
+                for my $pair (@$answered) {
+                    my ( $submit, $response ) = @$pair;
+                    return 1
+                      if ( $submit->{mode} // '' ) eq 'render'
+                      && $response && $response->[0] == 200
+                      && $response->[2] =~ /\Q$marker\E/
+                      && $response->[2] !~ /id="instruction-form"/;
+                }
+                my @navs = @{ $f->{navigations} || [] };
+                for my $nav ( @navs[ ( $f->{navsBeforeFinal} // 0 ) .. $#navs ] ) {
+                    my $destination = $nav;
+                    $destination =~ s{\Ahttps?://[^/]+}{};
+                    next if $destination !~ m{\A/};
+                    my ( $path, $query ) = split /\?/, $destination, 2;
+                    my ($response) = $request->(
+                        path => $path,
+                        ( defined $query ? ( query => $query ) : () ) );
+                    return 1
+                      if $response && $response->[0] == 200
+                      && $response->[2] =~ /\Q$marker\E/
+                      && $response->[2] !~ /id="instruction-form"/;
+                }
+                return 0;
+            };
+            my $facts612 = sub {
+                my ($f) = @_;
+                return 'locked at hold ' . ( $f->{lockedAtHold} // 'none' )
+                  . ', after ' . ( $f->{lockedAfterHold} // 'none' )
+                  . '; unlocked ' . ( $f->{unlockedAfterHold} // 'none' )
+                  . ' of ' . ( $f->{fieldsAfterHold} // 'none' ) . ' fields'
+                  . '; carriers in hold '
+                  . ( ( $f->{seqAfterHold} // 0 ) - ( $f->{seqAtHold} // 0 ) )
+                  . '; navigations in hold '
+                  . ( ( $f->{navsAfterHold} // 0 ) - ( $f->{navsAtHold} // 0 ) )
+                  . '; submits ' . scalar @{ $f->{submits} || [] }
+                  . ' (' . join( ',', map { $_->{mode} // '?' } @{ $f->{submits} || [] } ) . ')'
+                  . '; fetches ' . scalar @{ $f->{fetches} || [] }
+                  . '; beacons ' . scalar @{ $f->{beacons} || [] }
+                  . '; navigations ' . scalar @{ $f->{navigations} || [] }
+                  . '; words ' . JSON::PP->new->encode( $f->{wordsAfterHold} || [] )
+                  . '; errors ' . JSON::PP->new->encode( $f->{errors} || [] );
+            };
+
+            {
+                my ( $f, $err ) = $drive612->( 'slowctl612', 'real_slow_play_control_5s' );
+                ok( $f->{titleFound}
+                      && ( $f->{navsAtHold} || $f->{submitsAtHold} )
+                      && ( $f->{seqAfterHold} // -1 ) == ( $f->{seqAtHold} // -2 )
+                      && ( $f->{navsAfterHold} // -1 ) == ( $f->{navsAtHold} // -2 ),
+                    '612 stopped: a typed Play about five seconds old, still honestly in flight, then Play again, the control - the standing navigation stays the one navigation, no duplicate carrier and no second navigation, whatever bound frees a stopped one' )
+                  or diag "$err; " . $facts612->($f);
+            }
+
+            # Words, judged for sense and never for spelling: an
+            # alert or visible text inside the hold naming the
+            # state somehow. Silence, or a bare spinner with no
+            # words in it, answers nothing.
+            my $said612 = sub {
+                my ($f) = @_;
+                return grep {
+                    /\b(?:not|never|unknown|may|might|check|stopped?|timeout|timed|fail\w*|unsaved|unconfirmed|unanswered|save|saved|again|still|confirm\w*|doubt\w*|hung|hang\w*|slow|navigat\w*|loading|loaded|finish\w*|response|retry|warning|lost|kept|editor)\b/i
+                } @{ $f->{wordsAfterHold} || [] };
+            };
+            for my $case (
+                [ 'stopplayclose612', 'real_stopped_play_close', 'close', 1,
+                    'a typed Play whose navigation never lands, ten minutes standing, then the page closed - the fields stand typeable again, the unconfirmed text was named in words, nothing was re-submitted unasked inside the hold, and the close warns or leaves that text on a carrier the real app stores, never a read-only brick closed in silence over a POST that may never have stored' ],
+                [ 'stopplayretry612', 'real_stopped_play_retry_play', 'retry_play', 1,
+                    'the same stopped typed Play, then Play pressed again - unlocked, the state in words, no carrier unasked inside the hold, and that explicit press renders the typed page whole, never silence because the submitted text was remembered as standing for good' ],
+                [ 'stopplaytype612', 'real_stopped_play_type_save', 'type_save', 1,
+                    'the same stopped typed Play, then fresh typing and Save - the typing a browser allows again lands on disk whole, no carrier unasked before it, never an editor read-only until a cache restore that a stop never sends' ],
+                [ 'stopsaveclose612', 'real_stopped_save_close', 'close', 1,
+                    'a typed Save whose navigation never lands, ten minutes standing, then the page closed - typeable again, the unconfirmed text in words, nothing re-submitted unasked, and the close warns or re-carries it to disk, never the Save twin of the brick closed in silence' ],
+                [ 'stopsaveretry612', 'real_stopped_save_retry_save', 'retry_save', 1,
+                    'the same stopped typed Save, then Save pressed again - unlocked, the state in words, no carrier unasked inside the hold, and that explicit Save carries the text to disk rendering nothing, never nothing because the hung submit was the only copy' ],
+                [ 'stopnoedit612', 'real_stopped_noedit_type_save', 'type_save', 0,
+                    'Play over a page nobody touched, its navigation never landing, ten minutes standing, then typing and Save - the editor unlocks with nothing re-submitted unasked and the fresh text lands whole, a page that owed no edit never bricked for leaving' ],
+                [ 'stopacked612', 'real_stopped_acked_type_save', 'type_save', 0,
+                    'text acked by the real app, then Play, today a bare GET carrying nothing, its navigation never landing, ten minutes standing, then typing and Save - unlocked, nothing re-submitted unasked, the fresh text on disk, never typing dead over a GET that owed no save at all' ],
+              )
+            {
+                my ( $id, $scenario, $ending, $doubted, $label ) = @$case;
+                my ( $f, $err ) = $drive612->( $id, $scenario );
+                my $answered = $replay_after612->($f);
+                my $disk = eval { $store->read_saved_entry($id) } // '';
+                my $warned = grep { $_->{prevented} || ( $_->{returnValue} // '' ) ne '' }
+                  @{ $f->{beforeunload} || [] };
+                my $ended =
+                    $ending eq 'close'      ? ( $warned || $disk =~ /\Q$id-a-612\E/ )
+                  : $ending eq 'retry_play' ? $rendered_typed612->( $f, "$id-a-612", $answered )
+                  : $ending eq 'retry_save' ? ( $disk =~ /\Q$id-a-612\E/
+                      && @{ $f->{navigations} || [] } == ( $f->{navsBeforeFinal} // 0 ) )
+                  :                           $disk =~ /\Q$id-b-612\E/;
+                ok( $f->{titleFound} && $f->{unlockedAfterHold}
+                      && ( !$doubted || $said612->($f) )
+                      && ( $f->{seqAfterHold} // -1 ) == ( $f->{seqAtHold} // -2 )
+                      && ( $f->{navsAfterHold} // -1 ) == ( $f->{navsAtHold} // -2 )
+                      && $ended,
+                    "612 stopped: $label" )
+                  or diag "$err; disk a " . ( $disk =~ /\Q$id-a-612\E/ ? 1 : 0 )
+                  . ', b ' . ( $disk =~ /\Q$id-b-612\E/ ? 1 : 0 )
+                  . '; warned ' . ( $warned ? 1 : 0 ) . '; ' . $facts612->($f);
+            }
+        }
+    }
+
     # Last: helper users standing change what a local request is.
     # The passwords are UTF-8 bytes, as the CLI stores them.
     for my $case (
@@ -8425,6 +8745,35 @@ left unpinned under the ruling that keeps CODE capture and its
 neighbours out of this file's new cells - 372-378 judge the
 template echo a page author writes, and what params() is owed
 travels with that follow-up, not guessed at here.
+
+The stopped or hung navigation, the brick flagged for a ruling
+above and ruled now (379-386, the login cells after them). The
+lock stands from the moment the page navigates and the one unlock
+is a persisted pageshow, so Esc or Stop on a slow CODE Play, a
+hung Save or a stopped bare GET leaves a read-only editor for
+good: Play and Save silent over the submitted text, a close
+unwarned with no carrier, text whose POST never stored lost in
+silence. No event a browser guarantees names a stop, so none is
+pinned and only time passes, the vm clock driving timeouts,
+intervals, Date and performance alike, with a benign focus and
+visibility change at the end of the hold. A typed Play about five
+seconds old and Play again is the green control (379): no
+duplicate carrier, no second navigation. After ten virtual
+minutes, well past the thirty seconds the fetch abort treats as
+unanswered, red today all seven: a typed Play closed, Played
+again, and typed fresh and Saved (380-382); a typed Save closed
+and Saved again (383-384); Play over an untouched page and Play
+over acked text, today a bare GET with no submit standing, each
+then typed and Saved (385-386). Judged outcome only: every
+editable field typeable again, the doubted state in words where
+text stands unconfirmed, an alert or visible text and never a
+spelling, no carrier or navigation unasked inside the hold, a
+close warning or re-carrying the doubted text to the real disk,
+and an explicit press retrying it whole. The bound between five
+seconds and ten minutes, and the mechanism keeping it, are the
+developer's. The stopped first navigation is never replayed.
+Typing after the hold is attempted only where the fields stand
+typeable, as a browser allows it.
 
 =head1 PLAY VERSUS STORAGE INVENTORY, NOTHING DELETED
 
