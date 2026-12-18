@@ -38,11 +38,21 @@ sub now { Time::HiRes::time() }
 sub child { my ($s,$code)=@_; $code//=5;
   return $GR->can('spawn')->([ $^X, '-e', "select undef,undef,undef,$s; exit $code;" ], {}); }
 sub out { my %h=@_; print "$_=$h{$_}\n" for sort keys %h; }
+# Premise probe, CodeRabbit PR640: does this platform's poll truly
+# reject 100 entries past a 64 fd limit with EINVAL? Same shape the
+# C wait stages, through core IO::Poll. Where it does not, the error
+# cells skip instead of judging a normal blocking poll.
+sub poll_einval { my ($srv)=@_; require IO::Poll; require Errno;
+  my $f = IO::Poll->can('_poll') or return 0;
+  my @a; push @a, fileno($srv), IO::Poll::POLLIN() for 1..100;
+  my $rc = $f->(0, @a); my $e = $! + 0;
+  return (defined $rc && $rc < 0 && $e == Errno::EINVAL()) ? 1 : 0; }
 PERL
 
 sub run_case {
-    my ( $name, $code, $cap ) = @_;
+    my ( $name, $code, $cap, $opts ) = @_;
     $cap //= 12;
+    $opts //= {};
     my $script = File::Spec->catfile( $dir, "$name.pl" );
     my $result = File::Spec->catfile( $dir, "$name.out" );
     open my $fh, '>', $script or die $!;
@@ -63,12 +73,30 @@ sub run_case {
     # Windows helper writes its own result via END-free redirect below
     my $t0 = Time::HiRes::time();
     my $done = 0;
+    my $status;
     while ( Time::HiRes::time() - $t0 < $cap ) {
-        if ( waitpid( $pid, WNOHANG ) == $pid ) { $done = 1; last }
+        if ( waitpid( $pid, WNOHANG ) == $pid ) {
+            $status = $?;    # capture at once, before anything clobbers it
+            $done = 1;
+            last;
+        }
         Time::HiRes::sleep(0.05);
     }
     if ( !$done ) { kill 'KILL', $pid; waitpid( $pid, 0 ) }
-    my %h = ( capped => $done ? 0 : 1, wall => Time::HiRes::time() - $t0 );
+    # CodeRabbit PR640: reaped is not succeeded. Several helpers print
+    # their metrics before a final wait_process, so a die after the
+    # print passed every metric. A nonzero exit or signal now reds the
+    # cell; capped stays distinct in the diag and the capped field.
+    ok( $done && defined $status && $status == 0,
+        "$name helper exits cleanly, not merely reaped" )
+        unless $opts->{allow_nonzero};
+    my %h = (
+        capped => $done ? 0 : 1,
+        wall   => Time::HiRes::time() - $t0,
+        status => defined $status ? $status : -1,
+        exit   => defined $status ? ( $status >> 8 ) : -1,
+        signal => defined $status ? ( $status & 127 ) : -1,
+    );
     if ( open my $in, '<', $result ) {
         while (<$in>) { $h{$1} = $2 if /^(\w+)=(.*)$/ }
     }
@@ -193,7 +221,7 @@ cmp_ok( $r->{cpu} // 99, '<', 0.5, 'no spin: waiter CPU under 0.5s in 4s' );
 
 # 8 EINTR: handled signal mid far-timer wait must not extend it
 SKIP: {
-    skip 'EINTR is POSIX only', 4 if $^O eq 'MSWin32';
+    skip 'EINTR is POSIX only', 5 if $^O eq 'MSWin32';
     $r = run_case( eintr => <<'PERL', 15 );
 my $signals=0; $SIG{USR1} = sub { $signals++ };
 my $parent=$$;
@@ -246,27 +274,88 @@ cmp_ok( $r->{b} // 99, '<', 4, 'second pid within 1s of a 3s exit' );
 # returns at once; the slice loop must stand, not busy-spin.
 # Proven red at 1c8e223f: CPU 0.960s in a 3s wait, 0.000 fixed.
 SKIP: {
-    skip 'poll EINVAL staging is POSIX only', 4 if $^O eq 'MSWin32';
+    skip 'poll EINVAL staging is POSIX only', 5 if $^O eq 'MSWin32';
+    delete $ENV{DD636_LIMITED};
     $r = run_case( errorroad => <<'PERL', 15 );
 if (!$ENV{DD636_LIMITED}) {
   $ENV{DD636_LIMITED}=1;
-  exec '/bin/sh','-c','ulimit -n 64; exec "$@"','sh',$^X,
+  exec '/bin/sh','-c','ulimit -n 64 || exit 126; exec "$@"','sh',$^X,
     (map { "-I$_" } @INC), $0, @ARGV;
 }
 my $srv = IO::Socket::INET->new(Listen=>1,LocalAddr=>'127.0.0.1',LocalPort=>0,Proto=>'tcp',ReuseAddr=>1) or die $!;
+my $einval = poll_einval($srv);
+if (!$einval) { out( einval=>0 ); exit 0 }
+print "einval=1\n"; STDOUT->flush;
 my @io = map { go sub { }, { readable=>$srv } } 1..100;
 my $ran=0; go sub { $ran=1 }, { after=>3 };
 my $t0=now(); my @c0=times();
 Developer::Dashboard::GoRoutine::pump(undef);
 my @c1=times();
-out( ran=>$ran, elapsed=>now()-$t0, ios=>scalar(@io),
+out( einval=>$einval, ran=>$ran, elapsed=>now()-$t0, ios=>scalar(@io),
      cpu=>($c1[0]+$c1[1])-($c0[0]+$c0[1]) );
 $_->kill for @io;
 PERL
+    skip 'this platform poll does not EINVAL on 100 entries past 64', 4
+        unless $r->{einval};
     is( $r->{ios}, 100, 'premise: 100 IO entries past the 64 fd limit' );
     ok( $r->{ran}, 'timer fires on the error road' );
     cmp_ok( $r->{elapsed} // 99, '<', 4.5, 'error road not slept through' );
     cmp_ok( $r->{cpu} // 99, '<', 0.5, 'error road does not busy-spin' );
+}
+
+# 12 helper status is load-bearing: metrics printed, then a nonzero
+# exit, must be seen as failure and not as a clean cell.
+$r = run_case( badhelper => <<'PERL', 12, { allow_nonzero => 1 } );
+out( ran=>1 );
+exit 3;
+PERL
+ok( $r->{ran}, 'premise: bad helper printed its metrics' );
+is( $r->{exit}, 3, 'helper nonzero exit captured, metrics do not hide it' );
+
+# 13 CodeRabbit PR640 Major: a persistent non-EINTR poll error with
+# no timer and no pid standing can never become due, so the wait must
+# return control to Perl after collecting timers and pids, as the
+# parent did, not retry the unchanged request every 25ms to wait_end
+# (the hour fallback under pump(undef), the caller bound under
+# pump(30)). Contract for Daniel, narrower than a blind break: with
+# a timer or pid standing the sliced loop stands, because they can
+# still become due - cell 11 pins the timer firing on this road, and
+# breaking there would return 0 from pump(undef) with the timer
+# unfired. The Windows failed-select road has the same shape and
+# wants the same flag; it is not pinned here, no honest staging.
+SKIP: {
+    skip 'poll EINVAL staging is POSIX only', 6 if $^O eq 'MSWin32';
+    delete $ENV{DD636_LIMITED};
+    $r = run_case( errorreturn => <<'PERL', 8 );
+if (!$ENV{DD636_LIMITED}) {
+  $ENV{DD636_LIMITED}=1;
+  exec '/bin/sh','-c','ulimit -n 64 || exit 126; exec "$@"','sh',$^X,
+    (map { "-I$_" } @INC), $0, @ARGV;
+}
+my $srv = IO::Socket::INET->new(Listen=>1,LocalAddr=>'127.0.0.1',LocalPort=>0,Proto=>'tcp',ReuseAddr=>1) or die $!;
+my $einval = poll_einval($srv);
+if (!$einval) { out( einval=>0 ); exit 0 }
+print "einval=1\n"; STDOUT->flush;
+my @io = map { go sub { }, { readable=>$srv } } 1..100;
+my $t0=now(); my @c0=times();
+my $prog  = Developer::Dashboard::GoRoutine::pump(undef);
+my $first = now()-$t0;
+my $prog2 = Developer::Dashboard::GoRoutine::pump(30);
+my @c1=times();
+out( einval=>$einval, prog=>$prog, prog2=>$prog2, first=>$first,
+     elapsed=>now()-$t0, ios=>scalar(@io),
+     cpu=>($c1[0]+$c1[1])-($c0[0]+$c0[1]) );
+$_->kill for @io;
+PERL
+    skip 'this platform poll does not EINVAL on 100 entries past 64', 5
+        unless $r->{einval};
+    ok( !$r->{capped},
+        'persistent poll error, no timer or pid: control returns, not the hour' );
+    is( $r->{prog}, 0, 'pump(undef) on a dead poll returns no progress' );
+    is( $r->{prog2}, 0, 'pump(30) on a dead poll returns no progress' );
+    cmp_ok( $r->{elapsed} // 99, '<', 2,
+        'both dead-poll waits return inside 2s, not their deadlines' );
+    cmp_ok( $r->{cpu} // 99, '<', 0.5, 'dead-poll return does not busy-spin' );
 }
 
 done_testing();

@@ -815,11 +815,14 @@ suite, not a probe: if it fails, a GoRoutine behaviour regressed.
 
 Every wait goes through _pump_until or wait_all() on routines that
 are guaranteed to finish, so a stuck engine fails a test instead of
-hanging the suite. Two shapes need care: a lone pid trigger is only
-checked when the wait is bounded, so the pid test uses bounded
-pumps, never wait_all(); and pump() and spawn() are not methods, so
+hanging the suite. One shape needs care: pump() and spawn() are not
+methods, so
 they are always called fully qualified -- the method form passes the
-package name as the first argument and breaks.
+package name as the first argument and breaks. The pid test here
+uses bounded pumps to limit this file's runtime, not because a lone
+pid needs one: since issue 636 the C wait slices at 25ms while pids
+stand, so wait_all() and pump(undef) fire a lone pid too, pinned in
+t/1192-issue636-pid-wait.t.
 
 =head1 WHAT USES IT
 
