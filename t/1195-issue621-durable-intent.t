@@ -24,9 +24,17 @@ use warnings;
 #   settings that read returned, so detection any later
 #   would let a flagless start re-publish the mixed pair
 #   it was meant to reconcile.
-# - Detection is named: a loud refusal, or a warning
-#   naming the interrupted or pending transition beside
-#   the reconciled state. Silent reconciliation does not
+# - Detection is named, and the start RECONCILES: a
+#   warning naming the interrupted or pending transition
+#   beside the reconciled state. Refusing the start until
+#   the operator re-runs the command was in the first
+#   draft of these pins and is removed (Sana's pin attack,
+#   18 Dec 2026): no ruling records it, and the ticket AC
+#   is detection plus fail-closed reconciliation, not a
+#   wedge with a recovery road. Refusal stands only where
+#   the record itself cannot be read (corrupt intent) or
+#   the files moved under it - doubt, not the ordinary
+#   interrupted save. Silent reconciliation does not
 #   meet "the user is not told". A stop that left a whole
 #   acceptable pair already (both writes landed, or an
 #   opening stopped before anything changed) owes no
@@ -38,27 +46,63 @@ use warnings;
 # - Ryan's ruling, 18 Dec 2026: an interrupted OPENING is
 #   never auto-completed. Unless the editable marker
 #   itself had already landed before the stop, the
-#   project stays read-only - the old pair whole, or a
-#   named refusal - however much of the new bind landed.
+#   project stays read-only on the old pair whole,
+#   however much of the new bind landed.
 #   A closing reconciles closed: the new pair read-only,
-#   or a named refusal, never back to editable.
+#   never back to editable.
 # - After reconciliation the next read is clean: no
-#   repeated refusal or warning, no intent left standing.
+#   repeated warning, no intent left standing.
 # - A flagless save and a fresh explicit save arriving
 #   while an interruption stands detect it by name
 #   first, never silently overwrite the evidence.
 # - One project's interrupted transition neither closes
 #   nor blocks another project sharing the operator file.
 #
-# Deliberately not staged in this round, named so the
-# pin attack can judge the gaps: corrupt or malformed
-# intent and a repo-shipped intent (both need the
-# design's schema before they can be staged honestly;
-# the AC stands), concurrent saves under the lock,
-# stale-intent semantics beyond "age alone never opens",
-# the .d2/canonical alias and CONFIGS/overlay roots, and
-# power-loss durability (process interruption is what
-# the ticket steps stage; fsync is its own class).
+# Sana's pin attack grounds, mapped (18 Dec 2026):
+#
+# - Flagless save: a warning beside damage reds. The cell
+#   saves one field only, so reconcile-then-apply (the
+#   reconciled pair with that field moved) is told apart
+#   from warn-and-clear (the old pair), and a refused save
+#   must leave the evidence for the next read to reconcile.
+# - Corrupt intent: staged without knowing the schema.
+#   The first atomic write of a closing save is, in any
+#   intent design, the record itself; the test discovers
+#   which file that write touched by diffing the tree, then
+#   garbles it, and separately leaves it valid JSON of the
+#   wrong shape. Both fail closed on every read, never
+#   editable, never cleared into an opening. What this
+#   cannot stage schema-free is a record corrupt in one
+#   field only (a malformed choice inside a well-formed
+#   record), and a repo-shipped intent; those two need the
+#   design's schema and are owed as post-design pins before
+#   implementation is accepted, not silently dropped.
+# - Concurrent saves: one save paused hard mid-transition
+#   under the lock, a second explicit save attempted
+#   against it; serialised means the second lands whole
+#   after the first, clean and silent. An unlocked design
+#   lets the second finish first and the paused save
+#   overwrite it.
+# - Stale intent: age alone decides nothing. The record
+#   is backdated over a year; a closing still reconciles
+#   closed by name, an opening still never completes.
+#   Stale by supersession (a generation a later save
+#   replaced) is the concurrent cell's final state: no
+#   record of the first save may speak after the second.
+# - Reconciliation clobber: unrelated keys in both files
+#   and another root's marker, standing before the
+#   interruption and added after it, survive whatever
+#   reconciliation does.
+# - Refusal unrecorded: removed as an ordinary outcome,
+#   above. No POD: written at the end of this file.
+#
+# Still not staged: the .d2/canonical alias and
+# CONFIGS/overlay roots (the record must be found where
+# the marker is found; t/1175 judges that discipline for
+# the marker and the hostile read should demand the
+# record's cells once its home is known), and power-loss
+# durability (process interruption is what the ticket
+# steps stage; fsync is its own class).
 #
 # The stop is the honest one from t/1175: a child runs
 # the real explicit save and exits hard immediately
@@ -308,6 +352,44 @@ sub _acceptable {
       && _fields_are( $settings, \%narrow );
 }
 
+# Tree snapshot and diff, locks aside: how the corrupt
+# and stale cells find the record without knowing its
+# name or schema. The first atomic write of an explicit
+# save touches it, whatever it is called and whether it
+# stands alone or inside the operator file.
+sub _snapshot {
+    my ($fx) = @_;
+    require File::Find;
+    my %files;
+    File::Find::find(
+        {   no_chdir => 1,
+            wanted   => sub {
+                return if !-f $_ || /\.lock\z/;
+                $files{$_} = _bytes($_);
+            },
+        },
+        $fx->{fresh}
+    );
+    return \%files;
+}
+
+sub _changed {
+    my ( $before, $after ) = @_;
+    return sort grep {
+        !exists $before->{$_} || $before->{$_} ne $after->{$_}
+    } keys %{$after};
+}
+
+sub _wait_file {
+    my ( $path, $seconds ) = @_;
+    my $waited = 0;
+    while ( !-f $path && $waited < $seconds ) {
+        select undef, undef, undef, 0.1;
+        $waited += 0.1;
+    }
+    return -f $path ? 1 : 0;
+}
+
 for my $direction (qw(closing opening)) {
 
     # How many atomic writes the completed save makes, so
@@ -347,30 +429,6 @@ for my $direction (qw(closing opening)) {
 
         my $was_whole = _acceptable( $direction, $before, $marker_landed );
         my ( $settings, $said, $error ) = _read($fx);
-        if ( !$settings ) {
-            ok( $error =~ $named,
-                "$direction stop $stop: the next start refuses by name, never serves the mixed pair" )
-              or diag "error=$error before=" . _describe($before);
-            # A refusal that repeats for ever is a wedge, not
-            # reconciliation: re-running the explicit command
-            # must land whole and leave a clean read.
-            my $recovered = eval {
-                $fx->{mk}->()->save_global_web_settings(
-                    $direction eq 'closing'
-                    ? ( no_editor => 1, %wide )
-                    : ( no_editor => 0, %narrow ) );
-                1;
-            };
-            my $rerr = $recovered ? '' : ( $@ // 'died' );
-            my ( $clean, $csaid, $cerr ) = _read($fx);
-            ok( $recovered && $clean && $csaid !~ $named
-                  && _acceptable( $direction, $clean, 1 )
-                  && $clean->{no_editor}
-                  == ( $direction eq 'closing' ? 1 : 0 ),
-                "$direction stop $stop: refusal is not a wedge, the explicit command again lands whole and clean" )
-              or diag "rerr=$rerr said=$csaid cerr=$cerr " . _describe($clean);
-            next;
-        }
         ok( _acceptable( $direction, $settings, $marker_landed )
               && ( $was_whole || $said =~ $named ),
             "$direction stop $stop: detected and reconciled whole"
@@ -378,7 +436,7 @@ for my $direction (qw(closing opening)) {
                   ? ', the opening never auto-completed'
                   : ', never back to editable' )
               . ' with a named message' )
-          or diag "said=$said before=" . _describe($before)
+          or diag "said=$said error=$error before=" . _describe($before)
           . ' after=' . _describe($settings)
           . " marker_landed=$marker_landed was_whole=$was_whole";
         my ( $again, $said2, $error2 ) = _read($fx);
@@ -404,22 +462,31 @@ for my $direction (qw(closing opening)) {
     my ( $saved, $error );
     my ( $sout, $serr ) = capture {
         $saved = eval {
-            $fx->{mk}->()->save_global_web_settings(
-                host => '127.0.0.1', port => 17890 );
+            $fx->{mk}->()->save_global_web_settings( host => '127.0.0.1' );
             1;
         };
         $error = $saved ? '' : ( $@ // 'died' );
     };
-    # Naming it is not enough: a warning followed by a
-    # silent overwrite into an editable or still-standing
-    # state must red. Refused, or read-only and clean after.
-    my ( $after, $asaid, $aerr ) = $saved ? _read($fx) : ( undef, '', '' );
+    # Naming it is not enough (Sana): a warning beside
+    # damage must red. One field only is saved, so the
+    # outcomes are told apart by every other field.
+    # Reconcile-then-apply leaves the reconciled wide pair
+    # with the host moved, read-only and clean after.
+    # Warn-and-clear, or warn-and-overwrite, leaves the old
+    # narrow fields and reds. A refused save is honest only
+    # if the evidence stands untouched for the next read
+    # to reconcile wide by name.
+    my %applied = ( %wide, host => '127.0.0.1' );
+    my ( $after, $asaid, $aerr ) = _read($fx);
     ok( "$sout$serr$error" =~ $named
-          && ( !$saved
-            || ( $after && $after->{no_editor} == 1 && $asaid !~ $named ) ),
-        'a flagless save detects the standing interruption by name and never leaves it editable or standing' )
+          && ( $saved
+            ? ( $after && $after->{no_editor} == 1
+                && _fields_are( $after, \%applied ) && $asaid !~ $named )
+            : ( $after && $after->{no_editor} == 1
+                && _fields_are( $after, \%wide ) && $asaid =~ $named ) ),
+        'a flagless save names the interruption and leaves no damage beside the warning' )
       or diag "saved=" . ( $saved // 'undef' ) . " said=$sout$serr error=$error"
-      . " asaid=$asaid aerr=$aerr raw=" . _describe( _raw_pair($fx) );
+      . " asaid=$asaid aerr=$aerr after=" . _describe($after);
 }
 {
     my $fx = _standing('closing');
@@ -437,9 +504,8 @@ for my $direction (qw(closing opening)) {
     };
     my ( $after, undef, $rerror ) = $saved ? _read($fx) : ( undef, '', '' );
     # The explicit command again is the recovery road: a
-    # design that refuses starts until the operator
-    # re-runs it must let that re-run land, or the project
-    # is wedged for ever.
+    # design that refuses the save instead of reconciling
+    # first wedges the operator's own recovery command.
     ok( "$sout$serr$error" =~ $named && $saved
           && $after && $after->{no_editor} == 0
           && _fields_are( $after, \%narrow ),
@@ -470,13 +536,242 @@ for my $direction (qw(closing opening)) {
     my $serror = $saved ? '' : ( $@ // 'died' );
     chdir $fx->{repo} or die "chdir $fx->{repo}: $!";
     my ( $after, $said2, $error2 ) = _read($fx);
-    ok( $saved
-          && ( ( !$after && $error2 =~ $named )
-            || ( $after && $after->{no_editor} == 1
-              && _fields_are( $after, \%wide ) && $said2 =~ $named ) ),
+    ok( $saved && $after && $after->{no_editor} == 1
+          && _fields_are( $after, \%wide ) && $said2 =~ $named,
         'confinement: the other project saves ordinary and cannot clear this interruption' )
       or diag "saved=" . ( $saved // 'undef' )
       . " serror=$serror said=$said2 error=$error2 " . _describe($after);
+}
+
+# Corrupt intent, schema-free. A closing save stopped
+# after its first atomic write: in any intent design that
+# write is the record, and the old narrow pair still
+# stands editable behind it, so a design that ignores a
+# record it cannot read serves editable and reds. Two
+# shapes: garbled bytes, and valid JSON of the wrong
+# shape (the changed keys alone where the record rides
+# inside an existing file). Fail closed on every read:
+# a record cleared on the first read into an opening on
+# the second reds too.
+for my $shape (qw(garbled malformed)) {
+    my $fx     = _standing('closing');
+    my $before = _snapshot($fx);
+    my ( $out, $err, $exit ) = _child( $fx, 1, 'closing' );
+    my $after   = _snapshot($fx);
+    my @touched = _changed( $before, $after );
+    ok( $out =~ /INTERRUPTED/ && $exit != 0 && @touched >= 1,
+        "corrupt $shape premise: stopped after the first write, record discovered by diff" )
+      or diag "exit=$exit out=$out err=$err touched=@touched";
+    for my $file (@touched) {
+        if ( $shape eq 'garbled' ) {
+            _wfile( $file, "not json {\n" );
+            next;
+        }
+        my $was = eval { $json->decode( $before->{$file} // '' ) };
+        my $now = eval { $json->decode( $after->{$file}  // '' ) };
+        if ( ref $was eq 'HASH' && ref $now eq 'HASH' ) {
+            my @keys = grep {
+                $json->encode( [ $was->{$_} ] ) ne $json->encode( [ $now->{$_} ] )
+            } keys %{$now};
+            $now->{$_} = 'corrupt-621' for @keys;
+            _wfile( $file, $json->encode($now) . "\n" );
+        }
+        else {
+            _wfile( $file, qq|{"issue621":"corrupt"}\n| );
+        }
+    }
+    my ( $one, $said,  $error )  = _read($fx);
+    my ( $two, $said2, $error2 ) = _read($fx);
+    my $closed = sub {
+        my ( $settings, $failure ) = @_;
+        return $settings ? $settings->{no_editor} == 1 : $failure ne '';
+    };
+    ok( $closed->( $one, $error ) && $closed->( $two, $error2 ),
+        "corrupt $shape intent fails closed on every read, never editable" )
+      or diag "error=$error/$error2 one=" . _describe($one)
+      . ' two=' . _describe($two);
+}
+
+# Stale intent: age alone decides nothing. The record
+# backdated over a year still reconciles a closing closed
+# by name, and an opening still never completes, however
+# old the doubt is.
+{
+    my $fx     = _standing('closing');
+    my $before = _snapshot($fx);
+    my ( $out, $err, $exit ) = _child( $fx, 1, 'closing' );
+    my @touched = _changed( $before, _snapshot($fx) );
+    my $old = time - 400 * 24 * 60 * 60;
+    utime $old, $old, @touched;
+    my ( $settings, $said, $error ) = _read($fx);
+    ok( $out =~ /INTERRUPTED/ && @touched >= 1 && $settings
+          && $settings->{no_editor} == 1
+          && _fields_are( $settings, \%wide ) && $said =~ $named,
+        'stale closing: a year-old record still reconciles closed by name, never discarded by age' )
+      or diag "said=$said error=$error touched=@touched " . _describe($settings);
+}
+{
+    my $fx     = _standing('opening');
+    my $before = _snapshot($fx);
+    my ( $out, $err, $exit ) = _child( $fx, 1, 'opening' );
+    my @touched = _changed( $before, _snapshot($fx) );
+    my $old = time - 400 * 24 * 60 * 60;
+    utime $old, $old, @touched;
+    my ( $settings, $said, $error ) = _read($fx);
+    my ( $again, $said2, $error2 ) = _read($fx);
+    ok( $out =~ /INTERRUPTED/ && @touched >= 1 && $settings && $again
+          && $settings->{no_editor} == 1
+          && _fields_are( $settings, \%wide )
+          && $again->{no_editor} == 1 && $said2 !~ $named,
+        'stale opening: a year-old record never auto-completes, old pair read-only and clean after' )
+      or diag "said=$said/$said2 error=$error/$error2 " . _describe($settings);
+}
+
+# Reconciliation clobber: unrelated keys in both files
+# and another root's marker, standing before the
+# interruption and added after it, survive. A record
+# carrying whole-file snapshots, or a reconciliation
+# writing fresh files from the web fields alone, reds.
+# The later edits are doubt, so a named refusal is honest
+# here; clobbering or opening never is.
+{
+    my $fx    = _standing('closing');
+    my $other = File::Spec->catdir( $fx->{fresh}, 'other-root' );
+    make_path($other);
+    my $op = $json->decode( _bytes( $fx->{operator} ) );
+    $op->{unrelated_operator} = 'keep';
+    $op->{web}{no_editor_explicit}{$other} = { no_editor => 1 };
+    _wfile( $fx->{operator}, $json->encode($op) . "\n" );
+    my $layer = $json->decode( _bytes( $fx->{layer} ) );
+    $layer->{unrelated_layer} = 'keep';
+    _wfile( $fx->{layer}, $json->encode($layer) . "\n" );
+    my ( $out, $err, $exit ) = _child( $fx, 1, 'closing' );
+    ok( $out =~ /INTERRUPTED/ && $exit != 0,
+        'clobber premise: a closing save stopped mid-transition beside unrelated keys' )
+      or diag "exit=$exit out=$out err=$err";
+    $op = $json->decode( _bytes( $fx->{operator} ) );
+    $op->{later_operator} = 'keep';
+    _wfile( $fx->{operator}, $json->encode($op) . "\n" );
+    $layer = $json->decode( _bytes( $fx->{layer} ) );
+    $layer->{later_layer} = 'keep';
+    _wfile( $fx->{layer}, $json->encode($layer) . "\n" );
+    my ( $settings, $said, $error ) = _read($fx);
+    my $op_after    = eval { $json->decode( _bytes( $fx->{operator} ) ) } || {};
+    my $layer_after = eval { $json->decode( _bytes( $fx->{layer} ) ) }    || {};
+    my $marker      = $op_after->{web}{no_editor_explicit}{$other};
+    ok( ( $op_after->{unrelated_operator} // '' ) eq 'keep'
+          && ( $op_after->{later_operator} // '' ) eq 'keep'
+          && ( $layer_after->{unrelated_layer} // '' ) eq 'keep'
+          && ( $layer_after->{later_layer} // '' ) eq 'keep'
+          && ref $marker eq 'HASH' && $marker->{no_editor}
+          && ( $settings
+            ? ( $settings->{no_editor} == 1
+                && _fields_are( $settings, \%wide ) && $said =~ $named )
+            : $error =~ $named ),
+        'reconciliation clobbers nothing: unrelated keys and the other marker survive, never editable' )
+      or diag "said=$said error=$error settings=" . _describe($settings)
+      . ' operator=' . ( _bytes( $fx->{operator} ) // '' )
+      . ' layer=' . ( _bytes( $fx->{layer} ) // '' );
+}
+
+# Concurrent saves serialised under the existing save
+# lock. The first save pauses hard after its first atomic
+# write, still holding the lock; the second explicit save
+# is attempted against it. Serialised, the second cannot
+# finish first and lands whole after the first, with no
+# record of either left speaking - which is also stale by
+# supersession judged. Unlocked, the second finishes
+# during the pause and the resumed first overwrites it.
+{
+    my $fx      = _standing('closing');
+    my $signals = tempdir( CLEANUP => 1 );
+    my $race    = File::Spec->catfile( $signals, 'race621.pl' );
+    _wfile( $race, <<'RACE' );
+use strict;
+use warnings;
+use File::Spec;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PathRegistry;
+my ( $fresh, $repo, $signals, $role ) = @ARGV;
+$ENV{HOME} = $fresh;
+delete $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+delete $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+chdir $repo or die "chdir $repo: $!";
+my $paths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+my $cfg   = Developer::Dashboard::Config->new(
+    files => Developer::Dashboard::FileRegistry->new( paths => $paths ),
+    paths => $paths, repo_root => $repo );
+sub touch {
+    open my $fh, '>', File::Spec->catfile( $signals, $_[0] ) or die $!;
+    print {$fh} "1\n";
+    close $fh;
+}
+if ( $role eq 'first' ) {
+    my $orig   = \&Developer::Dashboard::Config::_write_json_atomic;
+    my $writes = 0;
+    no warnings 'redefine';
+    *Developer::Dashboard::Config::_write_json_atomic = sub {
+        my $result = $orig->(@_);
+        if ( ++$writes == 1 ) {
+            touch('paused');
+            my $waited = 0;
+            while ( !-f File::Spec->catfile( $signals, 'go' ) && $waited < 60 ) {
+                select undef, undef, undef, 0.1;
+                $waited += 0.1;
+            }
+        }
+        return $result;
+    };
+    $cfg->save_global_web_settings(
+        no_editor => 1, host => '0.0.0.0', port => 17891,
+        websocket_port => 17532, workers => 3, ssl => 1,
+        no_indicators => 1, ssl_subject_alt_names => ['wide.example'] );
+}
+else {
+    touch('attempting');
+    $cfg->save_global_web_settings(
+        no_editor => 0, host => '127.0.0.1', port => 17890,
+        websocket_port => 17531, workers => 1, ssl => 0,
+        no_indicators => 0, ssl_subject_alt_names => ['narrow.example'] );
+}
+touch("done-$role");
+RACE
+    require IPC::Open3;
+    my @handles;
+    my $spawn = sub {
+        my ($role) = @_;
+        open my $fh, '>', File::Spec->catfile( $signals, "$role.log" )
+          or die "log $role: $!";
+        push @handles, $fh;
+        return IPC::Open3::open3(
+            undef, $fh, $fh, $^X,
+            '-I' . File::Spec->catdir( $root, 'blib', 'lib' ),
+            '-I' . File::Spec->catdir( $root, 'blib', 'arch' ),
+            '-I' . File::Spec->catdir( $root, 'lib' ),
+            $race, $fx->{fresh}, $fx->{repo}, $signals, $role );
+    };
+    my $first   = $spawn->('first');
+    my $paused  = _wait_file( File::Spec->catfile( $signals, 'paused' ), 30 );
+    my $second  = $spawn->('second');
+    my $tried   = _wait_file( File::Spec->catfile( $signals, 'attempting' ), 30 );
+    my $early   = _wait_file( File::Spec->catfile( $signals, 'done-second' ), 5 );
+    _wfile( File::Spec->catfile( $signals, 'go' ), "1\n" );
+    waitpid $first,  0;
+    my $first_exit = $?;
+    waitpid $second, 0;
+    my $second_exit = $?;
+    ok( $paused && $tried && $first_exit == 0 && $second_exit == 0,
+        'concurrent premise: first save paused mid-transition, second attempted against it, both ended clean' )
+      or diag "paused=$paused tried=$tried exits=$first_exit/$second_exit early=$early";
+    my ( $settings, $said, $error ) = _read($fx);
+    my ( $again, $said2 ) = _read($fx);
+    ok( !$early && $settings && $again
+          && $settings->{no_editor} == 0
+          && _fields_are( $settings, \%narrow )
+          && "$said$said2" !~ $named,
+        'concurrent saves serialised: the second lands whole after the first, no record left speaking' )
+      or diag "early=$early said=$said/$said2 error=$error " . _describe($settings);
 }
 
 # Same-file guard: where layered and operator are one
@@ -505,3 +800,69 @@ for my $direction (qw(closing opening)) {
 $ENV{HOME} = $home;
 chdir $home or die "chdir $home: $!";
 done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1195-issue621-durable-intent.t - an interrupted split config save is detected and reconciled fail-closed
+
+=head1 WHAT IT DOES
+
+Stops a real explicit editor-choice save hard after every
+atomic write it makes, both directions, and judges the
+next web_settings read, which is the startup road before
+the listener preflight, any save and any bind. The pair
+must come back whole with a named message: a closing
+reconciles to the new pair read-only, an opening is never
+auto-completed and stays read-only on the old pair unless
+the editable marker itself had already landed. Every field
+the save carried is judged, so an endpoint-only record
+fails. Beside the sweep it pins the roads that could
+destroy the evidence (a one-field flagless save, a fresh
+explicit save, another project sharing the operator
+file), a corrupt record garbled and malformed, a record
+backdated over a year, unrelated keys and another root's
+marker surviving reconciliation, concurrent saves
+serialised under the save lock, and the same-file guard.
+No intent filename or schema is named: the record is
+discovered by diffing the tree around the first write.
+
+=head1 WHY IT EXISTS
+
+Issue 546 split the explicit choice across the layered
+config and the operator marker with cheap safe ordering,
+so an interruption never leaves the dangerous pair, but
+it leaves a silent mixed one: no pending record tells
+interruption from intent, the user is not told, and no
+owner reconciles it. CodeRabbit raised it as a major
+architecture finding on PR 554; issue 621 is the full
+atomicity follow-up. Ryan ruled on 18 Dec 2026 that an
+interrupted opening is never auto-completed.
+
+=head1 WHEN TO USE
+
+Run when changing save_global_web_settings, the operator
+marker, the config save lock, web_settings, or any intent
+or reconciliation record.
+
+=head1 HOW TO USE
+
+prove -Iblib/lib -Iblib/arch -Ilib t/1195-issue621-durable-intent.t
+
+=head1 WHAT USES IT
+
+The issue 621 TDD cycle: Elif's pins, Sana's cross-pair pin
+attack, Yusuf's implementation, the hostile read and the
+branch proof.
+
+=head1 EXAMPLES
+
+A closing save stopped after its first write leaves the
+marker landed and the old narrow bind standing today, and
+the next read serves that mixed pair in silence, so the
+cell fails. With a durable record the same read names the
+interrupted transition and returns the new pair whole and
+read-only, and the read after it is clean.
+
+=cut
