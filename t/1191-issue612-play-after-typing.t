@@ -10344,6 +10344,28 @@ CHILD
               )
             {
                 my ( $host, $bookmark, $marker, $stored_id, $label ) = @$case;
+                # Proof 1251, Windows, first run of this cell there:
+                # three minutes of silence after 488 and the failsafe
+                # killed the file. Root, read and simulated, not
+                # guessed: File::Basename under MSWin32 answers
+                # dirname('...\\dashboards\\ C:dnc612') as
+                # '...\\dashboards\\ C:.' and that again for ever,
+                # a fixpoint that does not exist, and the ancestor
+                # walk in PageStore _assert_page_path_contained -
+                # while the probe neither exists nor is a link, take
+                # its dirname - carries no parent-equals-probe guard,
+                # unlike both App.pm walks. So the save spins in
+                # process for ever: pre-existing on master, the same
+                # loop word for word, and TODO is no protection
+                # against a staging that never returns. The colon
+                # staging therefore does not run in process on
+                # Windows; the bounded child pin below carries the
+                # evidence without hanging the file.
+                if ( $^O eq 'MSWin32' && $bookmark =~ /:/ ) {
+                    local $TODO = 'Ryan ruling 18 Dec 2026 exotic parser/id shapes out of the 612 ordinary gate; follow-up ticket for exotic parser and id spellings, to be raised by Ryan';
+                    ok( 0, "612 gate: $label - not staged in process on Windows, the containment ancestor walk spins for ever on the dirname fixpoint (proof 1251); the bounded child pin below is the evidence" );
+                    next;
+                }
                 $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
                     $instruction_for->( $host, 'sec-old-612' ) ) );
                 my ( $f, $err ) = $capture->( $host, 'gate_ws_blur_twice', {
@@ -10364,6 +10386,65 @@ CHILD
                     "612 gate: $label, blurred and blurred again - one autosave believed whole with no alert and the ack destination rendering the typed marker, or refused 4xx in words once with nothing stored and the host whole, never stored and alerted over on every blur and never believed at a destination dead on arrival" )
                   or diag "$err; ack " . ( $ack612->($f)->{play_url} // 'none' )
                   . '; ' . $facts_of->($f);
+            }
+            {
+                # The bounded hang pin, every platform: the same
+                # space-colon save in a child this process can kill,
+                # so a spin is a red with a clock on it, never a
+                # silent file. Stored or refused in words both pass;
+                # never returning is the fault. Pre-existing on
+                # master and exotic, so TODO under the standing
+                # rulings - but a one-line guard in the ancestor
+                # walk (stop when dirname answers the probe itself)
+                # or refusing a colon in an id on Windows closes it,
+                # and Ryan may well want that in the gate.
+                my $dir = tempdir( CLEANUP => 1 );
+                my $child = File::Spec->catfile( $dir, 'colon612.pl' );
+                open my $cfh, '>', $child or die "write $child: $!";
+                print {$cfh} q{
+use strict; use warnings;
+use Developer::Dashboard::PageDocument;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+my ( $home, $instruction_path ) = @ARGV;
+my $instruction = do { open my $fh, '<', $instruction_path or die $!; local $/; <$fh> };
+my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+my $store = Developer::Dashboard::PageStore->new( paths => $paths );
+my $ok = eval {
+    $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+        $instruction ) );
+    1;
+};
+print $ok ? "STORED\n" : "REFUSED $@\n";
+};
+                close $cfh;
+                my $instruction_path = File::Spec->catfile( $dir, 'instruction.txt' );
+                open my $ifh, '>', $instruction_path or die "write $instruction_path: $!";
+                print {$ifh} $instruction_for->( '/ C:hang612', 'hang-612' );
+                close $ifh;
+                my $out_path = File::Spec->catfile( $dir, 'out.txt' );
+                open my $ofh, '>', $out_path or die "write $out_path: $!";
+                require IPC::Open3;
+                require POSIX;
+                local $ENV{PERL5LIB} = join( $^O eq 'MSWin32' ? ';' : ':', @INC );
+                my $pid = IPC::Open3::open3( my $in, '>&' . fileno($ofh), '>&' . fileno($ofh),
+                    $^X, $child, $home, $instruction_path );
+                close $in;
+                my $deadline = time + 30;
+                my $done;
+                while ( time < $deadline ) {
+                    $done = waitpid( $pid, POSIX::WNOHANG() );
+                    last if $done == $pid || $done == -1;
+                    select undef, undef, undef, 0.1;
+                }
+                my $returned = $done && ( $done == $pid || $done == -1 );
+                if ( !$returned ) { kill 9, $pid; waitpid( $pid, 0 ); }
+                close $ofh;
+                my $said_child = do { open my $rfh, '<', $out_path; local $/; <$rfh> // '' };
+                local $TODO = 'Ryan ruling 18 Dec 2026 exotic parser/id shapes out of the 612 ordinary gate, and the unguarded containment ancestor walk is pre-existing on master; follow-up ticket for exotic parser and id spellings, to be raised by Ryan';
+                ok( $returned && $said_child =~ /\A(?:STORED|REFUSED)/,
+                    '612 gate: a BOOKMARK of / C:hang612 saved in a bounded child returns inside thirty seconds, stored whole or refused in words, never the containment ancestor walk spinning for ever on the Win32 dirname fixpoint C:. as proof 1251 hung after test 488' )
+                  or diag "returned " . ( $returned ? 1 : 0 ) . "; child said: $said_child";
             }
             for my $case (
                 [ 'dnctl1host612', 'dnx612/ y612', 'dn-ctl1-612',
