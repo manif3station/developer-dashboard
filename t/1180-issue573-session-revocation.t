@@ -954,6 +954,7 @@ BEGIN {
 
 use Capture::Tiny qw(capture);
 use Config ();
+use Cwd ();
 use Digest::SHA qw(sha256_hex);
 use File::Basename qw(dirname);
 use File::Path qw(make_path);
@@ -1026,7 +1027,7 @@ sub wfile {
 sub build_runtime {
     my ( $home, $paths, $config ) = @_;
     $ENV{HOME} = $home;
-    chdir $home or die "Unable to chdir to $home: $!";
+    chdir_to( $home );
     $paths ||= Developer::Dashboard::PathRegistry->new( home => $home );
     my $files      = Developer::Dashboard::FileRegistry->new( paths => $paths );
     my $store      = Developer::Dashboard::PageStore->new( paths => $paths );
@@ -1214,6 +1215,91 @@ sub run_d2_cmd {
           File::Spec->catfile( $REPO, 'bin', 'd2' ), @args;
     };
     return ( $stdout . $stderr, defined $status ? $status >> 8 : -1 );
+}
+
+# chdir_to($dir)
+# The one working-directory move this file makes. A plain
+# chdir leaves $ENV{PWD} naming the directory just left, and
+# the path registry reads PWD as a candidate for the working
+# directory (verifying it, but the verification is the
+# product's seat, not this file's staging): a shell keeps PWD
+# true across a cd, so this file must not stage a stale one
+# and then judge discovery over it. PWD is deleted rather
+# than rewritten, so the physical directory is the only
+# answer available - on Windows Cwd::getcwd writes PWD back
+# itself, which is why every move, not only the first, goes
+# through here. Dies when the directory cannot be entered.
+# Input: directory path. Output: none.
+sub chdir_to {
+    my ($dir) = @_;
+    chdir $dir or die "Unable to chdir to $dir: $!";
+    delete $ENV{PWD};
+    return;
+}
+
+# Scalar tempdir(CLEANUP => 1) removes its directories at END,
+# not at scope exit, and Windows cannot remove the process
+# working directory or an ancestor of it. The last block here
+# stands in a temporary home, so stand back in the checkout
+# before that cleanup runs: END blocks run newest first, and
+# this one is registered after File::Temp was loaded.
+END { chdir $REPO if defined $REPO && -d $REPO }
+
+# run_d2_bounded($capture, @args)
+# The real d2 command under a twenty second bound, for the
+# fifo cells whose defect is a command that blocks for ever:
+# the timeout is a verdict, never a stuck suite. Launched
+# over IPC::Open3, the launch this file already uses for its
+# stdin commands, never a direct Perl process split of its
+# own (t/246 bans that in lib and t alike). The child's
+# stdout and stderr are duped straight onto the capture file
+# handle - the '>&' . fileno form, so no pipe stands between
+# the child and the file and no volume of output can block it
+# while this process only polls - and its stdin is closed at
+# once, so nothing can wait on a terminal either. A command
+# that outlives the bound is killed and reaped; a launch
+# that fails answers 127 in words, as the runner this
+# replaces did.
+# Input: capture file path, command arguments.
+# Output: list of ( combined output, exit code, timed out ).
+sub run_d2_bounded {
+    my ( $capture, @args ) = @_;
+    require IPC::Open3;
+    open my $capture_fh, '>', $capture
+      or die "Unable to open the capture file $capture: $!";
+    my $in;
+    my $out_spec = '>&' . fileno($capture_fh);
+    my $pid      = eval {
+        IPC::Open3::open3( $in, $out_spec, undef, $^X,
+            '-I' . File::Spec->catdir( $REPO, 'lib' ),
+            File::Spec->catfile( $REPO, 'bin', 'd2' ), @args );
+    };
+    if ( !$pid ) {
+        my $error = $@ || 'unable to launch the bounded command';
+        close $capture_fh;
+        return ( $error, 127, 0 );
+    }
+    close $in;
+    my ( $status, $timed_out ) = ( undef, 0 );
+    my $deadline = Time::HiRes::time() + 20;
+    while (1) {
+        my $done = waitpid( $pid, POSIX::WNOHANG() );
+        if ( $done == $pid ) { $status = $?; last }
+        if ( Time::HiRes::time() >= $deadline ) {
+            $timed_out = 1;
+            kill 'KILL', $pid;
+            waitpid $pid, 0;
+            last;
+        }
+        Time::HiRes::sleep(0.1);
+    }
+    close $capture_fh;
+    my $out = '';
+    if ( open my $fh, '<:raw', $capture ) {
+        $out = do { local $/; scalar <$fh> } // '';
+        close $fh;
+    }
+    return ( $out, defined $status ? $status >> 8 : -1, $timed_out );
 }
 
 # =====================================================================
@@ -1772,10 +1858,10 @@ sub run_d2_cmd {
     my $proj = File::Spec->catdir( $home, 'proj' );
     make_path( File::Spec->catdir( $proj, '.developer-dashboard' ) );
     $ENV{HOME} = $home;
-    chdir $proj or die "Unable to chdir to $proj: $!";
+    chdir_to( $proj );
     my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
     $rt = build_runtime( $home, $paths );
-    chdir $proj or die "Unable to chdir to $proj: $!";
+    chdir_to( $proj );
 
     my @sess_roots = $paths->sessions_roots;
     my @user_roots = $paths->users_roots;
@@ -1831,7 +1917,7 @@ sub run_d2_cmd {
         '(11) rotation cuts an inherited-layer session record of a write-root account' );
     is( ordinary( $rt, $stand_cookie ), 200,
         '(11) guard: the inherited stander session stands through every layered cut' );
-    chdir $REPO or die "Unable to chdir to $REPO: $!";
+    chdir_to( $REPO );
 }
 
 
@@ -1852,10 +1938,10 @@ sub run_d2_cmd {
     my $proj = File::Spec->catdir( $home, 'proj' );
     make_path( File::Spec->catdir( $proj, '.developer-dashboard' ) );
     $ENV{HOME} = $home;
-    chdir $proj or die "Unable to chdir to $proj: $!";
+    chdir_to( $proj );
     my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
     $rt = build_runtime( $home, $paths );
-    chdir $proj or die "Unable to chdir to $proj: $!";
+    chdir_to( $proj );
     my @user_roots = $paths->users_roots;
     my $inherited_user = File::Spec->catfile( $user_roots[-1], 'ord_victim.json' );
     ok( @user_roots == 2 && -f $inherited_user
@@ -1889,7 +1975,7 @@ sub run_d2_cmd {
         '(13) the failed removal does not resurrect the old inherited password either' );
     is( ordinary( $rt, $stand_cookie ), 200,
         '(13) guard: the stander stands through the failed removal' );
-    chdir $REPO or die "Unable to chdir to $REPO: $!";
+    chdir_to( $REPO );
 }
 {
     # --- (14) Revoke cuts every visible copy --------------------
@@ -1906,10 +1992,10 @@ sub run_d2_cmd {
     make_path( File::Spec->catdir( $proj, '.developer-dashboard' ) );
     my $to_project = sub {
         $ENV{HOME} = $home;
-        chdir $proj or die "Unable to chdir to $proj: $!";
+        chdir_to( $proj );
         my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
         my $rt = build_runtime( $home, $paths );
-        chdir $proj or die "Unable to chdir to $proj: $!";
+        chdir_to( $proj );
         return $rt;
     };
     my $proj_rt = $to_project->();
@@ -1940,7 +2026,7 @@ sub run_d2_cmd {
     my ( $fresh, $fresh_cookie ) = login( $home_rt, 'vis_rev', 'vis-rev-pass-123' );
     ok( $fresh == 302 && ordinary( $home_rt, $fresh_cookie ) == 200,
         '(14) guard: the account and password stand at home, a fresh login works' );
-    chdir $REPO or die "Unable to chdir to $REPO: $!";
+    chdir_to( $REPO );
 }
 {
     # --- (15) Logout over an unreadable record ------------------
@@ -2093,10 +2179,10 @@ sub run_d2_cmd {
     make_path( File::Spec->catdir( $proj, '.developer-dashboard' ) );
     my $to_project = sub {
         $ENV{HOME} = $home;
-        chdir $proj or die "Unable to chdir to $proj: $!";
+        chdir_to( $proj );
         my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
         my $rt = build_runtime( $home, $paths );
-        chdir $proj or die "Unable to chdir to $proj: $!";
+        chdir_to( $proj );
         return $rt;
     };
     my $proj_rt = $to_project->();
@@ -2140,7 +2226,7 @@ sub run_d2_cmd {
     ok( $fresh == 302 && ordinary( $proj_rt, $fresh_cookie ) == 200
           && ordinary( $proj_rt, $stand_cookie ) == 200,
         '(17) guard: the revoked account logs in again in the project and the stander stands' );
-    chdir $REPO or die "Unable to chdir to $REPO: $!";
+    chdir_to( $REPO );
 }
 
 # =====================================================================
@@ -2508,10 +2594,10 @@ SEAM
         my $proj = File::Spec->catdir( $home, 'proj573' );
         make_path( File::Spec->catdir( $proj, '.developer-dashboard' ) );
         $ENV{HOME} = $home;
-        chdir $proj or die "Unable to chdir to $proj: $!";
+        chdir_to( $proj );
         my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
         my $rt = build_runtime( $home, $paths );
-        chdir $proj or die "Unable to chdir to $proj: $!";
+        chdir_to( $proj );
         $rt->{auth}->add_user( username => 'root_hidden', password => 'root-hidden-12345', role => 'helper' );
         my ( undef, $hidden_cookie ) = login( $rt, 'root_hidden', 'root-hidden-12345' );
         my @user_roots = $paths->users_roots;
@@ -2557,7 +2643,7 @@ SEAM
         my ( $fresh, $fresh_cookie ) = login( $rt, 'root_hidden', 'root-hidden-12345' );
         ok( $fresh == 302 && ordinary( $rt, $fresh_cookie ) == 200,
             '(18) guard: the hidden account and password stand, a fresh login works' );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # =================================================================
@@ -2624,10 +2710,10 @@ SEAM
         my $proj = File::Spec->catdir( $home, $proj_name );
         make_path( File::Spec->catdir( $proj, '.developer-dashboard' ) );
         $ENV{HOME} = $home;
-        chdir $proj or die "Unable to chdir to $proj: $!";
+        chdir_to( $proj );
         my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
         my $rt = build_runtime( $home, $paths );
-        chdir $proj or die "Unable to chdir to $proj: $!";
+        chdir_to( $proj );
         return $rt;
     };
 
@@ -2688,7 +2774,7 @@ SEAM
         CORE::rename( $aside, $nearer ) or die "Unable to restore the nearer record: $!";
         ok( ordinary( $rt, $new_cookie ) == 200 && ordinary( $rt, $stand_cookie ) == 200,
             '(19) guard: the restored nearer record governs again and the stander stands' );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (20) Revoke and removal certify no copy they skipped -----
@@ -2760,7 +2846,7 @@ SEAM
         ok( ordinary( $rt, $cookies{ind_rev} ) == 200
               && ordinary( $rt, $cookies{ind_rem} ) == 200,
             '(20) guard: the skipped copies were really at risk - restored, their sessions stand' );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (21) --all over a root it cannot even judge --------------
@@ -2810,7 +2896,7 @@ SEAM
         CORE::rename( $aside, $user_roots[0] ) or die "Unable to restore the root: $!";
         is( ordinary( $rt, $hidden_cookie ), 200,
             '(21) guard: the hidden session was really behind that root - restored, it stands, which is why the loudness was owed' );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (21) A readdir error is not the end of the directory -----
@@ -2863,7 +2949,7 @@ SEAM
         my ( $fresh, $fresh_cookie ) = login( $rt, 'rd_hidden', 'rd-hidden-123456' );
         ok( $fresh == 302 && ordinary( $rt, $fresh_cookie ) == 200,
             '(21) guard: the hidden account and password stand, a fresh login works' );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (22) A listing is never silently incomplete --------------
@@ -2897,6 +2983,7 @@ SEAM
         my ( $after_out, $after_exit ) = run_d2_cmd( 'auth', 'list-sessions' );
         ok( $after_exit == 0 && $after_out =~ /ls_user/ && ordinary( $rt, $cookie ) == 200,
             '(22) guard: judged again, the same session lists and stands' );
+        chdir_to( $REPO );
     }
 
     # --- (23) A malformed epoch, and (24) a mistyped command ------
@@ -2953,6 +3040,7 @@ SEAM
         ok( $exit != 0 && $out =~ /[A-Za-z]/,
             '(24) a mistyped auth action is a non-zero error in words, never silent success' )
           or diag("exit $exit, output: $out");
+        chdir_to( $REPO );
     }
 
     # =================================================================
@@ -2997,13 +3085,27 @@ SEAM
         my ($home_login) = login( $rt, 'disc_user', 'disc-home-pass-12' );
         my @user_roots = $rt->{paths}->users_roots;
         run_d2_cmd( 'auth', 'list-users' );
+        my $proj_route = ordinary( $rt, $proj_cookie );
+        # Read PWD before any getcwd in the diag below: on
+        # Windows Cwd::getcwd rewrites PWD with the physical
+        # directory, which would hide the very spelling a
+        # failure here needs named.
+        my $pwd_standing = $ENV{PWD} // 'unset';
         ok( @user_roots == 2
               && -f File::Spec->catfile( $user_roots[0],  'disc_user.json' )
               && -f File::Spec->catfile( $user_roots[-1], 'disc_user.json' )
-              && $proj_code == 302 && ordinary( $rt, $proj_cookie ) == 200
+              && $proj_code == 302 && $proj_route == 200
               && $home_login == 401,
             'premise: the discovered project layer is seen when healthy - its copy governs, the deeper password refused, its session live' )
-          or diag("users: @user_roots, project login $proj_code, home login $home_login");
+          or diag( "home $home, cwd " . ( Cwd::getcwd() // 'undef' )
+              . ", PWD $pwd_standing"
+              . ", users: @user_roots"
+              . ', nearer record '
+              . ( @user_roots && -f File::Spec->catfile( $user_roots[0], 'disc_user.json' ) ? 1 : 0 )
+              . ', deeper record '
+              . ( @user_roots && -f File::Spec->catfile( $user_roots[-1], 'disc_user.json' ) ? 1 : 0 )
+              . ", project login $proj_code, project route $proj_route"
+              . ", home login $home_login" );
 
         my $layer_dir = File::Spec->catdir( $home, 'proj573disc', '.developer-dashboard' );
         my $aside     = $layer_dir . '-573-aside';
@@ -3031,7 +3133,7 @@ SEAM
         CORE::rename( $aside, $layer_dir ) or die "Unable to restore the layer: $!";
         is( ordinary( $rt, $proj_cookie ), 200,
             '(25) guard: the shadow was really at risk - restored, the project session stands, which is why the loudness was owed' );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (26) The session store's own file tests -------------------
@@ -3115,7 +3217,7 @@ SEAM
           or diag("logout $lo_code body [$lo_body] crash [$lo_crash], session after: $after_code $after_crash");
         is( ordinary( $rt, $get_cookie ), 200,
             '(26) guard: the other session stands through both session-store cells' );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (27) Neither listing drops a record in silence -----------
@@ -3275,7 +3377,7 @@ SEAM
         ok( $proj_code == 302 && ordinary( $rt, $proj_cookie ) == 200
               && ordinary( $rt, $stand_cookie ) == 200,
             '(29) guard: the new password works in the project too and the stander stands' );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (30) The recheck read path ensures nothing ----------------
@@ -3344,7 +3446,7 @@ SEAM
         $rt->{auth}->revoke_sessions('cost_user');
         ok( !$judge->(),
             '(30) guard: a revoke between judgements is seen at once - nothing about the verdict is cached past a cut' );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
     # =================================================================
     # (31)-(36) The hostile read of the classifier fix. Making an
@@ -3433,7 +3535,7 @@ SEAM
         CORE::rename( $aside, $layer_dir ) or die "Unable to restore the layer: $!";
         is( ordinary( $rt, $cookie ), 200,
             '(31) guard: restored, the project session stands - the layer was really there' );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (32) Discovery has two more doors: .git and a dangling name
@@ -3456,10 +3558,10 @@ SEAM
         make_path( File::Spec->catdir( $proj, '.developer-dashboard' ) );
         my $to_proj = sub {
             $ENV{HOME} = $home;
-            chdir $proj or die "Unable to chdir to $proj: $!";
+            chdir_to( $proj );
             my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
             my $rt = build_runtime( $home, $paths );
-            chdir $proj or die "Unable to chdir to $proj: $!";
+            chdir_to( $proj );
             return $rt;
         };
         my $rt = $to_proj->();
@@ -3527,7 +3629,7 @@ SEAM
         CORE::rename( $layer_aside, $layer_dir ) or die "Unable to restore the layer: $!";
         is( ordinary( $rt2, $dl_cookie ), 200,
             '(32) guard: restored, the project session stands - which is why the loudness was owed' );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (33) A dangling record is not an absent record -----------
@@ -3624,7 +3726,7 @@ SEAM
         CORE::rename( $saside, $snearer ) or die "Unable to restore the session: $!";
         is( ordinary( $srt, $scookie ), 200,
             '(33) guard: the restored nearer session governs again' );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (34) Rotation in place only, never a shadow (ruled) ------
@@ -3688,7 +3790,7 @@ SEAM
         ok( $fresh_code == 302 && ordinary( $rt, $fresh_cookie ) == 200
               && ordinary( $rt, $stand_cookie ) == 200,
             '(34) guard: the fresh project account and the stander stand through it all' );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (35) The grammar certifies no typo, every action ---------
@@ -3791,7 +3893,7 @@ SEAM
           or diag("logout $lo_code body [$lo_body] crash [$lo_crash] bit=$bit_in_run, session after: $after_code $after_crash");
         is( ordinary( $rt, $stand_cookie ), 200,
             '(36) guard: the stander stands through the refused deletion' );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # =================================================================
@@ -3913,7 +4015,7 @@ SEAM
         CORE::rename( $sess_aside, $sess_dir ) or die "Unable to restore the sessions directory: $!";
         is( ordinary( $srt, $scookie ), 200,
             '(37) guard: the restored nearer session governs again' );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (38) The housekeeper sweep resurrects nothing -------------
@@ -3987,7 +4089,7 @@ SEAM
           or diag("sweep reported $swept, session after: $after_code $after_crash");
         is( ordinary( $rt, $stand_cookie ), 200,
             '(38) guard: the stander stands through the sweep' );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (39) An unjudgeable home bricks no unrelated command ------
@@ -4067,7 +4169,7 @@ SEAM
         CORE::rename( $aside, $layer_dir ) or die "Unable to restore the home layer: $!";
         is( ordinary( $rt, $cookie ), 200,
             '(39) guard: restored, the home session stands - the layer was really there' );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # =================================================================
@@ -4127,7 +4229,7 @@ SEAM
         my $proj = File::Spec->catdir( $home, 'proj573jq' );
         make_path( File::Spec->catdir( $proj, '.developer-dashboard', 'cli' ) );
         $ENV{HOME} = $home;
-        chdir $proj or die "Unable to chdir to $proj: $!";
+        chdir_to( $proj );
         my $jq = sub { $run_d2_stdin->( '{"answer":"jq-573-ok"}', 'jq', 'answer' ) };
         my ( $healthy_out, $healthy_exit ) = $jq->();
         my $layer_dir = File::Spec->catdir( $home, '.developer-dashboard' );
@@ -4180,7 +4282,7 @@ SEAM
         ok( $exit == 0 && $out =~ /\Ajq-573-ok\r?\n\z/,
             '(41) guard: restored, the built-in answers again - the layer was really there' )
           or diag("jq exit $exit, output: $out");
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (42) The housekeeper loses no report after cleaning -------
@@ -4306,7 +4408,7 @@ SEAM
         CORE::rename( $aside, $layer_dir ) or die "Unable to restore the home layer: $!";
         ok( ordinary( $rt, $cookie ) == 401 && ordinary( $rt, $stand_cookie ) == 200,
             '(42) guard: restored, the expired session stays dead over its live deeper copy and the stander stands - cleanup resurrected nothing' );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (43) A regular-file home bricks no unrelated command ------
@@ -4323,7 +4425,7 @@ SEAM
     {
         my $home = tempdir( CLEANUP => 1 );
         $ENV{HOME} = $home;
-        chdir $home or die "Unable to chdir to $home: $!";
+        chdir_to( $home );
         my $encode = sub { $run_d2_stdin->( 'unrelated-573', 'encode' ) };
         my ( $healthy_out, $healthy_exit ) = $encode->();
         my $layer_dir = File::Spec->catdir( $home, '.developer-dashboard' );
@@ -4362,7 +4464,7 @@ SEAM
         ok( $exit == 0 && $out =~ /\A[A-Za-z0-9+\/=]+\s*\z/ && -d $layer_dir,
             '(43) guard: restored, encode answers again - the layer was really there' )
           or diag("encode exit $exit, output: $out");
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # =================================================================
@@ -4456,7 +4558,7 @@ SEAM
         my ($again) = login( $layer_over->( $home, 'proj573hk3' ), 'hk3_user', 'hk3-pass-12345678' );
         is( $again, 302,
             '(44) guard: restored, the layer and its account stand - the project was really there' );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (45) A built-in is terminal on a healthy home too ---------
@@ -4482,7 +4584,7 @@ SEAM
         my $proj = File::Spec->catdir( $home, 'proj573term' );
         make_path( File::Spec->catdir( $proj, '.developer-dashboard', 'cli' ) );
         $ENV{HOME} = $home;
-        chdir $proj or die "Unable to chdir to $proj: $!";
+        chdir_to( $proj );
         my $jq = sub { $run_d2_stdin->( '{"answer":"jq-573-ok"}', 'jq', 'answer' ) };
         my ( $healthy_out, $healthy_exit ) = $jq->();
         my $helper = File::Spec->catfile( $home, '.developer-dashboard', 'cli', 'dd', 'jq' );
@@ -4523,7 +4625,7 @@ SEAM
         ok( $exit == 0 && $out =~ /\Ajq-573-ok\r?\n\z/,
             '(45) guard: executable again, the built-in answers - the helper was really there' )
           or diag("jq exit $exit, output: $out");
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (46) No metadata is cannot-tell, never stale -------------
@@ -4619,7 +4721,7 @@ SEAM
                   . ( -f File::Spec->catfile( $root, 'sessions', "held-$name.json" ) ? 1 : 0 )
                   . " report [$encoded] crash [$crash]" );
         }
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (47) A recorded root that is no absolute path ------------
@@ -4653,7 +4755,7 @@ SEAM
         local $ENV{TMP}    = $tmp;
         my $home = tempdir( CLEANUP => 1 );
         my $rt   = build_runtime($home);
-        chdir $home or die "Unable to chdir to $home: $!";
+        chdir_to( $home );
         my @sess_roots = $rt->{paths}->sessions_roots;
         my $base = dirname( dirname( $sess_roots[0] ) );
         my %shapes = (
@@ -4738,7 +4840,7 @@ SEAM
               && !( grep { $_ eq $kept } @removed_paths ),
             '(47) guard: an aged root recording a standing absolute layer stands unremoved - age alone deletes nothing' )
           or diag("report [$encoded] crash [$crash]");
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # =================================================================
@@ -4784,7 +4886,7 @@ SEAM
         local $ENV{TMP}    = $tmp;
         my $home = tempdir( CLEANUP => 1 );
         my $rt   = build_runtime($home);
-        chdir $home or die "Unable to chdir to $home: $!";
+        chdir_to( $home );
         my @sess_roots = $rt->{paths}->sessions_roots;
         my $base = dirname( dirname( $sess_roots[0] ) );
         my %shapes = (
@@ -4856,7 +4958,7 @@ SEAM
                   . ( -f File::Spec->catfile( $root, 'sessions', "held-$name.json" ) ? 1 : 0 )
                   . " report [$encoded] crash [$crash]" );
         }
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (49) A fifo core hangs no command --------------------------
@@ -4880,7 +4982,7 @@ SEAM
           if $^O eq 'MSWin32';
         my $home = tempdir( CLEANUP => 1 );
         $ENV{HOME} = $home;
-        chdir $home or die "Unable to chdir to $home: $!";
+        chdir_to( $home );
         my ( $healthy_out, $healthy_exit ) = run_d2_cmd( 'auth', 'list-users' );
         my $core = File::Spec->catfile( $home, '.developer-dashboard', 'cli', 'dd', '_dashboard-core' );
         ok( $healthy_exit == 0 && $healthy_out =~ /\[\s*\]/ && -f $core,
@@ -4898,34 +5000,8 @@ SEAM
         # outlives the bound. The timeout is a verdict, never a
         # stuck suite.
         my $capture = File::Spec->catfile( $home, 'fifo573-out.txt' );
-        my $pid = fork();
-        die "Unable to fork the bounded command: $!" if !defined $pid;
-        if ( $pid == 0 ) {
-            open STDOUT, '>', $capture or exit 127;
-            open STDERR, '>&', \*STDOUT or exit 127;
-            exec $^X, '-I' . File::Spec->catdir( $REPO, 'lib' ),
-              File::Spec->catfile( $REPO, 'bin', 'd2' ), 'auth', 'list-users';
-            exit 127;
-        }
-        my ( $status, $timed_out ) = ( undef, 0 );
-        my $deadline = Time::HiRes::time() + 20;
-        while (1) {
-            my $done = waitpid( $pid, POSIX::WNOHANG() );
-            if ( $done == $pid ) { $status = $?; last }
-            if ( Time::HiRes::time() >= $deadline ) {
-                $timed_out = 1;
-                kill 'KILL', $pid;
-                waitpid $pid, 0;
-                last;
-            }
-            Time::HiRes::sleep(0.1);
-        }
-        my $out = '';
-        if ( open my $fh, '<:raw', $capture ) {
-            $out = do { local $/; scalar <$fh> } // '';
-            close $fh;
-        }
-        my $exit = defined $status ? $status >> 8 : -1;
+        my ( $out, $exit, $timed_out ) =
+          run_d2_bounded( $capture, 'auth', 'list-users' );
         my $ran  = !$timed_out && $exit == 0 && $out =~ /\[\s*\]/;
         my $loud = !$timed_out && $exit != 0 && $out =~ /[A-Za-z]/
           && $out !~ /Unknown d2 command/;
@@ -4940,7 +5016,7 @@ SEAM
         ok( $again_exit == 0 && $again_out =~ /\[\s*\]/ && -f $core,
             '(49) guard: the core a file again, auth answers - the layer was really there' )
           or diag("auth exit $again_exit, output: $again_out");
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (50) No housekeeper stage loses the report ----------------
@@ -4966,7 +5042,7 @@ SEAM
         local $ENV{TMP}    = $tmp;
         my $home = tempdir( CLEANUP => 1 );
         my $rt   = build_runtime($home);
-        chdir $home or die "Unable to chdir to $home: $!";
+        chdir_to( $home );
         my @sess_roots = $rt->{paths}->sessions_roots;
         my $base  = dirname( dirname( $sess_roots[0] ) );
         my $stale = File::Spec->catdir( $base, 'stale573control50' );
@@ -5008,7 +5084,7 @@ SEAM
               && $JSON->encode($clean) =~ /dashboard-result-573-refused/,
             '(50) guard: the seam lifted, the same file is collected and named at ok true - the refusal was the only fault' )
           or diag( $JSON->encode($clean) );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (51) No extension sibling runs as the built-in -------------
@@ -5034,7 +5110,7 @@ SEAM
         my $proj = File::Spec->catdir( $home, 'proj573sibling' );
         make_path( File::Spec->catdir( $proj, '.developer-dashboard', 'cli' ) );
         $ENV{HOME} = $home;
-        chdir $proj or die "Unable to chdir to $proj: $!";
+        chdir_to( $proj );
         my $jq = sub { $run_d2_stdin->( '{"answer":"jq-573-ok"}', 'jq', 'answer' ) };
         my ( $healthy_out, $healthy_exit ) = $jq->();
         my $helper = File::Spec->catfile( $home, '.developer-dashboard', 'cli', 'dd', 'jq' );
@@ -5081,7 +5157,7 @@ SEAM
         ok( $exit == 0 && $out =~ /\Ajq-573-ok\r?\n\z/,
             '(51) guard: the managed helper restored, the built-in answers - the helper was really there' )
           or diag("jq exit $exit, output: $out");
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (52) No user-owned core answers as the built-in -----------
@@ -5102,7 +5178,7 @@ SEAM
     {
         my $home = tempdir( CLEANUP => 1 );
         $ENV{HOME} = $home;
-        chdir $home or die "Unable to chdir to $home: $!";
+        chdir_to( $home );
         my ( $healthy_out, $healthy_exit ) = run_d2_cmd( 'auth', 'list-users' );
         my $core = File::Spec->catfile( $home, '.developer-dashboard', 'cli', 'dd', '_dashboard-core' );
         ok( $healthy_exit == 0 && $healthy_out =~ /\[\s*\]/ && -f $core,
@@ -5142,7 +5218,7 @@ SEAM
         ok( $again_exit == 0 && $again_out =~ /\[\s*\]/ && -f $core,
             '(52) guard: the managed core restored, auth answers - the layer was really there' )
           or diag("auth exit $again_exit, output: $again_out");
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (53) A corrupt config loses no whole housekeeper run ------
@@ -5169,7 +5245,7 @@ SEAM
         local $ENV{TMP}    = $tmp;
         my $home = tempdir( CLEANUP => 1 );
         my $rt   = build_runtime($home);
-        chdir $home or die "Unable to chdir to $home: $!";
+        chdir_to( $home );
         $rt->{auth}->add_user( username => 'cfg_gone',  password => 'cfg-gone-123456789', role => 'helper' );
         $rt->{auth}->add_user( username => 'cfg_stand', password => 'cfg-stand-12345678', role => 'helper' );
         my ( undef, undef, $gone_id ) = login( $rt, 'cfg_gone',  'cfg-gone-123456789' );
@@ -5227,7 +5303,7 @@ SEAM
               && ordinary( $rt, $stand_cookie ) == 200,
             '(53) guard: the config whole again, everything collectable is gone at ok true and the stander stands - the corrupt config was the only fault' )
           or diag( $JSON->encode($clean) );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
     # --- (54) The real housekeeper command beside a corrupt config -
     # Cell 53 drives the housekeeper in-process, and in-process is
@@ -5248,7 +5324,7 @@ SEAM
         local $ENV{TMP}    = $tmp;
         my $home = tempdir( CLEANUP => 1 );
         $ENV{HOME} = $home;
-        chdir $home or die "Unable to chdir to $home: $!";
+        chdir_to( $home );
         my ( $staged_out, $staged_exit ) = run_d2_cmd( 'auth', 'list-users' );
         my $rt = build_runtime($home);
         $rt->{auth}->add_user( username => 'cli_gone',  password => 'cli-gone-123456789', role => 'helper' );
@@ -5304,7 +5380,7 @@ SEAM
               && ordinary( $rt, $stand_cookie ) == 200,
             '(54) guard: the config whole again, the real command answers ok and everything collectable is gone, the stander standing' )
           or diag( "exit $clean_exit, output: " . substr( $clean_out, 0, 600 ) );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (55) No unmarked helper answers as the built-in -----------
@@ -5320,7 +5396,7 @@ SEAM
     {
         my $home = tempdir( CLEANUP => 1 );
         $ENV{HOME} = $home;
-        chdir $home or die "Unable to chdir to $home: $!";
+        chdir_to( $home );
         my ( $healthy_out, $healthy_exit ) = run_d2_cmd( 'auth', 'list-users' );
         my $helper = File::Spec->catfile( $home, '.developer-dashboard', 'cli', 'dd', 'auth' );
         my $core   = File::Spec->catfile( $home, '.developer-dashboard', 'cli', 'dd', '_dashboard-core' );
@@ -5368,7 +5444,7 @@ SEAM
         ok( $again_exit == 0 && $again_out =~ /\[\s*\]/,
             '(55) guard: the managed helper restored, auth answers - the layer was really there' )
           or diag("auth exit $again_exit, output: $again_out");
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (56) A fifo session hangs no housekeeper ------------------
@@ -5391,7 +5467,7 @@ SEAM
         local $ENV{TMP}    = $tmp;
         my $home = tempdir( CLEANUP => 1 );
         $ENV{HOME} = $home;
-        chdir $home or die "Unable to chdir to $home: $!";
+        chdir_to( $home );
         my ( undef, $staged_exit ) = run_d2_cmd( 'auth', 'list-users' );
         my $rt = build_runtime($home);
         $rt->{auth}->add_user( username => 'fifo_gone', password => 'fifo-gone-12345678', role => 'helper' );
@@ -5409,34 +5485,8 @@ SEAM
             'premise: a fifo with no writer at a session record name in the write root, a sole expired session beside it' );
 
         my $capture = File::Spec->catfile( $home, 'fifo573-housekeeper.txt' );
-        my $pid = fork();
-        die "Unable to fork the bounded command: $!" if !defined $pid;
-        if ( $pid == 0 ) {
-            open STDOUT, '>', $capture or exit 127;
-            open STDERR, '>&', \*STDOUT or exit 127;
-            exec $^X, '-I' . File::Spec->catdir( $REPO, 'lib' ),
-              File::Spec->catfile( $REPO, 'bin', 'd2' ), 'housekeeper';
-            exit 127;
-        }
-        my ( $status, $timed_out ) = ( undef, 0 );
-        my $deadline = Time::HiRes::time() + 20;
-        while (1) {
-            my $done = waitpid( $pid, POSIX::WNOHANG() );
-            if ( $done == $pid ) { $status = $?; last }
-            if ( Time::HiRes::time() >= $deadline ) {
-                $timed_out = 1;
-                kill 'KILL', $pid;
-                waitpid $pid, 0;
-                last;
-            }
-            Time::HiRes::sleep(0.1);
-        }
-        my $out = '';
-        if ( open my $fh, '<:raw', $capture ) {
-            $out = do { local $/; scalar <$fh> } // '';
-            close $fh;
-        }
-        my $exit = defined $status ? $status >> 8 : -1;
+        my ( $out, $exit, $timed_out ) =
+          run_d2_bounded( $capture, 'housekeeper' );
         ok( !$timed_out && $exit != 0
               && $out =~ /"ok"\s*:\s*(?:0|false)/
               && $out =~ /removed_count/
@@ -5452,7 +5502,7 @@ SEAM
               && !lstat $gone_file,
             '(56) guard: the fifo gone, the real command answers ok - the fifo was the only fault' )
           or diag( "exit $clean_exit, output: " . substr( $clean_out, 0, 600 ) );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
     # --- (57) Serve spawns no unmarked staged core -----------------
     # Cells 52 and 55 judged the typed command. The serve seat was
@@ -5473,7 +5523,7 @@ SEAM
         require Developer::Dashboard::RuntimeManager;
         my $home = tempdir( CLEANUP => 1 );
         $ENV{HOME} = $home;
-        chdir $home or die "Unable to chdir to $home: $!";
+        chdir_to( $home );
         my ( $healthy_out, $healthy_exit ) = run_d2_cmd( 'auth', 'list-users' );
         my $rt   = build_runtime($home);
         my $core = File::Spec->catfile( $rt->{paths}->home_runtime_root, 'cli', 'dd', '_dashboard-core' );
@@ -5523,7 +5573,7 @@ SEAM
               && ( grep { /_dashboard-core\z/ && -f $_ } @again ),
             '(57) guard: the managed core restored, the serve command builds again - the seat was really there' )
           or diag("command @again");
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (58) No housekeeper report prints a live session id -------
@@ -5575,7 +5625,7 @@ SEAM
         CORE::unlink($fifo) if -p $fifo;
         ok( ordinary( $rt, $cookie ) == 200,
             '(58) guard: the fifo gone, that very session works again - the id at risk was a live bearer token, no fixture name' );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (59) Invalid rotation loses no whole run, real CLI --------
@@ -5595,7 +5645,7 @@ SEAM
         local $ENV{TMP}    = $tmp;
         my $home = tempdir( CLEANUP => 1 );
         $ENV{HOME} = $home;
-        chdir $home or die "Unable to chdir to $home: $!";
+        chdir_to( $home );
         my ( undef, $staged_exit ) = run_d2_cmd( 'auth', 'list-users' );
         my $rt = build_runtime($home);
         $rt->{auth}->add_user( username => 'rot_gone',  password => 'rot-gone-123456789', role => 'helper' );
@@ -5647,7 +5697,7 @@ SEAM
               && ordinary( $rt, $stand_cookie ) == 200,
             '(59) guard: the rotation gone, the real command answers ok and everything collectable is gone, the stander standing' )
           or diag( "exit $clean_exit, output: " . substr( $clean_out, 0, 600 ) );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (60) A refused session unlink is never ok true ------------
@@ -5667,7 +5717,7 @@ SEAM
         local $ENV{TMP}    = $tmp;
         my $home = tempdir( CLEANUP => 1 );
         my $rt   = build_runtime($home);
-        chdir $home or die "Unable to chdir to $home: $!";
+        chdir_to( $home );
         $rt->{auth}->add_user( username => 'ref_gone', password => 'ref-gone-123456789', role => 'helper' );
         my ( undef, undef, $id ) = login( $rt, 'ref_gone', 'ref-gone-123456789' );
         my $gone_file = File::Spec->catfile( $rt->{paths}->sessions_root, "$id.json" );
@@ -5705,7 +5755,7 @@ SEAM
           ->run( min_age_seconds => 3600 );
         ok( $clean->{ok} && !lstat $gone_file,
             '(60) guard: the seam lifted, the same expired session is collected at ok true - the refusal was the only fault' );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
     # --- (61) An inherited RUNNING_HELPER spawns no unmarked core --
     # Cells 52, 55 and 57 judged the typed command and the serve
@@ -5733,7 +5783,7 @@ SEAM
         require Developer::Dashboard::SystemMenu::Runner;
         my $home = tempdir( CLEANUP => 1 );
         $ENV{HOME} = $home;
-        chdir $home or die "Unable to chdir to $home: $!";
+        chdir_to( $home );
         my ( undef, $healthy_exit ) = run_d2_cmd( 'auth', 'list-users' );
         my $rt   = build_runtime($home);
         my $core = File::Spec->catfile( $rt->{paths}->home_runtime_root, 'cli', 'dd', '_dashboard-core' );
@@ -5798,7 +5848,7 @@ SEAM
         ok( $names_staged->( $server->_ssl_backend_command($daemon) )
               && $names_staged->( $runner->_default_worker_command ),
             '(61) guard: the managed core restored, both builders name it again - the seats were really there' );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (62) An invalid rotation VALUE loses no whole run ---------
@@ -5820,7 +5870,7 @@ SEAM
         local $ENV{TMP}    = $tmp;
         my $home = tempdir( CLEANUP => 1 );
         $ENV{HOME} = $home;
-        chdir $home or die "Unable to chdir to $home: $!";
+        chdir_to( $home );
         my ( undef, $staged_exit ) = run_d2_cmd( 'auth', 'list-users' );
         my $rt = build_runtime($home);
         $rt->{auth}->add_user( username => 'val_gone',   password => 'val-gone-123456789', role => 'helper' );
@@ -5872,7 +5922,7 @@ SEAM
               && ordinary( $rt, $stand_cookie ) == 200,
             '(62) guard: the rotation gone, the real command answers ok and everything collectable is gone, the stander standing' )
           or diag( "exit $clean_exit, output: " . substr( $clean_out, 0, 600 ) );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
     # --- (63) A corrupt regular session record is never ok true ----
@@ -5894,7 +5944,7 @@ SEAM
         local $ENV{TMP}    = $tmp;
         my $home = tempdir( CLEANUP => 1 );
         my $rt   = build_runtime($home);
-        chdir $home or die "Unable to chdir to $home: $!";
+        chdir_to( $home );
         $rt->{auth}->add_user( username => 'bad_rec',  password => 'bad-rec-1234567890', role => 'helper' );
         $rt->{auth}->add_user( username => 'bad_gone', password => 'bad-gone-123456789', role => 'helper' );
         my ( undef, $bad_cookie, $bad_id ) = login( $rt, 'bad_rec',  'bad-rec-1234567890' );
@@ -5936,7 +5986,7 @@ SEAM
           ->run( min_age_seconds => 3600 );
         ok( $clean->{ok} && !lstat $bad_file,
             '(63) guard: the corrupt record gone, the run answers ok true - the record was the only fault' );
-        chdir $REPO or die "Unable to chdir to $REPO: $!";
+        chdir_to( $REPO );
     }
 
 }
@@ -6143,7 +6193,7 @@ sub lan_ip {
 
         my $home = Local::WebSocketProbe::make_home();
         $ENV{HOME} = $home;
-        chdir $home or die "Unable to chdir to $home: $!";
+        chdir_to( $home );
         my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
         my $rt = build_runtime( $home, $paths, $config );
 
