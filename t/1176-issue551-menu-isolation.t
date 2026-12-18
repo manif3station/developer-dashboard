@@ -889,7 +889,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'runner lifecycle cells stage POSIX processes', 48
+    skip 'runner lifecycle cells stage POSIX processes', 55
       if $^O eq 'MSWin32';
 
     # Spawned, the service's own child, and $? the caller's.
@@ -1377,7 +1377,7 @@ SERVICE
                 flock( $arbiter, 2 ) or die $!;
                 sleep 4;
                 my $table = Developer::Dashboard::GoRoutine::process_table();
-                my ($watcher) = map { $_->{pid} }
+                my ($watcher) = sort { $a <=> $b } map { $_->{pid} }
                   grep { $_->{ppid} == $$ && $_->{pid} != $pid_a }
                   @{ $table->{rows} || [] };
                 if ( $watcher && $watcher != $$ ) {
@@ -1401,6 +1401,133 @@ SERVICE
         kill 'KILL', grep { $_ && $_ != $$ }
           ( _entries($entries_a), _entries($entries_b),
             _entry_parents($entries_b) );
+    }
+
+    # Monitor hostile read, 18 Dec 2026. The monitor is a
+    # new process and a new failure shape: killed alone it
+    # must not take the menu with it, and a watcher dead at
+    # the stop, with the monitor in no state to restore it,
+    # must never hang the shutdown or leave its worker as an
+    # orphan behind a success verdict. The dead-at-stop
+    # service is its own spawned process, so a hanging stop
+    # reds inside a bound instead of hanging the suite.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        my ( $monitor, $stood_after );
+        my $returned_at;
+        my $result = eval {
+            _runner($command)->run_with( sub {
+                _wait_entries( $entries, 1, 20 );
+                my ($watcher) = _entry_parents($entries);
+                my $table = Developer::Dashboard::GoRoutine::process_table();
+                ($monitor) = map { $_->{pid} }
+                  grep { $_->{ppid} == $$ && $_->{pid} != $watcher }
+                  @{ $table->{rows} || [] };
+                kill 'KILL', $monitor if $monitor;
+                sleep 2;
+                my ($worker) = _entries($entries);
+                $stood_after = $worker
+                  && Developer::Dashboard::GoRoutine::process_running($worker);
+                $returned_at = Time::HiRes::time();
+                return 'served';
+            } );
+        };
+        ok( $monitor && $stood_after,
+            'monitor death: a monitor stood to kill and the '
+              . 'menu worker stands on without it' );
+        ok( $result eq 'served'
+              && Time::HiRes::time() - ( $returned_at || 0 ) < 25,
+            'monitor death: the stop is bounded and the '
+              . 'result stands' );
+        my @left = ( _entries($entries), _entry_parents($entries), $monitor || () );
+        ok( _all_gone( grep { $_ != $$ } @left ) && _record_clear($lock),
+            'monitor death cleanup: no orphan, no record' );
+        kill 'KILL', grep { $_ && $_ != $$ } @left;
+    }
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        my $pids = File::Spec->catfile( $dir, 'pids' );
+        my $script = _write( File::Spec->catfile( $dir, 'service.pl' ),
+            <<'SERVICE' );
+use strict;
+use warnings;
+{ package Local::Menu551Store;
+  sub new { bless {}, shift }
+  sub list_indicators { return ( { name => 'build', icon => 'B', status => 'ok' } ) }
+}
+require Developer::Dashboard::SystemMenu::Runner;
+require Developer::Dashboard::GoRoutine;
+my ( $entries, $pids, @command ) = @ARGV;
+my $runner = Developer::Dashboard::SystemMenu::Runner->new(
+    config => { collectors => [
+        { name => 'build', indicator => { macmenu => 1, icon => 'B' } },
+    ] },
+    platform       => 'macos',
+    store          => Local::Menu551Store->new,
+    worker_command => \@command,
+);
+$runner->run_with( sub {
+    my $line;
+    for ( 1 .. 200 ) {
+        if ( open my $fh, '<', $entries ) { $line = <$fh>; close $fh }
+        last if $line;
+        select undef, undef, undef, 0.1;
+    }
+    my ( $worker, undef, $watcher ) = split ' ', $line || '';
+    my $table = Developer::Dashboard::GoRoutine::process_table();
+    my ($monitor) = map { $_->{pid} }
+      grep { $_->{ppid} == $$ && $_->{pid} != $watcher }
+      @{ $table->{rows} || [] };
+    open my $out, '>', $pids or die $!;
+    print {$out} join( ' ', $worker || 0, $watcher || 0, $monitor || 0 ), "\n";
+    close $out;
+    kill 'STOP', $monitor if $monitor;
+    kill 'KILL', $watcher if $watcher;
+    return 'served';
+} );
+SERVICE
+        my $service = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, "-I$Bin/../blib/arch", "-I$Bin/../blib/lib",
+              "-I$Bin/../lib", $script, $entries, $pids, @{$command} ],
+            { stdout => File::Spec->catfile( $dir, 'service.out' ),
+              stderr => File::Spec->catfile( $dir, 'service.err' ) },
+        );
+        my $until = Time::HiRes::time() + 30;
+        select undef, undef, undef, 0.1
+          while !-s $pids && Time::HiRes::time() < $until;
+        my ( $worker, $watcher, $monitor );
+        if ( open my $fh, '<', $pids ) {
+            ( $worker, $watcher, $monitor ) = split ' ', <$fh> || '';
+            close $fh;
+        }
+        ok( $worker && $watcher && $monitor,
+            'dead at stop premise: worker, watcher and '
+              . 'monitor all stood' )
+          or diag "worker @{[ $worker || 'none' ]} watcher "
+          . "@{[ $watcher || 'none' ]} monitor @{[ $monitor || 'none' ]}";
+        my $exited = _gone_inside( 25, $service );
+        ok( $exited,
+            'dead at stop: a watcher killed with its monitor '
+              . 'stopped never hangs the service shutdown; '
+              . 'the service ends inside 25 seconds' );
+        my @pair = grep { $_ } ( $worker, $watcher );
+        ok( _gone_inside( 10, @pair ),
+            'dead at stop: the dead watcher worker is ended '
+              . 'by the stop, never left an orphan behind a '
+              . 'success verdict' );
+        ok( _record_clear($lock),
+            'dead at stop cleanup: no instance record claims '
+              . 'a worker' );
+        kill 'CONT', $monitor if $monitor;
+        kill 'KILL', grep { $_ && $_ != $$ } ( $service, @pair, $monitor || () );
+        eval { Developer::Dashboard::GoRoutine::wait_process($service) }
+          if $service;
     }
 
 }
