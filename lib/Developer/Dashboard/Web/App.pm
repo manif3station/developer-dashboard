@@ -2890,25 +2890,36 @@ function ddLoadBlocks(text) {
 // the action's click is then the one submit, in its own mode.
 // Leaving an action without activating it, or releasing a pointer
 // that never clicked, runs the deferred autosave, so no edit is
-// dropped either. One submit stands per page, so a double Play
-// cannot save twice.
+// dropped either. One explicit action stands per page, so a
+// double Play cannot save twice; a blur autosave already in
+// flight never drops the action that follows it, because the
+// action posts the same typed instruction in its own mode and
+// the render the user asked for must still open.
 const ddPreviewButton = document.getElementById('editor-preview-button');
 const ddSaveButton = document.getElementById('editor-save-button');
 const ddEditorActions = [ddPlayButton, ddPreviewButton, ddSaveButton].filter(function(button) { return button; });
 let ddSubmitStarted = false;
+let ddActionSubmitStarted = false;
 let ddActionIntent = false;
 let ddAutosaveDeferred = false;
-function ddSubmitEditor(mode, action) {
-  if (ddSubmitStarted) return;
+let ddReleaseTimer = null;
+function ddSubmitEditor(mode, action, explicit) {
+  if (explicit ? ddActionSubmitStarted : ddSubmitStarted) return;
   ddSubmitStarted = true;
+  if (explicit) ddActionSubmitStarted = true;
   if (action) ddForm.action = action;
   ddMode.value = mode;
   ddComposeInstruction();
   ddForm.submit();
 }
-function ddAutosaveEditor() {
+function ddAutosaveEditor(released) {
   if (ddForm.contains(document.activeElement)) return;
-  if (ddEditorActions.indexOf(document.activeElement) >= 0) return;
+  // Focus resting on an action normally means the action may
+  // still be activated, so a plain blur leaves it alone. A
+  // pointer released without a click has already decided
+  // otherwise: that abandoned press saves even with Play
+  // focused, or the edit would sit unsaved for good.
+  if (!released && ddEditorActions.indexOf(document.activeElement) >= 0) return;
   ddSubmitEditor('edit');
 }
 ddForm.addEventListener('focusout', function(event) {
@@ -2927,8 +2938,18 @@ ddForm.addEventListener('submit', function() {
 ddEditorActions.forEach(function(button) {
   // Intent before focus moves: some browsers never focus a button
   // on click, so relatedTarget alone cannot name where focus went.
-  button.addEventListener('pointerdown', function() { ddActionIntent = true; });
-  button.addEventListener('mousedown', function() { ddActionIntent = true; });
+  // A fresh press also cancels any release timer a previous press
+  // left standing, so that timer can never autosave in the middle
+  // of a held press and beat its click.
+  function ddNoteActionIntent() {
+    ddActionIntent = true;
+    if (ddReleaseTimer !== null) {
+      window.clearTimeout(ddReleaseTimer);
+      ddReleaseTimer = null;
+    }
+  }
+  button.addEventListener('pointerdown', ddNoteActionIntent);
+  button.addEventListener('mousedown', ddNoteActionIntent);
   button.addEventListener('focusout', function(event) {
     if (ddForm.contains(event.relatedTarget)) {
       ddActionIntent = false;
@@ -2938,22 +2959,28 @@ ddEditorActions.forEach(function(button) {
     if (ddEditorActions.indexOf(event.relatedTarget) >= 0) return;
     ddActionIntent = false;
     if (!ddAutosaveDeferred) return;
-    window.setTimeout(ddAutosaveEditor, 0);
+    window.setTimeout(function() { ddAutosaveEditor(); }, 0);
   });
 });
 window.addEventListener('pointerup', function() {
   if (!ddActionIntent) return;
   // The click that follows a real activation submits at once; a
   // pointer released off the button never clicks, so the deferred
-  // autosave stands instead of the edit sitting unsaved.
-  window.setTimeout(function() {
+  // autosave stands instead of the edit sitting unsaved. The timer
+  // is kept so a fresh press can cancel it before it fires.
+  ddReleaseTimer = window.setTimeout(function() {
+    ddReleaseTimer = null;
     ddActionIntent = false;
-    if (ddAutosaveDeferred) ddAutosaveEditor();
+    if (ddAutosaveDeferred) ddAutosaveEditor(true);
   }, 500);
 });
 window.addEventListener('pointercancel', function() {
   ddActionIntent = false;
-  if (ddAutosaveDeferred) window.setTimeout(ddAutosaveEditor, 0);
+  if (ddReleaseTimer !== null) {
+    window.clearTimeout(ddReleaseTimer);
+    ddReleaseTimer = null;
+  }
+  if (ddAutosaveDeferred) window.setTimeout(function() { ddAutosaveEditor(true); }, 0);
 });
 if (ddPlayButton) {
   ddPlayButton.addEventListener('click', function() {
@@ -2969,17 +2996,17 @@ if (ddPlayButton) {
       || ddPlayButton.getAttribute('data-play-url');
     ddSubmitEditor('render', playUrl
       ? playUrl + (playUrl.indexOf('?') >= 0 ? '&' : '?') + 'dd_play=1'
-      : playUrl);
+      : playUrl, true);
   });
 }
 if (ddPreviewButton) {
   ddPreviewButton.addEventListener('click', function() {
-    ddSubmitEditor('render');
+    ddSubmitEditor('render', null, true);
   });
 }
 if (ddSaveButton) {
   ddSaveButton.addEventListener('click', function() {
-    ddSubmitEditor('edit');
+    ddSubmitEditor('edit', null, true);
   });
 }
 window.addEventListener('resize', function() {
