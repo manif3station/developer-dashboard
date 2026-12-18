@@ -44,12 +44,35 @@ my $DRIVER = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-bridge-driver.js' );
 my $LIB_JS = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
 
 sub _find_node {
+    # Both executable names are sought, node first: the suite
+    # also runs natively on Windows, where the executable is
+    # node.exe, so an extensionless probe skipped this file
+    # there while node stood on the PATH. A candidate must be
+    # a regular executable file: a directory named node is
+    # executable to -x and is no interpreter.
     for my $dir ( File::Spec->path ) {
-        my $candidate = File::Spec->catfile( $dir, 'node' );
-        return $candidate if -x $candidate;
+        next if !defined $dir || $dir eq '';
+        next if $dir eq '.' || File::Spec->canonpath($dir) eq '.';
+        for my $name ( 'node', 'node.exe' ) {
+            my $candidate = File::Spec->catfile( $dir, $name );
+            return $candidate if -f $candidate && -x $candidate;
+        }
     }
     return undef;
 }
+
+subtest 'node is found by its platform name' => sub {
+    my $bindir = tempdir( CLEANUP => 1 );
+    make_path( File::Spec->catdir( $bindir, 'node' ) );
+    my $exe = File::Spec->catfile( $bindir, 'node.exe' );
+    open my $efh, '>', $exe or die "cannot stage node.exe: $!";
+    print {$efh} "staged\n";
+    close $efh;
+    chmod 0755, $exe;
+    my $found = do { local $ENV{PATH} = $bindir; _find_node() };
+    is( $found, $exe,
+        'a PATH carrying only node.exe, and a directory named node, yields the executable' );
+};
 
 # The producer spools live in the temp dir, and the unreadable
 # fixture unlinks its own spool by glob: the whole file runs

@@ -28,6 +28,7 @@ use utf8;
 
 use File::Path qw(make_path);
 use File::Spec;
+use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use Test::More;
 use Config ();
@@ -42,21 +43,49 @@ my $DRIVER = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-longform-driver.js' 
 my $LIB_JS = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
 
 sub _find_node {
+    # Both executable names are sought, node first: the suite
+    # also runs natively on Windows, where the executable is
+    # node.exe, so an extensionless probe skipped this file
+    # there while node stood on the PATH. A candidate must be
+    # a regular executable file: a directory named node is
+    # executable to -x and is no interpreter.
     for my $dir ( File::Spec->path ) {
-        my $candidate = File::Spec->catfile( $dir, 'node' );
-        return $candidate if -x $candidate;
+        next if !defined $dir || $dir eq '';
+        next if $dir eq '.' || File::Spec->canonpath($dir) eq '.';
+        for my $name ( 'node', 'node.exe' ) {
+            my $candidate = File::Spec->catfile( $dir, $name );
+            return $candidate if -f $candidate && -x $candidate;
+        }
     }
     return undef;
 }
+
+subtest 'node is found by its platform name' => sub {
+    my $bindir = tempdir( CLEANUP => 1 );
+    make_path( File::Spec->catdir( $bindir, 'node' ) );
+    my $exe = File::Spec->catfile( $bindir, 'node.exe' );
+    open my $efh, '>', $exe or die "cannot stage node.exe: $!";
+    print {$efh} "staged\n";
+    close $efh;
+    chmod 0755, $exe;
+    my $found = do { local $ENV{PATH} = $bindir; _find_node() };
+    is( $found, $exe,
+        'a PATH carrying only node.exe, and a directory named node, yields the executable' );
+};
 
 # One driver run: subscribes the given identities in one page and
 # returns the decoded map of identity to received payloads.
 sub _run_driver {
     my ( $port, $wait_ms, @identities ) = @_;
-    my $cmd = join ' ',
-      map { my $a = $_; $a =~ s/'/'\\''/g; "'$a'" }
-      ( $NODE, $DRIVER, $LIB_JS, $port, $wait_ms, @identities );
-    my $out = `$cmd 2>/dev/null`;
+    # List form, no shell: the probe now finds node.exe on
+    # Windows, where POSIX single quoting and /dev/null
+    # would break the launch the probe just enabled.
+    my $out;
+    if ( open my $nfh, '-|', $NODE, $DRIVER, $LIB_JS, $port, $wait_ms, @identities ) {
+        local $/;
+        $out = <$nfh>;
+        close $nfh;
+    }
     return undef if !defined $out || $out !~ /\{/;
     my $decoded = eval { json_decode($out) };
     return $decoded && ref $decoded eq 'HASH' ? $decoded : undef;
