@@ -199,6 +199,9 @@ sub _raw_pair {
     }
     my %fields = %{ ref $layer->{web} eq 'HASH' ? $layer->{web} : {} };
     $fields{no_editor} = defined $policy ? $policy : 0;
+    # Absence or corruption is not an editable marker:
+    # only an observed entry may count as landed.
+    $fields{_marker} = $policy;
     $fields{ssl}           = $fields{ssl}           ? 1 : 0;
     $fields{no_indicators} = $fields{no_indicators} ? 1 : 0;
     return \%fields;
@@ -208,11 +211,11 @@ sub _raw_pair {
 # what it returns or throws.
 sub _read {
     my ($fx) = @_;
-    my $settings;
+    my ( $settings, $error );
     my ( $out, $err ) = capture {
         $settings = eval { $fx->{mk}->()->web_settings };
+        $error = $settings ? '' : ( $@ // 'died' );
     };
-    my $error = $settings ? '' : ( $@ // 'died' );
     return ( $settings, "$out$err", $error );
 }
 
@@ -324,7 +327,8 @@ for my $direction (qw(closing opening)) {
         "$direction premise: a completed explicit save makes $total atomic writes" )
       or diag "exit=$pexit out=$pout err=$perr";
     my ( $done, $said, $error ) = _read($probe);
-    ok( $done && $said !~ $named
+    my ( $done2, $said2 ) = _read($probe);
+    ok( $done && $done2 && "$said$said2" !~ $named
           && _acceptable( $direction, $done, 1 )
           && $done->{no_editor} == ( $direction eq 'closing' ? 1 : 0 ),
         "$direction guard: a normal save is whole and silent, no intent left standing" )
@@ -335,8 +339,8 @@ for my $direction (qw(closing opening)) {
         my $fx = _standing($direction);
         my ( $out, $err, $exit ) = _child( $fx, $stop, $direction );
         my $before = _raw_pair($fx);
-        my $marker_landed =
-          $direction eq 'opening' && $before->{no_editor} == 0 ? 1 : 0;
+        my $marker_landed = $direction eq 'opening'
+          && defined $before->{_marker} && $before->{_marker} == 0 ? 1 : 0;
         ok( $out =~ /INTERRUPTED/ && $out !~ /COMPLETED/ && $exit != 0,
             "$direction stop $stop premise: stopped hard after atomic write $stop of $total" )
           or diag "exit=$exit out=$out err=$err " . _describe($before);
@@ -347,6 +351,24 @@ for my $direction (qw(closing opening)) {
             ok( $error =~ $named,
                 "$direction stop $stop: the next start refuses by name, never serves the mixed pair" )
               or diag "error=$error before=" . _describe($before);
+            # A refusal that repeats for ever is a wedge, not
+            # reconciliation: re-running the explicit command
+            # must land whole and leave a clean read.
+            my $recovered = eval {
+                $fx->{mk}->()->save_global_web_settings(
+                    $direction eq 'closing'
+                    ? ( no_editor => 1, %wide )
+                    : ( no_editor => 0, %narrow ) );
+                1;
+            };
+            my $rerr = $recovered ? '' : ( $@ // 'died' );
+            my ( $clean, $csaid, $cerr ) = _read($fx);
+            ok( $recovered && $clean && $csaid !~ $named
+                  && _acceptable( $direction, $clean, 1 )
+                  && $clean->{no_editor}
+                  == ( $direction eq 'closing' ? 1 : 0 ),
+                "$direction stop $stop: refusal is not a wedge, the explicit command again lands whole and clean" )
+              or diag "rerr=$rerr said=$csaid cerr=$cerr " . _describe($clean);
             next;
         }
         ok( _acceptable( $direction, $settings, $marker_landed )
@@ -379,19 +401,25 @@ for my $direction (qw(closing opening)) {
     ok( $out =~ /INTERRUPTED/ && $exit != 0,
         'flagless road premise: a closing save stopped mid-transition' )
       or diag "exit=$exit out=$out err=$err";
-    my $saved;
+    my ( $saved, $error );
     my ( $sout, $serr ) = capture {
         $saved = eval {
             $fx->{mk}->()->save_global_web_settings(
                 host => '127.0.0.1', port => 17890 );
             1;
         };
+        $error = $saved ? '' : ( $@ // 'died' );
     };
-    my $error = $saved ? '' : ( $@ // 'died' );
-    ok( "$sout$serr$error" =~ $named,
-        'a flagless save detects the standing interruption by name before overwriting it' )
+    # Naming it is not enough: a warning followed by a
+    # silent overwrite into an editable or still-standing
+    # state must red. Refused, or read-only and clean after.
+    my ( $after, $asaid, $aerr ) = $saved ? _read($fx) : ( undef, '', '' );
+    ok( "$sout$serr$error" =~ $named
+          && ( !$saved
+            || ( $after && $after->{no_editor} == 1 && $asaid !~ $named ) ),
+        'a flagless save detects the standing interruption by name and never leaves it editable or standing' )
       or diag "saved=" . ( $saved // 'undef' ) . " said=$sout$serr error=$error"
-      . ' raw=' . _describe( _raw_pair($fx) );
+      . " asaid=$asaid aerr=$aerr raw=" . _describe( _raw_pair($fx) );
 }
 {
     my $fx = _standing('closing');
@@ -399,14 +427,14 @@ for my $direction (qw(closing opening)) {
     ok( $out =~ /INTERRUPTED/ && $exit != 0,
         'fresh explicit premise: a closing save stopped mid-transition' )
       or diag "exit=$exit out=$out err=$err";
-    my $saved;
+    my ( $saved, $error );
     my ( $sout, $serr ) = capture {
         $saved = eval {
             $fx->{mk}->()->save_global_web_settings( no_editor => 0, %narrow );
             1;
         };
+        $error = $saved ? '' : ( $@ // 'died' );
     };
-    my $error = $saved ? '' : ( $@ // 'died' );
     my ( $after, undef, $rerror ) = $saved ? _read($fx) : ( undef, '', '' );
     # The explicit command again is the recovery road: a
     # design that refuses starts until the operator
@@ -430,7 +458,8 @@ for my $direction (qw(closing opening)) {
     my $other = _stage(
         fresh => $fx->{fresh}, name => 'other', fields => \%narrow );
     my ( $settings, $said, $error ) = _read($other);
-    ok( $out =~ /INTERRUPTED/ && $settings && $settings->{no_editor} == 0
+    ok( $out =~ /INTERRUPTED/ && $said !~ $named
+          && $settings && $settings->{no_editor} == 0
           && _fields_are( $settings, \%narrow ),
         'confinement: another project reads ordinary and editable beside the interruption' )
       or diag "said=$said error=$error " . _describe($settings);
@@ -456,6 +485,11 @@ for my $direction (qw(closing opening)) {
 {
     my $fx = _stage();
     $fx->{mk}->()->save_global_web_settings( no_editor => 1, %wide );
+    my $op = _bytes( $fx->{operator} ) // '';
+    ok( $op =~ /no_editor_explicit/ && $op =~ /0\.0\.0\.0/
+          && !-f $fx->{layer},
+        'same-file premise: marker and bind really stand in the one operator file, no layered file' )
+      or diag "operator=$op layer=$fx->{layer}";
     my ( $closed, $said, $error ) = _read($fx);
     $fx->{mk}->()->save_global_web_settings( no_editor => 0, %narrow );
     my ( $opened, $said2, $error2 ) = _read($fx);
