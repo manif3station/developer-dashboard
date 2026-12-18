@@ -3071,10 +3071,21 @@ async function runcmdMain() {
     await sleep(400);
     lib.subscribe(A, (f) => { framesA.push(f.raw); });
     const aStood = await stood(s1);
+    // Windows first run (proof 1210): a fixed six seconds
+    // is not a premise. The close and the reconnect are
+    // waited for by name, with their times recorded, so a
+    // slow close handshake or a blocked server loop reads
+    // in the observation instead of as a bare segment miss.
+    const states = [];
+    const t0 = Date.now();
+    lib.onstate((st) => { states.push(st + '@' + (Date.now() - t0)); });
+    const readyBeforeClose = currentSocket ? currentSocket.readyState : null;
     if (currentSocket) currentSocket.close();
     lib.subscribe(B, () => {});
     lib.unsubscribe(B);
-    await sleep(6000);
+    const reconnected = !!(await rcWaitFor(
+      () => states.some((x) => x.indexOf('reconnected@') === 0), 25000));
+    await sleep(600);
     // The replay is judged by the output itself: a
     // resubscription inside the server's grace rejoins
     // the standing run, which never rewrites its start
@@ -3082,7 +3093,7 @@ async function runcmdMain() {
     const framesBefore = framesA.length;
     try { fs.writeFileSync(r1, ''); } catch (err) {}
     const closingRe = /^Command '.*' finished - stream ended$/;
-    { const deadline = Date.now() + 9000;
+    { const deadline = Date.now() + 20000;
       while (Date.now() < deadline) {
         const fresh = framesA.slice(framesBefore);
         if (fresh.some((x) => x.indexOf('slow end') >= 0)
@@ -3092,7 +3103,8 @@ async function runcmdMain() {
     const newFrames = framesA.slice(framesBefore);
     const closingSeen = newFrames.some((x) => closingRe.test(x));
     obs({ check: 'runcmd_unsent_replacement_withdrawn',
-      bStood, aStood, closingSeen,
+      bStood, aStood, closingSeen, states, reconnected,
+      readyBeforeClose, framesBefore, allFrames: framesA,
       aSegments: rcSegments(newFrames.filter(
         (x) => !closingRe.test(x)).join('\n')) });
     lib.close();
@@ -3131,7 +3143,10 @@ async function runcmdMain() {
       moved = true;
       // Stage while the library has cleared the socket and
       // before its close handler schedules reconnect.
+      const states = [];
+      const t0 = Date.now();
       lib.onstate((state) => {
+        states.push(state + '@' + (Date.now() - t0));
         if (!stageArmed || state !== 'close') return;
         stageArmed = false;
         spySent = [];
@@ -3141,9 +3156,14 @@ async function runcmdMain() {
           { identity: 'rz4' }));
       });
       stageArmed = true;
+      const readyBeforeClose = currentSocket ? currentSocket.readyState : null;
       if (currentSocket) currentSocket.close();
-      const callStaged = !!(await rcWaitFor(() => call, 6000));
-      const settled = callStaged && await rcAwait(call.rec, call.done, 9000);
+      // Proof 1210, Windows: the close notification did not
+      // stage the call inside six seconds, and nothing in
+      // the observation said why. Wait on the premise with
+      // a platform allowance and record every state.
+      const callStaged = !!(await rcWaitFor(() => call, 25000));
+      const settled = callStaged && await rcAwait(call.rec, call.done, 20000);
       const pageRefusals = pageFrames.filter(
         (x) => /^(Subscription|Send) refused:/.test(x)).length;
       const pageRefusalExact = pageFrames.some(
@@ -3154,7 +3174,8 @@ async function runcmdMain() {
       obs({ check: 'runcmd_disconnected_shield_refusal',
         bStood, callStaged, entryLiveAfterResubscribe, settled,
         rejected: call?.rec.rejected, pageRefusals, pageRefusalExact,
-        replaySubscribeSent, replayLeaveSent });
+        replaySubscribeSent, replayLeaveSent, states,
+        readyBeforeClose, pageFrames, spySent });
     } finally {
       stageArmed = false;
       try {

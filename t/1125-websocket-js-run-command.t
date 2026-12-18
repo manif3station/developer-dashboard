@@ -1186,6 +1186,7 @@ SKIP: {
 
     subtest 'unsent replacement withdrawn: the standing entry replays on reconnect' => sub {
         my $cell = $obs->{runcmd_unsent_replacement_withdrawn} || {};
+        diag explain $cell;
         ok( $cell->{bStood}, 'the earlier replacement stood' );
         ok( $cell->{aStood}, 'the standing entry stood before the drop' );
         ok( _segments_match( $cell->{aSegments}, 'start', 'slow end' ),
@@ -1196,6 +1197,7 @@ SKIP: {
 
     subtest 'disconnected resubscribe: the genuine refusal reaches both consumers' => sub {
         my $cell = $obs->{runcmd_disconnected_shield_refusal} || {};
+        diag explain $cell;
         ok( $cell->{callStaged}, 'the close notification staged the joined call' );
         ok( $cell->{bStood}, 'the replacement stood before the withdrawal' );
         ok( $cell->{settled}, 'the joined call settles' );
