@@ -246,9 +246,15 @@ sub _windows_process_api {
 # loudly, a steward that cannot judge its owner exits on that
 # refusal with nothing released, and registration - which must
 # never break the caller's own work - records the directory,
-# names the missing query once, and starts no steward and runs
-# no sweep it cannot judge. On a permanently API-less box the
-# directories leak to the machine guard; nothing hangs and
+# names the missing query once, and starts no steward. The
+# refusal is about guessing life or death, not about records
+# that need no owner verdict at all (CodeRabbit, PR 557): a
+# blind registration still prunes an aged record the reader
+# rejects and a record whose directory is already gone, or
+# ordinary File::Temp cleanup would leave one more standing
+# record behind every run. A standing directory, whatever its
+# owner, is never released blind. On a permanently API-less box
+# the directories leak to the machine guard; nothing hangs and
 # nothing living is released.
 sub _blind_watch_message {
     my $reason = $_WINDOWS_PROCESS_API_FAILED;
@@ -269,8 +275,9 @@ sub _warn_blind_watch_once {
     $BLIND_WATCH_WARNED = 1;
     my $message = _blind_watch_message();
     $message =~ s/\n\z//;
-    warn "$message; no steward is started and no sweep is run, "
-      . "directories are recorded but unmonitored\n";
+    warn "$message; no steward is started and no owner is judged, "
+      . "records needing no verdict are pruned and directories "
+      . "are recorded but unmonitored\n";
     return;
 }
 
@@ -409,8 +416,14 @@ sub _scope {
     return defined $abs && $abs ne '' ? $abs : File::Spec->rel2abs($cwd);
 }
 
-sub _sweep {
-    my ($scope) = @_;
+# The prune that needs no liveness verdict, sighted or blind
+# (CodeRabbit, PR 557). An aged record the reader rejects and
+# a record whose directory is already gone say nothing about
+# whether an owner lives, so dropping them guesses neither
+# life nor death. Returns the entries whose directories still
+# stand: only a sighted sweep may go on to judge their owners,
+# and a standing directory is never released blind.
+sub _prune_records_needing_no_verdict {
     # Prune entry files the reader rejects (Q round 3 claim 1,
     # PR 336): a torn write leaves them behind, and every other
     # path iterates only validated entries, so without this pass
@@ -423,12 +436,22 @@ sub _sweep {
         my $mtime = ( stat $file )[9];
         unlink $file if defined $mtime && time() - $mtime > 60;
     }
+    my @standing;
     for my $pair ( _entries() ) {
         my ( $file, $entry ) = @$pair;
         if ( !-d $entry->{path} ) {
             unlink $file;
             next;
         }
+        push @standing, $pair;
+    }
+    return @standing;
+}
+
+sub _sweep {
+    my ($scope) = @_;
+    for my $pair ( _prune_records_needing_no_verdict() ) {
+        my ( $file, $entry ) = @$pair;
         next if _owner_alive( $entry->{pid}, $entry->{starttime} );
         # Issue 381: a registration releases only its own suite's
         # dead-owner leftovers. An entry scoped to another suite
@@ -466,6 +489,11 @@ sub register {
     my $scope = _scope();
     if ( _windows_watch_blind() ) {
         _warn_blind_watch_once();
+
+        # No owner is judged and no standing directory is
+        # touched, but the records that need no verdict do not
+        # accumulate just because the watch is blind.
+        _prune_records_needing_no_verdict();
     }
     else {
         _sweep($scope);
@@ -631,7 +659,10 @@ ends and its files are capped while it runs. On Windows the owner
 watch needs Win32::API for an exact-pid exit proof; without it the
 watch refuses loudly rather than guessing, registration records
 directories unmonitored and starts no steward, and the machine
-guard is what reclaims them.
+guard is what reclaims them. Records needing no liveness verdict
+are still pruned blind - an aged record the reader rejects, and a
+record whose directory is already gone - while no standing
+directory is ever released without the query.
 
 =head1 WHEN TO USE
 
