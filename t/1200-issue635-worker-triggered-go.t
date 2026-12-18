@@ -25,6 +25,16 @@ use Developer::Dashboard::GoRoutine qw(go wait_all channel context);
 # loose (it must name the worker and the restricted thing, not an
 # exact sentence). Main and plain forms are unchanged.
 #
+# Worker context(cancel) is IN, not refused, and pinned as a
+# baseline. It is not the kill() defect: context state lives by
+# name in the locked C registry (eng_ctx_cancel under
+# eng_ctx_mutex, first cancel wins), no cloned Perl record and no
+# ID main can mint again, and the POD contracts cancel as safe
+# from several routines at once. Cooperative cancellation from a
+# worker is the designed feature; a guard that refuses context()
+# whole in a worker would break it and reds here. Only
+# context(after), which starts a watcher, is refused.
+#
 # Timing is scaled down from the ticket's after=8 in a 2-3s window
 # where discrimination is proven: the collision cell puts the
 # worker deadline at 0.4s and main's at 4s inside a 1.2s pump, so
@@ -271,6 +281,37 @@ sub _run_helper {
         return;
     }
 
+    if ( $mode eq 'ctxcancel' ) {
+
+        # Worker cancel is allowed and effective. Main creates the
+        # context and stands a watcher on it; only the worker ever
+        # cancels, so the watcher firing, the cancelled state and
+        # the worker's own cause can come from nowhere else.
+        context( with_cancel_cause => 'c635c' );
+        channel( slot => 'r635ctx', 10 );
+        context( after => 'c635c',
+            sub { channel( send => 'r635ctx', 'worker-cancel-delivered' ) } );
+        _log_line( $log,
+            'PREMISE ctxcancel err='
+              . ( context( err => 'c635c' ) // 'live' ) );
+        my ( $ran, $result ) = _worker_attempt(
+            'ctxcancel',
+            sub {
+                context( cancel => 'c635c', cause => 'worker-cancel-635' );
+                return 1;
+            }
+        );
+        _log_line( $log, $ran );
+        _log_line( $log, $result );
+        _log_line( $log, channel( receive => 'r635ctx' ) );
+        _log_line( $log,
+                'CTXCANCEL err='
+              . ( context( err => 'c635c' ) // 'live' )
+              . ' cause='
+              . ( context( cause => 'c635c' ) // 'none' ) );
+        return;
+    }
+
     if ( $mode eq 'baselines' ) {
 
         # Plain go() inside a worker still runs.
@@ -501,6 +542,20 @@ for my $mode (qw(kill timeout)) {
 }
 
 {
+    my ( $exited, $log ) = _run_mode('ctxcancel');
+    ok( $exited, 'context cancel helper completed inside its deadline' );
+    like( $log, qr/^ran ctxcancel$/m, 'premise: cancel worker ran' );
+    like( $log, qr/PREMISE ctxcancel err=live/,
+        'premise: the context was live before the worker cancel' );
+    like( _result( $log, 'ctxcancel' ), qr/died=0 handle=1/,
+        'worker context(cancel) is not refused by the worker guard' );
+    like( $log, qr/^worker-cancel-delivered$/m,
+        'the main watcher fires on the worker cancel, the only cancel made' );
+    like( $log, qr/CTXCANCEL err=cancelled cause=worker-cancel-635/,
+        'main reads the cancelled state and the worker cause from the registry' );
+}
+
+{
     my ( $exited, $log ) = _run_mode('baselines');
     ok( $exited, 'baselines helper completed inside its deadline' );
     like( $log, qr/^plain-inner$/m, 'plain go() inside a worker still runs' );
@@ -568,6 +623,9 @@ still firing as the standing control.
 =head1 EXPECTED STATE
 
 Red on master in the refusal, collision, every, phantom, kill,
-timeout and worker context cells, with baselines green. All green
+timeout and worker context(after) cells, with baselines green,
+worker context(cancel) among them: it is designed cross-routine
+cancellation in the locked C registry, not corruption, and must
+stay green after the guard lands too. All green
 once the worker guard lands. A skip is never a pass; the
 threadless shape is a different, named judgement, not a skip.
