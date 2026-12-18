@@ -2448,10 +2448,20 @@ C<wait_all()> is the explicit barrier: call it whenever outstanding routines
 must finish before the program continues or exits.  It waits until no finite
 routine is still running.  Repeating routines (a repeating timer, the accept loop)
 are services, not tasks, and are not waited for.  At normal process exit an
-END block drains outstanding finite routines first (repeating routines are
-cancelled), with a 30 second bound, so a routine that was scheduled but never
-waited for still runs before the process ends.  C<POSIX::_exit> skips the
-drain, as before.
+END block cancels repeating routines and drains pending triggered
+routines against a 30 second deadline, checked only between pump
+calls and not between callbacks: one pump call can dispatch every
+ready and due callback, and any that become due while it runs, well
+past the deadline even where every callback returns, and a triggered
+callback that blocks after dispatch never returns to that check, so
+it can hang process exit indefinitely.
+A plain C<go> routine never registers
+in the table that drain reads, so a plain routine started and never waited
+for is abandoned at exit, its work unfinished: that is a defect, and
+C<wait_all()> - which does wait for plain engine routines, and for routines
+started during the wait, within the limits under L</wait_all> - is the
+way round it today.  C<POSIX::_exit> skips
+the drain, as before.
 
 =head1 NATIVE PROCESSES
 
@@ -2849,7 +2859,9 @@ receives on that channel:
 =head2 wait_all
 
 Exported. The wait-for-everything barrier: it waits until every
-finite routine started before the call has finished, so call it
+finite routine in the calling interpreter started before the call,
+and any a routine or callback starts there during the wait itself,
+has finished, so call it
 whenever outstanding routines must finish before the program
 continues or exits. It waits for the slowest of them, and it
 imposes no order: routines finish in whatever order their work
@@ -2861,10 +2873,24 @@ Repeating routines are services, not tasks, and are not waited
 for, or the call would wait forever. A routine that is currently
 running, which is the case when C<wait_all> is called from inside
 a callback, is not waited for either, or it would wait for itself.
-At normal process exit an END block drains outstanding finite
-routines first, with a 30 second bound, so a routine that was
-started but never waited for still runs before the process ends;
-see DESCRIPTION. For waiting on one named set of routines rather
+Three further limits stand on the wait. A triggered routine a
+worker interpreter registers sits in that interpreter's table, not
+the caller's, so the caller's wait never sees it. Inside a worker
+interpreter
+C<wait_all> returns at once and waits for nothing. And a plain
+routine a timer callback starts during the wait can hang it if
+that routine blocks on a later main-thread timer: the next pass
+joins the routine before the timer can fire, so the main thread
+waits on a thread that is waiting on the main thread.
+At normal process exit an END block cancels repeating routines
+and drains pending triggered routines against a 30 second
+deadline checked only between pump calls, not between callbacks,
+so one pump call can dispatch every ready and due callback well
+past the deadline, and a callback that blocks after dispatch can
+hang exit indefinitely; a plain
+C<go> routine is not in that drain at all and is abandoned at
+exit if never waited for. See DESCRIPTION. For waiting on one
+named set of routines rather
 than everything, see C<waitgroup>.
 
 =head2 context
@@ -3281,6 +3307,18 @@ Returns: a hash reference with C<pidfd> (true when the kernel
 offers pidfd and the validate-and-signal step uses it) and
 C<token_source> (a string naming where the start tokens come
 from on this platform).
+
+=head2 process_session
+
+Not exported. One process's session id through getsid(2) (issue
+552). Darwin ps reports a masked session pointer, never the
+numeric id, so the syscall is the one true source on every POSIX
+host.
+
+Takes: a process id.
+
+Returns: the session id integer, or 0 where the process is gone
+or the platform has no sessions (Windows).
 
 =head1 ROUTINE HANDLE METHODS
 

@@ -49,30 +49,44 @@ bug report along with the command you ran.
 There is no error code registry and no numbered errors. The message text
 is the identifier, which is why it is all written down here.
 
-What this catalogue covers, counted from the code at master C<413db3b91>
-(the full unit list, method and exclusions stand in
-C<docs/coverage/errors.md> in the repository): 1,324 user-visible Perl
-C<die> and C<warn> sites in the product (936 distinct normalised texts;
-the same text raised from several areas is listed once per area below),
-104 literal error, message, detail and problem field sites, the compiled
-engine (93 XS C<croak> sites, 19 C<ps1_die> and 24 C<ps1_die_errno> sites,
+What this catalogue covers, as enumerated from the code at master
+C<cdf579729>. The instrument that counted it is not in the tree, so the
+numbers are a dated enumeration at that commit rather than a re-runnable
+claim; a maintained coverage gate is issue 596 (the classes and counts,
+counting rule, what the scan did and did not cover, limits and exclusions
+stand in
+C<docs/coverage/errors.md>): 1,548 product Perl sites, the generated Perl
+programs the product runs included - 1,491 C<die>, 44
+C<warn> and 13 direct prints to standard error, with 2 further prints in a
+quoted generated producer program named in the coverage record - of which 8
+are internal sentinels and 1,540 can reach a terminal, a log, a JSON field
+or an API caller, with 958 distinct normalised literal texts (the same text
+raised from several areas is listed once per area below), 107 literal error,
+message, detail and problem field sites (104 in the library, 3 in the
+private command core), the compiled
+engine (93 XS C<croak> sites, one of them an internal exit sentinel, 18
+C<ps1_die> call sites, one of them the forwarding call inside
+C<ps1_die_errno>, and 23 C<ps1_die_errno> call sites, their two definitions
+excluded,
 17 C<fprintf> to standard error), the 11 HTTP statuses the product
 returns (101, 200, 204, 302, 307, 400, 401, 403, 404, 500 and 501), the
 two WebSocket refusal kinds with the handshake refusal, the protocol
 errors, the three closing lines and the silent-drop rules, the browser
-JavaScript (six C<D2WS.runCommand> rejection kinds and 12 texts in all),
-the user install routes (29 C<install.sh> failure sites and 25
-C<install.ps1> thrown texts, plus the unknown-argument refusal), and the
+JavaScript (six C<D2WS.runCommand> rejection kinds and 11 distinct texts in
+all),
+the user install routes (the C<install.sh> failure texts and
+unknown-argument refusal, and the C<install.ps1> thrown texts; those
+classes are hand-read, so no exact total is quoted for them), and the
 exit codes C<0>, C<1>, C<2>, C<3>, C<111>, C<124>, C<127>, C<128 + signal>,
 C<255>, C<-1> in a result field, and the child's own code. Named and
 excluded, in the coverage list rather than here: maintainer and CI
 machinery (the C<script/> tools, C<bin/sync-readme-from-pod>, the
-maintainer audit gate with its own exit codes 3, 4 and 5, and the
-test-node routes of both installers), test-only hooks, internal sentinel
-tokens caught before any user sees them, propagation re-dies that carry
-no new text, vendored jQuery, and success messages, which are not errors.
-No product command exits 4 or 5; those codes belong to the maintainer
-maintainer audit gate alone.
+maintainer gates with their own exit codes, and the test-node routes of
+both installers), test-only hooks, internal sentinel tokens caught before
+any user sees them, propagation re-dies that carry no new text, vendored
+jQuery, and success messages, which are not errors. No product command
+exits 4 or 5; those codes belong to maintainer gates - the audit gate, and
+the coverage gate and checker beside it.
 
 =head1 Exit codes
 
@@ -82,7 +96,7 @@ maintainer audit gate alone.
 
 The command did its work. Read the output as well as the code in three
 cases. C<d2 doctor> exits 0 whether or not the audit is clean: the report
-itself carries ok true or false and the issue count. An unrecognised
+itself carries C<ok> 1 or 0 and the issue count. An unrecognised
 sub-action under some commands, for example under C<indicator>, C<config>,
 C<auth>, C<page> or C<action>, falls through and exits 0 with no output at
 all, so a silent 0 from a mistyped action is not proof anything happened.
@@ -127,7 +141,7 @@ and on Windows, silently, window class registration failing.
 Silent: the Windows helper prints nothing at all, so 3 in a helper record
 means its hidden host window was not created and no menu stood. (Exit
 codes 4 and 5 are not product codes; they belong to the maintainer
-maintainer audit gate, named in the coverage list.)
+audit gate, named in the coverage list.)
 
 =item C<111> - the Linux system menu helper ran out of memory
 
@@ -303,6 +317,7 @@ A warning is printed to standard error and the work usually carries on, in a red
   - Developer::Dashboard::System::Menu: invalid helper event
   - Developer::Dashboard::System::Menu: shutdown cleanup failed: <value>
   - IndicatorStore optional filesystem watcher disabled: <value>
+  - '<value>' was not found locally; pass --online to search Maven Central.
   - Option <value> does not support negation
   - Option <value> does not take an argument
   - Option <value> is ambiguous (several options match)
@@ -387,8 +402,14 @@ The status and the body, verbatim. An empty 401 means no helper user exists yet,
   - 500 Internal Server Error
   - 501 Action runner is not configured
 
-Those are all the error statuses: no 405, 409, 413, 422, 429, 502 or 503
-stands anywhere in the product. The non-error statuses, so a log line is
+Those are all the error statuses the product itself returns: no 409,
+413, 422, 429, 502 or 503 stands anywhere in it, and no 405 either.
+The served stack can still answer one status the product table does
+not own: a framework 405, where the method name is outside the
+framework's supported set. PUT, DELETE, PATCH, OPTIONS and QUERY get
+the framework 404 instead, unless a skill route registers that
+method. So a 405 in a log is the framework refusing the method name,
+never a dashboard handler. The non-error statuses, so a log line is
 never a mystery: 101 Switching Protocols answers a WebSocket handshake,
 200 is the ordinary page, file and JSON answer (a page whose code died
 included, below), 204 with an empty body answers the ajax
@@ -1178,6 +1199,8 @@ Check the page or action exists, its source parses, and the port and runtime are
   - Missing stdout handle
   - Missing web app
   - Missing worker count
+  - no input - C<stash()> in page CODE or saved-Ajax code called with no
+    defined input; pass a hash reference to merge, or a key to read back
   - Page '<value>' not found
   - Page action must be a hash
   - Page document must be a hash reference

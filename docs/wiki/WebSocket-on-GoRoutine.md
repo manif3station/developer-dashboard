@@ -1,10 +1,13 @@
-<!-- verified-at: 6609f4149659ece044556828bbef156e329c1d8c -->
+<!-- verified-at: cdf579729e1ebc447b4efce60ac4f194222feaa3 -->
 # WebSocket on GoRoutine
 
 > Authored in the repository under docs/wiki. Verified from the code
 > at the verified commit named in the footer of this page: the
 > WebSocket server module, the GoRoutine module and the WebSocket
-> guide, with the transcript below captured from a real server run.
+> guide. The transcript below was captured from a real server run
+> when the page was authored, at an earlier commit; its frame shapes
+> were rechecked against the code at the verified commit, and its
+> port, pid and memory figures are that run's own.
 > This page is the design story and the honest comparison. The
 > behaviour contract in full is [Live Streams over
 > WebSocket](WebSocket), and the foundation under it is [GoRoutine in
@@ -13,8 +16,11 @@
 Here is the claim, stated exactly as far as the code supports it:
 
 **Developer Dashboard adds live, bidirectional WebSocket streaming of
-real commands and logs to a synchronous, pre-forked Perl web
-application, in the same process, with no extra CPAN event loop, no
+real commands and logs to a synchronous Perl web application -
+Starman pre-forking its workers off Windows where more than the
+default one worker is asked for, Standalone on Windows - with the
+stream companion in the web's master process, not in a worker, with
+no extra CPAN event loop, no
 CPAN WebSocket module, no second service to deploy, and with the
 process-tree supervision, identity and reconnect semantics built in
 rather than left to you.**
@@ -25,8 +31,9 @@ combination, in that host. Mojolicious asks you to be a Mojolicious
 application. AnyEvent and IO::Async ask you to adopt their loop and
 then build the subscription, supervision and lifecycle layer
 yourself. Threads give you parallelism and nothing else. GoRoutine
-lets the dashboard keep its own shape - Dancer2 pages, pre-forked
-workers, ordinary synchronous Perl - and still stream a command's
+lets the dashboard keep its own shape - Dancer2 pages, one worker by
+default and pre-forked Starman workers off Windows when asked,
+ordinary synchronous Perl - and still stream a command's
 output to a browser, accept input back into that command's stdin,
 survive a dropped socket, and stop the command's whole process
 family when nobody is listening.
@@ -50,8 +57,15 @@ family when nobody is listening.
 ```
 
 The transport is Perl core only: `IO::Socket::INET`, `IO::Select`,
-and the RFC 6455 handshake and framing implemented in the module
-itself. Every piece of concurrency comes from the GoRoutine family:
+and an RFC 6455 handshake and framing implemented in the module
+itself - the subset a browser bridge needs, not the whole RFC. There
+is no UTF-8 validation of text payloads, no close code is sent or
+read, the control-frame rules beyond ping, pong and close are not
+enforced, no extension is negotiated, and a binary frame is routed
+as text. A general-purpose WebSocket library does those; this
+companion speaks to its own bridge and to raw clients that stay
+inside that shape, and the page should not imply more. Every piece
+of concurrency comes from the GoRoutine family:
 `go` for the companion, named channels for state crossing between
 interpreters, a context for cancellation, a waitgroup for shutdown,
 and `spawn` plus the native process API for commands. No direct
@@ -120,7 +134,7 @@ one producer stands behind each identity however many pages watch.
 
 | Form | Identity means | Behaviour |
 | --- | --- | --- |
-| `ws:collector:<name>` | That collector's log | Recent lines, then a tail with follow; a stopped collector ends the run with a named frame and a restart resumes on the same subscription |
+| `ws:collector:<name>` | That collector's log | Up to 50 recent lines for the first subscriber only - a joiner to a standing producer gets none - then a tail with follow; a stopped collector ends the run with a named frame and a restart resumes on the same subscription |
 | `ws:collectors` | Every collector's status | One snapshot, then a push only when a status row actually changes |
 | `ws:cmd:<id>:<command>?<args>` | The id is the unique name of a run of that command | Same arguments join the run; different arguments replace it at once and move every subscriber to the new run without breaking their streams |
 | `ws:cmd@<command>?<args>` | The command and its arguments together | Identical subscriptions share one run; different arguments run side by side; named replacement never reaches it |
@@ -153,7 +167,9 @@ page actually asked for it.
 Replay is honest about what it is. Subscription replay on reconnect
 is automatic; status streams re-prime with a fresh snapshot; a new
 collector producer sends its recent lines (up to 50) before following
-live. Command output already delivered is not replayed to a late or
+live, to its first subscriber only: a second page joining a standing
+producer, and a reconnect that rejoins one, receives no recent block
+at all. Command output already delivered is not replayed to a late or
 reattached listener - you join the run as it stands, which is the
 right semantics for a live command and worth knowing before you
 design a page around it.
@@ -203,17 +219,32 @@ exception.
 
 ## Typed frames: output can never impersonate the protocol
 
-Every frame travels in one JSON envelope: `identity`, `payload`, and
-for anything answering a subscription a structural `kind` -
+Every subscription frame travels in one JSON envelope: `identity`,
+`payload`, and a structural `kind` -
 `output`, `refusal` (with `refusal_kind` of `subscription` or
 `send`), or `closing`. The payload keeps its nature: a log line stays
 a string, a status snapshot stays a JSON value, never re-encoded as
-text.
+text. What a raw client gets back is decided by the operation, and
+the cases are worth naming one by one. An accepted `unsubscribe` of
+an identity the connection holds, and an accepted `send`, draw no
+response at all; an unsubscribe of an identity it does not hold
+draws an enveloped refusal. A frame opening with `ws:` that fails
+the subscription grammar - `ws:bogus` say - also draws an enveloped
+refusal, under the identity it attempted, minus any arguments part.
+The bare plain-text protocol error, with no identity to name, is
+for the rest: a text frame that is neither a `ws:` frame nor a
+`send` or `unsubscribe` verb, and a `send` frame naming no identity
+at all. Ping, pong and close are the raw control frames they are in
+any WebSocket. The liveness beat is enveloped but carries no `kind`.
 
 So a command that prints `Subscription refused: ...`, or prints the
 closing line word for word, has printed ordinary output. It refuses
-nothing, ends nothing and settles nothing. What a frame is, is
-decided by `kind` alone, never by sniffing its text. Anyone who has
+nothing, ends nothing and settles nothing. What a frame from this
+server is, is decided by `kind`. The bridge still carries text tests
+for a frame whose envelope has no `kind` at all - the pre-kind shape,
+which this server no longer sends for a subscription - so "never by
+sniffing its text" is true of the current wire, not of every line of
+the client. Anyone who has
 debugged a log stream that "finished" because a test fixture printed
 the magic words will feel the value of that sentence.
 
@@ -223,9 +254,14 @@ are taken, an unknown command, a security refusal, an attach that
 found no standing run. Sending input has its own named refusals -
 not held, no input, ended, queue full - and a connection may send
 only to an identity it itself holds, so there is no path to feed a
-command you did not subscribe to. An unsupported client frame draws
-one stable protocol error frame and the connection remains fully
-usable. Liveness is a floor, not chatter: a connection with no
+command you did not subscribe to. A well-formed text frame outside
+those operations - no `ws:` scheme, no `send` or `unsubscribe` verb -
+draws one stable bare protocol error and the connection remains
+fully usable; a `ws:` frame the grammar refuses is answered in the
+envelope, as above, not with that bare error. A frame-layer error is a
+different thing and drops the connection whole: a reserved opcode,
+any RSV bit, an unmasked client frame, or a payload - declared or
+reassembled from fragments - past the cap. Liveness is a floor, not chatter: a connection with no
 traffic of its own gets a beat at least every 15 seconds, any frame
 resets the clock, and the bridge reports a connection stale after 45
 seconds of silence.
@@ -264,14 +300,26 @@ Bounds are in the code, not in a roadmap:
 The security shape is the web's shape, not a new one. The companion
 binds the web's host setting, loopback by default. A command
 subscription runs a real command, so the web's helper-login session
-gates it on every bind, and every subscription under a wide bind -
-with the peer-based loopback exemption the guide sets out in full.
+gates commands on either bind and every subscription under a wide
+bind - except that a loopback peer needs no session at all, commands
+included, on either bind. The exemption follows the peer, decided at
+accept time, and the guide sets it out in full; anything that can
+reach the companion from loopback can run a command through it, which
+is the fact to weigh before putting a proxy in front of it.
 The web port itself accepts no WebSocket handshake at all. Skill
 command environments are merged for the command alone, no environment
 value appears in an identity or the status stream, and an environment
 that cannot be loaded means the command is not started. Read
 [Live Streams over WebSocket](WebSocket) before widening a bind; this
 paragraph is a summary, not the contract.
+
+One gap belongs here plainly. The companion is plain sockets, with no
+TLS and no proxy in front of it, while the page bridge picks `wss:`
+whenever the page itself was served over HTTPS. So under
+`d2 serve --ssl` the bridge asks for a secure socket the companion
+does not speak, and live streams do not work there as far as the code
+shows. That is a defect, named as one, not a configuration you have
+missed.
 
 ## Using it
 
@@ -307,11 +355,12 @@ connection is unaffected.
 
 ### A real run
 
-The envelope is the whole wire contract, so a raw client can read it
-directly. This transcript is from a real server started in a
-throwaway dashboard home at the verified commit, spoken to over a
-plain socket with real RFC 6455 frames - no browser, no mock. Port,
-pid and memory figures are that run's own.
+The envelope is the subscription wire contract - the bare protocol
+error and the raw control frames above stand beside it - so a raw
+client can read it directly. This transcript is from a real server
+started in a throwaway dashboard home when this page was authored,
+spoken to over a plain socket with real WebSocket frames - no
+browser, no mock. Port, pid and memory figures are that run's own.
 
 ```
 listening 127.0.0.1:47847 (in this process, pid 71047)
@@ -364,9 +413,9 @@ So the proud claim is also the narrow one. This is not a faster
 Mojolicious and does not try to be; at internet scale, or for a
 green-field real-time service, choose the framework built for that.
 The win is embedding. An existing synchronous Perl application - the
-kind most teams actually have, with blocking code, pre-forked workers
-and no appetite for a rewrite around an event loop - gains a live
-streaming companion in its own process, and the parts that are usually
+kind most teams actually have, with blocking code, a worker model it
+already chose and no appetite for a rewrite around an event loop -
+gains a live streaming companion in its master process, and the parts that are usually
 the long tail of the project (who owns a run, what a reconnect means,
 when work may be killed, how a daemonised grandchild is found, why a
 log line cannot end a stream) arrive already decided, bounded and
