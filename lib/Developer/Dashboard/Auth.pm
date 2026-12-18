@@ -720,7 +720,33 @@ sub revoke_sessions {
     # Issue 573: the bulk seat may hand in the reachable roots it
     # discovered best effort; a named revoke discovers strict, as always.
     my @candidates = $self->_user_file_candidates( $username, $args{roots} );
-    my $account_lock = @candidates ? $self->_account_lock( dirname( $candidates[-1] ) ) : undef;
+    # Issue 573, Ryan's lock fallback: the one lock stands at the
+    # home end, so a home auth directory storage cannot judge or
+    # open used to abandon every reachable account in --all at the
+    # lock, before a copy was attempted. In the bulk seat alone a
+    # home lock that cannot be taken is a collected failure - the
+    # command stays loud and non-zero, nothing behind the broken
+    # home certified - and each reachable copy is then attempted
+    # under a lock in its own layer, a copy whose own lock will not
+    # stand skipped and named, never a false cut. A named revoke
+    # takes the home lock or dies, strict as always.
+    my $lock_fallback = 0;
+    my $account_lock;
+    if (@candidates) {
+        if ( $args{roots} ) {
+            $account_lock = eval { $self->_account_lock( dirname( $candidates[-1] ) ) };
+            if ( !$account_lock ) {
+                my $error = $@ || 'unknown lock failure';
+                chomp $error;
+                $lock_fallback = 1;
+                push @failures,
+                  "the home-end account lock could not be taken ($error), so reachable copies were attempted per copy and nothing behind the broken home end is certified cut";
+            }
+        }
+        else {
+            $account_lock = $self->_account_lock( dirname( $candidates[-1] ) );
+        }
+    }
     for my $file (@candidates) {
         my ( $state, $error ) = _path_judgement($file);
         # A copy storage cannot judge is a failure of this command, never
@@ -733,6 +759,17 @@ sub revoke_sessions {
     die "Unknown user $username: no helper account stands to revoke sessions for\n"
       if !@files && !@failures;
     for my $file (@files) {
+        my $copy_lock;
+        if ($lock_fallback) {
+            $copy_lock = eval { $self->_account_lock( dirname($file) ) };
+            if ( !$copy_lock ) {
+                my $error = $@ || 'unknown lock failure';
+                chomp $error;
+                push @failures,
+                  "the account record in $file was not cut: its own layer lock could not be taken ($error)";
+                next;
+            }
+        }
         my $ok = eval {
             open my $fh, '<:raw', $file or die "Unable to read $file: $!\n";
             my $content = do { local $/; scalar <$fh> };
@@ -1246,7 +1283,11 @@ cuts every reachable account best effort, discovery included, and
 returns the failures for the caller to report non-zero - a layer
 discovery cannot judge and a standing users root it could not open
 among them, the accounts behind either uncut until storage recovers
-and the command runs again (an absent root stays quiet). Named
+and the command runs again (an absent root stays quiet); where the
+home-end account lock itself cannot be taken, that failure is
+collected likewise and each reachable copy is attempted under a
+lock in its own layer, a copy whose own lock will not stand skipped
+and named, never a false cut. Named
 revoke, login and the session check stay strict. Cannot-tell is never absent in any of these seats: ENOENT
 with no name standing alone is absence, a dangling name included in
 cannot-tell at the final name and at any ancestor above it - absence is

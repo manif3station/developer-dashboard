@@ -1058,7 +1058,7 @@ elsif ( $cmd eq 'auth' ) {
           if @ARGV;
         if ( $target eq '--all' ) {
             my @failures = $auth->revoke_all_sessions;
-            die "Unable to revoke every session; every other session was cut. Failures: "
+            die "Unable to revoke every session; reachable sessions were attempted, and nothing in the failures is certified cut. Failures: "
               . join( '; ', @failures ) . "\n"
               if @failures;
             print json_encode( { revoked_sessions => 'all' } );

@@ -192,7 +192,12 @@ then loud, and exactly this: discovery tries strict first, and where
 strict dies over a layer storage cannot judge, the reachable roots
 from the tolerant scan are used beside that failure in words; every
 account name those roots enumerate is attempted over those roots
-alone, one account at a time under the account lock, a corrupt or
+alone, one account at a time under the account lock - and where the
+home-end lock itself cannot be taken, because the home auth
+directory is the broken thing, that failure is collected and each
+reachable copy is attempted under a lock in its own layer, a copy
+whose own lock will not stand skipped and named, never a false cut -
+a corrupt or
 unwritable account neither stopping the rest nor swallowed. The
 command exits non-zero naming the discovery failure, any account or
 copy it could not cut, any standing users root it could not open,
