@@ -5123,35 +5123,67 @@ CHILD
         my $settings = eval { $who->{cfg}->web_settings };
         return $settings ? $settings->{no_editor} : 'died';
     };
+    # CodeRabbit 6417667026, test minor: success alone is
+    # not the contract - a save that quietly does nothing
+    # would pass a still-closed cell. A successful save
+    # must have applied the very update, alias or explicit
+    # choice it was asked for; a refused one keeps the
+    # standing bytes and says why.
+    my $decoded = sub {
+        my $cfg = eval { $json->decode( $bytes->( $_[0] ) ) };
+        return ref($cfg) eq 'HASH' ? $cfg : {};
+    };
     my $judge = sub {
-        my ( $name, $saved, $error, $file, $standing, $who ) = @_;
+        my ( $name, $saved, $error, $file, $standing, $who, $applied ) = @_;
         my $after = $read->($who);
+        my $landed = $saved ? ( eval { $applied->() ? 1 : 0 } || 0 ) : 0;
         ok( ( $after eq 'died' || $after == 1 )
-              && ( $saved || ( $error =~ /\S/ && $bytes->($file) eq $standing ) ),
-            "$name: still read-only afterwards, preserved or refused loudly with bytes standing" )
-          or diag 'saved=' . ( $saved // 'undef' ) . " error=$error"
+              && ( $landed
+                || ( !$saved && $error =~ /\S/ && $bytes->($file) eq $standing ) ),
+            "$name: still read-only afterwards, the requested update applied or refused loudly with bytes standing" )
+          or diag 'saved=' . ( $saved // 'undef' ) . " applied=$landed error=$error"
           . " no_editor=$after operator=" . $bytes->($file);
+    };
+    my $repo_true = sub {
+        _wfile( File::Spec->catfile( $_[0]{repo}, '.developer-dashboard.json' ),
+            qq|{"web":{"no_editor":true}}\n|, 0644 );
     };
 
     for my $case (
-        [ 'bind', sub { $_[0]->save_global_web_settings( host => '0.0.0.0', port => 17891 ) } ],
-        [ 'workers',      sub { $_[0]->save_global_web_workers(3) } ],
-        [ 'defaults',     sub { $_[0]->save_global_defaults( { web => { port => 17891 } } ) } ],
-        [ 'path alias',   sub { $_[0]->save_global_path_alias( 'probe', $_[1] ) } ],
-        [ 'file alias',   sub { $_[0]->save_global_file_alias( 'probe', $_[1] ) } ],
-        [ 'alias removal', sub { $_[0]->remove_global_path_alias('probe') } ],
+        [ 'bind', sub { $_[0]->save_global_web_settings( host => '0.0.0.0', port => 17891 ) },
+            sub { my $w = $decoded->( $_[0] )->{web} || {};
+                  ( $w->{host} // '' ) eq '0.0.0.0' && ( $w->{port} // 0 ) == 17891 } ],
+        [ 'workers', sub { $_[0]->save_global_web_workers(3) },
+            sub { ( $decoded->( $_[0] )->{web}{workers} // 0 ) == 3 } ],
+        [ 'defaults', sub { $_[0]->save_global_defaults( { web => { port => 17891 } } ) },
+            sub { ( $decoded->( $_[0] )->{web}{port} // 0 ) == 17891 } ],
+        [ 'path alias', sub { $_[0]->save_global_path_alias( 'probe', $_[1] ) },
+            sub { ( $decoded->( $_[0] )->{path_aliases}{probe} // '' ) =~ /repo-a\z/ } ],
+        [ 'file alias', sub { $_[0]->save_global_file_alias( 'probe', $_[1] ) },
+            sub { ( $decoded->( $_[0] )->{file_aliases}{probe} // '' ) =~ /repo-a\z/ } ],
+        # The alias stands before the float does, so a
+        # successful removal is observable at all.
+        [ 'alias removal', sub { $_[0]->remove_global_path_alias('probe') },
+            sub { my $al = $decoded->( $_[0] )->{path_aliases};
+                  !( ref($al) eq 'HASH' && exists $al->{probe} ) },
+            sub { $_[0]->save_global_path_alias( 'probe', $_[1] ) } ],
       )
     {
-        my ( $name, $save ) = @{$case};
+        my ( $name, $save, $applied, $prep ) = @{$case};
         my ( $fresh, $a, $file ) = $stage->();
+        if ($prep) {
+            chdir $a->{repo} or die "chdir $a->{repo}: $!";
+            $prep->( $a->{cfg}, $a->{repo} );
+        }
         my $standing = $float_marker->( $a, $file, '0.0' );
         my $before   = $read->($a);
-        ok( $before eq 'died' || $before == 1,
+        ok( ( $before eq 'died' || $before == 1 )
+              && ( !$prep || exists $decoded->($file)->{path_aliases}{probe} ),
             "float $name premise: a 0.0 marker fails closed over repo false" )
           or diag "no_editor=$before operator=$standing";
         my $saved = eval { $save->( $a->{cfg}, $a->{repo} ); 1 };
         $judge->( "an unrelated $name save over a 0.0 marker never mints an --editor",
-            $saved, $@ // '', $file, $standing, $a );
+            $saved, $@ // '', $file, $standing, $a, sub { $applied->($file) } );
     }
     for my $token ( '1e-400', '-0.0' ) {
         my ( $fresh, $a, $file ) = $stage->();
@@ -5163,29 +5195,42 @@ CHILD
             "float $token premise: the marker fails closed over repo false" )
           or diag "no_editor=$before";
         $judge->( "a workers save over a $token marker never mints an --editor",
-            $saved, $error, $file, $standing, $a );
+            $saved, $error, $file, $standing, $a,
+            sub { ( $decoded->($file)->{web}{workers} // 0 ) == 3 } );
     }
 
     # Another root's float: the caller never reads B's
     # entry, so a current-root-only check still opens B.
+    # The explicit half stands A over a repo true, so a
+    # successful --editor is a policy that visibly changed
+    # (read-only to editable), never the repo false A would
+    # have answered anyway.
     for my $case (
-        [ 'an unrelated workers save from A', sub { $_[0]->save_global_web_workers(3) } ],
-        [ 'A explicit --editor on the same file',
-            sub { $_[0]->save_global_web_settings( no_editor => 0 ) } ],
+        [ 'an unrelated workers save from A', 0,
+            sub { $_[0]->save_global_web_workers(3) },
+            sub { ( $decoded->( $_[0] )->{web}{workers} // 0 ) == 3 } ],
+        [ 'A explicit --editor on the same file', 1,
+            sub { $_[0]->save_global_web_settings( no_editor => 0 ) },
+            sub { my $own = $read->( $_[1] ); $own ne 'died' && $own == 0 } ],
       )
     {
-        my ( $name, $save ) = @{$case};
+        my ( $name, $a_true, $save, $applied ) = @{$case};
         my ( $fresh, $a, $file ) = $stage->();
+        $repo_true->($a) if $a_true;
         my $b        = $make->( $fresh, 'repo-b' );
         my $standing = $float_marker->( $b, $file, '0.0' );
         my $before   = $read->($b);
+        my $a_before = $read->($a);
         chdir $a->{repo} or die "chdir $a->{repo}: $!";
         my $saved = eval { $save->( $a->{cfg} ); 1 };
         my $error = $@ // '';
-        ok( $before eq 'died' || $before == 1,
-            "other-root float premise ($name): B closed over repo false" )
-          or diag "B=$before";
-        $judge->( "$name never opens B", $saved, $error, $file, $standing, $b );
+        ok( ( $before eq 'died' || $before == 1 )
+              && ( !$a_true || ( $a_before ne 'died' && $a_before == 1 ) ),
+            "other-root float premise ($name): B closed over repo false"
+              . ( $a_true ? ', A read-only by its repo true' : '' ) )
+          or diag "B=$before A=$a_before";
+        $judge->( "$name never opens B", $saved, $error, $file, $standing, $b,
+            sub { $applied->( $file, $a ) } );
     }
     {
         # Distinct files: A carries a project layer, so its
@@ -5193,9 +5238,11 @@ CHILD
         # directly, outside the writable loader.
         my ( $fresh, $a, $file ) = $stage->();
         my $layered = $make->( $fresh, 'repo-layered', layer => 1 );
+        $repo_true->($layered);
         my $b       = $make->( $fresh, 'repo-b' );
         my $standing = $float_marker->( $b, $file, '1e-400' );
         my $before   = $read->($b);
+        my $a_before = $read->($layered);
         chdir $layered->{repo} or die "chdir $layered->{repo}: $!";
         my $saved = eval {
             $layered->{cfg}->save_global_web_settings(
@@ -5203,11 +5250,17 @@ CHILD
             1;
         };
         my $error = $@ // '';
-        ok( $before eq 'died' || $before == 1,
-            'distinct operator float premise: B closed, A layered' )
-          or diag "B=$before";
+        ok( ( $before eq 'died' || $before == 1 )
+              && $a_before ne 'died' && $a_before == 1,
+            'distinct operator float premise: B closed, A layered and read-only by its repo true' )
+          or diag "B=$before A=$a_before";
         $judge->( 'a layered A explicit --editor never opens B through the operator re-encode',
-            $saved, $error, $file, $standing, $b );
+            $saved, $error, $file, $standing, $b, sub {
+                chdir $layered->{repo} or die "chdir $layered->{repo}: $!";
+                my $own = eval { $layered->{cfg}->web_settings } or return 0;
+                return $own->{no_editor} == 0
+                  && $own->{host} eq '0.0.0.0' && $own->{port} == 17891;
+            } );
     }
     for my $valid ( 1, 0 ) {
         my ( $fresh, $a, $file ) = $stage->();
@@ -5264,6 +5317,194 @@ CHILD
         ok( $dangling eq 'died' || $dangling == 1,
             'a dangling symlink operator config.json fails closed, never skipped as absent' )
           or diag "no_editor=$dangling file=$file";
+    }
+
+    # CodeRabbit 6417667026, Config major 1: the lstat that
+    # now separates standing from absent treats every
+    # failure as absence. Only ENOENT is absence; a lookup
+    # that cannot even reach the operator path (EACCES on a
+    # parent, ENOTDIR under a regular file) may be hiding
+    # the saved --no-editor, so it fails closed exactly as
+    # the standing unreadable paths above do. Staged as
+    # ENOTDIR - a regular file where the config directory
+    # belongs - because this suite may run as root, where a
+    # permission staging proves nothing. Verified live at
+    # c7ad57d5: web_settings does not die earlier on this
+    # staging (the layered -f reads simply skip it), it
+    # answers repo false, editable. A platform whose lstat
+    # spells this lookup ENOENT (Windows path-not-found)
+    # cannot stage the distinction, so the premise decides
+    # the skip, never the platform name. Closed or a loud
+    # die both satisfy the contract, as above; the genuinely
+    # absent ENOENT guard stands in the directory cell.
+  SKIP: {
+        my ( $fresh, $a, $file ) = $stage->();
+        my $config_dir = ( File::Spec->splitpath($file) )[1];
+        $config_dir =~ s{[\\/]\z}{};
+        _wfile( $config_dir, "a file where the config directory belongs\n", 0644 );
+        my @lstat   = lstat $file;
+        my $enoent  = $!{ENOENT} ? 1 : 0;
+        my $errno   = 0 + $!;
+        my $message = "$!";
+        skip "this platform spells a blocked lookup ENOENT ($message)", 3
+          if !@lstat && $enoent;
+        my $blocked = $read->($a);
+        ok( !@lstat && $errno,
+            'blocked lookup premise: lstat of the operator config fails, and not with ENOENT' )
+          or diag "lstat=@lstat errno=$errno $message file=$file";
+        ok( $blocked eq 'died' || $blocked == 1,
+            'an operator config behind a non-ENOENT lookup failure fails closed, never absent' )
+          or diag "no_editor=$blocked errno=$errno $message file=$file";
+
+        # The other home name is the same operator: a valid
+        # empty primary does not excuse a blocked alias.
+        my ( $fresh2, $a2, $file2 ) = $stage->();
+        _wfile( $file2, "{}\n", 0644 );
+        my $other = File::Spec->catfile( $fresh2, '.d2', 'config', 'config.json' );
+        $other = File::Spec->catfile( $fresh2, '.developer-dashboard', 'config', 'config.json' )
+          if $other eq $file2;
+        my $other_dir = ( File::Spec->splitpath($other) )[1];
+        $other_dir =~ s{[\\/]\z}{};
+        _wfile( $other_dir, "a file where the config directory belongs\n", 0644 );
+        my @other_lstat = lstat $other;
+        my $other_errno = 0 + $!;
+        my $alias       = $read->($a2);
+        ok( !@other_lstat && $other_errno
+              && ( $alias eq 'died' || $alias == 1 ),
+            'the other home name behind a non-ENOENT lookup failure fails closed too' )
+          or diag "no_editor=$alias errno=$other_errno other=$other";
+    }
+
+    # CodeRabbit 6417667026, Config major 2: the read above
+    # fails a dangling symlink config.json closed, but every
+    # writer still decides absence with -f or -e, so the
+    # writable loader starts empty, the explicit operator
+    # check never loads it, and the initializer seeds over
+    # it - one unrelated save renames a fresh editable file
+    # over the link and repo false stands. Verified live at
+    # c7ad57d5 for every road below: closed before, save
+    # succeeds, link gone, editable after. Contract: a
+    # standing non-regular config is refused loudly, the
+    # link stands pointing where it pointed, and the policy
+    # stays closed - a silent no-op success would lie about
+    # an update that never landed, the initializer included,
+    # which cannot ensure a writable file it must not
+    # replace. A FIFO rides the same branch and is not
+    # staged, for the hang reason above; a directory is
+    # never rewritten (the rename dies, the initializer
+    # sees it standing). Genuinely absent stays ordinary.
+  SKIP: {
+        my $probe_dir = tempdir( CLEANUP => 1 );
+        skip 'symlinks unavailable', 20
+          if !eval { symlink File::Spec->catfile( $probe_dir, 'gone.json' ),
+              File::Spec->catfile( $probe_dir, 'probe.json' ); 1 }
+          || !-l File::Spec->catfile( $probe_dir, 'probe.json' );
+        my $dangle = sub {
+            my ( $fresh, $file ) = @_;
+            make_path( ( File::Spec->splitpath($file) )[1] );
+            my $target = File::Spec->catfile( $fresh, 'gone.json' );
+            symlink $target, $file or die "symlink $file: $!";
+            return $target;
+        };
+        my $standing_link = sub {
+            my ( $file, $target ) = @_;
+            return -l $file && ( readlink($file) // '' ) eq $target;
+        };
+        for my $case (
+            [ 'workers',       sub { $_[0]->save_global_web_workers(3) } ],
+            [ 'bind',          sub { $_[0]->save_global_web_settings( host => '0.0.0.0', port => 17891 ) } ],
+            [ 'defaults',      sub { $_[0]->save_global_defaults( { web => { port => 17891 } } ) } ],
+            [ 'path alias',    sub { $_[0]->save_global_path_alias( 'probe', $_[1] ) } ],
+            [ 'file alias',    sub { $_[0]->save_global_file_alias( 'probe', $_[1] ) } ],
+            [ 'alias removal', sub { $_[0]->remove_global_path_alias('probe') } ],
+            [ 'explicit --editor on the same file',
+                sub { $_[0]->save_global_web_settings( no_editor => 0 ) } ],
+            [ 'initializer',   sub { $_[0]->ensure_global_file } ],
+          )
+        {
+            my ( $name, $save ) = @{$case};
+            my ( $fresh, $a, $file ) = $stage->();
+            my $target = $dangle->( $fresh, $file );
+            my $before = $read->($a);
+            chdir $a->{repo} or die "chdir $a->{repo}: $!";
+            my $saved = eval { $save->( $a->{cfg}, $a->{repo} ); 1 };
+            my $error = $@ // '';
+            my $after = $read->($a);
+            ok( ( $before eq 'died' || $before == 1 ),
+                "dangling $name premise: the link fails closed over repo false" )
+              or diag "no_editor=$before file=$file";
+            ok( !$saved && $error =~ /\S/ && $standing_link->( $file, $target )
+                  && ( $after eq 'died' || $after == 1 ),
+                "$name over a dangling symlink config refuses loudly, link standing, still read-only" )
+              or diag 'saved=' . ( $saved // 'undef' ) . " error=$error"
+              . " no_editor=$after link=" . ( -l $file ? 1 : 0 )
+              . " regular=" . ( -f $file ? 1 : 0 ) . " file=$file";
+        }
+
+        # Distinct files: a layered caller loads the home
+        # operator file outside the writable loader, so a
+        # loader-only fix misses the explicit check. The
+        # refusal is prepared before anything is written, so
+        # the layered bind stands byte for byte too. Both
+        # directions: --editor would open this root, and
+        # --no-editor replacing the link would open every
+        # other root the link was closing.
+        for my $case ( [ '--editor', 0 ], [ '--no-editor', 1 ] ) {
+            my ( $name, $choice ) = @{$case};
+            my ( $fresh, $a, $file ) = $stage->();
+            my $layered = $make->( $fresh, 'repo-layered', layer => 1 );
+            my $b       = $make->( $fresh, 'repo-b' );
+            my $target  = $dangle->( $fresh, $file );
+            my $layer_file = File::Spec->catfile( $layered->{repo},
+                '.developer-dashboard', 'config', 'config.json' );
+            my $layer_before = $bytes->($layer_file);
+            my $before       = $read->($layered);
+            my $b_before     = $read->($b);
+            chdir $layered->{repo} or die "chdir $layered->{repo}: $!";
+            my $saved = eval {
+                $layered->{cfg}->save_global_web_settings(
+                    no_editor => $choice, host => '0.0.0.0', port => 17891 );
+                1;
+            };
+            my $error = $@ // '';
+            my $after = $read->($layered);
+            my $b_after = $read->($b);
+            ok( ( $before eq 'died' || $before == 1 )
+                  && ( $b_before eq 'died' || $b_before == 1 ),
+                "distinct dangling $name premise: layered A and B both closed over repo false" )
+              or diag "A=$before B=$b_before";
+            ok( !$saved && $error =~ /\S/ && $standing_link->( $file, $target )
+                  && $bytes->($layer_file) eq $layer_before
+                  && ( $after eq 'died' || $after == 1 )
+                  && ( $b_after eq 'died' || $b_after == 1 ),
+                "a layered explicit $name over a dangling operator link refuses loudly, link and layered bytes standing, nobody opened" )
+              or diag 'saved=' . ( $saved // 'undef' ) . " error=$error"
+              . " A=$after B=$b_after link=" . ( -l $file ? 1 : 0 )
+              . ' layered=' . $bytes->($layer_file);
+        }
+    }
+    {
+        my ( $fresh, $a, $file ) = $stage->();
+        my $absent = !lstat $file;
+        chdir $a->{repo} or die "chdir $a->{repo}: $!";
+        my $saved = eval { $a->{cfg}->save_global_web_workers(3); 1 };
+        my $error = $@ // '';
+        my $after = eval { $a->{cfg}->web_settings } || {};
+        ok( $absent && $saved && ( $after->{workers} // 0 ) == 3
+              && ( $after->{no_editor} // 1 ) == 0,
+            'genuinely absent guard: a workers save creates the config and applies, repo false stands' )
+          or diag "error=$error workers=" . ( $after->{workers} // 'undef' )
+          . ' no_editor=' . ( $after->{no_editor} // 'undef' );
+    }
+    {
+        my ( $fresh, $a, $file ) = $stage->();
+        my $absent = !lstat $file;
+        chdir $a->{repo} or die "chdir $a->{repo}: $!";
+        my $saved = eval { $a->{cfg}->ensure_global_file; 1 };
+        my $error = $@ // '';
+        ok( $absent && $saved && -f $file && !-l $file,
+            'genuinely absent guard: the initializer still seeds a regular config.json' )
+          or diag "error=$error file=$file";
     }
     $ENV{HOME} = $home;
     chdir $home or die "chdir $home: $!";
@@ -5645,6 +5886,439 @@ CHILD
         'guard: an editable flagless caller still reuses the legacy listener plainly' )
       or diag "exit=$exit out=$out err=$err after=$after";
     close $sock;
+}
+
+# CodeRabbit 6417667026, the runtime majors. Four shapes
+# the policy-source record still lets through, each judged
+# schema-free wherever the product writes the state, so
+# whichever identity a fix records has to answer them.
+# (A) The CLI preflight is not the only door: start_web
+# returns a satisfying listener before it ever refuses, so
+# a direct caller whose own policy is read-only is handed
+# a legacy listener, or one reading another policy file,
+# at the very endpoint it asked for. (B) Policy identity
+# by device and inode calls two homes one operator when
+# their config files are hardlinked, but the explicit
+# choice is saved by atomic replace, which breaks the
+# link: the marker lands in the caller's home alone and
+# the listener, reading its own, never sees it. (C) One
+# directory named by DEVELOPER_DASHBOARD_CONFIGS and by
+# the overlay records the same config root and the same
+# policy file, yet the two callers do not read the same
+# policy: the replacement never sees home, the overlay
+# stands over it, so a plain read-only home value makes
+# the overlay caller read-only beside an editable
+# replacement listener. (D) Adoption rewrites the pid and
+# keeps the scope, so a positively foreign listener found
+# during readiness is persisted wearing the spawned
+# serve's config root, project and policy source - the
+# branding _state_for_pid already refuses at read time.
+# Guards throughout: editable legacy reuse, own-source
+# reuse in every spelling, and the spawned listener
+# itself ready with its scope intact, so no fix may refuse
+# or strip everything.
+{
+    my $repo    = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
+    my $ctx_for = sub {
+        my ( $h, $proj ) = @_;
+        my $p = Developer::Dashboard::PathRegistry->new( home => $h );
+        my $f = Developer::Dashboard::FileRegistry->new( paths => $p );
+        my $c = Developer::Dashboard::Config->new(
+            files => $f, paths => $p, repo_root => $proj );
+        my $m = Developer::Dashboard::RuntimeManager->new(
+            app_builder => sub { die "app_builder must not be reached\n" },
+            config => $c, files => $f, paths => $p,
+            runner => Developer::Dashboard::CollectorRunner->new(
+                collectors => Developer::Dashboard::Collector->new( paths => $p ),
+                config => $c, files => $f, paths => $p ),
+        );
+        return { paths => $p, files => $f, config => $c, manager => $m };
+    };
+    my $stage_start = sub {
+        my ( $ctx, $port ) = @_;
+        no warnings 'redefine';
+        local *Developer::Dashboard::RuntimeManager::_ps_processes =
+          sub { return () };
+        local *Developer::Dashboard::RuntimeManager::_windows_background_web_command =
+          sub { return ('perl.exe') };
+        local *Developer::Dashboard::RuntimeManager::_background_web_command =
+          sub { return ('perl') };
+        local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command =
+          sub { return $$ };
+        local *Developer::Dashboard::GoRoutine::spawn = sub { return $$ };
+        local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port =
+          sub { return ($$) };
+        local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port =
+          sub { return { $$ => ['127.0.0.1'] } };
+        local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+          sub { return 1 };
+        local *Developer::Dashboard::RuntimeManager::_configured_websocket_port =
+          sub { return undef };
+        local *Developer::Dashboard::RuntimeManager::_terminate_spawned_web_child =
+          sub { return 1 };
+        my $started = eval {
+            $ctx->{manager}->start_web( host => '127.0.0.1', port => $port,
+                workers => 1, ssl => 0 );
+        };
+        return ( $started, $@ // '' );
+    };
+    my $cli_serve = sub {
+        my ( $proj, $port, @flags ) = @_;
+        chdir $proj or die "chdir $proj: $!";
+        return capture {
+            system( $^X,
+                '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
+                '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
+                '-I' . File::Spec->catdir( $repo, 'lib' ),
+                File::Spec->catfile( $repo, 'bin', 'd2' ),
+                'serve', @flags,
+                '--workers', 1, '--port', $port, '--host', '127.0.0.1' );
+        };
+    };
+    my $refused_cli = sub {
+        my ( $name, $out, $err, $exit ) = @_;
+        ok( $exit != 0
+              && "$out$err" =~ /already running|still running|live|stop it|policy|operator|scope|unconfirmed/i
+              && $out !~ /"pid"\s*:/,
+            "$name dies loudly, no success JSON" )
+          or diag "exit=$exit out=$out err=$err";
+    };
+    my $no_env = sub {
+        delete $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+        delete $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    };
+
+    # (A) start_web itself, the legacy fixture above cloned:
+    # own project and config root standing at the requested
+    # endpoint, the caller direct, never the CLI preflight.
+    # Both platform start paths die if reached, so a return
+    # or a refusal is the whole judgement and nothing spawns.
+    {
+        my $sock = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, ReuseAddr => 1,
+        ) or die "listen: $!";
+        my $port   = $sock->sockport;
+        my $direct = sub {
+            my (%case)  = @_;
+            my $fresh   = tempdir( CLEANUP => 1 );
+            my $configs = File::Spec->catdir( $fresh, 'configs' );
+            my $proj    = File::Spec->catdir( $fresh, 'proj' );
+            make_path( $configs, File::Spec->catdir( $proj, '.git' ) );
+            _wfile( File::Spec->catfile( $configs, 'config.json' ),
+                qq|{"collectors":[{"name":"housekeeper","disable":1}]}\n|, 0644 );
+            _wfile( File::Spec->catfile( $proj, '.developer-dashboard.json' ),
+                qq|{"web":{"no_editor":false}}\n|, 0644 );
+            local $ENV{HOME} = $fresh;
+            local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $configs;
+            delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+            chdir $proj or die "chdir $proj: $!";
+            my $ctx = $ctx_for->( $fresh, $proj );
+            $ctx->{config}->save_global_web_settings( no_editor => 1 )
+              if $case{saved};
+            my $before = $ctx_for->( $fresh, $proj )->{config}
+              ->web_settings->{no_editor};
+            my %state = ( host => '127.0.0.1', port => $port, workers => 1,
+                ssl => 0, status => 'running', pid => $$,
+                config_root  => $ctx->{paths}->config_root,
+                project_root => $ctx->{manager}->_project_identity );
+            $state{editor_policy_files} =
+                [ File::Spec->catfile( $fresh, 'elsewhere', 'config.json' ) ]
+              if ( $case{record} // '' ) eq 'different';
+            $state{editor_policy_files} = $ctx->{manager}->_editor_policy_files
+              if ( $case{record} // '' ) eq 'own';
+            $ctx->{manager}->_write_web_state( \%state );
+            $ctx->{files}->write( 'web_pid', "$$\n" );
+            my $seen    = $ctx->{manager}->running_web;
+            my $spawned = 0;
+            my ( $got, $error );
+            {
+                no warnings 'redefine';
+                local *Developer::Dashboard::RuntimeManager::_start_web_background =
+                  sub { $spawned++; die "spawn reached\n" };
+                local *Developer::Dashboard::RuntimeManager::_start_web_windows_background =
+                  sub { $spawned++; die "spawn reached\n" };
+                $got = eval {
+                    $ctx->{manager}->start_web( host => '127.0.0.1',
+                        port => $port, workers => 1, ssl => 0 );
+                };
+                $error = $@ // '';
+            }
+            chdir $home or die "chdir $home: $!";
+            return { seen => $seen, before => $before, got => $got,
+                error => $error, spawned => $spawned };
+        };
+
+        my $r = $direct->( saved => 1 );
+        ok( $r->{seen} && $r->{seen}->{pid} == $$
+              && defined $r->{seen}->{project_root}
+              && defined $r->{seen}->{config_root}
+              && !exists $r->{seen}->{editor_policy_files} && $r->{before} == 1,
+            'direct legacy premise: own scope at the requested endpoint, no policy source, caller read-only by saved choice' );
+        ok( !defined $r->{got} && $r->{error} =~ /already running/i
+              && $r->{error} =~ /policy|legacy|unconfirmed/i && !$r->{spawned},
+            'direct start_web: a read-only caller is never returned the legacy listener it satisfies' )
+          or diag 'got=' . ( $r->{got} // 'undef' ) . " error=$r->{error} spawned=$r->{spawned}";
+
+        $r = $direct->( saved => 1, record => 'different' );
+        ok( $r->{seen} && $r->{seen}->{pid} == $$
+              && ref( $r->{seen}->{editor_policy_files} ) eq 'ARRAY'
+              && @{ $r->{seen}->{editor_policy_files} } == 1 && $r->{before} == 1,
+            'direct different-policy premise: a modern record naming another policy file, caller read-only' );
+        ok( !defined $r->{got} && $r->{error} =~ /already running/i
+              && $r->{error} =~ /policy|operator|scope|unconfirmed/i && !$r->{spawned},
+            'direct start_web: a read-only caller is never returned a listener reading another policy file' )
+          or diag 'got=' . ( $r->{got} // 'undef' ) . " error=$r->{error} spawned=$r->{spawned}";
+
+        $r = $direct->();
+        ok( $r->{before} == 0 && defined $r->{got} && $r->{got} == $$ && !$r->{spawned},
+            'guard: direct start_web still returns the legacy listener to an editable caller, nothing spawned' )
+          or diag 'got=' . ( $r->{got} // 'undef' ) . " error=$r->{error} spawned=$r->{spawned}";
+        $r = $direct->( saved => 1, record => 'own' );
+        ok( $r->{before} == 1 && defined $r->{got} && $r->{got} == $$ && !$r->{spawned},
+            'guard: direct start_web still returns the own-policy listener to its read-only caller, nothing spawned' )
+          or diag 'got=' . ( $r->{got} // 'undef' ) . " error=$r->{error} spawned=$r->{spawned}";
+        close $sock;
+    }
+
+    # (B) Two homes, one shared project layer, both policy
+    # pairs hardlinked. The listener is product-staged under
+    # the first home with no environment; the caller is the
+    # real CLI under the second. Skipped whole where the
+    # filesystem will not hardlink or the inodes do not read
+    # back one file, because then the shape cannot stand.
+    {
+        my $sock = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, ReuseAddr => 1,
+        ) or die "listen: $!";
+        my $port = $sock->sockport;
+        my $top  = tempdir( CLEANUP => 1 );
+        my $h1   = File::Spec->catdir( $top, 'h1' );
+        my $h2   = File::Spec->catdir( $top, 'h2' );
+        my $proj = File::Spec->catdir( $top, 'proj' );
+        make_path( File::Spec->catdir( $proj, '.git' ) );
+        _wfile( File::Spec->catfile( $proj, '.developer-dashboard',
+                'config', 'config.json' ),
+            qq|{"collectors":[{"name":"housekeeper","disable":1}],|
+              . qq|"web":{"no_editor":false}}\n|, 0644 );
+        my $linked = 1;
+        for my $name ( '.developer-dashboard', '.d2' ) {
+            my $one = File::Spec->catfile( $h1, $name, 'config', 'config.json' );
+            my $two = File::Spec->catfile( $h2, $name, 'config', 'config.json' );
+            _wfile( $one, "{}\n", 0644 );
+            make_path( File::Spec->catdir( $h2, $name, 'config' ) );
+            $linked = 0 if !link( $one, $two );
+            my @a = stat $one;
+            my @b = stat $two;
+            $linked = 0
+              if !( @a && @b && $a[1] && $b[1] && $a[1] == $b[1] );
+        }
+        my $view = sub {
+            my ($h) = @_;
+            $ENV{HOME} = $h;
+            $no_env->();
+            chdir $proj or die "chdir $proj: $!";
+            return $ctx_for->( $h, $proj )->{config}->web_settings->{no_editor};
+        };
+      SKIP: {
+            skip 'policy files cannot be hardlinked into one inode here', 4
+              if !$linked;
+            $ENV{HOME} = $h1;
+            $no_env->();
+            chdir $proj or die "chdir $proj: $!";
+            my $ctx = $ctx_for->( $h1, $proj );
+            my ( $started, $error ) = $stage_start->( $ctx, $port );
+            my $seen = $ctx->{manager}->running_web;
+            ok( defined $started && $started == $$ && $seen && $seen->{pid} == $$
+                  && ref( $seen->{editor_policy_files} ) eq 'ARRAY'
+                  && @{ $seen->{editor_policy_files} } == 2
+                  && $view->($h1) == 0 && $view->($h2) == 0,
+                'hardlinked premise: product-written listener under the first home, both policy pairs one inode, editable under both homes' )
+              or diag 'started=' . ( $started // 'undef' ) . " error=$error";
+            $ENV{HOME} = $h2;
+            $no_env->();
+            my ( $out, $err, $exit ) = $cli_serve->( $proj, $port, '--no-editor' );
+            $refused_cli->(
+                'explicit --no-editor from the hardlinked second home, whose atomic save the listener never reads',
+                $out, $err, $exit );
+            ok( $view->($h1) == 0 && $view->($h2) == 0,
+                'refused hardlinked --no-editor: nothing committed under either home' )
+              or diag 'h1=' . $view->($h1) . ' h2=' . $view->($h2);
+            $ENV{HOME} = $h1;
+            $no_env->();
+            ( $out, $err, $exit ) = $cli_serve->( $proj, $port, '--no-editor' );
+            ok( $exit == 0 && $out =~ /"pid"\s*:\s*$$\b/ && $view->($h1) == 1,
+                'guard: the listener own home still takes explicit --no-editor and it lands' )
+              or diag "exit=$exit out=$out err=$err";
+        }
+        close $sock;
+    }
+
+    # (C) One directory, two spellings of the environment.
+    # The project carries .git alone - no layer, no repo web
+    # value - the named directory disables the housekeeper
+    # and says nothing about the editor, and home carries a
+    # plain read-only value with no marker. Replacement
+    # reads editable, overlay reads home and stands
+    # read-only, and the record today cannot tell them
+    # apart. Same-spelling reuse is guarded in both forms.
+    {
+        my $stage = sub {
+            my ($kind) = @_;
+            my $sock = IO::Socket::INET->new(
+                LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, ReuseAddr => 1,
+            ) or die "listen: $!";
+            my $fresh = tempdir( CLEANUP => 1 );
+            my $proj  = File::Spec->catdir( $fresh, 'proj' );
+            my $c     = File::Spec->catdir( $fresh, 'c' );
+            make_path( File::Spec->catdir( $proj, '.git' ) );
+            _wfile( File::Spec->catfile( $c, 'config.json' ),
+                qq|{"collectors":[{"name":"housekeeper","disable":1}]}\n|, 0644 );
+            _wfile( File::Spec->catfile( $fresh, '.developer-dashboard',
+                    'config', 'config.json' ),
+                qq|{"web":{"no_editor":true}}\n|, 0644 );
+            my $s = { fresh => $fresh, proj => $proj, c => $c,
+                sock => $sock, port => $sock->sockport };
+            $s->{set} = sub {
+                my ($k) = @_;
+                $ENV{HOME} = $fresh;
+                $no_env->();
+                $ENV{DEVELOPER_DASHBOARD_CONFIGS}        = $c if $k eq 'configs';
+                $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} = $c if $k eq 'overlay';
+                chdir $proj or die "chdir $proj: $!";
+            };
+            $s->{view} = sub {
+                $s->{set}->( $_[0] );
+                return $ctx_for->( $fresh, $proj )->{config}
+                  ->web_settings->{no_editor};
+            };
+            $s->{set}->($kind);
+            my $ctx = $ctx_for->( $fresh, $proj );
+            ( $s->{started}, $s->{error} ) = $stage_start->( $ctx, $s->{port} );
+            $s->{seen} = $ctx->{manager}->running_web;
+            return $s;
+        };
+
+        my $s = $stage->('configs');
+        ok( defined $s->{started} && $s->{started} == $$
+              && $s->{seen} && $s->{seen}->{pid} == $$
+              && defined $s->{seen}->{config_root}
+              && $s->{view}->('configs') == 0 && $s->{view}->('overlay') == 1,
+            'configs-versus-overlay premise: replacement listener editable, the same directory as overlay reads plain read-only home' )
+          or diag 'started=' . ( $s->{started} // 'undef' ) . " error=$s->{error}"
+          . ' configs=' . $s->{view}->('configs') . ' overlay=' . $s->{view}->('overlay');
+        $s->{set}->('overlay');
+        my ( $out, $err, $exit ) = $cli_serve->( $s->{proj}, $s->{port} );
+        $refused_cli->(
+            'a flagless read-only overlay serve over the editable replacement listener at the same directory',
+            $out, $err, $exit );
+        $s->{set}->('configs');
+        ( $out, $err, $exit ) = $cli_serve->( $s->{proj}, $s->{port} );
+        ok( $exit == 0 && $out =~ /"pid"\s*:\s*$$\b/,
+            'guard: the same replacement spelling still reuses its listener plainly' )
+          or diag "exit=$exit out=$out err=$err";
+        close $s->{sock};
+
+        $s = $stage->('overlay');
+        ok( defined $s->{started} && $s->{started} == $$
+              && $s->{seen} && $s->{seen}->{pid} == $$
+              && $s->{view}->('overlay') == 1,
+            'overlay listener premise: product-written under the overlay, read-only by plain home' )
+          or diag 'started=' . ( $s->{started} // 'undef' ) . " error=$s->{error}";
+        $s->{set}->('overlay');
+        ( $out, $err, $exit ) = $cli_serve->( $s->{proj}, $s->{port} );
+        ok( $exit == 0 && $out =~ /"pid"\s*:\s*$$\b/ && $s->{view}->('overlay') == 1,
+            'guard: the same overlay spelling still reuses its read-only listener plainly' )
+          or diag "exit=$exit out=$out err=$err";
+        close $s->{sock};
+    }
+
+    # (D) Adoption must not brand a foreign listener with
+    # the spawned serve's scope. Two real sibling sleepers,
+    # the product's own foreign judgement as the premise,
+    # the standing state naming the spawned pid with its
+    # full scope, and readiness finding only the foreign
+    # pid contending on the address. Refusing the adoption
+    # and adopting it scopeless both pass; persisting the
+    # foreign pid beside any of the scope never does.
+    {
+        my $sock = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, ReuseAddr => 1,
+        ) or die "listen: $!";
+        my $port  = $sock->sockport;
+        my $fresh = tempdir( CLEANUP => 1 );
+        my $proj  = File::Spec->catdir( $fresh, 'proj' );
+        make_path( File::Spec->catdir( $proj, '.git' ) );
+        $ENV{HOME} = $fresh;
+        $no_env->();
+        chdir $proj or die "chdir $proj: $!";
+        my $ctx = $ctx_for->( $fresh, $proj );
+        my $p = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, '-e', 'while (1) { sleep 1 }' ], {} );
+        my $q = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, '-e', 'while (1) { sleep 1 }' ], {} );
+        my @foreign = ( $p && $q )
+          ? $ctx->{manager}->_foreign_listener_pids( $p, $p, $q ) : ();
+      SKIP: {
+            skip 'the foreign judgement names nothing on this host', 3
+              if !@foreign;
+            ok( $p && $q && $p != $q && grep( { $_ == $q } @foreign ),
+                'adoption premise: the contending listener is positively foreign to the spawned family' )
+              or diag "p=$p q=$q foreign=@foreign";
+            my %state = ( host => '127.0.0.1', port => $port, workers => 1,
+                ssl => 0, status => 'running', pid => $p,
+                config_root         => $ctx->{paths}->config_root,
+                project_root        => $ctx->{manager}->_project_identity,
+                editor_policy_files => $ctx->{manager}->_editor_policy_files );
+            my ( @listeners, $addrs );
+            local $ENV{DEVELOPER_DASHBOARD_RUNTIME_STABILITY_POLLS}    = 3;
+            local $ENV{DEVELOPER_DASHBOARD_RUNTIME_CONFIRMATION_POLLS} = 2;
+            no warnings 'redefine';
+            local *Developer::Dashboard::RuntimeManager::_ps_processes =
+              sub { return () };
+            local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port =
+              sub { return @listeners };
+            local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port =
+              sub { return $addrs };
+            local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+              sub { return 0 };
+            local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval =
+              sub { return 0.01 };
+            $ctx->{manager}->_write_web_state( { %state } );
+            $ctx->{files}->write( 'web_pid', "$p\n" );
+            @listeners = ($q);
+            $addrs = { $q => ['127.0.0.1'] };
+            my $ready = $ctx->{manager}->_web_runtime_ready( $p, $port, '127.0.0.1' );
+            my $after = $ctx->{manager}->web_state || {};
+            ok( !( ( $after->{pid} || 0 ) == $q
+                    && ( defined $after->{config_root}
+                        || defined $after->{project_root}
+                        || defined $after->{editor_policy_files} ) ),
+                'readiness adoption never persists the foreign pid wearing the spawned serve scope' )
+              or diag 'ready=' . ( $ready ? 1 : 0 ) . ' pid=' . ( $after->{pid} // 'none' )
+              . ' scope=' . join( ',', grep { defined $after->{$_} }
+                    qw(config_root project_root editor_policy_files) );
+            $ctx->{manager}->_write_web_state( { %state } );
+            $ctx->{files}->write( 'web_pid', "$p\n" );
+            @listeners = ($p);
+            $addrs = { $p => ['127.0.0.1'] };
+            $ready = $ctx->{manager}->_web_runtime_ready( $p, $port, '127.0.0.1' );
+            $after = $ctx->{manager}->web_state || {};
+            ok( $ready && ( $after->{pid} || 0 ) == $p
+                  && ( $after->{config_root}  // '' ) eq $state{config_root}
+                  && ( $after->{project_root} // '' ) eq $state{project_root}
+                  && join( "\0", @{ $after->{editor_policy_files} || [] } )
+                    eq join( "\0", @{ $state{editor_policy_files} } ),
+                'guard: the spawned listener itself reads ready with its full scope intact' )
+              or diag 'ready=' . ( $ready ? 1 : 0 ) . ' pid=' . ( $after->{pid} // 'none' );
+        }
+        Developer::Dashboard::GoRoutine::terminate_process( $_, 'KILL' )
+          for grep { $_ } ( $p, $q );
+        Developer::Dashboard::GoRoutine::wait_process($_) for grep { $_ } ( $p, $q );
+        close $sock;
+    }
+    $no_env->();
+    $ENV{HOME} = $home;
+    chdir $home or die "chdir $home: $!";
 }
 
 done_testing();
