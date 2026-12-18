@@ -211,6 +211,12 @@ Points that decide real code:
   carefully. The service form returns a handle with `status`,
   `is_running`, `age`, `error`, `timeout`, `kill`,
   `cancel_requested` and `is_killed`, as the module POD describes.
+  Service routines belong to the main interpreter alone: a triggered
+  call inside a plain routine dies catchably, naming the worker
+  restriction, before any registration, and handle `kill` and
+  `timeout` throw there too. Plain `go`, channels, waitgroups and
+  contexts stay available in a routine, `context(after)` included -
+  its watcher is a plain routine on named channels, not a trigger.
 - A triggered callback that blocks in an ordinary read or sleep
   prevents the other triggered callbacks from running until it
   returns. The library's own blocking calls are the exception: a
