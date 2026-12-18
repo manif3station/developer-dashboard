@@ -1985,14 +1985,13 @@ sub secure_dir_permissions {
         if ( File::Spec->file_name_is_absolute($suffix) || grep { $_ eq '..' } @parts ) {
             # abs_path resolves no link on Windows: walk the
             # directory's own parents by stat identity.
-            my @layer_stat = stat $layer_root;
+            my $layer_id = $self->_path_identity($layer_root);
             my $walk = $dir;
             my @chain;
             my $found = 0;
             for ( 1 .. 64 ) {
-                my @st = stat $walk;
-                if ( @st && @layer_stat && $st[1] && $st[0] == $layer_stat[0]
-                    && $st[1] == $layer_stat[1] ) { $found = 1; last }
+                if ( $layer_id ne '' && $self->_path_identity($walk) eq $layer_id )
+                { $found = 1; last }
                 my ( $v, $d, $f ) = File::Spec->splitpath( $walk, 1 );
                 my @dirs = grep { $_ ne '' } File::Spec->splitdir($d);
                 last if !@dirs;

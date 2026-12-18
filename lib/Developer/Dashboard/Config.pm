@@ -308,10 +308,10 @@ sub _operator_root_key {
 sub _same_root_dir {
     my ( $a, $b ) = @_;
     return 1 if $a eq $b;
-    my @sa = stat $a;
-    my @sb = stat $b;
-    return @sa && @sb && $sa[1] && $sb[1]
-      && $sa[0] == $sb[0] && $sa[1] == $sb[1] ? 1 : 0;
+    require Developer::Dashboard::PathIdentity;
+    my $ia = Developer::Dashboard::PathIdentity::_path_identity( $a, empty_fallback => 1 );
+    my $ib = Developer::Dashboard::PathIdentity::_path_identity( $b, empty_fallback => 1 );
+    return $ia ne '' && $ia eq $ib ? 1 : 0;
 }
 
 sub _operator_config_files {
