@@ -819,6 +819,112 @@ SKIP: {
         'cwd holder: the tree is still removed under the standing cwd-only process' );
 }
 
+# Pin 14: the steward gate itself, on every leg with a scan
+# (issue 587, Ruth). Pin 13 drives the release; steward_main
+# has its own 381 gate in front of it - a directory still held
+# when its owner dies is left standing - and that gate had no
+# cell where the scan is lsof: t/1130's holder cases skip
+# without /proc. Before the cwd refusal, a macOS directory
+# whose only tie was a bystander's working directory read held
+# at the gate and stood for ever; a descriptor-held directory
+# must still stand. Staged whole, nothing faked: a real owner
+# registers both directories and dies, a real steward_main
+# judges them, and its return is the rendezvous.
+SKIP: {
+    skip 'holder scan needs /proc or darwin lsof', 6
+      if !$HAS_HOLDER_SCAN;
+    my $stage = File::Spec->catdir( $SCRATCH, 'c14-stage' );
+    my $code  = join( "\n",
+        'use File::Path qw(make_path);',
+        'require Developer::Dashboard::GoRoutine;',
+        'make_path($ENV{STAGE});',
+        'my $cwd_dir = "$ENV{STAGE}/cwd-only"; make_path($cwd_dir);',
+        'my $held_dir = "$ENV{STAGE}/held"; make_path($held_dir);',
+        'open my $hf, ">", "$held_dir/held.txt" or die $!; print {$hf} "x"; close $hf;',
+        'my $ts_lib = $INC{"Local/TempSteward.pm"}; $ts_lib =~ s{/Local/TempSteward\\.pm\\z}{};',
+        'my $sleeper = q{',
+        '    $SIG{TERM} = "IGNORE" if $ENV{RESIST};',
+        '    if ( $ENV{CHDIR_TO} ) { chdir $ENV{CHDIR_TO} or die $!; }',
+        '    my $fh;',
+        '    if ( $ENV{HELD} ) { open $fh, "<", $ENV{HELD} or die $!; }',
+        '    open my $rf, ">", $ENV{READY} or die $!;',
+        '    print {$rf} "ready\n"; close $rf;',
+        '    my $end = time() + 60;',
+        '    while ( time() < $end ) { select undef, undef, undef, 0.1; }',
+        '};',
+        'my @victims;',
+        'END { kill "KILL", @victims if @victims; }',
+        # The cwd victim keeps the default TERM disposition, as
+        # pin 13: left alone whole, not merely spared a KILL.
+        'my $v_cwd = Developer::Dashboard::GoRoutine::spawn( [ $^X, "-e", $sleeper ], { env => { %ENV, RESIST => "", HELD => "", CHDIR_TO => $cwd_dir, READY => "$ENV{STAGE}/cwd.ready" }, stdout => "$ENV{STAGE}/cwd.out", stderr => "$ENV{STAGE}/cwd.err" } );',
+        'my $v_hold = Developer::Dashboard::GoRoutine::spawn( [ $^X, "-e", $sleeper ], { env => { %ENV, RESIST => 1, HELD => "$held_dir/held.txt", CHDIR_TO => "", READY => "$ENV{STAGE}/hold.ready" }, stdout => "$ENV{STAGE}/hold.out", stderr => "$ENV{STAGE}/hold.err" } );',
+        '@victims = ( $v_cwd, $v_hold );',
+        'my $ready = 0;',
+        'for ( 1 .. 300 ) { $ready = ( -e "$ENV{STAGE}/cwd.ready" && -e "$ENV{STAGE}/hold.ready" ) ? 1 : 0; last if $ready; select undef, undef, undef, 0.1; }',
+        # A real owner: registers both directories under its own
+        # pid and exits. Its own steward is suppressed so the
+        # one steward under judgement is the one staged below,
+        # after the owner is provably dead.
+        'my $owner = Developer::Dashboard::GoRoutine::spawn(',
+        '    [ $^X, "-I$ts_lib", "-MLocal::TempSteward", "-e",',
+        '      q{ Local::TempSteward::register($ENV{CWD_DIR}); Local::TempSteward::register($ENV{HELD_DIR}); open my $fh, ">", $ENV{OWNER_TXT} or die $!; print {$fh} ( Local::TempSteward::_starttime($$) // "" ); close $fh; } ],',
+        '    { env => { %ENV, TMPDIR => $ENV{STAGE}, DD_HARNESS_STEWARD_CHILD => 1, CWD_DIR => $cwd_dir, HELD_DIR => $held_dir, OWNER_TXT => "$ENV{STAGE}/owner.txt" }, stdout => "$ENV{STAGE}/owner.out", stderr => "$ENV{STAGE}/owner.err" } );',
+        'my $owner_ready = 0;',
+        'for ( 1 .. 300 ) { $owner_ready = -e "$ENV{STAGE}/owner.txt" ? 1 : 0; last if $owner_ready; select undef, undef, undef, 0.1; }',
+        'eval { Developer::Dashboard::GoRoutine::wait_process($owner) };',
+        'my $starttime = "";',
+        'if ( open my $of, "<", "$ENV{STAGE}/owner.txt" ) { local $/; $starttime = <$of> // ""; close $of; }',
+        'chomp $starttime;',
+        'my $steward = Developer::Dashboard::GoRoutine::spawn(',
+        '    [ $^X, "-I$ts_lib", "-MLocal::TempSteward", "-e",',
+        '      q{ Local::TempSteward::steward_main(); open my $fh, ">", $ENV{DONE_TXT} or exit 3; print {$fh} "done\n"; close $fh; } ],',
+        '    { env => { %ENV, TMPDIR => $ENV{STAGE}, DD_HARNESS_STEWARD_CHILD => 1, STEWARD_OWNER_PID => $owner, STEWARD_OWNER_STARTTIME => $starttime, DONE_TXT => "$ENV{STAGE}/done.txt" }, stdout => "$ENV{STAGE}/steward.out", stderr => "$ENV{STAGE}/steward.err" } );',
+        'push @victims, $steward;',
+        'my $done = 0;',
+        'for ( 1 .. 300 ) { $done = -e "$ENV{STAGE}/done.txt" ? 1 : 0; last if $done; select undef, undef, undef, 0.1; }',
+        'my %state;',
+        'for my $pair ( [ cwd => $v_cwd ], [ hold => $v_hold ] ) {',
+        '    my ( $name, $pid ) = @$pair;',
+        '    my $alive = 0;',
+        '    if ( kill 0, $pid ) {',
+        '        if ( open my $sf, "<", "/proc/$pid/stat" ) {',
+        '            my $stat = <$sf>; close $sf;',
+        '            my $idx = rindex( $stat, ")" );',
+        '            my @f = split " ", substr( $stat, $idx + 1 );',
+        '            $alive = 1 if ( $f[0] // "Z" ) ne "Z";',
+        '        }',
+        '        else {',
+        '            my $st = qx(ps -o state= -p $pid 2>/dev/null);',
+        '            $alive = 1 if defined $st && $st =~ /\\S/ && $st !~ /Z/;',
+        '        }',
+        '    }',
+        '    $state{$name} = $alive;',
+        '}',
+        'my $cwd_gone = -d $cwd_dir ? 0 : 1;',
+        'my $held_stands = -d $held_dir ? 1 : 0;',
+        'kill "KILL", @victims;',
+        'open my $rf, ">", "$ENV{RDV}.tmp" or die $!;',
+        'print {$rf} "ready=$ready\nowner_ready=$owner_ready\ndone=$done\ncwd_gone=$cwd_gone\ncwd_alive=$state{cwd}\nheld_stands=$held_stands\nhold_alive=$state{hold}\n";',
+        'close $rf;',
+        'rename "$ENV{RDV}.tmp", $ENV{RDV} or die $!;',
+    );
+    my ( $pid, $rdv ) = _spawn_steward_child( 'stewardgate', $stage, $code );
+    my $r = _child_results( $rdv, 90 );
+    _reap($pid);
+    ok( $r->{ready} && $r->{owner_ready},
+        'steward gate premise: both victims ready and the owner registered both directories before dying' );
+    ok( $r->{done},
+        'steward gate: the real steward judged the dead owner and returned' );
+    ok( $r->{cwd_gone},
+        'steward gate: a dead owner directory whose only tie is a working directory is released by the steward' );
+    ok( $r->{cwd_alive},
+        'steward gate: the cwd-only process is left alive by the steward' );
+    ok( $r->{held_stands},
+        'steward gate guard: a descriptor-held directory is left standing, the suite living work in it' );
+    ok( $r->{hold_alive},
+        'steward gate guard: the descriptor holder is left alive by the steward' );
+}
+
 done_testing;
 
 __END__
