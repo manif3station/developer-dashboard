@@ -194,9 +194,13 @@ After building a distribution, check its release metadata and kwalitee with:
 
   prove -lv t/36-release-kwalitee.t
 
-Security-sensitive changes require the OWASP ASVS 5.0 review and a cross-check
-against the OWASP Top 10, alongside repository security checks. The full
-contribution and release sequence is documented in the contributor guide.
+Security-sensitive changes require an OWASP ASVS review and a cross-check
+against the OWASP Top 10, alongside repository security checks. The
+repository checklist still lists the fourteen ASVS 4.0 chapters; OWASP
+ASVS 5.0.0 has seventeen, and the remap of the checklist and its evidence
+to those chapters is still owed, so full ASVS 5.0 coverage is not claimed.
+The full contribution and release sequence is documented in the contributor
+guide.
 
 No release workflow stands in this tree, so pushing a tag runs nothing
 this page can name: no tag-triggered build, no published tarball,

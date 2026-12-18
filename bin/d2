@@ -920,6 +920,22 @@ switchboard intercepts only exact C<--help> and C<-h>, so C<d2 ask
 --hel>, C<--HELP>, C<-H>, C<-help> and C<+help> all reach the ask
 command's own, different, usage text.
 
+Negation switches a switch off; it never selects the opposite of
+a pair. The one place that bites is C<d2 docker list>, whose
+C<--enabled> and C<--disabled> are two independent negatable
+filters, both off by default, and the only C<--no-enabled> and
+C<--no-disabled> in the command surface. Alone, or together, the
+negations list every service, exactly as the bare command does:
+C<--no-enabled> is not the disabled-only view and C<--no-disabled>
+is not the enabled-only one. Where a switch stands more than once
+its last spelling wins, so C<--enabled --no-enabled> lists
+everything and C<--enabled --disabled --no-enabled> lists the
+disabled services; the usage error fires only where both filters
+are still on after parsing, or a positional argument remains.
+C<d2 skills list> carries no such filter at all: it takes only
+C<-o>/C<--output> and always lists enabled and disabled skills
+together.
+
 Two limits. C<POSIXLY_CORRECT=1> in the environment turns the parser
 POSIX: options after the first positional stay positional, a leading
 plus is not an option, and Compose selectors after the operation

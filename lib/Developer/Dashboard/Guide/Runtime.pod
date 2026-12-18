@@ -168,11 +168,11 @@ final 100 lines and then follows new output.
 C<d2 serve workers N> saves the default worker count. Where the dashboard
 is stopped it also starts it, and that start is a defect, not a convenience:
 the host and port default to C<0.0.0.0> and C<7890> in the command itself,
-so the saved host, the saved port and saved SSL are all ignored and the
-dashboard comes up on every interface in plain HTTP. C<--host> and
+so the saved host and the saved port are ignored and the
+dashboard comes up on every interface. C<--host> and
 C<--port> change only the address and the port of that start: the command
-never passes SSL, so the start is plain HTTP even where both flags are
-given and saved SSL stands on. The stream listener is not handed that host
+passes no SSL flag, so the background child reloads saved SSL - HTTPS
+where saved SSL stands on, plain HTTP otherwise. The stream listener is not handed that host
 either - it binds the saved host, so a remote browser can load the page
 and still not reach its streams. Do not use it to start anything; start
 with C<d2 serve> and set workers while running, where nothing is started.

@@ -331,10 +331,10 @@ before the dashboard is shared, forwarded or bound wider.
   request origin and host header, not the listen address. One command
   breaks that default, and it is a defect, not a feature to use:
   `d2 serve workers N` on a stopped dashboard starts it on `0.0.0.0:7890`,
-  ignoring the saved host, the saved port and saved SSL. `--host` and
+  ignoring the saved host and the saved port. `--host` and
   `--port` change only the address and the port of that start; the command
-  never passes SSL, so it is plain HTTP even where both are given. By
-  default that is the dashboard on every interface, in plain HTTP, from a
+  passes no SSL flag, so the background child reloads saved SSL: HTTPS where saved SSL stands on, plain HTTP otherwise. By
+  default that is the dashboard on every interface, from a
   command that reads like a worker setting, while the stream listener
   still binds the saved host. Do not use it to start anything: start with
   `d2 serve`, which reads the saved settings, and use `d2 serve workers N`
@@ -399,7 +399,7 @@ persist.
   service's means that service is not reused and a fresh start is
   attempted. And `d2 serve workers N` on a stopped
   dashboard is the unsafe start named in step 5 - `0.0.0.0:7890` by
-  default, saved host, port and SSL ignored. Use it only while running.
+  default, saved host and port ignored, saved SSL reloaded by the background child. Use it only while running.
 - The web settings persist, not only the modes - `--foreground` alone
   does not, and a later plain serve is in the background again. Every
   `d2 serve` saves host,

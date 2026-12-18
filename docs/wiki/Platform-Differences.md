@@ -68,7 +68,7 @@ confirmation judges that whole family, so a wedged helper is not left
 orphaned beside a shutdown reported gone. A family that cannot be seen or
 closed is never confirmed gone, and an unconfirmed teardown stays
 unconfirmed on retry, because a later stop seeing no worker has seen no
-family either. At the helper itself the wait is bounded twice, and a
+family either. At the helper itself the reap waits after the stop write are bounded twice - a direct stop writing to a full command pipe has no such deadline - and a
 collection that still cannot be confirmed dies with `system menu helper
 stop unconfirmed; its collection stands pending`, the helper remembered
 for a later stop rather than reported gone. On Windows the compiled layer

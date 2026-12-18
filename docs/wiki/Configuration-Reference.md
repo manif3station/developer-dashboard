@@ -91,7 +91,7 @@ keeps private settings, because the file has no imposed rich schema.
 
 | Key | Where | Meaning documented | Page |
 | --- | --- | --- | --- |
-| `web.host` | `config.json` | Bind host, default `127.0.0.1`, saved by every `d2 serve` so a wide bind persists. `d2 serve workers N` on a stopped dashboard ignores it for HTTP and binds `0.0.0.0:7890` by default ignoring the saved port and SSL as well - `--host` and `--port` each override independently, `--host` alone leaving port 7890 and `--port` alone leaving `0.0.0.0` - so that start is plain HTTP, a defect named in Setup, and it saves no host; serve normally instead of starting with it. The WebSocket server always binds this saved host, read from the web settings at its start, never the host a start was handed: after that workers start, HTTP can stand on `0.0.0.0` while the stream listener still stands on the saved `127.0.0.1`, so a remote browser loads the page and cannot connect to its streams | [Access](Access) |
+| `web.host` | `config.json` | Bind host, default `127.0.0.1`, saved by every `d2 serve` so a wide bind persists. `d2 serve workers N` on a stopped dashboard ignores it for HTTP and binds `0.0.0.0:7890` by default ignoring the saved port as well, saved SSL reloaded by the background child - `--host` and `--port` each override independently, `--host` alone leaving port 7890 and `--port` alone leaving `0.0.0.0` - a defect named in Setup, and it saves no host; serve normally instead of starting with it. The WebSocket server always binds this saved host, read from the web settings at its start, never the host a start was handed: after that workers start, HTTP can stand on `0.0.0.0` while the stream listener still stands on the saved `127.0.0.1`, so a remote browser loads the page and cannot connect to its streams | [Access](Access) |
 | `web.port` | `config.json` | Web port, `7890` by default | [Runtime](Runtime) |
 | `web.websocket_port` | `config.json` | The stream server port, read through the same web settings as the web port. Unset, it defaults to `7531` | [WebSocket](WebSocket) |
 | `web.workers` | `config.json` | Worker count, `1` when unset or unusable | [Runtime](Runtime) |
@@ -259,8 +259,11 @@ projection or a non-object entry dies by name, so a malformed entry
 can kill a web start on those platforms rather than being skipped.
 Windows and Linux system-menu helper source ships in `native/` and
 builds where its dependencies stand; it is unsupported, and macOS is
-the one supported system menu - plain click runs, the hint is the
-tooltip, Option-click opens the detail running nothing.
+the one supported system menu - a plain click runs an entry that
+carries a click, a collector entry once where a persisted job stands
+for it, the hint is the tooltip, and Option-click opens the detail
+running nothing where a detail was recorded, as collector entries
+always carry one.
 
 | Key | Where | Meaning documented | Page |
 | --- | --- | --- | --- |

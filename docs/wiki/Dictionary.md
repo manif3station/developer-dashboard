@@ -227,9 +227,11 @@ nested skill roots for forms such as `d2 nest.level1.level2.here`. See
 
 ## Editor Workspace
 
-The browser editor's layout for a page: a section rail on the left, the
-page's blocks in the centre, and a guidance panel. Presentation only; the
-document model and save behaviour are unchanged. See [Pages](Pages).
+The browser editor's layout for a page: in a wide window, a section list,
+the page's blocks and a guidance panel side by side; at 900px or narrower,
+one column, the page's blocks first, then the section list, with the
+guidance last. Presentation only; the document model and save behaviour are
+unchanged. See [Pages](Pages).
 
 ## Envelope
 
@@ -505,7 +507,7 @@ with the configured collector loops alongside it. A fresh runtime binds
 `127.0.0.1:7890`, but every serve saves host, port, workers, SSL, editor
 and indicators, so a one-off wide bind persists into later plain serves,
 and `serve workers N` on a stopped dashboard starts it on `0.0.0.0:7890`
-plain HTTP by default, saved settings ignored - a defect; use it only
+by default, saved host and port ignored and saved SSL reloaded by the background child - a defect; use it only
 while running. `--foreground` alone is not saved. On Windows the worker
 count is never passed to the server, but a background start still
 compares it, so a differing count means the running service is not
