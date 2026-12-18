@@ -333,25 +333,41 @@ sub _operator_config_files {
 sub _operator_editor_choice {
     my ($self) = @_;
     my $key = $self->_operator_root_key;
+    # Issue 546: an operator choice that cannot be read
+    # fails closed, never silently editable. Absence is
+    # no choice; a standing file whose web, marker or
+    # this root's entry is unreadable may be a saved
+    # --no-editor, so it answers read-only, exactly as
+    # the socket gate judges an unreadable policy. An
+    # unreadable entry for another root is that root's
+    # problem alone: the choice stays confined.
+    my $closed = { no_editor => 1, no_editor_explicit => 1 };
     for my $file ( $self->_operator_config_files ) {
         next if !-f $file;
-        open my $fh, '<:raw', $file or next;
+        open my $fh, '<:raw', $file or return $closed;
         local $/;
         my $config = eval { json_decode(<$fh>) };
         close $fh;
-        my $web = ref($config) eq 'HASH' && ref( $config->{web} ) eq 'HASH'
-          ? $config->{web} : {};
-        my $by_root = ref( $web->{no_editor_explicit} ) eq 'HASH'
-          ? $web->{no_editor_explicit} : {};
-        my $home = $self->{paths}->home;
-        $home = ( -d $home && abs_path($home) ) || File::Spec->canonpath($home);
-        my $choice = $by_root->{$key};
-        if ( !$choice ) {
-            my ($alias) = grep { _same_root_dir( $_, $key ) } keys %{$by_root};
-            $choice = $by_root->{$alias} if defined $alias;
+        return $closed if ref($config) ne 'HASH';
+        next if !exists $config->{web};
+        return $closed if ref( $config->{web} ) ne 'HASH';
+        my $web = $config->{web};
+        next if !exists $web->{no_editor_explicit};
+        return $closed if ref( $web->{no_editor_explicit} ) ne 'HASH';
+        my $by_root = $web->{no_editor_explicit};
+        my $entry_key = exists $by_root->{$key} ? $key : undef;
+        if ( !defined $entry_key ) {
+            ($entry_key) = grep { _same_root_dir( $_, $key ) } keys %{$by_root};
         }
-        return { no_editor => $choice->{no_editor} ? 1 : 0, no_editor_explicit => 1 }
-          if ref($choice) eq 'HASH' && exists $choice->{no_editor};
+        next if !defined $entry_key;
+        my $choice = $by_root->{$entry_key};
+        return $closed
+          if ref($choice) ne 'HASH'
+          || !exists $choice->{no_editor}
+          || !defined $choice->{no_editor}
+          || ref( $choice->{no_editor} ) eq 'HASH'
+          || ref( $choice->{no_editor} ) eq 'ARRAY';
+        return { no_editor => $choice->{no_editor} ? 1 : 0, no_editor_explicit => 1 };
     }
     return {};
 }
@@ -1293,48 +1309,80 @@ sub save_global_web_settings {
     }
     # Issue 546: the explicit choice is never the layered
     # file's to hold; other settings stay layered.
-    if ( defined $args{no_editor} ) {
-        my $check = $self->_operator_config_file;
-        if ( -f $check ) {
-            my $op = eval { $self->_load_json_hash_file($check) };
-            die "Unreadable operator config $check: $@" if !$op;
-            die "Unreadable operator config $check: web is not an object\n"
+    if ( !defined $args{no_editor} ) {
+        $self->save_global($cfg);
+        return $result;
+    }
+    # Issue 546: an explicit save commits whole or not at
+    # all. The operator lock is taken, and its config
+    # loaded and prepared, before anything is written, so
+    # a garbled file or a blocked lock refuses the save
+    # with the layered bind untouched; if the operator
+    # write still fails after the layered one, the layered
+    # file is put back byte for byte. Where both are one
+    # file the marker rides the single atomic write.
+    my $choice_name = $args{no_editor} ? '--no-editor' : '--editor';
+    my ( $op_file, $op_lock, $op );
+    my $prepared = eval {
+        $op_file = $self->_operator_config_file;
+        my ( undef, $dir ) = File::Spec->splitpath($op_file);
+        make_path($dir) if !-d $dir;
+        $op_lock = $self->_global_save_lock($op_file);
+        $op = {};
+        if ( -f $op_file ) {
+            # A garbled or non-object operator config is
+            # never treated as empty and replaced: the
+            # save dies naming the file, byte-identical.
+            $op = eval { $self->_load_json_hash_file($op_file) };
+            die "Unreadable operator config $op_file: $@" if !$op;
+            die "Unreadable operator config $op_file: web is not an object\n"
               if exists $op->{web} && ref( $op->{web} ) ne 'HASH';
         }
+        1;
+    };
+    die "Unable to persist the explicit $choice_name choice: $@" if !$prepared;
+    my $stamp = sub {
+        my ($target) = @_;
+        $target->{web} = {} if ref( $target->{web} ) ne 'HASH';
+        $target->{web}{no_editor_explicit} = {}
+          if ref( $target->{web}{no_editor_explicit} ) ne 'HASH';
+        my $root_key = $self->_operator_root_key;
+        delete $target->{web}{no_editor_explicit}{$_}
+          for grep { _same_root_dir( $_, $root_key ) }
+          keys %{ $target->{web}{no_editor_explicit} };
+        $target->{web}{no_editor_explicit}{$root_key} =
+          { no_editor => $args{no_editor} ? 1 : 0 };
+        return $target;
+    };
+    my $layered_file = $self->_global_config_file;
+    my ( undef, $op_dir, $op_name ) = File::Spec->splitpath($op_file);
+    my ( undef, $lay_dir, $lay_name ) = File::Spec->splitpath($layered_file);
+    if ( $op_name eq $lay_name && _same_root_dir( $op_dir, $lay_dir ) ) {
+        $self->save_global( $stamp->($cfg) );
+        return $result;
+    }
+    my $standing;
+    if ( -f $layered_file ) {
+        open my $fh, '<:raw', $layered_file
+          or die "Unable to read $layered_file: $!";
+        local $/;
+        $standing = <$fh> // '';
+        close $fh;
     }
     $self->save_global($cfg);
-    if ( defined $args{no_editor} ) {
-        my $saved = eval {
-            my $file = $self->_operator_config_file;
-            my ( undef, $dir ) = File::Spec->splitpath($file);
-            make_path($dir) if !-d $dir;
-            my $op_lock = $self->_global_save_lock($file);
-            my $op = {};
-            if ( -f $file ) {
-                # A garbled or non-object operator config is
-                # never treated as empty and replaced: the
-                # save dies naming the file, byte-identical.
-                $op = eval { $self->_load_json_hash_file($file) };
-                die "Unreadable operator config $file: $@" if !$op;
-                die "Unreadable operator config $file: web is not an object\n"
-                  if exists $op->{web} && ref( $op->{web} ) ne 'HASH';
-            }
-            $op->{web} = {} if ref( $op->{web} ) ne 'HASH';
-            $op->{web}{no_editor_explicit} = {}
-              if ref( $op->{web}{no_editor_explicit} ) ne 'HASH';
-            my $root_key = $self->_operator_root_key;
-            delete $op->{web}{no_editor_explicit}{$_}
-              for grep { _same_root_dir( $_, $root_key ) }
-              keys %{ $op->{web}{no_editor_explicit} };
-            $op->{web}{no_editor_explicit}{$root_key} =
-              { no_editor => $args{no_editor} ? 1 : 0 };
-            $self->_write_json_atomic( $file, json_encode($op) );
-            1;
-        };
-        die 'Unable to persist the explicit '
-          . ( $args{no_editor} ? '--no-editor' : '--editor' )
-          . " choice: $@"
-          if !$saved;
+    my $saved = eval {
+        $self->_write_json_atomic( $op_file, json_encode( $stamp->($op) ) );
+        1;
+    };
+    if ( !$saved ) {
+        my $error = $@;
+        if ( defined $standing ) {
+            $self->_write_json_atomic( $layered_file, $standing );
+        }
+        else {
+            unlink $layered_file;
+        }
+        die "Unable to persist the explicit $choice_name choice: $error";
     }
 
     return $result;
