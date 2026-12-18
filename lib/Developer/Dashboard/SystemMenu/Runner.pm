@@ -163,6 +163,8 @@ sub start {
         die $error;
     }
     $self->{menu_pid}   = $pid;
+    $self->{menu_pid_token}
+      = ( eval { Developer::Dashboard::GoRoutine::process_row($pid) } || {} )->{start_token};
     $self->{items_file} = $items_file;
     # Under the spawned watcher the pid is noted the instant
     # it spawns (issue 551): a watcher killed inside the
@@ -946,10 +948,35 @@ sub _publish_instance_record {
 # Output: true when the worker stands confirmed gone -
 #         collected inside the bound, or already gone -
 #         false when its end could not be confirmed.
+# _identity_state($pid, $token)
+# Issue 551: one signal gate. A pid is signalled only when its
+# captured start token still matches a fresh row ('stands'), or
+# on the none-token platform where the spawn handle is the
+# identity. No token, no row under a live pid: 'unproven', never
+# signalled. A different token: 'moved', our process is gone.
+sub _identity_state {
+    my ( $self, $pid, $token ) = @_;
+    return 'gone' if !$pid || !process_running($pid);
+    return 'stands' if $self->_token_mode eq 'none';
+    return 'unproven' if !defined $token || $token eq '';
+    my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+    return 'unproven' if !$row || !defined $row->{start_token};
+    return $row->{start_token} eq $token ? 'stands' : 'moved';
+}
 sub _shutdown_worker {
     my ($self) = @_;
     my $gone = 1;
     if ( my $pid = $self->{menu_pid} ) {
+        my $proven = sub { $self->_identity_state( $pid, $self->{menu_pid_token} ) eq 'stands' };
+        my $identity = $self->_identity_state( $pid, $self->{menu_pid_token} );
+        if ( $identity eq 'moved' ) {
+            # Our worker is gone and the pid is a stranger's.
+            $self->{menu_pid} = $self->{menu_pid_token} = undef;
+            $self->{_closed_teardown} = undef;
+            if ( defined $self->{items_file} ) { unlink $self->{items_file}; $self->{items_file} = undef }
+            return 1;
+        }
+        return 0 if $identity eq 'unproven' && !_process_zombie($pid);
         if ( $self->{_unconfirmed_pid} && $self->{_unconfirmed_pid} == $pid ) {
             # Issue 521: a teardown that could not close the
             # family stays unconfirmed on retry. The worker
@@ -981,7 +1008,7 @@ sub _shutdown_worker {
             # signals or re-reaps it.
             my $reaped = $self->{_closed_teardown}{collected} ? 1 : 0;
             if ( !$reaped ) {
-                terminate_process( $pid, 'KILL' ) if process_running($pid);
+                terminate_process( $pid, 'KILL' ) if $proven->();
                 $reaped = $self->_reap_within( $pid, 5 );
                 $self->{_closed_teardown}{collected} = 1 if $reaped;
             }
@@ -990,7 +1017,7 @@ sub _shutdown_worker {
             $self->{_closed_teardown} = undef if $gone;
         }
         elsif ( process_running($pid) ) {
-            terminate_process( $pid, 'TERM' );
+            terminate_process( $pid, 'TERM' ) if $proven->() || _process_zombie($pid);
             if ( !$self->_reap_within( $pid, 5 ) ) {
                 # Issue 521: close the worker's family before
                 # the KILL - worker stopped, members stopped
@@ -1004,7 +1031,7 @@ sub _shutdown_worker {
                 # and the confirmation judges the whole family,
                 # so the claim and items file clear only on a
                 # teardown that left nothing standing.
-                my ( $family, $state ) = $self->_close_worker_family($pid);
+                my ( $family, $state ) = $proven->() ? $self->_close_worker_family($pid) : ( [], 'unclosed' );
                 my @pids;
                 my @members;
                 for my $member ( @{$family} ) {
@@ -1015,8 +1042,9 @@ sub _shutdown_worker {
                       if $identity eq 'stands' || $identity eq 'unreadable';
                     push @pids, $member->{pid} if $identity eq 'stands';
                 }
-                terminate_process( $_, 'KILL' ) for @pids;
-                terminate_process( $pid, 'KILL' ) if process_running($pid);
+                terminate_process( $_->{pid}, 'KILL' )
+                  for grep { $self->_member_identity($_) eq 'stands' } @members;
+                terminate_process( $pid, 'KILL' ) if $proven->();
                 my $reaped      = $self->_reap_within( $pid, 5 );
                 my $family_gone = $self->_family_gone_within( \@pids, 5 );
                 $gone
@@ -1439,26 +1467,33 @@ sub _end_own_orphan {
     my $items = _watch_state_read( $file . '.items' ); chomp $items;
     require Time::HiRes;
     my $pid = _noted_pid($file);
+    # Recheck between note and any signal (551): identity that
+    # moved after the note names nobody, STOP included.
+    $pid = undef if $pid && ( _noted_pid($file) || 0 ) != $pid;
     my @saved = map { /^([0-9]+) (.*)$/ ? { pid => $1, start_token => ( $2 eq '' ? undef : $2 ) } : () }
       split /\n/, _watch_state_read( $file . '.family' );
-    my @saved_pids = map { $_->{pid} }
-      grep { $_->{pid} != $$ && $self->_member_identity($_) eq 'stands' } @saved;
+    @saved = grep { $_->{pid} != $$ && $self->_member_identity($_) eq 'stands' } @saved;
+    my $kill_stands = sub {
+        my @now = grep { $self->_member_identity($_) eq 'stands' } @_;
+        terminate_process( $_->{pid}, 'KILL' ) for @now;
+        return [ map { $_->{pid} } @now ];
+    };
     if ( !$pid || $pid == $$ || !process_running($pid) ) {
-        terminate_process( $_, 'KILL' ) for @saved_pids;
-        $self->_family_gone_within( \@saved_pids, 5 ) if @saved_pids;
+        my $killed = $kill_stands->(@saved);
+        $self->_family_gone_within( $killed, 5 ) if @{$killed};
         unlink $items if $items;
         return;
     }
     my ( $family, undef ) = $self->_close_worker_family($pid);
-    my @pids = map { $_->{pid} }
-      grep { $self->_member_identity($_) eq 'stands' } @{$family};
+    if ( ( _noted_pid($file) || 0 ) != $pid ) { unlink $items if $items; return }
     kill 'TERM', $pid;
     my $until = Time::HiRes::time() + 3;
     Time::HiRes::sleep(0.05)
       while process_running($pid) && Time::HiRes::time() < $until;
-    terminate_process( $_, 'KILL' ) for @pids, @saved_pids;
-    kill 'KILL', $pid if process_running($pid);
-    $self->_family_gone_within( \@pids, 5 );
+    # Every KILL rejudged after the wait, family and worker alike.
+    my $killed = $kill_stands->( @{$family}, @saved );
+    kill 'KILL', $pid if ( _noted_pid($file) || 0 ) == $pid;
+    $self->_family_gone_within( $killed, 5 );
     my $gone = Time::HiRes::time() + 3;
     Time::HiRes::sleep(0.05)
       while process_running($pid) && Time::HiRes::time() < $gone;
@@ -1565,6 +1600,7 @@ sub _start_watched {
                  '-e', 'Developer::Dashboard::SystemMenu::Runner->monitor_main($ARGV[0])',
                  $watch->{state} ], {} );
     };
+    $watch->{monitor_token} = ( eval { Developer::Dashboard::GoRoutine::process_row( $watch->{monitor} ) } || {} )->{start_token} if $watch->{monitor};
     print STDERR "system menu monitor could not start: $@" if !$watch->{monitor};
     my $until = Time::HiRes::time() + 7;
     my $line;
@@ -1782,7 +1818,11 @@ sub _stop_watcher {
     require Time::HiRes;
     $watch->{stopping} = 1;
     _watch_state_write( $watch->{stopping_file}, "stopping\n" );
-    kill 'TERM', $watch->{monitor} if $watch->{monitor};
+    my $monitor_proven = sub {
+        $watch->{monitor}
+          && $self->_identity_state( $watch->{monitor}, $watch->{monitor_token} ) eq 'stands';
+    };
+    kill 'TERM', $watch->{monitor} if $monitor_proven->();
     my ($own_worker) = _watch_state_read( $watch->{worker} ) =~ /\A([0-9]+)/;
     my $pid = _noted_pid( $watch->{watcher} );
     my $note_text = _watch_state_read( $watch->{watcher} );
@@ -1847,7 +1887,7 @@ sub _stop_watcher {
         }
         eval { wait_process($pid) };
     }
-    if ( $watch->{monitor} ) {
+    if ( $monitor_proven->() ) {
         # Never an unbounded wait: a stopped monitor cannot
         # take its TERM, so the bound ends in a KILL.
         my $until = Time::HiRes::time() + 3;
@@ -1856,8 +1896,7 @@ sub _stop_watcher {
           && !_process_zombie( $watch->{monitor} )
           && Time::HiRes::time() < $until;
         kill 'KILL', $watch->{monitor}
-          if process_running( $watch->{monitor} )
-          && !_process_zombie( $watch->{monitor} );
+          if $monitor_proven->() && !_process_zombie( $watch->{monitor} );
         eval { wait_process( $watch->{monitor} ) };
     }
     eval { wait_process( $watch->{pid} ) } if $pid && $watch->{pid} && $watch->{pid} != $pid;
