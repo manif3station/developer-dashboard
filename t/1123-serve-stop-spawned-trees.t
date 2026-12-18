@@ -5626,7 +5626,7 @@ CAP479
         # rather than the bound met by shrinking the HTTP cap
         # the maximum cell above holds at 119.5.
         my $budget_run = sub {
-            my ( $http_at, $ident_at, $charge_probe ) = @_;
+            my ( $http_at, $ident_at, $charge_probe, $ident_cost ) = @_;
             my $now         = 1_000_000;
             my $t0          = $now;
             my $ident_calls = 0;
@@ -5654,6 +5654,7 @@ CAP479
                 };
                 local *main::_identified_master = sub {
                     $ident_calls++;
+                    $now += $ident_cost if $ident_cost;
                     return $$ if $now - $t0 > 400;    # guard: red, never hang
                     return defined $ident_at && $now - $t0 >= $ident_at
                       ? $$ : undef;
@@ -5682,6 +5683,20 @@ CAP479
         my ( $early, $early_s ) = $budget_run->( 5, 10 );
         ok( $early->[0] && $early->[1] == $$,
             'issue 479 budget control: a serve ready and identified early still stages' );
+        # A scan is not free: one identification reading that
+        # itself crosses the shared 180s and only then names a
+        # master was not identification inside the budget,
+        # however true its answer. The charged-probe run above
+        # clamps HTTP probes to their deadline; nothing clamps
+        # a process-table scan, so acceptance must recheck the
+        # clock the scan returned under.
+        my ( $scan_late, $scan_late_s ) = $budget_run->( 119, 0, undef, 70 );
+        diag("issue 479 budget: identification scan crossing 180s, spent ${scan_late_s}s");
+        ok( $scan_late_s > 180 && !$scan_late->[0],
+            'issue 479 budget: an identification scan returning past the shared 180s is not accepted' );
+        my ( $scan_ok, $scan_ok_s ) = $budget_run->( 5, 0, undef, 70 );
+        ok( $scan_ok_s <= 180 && $scan_ok->[0] && $scan_ok->[1] == $$,
+            'issue 479 budget control: the same slow identification scan inside the 180s still stages' );
 
         # Issue 479, same ruling: neighbours are never this
         # staging's progress or liveness. The fingerprint

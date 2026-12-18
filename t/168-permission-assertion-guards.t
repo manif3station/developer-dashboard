@@ -1048,7 +1048,7 @@ for my $t (@tests) {
 my $total = 0;
 $total += scalar @{ $offenders{$_} } for keys %offenders;
 
-is( $total, 0, 'every assertion on a permission denial is guarded by a probe that the denial is observable' )
+is( $total, 0, 'every exercised literal-octal owner-losing chmod denial site in the other test files carries an observable-denial probe or a verified dropped-uid child' )
   or diag(
     "Unguarded denial sites - each removes the owner's access and then asserts,\n"
       . "with nothing checking that the running process can actually be denied.\n"

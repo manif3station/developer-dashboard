@@ -6588,6 +6588,247 @@ SKIP: {
     }
 }
 
+{
+    # Issue 479, re-hostile at 873874f8a. F2: a record-proven
+    # unmarked process whose token was never in a ticks
+    # listing (the macOS whole-second epoch road) is KILLd
+    # with no recheck at all - was-ticks undef and was-marker
+    # undef verify unconditionally, changed or unreadable.
+    # F3: a survivor spared at that recheck drops out of the
+    # survivor list, so the burst returns 1 while it stands,
+    # and _kill_saved_ajax_singleton returns 1 whatever the
+    # burst said. F5: descent walks ppid alone, so an older
+    # orphan naming a reused proven pid (or one with no start
+    # token) is proven by a stale number; no macOS listing
+    # seam exists (_proc_tree_rows is procfs, ps carries no
+    # ppid), so the rows judged are the ones that exist. F1:
+    # Web::App builds PageRuntime with paths only, files
+    # undef, so the recorded singleton road reads no records
+    # in the product however green a hand-wired manager is -
+    # judged through the App's own runtime, an untitled
+    # worker only its record can reach.
+    my ( @rows, $tree, %marker, %live, @signals, @warnings, $epoch, $on_term, $state );
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
+    local *Developer::Dashboard::RuntimeManager::web_state = sub { return $state };
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @rows };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $tree };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live{ $_[1] } ? 1 : 0 };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        my ( undef, $pid, $key ) = @_;
+        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return $marker{$pid};
+    };
+    local *Developer::Dashboard::CollectorRunner::_process_creation_epoch_posix = sub { return $epoch };
+    local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
+        my ( undef, $signal, @pids ) = @_;
+        push @signals, [ $signal, @pids ];
+        $on_term->() if $signal eq 'TERM' && $on_term;
+        return scalar @pids;
+    };
+    my $signalled = sub {
+        my ( $wanted, $pid ) = @_;
+        return scalar grep {
+            my ( $signal, @pids ) = @{$_};
+            ( !defined $wanted || $signal eq $wanted ) && grep { $_ == $pid } @pids;
+        } @signals;
+    };
+    my $run = sub {
+        my ($code) = @_;
+        @warnings = ();
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
+        return $code->();
+    };
+    my $scope = { runtime_root => $paths->state_root };
+    my $burst = sub { $run->( sub { $manager->_pkill_perl( '^d2 ajax: single479$', undef, $scope ) } ) };
+
+    $state = { pid => 610_960, starttime => '1000',
+        runtime => $paths->state_root, home => $paths->home, kind => 'serve' };
+    $tree  = undef;
+    $epoch = 1000;
+    @rows  = ( { pid => 610_960, uid => $< + 0, args => 'd2 ajax: single479' } );
+    %live  = ( 610_960 => 1 );
+    @signals = ();
+    $on_term = sub { $epoch = 2000 };
+    $burst->();
+    ok( $signalled->( 'TERM', 610_960 ) && !$signalled->( 'KILL', 610_960 ),
+        'issue 479 F2 E4: record-proven unmarked, token changed during the grace, KILL withheld' );
+    $epoch   = 1000;
+    @signals = ();
+    $on_term = sub { $epoch = undef };
+    $burst->();
+    ok( $signalled->( 'TERM', 610_960 ) && !$signalled->( 'KILL', 610_960 ),
+        'issue 479 F2 E4: record-proven unmarked, token unreadable at the recheck, KILL withheld' );
+    $epoch   = 1000;
+    @signals = ();
+    $on_term = undef;
+    $burst->();
+    ok( $signalled->( 'KILL', 610_960 ),
+        'issue 479 F2 control: the same record-proven unmarked survivor, token unchanged, takes its KILL' );
+
+    $state  = undef;
+    %marker = ( 610_960 => $paths->state_root );
+    $tree   = [ { pid => 610_960, ppid => 1, ticks => 111, started => 1000 } ];
+    @signals = ();
+    $on_term = sub { $tree = [ { pid => 610_960, ppid => 1, ticks => 222, started => 2000 } ] };
+    ok( !$burst->(),
+        'issue 479 F3 E6: a survivor spared at the KILL recheck still stands, so the burst returns false' );
+    require Developer::Dashboard::PageRuntime;
+    my $runtime = Developer::Dashboard::PageRuntime->new( paths => $paths, files => $files );
+    $tree    = [ { pid => 610_960, ppid => 1, ticks => 111, started => 1000 } ];
+    @signals = ();
+    ok( !$run->( sub { $runtime->_kill_saved_ajax_singleton('single479') } ),
+        'issue 479 F3 E6: the singleton caller reports the spared survivor, never a constant 1' );
+    $tree    = [ { pid => 610_960, ppid => 1, ticks => 111, started => 1000 } ];
+    @signals = ();
+    $on_term = sub { %live = () };
+    ok( $run->( sub { $runtime->_kill_saved_ajax_singleton('single479') } ),
+        'issue 479 F3 control: the caller still returns true when nothing survives' );
+    $on_term = undef;
+
+    %marker = ( 610_981 => $paths->state_root );
+    @rows   = ( { pid => 610_982, uid => $< + 0, args => 'd2 ajax: single479' } );
+    %live   = ( 610_982 => 1 );
+    my $descent = sub {
+        my ($child) = @_;
+        $tree = [ { pid => 610_981, ppid => 1, ticks => 2000, started => 2000 },
+                  { pid => 610_982, ppid => 610_981, %$child } ];
+        @signals = ();
+        $burst->();
+        return $signalled->( undef, 610_982 );
+    };
+    is( $descent->( { ticks => 1000, started => 1000 } ), 0,
+        'issue 479 F5: an older orphan naming a reused proven pid as ppid is not proven by descent' );
+    is( $descent->( {} ), 0,
+        'issue 479 F5: descent with no readable start token proves nothing' );
+    ok( $descent->( { ticks => 2000, started => 2000 } ),
+        'issue 479 F5 control: a child started not before its proven parent is still proven' );
+
+    %marker = ();
+    @rows = map { { pid => $_, uid => $< + 0, args => 'perl worker.pl' } } ( 610_990, 610_991 );
+    $tree = [ map { { pid => $_, ppid => 1, ticks => 111, started => 1000 } } ( 610_990, 610_991 ) ];
+    %live = ( 610_990 => 1, 610_991 => 1 );
+    my $dir = $files->ajax_spawn_records_dir;
+    make_path($dir);
+    my @record_files;
+    for my $rec ( [ 610_990, 111 ], [ 610_991, 999 ] ) {
+        my $path = File::Spec->catfile( $dir, "$rec->[0].record" );
+        open my $fh, '>', $path or die "record $path: $!";
+        print {$fh} join( "\n", "pid=$rec->[0]", 'starttime=1000', "startticks=$rec->[1]",
+            'singleton=single479', 'runtime=' . $paths->state_root,
+            'home=' . $paths->home, 'kind=ajax', '' );
+        close $fh or die "record $path: $!";
+        push @record_files, $path;
+    }
+    require Developer::Dashboard::Web::App;
+    my $app = Developer::Dashboard::Web::App->new(
+        auth     => bless( {}, 'Local::X479' ),
+        sessions => bless( {}, 'Local::X479' ),
+        pages    => bless( { paths => $paths }, 'Developer::Dashboard::PageStore' ),
+    );
+    @signals = ();
+    $run->( sub { $app->{runtime}->_kill_saved_ajax_singleton('single479') } );
+    unlink @record_files;
+    ok( $signalled->( 'TERM', 610_990 ),
+        'issue 479 F1: the product-wired PageRuntime kills the recorded untitled singleton' );
+    is( $signalled->( undef, 610_991 ), 0,
+        'issue 479 F1: the recorded twin whose ticks no longer match is never signalled' );
+}
+
+SKIP: {
+    # Issue 479, re-hostile at 873874f8a. F4: adopting the
+    # real listener replaces the pid and keeps the wrapper's
+    # start token, so the record then proves nobody and an
+    # unmarked adopted serve survives its own stop. F7: an
+    # unmarked titled generation on this port is refused
+    # inside _web_process_for_port and dropped silently -
+    # unproven is named, never silently left. Same stop
+    # seams as the stop scope cells above; the state the
+    # adoption writes is the state the stop reads.
+    skip 'issue 479 F4/F7: the titled sweep judged here is the POSIX branch', 5
+      if $^O eq 'MSWin32';
+    my ( $state, @rows, $tree, %marker, %title, %live, @signals, @warnings );
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::web_state = sub { return $state };
+    local *Developer::Dashboard::RuntimeManager::_write_web_state = sub { $state = { %{ $_[1] } }; return 1 };
+    local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_stop_websocket_companion = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7911 };
+    local *Developer::Dashboard::RuntimeManager::_configured_web_host = sub { return '127.0.0.1' };
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @rows };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $tree };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        my ( undef, $pid, $key ) = @_;
+        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return $marker{$pid};
+    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return $title{ $_[1] } };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live{ $_[1] } ? 1 : 0 };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_census_recorded_ajax_trees = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_managed_ajax_processes = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_terminate_recorded_ajax_trees = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_reap_child_processes = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
+        my ( undef, $signal, @pids ) = @_;
+        push @signals, [ $signal, @pids ];
+        return scalar @pids;
+    };
+    my $signalled = sub {
+        my ( $wanted, $pid ) = @_;
+        return scalar grep {
+            my ( $signal, @pids ) = @{$_};
+            ( !defined $wanted || $signal eq $wanted ) && grep { $_ == $pid } @pids;
+        } @signals;
+    };
+    my $stop = sub {
+        @warnings = ();
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
+        return $manager->stop_web;
+    };
+
+    $state = { pid => 610_970, host => '127.0.0.1', port => 7911, status => 'running',
+        startticks => '111', starttime => '1000',
+        runtime => $paths->state_root, home => $paths->home, kind => 'serve' };
+    $tree  = [ { pid => 610_971, ppid => 1, ticks => 222, started => 2000 } ];
+    @rows  = ( { pid => 610_971, uid => $< + 0, args => 'd2 web: 127.0.0.1:7911' } );
+    %title = ( 610_971 => 'd2 web: 127.0.0.1:7911' );
+    %live  = ( 610_971 => 1 );
+    $manager->_adopt_web_listener_pid( listener_pid => 610_971, state => $state );
+    @signals = ();
+    $stop->();
+    ok( $signalled->( 'TERM', 610_971 ),
+        'issue 479 F4: adopt then stop stops the unmarked adopted listener, token and all' );
+    $tree    = [ { pid => 610_971, ppid => 1, ticks => 333, started => 3000 } ];
+    @signals = ();
+    $stop->();
+    is( $signalled->( undef, 610_971 ), 0,
+        'issue 479 F4: the adopted pid recycled to another generation is never signalled' );
+
+    $state = { pid => 610_972, host => '127.0.0.1', port => 7911, status => 'running' };
+    @rows = (
+        { pid => 610_973, uid => $< + 0, args => 'd2 web: 127.0.0.1:7911' },
+        { pid => 610_974, uid => $< + 0, args => 'd2 web: 127.0.0.1:7000' },
+        { pid => 610_975, uid => $< + 0, args => 'd2 web: 127.0.0.1:7911' },
+    );
+    $tree   = [ map { { pid => $_->{pid}, ppid => 1, ticks => 111, started => 1000 } } @rows ];
+    %marker = ( 610_975 => $paths->state_root );
+    %title  = map { $_->{pid} => $_->{args} } @rows;
+    %live   = map { $_->{pid} => 1 } @rows;
+    @signals = ();
+    $stop->();
+    ok( ( grep { /610973/ } @warnings ) && !$signalled->( undef, 610_973 ),
+        'issue 479 F7: the unmarked titled survivor on this port is reported by name and left standing' );
+    ok( !( grep { /610974/ } @warnings ),
+        'issue 479 F7: the unmarked titled neighbour on another port is not this stop survivor' );
+    ok( $signalled->( 'TERM', 610_975 ),
+        'issue 479 F7 control: the proven titled generation beside it is stopped' );
+}
+
 done_testing;
 
 __END__
