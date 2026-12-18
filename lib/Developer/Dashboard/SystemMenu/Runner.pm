@@ -1682,11 +1682,14 @@ sub watcher_main {
         }
     };
     my $backoff = 1;
+    my $known_family = [];
     my $since   = Time::HiRes::time();
     while ( !$stopping && !$service_gone->() ) {
         my $pid = $self->{menu_pid};
         if ( $pid && process_running($pid) && !$self->_spawned_child_exited($pid) ) {
             $backoff = 1 if Time::HiRes::time() - $since >= 60;
+            my $census = eval { $self->_worker_descendants($pid) };
+            $known_family = $census if $census && @{$census};
             $wait->(0.2);
             next;
         }
@@ -1695,6 +1698,11 @@ sub watcher_main {
               "system menu worker $pid ended under the live service; "
               . "restarting it with bounded backoff\n";
             my $stopped = eval { $self->stop };
+            my @left = map { $_->{pid} }
+              grep { $self->_member_identity($_) eq 'stands' } @{$known_family};
+            terminate_process( $_, 'KILL' ) for @left;
+            $self->_family_gone_within( \@left, 5 ) if @left;
+            $known_family = [];
             if ( !$stopped && $self->{menu_pid} ) {
                 print STDERR
                   "system menu worker $pid shutdown could not be "
