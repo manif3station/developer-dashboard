@@ -90,8 +90,7 @@ Verify at least these controls and their nearby siblings whenever relevant:
 * V2 and V3: non-public pages, helper login, session cookies, expiry,
   logout cleanup, and remote-address session binding; the unseen
   chain too - a layer, account or session storage cannot judge is
-  never absent, tolerant ordinary discovery skips it, the auth and
-  session roads stay strict and loud, no deeper copy is served or
+  never absent, tolerant ordinary discovery skips it, the auth and session roads stay strict and loud with `revoke-sessions --all` the one best-effort seat - reachable copies attempted, untakeable home lock collected, per-copy fallback, never a false cut, One .accounts.lock at the home-end visible root serialises add, rotation, removal, named revoke and the login writes in the same chain, readers never taking it, so a mid-rotation check can see the effective copy new and a deeper one old transiently; chains whose last root differs are not serialised, and the bulk per-copy fallback is not serialised against a standing home lock elsewhere. - no deeper copy is served or
   certified over it, and held housekeeper items are named, not stale;
   and the visible-chain limit is stated, never overclaimed -
   revocation, password rotation and removal act over every copy in

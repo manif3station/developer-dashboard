@@ -604,8 +604,7 @@ absent either: ordinary discovery is tolerant and skips it, so
 its silence proves nothing about what stands there. The auth
 and session roots are strict instead, the F<.git> marker
 included: an unjudgeable name on that road is loud, never
-skipped into a clean answer. Only a name confirmed absent is
-no layer.
+skipped into a clean answer. The one exception is C<d2 auth revoke-sessions --all>: strict first, then reachable roots beside that failure in words, reachable copies only, non-zero. A named revoke, login and the session check stay strict. Only a name confirmed absent is no layer.
 
 Per-command hooks can live in C<cli/E<lt>commandE<gt>> or
 C<cli/E<lt>commandE<gt>.d> at each runtime layer, from home to the current

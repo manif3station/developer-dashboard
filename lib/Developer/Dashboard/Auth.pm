@@ -1228,9 +1228,7 @@ Helper passwords are stored stretched with PBKDF2-HMAC-SHA256 and each record
 carries its own scheme label and iteration work factor. Helper records written
 before stretching was introduced used a single-round salted SHA-256 hash and
 are still accepted, so tightening the scheme never locks out an established
-helper user; when the owner of such a record next logs in successfully, the
-record is rehashed to the stretched scheme and stored, so only records whose
-owners never log in remain on the old hash. The record is re-read just
+helper user; when the owner of such a record next logs in successfully, the stretched rehash is attempted under the account lock after a re-read; that upgrade is best effort, a storage failure or changed record leaving the original standing, warned, to upgrade on a later login. The record is re-read just
 before that write, and before an epoch backfill alike: a rotation,
 revocation or removal landing during the derivation refuses the stale
 write. One account lock in the auth directory of the last visible
@@ -1279,7 +1277,7 @@ command is run in that chain itself. It dies in words for an
 unknown user or any copy it could not cut. C<remove_user> unlinks the lowest-precedence
 copy first, in reverse lookup order, and stops at the first refusal, so a failed removal never
 resurrects an older record, its password or its sessions; C<revoke_all_sessions>
-cuts every reachable account best effort, discovery included, and
+attempts every account name the reachable roots enumerate, best effort, discovery included, nothing in the failures certified cut, and
 returns the failures for the caller to report non-zero - a layer
 discovery cannot judge and a standing users root it could not open
 among them, the accounts behind either uncut until storage recovers

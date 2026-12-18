@@ -143,8 +143,7 @@ The helper login page is the whole of what an outsider sees once a helper
 user exists: a username, a password, and no page names.
 
 Rotating a helper password is C<d2 auth add-user> again under the same
-username: every copy in the visible chain is rewritten in place with a
-fresh salt and hash, and no copy is created where none stood - rotating
+username: every standing copy in the visible chain is attempted in place with a fresh salt and hash, a copy storage cannot judge or will not rewrite named in a loud non-zero failure and standing as it stood; beside an unjudgeable home layer add fails closed whole, and no copy is created where none stood - rotating
 a home-only account from a project makes no project shadow, so a
 home-only removal afterwards reaches everything in that chain, while a genuinely new
 account still lands in the write root. On success the old password stops working at
@@ -160,8 +159,7 @@ B<Session revocation.> A session is judged against the account as it
 stands now, every time it is presented for access - logout alone
 excepted, so a revoked or legacy session can still end its own record: the account must still exist and
 still hold the unpredictable epoch copied into the session when it was
-issued. Rotation, C<d2 auth remove-user> and reusing a username for a
-replacement account therefore cut every session issued against the old
+issued. A successful rotation, C<d2 auth remove-user> or reuse of a username therefore cuts every session issued against the old
 record in the discovered chain on its next request, on the ordinary routes, on a registered
 machine Ajax route (where a refused session falls through to the API key
 check, unchanged) and at WebSocket admission, layered roots included.
@@ -228,9 +226,7 @@ unsearchable ancestor, a dead mount - fails a session check closed, never
 lets a login fall through to a deeper old password, and makes a revoke, a
 removal and C<--all> exit non-zero in words rather than certifying a copy
 they never saw; only a record that is confirmed absent is skipped, and a
-failed directory enumeration is never an empty root. A record whose epoch
-is not a string is repaired at login, never a redirect carrying a session
-born dead. C<d2 auth list-sessions> lists the standing sessions
+failed directory enumeration is never an empty root. A record whose epoch is not a valid string is repaired at login where the guarded backfill lands; where it fails or the record went stale, the login is refused with a named C<500>, never a redirect carrying a session born dead. C<d2 auth list-sessions> lists the standing sessions
 by username, expiry and the first 8 characters of the session id and no
 more, and a standing sessions root it cannot open or read is a loud
 failure, never a clean empty list, and a corrupt record is loud likewise;

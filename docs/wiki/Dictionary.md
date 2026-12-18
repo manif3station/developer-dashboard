@@ -163,7 +163,7 @@ is the write target. The deepest root takes writes; pages, nav, config,
 collectors, indicators, auth state, Docker folders, skills and hooks are
 inherited across the full chain. Existing means judged: an
 unjudgeable layer name is skipped by tolerant ordinary discovery,
-never absent, and loud on the strict auth and session roads.
+never absent, and loud on the auth and session roads, strict except bulk revoke, which attempts the reachable roots beside the failure.
 See [Namespacing](Namespacing).
 
 ## DDDC
@@ -540,8 +540,7 @@ reused. See
 
 A helper session is file-backed, bound to the originating remote address,
 expires automatically, and is judged against the account as it stands now
-every time it is presented for access, so rotation, removal, username reuse and
-`d2 auth revoke-sessions` cut it; logging out ends that one session and
+every time it is presented for access, so a successful rotation, removal, username reuse and `d2 auth revoke-sessions` cut it in the visible chain, a copy a loud failure names standing uncut until storage recovers; logging out ends that one session and
 keeps the account. A workspace session is the tmux session `d2 workspace`
 starts, with indicators in a two-line bottom status block. See
 [Access](Access), [Manual](Manual) and [Features](Features).

@@ -40,7 +40,7 @@ route allowlists.
 =head1 WHY IT EXISTS
 
 It exists because machine-auth API configuration is part of the built-in CLI
-surface, but the public switchboard should only dispatch to a private helper, staged where managed and shipped where not
+surface, but the public switchboard should only dispatch to a private helper, staged where managed, shipped where not, or loud naming the helper where no shipped asset stands, an unmanaged staged file never its own asset
 instead of embedding config-mutation logic directly in C<bin/d2>.
 
 =head1 WHEN TO USE

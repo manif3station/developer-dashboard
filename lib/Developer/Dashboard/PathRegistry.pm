@@ -2827,7 +2827,7 @@ it resolves a fresh list on every call. All request-local data is discarded
 before the next request; these filesystem-derived values are never retained
 across operations or requests.
 
-Discovery has two seats. Every ordinary resolution is tolerant: a layer
+Discovery has two seats and one bulk composition: C<users_roots_best_effort>, for C<--all> alone, tries strict first and returns the tolerant scan's reachable roots beside that failure in words, nothing behind an unjudgeable layer certified; no other seat uses it. Every ordinary resolution is tolerant: a layer
 storage cannot judge - looped, dangling, a dead mount - is skipped, a
 standing name judged as no directory is simply not a layer, and no
 unrelated command is bricked at startup. Strict is the auth seat alone:

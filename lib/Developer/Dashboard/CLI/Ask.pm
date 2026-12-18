@@ -1715,7 +1715,7 @@ collectors, indicators, auth/session stores, runtime C<local/lib/perl5>,
 static assets, and custom CLI hooks are all inherited across the full layer
 chain instead of only one project-or-home split; a layer name storage
 cannot judge is skipped by tolerant ordinary discovery, never absent,
-while the auth and session roots judge strict and loud
+while the auth and session roots judge strict and loud, C<revoke-sessions --all> alone discovering best effort and attempting reachable copies, nothing in its failures certified cut
 
 =item *
 
