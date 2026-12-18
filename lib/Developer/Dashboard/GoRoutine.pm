@@ -2925,10 +2925,10 @@ Repeating routines are services, not tasks, and are not waited
 for, or the call would wait forever. A routine that is currently
 running, which is the case when C<wait_all> is called from inside
 a callback, is not waited for either, or it would wait for itself.
-Three further limits stand on the wait. A triggered routine a
-worker interpreter registers sits in that interpreter's table, not
-the caller's, so the caller's wait never sees it. Inside a worker
-interpreter
+Two further limits stand on the wait. A worker interpreter cannot
+register a triggered routine at all - triggered C<go> there is
+refused - so no triggered routine stands outside the caller's
+table. Inside a worker interpreter
 C<wait_all> returns at once and waits for nothing. And a plain
 routine a timer callback starts during the wait can hang it if
 that routine blocks on a later main-thread timer: the next pass
