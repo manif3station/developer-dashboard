@@ -6,6 +6,7 @@ use Cwd qw(cwd);
 use File::Spec;
 use File::Temp qw(tempdir);
 use Time::HiRes ();
+use JSON::XS ();
 
 use lib 'lib';
 use lib 'blib/lib';
@@ -134,6 +135,15 @@ elsif ( $case eq 'infinite_configured' ) {
     # stand in the state record beside it if it were kept.
     $args{job}{interval} = '1e999';
     $args{interval}      = 0.5;
+}
+elsif ( $case eq 'effective_numeric' ) {
+
+    # start_loop's own route: a job as JSON decoding leaves it,
+    # the interval numeric, through the effective rule and on
+    # into the loop child.
+    $args{job}{interval} = 0.00001;
+    $args{job}{allow_fast_poll} = 1;
+    $args{interval} = $runner->_effective_interval_seconds( $args{job} );
 }
 elsif ( $case eq 'rounding' ) { $args{interval} = 0.3; $args{single_tick} = 0 }
 elsif ( $case eq 'epsilon' )  { $args{interval} = 86400; $args{single_tick} = 0 }
@@ -483,6 +493,61 @@ for my $case (
         'infinite configured: no loop child left standing' );
 }
 
+# Amazon Q on PR 597 at e9aa125e: the gate itself is the third
+# site. _effective_interval_seconds carries the plain decimal
+# regex with no exponent, and start_loop hands its answer to
+# the loop, so a job whose interval stands numeric - exactly
+# what decoding a JSON number leaves, 0.00001 reading 1e-05 -
+# is clamped to thirty seconds before the loop ever sees it,
+# while the same value as a JSON string passes untouched.
+# Extending that regex opens 1e999 in its turn, so the finite
+# side stands pinned beside it: non-finite falls back like any
+# invalid value, never Inf onward into the loop or state.
+{
+    my $job = JSON::XS->new->decode('{"interval":0.00001}');
+    ok( $job->{interval} == 0.00001 && "$job->{interval}" =~ /e/i,
+        'effective exponent: a JSON number 0.00001 decodes numeric in exponent form (premise)' )
+      or diag( 'decoded=' . $job->{interval} );
+    my $effective = $runner->_effective_interval_seconds(
+        { command => 'printf child', interval => $job->{interval}, allow_fast_poll => 1 } );
+    ok( abs( $effective - 0.00001 ) < 0.000000001,
+        'effective exponent: the gate keeps a numeric small positive interval, never clamping it to thirty' )
+      or diag("effective=$effective");
+    my $string = $runner->_effective_interval_seconds(
+        { command => 'printf child', interval => '0.00001', allow_fast_poll => 1 } );
+    ok( abs( $string - 0.00001 ) < 0.000000001,
+        'effective exponent: the string spelling stands kept beside it (control)' )
+      or diag("effective=$string");
+    is( $runner->_effective_interval_seconds(
+            { command => 'printf child', interval => '1e2', allow_fast_poll => 1 } ),
+        100,
+        'effective exponent: an exponent spelling reads its number, not the fallback' );
+    is( $runner->_effective_interval_seconds(
+            { command => 'printf child', interval => '1e999', allow_fast_poll => 1 } ),
+        30,
+        'effective exponent: 1e999 falls back to thirty, the extension never passing Inf' );
+    is( $runner->_effective_interval_seconds(
+            { command => 'printf child', interval => '1e999' + 0, allow_fast_poll => 1 } ),
+        30,
+        'effective exponent: a numeric Inf falls back to thirty beside it' );
+
+    my $r = _run_case( 'effective_numeric', 'issue584.effective-numeric' );
+    ok( $r->{pid}, 'effective route: the loop child stands spawned (premise)' );
+    ok( $r->{exited} && defined $r->{code} && $r->{code} == 0 && $r->{elapsed} < $bound_seconds,
+        "effective route: single_tick returns cleanly inside $bound_seconds seconds" )
+      or diag( sprintf 'exited=%s code=%s elapsed=%.2f',
+        $r->{exited}, defined $r->{code} ? $r->{code} : 'undef', $r->{elapsed} );
+    is( $r->{ticks}, 1, 'effective route: exactly one tick fired at once' );
+    my $state = $r->{state} || {};
+    ok( defined $state->{interval}
+          && abs( $state->{interval} - 0.00001 ) < 0.000000001,
+        'effective route: start_loop gate to loop child keeps 0.00001 in state, never thirty' )
+      or diag( 'state interval='
+          . ( defined $state->{interval} ? $state->{interval} : 'undef' ) );
+    ok( $r->{pid} && !Developer::Dashboard::GoRoutine::process_running( $r->{pid} ),
+        'effective route: no loop child left standing' );
+}
+
 done_testing;
 
 __END__
@@ -518,7 +583,11 @@ spelling's other end is pinned too: 1e999 numerifies to
 infinity and reads positive, so a non-finite interval falls
 back to thirty seconds like any invalid value, and a
 non-finite configured interval never stands in the state
-record.
+record. The gate itself is pinned last: a JSON number
+0.00001 decodes numeric in exponent form, and
+_effective_interval_seconds must keep it rather than clamp
+it to thirty before start_loop hands it to the loop, with
+1e999 and a numeric Inf falling back beside it.
 
 =head1 WHY IT EXISTS
 
