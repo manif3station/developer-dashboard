@@ -1393,7 +1393,7 @@ elsif ( $cmd eq 'serve' ) {
         'foreground!'   => \$foreground,
     );
     $runtime->refuse_mismatched_config_listener( undef, $editor_explicit,
-        { host => $host, port => $port,
+        { host => $host, port => $port, ssl => $ssl ? 1 : 0,
           ( $editor_explicit ? ( no_editor => $editor_enabled ? 0 : 1 ) : () ) } );
     $config->save_global_web_settings(
         host          => $host,

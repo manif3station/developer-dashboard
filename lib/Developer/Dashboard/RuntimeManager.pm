@@ -131,13 +131,18 @@ sub refuse_mismatched_config_listener {
     # contention. Refuse the combined opening transition
     # while it is live, committing nothing; stop first, then
     # serve. The endpoint is the mismatch that matters, host
-    # or port; same-endpoint choices, closing, and an already
+    # or port, and transport likewise: --editor --ssl over a
+    # plain listener, or the reverse, is the same combined
+    # transition. Same-endpoint same-transport choices, closing, and an already
     # editable project stay ordinary.
     if ( $running && $explicit && ref($request) eq 'HASH'
         && defined $request->{no_editor} && !$request->{no_editor}
         && ( !defined $running->{host} || !defined $running->{port}
             || $running->{host} ne ( $request->{host} // '' )
-            || $running->{port} != ( $request->{port} // 0 ) )
+            || $running->{port} != ( $request->{port} // 0 )
+            || ( defined $request->{ssl}
+                && ( !defined $running->{ssl} ? $request->{ssl}
+                    : $running->{ssl} != $request->{ssl} ) ) )
         && $self->{config}->web_settings->{no_editor} )
     {
         die "Dashboard web service is already running on a different "
