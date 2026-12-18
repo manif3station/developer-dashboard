@@ -22,7 +22,7 @@ from the home directory down the ancestors of the current directory, and the
 deepest participating layer is the active runtime root and the writable one.
 An explicit chain can also arrive from a parent process. A name is
 not always a layer: one storage cannot judge is skipped by tolerant
-ordinary discovery, never absent, and loud on the auth and session roads, bulk revoke alone attempting the reachable roots where discovery returns, a faulty config overlay dying uncaught first and an unjudgeable `.git` outside the home able to drop the project layer unnamed; where the home name cannot be staged into, a canonical built-in runs shipped through the interpreter instead, or dies naming the helper where no shipped asset stands, an unmanaged staged file never its own asset.
+ordinary discovery, never absent, and loud on the auth and session roads, bulk revoke alone attempting the reachable roots, a faulty config overlay excluded, never followed, and named while the healthy base accounts are still cut, and an unjudgeable `.git` outside the home ending the tolerant climb at no project, never an outer one, the dropped layer unnamed; where the home name cannot be staged into, a canonical built-in runs shipped through the interpreter instead, or dies naming the helper where no shipped asset stands, an unmanaged staged file never its own asset.
 
 | Place | What it is | Page |
 | --- | --- | --- |
@@ -49,7 +49,7 @@ such as macOS `/var/...` and `/private/var/...` are one location, not two.
 | `config/docker/<service>/develop.yml` | The development marker, toggled by `d2 docker development enable` and `disable` | [Docker](Docker) |
 | `config/docker/<service>/disabled.yml` | The disabled marker. Any matching layer carrying it skips the service | [Docker](Docker) |
 | `config/auth/users/<name>.json` | Helper user records in every layer, nearest governing, written by the program | [Access](Access) |
-| `config/auth/.accounts.lock` | The one account lock, normally at the home-end visible root, serialising add, rotation, removal, named revoke and the login writes, readers never; stable, holding no record. Bulk revoke alone, where the home-end lock cannot be taken, locks each reachable copy in its own layer, so the name can stand in a reachable layer too | [Access](Access) |
+| `config/auth/.accounts.lock` | The one account lock, normally at the home-end visible root, serialising add, rotation, removal, named revoke and the login writes, readers never; stable, holding no record. Where the home-end lock cannot be taken, bulk revoke locks each reachable copy in its own layer, and where that lock open alone is refused with no copy in the refused layer an add, rotation or removal degrades to each standing layer's own lock, a layered account still failing loud whole, so the name can stand in a reachable layer too | [Access](Access) |
 | `config/postman/` | The neutral default Postman collection directory, created when the folder accessor is asked for it | [Namespacing](Namespacing) |
 | `dashboards/` | Saved pages, below. `DEVELOPER_DASHBOARD_BOOKMARKS` can move it | [Pages](Pages) |
 | `cli/` | User commands and their hooks, below | [Namespacing](Namespacing) |

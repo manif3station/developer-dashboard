@@ -151,7 +151,8 @@ still run. A merged config nobody can load, one unparseable `config.json` or
 an unsupported collector mode, is that `config` fault: no collector log is
 rotated, and the cleanup that needs no config is done and named as usual,
 at the real `d2 housekeeper` command included - the shared core defers its
-startup config loads for that command alone, and every other shared-core
+startup config loads for that command and the exact bulk revoke alone,
+and every other shared-core
 command still dies loud at startup over such a config, the collector run
 of the housekeeper included, while help, version, a dedicated helper
 such as `d2 jq` and a custom command never load it; a rotation nobody can honour
