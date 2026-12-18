@@ -133,8 +133,10 @@ sub from_instruction {
     }
     $meta{codes} = \@codes if @codes;
 
+    # BOOKMARK 0 is an id, not no id: judged by length, never truth.
+    my $bookmark = _trim( join( "\n", @{ $sections{BOOKMARK} || [] } ) );
     my $page = $class->new(
-        id          => _trim( join( "\n", @{ $sections{BOOKMARK} || [] } ) ) || undef,
+        id          => $bookmark ne '' ? $bookmark : undef,
         title       => _trim( join( "\n", @{ $sections{TITLE} || [] } ) ) || 'Untitled',
         description => _trim_trailing_newline( join( "\n", @{ $sections{NOTE} || $sections{DESCRIPTION} || [] } ) ),
         state       => $state,

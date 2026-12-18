@@ -1233,7 +1233,7 @@ sub root_response {
         my $page = _instruction_page_or_undef($instruction);
         return _invalid_instruction_response() if !$page;
         $page->{meta}{raw_instruction} = $instruction;
-        my $page_id = $page->id || '';
+        my $page_id = $page->id // '';
         if ( $page_id eq '' && !_transient_url_tokens_allowed() ) {
             return _transient_url_forbidden_response();
         }
@@ -1768,7 +1768,7 @@ sub _autosave_ack_response {
     my ( $self, $status, $id, $error ) = @_;
     return [ $status, 'application/json; charset=utf-8',
         json_encode( { saved => $status == 200 ? 1 : 0,
-            ( $id ? ( id => $id, play_url => $self->_saved_page_href($id) ) : () ),
+            ( defined $id && $id ne '' ? ( id => $id, play_url => $self->_saved_page_href($id) ) : () ),
             ( $error ? ( error => $error ) : () ) } ) ];
 }
 
@@ -1788,7 +1788,7 @@ sub page_edit_post_response {
         my $page = _instruction_page_or_undef($instruction);
         return _invalid_instruction_response() if !$page;
         $page->{meta}{raw_instruction} = $instruction;
-        $page->{id} ||= $args{id};
+        $page->{id} = $args{id} if !defined $page->{id} || $page->{id} eq '';
         my $source_kind = 'saved';
         if ( $existing_page && ( $existing_page->{meta}{source_kind} || '' ) eq 'skill' ) {
             $source_kind = 'skill';
@@ -1970,7 +1970,7 @@ sub _decorate_skill_page_routes {
     my ( $self, $page ) = @_;
     return $page if ref($page) ne 'Developer::Dashboard::PageDocument';
     return $page if ( $page->{meta}{source_kind} || '' ) ne 'skill';
-    my $page_id = $page->id || '';
+    my $page_id = $page->id // '';
     return $page if $page_id eq '';
 
     my $page_url = $self->_saved_page_href($page_id);
@@ -1998,7 +1998,7 @@ sub _page_route_urls {
         };
     }
 
-    my $page_id = $page->id || '';
+    my $page_id = $page->id // '';
     my $source_kind = $meta->{source_kind} || '';
     my $is_saved = $source_kind eq 'saved' && $page_id ne '';
     my $is_transient = $source_kind eq 'transient';
@@ -2988,6 +2988,7 @@ let ddWaitingAction = null;
 let ddSubmittedInstruction = null;
 let ddPostedKeepalive = true;
 let ddPostedBytes = 0;
+let ddKeepaliveHeldBytes = 0;
 let ddLoadedInstruction = null;
 function ddCancelAutosaveTimer() {
   if (ddAutosaveTimer !== null) {
@@ -3014,7 +3015,13 @@ function ddEncodedForm() {
 }
 function ddUnsavedInstruction() {
   const instruction = ddComposeInstruction();
-  return instruction === ddSavedInstruction || instruction === ddPostedInstruction
+  // A flight in the air is the pending server state: reverting
+  // to what loaded or was acked while a different text stands
+  // posted is a real newer edit, or the flight would resurrect
+  // the reverted text in silence.
+  if (ddPostedInstruction !== null)
+    return instruction === ddPostedInstruction ? null : instruction;
+  return instruction === ddSavedInstruction
       || (ddSavedInstruction === null && instruction === ddLoadedInstruction)
     ? null : instruction;
 }
@@ -3046,7 +3053,9 @@ function ddFetchAutosave() {
   // warns instead of dropping it (beforeunload below).
   const generation = ddGeneration;
   ddPostedBytes = body.toString().length;
-  ddPostedKeepalive = ddPostedBytes <= 65536;
+  ddPostedKeepalive = ddKeepaliveHeldBytes + ddPostedBytes <= 65536;
+  const heldBytes = ddPostedKeepalive ? ddPostedBytes : 0;
+  ddKeepaliveHeldBytes += heldBytes;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timeout = controller ? window.setTimeout(function() { controller.abort(); }, 30000) : null;
   ddAutosavePromise = fetch(ddForm.action, {
@@ -3080,6 +3089,7 @@ function ddFetchAutosave() {
     return false;
   }).then(function(saved) {
     if (timeout !== null) window.clearTimeout(timeout);
+    ddKeepaliveHeldBytes -= heldBytes;
     if (generation !== ddGeneration) return false;
     ddAutosavePromise = null;
     ddPostedInstruction = null;
@@ -3192,6 +3202,7 @@ window.addEventListener('beforeunload', function(event) {
   // never dropped silently - the save starts now and the close
   // is warned, so staying lets it land whole.
   if (ddAutosavePromise && !ddPostedKeepalive) {
+    if (ddUnsavedInstruction() !== null) ddAutosaveQueued = true;
     event.preventDefault();
     event.returnValue = 'A large edit is still saving.';
     return;
@@ -3203,9 +3214,16 @@ window.addEventListener('beforeunload', function(event) {
   // The quota is cumulative: a keepalive autosave still in
   // flight holds its share, so a newer edit that fits alone
   // may have no closing carrier beside it. Warn, never drop.
-  if ((ddAutosavePromise && ddPostedKeepalive ? ddPostedBytes : 0)
+  // Held bytes include a flight frozen through a bfcache
+  // restore: its carrier still holds the browser quota even
+  // though this page's generation no longer owns its answer.
+  if (ddKeepaliveHeldBytes
       + ddEncodedForm().toString().length <= 65536) return;
-  if (!ddAutosavePromise) ddFetchAutosave();
+  // A warned close the user cancels must strand nothing: the
+  // newer edit queues behind the flight and leaves when it
+  // settles, with no further input.
+  if (ddAutosavePromise) ddAutosaveQueued = true;
+  else ddFetchAutosave();
   event.preventDefault();
   event.returnValue = 'A large unsaved edit is still saving.';
 });
@@ -3227,7 +3245,7 @@ window.addEventListener('pagehide', function() {
   const body = ddEncodedForm();
   if (typeof navigator !== 'undefined' && navigator.sendBeacon
       && navigator.sendBeacon(ddForm.action, body)) return;
-  fetch(ddForm.action, { method: 'POST', body: body, keepalive: (ddAutosavePromise && ddPostedKeepalive ? ddPostedBytes : 0) + body.toString().length <= 65536 });
+  fetch(ddForm.action, { method: 'POST', body: body, keepalive: ddKeepaliveHeldBytes + body.toString().length <= 65536 });
 });
 window.addEventListener('pageshow', function(event) {
   // Only a back-forward cache restore revives a page whose
@@ -3260,6 +3278,9 @@ ddForm.addEventListener('submit', function(event) {
     if (ddAutosavePromise && instruction !== ddPostedInstruction) ddAutosaveQueued = true;
     return;
   }
+  // Nobody edited, or typing was reverted byte for byte: Enter
+  // posts no form at all, exactly as blur and close post nothing.
+  if (ddUnsavedInstruction() === null) { event.preventDefault(); return; }
   ddSubmittedInstruction = instruction;
   ddNavigating = true;
   ddCancelAutosaveTimer();
@@ -4004,7 +4025,7 @@ sub _render_page_html {
     my %action_urls;
     for my $action ( @{ $page->as_hash->{actions} || [] } ) {
         next if ref($action) ne 'HASH' || !$action->{id};
-        my $saved_action_url = $self->_saved_page_href( $page->id || '' );
+        my $saved_action_url = $self->_saved_page_href( $page->id // '' );
         $saved_action_url .= '/action/' . uri_escape( $action->{id} ) if $saved_action_url ne '';
         my $atoken = $self->{actions}
           ? $self->{actions}->encode_action_payload(
@@ -4052,7 +4073,7 @@ sub _effective_current_page {
     my ( $self, $page ) = @_;
     my $request_context = $page->{meta}{request_context} || {};
     my $request_path = $request_context->{path} || '';
-    my $page_id = $page->id || '';
+    my $page_id = $page->id // '';
 
     return $self->_saved_page_url($page_id)
       if $request_path eq '/'
@@ -4071,7 +4092,7 @@ sub _effective_current_page {
 sub _nav_items_html {
     my ( $self, %args ) = @_;
     my $page = $args{page} || return '';
-    my $page_id = $page->id || '';
+    my $page_id = $page->id // '';
     return '' if $page_id =~ m{\Anav/};
     return '' if ( $page->{meta}{skill_route_id} || '' ) =~ m{\Anav/};
 
@@ -4189,7 +4210,7 @@ sub _nav_items_html {
                 },
             );
         }
-        my $nav_id = $nav_page->id || '';
+        my $nav_id = $nav_page->id // '';
         my $fragment = $self->_page_fragment_html($nav_page);
         next if $fragment eq '';
         $items_html .= qq{<li data-nav-id="} . _escape_html_attr($nav_id) . qq{">$fragment</li>};
@@ -4561,7 +4582,7 @@ sub _action_response {
     my ( $self, %args ) = @_;
     return [ 501, 'text/plain; charset=utf-8', "Action runner is not configured\n" ] if !$self->{actions};
     my $page = $args{page};
-    my $id   = $args{id} || '';
+    my $id   = $args{id} // '';
     my ($action) = grep { ref($_) eq 'HASH' && ( $_->{id} || '' ) eq $id } @{ $page->as_hash->{actions} || [] };
     return [ 404, 'text/plain; charset=utf-8', "Action not found\n" ] if !$action;
 
@@ -4642,7 +4663,8 @@ sub _load_named_page {
 # Output: response array reference.
 sub _legacy_app_response {
     my ( $self, %args ) = @_;
-    my $id = $args{id} || die 'Missing app id';
+    my $id = $args{id};
+    die 'Missing app id' if !defined $id || $id eq '';
     my $parsed = eval { $self->_load_named_page($id) };
     if ($parsed) {
         $parsed = $self->_page_with_runtime_state(
@@ -4732,13 +4754,15 @@ sub _legacy_external_redirect_response {
       if $incoming =~ /[\x00-\x1f\x7f]/;
     # Judged decoded, never by spelling: a percent-encoded
     # letter in a marker name decodes to the marker whole at
-    # the external destination.
+    # the external destination. Semicolons separate pairs as
+    # ampersands do, or marker-first swallows the ordinary
+    # pair and ordinary-first forwards the marker.
     $incoming = join '&', grep {
         my $name = ( split /=/, $_, 2 )[0];
         $name =~ s/\+/ /g;
         $name =~ s/%([0-9A-Fa-f]{2})/chr hex $1/ge;
         $name !~ /\A(?:dd_render|dd_play|dd_autosave)\z/;
-    } split /&/, $incoming;
+    } grep { $_ ne '' } split /[&;]/, $incoming;
     if ( $incoming ne '' ) {
         $target .= ( $target =~ /\?/ ? '&' : '?' ) . $incoming;
     }
@@ -4771,7 +4795,8 @@ sub _resolve_legacy_selected_params {
 # Output: response array reference for a matched skill route, a 404 for missing namespaced skill routes, or undef when the id is not a skill route.
 sub _skill_app_fallback_response {
     my ( $self, %args ) = @_;
-    my $id = $args{id} || return;
+    my $id = $args{id};
+    return if !defined $id || $id eq '';
     my @segments = grep { $_ ne '' } split m{/+}, $id;
     return if !@segments;
 

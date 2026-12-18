@@ -65,7 +65,8 @@ sub save_page {
         $page = Developer::Dashboard::PageDocument->from_hash($page);
     }
 
-    my $id = $page->as_hash->{id} || die 'Saved pages require an id';
+    my $id = $page->as_hash->{id};
+    die 'Saved pages require an id' if !defined $id || $id eq '';
     return $self->_write_saved_page(
         $self->{paths}->dashboards_root,
         $self->_validated_page_id($id),
@@ -189,7 +190,7 @@ sub load_saved_page {
     die "Page '$id' not found" if !$file;
     my $instruction = $self->_read_saved_instruction( $file, root => $root, id => $id );
     my $page = $self->_load_page_instruction( $instruction, id => $id );
-    $page->{id} ||= $id;
+    $page->{id} = $id if !defined $page->{id} || $page->{id} eq '';
     $page->{meta}{source_kind} = 'saved';
     $page->{meta}{raw_instruction} = $instruction;
     return $page;
@@ -734,7 +735,7 @@ sub _load_page_file {
 # Output: Developer::Dashboard::PageDocument object.
 sub _load_page_instruction {
     my ( $self, $instruction, %args ) = @_;
-    my $id = $args{id} || '';
+    my $id = $args{id} // '';
     my $is_nav_fragment = $id =~ m{\Anav/.+\.tt\z};
     my $looks_like_nav_fragment = $is_nav_fragment && $self->_looks_like_raw_nav_fragment($instruction);
     if ($looks_like_nav_fragment) {
