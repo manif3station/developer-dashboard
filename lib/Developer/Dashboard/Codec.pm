@@ -11,7 +11,7 @@ use IO::Compress::Gzip qw(gzip $GzipError);
 use IO::Uncompress::Gunzip qw(gunzip $GunzipError);
 use MIME::Base64 qw(encode_base64 decode_base64);
 
-our @EXPORT_OK = qw(encode_payload decode_payload);
+our @EXPORT_OK = qw(encode_payload decode_payload strip_editor_markers);
 
 # encode_payload($text)
 # Compresses and base64-encodes a text payload.
@@ -47,6 +47,57 @@ sub decode_payload {
     return if !$ok;
 
     return $text;
+}
+
+# strip_editor_markers($query)
+# Issue 612: drops the editor's own markers from a raw query and
+# nothing else. A semicolon is only a pair separator beside a
+# marker: an ordinary semicolon value with no marker in its pair
+# forwards byte for byte, never split into two parameters, while
+# a marker joined by semicolon in either order is dropped and the
+# ordinary parameter stands as its own pair. Names are judged
+# decoded, so a percent-encoded spelling leaks no more than the
+# plain one.
+# Input: raw query string. Output: query without editor markers.
+sub strip_editor_markers {
+    my ($query) = @_;
+    return '' if !defined $query;
+    my $is_marker = sub {
+        my $name = ( split /=/, $_[0], 2 )[0] // '';
+        $name =~ s/\+/ /g;
+        $name =~ s/%([0-9A-Fa-f]{2})/chr hex $1/ge;
+        return $name =~ /\A(?:dd_render|dd_play|dd_autosave|dd_autosave_token)\z/;
+    };
+    my @parts;
+    my $stripped = 0;
+    for my $part ( split /&/, $query, -1 ) {
+        my @segments = split /;/, $part, -1;
+        if ( !grep { $is_marker->($_) } @segments ) { push @parts, $part; next; }
+        $stripped = 1;
+        # The kept segments go back as pairs the parser reads as
+        # pairs: a segment carrying '=' starts a pair, one
+        # without continues the value before it, and the pairs
+        # join with '&'. Rejoining with ';' folded the pair after
+        # a marker into the value before it, because nothing
+        # downstream splits a semicolon.
+        my @kept;
+        for my $segment (@segments) {
+            # An empty segment is the user's too: filter=a;;b is
+            # one value, and the empty piece continues it exactly
+            # as any segment without '=' does.
+            # The marker is dropped alone, no break left behind:
+            # a segment without '=' after it still continues the
+            # value before it, so filter=a;marker;;b stands whole
+            # as a;;b with no spurious parameter beside it.
+            next if $is_marker->($segment);
+            if ( @kept && index( $segment, '=' ) < 0 ) {
+                $kept[-1] .= ';' . $segment;
+            }
+            else { push @kept, $segment; }
+        }
+        push @parts, join '&', @kept if @kept;
+    }
+    return $stripped ? join( '&', grep { $_ ne '' } @parts ) : $query;
 }
 
 1;

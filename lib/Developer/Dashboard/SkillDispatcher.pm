@@ -27,6 +27,7 @@ use Developer::Dashboard::PathRegistry ();
 use Developer::Dashboard::PerlEnv ();
 use Developer::Dashboard::Runtime::Result;
 use Developer::Dashboard::SkillManager;
+use Developer::Dashboard::Codec qw(strip_editor_markers);
 use Developer::Dashboard::Platform qw(command_argv_for_path is_runnable_file resolve_runnable_file);
 our $MODULE_SOURCE_PATH = File::Spec->rel2abs(__FILE__);
 
@@ -1345,8 +1346,11 @@ sub _merge_saved_url_query {
     # so the incoming value wins and escaping takes bytes too.
     require Encode;
     my $bytes = sub { utf8::is_utf8( $_[0] ) ? Encode::encode( 'UTF-8', $_[0] ) : $_[0] };
+    # The saved query through the one marker strip first: split
+    # on the ampersand alone, a semicolon marker took the pair
+    # beside it down or leaked inside its value.
     my %merged;
-    for my $pair ( split /&/, scalar( $uri->query // '' ) ) {
+    for my $pair ( split /&/, strip_editor_markers( scalar( $uri->query // '' ) ) ) {
         next if $pair eq '';
         my ( $key, $value ) = split /=/, $pair, 2;
         $merged{ $bytes->( uri_unescape($key) ) } = uri_unescape( defined $value ? $value : '' );

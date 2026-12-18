@@ -27,7 +27,7 @@ use Developer::Dashboard::TextUtils qw(_trim);
 use Developer::Dashboard::HtmlEscape qw(_escape_html _escape_html_attr);
 use Developer::Dashboard::PageDocument;
 use Developer::Dashboard::PageRuntime;
-use Developer::Dashboard::Codec qw(decode_payload);
+use Developer::Dashboard::Codec qw(decode_payload strip_editor_markers);
 use Developer::Dashboard::Zipper ();
 use Developer::Dashboard::SkillDispatcher ();
 use Developer::Dashboard::Auth ();
@@ -1687,6 +1687,11 @@ sub skill_route_response {
 
     my $dispatcher = Developer::Dashboard::SkillDispatcher->new( paths => $self->{pages} ? $self->{pages}{paths} : undef );
     my ( $query_params, $body_params ) = $self->_request_params(%args);
+    # The raw query, markers stripped before parsing, exactly as
+    # an internal bookmark: parsed first, a semicolon marker is
+    # already swallowed into a value or swallowing its pair.
+    $query_params = { _parse_query( _strip_editor_markers( $args{query} ) ) }
+      if defined $args{query} && $args{query} ne '';
     return $dispatcher->route_response(
         app          => $self,
         body_params  => $body_params,
@@ -1979,7 +1984,22 @@ sub _saved_page_exists {
 sub _named_page_exists {
     my ( $self, $id ) = @_;
     return 0 if !defined $id || $id eq '';
-    return eval { $self->_load_editable_named_page($id) ? 1 : 0 } || 0;
+    # Standing is whatever the render route itself would resolve,
+    # judged whole, never face by face: a provider or saved page,
+    # a raw or internal saved bookmark (no editable document, so
+    # the editor resolution alone answered a blank editor or a
+    # 404 for a bookmark named edit or source), a skill page, and
+    # a skill page through its bookmarks/ alias.
+    return 1 if eval { $self->_load_named_page($id) };
+    return 1 if defined eval { $self->{pages}->read_saved_entry($id) };
+    return 1 if eval { $self->_load_skill_named_page($id) };
+    my @segments = split m{/}, $id;
+    for my $i ( 1 .. $#segments ) {
+        next if $segments[$i] ne 'bookmarks' || $i == $#segments;
+        my $alias = join '/', @segments[ 0 .. $i - 1 ], @segments[ $i + 1 .. $#segments ];
+        return 1 if eval { $self->_load_skill_named_page($alias) };
+    }
+    return 0;
 }
 
 # _load_editable_named_page($id)
@@ -3059,6 +3079,7 @@ let ddAutosavePlayUrl = null;
 let ddGeneration = 0;
 let ddWaitingAction = null;
 let ddSubmittedInstruction = null;
+let ddSubmittedMode = null;
 let ddDoubtedInstruction = null;
 let ddPostedKeepalive = true;
 let ddPostedBytes = 0;
@@ -3137,7 +3158,7 @@ function ddForgetServerState() {
   // the disk stood at the lost text for good.
   if (ddSubmittedInstruction !== null)
     ddDoubtedInstruction = ddSubmittedInstruction;
-  ddSubmittedInstruction = null;
+  ddSubmittedInstruction = null; ddSubmittedMode = null;
 }
 function ddCancelAutosaveTimer() {
   if (ddAutosaveTimer !== null) {
@@ -3276,7 +3297,7 @@ function ddFetchAutosave(force) {
       // nobody answered.
       if (ddSubmittedInstruction !== null)
         ddDoubtedInstruction = ddSubmittedInstruction;
-      ddSubmittedInstruction = null;
+      ddSubmittedInstruction = null; ddSubmittedMode = null;
       ddClosingCarrier = false;
       return true;
     });
@@ -3370,6 +3391,18 @@ function ddSubmitEditor(mode, action, explicit) {
           ddPendingRender = action || '';
           ddFetchAutosave();
         } else { ddAutosaveDeferred = true; ddPendingRender = action || ''; }
+      } else if (ddSubmittedMode !== 'render') {
+        // The same text, but the standing submit carries an edit,
+        // not a render: Save or Enter navigating slowly or hung
+        // opened nothing, and Play still asks for the render. The
+        // navigation guard and the lock hold whole - no unlock, no
+        // second form navigation over a stopped one - the text is
+        // re-carried by fetch (the hung submit may never land, so
+        // a bare navigation could render the old page) and its ack
+        // opens the render. A render submit standing is the
+        // control: that render already stands, no duplicate.
+        ddPendingRender = action || '';
+        ddFetchAutosave(true);
       }
     } else if (ddUnsavedInstruction() !== null) {
       if (mode === 'render') ddPendingRender = action || '';
@@ -3453,7 +3486,7 @@ function ddSubmitEditor(mode, action, explicit) {
       // navigation changed nothing believed, a revert closed
       // in silence and the acked text posted again and again.
       // Only an unconfirmed form submit is submitted state.
-      ddSubmittedInstruction = null;
+      ddSubmittedInstruction = null; ddSubmittedMode = null;
       window.location.href = destination
         + (destination.indexOf('?') >= 0 ? '&' : '?') + 'dd_render=1';
     };
@@ -3465,6 +3498,7 @@ function ddSubmitEditor(mode, action, explicit) {
   ddCancelReleaseTimer();
   ddNavigating = true; ddLockEditor(true);
   ddSubmittedInstruction = instruction;
+  ddSubmittedMode = mode;
   if (action) ddForm.action = action;
   ddMode.value = mode;
   ddComposeInstruction();
@@ -3615,7 +3649,7 @@ window.addEventListener('pageshow', function(event) {
   ddGeneration++;
   ddNavigating = false;
   ddLockEditor(false);
-  ddSubmittedInstruction = null;
+  ddSubmittedInstruction = null; ddSubmittedMode = null;
   ddWaitingAction = null;
   ddActionWaiting = false;
   ddActionIntent = false;
@@ -3655,6 +3689,7 @@ ddForm.addEventListener('submit', function(event) {
   // posts no form at all, exactly as blur and close post nothing.
   if (ddUnsavedInstruction() === null) { event.preventDefault(); return; }
   ddSubmittedInstruction = instruction;
+  ddSubmittedMode = 'edit';
   ddNavigating = true; ddLockEditor(true);
   ddCancelAutosaveTimer();
   ddCancelReleaseTimer();
@@ -5119,55 +5154,9 @@ sub _legacy_app_response {
 }
 
 # _strip_editor_markers($query)
-# Issue 612: drops the editor's own markers from a raw query and
-# nothing else. A semicolon is only a pair separator beside a
-# marker: an ordinary semicolon value with no marker in its pair
-# forwards byte for byte, never split into two parameters, while
-# a marker joined by semicolon in either order is dropped and the
-# ordinary parameter stands as its own pair. Names are judged
-# decoded, so a percent-encoded spelling leaks no more than the
-# plain one.
-# Input: raw query string. Output: query without editor markers.
-sub _strip_editor_markers {
-    my ($query) = @_;
-    return '' if !defined $query;
-    my $is_marker = sub {
-        my $name = ( split /=/, $_[0], 2 )[0] // '';
-        $name =~ s/\+/ /g;
-        $name =~ s/%([0-9A-Fa-f]{2})/chr hex $1/ge;
-        return $name =~ /\A(?:dd_render|dd_play|dd_autosave|dd_autosave_token)\z/;
-    };
-    my @parts;
-    my $stripped = 0;
-    for my $part ( split /&/, $query, -1 ) {
-        my @segments = split /;/, $part, -1;
-        if ( !grep { $is_marker->($_) } @segments ) { push @parts, $part; next; }
-        $stripped = 1;
-        # The kept segments go back as pairs the parser reads as
-        # pairs: a segment carrying '=' starts a pair, one
-        # without continues the value before it, and the pairs
-        # join with '&'. Rejoining with ';' folded the pair after
-        # a marker into the value before it, because nothing
-        # downstream splits a semicolon.
-        my @kept;
-        for my $segment (@segments) {
-            # An empty segment is the user's too: filter=a;;b is
-            # one value, and the empty piece continues it exactly
-            # as any segment without '=' does.
-            # The marker is dropped alone, no break left behind:
-            # a segment without '=' after it still continues the
-            # value before it, so filter=a;marker;;b stands whole
-            # as a;;b with no spurious parameter beside it.
-            next if $is_marker->($segment);
-            if ( @kept && index( $segment, '=' ) < 0 ) {
-                $kept[-1] .= ';' . $segment;
-            }
-            else { push @kept, $segment; }
-        }
-        push @parts, join '&', @kept if @kept;
-    }
-    return $stripped ? join( '&', grep { $_ ne '' } @parts ) : $query;
-}
+# Issue 612: the one marker strip, in Codec, shared by the saved
+# and skill redirect faces so no face splits a query its own way.
+sub _strip_editor_markers { return strip_editor_markers(@_); }
 
 # _legacy_external_redirect_response(%args)
 # Redirects a saved bookmark whose target is an external HTTP(S) URL.
@@ -5243,7 +5232,9 @@ sub _skill_app_fallback_response {
         app          => $self,
         skill_name   => $spec->{skill_name},
         route        => join( '/', @{ $spec->{route_segments} || [] } ),
-        query_params => $args{query_params} || {},
+        query_params => defined $args{raw_query} && $args{raw_query} ne ''
+          ? { _parse_query( _strip_editor_markers( $args{raw_query} ) ) }
+          : $args{query_params} || {},
         body_params  => $args{body_params}  || {},
         remote_addr  => $args{remote_addr},
         headers      => $args{headers} || {},
