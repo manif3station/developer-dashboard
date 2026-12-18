@@ -1447,8 +1447,7 @@ sub _end_own_orphan {
         terminate_process( $_, 'KILL' ) for @saved_pids;
         $self->_family_gone_within( \@saved_pids, 5 ) if @saved_pids;
         unlink $items if $items;
-        unlink $items if $items;
-    return;
+        return;
     }
     my ( $family, undef ) = $self->_close_worker_family($pid);
     my @pids = map { $_->{pid} }
@@ -1463,6 +1462,7 @@ sub _end_own_orphan {
     my $gone = Time::HiRes::time() + 3;
     Time::HiRes::sleep(0.05)
       while process_running($pid) && Time::HiRes::time() < $gone;
+    unlink $items if $items;
     return;
 }
 
