@@ -3681,7 +3681,7 @@ SKIP: {
 # legitimate wedged teardown still confirms, and crash cells
 # assert their premises before judging.
 SKIP: {
-    skip 'ruling cells need POSIX', 9 if $^O eq 'MSWin32';
+    skip 'ruling cells need POSIX', 12 if $^O eq 'MSWin32';
     my $spawn = sub { my ($dir)=@_;
         my $ready=File::Spec->catfile($dir,'ready');
         open my $pipe,'-|','/bin/sh','-c','"$0" -e "$1" "$2" & echo $!',$^X,
@@ -3719,17 +3719,118 @@ SKIP: {
           or diag "stopped=$stopped";
         kill 'CONT',$pid; kill 'KILL',$pid;
     }
-    {   # backoff capped, every seat; monitor unreadable
-        open my $h,'<',"$Bin/../lib/Developer/Dashboard/SystemMenu/Runner.pm" or die $!;
-        local $/; my $src=<$h>; close $h;
-        my @seats = $src =~ /\$backoff = ([^;]+);/g;
-        my @grow = grep { /\* 2/ } @seats;
-        ok( @grow >= 3 && !( grep { !/30/ } @grow ),
-            'backoff capped: every doubling seat caps at 30' )
-          or diag join ' | ', @grow;
-        my ($monitor) = $src =~ /sub monitor_main \{(.*?)\n\}\n/s;
-        ok( $monitor && $monitor =~ /unreadable/,
-            'unreadable refuses: monitor distinguishes unreadable from dead, no duplicate' );
+    {   # Behaviour, never source (Sana): the real monitor and
+        # watcher loops run in child processes. Backoff runs on a
+        # fake clock whose sleep records what the product asked
+        # for, so the 30 second cap is judged from executed
+        # waits, not a regex that a dead line could satisfy.
+        my $harness = sub {
+            my ($dir) = @_;
+            return _write( File::Spec->catfile( $dir, 'loop.pl' ), <<'LOOP' );
+use strict; use warnings;
+my ( $mode, $state_path, $record ) = @ARGV;
+require Developer::Dashboard::SystemMenu::Runner;
+require Time::HiRes;
+my $now = 1000; my $alive = 1; my @seen;
+my $append = sub { open my $h, '>>', $record or die $!; print {$h} $_[0]; close $h };
+no warnings 'redefine';
+if ( $mode ne 'unreadable' ) {
+    *Time::HiRes::time = sub { $now };
+    *Time::HiRes::sleep = sub {
+        my $seconds = shift // 0; $now += $seconds;
+        if ( $mode eq 'monitor-backoff' && $seconds >= 1 ) {
+            push @seen, $seconds; $append->("$seconds\n");
+            $alive = 0 if @seen >= 8;
+        }
+    };
+}
+*Developer::Dashboard::SystemMenu::Runner::_service_alive = sub { $alive };
+*Developer::Dashboard::SystemMenu::Runner::_end_own_orphan = sub { };
+if ( $mode eq 'unreadable' ) {
+    *Developer::Dashboard::GoRoutine::process_row = sub { die "unreadable\n" };
+    *Developer::Dashboard::SystemMenu::Runner::_spawn_watcher =
+      sub { $append->("spawned\n"); return $$ };
+    Developer::Dashboard::SystemMenu::Runner->monitor_main($state_path);
+}
+elsif ( $mode eq 'monitor-backoff' ) {
+    *Developer::Dashboard::SystemMenu::Runner::_spawn_watcher = sub { return };
+    Developer::Dashboard::SystemMenu::Runner->monitor_main($state_path);
+}
+else {
+    *Developer::Dashboard::SystemMenu::Runner::start = sub {
+        push @seen, $now; $append->("$now\n");
+        $alive = 0 if @seen >= 9; return;
+    };
+    *Developer::Dashboard::SystemMenu::Runner::stop = sub { 1 };
+    Developer::Dashboard::SystemMenu::Runner->watcher_main($state_path);
+}
+LOOP
+        };
+        my $state_for = sub {
+            my ($dir) = @_;
+            my %state = (
+                config => { collectors => [] }, platform => 'macos',
+                worker_command => [ $^X, '-e', '1' ], indicators => [],
+                service => $$,
+                map { $_ => File::Spec->catfile( $dir, $_ ) }
+                  qw(verdict worker watcher shutdown) );
+            $state{stopping_file} = File::Spec->catfile( $dir, 'stopping' );
+            $state{state} = File::Spec->catfile( $dir, 'state.json' );
+            _write( $state{state},
+                JSON::XS->new->utf8->canonical->encode( \%state ) );
+            return \%state;
+        };
+        my $drive = sub {
+            my ( $mode, $dir, $state ) = @_;
+            my $record = File::Spec->catfile( $dir, 'record' );
+            my $pid = Developer::Dashboard::GoRoutine::spawn(
+                [ $^X, "-I$Bin/../blib/arch", "-I$Bin/../blib/lib",
+                  "-I$Bin/../lib", $harness->($dir), $mode,
+                  $state->{state}, $record ],
+                { stdout => File::Spec->catfile( $dir, 'out' ),
+                  stderr => File::Spec->catfile( $dir, 'err' ) } );
+            return ( $pid, $record );
+        };
+        my $lines = sub {
+            open my $h, '<', $_[0] or return ();
+            return map { chomp; $_ } <$h>;
+        };
+        {   # unreadable monitor: no duplicate, watcher untouched
+            my $dir = tempdir( CLEANUP => 1 );
+            my ( $watcher, $ready ) = $spawn->($dir);
+            my $state = $state_for->($dir);
+            _write( $state->{watcher}, "$watcher sometoken\n" );
+            ok( $watcher && -e $ready && kill( 0, $watcher ),
+                'monitor premise: watcher standing, identity unreadable' );
+            my ( $monitor, $record ) = $drive->( 'unreadable', $dir, $state );
+            select undef, undef, undef, 2;
+            _write( $state->{stopping_file}, "1\n" );
+            my $ended = _all_gone($monitor);
+            ok( $ended && !$lines->($record) && kill( 0, $watcher ),
+                'unreadable refuses: monitor spawns no duplicate watcher' )
+              or diag "ended=$ended record=", join( ',', $lines->($record) );
+            kill 'KILL', $watcher, $monitor;
+        }
+        {   # monitor restoration backoff, executed waits
+            my $dir = tempdir( CLEANUP => 1 );
+            my $state = $state_for->($dir);
+            _write( $state->{watcher}, "999999 oldtoken\n" );
+            my ( $pid, $record ) = $drive->( 'monitor-backoff', $dir, $state );
+            _all_gone($pid);
+            is_deeply( [ $lines->($record) ], [ 1, 2, 4, 8, 16, 30, 30, 30 ],
+                'backoff capped: monitor waits double to 30 and stay there' );
+        }
+        {   # worker restart backoff (the AC seat), start times
+            my $dir = tempdir( CLEANUP => 1 );
+            my $state = $state_for->($dir);
+            my ( $pid, $record ) = $drive->( 'watcher-backoff', $dir, $state );
+            _all_gone($pid);
+            my @at = $lines->($record);
+            my @gaps = map { int( $at[$_] - $at[ $_ - 1 ] + 0.5 ) } 1 .. $#at;
+            is_deeply( \@gaps, [ 1, 2, 4, 8, 16, 30, 30, 30 ],
+                'backoff capped: worker restarts double to 30 and stay there' )
+              or diag "starts=@at";
+        }
     }
     {   # t/1144 root proven at spawn: wedged direct teardown
         my $dir=tempdir(CLEANUP=>1);
@@ -3738,6 +3839,12 @@ SKIP: {
         my $r=_runner($command); my $pid=eval { $r->start };
         ok( $pid && _wait_entries($entries,1,20),
             't/1144 root premise: real worker spawned and entered' );
+        my ($rpid,$rtoken)=$r->_read_instance_record($ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK});
+        my $row=eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+        ok( $rpid && $rpid==$pid && $rtoken && $row
+              && $rtoken eq ($row->{start_token}//''),
+            't/1144 prove root: spawn record carries pid and exact token' )
+          or diag "record=", $rpid//'-', " token=", $rtoken//'-';
         my $gone=eval { $r->_shutdown_worker };
         ok( $gone && _all_gone($pid),
             't/1144 prove root: proven-at-spawn wedged worker teardown confirmed' )
