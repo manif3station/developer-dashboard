@@ -6,7 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Capture::Tiny qw(capture);
-use Errno qw(EAGAIN EINTR EWOULDBLOCK);
+use Errno qw(EAGAIN EINTR ENOENT EWOULDBLOCK);
 use File::Basename qw(dirname);
 use File::Spec;
 use File::Temp qw(tempfile);
@@ -931,6 +931,20 @@ sub _proxy_streams {
     }
 }
 
+# _ssl_monotonic_now()
+# A monotonic reading for teardown bounds (issue 527): a
+# wall clock stepped backwards must never stretch a grace
+# or a confirm, and one stepped forwards must never cut
+# them short. Log timestamps stay wall; bounds never do.
+# Where no monotonic clock stands, the high-resolution wall
+# is the honest fallback.
+# Input: none.
+# Output: seconds, fractional.
+sub _ssl_monotonic_now {
+    my $now = eval { Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) };
+    return defined $now ? $now : Time::HiRes::time();
+}
+
 # _stop_ssl_backend($pid, $reaped_children)
 # Terminates the internal SSL backend process used by the public SSL frontend.
 # Input: backend pid integer and optional hash reference of already reaped
@@ -959,13 +973,22 @@ sub _stop_ssl_backend {
           if Developer::Dashboard::GoRoutine::process_running($pid);
         Developer::Dashboard::GoRoutine::wait_process($pid);
     }
-    elsif ( Developer::Dashboard::GoRoutine::process_running($pid) || _ssl_backend_group($pid) ) {
-        _escalate_ssl_backend($pid);
+    my $done = 1;
+    if ( !is_windows()
+        && ( Developer::Dashboard::GoRoutine::process_running($pid) || _ssl_backend_group($pid) ) )
+    {
+        $done = _escalate_ssl_backend($pid);
     }
-    else {
+    elsif ( !is_windows() ) {
         Developer::Dashboard::GoRoutine::wait_process($pid);
     }
-    $SSL_BACKEND_REAPED{$pid} = 1;
+
+    # A survivor at the confirm bound is never marked reaped
+    # (issue 527): final cleanup after a signal handler must
+    # truly retry once the kernel releases it, stranger
+    # re-judged first at the top of that call. A still-wedged
+    # backend pays the bounded grace and confirm per call.
+    $SSL_BACKEND_REAPED{$pid} = 1 if $done;
     return 1;
 }
 
@@ -1058,24 +1081,37 @@ sub _ssl_backend_group_running {
     if ( $^O eq 'linux' && -d '/proc' ) {
 
         # Procfs read here, after the last closing bracket of
-        # the name: the census skips a row it cannot parse,
+        # the name: a plain census skips a row it cannot parse,
         # and a worker named with a newline is one, but the
         # group is not stopped while it stands.
+        # The directory is closed before any stat is
+        # opened: with one descriptor free, a held
+        # directory fails every stat EMFILE and an empty
+        # census would read the group absent. An
+        # incomplete census - a non-ENOENT failure or an
+        # unparseable row while signal 0 answers - is
+        # inconclusive, never absent; ENOENT races stay
+        # ordinary.
         opendir my $dh, '/proc' or return 1;
-        for my $id ( readdir $dh ) {
+        my @ids = readdir $dh;
+        closedir $dh;
+        my $incomplete = 0;
+        for my $id (@ids) {
             next if $id !~ /\A[0-9]+\z/;
-            open my $fh, '<', "/proc/$id/stat" or next;
+            my $fh;
+            if ( !open $fh, '<', "/proc/$id/stat" ) {
+                $incomplete = 1 if $! != ENOENT;
+                next;
+            }
             local $/;
             my $stat = <$fh>;
             close $fh;
-            next if !defined $stat;
-            my $close = rindex $stat, ')';
-            next if $close < 0;
-            my @f = split ' ', substr $stat, $close + 2;
-            return 1 if @f >= 3 && $f[0] ne 'Z' && $f[2] == $group;
+            my $close = defined $stat ? rindex $stat, ')' : -1;
+            my @f = $close >= 0 ? split ' ', substr $stat, $close + 2 : ();
+            if ( @f < 3 ) { $incomplete = 1; next }
+            return 1 if $f[0] ne 'Z' && $f[2] == $group;
         }
-        closedir $dh;
-        return 0;
+        return $incomplete ? 1 : 0;
     }
     my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
     return 1 if !$table || $table->{table_absent};
@@ -1118,7 +1154,8 @@ sub _ssl_backend_group {
 # normal child burns no grace; workers still standing in the
 # verified group keep the grace running and take the KILL.
 # Input: backend pid integer, live or gone with its group standing.
-# Output: true value.
+# Output: true when down and reaped, false for a survivor
+# or a stranger, who is never marked reaped.
 sub _escalate_ssl_backend {
     my ($pid) = @_;
     my $group  = _ssl_backend_group($pid);
@@ -1128,7 +1165,7 @@ sub _escalate_ssl_backend {
         else { Developer::Dashboard::GoRoutine::terminate_process( $pid, $name ) }
     };
     $signal->('TERM');
-    my $deadline = time() + 5;
+    my $deadline = _ssl_monotonic_now() + 5;
     my $reaped   = 0;
     while (1) {
         if ( !$reaped && _ssl_backend_exited($pid) ) {
@@ -1136,13 +1173,13 @@ sub _escalate_ssl_backend {
             $reaped = 1;
         }
         last if $reaped && !_ssl_backend_group_running($group);
-        last if time() >= $deadline;
+        last if _ssl_monotonic_now() >= $deadline;
         select undef, undef, undef, 0.05;
     }
     # Identity again before KILL: a leader recycled inside
     # the grace is a stranger by now and takes none, and no
     # wait stands on a process that is not ours.
-    return 1 if _ssl_backend_stranger($pid);
+    return 0 if _ssl_backend_stranger($pid);
     if ( !$reaped || _ssl_backend_group_running($group) ) {
         $signal->('KILL');
 
@@ -1153,14 +1190,14 @@ sub _escalate_ssl_backend {
         # stop forever. Only what is seen exited is reaped. A
         # survivor at the bound is warned loudly by id and the
         # call returns - never silent success beside one.
-        my $confirm = time() + 5;
+        my $confirm = _ssl_monotonic_now() + 5;
         while (1) {
             if ( !$reaped && _ssl_backend_exited($pid) ) {
                 Developer::Dashboard::GoRoutine::wait_process($pid);
                 $reaped = 1;
             }
             last if $reaped && !_ssl_backend_group_running($group);
-            last if time() >= $confirm;
+            last if _ssl_monotonic_now() >= $confirm;
             select undef, undef, undef, 0.05;
         }
         warn "SSL backend $pid"
@@ -1168,6 +1205,7 @@ sub _escalate_ssl_backend {
           . " still standing after KILL and the confirm bound; "
           . "it may hold its port until the kernel releases it\n"
           if !$reaped || _ssl_backend_group_running($group);
+        return 0 if !$reaped || _ssl_backend_group_running($group);
     }
     return 1;
 }
@@ -1199,6 +1237,10 @@ use strict;
 use warnings;
 use Developer::Dashboard::GoRoutine ();
 use Time::HiRes ();
+my $monotonic = sub {
+    my $now = eval { Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) };
+    return defined $now ? $now : Time::HiRes::time();
+};
 my ( $frontend_pid, $backend_pid, $recorded_ticks ) = @ARGV;
 $recorded_ticks = '' if !defined $recorded_ticks;
 my $log = $ENV{DEVELOPER_DASHBOARD_SSL_WATCHDOG_LOG} // '';
@@ -1244,24 +1286,37 @@ while (1) {
             if ( $^O eq 'linux' && -d '/proc' ) {
 
                 # Procfs read here, after the last closing bracket of
-                # the name: the census skips a row it cannot parse,
+                # the name: a plain census skips a row it cannot parse,
                 # and a worker named with a newline is one, but the
                 # group is not stopped while it stands.
+                # The directory is closed before any stat is
+                # opened: with one descriptor free, a held
+                # directory fails every stat EMFILE and an empty
+                # census would read the group absent. An
+                # incomplete census - a non-ENOENT failure or an
+                # unparseable row while signal 0 answers - is
+                # inconclusive, never absent; ENOENT races stay
+                # ordinary.
                 opendir my $dh, '/proc' or return 1;
-                for my $id ( readdir $dh ) {
+                my @ids = readdir $dh;
+                closedir $dh;
+                my $incomplete = 0;
+                for my $id (@ids) {
                     next if $id !~ /\A[0-9]+\z/;
-                    open my $fh, '<', "/proc/$id/stat" or next;
+                    my $fh;
+                    if ( !open $fh, '<', "/proc/$id/stat" ) {
+                        $incomplete = 1 if !$!{ENOENT};
+                        next;
+                    }
                     local $/;
                     my $stat = <$fh>;
                     close $fh;
-                    next if !defined $stat;
-                    my $close = rindex $stat, ')';
-                    next if $close < 0;
-                    my @f = split ' ', substr $stat, $close + 2;
-                    return 1 if @f >= 3 && $f[0] ne 'Z' && $f[2] == $group;
+                    my $close = defined $stat ? rindex $stat, ')' : -1;
+                    my @f = $close >= 0 ? split ' ', substr $stat, $close + 2 : ();
+                    if ( @f < 3 ) { $incomplete = 1; next }
+                    return 1 if $f[0] ne 'Z' && $f[2] == $group;
                 }
-                closedir $dh;
-                return 0;
+                return $incomplete ? 1 : 0;
             }
             my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
             return 1 if !$table || $table->{table_absent};
@@ -1327,11 +1382,11 @@ while (1) {
                 else { eval { Developer::Dashboard::GoRoutine::terminate_process( $backend_pid, $name ) } }
             };
             $signal->('TERM');
-            my $deadline = Time::HiRes::time() + 5;
+            my $deadline = $monotonic->() + 5;
             while (1) {
                 last if $backend_exited->()
                   && !$group_running->($group);
-                last if Time::HiRes::time() >= $deadline;
+                last if $monotonic->() >= $deadline;
                 select undef, undef, undef, 0.05;
             }
             if ( !$check_stranger->()
@@ -1343,8 +1398,8 @@ while (1) {
                 # The exiting line tells the truth: wait,
                 # bounded, for the kill to land before it is
                 # written.
-                my $landed = Time::HiRes::time() + 5;
-                while ( Time::HiRes::time() < $landed ) {
+                my $landed = $monotonic->() + 5;
+                while ( $monotonic->() < $landed ) {
                     last if $backend_exited->()
                       && !$group_running->($group);
                     select undef, undef, undef, 0.05;
