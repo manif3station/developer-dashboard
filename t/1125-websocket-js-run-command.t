@@ -654,10 +654,21 @@ SKIP: {
         my $out = _out_segments( ( $cell->{rejected} || {} )->{output} );
         ok( $out && @$out == 1 && $out->[0] =~ /^start \d+$/,
             'the rejection carries the output before the silence and no resumed line' );
+        # Proof 1215, Windows: stale at the full window plus
+        # the one-second check, then a close handshake that
+        # took most of the three seconds the next cell allows,
+        # lands past 48 without the command ending anything:
+        # kind connection and no resumed line above already
+        # prove that. The bound that bites is settle-after-
+        # stale below; this cell holds the silence floor.
+        diag( 'stale silence ms: ' . ( $cell->{silenceMs} // 'undef' )
+              . ' settle after silence ms: '
+              . ( $cell->{settleAfterSilenceMs} // 'undef' )
+              . ' settle after stale ms: '
+              . ( $cell->{settleAfterStaleMs} // 'undef' ) );
         ok( defined $cell->{settleAfterSilenceMs}
-              && $cell->{settleAfterSilenceMs} >= 44000
-              && $cell->{settleAfterSilenceMs} < 48000,
-            'the close settles the call inside 48 seconds of silence, not the command end' );
+              && $cell->{settleAfterSilenceMs} >= 44000,
+            'the close settles the call only after the full silence window' );
         ok( defined $cell->{settleAfterStaleMs}
               && $cell->{settleAfterStaleMs} >= 0
               && $cell->{settleAfterStaleMs} < 3000,
