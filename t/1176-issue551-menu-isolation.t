@@ -2266,7 +2266,7 @@ SKIP: {
 # watcher, no verdict) end the worker pid alone today, which
 # is exactly the orphan 521 removed from the direct stop.
 SKIP: {
-    skip 'wedged helper cells need POSIX signals', 14
+    skip 'wedged helper cells need POSIX signals', 18
       if $^O eq 'MSWin32';
     my $wedged = sub {
         my ($dir) = @_;
@@ -2447,6 +2447,78 @@ WORKER
         kill 'KILL', grep { $_ && $_ != $$ }
           ( _entries($entries), $helper_pids->($helpers) );
     }
+    # Persisted family, normal stop: the family file must not
+    # leave the watch directory standing. The stop unlinks the
+    # state files it knows and rmdirs; a worker.family left
+    # behind makes that rmdir fail on every serve whose worker
+    # ever had a helper, which in production is every serve.
+    {
+        my $dir  = tempdir( CLEANUP => 1 );
+        my $tmp  = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        local $ENV{TMPDIR} = $tmp;
+        my ( $command, $entries, $helpers ) = $wedged->($dir);
+        my $stood;
+        my $result = eval {
+            _runner($command)->run_with( sub {
+                $stood = _wait_entries( $entries, 1, 20 )
+                  && $wait_helpers->( $helpers, 1 );
+                # Let the watcher census and persist the family.
+                select undef, undef, undef, 1;
+                return 'served';
+            } );
+        };
+        ok( $stood && ( $result // '' ) eq 'served',
+            'persisted family premise: worker with a helper served' );
+        my @left = _watch_dirs($tmp);
+        ok( !@left,
+            'persisted family: a normal stop leaves no watch '
+              . 'directory standing' )
+          or diag "left: @left";
+        kill 'KILL', grep { $_ && $_ != $$ }
+          ( _entries($entries), $helper_pids->($helpers) );
+    }
+
+    # Persisted family, token: a saved pid whose start token
+    # has moved is a recycled pid holding an innocent process.
+    # The double-death cleanup must signal nobody for it.
+    {
+        my $dir  = tempdir( CLEANUP => 1 );
+        my $tmp  = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        local $ENV{TMPDIR} = $tmp;
+        my ( $command, $entries, $helpers ) = $wedged->($dir);
+        my $innocent = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, '-e', 'sleep 1 while 1' ], {} );
+        my ( $stood, $result );
+        capture {
+            $result = eval {
+                _runner($command)->run_with( sub {
+                    $stood = _wait_entries( $entries, 1, 20 )
+                      && $wait_helpers->( $helpers, 1 );
+                    select undef, undef, undef, 1;
+                    my ($watcher) = _entry_parents($entries);
+                    kill 'STOP', $watcher if $watcher && $watcher != $$;
+                    my $family = _watch_file( $tmp, 'worker.family' );
+                    _write( $family, "$innocent foreign-token\n" )
+                      if $family;
+                    my ($worker) = _entries($entries);
+                    kill 'KILL', $worker if $worker && $worker != $$;
+                    return 'served';
+                } );
+            };
+        };
+        ok( $stood, 'persisted token premise: wedged family stood' );
+        ok( $innocent
+              && Developer::Dashboard::GoRoutine::process_running($innocent),
+            'persisted token: a recycled pid in the saved family '
+              . 'is never signalled' );
+        kill 'KILL', grep { $_ && $_ != $$ }
+          ( $innocent, _entries($entries), $helper_pids->($helpers) );
+    }
+
 }
 
 done_testing();
