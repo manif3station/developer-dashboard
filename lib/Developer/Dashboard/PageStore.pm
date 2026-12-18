@@ -66,14 +66,60 @@ sub save_page {
     }
 
     my $id = $page->as_hash->{id} || die 'Saved pages require an id';
-    my $file = $self->page_file($id);
-    my $fh = $self->_open_saved_page_for_write(
+    return $self->_write_saved_page(
         $self->{paths}->dashboards_root,
         $self->_validated_page_id($id),
+        $page->canonical_instruction,
+    );
+}
+
+# _write_saved_page($root, $id, $content)
+# Replaces one saved page only with content already written whole
+# beside it. Issue 612: opening the bookmark itself with O_TRUNC
+# and checking neither print nor close meant a write that failed
+# part way - a full disk, a file size limit - returned the pathname
+# as success over a truncated file, and Play rendered the in-memory
+# page as if it stood saved. The staging file takes the same
+# containment and no-follow open as the page, in the page's own
+# directory; a failed write or close dies with the staging file
+# removed and the previous bookmark untouched, and only a whole
+# staging file is renamed into place. A symlinked leaf is refused
+# outright, as the no-follow open refused it before.
+# Input: dashboards root, validated relative page id, content string.
+# Output: written page file path.
+my $_saved_page_staging_seq = 0;
+
+sub _write_saved_page {
+    my ( $self, $root, $id, $content ) = @_;
+    my $file = File::Spec->catfile( $root, $id );
+    $self->_assert_page_path_contained( $file, root => $root, for_write => 1 );
+    die 'Invalid page path' if -l $file;
+
+    my $staging_id = sprintf '%s.%s.%s.%s.pending', $id, $$, time, ++$_saved_page_staging_seq;
+    my $staging    = File::Spec->catfile( $root, $staging_id );
+    my $fh         = $self->_open_saved_page_at(
+        root        => $root,
+        id          => $staging_id,
+        flags       => O_WRONLY | O_CREAT | O_EXCL,
+        mode        => 0600,
         create_dirs => 1,
     );
-    print {$fh} $page->canonical_instruction;
-    close $fh;
+    my $written = eval {
+        print {$fh} $content or die "Unable to write saved page: $!\n";
+        close $fh or die "Unable to write saved page: $!\n";
+        1;
+    };
+    if ( !$written ) {
+        my $error = $@;
+        close $fh;
+        unlink $staging;
+        die $error;
+    }
+    if ( !rename $staging, $file ) {
+        my $error = $!;
+        unlink $staging;
+        die "Unable to write saved page: $error\n";
+    }
     $self->{paths}->secure_file_permissions($file);
     return $file;
 }
@@ -406,11 +452,7 @@ sub migrate_legacy_json_pages {
         $page->{id} = $id;
         my $normalized_id = eval { $self->_validated_page_id($id) };
         next if !defined $normalized_id;
-        my $target = File::Spec->catfile( $root, $normalized_id );
-        my $out = $self->_open_saved_page_for_write( $root, $normalized_id, create_dirs => 1 );
-        print {$out} $page->canonical_instruction;
-        close $out;
-        $self->{paths}->secure_file_permissions($target);
+        my $target = $self->_write_saved_page( $root, $normalized_id, $page->canonical_instruction );
         unlink $file or die "Unable to remove $file: $!";
         push @migrated, { from => $entry, id => $id, file => $target };
     }

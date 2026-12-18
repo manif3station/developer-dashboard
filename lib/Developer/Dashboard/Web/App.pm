@@ -918,6 +918,23 @@ sub dispatch_request {
     if ( $path =~ m{^/(js|css|others)/(.+)$} ) {
         return $self->prefixed_static_file_response( type => $1, file => uri_unescape($2), %args );
     }
+    # Issue 612: Play posts the typed instruction to the button's
+    # data-play-url carrying its own dd_play marker in the query.
+    # The marker, never an instruction field alone, names the
+    # editor save, so an ordinary POST a saved URL bookmark
+    # forwards keeps the legacy path untouched however its fields
+    # are spelled. The marked save is judged before the source,
+    # edit and action matchers below, because a nested id can end
+    # in any of those shapes (team/source, team/action/run) and
+    # the full id is the bookmark Play saves. It takes the editor
+    # POST path whole: stored first, then answered in the mode
+    # the form carries.
+    if ( $method eq 'POST' && $path =~ m{^/app/(.+)$} ) {
+        my $play_id = $1;
+        my ( $params, $body_params ) = $self->_request_params(%args);
+        return $self->page_edit_post_response( id => $play_id, %args )
+          if ( $params->{dd_play} // '' ) eq '1' && exists $body_params->{instruction};
+    }
     if ( $path =~ m{^/app/(.+)/source$} ) {
         return $self->page_source_response( id => $1, %args );
     }
@@ -931,21 +948,7 @@ sub dispatch_request {
         return $self->page_action_response( id => $1, action_id => $2, %args );
     }
     if ( $path =~ m{^/app/(.+)$} ) {
-        my $app_id = $1;
-
-        # Issue 612: Play posts the typed instruction to the
-        # button's data-play-url, which for a saved page is this
-        # render route. An instruction in the body is that save,
-        # so it takes the editor POST path whole - stored first,
-        # then answered in the mode the form carries - never a
-        # render of what stood saved before the typing. A POST
-        # without an instruction keeps the render route as before.
-        if ( $method eq 'POST' ) {
-            my ( undef, $body_params ) = $self->_request_params(%args);
-            return $self->page_edit_post_response( id => $app_id, %args )
-              if exists $body_params->{instruction};
-        }
-        return $self->legacy_app_response( id => $app_id, %args );
+        return $self->legacy_app_response( id => $1, %args );
     }
     if ( $path =~ m{^/skill/([^/]+)/(.+)$} ) {
         return $self->skill_route_response( skill_name => $1, route => $2, %args );
@@ -2957,10 +2960,16 @@ if (ddPlayButton) {
     // data-play-url is the destination Play uses: the typed
     // instruction is posted there in render mode, so the server
     // saves it and answers the rendered page, never a render of
-    // whatever stood saved before the typing.
+    // whatever stood saved before the typing. The dd_play marker
+    // is what names this as the editor save: an instruction field
+    // alone never does, so ordinary posts a bookmark forwards
+    // stay on their own path, and a nested id ending in a source
+    // or action shape still saves whole.
     const playUrl = (ddPlayButton.dataset && ddPlayButton.dataset.playUrl)
       || ddPlayButton.getAttribute('data-play-url');
-    ddSubmitEditor('render', playUrl);
+    ddSubmitEditor('render', playUrl
+      ? playUrl + (playUrl.indexOf('?') >= 0 ? '&' : '?') + 'dd_play=1'
+      : playUrl);
   });
 }
 if (ddPreviewButton) {
@@ -4718,7 +4727,7 @@ sub _page_with_runtime_state {
         %{ $args{body_params}  || {} },
     );
     my $request_ctx = $self->{_current_request_context} || {};
-    delete @params{ grep { exists $params{$_} } qw(token atoken id mode instruction) };
+    delete @params{ grep { exists $params{$_} } qw(token atoken id mode instruction dd_play) };
     $page->merge_state(\%params) if %params;
     $page->{meta}{request_context} = {
         host        => $args{headers}{host} || $request_ctx->{host} || '',
