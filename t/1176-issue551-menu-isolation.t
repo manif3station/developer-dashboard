@@ -3426,6 +3426,152 @@ SKIP: {
     }
 }
 
+# Sana FAULTS: TERM is harm too. The KILL seats above left
+# every TERM (and STOP) seat free to signal a stranger: the
+# bare monitor, the bare shutdown worker, the orphan whose
+# identity moved after the note (STOPped by the family close
+# before its TERM), and the watcher stop TERM with no recheck
+# between note and signal. Strangers record every trappable
+# signal, so a TERM that does not kill still reds. Unreadable
+# is not dead and not proven: a row lookup that dies or
+# returns nothing currently trusts the noted pid. Crash: the
+# stop over a dying row lookup and empty state files must
+# return bounded, never die, and signal nobody.
+SKIP: {
+    skip 'TERM seat cells need POSIX', 8 if $^O eq 'MSWin32';
+    my $recorder = sub {
+        my ($dir) = @_;
+        my $sig = File::Spec->catfile( $dir, 'signals' );
+        my $ready = File::Spec->catfile( $dir, 'ready' );
+        my $code = q{my ($s,$r)=@ARGV; for my $n (qw(TERM INT HUP USR1)) { $SIG{$n}=sub { open my $h,">>",$s; print $h "$n\n"; close $h } } open my $h,">",$r; close $h; sleep 300};
+        open my $pipe, '-|', '/bin/sh', '-c', '"$0" -e "$1" "$2" "$3" & echo $!',
+          $^X, $code, $sig, $ready or return;
+        my $pid = <$pipe>; chomp $pid; close $pipe;
+        my $until = time + 10;
+        select undef, undef, undef, 0.05 while !-e $ready && time < $until;
+        return ( $pid, $sig );
+    };
+    my $watch_of = sub {
+        my ($dir) = @_;
+        my $w = { dir => $dir, monitor => undef,
+            map { $_ => File::Spec->catfile( $dir, $_ ) }
+              qw(state verdict worker watcher shutdown) };
+        $w->{stopping_file} = File::Spec->catfile( $dir, 'stopping' );
+        return $w;
+    };
+    my $put = sub { open my $fh, '>', $_[0] or die $!; print {$fh} $_[1]; close $fh };
+    my $signals = sub { my ($f) = @_; open my $h, '<', $f or return ''; local $/; return <$h> // '' };
+    my $moved_row = sub {
+        my ( $pid, $token ) = @_;
+        my $real = \&Developer::Dashboard::GoRoutine::process_row;
+        my $seen = 0;
+        return sub {
+            my ($p) = @_;
+            if ( $p && $p == $pid && !$seen++ ) {
+                my $r = $real->($p) || {};
+                return { %{$r}, start_token => $token };
+            }
+            return $real->(@_);
+        };
+    };
+    {    # monitor TERM: bare pid
+        my $dir = tempdir( CLEANUP => 1 );
+        my ( $pid, $sig ) = $recorder->($dir);
+        my $w = $watch_of->($dir); $w->{monitor} = $pid;
+        my $r = _runner( [ $^X, '-e', '1' ] ); eval { $r->_stop_watcher($w) };
+        select undef, undef, undef, 0.3;
+        is( $signals->($sig), '',
+            'TERM seats: an unproven monitor pid takes no signal' );
+        kill 'KILL', $pid;
+    }
+    {    # shutdown worker TERM: bare menu_pid
+        my $dir = tempdir( CLEANUP => 1 );
+        my ( $pid, $sig ) = $recorder->($dir);
+        my $r = _runner( [ $^X, '-e', '1' ] ); $r->{menu_pid} = $pid;
+        eval { $r->_shutdown_worker };
+        kill 'CONT', $pid; select undef, undef, undef, 0.3;
+        is( $signals->($sig), '',
+            'TERM seats: an unproven worker pid takes no TERM at shutdown' );
+        kill 'KILL', $pid;
+    }
+    {    # orphan: identity moved after note, STOP and TERM
+        my $dir = tempdir( CLEANUP => 1 );
+        my ( $pid, $sig ) = $recorder->($dir);
+        my $file = File::Spec->catfile( $dir, 'worker' );
+        $put->( $file, "$pid oldtoken\n" );
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_row =
+          $moved_row->( $pid, 'oldtoken' );
+        my $r = _runner( [ $^X, '-e', '1' ] ); eval { $r->_end_own_orphan($file) };
+        kill 'CONT', $pid; select undef, undef, undef, 0.3;
+        ok( kill(0, $pid) && $signals->($sig) eq '',
+            'TERM seats: orphan identity moved, stranger alive and unsignalled' );
+        kill 'KILL', $pid;
+    }
+    {    # watcher stop TERM: recheck between note and signal
+        my $dir = tempdir( CLEANUP => 1 );
+        my ( $pid, $sig ) = $recorder->($dir);
+        my $w = $watch_of->($dir);
+        $put->( $w->{watcher}, "$pid oldtoken\n" );
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_row =
+          $moved_row->( $pid, 'oldtoken' );
+        my $r = _runner( [ $^X, '-e', '1' ] );
+        # Bounded in a child of the clock: today the stop may
+        # spend its 40 seconds; that is the product bound.
+        eval { $r->_stop_watcher($w) };
+        kill 'CONT', $pid; select undef, undef, undef, 0.3;
+        is( $signals->($sig), '',
+            'TERM seats: watcher identity moved, stop sends no TERM' );
+        kill 'KILL', $pid;
+    }
+    {    # unreadable: row lookup dies
+        my $dir = tempdir( CLEANUP => 1 );
+        my ( $pid, $sig ) = $recorder->($dir);
+        my $file = File::Spec->catfile( $dir, 'watcher' );
+        $put->( $file, "$pid sometoken\n" );
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_row =
+          sub { die "table unreadable\n" };
+        my $noted = Developer::Dashboard::SystemMenu::Runner::_noted_pid($file);
+        ok( !$noted, 'unreadable: a dying row lookup names nobody' );
+        kill 'KILL', $pid;
+    }
+    {    # unreadable: no row, and row without token
+        my $dir = tempdir( CLEANUP => 1 );
+        my ( $pid, $sig ) = $recorder->($dir);
+        my $file = File::Spec->catfile( $dir, 'watcher' );
+        $put->( $file, "$pid sometoken\n" );
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_row = sub { undef };
+        ok( !Developer::Dashboard::SystemMenu::Runner::_noted_pid($file),
+            'unreadable: an absent row names nobody, never the bare pid' );
+        kill 'KILL', $pid;
+    }
+    {    # crash: dying lookup plus empty files, bounded stop
+        my $dir = tempdir( CLEANUP => 1 );
+        my ( $pid, $sig ) = $recorder->($dir);
+        my $w = $watch_of->($dir);
+        $put->( $w->{watcher}, "$pid sometoken\n" );
+        $put->( $_, '' ) for $w->{worker}, $w->{verdict}, $w->{shutdown},
+          $w->{worker} . '.family', $w->{worker} . '.items';
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_row =
+          sub { die "table unreadable\n" };
+        my $r = _runner( [ $^X, '-e', '1' ] );
+        my $started = time;
+        my $ok = eval { $r->_stop_watcher($w); 1 };
+        my $err = $@;
+        ok( $ok && time - $started < 50,
+            'crash: stop over a dying lookup returns bounded, never dies' )
+          or diag "err=$err elapsed=", time - $started;
+        select undef, undef, undef, 0.3;
+        is( $signals->($sig), '',
+            'crash: and signals nobody unproven' );
+        kill 'KILL', $pid;
+    }
+}
+
 done_testing();
 
 __END__
