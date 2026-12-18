@@ -66,9 +66,12 @@ is a restart's, proven at that start as this one was. Each
 TLS handshake is driven a non-blocking slice at a time under
 the same 30 second handshake bound as the websocket upgrade,
 so a plain client held open, or one that stalls mid-handshake,
-wedges no other connection. Connections still in a handshake,
-TLS and websocket together, are capped at 64, apart from the
-64 open clients: a connection past the cap is closed at
+wedges no other connection. If the serving loop exits, automatic recovery re-proves the
+files and rejects a changed digest; after three failed
+attempts the worker retires, and the next start is a restart
+proving the pair then standing. In TLS mode connections still
+in a handshake are capped at 64, apart from the 64 open
+clients; plain admission is unchanged: a connection past the cap is closed at
 accept, and it and every failed TLS upgrade or handshake are
 counted and logged with their running count, never closed in
 silence. The refused client's own backed-off retry is its road

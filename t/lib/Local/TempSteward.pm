@@ -137,11 +137,24 @@ sub _read_entry {
     return ( $entry{path} && $entry{pid} ) ? \%entry : undef;
 }
 
+# Registry files by directory reading, never glob: core glob
+# splits its pattern on whitespace, so a temp root containing
+# a space made every record under it invisible.
+sub _registry_files {
+    my ($pattern) = @_;
+    my $root = registry_root();
+    opendir my $dh, $root or return ();
+    my @files = map { File::Spec->catfile( $root, $_ ) }
+      grep { /$pattern/ } readdir $dh;
+    closedir $dh;
+    return @files;
+}
+
 sub _entries {
     my $root = registry_root();
     return () if !-d $root;
     my @entries;
-    for my $file ( glob( File::Spec->catfile( $root, 'e-*' ) ) ) {
+    for my $file ( _registry_files(qr/\Ae-/) ) {
         my $entry = _read_entry($file);
         push @entries, [ $file, $entry ] if $entry;
     }
@@ -199,6 +212,9 @@ my $_WINDOWS_PROCESS_API_FAILED;
 my $_WINDOWS_STILL_ACTIVE              = 259;
 my $_WINDOWS_QUERY_LIMITED_INFORMATION = 0x1000;
 my $_WINDOWS_ERROR_ACCESS_DENIED       = 5;
+my $_WINDOWS_SYNCHRONIZE               = 0x00100000;
+my $_WINDOWS_WAIT_OBJECT_0             = 0;
+my $_WINDOWS_WAIT_TIMEOUT              = 258;
 
 sub _windows_process_api {
     return $_WINDOWS_PROCESS_API if defined $_WINDOWS_PROCESS_API;
@@ -218,12 +234,15 @@ sub _windows_process_api {
         # machinery between the failure and its reading.
         my $get_last_error = Win32::API->new( 'kernel32', 'GetLastError', '', 'I' );
         die "GetLastError import failed\n" if !defined $get_last_error;
+        my $wait = Win32::API->new( 'kernel32', 'WaitForSingleObject', 'QN', 'N' );
+        die "WaitForSingleObject import failed\n" if !defined $wait;
         {
             open_process   => $open_process,
             get_exit_code  => $get_exit_code,
             get_process_id => $get_process_id,
             close_handle   => $close_handle,
             get_last_error => $get_last_error,
+            wait_single    => $wait,
         };
     };
     if ( !$api ) {
@@ -285,7 +304,7 @@ sub _owner_alive_windows {
     my ($pid) = @_;
     my $api = _windows_process_api();
     die _blind_watch_message() if !$api;
-    my $handle = $api->{open_process}->Call( $_WINDOWS_QUERY_LIMITED_INFORMATION, 0, $pid );
+    my $handle = $api->{open_process}->Call( $_WINDOWS_QUERY_LIMITED_INFORMATION | $_WINDOWS_SYNCHRONIZE, 0, $pid );
     if ( !$handle ) {
 
         # A failed open is not one answer (CodeRabbit, PR 557;
@@ -304,12 +323,17 @@ sub _owner_alive_windows {
     my $code_buf = pack 'L', 0;
     my $ok = $api->{get_exit_code}->Call( $handle, $code_buf );
     my $code = $ok ? unpack( 'L', $code_buf ) : undef;
+    # The signalled process, not the code alone: exit status
+    # 259 is STILL_ACTIVE's own number.
+    my $waited = $api->{wait_single}->Call( $handle, 0 );
 
     # Closed on every path once opened, and closed before the
     # verdict: a handle this watch held open would itself keep
     # the exited owner's object standing.
     $api->{close_handle}->Call($handle);
     return 0 if !defined $real_pid || $real_pid != $pid;
+    return 0 if defined $waited && $waited == $_WINDOWS_WAIT_OBJECT_0;
+    return 1 if defined $waited && $waited == $_WINDOWS_WAIT_TIMEOUT;
     return 0 if !defined $code;
     return $code == $_WINDOWS_STILL_ACTIVE ? 1 : 0;
 }
@@ -319,10 +343,10 @@ sub _owner_alive {
     return 0 if !$pid || $pid !~ /\A\d+\z/;
     return _owner_alive_windows($pid) if $^O eq 'MSWin32';
     if ( !kill( 0, $pid ) ) {
-
-        # A living process this uid may not signal is alive,
-        # never a death to release directories on.
-        return $! == EPERM ? 1 : 0;
+        # EPERM proves a pid exists, not that it is still the
+        # recorded owner: it reaches the start-time comparison
+        # below, with alive as fallback when /proc cannot read.
+        return 0 if $! != EPERM;
     }
     return 1 if !defined $starttime;
     my $now = _starttime($pid);
@@ -394,7 +418,7 @@ sub _release {
         remove_tree($dir);
         remove_tree($dir) if -d $dir;
     }
-    for my $file ( glob( File::Spec->catfile( registry_root(), 'e-*' ) ) ) {
+    for my $file ( _registry_files(qr/\Ae-/) ) {
         my $entry = _read_entry($file);
         unlink $file if $entry && $entry->{path} eq $dir;
     }
@@ -431,7 +455,7 @@ sub _prune_records_needing_no_verdict {
     # the file's age: a registration still being written is
     # momentarily partial, and its file is never a minute old,
     # so a live write is never taken.
-    for my $file ( glob( File::Spec->catfile( registry_root(), 'e-*' ) ) ) {
+    for my $file ( _registry_files(qr/\Ae-/) ) {
         next if _read_entry($file);
         my $mtime = ( stat $file )[9];
         unlink $file if defined $mtime && time() - $mtime > 60;
@@ -466,7 +490,7 @@ sub _sweep {
         _release( $entry->{path} );
     }
     # Steward error logs of dead stewards are dropped with them.
-    for my $err ( glob( File::Spec->catfile( registry_root(), 'steward-*.err' ) ) ) {
+    for my $err ( _registry_files(qr/\Asteward-.*\.err\z/) ) {
         if ( $err =~ /steward-(\d+)\.err\z/ && !_owner_alive( $1, undef ) ) {
             unlink $err;
         }

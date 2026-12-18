@@ -143,7 +143,10 @@ sub _ssl_pair_or_die {
     require IO::Socket::SSL::Utils;
     my ( $cert_file, $key_file ) =
       ( $self->{ssl_cert_file}, $self->{ssl_key_file} );
-    if ( !defined $cert_file || !defined $key_file ) {
+    die CERTIFICATE_DEATH
+      . "websocket certificate override is incomplete: ssl_cert_file and ssl_key_file must be given together, neither half is borrowed from the dashboard pair\n"
+      if defined $cert_file xor defined $key_file;
+    if ( !defined $cert_file ) {
         require Developer::Dashboard::Web::Server;
 
         # A missing dashboard pair is a certificate death like
@@ -158,9 +161,7 @@ sub _ssl_pair_or_die {
         die CERTIFICATE_DEATH . 'websocket certificate pair is unusable: '
           . ( $@ || 'the dashboard pair does not stand' ) . "\n"
           if @dash != 2;
-        my ( $dash_cert, $dash_key ) = @dash;
-        $cert_file = $dash_cert if !defined $cert_file;
-        $key_file  = $dash_key  if !defined $key_file;
+        ( $cert_file, $key_file ) = @dash;
     }
     my ( undef, $digest ) = _prove_ssl_pair( $cert_file, $key_file );
     return ( $cert_file, $key_file, $digest );
@@ -309,7 +310,31 @@ sub _prove_ssl_pair {
 # Output: true value.
 sub start {
     my ($self) = @_;
-    return 1 if $self->{running};
+    if ( $self->{running} ) {
+        # Issue 547 Major: a supervisor that retired for good
+        # (recovery refusing a rotated pair three times) left
+        # this object reporting running forever. Its retirement
+        # stands on the generation channel; meeting it here
+        # makes this call a restart, proving the pair now
+        # standing, rather than success with nothing serving.
+        my $retired;
+        my $which = $self->{chan_retired} ? choose(
+            { receive => $self->{chan_retired}, into => \$retired },
+            { default => 1 },
+        ) : -1;
+        return 1 if $which < 0;
+        waitgroup( wait => $self->{wg} );
+        $self->{running} = 0;
+        if ( $self->{listener} ) {
+            eval { shutdown( $self->{listener}, 2 ) };
+            close $self->{listener};
+            $self->{listener} = undef;
+        }
+        $self->{producer_map} = {};
+    }
+    # A start attempt never carries a previous port: if the
+    # pre-bind proof dies, port() is undef, as documented.
+    $self->{port} = undef;
     my $config   = Developer::Dashboard::Config->for_paths( $self->{paths} );
     my $settings = $config->web_settings;
     my $host     = $settings->{host};
@@ -343,6 +368,8 @@ sub start {
         $self->{ctx_run} = "ws:$self->{id}:run:g$self->{generation}";
         my $chan_setup = "ws:$self->{id}:setup:g$self->{generation}";
         channel( slot => $chan_setup, 1 );
+        $self->{chan_retired} = "ws:$self->{id}:retired:g$self->{generation}";
+        channel( slot => $self->{chan_retired}, 1 );
         context( background  => $self->{ctx_root} );
         context( with_cancel => $self->{ctx_run}, parent => $self->{ctx_root} );
         waitgroup( add => $self->{wg}, 1 );
@@ -361,6 +388,7 @@ sub start {
             listener_fd  => fileno($listener),
             chan_registry => $self->{chan_registry},
             chan_setup    => $chan_setup,
+            chan_retired  => $self->{chan_retired},
             ctx_run       => $self->{ctx_run},
             wg            => $self->{wg},
         };
@@ -1083,6 +1111,8 @@ sub _serve {
         last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
         Time::HiRes::sleep(0.25);
     }
+    channel( send => $cfg->{chan_retired}, ['retired'] )
+      if $cfg->{chan_retired};
     waitgroup( done => $cfg->{wg} );
     return;
 }
@@ -1368,7 +1398,7 @@ sub _accept_clients {
         # Issue 547: the handshake cap, read before any work is
         # spent on the connection - no TLS upgrade, no slice.
         my $handshaking = grep { $_->{phase} ne 'open' } values %{ $state->{clients} };
-        if ( $handshaking >= MAX_HANDSHAKE_CLIENTS ) {
+        if ( $cfg->{ssl} && $handshaking >= MAX_HANDSHAKE_CLIENTS ) {
             close $sock;
             _note_counted( $state, 'handshake_refusals',
                 'a connection was refused at accept: the handshake cap of '
@@ -4144,9 +4174,12 @@ so a plain or stalled client wedges no other connection. The
 one TLS context is built in the serving routine's setup and
 reused by every accept, so the pair is read from disk once and
 a certificate deleted or rotated after the start changes
-nothing until a restart proves the new pair. Connections in a
-handshake, TLS and websocket together, are capped at 64 apart
-from the open clients; a connection past the cap, and a failed
+nothing for an uninterrupted loop. If the loop exits,
+automatic recovery rejects a changed digest and, after three
+failed attempts, the worker retires; the next start is a
+restart proving the pair then standing. In TLS mode
+connections in a handshake are capped at 64 apart from the
+open clients; plain admission is unchanged; a connection past the cap, and a failed
 TLS upgrade or handshake, is counted and logged with its
 running count, never closed in silence.
 Without ssl the plain listener is unchanged.
