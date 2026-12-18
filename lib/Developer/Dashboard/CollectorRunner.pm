@@ -1190,7 +1190,8 @@ sub _waitpid_nonblocking {
 # the proof hash reference.
 # Output: true only where the gate held and the leaf
 # itself reported the send - a taskkill that exits
-# non-zero, a native termination that throws, or a kill
+# non-zero, a native termination that answers 0 or
+# throws, or a kill
 # the kernel delivers to nobody is never a signal sent,
 # so no road above cleans a record away over it.
 sub _signal_proven {
@@ -1209,13 +1210,16 @@ sub _signal_proven {
         # Perl kill never reaches a CreateProcess child (it
         # has no console to deliver the event to); the
         # native process API maps TERM and KILL onto native
-        # termination. Its failures are exceptions, and a
-        # failed leaf is a send that never happened, never
-        # a death this road dies over.
+        # termination. Not every failure is an exception:
+        # the leaf answers 0 where OpenProcess or
+        # TerminateProcess fails and 1 only where the
+        # termination was sent, so its answer is the send,
+        # never the eval merely surviving. A failed leaf,
+        # 0 or thrown alike, is a send that never happened,
+        # never a death this road dies over.
         require Developer::Dashboard::GoRoutine;
         my $sent = eval {
             Developer::Dashboard::GoRoutine::terminate_process( $pid, $signal );
-            1;
         };
         return $sent ? 1 : 0;
     }
@@ -2515,7 +2519,8 @@ sub stop_loop {
           ? undef
           : $self->_census_group_members( $pid, $generation, undef );
         my $recorded = _recorded_census_tokens($census);
-        if ( $self->_signal_proven( 'TERM', $pid, $loop_proof ) && $census ) {
+        my $term_sent = $self->_signal_proven( 'TERM', $pid, $loop_proof );
+        if ( $term_sent && $census ) {
             $self->_signal_census_members(
                 $pid, $generation, undef, $census, 'TERM' );
         }
@@ -2529,7 +2534,10 @@ sub stop_loop {
         # that distinguishes 'told to stop' from 'crashed' would never be
         # written. The stopper records it here, in the same words the handler
         # uses on Unix, so the collector log keeps the same meaning.
-        if ( is_windows() ) {
+        # Only where the seam reported the TERM sent: a refused
+        # gate or a native leaf answering 0 received nothing,
+        # and the log must never say it did.
+        if ( is_windows() && $term_sent ) {
             eval {
                 $self->{collectors}->append_log_entry(
                     $name,

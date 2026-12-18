@@ -743,7 +743,24 @@ sub _start_web_background {
         # $self->{_restart_deadline} while a restart is running, so a
         # plain start keeps its full poll budget.
         last if defined $self->{_restart_deadline} && time() >= $self->{_restart_deadline};
+
+        # Issue 479 hostile ten: the web port check judged
+        # every listener on the port, any address, so a
+        # neighbour bound only to another specific address
+        # failed this start and terminated its own new
+        # child for a bind the neighbour could never have
+        # taken. The companion road below already judges
+        # contending listeners only, and the web road now
+        # takes the same judging whole: only a listener
+        # contending this start's own host - the host
+        # itself, a wildcard, or one whose address could
+        # not be read - can fail the start, stand for the
+        # web side being up, or be minted. A proven
+        # listener on another specific address is no more
+        # this serve than a foreign one is its holder.
         my @listener_pids = $self->_listener_pids_for_port($port);
+        @listener_pids = $self->_port_listeners_contending( $port, $host, @listener_pids )
+          if @listener_pids;
         if (@listener_pids) {
             # Issue 384: a listener that belongs to another serve
             # means this start can never take the port - the child
@@ -1514,13 +1531,61 @@ sub Developer::Dashboard::RuntimeManager::_IdentityVerdict::DESTROY {
     return;
 }
 
+# _marker_role($pid)
+# Issue 479 hostile ten: the one role a holder's initial
+# environ names, read only where the runtime-root marker
+# already proved this runtime - a word with no root names
+# no runtime and proves nobody here. The root names the
+# runtime, never the kind, so marker proof for a kind must
+# carry that kind's own word. Every kind the gate is asked
+# for carries one: serve WEB_SERVICE, collector (the loop)
+# LOOP_NAME, ajax AJAX_FILE, collector-supervisor
+# COLLECTOR_SUPERVISOR. A collector worker carries
+# WORKER_RUNTIME and is its own role, never the collector:
+# the gate's collector is the loop its record names, and a
+# worker proven the loop would take the loop's signals.
+# The serve word is ambient, not specific: a serve keeps
+# WEB_SERVICE in its environment, so an ajax worker, a
+# supervisor or a loop it spawns inherits it beside the
+# word its own spawner set, and that specific word is the
+# role. The other spawners delete their word before
+# spawning onward (loop, worker and supervisor alike), so
+# two specific words at once name no one role and stand as
+# a conflict. Flags count only at the 1 their spawners set;
+# a named word counts only where it names something.
+# Input: pid. Output: role string, 'conflict', or undef
+# where no word is readable.
+sub _marker_role {
+    my ( $self, $pid ) = @_;
+    my @specific;
+    for my $word (
+        [ DEVELOPER_DASHBOARD_AJAX_FILE            => 'ajax' ],
+        [ DEVELOPER_DASHBOARD_LOOP_NAME            => 'collector' ],
+        [ DEVELOPER_DASHBOARD_WORKER_RUNTIME       => 'collector-worker' ],
+        [ DEVELOPER_DASHBOARD_COLLECTOR_SUPERVISOR => 'collector-supervisor', 1 ],
+      )
+    {
+        my $value = $self->_read_process_env_marker( $pid, $word->[0] );
+        next if !defined $value || $value eq '';
+        next if $word->[2] && $value ne '1';
+        push @specific, $word->[1];
+    }
+    return 'conflict' if @specific > 1;
+    return $specific[0] if @specific;
+    my $web = $self->_read_process_env_marker( $pid,
+        'DEVELOPER_DASHBOARD_WEB_SERVICE' );
+    return defined $web && $web eq '1' ? 'serve' : undef;
+}
+
 # _identity_gate(\@pids, %opts)
 # Issue 479, THE central identity gate. Every road that
 # would signal, adopt, mint a record for, or count ready a
 # process this runtime did not just spawn passes its
 # candidates through here, so the principle stands at one
 # seam instead of being re-argued per road: a pid is proven
-# only by (a) this runtime's own runtime-root marker,
+# only by (a) this runtime's own runtime-root marker with
+# the asked kind's own environ word beside it (see
+# _marker_role; the root alone proves no kind),
 # (b) a record this runtime wrote, pid plus start token in
 # this runtime/home scope, rechecked exact against the live
 # holder, (c) an anchor the caller itself vouches for - the
@@ -1695,25 +1760,59 @@ sub _identity_gate {
                 return $direct{$key} = 0;
             }
         }
-        # Issue 479 hostile eight: the marker names the
-        # runtime, the start token names the generation. A
-        # holder with own marker and no readable token - a
-        # listing row carrying none, a pid no listing names,
-        # no creation epoch either - proves no generation a
-        # later KILL could recheck, so it is not direct proof
-        # here. Its record or anchor may still prove it, each
-        # token exact by construction.
-        if ($marker) {
-            my $listing = $get_rows->();
-            my $token   = defined $listing
-              ? $self->_identity_token( $pid, $listing )
-              : $self->_identity_token($pid);
-            return $direct{$key} = 1 if $token;
-        }
         for my $rec (@mine) {
             next if !$kind_ok->( $rec, $as_ancestor );
             return $direct{$key} = 1
               if $self->_record_proves_pid( $rec, $pid, $rows_read ? $rows : undef );
+        }
+
+        # Issue 479 hostile ten: the marker names the
+        # runtime, its word names the role, the start token
+        # names the generation. The root alone proves no
+        # kind, and a word naming another role refuses this
+        # kind outright - marker, vouched and descent alike,
+        # or an unrecorded ajax worker would stand proven
+        # the serve by descent from the serve that spawned
+        # it, and a chain through it would prove its
+        # children too. An ancestor may carry the kinds the
+        # caller names, exactly as a record may. What a
+        # wrong word never overrules is the token-exact
+        # anchor or record above: environ is inheritable (a
+        # serve started from an ajax worker carries its
+        # file word), a spawner's record of this generation
+        # is not. A kind with no environ word of its own -
+        # none the gate is asked for today - gains no marker
+        # proof and loses no record or descent proof; no
+        # kind asked is the generic sweep, where any one
+        # role beside this runtime's root stands. A holder
+        # with own marker and no readable token - a listing
+        # row carrying none, a pid no listing names, no
+        # creation epoch either - proves no generation a
+        # later KILL could recheck (hostile eight), so it is
+        # not direct proof here either.
+        if ($marker) {
+            my %word_kind = map { $_ => 1 }
+              qw(serve collector ajax collector-supervisor);
+            my $role = $self->_marker_role($pid);
+            my $allowed =
+                !defined $role || $role eq 'conflict' ? 0
+              : !defined $opts{kind}                  ? 1
+              : $role eq $opts{kind}                  ? 1
+              : $as_ancestor && $ancestor_kind{$role} ? 1
+              :                                         0;
+            if ( defined $role && !$allowed
+                && defined $opts{kind} && $word_kind{ $opts{kind} } )
+            {
+                $refused{$key} = 1;
+                return $direct{$key} = 0;
+            }
+            if ($allowed) {
+                my $listing = $get_rows->();
+                my $token   = defined $listing
+                  ? $self->_identity_token( $pid, $listing )
+                  : $self->_identity_token($pid);
+                return $direct{$key} = 1 if $token;
+            }
         }
         return $direct{$key} = 1
           if $vouched{$pid}
@@ -1976,10 +2075,36 @@ sub _gated_kill {
 
 # _gated_terminate($proof, $pid, $signal)
 # The GoRoutine terminate transport, one proven pid.
+# Issue 479 hostile ten: on Windows that leaf is not one
+# pid at all - a pid running in a Job Object is
+# terminated over the job's whole membership
+# (GoRoutineProcess.xs, dd_job_terminate), so a verdict
+# sealed for one proven pid ended unproven job members
+# too, and no proof this gate holds can widen to them.
+# The Windows road therefore never reaches the job-wide
+# leaf: it takes the exact-pid taskkill transport, the
+# sealed pid alone and never the tree flag, and whoever
+# else must end is proven and named by the caller, pid
+# by pid. No graceful step is lost in the swap, since
+# the Windows leaf never had one - TERM and KILL were
+# both TerminateProcess, told apart only by the exit
+# code (143 against 137), and that code is the one
+# thing taskkill /F cannot carry; a signal the leaf
+# refused there (HUP, INT) is still refused, never
+# quietly turned into a force kill. The exact transport
+# also answers a pid already gone as ended where the
+# leaf answered 0, which no caller here judges by.
+# POSIX keeps the native signal on the exact pid.
 # Input: proof, pid, signal. Output: the terminate return.
 sub _gated_terminate {
     my ( $self, $proof, $pid, $signal ) = @_;
     return 0 if !$self->_proof_targets( $proof, $pid );
+    if ( is_windows() ) {
+        die "unsupported GoRoutine termination signal '"
+          . ( defined $signal ? $signal : '' ) . "'\n"
+          if !defined $signal || ( $signal ne 'TERM' && $signal ne 'KILL' );
+        return $self->_kill_exact_pids($pid);
+    }
     return Developer::Dashboard::GoRoutine::terminate_process( $pid, $signal );
 }
 
@@ -4923,7 +5048,19 @@ sub stop_collectors {
               . "(no own marker, no managed-loop proof); left standing\n";
         }
         else {
-            $self->_ensure_collector_pid_stopped( $name, $loop->{pid} );
+            # Issue 479 hostile nine A3: the runner-proven
+            # generation rides in as evidence the escalation
+            # judges itself - a sealed proof beside the
+            # snapshot captured before stop_loop, token exact
+            # or nothing - never as a bare caller assertion
+            # the escalation mints a basis from unchecked.
+            $self->_ensure_collector_pid_stopped(
+                $name, $loop->{pid},
+                $proven_snapshot
+                ? { proof => $self->_checked_proof(
+                        'caller-proven-collector', $loop->{pid} ),
+                    snapshot => $proven_snapshot }
+                : undef );
         }
         if ( $args{structured} && !defined $loop->{pid} ) {
             # The command layer's stop (d2 collector stop, and the
@@ -5002,23 +5139,78 @@ sub _collector_pid_proven {
     return 0;
 }
 
-# _ensure_collector_pid_stopped($name, $pid)
+# _ensure_collector_pid_stopped($name, $pid, $evidence)
 # Forces one targeted collector pid fully down after the runner has performed its
 # own stop work so restart flows cannot get stuck behind a loop that survived
 # state cleanup.
-# Input: collector name string and optional collector pid integer.
-# Output: true when no live collector pid remains for that target.
+# Input: collector name string, optional collector pid integer, and
+# optional runner-proven generation evidence (a sealed proof beside
+# the start-token snapshot captured before stop_loop).
+# Output: true when no live proven collector pid remains for that
+# target; an unproven live holder is named and left standing, the
+# same judgement stop_collectors makes of an unproven pidfile pid.
 sub _ensure_collector_pid_stopped {
-    my ( $self, $name, $pid ) = @_;
+    my ( $self, $name, $pid, $evidence ) = @_;
     return 1 if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
     return 1 if !$self->_same_pid_namespace($pid);
     return 1 if !$self->_pid_is_running($pid);
-    # The caller owns the proof (issue 479: stop_collectors
-    # admits only a runner-proven generation or a holder
-    # _collector_pid_proven proves); this escalation
-    # captures that generation before TERM and rechecks it
-    # before KILL.
-    my $snapshot = $self->_identity_snapshot($pid);
+
+    # Issue 479 hostile nine A3: the holder is judged here,
+    # at the send, never taken on the caller's word. This
+    # road minted caller-proven for any live number handed
+    # in, so a caller whose filter had aged - or no filter
+    # at all - TERMd whoever held the pid by then. Proof
+    # standing now (_collector_pid_proven) carries it. So
+    # does the one generation proof standing now cannot
+    # re-make: on Linux a real loop's own title write has
+    # overwritten its environ and command line, and
+    # stop_loop has cleaned the loop record away, so the
+    # runner-proven loop proves itself by nothing left on
+    # disk or in the table - only the snapshot captured
+    # while the runner still listed it, sealed beside its
+    # proof and rechecked token exact here, names that
+    # generation (F-E). A plain snapshot, a snapshot with
+    # no token read, a changed token, another runtime's
+    # marker, or a token-exact record of another kind or
+    # another collector naming the holder is no evidence
+    # at all: a refusal _collector_pid_proven made is never
+    # overridden by the snapshot beside it.
+    my $snapshot;
+    if ( !$self->_collector_pid_proven( $name, $pid ) ) {
+        my $captured =
+          ref $evidence eq 'HASH' ? $evidence->{snapshot} : undef;
+        my $offered = ref $captured eq 'HASH'
+          && defined $captured->{$pid}
+          && $self->_proof_targets( $evidence->{proof}, $pid );
+        my $refused = !$offered;
+        if ($offered) {
+            my $marker = $self->_runtime_marker_judgement( { pid => $pid } );
+            $refused = defined $marker && !$marker;
+            for my $rec ( $refused ? () : $self->_identity_records ) {
+                next if !$self->_record_proves_pid( $rec, $pid );
+                $refused = 1
+                  if ( $rec->{kind} // '' ) ne 'collector'
+                  || ( defined $rec->{name} && $rec->{name} ne $name );
+                last if $refused;
+            }
+        }
+        if ( !$refused
+            && $self->_identity_unchanged(
+                $captured, $pid, { kind => 'collector' } ) )
+        {
+            $snapshot = $captured;
+        }
+        else {
+            warn "d2 stop: collector '$name' pid $pid is unproven "
+              . "(no managed-loop proof standing, no token-exact "
+              . "runner-proven generation); left standing\n";
+            return 1;
+        }
+    }
+    # The generation the TERM goes to, captured at the send
+    # where the holder proved itself now, and rechecked
+    # before KILL below either way.
+    $snapshot ||= $self->_identity_snapshot($pid);
     $self->_gated_signal( 'TERM',
         $self->_checked_proof( 'caller-proven-collector', $pid ), $pid );
     for ( 1 .. 20 ) {
@@ -5046,7 +5238,7 @@ sub _ensure_collector_pid_stopped {
     # A positively changed token is a different holder, not
     # this collector standing. Unknown - the token stopped
     # reading, or none was read and no proof stands - is the
-    # caller-proven collector still standing with its KILL
+    # proven collector still standing with its KILL
     # withheld, and withheld is never success.
     die "Collector '$name' did not stop after TERM and KILL\n"
       if $self->_pid_is_running($pid)
@@ -5237,6 +5429,33 @@ sub restart_all {
     my %progress_args = defined $args{progress} ? ( progress => $args{progress} ) : ();
     my $stopped = $self->stop_all(%progress_args);
     my @collectors = $self->start_collectors(%progress_args);
+
+    # Issue 479 hostile nine A2: stop_web 0 is a generation
+    # left standing, its record retained - never undef (down
+    # already) and never a stopped pid. No web start runs over
+    # it: start_web hands a satisfying survivor straight back,
+    # and a start the standing guard cannot prove can clean
+    # the retained record away and spawn beside an unproven
+    # holder. The collectors this restart stopped are already
+    # back above; the web is reported left standing with no
+    # restarted pid, so no caller can write restarted over a
+    # serve nobody stopped.
+    if ( defined $stopped->{web_pid} && !$stopped->{web_pid} ) {
+        $self->_progress_emit(
+            $args{progress},
+            {
+                task_id => 'start_web',
+                status  => 'failed',
+                label   => 'Start dashboard web service',
+            }
+        );
+        return {
+            stopped    => $stopped,
+            collectors => \@collectors,
+            web_pid    => undef,
+            web_status => 'left standing',
+        };
+    }
     my $web_pid = $self->_restart_web_with_retry(
         host     => $host,
         port     => $port,
@@ -5245,9 +5464,10 @@ sub restart_all {
         %progress_args,
     );
     return {
-        stopped   => $stopped,
+        stopped    => $stopped,
         collectors => \@collectors,
-        web_pid   => $web_pid,
+        web_pid    => $web_pid,
+        web_status => 'restarted',
     };
 }
 
@@ -5350,6 +5570,30 @@ sub restart_target {
 
     if ( $scope eq 'web' ) {
         my $pid = $self->stop_web( progress => $args{progress} );
+
+        # Issue 479 hostile nine A2, as restart_all: 0 left a
+        # generation standing, record retained, so no start
+        # runs over it and the survivor is never reported
+        # restarted. Undef (down already) and a stopped pid
+        # both start below, 0 and undef read apart.
+        if ( defined $pid && !$pid ) {
+            $self->_progress_emit(
+                $args{progress},
+                {
+                    task_id => 'start_web',
+                    status  => 'failed',
+                    label   => 'Start dashboard web service',
+                }
+            );
+            $result{stopped_web_pid} = $pid;
+            $result{web_pid}         = undef;
+            $result{web}             = {
+                pid     => undef,
+                status  => 'left standing',
+                details => 'stop left a generation standing; record retained, no second serve started',
+            };
+            return \%result;
+        }
         my $web_pid = $self->_restart_web_with_retry(
             host     => $host,
             port     => $port,
@@ -5412,18 +5656,29 @@ sub restart_target {
     );
     $result{stopped} = $restarted->{stopped};
     $result{web_pid} = $restarted->{web_pid};
+
+    # Issue 479 hostile nine A2: the all scope carries
+    # restart_all's own web verdict, never a restarted of
+    # its own over a generation the stop left standing.
+    my $web_status = $restarted->{web_status} || 'restarted';
     $result{web} = {
         pid     => $restarted->{web_pid},
-        status  => 'restarted',
-        details => "$host:$port workers=$workers ssl=$ssl",
+        status  => $web_status,
+        details => $web_status eq 'restarted'
+        ? "$host:$port workers=$workers ssl=$ssl"
+        : 'stop left a generation standing; record retained, no second serve started',
     };
+    my %stopped_collectors =
+      map { $_ => 1 } @{ $restarted->{stopped}{collectors} || [] };
     $result{collectors} = [
         map {
             {
-                name   => $_->{name},
-                pid    => $_->{pid},
-                status => 'restarted',
-                details => 'stopped then started',
+                name    => $_->{name},
+                pid     => $_->{pid},
+                status  => 'restarted',
+                details => $stopped_collectors{ $_->{name} }
+                ? 'stopped then started'
+                : 'started',
             }
         } @{ $restarted->{collectors} || [] }
       ];
@@ -8007,11 +8262,15 @@ sub _spawn_windows_background_command {
 # no title, the Windows ajax road). Cross-runtime and
 # unproven matches are named and left standing; an unproven
 # name alone does not falsify the burst.
-# Identity recheck before KILL: the start token read at
+# Identity recheck before every send: the evidence the
+# scan judged is read again at the TERM (hostile nine
+# A3 - a basis minted from the scan alone signalled a
+# holder recycled between scan and send on the scan's
+# assertion), and before KILL the start token read at
 # TERM time - ticks, or the whole-second creation epoch
 # where no ticks listing exists (issue 479 F2) - and any
 # marker must be the same, so a recycled or unreadable
-# pid is skipped and named. A survivor spared at that
+# pid is skipped and named. A holder spared at either
 # recheck still stands, so it stays a survivor and the
 # burst returns false for it (F3).
 # Input: pattern, optional exclusion hash, optional scope.
@@ -8040,12 +8299,17 @@ sub _pkill_perl {
         : $pattern =~ /web/ ? 'serve'
         : undef );
     my @failures;
+
+    # Issue 479 hostile nine A3: no default basis. The
+    # default spelled proven-own-match for a send that had
+    # rechecked nothing; every send below now names the
+    # recheck it has just made, and a send naming none
+    # mints an empty verdict and reaches no leaf.
     my $send = sub {
         my ( $signal, $pid, $basis ) = @_;
         my $ok = eval {
             $self->_gated_signal( $signal,
-                $self->_checked_proof( $basis || 'proven-own-match', $pid ),
-                $pid );
+                $self->_checked_proof( $basis, $pid ), $pid );
             1;
         };
         push @failures, "$signal $pid: $@" if !$ok;
@@ -8060,7 +8324,56 @@ sub _pkill_perl {
         }
     };
 
-    my %identity;
+    # Issue 479 hostile nine A3: the TERM carries evidence,
+    # not the scan's assertion. Everything that proved the
+    # match is read again at the send, through the same
+    # seams the scan judged by: a marker read now must be
+    # this runtime's own and the very marker the scan read
+    # where one stood, a start token the scan read must
+    # stand exact, and a match with neither token nor
+    # marker to bind the holder to the judgement - the
+    # gate's record and descent roads each stand on a
+    # token, so this is the transient where the snapshot
+    # read none - is withheld, never signalled on absence.
+    # Token exact is what binds the holder to the scan's
+    # whole judgement, kind refusal and any kind word in
+    # its initial environ included: that environ is fixed
+    # for a generation, so the recheck reads no word of
+    # its own and depends on none. A holder withheld here
+    # was proven at the scan and still stands, so it stays
+    # a survivor below exactly as one spared at the KILL
+    # recheck does (F3), and no later road in the burst
+    # may admit it again.
+    my ( %identity, %withheld );
+    my $term_proven = sub {
+        my ( $pid, $was ) = @_;
+        my $now_marker = $marker_of->($pid);
+        my $now_token  = $token_of->($pid);
+        my $bound =
+             !( defined $now_marker && $now_marker ne ''
+                && $now_marker ne $scope->{runtime_root} )
+          && !( defined $was->{marker} && $was->{marker} ne ''
+                && ( !defined $now_marker
+                     || $now_marker ne $was->{marker} ) )
+          && !( defined $was->{token}
+                && ( !defined $now_token
+                     || "$now_token" ne "$was->{token}" ) )
+          && ( defined $was->{token}
+               || ( defined $was->{marker} && $was->{marker} ne '' ) );
+        if ( !$bound ) {
+            warn "d2: pid $pid changed or lost its proof between "
+              . "the scan and the TERM; left standing\n";
+            $withheld{$pid} = 1;
+            return;
+        }
+        $identity{$pid} = {
+            token  => $now_token // $was->{token},
+            marker => defined $now_marker && $now_marker ne ''
+              ? $now_marker
+              : $was->{marker},
+        };
+        $send->( 'TERM', $pid, 'token-and-marker-rechecked' );
+    };
     for my $proc ( $self->_ps_processes ) {
         my $pid = $proc->{pid};
         next if !defined $pid || $pid !~ /^\d+$/ || $floor->($pid);
@@ -8079,8 +8392,15 @@ sub _pkill_perl {
         # marker here proves no generation without a readable
         # start token beside it.
         my $token = $token_of->($pid);
+        # Issue 479: where a kind is known the root alone
+        # proves nobody here either - the kind's own word
+        # must stand beside it, as at the central gate, or
+        # an own collector worker would take an ajax burst.
         my $proven = ( defined $marker && $marker eq $scope->{runtime_root}
-              && defined $token )
+              && defined $token
+              && ( !$kind
+                   || ( ref $self
+                        && ( $self->_marker_role($pid) // '' ) eq $kind ) ) )
           || ( ref $self
             && $self->_proven_own_pid( $pid, $kind ? ( kind => $kind ) : () ) );
         if ( $proven && $kind && ref $self ) {
@@ -8098,23 +8418,27 @@ sub _pkill_perl {
               . "(no own marker, no validated record); left standing\n";
             next;
         }
-        $identity{$pid} = { token => $token, marker => $marker };
-        $send->( 'TERM', $pid );
+        $term_proven->( $pid, { token => $token, marker => $marker } );
     }
     if ( ref $self && defined $scope->{singleton} ) {
         for my $rec ( eval { $self->_read_ajax_spawn_records } ) {
             my $pid = $rec->{pid};
-            next if !defined $pid || $floor->($pid) || $identity{$pid};
+            next if !defined $pid || $floor->($pid)
+              || $identity{$pid} || $withheld{$pid};
             next if ( $rec->{singleton} // '' ) ne $scope->{singleton};
             next if $exclude && $exclude->{$pid};
             next if !$self->_pid_is_running($pid);
             next if !$self->_record_proves_pid( $rec, $pid, undef, 'ajax' );
-            $identity{$pid} = { token => $token_of->($pid), marker => $marker_of->($pid) };
-            $send->( 'TERM', $pid );
+            # The recorded road is rechecked at its send
+            # alike, another runtime's marker read now
+            # included: a token-exact record whose holder
+            # carried another runtime's marker was TERMd
+            # here before, nothing having read it.
+            $term_proven->( $pid,
+                { token => $token_of->($pid), marker => $marker_of->($pid) } );
         }
     }
     my @termed = sort { $a <=> $b } keys %identity;
-    return 1 if !@termed;
     $wait_gone->(@termed);
     my @survivors = grep { $self->_pid_is_running($_) } @termed;
     if (@survivors) {
@@ -8131,9 +8455,16 @@ sub _pkill_perl {
                   . "the grace; left standing\n";
                 next;
             }
+            my $now_marker = $marker_of->($pid);
+            if ( defined $now_marker && $now_marker ne ''
+                && $now_marker ne $scope->{runtime_root} )
+            {
+                warn "d2: pid $pid belongs to another runtime at "
+                  . "the KILL; left standing\n";
+                next;
+            }
             if ( defined $was->{marker} && $was->{marker} ne '' ) {
-                my $now = $marker_of->($pid);
-                if ( !defined $now || $now ne $was->{marker} ) {
+                if ( !defined $now_marker || $now_marker ne $was->{marker} ) {
                     warn "d2: pid $pid lost its own marker during the "
                       . "grace; left standing\n";
                     next;
@@ -8150,6 +8481,8 @@ sub _pkill_perl {
         $wait_gone->(@verified);
         @survivors = grep { $self->_pid_is_running($_) } @survivors;
     }
+    @survivors = sort { $a <=> $b } ( @survivors,
+        grep { $self->_pid_is_running($_) } keys %withheld );
     if ( @survivors || @failures ) {
         warn "d2: termination of $pattern left survivors ("
           . join( ', ', @survivors ) . ")"
@@ -8989,15 +9322,28 @@ sub _listener_addrs_for_port {
 # taken that host's bind. A listener whose address could
 # not be read counts as contending, as does every
 # listener when the host's own form is not one this read
-# can compare (an IPv6 host): the port-only judgement is
-# the fallback, never a weaker one (eighth CodeRabbit
-# round, finding 4916794763).
+# can compare: the port-only judgement is the fallback,
+# never a weaker one (eighth CodeRabbit round, finding
+# 4916794763). Only a dotted IPv4 host compares, with
+# localhost read as 127.0.0.1 and leading zeros dropped,
+# so an IPv6 host (::1 or ::, whose table form is raw
+# proc hex), a bare wildcard word, an empty host and
+# any other hostname - whose resolved address this read
+# never guesses, since a specific listener never equals
+# a name and would have been waved through - all keep
+# the port-only judgement (issue 479 hostile ten). The
+# address read is procfs, so where no table stands
+# (macOS) every listener is unread and contends: the
+# neighbour is spared only where its address is proven
+# another specific one, never on a guess.
 # Input: port, host string or undef, listener pids.
 # Output: list of contending pids.
 sub _port_listeners_contending {
     my ( $self, $port, $host, @pids ) = @_;
-    return @pids if !defined $host || $host =~ /:/;
+    return @pids if !defined $host;
     $host = '127.0.0.1' if $host eq 'localhost';
+    return @pids if $host !~ /\A\d+\.\d+\.\d+\.\d+\z/;
+    $host = join '.', map { $_ + 0 } split /\./, $host;
     my $wildcard_host = $host eq '0.0.0.0';
     my $addrs = $self->_listener_addrs_for_port($port);
     my @contending;
@@ -9010,6 +9356,8 @@ sub _port_listeners_contending {
         for my $addr ( @{$bound} ) {
             if (   $addr eq $host
                 || $addr eq '0.0.0.0'
+                || $addr eq '::'
+                || $addr eq '*'
                 || $addr =~ /^0+$/
                 || ( $wildcard_host && $addr =~ /^\d+\.\d+\.\d+\.\d+$/ ) )
             {
@@ -9297,10 +9645,7 @@ sub _web_runtime_ready {
             if ( defined $listener_pid && $running
                 && ( $matches_runtime || $self->_same_pid_namespace($pid) ) )
             {
-                $self->_adopt_web_listener_pid(
-                    listener_pid => $listener_pid,
-                    state        => $running,
-                );
+                $self->_adopt_ready_listener( $listener_pid, $running );
                 $running->{pid} = $listener_pid;
             }
 
@@ -9360,10 +9705,7 @@ sub _web_runtime_ready {
                         && ( $matches_runtime || $self->_same_pid_namespace($pid) ) )
                     {
                         $matches_runtime = 1;
-                        $self->_adopt_web_listener_pid(
-                            listener_pid => $listener_pid,
-                            state        => $running,
-                        );
+                        $self->_adopt_ready_listener( $listener_pid, $running );
                         $running->{pid} = $listener_pid;
                     }
                 }
@@ -9418,6 +9760,36 @@ sub _proven_ready_listener {
     my @own = grep { $proven->{$_} } @listener_pids;
     return undef if !@own;
     return $self->_preferred_listener_pid( $startup_pid, @own );
+}
+
+# _adopt_ready_listener($listener_pid, $running)
+# Issue 479 hostile ten: readiness and the record are two
+# judgements. A vouched-only listener - proven only by
+# descent from the pid gated discovery named this poll -
+# may confirm readiness, and its verdict is sealed empty at
+# every signal leaf; writing it into the web record with
+# its own token defeated that seal by file, and the next
+# gate proved it in full from the record readiness itself
+# had minted. So the record moves only for a listener the
+# gate proves with no vouched pid in play - its own marker
+# and serve word, a validated record, or bound descent
+# from either, which is every listener a token-exact
+# wrapper record or a marked master stands behind. A
+# vouched-only listener mints nothing, pidfile included,
+# and the caller keeps the record it had, as a failed token
+# read already leaves it; a later poll that can prove the
+# holder adopts then. The adopter itself keeps its
+# established contract, its caller owning the proof.
+# Input: ready listener pid, running record.
+# Output: the adopter's answer, or undef where nothing was
+# minted.
+sub _adopt_ready_listener {
+    my ( $self, $listener_pid, $running ) = @_;
+    return if !$self->_proven_own_pid( $listener_pid, kind => 'serve' );
+    return $self->_adopt_web_listener_pid(
+        listener_pid => $listener_pid,
+        state        => $running,
+    );
 }
 
 # _listener_adoption_proven($running, $startup_pid, $listener_pid)
