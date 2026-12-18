@@ -104,13 +104,13 @@ sub _run_helper {
 
     if ( $mode eq 'refusals' ) {
         my @forms = (
-            [ after    => { after    => 5 } ],
-            [ every    => { every    => 5 } ],
+            [ after    => { after    => 0.2 } ],
+            [ every    => { every    => 0.2 } ],
             [ readable => { readable => 0 } ],
             [ writable => { writable => 1 } ],
             [ pid      => { pid      => $$ } ],
             [ repeat   => { repeat   => 1 } ],
-            [ combined => { after => 5, every => 5, repeat => 1 } ],
+            [ combined => { after => 0.2, every => 0.2, repeat => 1 } ],
 
             # The guard stands before IO validation: a bogus fd in
             # a worker must still die naming the worker restriction,
@@ -121,11 +121,17 @@ sub _run_helper {
             my ( $name, $opts ) = @$form;
             my ( $ran, $result ) = _worker_attempt(
                 $name,
-                sub { go sub { 1 }, $opts }
+                sub { go sub { _log_line( $log, "LEAKED-CALLBACK $name" ) }, $opts }
             );
             _log_line( $log, $ran );
             _log_line( $log, $result );
         }
+
+        # No leaked trigger: a refusal that still registered in C
+        # would show pump progress or a callback here, with zero
+        # main routines standing.
+        my $progress = Developer::Dashboard::GoRoutine::pump(0.8);
+        _log_line( $log, "LEAKED progress=$progress" );
         return;
     }
 
@@ -226,6 +232,28 @@ sub _run_helper {
         _log_line( $log, channel( receive => 'r635' ) );
         _log_line( $log, channel( receive => 'r635' ) );
 
+        # Over-refusal shapes: plain go() in a worker stays plain
+        # with empty options, a false repeat, or undefined trigger
+        # keys. A guard keying on exists() or on any options hash
+        # refuses these and reds here.
+        for my $shape (
+            [ empty   => {} ],
+            [ norepeat => { repeat => 0 } ],
+            [ undefs  => { after => undef, pid => undef } ],
+          )
+        {
+            my ( $name, $opts ) = @$shape;
+            go sub {
+                my $ok = eval {
+                    go sub { channel( send => 'r635', "plain-$name" ) }, $opts;
+                    1;
+                };
+                channel( send => 'r635', "PLAIN $name ok=" . ( $ok ? 1 : 0 ) );
+            };
+            _log_line( $log, channel( receive => 'r635' ) );
+            _log_line( $log, channel( receive => 'r635' ) );
+        }
+
         # Triggered go() on main, and inside a main callback.
         my @order;
         go sub {
@@ -295,15 +323,33 @@ sub _run_mode {
         }
         sleep 0.1;
     }
-    Developer::Dashboard::GoRoutine::terminate_process($pid) if !$exited;
-    Developer::Dashboard::GoRoutine::wait_process($pid);
+    if ( !$exited ) {
+
+        # Bounded kill: TERM, a short bounded wait, then KILL. An
+        # unbounded wait_process on a hung helper would hang the
+        # whole leg instead of redding this file.
+        eval { Developer::Dashboard::GoRoutine::terminate_process( $pid, 'TERM' ) };
+        my $grace = time() + 3;
+        while ( time() < $grace
+            && !Developer::Dashboard::GoRoutine::process_exited($pid) )
+        {
+            sleep 0.1;
+        }
+        eval { Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' ) }
+          if !Developer::Dashboard::GoRoutine::process_exited($pid);
+    }
+    my $exit = Developer::Dashboard::GoRoutine::wait_process($pid);
+
+    # Exited is not clean: a helper that died exits 1 and must red
+    # the completed cell, not pass it.
+    $exited = 0 if !defined $exit || $exit != 0;
     my $content = '';
     if ( open my $fh, '<', $log ) {
         local $/;
         $content = <$fh> // '';
         close $fh;
     }
-    diag("$mode helper log: $content") if !$exited || $content =~ /^DIED/m;
+    diag("$mode helper exit=$exit log: $content") if !$exited || $content =~ /^DIED/m;
     return ( $exited, $content );
 }
 
@@ -346,6 +392,10 @@ if ( !$Config::Config{useithreads} ) {
         _refused( $log, $name, "triggered go() form $name",
             qr/trigger|main/i );
     }
+    like( $log, qr/LEAKED progress=0/,
+        'no leaked C trigger after the refusals, pump progress 0' );
+    unlike( $log, qr/LEAKED-CALLBACK/,
+        'no refused callback ever fires' );
 }
 
 {
@@ -399,6 +449,12 @@ for my $mode (qw(kill timeout)) {
     my ( $exited, $log ) = _run_mode('baselines');
     ok( $exited, 'baselines helper completed inside its deadline' );
     like( $log, qr/^plain-inner$/m, 'plain go() inside a worker still runs' );
+    for my $name (qw(empty norepeat undefs)) {
+        like( $log, qr/PLAIN $name ok=1/,
+            "over-refusal: plain $name shape is not refused in a worker" );
+        like( $log, qr/^plain-$name$/m,
+            "over-refusal: plain $name callback actually runs" );
+    }
     like( $log, qr/CALLBACK order=outer,inner/,
         'triggered go() on main and inside a main callback still runs' );
     like( $log, qr/CTXMAIN stop=1/,
