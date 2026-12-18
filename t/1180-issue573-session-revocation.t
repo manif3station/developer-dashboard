@@ -30,7 +30,9 @@
 # account operation or the real d2 command, and no cell names
 # a field, a file layout or a function the fix might choose -
 # bar cell 30, which counts the ensure seats by name because
-# the cost is the contract.
+# the cost is the contract, and cell 38, which calls the
+# housekeeper's own sweep seat in process for hermeticity,
+# justified in the cell.
 # The staged records are the legacy cell, which by definition
 # is a record in the old shape, and the live expiry cell,
 # where only the expiry time of a product-minted record is
@@ -462,6 +464,56 @@
 #    name. Where no symlink can be staged (Windows), the three new
 #    blocks skip by name, 6, 10 and 9 cells; rotation in place,
 #    the grammar and the deletion order run everywhere.
+# 37. A dangling intermediate is not an absent record. Both
+#    classifiers judge the final component only, and a dangling
+#    ancestor makes the record under it ENOENT to stat and lstat
+#    alike - absence by the letter. A dangling nearer users
+#    directory never lets login fall through to the deeper old
+#    password and a revoke beside one is loud, never exit 0; a
+#    dangling nearer sessions directory fails closed, never the
+#    deeper copy served, so a fix in one classifier alone reds by
+#    name. The restored sessions prove what stood at risk.
+# 38. The housekeeper sweep resurrects nothing. The expiry sweep
+#    unlinks the expired governing copy alone, never asking what
+#    stands inherited, so routine cleanup serves a live deeper
+#    copy again silently. The cell 36 staging, only the expiry
+#    moved, no route touching the cookie before the sweep (the
+#    route's own expiry cleanup would destroy the staging), the
+#    governing copy proven expired through the store's lookup, and
+#    the housekeeper's own call over the same paths - the real
+#    command around it cleans shared machine trees no hermetic
+#    cell may touch. A sole expired session collected beside the
+#    victim witnesses the sweep really ran, so a sweep that does
+#    nothing does not pass; leaving the governing copy standing
+#    and deleting every copy both do.
+# 39. An unjudgeable home bricks no unrelated command. Tolerant
+#    discovery skips a project layer it cannot judge and then
+#    ensures the home root anyway, so a looped or dangling home
+#    layer dies in that ensure at core startup and d2 encode is
+#    bricked by a home it never reads. Both shapes, the cell 31
+#    contract: encode answers as it did when healthy, auth beside
+#    the same home still fails closed and loud.
+#    LIMITS, named: the dangling intermediate is driven at the
+#    users and sessions directories, one per classifier; a
+#    dangling config, auth or state-key ancestor above them, and
+#    rotation or --all beside a dangling intermediate, are the
+#    same classifier seat at doors this file does not separately
+#    drive, as the .d2 alias and project-runtime-root limits at
+#    cell 36 stand. The sweep's dry-run count and a corrupt or
+#    indeterminate deeper copy under an expired governing one are
+#    not pinned; doctor and paths beside an unjudgeable home are
+#    not pinned to succeed, as cell 31 rules.
+#    Cells 37 to 39 measured at 8b11cc6e on this VM: 321 cells in
+#    all, the six new verdicts red - the deeper old password 302
+#    through the dangling users directory with the revoke exit 0,
+#    the deeper session served 200 through the dangling sessions
+#    directory, the swept session 200 again with the sweep
+#    reporting 2 collected, and encode exit 17 at the home ensure
+#    looped and dangling alike - every new premise, witness and
+#    guard green, 277 green and the same 38 socket cells skipped
+#    by name. Where no symlink can be staged (Windows), the two
+#    new blocks skip by name, 9 and 8 cells; the housekeeper
+#    sweep runs everywhere.
 #
 # MULTI-SESSION, throughout: one user is several browsers.
 # Three real logins each for rotation, removal and logout,
@@ -3565,6 +3617,276 @@ SEAM
             '(36) guard: the stander stands through the refused deletion' );
         chdir $REPO or die "Unable to chdir to $REPO: $!";
     }
+
+    # =================================================================
+    # (37)-(39) The hostile read of that fix in turn. A dangling name
+    # is now judged where it is the final component, and nowhere
+    # else: a dangling ancestor makes the record under it ENOENT to
+    # stat and lstat alike, so absence is certified one directory
+    # up. The housekeeper's expiry sweep unlinks the governing copy
+    # alone, so routine cleanup serves a live deeper copy again. And
+    # the tolerant discovery that un-bricked a project layer still
+    # ensures the home root, so a home layer storage cannot judge
+    # bricks every command that starts the core.
+    # =================================================================
+    my $absent_to_both = sub {
+        my ($path) = @_;
+        my @stat  = stat $path;
+        my $serr  = $! + 0;
+        my @lstat = lstat $path;
+        my $lerr  = $! + 0;
+        return !@stat && !@lstat
+          && $serr == Errno::ENOENT() && $lerr == Errno::ENOENT() ? 1 : 0;
+    };
+
+    # --- (37) A dangling intermediate is not an absent record ------
+    # Both classifiers judge the final component only, and cell 33
+    # taught them a dangling final name. One directory up the lesson
+    # is lost: with the nearer users directory a dangling symlink,
+    # the record under it is ENOENT to stat and to lstat, which is
+    # absence by the letter - login falls through to the deeper old
+    # password, a revoke certifies the deeper copy alone, and the
+    # ancestor reappearing brings the nearer session back whole. The
+    # sessions directory is the same door in the other store, so
+    # both are staged, as cell 33 stages both records: a fix in one
+    # classifier alone reds here by name. The copies diverge
+    # honestly, as cells 25 and 33 stage them, and the healthy
+    # premise proves the nearer copy governing first. A revoke
+    # beside it is loud, never exit 0 - the cell 32 contract for a
+    # standing name called absent, not a disjunction: silently
+    # deleting a users directory nobody can judge is no fix.
+  SKIP: {
+        skip 'no symlink can be staged here, so no dangling intermediate - the dangling intermediate cells', 9
+          if !$loops_work;
+        my $home = tempdir( CLEANUP => 1 );
+        my $rt   = $layer_over->( $home, 'proj573di' );
+        $rt->{auth}->add_user( username => 'di_user', password => 'di-proj-pass-1234', role => 'helper' );
+        my $home_rt = build_runtime($home);
+        $home_rt->{auth}->add_user( username => 'di_user',  password => 'di-home-pass-1234', role => 'helper' );
+        $home_rt->{auth}->add_user( username => 'di_stand', password => 'di-stand-12345678', role => 'helper' );
+        my ( undef, $stand_cookie ) = login( $home_rt, 'di_stand', 'di-stand-12345678' );
+        $rt = $layer_over->( $home, 'proj573di' );
+        my ( $proj_code, $cookie ) = login( $rt, 'di_user', 'di-proj-pass-1234' );
+        my ($old_login) = login( $rt, 'di_user', 'di-home-pass-1234' );
+        my @user_roots = $rt->{paths}->users_roots;
+        run_d2_cmd( 'auth', 'list-users' );
+        ok( @user_roots == 2 && $proj_code == 302 && $old_login == 401
+              && ordinary( $rt, $cookie ) == 200
+              && ordinary( $rt, $stand_cookie ) == 200,
+            'premise: the nearer copy governs over the deeper old password when healthy, session and stander live' )
+          or diag("users: @user_roots, project login $proj_code, old login $old_login");
+
+        my $users_dir = $user_roots[0];
+        my $aside     = $users_dir . '-573-aside';
+        CORE::rename( $users_dir, $aside ) or die "Unable to set the users directory aside: $!";
+        symlink( File::Spec->catdir( $home, 'no-such-users-573' ), $users_dir )
+          or die "Unable to stage the dangling users directory: $!";
+        ok( $standing_absent->($users_dir)
+              && $absent_to_both->( File::Spec->catfile( $users_dir, 'di_user.json' ) )
+              && -f File::Spec->catfile( $user_roots[-1], 'di_user.json' )
+              && -f File::Spec->catfile( $aside, 'di_user.json' ),
+            'premise: the users name stands dangling and the record under it is ENOENT to stat and lstat alike, a readable deeper copy beneath it' );
+
+        my ( $code, $crash ) = $login_code_or_crash->( sub {$rt}, 'di_user', 'di-home-pass-1234' );
+        ok( $code != 302,
+            '(37) login never falls through a dangling users directory to the deeper old password - an ancestor nobody can judge governs' )
+          or diag("login $code, crash: $crash");
+        my ( $rev_out, $rev_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', 'di_user' );
+        ok( $rev_exit != 0 && $rev_out =~ /[A-Za-z]/,
+            '(37) a revoke beside a dangling users directory is loud, never exit 0 certifying the deeper copy alone' )
+          or diag("exit $rev_exit, output: $rev_out");
+
+        CORE::unlink($users_dir);
+        CORE::rename( $aside, $users_dir ) or die "Unable to restore the users directory: $!";
+        ok( ordinary( $rt, $cookie ) == 200 && ordinary( $rt, $stand_cookie ) == 200,
+            '(37) guard: the hidden session was really at risk - the ancestor restored, it stands, and the stander with it' );
+
+        my $shome    = tempdir( CLEANUP => 1 );
+        my $shome_rt = build_runtime($shome);
+        $shome_rt->{auth}->add_user( username => 'dis_user', password => 'dis-pass-12345678', role => 'helper' );
+        my $srt = $layer_over->( $shome, 'proj573dis' );
+        my ( undef, $scookie, $sid ) = login( $srt, 'dis_user', 'dis-pass-12345678' );
+        my @sess_roots = $srt->{paths}->sessions_roots;
+        my $snearer = File::Spec->catfile( $sess_roots[0], "$sid.json" );
+        open my $sfh, '<:raw', $snearer or die "Unable to read $snearer: $!";
+        my $srecord = do { local $/; scalar <$sfh> };
+        close $sfh;
+        wfile( File::Spec->catfile( $sess_roots[-1], "$sid.json" ), $srecord );
+        ok( @sess_roots == 2 && ordinary( $srt, $scookie ) == 200,
+            'premise: one session, a copy in each layer, live' );
+
+        my $sess_dir   = $sess_roots[0];
+        my $sess_aside = $sess_dir . '-573-aside';
+        CORE::rename( $sess_dir, $sess_aside ) or die "Unable to set the sessions directory aside: $!";
+        symlink( File::Spec->catdir( $shome, 'no-such-sessions-573' ), $sess_dir )
+          or die "Unable to stage the dangling sessions directory: $!";
+        ok( $standing_absent->($sess_dir) && $absent_to_both->($snearer)
+              && -f File::Spec->catfile( $sess_roots[-1], "$sid.json" ),
+            'premise: the sessions name stands dangling, its record ENOENT to stat and lstat alike, a readable deeper copy beneath it' );
+        my ( $scode, $scrash ) = ordinary_or_crash( $srt, $scookie );
+        ok( $scode == 401 && $scrash eq '',
+            '(37) a dangling nearer sessions directory fails closed - never the deeper copy served, no exception' )
+          or diag("route $scode, crash: $scrash");
+        CORE::unlink($sess_dir);
+        CORE::rename( $sess_aside, $sess_dir ) or die "Unable to restore the sessions directory: $!";
+        is( ordinary( $srt, $scookie ), 200,
+            '(37) guard: the restored nearer session governs again' );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # --- (38) The housekeeper sweep resurrects nothing -------------
+    # Cell 36 ordered the deletion a logout makes; the expiry sweep
+    # was never brought with it. It scans the write root alone and
+    # unlinks the expired governing copy, never asking what stands
+    # inherited under it, so an expired nearer session over a live
+    # deeper one is served again the moment routine cleanup runs -
+    # silently, no operator action anywhere near it. Staged as cell
+    # 36 stages it, only the expiry moved, and no route touches the
+    # cookie before the sweep, since the expiry cleanup on the route
+    # is a deletion of its own and would destroy the staging: the
+    # governing copy is proven expired through the store's own
+    # lookup, which deletes nothing. The sweep is the housekeeper's
+    # own call, a session store over the same paths - the real
+    # command around it also cleans the machine's shared temp and
+    # state trees, which no hermetic cell may do. A sole expired
+    # session beside the victim is the witness that the sweep really
+    # ran and really collects: leaving the governing copy standing
+    # where a deeper one lives passes, deleting every copy passes,
+    # a sweep that does nothing at all does not.
+    {
+        my $home    = tempdir( CLEANUP => 1 );
+        my $home_rt = build_runtime($home);
+        $home_rt->{auth}->add_user( username => 'hk_user',  password => 'hk-pass-123456789', role => 'helper' );
+        $home_rt->{auth}->add_user( username => 'hk_gone',  password => 'hk-gone-123456789', role => 'helper' );
+        $home_rt->{auth}->add_user( username => 'hk_stand', password => 'hk-stand-12345678', role => 'helper' );
+        my $rt = $layer_over->( $home, 'proj573hk' );
+        my ( undef, $cookie, $id )     = login( $rt, 'hk_user',  'hk-pass-123456789' );
+        my ( undef, undef,   $gone_id ) = login( $rt, 'hk_gone',  'hk-gone-123456789' );
+        my ( undef, $stand_cookie )     = login( $rt, 'hk_stand', 'hk-stand-12345678' );
+        my @sess_roots = $rt->{paths}->sessions_roots;
+        my $nearer     = File::Spec->catfile( $sess_roots[0],  "$id.json" );
+        my $deeper     = File::Spec->catfile( $sess_roots[-1], "$id.json" );
+        my $gone_file  = File::Spec->catfile( $sess_roots[0],  "$gone_id.json" );
+        open my $fh, '<:raw', $nearer or die "Unable to read $nearer: $!";
+        my $record = do { local $/; scalar <$fh> };
+        close $fh;
+        wfile( $deeper, $record );
+        ok( @sess_roots == 2 && ordinary( $rt, $cookie ) == 200
+              && ordinary( $rt, $stand_cookie ) == 200
+              && -f $gone_file
+              && !lstat File::Spec->catfile( $sess_roots[-1], "$gone_id.json" ),
+            'premise: one session in each layer and live, a sole nearer session and the stander beside it' );
+
+        my $expire = sub {
+            my ($path) = @_;
+            open my $in, '<:raw', $path or die "Unable to read $path: $!";
+            my $held = $JSON->decode( do { local $/; scalar <$in> } );
+            close $in;
+            $held->{expires_at} = strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime( time() - 3600 ) );
+            wfile( $path, $JSON->encode($held) );
+            return $held->{expires_at};
+        };
+        my $expired_at = $expire->($nearer);
+        $expire->($gone_file);
+        my $governing = $rt->{sessions}->get($id);
+        my $now       = strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime() );
+        ok( ref $governing eq 'HASH' && $governing->{expires_at} eq $expired_at
+              && $expired_at lt $now
+              && $JSON->decode($record)->{expires_at} gt $now,
+            'premise: the expired nearer copy is the one the lookup governs by, over a live deeper one - the cookie dead before any cleanup' );
+
+        my $swept = Developer::Dashboard::SessionStore->new( paths => $rt->{paths} )->sweep_expired;
+        ok( !lstat $gone_file,
+            '(38) guard: the sweep really ran and really collects - the sole expired session is gone' )
+          or diag("sweep reported $swept");
+        my ( $after_code, $after_crash ) = ordinary_or_crash( $rt, $cookie );
+        ok( $after_code == 401 && $after_crash eq '',
+            '(38) the housekeeper sweep resurrects nothing - an expired governing copy over a live deeper one stays dead through routine cleanup' )
+          or diag("sweep reported $swept, session after: $after_code $after_crash");
+        is( ordinary( $rt, $stand_cookie ), 200,
+            '(38) guard: the stander stands through the sweep' );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # --- (39) An unjudgeable home bricks no unrelated command ------
+    # Cell 31, one layer deeper. Tolerant discovery skips a project
+    # layer it cannot judge, and then ensures the home root anyway:
+    # a looped or dangling home layer dies in that ensure, at core
+    # startup, before any command logic, so d2 encode - a stdin
+    # codec needing no layer, no account and no dashboard - is
+    # bricked by a home it never reads. Both shapes are staged,
+    # since a fix that forgives a loop alone still dies on a dangling
+    # name. THE CONTRACT, as cell 31 rules it: encode answers as it
+    # did when healthy, and auth beside the same home still fails
+    # closed and loud - tolerant everywhere, certifying over a home
+    # it never saw, is the other error and reds on the guards.
+  SKIP: {
+        skip 'no symlink can be staged here, so no unjudgeable home - the bricked home command cells', 8
+          if !$loops_work;
+        my $home = tempdir( CLEANUP => 1 );
+        my $rt   = build_runtime($home);
+        $rt->{auth}->add_user( username => 'hb_user', password => 'hb-pass-123456789', role => 'helper' );
+        my ( undef, $cookie ) = login( $rt, 'hb_user', 'hb-pass-123456789' );
+        # The house capture runner cannot feed a stdin command, so
+        # this drives the real d2 over its own pipes, the cell 31
+        # shape.
+        my $encode = sub {
+            require IPC::Open3;
+            my ( $in, $out );
+            my $pid = IPC::Open3::open3( $in, $out, undef, $^X,
+                '-I' . File::Spec->catdir( $REPO, 'lib' ),
+                File::Spec->catfile( $REPO, 'bin', 'd2' ), 'encode' );
+            print {$in} 'unrelated-573';
+            close $in;
+            my $text = do { local $/; <$out> };
+            waitpid $pid, 0;
+            return ( defined $text ? $text : '', $? >> 8 );
+        };
+        my ( $healthy_out, $healthy_exit ) = $encode->();
+        ok( $healthy_exit == 0 && $healthy_out =~ /\S/ && ordinary( $rt, $cookie ) == 200,
+            'premise: encode answers when healthy and the home session is live' )
+          or diag("encode exit $healthy_exit, output: $healthy_out");
+
+        my $layer_dir = File::Spec->catdir( $home, '.developer-dashboard' );
+        my $aside     = $layer_dir . '-573-aside';
+        CORE::rename( $layer_dir, $aside ) or die "Unable to set the home layer aside: $!";
+        $make_loop->($layer_dir) or die "Unable to stage the home loop: $!";
+        ok( $indeterminate->($layer_dir) && -d $aside,
+            'premise: the home layer cannot be judged, the name standing' );
+
+        my ( $out, $exit ) = $encode->();
+        # Not byte for byte: the codec gzips, and a gzip header
+        # carries the time. The same shape and length is the answer.
+        ok( $exit == 0 && $out =~ /\A[A-Za-z0-9+\/=]+\s*\z/
+              && length($out) == length($healthy_out),
+            '(39) an unrelated command still runs beside an unjudgeable home - encode answers as it did when healthy, never bricked at startup' )
+          or diag("encode exit $exit, output: $out");
+        my ( $auth_out, $auth_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', '--all' );
+        ok( $auth_exit != 0 && $auth_out =~ /[A-Za-z]/,
+            '(39) guard: auth beside the same home still fails loud, never certifying over it' )
+          or diag("exit $auth_exit, output: $auth_out");
+        my ( $login_code, $login_crash ) = $login_code_or_crash->( sub {$rt}, 'hb_user', 'hb-pass-123456789' );
+        ok( $login_code != 302,
+            '(39) guard: login beside the same home still fails closed' )
+          or diag("login $login_code, crash: $login_crash");
+
+        CORE::unlink($layer_dir);
+        symlink( File::Spec->catdir( $home, 'no-such-home-573' ), $layer_dir )
+          or die "Unable to stage the dangling home layer: $!";
+        ok( $standing_absent->($layer_dir) && -d $aside,
+            'premise: the home name stands and stat calls it ENOENT - a dangling name, not an absent one' );
+        ( $out, $exit ) = $encode->();
+        ok( $exit == 0 && $out =~ /\A[A-Za-z0-9+\/=]+\s*\z/
+              && length($out) == length($healthy_out),
+            '(39) an unrelated command still runs beside a dangling home likewise' )
+          or diag("encode exit $exit, output: $out");
+
+        CORE::unlink($layer_dir);
+        CORE::rename( $aside, $layer_dir ) or die "Unable to restore the home layer: $!";
+        is( ordinary( $rt, $cookie ), 200,
+            '(39) guard: restored, the home session stands - the layer was really there' );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
 }
 
 # =====================================================================
@@ -4368,7 +4690,19 @@ everything while a new account still lands in the write root, the
 earlier shadow premises amended and named in the header; every auth
 action refuses an extra argument loudly; and a session deletion
 whose deeper unlink is refused is loud or leaves the cookie dead,
-never the effective copy unlinked first. The header records the
+never the effective copy unlinked first. The hostile read of that
+fix in turn is pinned beside it: a dangling intermediate is not an
+absent record, the record under a dangling users or sessions
+directory being ENOENT to stat and lstat alike, so login never falls
+through to the deeper old password, a revoke beside one is loud and
+never exit 0, and the deeper session copy is never served, a fix in
+one classifier alone redding by name; the housekeeper expiry sweep
+resurrects nothing, an expired governing copy over a live deeper one
+staying dead through routine cleanup with a sole expired session
+collected beside it as the witness the sweep really ran; and an
+unjudgeable or dangling home bricks no unrelated command, d2 encode
+answering as it did when healthy while auth beside the same home
+still fails closed and loud. The header records the
 neighbouring suites, the exact three logout pins amended in this
 branch with their measured baseline reds and the one downstream
 staging change, and the guards that must stay green. Every valid
