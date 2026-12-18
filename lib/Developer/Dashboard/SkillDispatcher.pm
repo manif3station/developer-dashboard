@@ -1361,8 +1361,12 @@ sub _merge_saved_url_query {
         $value = $value->[ -1 ] if ref($value) eq 'ARRAY';
         $merged{ $bytes->($key) } = defined $value ? $value : '';
     }
-    $uri->query( join '&', map { uri_escape( $bytes->($_) ) . '=' . uri_escape( $bytes->( $merged{$_} ) ) } sort keys %merged )
-      if %merged;
+    # The merged query stands whole even where it is empty: a
+    # saved query that was the editor marker alone, stripped to
+    # nothing, left untouched leaked the marker outside.
+    $uri->query( %merged
+        ? join '&', map { uri_escape( $bytes->($_) ) . '=' . uri_escape( $bytes->( $merged{$_} ) ) } sort keys %merged
+        : undef );
     return $uri->as_string;
 }
 

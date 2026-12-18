@@ -959,12 +959,14 @@ sub dispatch_request {
         if ( ( $params->{dd_render} // '' ) eq '1'
             && ( $render_id !~ m{/(?:edit|source)\z}
               && $render_id !~ m{/action/[^/]+\z}
-              || $self->_saved_page_exists($render_id) ) )
+              || $self->_named_page_exists($render_id) ) )
         {
             # The marker names a nested render only where that
-            # page stands: an ordinary editor or source carrying
-            # it, no such nested page on disk, is that editor or
-            # source whole, never a 404 for an id nobody named.
+            # page stands, saved or skill alike: a skill shipping
+            # edit or source dashboards beside its index stands
+            # whole, and an ordinary editor or source carrying it,
+            # no such nested page on disk, is that editor or source
+            # whole, never a 404 for an id nobody named.
             return $self->legacy_app_response( id => $render_id, %args );
         }
     }
@@ -1967,6 +1969,19 @@ sub _saved_page_exists {
     return eval { $self->{pages}->load_saved_page($id); 1 } ? 1 : 0;
 }
 
+# _named_page_exists($id)
+# Issue 612: a page standing under an /app id, saved bookmark or
+# smart-routed skill page alike - the same resolution the editor
+# and source routes load through, so the render marker judges
+# standing exactly as they do.
+# Input: page id string.
+# Output: boolean.
+sub _named_page_exists {
+    my ( $self, $id ) = @_;
+    return 0 if !defined $id || $id eq '';
+    return eval { $self->_load_editable_named_page($id) ? 1 : 0 } || 0;
+}
+
 # _load_editable_named_page($id)
 # Resolves one named editor/source route through saved bookmarks first, then smart-routed skill pages.
 # Input: page id string without the /app/ prefix.
@@ -2849,6 +2864,10 @@ function ddCreateEditorBlock(text, index) {
       });
       input.addEventListener('keydown', function(event) {
         if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+        // A locked navigation refuses the mint, and the refusal
+        // leaves Tab its default: preventDefault taken first
+        // trapped focus in the locked field.
+        if (ddNavigating) return;
         event.preventDefault();
         ddInsertBlockAfter(wrapper);
       });
@@ -2870,6 +2889,10 @@ function ddCreateEditorBlock(text, index) {
       });
       area.addEventListener('keydown', function(event) {
         if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+        // A locked navigation refuses the mint, and the refusal
+        // leaves Tab its default: preventDefault taken first
+        // trapped focus in the locked field.
+        if (ddNavigating) return;
         event.preventDefault();
         ddInsertBlockAfter(wrapper);
       });
@@ -2917,6 +2940,10 @@ function ddCreateEditorBlock(text, index) {
   });
   editor.addEventListener('keydown', function(event) {
     if (event.key !== 'Tab' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+    // A locked navigation refuses the mint, and the refusal
+    // leaves Tab its default: preventDefault taken first
+    // trapped focus in the locked field.
+    if (ddNavigating) return;
     event.preventDefault();
     ddInsertBlockAfter(wrapper);
   });
@@ -5157,6 +5184,12 @@ sub _legacy_external_redirect_response {
     return [ 400, 'text/plain; charset=utf-8', "Invalid bookmark query\n" ]
       if $incoming =~ /[\x00-\x1f\x7f]/;
     $incoming = _strip_editor_markers($incoming);
+    # The saved target's own query answers to the same rule, a
+    # marker alone included; no marker leaves it byte for byte.
+    if ( $target =~ /\A([^?#]*)\?([^#]*)(#.*)?\z/s ) {
+        my ( $base, $query, $fragment ) = ( $1, _strip_editor_markers($2), $3 // '' );
+        $target = $base . ( $query ne '' ? '?' . $query : '' ) . $fragment;
+    }
     if ( $incoming ne '' ) {
         $target .= ( $target =~ /\?/ ? '&' : '?' ) . $incoming;
     }
