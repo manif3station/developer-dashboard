@@ -4142,6 +4142,198 @@ is( Developer::Dashboard::RuntimeManager::_portable_signal(15), 15, '_portable_s
         'DD-850: 50 real, rapid-fire calls to _pending_web_state_file for the same destination never repeat a staging path' );
 }
 
+# --- Issue 479 hostile nine, safety: adoption, kind, host, job leaf --------
+# Four faults, each could kill the wrong process. Controls in the
+# opposite direction beside every red, so refusing everything reds too.
+
+# 1. Adopted foreign laundered by disk. Vouched is adoption-only and
+# its verdict is empty at every signal leaf, descent included - but
+# readiness then writes the adopted listener into the web record with
+# its own token, and the next gate proves it in full from that record.
+# The seal was defeated by the file. A vouched-only listener may
+# confirm readiness; it must never become signal proof.
+{
+    no warnings 'redefine';
+    $manager->_cleanup_web_files;
+    $manager->_cleanup_collector_supervisor_files;
+    my %env;
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::running_web =
+      sub { return { pid => 7101, port => 7890 } };
+    local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (7102) };
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return '' };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      sub { return $env{ $_[1] }{ $_[2] } };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [
+            { pid => 7101, ppid => 1,    ticks => 71010, started => 7101, state => 'S' },
+            { pid => 7102, ppid => 7101, ticks => 71020, started => 7102, state => 'S' },
+        ];
+    };
+    ok( !$manager->_proven_own_pid( 7102, kind => 'serve' ),
+        'hostile nine premise: the vouched descendant is unproven before adoption' );
+    is( $manager->_web_runtime_ready( 7101, 7890 ), 1,
+        'hostile nine: a vouched descendant may still confirm readiness' );
+    ok( !$manager->_proven_own_pid( 7102, kind => 'serve' ),
+        'hostile nine: adoption does not launder a vouched-only listener into signal proof on disk' );
+
+    # Control: a listener proven in its own right adopts and stands.
+    $manager->_cleanup_web_files;
+    $env{7102} = {
+        DEVELOPER_DASHBOARD_RUNTIME_ROOT => $paths->state_root,
+        DEVELOPER_DASHBOARD_WEB_SERVICE  => 1,
+    };
+    is( $manager->_web_runtime_ready( 7101, 7890 ), 1,
+        'hostile nine control: the own-marker serve listener confirms readiness' );
+    ok( $manager->_proven_own_pid( 7102, kind => 'serve' ),
+        'hostile nine control: the independently proven listener stands after adoption' );
+    $manager->_cleanup_web_files;
+}
+
+# 2. Kindless marker. The runtime-root marker names the runtime,
+# never the kind: a collector worker with no record was proven the
+# serve by root and token alone. Every kind already carries its own
+# initial-environ word (WEB_SERVICE, LOOP_NAME/WORKER_RUNTIME,
+# AJAX_FILE), so marker proof for a kind must carry that kind's word.
+# Fixture fallout named: older own-marker stubs that stage the root
+# alone as a serve will need the serve word added.
+{
+    no warnings 'redefine';
+    $manager->_cleanup_web_files;
+    $manager->_cleanup_collector_supervisor_files;
+    my $root = $paths->state_root;
+    my %env = (
+        7111 => { DEVELOPER_DASHBOARD_RUNTIME_ROOT => $root },
+        7112 => { DEVELOPER_DASHBOARD_RUNTIME_ROOT => $root,
+                  DEVELOPER_DASHBOARD_WORKER_RUNTIME => 'key' },
+        7113 => { DEVELOPER_DASHBOARD_RUNTIME_ROOT => $root,
+                  DEVELOPER_DASHBOARD_AJAX_FILE => '/x.pl' },
+        7114 => { DEVELOPER_DASHBOARD_RUNTIME_ROOT => $root,
+                  DEVELOPER_DASHBOARD_WEB_SERVICE => 1 },
+        7115 => { DEVELOPER_DASHBOARD_RUNTIME_ROOT => $root,
+                  DEVELOPER_DASHBOARD_LOOP_NAME => 'alpha.collector' },
+    );
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      sub { return $env{ $_[1] }{ $_[2] } };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ map { +{ pid => $_, ppid => 1, ticks => $_ * 10, started => $_, state => 'S' } }
+              7111 .. 7115 ];
+    };
+    ok( !$manager->_proven_own_pid( 7111, kind => 'serve' ),
+        'hostile nine: the root marker alone proves no serve' );
+    ok( !$manager->_proven_own_pid( 7112, kind => 'serve' ),
+        'hostile nine: an unrecorded collector worker is never the serve' );
+    ok( !$manager->_proven_own_pid( 7113, kind => 'serve' ),
+        'hostile nine: an ajax-marked process is never the serve' );
+    ok( !$manager->_proven_own_pid( 7114, kind => 'collector' ),
+        'hostile nine: a serve-marked process is never a collector' );
+    ok( $manager->_proven_own_pid( 7114, kind => 'serve' ),
+        'hostile nine control: root and serve word together prove the serve' );
+    ok( $manager->_proven_own_pid( 7115, kind => 'collector' ),
+        'hostile nine control: root and loop word together prove the collector' );
+}
+
+# 3. Host-blind listeners. The web port check judged every listener
+# on the port, any address, so a neighbour bound only to another
+# specific address killed this start's own new child. The companion
+# road already judges contending listeners only; the web road must.
+{
+    no warnings 'redefine';
+    my %addrs;
+    my @terminated;
+    local *Developer::Dashboard::RuntimeManager::_configured_websocket_port = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_background_web_command = sub { return ('true') };
+    local *Developer::Dashboard::GoRoutine::spawn = sub { return 7201 };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return ( 7201, 7202 ) };
+    local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port = sub { return \%addrs };
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_terminate_spawned_web_child =
+      sub { push @terminated, $_[1]; return 0 };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        return $_[1] == 7201 && $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $paths->state_root
+          : $_[1] == 7201 && $_[2] eq 'DEVELOPER_DASHBOARD_WEB_SERVICE' ? 1 : undef;
+    };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [
+            { pid => 7201, ppid => 1, ticks => 72010, started => 7201, state => 'S' },
+            { pid => 7202, ppid => 1, ticks => 72020, started => 7202, state => 'S' },
+        ];
+    };
+    %addrs = ( 7201 => ['127.0.0.1'], 7202 => ['127.0.0.2'] );
+    $manager->_cleanup_web_files;
+    my $started = eval { $manager->_start_web_background( host => '127.0.0.1', port => 7891 ) };
+    my $err = $@;
+    is( $started, 7201,
+        'hostile nine: a neighbour on another specific address does not fail this start' )
+      or diag $err;
+    is_deeply( \@terminated, [],
+        'hostile nine: and the own new child is not terminated for it' );
+
+    # Controls: same address and wildcard both contend, loudly.
+    for my $case ( [ '127.0.0.1', 'the same address' ], [ '0.0.0.0', 'a wildcard' ] ) {
+        %addrs = ( 7201 => ['127.0.0.1'], 7202 => [ $case->[0] ] );
+        @terminated = ();
+        $manager->_cleanup_web_files;
+        my $ok = eval { $manager->_start_web_background( host => '127.0.0.1', port => 7891 ); 1 };
+        ok( !$ok && $@ =~ /held by process/,
+            "hostile nine control: a foreign listener on $case->[1] still fails the start loudly" );
+        is_deeply( \@terminated, [7201],
+            "hostile nine control: and the spawned child is torn down ($case->[1])" );
+    }
+    $manager->_cleanup_web_files;
+}
+
+# 4. Windows Job leaf exceeds the sealed set. terminate_process on
+# Windows ends the whole Job Object membership (GoRoutineProcess.xs,
+# dd_job_terminate), so a verdict sealed for one proven pid killed
+# unproven job members too. Behaviour cannot run on Linux, so this
+# is a seam pin, named as such: the gated road on Windows must not
+# reach the job-wide leaf, it must take the exact-pid transport.
+# The census premise proves the leaf really is job-wide today.
+{
+    no warnings 'redefine';
+    my $xs = do {
+        open my $fh, '<', "$original_cwd/xlib/GoRoutineProcess.xs" or die $!;
+        local $/; <$fh>;
+    };
+    ok( $xs =~ /dd_job_terminate\(pid, code\)/ && length($xs) > 5000,
+        'hostile nine premise: the Windows terminate leaf is job-wide in the XS' );
+    $manager->_cleanup_web_files;
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $paths->state_root
+          : $_[2] eq 'DEVELOPER_DASHBOARD_WEB_SERVICE' ? 1 : undef;
+    };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => 7301, ppid => 1, ticks => 73010, started => 7301, state => 'S' } ];
+    };
+    my $proof = $manager->_identity_gate( [7301], kind => 'serve' );
+    ok( $proof->{7301}, 'hostile nine premise: one pid sealed, nobody else' );
+    my ( @job, @exact );
+    local *Developer::Dashboard::GoRoutine::terminate_process =
+      sub { push @job, [@_]; return 1 };
+    local *Developer::Dashboard::RuntimeManager::_kill_exact_pids =
+      sub { my ( undef, @p ) = @_; push @exact, [@p]; return scalar @p };
+    {
+        local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 1 };
+        $manager->_gated_terminate( $proof, 7301, 'TERM' );
+    }
+    is_deeply( \@job, [],
+        'hostile nine: a sealed one-pid verdict never reaches the job-wide Windows leaf' );
+    is_deeply( \@exact, [ [7301] ],
+        'hostile nine: the Windows gated terminate ends the exact proven pid only' );
+    @job = ();
+    {
+        local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 0 };
+        $manager->_gated_terminate( $proof, 7301, 'TERM' );
+    }
+    is_deeply( \@job, [ [ 7301, 'TERM' ] ],
+        'hostile nine control: POSIX gated terminate still signals the exact pid natively' );
+    is( $manager->_gated_terminate( $proof, 7302, 'TERM' ), 0,
+        'hostile nine control: an unsealed pid reaches no transport at all' );
+}
+
 done_testing;
 
 __END__

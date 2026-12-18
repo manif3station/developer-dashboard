@@ -9879,6 +9879,134 @@ SKIP: {
     Developer::Dashboard::GoRoutine::wait_process($child);
 }
 
+SKIP: {
+    # Issue 479 hostile nine A1: the Windows native leaf.
+    # terminate_process returns 0 where OpenProcess or
+    # TerminateProcess fails (GoRoutineProcess.xs), it does
+    # not croak; CollectorRunner eval discards that return
+    # and answers 1, so a failed send reads sent.
+    skip 'issue 479 hostile nine native leaf: seam POSIX', 3 if $^O eq 'MSWin32';
+    my $cr = bless { paths => $paths, files => $files,
+        collectors => $collector_store }, 'Developer::Dashboard::CollectorRunner';
+    my $leaf;
+    no warnings 'redefine';
+    local *Developer::Dashboard::CollectorRunner::is_windows = sub { 1 };
+    local *Developer::Dashboard::CollectorRunner::_read_process_title = sub {
+        return 'd2 collector worker: hostile479h9.collector --runtime ' . $paths->state_root_key;
+    };
+    local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub { undef };
+    local *Developer::Dashboard::CollectorRunner::_worker_process_identity = sub {
+        return ( 'perl _dashboard-core collector-worker-foreground --name hostile479h9.collector --loop-pid 613199 --runtime ' . $paths->state_root_key, undef, '111' );
+    };
+    local *Developer::Dashboard::CollectorRunner::_loop_start_token = sub {
+        return { ticks => '111', started => '1000' };
+    };
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub {
+        die "leaf\n" if $leaf eq 'die';
+        return $leaf;
+    };
+    my $proof = { kind => 'collector-worker',
+        token => { ticks => '111', started => '1000' },
+        identity => { name => 'hostile479h9.collector', loop_pid => 613_199 } };
+    $leaf = 0;
+    ok( !$cr->_signal_proven( 'TERM', 613_890, $proof ),
+        'issue 479 hostile nine: a native termination returning 0 is never a signal sent' );
+    $leaf = 1;
+    ok( $cr->_signal_proven( 'TERM', 613_890, $proof ),
+        'issue 479 hostile nine control: a native termination returning 1 still reads sent' );
+    $leaf = 'die';
+    ok( !$cr->_signal_proven( 'KILL', 613_890, $proof ),
+        'issue 479 hostile nine control: a native termination that throws is no send either' );
+}
+
+SKIP: {
+    # Issue 479 hostile nine A2: restart ignores stop 0.
+    # 0 is left standing, record retained; start_web then
+    # returns the satisfying survivor and restart writes
+    # restarted over a serve nobody stopped.
+    skip 'issue 479 hostile nine restart verdict: seam POSIX', 4 if $^O eq 'MSWin32';
+    my ( $stop, $running );
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
+    local *Developer::Dashboard::RuntimeManager::stop_web = sub { return $stop };
+    local *Developer::Dashboard::RuntimeManager::stop_all = sub {
+        return { web_pid => $stop, collectors => [] };
+    };
+    local *Developer::Dashboard::RuntimeManager::start_collectors = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::running_web = sub { return $running };
+    local *Developer::Dashboard::RuntimeManager::_running_web_satisfies_request = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_start_web_background = sub { 613_892 };
+    local *Developer::Dashboard::RuntimeManager::_web_runtime_ready = sub { 1 };
+    $stop = 0; $running = { pid => 613_891 };
+    my $r = eval { $manager->restart_target( scope => 'web', port => 7911 ) };
+    ok( $@ || ( $r->{web}{status} // '' ) ne 'restarted',
+        'issue 479 hostile nine: a web restart over stop 0 never reports the survivor restarted' );
+    $r = eval { $manager->restart_all( port => 7911 ) };
+    ok( $@ || ( $r->{web_pid} // 0 ) != 613_891,
+        'issue 479 hostile nine: restart all over stop 0 never hands the survivor back as restarted' );
+    $stop = 613_890; $running = undef;
+    $r = eval { $manager->restart_target( scope => 'web', port => 7911 ) };
+    ok( !$@ && $r->{web}{status} eq 'restarted' && $r->{web_pid} == 613_892,
+        'issue 479 hostile nine control: a clean stop still restarts to the new serve' );
+    $stop = undef;
+    $r = eval { $manager->restart_target( scope => 'web', port => 7911 ) };
+    ok( !$@ && $r->{web}{status} eq 'restarted',
+        'issue 479 hostile nine control: not running still starts, 0 and undef read apart' );
+}
+
+SKIP: {
+    # Issue 479 hostile nine A3: assertion roads.
+    # _ensure_collector_pid_stopped mints caller-proven
+    # without judging the holder; _pkill_perl default basis
+    # carries no evidence, so a holder recycled between
+    # scan and TERM is signalled on the scan assertion.
+    skip 'issue 479 hostile nine assertion roads: seam POSIX', 4 if $^O eq 'MSWin32';
+    my ( @leaf, $proven, $live );
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
+        push @leaf, [ $_[1], @_[ 2 .. $#_ ] ];
+        $live = 0 if $proven;
+        return 1;
+    };
+    local *Developer::Dashboard::RuntimeManager::_collector_pid_proven = sub { $proven };
+    local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { $live };
+    local *Developer::Dashboard::RuntimeManager::_identity_snapshot = sub { return { 613_893 => '111' } };
+    local *Developer::Dashboard::RuntimeManager::_reap_child_process = sub { 0 };
+    $proven = 0; $live = 1; @leaf = ();
+    eval { $manager->_ensure_collector_pid_stopped( 'hostile479h9.collector', 613_893 ) };
+    is( scalar @leaf, 0,
+        'issue 479 hostile nine: an unproven collector pid reaches no leaf on caller assertion' );
+    $proven = 1; $live = 1; @leaf = ();
+    my $ok = eval { $manager->_ensure_collector_pid_stopped( 'hostile479h9.collector', 613_893 ) };
+    ok( $ok && @leaf && $leaf[0][0] eq 'TERM',
+        'issue 479 hostile nine control: the proven collector still gets its TERM' );
+
+    my ( $reads, $stable );
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub {
+        return ( { pid => 613_894, args => 'd2 web: hostile479h9' } );
+    };
+    local *Developer::Dashboard::RuntimeManager::_proc_owned_by_current_user = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        $reads++;
+        return ( $stable || $reads == 1 ) ? $paths->state_root : '/another/runtime';
+    };
+    local *Developer::Dashboard::RuntimeManager::_identity_snapshot = sub { return { 613_894 => '111' } };
+    local *Developer::Dashboard::RuntimeManager::_identity_records = sub { return () };
+    $proven = 0; $stable = 0; $reads = 0; $live = 1; @leaf = ();
+    { local $SIG{__WARN__} = sub { };
+      $manager->_pkill_perl( 'hostile479h9', undef,
+          { runtime_root => $paths->state_root } ); }
+    is( scalar( grep { $_->[0] eq 'TERM' } @leaf ), 0,
+        'issue 479 hostile nine: a match whose marker changed after the scan reaches no TERM' );
+    $stable = 1; $reads = 0; $live = 1; $proven = 1; @leaf = ();
+    { local $SIG{__WARN__} = sub { };
+      $manager->_pkill_perl( 'hostile479h9', undef,
+          { runtime_root => $paths->state_root } ); }
+    ok( scalar( grep { $_->[0] eq 'TERM' } @leaf ),
+        'issue 479 hostile nine control: the stable proven match still gets its TERM' );
+}
+
 done_testing;
 
 __END__
