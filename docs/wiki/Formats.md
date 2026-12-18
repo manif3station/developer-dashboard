@@ -196,8 +196,8 @@ Rules that bite:
   beside a skill dashboard, or an explicit
   `[% INCLUDE "skills/foobar/dashboards/fragment.tt" %]`; normal bookmarks
   resolve includes from their layered dashboards roots.
-- A Template Toolkit syntax error in `HTML:` or a shared `nav/*.tt` fragment
-  shows a visible `runtime-error` block instead of leaking raw `[% ... %]`
+- Any Template Toolkit failure in `HTML:` or a shared `nav/*.tt` fragment -
+  syntax, a missing include, a method or eval that died inside it - shows a visible `runtime-error` block instead of leaking raw `[% ... %]`
   source.
 - The `Ajax` helper in a CODE block requires `jvar`, and should name its
   file: `Ajax( jvar => 'window.x', file => 'name.json', ... )` stores a

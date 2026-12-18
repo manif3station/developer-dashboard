@@ -297,7 +297,7 @@ is not put back: where the installer set it to `RemoteSigned` it stays
 
 The installers install into a user-local Perl tree, `~/perl5` by default
 on every platform (`DD_INSTALL_ROOT` can name another on Windows; the
-Unix installer always uses `~/perl5`), contained, so the distribution and
+Unix installer always uses `~/perl5`), so the distribution and
 its CPAN dependencies sit there beside anything else you installed into
 the same tree. Do not delete `~/perl5` wholesale unless the dashboard is
 the only thing that ever used it.
@@ -574,7 +574,7 @@ Reading the failures:
   own. A dying block stops the blocks after it; a failed template leaves
   that body empty.
 
-The messages themselves - every error and warning verbatim, the HTTP error
+The messages themselves - the counted error and warning classes verbatim, the known but uncounted returned and variable-built texts named as such, the HTTP error
 responses, and the exit codes a script can rely on, including the cases
 where 0 is not success - are in [Errors, Warnings and Exit Codes](Errors).
 This page is the diagnostic commands; that page is what they say. [FAQ](FAQ)

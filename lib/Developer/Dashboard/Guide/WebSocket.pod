@@ -627,14 +627,17 @@ supplied, and an C<AbortSignal> is honoured.
 
 =head1 Connection Liveness
 
-The server keeps every connection speaking. On a connection
-with no traffic of its own, a liveness frame arrives at
-least every 15 seconds, enveloped like every other frame
-under the reserved identity C<ws:liveness>, its payload an
-object carrying a rising sequence number. Any frame on the
-connection resets that clock, so a busy connection receives
-no liveness frames: the heartbeat guarantees a floor, not a
-fixed stream. The reserved identity is not subscribable;
+The server keeps every connection speaking. On an open connection
+with no queued text of its own, a liveness frame is queued when 15
+whole seconds have passed since the last queued text frame, enveloped
+like every other frame under the reserved identity C<ws:liveness>, its
+payload an object carrying a rising sequence number. Only a queued text
+frame stamps that clock: pong and close frames go unstamped, and inbound
+frames never stamp it, so an inbound-only or pinging connection still
+receives beats, and a connection busy with text receives none. Queued is
+not arrived, either: the clock is whole seconds and the flush may not
+move the frame at once. The heartbeat is a floor under queued text, not a
+fixed stream and not an arrival promise. The reserved identity is not subscribable;
 asking for it is refused.
 
 The bridge tracks when the connection last carried a frame
