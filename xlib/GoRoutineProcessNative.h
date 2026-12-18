@@ -455,6 +455,17 @@ dd_close_spawn_redirects(HANDLE child_in, HANDLE child_out, HANDLE child_err,
    from the parent's own standard handles; a redirect or pipe
    this spawn opened itself failing to describe itself is a
    spawn failure instead, never silently replaced with NUL.
+   A parent console handle takes NUL as well, explicitly
+   (issue 593, Ryan's ruling): console handles are not ordinary
+   file or pipe handles and CreateProcess can refuse one named
+   in a handle list, and every child here is created with
+   CREATE_NO_WINDOW, with no console of its own to use one
+   through. GetConsoleMode is the test, never the file type:
+   NUL and other devices are FILE_TYPE_CHAR just as a console
+   is, and only a console answers GetConsoleMode. Only a
+   parent standard handle is judged this way - allow_nul is
+   what says so - so a redirect or pipe this spawn opened is
+   never filtered.
    A copy or NUL handle made here is returned in *owned so the
    caller closes it once the spawn attempt is over; *owned is
    NULL when the original handle is used. Returns the handle to
@@ -465,7 +476,11 @@ static HANDLE dd_spawn_inheritable_handle(HANDLE original, DWORD access,
     DWORD flags = 0;
     *owned = NULL;
     if (original != NULL && original != INVALID_HANDLE_VALUE) {
-        if (GetHandleInformation(original, &flags)) {
+        DWORD console_mode = 0;
+        if (allow_nul && GetConsoleMode(original, &console_mode)) {
+            /* A parent console end: NUL below, never the list. */
+        }
+        else if (GetHandleInformation(original, &flags)) {
             HANDLE copy = NULL;
             if (flags & HANDLE_FLAG_INHERIT) return original;
             if (!DuplicateHandle(GetCurrentProcess(), original,
@@ -477,7 +492,7 @@ static HANDLE dd_spawn_inheritable_handle(HANDLE original, DWORD access,
             *owned = copy;
             return copy;
         }
-        if (!allow_nul) {
+        else if (!allow_nul) {
             *error = GetLastError();
             return NULL;
         }

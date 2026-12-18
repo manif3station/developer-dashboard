@@ -2032,7 +2032,16 @@ sub _windows_command_line {
 # are process-global state other routines are spawning from; a missing
 # or unusable standard handle, where the spec allows it, opens NUL
 # inheritable. A pipe end this spawn opened itself must describe
-# itself, never silently become NUL. Win32::API types: N is the
+# itself, never silently become NUL. A parent console handle takes
+# NUL explicitly (Ryan's ruling): console handles are not ordinary
+# file or pipe handles and CreateProcess can refuse one named in a
+# handle list, and the child is created with CREATE_NO_WINDOW, with
+# no console of its own to use one through. GetConsoleMode is the
+# test, never the file type: NUL and other devices are
+# FILE_TYPE_CHAR just as a console is, and only a console answers
+# GetConsoleMode. Only a spec that allows NUL - a parent standard
+# handle - is judged this way, so a pipe this spawn opened is never
+# filtered. Win32::API types: N is the
 # pointer-sized unsigned, so handles, addresses, DWORD_PTR and SIZE_T
 # ride it on both pointer sizes; I is the 32-bit DWORD; P is a string
 # buffer the call reads or fills. The attribute list itself lives on
@@ -2053,6 +2062,7 @@ sub _bounded_handle_list {
     for my $import (
         [ GetLastError   => '',        'I' ],
         [ GetHandleInformation => 'NP', 'I' ],
+        [ GetConsoleMode       => 'NP', 'I' ],
         [ GetCurrentProcess    => '',   'N' ],
         [ DuplicateHandle      => 'NNNPIII', 'I' ],
         [ CreateFileA          => 'PIIPIIN', 'N' ],
@@ -2103,6 +2113,14 @@ sub _bounded_handle_list {
           || $original == 0xFFFFFFFF
           || $original == ~0;
         my $handle = 0;
+        if ( $original && $allow_nul ) {
+            # A parent console end takes NUL below, never the list.
+            # The mode itself is not wanted, only whether a console
+            # answers at all.
+            my $mode_buf = pack( 'L', 0 );
+            $original = 0
+              if $api{GetConsoleMode}->Call( $original, $mode_buf );
+        }
         if ($original) {
             my $flags_buf = pack( 'L', 0 );
             if ( $api{GetHandleInformation}->Call( $original, $flags_buf ) ) {
