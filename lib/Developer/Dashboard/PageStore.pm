@@ -105,6 +105,21 @@ sub _write_saved_page {
     $self->_assert_page_path_contained( $file, root => $root, for_write => 1 );
     die 'Invalid page path' if -l $file || -d $file;
 
+    # A path the tree cannot hold is a refusal in words, never a
+    # death carrying a filesystem path: a component past the 255
+    # the filesystems here allow (bytes on POSIX, characters on
+    # Windows), or a standing page file where a folder would have
+    # to stand. Judged before anything is created, so the previous
+    # bookmark and the tree stand whole.
+    my @components = split m{[/\\]}, $id;
+    die 'Invalid page path'
+      if grep { ( is_windows() ? length($_) : bytes::length($_) ) > 255 } @components;
+    my $ancestor = $root;
+    for my $component ( @components[ 0 .. $#components - 1 ] ) {
+        $ancestor = File::Spec->catdir( $ancestor, $component );
+        die 'Invalid page path' if ( -e $ancestor || -l $ancestor ) && !-d $ancestor;
+    }
+
     $self->{paths}->ensure_dir( dirname($file) );
 
     # The staging home is derived from the root as it stands on

@@ -2990,6 +2990,19 @@ let ddPostedKeepalive = true;
 let ddPostedBytes = 0;
 let ddKeepaliveHeldBytes = 0;
 let ddLoadedInstruction = null;
+let ddClosingCarrier = false;
+const ddEditorFormAction = ddForm.action;
+function ddForgetServerState() {
+  // A carrier whose answer was lost, discarded or never owed
+  // may have stored its text whole: what loaded or was acked
+  // before it is no longer what the disk is known to hold.
+  // Nothing known saved is the honest state, so a revert typed
+  // back is a real edit again, never Played bare over the text
+  // that carrier stored, and never dropped as already saved.
+  ddSavedInstruction = null;
+  ddLoadedInstruction = null;
+  ddAutosavePlayUrl = null;
+}
 function ddCancelAutosaveTimer() {
   if (ddAutosaveTimer !== null) {
     window.clearTimeout(ddAutosaveTimer);
@@ -3075,15 +3088,24 @@ function ddFetchAutosave() {
       try { ack = JSON.parse(text); } catch (e) { ack = null; }
       if (!response.ok || response.redirected || !ack || ack.saved !== 1
           || typeof ack.id !== 'string' || ack.id === ''
-          || typeof ack.play_url !== 'string' || ack.play_url === '')
-        throw new Error('autosave ' + response.status);
+          || typeof ack.play_url !== 'string' || ack.play_url === '') {
+        // Only an explicit refusal says nothing was stored. A
+        // 2xx without the acknowledgement may have stored it.
+        const failure = new Error('autosave ' + response.status);
+        failure.ddRefused = !response.ok;
+        throw failure;
+      }
       ddAutosavePlayUrl = ack.play_url;
       ddSavedInstruction = instruction;
+      ddClosingCarrier = false;
       if (ddComposeInstruction() === ddSavedInstruction) ddDirtyEdit = false;
       return true;
     });
-  }).catch(function() {
+  }).catch(function(error) {
     if (generation !== ddGeneration) return false;
+    // A lost answer - network, abort, timeout - is not a
+    // refusal: the server may stand at the posted text whole.
+    if (!error || !error.ddRefused) ddForgetServerState();
     ddDirtyEdit = true;
     window.alert('Save failed: the edit could not be saved.');
     return false;
@@ -3243,18 +3265,40 @@ window.addEventListener('pagehide', function() {
   ddMode.value = 'edit';
   if (ddUnsavedInstruction() === null) return;
   const body = ddEncodedForm();
+  const bytes = body.toString().length;
+  ddClosingCarrier = true;
   if (typeof navigator !== 'undefined' && navigator.sendBeacon
-      && navigator.sendBeacon(ddForm.action, body)) return;
-  fetch(ddForm.action, { method: 'POST', body: body, keepalive: ddKeepaliveHeldBytes + body.toString().length <= 65536 });
+      && navigator.sendBeacon(ddForm.action, body)) {
+    // A beacon holds its share of the one cumulative quota and
+    // answers nothing, so the share stands: a restored page
+    // closing over a different large edit must see it, or that
+    // close goes unwarned with both its carriers refused.
+    ddKeepaliveHeldBytes += bytes;
+    return;
+  }
+  const keepalive = ddKeepaliveHeldBytes + bytes <= 65536;
+  if (keepalive) ddKeepaliveHeldBytes += bytes;
+  fetch(ddForm.action, { method: 'POST', body: body, keepalive: keepalive });
 });
 window.addEventListener('pageshow', function(event) {
   // Only a back-forward cache restore revives a page whose
   // submit-once flags already fired; an ordinary pageshow
   // resets nothing, so the double-submit guard stands.
   if (!event.persisted) return;
-  // Guards and flights reset; what was saved and what is still
-  // dirty stand, so an unsaved edit frozen into the cache is
-  // still answered for when the restored page closes.
+  // Guards and flights reset; what is still dirty stands, so an
+  // unsaved edit frozen into the cache is still answered for
+  // when the restored page closes. A flight, submit or closing
+  // carrier standing unconfirmed at the freeze may have stored
+  // its text while this page slept, and its answer is discarded
+  // below, so the remembered server state goes with it.
+  if (ddAutosavePromise || ddNavigating || ddSubmittedInstruction !== null
+      || ddClosingCarrier) ddForgetServerState();
+  ddClosingCarrier = false;
+  // The form stands as the editor loaded it, never in the mode
+  // or at the destination a pre-freeze Play left standing, or
+  // implicit Enter would submit that render again.
+  ddMode.value = 'edit';
+  ddForm.action = ddEditorFormAction;
   ddGeneration++;
   ddNavigating = false;
   ddSubmittedInstruction = null;
@@ -4719,10 +4763,17 @@ sub _legacy_app_response {
     }
     my $path = $uri->path;
     return [ 400, 'text/plain; charset=utf-8', "Invalid bookmark target\n" ] if !defined $path || $path eq '';
-    my %bookmark_params = _parse_query( scalar( $uri->query // '' ) );
+    my %bookmark_params = _parse_query( _strip_editor_markers( scalar( $uri->query // '' ) ) );
+    # The raw query, markers stripped before it is parsed: parsed
+    # first, a semicolon marker is already swallowed into a value
+    # or swallowing the ordinary pair, and no hash delete can put
+    # either right on the way through an internal bookmark.
+    my %incoming_params = defined $args{raw_query} && $args{raw_query} ne ''
+      ? _parse_query( _strip_editor_markers( $args{raw_query} ) )
+      : %{ $args{query_params} || {} };
     my %forward_params = (
         %bookmark_params,
-        %{ $args{query_params} || {} },
+        %incoming_params,
         %{ $args{body_params}  || {} },
     );
     delete @forward_params{qw(dd_render dd_play dd_autosave)};
@@ -4736,6 +4787,37 @@ sub _legacy_app_response {
         remote_addr => $args{remote_addr},
         headers     => $args{headers} || {},
     );
+}
+
+# _strip_editor_markers($query)
+# Issue 612: drops the editor's own markers from a raw query and
+# nothing else. A semicolon is only a pair separator beside a
+# marker: an ordinary semicolon value with no marker in its pair
+# forwards byte for byte, never split into two parameters, while
+# a marker joined by semicolon in either order is dropped and the
+# ordinary parameter stands as its own pair. Names are judged
+# decoded, so a percent-encoded spelling leaks no more than the
+# plain one.
+# Input: raw query string. Output: query without editor markers.
+sub _strip_editor_markers {
+    my ($query) = @_;
+    return '' if !defined $query;
+    my $is_marker = sub {
+        my $name = ( split /=/, $_[0], 2 )[0];
+        $name =~ s/\+/ /g;
+        $name =~ s/%([0-9A-Fa-f]{2})/chr hex $1/ge;
+        return $name =~ /\A(?:dd_render|dd_play|dd_autosave)\z/;
+    };
+    my @parts;
+    my $stripped = 0;
+    for my $part ( split /&/, $query, -1 ) {
+        my @segments = split /;/, $part, -1;
+        if ( !grep { $is_marker->($_) } @segments ) { push @parts, $part; next; }
+        $stripped = 1;
+        my @kept = grep { $_ ne '' && !$is_marker->($_) } @segments;
+        push @parts, join ';', @kept if @kept;
+    }
+    return $stripped ? join( '&', grep { $_ ne '' } @parts ) : $query;
 }
 
 # _legacy_external_redirect_response(%args)
@@ -4752,17 +4834,7 @@ sub _legacy_external_redirect_response {
       : _build_query( $args{params} || {} );
     return [ 400, 'text/plain; charset=utf-8', "Invalid bookmark query\n" ]
       if $incoming =~ /[\x00-\x1f\x7f]/;
-    # Judged decoded, never by spelling: a percent-encoded
-    # letter in a marker name decodes to the marker whole at
-    # the external destination. Semicolons separate pairs as
-    # ampersands do, or marker-first swallows the ordinary
-    # pair and ordinary-first forwards the marker.
-    $incoming = join '&', grep {
-        my $name = ( split /=/, $_, 2 )[0];
-        $name =~ s/\+/ /g;
-        $name =~ s/%([0-9A-Fa-f]{2})/chr hex $1/ge;
-        $name !~ /\A(?:dd_render|dd_play|dd_autosave)\z/;
-    } grep { $_ ne '' } split /[&;]/, $incoming;
+    $incoming = _strip_editor_markers($incoming);
     if ( $incoming ne '' ) {
         $target .= ( $target =~ /\?/ ? '&' : '?' ) . $incoming;
     }
