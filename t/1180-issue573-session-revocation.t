@@ -572,6 +572,36 @@
 #    name. Where no symlink can be staged (Windows), the two new
 #    blocks skip by name, 8 and 6 cells; the regular-file home
 #    runs everywhere.
+# 44. An unjudgeable layer's state is never stale. Tolerant
+#    discovery skips a project layer it cannot judge, its aged
+#    state root is therefore no active root, and the stale test
+#    asks one file test of the recorded runtime root - a loop, a
+#    dangling name and a dead mount all not-a-directory - so the
+#    whole root goes, sessions included, as routine cleanup.
+#    Held, session standing, no routine removal naming it; an
+#    equally aged root whose layer is truly absent collected in
+#    the same run is the witness the cleanup ran. The looped
+#    shape driven; unsearchable stages nothing as root here, a
+#    metadata-absent aged root not separately driven.
+# 45. A built-in is terminal on a healthy home too. A managed
+#    helper stripped of its executable bit is current by
+#    content, staging repairs nothing, the runnable test
+#    refuses it and the switchboard falls to a project shadow or
+#    an unknown command. Once canonical, it runs or dies loud,
+#    never either; a custom command of no built-in name still
+#    runs. User-owned, directory and fifo targets are the same
+#    seat, not separately driven.
+#    Cells 44 and 45 measured at dbc9b4ac on this VM: 351 cells
+#    in all, the two new verdicts red - the looped project's
+#    aged state root and its session removed as routine cleanup
+#    in the same report that names the layer unjudgeable, the
+#    truly stale control collected beside it, and the project
+#    shadow's marker at exit 0 over a stripped managed helper on
+#    a healthy home - every new premise, witness and guard
+#    green, 311 green and the same 38 socket cells skipped by
+#    name. Where no symlink can be staged the state-root block
+#    skips 5; on Windows, which runs a shebang without an
+#    executable bit, the terminality block skips 6.
 #
 # MULTI-SESSION, throughout: one user is several browsers.
 # Three real logins each for rotation, removal and logout,
@@ -2501,6 +2531,20 @@ SEAM
         my $probe     = File::Spec->catfile( $probe_dir, 'loop573.json' );
         $make_loop->($probe) && $indeterminate->($probe) ? 1 : 0;
     };
+    # Ruth's pin check: every symlink block hung on the loop probe,
+    # so a machine that stages a dangling name perfectly well but
+    # no loop skipped the dangling cells too, under a name that was
+    # not their fault. Two probes, each block gated on the shape it
+    # really stages: loops for the cannot-tell blocks, a dangling
+    # name (standing to lstat, ENOENT to stat) for the dangling ones.
+    my $symlinks_work = do {
+        my $probe_dir = tempdir( CLEANUP => 1 );
+        my $probe     = File::Spec->catfile( $probe_dir, 'dangling573' );
+        my $made = eval { symlink File::Spec->catfile( $probe_dir, 'no-such-573' ), $probe };
+        my @stat = $made ? stat $probe : ();
+        my $errno = $! + 0;
+        $made && !@stat && $errno == Errno::ENOENT() && lstat $probe ? 1 : 0;
+    };
     my $layer_over = sub {
         my ( $home, $proj_name ) = @_;
         my $proj = File::Spec->catdir( $home, $proj_name );
@@ -3423,7 +3467,7 @@ SEAM
     # reappears - never exit 0 beside a resurrection.
   SKIP: {
         skip 'no symlink can be staged here, so no dangling record - the dangling record cells', 9
-          if !$loops_work;
+          if !$symlinks_work;
         my $home = tempdir( CLEANUP => 1 );
         my $rt   = $layer_over->( $home, 'proj573dg' );
         my %proj_pass = ( dg_login => 'dg-login-proj-12', dg_rev => 'dg-rev-proj-1234' );
@@ -3715,7 +3759,7 @@ SEAM
     # deleting a users directory nobody can judge is no fix.
   SKIP: {
         skip 'no symlink can be staged here, so no dangling intermediate - the dangling intermediate cells', 9
-          if !$loops_work;
+          if !$symlinks_work;
         my $home = tempdir( CLEANUP => 1 );
         my $rt   = $layer_over->( $home, 'proj573di' );
         $rt->{auth}->add_user( username => 'di_user', password => 'di-proj-pass-1234', role => 'helper' );
@@ -3756,8 +3800,14 @@ SEAM
 
         CORE::unlink($users_dir);
         CORE::rename( $aside, $users_dir ) or die "Unable to restore the users directory: $!";
-        ok( ordinary( $rt, $cookie ) == 200 && ordinary( $rt, $stand_cookie ) == 200,
-            '(37) guard: the hidden session was really at risk - the ancestor restored, it stands, and the stander with it' );
+        # Not the old cookie standing: a best-effort-then-loud
+        # revoke may honestly cut every judgeable session before
+        # it dies, and pinning the cookie alive would red that
+        # fix. The premise proved it live and at risk; the guard
+        # proves the layer and account back, the stander uncut.
+        my ($fresh) = login( $rt, 'di_user', 'di-proj-pass-1234' );
+        ok( $fresh == 302 && ordinary( $rt, $stand_cookie ) == 200,
+            '(37) guard: the ancestor restored, the account logs in again and the stander stands - the hidden layer was really there' );
 
         my $shome    = tempdir( CLEANUP => 1 );
         my $shome_rt = build_runtime($shome);
@@ -3998,7 +4048,7 @@ SEAM
     # judgement cell 39 drives in both shapes.
   SKIP: {
         skip 'no symlink can be staged here, so no unjudgeable home - the non-core built-in and shadow cells', 8
-          if !$loops_work;
+          if !$symlinks_work;
         my $home = tempdir( CLEANUP => 1 );
         my $proj = File::Spec->catdir( $home, 'proj573jq' );
         make_path( File::Spec->catdir( $proj, '.developer-dashboard', 'cli' ) );
@@ -4073,6 +4123,12 @@ SEAM
     # fails loud in words naming that fault BEFORE it touches
     # anything. Cleanup done and report lost is the one answer that
     # reds, as does silent success - a report that names no fault.
+    # TIGHTENED (Ruth's pin check) to the one contract the fix
+    # ships and automation needs: the disjunction also credited a
+    # preflight that holds cleanup hostage for ever, and a report
+    # carrying a fault word with ok still true. Now only: cleanup
+    # done, report stands, ok false, the judgement fault and the
+    # removal both named, no session counted collected.
     # Hermetic where cell 38 could not be: the temp directory itself
     # is a throwaway for this block, so the state base, the session
     # roots and the temp scan all live inside it and no shared
@@ -4082,7 +4138,7 @@ SEAM
     # reds on the guard once the home stands again.
   SKIP: {
         skip 'no symlink can be staged here, so no unjudgeable layer - the housekeeper report cells', 6
-          if !$loops_work;
+          if !$symlinks_work;
         require Developer::Dashboard::Housekeeper;
         my $tmp = tempdir( CLEANUP => 1 );
         local $ENV{TMPDIR} = $tmp;
@@ -4162,14 +4218,13 @@ SEAM
         # A fault named is the judgement, the skipped sweep or an
         # error in words; the healthy report above carries none of
         # those words, so silent success cannot pass on them.
-        my $report_stands = $encoded ne ''
-          && $encoded =~ /judg|indeterminate|skipped|fault|error|warning/i
+        my $report_stands = ref $report eq 'HASH' && !$report->{ok}
+          && $encoded =~ /judg/i
           && $encoded =~ /dashboard-result-573-hk-second/
-          && !lstat $second_temp;
-        my $loud_first = $encoded eq '' && $crash =~ /judg/i
-          && -f $second_temp && -f $nearer;
-        ok( $report_stands || $loud_first,
-            '(42) routine cleanup loses no report beside an unjudgeable layer - the report stands naming the removal and the fault, or the run fails loud before it touches anything, never cleaned and lost' )
+          && !lstat $second_temp
+          && ( $report->{scanned}{expired_sessions} || 0 ) == 0;
+        ok( $report_stands,
+            '(42) routine cleanup loses no report beside an unjudgeable layer - cleanup done, the report stands with ok false naming the removal and the judgement fault, no session counted collected' )
           or diag( "report [$encoded] crash [$crash] temp standing "
               . ( -f $second_temp ? 1 : 0 ) . ', nearer standing ' . ( -f $nearer ? 1 : 0 ) );
 
@@ -4209,9 +4264,18 @@ SEAM
             'premise: the home name stands as a regular file - judged perfectly well, usable as no layer' );
 
         my ( $out, $exit ) = $encode->();
+        # Ruth's pin check: the file itself was never asserted, so
+        # a fix that deleted or replaced the operator's regular
+        # file to make its directory could answer encode and pass.
+        my $file_stands = -f $layer_dir && do {
+            open my $fh, '<:raw', $layer_dir or die "Unable to read $layer_dir: $!";
+            my $held = do { local $/; scalar <$fh> };
+            close $fh;
+            defined $held && $held eq "not a layer\n";
+        };
         ok( $exit == 0 && $out =~ /\A[A-Za-z0-9+\/=]+\s*\z/
-              && length($out) == length($healthy_out),
-            '(43) an unrelated command still runs beside a regular-file home - encode answers as it did when healthy, never bricked at the ensure' )
+              && length($out) == length($healthy_out) && $file_stands,
+            '(43) an unrelated command still runs beside a regular-file home - encode answers as it did when healthy, never bricked at the ensure, and the operator file stands untouched' )
           or diag( "encode exit $exit, output: " . substr( $out, 0, 400 ) );
         my ( $auth_out, $auth_exit ) = run_d2_cmd( 'auth', 'revoke-sessions', '--all' );
         ok( $auth_exit != 0 && $auth_out =~ /[A-Za-z]/,
@@ -4224,6 +4288,167 @@ SEAM
         ok( $exit == 0 && $out =~ /\A[A-Za-z0-9+\/=]+\s*\z/ && -d $layer_dir,
             '(43) guard: restored, encode answers again - the layer was really there' )
           or diag("encode exit $exit, output: $out");
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # =================================================================
+    # (44)-(45) The hostile read of that fix in turn. Cell 42's
+    # housekeeper now keeps its report, but the cleanup inside it
+    # still reads cannot-tell as stale: tolerant discovery skips a
+    # project layer it cannot judge, the aged state root of that
+    # layer is therefore no active root, and the stale test asks
+    # one file test of the recorded runtime root - a loop, a
+    # dangling name and a dead mount all answer not-a-directory -
+    # so the whole root goes, sessions included, reported as
+    # routine cleanup. And cell 41's terminality holds only where
+    # the home can stage nothing: on a healthy home the
+    # switchboard still ignores a built-in that would not run and
+    # falls to a project shadow or an unknown command.
+    # =================================================================
+
+    # --- (44) An unjudgeable layer's state is never stale ----------
+    # THE CONTRACT: an aged state root whose recorded layer
+    # storage cannot judge is held, sessions standing, and never
+    # named among the routine removals - the fault the strict
+    # sweep names in the same report, or the hold itself, is the
+    # honest answer; deletion is not. The control beside it is
+    # what makes the cell load-bearing: an equally aged root whose
+    # layer is truly absent, no name standing at all, really is
+    # collected in the same run, so a housekeeper that cleans
+    # nothing, or an age threshold never met, cannot pass. The
+    # looped shape is driven; dangling and unsearchable reach the
+    # same stale test, and this VM is root, where unsearchable
+    # stages nothing. The temp directory is a throwaway, as cell
+    # 42, so no shared machine tree is scanned.
+  SKIP: {
+        skip 'no symlink can be staged here, so no unjudgeable layer - the aged state root cells', 5
+          if !$loops_work;
+        require Developer::Dashboard::Housekeeper;
+        my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
+        local $ENV{TEMP}   = $tmp;
+        local $ENV{TMP}    = $tmp;
+        my $home    = tempdir( CLEANUP => 1 );
+        my $home_rt = build_runtime($home);
+        $home_rt->{auth}->add_user( username => 'hk3_user', password => 'hk3-pass-12345678', role => 'helper' );
+        my $rt = $layer_over->( $home, 'proj573hk3' );
+        my ( undef, $cookie, $id ) = login( $rt, 'hk3_user', 'hk3-pass-12345678' );
+        my @sess_roots = $rt->{paths}->sessions_roots;
+        my $session    = File::Spec->catfile( $sess_roots[0], "$id.json" );
+        my $state_root = dirname( $sess_roots[0] );
+        my $layer_dir  = File::Spec->catdir( $home, 'proj573hk3', '.developer-dashboard' );
+        ok( @sess_roots == 2 && ordinary( $rt, $cookie ) == 200 && -f $session
+              && -f File::Spec->catfile( $state_root, 'runtime.json' ),
+            'premise: a live project session in the project state root, its layer recorded there' )
+          or diag("sessions: @sess_roots");
+
+        # The truly stale control: an aged root whose recorded
+        # layer has no name standing anywhere, in the same base.
+        my $stale = File::Spec->catdir( dirname($state_root), 'stale573control' );
+        wfile( File::Spec->catfile( $stale, 'sessions', 'gone573.json' ), "{}\n" );
+        wfile( File::Spec->catfile( $stale, 'runtime.json' ),
+            $JSON->encode( { runtime_root => File::Spec->catdir( $home, 'gone573', '.developer-dashboard' ) } ) );
+        my $old = time() - 7200;
+        utime $old, $old, $stale      or die "Unable to age $stale: $!";
+        utime $old, $old, $state_root or die "Unable to age $state_root: $!";
+        my $aside = $layer_dir . '-573-aside';
+        CORE::rename( $layer_dir, $aside ) or die "Unable to set the project layer aside: $!";
+        $make_loop->($layer_dir) or die "Unable to stage the project loop: $!";
+        ok( $indeterminate->($layer_dir) && -d $aside && -f $session
+              && !lstat File::Spec->catdir( $home, 'gone573' )
+              && ( stat $state_root )[9] <= $old && ( stat $stale )[9] <= $old,
+            'premise: the project layer cannot be judged, both roots aged past the threshold, the control layer truly absent' );
+
+        my $paths  = Developer::Dashboard::PathRegistry->new( home => $home );
+        my $report = eval {
+            Developer::Dashboard::Housekeeper->new( paths => $paths )
+              ->run( min_age_seconds => 3600 );
+        };
+        my $crash   = $@ || '';
+        my $encoded = ref $report eq 'HASH' ? $JSON->encode($report) : '';
+        ok( !lstat $stale,
+            'witness: the truly absent aged root really was collected in the same run - the cleanup ran and the threshold was met' )
+          or diag("report [$encoded] crash [$crash]");
+        my $removed_names = ref $report eq 'HASH'
+          ? $JSON->encode( $report->{removed} || [] ) : '';
+        ok( -d $state_root && -f $session && index( $removed_names, $state_root ) < 0,
+            '(44) an aged state root of a layer storage cannot judge is held, never stale - the session stands and no routine removal names it' )
+          or diag( "state root standing " . ( -d $state_root ? 1 : 0 )
+              . ', session standing ' . ( -f $session ? 1 : 0 )
+              . " report [$encoded] crash [$crash]" );
+
+        CORE::unlink($layer_dir);
+        CORE::rename( $aside, $layer_dir ) or die "Unable to restore the project layer: $!";
+        my ($again) = login( $layer_over->( $home, 'proj573hk3' ), 'hk3_user', 'hk3-pass-12345678' );
+        is( $again, 302,
+            '(44) guard: restored, the layer and its account stand - the project was really there' );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # --- (45) A built-in is terminal on a healthy home too ---------
+    # Cell 41 closed the shadow beside an unjudgeable home. On a
+    # healthy home the same fall-through stands armed: a managed
+    # helper whose executable bit was stripped is current by
+    # content, so staging repairs nothing, the runnable test
+    # refuses it, the switchboard ignores that refusal, and a
+    # project cli/jq runs in the built-in's place - or, no shadow
+    # standing, the command typed is answered as unknown. THE
+    # CONTRACT: once a canonical built-in matches, no outcome
+    # reaches a custom command or an unknown answer. It runs -
+    # repaired, restaged or through the interpreter - or it dies
+    # loud in words naming a fault. A custom command of no
+    # built-in's name still runs beside it, so terminality bought
+    # by suppressing custom commands reds. Windows accepts a
+    # shebang without an executable bit, so the stripped shape
+    # stages nothing there and the block skips by name.
+  SKIP: {
+        skip 'Windows runs a shebang without an executable bit, so no stripped helper - the healthy-home terminality cells', 6
+          if $^O eq 'MSWin32';
+        my $home = tempdir( CLEANUP => 1 );
+        my $proj = File::Spec->catdir( $home, 'proj573term' );
+        make_path( File::Spec->catdir( $proj, '.developer-dashboard', 'cli' ) );
+        $ENV{HOME} = $home;
+        chdir $proj or die "Unable to chdir to $proj: $!";
+        my $jq = sub { $run_d2_stdin->( '{"answer":"jq-573-ok"}', 'jq', 'answer' ) };
+        my ( $healthy_out, $healthy_exit ) = $jq->();
+        my $helper = File::Spec->catfile( $home, '.developer-dashboard', 'cli', 'dd', 'jq' );
+        ok( $healthy_exit == 0 && $healthy_out =~ /\Ajq-573-ok\r?\n\z/
+              && -f $helper && -x $helper,
+            'premise: healthy, the built-in answers and its managed helper stands staged and executable' )
+          or diag("jq exit $healthy_exit, output: $healthy_out, helper $helper");
+
+        my $shadow = File::Spec->catfile( $proj, '.developer-dashboard', 'cli', 'jq' );
+        wfile( $shadow, "#!/usr/bin/env perl\nprint \"shadow-573-ran\\n\";\n" );
+        chmod 0755, $shadow or die "Unable to make the project shadow executable: $!";
+        my $mine = File::Spec->catfile( $proj, '.developer-dashboard', 'cli', 'mine573' );
+        wfile( $mine, "#!/usr/bin/env perl\nprint \"mine-573-ran\\n\";\n" );
+        chmod 0755, $mine or die "Unable to make the custom command executable: $!";
+        my ( $out, $exit ) = $jq->();
+        ok( -x $shadow && $exit == 0 && $out =~ /\Ajq-573-ok\r?\n\z/,
+            'premise: the built-in wins over the standing shadow while its helper can run' )
+          or diag("jq exit $exit, output: $out");
+
+        chmod 0644, $helper or die "Unable to strip the managed helper: $!";
+        ok( -f $helper && !-x $helper && -x $shadow,
+            'premise: the managed helper stands current by content with no executable bit, the shadow beside it' );
+
+        ( $out, $exit ) = $jq->();
+        my $ran  = $exit == 0 && $out =~ /\Ajq-573-ok\r?\n\z/;
+        my $loud = $exit != 0 && $out =~ /[A-Za-z]/
+          && $out !~ /shadow-573-ran/ && $out !~ /Unknown d2 command/;
+        ok( ( $ran || $loud ) && $out !~ /shadow-573-ran/ && $out !~ /Unknown d2 command/,
+            '(45) a canonical built-in is terminal on a healthy home - a stripped managed helper runs or dies loud, never the project shadow and never an unknown command' )
+          or diag( "jq exit $exit, output: " . substr( $out, 0, 400 ) );
+
+        my ( $mine_out, $mine_exit ) = $run_d2_stdin->( '', 'mine573' );
+        ok( $mine_exit == 0 && $mine_out =~ /mine-573-ran/,
+            '(45) guard: a custom command of no built-in name still runs - terminality suppresses nothing else' )
+          or diag("mine573 exit $mine_exit, output: $mine_out");
+        chmod 0755, $helper if -f $helper;
+        ( $out, $exit ) = $jq->();
+        ok( $exit == 0 && $out =~ /\Ajq-573-ok\r?\n\z/,
+            '(45) guard: executable again, the built-in answers - the helper was really there' )
+          or diag("jq exit $exit, output: $out");
         chdir $REPO or die "Unable to chdir to $REPO: $!";
     }
 }
@@ -4424,7 +4649,9 @@ sub lan_ip {
               or diag("load error: $load_error");
             skip 'the WebSocket module did not load - see the red above', $WS_CELLS - 1;
         }
-        skip 'no non-loopback interface address on this machine', $WS_CELLS if !$lan;
+        # Ruth's pin check: no interface used to skip all 39 here,
+        # the server-start cell included, though the server needs
+        # no LAN to start. The skip now stands after that cell.
 
         my $home = Local::WebSocketProbe::make_home();
         $ENV{HOME} = $home;
@@ -4481,7 +4708,7 @@ sub lan_ip {
         # peer could never be admitted at all, valid session or
         # not, and the cells would skip on every machine.
         Local::WebSocketProbe::set_web_config( $config,
-            { host => '0.0.0.0', websocket_port => $port, ssl_subject_alt_names => [$lan] } );
+            { host => '0.0.0.0', websocket_port => $port, ssl_subject_alt_names => [ $lan || '127.0.0.1' ] } );
         my $server  = Developer::Dashboard::WebSocket->new( paths => $paths );
         my $started = eval { $server->start; 1 };
         ok( $started, 'wide bind: the WebSocket server starts' );
@@ -4514,6 +4741,8 @@ sub lan_ip {
 
         SKIP: {
             skip 'wide server did not start', $WS_CELLS - 1 if !$started;
+            skip 'no non-loopback interface address on this machine - the server-start cell above still ran', $WS_CELLS - 1
+              if !$lan;
 
             # Presentation premise: a non-loopback peer with no
             # session draws the named refusal. THE SKIP LINE is
@@ -4548,9 +4777,26 @@ sub lan_ip {
             close $probe_sock if $probe_sock;
 
             SKIP: {
-                skip 'no non-loopback peer could be presented - no TCP, or no HTTP response to the upgrade request',
-                  $WS_CELLS - 1
-                  if !$probe_sock || !$answered;
+                # Ruth's pin check: silence on the LAN address alone
+                # cannot tell an unpresentable peer from a server
+                # that answers nobody, and the second is the
+                # product's red, never an environment skip. The
+                # same server is asked on loopback: answering there
+                # proves the environment and the set skips by that
+                # name; silent there too reds one cell and the rest
+                # skip behind it.
+                if ( !$probe_sock || !$answered ) {
+                    my ( $lo_sock, $lo_status ) =
+                      Local::WebSocketProbe::ws_handshake( $port, host => '127.0.0.1' );
+                    close $lo_sock if $lo_sock;
+                    skip 'no non-loopback peer could be presented - no TCP or no HTTP response on the interface address, the same server proven answering on loopback',
+                      $WS_CELLS - 1
+                      if defined $lo_status && $lo_status =~ /\S/;
+                    ok( 0, 'the started WebSocket server answers an upgrade request - silent on loopback as well as the interface address' )
+                      or diag( 'interface status: ' . ( $probe_status // '(none)' )
+                          . ', loopback status: ' . ( $lo_status // '(none)' ) );
+                    skip 'the server answers nobody - see the red above', $WS_CELLS - 2;
+                }
 
                 my $gated = $upgraded
                   && ( grep { $_ eq $GATE_REFUSAL } payloads_of( $probe_id, @{$probe_frames} ) );
@@ -5053,6 +5299,13 @@ the fault or the run failing loud before it touches anything, never
 cleaned and lost, every tree inside a throwaway temp directory; and
 a regular-file home, judged perfectly well and usable as no layer,
 bricks no unrelated command either, auth beside it still loud. The
+next hostile read is pinned likewise: an aged state root of a layer
+storage cannot judge is held with its sessions standing, never
+removed as stale, a truly absent aged root collected in the same
+run as the witness; and a canonical built-in is terminal on a
+healthy home too, a managed helper stripped of its executable bit
+running or dying loud, never a project shadow and never an unknown
+command, a custom command of no built-in name still running. The
 header records the
 neighbouring suites, the exact three logout pins amended in this
 branch with their measured baseline reds and the one downstream
