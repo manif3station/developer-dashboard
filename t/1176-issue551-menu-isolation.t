@@ -151,6 +151,31 @@ sub _wait_entries {
     return _entries($file) >= $want ? 1 : 0;
 }
 
+# Watch directories under a TMPDIR, read by opendir: glob
+# splits a pattern on spaces, and a valid TMPDIR may carry
+# one (CodeRabbit, PR 567).
+sub _watch_dirs {
+    my ($tmp) = @_;
+    opendir my $dh, $tmp or return ();
+    my @dirs = map { File::Spec->catdir( $tmp, $_ ) }
+      grep { /\Ad2-menu-watch-/ } readdir $dh;
+    closedir $dh;
+    return @dirs;
+}
+sub _watch_file {
+    my ( $tmp, $name ) = @_;
+    my ($dir) = _watch_dirs($tmp);
+    return $dir ? File::Spec->catfile( $dir, $name ) : undef;
+}
+sub _slurp {
+    my ($path) = @_;
+    return '' if !$path || !open my $fh, '<', $path;
+    local $/;
+    my $text = <$fh>;
+    close $fh;
+    return $text // '';
+}
+
 { package Local::Menu551DyingStore;
   sub list_indicators { die "store unreadable\n" }
 }
@@ -259,15 +284,15 @@ $runner->run_with( sub {
     close $out;
     if ( $mode eq 'both-dead' ) {
         kill 'KILL', $monitor if $monitor;
-        kill 'KILL', $watcher if $watcher;
+        kill 'KILL', $watcher if $watcher && $watcher != $$;
     }
     elsif ( $mode eq 'watcher-stopped' ) {
         kill 'KILL', $monitor if $monitor;
-        kill 'STOP', $watcher if $watcher;
+        kill 'STOP', $watcher if $watcher && $watcher != $$;
     }
     else {
         kill 'STOP', $monitor if $monitor;
-        kill 'KILL', $watcher if $watcher;
+        kill 'KILL', $watcher if $watcher && $watcher != $$;
     }
     return 'served';
 } );
@@ -652,14 +677,14 @@ SKIP: {
         my $dir_b = tempdir( CLEANUP => 1 );
         my ( $command_a, $entries_a ) = _worker_command( $dir_a, 'standing' );
         my ( $command_b, $entries_b ) = _worker_command( $dir_b, 'standing' );
-        my $a = _runner($command_a);
-        my $pid_a = $a->start;
+        my $standing = _runner($command_a);
+        my $pid_a = $standing->start;
         my $stood = $pid_a && _wait_entries( $entries_a, 1, 20 );
         ok( $stood, 'yield premise: the first instance stands' );
         my $took_over;
         my $result = eval {
             _runner($command_b)->run_with( sub {
-                $a->stop;
+                $standing->stop;
                 $took_over = _wait_entries( $entries_b, 1, 30 );
                 return 'served';
             } );
@@ -987,7 +1012,11 @@ SKIP: {
     }
     close $fh;
     my $code = join '', @code;
-    ok( $code !~ /(?<![\w:])go\s*\(/ && $code !~ /^\s*go\s*$/m,
+    # Qualified calls and inline imports count too:
+    # GoRoutine::go(...) and qw(go) are the same reach.
+    my @imports = $code =~ /^\s*use\s+[^;]*;/gm;
+    ok( $code !~ /\bgo\s*\(/
+          && !( grep { /\bgo\b/ } @imports ),
         'threadless: the runner never calls or imports go(), '
           . 'the watch needs no interpreter threads' );
 }
@@ -1048,7 +1077,10 @@ SKIP: {
         my $result = eval {
             _runner($command)->run_with( sub {
                 $stood = _wait_entries( $entries, 1, 20 );
-                sleep 15;
+                # Polling the entry file pumps no engine; a
+                # fixed sample after a fixed sleep would red a
+                # loaded leg that published just after it.
+                _wait_entries( $entries, 2, 40 );
                 $rows_blocked = scalar( _entries($entries) );
                 return 'served';
             } );
@@ -1105,12 +1137,25 @@ SKIP: {
         my $lock = File::Spec->catfile( $dir, 'menu.lock' );
         local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
         my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
         my $killed_at;
         eval {
             _runner($command)->run_with( sub {
                 _wait_entries( $entries, 1, 20 );
                 my ($first) = _entries($entries);
                 kill 'KILL', $first if $first;
+                # Enter the backoff for real: the watcher
+                # clears its worker note when it has noticed
+                # the death and is about to wait. Returning
+                # before that could stop a watcher that never
+                # reached the wait this cell names.
+                my $until = Time::HiRes::time() + 20;
+                while ( Time::HiRes::time() < $until ) {
+                    my $note = _watch_file( $tmp, 'worker' );
+                    last if $note && _slurp($note) !~ /[0-9]/;
+                    select undef, undef, undef, 0.02;
+                }
                 $killed_at = Time::HiRes::time();
                 return 'served';
             } );
@@ -1470,8 +1515,10 @@ SERVICE
         my $dir_b = tempdir( CLEANUP => 1 );
         my ( $command_a, $entries_a ) = _worker_command( $dir_a, 'standing' );
         my ( $command_b, $entries_b ) = _worker_command( $dir_b, 'standing' );
-        my $a = _runner($command_a);
-        my $pid_a = $a->start;
+        my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
+        my $standing = _runner($command_a);
+        my $pid_a = $standing->start;
         my $stood = $pid_a && _wait_entries( $entries_a, 1, 20 );
         ok( $stood, 'innocent premise: the standing instance stands' );
         my ( $killed, $innocent_alive );
@@ -1479,11 +1526,21 @@ SERVICE
             _runner($command_b)->run_with( sub {
                 open my $arbiter, '>>', "$lock-arbiter" or die $!;
                 flock( $arbiter, 2 ) or die $!;
-                sleep 4;
-                my $table = Developer::Dashboard::GoRoutine::process_table();
-                my ($watcher) = sort { $a <=> $b } map { $_->{pid} }
-                  grep { $_->{ppid} == $$ && $_->{pid} != $pid_a }
-                  @{ $table->{rows} || [] };
+                # The watcher by role, from its own note, and
+                # inside its blocked retry for real: it notes
+                # starting before the claim the held arbiter
+                # blocks. Pid order identifies nobody, and a
+                # fixed sleep establishes no readiness.
+                my $watcher;
+                my $until = Time::HiRes::time() + 30;
+                while ( Time::HiRes::time() < $until ) {
+                    my $note = _watch_file( $tmp, 'watcher' );
+                    my $worker_note = _watch_file( $tmp, 'worker' );
+                    ($watcher) = _slurp($note) =~ /\A([0-9]+)/;
+                    last if $watcher
+                      && _slurp($worker_note) =~ /starting/;
+                    select undef, undef, undef, 0.1;
+                }
                 if ( $watcher && $watcher != $$ ) {
                     $killed = $watcher;
                     kill 'KILL', $watcher;
@@ -1501,7 +1558,7 @@ SERVICE
         ok( $innocent_alive,
             'innocent: the standing worker of another service '
               . 'is never ended as a dead watcher orphan' );
-        $a->stop;
+        $standing->stop;
         kill 'KILL', grep { $_ && $_ != $$ }
           ( _entries($entries_a), _entries($entries_b),
             _entry_parents($entries_b) );
@@ -1592,7 +1649,7 @@ $runner->run_with( sub {
     print {$out} join( ' ', $worker || 0, $watcher || 0, $monitor || 0 ), "\n";
     close $out;
     kill 'STOP', $monitor if $monitor;
-    kill 'KILL', $watcher if $watcher;
+    kill 'KILL', $watcher if $watcher && $watcher != $$;
     return 'served';
 } );
 SERVICE
@@ -1620,11 +1677,11 @@ SERVICE
             'dead at stop: a watcher killed with its monitor '
               . 'stopped never hangs the service shutdown; '
               . 'the service ends inside 25 seconds' );
-        my @pair = grep { $_ } ( $worker, $watcher );
+        my @pair = grep { $_ } ( $worker, $watcher, $monitor );
         ok( _gone_inside( 10, @pair ),
             'dead at stop: the dead watcher worker is ended '
-              . 'by the stop, never left an orphan behind a '
-              . 'success verdict' );
+              . 'by the stop, monitor included, never left an '
+              . 'orphan behind a success verdict' );
         ok( _record_clear($lock),
             'dead at stop cleanup: no instance record claims '
               . 'a worker' );
@@ -1653,8 +1710,8 @@ SERVICE
             "$name premise: worker, watcher and monitor all stood" );
         ok( _gone_inside( $bound, $run->{service} ),
             "$name: the service shutdown ends inside $bound seconds" );
-        ok( _gone_inside( 10, grep { $_ } ( $run->{worker}, $run->{watcher} ) ),
-            "$name: no worker or watcher is left standing" );
+        ok( _gone_inside( 10, grep { $_ } ( $run->{worker}, $run->{watcher}, $run->{monitor} ) ),
+            "$name: no worker, watcher or monitor is left standing" );
         ok( _record_clear( $run->{lock} ),
             "$name cleanup: no instance record claims a worker" );
         _service_cleanup($run);
@@ -1687,12 +1744,13 @@ SERVICE
 # token or generation, so a successor at a reused pid is
 # the risk, a successor at a different pid is safe; (5) a
 # watcher note whose token could not be read at note time
-# is trusted bare. A state write failure is still ignored,
-# a watcher spawn failure leaves the watch directory, and
+# is trusted bare. Record unlink also stands outside the
+# arbiter, so a successor claiming between read and unlink
+# is the narrow CodeRabbit window, and
 # two Runner.pm comments still describe the starting and
 # exit-code shapes the code no longer has.
 SKIP: {
-    skip 'runner lifecycle cells stage POSIX processes', 24
+    skip 'runner lifecycle cells stage POSIX processes', 35
       if $^O eq 'MSWin32';
 
     # Restoration cannot spin: the state file gone, every
@@ -1713,10 +1771,9 @@ SKIP: {
                 _runner($command)->run_with( sub {
                     _wait_entries( $entries, 1, 20 );
                     my ($watcher) = _entry_parents($entries);
-                    my ($state) = glob File::Spec->catfile(
-                        $tmp, 'd2-menu-watch-*', 'state.json' );
+                    my $state = _watch_file( $tmp, 'state.json' );
                     $staged = $watcher && $state && unlink($state);
-                    kill 'KILL', $watcher if $watcher;
+                    kill 'KILL', $watcher if $watcher && $watcher != $$;
                     sleep 15;
                     return 'served';
                 } );
@@ -1726,9 +1783,10 @@ SKIP: {
             'restoration backoff premise: a watcher stood and '
               . 'its state file was removed under the service' );
         my $restores = () = $stderr =~ /restoring the menu/g;
-        ok( $restores >= 1 && $restores <= 6,
+        ok( $restores >= 2 && $restores <= 6,
             'restoration backoff: a watcher that dies on every '
-              . 'startup is restored on bounded backoff, at most '
+              . 'startup is retried at least twice and '
+              . 'restored on bounded backoff, at most '
               . '6 restorations in 15 seconds, never a spin' )
           or diag "restorations in 15 seconds: $restores";
         is( $result, 'served',
@@ -1785,7 +1843,7 @@ SKIP: {
         $runner->{config} = { collectors => [] };
         my $result = eval { $runner->run_with( sub { 'served' } ) };
         is( $result, 'served', 'no litter: the service serves' );
-        my @left = glob File::Spec->catfile( $tmp, 'd2-menu-watch-*' );
+        my @left = _watch_dirs($tmp);
         ok( !@left,
             'no litter: a no-items serve leaves no watch '
               . 'directory standing' )
@@ -1878,7 +1936,7 @@ SKIP: {
             'encode failure: the dashboard serves without the menu' );
         like( $stderr, qr/could not start/i,
             'encode failure: the loss is named loudly' );
-        my @left = glob File::Spec->catfile( $tmp, 'd2-menu-watch-*' );
+        my @left = _watch_dirs($tmp);
         ok( !@left, 'encode failure: no watch directory left' )
           or diag "left: @left";
     }
@@ -1901,7 +1959,7 @@ SKIP: {
         is( $result, 'served', 'watcher spawn failure: the dashboard serves' );
         like( $stderr, qr/watcher could not start/i,
             'watcher spawn failure: named loudly' );
-        my @left = glob File::Spec->catfile( $tmp, 'd2-menu-watch-*' );
+        my @left = _watch_dirs($tmp);
         ok( !@left, 'watcher spawn failure: no watch directory left' )
           or diag "left: @left";
     }
@@ -1931,9 +1989,8 @@ SKIP: {
                   grep { $_->{ppid} == $$ && $_->{pid} != $watcher }
                   @{ $table->{rows} || [] };
                 kill 'KILL', $monitor if $monitor;
-                kill 'STOP', $watcher if $watcher;
-                my ($note) = glob File::Spec->catfile(
-                    $tmp, 'd2-menu-watch-*', 'watcher' );
+                kill 'STOP', $watcher if $watcher && $watcher != $$;
+                my $note = _watch_file( $tmp, 'watcher' );
                 if ( $watcher && $note && open my $fh, '>', $note ) {
                     print {$fh} "$watcher not-its-token\n";
                     close $fh;
@@ -1960,6 +2017,128 @@ SKIP: {
         kill 'KILL', grep { $_ && $_ != $$ }
           ( _entries($entries), _entry_parents($entries) );
     }
+    # CodeRabbit PR 567, 18 Dec 2026. Temporary storage is
+    # inside startup isolation: tempdir throwing must never
+    # stop the callback, even before the menu is judged.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, undef ) = _worker_command( $dir, 'standing' );
+        my $result;
+        my ( undef, $stderr ) = capture {
+            no warnings 'redefine';
+            local *File::Temp::tempdir =
+              sub { die "staged temporary storage failure\n" };
+            $result = eval { _runner($command)->run_with( sub { 'served' } ) };
+        };
+        is( $result, 'served',
+            'tempdir failure: the dashboard serves without the menu' );
+        like( $stderr, qr/could not start/i,
+            'tempdir failure: the loss is named loudly' );
+        ok( _record_clear($lock), 'tempdir failure: no record claims a worker' );
+    }
+    # An unchecked state write spawns children that die on the
+    # unreadable state and stalls serving for the whole verdict
+    # bound, with no parent-side message.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, undef ) = _worker_command( $dir, 'standing' );
+        require Developer::Dashboard::SystemMenu::Runner;
+        my $orig = \&Developer::Dashboard::SystemMenu::Runner::_watch_state_write;
+        my ( $result, $entered );
+        my $began = Time::HiRes::time();
+        my ( undef, $stderr ) = capture {
+            no warnings 'redefine';
+            local *Developer::Dashboard::SystemMenu::Runner::_watch_state_write =
+              sub { $_[0] =~ /state\.json\z/ ? 0 : $orig->(@_) };
+            $result = eval {
+                _runner($command)->run_with( sub {
+                    $entered = Time::HiRes::time() - $began;
+                    return 'served';
+                } );
+            };
+        };
+        is( $result, 'served', 'state write failure: the dashboard serves' );
+        ok( defined $entered && $entered < 6,
+            'state write failure: serving never waits the verdict '
+              . 'bound out for children that cannot read their state' )
+          or diag 'entered after ' . ( $entered // 'never' );
+        like( $stderr, qr/could not start/i,
+            'state write failure: named loudly by the parent' );
+    }
+    # A replacement watcher spawned as shutdown begins must
+    # honour the stopping marker: staged deterministically by
+    # standing the marker before the watcher starts, the shape
+    # the monitor race leaves behind.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        my %f = map { $_ => File::Spec->catfile( $dir, $_ ) }
+          qw(state.json verdict worker watcher stopping shutdown);
+        _write( $f{stopping}, "stopping\n" );
+        _write( $f{'state.json'}, JSON::XS->new->canonical->encode( {
+            config => { collectors => [
+                { name => 'build', indicator => { macmenu => 1, icon => 'B' } } ] },
+            platform => 'macos', worker_command => $command,
+            indicators => [ { name => 'build', icon => 'B', status => 'ok' } ],
+            service => $$, verdict => $f{verdict}, worker => $f{worker},
+            watcher => $f{watcher}, stopping_file => $f{stopping},
+            shutdown => $f{shutdown}, state => $f{'state.json'},
+        } ) );
+        my $watcher = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, "-I$Bin/../blib/arch", "-I$Bin/../blib/lib", "-I$Bin/../lib",
+              '-MDeveloper::Dashboard::SystemMenu::Runner',
+              '-e', 'Developer::Dashboard::SystemMenu::Runner->watcher_main($ARGV[0])',
+              $f{'state.json'} ], {} );
+        _gone_inside( 10, $watcher );
+        ok( !_entries($entries),
+            'stopping replacement: a watcher started after shutdown '
+              . 'began never stands a menu worker' );
+        ok( _gone_inside( 5, $watcher ),
+            'stopping replacement: and it ends, never outlives the stop' );
+        kill 'KILL', grep { $_ && $_ != $$ } ( $watcher, _entries($entries) );
+        eval { Developer::Dashboard::GoRoutine::wait_process($watcher) };
+    }
+    # The worker pid carries its token too: a worker file
+    # noting a live process with a foreign token names nobody,
+    # and orphan cleanup never signals it.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        my ( $worker, $staged );
+        my $result = eval {
+            _runner($command)->run_with( sub {
+                _wait_entries( $entries, 1, 20 );
+                ($worker) = _entries($entries);
+                my ($watcher) = _entry_parents($entries);
+                my $table = Developer::Dashboard::GoRoutine::process_table();
+                my ($monitor) = map { $_->{pid} }
+                  grep { $_->{ppid} == $$ && $_->{pid} != $watcher }
+                  @{ $table->{rows} || [] };
+                kill 'KILL', $monitor if $monitor;
+                kill 'KILL', $watcher if $watcher && $watcher != $$;
+                my $note = _watch_file( $tmp, 'worker' );
+                $staged = $worker && $note
+                  && _write( $note, "$worker not-its-token\n" );
+                return 'served';
+            } );
+        };
+        ok( $staged, 'worker token premise: live pid noted with a foreign token' );
+        ok( $worker && Developer::Dashboard::GoRoutine::process_running($worker),
+            'worker token: orphan cleanup never signals a recycled pid' );
+        is( $result, 'served', 'worker token: the service result stands' );
+        kill 'KILL', grep { $_ && $_ != $$ } ( $worker || () );
+    }
+
 }
 
 # Windows, unsupported-with-isolation, named above: the
