@@ -291,6 +291,128 @@ SKIP: {
         'real Windows under a linux simulation still resolves a PATHEXT .ps1 candidate' );
 }
 
+# Hostile read, repaired head (Marta). Caller audit, every lib caller
+# read at 1a6b366e, each disposition: runnable-or-absent, no exception
+# wanting a non-executable file.
+# - Presence: OpenFile grep/rg, OpenFileGrep, OpenFileRg (rg road pinned
+#   above), Ask detect and its Windows exec pre-flight, RuntimeManager ss
+#   (falls to lsof/proc, a non-executable ss previously blocked both),
+#   SkillManager rsync, Platform python/node/bash/sh runnability and
+#   native_shell_name. Absence is the honest answer for all of them.
+# - Spawned path: OpenFile editor direct, Ticket tmux, Upgrade pwsh and
+#   startable (pinned below), PerlEnv shell, ProcessSupervision perl/
+#   powershell/taskkill, Web ip/ipconfig/ifconfig, PageRuntime python,
+#   CommandRunner sh/bash, SkillManager git/python/make direct, Platform
+#   powershell/python/node/cmd/posix-shell/git binaries. Fallbacks are a
+#   bare name or a loud die, never a need for the 0644 file.
+# - Entrypoint: Ticket d2 falls back to the bare name and dies loudly at
+#   exec; Which bare d2 previously returned the non-executable file and
+#   the re-entry failed, now it falls back to the running script (pinned
+#   below). A separator-bearing non-executable entrypoint is untouched:
+#   Which judges -f and !-x itself and runs it through Perl.
+# - CollectorRunner imports command_in_path and never calls it.
+# Residuals named, not pinned: noexec mount and ACL-denied Unix files
+# read -x true and fail at exec; a Windows ACL-denied .exe still resolves
+# (preserved by ruling, for the PR body); an unsearchable PATH directory
+# is passed over silently, as exec would pass it.
+
+SKIP: {
+    skip 'caller cells judge Unix mode bits, skipped on real MSWin32', 4
+      if $real_windows;
+    require Developer::Dashboard::CLI::Upgrade;
+    my $u = dir('upgrade-nonexec');
+    stage( $u, 'installer', 0644 );
+    {
+        local $ENV{PATH} = $u;
+        is( Developer::Dashboard::CLI::Upgrade::_program_is_startable('installer'), 0,
+            'Upgrade: a bare non-executable program is not startable' );
+    }
+    my $u2 = dir('upgrade-exec');
+    stage( $u2, 'installer', 0755 );
+    {
+        local $ENV{PATH} = join $sep, $u, $u2;
+        is( Developer::Dashboard::CLI::Upgrade::_program_is_startable('installer'), 1,
+            'Upgrade: past the shadow the executable program is startable' );
+    }
+
+    require Developer::Dashboard::CLI::Which;
+    my $w    = dir('which-nonexec');
+    my $d2   = stage( $w, 'd2', 0644 );
+    my $home = dir('which-home');
+    my $self = File::Spec->rel2abs($0);
+    chdir $home or die "chdir $home: $!";
+    my @command;
+    {
+        local $ENV{PATH} = $w;
+        local $ENV{DEVELOPER_DASHBOARD_ENTRYPOINT} = 'd2';
+        local $0 = $self;
+        @command = Developer::Dashboard::CLI::Which::_dashboard_entry_command();
+    }
+    chdir $orig or die "chdir $orig: $!";
+    ok( -f $self, 'premise: the running script stands for the Which fallback' );
+    is_deeply(
+        \@command,
+        [ -x $self ? ($self) : ( $^X, $self ) ],
+        'Which: a bare non-executable d2 is never re-entered, the running script is'
+    );
+}
+
+# The direct filter under the same simulation. command_in_path_direct
+# keys its Unix shortcut off is_windows() alone, so on real Windows
+# under a linux simulation it falls to command_in_path and returns the
+# extensionless or .ps1 candidate CreateProcess cannot spawn - the exact
+# rc 65280 fault the direct filter exists to prevent, in the shape t/84
+# stands. The real filesystem keys off the real OS here too.
+SKIP: {
+    skip 'simulated-Linux-on-real-Windows direct cells: only a real MSWin32 leg can judge them', 3
+      if !$real_windows;
+    local $Developer::Dashboard::Platform::OS_NAME = 'linux';
+    local $ENV{PATHEXT} = '.COM;.EXE;.BAT;.CMD;.PS1';
+    my $d    = dir('simdirect');
+    my $bare = stage( $d, 'tool',      0755 );
+    my $exe  = stage( $d, 'tool.exe',  0755 );
+    stage( $d, 'other.ps1', 0755 );
+    local $ENV{PATH} = $d;
+    is( command_in_path('tool'), $bare,
+        'premise: command_in_path offers the extensionless namesake first' );
+    is( command_in_path_direct('tool'), $exe,
+        'direct under a linux simulation on real Windows returns the .exe, never the extensionless script' );
+    ok( !defined command_in_path_direct('other'),
+        'direct under a linux simulation on real Windows refuses a lone .ps1' );
+}
+
+# One judgement, one stat (ticket possible solution; P3). The direct
+# Windows branch still carries its own bare -f, a second judgement that
+# agrees today only because is_windows() happens to stand; and the
+# candidate judgement stats twice, -f then -x on the path, so a file
+# swapped for a directory between the two reads regular then executable
+# and a directory is returned. Behaviour cannot stage that race
+# deterministically, so the shape is pinned at source: the stat cache
+# judges the file that was stat-ed, and direct asks the one judgement.
+{
+    my $source = do {
+        open my $fh, '<', 'lib/Developer/Dashboard/Platform.pm' or die "read Platform.pm: $!";
+        local $/;
+        <$fh>;
+    };
+    my %body;
+    for my $sub (qw(_command_candidate_ok command_in_path_direct)) {
+        ($body{$sub}) = $source =~ /\nsub \Q$sub\E \{(.*?)\n\}\n/s;
+        ok( defined $body{$sub} && length $body{$sub}, "premise: $sub read from source" );
+    }
+    like( $body{_command_candidate_ok}, qr/-x\s+_/,
+        'the executable check judges the stat cache, one stat per candidate' );
+    unlike( $body{_command_candidate_ok}, qr/-x\s+\$candidate/,
+        'no second stat of the path between the regular-file and executable reads' );
+    like( $body{command_in_path_direct}, qr/_command_candidate_ok/,
+        'direct asks the one candidate judgement' );
+    unlike( $body{command_in_path_direct}, qr/-f\s+\$candidate/,
+        'direct grows no second bare -f judgement' );
+    like( $body{command_in_path_direct}, qr/is_real_windows|\$\^O/,
+        'direct keys its real-filesystem branch off the real OS, not the simulation alone' );
+}
+
+
 done_testing();
 
 __END__
