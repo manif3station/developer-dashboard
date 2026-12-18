@@ -281,6 +281,10 @@ SKIP: {
     skip 'simulated-Linux-on-real-Windows cells: only a real MSWin32 leg can judge them', 2
       if !$real_windows;
     local $Developer::Dashboard::Platform::OS_NAME = 'linux';
+    # PATHEXT controlled: the box default carries no .PS1, and the
+    # product fallback only stands when PATHEXT is unset, so an
+    # uncontrolled cell judges the box, not the product.
+    local $ENV{PATHEXT} = '.COM;.EXE;.BAT;.CMD;.PS1';
     my $d    = dir('sim');
     my $stub = stage( $d, 'python', 0755 );
     my $ps1  = stage( $d, 'tool.ps1', 0755 );
