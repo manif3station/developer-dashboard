@@ -1683,7 +1683,7 @@ SERVICE
 # half feeds the restoration loop pinned below. Stale SIGCHLD
 # comments in Runner.pm belong to the same pass.
 SKIP: {
-    skip 'runner lifecycle cells stage POSIX processes', 11
+    skip 'runner lifecycle cells stage POSIX processes', 21
       if $^O eq 'MSWin32';
 
     # Restoration cannot spin: the state file gone, every
@@ -1872,6 +1872,61 @@ SKIP: {
         my @left = glob File::Spec->catfile( $tmp, 'd2-menu-watch-*' );
         ok( !@left, 'encode failure: no watch directory left' )
           or diag "left: @left";
+    }
+    # A token mismatch names nobody, at the stop too. The
+    # watcher's pid recycled after Starman reaped it is an
+    # innocent process standing at that pid: staged for real
+    # by stopping the watcher (so it cannot act), killing the
+    # monitor, and noting that same pid with a token that is
+    # not its own. The stop must never fall back to the bare
+    # original pid - a stopped innocent would take TERM, then
+    # KILL for its T state - and must still end its own
+    # orphan worker and clear the record.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        my ( $watcher, $staged );
+        my $result = eval {
+            _runner($command)->run_with( sub {
+                _wait_entries( $entries, 1, 20 );
+                ($watcher) = _entry_parents($entries);
+                my $table = Developer::Dashboard::GoRoutine::process_table();
+                my ($monitor) = map { $_->{pid} }
+                  grep { $_->{ppid} == $$ && $_->{pid} != $watcher }
+                  @{ $table->{rows} || [] };
+                kill 'KILL', $monitor if $monitor;
+                kill 'STOP', $watcher if $watcher;
+                my ($note) = glob File::Spec->catfile(
+                    $tmp, 'd2-menu-watch-*', 'watcher' );
+                if ( $watcher && $note && open my $fh, '>', $note ) {
+                    print {$fh} "$watcher not-its-token\n";
+                    close $fh;
+                    $staged = 1;
+                }
+                return 'served';
+            } );
+        };
+        ok( $staged,
+            'token mismatch premise: watcher stood, monitor '
+              . 'killed, its pid noted with a foreign token' );
+        ok( $watcher
+              && Developer::Dashboard::GoRoutine::process_running($watcher)
+              && ( ( eval { Developer::Dashboard::GoRoutine::process_row($watcher) }
+                    || {} )->{state} || '' ) =~ /\AT/,
+            'token mismatch: the process at the recycled pid '
+              . 'is never signalled, no bare-pid fallback' );
+        ok( _gone_inside( 10, grep { $_ != $$ } _entries($entries) )
+              && _record_clear($lock),
+            'token mismatch: the own orphan is ended and no '
+              . 'record claims it' );
+        is( $result, 'served',
+            'token mismatch: the service result stands, bounded' );
+        kill 'KILL', grep { $_ && $_ != $$ }
+          ( _entries($entries), _entry_parents($entries) );
     }
 }
 
