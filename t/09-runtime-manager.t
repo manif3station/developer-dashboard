@@ -176,6 +176,38 @@ sub _own_runtime_marker_reader {
     };
 }
 
+# _fake_proc_tree_rows(@pids)
+# Issue 479 hostile eight: the marker names the runtime,
+# the start token names the generation, so an own marker
+# with no readable token is not direct proof. A real
+# process is in the listing with its token; a fake pid in
+# a fixture is not, so the fixture must list it as the
+# real table would - every staged pid, marked or not, so
+# a refused cell is refused for its own reason and never
+# for standing in no listing at all. Parent 1 throughout:
+# no descent is invented, and a cell that judges descent
+# stages its own tree instead. One started epoch, taken
+# once, so a token read at the TERM and its recheck at
+# the KILL name the same generation.
+# Input: the staged pids.
+# Output: array reference of listing rows, the
+# _proc_tree_rows shape.
+my $fake_listing_started = time() - 60;
+sub _fake_proc_tree_rows {
+    my (@pids) = @_;
+    return [
+        map {
+            {   pid     => $_ + 0,
+                ppid    => 1,
+                pgid    => $_ + 0,
+                state   => 'S',
+                ticks   => 111,
+                started => $fake_listing_started,
+            }
+        } @pids
+    ];
+}
+
 sub dies_like {
     my ( $code, $pattern, $label ) = @_;
     my $error = eval { $code->(); 1 } ? '' : $@;
@@ -927,6 +959,7 @@ $files->write( 'web_pid', "$pid\n" );
         return undef;
     };
     local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(510_001, 510_002, 510_003) };
     is_deeply(
         [ map { $_->{pid} } $manager->_managed_ajax_processes ],
         [510_001],
@@ -2127,7 +2160,7 @@ JSON
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
         return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $marker{ $_[1] } : undef;
     };
-    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [] };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(4242) };
     local *Developer::Dashboard::RuntimeManager::_collector_supervisor_state = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records = sub { return () };
     # Issue 479: a scanned shape nobody proved is not this
@@ -2550,6 +2583,7 @@ END {
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
       _own_runtime_marker_reader( $paths->state_root, 9989 );
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(9988, 9989) };
     ok( $manager->_pkill_perl( '^d2 web:', undef, { runtime_root => $paths->state_root } ), '_pkill_perl bypasses pkill and succeeds through process scanning on Windows hosts' );
     is_deeply(
         \@signalled,
@@ -3029,6 +3063,7 @@ END {
         return $_[1] == 9912 && $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT'
           ? $paths->state_root : undef;
     };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(9912) };
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub {
         my ( undef, $pid ) = @_;
         return $pid == 9912 ? 'starman master' : 'd2 web: 127.0.0.1:7927';
@@ -3164,6 +3199,7 @@ END {
         return $_[1] == 9911 && $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT'
           ? $paths->state_root : undef;
     };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(9911) };
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub {
         my ( undef, $pid ) = @_;
         return 1 if $pid == 9911;
@@ -3198,6 +3234,7 @@ END {
         return $_[1] == 9912 && $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT'
           ? $paths->state_root : undef;
     };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(9912) };
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_adopt_web_listener_pid = sub {
         my ( $self, %args ) = @_;
@@ -3274,6 +3311,7 @@ END {
         return $_[1] == 9909 && $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT'
           ? $paths->state_root : undef;
     };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(9909) };
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub {
         my ( undef, $port ) = @_;
         return $port == 7925 ? 1 : 0;
@@ -5006,27 +5044,47 @@ SCRIPT
 }
 
 {
+    # Issue 479 hostile eight: the serve here stood as $$
+    # because the Windows branch reads kill 0 itself, which
+    # no fake pid passes - and the signal seam's floor now
+    # spares this process whatever the proof, while a
+    # generation standing through TERM and KILL returns no
+    # stopped pid. A real child takes the place: kill 0 and
+    # its start token are real, the sender is captured as
+    # it always was, and the liveness seam tells the rest
+    # of the story the captured sender cannot - standing
+    # through the TERM and both KILLs, gone by the release
+    # wait after the late KILL, which still reports the
+    # port held. The cleanup judges the pids it is
+    # answerable for, not the number.
     local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+    my $serve = _spawn_perl_fixture('while (1) { sleep 0.1 }');
+    my $live  = 1;
     my @signals;
     my $shutdown_checks = 0;
     my $release_checks  = 0;
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::running_web = sub {
-        return { pid => $$, port => 7890 };
+        return { pid => $serve, port => 7890 };
     };
     local *Developer::Dashboard::RuntimeManager::web_state = sub {
-        return { pid => $$, port => 7890 };
+        return { pid => $serve, port => 7890 };
     };
-    local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { return ($$) };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { return ($serve) };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
-      _own_runtime_marker_reader( $paths->state_root, $$ );
-    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return ($$) };
+      _own_runtime_marker_reader( $paths->state_root, $serve );
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return ($serve) };
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub {
+        return $_[1] == $serve ? $live : 0;
+    };
     local *Developer::Dashboard::RuntimeManager::_wait_for_windows_web_shutdown = sub {
         $shutdown_checks++;
         return 0;
     };
     local *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub {
         $release_checks++;
+        $live = 0 if $release_checks >= 2;
         return 0;
     };
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
@@ -5036,35 +5094,47 @@ SCRIPT
     };
     local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { return 1 };
     my $stopped_pid = $manager->stop_web;
-    is( $stopped_pid, $$, 'stop_web still returns the tracked Windows pid while exercising the late-listener cleanup branch' );
+    is( $stopped_pid, $serve, 'stop_web still returns the tracked Windows pid while exercising the late-listener cleanup branch' );
     ok( $shutdown_checks >= 1, 'stop_web consults the Windows shutdown helper before leaving the loop' );
     ok( $release_checks >= 2, 'stop_web retries the Windows port-release helper after the late-listener fallback' );
     is_deeply(
         \@signals,
         [
-            [ 'TERM', $$ ],
-            [ 'KILL', $$ ],
-            [ 'KILL', $$ ],
-            [ 'KILL', $$ ],
+            [ 'TERM', $serve ],
+            [ 'KILL', $serve ],
+            [ 'KILL', $serve ],
+            [ 'KILL', $serve ],
         ],
         'stop_web exercises the Windows TERM, listener KILL, and late-listener KILL paths when the port never releases',
     );
+    Developer::Dashboard::GoRoutine::terminate_process( $serve, 'KILL' );
+    Developer::Dashboard::GoRoutine::wait_process($serve);
 }
 
 {
+    # The same real child in place of $$, for the same
+    # floor and standing verdict above: standing at the
+    # first shutdown poll, gone by the release wait the
+    # KILLs earn.
     local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
+    my $serve = _spawn_perl_fixture('while (1) { sleep 0.1 }');
+    my $live  = 1;
     my $sleep_calls = 0;
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::running_web = sub {
-        return { pid => $$, port => 7890 };
+        return { pid => $serve, port => 7890 };
     };
     local *Developer::Dashboard::RuntimeManager::web_state = sub {
-        return { pid => $$, port => 7890 };
+        return { pid => $serve, port => 7890 };
     };
-    local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { return ($$) };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { return ($serve) };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
-      _own_runtime_marker_reader( $paths->state_root, $$ );
+      _own_runtime_marker_reader( $paths->state_root, $serve );
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub {
+        return $_[1] == $serve ? $live : 0;
+    };
     local *Developer::Dashboard::RuntimeManager::_wait_for_windows_web_shutdown = do {
         my $calls = 0;
         sub {
@@ -5072,12 +5142,14 @@ SCRIPT
             return $calls == 1 ? 1 : 0;
         };
     };
-    local *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { $live = 0; return 1 };
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::sleep = sub { $sleep_calls++; return 0 };
-    is( $manager->stop_web, $$, 'stop_web still returns the tracked Windows pid when shutdown requires a second poll' );
+    is( $manager->stop_web, $serve, 'stop_web still returns the tracked Windows pid when shutdown requires a second poll' );
     is( $sleep_calls, 1, 'stop_web executes the Windows retry sleep while waiting for the web runtime to shut down' );
+    Developer::Dashboard::GoRoutine::terminate_process( $serve, 'KILL' );
+    Developer::Dashboard::GoRoutine::wait_process($serve);
 }
 
 {
@@ -5088,6 +5160,7 @@ SCRIPT
     local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { return (424242) };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
       _own_runtime_marker_reader( $paths->state_root, 424242 );
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(424242) };
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
         my ( undef, $signal, @pids ) = @_;
         push @signals, [ $signal, @pids ];
@@ -5619,6 +5692,7 @@ SCRIPT
     };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
       _own_runtime_marker_reader( $paths->state_root, 610_001 );
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(610_001) };
     my $scoped = $manager->running_web( own_port => 7911 );
     is( $scoped && $scoped->{port}, 7911,
         'issue 479: scoped untitled starter returns its own port, not 7890' );
@@ -5633,6 +5707,7 @@ SCRIPT
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
       _own_runtime_marker_reader( $paths->state_root, 610_010 );
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(610_010, 610_011) };
     my %case = (
         'd2 serve --p 7911'              => 1,
         'd2 serve --po=7911'             => 1,
@@ -5680,6 +5755,7 @@ SCRIPT
         return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
         return $marker{$pid};
     };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(610_101, 610_102, 610_103, 610_104) };
     my $tokenless = sub { return { pid => $_[0], uid => $< + 0, args => 'd2 serve' } };
     ok( $manager->_web_process_for_port( $tokenless->(610_101), 7911 ),
         'issue 479 tokenless: matching runtime marker at the configured port is claimed' );
@@ -5743,6 +5819,7 @@ SCRIPT
         return $marker{$pid};
     };
     my $proc = sub { return { pid => $_[0], uid => $< + 0, args => $_[1] } };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(610_201, 610_202, 610_203) };
     ok( $manager->_web_process_for_port( $proc->( 610_201, 'd2 web: 127.0.0.1:7911' ), 7911 ),
         'issue 479 L1: titled web with own marker is claimed' );
     ok( !$manager->_web_process_for_port( $proc->( 610_202, 'd2 web: 127.0.0.1:7911' ), 7911 ),
@@ -5823,6 +5900,7 @@ SCRIPT
             'perl /home/a b/share/private-cli/_dashboard-core serve --port 7911' ),
     );
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @staged };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(map { $_->{pid} } @staged) };
     my @found = map { $_->{pid} } $manager->_web_start_processes_for_port(7911);
     ok( ( grep { $_ == 610_301 } @found ),
         'issue 479 spaced: _dashboard-core serve under a spaced home is a starter' );
@@ -5930,6 +6008,7 @@ SCRIPT
         { pid => 610_503, uid => $< + 0, args => $spaced_interpreter },
     );
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @staged };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(map { $_->{pid} } @staged) };
     my $looks = sub {
         my ($args) = @_;
         return $manager->_looks_like_web_process( { pid => 610_500, args => $args } );
@@ -6007,6 +6086,7 @@ SCRIPT
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub {
         return map { $proc->( $_, $args{$_} ) } sort { $a <=> $b } keys %args;
     };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(keys %args) };
     my %late = map { $_->{pid} => 1 } $manager->_web_start_processes_for_port(7911);
     my $looks = sub {
         my ($pid) = @_;
@@ -6183,6 +6263,7 @@ SKIP: {
     local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
       _own_runtime_marker_reader( $paths->state_root, 610_801, 610_802, 610_803, 1, 4, $$ );
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(map { $_->{pid} } @rows) };
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
         my ( undef, $signal, @pids ) = @_;
         push @signals, [ $signal, @pids ];
@@ -6272,6 +6353,7 @@ SKIP: {
         return map { { pid => $_, uid => $< + 0, args => $args{$_} } }
           sort { $a <=> $b } keys %args;
     };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(keys %args) };
     my %late  = map { $_->{pid} => 1 } $manager->_web_start_processes_for_port(7911);
     my %sweep = map { $_->{pid} => 1 } $manager->_find_legacy_web_processes( undef, 7911 );
     ok( !$late{610_811},
@@ -6517,11 +6599,15 @@ SKIP: {
     $burst->( '^d2 ajax: single$', undef, $scope );
     ok( $signalled->( 'TERM', 610_901 ) && !$signalled->( 'KILL', 610_901 ),
         'issue 479 E4: start ticks changed during the grace withhold the KILL' );
-    $ticks   = undef;
+    # Hostile eight: absent from the start, the marker
+    # proves no generation and nothing is TERMd at all, so
+    # the recheck would judge nobody. The token and the
+    # marker stand at the TERM and vanish during the grace.
+    $ticks   = 111;
     @signals = ();
-    $on_term = sub { %marker = () };
+    $on_term = sub { $ticks = undef; %marker = () };
     $burst->( '^d2 ajax: single$', undef, $scope );
-    ok( !$signalled->( 'KILL', 610_901 ),
+    ok( $signalled->( 'TERM', 610_901 ) && !$signalled->( 'KILL', 610_901 ),
         'issue 479 E4: no ticks and no marker at the recheck is unproven, never KILLd' );
     $windows = 0;
     $ticks   = 111;
@@ -6638,6 +6724,7 @@ SKIP: {
         return map { { pid => $_, uid => $< + 0, args => $args{$_} } }
           sort { $a <=> $b } keys %args;
     };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(keys %args) };
     my %late  = map { $_->{pid} => 1 } $manager->_web_start_processes_for_port(7911);
     my %sweep = map { $_->{pid} => 1 } $manager->_find_legacy_web_processes( undef, 7911 );
     for my $i ( 0 .. $#ambiguous ) {

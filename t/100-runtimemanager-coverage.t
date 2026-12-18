@@ -2025,8 +2025,18 @@ is_deeply( [ $manager->_listener_pids_from_state( { port => '' } ) ], [], '_list
         my ( undef, $pid, $key ) = @_;
         return $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $markers{$pid} : undef;
     };
+    # Issue 479 hostile eight: the marker names the runtime,
+    # the start token names the generation, so a marked holder
+    # no listing names is no direct proof. Every fake pid this
+    # block marks stands in the listing with its token, as a
+    # real marked process does.
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
-        return [ { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } ];
+        return [
+            { pid => $$,  ppid => 1, ticks => 5000, started => 500, state => 'S' },
+            { pid => 76,  ppid => 1, ticks => 5001, started => 501, state => 'S' },
+            { pid => 77,  ppid => 1, ticks => 5002, started => 502, state => 'S' },
+            { pid => 300, ppid => 1, ticks => 5003, started => 503, state => 'S' },
+        ];
     };
     local *Developer::Dashboard::RuntimeManager::_pid_parent = sub { return undef };
     my %scope = ( runtime => $root, home => $paths->home, kind => 'serve' );
@@ -2105,9 +2115,8 @@ $manager->_cleanup_web_files;
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
-    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
-        return [ { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } ];
-    };
+    my @tree = ( { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } );
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [@tree] };
     my @sig;
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub { push @sig, [ $_[1], @_[ 2 .. $#_ ] ]; return 1 };
     my @warnings;
@@ -2116,19 +2125,28 @@ $manager->_cleanup_web_files;
     $manager->_cleanup_collector_supervisor_files;
 
     {
-        # The recorded pid is this test process, proven the only way a
-        # serve is: its token-exact in-scope record. No gate is stubbed.
-        $manager->_write_web_state( { pid => $$, port => 7890, status => 'running', startticks => '5000', %scope } );
-        local *Developer::Dashboard::RuntimeManager::running_web = sub { return { pid => $$, port => 7890 } };
+        # Issue 479 hostile eight: this process itself is never a
+        # gated target, and a generation standing through TERM and
+        # KILL returns 0, never a stopped pid. The recorded serve
+        # is a real sleeper child, proven the only way a serve is:
+        # its token-exact in-scope record. No gate is stubbed; the
+        # signal leaf is captured, so the child stands through both.
+        my $serve = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, '-e', 'sleep 60' ], {} );
+        @tree = ( { pid => $serve, ppid => 1, ticks => 5000, started => 500, state => 'S' } );
+        $manager->_write_web_state( { pid => $serve, port => 7890, status => 'running', startticks => '5000', %scope } );
+        local *Developer::Dashboard::RuntimeManager::running_web = sub { return { pid => $serve, port => 7890 } };
         local *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { return 0 };
-        is( $manager->stop_web, $$, 'issue 479: stop_web Windows returns the proven recorded pid after escalation' );
-        is_deeply( [ grep { $_->[0] eq 'TERM' && ( $_->[1] || 0 ) == $$ } @sig ], [ [ 'TERM', $$ ] ],
+        is( $manager->stop_web, 0, 'issue 479: stop_web Windows returns 0 over a proven generation still standing, never a stopped pid' );
+        is_deeply( [ grep { $_->[0] eq 'TERM' && ( $_->[1] || 0 ) == $serve } @sig ], [ [ 'TERM', $serve ] ],
             'issue 479: the proven pid takes exactly one TERM' );
-        ok( ( grep { $_->[0] eq 'KILL' && ( $_->[1] || 0 ) == $$ } @sig ),
+        ok( ( grep { $_->[0] eq 'KILL' && ( $_->[1] || 0 ) == $serve } @sig ),
             'issue 479: the same generation, ticks exact, escalates to KILL' );
         ok( ( grep { /still standing after TERM and KILL; record retained/ } @warnings ),
             'issue 479: a proven generation still standing keeps its record and is named' );
         ok( $manager->web_state, 'issue 479: the record stands behind the standing generation' );
+        Developer::Dashboard::GoRoutine::terminate_process( $serve, 'KILL' );
+        @tree = ( { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } );
     }
     {
         $manager->_cleanup_web_files;    # no identity continuity to inherit
@@ -2566,7 +2584,10 @@ is( $manager->_tail_text( "a\n",       5 ), "a\n",    '_tail_text clamps the sta
         local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
             return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $paths->state_root : '1';
         };
-        local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [] };
+        # Hostile eight: marker plus readable start token.
+        local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+            return [ { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } ];
+        };
         is( $manager->_collector_supervisor_running, $$, 'issue 479 control: own marker plus supervisor shape returns the live supervisor pid' );
     }
     $manager->_cleanup_collector_supervisor_files;
@@ -2902,6 +2923,9 @@ $manager->_cleanup_web_files;
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
         return $_[2] eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ? $paths->state_root : undef;
     };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => 300, ppid => 1, ticks => 5003, started => 503, state => 'S' } ];
+    };
     $manager->_cleanup_web_files;
     $manager->_write_web_state( { status => 'running', port => 7890 } );
     is( $manager->running_web->{process_name}, '', 'issue 479: the own-marker listener defaults the process name when nothing else is available' );
@@ -3136,7 +3160,12 @@ is( $manager->_tail_text( "\n", 5 ), '', '_tail_text returns empty for a lone ne
         return $paths->state_root if $pid == 6210 && $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
         return undef;
     };
-    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [] };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [
+            { pid => 6209, ppid => 1, ticks => 5001, started => 501, state => 'S' },
+            { pid => 6210, ppid => 1, ticks => 5002, started => 502, state => 'S' },
+        ];
+    };
     local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { return 0 };
     $manager->_cleanup_web_files;
     is_deeply( [ map { $_->{pid} } $manager->_managed_ajax_processes ], [6210],
@@ -3611,8 +3640,12 @@ is( $manager->_collector_runtime_ready( undef, 1 ), 0, '_collector_runtime_ready
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return 'd2 collector supervisor' };
+    # Hostile eight: this process is never a gated target, so the
+    # watchdog is a real sleeper child with its token in the listing.
+    my $watchdog = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, '-e', 'sleep 60' ], {} );
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
-        return [ { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } ];
+        return [ { pid => $watchdog, ppid => 1, ticks => 5000, started => 500, state => 'S' } ];
     };
     my %env;
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return $env{ $_[2] } };
@@ -3620,7 +3653,7 @@ is( $manager->_collector_runtime_ready( undef, 1 ), 0, '_collector_runtime_ready
     my $plant = sub {
         $manager->_cleanup_collector_supervisor_files;
         open my $fh, '>', $manager->_collector_supervisor_pidfile or die $!;
-        print {$fh} "$$\n";
+        print {$fh} "$watchdog\n";
         close $fh;
     };
     $plant->();
@@ -3630,9 +3663,10 @@ is( $manager->_collector_runtime_ready( undef, 1 ), 0, '_collector_runtime_ready
     $plant->();
     %env = ( DEVELOPER_DASHBOARD_RUNTIME_ROOT => $paths->state_root,
         DEVELOPER_DASHBOARD_COLLECTOR_SUPERVISOR => '1' );
-    is( $manager->_stop_collector_supervisor, $$,
+    is( $manager->_stop_collector_supervisor, $watchdog,
         'issue 479 control: the own-marker supervisor-shaped watchdog is stopped' );
-    is_deeply( \@sent, [ [ 'TERM', $$ ] ], 'issue 479: gone on TERM, no KILL owed' );
+    is_deeply( \@sent, [ [ 'TERM', $watchdog ] ], 'issue 479: gone on TERM, no KILL owed' );
+    Developer::Dashboard::GoRoutine::terminate_process( $watchdog, 'KILL' );
 }
 
 # _run_web_child: detached launcher failure propagates (line 1920)
@@ -4000,7 +4034,9 @@ is( Developer::Dashboard::RuntimeManager::_portable_signal(15), 15, '_portable_s
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (1234) };
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 1 };
-    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [] };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => 1234, ppid => 1, ticks => 4200, started => 420, state => 'S' } ];
+    };
     my %env;
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return $env{ $_[2] } };
     is( $manager->_web_runtime_ready( 5, 7890 ), 0,
