@@ -30,7 +30,14 @@ use warnings;
 #    starttime unconditionally, empty when the record has
 #    none. The initial ajax writer in PageRuntime already
 #    writes none without a token - the shape to copy.
-# 5. Bare pidfiles (web, supervisor, collector .pid) carry
+# 5. System menu instance record, SystemMenu::Runner
+#    (missed in the first census, cross-pair attack). On a
+#    token platform the claim and completion already refuse
+#    a tokenless record, pinned below so 617 cannot regress
+#    it. None mode (Windows) writes pid only by 436's
+#    design, the menu unsupported there: named for Ryan,
+#    not silently claimed complete-or-none.
+# 6. Bare pidfiles (web, supervisor, collector .pid) carry
 #    a number only. 479 made them discovery, never proof;
 #    they are not identity records and are not pinned here,
 #    but no road may treat one as a standing generation.
@@ -83,6 +90,7 @@ use Developer::Dashboard::GoRoutine ();
 use Developer::Dashboard::JSON qw(json_encode);
 use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::RuntimeManager;
+use Developer::Dashboard::SystemMenu::Runner;
 
 my $repo = getcwd();
 my @own;
@@ -169,6 +177,34 @@ for my $case (
     unlink $files->web_state;
 }
 
+# Cross-pair attack: a token standing but mismatched is the
+# recycled generation itself, not proof. Liveness alone
+# refuses over it exactly as over a tokenless record.
+{
+    my %identity = $manager->_record_identity_fields( $innocent, 'serve' );
+    SKIP: {
+        skip 'no identity token readable on this leg; mismatch owed', 3
+          if !defined $identity{startticks} && !defined $identity{starttime};
+        $identity{startticks} += 999_999 if defined $identity{startticks};
+        $identity{starttime}  += 999_999 if defined $identity{starttime};
+        _write_raw( $files->web_state,
+            { pid => $innocent, port => 1, status => 'running', %identity } );
+        my @warnings;
+        my $ok = eval {
+            local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+            $manager->_refuse_start_over_standing_record;
+            1;
+        };
+        ok( $ok, '617 legacy: a mismatched-token record naming a live stranger does not refuse the start' )
+          or diag "error: $@";
+        like( join( '', @warnings ), qr/tokenless|legacy|unproven|stale|mismatch|does not match|recycled/i,
+            '617 legacy: the mismatched record is named' );
+        ok( kill( 0, $innocent ), '617 legacy: the mismatched stranger is never signalled' );
+    }
+    unlink $files->web_state;
+}
+
+
 # AC2: each writer seat. A writer handed a pid with no
 # token and no tokened record standing must publish a
 # complete proven record or none - never pid tokenless.
@@ -211,12 +247,14 @@ sub _tokenless_pid_standing {
       or diag "ajax record: $body";
 }
 
-# A token read that fails is the common root. Staged at the
-# token seam: the writers above may legitimately read the
-# live token, so this cell takes that road away.
+# A token read that fails is the common root, at EVERY
+# writer (cross-pair attack: web alone was pinned). The
+# token seams return undef, so no writer can legitimately
+# read the live token; complete-or-none then means none.
 {
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::_identity_token = sub { return undef };
+    local *Developer::Dashboard::CollectorRunner::_loop_start_token = sub { return undef };
     unlink $files->web_state;
     eval {
         $manager->_write_web_state( {
@@ -227,6 +265,126 @@ sub _tokenless_pid_standing {
     ok( !_tokenless_pid_standing( eval { $manager->web_state } ),
         '617 writer: a failed token read leaves no tokenless web record' );
     unlink $files->web_state;
+
+    eval {
+        $manager->_write_collector_supervisor_state( {
+            pid => $innocent, status => 'running', watched_names => [],
+            $manager->_record_identity_fields( $innocent, 'collector-supervisor' ),
+        } );
+    };
+    ok( !_tokenless_pid_standing( eval { $manager->_collector_supervisor_state } ),
+        '617 writer: a failed token read leaves no tokenless supervisor record' );
+
+    my $dir = $paths->collector_dir('i617.failed');
+    make_path($dir) if !-d $dir;
+    eval {
+        $runner->_write_loop_state( 'i617.failed',
+            { pid => $innocent, status => 'running', $runner->_loop_identity_fields($innocent) } );
+    };
+    ok( !_tokenless_pid_standing( eval { $runner->loop_state('i617.failed') } ),
+        '617 writer: a failed token read leaves no tokenless loop record' );
+
+    # Self-stamp shape: a loop writing its own state whose
+    # token read fails must not publish itself tokenless.
+    my $self_dir = $paths->collector_dir('i617.self');
+    make_path($self_dir) if !-d $self_dir;
+    eval { $runner->_write_loop_state( 'i617.self', { pid => $$, status => 'running' } ) };
+    ok( !_tokenless_pid_standing( eval { $runner->loop_state('i617.self') } ),
+        '617 writer: a failed self token read leaves no tokenless loop record' );
+
+    my $ajax = File::Spec->catfile( $home, 'i617-ajax-failed.record' );
+    my %fields = $manager->_record_identity_fields( $innocent, 'ajax' );
+    eval {
+        $manager->_write_ajax_spawn_record(
+            { file => $ajax, pid => $innocent, pgid => $innocent, %fields } );
+    };
+    my $body = '';
+    if ( open my $fh, '<', $ajax ) { local $/; $body = <$fh> // ''; CORE::close $fh }
+    ok( $body eq '' || $body =~ /^start(?:time|ticks)=\d+/m,
+        '617 writer: a failed token read leaves no tokenless ajax record' )
+      or diag "ajax record: $body";
+}
+
+# Positive controls (cross-pair attack): complete-or-none
+# must not be met by writing nothing ever. With a readable
+# token every writer publishes pid, token, kind and scope.
+sub _complete_record {
+    my ( $record, $pid, $kind ) = @_;
+    return 0 if ref $record ne 'HASH';
+    return ( ( $record->{pid} // 0 ) == $pid
+          && ( defined $record->{startticks} || defined $record->{starttime} )
+          && ( $record->{kind} // '' ) eq $kind
+          && defined $record->{runtime} && defined $record->{home} ) ? 1 : 0;
+}
+{
+    my %probe = $manager->_record_identity_fields( $innocent, 'serve' );
+    SKIP: {
+        skip 'no identity token readable on this leg; positives owed', 4
+          if !defined $probe{startticks} && !defined $probe{starttime};
+        $manager->_write_web_state( { pid => $innocent, status => 'running', port => 1, %probe } );
+        ok( _complete_record( $manager->web_state, $innocent, 'serve' ),
+            '617 writer: the web writer publishes a complete proven record' );
+        unlink $files->web_state;
+        $manager->_write_collector_supervisor_state( {
+            pid => $innocent, status => 'running', watched_names => [],
+            $manager->_record_identity_fields( $innocent, 'collector-supervisor' ) } );
+        ok( _complete_record( $manager->_collector_supervisor_state, $innocent, 'collector-supervisor' ),
+            '617 writer: the supervisor writer publishes a complete proven record' );
+        my $dir = $paths->collector_dir('i617.positive');
+        make_path($dir) if !-d $dir;
+        $runner->_write_loop_state( 'i617.positive',
+            { pid => $innocent, status => 'running', $runner->_loop_identity_fields($innocent) } );
+        ok( _complete_record( $runner->loop_state('i617.positive'), $innocent, 'collector' ),
+            '617 writer: the loop writer publishes a complete proven record' );
+        my $ajax = File::Spec->catfile( $home, 'i617-ajax-positive.record' );
+        my %f = $manager->_record_identity_fields( $innocent, 'ajax' );
+        $f{starttime} //= $f{startticks};
+        $manager->_write_ajax_spawn_record(
+            { file => $ajax, pid => $innocent, pgid => $innocent, %f } );
+        my $body = '';
+        if ( open my $fh, '<', $ajax ) { local $/; $body = <$fh> // ''; CORE::close $fh }
+        ok( $body =~ /^pid=$innocent$/m && $body =~ /^start(?:time|ticks)=\d+/m
+              && $body =~ /^kind=ajax$/m && $body =~ /^runtime=\S/m,
+            '617 writer: the ajax writer publishes a complete proven record' )
+          or diag "ajax record: $body";
+    }
+}
+
+# System menu writer, token platform: completion lands the
+# token, and a failed token read completes nothing.
+{
+    package I617Store;
+    sub list_indicators { return () }
+    package main;
+    my $lock = File::Spec->catfile( $home, 'i617-menu.lock' );
+    local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+    my $menu = Developer::Dashboard::SystemMenu::Runner->new(
+        config => {}, store => bless( {}, 'I617Store' ), platform => 'linux' );
+    my $mode = $menu->_token_mode;
+    SKIP: {
+        skip 'none-token platform; menu record named in header, not passed', 3
+          if $mode eq 'none';
+        _write_raw( $lock, "spawning $$\n" );
+        my ($status) = $menu->_complete_instance_record( $innocent, $mode );
+        my $record = '';
+        if ( open my $fh, '<', $lock ) { local $/; $record = <$fh> // ''; CORE::close $fh }
+        ok( $status eq 'done' && $record =~ /\A$innocent \S+\n\z/,
+            '617 writer: the menu completion publishes pid with its token' )
+          or diag "status=$status record=$record";
+        _write_raw( $lock, "spawning $$\n" );
+        my ($failed) = do {
+            no warnings 'redefine';
+            local *Developer::Dashboard::SystemMenu::Runner::_table_row =
+              sub { return { state => 'S', start_token => undef } };
+            local *Developer::Dashboard::SystemMenu::Runner::_start_ticks = sub { return undef };
+            $menu->_complete_instance_record( $innocent, $mode );
+        };
+        $record = '';
+        if ( open my $fh, '<', $lock ) { local $/; $record = <$fh> // ''; CORE::close $fh }
+        is( $failed, 'error', '617 writer: a failed menu token read is an error, not a record' );
+        unlike( $record, qr/\A$innocent\s*\z/,
+            '617 writer: no tokenless menu worker record stands' );
+    }
 }
 
 # AC1: the real workers starter, held mid-startup.
@@ -280,5 +438,74 @@ SKIP: {
         '617 AC1: a neighbour instance cannot prove this starter' );
     kill 'KILL', $starter;
 }
+
+# Real roads (cross-pair attack: the private guard alone
+# cannot prove a user start or stop). A tokenless record
+# naming a live stranger stands in an isolated home; the
+# real foreground serve must serve beside it, and the real
+# d2 stop must end that serve bounded, stranger untouched.
+SKIP: {
+    skip 'real serve road is POSIX here; Windows owed named', 5 if $^O eq 'MSWin32';
+    my $home4 = tempdir( CLEANUP => 1 );
+    my ( undef, undef, $files4 ) = _manager($home4);
+    my $probe = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, Proto => 'tcp' )
+      or die "cannot find a port: $!";
+    my $port4 = $probe->sockport;
+    CORE::close $probe;
+    _write_raw( $files4->web_state, { pid => $innocent, port => $port4, status => 'running' } );
+    my %env = (
+        HOME => $home4,
+        DEVELOPER_DASHBOARD_LIFETIME_PID => $$,
+        PERL5LIB => join( ':',
+            grep { defined && $_ ne '' }
+            ( File::Spec->catdir( $repo, 'blib', 'arch' ),
+              File::Spec->catdir( $repo, 'blib', 'lib' ), $ENV{PERL5LIB} ) ),
+    );
+    my $serve;
+    {
+        local @ENV{ keys %env } = values %env;
+        $serve = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, "-I$repo/lib", "$repo/bin/d2", 'serve', '--foreground',
+              '--host', '127.0.0.1', '--port', $port4 ],
+            { stdout => "$home4/out", stderr => "$home4/err" } );
+    }
+    push @own, $serve;
+    my $served = 0;
+    my $deadline = time() + 90;
+    while ( time() < $deadline ) {
+        my $sock = IO::Socket::INET->new(
+            PeerAddr => '127.0.0.1', PeerPort => $port4, Proto => 'tcp', Timeout => 2 );
+        if ($sock) { $served = 1; CORE::close $sock; last }
+        last if Developer::Dashboard::GoRoutine::process_exited($serve);
+        sleep 0.25;
+    }
+    my $err = '';
+    if ( open my $fh, '<', "$home4/err" ) { local $/; $err = <$fh> // ''; CORE::close $fh }
+    ok( $served, '617 road: the real serve starts over a tokenless record naming a stranger' )
+      or diag "serve stderr: $err";
+    ok( kill( 0, $innocent ), '617 road: the start signals no stranger' );
+    my $stop;
+    {
+        local @ENV{ keys %env } = values %env;
+        $stop = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, "-I$repo/lib", "$repo/bin/d2", 'stop', '-o', 'json' ],
+            { stdout => "$home4/stop-out", stderr => "$home4/stop-err" } );
+    }
+    push @own, $stop;
+    my $stop_deadline = time() + 120;
+    sleep 0.25 while time() < $stop_deadline
+      && !Developer::Dashboard::GoRoutine::process_exited($stop);
+    ok( Developer::Dashboard::GoRoutine::process_exited($stop),
+        '617 road: the real d2 stop completes bounded' );
+    my $gone_deadline = time() + 30;
+    sleep 0.25 while time() < $gone_deadline
+      && !Developer::Dashboard::GoRoutine::process_exited($serve);
+    ok( $served && Developer::Dashboard::GoRoutine::process_exited($serve),
+        '617 road: the stop ends the serve it proved' );
+    ok( kill( 0, $innocent ), '617 road: the stranger stands through start and stop' );
+    kill 'KILL', $serve, $stop;
+}
+
 
 done_testing();
