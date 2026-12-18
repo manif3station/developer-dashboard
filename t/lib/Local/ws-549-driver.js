@@ -101,6 +101,80 @@ globalThis.WebSocket = FakeWS;
   let replayed = false;
   if (FakeWS.all[1]) { FakeWS.all[1].openNow(); await sleep(400); replayed = FakeWS.all[1].sent.indexOf('ws:collector:flow549') >= 0; }
   const replaySent = FakeWS.all[1] ? FakeWS.all[1].sent : [];
-  console.log(JSON.stringify({ states, staleClosed, sockets: FakeWS.all.length, replayed, reconnectDelay, sharedSettled, replaySent, deferGot, deferSettled, deferLeaves, endedFirst, endedSecond, endedLeaves }));
+  // Bounded close watchdog (Ryan ruling, 18 Dec 2026).
+  // Root cause on Lucas's discriminator: a raw socket close
+  // was answered in 2 ms and reconnected in 1016 ms, while
+  // the library transport's close took 28757 ms on Windows,
+  // its output lost and cell 60 failing 7 of 10. The library
+  // armed reconnect only in onclose, so a close event that
+  // never lands left the page unreconnected for ever. The
+  // ruled contract: a five second close watchdog, then the
+  // standing one second reconnect timer. The cells below
+  // allow poll and scheduling slack over that named bound,
+  // never an unbounded wait. Date.now advances with the
+  // real waits here, so a watchdog on either clock is judged.
+  async function waitSockets(n, maxMs) {
+    const t0 = realNow();
+    while (FakeWS.all.length < n && realNow() - t0 < maxMs) {
+      await sleep(250); now += 250;
+    }
+    return FakeWS.all.length >= n;
+  }
+  const watch = {};
+  const second = FakeWS.all[1];
+  if (second) {
+    let watchSettled = 'pending', watchOutput = null, watchMessage = null;
+    globalThis.D2WS.runCommand('fix549.echo', { identity: 'watch549' })
+      .then(() => { watchSettled = 'resolved'; },
+            (e) => { watchSettled = 'rejected:' + (e && e.kind);
+                     watchOutput = e && e.output; watchMessage = e && e.message; });
+    second.frame('ws:cmd:watch549:fix549.echo', 'watch-partial');
+    // A transport whose close records, enters CLOSING and
+    // fires nothing, ever.
+    second.closeCalls = 0;
+    second.close = function () {
+      this.closeCalls++; this.closedAt = realNow();
+      this.closed = true; this.readyState = 2;
+    };
+    now += 46000;
+    watch.staleSuccessor = await waitSockets(3, 14000);
+    watch.staleDelay = watch.staleSuccessor && second.closedAt
+      ? (FakeWS.all[2].bornAt - second.closedAt) / 1000 : -1;
+    watch.settled = watchSettled; watch.output = watchOutput;
+    watch.message = watchMessage; watch.closeCalls = second.closeCalls;
+    if (FakeWS.all[2]) {
+      FakeWS.all[2].openNow(); await sleep(400); now += 400;
+      watch.replayed = FakeWS.all[2].sent.indexOf('ws:collector:flow549') >= 0;
+      // The late real close event publishes and arms nothing.
+      const beforeLate = FakeWS.all.length, statesBefore = states.length;
+      second.readyState = 3; second._fire('close', {});
+      await sleep(1400); now += 1400;
+      watch.lateQuiet = FakeWS.all.length === beforeLate
+        && states.length === statesBefore;
+      // A transport stuck in CLOSING without the library
+      // having asked: cell 58's shape, where the close was
+      // the transport's own and onclose never landed.
+      const third = FakeWS.all[2];
+      const closingAt = realNow();
+      third.readyState = 2;
+      watch.externalSuccessor = await waitSockets(4, 14000);
+      watch.externalDelay = watch.externalSuccessor
+        ? (FakeWS.all[3].bornAt - closingAt) / 1000 : -1;
+      if (FakeWS.all[3]) {
+        FakeWS.all[3].openNow(); await sleep(300); now += 300;
+        // Normal close unchanged: the event lands at once,
+        // the standing one second timer, no watchdog double.
+        FakeWS.all[3].close();
+        watch.normalSuccessor = await waitSockets(5, 6000);
+        watch.normalDelay = watch.normalSuccessor && FakeWS.all[3].closedAt
+          ? (FakeWS.all[4].bornAt - FakeWS.all[3].closedAt) / 1000 : -1;
+        if (FakeWS.all[4]) FakeWS.all[4].openNow();
+        await sleep(1500); now += 1500;
+      }
+    }
+  }
+  watch.sockets = FakeWS.all.length;
+  watch.states = states.slice();
+  console.log(JSON.stringify({ states, staleClosed, sockets: FakeWS.all.length, replayed, reconnectDelay, sharedSettled, replaySent, deferGot, deferSettled, deferLeaves, endedFirst, endedSecond, endedLeaves, watch }));
   process.exit(0);
 })();

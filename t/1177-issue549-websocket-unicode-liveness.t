@@ -333,14 +333,14 @@ $server->stop if $server && $started;
 
 SKIP: {
     require Developer::Dashboard::Platform;
-    skip 'node is not available', 8
+    skip 'node is not available', 14
       if !Developer::Dashboard::Platform::command_in_path('node');
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-549-driver.js' );
     # The node driver never ships (MANIFEST.SKIP and dist.ini
     # exclude it, as every JavaScript driver), but the Perl
     # cells in this file do: in a tarball the client half is
     # a named skip, never five reds on a missing driver.
-    skip 'ws-549-driver.js is not in this tree (tarball shape)', 8
+    skip 'ws-549-driver.js is not in this tree (tarball shape)', 14
       if !-f $driver;
     my $lib = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
     my $out = '';
@@ -378,6 +378,31 @@ SKIP: {
       or diag 'ended: first=' . ( $obs->{endedFirst} // '?' )
         . ' second=' . ( $obs->{endedSecond} // '?' )
         . ' leaves=' . ( $obs->{endedLeaves} // '?' );
+    # Bounded close watchdog (Ryan ruling, 18 Dec 2026, on
+    # Lucas's discriminator: raw close answered in 2 ms,
+    # reconnected in 1016 ms; the library transport's close
+    # 28757 ms on Windows, output lost, cell 60 failing 7 of
+    # 10). Reconnect was armed only in onclose, so a close
+    # event that never lands stood for ever. Named bound:
+    # five second watchdog, then the standing one second
+    # reconnect; the allowances below are poll and loaded-leg
+    # scheduling only. Windows leg decides the real shape.
+    my $w = $obs->{watch} // {};
+    ok( $w->{staleSuccessor} && ( $w->{staleDelay} // 99 ) <= 9,
+        'watchdog: a stale close that never fires onclose still reconnects, bounded' )
+      or diag 'watch: ' . JSON::PP->new->canonical->encode($w);
+    ok( ( $w->{settled} // '' ) eq 'rejected:connection'
+          && ( $w->{output} // '' ) =~ /watch-partial/
+          && ( $w->{message} // '' ) =~ /connection closed/,
+        'watchdog: output loss is named, never silent - connection rejection carrying the partial output' );
+    ok( $w->{replayed} && $w->{lateQuiet},
+        'watchdog: subscriptions replay, and the late close event publishes and arms nothing' );
+    ok( $w->{externalSuccessor} && ( $w->{externalDelay} // 99 ) <= 10,
+        'watchdog: a transport stuck in CLOSING on its own is completed too, bounded' );
+    ok( $w->{normalSuccessor} && ( $w->{normalDelay} // 99 ) <= 3.5,
+        'watchdog: a normal close is unchanged, the standing timer alone' );
+    ok( ( $w->{sockets} // 0 ) == 5 && ( $w->{normalDelay} // 0 ) >= 0.7,
+        'watchdog: no busy loop - one successor per close, backoff kept' );
 }
 
 
