@@ -3183,6 +3183,12 @@ function ddFetchAutosave() {
       }
       ddAutosavePlayUrl = ack.play_url;
       ddSavedInstruction = instruction;
+      // An ack outranks an unconfirmed submit: the server has
+      // just confirmed this text, so the submitted text is no
+      // longer the pending state. Standing, it made the acked
+      // text unsaved for ever, dropped a revert to the submitted
+      // text exact, and warned over a large acked edit.
+      ddSubmittedInstruction = null;
       ddClosingCarrier = false;
       return true;
     });
@@ -3231,20 +3237,28 @@ function ddSubmitEditor(mode, action, explicit) {
     // it fetches that edit while the page stands, large included,
     // or no closing carrier could ever take it. A bare GET
     // carried nothing, so any action over a newer edit saves it.
-    if ((ddSubmittedInstruction === null || mode !== 'render')
-        && ddUnsavedInstruction() !== null)
-      ddFetchAutosave();
+    // Play again over a standing submit posts no second carrier
+    // at the press - the double-submit guard stands - but the
+    // press must not consume the edit for nothing: a newer edit
+    // stands deferred, so blurring away from Play itself saves
+    // it whole while the page stands, a large one included.
+    if (ddSubmittedInstruction !== null && mode === 'render') {
+      if (ddUnsavedInstruction() !== null) ddAutosaveDeferred = true;
+    } else if (ddUnsavedInstruction() !== null) ddFetchAutosave();
     return;
   }
   // Save over a page nobody touched posts nothing: a canonical
   // rewrite for nothing drops sections the parser never knew.
   // Render still opens what stands.
-  if (explicit && mode !== 'render' && ddUnsavedInstruction() === null) return;
   if (ddActionWaiting) {
-    // Latest intent wins: Play after a waiting Save still renders.
+    // Latest intent wins, judged first: Play after a waiting
+    // Save still renders, and Save after a waiting Play over the
+    // same posted text renders nothing - the no-op return below
+    // swallowed that Save because the posted text is not unsaved.
     ddWaitingAction = { mode: mode, action: action };
     return;
   }
+  if (explicit && mode !== 'render' && ddUnsavedInstruction() === null) return;
   const instruction = ddComposeInstruction();
   if (explicit && (ddAutosavePromise
       || (ddSavedInstruction !== null && instruction === ddSavedInstruction))) {

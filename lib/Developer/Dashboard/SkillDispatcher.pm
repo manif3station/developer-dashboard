@@ -1338,22 +1338,25 @@ sub _skill_page_response {
 sub _merge_saved_url_query {
     my ( $target, $params ) = @_;
     my $uri = URI->new($target);
+    # Key identity is bytes, one spelling: the saved URL names
+    # its keys in unescaped bytes, the request in decoded text,
+    # and standing apart both copies survived the merge. Decoded
+    # text is UTF-8 exactly once, a byte string stands untouched,
+    # so the incoming value wins and escaping takes bytes too.
+    require Encode;
+    my $bytes = sub { utf8::is_utf8( $_[0] ) ? Encode::encode( 'UTF-8', $_[0] ) : $_[0] };
     my %merged;
     for my $pair ( split /&/, scalar( $uri->query // '' ) ) {
         next if $pair eq '';
         my ( $key, $value ) = split /=/, $pair, 2;
-        $merged{ uri_unescape($key) } = uri_unescape( defined $value ? $value : '' );
+        $merged{ $bytes->( uri_unescape($key) ) } = uri_unescape( defined $value ? $value : '' );
     }
     for my $key ( keys %{ $params || {} } ) {
         next if $key eq 'splat';
         my $value = $params->{$key};
         $value = $value->[ -1 ] if ref($value) eq 'ARRAY';
-        $merged{$key} = defined $value ? $value : '';
+        $merged{ $bytes->($key) } = defined $value ? $value : '';
     }
-    # Escaping takes bytes, as in the ajax query: decoded text
-    # is UTF-8 exactly once, a byte string stands untouched.
-    require Encode;
-    my $bytes = sub { utf8::is_utf8( $_[0] ) ? Encode::encode( 'UTF-8', $_[0] ) : $_[0] };
     $uri->query( join '&', map { uri_escape( $bytes->($_) ) . '=' . uri_escape( $bytes->( $merged{$_} ) ) } sort keys %merged )
       if %merged;
     return $uri->as_string;
