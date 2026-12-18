@@ -1630,7 +1630,8 @@ sub _normalize_saved_ajax_singleton {
 # _kill_saved_ajax_singleton($singleton)
 # Terminates older saved-Ajax Perl workers that share one singleton identifier.
 # Input: validated singleton string.
-# Output: true value.
+# Output: the burst's own verdict - false while a survivor
+# stands, never a constant 1 (issue 479 F3).
 sub _kill_saved_ajax_singleton {
     my ( $self, $singleton ) = @_;
     return 1 if !defined $singleton || $singleton eq '';
@@ -1638,16 +1639,26 @@ sub _kill_saved_ajax_singleton {
     # Issue 479: explicit scope. A readable marker for
     # another runtime is never signalled; see _pkill_perl for
     # the unmarked and Windows residuals the standing pins
-    # still carry.
-    my $manager = bless { paths => $self->{paths}, files => $self->{files} },
+    # still carry. F1: the product wiring builds this
+    # runtime with paths only (Web::App), so the file
+    # registry the recorded road reads is derived from
+    # those paths here, exactly as the spawn record writer
+    # above derives it - a files-undef manager read no
+    # records however green a hand-wired one was.
+    my $files = $self->{files};
+    if ( !$files && $self->{paths} ) {
+        require Developer::Dashboard::FileRegistry;
+        $files = $self->{files} =
+          Developer::Dashboard::FileRegistry->new( paths => $self->{paths} );
+    }
+    my $manager = bless { paths => $self->{paths}, files => $files },
       'Developer::Dashboard::RuntimeManager';
-    $manager->_pkill_perl(
+    return $manager->_pkill_perl(
         $pattern, undef,
         {   runtime_root => $self->{paths} ? $self->{paths}->state_root : '',
             singleton    => $singleton,
         },
-    );
-    return 1;
+    ) ? 1 : 0;
 }
 
 # _quote_process_pattern_literal($text)

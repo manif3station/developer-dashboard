@@ -1120,9 +1120,32 @@ sub _record_proves_pid {
     return 0;
 }
 
+# _started_not_before($child_row, $parent_row)
+# Issue 479 F5: whether one listing row started not before
+# another, on the finest token both rows carry (ticks in
+# preference to the whole-second started). Tokens compare
+# as digit strings, never as numbers, so Windows UTC ticks
+# keep every digit. No token both rows carry proves
+# nothing: a stale ppid is a number, not a parent.
+# Input: two listing rows. Output: boolean.
+sub _started_not_before {
+    my ( $child, $parent ) = @_;
+    for my $key (qw(ticks started)) {
+        my ( $c, $p ) = ( $child->{$key}, $parent->{$key} );
+        next if !defined $c || !defined $p || $c !~ /^\d+$/ || $p !~ /^\d+$/;
+        ( $c, $p ) = map { my $v = $_; $v =~ s/\A0+(?=\d)//; $v } ( $c, $p );
+        return ( length($c) <=> length($p) || $c cmp $p ) >= 0 ? 1 : 0;
+    }
+    return 0;
+}
+
 # _proven_own_pids(@pids)
 # The subset of pids proven this runtime's own by marker,
 # by a validated record, or by live descent from either.
+# Descent binds every hop: the parent stands in the same
+# listing and the child started not before it, so an older
+# orphan naming a reused proven pid, or a hop with no
+# readable start token, proves nothing (issue 479 F5).
 # Another runtime's readable marker refuses outright.
 # Input: pids. Output: hash reference of proven pids.
 sub _proven_own_pids {
@@ -1161,6 +1184,8 @@ sub _proven_own_pids {
             my $row = $row_of{$cursor} or last;
             my $ppid = $row->{ppid};
             last if !defined $ppid || $ppid <= 1 || $seen{$ppid}++;
+            my $parent = $row_of{$ppid} or last;
+            last if !_started_not_before( $row, $parent );
             if ( $is_direct->($ppid) ) { $proven{$pid} = 1; last; }
             $cursor = $ppid;
         }
@@ -1532,7 +1557,17 @@ sub stop_web {
         for my $proc ( $self->_find_web_processes ) {
             next if $proc->{args} !~ /^d2 web:/;
             next if $term_sent{ $proc->{pid} }++;
-            next if !$self->_web_process_for_port( $proc, $sweep_port );
+            if ( !$self->_web_process_for_port( $proc, $sweep_port ) ) {
+                # Issue 479 F7: unproven is named, never
+                # silently left - a titled generation on
+                # this port with no own marker and no
+                # validated record is this stop's survivor.
+                warn "d2 stop: titled pid $proc->{pid} on port "
+                  . "$sweep_port is unproven (no own marker, no "
+                  . "validated record); left standing\n"
+                  if $self->_titled_web_candidate_for_port( $proc, $sweep_port );
+                next;
+            }
             $self->_send_signal( 'TERM', $proc->{pid} );
             push @titled_web_pids, $proc->{pid};
         }
@@ -6423,9 +6458,13 @@ sub _spawn_windows_background_command {
 # no title, the Windows ajax road). Cross-runtime and
 # unproven matches are named and left standing; an unproven
 # name alone does not falsify the burst.
-# Identity recheck before KILL: where start ticks or a
-# marker were readable at TERM time they must be the same,
-# so a recycled pid is skipped and named.
+# Identity recheck before KILL: the start token read at
+# TERM time - ticks, or the whole-second creation epoch
+# where no ticks listing exists (issue 479 F2) - and any
+# marker must be the same, so a recycled or unreadable
+# pid is skipped and named. A survivor spared at that
+# recheck still stands, so it stays a survivor and the
+# burst returns false for it (F3).
 # Input: pattern, optional exclusion hash, optional scope.
 # Output: 1 only when no survivor stands; 0 with the
 # survivors named in a warning otherwise. Never 1 while a
@@ -6436,11 +6475,7 @@ sub _pkill_perl {
     return 0 if !$scope || !$scope->{runtime_root};
     local $_SIGNAL_DEADLINE = time() + 15;
     my $floor = sub { return $_[0] <= 4 || $_[0] == $$ };
-    my $ticks_of = sub {
-        my $rows = eval { $self->_identity_rows };
-        return {} if !$rows;
-        return { map { $_->{pid} => $_->{ticks} } @$rows };
-    };
+    my $token_of = sub { return $self->_identity_snapshot( $_[0] )->{ $_[0] } };
     my $marker_of = sub {
         return eval {
             $self->_read_process_env_marker( $_[0],
@@ -6464,7 +6499,6 @@ sub _pkill_perl {
     };
 
     my %identity;
-    my $ticks = $ticks_of->();
     for my $proc ( $self->_ps_processes ) {
         my $pid = $proc->{pid};
         next if !defined $pid || $pid !~ /^\d+$/ || $floor->($pid);
@@ -6486,7 +6520,7 @@ sub _pkill_perl {
               . "(no own marker, no validated record); left standing\n";
             next;
         }
-        $identity{$pid} = { ticks => $ticks->{$pid}, marker => $marker };
+        $identity{$pid} = { token => $token_of->($pid), marker => $marker };
         $send->( 'TERM', $pid );
     }
     if ( ref $self && defined $scope->{singleton} ) {
@@ -6497,7 +6531,7 @@ sub _pkill_perl {
             next if $exclude && $exclude->{$pid};
             next if !$self->_pid_is_running($pid);
             next if !$self->_record_proves_pid( $rec, $pid );
-            $identity{$pid} = { ticks => $ticks->{$pid}, marker => $marker_of->($pid) };
+            $identity{$pid} = { token => $token_of->($pid), marker => $marker_of->($pid) };
             $send->( 'TERM', $pid );
         }
     }
@@ -6506,29 +6540,37 @@ sub _pkill_perl {
     $wait_gone->(@termed);
     my @survivors = grep { $self->_pid_is_running($_) } @termed;
     if (@survivors) {
-        my %survivor = map { $_ => 1 } @survivors;
-        my $now_ticks = $ticks_of->();
+        my $now_tokens = $self->_identity_snapshot(@survivors);
         my @verified;
         for my $pid (@survivors) {
             next if $floor->($pid);
             my $was = $identity{$pid} || {};
-            if ( defined $was->{ticks}
-                && ( !defined $now_ticks->{$pid}
-                    || "$now_ticks->{$pid}" ne "$was->{ticks}" ) )
+            if ( defined $was->{token}
+                && ( !defined $now_tokens->{$pid}
+                    || "$now_tokens->{$pid}" ne "$was->{token}" ) )
             {
-                warn "d2: pid $pid was recycled during the grace; "
-                  . "left standing\n";
+                warn "d2: pid $pid was recycled or unreadable during "
+                  . "the grace; left standing\n";
                 next;
             }
             if ( defined $was->{marker} && $was->{marker} ne '' ) {
                 my $now = $marker_of->($pid);
-                next if !defined $now || $now ne $was->{marker};
+                if ( !defined $now || $now ne $was->{marker} ) {
+                    warn "d2: pid $pid lost its own marker during the "
+                      . "grace; left standing\n";
+                    next;
+                }
+            }
+            elsif ( !defined $was->{token} ) {
+                warn "d2: pid $pid has no start token or marker to "
+                  . "recheck; left standing\n";
+                next;
             }
             push @verified, $pid;
         }
         $send->( 'KILL', $_ ) for @verified;
         $wait_gone->(@verified);
-        @survivors = grep { $self->_pid_is_running($_) } @verified;
+        @survivors = grep { $self->_pid_is_running($_) } @survivors;
     }
     if ( @survivors || @failures ) {
         warn "d2: termination of $pattern left survivors ("
@@ -6638,6 +6680,24 @@ sub _proc_owned_by_current_user {
     return ( $proc->{uid} + 0 ) == ( $< + 0 ) ? 1 : 0;
 }
 
+# _titled_web_candidate_for_port($proc, $port)
+# Issue 479 F7: candidacy only, no identity - a titled web
+# naming this port at a host that can be this runtime's.
+# The stop judges proof separately, so an unproven
+# candidate on this port can be named as its survivor
+# instead of dropped silently, while a titled neighbour
+# on another port or a foreign host is not this stop's.
+# Input: process hash reference and port number.
+# Output: boolean.
+sub _titled_web_candidate_for_port {
+    my ( $self, $proc, $port ) = @_;
+    return 0 if !$proc || !defined $proc->{args} || !defined $port;
+    return 0 if $proc->{args} !~ /^d2 web:\s+(\S+):(\d+)$/;
+    my ( $host, $titled ) = ( $1, $2 );
+    return 0 if $titled != $port;
+    return $self->_serve_host_contends($host) ? 1 : 0;
+}
+
 # _web_process_for_port($proc, $port)
 # Issue 479: decides whether one scanned web process is the
 # serve for one port, the ownership test a stop's name
@@ -6671,12 +6731,8 @@ sub _web_process_for_port {
     # specific host that is not this runtime's is refused
     # even proven own - the host must match.
     return 0 if !$self->_proven_own_pid( $proc->{pid} );
-    if ( $args =~ /^d2 web:\s+(\S+):(\d+)$/ ) {
-        my ( $host, $titled ) = ( $1, $2 );
-        return 0 if $titled != $port;
-        return $self->_serve_host_contends($host) ? 1 : 0;
-    }
-    return 0 if $args =~ /^d2 web:/;
+    return $self->_titled_web_candidate_for_port( $proc, $port )
+      if $args =~ /^d2 web:/;
     my ( undef, undef, $rest ) = _dashboard_executable_shape($args);
     my $options = _cli_serve_options( defined $rest ? $rest : $args );
     if ( defined $options->{port} ) {
@@ -7743,6 +7799,14 @@ sub _adopt_web_listener_pid {
     return if ( $state->{pid} || 0 ) == $listener_pid;
 
     $state->{pid} = $listener_pid + 0;
+    # Issue 479 F4: the token moves with the pid. Keeping
+    # the wrapper's start token beside the listener's pid
+    # proved nobody, so an unmarked adopted serve survived
+    # its own stop. The listener's own token and scope are
+    # read now; no readable token leaves no token fields,
+    # never the wrapper's.
+    delete @{$state}{qw(startticks starttime)};
+    %{$state} = ( %{$state}, $self->_record_identity_fields( $listener_pid, 'serve' ) );
     $state->{status} = 'running';
     $state->{updated_at} = _now_iso8601( tz => "utc" );
     my $title = $self->_read_process_title($listener_pid);

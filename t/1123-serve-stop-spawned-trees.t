@@ -1527,8 +1527,20 @@ sub _staging_liveness {
 # identification): the cap is then whichever closes first,
 # no poll, sleep or conviction recheck is given time past
 # the hard deadline, and a later phase gets only the
-# remainder. Without one the wait keeps its own clocks
-# alone, the recheck a fresh probe under its own bound.
+# remainder. That ceiling is hard, not a time a reading may
+# be begun by: an HTTP probe is clamped to the deadline it
+# is handed, but nothing clamps a process-table scan, so a
+# scan begun inside the budget can return well past it
+# naming a master. Acceptance therefore rechecks the clock
+# every reading returned under - a result returning past
+# the hard deadline is convicted, however true, and no
+# poll or conviction recheck is even begun at or after it.
+# Inside the ceiling nothing is shrunk: own progress still
+# holds the wait to its cap, and a cap closing before the
+# ceiling still earns its recheck inside the remainder.
+# Without a hard deadline the wait keeps its own clocks
+# alone, the recheck a fresh probe under its own bound, so
+# readiness answering exactly at the cap is still seen.
 # Returns the
 # readiness test's true value, or undef when a clock closes
 # over a staging that still does not answer.
@@ -1543,12 +1555,29 @@ sub _await_staging {
         $cap_seconds  = $hard_deadline - $started;
         $cap_seconds  = 0 if $cap_seconds < 0;
     }
+    return undef if defined $hard_deadline && $started >= $hard_deadline;
+    # The one road every poll and every conviction recheck
+    # below asks through, so no arm can accept a reading
+    # another arm would convict. At the ceiling itself the
+    # budget is spent, so nothing new is begun; a reading
+    # returning exactly on it spent no more than the budget
+    # and stands, one returning past it does not. With no
+    # hard deadline this is the readiness test unchanged.
+    my $ask = sub {
+        my ($deadline) = @_;
+        return undef
+          if defined $hard_deadline && Time::HiRes::time() >= $hard_deadline;
+        my $ready = $ready_test->($deadline);
+        return undef
+          if defined $hard_deadline && Time::HiRes::time() > $hard_deadline;
+        return $ready;
+    };
     my $last        = _staging_fingerprint( $home, $log, $port, $cli, $before );
     my $quiet_since = $started;
     my $last_beat   = $started;
     my $poll        = 0;
     while (1) {
-        my $ready = $ready_test->($cap_deadline);
+        my $ready = $ask->($cap_deadline);
         return $ready if $ready;
         if ( Time::HiRes::time() >= $cap_deadline ) {
             # The conviction recheck never carries the cap
@@ -1559,7 +1588,7 @@ sub _await_staging {
             # shared hard deadline when the caller set one -
             # inside the budget, never past it - and under
             # its own ten-second bound when none stands.
-            $ready = $ready_test->($hard_deadline);
+            $ready = $ask->($hard_deadline);
             return $ready if $ready;
             return undef;
         }
@@ -1598,7 +1627,7 @@ sub _await_staging {
         # so an exited CLI over a clear port has nothing
         # still starting. Readiness is rechecked first.
         if ( process_exited($cli) && !_listener_pids($port) ) {
-            $ready = $ready_test->($hard_deadline);
+            $ready = $ask->($hard_deadline);
             return $ready if $ready;
             return undef;
         }
@@ -1611,7 +1640,7 @@ sub _await_staging {
         next if !$cap_closed && !$activity_closed;
         next if !$cap_closed
           && _staging_liveness( $cli, $before, $home, $port );
-        $ready = $ready_test->($hard_deadline);
+        $ready = $ask->($hard_deadline);
         return $ready if $ready;
         return undef;
     }
