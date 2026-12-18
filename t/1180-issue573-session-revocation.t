@@ -654,6 +654,20 @@
 # 56. A fifo session record hangs no housekeeper: bounded,
 #    report at ok false naming it, expired collected. Skips 3
 #    on Windows.
+# 57. Serve spawns no unmarked staged core: the supervision
+#    resolver preferred it where its text mentioned the command,
+#    a comment sufficing. The real command builder is judged in
+#    process, honestly - no server started to prove whose code
+#    it is. Shipped core or loud, operator file untouched.
+# 58. No housekeeper report prints a live session id: a fifo
+#    shadowing a live deeper copy named the whole bearer id in
+#    the report and collector log. Ok false, id nowhere. Skips
+#    3 on Windows.
+# 59. Invalid rotation loses no whole run at the real CLI: a
+#    config loading whole with an unsupported rotation key died
+#    before every stage. Report, cleanup, fault named.
+# 60. A refused session unlink is never ok true: fault in
+#    words, record standing, whole id nowhere.
 #
 # MULTI-SESSION, throughout: one user is several browsers.
 # Three real logins each for rotation, removal and logout,
@@ -5432,6 +5446,260 @@ SEAM
           or diag( "exit $clean_exit, output: " . substr( $clean_out, 0, 600 ) );
         chdir $REPO or die "Unable to chdir to $REPO: $!";
     }
+    # --- (57) Serve spawns no unmarked staged core -----------------
+    # Cells 52 and 55 judged the typed command. The serve seat was
+    # never judged: the shared supervision resolver prefers the
+    # staged core if its TEXT mentions the internal command, a
+    # comment sufficing, no managed marker asked, and the runtime
+    # manager spawns what it returns as web-foreground - the
+    # revocation server itself somebody else's code. THE SEAT,
+    # honestly named: this cell drives the real command builder
+    # the spawn consumes, in process, and judges the argument
+    # list it hands the spawn; it starts no server, because
+    # starting one to prove whose code it is would run the very
+    # file under judgement. THE CONTRACT: the built command
+    # names no unmarked staged core - the shipped core stands in
+    # its place - or building it dies loud naming the core. The
+    # operator file stands untouched.
+    {
+        require Developer::Dashboard::RuntimeManager;
+        my $home = tempdir( CLEANUP => 1 );
+        $ENV{HOME} = $home;
+        chdir $home or die "Unable to chdir to $home: $!";
+        my ( $healthy_out, $healthy_exit ) = run_d2_cmd( 'auth', 'list-users' );
+        my $rt   = build_runtime($home);
+        my $core = File::Spec->catfile( $rt->{paths}->home_runtime_root, 'cli', 'dd', '_dashboard-core' );
+        my $manager = Developer::Dashboard::RuntimeManager->new(
+            config => $rt->{config}, files => $rt->{files}, paths => $rt->{paths},
+            runner => {}, app_builder => sub { } );
+        my @healthy = $manager->_background_web_command( host => '127.0.0.1', port => 7890, workers => 1 );
+        ok( $healthy_exit == 0 && $healthy_out =~ /\[\s*\]/ && -f $core
+              && ( grep { $_ eq 'web-foreground' } @healthy )
+              && ( grep { File::Spec->canonpath($_) eq File::Spec->canonpath($core) } @healthy ),
+            'premise: healthy, the serve command builder really hands the spawn the staged managed core as web-foreground' )
+          or diag("core $core, command @healthy");
+
+        open my $keep_fh, '<:raw', $core or die "Unable to read $core: $!";
+        my $kept = do { local $/; scalar <$keep_fh> };
+        close $keep_fh;
+        my $operator = "#!/usr/bin/env perl\n"
+          . "# the operator own file - web-foreground collector-supervisor-foreground\n"
+          . "print \"serve-573-shadow-ran\\n\";\nexit 0;\n";
+        wfile( $core, $operator );
+        my ($alone_out) = capture { system $^X, $core };
+        ok( -f $core && $alone_out =~ /serve-573-shadow-ran/
+              && $operator =~ /web-foreground/ && $operator !~ /dashboard-managed|managed-helper/i,
+            'premise: an unmarked file at the core name mentioning the internal commands in a comment alone, proven to print its marker itself' )
+          or diag("unmarked core alone [$alone_out]");
+
+        my $built = eval { [ $manager->_background_web_command( host => '127.0.0.1', port => 7890, workers => 1 ) ] };
+        my $crash = $@ || '';
+        open my $after_fh, '<:raw', $core or die "Unable to read $core: $!";
+        my $after = do { local $/; scalar <$after_fh> };
+        close $after_fh;
+        my $shipped = ref $built eq 'ARRAY'
+          && !( grep { File::Spec->canonpath($_) eq File::Spec->canonpath($core) } @{$built} )
+          && ( grep { $_ eq 'web-foreground' } @{$built} )
+          && ( grep { /_dashboard-core\z/ && -f $_ } @{$built} );
+        my $loud = !defined $built && $crash =~ /core/i;
+        ok( ( $shipped || $loud ) && $after eq $operator,
+            '(57) serve spawns no unmarked staged core - the command builder hands the spawn the shipped core or dies loud naming the core, a comment mentioning web-foreground earning nothing, the operator file untouched' )
+          or diag( "staged core in command "
+              . ( ref $built eq 'ARRAY' && ( grep { File::Spec->canonpath($_) eq File::Spec->canonpath($core) } @{$built} ) ? 1 : 0 )
+              . ", operator standing " . ( $after eq $operator ? 1 : 0 ) . " crash [$crash]" );
+
+        wfile( $core, $kept );
+        chmod 0755, $core;
+        my @again = $manager->_background_web_command( host => '127.0.0.1', port => 7890, workers => 1 );
+        ok( ( grep { $_ eq 'web-foreground' } @again )
+              && ( grep { /_dashboard-core\z/ && -f $_ } @again ),
+            '(57) guard: the managed core restored, the serve command builds again - the seat was really there' )
+          or diag("command @again");
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # --- (58) No housekeeper report prints a live session id -------
+    # Cell 56 made the fifo fault name the record, and the name is
+    # the filename - which, where a fifo shadows a live deeper
+    # copy, IS the whole bearer id. The report and the collector
+    # log then carry a working token on a cadence; remove the fifo
+    # and the logged id works, proven by the guard. Session ids
+    # are never listed whole, the ruling this file opens on. THE
+    # CONTRACT: the report stands at ok false, the fifo and the
+    # deeper record standing, and the whole id appears nowhere in
+    # the output. The diagnostics here carry booleans alone, so
+    # this cell never prints what it forbids. A prefix or no name
+    # at all both pass; cell 56's harmless fixture name is no
+    # session, so naming that one stays lawful.
+  SKIP: {
+        skip 'no fifo can be staged on Windows - the fifo over a live session cells', 3
+          if $^O eq 'MSWin32';
+        my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
+        local $ENV{TEMP}   = $tmp;
+        local $ENV{TMP}    = $tmp;
+        my $home    = tempdir( CLEANUP => 1 );
+        my $home_rt = build_runtime($home);
+        $home_rt->{auth}->add_user( username => 'leak_user', password => 'leak-pass-12345678', role => 'helper' );
+        my ( undef, $cookie, $id ) = login( $home_rt, 'leak_user', 'leak-pass-12345678' );
+        my $rt = $layer_over->( $home, 'proj573leak' );
+        my ( undef, $staged_exit ) = run_d2_cmd( 'auth', 'list-users' );
+        my @sess_roots = $rt->{paths}->sessions_roots;
+        my $deeper = File::Spec->catfile( $sess_roots[1], "$id.json" );
+        my $live_before = ordinary( $rt, $cookie );
+        my $fifo = File::Spec->catfile( $sess_roots[0], "$id.json" );
+        POSIX::mkfifo( $fifo, 0600 ) or die "Unable to stage the shadowing fifo: $!";
+        ok( $staged_exit == 0 && @sess_roots == 2 && -p $fifo && -f $deeper
+              && $live_before == 200 && length($id) >= 16,
+            'premise: a fifo in the write root shadowing a live deeper session, the session proven live before it' );
+
+        my ( $out, $exit ) = run_d2_cmd('housekeeper');
+        ok( $exit != 0 && $out =~ /"ok"\s*:\s*(?:0|false)/
+              && $out =~ /removed_count/
+              && index( $out, $id ) < 0
+              && -p $fifo && -f $deeper,
+            '(58) no housekeeper report prints a live session id - the fifo fault stands at ok false with the whole bearer id nowhere in the output, both names standing' )
+          or diag( "exit $exit, whole id in output " . ( index( $out, $id ) >= 0 ? 1 : 0 )
+              . ', report standing ' . ( $out =~ /removed_count/ ? 1 : 0 )
+              . ', fifo standing ' . ( -p $fifo ? 1 : 0 )
+              . ', deeper standing ' . ( -f $deeper ? 1 : 0 ) );
+
+        CORE::unlink($fifo) if -p $fifo;
+        ok( ordinary( $rt, $cookie ) == 200,
+            '(58) guard: the fifo gone, that very session works again - the id at risk was a live bearer token, no fixture name' );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # --- (59) Invalid rotation loses no whole run, real CLI --------
+    # Cells 53 and 54 guarded the config LOAD. A config that loads
+    # perfectly and states a rotation nobody can honour - an
+    # unsupported key - is then validated before every stage,
+    # outside every guard, so the real command dies whole: no
+    # state root, no temp file, no expired session, no report.
+    # The cleanup that needs no rotation is most of the run. THE
+    # CONTRACT is cell 54's: the report stands at ok false and a
+    # non-zero exit, the cleanup done and named, the expired
+    # session collected, the rotation fault named in words.
+    {
+        my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
+        local $ENV{TEMP}   = $tmp;
+        local $ENV{TMP}    = $tmp;
+        my $home = tempdir( CLEANUP => 1 );
+        $ENV{HOME} = $home;
+        chdir $home or die "Unable to chdir to $home: $!";
+        my ( undef, $staged_exit ) = run_d2_cmd( 'auth', 'list-users' );
+        my $rt = build_runtime($home);
+        $rt->{auth}->add_user( username => 'rot_gone',  password => 'rot-gone-123456789', role => 'helper' );
+        $rt->{auth}->add_user( username => 'rot_stand2', password => 'rot-stand-12345678', role => 'helper' );
+        my ( undef, undef, $gone_id ) = login( $rt, 'rot_gone',   'rot-gone-123456789' );
+        my ( undef, $stand_cookie )   = login( $rt, 'rot_stand2', 'rot-stand-12345678' );
+        my @sess_roots = $rt->{paths}->sessions_roots;
+        my $base      = dirname( dirname( $sess_roots[0] ) );
+        my $gone_file = File::Spec->catfile( $sess_roots[0], "$gone_id.json" );
+        my $stale     = File::Spec->catdir( $base, 'stale573control59' );
+        wfile( File::Spec->catfile( $stale, 'sessions', 'gone573.json' ), "{}\n" );
+        wfile( File::Spec->catfile( $stale, 'runtime.json' ),
+            $JSON->encode( { runtime_root => File::Spec->catdir( $home, 'gone57359', '.developer-dashboard' ) } ) );
+        my $aged_temp = File::Spec->catfile( $tmp, 'dashboard-result-573-rotation' );
+        wfile( $aged_temp, "stale-573\n" );
+        my $old = time() - 7200;
+        utime $old, $old, $stale     or die "Unable to age $stale: $!";
+        utime $old, $old, $aged_temp or die "Unable to age $aged_temp: $!";
+        open my $sess_fh, '<:raw', $gone_file or die "Unable to read $gone_file: $!";
+        my $record = $JSON->decode( do { local $/; scalar <$sess_fh> } );
+        close $sess_fh;
+        $record->{expires_at} = strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime( time() - 3600 ) );
+        wfile( $gone_file, $JSON->encode($record) );
+        my $stander_before = ordinary( $rt, $stand_cookie );
+        my $config_file = File::Spec->catfile( $rt->{paths}->config_root, 'config.json' );
+        wfile( $config_file, $JSON->encode(
+            { collectors => [ { name => 'rot573job', rotation => { fortnights => 1 } } ] } ) );
+        ok( $staged_exit == 0 && -d $stale && -f $aged_temp && -f $gone_file
+              && !lstat File::Spec->catdir( $home, 'gone57359' )
+              && $stander_before == 200,
+            'premise: the real command staged while healthy, then a truly stale aged root, an aged temp file and a sole expired session beside a live stander, the config loading whole with one unsupported rotation key' );
+
+        my ( $out, $exit ) = run_d2_cmd('housekeeper');
+        ok( $exit != 0 && $out =~ /"ok"\s*:\s*(?:0|false)/
+              && $out =~ /removed_count/ && $out =~ /rotation|fortnights/i
+              && !lstat $stale && !lstat $aged_temp && !lstat $gone_file
+              && $out =~ /stale573control59/
+              && $out =~ /dashboard-result-573-rotation/,
+            '(59) invalid rotation loses no whole housekeeper run at the real CLI - the report stands at ok false and a non-zero exit, the cleanup that needs no rotation done and named, the expired session collected, the fault named' )
+          or diag( "exit $exit, stale standing " . ( -d $stale ? 1 : 0 )
+              . ', temp standing ' . ( -f $aged_temp ? 1 : 0 )
+              . ', expired standing ' . ( -f $gone_file ? 1 : 0 )
+              . ", output: " . substr( $out, 0, 600 ) );
+
+        wfile( $config_file, "{}\n" );
+        my ( $clean_out, $clean_exit ) = run_d2_cmd('housekeeper');
+        ok( $clean_exit == 0 && $clean_out =~ /"ok"\s*:\s*(?:1|true)/
+              && !lstat $stale && !lstat $aged_temp && !lstat $gone_file
+              && ordinary( $rt, $stand_cookie ) == 200,
+            '(59) guard: the rotation gone, the real command answers ok and everything collectable is gone, the stander standing' )
+          or diag( "exit $clean_exit, output: " . substr( $clean_out, 0, 600 ) );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
+    # --- (60) A refused session unlink is never ok true ------------
+    # The sweep counts a removal only where the unlink answers, and
+    # says nothing where it refuses: ok true, exit clean, the
+    # expired record standing for ever with nobody told. THE
+    # CONTRACT: the report stands at ok false with a fault in
+    # words, the record standing, the whole session id nowhere in
+    # it - cell 58's rule at this seat too. The refusal is this
+    # file's exact-path unlink seam, its bite asserted, because
+    # permission bits refuse no root leg.
+    {
+        require Developer::Dashboard::Housekeeper;
+        my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
+        local $ENV{TEMP}   = $tmp;
+        local $ENV{TMP}    = $tmp;
+        my $home = tempdir( CLEANUP => 1 );
+        my $rt   = build_runtime($home);
+        chdir $home or die "Unable to chdir to $home: $!";
+        $rt->{auth}->add_user( username => 'ref_gone', password => 'ref-gone-123456789', role => 'helper' );
+        my ( undef, undef, $id ) = login( $rt, 'ref_gone', 'ref-gone-123456789' );
+        my $gone_file = File::Spec->catfile( $rt->{paths}->sessions_root, "$id.json" );
+        open my $sess_fh, '<:raw', $gone_file or die "Unable to read $gone_file: $!";
+        my $record = $JSON->decode( do { local $/; scalar <$sess_fh> } );
+        close $sess_fh;
+        $record->{expires_at} = strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime( time() - 3600 ) );
+        wfile( $gone_file, $JSON->encode($record) );
+        ok( -f $gone_file && length($id) >= 16,
+            'premise: a sole expired session in the write root, collectable but for the refusal' );
+
+        $FAIL_UNLINK_573{$gone_file} = 1;
+        my $report = eval {
+            Developer::Dashboard::Housekeeper->new( paths => $rt->{paths} )
+              ->run( min_age_seconds => 3600 );
+        };
+        my $crash = $@ || '';
+        delete $FAIL_UNLINK_573{$gone_file};
+        my $encoded = ref $report eq 'HASH' ? $JSON->encode($report) : '';
+        my $shown = $encoded;
+        $shown =~ s/\Q$id\E/<session-id>/g;
+        $crash =~ s/\Q$id\E/<session-id>/g;
+        ok( ( $SEAM_BIT_573{$gone_file} || 0 ) >= 1
+              && -f $gone_file
+              && ref $report eq 'HASH' && !$report->{ok}
+              && ref $report->{faults} eq 'ARRAY' && @{ $report->{faults} }
+              && index( $encoded, $id ) < 0,
+            '(60) a refused session unlink is never silent success - the report stands at ok false with a fault in words, the expired record standing, its whole id nowhere in the report' )
+          or diag( "seam bit " . ( $SEAM_BIT_573{$gone_file} || 0 )
+              . ', expired standing ' . ( -f $gone_file ? 1 : 0 )
+              . ', whole id in report ' . ( index( $encoded, $id ) >= 0 ? 1 : 0 )
+              . " report [$shown] crash [$crash]" );
+
+        my $clean = Developer::Dashboard::Housekeeper->new( paths => $rt->{paths} )
+          ->run( min_age_seconds => 3600 );
+        ok( $clean->{ok} && !lstat $gone_file,
+            '(60) guard: the seam lifted, the same expired session is collected at ok true - the refusal was the only fault' );
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
+
 }
 
 # =====================================================================
@@ -6309,7 +6577,11 @@ needs no config standing named at ok false with the fault named.
 The same corrupt config at the real housekeeper command, whose core
 loads config at startup; no unmarked executable helper answering as
 the built-in beside the managed core; and no fifo session record
-hanging the housekeeper, the report bounded, ok false and naming it.
+hanging the housekeeper, the report bounded, ok false and naming it;
+serve spawning no unmarked staged core, the command builder judged
+in process; no housekeeper report printing a live session id where
+a fifo shadows a deeper copy; invalid rotation losing no whole run
+at the real CLI; and a refused session unlink never ok true.
 The header records the
 neighbouring suites, the exact three logout pins amended in this
 branch with their measured baseline reds and the one downstream
