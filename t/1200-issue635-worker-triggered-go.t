@@ -20,8 +20,7 @@ use Developer::Dashboard::GoRoutine qw(go wait_all channel context);
 # Ruled contract (Ryan, 18 Dec 2026): in a worker, every triggered
 # form of go() dies catchably naming the restriction, before IO
 # validation and before any ID, record or C registration;
-# context(after) is refused in a worker the same way; worker
-# kill() and timeout() die catchably too. Error wording is pinned
+# worker kill() and timeout() die catchably too. Error wording is pinned
 # loose (it must name the worker and the restricted thing, not an
 # exact sentence). Main and plain forms are unchanged.
 #
@@ -32,8 +31,20 @@ use Developer::Dashboard::GoRoutine qw(go wait_all channel context);
 # ID main can mint again, and the POD contracts cancel as safe
 # from several routines at once. Cooperative cancellation from a
 # worker is the designed feature; a guard that refuses context()
-# whole in a worker would break it and reds here. Only
-# context(after), which starts a watcher, is refused.
+# whole in a worker would break it and reds here.
+#
+# Worker context(after) is IN too (Ryan's ruling, 18 Dec 2026,
+# reversing the first cut). The watcher is a plain _eng_go routine
+# standing on named channels in the same locked registry: no
+# triggered ID, no cloned record, nothing in main's scheduler,
+# and on master a worker watcher fired on cancel. Refusing it was
+# over-refusal, API discipline dressed as safety. It is pinned by
+# effect and identity, not by absence of a die: the worker
+# callback must fire on the cancel reading that cancel's own
+# cause from the registry, and the stop sub returned to the
+# worker must win over a later, proven-delivered cancel. These
+# cells green on master and red under a guard that refuses the
+# watcher; they are the over-refusal net, named as such.
 #
 # Timing is scaled down from the ticket's after=8 in a 2-3s window
 # where discrimination is proven: the collision cell puts the
@@ -109,6 +120,24 @@ sub _pump_until {
         last if $done && $done->();
     }
     return;
+}
+
+# Bounded channel receive through choose with a default case, so a
+# watcher that never fires reds its cell in seconds instead of
+# hanging the helper to its deadline.
+sub _receive_within {
+    my ( $name, $seconds ) = @_;
+    my $end = time() + $seconds;
+    while ( time() < $end ) {
+        my $value;
+        my $which = Developer::Dashboard::GoRoutine::choose(
+            { receive => $name, into => \$value },
+            { default => 1 },
+        );
+        return $value if $which == 0;
+        sleep 0.01;
+    }
+    return undef;
 }
 
 sub _run_helper {
@@ -256,28 +285,90 @@ sub _run_helper {
     }
 
     if ( $mode eq 'ctxworker' ) {
-        context( with_cancel => 'c635w' );
+
+        # Worker context(after) is allowed and effective. Only
+        # main ever cancels, with its own cause, and the worker
+        # callback reports the state and cause it reads from the
+        # registry, so the firing can come from nowhere else and
+        # is not a bare absence of a die.
+        context( with_cancel_cause => 'c635w' );
+        channel( slot => 'r635ctxw', 10 );
+        _log_line( $log,
+            'PREMISE ctxworker err='
+              . ( context( err => 'c635w' ) // 'live' ) );
         my ( $ran, $result ) = _worker_attempt(
             'ctxworker',
             sub {
-                context( after => 'c635w',
-                    sub { _log_line( $log, 'WORKER-AFTER-FIRED' ) } );
+                my $stop = context( after => 'c635w',
+                    sub {
+                        channel(
+                            send => 'r635ctxw',
+                            'WORKER-AFTER err='
+                              . ( context( err => 'c635w' ) // 'live' )
+                              . ' cause='
+                              . ( context( cause => 'c635w' ) // 'none' )
+                        );
+                    } );
+                return ref $stop eq 'CODE' ? 1 : undef;
             }
         );
         _log_line( $log, $ran );
         _log_line( $log, $result );
 
-        # Cancel-delivery control on the same context: a main
-        # watcher must fire on this cancel, by rendezvous, or the
-        # worker callback's absence below proves only that cancel
-        # did nothing. The worker watcher, had it registered,
-        # stands in the same dispatch as this one.
-        context( after => 'c635w',
-            sub { channel( send => 'r635', 'cancel-delivered' ) } );
-        context( cancel => 'c635w' );
+        # Not a spurious firing: while the context stands live,
+        # the worker callback says nothing.
+        my $early = _receive_within( 'r635ctxw', 0.4 );
+        _log_line( $log,
+            'CTXWORKER-BEFORE fired=' . ( defined $early ? 1 : 0 ) );
+        context( cancel => 'c635w', cause => 'main-cancel-635' );
+        _log_line( $log,
+            _receive_within( 'r635ctxw', 5 ) // 'WORKER-AFTER none' );
+
+        # Stop wins, from the worker's own hand: the worker stands
+        # a watcher, calls the stop sub it was returned, and only
+        # then does main cancel. A main watcher on the same
+        # context firing proves that cancel was delivered, so the
+        # stopped callback's silence is the stop winning, not a
+        # cancel that did nothing.
+        context( with_cancel => 'c635s' );
+        channel( slot => 'r635ctxs', 10 );
+        go sub {
+            channel( send => 'r635', 'ran ctxstop' );
+            my $stop = eval {
+                context( after => 'c635s',
+                    sub { channel( send => 'r635ctxs', 'stop-lost' ) } );
+            };
+            my $err = $@ // '';
+            $err =~ s/\s+/ /g;
+            my $stopped = ref $stop eq 'CODE' ? $stop->() : 'nostop';
+            channel(
+                send => 'r635',
+                "RESULT ctxstop died="
+                  . ( $err ? 1 : 0 )
+                  . " handle="
+                  . ( ref $stop eq 'CODE' ? 1 : 0 )
+                  . " stopped=$stopped error=$err"
+            );
+        };
         _log_line( $log, channel( receive => 'r635' ) );
-        sleep 0.4;
-        _log_line( $log, 'CTXWORKER done=1' );
+        _log_line( $log, channel( receive => 'r635' ) );
+        context( after => 'c635s',
+            sub { channel( send => 'r635ctxs', 'cancel-delivered' ) } );
+        context( cancel => 'c635s' );
+
+        # The control and a lost stop share one channel: collect
+        # until the control stands and a bounded window after it
+        # has passed, so order cannot hide either one.
+        my ( $delivered, $lost ) = ( 0, 0 );
+        my $end = time() + 5;
+        while ( time() < $end ) {
+            my $got = _receive_within( 'r635ctxs', $delivered ? 0.6 : 5 );
+            last unless defined $got;
+            $delivered = 1 if $got eq 'cancel-delivered';
+            $lost      = 1 if $got eq 'stop-lost';
+            last if $delivered && $lost;
+        }
+        _log_line( $log, "CTXSTOP delivered=$delivered lost=$lost" );
         return;
     }
 
@@ -566,13 +657,22 @@ for my $mode (qw(kill timeout)) {
 {
     my ( $exited, $log ) = _run_mode('ctxworker');
     ok( $exited, 'context worker helper completed inside its deadline' );
-    _refused( $log, 'ctxworker', 'worker context(after)',
-        qr/context|main|after|trigger/i );
     like( $log, qr/^ran ctxworker$/m, 'premise: context worker ran' );
-    like( $log, qr/^cancel-delivered$/m,
+    like( $log, qr/PREMISE ctxworker err=live/,
+        'premise: the context was live before the worker watcher' );
+    like( _result( $log, 'ctxworker' ), qr/died=0 handle=1/,
+        'worker context(after) is not refused and returns its stop sub' );
+    like( $log, qr/CTXWORKER-BEFORE fired=0/,
+        'the worker watcher does not fire while the context stands live' );
+    like( $log, qr/WORKER-AFTER err=cancelled cause=main-cancel-635/,
+        'the worker watcher fires on the cancel, reading its own cause from the registry' );
+    like( $log, qr/^ran ctxstop$/m, 'premise: stop worker ran' );
+    like( _result( $log, 'ctxstop' ), qr/died=0 handle=1 stopped=1/,
+        'the stop sub returned to the worker stops its watcher' );
+    like( $log, qr/CTXSTOP delivered=1/,
         'control: the cancel was delivered, a main watcher on the same context fired' );
-    unlike( $log, qr/WORKER-AFTER-FIRED/,
-        'the refused worker context(after) callback never fires on that cancel' );
+    like( $log, qr/CTXSTOP delivered=\d+ lost=0/,
+        'stop wins: the stopped worker callback never fires on that cancel' );
 }
 
 {
@@ -630,9 +730,12 @@ t/1200-issue635-worker-triggered-go.t - triggered go() in a worker is refused, m
 =head1 PURPOSE
 
 Pins issue 635: every triggered form of go() in a plain-go worker
-dies catchably naming the restriction, context(after) and worker
-handle kill() and timeout() die the same way, main scheduling is
-never affected, and main and plain forms are unchanged.
+dies catchably naming the restriction and worker handle kill()
+and timeout() die the same way, main scheduling is never
+affected, and main and plain forms are unchanged. Worker
+context(cancel) and context(after) stay in: the locked registry
+by name and a plain watcher on named channels, pinned by effect
+and identity, stop included.
 
 =head1 WHY IT EXISTS
 
@@ -667,9 +770,10 @@ still firing as the standing control.
 =head1 EXPECTED STATE
 
 Red on master in the refusal, collision, every, phantom, kill,
-timeout and worker context(after) cells, with baselines green,
-worker context(cancel) among them: it is designed cross-routine
-cancellation in the locked C registry, not corruption, and must
-stay green after the guard lands too. All green
+timeout cells, with baselines green, worker context(cancel) and
+context(after) among them: designed cross-routine cancellation
+in the locked C registry and a plain watcher on named channels,
+not corruption. Those cells red under a guard that refuses the
+watcher and must stay green once it does not. All green
 once the worker guard lands. A skip is never a pass; the
 threadless shape is a different, named judgement, not a skip.
