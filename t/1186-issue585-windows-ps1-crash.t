@@ -46,6 +46,14 @@ my $PATH_SEP = $Config::Config{path_sep};
 # The stamp every mode carries: compact and extended wrap it in
 # parentheses, the tmux status strip stands it bare after its
 # clock glyph. One pattern judges all three.
+# No inherited Developer Dashboard environment may steer this
+# file: a stray state root, config root or state user from the
+# caller's shell would split the fixture from the engine, or
+# pass a cell on somebody else's state (Maya pin attack, 18 Dec
+# 2026). Scrubbed before the fixture is built; every run scrubs
+# again and applies only its named overrides.
+delete @ENV{ grep { /\A(?:DD_|DEVELOPER_DASHBOARD_)/ } keys %ENV };
+
 my $STAMP = qr/\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/;
 
 require Developer::Dashboard::PathRegistry;
@@ -60,14 +68,20 @@ require Developer::Dashboard::IndicatorStore;
 # judged fact - nonzero or signalled, empty stdout - not a blank
 # string a matcher might pass by absence.
 sub _run_ps1 {
+    my $overrides = ref $_[0] eq 'HASH' ? shift : {};
     my ( $home, $cwd, @args ) = @_;
-    local $ENV{HOME} = $home;
-    local $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = File::Spec->catdir( $REPO, 'lib' );
-    local $ENV{PERL5LIB} = join $PATH_SEP,
+    local %ENV = %ENV;
+    delete @ENV{ grep { /\A(?:DD_|DEVELOPER_DASHBOARD_)/ } keys %ENV };
+    $ENV{HOME} = $home;
+    $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = File::Spec->catdir( $REPO, 'lib' );
+    $ENV{PERL5LIB} = join $PATH_SEP,
       File::Spec->catdir( $REPO, 'blib', 'lib' ),
       File::Spec->catdir( $REPO, 'blib', 'arch' ),
       File::Spec->catdir( $REPO, 'lib' ),
       ( $ENV{PERL5LIB} || '' );
+    for my $k ( keys %$overrides ) {
+        defined $overrides->{$k} ? ( $ENV{$k} = $overrides->{$k} ) : delete $ENV{$k};
+    }
     my $err_fh = gensym;
     my $pid = IPC::Open3::open3( undef, my $out_fh, $err_fh, $^X, $HELPER, '--cwd', $cwd, @args );
     die "cannot run ps1 helper: $!" if !$pid;
@@ -236,6 +250,117 @@ my $fixture_cwd = File::Spec->catdir( $fixture_home, 'work' );
     like( $out, qr/my work dir/, 'cwd with spaces: the directory stands on the line' );
 }
 
+# 10. The tmpdir order, judged by where the state root actually
+# lands: <tmpdir>/<user>/developer-dashboard/state. This was the
+# second 585 fault - the engine read TMPDIR alone, Windows sets
+# TEMP, so C read an empty tree and no indicator rendered. Win32
+# order as implemented: TMPDIR, TEMP, TMP, first existing
+# writable directory, then C:/temp, /tmp, /. The fixed fallbacks
+# cannot be staged without writing to a real C:/temp, so they are
+# censused in source below, named as census not behaviour.
+# Output parity between the C and Perl renderers is NOT this
+# file's: it is discharged to t/1081-ps1-output-battery.t and
+# t/1104-ps1-macmenu-platform.t on the Windows leg, by name.
+my $cell = 0;
+sub _tmpdir_cell {
+    my ( $label, $env, $expected, $forbidden ) = @_;
+    my ( $base, $home, $cwd ) = _fresh_home();
+    my $user = 'i585-' . $$ . '-' . ++$cell;
+    my ( $rc, $sig, $out, $err ) = _run_ps1(
+        { %$env, DD_STATE_ROOT_USER => $user },
+        $home, $cwd, '--mode', 'compact' );
+    is( $rc, 0, "$label: exit 0" );
+    like( $out, $STAMP, "$label: renders" );
+    if ( defined $expected ) {
+        ok( -d File::Spec->catdir( $expected, $user, 'developer-dashboard', 'state' ),
+            "$label: state root under $expected" );
+    }
+    for my $no (@$forbidden) {
+        ok( !-e File::Spec->catdir( $no, $user ), "$label: nothing under $no" );
+    }
+    return $user;
+}
+{
+    my $t = File::Temp->newdir;
+    my %d = map { $_ => File::Spec->catdir( $t, $_ ) } qw(a b c);
+    make_path( values %d );
+    my $missing = File::Spec->catdir( $t, 'missing' );
+    my $file = File::Spec->catfile( $t, 'afile' );
+    open my $fh, '>', $file or die $!; close $fh;
+    if ( $^O eq 'MSWin32' ) {
+        _tmpdir_cell( 'win32 TMPDIR wins',
+            { TMPDIR => $d{a}, TEMP => $d{b}, TMP => $d{c} }, $d{a}, [ $d{b}, $d{c} ] );
+        _tmpdir_cell( 'win32 TEMP next',
+            { TMPDIR => undef, TEMP => $d{b}, TMP => $d{c} }, $d{b}, [ $d{c} ] );
+        _tmpdir_cell( 'win32 TMP last',
+            { TMPDIR => undef, TEMP => undef, TMP => $d{c} }, $d{c}, [] );
+        _tmpdir_cell( 'win32 missing TMPDIR skipped',
+            { TMPDIR => $missing, TEMP => $d{b}, TMP => $d{c} }, $d{b}, [$missing] );
+        _tmpdir_cell( 'win32 file TEMP skipped',
+            { TMPDIR => undef, TEMP => $file, TMP => $d{c} }, $d{c}, [] );
+        _tmpdir_cell( 'win32 empty TMPDIR skipped',
+            { TMPDIR => '', TEMP => $d{b}, TMP => $d{c} }, $d{b}, [ $d{c} ] );
+    }
+    else {
+        # POSIX: File::Spec->tmpdir takes TMPDIR only when it is
+        # an existing directory, else /tmp. TEMP and TMP are not
+        # POSIX tmpdir names and must be ignored.
+        _tmpdir_cell( 'posix TMPDIR wins',
+            { TMPDIR => $d{a}, TEMP => $d{b}, TMP => $d{c} }, $d{a}, [ $d{b}, $d{c} ] );
+        _tmpdir_cell( 'posix no TMPDIR means /tmp',
+            { TMPDIR => undef, TEMP => $d{b}, TMP => $d{c} }, '/tmp', [ $d{b}, $d{c} ] );
+        _tmpdir_cell( 'posix empty TMPDIR means /tmp',
+            { TMPDIR => '', TEMP => $d{b} }, '/tmp', [ $d{b} ] );
+        _tmpdir_cell( 'posix missing TMPDIR rejected like File::Spec',
+            { TMPDIR => $missing }, '/tmp', [$missing] );
+        _tmpdir_cell( 'posix file TMPDIR rejected like File::Spec',
+            { TMPDIR => $file }, '/tmp', [] );
+    }
+}
+
+# 11. Environment leakage: poisoned inherited variables must not
+# steer the engine, and the caller's environment stands restored.
+{
+    my $t = File::Temp->newdir;
+    my $poison = File::Spec->catdir( $t, 'poison-state' );
+    local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = $poison;
+    local $ENV{DEVELOPER_DASHBOARD_CONFIGS}    = File::Spec->catdir( $t, 'poison-config' );
+    local $ENV{DD_STATE_ROOT_USER}             = 'poison-user';
+    my %before = %ENV;
+    my $out = _renders( 'poisoned env', $fixture_home, $fixture_cwd, '--mode', 'compact' );
+    like( $out, qr/\x{2705}P/, 'poisoned env: the fixture collector still renders' );
+    ok( !-e $poison, 'poisoned env: inherited state root never created' );
+    is_deeply( \%ENV, \%before, 'poisoned env: caller environment restored whole' );
+}
+
+# 12. Stat_t census over all of xlib: the crash returns the day
+# one plain struct stat or fstat buffer lands in any unit Perl
+# headers reach. Comments stripped, floors so an empty scan
+# cannot pass.
+{
+    my @files = grep { /\.(?:h|xs|c)\z/ } glob File::Spec->catfile( $REPO, 'xlib', '*' );
+    cmp_ok( scalar @files, '>=', 10, 'census: xlib units scanned' );
+    my ( $stat_t, $calls, @bad ) = ( 0, 0 );
+    my $engine = '';
+    for my $f (@files) {
+        open my $fh, '<', $f or die "$f: $!";
+        local $/;
+        my $src = <$fh>;
+        $engine = $src if $f =~ /Ps1Engine/;
+        $src =~ s{/\*.*?\*/}{}gs;
+        $src =~ s{//[^\n]*}{}g;
+        $stat_t += () = $src =~ /\bStat_t\b/g;
+        $calls  += () = $src =~ /\b(?:stat|lstat)\s*\(/g;
+        push @bad, "$f plain struct stat" if $src =~ /\bstruct\s+stat\b/;
+        push @bad, "$f fstat"             if $src =~ /\bfstat\s*\(/;
+    }
+    cmp_ok( $stat_t, '>=', 8, 'census: Stat_t buffers present' );
+    cmp_ok( $calls,  '>=', 8, 'census: stat and lstat calls present' );
+    is_deeply( \@bad, [], 'census: no plain struct stat, no fstat, anywhere in xlib' );
+    like( $engine, qr/"TMPDIR",\s*"TEMP",\s*"TMP"/, 'census: Win32 env order in source' );
+    like( $engine, qr{"C:/temp",\s*"/tmp",\s*"/"}, 'census: Win32 fixed fallbacks in source' );
+}
+
 done_testing();
 
 __END__
@@ -290,7 +415,12 @@ shapes - and runs the staged helper in list form for each cell.
 The release metadata suite (t/15) requires the full POD heads this
 file carries. t/1104 judges the macmenu platform gate whose first
 Windows run found the crash, and t/1081 is the C ps1 output
-battery that also needs its Windows judgement.
+battery that also needs its Windows judgement. Output parity
+between the C and Perl renderers is discharged to
+t/1081-ps1-output-battery.t and t/1104-ps1-macmenu-platform.t
+on the Windows leg, by name, not judged here. This file also
+pins the tmpdir order by where the state root lands, inherited
+environment scrubbing, and a Stat_t census over xlib.
 
 =head1 EXAMPLES
 
