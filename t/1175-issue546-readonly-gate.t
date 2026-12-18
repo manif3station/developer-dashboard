@@ -3958,6 +3958,177 @@ CHILD
     }
 }
 
+# The fail-closed read above must survive another
+# project's save. The marker map is shared by every
+# root, and the save stamp replaces a marker that is
+# not an object with a fresh map holding the saving
+# root alone - so an explicit --editor for project A
+# over a corrupt shared map silently drops the very
+# corruption that was keeping project B read-only,
+# and B's repo false wins again. Nobody repaired
+# anything; B simply opened. The contract is that B
+# stays closed, not one mechanism: refusing the save
+# loudly until the operator repairs the file and a
+# save that somehow keeps B closed are both safe.
+# A refusal is the whole-or-not-at-all save already
+# pinned above, so it may leave neither the new wide
+# bind nor a rewritten operator file behind. The
+# guards keep the fix narrow: an absent map is still
+# created, a valid entry for B survives A's save,
+# and one unreadable entry for B inside a valid map
+# is B's problem alone - A's save succeeds, preserves
+# that entry as it stands, and B stays closed.
+{
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    require JSON::PP;
+    my $json = JSON::PP->new->canonical;
+    my $stage = sub {
+        my $fresh = tempdir( CLEANUP => 1 );
+        my %made = ( fresh => $fresh );
+        for my $name (qw(a b)) {
+            my $repo = File::Spec->catdir( $fresh, $name );
+            _wfile( File::Spec->catfile( $repo, '.developer-dashboard',
+                    'config', 'config.json' ),
+                qq|{"web":{"host":"127.0.0.1","port":17890,"no_editor":false}}\n|,
+                0644 );
+            my $cpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+            $made{$name} = {
+                repo => $repo,
+                cfg  => Developer::Dashboard::Config->new(
+                    files => Developer::Dashboard::FileRegistry->new( paths => $cpaths ),
+                    paths => $cpaths, repo_root => $repo ),
+            };
+            $made{file} ||= File::Spec->catfile(
+                $cpaths->home_runtime_path, 'config', 'config.json' );
+        }
+        return \%made;
+    };
+    my $read = sub {
+        my ($project) = @_;
+        chdir $project->{repo} or die "chdir $project->{repo}: $!";
+        return $project->{cfg}->web_settings;
+    };
+    my $bytes = sub {
+        my ($file) = @_;
+        open my $fh, '<:raw', $file or die "read $file: $!";
+        local $/;
+        my $content = <$fh>;
+        close $fh;
+        return $content // '';
+    };
+
+    for my $case (
+        [ 'a scalar', qq|{"web":{"no_editor_explicit":"corrupt"}}\n| ],
+        [ 'null',     qq|{"web":{"no_editor_explicit":null}}\n| ],
+      )
+    {
+        my ( $name, $corrupt ) = @{$case};
+        my $made = $stage->();
+        local $ENV{HOME} = $made->{fresh};
+        my $open = $read->( $made->{b} );
+        _wfile( $made->{file}, $corrupt, 0644 );
+        my $closed = $read->( $made->{b} );
+        ok( $open->{no_editor} == 0 && $closed->{no_editor} == 1
+              && $closed->{host} eq '127.0.0.1' && $closed->{port} == 17890,
+            "corrupt shared map premise ($name): B editable on repo false, then read-only" )
+          or diag "before=$open->{no_editor} after=$closed->{no_editor}"
+          . " host=$closed->{host} port=$closed->{port}";
+        chdir $made->{a}{repo} or die "chdir $made->{a}{repo}: $!";
+        my $saved = eval {
+            $made->{a}{cfg}->save_global_web_settings(
+                no_editor => 0, host => '0.0.0.0', port => 17891 );
+            1;
+        };
+        my $error = $@ // '';
+        my $b     = $read->( $made->{b} );
+        ok( $b->{no_editor} == 1,
+            "corrupt shared map ($name): A's explicit --editor never opens B" )
+          or diag 'saved=' . ( $saved // 'undef' )
+          . " error=$error B no_editor=$b->{no_editor}"
+          . ' operator=' . $bytes->( $made->{file} );
+        my $a = $read->( $made->{a} );
+        ok( $saved
+              || ( $error =~ /\S/ && $bytes->( $made->{file} ) eq $corrupt
+                && $a->{host} eq '127.0.0.1' && $a->{port} == 17890 ),
+            "corrupt shared map ($name): a refused save is loud and leaves file and bind standing" )
+          or diag "error=$error host=$a->{host} port=$a->{port}"
+          . ' operator=' . $bytes->( $made->{file} );
+        ok( $a->{no_editor} == ( $saved ? 0 : 1 ),
+            "corrupt shared map ($name): A's choice stands only if its save did" )
+          or diag 'saved=' . ( $saved // 'undef' ) . " A no_editor=$a->{no_editor}";
+        chdir $home or die "chdir $home: $!";
+    }
+
+    # Guards, each in its own home so no cell inherits
+    # another cell's map.
+    {
+        my $made = $stage->();
+        local $ENV{HOME} = $made->{fresh};
+        _wfile( $made->{file}, qq|{"web":{}}\n|, 0644 );
+        is( $read->( $made->{b} )->{no_editor}, 0,
+            'absent map premise: B editable on repo false' );
+        chdir $made->{a}{repo} or die "chdir $made->{a}{repo}: $!";
+        $made->{a}{cfg}->save_global_web_settings( no_editor => 1 );
+        my $a = $read->( $made->{a} );
+        my $b = $read->( $made->{b} );
+        chdir $home or die "chdir $home: $!";
+        ok( $a->{no_editor} == 1 && $b->{no_editor} == 0
+              && $bytes->( $made->{file} ) =~ /no_editor_explicit/,
+            'absent map guard: the save creates it, A closed, B untouched' )
+          or diag "A=$a->{no_editor} B=$b->{no_editor}"
+          . ' operator=' . $bytes->( $made->{file} );
+    }
+    {
+        my $made = $stage->();
+        local $ENV{HOME} = $made->{fresh};
+        chdir $made->{b}{repo} or die "chdir $made->{b}{repo}: $!";
+        $made->{b}{cfg}->save_global_web_settings( no_editor => 1 );
+        is( $read->( $made->{b} )->{no_editor}, 1,
+            'valid map premise: B read-only by its saved choice over repo false' );
+        chdir $made->{a}{repo} or die "chdir $made->{a}{repo}: $!";
+        $made->{a}{cfg}->save_global_web_settings( no_editor => 0 );
+        my $a = $read->( $made->{a} );
+        my $b = $read->( $made->{b} );
+        chdir $home or die "chdir $home: $!";
+        ok( $a->{no_editor} == 0 && $b->{no_editor} == 1,
+            'valid map guard: A gets its choice and B entry survives' )
+          or diag "A=$a->{no_editor} B=$b->{no_editor}"
+          . ' operator=' . $bytes->( $made->{file} );
+    }
+    {
+        my $made = $stage->();
+        local $ENV{HOME} = $made->{fresh};
+        chdir $made->{b}{repo} or die "chdir $made->{b}{repo}: $!";
+        $made->{b}{cfg}->save_global_web_settings( no_editor => 1 );
+        my $cfg = $json->decode( $bytes->( $made->{file} ) );
+        my ($b_key) = keys %{ $cfg->{web}{no_editor_explicit} };
+        die 'premise lost: no single B entry to corrupt'
+          if !defined $b_key
+          || keys %{ $cfg->{web}{no_editor_explicit} } != 1;
+        $cfg->{web}{no_editor_explicit}{$b_key} = 'corrupt';
+        _wfile( $made->{file}, $json->encode($cfg) . "\n", 0644 );
+        is( $read->( $made->{b} )->{no_editor}, 1,
+            'unreadable B entry premise: valid map, B read-only over repo false' );
+        chdir $made->{a}{repo} or die "chdir $made->{a}{repo}: $!";
+        my $saved = eval {
+            $made->{a}{cfg}->save_global_web_settings( no_editor => 0 );
+            1;
+        };
+        my $error = $@ // '';
+        my $a     = $read->( $made->{a} );
+        my $b     = $read->( $made->{b} );
+        my $kept  = $json->decode( $bytes->( $made->{file} ) );
+        chdir $home or die "chdir $home: $!";
+        ok( $saved && $a->{no_editor} == 0 && $b->{no_editor} == 1
+              && ( $kept->{web}{no_editor_explicit}{$b_key} // '' ) eq 'corrupt',
+            'unreadable B entry guard: A save succeeds, entry preserved, B still closed' )
+          or diag 'saved=' . ( $saved // 'undef' )
+          . " error=$error A=$a->{no_editor} B=$b->{no_editor}"
+          . ' operator=' . $bytes->( $made->{file} );
+    }
+}
+
 done_testing();
 
 __END__
