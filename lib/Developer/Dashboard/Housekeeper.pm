@@ -113,12 +113,20 @@ sub run {
     # removals above have really happened. Unguarded, the whole report
     # died with it and the operator was told cleanup failed over a tree
     # already cleaned, with nothing anywhere saying what went. The sweep
-    # resolves every root before it unlinks anything, so a fault here
+    # resolves every root before it unlinks anything, so a death here
     # means no session was touched: the cleanup that can be done stands
     # in the report, the fault is named in it in words, ok is false, and
     # no session is counted as collected. Never cleaned and lost, and
-    # never silent success over a layer nobody could judge.
-    my $swept = eval { $self->_sweep_expired_sessions( dry_run => $dry_run ) };
+    # never silent success over a layer nobody could judge. A standing
+    # session name that is no regular file, a fifo above all, or one
+    # storage cannot judge is the sweep's own fault beside its work,
+    # never an open that hangs the run and never a silent skip: the
+    # record is left standing and named where no record stands behind
+    # the name, the expired sessions beside it are collected and
+    # counted as collected, and ok is false.
+    my @session_faults;
+    my $swept = eval { $self->_sweep_expired_sessions( dry_run => $dry_run, faults => \@session_faults ) };
+    push @faults, map { { kind => 'expired-sessions', fault => $_ } } @session_faults;
     if ( defined $swept ) {
         $scanned->{expired_sessions} = $swept;
     }
@@ -147,12 +155,13 @@ sub run {
 # _sweep_expired_sessions(%args)
 # Removes expired helper-session records through the session store so stale
 # session files cannot accumulate unbounded between logins.
-# Input: optional dry_run boolean.
+# Input: optional dry_run boolean, and an optional faults array reference
+# the sweep's unjudgeable-record faults are pushed into in words.
 # Output: count of expired session files removed (or that would be removed).
 sub _sweep_expired_sessions {
     my ( $self, %args ) = @_;
     my $sessions = Developer::Dashboard::SessionStore->new( paths => $self->{paths} );
-    return $sessions->sweep_expired( dry_run => $args{dry_run} );
+    return $sessions->sweep_expired( dry_run => $args{dry_run}, faults => $args{faults} );
 }
 
 # _rotate_collector_logs(%args)
@@ -657,7 +666,16 @@ unparseable F<config.json>, an unsupported collector mode or any other load
 fault stands in the report under C<config> at C<ok> false, the collector-log
 stage alone does not run, and the cleanup that needs no config - state roots,
 temp files, the expired-session sweep - is done and named as usual, never
-silent whole loss and never silent success. Invalid rotation values in a
+silent whole loss and never silent success, at the real C<d2 housekeeper>
+command included: the shared core defers its startup merged-config alias
+loads for that command alone, which needs neither alias set, so this
+guarded load is the one that runs; config loading is tolerant nowhere
+else and every other command still dies loud at startup over a config
+nobody can load. A standing session name that is no regular file, a fifo
+above all, or one storage cannot judge hangs and loses nothing either:
+judged before any open, left standing, named in the report where no
+record stands behind the name, the expired sessions beside it collected
+and counted, C<ok> false and the command non-zero. Invalid rotation values in a
 config that loaded perfectly well are the one refusal before the stages: they
 die explicitly before anything is touched, so there is no cleanup to lose. An expired
 session copy in the write-target root is left governing, and not counted in

@@ -417,9 +417,24 @@ sub _session_file_candidates {
 # only what a real sweep would remove, so a held copy is not counted.
 # Files it cannot
 # read or parse as a session record are left untouched on purpose: the sweep only
-# removes records it can positively confirm are expired.
+# removes records it can positively confirm are expired. A standing
+# name that is no regular file, or one storage cannot judge, is a
+# fault, never an open (issue 573): the sweep opened every .json
+# name unjudged, so a fifo with no writer blocked the housekeeper
+# for ever after the earlier stages had really cleaned, no report
+# ever answering. Judged first, exactly as get and the operator
+# listing judge a record, such a name is left standing, the expired
+# records beside it are still collected, and the fault is named -
+# the record itself where the judgement proves no regular record
+# stands behind the name, a fifo, a directory or a dangling name,
+# so the name is no bearer token; unnamed where storage simply
+# cannot tell, because a live record may stand behind that name
+# and its filename is the whole session id.
 # Input: optional dry_run boolean - when true, counts what would be removed
-# without unlinking anything (DD-613, for Housekeeper's preview mode).
+# without unlinking anything (DD-613, for Housekeeper's preview mode), and
+# an optional faults array reference the unjudgeable-record faults are
+# pushed into in words; with no sink, such a fault dies loud after the
+# sweep rather than passing in silence.
 # Output: number of expired session files removed (or that would be removed).
 sub sweep_expired {
     my ( $self, %args ) = @_;
@@ -442,9 +457,20 @@ sub sweep_expired {
         }
         push @deeper, $candidate;
     }
+    my @unjudgeable;
     for my $entry (@entries) {
         next if $entry !~ /\A.+\.json\z/;
         my $file = File::Spec->catfile( $root, $entry );
+        # Issue 573: judged before any open, so a fifo hangs nothing.
+        my ( $state, $error ) = _path_judgement($file);
+        next if $state eq 'absent';
+        if ( $state eq 'indeterminate' ) {
+            push @unjudgeable,
+              ( $error eq 'not a regular file' || $error eq 'the name stands but its target does not' )
+              ? "the session record $entry in $root cannot be judged as a record ($error) and was left standing"
+              : "a session record in $root cannot be judged ($error) and was left standing";
+            next;
+        }
         open my $fh, '<:raw', $file or next;
         local $/;
         my $json = <$fh>;
@@ -464,6 +490,10 @@ sub sweep_expired {
         # a standing name like any other, so it holds it too.
         next if grep { ( _path_judgement( File::Spec->catfile( $_, $entry ) ) )[0] ne 'absent' } @deeper;
         $removed++ if $args{dry_run} || unlink $file;
+    }
+    if (@unjudgeable) {
+        die join( "\n", @unjudgeable ) . "\n" if ref( $args{faults} ) ne 'ARRAY';
+        push @{ $args{faults} }, @unjudgeable;
     }
     return $removed;
 }
@@ -511,7 +541,13 @@ resurrects a deeper copy behind the effective one, a dangling nearer
 name or intermediate fails closed rather than serving the deeper copy,
 C<sweep_expired> leaves an expired governing copy standing where
 another copy stands or cannot be judged beneath it, so routine cleanup
-resurrects nothing and touches no inherited store, a corrupt record
+resurrects nothing and touches no inherited store, and judges every
+standing session name before any open, so a fifo or other non-regular
+record hangs nothing: left standing, a fault in words - named where no
+regular record stands behind the name, unnamed where storage cannot
+tell, that filename being the whole session id - the expired records
+beside it still collected, dying loud where no faults sink was handed
+in, a corrupt record
 fails closed in C<from_cookie>,
 C<delete_unreadable_presented> lets logout end a record that stands but
 cannot be read, by the presented id, while leaving a readable record

@@ -223,7 +223,15 @@ the cleanup that can be done is done and named, the session sweep
 touches no session, the fault stands in the report in words with
 C<ok> false, and C<d2 housekeeper> exits non-zero over it; every stage
 is guarded the same way, removals recorded as they happen, so a refused
-temp unlink or a rotation fault loses no report either. An aged
+temp unlink or a rotation fault loses no report either. The same at the
+real command beside a merged config nobody can load: the shared core
+defers its startup config loads for C<d2 housekeeper> alone, the guarded
+load names the config fault at C<ok> false, the cleanup that needs no
+config is done and named, and every other command still dies loud at
+startup over that config. A fifo or other non-regular session name hangs
+no sweep: judged before any open, left standing and named in the report
+where no record stands behind the name, the expired sessions beside it
+collected, C<ok> false. An aged
 state root nobody can attribute - no runtime metadata, a corrupt or
 unreadable record, one recording no runtime root, or one recording no
 absolute runtime root - a bare name, blank space, a number or a relative

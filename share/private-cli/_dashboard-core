@@ -142,12 +142,26 @@ my $runner     = Developer::Dashboard::CollectorRunner->new(
     paths      => $paths,
 );
 my $config     = Developer::Dashboard::Config->new( files => $files, paths => $paths );
-$files->register_named_files( $config->file_aliases );
+# Issue 573: the housekeeper command loads no merged config at
+# startup. These two alias loads are the whole startup config read,
+# and unguarded they died d2 housekeeper whole beside one
+# unparseable config.json - no report, no cleanup - before the
+# housekeeper branch, so the guarded load inside the housekeeper,
+# the one that names the fault in the report at ok false and still
+# does every cleanup that needs no config, never ran at the seat
+# the operator has. The housekeeper needs neither alias set: it is
+# built from the paths alone and loads the config itself, judged,
+# for the collector-log stage only. This seat alone is deferred -
+# config loading is tolerant nowhere else, and every other command
+# still dies loud at startup over a config nobody can load, exactly
+# as it did.
+my $housekeeper_command = $cmd eq 'housekeeper' ? 1 : 0;
+$files->register_named_files( $config->file_aliases ) if !$housekeeper_command;
 my $pages      = Developer::Dashboard::PageStore->new( paths => $paths );
 my $page_runtime = Developer::Dashboard::PageRuntime->new(
     files   => $files,
     paths   => $paths,
-    aliases => $config->path_aliases,
+    aliases => $housekeeper_command ? {} : $config->path_aliases,
 );
 my $auth = Developer::Dashboard::Auth->new(
     files => $files,
@@ -2748,7 +2762,13 @@ C<dd_cdr>, C<which_dir>, prompt wiring, and tab-completion handlers (including
 completion for the real C<d2> command) across bash, zsh, POSIX sh, and
 PowerShell. While it is running, it rewrites
 its process title to the public-facing C<developer-dashboard ...> form so
-process listings do not leak the staged helper path.
+process listings do not leak the staged helper path. Startup loads the
+merged config for its file and path aliases, for every command but
+C<housekeeper>: that command needs neither alias set and loads the config
+itself, guarded, so C<d2 housekeeper> beside a config nobody can load
+still answers with its report, the fault named at C<ok> false and the
+cleanup that needs no config done, while every other command dies loud
+at startup over the same config exactly as it did.
 
 __END__
 

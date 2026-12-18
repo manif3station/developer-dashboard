@@ -556,7 +556,9 @@ sub _builtin_helper_command {
         paths => $paths,
         name  => $helper,
     );
-    my @shipped = _shipped_core_command( $helper, $paths );
+    my @shipped = _shipped_unmanaged_helper_command( $helper, $paths );
+    return @shipped if @shipped;
+    @shipped = _shipped_core_command( $helper, $paths );
     return @shipped if @shipped;
     return (
         Developer::Dashboard::InternalCLI::helper_path(
@@ -566,6 +568,45 @@ sub _builtin_helper_command {
     );
 }
 
+
+# _shipped_unmanaged_helper_command($helper, $paths)
+# Issue 573: the helper's own name is judged, not the core alone.
+# Staging preserves a user-owned unmarked file at the helper name,
+# quite rightly, and returning it unjudged let somebody else's code
+# answer d2 auth silently at whatever exit it chose, the managed
+# core standing untouched beside it - managed or shipped only,
+# false at the first name typed. Managed is judged exactly as
+# staging and the core seat judge it, the ownership marker or a
+# recognised pre-marker shape, read only. Where the staged helper
+# is no managed file - an unmarked executable, an unrunnable
+# operator file, a fifo or directory standing at its name - the
+# shipped code runs through this interpreter instead: the shipped
+# core under the helper's name for a core helper, which is all its
+# wrapper ever does, the shipped helper asset itself for the rest,
+# never a copy or a chmod into the home, so a read-only installed
+# share works as it is and the operator file and the staged core
+# stand byte for byte. A shipped asset that is not there dies loud
+# naming the helper, never an unknown command and never a custom
+# command of the same name: the canonical name stays terminal and
+# its exact path only. A Windows core helper never reaches here -
+# that seat bypasses the wrapper whole - and custom commands are
+# judged nowhere in this.
+# Input: helper name and path registry.
+# Output: shipped command list, or empty when the staged helper stands managed.
+sub _shipped_unmanaged_helper_command {
+    my ( $helper, $paths ) = @_;
+    my $staged = Developer::Dashboard::InternalCLI::helper_path(
+        paths => $paths,
+        name  => $helper,
+    );
+    return () if Developer::Dashboard::InternalCLI::_staged_helper_is_managed( $staged, $helper );
+    my $uses_core = Developer::Dashboard::InternalCLI::_helper_uses_dashboard_core($helper);
+    my $asset     = Developer::Dashboard::InternalCLI::_helper_asset_path( $uses_core ? '_dashboard-core' : $helper );
+    die "Unable to run built-in d2 command '$helper': the staged helper $staged is no managed helper file and the shipped helper is not there\n"
+      if !defined $asset || $asset eq '' || !-f $asset;
+    $shipped_helper_assets{$asset} = 1;
+    return $uses_core ? ( $asset, $helper ) : ($asset);
+}
 
 # _shipped_core_command($helper, $paths)
 # Issue 573: the core a core helper delegates to is judged too.
@@ -640,8 +681,9 @@ sub _skill_bare_init_command_name {
 # Execs one canonical built-in, terminally (issue 573). Once a
 # canonical built-in matches, no outcome reaches a custom command or
 # an unknown answer: a managed helper stripped of its executable bit
-# is repaired at staging, and anything the exec seat still cannot run
-# - a user-owned, directory or fifo target, a repair storage refused -
+# is repaired at staging, an unmanaged helper or core runs the shipped
+# code instead, and anything the exec seat still cannot run
+# - a repair storage refused above all -
 # dies loud in words here, rather than the switchboard ignoring the
 # refusal and running a project shadow in the built-in's place, or
 # answering the command typed as unknown. Custom commands keep the
@@ -1007,7 +1049,15 @@ either: an unmarked regular file at the staged core name, preserved by
 staging, is never execed and never restaged over - managed is judged
 by the ownership marker or a recognised pre-marker shape, the shipped
 core runs through this interpreter or the command dies loud naming the
-core, and the operator file stands byte for byte. A custom command of
+core, and the operator file stands byte for byte. The helper's own name
+is judged the same way, not the core alone: an unmarked executable, an
+unrunnable operator file, a fifo or a directory at the staged helper
+name never answers as the built-in, the managed core standing beside
+it or not - the shipped code runs through this interpreter, the shipped
+core under the helper's name for a core helper and the shipped helper
+asset itself for the rest, never a copy or a chmod into the home, or the
+command dies loud naming the helper, and the operator file and the
+staged core stand byte for byte. A custom command of
 no built-in name keeps its extension expansion.
 
 Built-in help requests are resolved through the shared CLI help catalog after
