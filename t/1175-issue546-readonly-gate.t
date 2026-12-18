@@ -4938,6 +4938,95 @@ CHILD
     chdir $home or die "chdir $home: $!";
 }
 
+# Q 6413623811 at 0e4ab467: the two web_settings reads in
+# refuse_mismatched_config_listener carry no eval, so a
+# malformed config throws out of the preflight. The throw
+# is the fail-closed outcome, not a hole: on the CLI roads
+# web_settings already ran before the preflight, and direct
+# API the exception prevents the reuse or the marker save
+# rather than permitting either. Q's suggested wrap is the
+# actual hole - eval returning undef makes the condition
+# false, so an unreadable policy would read as editable and
+# the other project's listener would be handed over, or the
+# live transition published. These cells lock the safe
+# contract without prescribing the message: an unreadable
+# policy dies loud at both reads and never returns success,
+# whether the die is the config error itself or an
+# eval-and-refuse that names it. Each shape first proves
+# the identical call returns plainly over a valid editable
+# config, so the refusal is the corruption, not the
+# listener shape, and again after repair.
+{
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    my $fresh = tempdir( CLEANUP => 1 );
+    my $proj  = File::Spec->catdir( $fresh, 'proj' );
+    my $other = File::Spec->catdir( $fresh, 'other' );
+    make_path( File::Spec->catdir( $proj, '.git' ), $other );
+    _wfile( File::Spec->catfile( $proj, '.developer-dashboard.json' ),
+        qq|{"web":{"no_editor":false}}\n|, 0644 );
+    local $ENV{HOME} = $fresh;
+    my $upaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+    my $ufiles = Developer::Dashboard::FileRegistry->new( paths => $upaths );
+    my $uconfig = Developer::Dashboard::Config->new(
+        files => $ufiles, paths => $upaths, repo_root => $proj );
+    my $ufile = File::Spec->catfile(
+        $upaths->home_runtime_path, 'config', 'config.json' );
+    _wfile( $ufile, "{}\n", 0644 );
+    chdir $proj or die "chdir $proj: $!";
+    my $umanager = Developer::Dashboard::RuntimeManager->new(
+        app_builder => sub { die "app_builder must not be reached\n" },
+        config => $uconfig, files => $ufiles, paths => $upaths,
+        runner => Developer::Dashboard::CollectorRunner->new(
+            collectors => Developer::Dashboard::Collector->new( paths => $upaths ),
+            config => $uconfig, files => $ufiles, paths => $upaths ),
+    );
+    my %base = (
+        host => '0.0.0.0', port => 17892, workers => 1, ssl => 0,
+        status => 'running', pid => $$,
+        config_root => $upaths->config_root,
+    );
+    my $foreign = { %base, project_root => $other };
+    my $own = { %base, project_root => $umanager->_project_identity };
+    my $request = { host => '127.0.0.1', port => 17892, ssl => 0, no_editor => 0 };
+    my $call = sub {
+        my ($which) = @_;
+        my $ok = eval {
+            $which eq 'foreign'
+              ? $umanager->refuse_mismatched_config_listener($foreign)
+              : $umanager->refuse_mismatched_config_listener( $own, 1, $request );
+            1;
+        };
+        return ( $ok, $@ // '' );
+    };
+    my ( $fok, $ferr ) = $call->('foreign');
+    my ( $ook, $oerr ) = $call->('own');
+    ok( $uconfig->web_settings->{no_editor} == 0 && $fok && $ook,
+        'unguarded premise: valid editable config, flagless foreign reuse and explicit live transition both return plainly' )
+      or diag "foreign=$ferr own=$oerr";
+    _wfile( $ufile, "{\"web\":{\n", 0644 );
+    my $settings = eval { $uconfig->web_settings };
+    my $serr = $@ // '';
+    ok( !$settings && $serr =~ /\S/,
+        'unguarded premise: the malformed operator config really throws in web_settings' )
+      or diag "settings=" . ( $settings ? 'hash' : 'undef' ) . " error=$serr";
+    ( $fok, $ferr ) = $call->('foreign');
+    ok( !$fok && $ferr =~ /\S/,
+        'unreadable policy refuses another project listener loudly, never reads as editable success' )
+      or diag 'returned=' . ( $fok // 'undef' ) . " error=$ferr";
+    ( $ook, $oerr ) = $call->('own');
+    ok( !$ook && $oerr =~ /\S/,
+        'unreadable policy refuses the explicit live transition loudly, before any marker can publish' )
+      or diag 'returned=' . ( $ook // 'undef' ) . " error=$oerr";
+    _wfile( $ufile, "{}\n", 0644 );
+    ( $fok, $ferr ) = $call->('foreign');
+    ( $ook, $oerr ) = $call->('own');
+    ok( $fok && $ook,
+        'repair guard: the identical calls return plainly again once the config is valid' )
+      or diag "foreign=$ferr own=$oerr";
+    chdir $home or die "chdir $home: $!";
+}
+
 done_testing();
 
 __END__
