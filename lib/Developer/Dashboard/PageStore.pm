@@ -105,15 +105,27 @@ sub _write_saved_page {
     die 'Invalid page path' if -l $file;
 
     $self->{paths}->ensure_dir( dirname($file) );
-    my $staging_root = File::Spec->catdir( dirname($root), '.dd-page-staging-' . basename($root) );
-    die 'Invalid page path' if -l $staging_root;
-    $self->{paths}->ensure_dir($staging_root);
-    die 'Invalid page path' if -l $staging_root || !-d $staging_root;
-    my ( $staging_id, $staging );
-    do {
-        $staging_id = sprintf '.dd-pending-%s-%s-%s', $$, time, ++$_saved_page_staging_seq;
-        $staging    = File::Spec->catfile( $staging_root, $staging_id );
-    } while ( -e $staging || -l $staging );
+
+    # The staging home is derived from the root as it stands on
+    # disk, never from its spelling: a root written with a
+    # trailing dot or slash is the same directory, and a name
+    # built from the root basename would overflow beside a long
+    # root and die beside a file already standing at that one
+    # fixed name. Each write takes its own short sibling
+    # directory, claimed by mkdir alone, outside every scanned
+    # tree, and removed once the rename lands.
+    my $real_root = abs_path($root) || $root;
+    my $parent    = dirname($real_root);
+    my ( $staging_root, $staging_id, $staging );
+    for ( 1 .. 100 ) {
+        $staging_root = File::Spec->catdir( $parent,
+            sprintf '.dd-staging-%s-%s-%s', $$, time, ++$_saved_page_staging_seq );
+        last if mkdir( $staging_root, 0700 );
+        $staging_root = undef;
+    }
+    die "Unable to stage saved page: $!\n" if !$staging_root;
+    $staging_id = 'pending';
+    $staging    = File::Spec->catfile( $staging_root, $staging_id );
     my $fh         = $self->_open_saved_page_at(
         root        => $staging_root,
         id          => $staging_id,
@@ -131,13 +143,16 @@ sub _write_saved_page {
         my $error = $@;
         close $fh;
         unlink $staging;
+        rmdir $staging_root;
         die $error;
     }
     if ( !rename $staging, $file ) {
         my $error = $!;
         unlink $staging;
+        rmdir $staging_root;
         die "Unable to write saved page: $error\n";
     }
+    rmdir $staging_root;
     $self->{paths}->secure_file_permissions($file);
     return $file;
 }

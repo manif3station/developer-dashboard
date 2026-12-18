@@ -2901,8 +2901,20 @@ function ddLoadBlocks(text) {
 const ddPreviewButton = document.getElementById('editor-preview-button');
 const ddSaveButton = document.getElementById('editor-save-button');
 const ddEditorActions = [ddPlayButton, ddPreviewButton, ddSaveButton].filter(function(button) { return button; });
-let ddSubmitStarted = false;
-let ddActionSubmitStarted = false;
+// One save state, never a pile of one-way flags: what the server
+// confirmed (ddSavedInstruction), what stands posted and
+// unanswered (ddPostedInstruction with its promise), whether an
+// autosave was asked for during that flight (ddAutosaveQueued),
+// whether an action stands waiting on the answer, and whether
+// the page is already leaving by a form submit or a render.
+// Every decision reads the current instruction against saved
+// and posted, so a no-op Save bricks nothing, a fresh edit is
+// always a fresh edit, and closing answers for exactly what is
+// neither saved nor posted.
+let ddNavigating = false;
+let ddActionWaiting = false;
+let ddPostedInstruction = null;
+let ddAutosaveQueued = false;
 let ddActionIntent = false;
 let ddAutosaveDeferred = false;
 let ddReleaseTimer = null;
@@ -2933,27 +2945,43 @@ function ddEncodedForm() {
   new FormData(ddForm).forEach(function(value, key) { data.append(key, value); });
   return data;
 }
+function ddUnsavedInstruction() {
+  const instruction = ddComposeInstruction();
+  return instruction === ddSavedInstruction || instruction === ddPostedInstruction
+    ? null : instruction;
+}
 function ddFetchAutosave() {
-  if (ddActionSubmitStarted) return null;
-  if (ddAutosavePromise) return ddAutosavePromise;
+  if (ddNavigating) return null;
+  if (ddAutosavePromise) {
+    // Asked for during a flight: remembered, never discarded.
+    // When the answer lands the current instruction is judged
+    // again, so an edit blurred in that window saves with no
+    // further input.
+    ddAutosaveQueued = true;
+    return ddAutosavePromise;
+  }
   ddCancelAutosaveTimer();
   ddMode.value = 'edit';
   const instruction = ddComposeInstruction();
   if (instruction === ddSavedInstruction) return null;
-  ddDirtyEdit = false;
   ddAutosaveDeferred = false;
-  ddSubmitStarted = true;
+  ddPostedInstruction = instruction;
+  const body = ddEncodedForm();
   // Fetch, never a form submit: a submit already navigating to
   // the editor cannot be turned into the render when Play lands
   // while the save stands unanswered, and posting Play anyway
-  // would save the same edit twice. Keepalive lets the save
-  // finish even if the page closes over it.
+  // would save the same edit twice. Keepalive only inside the
+  // spec's 64KiB quota: past it the browser refuses the request
+  // outright, so a large page saves by an ordinary fetch while
+  // the page stands, and closing over a large unsaved edit
+  // warns instead of dropping it (beforeunload below).
   ddAutosavePromise = fetch(ddForm.action, {
-    method: 'POST', body: ddEncodedForm(), keepalive: true
+    method: 'POST', body: body, keepalive: body.toString().length <= 65536
   }).then(function(response) {
     return response.text().then(function(text) {
       if (!response.ok) throw new Error('autosave ' + response.status);
       ddSavedInstruction = instruction;
+      if (ddComposeInstruction() === ddSavedInstruction) ddDirtyEdit = false;
       // The answer is the editor for the page as saved, so a
       // renamed bookmark names its own render here, never the
       // destination the old name carried.
@@ -2967,25 +2995,30 @@ function ddFetchAutosave() {
     return false;
   }).then(function(saved) {
     ddAutosavePromise = null;
+    ddPostedInstruction = null;
+    const queued = ddAutosaveQueued;
+    ddAutosaveQueued = false;
+    if (saved && queued && ddUnsavedInstruction() !== null) ddFetchAutosave();
     return saved;
   });
   return ddAutosavePromise;
 }
 function ddSubmitEditor(mode, action, explicit) {
-  if (explicit ? ddActionSubmitStarted : ddSubmitStarted && !ddAutosavePromise) return;
+  if (ddNavigating || ddActionWaiting) return;
+  const instruction = ddComposeInstruction();
   if (explicit && (ddAutosavePromise
-      || (ddSavedInstruction !== null && ddComposeInstruction() === ddSavedInstruction))) {
+      || (ddSavedInstruction !== null && instruction === ddSavedInstruction))) {
     // The edit stands posted, or saved, already: this action
     // posts no second save. It waits for the server, then opens
     // the render itself, so Play in the in-flight window is
-    // neither duplicated nor dropped. An edit typed since the
-    // autosave snapshot is a new edit and submits whole.
-    ddActionSubmitStarted = true;
+    // neither duplicated nor dropped. A Save over saved content
+    // is a plain no-op that leaves every guard down, and an edit
+    // typed since the snapshot is a new edit and goes whole.
+    ddActionWaiting = true;
     const finish = function(saved) {
-      if (!saved) { ddActionSubmitStarted = false; return; }
+      ddActionWaiting = false;
+      if (!saved) return;
       if (ddComposeInstruction() !== ddSavedInstruction) {
-        ddActionSubmitStarted = false;
-        ddSavedInstruction = null;
         ddSubmitEditor(mode, action, true);
         return;
       }
@@ -2994,6 +3027,7 @@ function ddSubmitEditor(mode, action, explicit) {
         || (action ? action.replace(/([?&])dd_play=1&?/, '$1').replace(/[?&]$/, '') : null)
         || (ddPlayButton && ddPlayButton.getAttribute('data-play-url'))
         || ddForm.action;
+      ddNavigating = true;
       window.location.href = destination;
     };
     if (ddAutosavePromise) { ddAutosavePromise.then(finish); }
@@ -3001,9 +3035,8 @@ function ddSubmitEditor(mode, action, explicit) {
     return;
   }
   ddCancelAutosaveTimer();
-  ddSubmitStarted = true;
-  ddDirtyEdit = false;
-  if (explicit) ddActionSubmitStarted = true;
+  ddCancelReleaseTimer();
+  ddNavigating = true;
   if (action) ddForm.action = action;
   ddMode.value = mode;
   ddComposeInstruction();
@@ -3042,43 +3075,63 @@ ddForm.addEventListener('focusout', function(event) {
 ddForm.addEventListener('focusin', function() {
   ddCancelAutosaveTimer();
 });
+window.addEventListener('beforeunload', function(event) {
+  // A large unsaved edit has no honest closing carrier: beacon
+  // and keepalive fetch both stop at the 64KiB quota. It is
+  // never dropped silently - the save starts now and the close
+  // is warned, so staying lets it land whole.
+  if (ddNavigating || !ddDirtyEdit) return;
+  if (ddUnsavedInstruction() === null) return;
+  ddMode.value = 'edit';
+  if (ddEncodedForm().toString().length <= 65536) return;
+  ddFetchAutosave();
+  event.preventDefault();
+  event.returnValue = 'A large unsaved edit is still saving.';
+});
 window.addEventListener('pagehide', function() {
-  // A dirty edit is answered for on the way out, whatever timer
-  // or flag it stood on: inside the blur deferral window, over
-  // an abandoned press, or focused again after the focusin
-  // cancelled the one timer. The beacon is urlencoded, the one
-  // spelling the server parses, and an edit already saved or
-  // submitted sends nothing.
-  if (ddActionSubmitStarted) return;
+  // What is neither saved nor posted is answered for on the way
+  // out, whatever timer, press or wait it stood on - inside the
+  // blur deferral, over an abandoned press, refocused, or typed
+  // while Play waited on a slow fetch. Content already posted
+  // gets no second copy, and a page leaving by its own submit
+  // sends nothing. The beacon is urlencoded, the one spelling
+  // the server parses; dirty stands, so a back-forward restore
+  // still knows the edit was never confirmed.
+  if (ddNavigating) return;
   if (!ddDirtyEdit && !ddAutosaveDeferred && ddAutosaveTimer === null) return;
   ddCancelAutosaveTimer();
   ddCancelReleaseTimer();
   ddMode.value = 'edit';
-  if (ddComposeInstruction() === ddSavedInstruction) return;
-  ddDirtyEdit = false;
-  ddAutosaveDeferred = false;
-  if (typeof navigator !== 'undefined' && navigator.sendBeacon) {
-    navigator.sendBeacon(ddForm.action, ddEncodedForm());
-  }
+  if (ddUnsavedInstruction() === null) return;
+  const body = ddEncodedForm();
+  if (typeof navigator !== 'undefined' && navigator.sendBeacon
+      && navigator.sendBeacon(ddForm.action, body)) return;
+  fetch(ddForm.action, { method: 'POST', body: body });
 });
 window.addEventListener('pageshow', function(event) {
   // Only a back-forward cache restore revives a page whose
   // submit-once flags already fired; an ordinary pageshow
   // resets nothing, so the double-submit guard stands.
   if (!event.persisted) return;
-  ddSubmitStarted = false;
-  ddActionSubmitStarted = false;
+  // Guards and flights reset; what was saved and what is still
+  // dirty stand, so an unsaved edit frozen into the cache is
+  // still answered for when the restored page closes.
+  ddNavigating = false;
+  ddActionWaiting = false;
   ddActionIntent = false;
-  ddAutosaveDeferred = false;
   ddAutosavePromise = null;
-  ddSavedInstruction = null;
-  ddAutosavePlayUrl = null;
-  ddDirtyEdit = false;
+  ddPostedInstruction = null;
+  ddAutosaveQueued = false;
   ddCancelReleaseTimer();
   ddCancelAutosaveTimer();
 });
 ddForm.addEventListener('submit', function() {
+  // An implicit Enter submit is the page leaving by that submit:
+  // closing over it must not beacon a second copy.
   ddComposeInstruction();
+  ddNavigating = true;
+  ddCancelAutosaveTimer();
+  ddCancelReleaseTimer();
 });
 ddEditorActions.forEach(function(button) {
   // Intent before focus moves: some browsers never focus a button
