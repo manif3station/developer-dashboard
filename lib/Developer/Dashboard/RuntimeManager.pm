@@ -1363,6 +1363,75 @@ sub stop_web {
     return _numeric_pid($pid);
 }
 
+# _dashboard_executable_shape($args)
+# Issue 479: the one tokeniser both web matchers judge by -
+# the starter scan and the name sweeps - so a shape one sees
+# the other sees alike. Ps args are space-joined, so a space
+# may stand only inside a path component, never before a
+# slash and never before a flag: that is what lets a spaced
+# home be read whole while dashboard words carried as
+# another program's arguments still cannot be read as the
+# executable being run. The head is an optional interpreter
+# (bare perl, a spaced absolute path ending in perl, the
+# standing relative, env and Windows arms), then perl flags
+# only - -I takes a spaced path ending where the next flag
+# or the executable begins, and -e or -E rejects the line
+# outright, because the script is the program being run and
+# everything after it is its @ARGV, however dashboard-shaped
+# - then the dashboard executable and its command. No .*
+# stands before the executable, so an editor, a grep, a
+# shell or tracing wrapper never qualifies. The dd/serve
+# script form carries the command in the executable's own
+# name; a bare developer-dashboard is the rewritten title.
+# Input: process argument string.
+# Output: executable name, command, remaining arguments and
+# a bare flag, or an empty list when the line is not a
+# dashboard executable shape.
+sub _dashboard_executable_shape {
+    my ($args) = @_;
+    return () if !defined $args;
+    $args =~ s/\A\s+//;
+    my $component  = qr{[^\/\s]+(?: +[^\/\s-][^\/\s]*)*};
+    my $spaced_dir = qr{\/(?:$component\/)*};
+    my $win_dir    = qr{[A-Za-z]:\\(?:[^\\\s]+(?: +[^\\\s-][^\\\s]*)*\\)*};
+    my @candidates;
+    if ( $args =~ /\A(?:\S+\/env\s+)?(?:${spaced_dir}perl(?:\d[\w.]*)?(?:\.exe)?|${win_dir}perl(?:\.exe)?|\S*perl\S*)\s+(.*)\z/si ) {
+        push @candidates, [ 1, $1 ];
+    }
+    push @candidates, [ 0, $args ];
+    for my $candidate (@candidates) {
+        my ( $interpreted, $line ) = @$candidate;
+        my $rejected = 0;
+        while ( $interpreted && $line =~ /\A-/ ) {
+            if ( $line =~ /\A--\s+(.*)\z/s ) { $line = $1; last; }
+            if ( $line =~ /\A-I\s*(${spaced_dir}$component|\S+)(?:\s+(.*))?\z/s ) {
+                $line = defined $2 ? $2 : '';
+                next;
+            }
+            if ( $line !~ /\A-(\S+)(?:\s+(.*))?\z/s ) { $rejected = 1; last; }
+            my ( $cluster, $after ) = ( $1, defined $2 ? $2 : '' );
+            for my $char ( split //, $cluster ) {
+                $rejected = 1 if $char eq 'e' || $char eq 'E';
+                last if $rejected || $char =~ /[IMmFildDxC0]/;
+            }
+            last if $rejected;
+            $after =~ s/\A\S+(?:\s+|\z)// if $cluster =~ /\A[IMmFC]\z/;
+            $line = $after;
+        }
+        next if $rejected;
+        next
+          if $line !~
+/\A($spaced_dir|$win_dir|\S*[\\\/])?(dd[\\\/]serve|d2|_dashboard-core|developer-dashboard)(?:\s+(.*))?\z/s;
+        my ( $prefix, $executable, $rest ) = ( $1, $2, defined $3 ? $3 : '' );
+        return ( 'dd/serve', 'serve', $rest, 0 ) if $executable =~ /\Add[\\\/]serve\z/;
+        next
+          if $rest !~
+          /\A(serve|web-foreground|web-ssl-backend-foreground)(?:\s+(.*))?\z/s;
+        return ( $executable, $1, defined $2 ? $2 : '', defined $prefix ? 0 : 1 );
+    }
+    return ();
+}
+
 # _web_start_processes_for_port($port)
 # Finds the processes of a web start that is still in flight
 # for one port: the serve command and its foreground helper,
@@ -1403,13 +1472,7 @@ sub _web_start_processes_for_port {
         # a slash, so a second program or dashboard words
         # in another program's arguments still cannot be
         # read as the executable being run.
-        my ( $command, $rest );
-        if ( $args =~ /\A\s*(?:\S*perl\S*\s+(?:-\S+\s+(?:[^-]\S*\s+)?)*)?(?:\S*\/|\/(?:[^\/\s]+(?: +[^\/\s]+)*\/)*)?(?:d2|_dashboard-core|developer-dashboard)\s+(serve|web-foreground|web-ssl-backend-foreground)(?:\s+(.*))?\z/s ) {
-            ( $command, $rest ) = ( $1, $2 );
-        }
-        elsif ( $args =~ /\A\s*(?:\S*perl\S*\s+(?:-\S+\s+(?:[^-]\S*\s+)?)*)?(?:\S*\/|\/(?:[^\/\s]+(?: +[^\/\s]+)*\/)*)?dd\/serve(?:\s+(.*))?\z/s ) {
-            ( $command, $rest ) = ( 'serve', $1 );
-        }
+        my ( undef, $command, $rest ) = _dashboard_executable_shape($args);
         next if !defined $command;
         $rest = '' if !defined $rest;
         # The CLI's own option rules (finding 4912894318):
@@ -6105,13 +6168,13 @@ sub _looks_like_web_process {
     # carries the command in the executable's own name,
     # stands here too, so a sweep sees what the late watch
     # sees. Port and marker judging stay with the callers.
-    my $spaced = qr{\/(?:[^\/\s]+(?: +[^\/\s]+)*\/)*};
-    return 1 if $proc->{args} =~ m{^(?:\S+[\\/]|$spaced)?_dashboard-core\s+(?:serve|web-foreground|web-ssl-backend-foreground)(?:\s+(?!logs(?:\s|$)|workers(?:\s|$)).*)?$};
-    return 1 if $proc->{args} =~ m{^(?:\S+[\\/])?perl(?:\.exe)?(?:\s+-\S+)*\s+(?:\S+[\\/]|$spaced)?_dashboard-core\s+(?:serve|web-foreground|web-ssl-backend-foreground)(?:\s+(?!logs(?:\s|$)|workers(?:\s|$)).*)?$}i;
-    return 1 if $proc->{args} =~ m{^(?:\S+/env\s+)?perl(?:\s+-\S+)*\s+(?:\S+/|$spaced)?d2\s+serve(?:\s+(?!logs(?:\s|$)|workers(?:\s|$)).*)?$};
-    return 1 if $proc->{args} =~ m{^(?:\S+/|$spaced)?d2\s+serve(?:\s+(?!logs(?:\s|$)|workers(?:\s|$)).*)?$};
-    return 1 if $proc->{args} =~ m{^(?:(?:\S+/env\s+)?perl(?:\s+-\S+)*\s+)?(?:\S+/|$spaced)?dd/serve(?:\s+(?!logs(?:\s|$)|workers(?:\s|$)).*)?$};
-    return 0;
+    my ( $executable, $command, $rest, $bare ) =
+      _dashboard_executable_shape( $proc->{args} );
+    return 0 if !defined $executable;
+    return 0 if $executable eq 'd2' && $command ne 'serve';
+    return 0 if $executable eq 'developer-dashboard' && !$bare;
+    return 0 if $rest =~ /\A(?:logs|workers)(?:\s|\z)/;
+    return 1;
 }
 
 # _ps_processes()
