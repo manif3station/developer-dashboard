@@ -130,11 +130,14 @@ sub add_user {
     # so storage itself refuses it in words. Only a genuinely new
     # account - no name standing in any layer - lands in the write root.
     my @candidates = $self->_user_file_candidates($username);
-    my $account_lock = @candidates ? $self->_account_lock( dirname( $candidates[-1] ) ) : undef;
-    my ( @standing, @failures, %seen_copy );
-    for my $copy (@candidates) {
-        next if $seen_copy{ File::Spec->canonpath($copy) }++;
-        my ( $state, $error ) = _path_judgement($copy);
+    my ( $account_locks, $copies, $judgements, $new_file ) = $self->_account_write_locks(
+        \@candidates,
+        new_file => sub { $self->_user_file($username) },
+    );
+    my ( @standing, @failures );
+    for my $index ( 0 .. $#{$copies} ) {
+        my $copy = $copies->[$index];
+        my ( $state, $error ) = @{ $judgements->[$index] };
         next if $state eq 'absent';
         if ( $state eq 'indeterminate' && $error ne 'not a regular file' ) {
             push @failures, "the account record in $copy could not be judged ($error), so that copy was not rotated";
@@ -143,7 +146,7 @@ sub add_user {
         push @standing, $copy;
     }
     if ( !@standing && !@failures ) {
-        my $file = $self->_user_file($username);
+        my $file = defined $new_file ? $new_file : $self->_user_file($username);
         # DD-599: write to a per-writer temp file with an unpredictable name and
         # secure it BEFORE the atomic rename into the final, predictable path -
         # never open the final path directly and secure it afterward. The final
@@ -224,8 +227,10 @@ sub verify_user {
 }
 
 # _account_lock($users_root)
-# The one account lock every account writer takes (issue 573):
-# without it two concurrent rotations could interleave their
+# The one account lock every account writer normally takes, in
+# the layer named (issue 573; _account_write_locks below is the
+# one degraded seat, add, rotation and removal alone): without
+# it two concurrent rotations could interleave their
 # per-copy renames and split a layered account - project one
 # password and epoch, home another - both reporting success, and
 # a revoke could overwrite a rotation with the old password
@@ -244,15 +249,129 @@ sub verify_user {
 # Output: lexical lock handle, released on close or scope exit.
 sub _account_lock {
     my ( $self, $users_root ) = @_;
+    my $lock = $self->_try_account_lock($users_root);
+    die $lock->{message} if ref $lock eq 'HASH';
+    return $lock;
+}
+
+# _try_account_lock($users_root)
+# Takes the account lock in one layer, reporting a refused open
+# instead of dying over it (issue 573): the degraded seat below
+# may fall back only where the open itself was refused EACCES,
+# EPERM or EROFS - a read-only or unwritable home end - judged
+# by errno name, never by number or by the words storage chose.
+# Any other open failure carries the same message _account_lock
+# always died with, for the caller to die with unchanged, and a
+# flock failure still dies here: a lock file that opens but will
+# not lock is no ground for writing under another lock.
+# Input: users root, or none to discover strict.
+# Output: lexical lock handle, undef where no root stands, or a
+#         hash reference of refused boolean and the die message.
+sub _try_account_lock {
+    my ( $self, $users_root ) = @_;
     $users_root = ( $self->{paths}->users_roots( read_only => 1 ) )[-1]
       if !defined $users_root;
     return if !defined $users_root;
     my $root = dirname($users_root);
     $self->{paths}->_ensure_dir($root) if !-d $root;
     my $lock = File::Spec->catfile( $root, '.accounts.lock' );
-    open my $fh, '>>', $lock or die "Unable to open $lock: $!\n";
+    my $fh;
+    if ( !open $fh, '>>', $lock ) {
+        my $error = "$!";
+        return {
+            refused => ( $!{EACCES} || $!{EPERM} || $!{EROFS} ) ? 1 : 0,
+            message => "Unable to open $lock: $error\n",
+        };
+    }
     flock( $fh, LOCK_EX ) or die "Unable to lock $lock: $!\n";
     return $fh;
+}
+
+# _account_write_locks($candidates, new_file => $coderef)
+# The locks an add, rotation or removal writes under (issue
+# 573). The home-end lock first, blocking, exactly as always:
+# where it stands, nothing below changes, the copies judged
+# inside it and a name that is not a regular file still the
+# caller's to attempt in place. Only where that open is refused
+# EACCES, EPERM or EROFS may the write degrade, and only where
+# every copy can be judged and no copy stands in the refused
+# layer: a read-only home then bricks no project-only account,
+# while a layered account, an unjudgeable copy, a flock failure
+# or any other errno rethrows the original lock error before
+# anything is changed, never a project copy alone certified
+# whole. Degraded, each standing layer's own .accounts.lock -
+# the seat the bulk fallback already takes - is held together,
+# sorted by canonical path so two degraded writers can never
+# deadlock, and the copies are judged again inside: a standing
+# set that moved dies loud with nothing changed. A genuinely
+# new account locks its write layer where that is not the
+# refused one; an unknown removal takes no lock and the caller
+# dies unknown. Bulk revoke, a named revoke and the login
+# writes take no seat here and stay strict.
+# HONEST LIMITS, named: degraded writers serialise against each
+# other and against the bulk per-copy fallback, which holds the
+# same layer lock, but not against a holder of the home lock
+# itself - another user the home end still admits, or a
+# permissions change mid-write - and a login backfill beside a
+# refused home lock still fails strict, warned, as it always
+# did. A home auth directory that cannot even be created dies
+# in the ensure before the open and is not degraded either.
+# Input: candidate record paths in lookup order, and for an add
+#        a coderef naming the write file of a new account.
+# Output: lock handles, the deduplicated copies, their
+#         inside-lock judgements in the same order, and the new
+#         account file where the degraded seat named it.
+sub _account_write_locks {
+    my ( $self, $candidates, %args ) = @_;
+    my ( @copies, %seen_copy );
+    for my $copy ( @{$candidates} ) {
+        next if $seen_copy{ File::Spec->canonpath($copy) }++;
+        push @copies, $copy;
+    }
+    return ( [], \@copies, [], undef ) if !@{$candidates};
+    # The home end is the last candidate as discovered, never the
+    # last left after deduplication: an overlay naming the home
+    # layer itself deduplicates the home copy to the front, and
+    # the lock must still stand where it always stood.
+    my $home_root = dirname( $candidates->[-1] );
+    my $home_lock = $self->_try_account_lock($home_root);
+    if ( ref $home_lock ne 'HASH' ) {
+        return ( [ defined $home_lock ? $home_lock : () ], \@copies,
+            [ map { [ _path_judgement($_) ] } @copies ], undef );
+    }
+    die $home_lock->{message} if !$home_lock->{refused};
+    my @judgements = map { [ _path_judgement($_) ] } @copies;
+    die $home_lock->{message}
+      if grep { $_->[0] eq 'indeterminate' } @judgements;
+    my @standing = map { $copies[$_] }
+      grep { $judgements[$_][0] eq 'present' } 0 .. $#copies;
+    die $home_lock->{message}
+      if grep {
+        File::Spec->canonpath( dirname($_) ) eq File::Spec->canonpath($home_root)
+      } @standing;
+    my $new_file;
+    my @lock_roots;
+    if (@standing) {
+        my %seen_root;
+        @lock_roots = sort { File::Spec->canonpath($a) cmp File::Spec->canonpath($b) }
+          grep { !$seen_root{ File::Spec->canonpath($_) }++ }
+          map { dirname($_) } @standing;
+    }
+    elsif ( $args{new_file} ) {
+        $new_file = $args{new_file}->();
+        die $home_lock->{message}
+          if File::Spec->canonpath( dirname($new_file) )
+          eq File::Spec->canonpath($home_root);
+        @lock_roots = ( dirname($new_file) );
+    }
+    else {
+        return ( [], \@copies, \@judgements, undef );
+    }
+    my @locks  = map { $self->_account_lock($_) } @lock_roots;
+    my @inside = map { [ _path_judgement($_) ] } @copies;
+    die "the account copies changed while the degraded account locks were taken, so nothing was changed\n"
+      if grep { $inside[$_][0] ne $judgements[$_][0] } 0 .. $#copies;
+    return ( \@locks, \@copies, \@inside, $new_file );
 }
 
 # _record_still_stands($user, $file)
@@ -266,10 +385,11 @@ sub _account_lock {
 # decoding to the same canonical record, may be written over; changed,
 # vanished, corrupt or unjudgeable all refuse the stale write, and the
 # login then holds no live session against the record as it stands.
-# The re-read stands inside the one account lock every account
-# writer takes (issue 573), so nothing in the same chain can land
-# between the re-read and the rename; chains whose last root
-# differs are not serialised against each other.
+# The re-read stands inside the home-end account lock (issue
+# 573), so no home-lock writer in the same chain can land between
+# the re-read and the rename; the bulk per-copy fallback, a
+# degraded layer-lock writer and a chain whose last root differs
+# are not serialised against it.
 # Input: verified user hash reference, record file path.
 # Output: boolean.
 sub _record_still_stands {
@@ -558,10 +678,11 @@ sub remove_user {
     # test while the copy that suppresses it is deleted and success is
     # certified over a record live again the moment it can be judged.
     my @candidates = $self->_user_file_candidates($username);
-    my $account_lock = @candidates ? $self->_account_lock( dirname( $candidates[-1] ) ) : undef;
+    my ( $account_locks, $copies, $judgements ) = $self->_account_write_locks( \@candidates );
     my @files;
-    for my $file (@candidates) {
-        my ( $state, $error ) = _path_judgement($file);
+    for my $index ( 0 .. $#{$copies} ) {
+        my $file = $copies->[$index];
+        my ( $state, $error ) = @{ $judgements->[$index] };
         die "Unable to remove user $username: the account record in $file could not be judged ($error), so nothing was removed\n"
           if $state eq 'indeterminate';
         push @files, $file if $state eq 'present';
@@ -1232,11 +1353,18 @@ helper user; when the owner of such a record next logs in successfully, the stre
 before that write, and before an epoch backfill alike: a rotation,
 revocation or removal landing during the derivation refuses the stale
 write. One account lock in the auth directory of the last visible
-root serialises the account writers that take it - add, rotation, removal,
+root normally serialises the account writers that take it - add, rotation, removal,
 named revoke and the login writes - with derivations outside it, so
 successful rotations fully under that lock do not interleave their
-per-copy renames. A layered account can still split: the bulk
-per-copy fallback can land beside a home-lock writer, and a partial
+per-copy renames. Where that lock open alone is refused, a read-only
+home, and every copy can be judged with none standing in the refused
+layer, an add, rotation or removal degrades to each standing layer's
+own lock held together; a layered or unjudgeable account still fails
+loud whole, and a named revoke and the login writes stay strict.
+A layered account can still split: the bulk
+per-copy fallback or a degraded writer can land beside a home-lock
+writer - degraded writers serialise against each other and the bulk
+fallback, not against a holder of the home lock itself - and a partial
 failure or a crash between renames can leave copies split. Readers never take it:
 a check mid-rotation can see the effective copy new and a deeper
 one old transiently. Chains whose last root differs are not
@@ -1279,7 +1407,7 @@ command is run in that chain itself. It dies in words for an
 unknown user or any copy it could not cut. C<remove_user> unlinks the lowest-precedence
 copy first, in reverse lookup order, and stops at the first refusal, so a failed removal never
 resurrects an older record, its password or its sessions; C<revoke_all_sessions>
-attempts every account name the reachable roots enumerate, best effort, discovery included where discovery returns - a faulty config overlay dies uncaught before anything is attempted, and an unjudgeable C<.git> outside the home can drop the project layer whole, or adopt an outer project, the dropped accounts unnamed - nothing in the failures certified cut, and
+attempts every account name the reachable roots enumerate, best effort, discovery included: a faulty config overlay is excluded, never followed, and named in the loud non-zero failure while the healthy base accounts are still cut, and an unjudgeable C<.git> outside the home ends the tolerant climb - no project, the home layer alone, never an outer project, the dropped accounts unnamed - nothing in the failures certified cut, and
 returns the failures for the caller to report non-zero - a layer
 discovery cannot judge and a standing users root it could not open
 among them, the accounts behind either uncut until storage recovers

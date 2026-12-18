@@ -172,8 +172,9 @@ landing during the derivation refuses the stale write, and the raced
 login holds no live session. The re-read stands inside the one
 account lock the account writers in the same chain normally take, so
 no writer holding that lock lands between it and the rename; the
-bulk per-copy fallback below, under a layer lock of its own, is not
-serialised against it, and neither is a chain whose last root differs. A live
+bulk per-copy fallback below, and a degraded add, rotation or
+removal under layer locks of its own, are not serialised against
+it, and neither is a chain whose last root differs. A live
 WebSocket connection the gate admitted is session-bound: a sweep about once
 a second, and a recheck before every send, end it when the login
 no longer stands, named by a best-effort C<session_revoked>
@@ -189,14 +190,22 @@ C<d2 auth revoke --help> and the like - are errors, not help) cuts every session
 the account kept, for a stolen session; C<--all> is best effort
 then loud, and exactly this: discovery tries strict first, and where
 strict dies over a layer storage cannot judge, the reachable roots
-from the tolerant scan are used beside that failure in words. Two
-discovery faults stand outside even that: a faulty config overlay -
-a symbolic link, uninspectable, or another user's - dies uncaught
-before anything is attempted, and a C<.git> outside the home that
-storage cannot judge reads to the tolerant walk as no project
-there, so the project layer is dropped whole, or an outer project
-adopted in its place, the dropped accounts unnamed. Where
-discovery returns, every
+from the tolerant scan are used beside that failure in words. A
+faulty config overlay - a symbolic link, uninspectable, or another
+user's - is judged on its own beside the base roots, excluded
+where its validator refuses, never followed, and named in the loud
+non-zero failure, while the healthy base accounts are still cut;
+the exact bulk command defers the shared core's startup config
+loads, as the housekeeper does, because its chain reads no config
+content - said honestly, C<--all> beside an unparseable
+C<config.json> may therefore succeed where every account is cut
+clean, while a named revoke, an extra argument and every other
+shared-core command still die loud at startup over it. A C<.git>
+outside the home that storage cannot judge ends the tolerant
+climb: no project at all, the home layer alone, never an outer
+project adopted in its place, so a broken marker loses the
+project whole for the tolerant commands too, the dropped accounts
+unnamed. Every
 account name those roots enumerate is attempted over those roots
 alone, one account at a time under the account lock - and where the
 home-end lock itself cannot be taken, for any reason the lock can
@@ -226,14 +235,29 @@ visible chain only - the layers this process discovered; another chain,
 under a different home, layer set or installation this process cannot
 see, keeps its old password and its old sessions standing until the
 command is run in that chain itself. One account lock at the
-home-end root serialises the account writers in the same chain that
-take it, so successful rotations fully under that lock do not
-interleave their per-copy renames. That is not a promise that a
-layered account can never split between passwords: the bulk
-per-copy fallback can land beside a home-lock writer, and a partial
-failure or a crash between renames can leave copies split, loud
-where the command lives to report it. Readers never take the lock,
-and chains whose last root differs are not serialised against each other. Removing a user unlinks the lowest-precedence copy first, in reverse lookup order, and stops
+home-end root normally serialises the account writers in the same
+chain that take it, so successful rotations fully under that lock
+do not interleave their per-copy renames. Where that lock open
+alone is refused - a read-only or unwritable home end, EACCES,
+EPERM or EROFS - and every copy can be judged with none standing
+in the refused layer, an add, rotation or removal degrades to
+each standing layer's own account lock, held together and the
+copies judged again inside, so a project-only account can still
+be rotated or removed and no shadow is created; a layered
+account, an unjudgeable copy, a flock failure or any other errno
+fails loud whole before anything is changed, and a named revoke,
+the bulk seat and the login writes take no degraded seat - a login
+backfill beside a refused home lock still fails strict, warned.
+That is not a promise that a layered account can never split
+between passwords: the bulk per-copy fallback and a degraded
+writer can land beside a home-lock writer - degraded writers
+serialise against each other and against the bulk fallback, which
+holds the same layer lock, but not against a holder of the home
+lock itself, another user the home end still admits or a
+permissions change mid-write - and a partial failure or a crash
+between renames can leave copies split, loud where the command
+lives to report it. Readers never take the lock, and chains whose
+last root differs are not serialised against each other. Removing a user unlinks the lowest-precedence copy first, in reverse lookup order, and stops
 at the first refusal, so a failed removal never resurrects an older record,
 its password or the sessions a rotation cut. An unknown username is an error,
 never silent success, and so is a mistyped auth action. Cannot-tell is
@@ -279,7 +303,8 @@ C<ok> false, and C<d2 housekeeper> exits non-zero over it; every stage
 is guarded the same way, removals recorded as they happen, so a refused
 temp unlink or a rotation fault loses no report either. The same at the
 real command beside a merged config nobody can load: the shared core
-defers its startup config loads for C<d2 housekeeper> alone, the guarded
+defers its startup config loads for C<d2 housekeeper> and the exact
+bulk revoke alone, the guarded
 load names the config fault at C<ok> false, the cleanup that needs no
 config is done and named, and every other shared-core command still
 dies loud at startup over that config, the collector run of the

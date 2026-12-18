@@ -690,7 +690,8 @@ stage alone does not run, and the cleanup that needs no config - state roots,
 temp files, the expired-session sweep - is done and named as usual, never
 silent whole loss and never silent success, at the real C<d2 housekeeper>
 command included: the shared core defers its startup merged-config alias
-loads for that command alone, which needs neither alias set, so this
+loads for that command and the exact bulk revoke alone, neither
+needing an alias set, so this
 guarded load is the one that runs; config loading is tolerant nowhere
 else and every other shared-core command still dies loud at startup over
 a config nobody can load, the collector run of the housekeeper included;

@@ -1055,7 +1055,7 @@ stands as no directory, or nothing can stand under it - the shipped asset
 runs through this interpreter, executable bit or not, never a chmod copy
 into that home, so a read-only installed share works as it is, an unrelated
 command is not bricked at staging, and a command that does read the home,
-auth strict - named revoke, login, session check, add and removal fail closed over exactly the same home, while C<revoke-sessions --all> alone attempts reachable copies where discovery returns - a faulty config overlay dies uncaught first, an unjudgeable C<.git> outside the home can drop the project layer unnamed - each under its own layer lock where the home-end lock cannot be taken, non-zero, nothing behind the broken home certified cut. A shipped asset that is not there at all dies loud naming the helper, an unmanaged staged helper never that asset,
+auth strict - named revoke, login, session check, add and removal fail closed over exactly the same home, while C<revoke-sessions --all> alone attempts the reachable copies - a faulty config overlay excluded, never followed, and named while the healthy base accounts are still cut, an unjudgeable C<.git> outside the home ending the tolerant climb at no project, never an outer one, the dropped layer unnamed - each under its own layer lock where the home-end lock cannot be taken, non-zero, nothing behind the broken home certified cut. A shipped asset that is not there at all dies loud naming the helper, an unmanaged staged helper never that asset,
 rather than falling through to a custom command of the same name, and a
 directory standing at a managed helper name is no helper: its runner never
 runs as the built-in.

@@ -1464,6 +1464,24 @@ sub config_root {
 # Output: ordered list of configuration root directory path strings.
 sub config_roots {
     my ( $self, %args ) = @_;
+    my @roots   = $self->_config_roots_without_overlay(%args);
+    my $overlay = $self->_config_overlay_root( read_only => $args{read_only} );
+    unshift @roots, $overlay if defined $overlay;
+    return @roots;
+}
+
+# _config_roots_without_overlay(%args)
+# The base configuration roots of config_roots, in the same
+# effective lookup order, before the optional overlay is judged
+# and put in front (issue 573): the bulk-revoke discovery alone
+# needs the base standing where the overlay validator refuses,
+# so a faulty overlay cuts nobody no longer. The validator
+# itself is untouched, and every other seat goes on through
+# config_roots, overlay and all.
+# Input: the config_roots arguments.
+# Output: ordered list of base configuration root directories.
+sub _config_roots_without_overlay {
+    my ( $self, %args ) = @_;
     my @roots;
     if ( my $dir = $ENV{DEVELOPER_DASHBOARD_CONFIGS} ) {
         $dir = $self->_expand_home($dir);
@@ -1475,8 +1493,6 @@ sub config_roots {
           : $self->runtime_roots( read_only => $args{read_only}, strict => $args{strict} );
         @roots = map { File::Spec->catdir( $_, 'config' ) } @runtime_roots;
     }
-    my $overlay = $self->_config_overlay_root( read_only => $args{read_only} );
-    unshift @roots, $overlay if defined $overlay;
     return @roots;
 }
 
@@ -1583,9 +1599,15 @@ sub users_roots {
 # dies over a layer storage cannot judge, the reachable roots from the
 # tolerant scan beside that failure in words. An incident response must
 # still cut every account it can reach; the failure keeps the command
-# loud, so nothing is certified over the layer nobody could see. No
-# other seat uses this - login, the session check and a named revoke
-# stay strict and fail closed.
+# loud, so nothing is certified over the layer nobody could see. The
+# config overlay is judged on its own beside the base roots: where
+# its validator refuses - a symbolic link, uninspectable, another
+# user's - the overlay is excluded, never followed, and its failure
+# stands in the words where strict had not already named it, so the
+# healthy base accounts are still cut and the command still exits
+# loud and non-zero naming the overlay. A healthy overlay stands in
+# front, exactly as in config_roots. No other seat uses this - login,
+# the session check and a named revoke stay strict and fail closed.
 # Input: none.
 # Output: array reference of users roots, and the strict failure string
 #         or undef where strict discovery stood whole.
@@ -1595,8 +1617,17 @@ sub users_roots_best_effort {
     return ( \@roots, undef ) if !$@;
     my $failure = $@ || 'unknown discovery failure';
     chomp $failure;
-    my @reachable = map { File::Spec->catdir( $_, 'auth', 'users' ) }
-      $self->config_roots( read_only => 1 );
+    my @config_roots = $self->_config_roots_without_overlay( read_only => 1 );
+    my $overlay      = eval { $self->_config_overlay_root( read_only => 1 ) };
+    if ( my $overlay_failure = $@ ) {
+        chomp $overlay_failure;
+        $failure .= "; $overlay_failure"
+          if index( $failure, $overlay_failure ) < 0;
+    }
+    else {
+        unshift @config_roots, $overlay if defined $overlay;
+    }
+    my @reachable = map { File::Spec->catdir( $_, 'auth', 'users' ) } @config_roots;
     return ( \@reachable, $failure );
 }
 
@@ -1679,6 +1710,16 @@ sub project_root_for {
         }
         else {
             return $dir if -d $git;
+            # Issue 573: an unjudgeable marker ends the climb. A
+            # looped or dangling inner .git read as no project
+            # here climbed to an outer .git and adopted a project
+            # the healthy chain never contained, so the bulk
+            # revoke mutated accounts outside its own chain.
+            # No project at all is the honest tolerant answer -
+            # the home layer alone - and the strict walk above
+            # goes on dying loud over the same marker, which is
+            # what keeps the bulk command non-zero.
+            return if $self->path_unjudgeable($git);
         }
 
         last if Developer::Dashboard::PathIdentity::_ancestor_walk_at_bound($dir);
@@ -2827,7 +2868,7 @@ it resolves a fresh list on every call. All request-local data is discarded
 before the next request; these filesystem-derived values are never retained
 across operations or requests.
 
-Discovery has two seats and one bulk composition: C<users_roots_best_effort>, for C<--all> alone, tries strict first and returns the tolerant scan's reachable roots beside that failure in words, nothing behind an unjudgeable layer certified; no other seat uses it. Every ordinary resolution is tolerant: a layer
+Discovery has two seats and one bulk composition: C<users_roots_best_effort>, for C<--all> alone, tries strict first and returns the tolerant scan's reachable roots beside that failure in words, nothing behind an unjudgeable layer certified - the config overlay judged on its own beside the base roots, excluded where its validator refuses, never followed, and named in the failure while the healthy base accounts are still cut, a healthy overlay in front as always; no other seat uses it. An unjudgeable F<.git> ends the tolerant climb likewise: outside the home no project at all, the home layer alone, never an outer project adopted in its place, so a broken marker loses the project whole for the tolerant commands, while the strict walk goes on dying loud over the same marker. Every ordinary resolution is tolerant: a layer
 storage cannot judge - looped, dangling, a dead mount - is skipped, a
 standing name judged as no directory is simply not a layer, and no
 unrelated command is bricked at startup. Strict is the auth seat alone:
