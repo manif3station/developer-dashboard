@@ -4416,11 +4416,33 @@ my $timeout_job = {
     # that never ran, judged as a timeout that never fired
     # (build 1173, 127 not 124). The pin is the runner's bound,
     # not the interpreter's path.
-    command    => q{perl -e 'sleep 2'},
+    # A flushed marker before the sleep, and a bound with room
+    # for a loaded box to start a shell and a perl inside it:
+    # 200ms from spawn judged a timeout over a command that may
+    # never have run at all, shell startup under load greening
+    # it whole. The marker is closed before the sleep, so the
+    # kill cannot lose it, and thirty seconds of sleep against a
+    # three second bound leaves the elapsed time load-bearing.
+    # chr(62) is the write mode spelled so no shell in the chain
+    # can read it as a redirection.
+    command    => q{perl -e 'open my $f, chr(62), $ENV{DD573_TIMEOUT_MARKER} or die $!; print $f qq(ran\n); close $f or die $!; sleep 30'},
     cwd        => 'home',
-    timeout_ms => 200,
+    env        => { DD573_TIMEOUT_MARKER => File::Spec->catfile( $home, 'timeout573-ran.txt' ) },
+    timeout_ms => 3000,
 };
+my $timeout_marker = $timeout_job->{env}{DD573_TIMEOUT_MARKER};
+unlink $timeout_marker;
+my $timeout_start  = Time::HiRes::time();
 my $timeout_result = $runner->run_once($timeout_job);
+my $timeout_elapsed = Time::HiRes::time() - $timeout_start;
+my $timeout_ran = do {
+    open my $fh, '<:raw', $timeout_marker or undef;
+    $fh ? do { local $/; my $text = scalar <$fh>; close $fh; $text } : undef;
+};
+ok( defined $timeout_ran && $timeout_ran =~ /\Aran\r?\n\z/ && $timeout_elapsed < 20,
+    'premise: the timed out command really ran - its marker was flushed before the sleep, and the bound cut thirty seconds short' )
+  or diag( 'marker ' . ( defined $timeout_ran ? "[$timeout_ran]" : 'absent' )
+      . " elapsed $timeout_elapsed exit $timeout_result->{exit_code}" );
 is( $timeout_result->{exit_code}, 124, 'collector runner enforces timeouts' );
 ok( $timeout_result->{timed_out}, 'collector runner marks timed out jobs' );
 

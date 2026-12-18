@@ -791,6 +791,22 @@
 # identical, while the same config setting unscrubbed really
 # does move the users root into that tree.
 #
+# 64-66. The Windows tail pinned as behaviour, not as files
+# standing there: the hold retry over countdown plans in
+# process (EACCES twice then landing at the rotation rename,
+# the logout and removal unlinks; EPERM and EBUSY; ENOENT and
+# ENOSPC exactly once; a permanent EACCES at nineteen attempts
+# with its errno in words, the old record standing and no
+# staging leftover; POSIX retrying nothing; and a record
+# deleted by another process between EACCES and the retry,
+# judged honestly - a dead session is a clean logout, never a
+# 500), a real child holding account and session records
+# against storage itself on Windows, released by the first
+# refusal so no clock is raced, and the staged Windows wrapper
+# by marker, version and invocation by name, a directory and a
+# dangling name keeping the bypass. The bounded runner dies on
+# a launch failure, so no cell judges a command that never ran.
+#
 # HOW TO USE: prove -b t/1180-issue573-session-revocation.t
 
 use strict;
@@ -814,10 +830,57 @@ use warnings;
 # the one syscall the product depends on refuse, while the
 # record stays readable and the session stays live.
 our ( %FAIL_UNLINK_573, %FAIL_RENAME_573, %FAIL_OPEN_573, %SEAM_BIT_573,
-    %WITNESS_RENAME_573, %RENAME_OPEN_573 );
+    %WITNESS_RENAME_573, %RENAME_OPEN_573, %PLAN_UNLINK_573,
+    %PLAN_RENAME_573, %ATTEMPT_573, %FIRST_ERRNO_573, %REFUSAL_HOOK_573 );
 
 BEGIN {
+    # The hold-retry plans (cell 64): one exact path carries a
+    # countdown of errnos, one refused attempt each, and the
+    # attempt after the plan runs out is the real operation - so
+    # a loop that never retries dies, a loop that retries a
+    # non-hold errno lands where it should have died, and both
+    # red. A plan step may be a hash carrying an errno and a
+    # before action, which is how a concurrent deletion is
+    # staged honestly: the record really goes, then storage
+    # answers ENOENT, never ENOENT beside a standing record a
+    # correct recheck would rightly refuse. An empty plan counts
+    # and judges the real operation alone (the Windows hold,
+    # cell 65), its first errno kept and a one-shot refusal hook
+    # run with that errno restored after it, so the holder child
+    # can be released by the very refusal under judgement.
+    my $planned_573 = sub {
+        my ( $plan, $path ) = @_;
+        $ATTEMPT_573{$path}++;
+        return undef if !@{$plan};
+        my $step = shift @{$plan};
+        if ( ref $step eq 'HASH' ) {
+            $step->{before}->() if $step->{before};
+            $! = $step->{errno};
+        }
+        else {
+            $! = $step;
+        }
+        $FIRST_ERRNO_573{$path} = $! + 0 if !exists $FIRST_ERRNO_573{$path};
+        return 0;
+    };
+    my $note_refusal_573 = sub {
+        my ($path) = @_;
+        my $errno = $! + 0;
+        $FIRST_ERRNO_573{$path} = $errno if !exists $FIRST_ERRNO_573{$path};
+        if ( my $hook = delete $REFUSAL_HOOK_573{$path} ) {
+            $hook->();
+        }
+        $! = $errno;
+        return;
+    };
     *CORE::GLOBAL::unlink = sub (@) {
+        if ( @_ == 1 && exists $PLAN_UNLINK_573{ $_[0] } ) {
+            my $planned = $planned_573->( $PLAN_UNLINK_573{ $_[0] }, $_[0] );
+            return $planned if defined $planned;
+            my $done = CORE::unlink(@_);
+            $note_refusal_573->( $_[0] ) if !$done;
+            return $done;
+        }
         my @refused = grep { $FAIL_UNLINK_573{$_} } @_;
         if (@refused) {
             $SEAM_BIT_573{$_}++ for @refused;
@@ -864,6 +927,13 @@ BEGIN {
         return $held;
     };
     *CORE::GLOBAL::rename = sub ($$) {
+        if ( exists $PLAN_RENAME_573{ $_[1] } ) {
+            my $planned = $planned_573->( $PLAN_RENAME_573{ $_[1] }, $_[1] );
+            return $planned if defined $planned;
+            my $done = CORE::rename( $_[0], $_[1] );
+            $note_refusal_573->( $_[1] ) if !$done;
+            return $done;
+        }
         if ( $FAIL_RENAME_573{ $_[1] } ) {
             $! = 13;
             return 0;
@@ -1289,6 +1359,11 @@ sub rename_dir_outside {
     }
     die "Unable to $what: $error (errno $errno, $attempts attempts, $from to $to)"
       if !$done;
+    # A hold waited out is evidence, never silence: a leaked
+    # product handle holding a layer for seconds must not read
+    # the same in a green leg as a scanner that let go at once.
+    diag("staging rename needed $attempts attempts to $what ($from to $to)")
+      if $attempts > 1;
     chdir_to( $back_to ) if defined $back_to;
     return 1;
 }
@@ -1305,13 +1380,23 @@ sub rename_dir_outside {
 # the child and the file and no volume of output can block it
 # while this process only polls - and its stdin is closed at
 # once, so nothing can wait on a terminal either. A command
-# that outlives the bound is killed and reaped; a launch
-# that fails answers 127 in words, as the runner this
-# replaces did.
+# that outlives the bound is killed and reaped inside a
+# further bound. A launch that fails DIES, here and in words:
+# answering 127 with the error as output let a runner that
+# never launched d2 at all satisfy cell 49's dying-loud arm
+# exactly - not timed out, non-zero, a letter in the output,
+# never unknown - and cell 56 red only a runner broken for
+# good, never a transient launch failure in 49 alone. No
+# caller may judge a command that never ran, so the failure
+# is the suite's, loud, before any verdict. A waitpid that
+# answers -1 is not a child still running (EINTR alone is
+# retried), and a signal death is never exit 0: it answers
+# 128 plus the signal, the shell spelling.
 # Input: capture file path, command arguments.
 # Output: list of ( combined output, exit code, timed out ).
 sub run_d2_bounded {
     my ( $capture, @args ) = @_;
+    require Errno;
     require IPC::Open3;
     open my $capture_fh, '>', $capture
       or die "Unable to open the capture file $capture: $!";
@@ -1323,23 +1408,32 @@ sub run_d2_bounded {
             File::Spec->catfile( $REPO, 'bin', 'd2' ), @args );
     };
     if ( !$pid ) {
-        my $error = $@ || 'unable to launch the bounded command';
+        my $error = $@ || 'no process was launched';
         close $capture_fh;
-        return ( $error, 127, 0 );
+        die "Unable to launch the bounded d2 command (@args), so no cell may judge it: $error";
     }
     close $in;
     my ( $status, $timed_out ) = ( undef, 0 );
-    my $deadline = Time::HiRes::time() + 20;
-    while (1) {
-        my $done = waitpid( $pid, POSIX::WNOHANG() );
-        if ( $done == $pid ) { $status = $?; last }
-        if ( Time::HiRes::time() >= $deadline ) {
-            $timed_out = 1;
-            kill 'KILL', $pid;
-            waitpid $pid, 0;
-            last;
+    my $reap = sub {
+        my ($until) = @_;
+        while (1) {
+            my $done = waitpid( $pid, POSIX::WNOHANG() );
+            return $? if $done == $pid;
+            if ( $done == -1 ) {
+                next if $! + 0 == Errno::EINTR();
+                die "Unable to wait for the bounded d2 command (@args), pid $pid: $!";
+            }
+            return undef if Time::HiRes::time() >= $until;
+            Time::HiRes::sleep(0.05);
         }
-        Time::HiRes::sleep(0.1);
+    };
+    $status = $reap->( Time::HiRes::time() + 20 );
+    if ( !defined $status ) {
+        $timed_out = 1;
+        kill 'KILL', $pid;
+        $status = $reap->( Time::HiRes::time() + 5 );
+        die "The bounded d2 command (@args), pid $pid, was killed at its bound and still would not reap"
+          if !defined $status;
     }
     close $capture_fh;
     my $out = '';
@@ -1347,7 +1441,8 @@ sub run_d2_bounded {
         $out = do { local $/; scalar <$fh> } // '';
         close $fh;
     }
-    return ( $out, defined $status ? $status >> 8 : -1, $timed_out );
+    my $exit = ( $status & 127 ) ? 128 + ( $status & 127 ) : $status >> 8;
+    return ( $out, $exit, $timed_out );
 }
 
 # =====================================================================
@@ -6037,6 +6132,528 @@ SEAM
         chdir_to( $REPO );
     }
 
+}
+
+# =====================================================================
+# (64)-(66) The Windows tail's own behaviour, pinned. The retry
+# and the wrapper staging landed with no cell for what they do:
+# every refusal cell above is a permanent EACCES that passed
+# before them and passes after, more slowly, and the one wrapper
+# cell asked only that a file stand there. A mutant deleting the
+# retry loop, retrying every errno, or staging an empty wrapper
+# passed the whole file. These cells drive the loop in process
+# over countdown plans, the real hold and the real wrapper on a
+# real Windows leg, skipping by name where storage cannot stage
+# them. LIMITS, named: a stale managed or empty standing wrapper
+# is never repaired by the bypass and no ruling says whether it
+# should be, so it is not pinned either way; the bound is per
+# file, not wall clock, and a layered copy or a --all incident
+# paying it per record is not driven; the housekeeper session
+# unlink is not retried and is not claimed to be.
+# =====================================================================
+{
+    require Errno;
+    my %E573 = map { $_ => Errno->can($_)->() } qw(EACCES EPERM EBUSY ENOENT ENOSPC);
+    my $errno_words = sub { local $! = $_[0]; return "$!" };
+    # The t/07 seat: the retry asks this one predicate whether
+    # storage is Windows, so localising it drives the real loop
+    # on every leg. It claims nothing about what a real Windows
+    # hold answers - that is cell 65, on storage itself.
+    my $as_windows = sub {
+        my ($code) = @_;
+        no warnings 'redefine';
+        local *Developer::Dashboard::PathRegistry::_native_windows_paths = sub { 1 };
+        return $code->();
+    };
+    my $slurp573 = sub {
+        my ($path) = @_;
+        open my $fh, '<:raw', $path or return undef;
+        my $text = do { local $/; scalar <$fh> };
+        close $fh;
+        return defined $text ? $text : '';
+    };
+
+    # --- (64) A brief hold is retried, every other refusal loud ----
+    # THE CONTRACT, from the seat's own words: on Windows the
+    # record rename and the checked unlinks retry the operation
+    # itself, bounded under a second, only where storage answered
+    # EACCES, EPERM or EBUSY; every other refusal, and a hold that
+    # outlasts the bound, reaches the caller loud with its own
+    # errno, the old record standing and no staging file left
+    # beside it. Never unlink-then-rename: the rename attempts are
+    # counted at the destination and the old record is the one
+    # judged after a permanent refusal. POSIX retries nothing.
+    {
+        my $home = tempdir( CLEANUP => 1 );
+        my $rt   = build_runtime($home);
+        $rt->{auth}->add_user( username => 'hold_stand', password => 'hold-stand-12345', role => 'helper' );
+        my ( undef, $stand_cookie ) = login( $rt, 'hold_stand', 'hold-stand-12345' );
+
+        $rt->{auth}->add_user( username => 'hold_rot', password => 'hold-rot-old-123', role => 'helper' );
+        my ( undef, $rot_cookie ) = login( $rt, 'hold_rot', 'hold-rot-old-123' );
+        my $rot_file = File::Spec->catfile( $rt->{paths}->users_root, 'hold_rot.json' );
+        ok( ordinary( $rt, $rot_cookie ) == 200 && ordinary( $rt, $stand_cookie ) == 200
+              && -f $rot_file,
+            'premise: the rotation user and a second helper are live, the account record standing' );
+        $PLAN_RENAME_573{$rot_file} = [ $E573{EACCES}, $E573{EACCES} ];
+        my $rot_ok = $as_windows->( sub {
+            eval {
+                $rt->{auth}->add_user( username => 'hold_rot', password => 'hold-rot-new-456', role => 'helper' );
+                1;
+            };
+        } );
+        my $rot_error = $@ || '';
+        my $rot_tries = $ATTEMPT_573{$rot_file} || 0;
+        delete $PLAN_RENAME_573{$rot_file};
+        my ($new_login) = $rot_ok ? login( $rt, 'hold_rot', 'hold-rot-new-456' ) : (0);
+        ok( $rot_ok && $rot_tries == 3 && ordinary( $rt, $rot_cookie ) == 401
+              && $new_login == 302 && ordinary( $rt, $stand_cookie ) == 200,
+            '(64) a rotation rename refused EACCES twice lands on the retry - three attempts at the record, the old session cut, the new password live, the stander untouched' )
+          or diag("ok=" . ( $rot_ok || 0 ) . " attempts $rot_tries new login $new_login error: $rot_error");
+
+        $rt->{auth}->add_user( username => 'hold_out', password => 'hold-out-pass-123', role => 'helper' );
+        my ( undef, $out_cookie, $out_id ) = login( $rt, 'hold_out', 'hold-out-pass-123' );
+        my $out_file = File::Spec->catfile( $rt->{paths}->sessions_root, "$out_id.json" );
+        ok( ordinary( $rt, $out_cookie ) == 200 && -f $out_file,
+            'premise: the logout session is live and its record stands' );
+        $PLAN_UNLINK_573{$out_file} = [ $E573{EACCES}, $E573{EACCES} ];
+        my ( $out_code, $out_body ) = $as_windows->( sub {
+            my @answer = eval { request( $rt, path => '/logout', cookie => $out_cookie ) };
+            return @answer ? @answer[ 0, 1 ] : ( 0, $@ || '' );
+        } );
+        my $out_tries = $ATTEMPT_573{$out_file} || 0;
+        delete $PLAN_UNLINK_573{$out_file};
+        ok( $out_code == 302 && $out_tries == 3 && !lstat $out_file
+              && ordinary( $rt, $out_cookie ) == 401,
+            '(64) a logout unlink refused EACCES twice lands on the retry - three attempts, the clean redirect only with the record gone and the cookie dead' )
+          or diag("logout $out_code attempts $out_tries body: $out_body");
+
+        $rt->{auth}->add_user( username => 'hold_gone', password => 'hold-gone-1234567', role => 'helper' );
+        my ( undef, $gone_cookie ) = login( $rt, 'hold_gone', 'hold-gone-1234567' );
+        my $gone_file = File::Spec->catfile( $rt->{paths}->users_root, 'hold_gone.json' );
+        ok( ordinary( $rt, $gone_cookie ) == 200 && ordinary( $rt, $stand_cookie ) == 200
+              && -f $gone_file,
+            'premise: the removal user is live beside the standing helper' );
+        $PLAN_UNLINK_573{$gone_file} = [ $E573{EACCES}, $E573{EACCES} ];
+        my $gone_ok = $as_windows->( sub { eval { $rt->{auth}->remove_user('hold_gone'); 1 } } );
+        my $gone_error = $@ || '';
+        my $gone_tries = $ATTEMPT_573{$gone_file} || 0;
+        delete $PLAN_UNLINK_573{$gone_file};
+        ok( $gone_ok && $gone_tries == 3 && !lstat $gone_file
+              && ordinary( $rt, $gone_cookie ) == 401 && ordinary( $rt, $stand_cookie ) == 200,
+            '(64) a removal unlink refused EACCES twice lands on the retry - three attempts, the account gone, its session dead beside a live stander' )
+          or diag("ok=" . ( $gone_ok || 0 ) . " attempts $gone_tries error: $gone_error");
+
+        # The other two hold errnos, one seat each, and the
+        # non-hold errnos exactly once. A plan of one refusal is
+        # the discrimination both ways: a loop that drops EPERM or
+        # EBUSY from its list dies where it should land, and a
+        # loop that retries ENOENT or ENOSPC lands on the real
+        # operation behind the plan where it should have died.
+        my $hold_dir = File::Spec->catdir( $home, 'hold573' );
+        my $eperm_file = File::Spec->catfile( $hold_dir, 'eperm.json' );
+        wfile( $eperm_file, "old-eperm-573\n" );
+        my $eperm_before = $slurp573->($eperm_file);
+        $PLAN_RENAME_573{$eperm_file} = [ $E573{EPERM} ];
+        my $eperm_ok = $as_windows->( sub {
+            eval {
+                $rt->{paths}->atomic_write_secure( $eperm_file . '.pending', $eperm_file, "new-eperm-573\n" );
+                1;
+            };
+        } );
+        my $eperm_error = $@ || '';
+        my $eperm_tries = $ATTEMPT_573{$eperm_file} || 0;
+        delete $PLAN_RENAME_573{$eperm_file};
+        ok( $eperm_before =~ /old-eperm-573/ && $eperm_ok && $eperm_tries == 2
+              && $slurp573->($eperm_file) eq "new-eperm-573\n",
+            '(64) EPERM is a hold too - the record rename retries it and the new record lands whole' )
+          or diag("ok=" . ( $eperm_ok || 0 ) . " attempts $eperm_tries error: $eperm_error");
+
+        $rt->{auth}->add_user( username => 'hold_busy', password => 'hold-busy-1234567', role => 'helper' );
+        my ( undef, $busy_cookie, $busy_id ) = login( $rt, 'hold_busy', 'hold-busy-1234567' );
+        my $busy_file = File::Spec->catfile( $rt->{paths}->sessions_root, "$busy_id.json" );
+        my $busy_before = ordinary( $rt, $busy_cookie );
+        $PLAN_UNLINK_573{$busy_file} = [ $E573{EBUSY} ];
+        my $busy_ok = $as_windows->( sub { eval { $rt->{sessions}->delete($busy_id); 1 } } );
+        my $busy_error = $@ || '';
+        my $busy_tries = $ATTEMPT_573{$busy_file} || 0;
+        delete $PLAN_UNLINK_573{$busy_file};
+        ok( $busy_before == 200 && $busy_ok && $busy_tries == 2 && !lstat $busy_file
+              && ordinary( $rt, $busy_cookie ) == 401,
+            '(64) EBUSY is a hold too - the session unlink retries it, the record gone and the cookie dead' )
+          or diag("ok=" . ( $busy_ok || 0 ) . " attempts $busy_tries error: $busy_error");
+
+        # ENOENT at the rename, where it is a fault and not a goal
+        # already achieved: a staging file gone under the writer
+        # is loud at once. The unlink spelling of ENOENT is the
+        # concurrent deletion below, judged as what it is.
+        my $enoent_file = File::Spec->catfile( $hold_dir, 'enoent.json' );
+        wfile( $enoent_file, "old-enoent-573\n" );
+        my $enoent_before = $slurp573->($enoent_file);
+        $PLAN_RENAME_573{$enoent_file} = [ $E573{ENOENT} ];
+        my $enoent_ok = $as_windows->( sub {
+            eval {
+                $rt->{paths}->atomic_write_secure( $enoent_file . '.pending', $enoent_file, "new-enoent-573\n" );
+                1;
+            };
+        } );
+        my $enoent_error = $@ || '';
+        my $enoent_tries = $ATTEMPT_573{$enoent_file} || 0;
+        delete $PLAN_RENAME_573{$enoent_file};
+        ok( !$enoent_ok && $enoent_tries == 1
+              && index( $enoent_error, $errno_words->( $E573{ENOENT} ) ) >= 0
+              && $enoent_before =~ /old-enoent-573/ && $slurp573->($enoent_file) eq $enoent_before
+              && !lstat $enoent_file . '.pending',
+            '(64) a rename ENOENT is tried exactly once and dies with its own errno in words, the old record standing, no staging leftover' )
+          or diag("ok=" . ( $enoent_ok || 0 ) . " attempts $enoent_tries error: $enoent_error");
+
+        $rt->{auth}->add_user( username => 'hold_full', password => 'hold-full-1234567', role => 'helper' );
+        my ( undef, $full_cookie, $full_id ) = login( $rt, 'hold_full', 'hold-full-1234567' );
+        my $full_file = File::Spec->catfile( $rt->{paths}->sessions_root, "$full_id.json" );
+        my $full_before = ordinary( $rt, $full_cookie );
+        $PLAN_UNLINK_573{$full_file} = [ $E573{ENOSPC} ];
+        my $full_ok = $as_windows->( sub { eval { $rt->{sessions}->delete($full_id); 1 } } );
+        my $full_error = $@ || '';
+        my $full_tries = $ATTEMPT_573{$full_file} || 0;
+        delete $PLAN_UNLINK_573{$full_file};
+        ok( $full_before == 200 && !$full_ok && $full_tries == 1
+              && index( $full_error, $errno_words->( $E573{ENOSPC} ) ) >= 0
+              && -f $full_file && ordinary( $rt, $full_cookie ) == 200,
+            '(64) an unlink ENOSPC is tried exactly once and dies with its own errno in words, the session standing exactly as it stood' )
+          or diag("ok=" . ( $full_ok || 0 ) . " attempts $full_tries error: $full_error");
+
+        # The bound itself: thirty refusals stand in the plan, so
+        # a loop with no bound lands on the thirty-first attempt
+        # and reds here rather than hanging a leg. Nineteen
+        # attempts is the shipped bound - the operation and
+        # eighteen retries under a second of sleep - and the wall
+        # clock is judged with room for a loaded box and none for
+        # a busy spin or a second bound hiding behind the first.
+        my $perm_file = File::Spec->catfile( $hold_dir, 'permanent.json' );
+        wfile( $perm_file, "old-permanent-573\n" );
+        my $perm_before = $slurp573->($perm_file);
+        $PLAN_RENAME_573{$perm_file} = [ ($E573{EACCES}) x 30 ];
+        my $perm_start = Time::HiRes::time();
+        my $perm_ok = $as_windows->( sub {
+            eval {
+                $rt->{paths}->atomic_write_secure( $perm_file . '.pending', $perm_file, "new-permanent-573\n" );
+                1;
+            };
+        } );
+        my $perm_elapsed = Time::HiRes::time() - $perm_start;
+        my $perm_error = $@ || '';
+        my $perm_tries = $ATTEMPT_573{$perm_file} || 0;
+        delete $PLAN_RENAME_573{$perm_file};
+        ok( !$perm_ok && $perm_tries == 19 && $perm_elapsed >= 0.4 && $perm_elapsed < 6
+              && index( $perm_error, $errno_words->( $E573{EACCES} ) ) >= 0
+              && $perm_before =~ /old-permanent-573/ && $slurp573->($perm_file) eq $perm_before
+              && !lstat $perm_file . '.pending',
+            '(64) a permanent EACCES rename stops at its bound - nineteen attempts, slept not spun, loud with EACCES in words, the old record standing and no staging leftover' )
+          or diag("ok=" . ( $perm_ok || 0 ) . " attempts $perm_tries elapsed $perm_elapsed error: $perm_error");
+
+        $rt->{auth}->add_user( username => 'hold_perm', password => 'hold-perm-1234567', role => 'helper' );
+        my ( undef, $psess_cookie, $psess_id ) = login( $rt, 'hold_perm', 'hold-perm-1234567' );
+        my $psess_file = File::Spec->catfile( $rt->{paths}->sessions_root, "$psess_id.json" );
+        my $psess_before = ordinary( $rt, $psess_cookie );
+        $PLAN_UNLINK_573{$psess_file} = [ ($E573{EACCES}) x 30 ];
+        my $psess_start = Time::HiRes::time();
+        my $psess_ok = $as_windows->( sub { eval { $rt->{sessions}->delete($psess_id); 1 } } );
+        my $psess_elapsed = Time::HiRes::time() - $psess_start;
+        my $psess_error = $@ || '';
+        my $psess_tries = $ATTEMPT_573{$psess_file} || 0;
+        delete $PLAN_UNLINK_573{$psess_file};
+        ok( $psess_before == 200 && !$psess_ok && $psess_tries == 19
+              && $psess_elapsed >= 0.4 && $psess_elapsed < 6
+              && index( $psess_error, $errno_words->( $E573{EACCES} ) ) >= 0
+              && -f $psess_file && ordinary( $rt, $psess_cookie ) == 200,
+            '(64) a permanent EACCES unlink stops at the same bound - nineteen attempts, loud with EACCES in words, the live session never certified gone' )
+          or diag("ok=" . ( $psess_ok || 0 ) . " attempts $psess_tries elapsed $psess_elapsed error: $psess_error");
+
+      SKIP: {
+            skip 'this leg is Windows, where the hold retry is the contract - the POSIX non-retry cell', 1
+              if $^O eq 'MSWin32';
+            my $posix_file = File::Spec->catfile( $hold_dir, 'posix.json' );
+            wfile( $posix_file, "old-posix-573\n" );
+            my $posix_before = $slurp573->($posix_file);
+            $PLAN_RENAME_573{$posix_file} = [ $E573{EACCES} ];
+            my $posix_ok = eval {
+                $rt->{paths}->atomic_write_secure( $posix_file . '.pending', $posix_file, "new-posix-573\n" );
+                1;
+            };
+            my $posix_error = $@ || '';
+            my $posix_tries = $ATTEMPT_573{$posix_file} || 0;
+            delete $PLAN_RENAME_573{$posix_file};
+            ok( !$posix_ok && $posix_tries == 1
+                  && index( $posix_error, $errno_words->( $E573{EACCES} ) ) >= 0
+                  && $posix_before =~ /old-posix-573/ && $slurp573->($posix_file) eq $posix_before
+                  && !lstat $posix_file . '.pending',
+                '(64) POSIX retries no hold - one EACCES attempt, loud in words, the old record standing' )
+              or diag("ok=" . ( $posix_ok || 0 ) . " attempts $posix_tries error: $posix_error");
+        }
+
+        # The errno changing under the loop, judged as the honest
+        # contract and not as the code stands: EACCES, another
+        # process deletes the record, the retry answers ENOENT
+        # beside a record really gone. The goal of a logout is a
+        # dead session and it is dead; a 500 for it is the defect
+        # this cell exists to show, and the plan deletes for real
+        # before answering, so a fix that rechecks absence passes
+        # and one that merely swallows ENOENT beside a standing
+        # record is not what is asked for here. Removal is the
+        # same judgement at its own seat.
+        $rt->{auth}->add_user( username => 'hold_race', password => 'hold-race-1234567', role => 'helper' );
+        my ( undef, $race_cookie, $race_id ) = login( $rt, 'hold_race', 'hold-race-1234567' );
+        my $race_file = File::Spec->catfile( $rt->{paths}->sessions_root, "$race_id.json" );
+        my $race_before = ordinary( $rt, $race_cookie );
+        $PLAN_UNLINK_573{$race_file} = [
+            $E573{EACCES},
+            { errno => $E573{ENOENT}, before => sub { CORE::unlink($race_file) } },
+        ];
+        my ( $race_code, $race_body ) = $as_windows->( sub {
+            my @answer = eval { request( $rt, path => '/logout', cookie => $race_cookie ) };
+            return @answer ? @answer[ 0, 1 ] : ( 0, $@ || '' );
+        } );
+        my $race_tries = $ATTEMPT_573{$race_file} || 0;
+        delete $PLAN_UNLINK_573{$race_file};
+        ok( $race_before == 200 && $race_tries >= 2 && $race_code == 302
+              && !lstat $race_file && ordinary( $rt, $race_cookie ) == 401,
+            '(64) a session deleted by another process between the hold and the retry logs out clean - EACCES then ENOENT beside a record really gone is a dead session, never a 500' )
+          or diag("before $race_before logout $race_code attempts $race_tries body: $race_body");
+
+        $rt->{auth}->add_user( username => 'hold_rgone', password => 'hold-rgone-123456', role => 'helper' );
+        my ( undef, $rgone_cookie ) = login( $rt, 'hold_rgone', 'hold-rgone-123456' );
+        my $rgone_file = File::Spec->catfile( $rt->{paths}->users_root, 'hold_rgone.json' );
+        my $rgone_before = ordinary( $rt, $rgone_cookie );
+        $PLAN_UNLINK_573{$rgone_file} = [
+            $E573{EACCES},
+            { errno => $E573{ENOENT}, before => sub { CORE::unlink($rgone_file) } },
+        ];
+        my $rgone_ok = $as_windows->( sub { eval { $rt->{auth}->remove_user('hold_rgone'); 1 } } );
+        my $rgone_error = $@ || '';
+        my $rgone_tries = $ATTEMPT_573{$rgone_file} || 0;
+        delete $PLAN_UNLINK_573{$rgone_file};
+        ok( $rgone_before == 200 && $rgone_tries >= 2 && $rgone_ok
+              && !lstat $rgone_file && ordinary( $rt, $rgone_cookie ) == 401
+              && ordinary( $rt, $stand_cookie ) == 200,
+            '(64) an account removed by another process between the hold and the retry is removed - EACCES then ENOENT beside a record really gone never dies loud over a goal achieved' )
+          or diag("before $rgone_before ok=" . ( $rgone_ok || 0 ) . " attempts $rgone_tries error: $rgone_error");
+        chdir_to( $REPO );
+    }
+
+    # --- (65) A real Windows hold, on storage itself ----------------
+    # Cell 64 hardcodes the errnos, so it can never show that a
+    # real sharing violation answers one of them, for a rename
+    # over a held record or for its unlink, which need not agree.
+    # A child process holds the record open read - the sweep
+    # reader and the scanner of the defect - and is released by
+    # the very first refusal under judgement, through the seam's
+    # one-shot hook with the errno restored after it, then lets
+    # go a tenth of a second later, inside the bound and after a
+    # retry has had to happen. No clock is raced: a hold that
+    # cleared before the operation records no refusal and one
+    # attempt, and reds; an errno outside the list is never
+    # retried, dies loud, and reds with the errno named. The
+    # revoke is the rename, the session delete the unlink.
+  SKIP: {
+        skip 'no Windows storage here to hold a record against its rename or unlink - the real hold cells', 4
+          if $^O ne 'MSWin32';
+        my $home = tempdir( CLEANUP => 1 );
+        my $rt   = build_runtime($home);
+        $rt->{auth}->add_user( username => 'real_stand', password => 'real-stand-12345', role => 'helper' );
+        my ( undef, $stand_cookie ) = login( $rt, 'real_stand', 'real-stand-12345' );
+        my $holder = File::Spec->catfile( $home, 'hold573-child.pl' );
+        wfile( $holder, <<'HOLDER573' );
+use strict;
+use warnings;
+my ( $ready, $release, $record ) = @ARGV;
+open my $held, '<:raw', $record or die "holder cannot open $record: $!";
+my $read = <$held>;
+open my $fh, '>', $ready or die "holder cannot write $ready: $!";
+print {$fh} "held\n";
+close $fh or die "holder cannot close $ready: $!";
+my $deadline = time() + 15;
+while ( !-e $release && time() < $deadline ) {
+    select undef, undef, undef, 0.01;
+}
+select undef, undef, undef, 0.12;
+close $held;
+exit 0;
+HOLDER573
+        my $hold_record = sub {
+            my ( $record, $tag ) = @_;
+            require IPC::Open3;
+            my $ready   = File::Spec->catfile( $home, "hold573-$tag-ready" );
+            my $release = File::Spec->catfile( $home, "hold573-$tag-release" );
+            my ( $in, $out );
+            my $pid = IPC::Open3::open3( $in, $out, undef, $^X, $holder, $ready, $release, $record );
+            close $in;
+            my $deadline = Time::HiRes::time() + 10;
+            while ( !-e $ready && Time::HiRes::time() < $deadline ) {
+                Time::HiRes::sleep(0.01);
+            }
+            if ( !-e $ready ) {
+                kill 'KILL', $pid;
+                waitpid $pid, 0;
+                die "the holder child never held $record, so no hold cell may judge it";
+            }
+            $REFUSAL_HOOK_573{$record} = sub {
+                open my $fh, '>', $release or return;
+                print {$fh} "go\n";
+                close $fh;
+            };
+            return ( $pid, $out, $ready, $release );
+        };
+        my $let_go = sub {
+            my ( $pid, $out, $release ) = @_;
+            if ( !-e $release ) {
+                open my $fh, '>', $release;
+                print {$fh} "go\n" if $fh;
+                close $fh if $fh;
+            }
+            waitpid $pid, 0;
+            close $out if $out;
+            return;
+        };
+        my %hold_errno = map { $E573{$_} => 1 } qw(EACCES EPERM EBUSY);
+
+        $rt->{auth}->add_user( username => 'real_revoke', password => 'real-revoke-12345', role => 'helper' );
+        my ( undef, $revoke_cookie ) = login( $rt, 'real_revoke', 'real-revoke-12345' );
+        my $revoke_file = File::Spec->catfile( $rt->{paths}->users_root, 'real_revoke.json' );
+        my $revoke_before = ordinary( $rt, $revoke_cookie );
+        my ( $rpid, $rout, $rready, $rrelease ) = $hold_record->( $revoke_file, 'revoke' );
+        ok( $revoke_before == 200 && -f $revoke_file && -e $rready,
+            'premise: a live session, and another process holding its account record open read, proven by its own ready file' );
+        $PLAN_RENAME_573{$revoke_file} = [];
+        my $revoke_ok = eval { $rt->{auth}->revoke_sessions('real_revoke'); 1 };
+        my $revoke_error = $@ || '';
+        my $revoke_tries = $ATTEMPT_573{$revoke_file} || 0;
+        my $revoke_errno = $FIRST_ERRNO_573{$revoke_file};
+        delete $PLAN_RENAME_573{$revoke_file};
+        delete $REFUSAL_HOOK_573{$revoke_file};
+        $let_go->( $rpid, $rout, $rrelease );
+        ok( $revoke_ok && $revoke_tries >= 2 && defined $revoke_errno
+              && $hold_errno{$revoke_errno}
+              && ordinary( $rt, $revoke_cookie ) == 401
+              && ordinary( $rt, $stand_cookie ) == 200,
+            '(65) a revoke over a really held account record lands inside the bound - storage refused the rename first, with a hold errno, and the session is cut' )
+          or diag( "ok=" . ( $revoke_ok || 0 ) . " attempts $revoke_tries first errno "
+              . ( defined $revoke_errno ? "$revoke_errno (" . $errno_words->($revoke_errno) . ')' : 'none recorded' )
+              . " error: $revoke_error" );
+
+        $rt->{auth}->add_user( username => 'real_out', password => 'real-out-pass-123', role => 'helper' );
+        my ( undef, $out_cookie, $out_id ) = login( $rt, 'real_out', 'real-out-pass-123' );
+        my $out_file = File::Spec->catfile( $rt->{paths}->sessions_root, "$out_id.json" );
+        my $out_before = ordinary( $rt, $out_cookie );
+        my ( $opid, $oout, $oready, $orelease ) = $hold_record->( $out_file, 'session' );
+        ok( $out_before == 200 && -f $out_file && -e $oready,
+            'premise: a live session, and another process holding its session record open read' );
+        $PLAN_UNLINK_573{$out_file} = [];
+        my $out_ok = eval { $rt->{sessions}->delete($out_id); 1 };
+        my $out_error = $@ || '';
+        my $out_tries = $ATTEMPT_573{$out_file} || 0;
+        my $out_errno = $FIRST_ERRNO_573{$out_file};
+        delete $PLAN_UNLINK_573{$out_file};
+        delete $REFUSAL_HOOK_573{$out_file};
+        $let_go->( $opid, $oout, $orelease );
+        ok( $out_ok && $out_tries >= 2 && defined $out_errno && $hold_errno{$out_errno}
+              && !lstat $out_file && ordinary( $rt, $out_cookie ) == 401,
+            '(65) a session delete against a really held record lands inside the bound - storage refused the unlink first, with a hold errno, and the cookie is dead' )
+          or diag( "ok=" . ( $out_ok || 0 ) . " attempts $out_tries first errno "
+              . ( defined $out_errno ? "$out_errno (" . $errno_words->($out_errno) . ')' : 'none recorded' )
+              . " error: $out_error" );
+        chdir_to( $REPO );
+    }
+
+    # --- (66) The Windows wrapper, staged and invoked by name -------
+    # The bypass ensured the core alone, so a fresh home never got
+    # cli/dd/auth at all. Cell 55 asks only that a file stand
+    # there, which an empty file satisfies whole, and nothing
+    # invokes the name the staging exists for. THE CONTRACT: a
+    # fresh-home command stages the managed wrapper - ownership
+    # and version markers, the core it delegates to named in it -
+    # and the wrapper answers by its own name, writing and reading
+    # the same store the switchboard does. A standing name keeps
+    # the bypass byte for byte: a directory and a dangling name
+    # alike, the command still answering and the core staged
+    # beside them. Only a real Windows leg takes this seat.
+  SKIP: {
+        skip 'the switchboard bypasses no wrapper off Windows - the staged wrapper cells', 7
+          if $^O ne 'MSWin32';
+        require Developer::Dashboard::InternalCLI;
+        my $version = $Developer::Dashboard::InternalCLI::VERSION;
+        my $home = tempdir( CLEANUP => 1 );
+        $ENV{HOME} = $home;
+        chdir_to( $home );
+        my $wrapper = File::Spec->catfile( $home, '.developer-dashboard', 'cli', 'dd', 'auth' );
+        my $core    = File::Spec->catfile( $home, '.developer-dashboard', 'cli', 'dd', '_dashboard-core' );
+        ok( !lstat $wrapper && !lstat $core && defined $version && $version ne '',
+            'premise: a fresh home with no wrapper and no core standing anywhere' );
+        my ( $healthy_out, $healthy_exit ) = run_d2_cmd( 'auth', 'list-users' );
+        my $staged = -f $wrapper ? $slurp573->($wrapper) : '';
+        ok( $healthy_exit == 0 && $healthy_out =~ /\[\s*\]/ && -f $wrapper && -f $core
+              && $staged =~ /^# developer-dashboard-managed-helper: auth\r?$/m
+              && $staged =~ /^# developer-dashboard-managed-helper-version: \Q$version\E\r?$/m
+              && $staged =~ /_dashboard-core/ && length($staged) > 200,
+            '(66) a fresh-home Windows command stages the managed wrapper whole - ownership and current version markers, the core it delegates to, never an empty name' )
+          or diag( "exit $healthy_exit wrapper " . ( -f $wrapper ? length($staged) . ' bytes' : 'absent' )
+              . " core " . ( -f $core ? 1 : 0 ) . ", output: $healthy_out" );
+
+        my $by_name = sub {
+            my (@args) = @_;
+            my $status;
+            my ( $stdout, $stderr ) = capture { $status = system $^X, $wrapper, @args };
+            return ( $stdout . $stderr, defined $status ? $status >> 8 : -1 );
+        };
+        my ( $add_out, $add_exit )   = $by_name->( 'add-user', 'wrap573', 'wrap-pass-123456' );
+        my ( $list_out, $list_exit ) = $by_name->('list-users');
+        my ( $d2_out, $d2_exit )     = run_d2_cmd( 'auth', 'list-users' );
+        ok( $add_exit == 0 && $add_out =~ /wrap573/ && $list_exit == 0
+              && $list_out =~ /wrap573/ && $d2_exit == 0 && $d2_out =~ /wrap573/,
+            '(66) cli/dd/auth answers by its own name - it adds a user, lists it, and the switchboard reads the same store' )
+          or diag("add $add_exit [$add_out] list $list_exit [$list_out] d2 $d2_exit [$d2_out]");
+
+        my $dir_home = tempdir( CLEANUP => 1 );
+        $ENV{HOME} = $dir_home;
+        chdir_to( $dir_home );
+        my $dir_wrapper = File::Spec->catfile( $dir_home, '.developer-dashboard', 'cli', 'dd', 'auth' );
+        my $dir_core    = File::Spec->catfile( $dir_home, '.developer-dashboard', 'cli', 'dd', '_dashboard-core' );
+        my $operator    = File::Spec->catfile( $dir_wrapper, 'operator-573.txt' );
+        wfile( $operator, "the operator own directory-573\n" );
+        my $operator_before = $slurp573->($operator);
+        ok( -d $dir_wrapper && !lstat $dir_core
+              && $operator_before =~ /operator own directory-573/ && $slurp573->($operator) eq $operator_before,
+            'premise: a directory standing at the wrapper name in a fresh home, an operator file inside it, no core yet' );
+        my ( $dir_out, $dir_exit ) = run_d2_cmd( 'auth', 'list-users' );
+        ok( $dir_exit == 0 && $dir_out =~ /\[\s*\]/ && -d $dir_wrapper
+              && $operator_before =~ /operator own directory-573/ && $slurp573->($operator) eq $operator_before
+              && -f $dir_core,
+            '(66) a directory at the wrapper name keeps the bypass byte for byte - auth answers, the directory and its file untouched, the core staged beside them' )
+          or diag("exit $dir_exit, output: $dir_out");
+
+      SKIP: {
+            my $link_home = tempdir( CLEANUP => 1 );
+            $ENV{HOME} = $link_home;
+            chdir_to( $link_home );
+            my $link_wrapper = File::Spec->catfile( $link_home, '.developer-dashboard', 'cli', 'dd', 'auth' );
+            my $link_core    = File::Spec->catfile( $link_home, '.developer-dashboard', 'cli', 'dd', '_dashboard-core' );
+            my $target       = File::Spec->catfile( $link_home, 'no-such-wrapper-573' );
+            make_path( dirname($link_wrapper) );
+            my $made = eval { symlink $target, $link_wrapper };
+            skip 'no symlink can be staged on this Windows leg - the dangling wrapper cells', 2
+              if !$made || !lstat $link_wrapper;
+            my $pointed = readlink $link_wrapper;
+            ok( lstat $link_wrapper && !-e $link_wrapper && !lstat $target
+                  && defined $pointed && $pointed ne '' && !lstat $link_core,
+                'premise: a dangling name standing at the wrapper in a fresh home, its target nowhere, no core yet' );
+            my ( $link_out, $link_exit ) = run_d2_cmd( 'auth', 'list-users' );
+            ok( $link_exit == 0 && $link_out =~ /\[\s*\]/ && lstat $link_wrapper
+                  && !-e $link_wrapper && !lstat $target
+                  && ( readlink $link_wrapper // '' ) eq $pointed && -f $link_core,
+                '(66) a dangling wrapper name keeps the bypass exactly - auth answers, the name still dangling where it pointed, nothing created at its target, the core staged beside it' )
+              or diag("exit $link_exit, output: $link_out");
+        }
+        chdir_to( $REPO );
+    }
 }
 
 # =====================================================================
