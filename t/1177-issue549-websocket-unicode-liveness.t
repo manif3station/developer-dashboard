@@ -513,18 +513,24 @@ SKIP: {
 #   beside a slow close points back at select/sysread.
 # - the mass-close arm slow or short: closes are not being
 #   read as they accumulate, the table-growth shape.
+# - only the killpg arm slow: the idle reap itself held the
+#   loop - a process-table snapshot per producer, the group
+#   TERM (kill on the negative pid; the Job Object on
+#   Windows), the census signals, then the KILL completion a
+#   second later. Close witnesses fired across the whole reap
+#   window say which step, by which offsets went slow.
 # - everything fast: none of these stagings alone reproduces
 #   it, and the t/1125 history (producers plus many scenarios
 #   plus time) is load-bearing; next probe combines arms.
 SKIP: {
-    skip 'server not loaded', 6 if !$LOADED;
+    skip 'server not loaded', 9 if !$LOADED;
     require IO::Select;
     my $pport = Local::WebSocketProbe::free_port();
     Local::WebSocketProbe::set_web_config( $config, { websocket_port => $pport } );
     my $pserver = Developer::Dashboard::WebSocket->new(
         paths => $paths, idle_seconds => 600, liveness_seconds => 600 );
     my $pstarted = eval { $pserver->start; 1 };
-    skip 'probe server did not start', 6 if !$pstarted;
+    skip 'probe server did not start', 9 if !$pstarted;
 
     # Wait for named opcodes on named sockets at once, so a
     # close and a concurrent text answer are timed against
@@ -648,6 +654,129 @@ SKIP: {
         close $_ for @socks;
     }
     $pserver->stop;
+
+    # Arm 5, killpg: many command producers idle-reaped in one
+    # sweep while close witnesses are fired across the reap
+    # window. The other arms hold liveness and idle at 600 so
+    # nothing is reaped; this arm is the reap, on its own
+    # server with a three-second idle window. Twelve standing
+    # echo producers lose their listeners together, so one
+    # sweep snapshots the process table per producer and TERMs
+    # every group (the Job Object on Windows), and the KILL
+    # completion lands about a second later. idle and
+    # last_empty_at are whole seconds, so the sweep falls
+    # somewhere in the two to three seconds after the leaves:
+    # witnesses close every 0.4 seconds from 1.6 to 6.0, each
+    # latency judged from its own send, the producer count
+    # sampled at every send. A slow band at the TERM offsets
+    # names the snapshot and group signal; a band a second
+    # later names the completion; all fast clears the reap at
+    # this scale. Limit, named: echo spawns no children, so
+    # the census target sets are empty and descendant signals
+    # are not exercised here.
+    SKIP: {
+        my $kport = Local::WebSocketProbe::free_port();
+        Local::WebSocketProbe::set_web_config( $config, { websocket_port => $kport } );
+        my $kserver = Developer::Dashboard::WebSocket->new(
+            paths => $paths, idle_seconds => 3, liveness_seconds => 600 );
+        my $kstarted = eval { $kserver->start; 1 };
+        skip 'killpg probe server did not start', 3 if !$kstarted;
+        my ( @psocks, @identities );
+        for my $i ( 1 .. 12 ) {
+            my ($c) = Local::WebSocketProbe::ws_handshake( $kport, cookie => $COOKIE );
+            next if !$c;
+            my $identity = "ws:cmd\@wsfixture549.echo?killpg$i";
+            Local::WebSocketProbe::ws_send_text( $c, $identity );
+            push @psocks, $c;
+            push @identities, $identity;
+        }
+        my $stood = 0;
+        my $t0 = Time::HiRes::time();
+        while ( Time::HiRes::time() - $t0 < 30 ) {
+            $stood = $kserver->producer_count;
+            last if $stood >= 12;
+            Time::HiRes::sleep(0.2);
+        }
+        diag sprintf 'probe549 killpg: %d producers standing after %.2fs',
+          $stood, Time::HiRes::time() - $t0;
+        my @witnesses;
+        for ( 1 .. 12 ) {
+            my ($c) = Local::WebSocketProbe::ws_handshake($kport);
+            push @witnesses, $c if $c;
+        }
+        Local::WebSocketProbe::ws_send_text( $psocks[$_], 'unsubscribe ' . $identities[$_] )
+          for 0 .. $#psocks;
+        my $empty = Time::HiRes::time();
+        # Witnesses are read continuously, between sends as
+        # well as after them: a reader that starts only once
+        # every close is sent times its own start, not the
+        # replies, which sat buffered in the first local run.
+        my ( %sent, %seen, %wbuf, @timeline );
+        my $poll = sub {
+            my $sel = IO::Select->new(
+                map { $witnesses[$_] }
+                grep { $sent{"w$_"} && !$seen{"w$_"} } 0 .. $#witnesses );
+            return if !$sel->count;
+            for my $sock ( $sel->can_read(0.05) ) {
+                my $chunk = '';
+                my $n = sysread( $sock, $chunk, 16384 );
+                next if !defined $n || $n == 0;
+                $wbuf{"$sock"} .= $chunk;
+                while ( length( $wbuf{"$sock"} ) >= 2 ) {
+                    my ( $b1, $b2 ) = unpack( 'CC', substr( $wbuf{"$sock"}, 0, 2 ) );
+                    my $len = $b2 & 0x7F;
+                    my $head = 2;
+                    if ( $len == 126 ) {
+                        last if length( $wbuf{"$sock"} ) < 4;
+                        $len = unpack( 'n', substr( $wbuf{"$sock"}, 2, 2 ) ); $head = 4;
+                    }
+                    elsif ( $len == 127 ) {
+                        last if length( $wbuf{"$sock"} ) < 10;
+                        $len = unpack( 'N', substr( $wbuf{"$sock"}, 6, 4 ) ); $head = 10;
+                    }
+                    last if length( $wbuf{"$sock"} ) < $head + $len;
+                    substr( $wbuf{"$sock"}, 0, $head + $len ) = '';
+                    for my $i ( 0 .. $#witnesses ) {
+                        $seen{"w$i"} = Time::HiRes::time() - $empty
+                          if $witnesses[$i] == $sock && ( $b1 & 0x0F ) == 8
+                          && !$seen{"w$i"};
+                    }
+                }
+            }
+        };
+        for my $i ( 0 .. $#witnesses ) {
+            my $at = 1.6 + 0.4 * $i;
+            while ( Time::HiRes::time() - $empty < $at ) { $poll->(); Time::HiRes::sleep(0.02) }
+            push @timeline,
+              sprintf '%.1fs:%d', Time::HiRes::time() - $empty, $kserver->producer_count;
+            $sent{"w$i"} = Time::HiRes::time() - $empty;
+            Local::WebSocketProbe::ws_send_close( $witnesses[$i] );
+        }
+        while ( keys %seen < @witnesses && Time::HiRes::time() - $empty < 25 ) {
+            $poll->();
+            Time::HiRes::sleep(0.02);
+        }
+        my @latency = map {
+            defined $seen{"w$_"} ? $seen{"w$_"} - $sent{"w$_"} : undef
+        } 0 .. $#witnesses;
+        diag 'probe549 killpg: producers by offset ' . join( ' ', @timeline );
+        diag 'probe549 killpg: close latencies by send offset ' . join( ' ',
+            map { sprintf '%.1fs:%s', $sent{"w$_"}, $fmt->( $latency[$_] ) }
+              0 .. $#witnesses );
+        my $reaped = 0;
+        my $r0 = Time::HiRes::time();
+        while ( Time::HiRes::time() - $r0 < 15 ) {
+            if ( $kserver->producer_count == 0 ) { $reaped = 1; last }
+            Time::HiRes::sleep(0.2);
+        }
+        ok( $stood >= 12, 'premise: the killpg producers actually stood' );
+        ok( $reaped, 'probe: the idle sweep reaped every producer' );
+        my @slow = grep { !defined $_ || $_ >= 8 } @latency;
+        ok( @witnesses == 12 && !@slow,
+            'probe: closes across the killpg reap are answered promptly' );
+        close $_ for @psocks, @witnesses;
+        $kserver->stop;
+    }
 }
 
 done_testing();

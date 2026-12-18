@@ -344,6 +344,110 @@ class CookieWS {
   }
 }
 
+// A raw-socket witness for issue 549's Windows close defect
+// (proof 1215: the library socket's close event arrived 28.7
+// seconds after close() on an open socket, with nothing in the
+// log saying whether the serving loop was blocked whole, that
+// one socket was not read, or the client's own close timed
+// out). One fresh raw connection, no library and no built-in
+// WebSocket client in the road: TCP connect, handshake, a
+// refusal text frame, then its own close frame, every step
+// timed against the caller's clock. Read beside the cell's
+// states: every step slow together means the loop was
+// elsewhere; the witness fast while the library close stands
+// unanswered means that socket was not reported or not read,
+// or the built-in client sat on its close; handshake fast but
+// text and close slow means accept ran and reading did not.
+// Bounded whole, and the record says exactly which step never
+// landed instead of failing as a bare timeout.
+function rawProbe549(target, t0, name, boundMs) {
+  return new Promise((resolve) => {
+    const rec = { name, launchedAt: Date.now() - t0 };
+    const u = new URL(target);
+    const identity = 'ws:collector:no-such-probe549-' + name;
+    let buf = Buffer.alloc(0);
+    let handshook = false;
+    let done = false;
+    const sock = net.connect(parseInt(u.port, 10), u.hostname);
+    const finish = (why) => {
+      if (done) return;
+      done = true;
+      rec.ended = why;
+      rec.endedAt = Date.now() - t0;
+      try { sock.destroy(); } catch (err) {}
+      resolve(rec);
+    };
+    setTimeout(() => finish('bound'), boundMs);
+    const sendFrame = (opcode, payload) => {
+      const data = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload), 'utf8');
+      const mask = crypto.randomBytes(4);
+      let head;
+      if (data.length < 126) {
+        head = Buffer.from([0x80 | opcode, 0x80 | data.length]);
+      } else {
+        head = Buffer.alloc(4);
+        head[0] = 0x80 | opcode;
+        head[1] = 0x80 | 126;
+        head.writeUInt16BE(data.length, 2);
+      }
+      const masked = Buffer.from(data);
+      for (let i = 0; i < masked.length; i++) masked[i] ^= mask[i % 4];
+      sock.write(Buffer.concat([head, mask, masked]));
+    };
+    sock.on('connect', () => {
+      rec.tcpAt = Date.now() - t0;
+      sock.write(
+        'GET ' + (u.pathname || '/') + ' HTTP/1.1\r\n' +
+        'Host: ' + u.host + '\r\n' +
+        'Upgrade: websocket\r\n' +
+        'Connection: Upgrade\r\n' +
+        'Sec-WebSocket-Key: ' + crypto.randomBytes(16).toString('base64') + '\r\n' +
+        'Sec-WebSocket-Version: 13\r\n\r\n');
+    });
+    sock.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (!handshook) {
+        const end = buf.indexOf('\r\n\r\n');
+        if (end < 0) return;
+        rec.status = buf.slice(0, end).toString('latin1').split('\r\n')[0];
+        rec.handshakeAt = Date.now() - t0;
+        buf = buf.slice(end + 4);
+        handshook = true;
+        rec.textSentAt = Date.now() - t0;
+        sendFrame(1, identity);
+      }
+      for (;;) {
+        if (buf.length < 2) return;
+        const opcode = buf[0] & 0x0f;
+        let len = buf[1] & 0x7f;
+        let off = 2;
+        if (len === 126) {
+          if (buf.length < 4) return;
+          len = buf.readUInt16BE(2); off = 4;
+        } else if (len === 127) {
+          if (buf.length < 10) return;
+          len = Number(buf.readBigUInt64BE(2)); off = 10;
+        }
+        if (buf.length < off + len) return;
+        const payload = buf.slice(off, off + len);
+        buf = buf.slice(off + len);
+        if (opcode === 1 && rec.textAt === undefined
+            && payload.toString('utf8').indexOf(identity) >= 0) {
+          rec.textAt = Date.now() - t0;
+          rec.closeSentAt = Date.now() - t0;
+          sendFrame(8, Buffer.from([0x03, 0xe8]));
+        } else if (opcode === 8) {
+          rec.closeReplyAt = Date.now() - t0;
+          finish('close-reply');
+          return;
+        }
+      }
+    });
+    sock.on('error', (err) => { rec.error = String(err && err.message || err); finish('error'); });
+    sock.on('close', () => finish('tcp-close'));
+  });
+}
+
 // A recording fake: captures the URL the library constructs and
 // never opens, for the endpoint shapes (https scheme, default
 // port) no plain server can answer.
@@ -3083,8 +3187,28 @@ async function runcmdMain() {
     if (currentSocket) currentSocket.close();
     lib.subscribe(B, () => {});
     lib.unsubscribe(B);
-    const reconnected = !!(await rcWaitFor(
-      () => states.some((x) => x.indexOf('reconnected@') === 0), 25000));
+    // Raw witnesses beside the close wait (issue 549, proof
+    // 1215): one at the close itself, and a second only if no
+    // close state has landed inside six seconds, so a healthy
+    // leg pays for one refusal and a sick leg says whether the
+    // loop, the socket, or the built-in client held the close.
+    // Unique refusal identities: no producer stands, and the
+    // replay judged below is untouched.
+    const rawRuns = [rawProbe549(url, t0, 'at-close', 40000)];
+    let reconnected = false;
+    { const deadline = Date.now() + 25000;
+      while (Date.now() < deadline) {
+        if (states.some((x) => x.indexOf('reconnected@') === 0)) {
+          reconnected = true; break;
+        }
+        if (rawRuns.length === 1 && Date.now() - t0 >= 6000
+            && !states.some((x) => x.indexOf('close@') === 0)) {
+          rawRuns.push(rawProbe549(url, t0, 'close-unanswered', 40000));
+        }
+        await sleep(150);
+      }
+      reconnected = reconnected
+        || states.some((x) => x.indexOf('reconnected@') === 0); }
     await sleep(600);
     // The replay is judged by the output itself: a
     // resubscription inside the server's grace rejoins
@@ -3102,8 +3226,9 @@ async function runcmdMain() {
       } }
     const newFrames = framesA.slice(framesBefore);
     const closingSeen = newFrames.some((x) => closingRe.test(x));
+    const rawProbes = await Promise.all(rawRuns);
     obs({ check: 'runcmd_unsent_replacement_withdrawn',
-      bStood, aStood, closingSeen, states, reconnected,
+      bStood, aStood, closingSeen, states, reconnected, rawProbes,
       readyBeforeClose, framesBefore, allFrames: framesA,
       aSegments: rcSegments(newFrames.filter(
         (x) => !closingRe.test(x)).join('\n')) });
