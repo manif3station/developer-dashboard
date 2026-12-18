@@ -330,6 +330,43 @@ sub _operator_config_files {
     return ( $primary, grep { $_ ne $primary } @files );
 }
 
+# The files this caller's editor policy is read from, in a
+# fixed order (issue 546): the one environment or overlay
+# file, else both home spellings. A listener records these
+# so a caller whose marker would land in a file the
+# listener never reads can be refused by name.
+sub _operator_policy_files {
+    my ($self) = @_;
+    return [ $self->_operator_config_file ]
+      if $ENV{DEVELOPER_DASHBOARD_CONFIGS} || ( defined $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} && $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} ne '' );
+    return [
+        map { File::Spec->catfile( $self->{paths}->home, $_, 'config', 'config.json' ) }
+          ( '.developer-dashboard', '.d2' )
+    ];
+}
+
+# A float editor marker (0.0, 1e-400, -0.0) fails closed at
+# read, but the JSON encoder re-spells it as the integer 0,
+# so any whole-file save that merely carries it would mint
+# an explicit --editor nobody wrote - for another root as
+# readily as this one. Close every float marker to the
+# integer 1 it already answers as, before any re-encode;
+# booleans, integers, strings and containers re-encode to
+# shapes the read still judges the same way.
+sub _close_float_editor_markers {
+    my ( $self, $cfg ) = @_;
+    return $cfg if ref($cfg) ne 'HASH' || ref( $cfg->{web} ) ne 'HASH'
+      || ref( $cfg->{web}{no_editor_explicit} ) ne 'HASH';
+    require B;
+    for my $entry ( values %{ $cfg->{web}{no_editor_explicit} } ) {
+        next if ref($entry) ne 'HASH' || !defined $entry->{no_editor}
+          || ref( $entry->{no_editor} ) || JSON::XS::is_bool( $entry->{no_editor} );
+        $entry->{no_editor} = 1
+          if B::svref_2object( \$entry->{no_editor} )->FLAGS & B::SVf_NOK();
+    }
+    return $cfg;
+}
+
 sub _operator_editor_choice {
     my ($self) = @_;
     my $key = $self->_operator_root_key;
@@ -343,7 +380,13 @@ sub _operator_editor_choice {
     # problem alone: the choice stays confined.
     my $closed = { no_editor => 1, no_editor_explicit => 1 };
     for my $file ( $self->_operator_config_files ) {
-        next if !-f $file;
+        # Only a genuinely absent path is no choice: a
+        # directory, dangling symlink or FIFO standing at
+        # the operator path may be the saved --no-editor
+        # nobody repaired, and stat decides before any
+        # open could hang on it.
+        next if !lstat $file;
+        return $closed if !-f $file;
         open my $fh, '<:raw', $file or return $closed;
         local $/;
         my $config = eval { json_decode(<$fh>) };
@@ -1367,7 +1410,7 @@ sub save_global_web_settings {
             # A garbled or non-object operator config is
             # never treated as empty and replaced: the
             # save dies naming the file, byte-identical.
-            $op = eval { $self->_load_json_hash_file($op_file) };
+            $op = eval { $self->_close_float_editor_markers( $self->_load_json_hash_file($op_file) ) };
             die "Unreadable operator config $op_file: $@" if !$op;
             die "Unreadable operator config $op_file: web is not an object\n"
               if exists $op->{web} && ref( $op->{web} ) ne 'HASH';
@@ -1835,7 +1878,7 @@ sub _load_writable_global {
     # every read-modify-write through here refuses it loud
     # rather than autovivifying a fresh, editable hash.
     # Only a genuinely absent file starts empty.
-    return $self->_load_json_hash_file($file);
+    return $self->_close_float_editor_markers( $self->_load_json_hash_file($file) );
 }
 
 # _load_writable_api_registry()

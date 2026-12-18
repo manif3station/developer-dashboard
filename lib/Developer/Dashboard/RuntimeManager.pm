@@ -90,6 +90,14 @@ sub _project_identity {
     return $self->{paths}->current_project_root || $self->{paths}->home;
 }
 
+sub _editor_policy_files {
+    my ($self) = @_;
+    my $config = $self->{config};
+    return $config->_operator_policy_files
+      if $config && $config->can('_operator_policy_files');
+    return [];
+}
+
 sub refuse_mismatched_config_listener {
     my ( $self, $running, $explicit, $request ) = @_;
     $running = $self->running_web if !defined $running;
@@ -123,6 +131,30 @@ sub refuse_mismatched_config_listener {
           . "unconfirmed project scope; stop it before serving this "
           . "read-only no-editor project\n"
           if $self->{config}->web_settings->{no_editor};
+    }
+
+    # Issue 546: the config directory is not the policy
+    # source. A project-layer listener started with no
+    # environment records the layer as its config root but
+    # reads its editor marker from home, so a caller
+    # pointing the environment or overlay at that very
+    # layer matches every recorded scope yet saves its
+    # choice into a file the listener never reads. Refuse
+    # an explicit choice, and a flagless read-only caller,
+    # over a listener whose recorded policy files are not
+    # this caller's; an editable flagless caller and a
+    # listener predating the record stay ordinary.
+    if ( $running && ref( $running->{editor_policy_files} ) eq 'ARRAY'
+        && @{ $running->{editor_policy_files} } )
+    {
+        my $mine = $self->_editor_policy_files;
+        my $same = @{$mine} == @{ $running->{editor_policy_files} }
+          && !grep { !_same_config_root( $running->{editor_policy_files}[$_], $mine->[$_] ) }
+          0 .. $#{$mine};
+        die "Dashboard web service is already running under a different "
+          . "operator policy source; stop it before serving with an "
+          . "explicit editor choice or a read-only no-editor policy\n"
+          if !$same && ( $explicit || $self->{config}->web_settings->{no_editor} );
     }
     # Issue 546: a confirmed own-project listener reads the
     # editor marker live, so publishing an explicit --editor
@@ -762,6 +794,7 @@ sub _start_web_background {
                 config_root  => $self->{paths}->config_root,
 
                 project_root => $self->_project_identity,
+                editor_policy_files => $self->_editor_policy_files,
             };
             $self->{files}->write( 'web_pid', "$listener_pid\n" );
             $self->_write_web_state($state);
@@ -847,6 +880,7 @@ sub _start_web_windows_background {
                 config_root  => $self->{paths}->config_root,
 
                 project_root => $self->_project_identity,
+                editor_policy_files => $self->_editor_policy_files,
             };
             last if $self->_port_accepting_connections( $port, $host );
         }
@@ -867,6 +901,7 @@ sub _start_web_windows_background {
             config_root  => $self->{paths}->config_root,
 
             project_root => $self->_project_identity,
+                editor_policy_files => $self->_editor_policy_files,
         };
         $self->{files}->write( 'web_pid', "$state->{pid}\n" );
         $self->_write_web_state($state);
@@ -908,7 +943,7 @@ sub _same_config_root {
 sub _state_for_pid {
     my ( $state, $pid ) = @_;
     my %copy = %{ $state || {} };
-    delete @copy{qw(config_root project_root)}
+    delete @copy{qw(config_root project_root editor_policy_files)}
       if !defined $copy{pid} || $copy{pid} != $pid;
     return \%copy;
 }
@@ -5381,6 +5416,7 @@ sub _run_web_child {
             config_root  => $self->{paths}->config_root,
 
             project_root => $self->_project_identity,
+                editor_policy_files => $self->_editor_policy_files,
         }
     );
 
@@ -5402,6 +5438,7 @@ sub _run_web_child {
                 config_root => $self->{paths}->config_root,
 
                 project_root => $self->_project_identity,
+                editor_policy_files => $self->_editor_policy_files,
             }
         );
         return 1;
@@ -5420,6 +5457,7 @@ sub _run_web_child {
             config_root => $self->{paths}->config_root,
 
             project_root => $self->_project_identity,
+                editor_policy_files => $self->_editor_policy_files,
         }
     );
     return 0;
