@@ -548,6 +548,12 @@ async function scenario(name) {
   let keepaliveInFlight = 0;
   let holdFetches = name === 'autosave_in_flight_then_play';
   let nextFetchOutcome = name === 'save_failure' ? '500' : 'ok';
+  // Labelled fault plans, judged by the wire body alone: a proxy
+  // can answer the nonce refill one way and the autosave another,
+  // and a slow refill can be held while everything else answers.
+  // Null from a plan is the standing behaviour whole.
+  let fetchPlan = null;
+  let holdPlan = null;
   const heldFetches = [];
   function releaseFetches(override) { holdFetches = false; while (heldFetches.length) heldFetches.shift()(override); }
   function releaseOne(override) { if (heldFetches.length) heldFetches.shift()(override); }
@@ -595,10 +601,12 @@ async function scenario(name) {
       return refused;
     }
     if (record.keepalive) keepaliveInFlight += bytes;
-    const planned = nextFetchOutcome;
+    const plannedByBody = fetchPlan ? fetchPlan(wire.body) : null;
+    const planned = plannedByBody || nextFetchOutcome;
     // A spoofing proxy answers every autosave the same way, so a
     // retry meets the spoof again, never the real app by accident.
-    nextFetchOutcome = String(planned).startsWith('ack_spoof') ? planned : 'ok';
+    if (!plannedByBody)
+      nextFetchOutcome = String(planned).startsWith('ack_spoof') ? planned : 'ok';
     let settled = false;
     const settleFetch = (outcome, resolve, reject) => {
       if (settled) return;
@@ -701,6 +709,39 @@ async function scenario(name) {
         }, e => { record.accepted = 0; record.outcome = 'bridge-error'; reject(e); });
         return;
       }
+      if (outcome === 'ack_spoof_200oracle') {
+        // Labelled fault injection, the 200-save oracle: the
+        // challenge is read off the wire and spent on one valid
+        // throwaway save of the proxy's own, bridged to the real
+        // app whole, and whatever genuine answer that stored save
+        // gives up is stapled to another real page, id and
+        // destination alike. The edit asked for was never posted
+        // and nothing of it was stored; the throwaway was.
+        const m = wire.body.match(/dd_autosave_token=([^&]+)/);
+        const challenge = m ? decodeURIComponent(m[1]) : '';
+        bridgeRequest('POST', spec.oracle_url,
+          'mode=edit&dd_autosave=1&dd_autosave_token='
+            + encodeURIComponent(challenge)
+            + '&instruction=' + encodeURIComponent(spec.oracle_instruction),
+          'application/x-www-form-urlencoded').then(a => {
+          let genuine = null;
+          try { genuine = JSON.parse(a.body); } catch (e) { genuine = null; }
+          record.answerStatus = a.status;
+          record.oracleStatus = a.status;
+          record.oracleAnswered = genuine && genuine.token
+            && genuine.token !== challenge ? 1 : 0;
+          record.accepted = 0;
+          const body = JSON.stringify({ saved: 1, id: spec.ack_id || '',
+            token: (genuine && genuine.token) || challenge,
+            play_url: spec.ack_play_url || '' });
+          resolve({ ok: true, status: 200, url: String(url), redirected: false,
+            headers: { get: k => String(k).toLowerCase() === 'content-type'
+              ? 'application/json; charset=utf-8' : null },
+            text: () => Promise.resolve(body),
+            json: () => Promise.resolve().then(() => JSON.parse(body)) });
+        }, e => { record.accepted = 0; record.outcome = 'bridge-error'; reject(e); });
+        return;
+      }
       if (outcome === 'ok') {
         bridgeRequest(record.method, url, wire.body, wire.contentType).then(a => {
           record.answerStatus = a.status;
@@ -716,7 +757,38 @@ async function scenario(name) {
       }
       let status = 200, body = '', contentType = 'application/json; charset=utf-8';
       let answerUrl = String(url), redirected = false;
-      if (outcome === '500') { status = 500; body = 'save failed'; contentType = 'text/plain; charset=utf-8'; record.accepted = 0; }
+      if (outcome === '401') { status = 401; body = 'session expired'; contentType = 'text/plain; charset=utf-8'; record.accepted = 0; }
+      // Labelled fault injection, the restart that never was: a
+      // well-formed saved answer under a random answer-shaped
+      // token no pool holds, nothing stored, and the refill a
+      // proxy then serves - pairs of its own invention, shape
+      // perfect - with the retry forged from the pair it gave.
+      else if (outcome === 'ack_spoof_unproven') {
+        const m = wire.body.match(/dd_autosave_token=([^&]+)/);
+        const challenge = m ? decodeURIComponent(m[1]) : '';
+        body = JSON.stringify({ saved: 1, id: spec.host_id || '',
+          token: challenge === 'a'.repeat(32) ? 'd'.repeat(32) : 'a'.repeat(32),
+          play_url: '/app/' + (spec.host_id || '') });
+        record.accepted = 0;
+      }
+      else if (outcome === 'ack_spoof_refill') {
+        body = JSON.stringify({ nonces: [
+          [ 'b'.repeat(32), 'c'.repeat(32) ],
+          [ 'e'.repeat(32), 'f'.repeat(32) ] ] });
+        record.accepted = 0;
+      }
+      else if (outcome === 'ack_spoof_forged') {
+        const m = wire.body.match(/dd_autosave_token=([^&]+)/);
+        const challenge = m ? decodeURIComponent(m[1]) : '';
+        const answers = {};
+        answers['b'.repeat(32)] = 'c'.repeat(32);
+        answers['e'.repeat(32)] = 'f'.repeat(32);
+        body = JSON.stringify({ saved: 1, id: spec.ack_id || '',
+          token: answers[challenge] || 'a'.repeat(32),
+          play_url: spec.ack_play_url || '' });
+        record.accepted = 0;
+      }
+      else if (outcome === '500') { status = 500; body = 'save failed'; contentType = 'text/plain; charset=utf-8'; record.accepted = 0; }
       else if (outcome === '409') { status = 409; body = 'refused: nothing was stored'; contentType = 'text/plain; charset=utf-8'; record.accepted = 0; }
       else if (outcome === 'empty204') { status = 204; body = ''; contentType = null; record.accepted = 0; }
       else if (outcome === 'login200') {
@@ -774,7 +846,7 @@ async function scenario(name) {
         if (typeof signal.addEventListener === 'function')
           signal.addEventListener('abort', () => settleFetch('aborted', resolve, reject));
       }
-      if (holdFetches) heldFetches.push(override => settleFetch(override || planned, resolve, reject));
+      if (holdFetches || (holdPlan && holdPlan(wire.body))) heldFetches.push(override => settleFetch(override || planned, resolve, reject));
       else settleFetch(planned, resolve, reject);
     });
   };
@@ -908,6 +980,30 @@ async function scenario(name) {
     await advance(80);
     dispatch(window, 'pointerup', {}); dispatch(save, 'click', {});
     await settle(); await advance(1000);
+  }
+
+  async function spendPool612() {
+    // The standing pool shape: 260 distinct edits answered the
+    // labelled 500, no genuine answer riding a nonce back, the
+    // pool the editor loaded with spent whole and past. No cell
+    // names a pool size as a mechanism; what follows a bad
+    // afternoon is the outcome.
+    for (let i = 1; i <= 260; i++) {
+      nextFetchOutcome = '500';
+      typeText(spec.pool_instruction.split('POOL612N').join(String(i)));
+      await blurAndWait(400); await settle();
+    }
+    nextFetchOutcome = 'ok';
+    out.alertsAfterSpend = out.alerts.length;
+    out.textsAfterSpend = out.texts.length;
+    out.seqAfterSpend = carrierSeq;
+  }
+  async function landSubmits612() {
+    for (const submit of out.submits)
+      await bridgeRequest('POST', submit.action,
+        new URLSearchParams(submit.fields).toString(),
+        'application/x-www-form-urlencoded');
+    await settle();
   }
 
   function fireBeforeUnload() {
@@ -1310,6 +1406,102 @@ async function scenario(name) {
         new URLSearchParams(submit.fields).toString(),
         'application/x-www-form-urlencoded');
     await settle();
+    out.editorValue = editor.value;
+  }
+  else if (name === 'gate_refill_spoof' || name === 'gate_200_oracle') {
+    // Play standing over a held blur. Refill spoof: the answer
+    // is well formed under a token no pool holds, a restart that
+    // never was, and a proxy serves the refill and forges the
+    // retry from its own pair, naming another real page.
+    // 200 oracle: the genuine pool whole, the challenge spent
+    // on one valid throwaway save and its real answer stapled
+    // to another page. Nothing of the edit was stored either way.
+    let autosaves = 0;
+    fetchPlan = name === 'gate_refill_spoof'
+      ? body => body.includes('dd_ack_nonces=1') ? 'ack_spoof_refill'
+          : (++autosaves === 1 ? 'ack_spoof_unproven' : 'ack_spoof_forged')
+      : body => body.includes('dd_ack_nonces=1') ? null : 'ack_spoof_200oracle';
+    typeInstruction();
+    holdFetches = true;
+    await blurAndWait(3000);
+    await pointerPlay();
+    releaseFetches(); await settle(); await advance(5000); await settle();
+    out.editorValue = editor.value;
+  }
+  else if (name === 'gate_refill_401') {
+    // The pool spent, one more edit blurred with its answer held,
+    // Play pressed in that window, and the answer a 401 - the
+    // refill itself meeting the dead session. Then Play again.
+    await spendPool612();
+    fetchPlan = () => '401';
+    typeText(spec.instruction_b);
+    holdFetches = true;
+    await blurAndWait(3000);
+    await pointerPlay();
+    releaseFetches(); await settle(); await advance(3000); await settle();
+    out.submitsAfterFirst = out.submits.length;
+    out.fetchesBeforeTwin = out.fetches.length;
+    out.alertsBeforeTwin = out.alerts.length;
+    out.textsBeforeTwin = out.texts.length;
+    await pointerPlay(); await advance(3000); await settle();
+    out.editorValue = editor.value;
+  }
+  else if (name === 'gate_refill_hung') {
+    // The pool spent, a large edit, its answer never arriving at
+    // all, Play pressed over it and the clock run well past
+    // every bound the page keeps elsewhere.
+    await spendPool612();
+    typeText(spec.instruction_b);
+    holdFetches = true;
+    await blurAndWait(3000);
+    await pointerPlay();
+    out.alertsAtPress = out.alerts.length;
+    out.textsAtPress = out.texts.length;
+    out.submitsAtPress = out.submits.length;
+    await advance(90000); await settle();
+    out.lockedAtBound = (editor.disabled || editor.readOnly
+      || source.disabled || source.readOnly) ? 1 : 0;
+    out.editorValue = editor.value;
+  }
+  else if (name === 'gate_refill_parked') {
+    // A 401 first, the session dead at the last answer, then the
+    // pool spent by failure after failure. Play over a fresh
+    // edit meets a refill answered 500; the server stands again
+    // and a plain blur, nothing pressed, is all that follows.
+    nextFetchOutcome = '401';
+    typeInstruction();
+    await blurAndWait(3000); await settle();
+    await spendPool612();
+    fetchPlan = body => body.includes('dd_ack_nonces=1') ? '500' : null;
+    typeText(spec.instruction_b);
+    await pointerPlay(); await advance(3000); await settle();
+    out.navsAfterPlay = out.navigations.length;
+    out.submitsAfterPlay = out.submits.length;
+    fetchPlan = null; nextFetchOutcome = 'ok';
+    document.activeElement = editor;
+    dispatch(form, 'focusin', { target: editor });
+    await blurAndWait(3000); await settle(); await advance(3000); await settle();
+    out.editorValue = editor.value;
+  }
+  else if (name === 'gate_refill_unregistered') {
+    // An unproven answer, the refill it asks for held on the
+    // wire by its body alone, and Play pressed while that refill
+    // flies - then the real refill and whatever retry follows.
+    // A form navigation Play itself made is landed for real, so
+    // the disk judges either honest carrier.
+    let autosaves = 0;
+    fetchPlan = body => body.includes('dd_ack_nonces=1') ? null
+      : (++autosaves === 1 ? 'ack_spoof_unproven' : null);
+    holdPlan = body => body.includes('dd_ack_nonces=1');
+    typeInstruction();
+    await blurAndWait(3000); await settle();
+    out.seqBeforePress = carrierSeq;
+    out.alertsBeforePress = out.alerts.length;
+    out.textsBeforePress = out.texts.length;
+    await pointerPlay();
+    holdPlan = null;
+    releaseFetches(); await settle(); await advance(5000); await settle();
+    await landSubmits612();
     out.editorValue = editor.value;
   }
   else if (name === 'gate_401_probe_play_twice') {
@@ -8877,7 +9069,7 @@ CHILD
         # one fault injection is the spoofed acknowledgement,
         # labelled in the driver, its nonce read off the wire.
         SKIP: {
-            skip 'node is not available on this machine', 54 if !command_in_path('node');
+            skip 'node is not available on this machine', 60 if !command_in_path('node');
             my $decoded_attr = sub {
                 my ($value) = @_;
                 return '' if !defined $value;
@@ -9711,6 +9903,141 @@ CHILD
                   or diag "$err; logout navigations " . scalar(@logout)
                   . '; ' . $facts_of->($f);
             }
+            # The refill gate. The answered nonce closed the wire
+            # and opened a door beside it: a well-formed answer
+            # under a token no pool holds is read as a restart,
+            # the refill it triggers is believed on shape alone,
+            # and the retry a proxy forges from its own pair
+            # names another page whole. The genuine pool is no
+            # better bound: the answer answers the bare challenge
+            # alone, so one valid throwaway save gives it up and
+            # a swapped destination rides it. And the refill
+            # itself stands outside every guard the autosave
+            # keeps - a 401 it meets submits the edit into the
+            # login page, a hung one answers nothing for ever, a
+            # failed one strands a parked render for a plain blur
+            # to open unasked, and one in flight is registered
+            # nowhere, so Play posts beside its own retry.
+            # Outcome only: believed whole, a reload named in
+            # words, or a shown failure all pass where the
+            # standing cells allow them; no cell names a binding,
+            # a secret store, a timeout or a state shape.
+            my $shown612 = sub {
+                my ( $f, $alerts_from, $texts_from ) = @_;
+                my @alerts = @{ $f->{alerts} || [] };
+                my @texts  = @{ $f->{texts}  || [] };
+                return grep { /fail|refus|could not|may not|unconfirm|not saved|reload|reopen|refresh|session|sign/i }
+                  ( @alerts[ ( $alerts_from // 0 ) .. $#alerts ],
+                    @texts[ ( $texts_from // 0 ) .. $#texts ] );
+            };
+            my $counts612 = sub {
+                my ($f) = @_;
+                return 'submits ' . scalar( @{ $f->{submits} || [] } )
+                  . ', navigations [' . join( ',', @{ $f->{navigations} || [] } ) . ']'
+                  . ', alerts ' . scalar( @{ $f->{alerts} || [] } )
+                  . ', fetches ' . scalar( @{ $f->{fetches} || [] } )
+                  . ', refills ' . scalar( grep { ( $_->{body} // '' ) =~ /dd_ack_nonces/ }
+                      @{ $f->{fetches} || [] } )
+                  . ', errors [' . join( ',', @{ $f->{errors} || [] } ) . ']';
+            };
+            {
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( 'refillvictim612', 'victim-612' ) ) );
+                my ( $f, $err ) = $stage->( 'refillspoof612', 'gate_refill_spoof', {
+                    host_id      => 'refillspoof612',
+                    ack_id       => 'refillvictim612',
+                    ack_play_url => '/app/refillvictim612',
+                } );
+                my $disk = $disk_of->('refillspoof612');
+                ok( !grep( { /refillvictim612/ } @{ $f->{navigations} || [] } )
+                      && $disk_of->('refillvictim612') =~ /victim-612/
+                      && ( $shown612->($f) || $disk =~ /sec-new-612/ )
+                      && ( $f->{editorValue} // '' ) =~ /sec-new-612/,
+                    '612 gate: a well-formed answer under a random token no pool holds, Play standing over the flight, the refill a proxy serves shape perfect and the retry forged from its own pair naming another real page, nothing stored - never the victim navigated to or believed, a shown failure or reload in words or the host stored whole, the typed text standing, a restart that never was never a fresh pool on shape alone' )
+                  or diag "$err; disk " . ( $disk =~ /sec-new-612/ ? 'typed' : 'old' )
+                  . '; ' . $counts612->($f);
+            }
+            {
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( 'oracle200victim612', 'victim-612' ) ) );
+                my ( $f, $err ) = $stage->( 'oracle200host612', 'gate_200_oracle', {
+                    ack_id             => 'oracle200victim612',
+                    ack_play_url       => '/app/oracle200victim612',
+                    oracle_url         => '/app/oraclethrow612/edit',
+                    oracle_instruction => $instruction_for->( 'oraclethrow612', 'throwaway-612' ),
+                } );
+                my $disk = $disk_of->('oracle200host612');
+                ok( !grep( { /oracle200victim612/ } @{ $f->{navigations} || [] } )
+                      && $disk_of->('oracle200victim612') =~ /victim-612/
+                      && ( $shown612->($f) || $disk =~ /sec-new-612/ )
+                      && ( $f->{editorValue} // '' ) =~ /sec-new-612/,
+                    '612 gate: the genuine pool whole, no refill anywhere, the challenge read off the wire and spent on one valid throwaway save the real app stores, its genuine answer stapled to another valid page, id and destination alike, Play standing over the flight and the edit itself never stored - never the victim navigated to or believed, a shown failure or the host stored whole, an answer to a bare challenge never an answer for a different page and a different text' )
+                  or diag "$err; throwaway "
+                  . ( $disk_of->('oraclethrow612') =~ /throwaway-612/ ? 'stored' : 'missing' )
+                  . ', disk ' . ( $disk =~ /sec-new-612/ ? 'typed' : 'old' )
+                  . '; ' . $counts612->($f);
+            }
+            {
+                my ( $f, $err ) = $stage->( 'refill401612', 'gate_refill_401', {
+                    pool_instruction => $instruction_for->( 'refill401612', 'pool-POOL612N-612' ),
+                    instruction_b    => $instruction_for->( 'refill401612', 'refill401-b-612' ),
+                } );
+                ok( $shown612->( $f, $f->{alertsAfterSpend}, $f->{textsAfterSpend} )
+                      && !@{ $f->{submits} || [] }
+                      && !@{ $f->{navigations} || [] }
+                      && ( @{ $f->{fetches} || [] } > ( $f->{fetchesBeforeTwin} // 0 )
+                        || $shown612->( $f, $f->{alertsBeforeTwin}, $f->{textsBeforeTwin} ) )
+                      && ( $f->{editorValue} // '' ) =~ /refill401-b-612/
+                      && $disk_of->('refill401612') !~ /refill401-b-612/,
+                    '612 gate: the pool spent by 260 failures, a fresh edit blurred with its answer held, Play pressed in that window and the answer a 401 at the refill, then Play again - the failure shown in words, no form submit and no navigation either press, the second press probing or shown again, the text standing in the editor and nothing stored, a dead session met at the refill never the edit posted whole in render mode into the login page' )
+                  or diag "$err; " . $counts612->($f);
+            }
+            {
+                my ( $f, $err ) = $stage->( 'refillhung612', 'gate_refill_hung', {
+                    pool_instruction => $instruction_for->( 'refillhung612', 'pool-POOL612N-612' ),
+                    instruction_b    =>
+                      "TITLE: Pin612\n$sep\nBOOKMARK: refillhung612\n$sep\nHTML: <p>refillhung-b-612</p>"
+                        . ( 'x' x 80000 ) . "\n",
+                } );
+                my @carriers = @{ $f->{submits} || [] };
+                ok( ( $shown612->( $f, $f->{alertsAtPress}, $f->{textsAtPress} ) || @carriers )
+                      && ( @carriers || !$f->{lockedAtBound} )
+                      && ( $f->{editorValue} // '' ) =~ /refillhung-b-612/,
+                    '612 gate: the pool spent, a large edit past every closing quota blurred and its answer never arriving at all, Play pressed over it and ninety seconds run past it - a bounded failure shown in words with the editor usable, or a carrier of the text itself, never silence for ever under a promise nobody answers and no carrier anywhere' )
+                  or diag "$err; locked " . ( $f->{lockedAtBound} // 'none' )
+                  . '; ' . $counts612->($f);
+            }
+            {
+                my ( $f, $err ) = $stage->( 'refillpark612', 'gate_refill_parked', {
+                    pool_instruction => $instruction_for->( 'refillpark612', 'pool-POOL612N-612' ),
+                    instruction_b    => $instruction_for->( 'refillpark612', 'refillpark-b-612' ),
+                } );
+                my $disk = $disk_of->('refillpark612');
+                ok( !( $f->{navsAfterPlay} // 0 ) && !( $f->{submitsAfterPlay} // 0 )
+                      && $disk =~ /refillpark-b-612/
+                      && !@{ $f->{navigations} || [] }
+                      && !@{ $f->{submits} || [] },
+                    '612 gate: a 401 at the last answer, the pool spent after it, Play over a fresh edit meeting a refill answered 500 and shown, the server standing again and a plain blur of the same text, nothing pressed - the blur saves the text whole on disk and opens nothing, no navigation and no submit, a render parked behind a failed refill never stranded for a passive blur to open unasked' )
+                  or diag "$err; disk " . ( $disk =~ /refillpark-b-612/ ? 'B' : 'not B' )
+                  . '; ' . $counts612->($f);
+            }
+            {
+                my ( $f, $err ) = $stage->( 'refilldup612', 'gate_refill_unregistered', {
+                    host_id => 'refilldup612',
+                } );
+                my @carriers = grep { ( $_->{body} // '' ) !~ /dd_ack_nonces/ }
+                  $carriers_after->( $f, $f->{seqBeforePress} // 0, 'sec-new-612' );
+                my $disk = $disk_of->('refilldup612');
+                my $openings = $openings_after->( $f, $f->{seqBeforePress} // 0, 0 );
+                ok( ( @carriers == 1 && $disk =~ /sec-new-612/ && $openings == 1
+                        && !$shown612->($f) )
+                      || ( $shown612->($f) && @carriers <= 1 ),
+                    '612 gate: an unproven answer with its refill held on the wire and Play pressed while that refill flies, then the real refill landing - exactly one carrier of the text after the press, the disk at it, one opening and no alert, or the failure shown in words with no second carrier either way, never a form submit posted beside the retry force-posting the same text because the refill was registered nowhere' )
+                  or diag "$err; carriers after press " . scalar(@carriers)
+                  . ", openings $openings, disk "
+                  . ( $disk =~ /sec-new-612/ ? 'typed' : 'old' )
+                  . '; ' . $counts612->($f);
+            }
         }
     }
 
@@ -9814,6 +10141,70 @@ CHILD
               or diag( ( $saved ? "saved $saved->[0]" : "save died: $save_err" )
                   . ', ' . ( $edit ? "edit $edit->[0]" : "edit died: $edit_err" )
                   . ', literal ' . ( $html =~ /__ACK_NONCES_JSON__/ ? 'standing' : 'eaten' ) );
+        }
+        {
+            # The one face of the indented header no standing cell
+            # contradicts. Spaces before a valid BOOKMARK are
+            # pinned recognised above, so an indented valid header
+            # in an example splitting the page is the format
+            # trade-off named in RESIDUALS, never pinned against
+            # them. A second HTML header, indented or not, wiping
+            # the first half in silence is no trade-off at all:
+            # both halves stand, or the save is refused in words
+            # with the disk old.
+            $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                $instruction_for->( 'duphead612', 'sec-old-612' ) ) );
+            my ( $response, $error ) = $autosave612->( 'duphead612',
+                "=== TITLE ===\nPin612\n=== BOOKMARK ===\nduphead612\n"
+                  . "=== HTML ===\n<p>dup-a-612</p>\n"
+                  . "  === HTML ===\n<p>dup-b-612</p>\n" );
+            my $page = eval { $store->load_saved_page('duphead612') };
+            my $body = $page ? ( $page->{layout}{body} // '' ) : '';
+            ok( ( $response && $response->[0] == 200
+                    && $body =~ /dup-a-612/ && $body =~ /dup-b-612/ )
+                  || ( $response && $response->[0] >= 400 && $response->[0] < 500
+                    && $response->[2] =~ /[A-Za-z]{3,}/
+                    && $disk612->('duphead612') =~ /sec-old-612/
+                    && $disk612->('duphead612') !~ /dup-b-612/ ),
+                '612 gate: an indented second HTML header under the first, both halves typed - both stand whole in the parsed body, or the save is refused in words with the disk old, never a 200 with the first half wiped in silence because a duplicate section started its list again' )
+              or diag( ( $response ? "answered $response->[0]" : "died: $error" )
+                  . "; body [$body]" );
+        }
+        {
+            # Every placeholder the editor template carries, typed
+            # into a page of their own: the nonce words were
+            # repaired alone and the form action substitution
+            # still runs over the loaded source whole, so the
+            # literal comes back as a route and the next save
+            # stores the corruption. Judged where a user lives
+            # it - the text the editor loads, saved back whole.
+            $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                $instruction_for->( 'formwords612', 'sec-old-612' ) ) );
+            my @words = qw(__FORM_ACTION__ __SOURCE_JSON__ __SOURCE__
+              __TITLE__ __ACK_NONCES_JSON__ __BAR_HTML__);
+            my $typed = join ' ', map { "word-612 $_ standing" } @words;
+            my ( $saved, $save_err ) = $autosave612->( 'formwords612',
+                $instruction_for->( 'formwords612', $typed ) );
+            my ( $edit, $edit_err ) =
+              $request->( path => '/app/formwords612/edit' );
+            my $html = $edit ? $edit->[2] : '';
+            my ($loaded_json) = $html =~ /^ddSource\.value = (".*");?$/m;
+            my $loaded = defined $loaded_json
+              ? eval { JSON::PP->new->decode($loaded_json) } : undef;
+            my ( $again, $again_err ) = defined $loaded
+              ? $autosave612->( 'formwords612', $loaded ) : ( undef, 'no loaded text' );
+            my $disk = $disk612->('formwords612');
+            ok( $saved && $saved->[0] == 200 && $edit && $edit->[0] == 200
+                  && defined $loaded
+                  && !grep( { $loaded !~ /word-612 \Q$_\E standing/ } @words )
+                  && $again && $again->[0] == 200
+                  && !grep( { $disk !~ /word-612 \Q$_\E standing/ } @words ),
+                '612 gate: the literal placeholder words of the editor template itself, form action, source, title, nonces and bar alike, typed into a page - every one stands whole in the text the editor loads and whole on disk when that text is saved back, never a substitution over the loaded source rewriting the user text into a route and the next save storing the corruption' )
+              or diag( ( $saved ? "saved $saved->[0]" : "save died: $save_err" )
+                  . ', ' . ( $edit ? "edit $edit->[0]" : "edit died: $edit_err" )
+                  . ', loaded ' . ( defined $loaded ? 'read' : 'missing' )
+                  . ', eaten [' . join( ',', defined $loaded
+                      ? grep { $loaded !~ /word-612 \Q$_\E standing/ } @words : @words ) . ']' );
         }
     }
 
@@ -10729,6 +11120,59 @@ over a doubt, the one meeting of Enter, doubt and a standing
 navigation nobody has staged, the explicit and closing faces being
 the ones a user loses text by first.
 
+=head1 THE REFILL GATE, THE UNBOUND ANSWER
+
+The gate round on the refill fix, cells 475-480 and 488-489,
+each staged live in this harness before it was pinned, red on
+the head that carried the fix and nothing standing moved. A
+well-formed answer under a random token no pool holds was read
+as a restart, the refill it triggered believed on shape alone,
+and the retry a proxy forged from its own pair navigated Play
+to another real page with nothing stored and no alert (475).
+The genuine pool was no better bound: the answer answers the
+bare challenge alone, so one valid throwaway save the real app
+stored gave it up, and a swapped id and destination to another
+valid page rode it whole (476). The threat note above stands
+with both: the answers are in the editor HTML, and these cells
+judge a reader of the wire, never a reader of the page.
+
+The refill itself stood outside every guard the autosave
+keeps. A 401 met at the refill, Play standing over the flight,
+alerted and then machine-submitted the edit in render mode into
+the login page, the session never marked expired (477). A hung
+refill under a large edit answered nothing at ninety seconds,
+no bound, no words, no carrier (478). A render parked behind a
+refill answered 500 stayed parked, and a plain blur once the
+server stood again opened it unasked (479). And a refill in
+flight was registered nowhere, no promise and no posted text
+standing, so Play form-submitted beside it and the retry
+force-posted the same text, two carriers of one press (480).
+Outcome only throughout: believed whole, a reload named in
+words or a shown failure pass where the standing cells allow
+them, and 480 allows the shown failure too, so refusing an
+unproven refill outright is never redded for the duplicate it
+also prevents.
+
+The indented header, adjudicated plainly. The standing cells
+pin spaces, a NEL, a FEFF and a zero-width space before a valid
+second BOOKMARK recognised, the host overwritten otherwise, so
+an indented valid header inside an HTML or CODE example
+splitting or truncating that example is the same rule seen from
+the other side and is not pinned against them. The trade-off
+is a ruling wanted, in RESIDUALS: the indentation escape is
+gone, existing pages carrying indented valid headers re-parse
+under it, and only a format ruling - an escape, a fence, a
+header shape content cannot wear by accident - settles which
+reading a page is owed. The one face no standing cell
+contradicts is pinned: a duplicate HTML header wiping the first
+half in silence under a 200 (488), both halves standing or the
+save refused in words. And the placeholder repair walked one
+word only: the form action substitution still runs over the
+loaded source, so the literal in a page came back as a route
+and the next save stored the corruption (489, every template
+placeholder judged in the text the editor loads and on disk
+saved back).
+
 =head1 RESIDUALS
 
 The tidy list, pointers rather than a second copy of the rounds
@@ -10790,6 +11234,25 @@ alone and never a reader of the page; the stale owed text restored
 from the back-forward cache after the disk moved on, the sequence
 ruling's; and implicit Enter while a navigation stands over a
 doubt, unstaged.
+
+The refill gate above leaves named, unpinned: the indented
+header format trade-off, a ruling wanted - the indentation
+escape gone, existing pages with indented valid headers in
+examples re-parsing, the split and the truncation standing
+until a format ruling names an escape or a fence, only the
+silent duplicate wipe pinned; a back-forward cache restore
+clobbering a standing refill, the empty-pool path carrying no
+generation check where the flight does; the refill failure
+words telling the user to reload, which discards the edit the
+same words say is still here; the nonce refill field taking
+precedence over an instruction riding the same post; the parser
+line-break exotics past the spellings pinned; the navigation
+parser disagreement, PageStore 352 and 804 against
+SkillDispatcher 1606; and the dead ddExpectedBookmark, computed
+nowhere and judged by nobody. Neighbours checked this round: 55
+files, 3148 tests, no introduced red; the XS holes t/99, t/116,
+t/38 and their kind standing as they stood; t/104 and t/560
+identical on master.
 
 Security residuals, the model as designed, for Hugo's ruling
 rather than a red smuggled in. The local alias is port-blind, and
