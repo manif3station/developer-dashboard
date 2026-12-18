@@ -132,10 +132,13 @@ use warnings;
 # Errors stay hostile-read territory. A sub documented by an
 # incidental call-shaped mention counts, and NAME, SYNOPSIS and
 # DESCRIPTION are presence only. The tarball skip below also skips
-# a repository whose docs, core or ps1 header was deleted: absence
+# a repository whose docs/wiki was deleted: that absence alone
 # reads as distribution, not damage.
-# docs/, share/ and xlib/ do not all ship in the distribution, so a
-# tarball run skips cleanly, as t/1166 does.
+# dist.ini excludes docs/ from the distribution, so a tarball run
+# skips cleanly on docs/wiki alone, as t/1166 does. A checkout that
+# carries docs/wiki is a source checkout: a required input moved
+# or deleted there fails by path, never a passing skip with no
+# coverage check at all.
 
 use FindBin qw($Bin);
 use File::Find qw(find);
@@ -144,10 +147,46 @@ use Test::More;
 
 my $repo = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
 
-plan skip_all => 'docs/wiki, share/private-cli and xlib do not all ship in the distribution'
-  if !-d File::Spec->catdir( $repo, 'docs', 'wiki' )
-  || !-f File::Spec->catfile( $repo, 'share', 'private-cli', '_dashboard-core' )
-  || !-f File::Spec->catfile( $repo, 'xlib', 'Ps1Engine.h' );
+# The inputs the faces below cannot run without, beyond docs/wiki
+# itself. docs/wiki present means a source checkout, because
+# dist.ini excludes docs/ from the distribution; only its absence
+# may skip. A missing input in a source checkout is damage or a
+# move this gate must be updated for, so it fails naming the path.
+my @required_inputs = qw(share/private-cli/_dashboard-core xlib/Ps1Engine.h);
+
+sub _missing_gate_inputs {
+    my ( $root, $inputs ) = @_;
+    return grep { !-f File::Spec->catfile( $root, split m{/}, $_ ) } @$inputs;
+}
+
+sub _gate_input_verdict {
+    my ( $has_wiki, $missing ) = @_;
+    return 'skip' if !$has_wiki;
+    return @$missing ? 'fail' : 'run';
+}
+
+{
+    my @missing = _missing_gate_inputs( $repo, \@required_inputs );
+    my $verdict = _gate_input_verdict(
+        -d File::Spec->catdir( $repo, 'docs', 'wiki' ) ? 1 : 0, \@missing );
+    plan skip_all => 'docs/wiki does not ship in the distribution' if $verdict eq 'skip';
+    if ( $verdict eq 'fail' ) {
+        fail("source checkout is missing a required gate input: $_") for @missing;
+        done_testing();
+        exit 0;
+    }
+    is_deeply(
+        [   _gate_input_verdict( 0, ['xlib/Ps1Engine.h'] ),
+            _gate_input_verdict( 1, ['xlib/Ps1Engine.h'] ),
+            _gate_input_verdict( 1, [] ),
+            _missing_gate_inputs( $repo,
+                [ 'xlib/Ps1Engine.h', 'xlib/NoSuchGateInput.h' ] ),
+        ],
+        [ 'skip', 'fail', 'run', 'xlib/NoSuchGateInput.h' ],
+        'gate probe: only a tree without docs/wiki skips, and a source '
+          . 'checkout missing a required input fails naming it'
+    );
+}
 
 sub _path { return File::Spec->catfile( $repo, split m{/}, $_[0] ) }
 
@@ -195,17 +234,35 @@ sub _relative {
 }
 
 # One delimited span starting at $index, which stands on the opening
-# delimiter: the index just past its close, or the end of the line if
+# delimiter: the index just past its close, or the end of the text if
 # it does not close there. Paired delimiters nest; a backslash steps
-# over the next character.
+# over the next character. With $code, the span holds Perl code, so a
+# quoted or pattern token inside it is stepped over whole and a
+# brace in a quoted value, { format => '}', new_setting => 1 },
+# neither closes the literal early nor hides the keys after it.
+# A comment in the code is stepped over too, its apostrophes and
+# braces alike. Without it the span is text, a q{...} body above
+# all, where an apostrophe opens nothing and must not be stepped
+# over.
 sub _span_end {
-    my ( $text, $index ) = @_;
+    my ( $text, $index, $code ) = @_;
     my %paired = ( '{' => '}', '(' => ')', '[' => ']', '<' => '>' );
     my $open   = substr $text, $index, 1;
     my $close  = $paired{$open} // $open;
     my $depth  = 1;
     $index++;
     while ( $index < length $text ) {
+        if ($code) {
+            my $token = _token_end( $text, $index );
+            if ( defined $token ) { $index = $token; next }
+            if ( substr( $text, $index, 1 ) eq '#'
+                && ( $index == 0 || substr( $text, $index - 1, 1 ) ne '$' ) )
+            {
+                my $newline = index $text, "\n", $index;
+                $index = $newline < 0 ? length $text : $newline;
+                next;
+            }
+        }
         my $char = substr $text, $index, 1;
         $index++;
         if ( $char eq '\\' ) { $index++; next }
@@ -218,15 +275,72 @@ sub _span_end {
     return $index;
 }
 
+# The index just past the token starting at $index, or undef where no
+# token starts there. The tokens are the ones that can carry a hash,
+# a heredoc opener or a brace as plain text: quoted strings, the q
+# family, m, s, tr and y with the delimiters this codebase uses, and
+# a bare slash pattern where a term can stand (after =~, an opening
+# bracket, an operator or a keyword such as split, never after a
+# term, where a slash is division).
+sub _token_end {
+    my ( $line, $index ) = @_;
+    # Only the operator ahead and the tail behind are judged, and a
+    # configuration literal is scanned in a whole file, so neither
+    # side is copied whole at every character. The tail grows only
+    # while it is all whitespace, which is the one case where what
+    # stands before it still decides the slash below.
+    my $rest  = substr $line, $index, 8;
+    my $char  = substr $line, $index, 1;
+    my $start = $index > 256 ? $index - 256 : 0;
+    my $before = substr $line, $start, $index - $start;
+    while ( $start > 0 && $before =~ /\A\s*\z/ ) {
+        $start  = $start > 256 ? $start - 256 : 0;
+        $before = substr $line, $start, $index - $start;
+    }
+    if ( $char eq q{'} || $char eq q{"} || $char eq q{`} ) {
+        return _span_end( $line, $index );
+    }
+    if (   $before !~ /[\w\$\@%*]\z/
+        && $before !~ /(?:->|::)\z/
+        && $rest =~ /\A(qq|qw|qr|qx|q|m|s|tr|y)([\{\(\[<\/!#|])/ )
+    {
+        my ( $operator, $delimiter ) = ( $1, $2 );
+        my $end = _span_end( $line, $index + length $operator );
+        if ( $operator =~ /\A(?:s|tr|y)\z/ && $end < length $line ) {
+            if ( $delimiter =~ /[\{\(\[<]/ ) {
+                $end++ while $end < length $line && substr( $line, $end, 1 ) =~ /\s/;
+                $end = _span_end( $line, $end ) if $end < length $line;
+            }
+            else {
+                while ( $end < length $line ) {
+                    my $inside = substr $line, $end, 1;
+                    $end++;
+                    last if $inside eq $delimiter;
+                    $end++ if $inside eq '\\';
+                }
+            }
+        }
+        return $end;
+    }
+    if ( $char eq '/' ) {
+        my $significant = $before;
+        $significant =~ s/\s+\z//;
+        if (   $significant eq ''
+            || $significant =~ /[=~\(\,\[\{;!&|?:+\-*%<>^]\z/
+            || $significant =~ /\b(?:return|if|unless|while|until|split|grep|and|or|not|print|say|die|warn)\z/ )
+        {
+            return _span_end( $line, $index );
+        }
+    }
+    return undef;
+}
+
 # Perl code with its comments removed, line by line so a shape this
 # scanner misreads can cost one line and never the file. A hash
 # outside a token is a comment in Perl, the $# last-index sigil
-# aside, so the tokens that can carry a hash are stepped over whole:
-# quoted strings, the q family, m, s, tr and y with the delimiters
-# this codebase uses, and a bare slash pattern where a term can
-# stand (after =~, an opening bracket, an operator or a keyword
-# such as split, never after a term, where a slash is division).
-# Their text stays in the output; only the comment goes. Without
+# aside, so the tokens _token_end names, the ones that can carry a
+# hash as plain text, are stepped over whole. Their text stays in
+# the output; only the comment goes. Without
 # this, "# example; sub phantom { 1 }" enumerated a public sub Perl
 # never defines, and a trailing comment did the same. A hash inside
 # a token shape not named here truncates its own line, which is the
@@ -237,52 +351,13 @@ sub _code_without_comments {
     for my $line ( split /\n/, $text, -1 ) {
         my ( $out, $index ) = ( '', 0 );
         while ( $index < length $line ) {
-            my $rest = substr $line, $index;
             my $char = substr $line, $index, 1;
-            my $before = substr $line, 0, $index;
-            if ( $char eq '#' && $before !~ /\$\z/ ) { last }
-            if ( $char eq q{'} || $char eq q{"} || $char eq q{`} ) {
-                my $end = _span_end( $line, $index );
+            last if $char eq '#' && substr( $line, 0, $index ) !~ /\$\z/;
+            my $end = _token_end( $line, $index );
+            if ( defined $end ) {
                 $out .= substr $line, $index, $end - $index;
                 $index = $end;
                 next;
-            }
-            if (   $before !~ /[\w\$\@%*]\z/
-                && $before !~ /(?:->|::)\z/
-                && $rest =~ /\A(qq|qw|qr|qx|q|m|s|tr|y)([\{\(\[<\/!#|])/ )
-            {
-                my ( $operator, $delimiter ) = ( $1, $2 );
-                my $end = _span_end( $line, $index + length $operator );
-                if ( $operator =~ /\A(?:s|tr|y)\z/ && $end < length $line ) {
-                    if ( $delimiter =~ /[\{\(\[<]/ ) {
-                        $end++ while $end < length $line && substr( $line, $end, 1 ) =~ /\s/;
-                        $end = _span_end( $line, $end ) if $end < length $line;
-                    }
-                    else {
-                        while ( $end < length $line ) {
-                            my $inside = substr $line, $end, 1;
-                            $end++;
-                            last if $inside eq $delimiter;
-                            $end++ if $inside eq '\\';
-                        }
-                    }
-                }
-                $out .= substr $line, $index, $end - $index;
-                $index = $end;
-                next;
-            }
-            if ( $char eq '/' ) {
-                my $significant = $before;
-                $significant =~ s/\s+\z//;
-                if (   $significant eq ''
-                    || $significant =~ /[=~\(\,\[\{;!&|?:+\-*%<>^]\z/
-                    || $significant =~ /\b(?:return|if|unless|while|until|split|grep|and|or|not|print|say|die|warn)\z/ )
-                {
-                    my $end = _span_end( $line, $index );
-                    $out .= substr $line, $index, $end - $index;
-                    $index = $end;
-                    next;
-                }
             }
             $out .= $char;
             $index++;
@@ -302,24 +377,39 @@ sub _code_without_comments {
 # closing bracket or quote, a ++ or --). A bareword before the
 # arrows is a keyword or a call taking the heredoc, as in
 # "return <<eof" and "sprintf <<eof". Comment text is already out
-# of the line, so a C<< ... >> in a comment opens nothing.
+# of the line, so a C<< ... >> in a comment opens nothing, and a
+# token is stepped over whole before its inside is ever looked at,
+# so q{syntax: <<'MISSING'} opens nothing either: queueing that tag
+# would discard the rest of the module for want of a terminator
+# that never comes, undocumented subs and all. The arrows are
+# judged before the token at the same place, so a quoted tag still
+# counts.
 sub _heredoc_tags {
     my ($line) = @_;
     my @tags;
-    while ( $line =~ /<<~?/g ) {
-        my $start = $-[0];
-        my $rest  = substr $line, pos $line;
-        if ( $rest =~ /\A\s*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)")/ ) {
-            push @tags, $1 // $2;
+    my $index = 0;
+    while ( $index < length $line ) {
+        if ( substr( $line, $index ) =~ /\A<<~?/ ) {
+            my $start = $index;
+            $index += $+[0];
+            my $rest = substr $line, $index;
+            if ( $rest =~ /\A\s*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)")/ ) {
+                push @tags, $1 // $2;
+                $index += $+[0];
+                next;
+            }
+            next if $rest !~ /\A([A-Za-z_]\w*)/;
+            my $tag = $1;
+            $index += length $tag;
+            my $before = substr $line, 0, $start;
+            $before =~ s/\s+\z//;
+            next
+              if $before =~ /(?:\$\#?[\w:]+|[\@%][\w:]*|\d|[\)\]\}'"`]|\+\+|--)\z/;
+            push @tags, $tag;
             next;
         }
-        next if $rest !~ /\A([A-Za-z_]\w*)/;
-        my $tag    = $1;
-        my $before = substr $line, 0, $start;
-        $before =~ s/\s+\z//;
-        next
-          if $before =~ /(?:\$\#?[\w:]+|[\@%][\w:]*|\d|[\)\]\}'"`]|\+\+|--)\z/;
-        push @tags, $tag;
+        my $end = _token_end( $line, $index );
+        $index = defined $end ? $end : $index + 1;
     }
     return @tags;
 }
@@ -359,7 +449,12 @@ for my $path (@modules) {
     my ( $code, $pod ) = _split_pod( _slurp($path), 1 );
     $module_parts{$path} = { code => $code, pod => $pod };
 }
-my ( $bin_code, $bin_pod ) = _split_pod( _slurp( _path('bin/d2') ), 1 );
+my $bin_text = _slurp( _path('bin/d2') );
+my ( $bin_code, $bin_pod ) = _split_pod( $bin_text, 1 );
+# The same file with its generated script text kept, for the
+# environment face: a generated runner really does read those
+# variables, where its POD examples read nothing.
+my ($bin_code_with_scripts) = _split_pod( $bin_text, 0 );
 # The Help catalogue with code comments removed (Nora attack): an
 # action named only in a code comment is not user text.
 my $help = do {
@@ -383,12 +478,21 @@ my $corpus = join "\n",
 # comment is text no user reads: neither discharges a unit.
 $corpus =~ s/<!--.*?-->//gs;
 my %corpus_words   = map { $_ => 1 } $corpus =~ /([A-Za-z_][A-Za-z0-9_]*)/g;
-# Getopt::Long treats underscore and dash alike, and a long option
-# may be uppercase, so the corpus alphabet matches the spec one and
-# underscores normalise to dashes on both sides.
-sub _option_key { my ($o) = @_; $o =~ s/_/-/g; return $o }
-my %corpus_options = map { _option_key($_) => 1 }
-  $corpus =~ /(?<![A-Za-z0-9_-])(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z])(?![A-Za-z0-9_-])/g;
+# Option spellings are literal. Getopt::Long does not treat
+# underscore and dash alike: the specification under_score=s takes
+# --under_score and rejects --under-score as unknown (proved
+# against Getopt::Long itself, 18 Dec 2026), so documentation
+# naming only the rejected spelling must not discharge the option.
+# A further spelling counts only where the specification declares
+# it as an alias, which face 4 enumerates as its own name. A long
+# option may be uppercase, so the corpus alphabet matches the
+# specification one.
+sub _options_named_in {
+    my ($text) = @_;
+    return { map { $_ => 1 }
+          $text =~ /(?<![A-Za-z0-9_-])(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z])(?![A-Za-z0-9_-])/g };
+}
+my %corpus_options = %{ _options_named_in($corpus) };
 
 sub _judge {
     my ( $face, $units, $missing, $floor ) = @_;
@@ -509,6 +613,14 @@ sub _public_subs {
       'sub after_shift { return 1 }',
       'our sub oursub_probe { return 1 }',
       'LABEL596: sub labelled_probe { return 1 }',
+      q{my $note = q{syntax: <<'MISSING'};},
+      q~my $single_quoted = '<<MISSING_TWO';~,
+      q{my $double_quoted = "<<MISSING_THREE";},
+      q{my $pattern = qr{<<'MISSING_FOUR'};},
+      q{my $real = <<'REAL596';},
+      '    sub in_real_heredoc { return 1 }',
+      'REAL596',
+      'sub after_quoted_opener { return 1 }',
       '';
     my ($code) = _split_pod( $fixture, 1 );
     is_deeply(
@@ -528,11 +640,14 @@ sub _public_subs {
             'Probe::SplitPackage::after_shift',
             'Probe::SplitPackage::oursub_probe',
             'Probe::SplitPackage::labelled_probe',
+            'Probe::SplitPackage::after_quoted_opener',
         ],
         'gate probe: indented, same-line and line-split declarations are '
           . 'caught, a quoted, regex or last-index hash hides none of them, '
           . 'and POD, heredoc in any case, private, boilerplate, anonymous '
-          . 'and comment ones are not units, nor is a shift a heredoc'
+          . 'and comment ones are not units, nor is a shift a heredoc, nor '
+          . 'does a heredoc opener inside quoted or pattern text swallow '
+          . 'the module after it'
     );
 }
 
@@ -585,7 +700,9 @@ sub _helper_names_in {
     $body //= '';
     my @names;
     my $rest = $body;
-    if ( $rest =~ s/\bqw[\(\{\[\<\/!|#](.*?)[\)\}\]\>\/!|#]//s ) {
+    # Every list, not the first: qw(alpha), qw(probe_new) returns
+    # both names to a caller, so both owe documentation.
+    while ( $rest =~ s/\bqw[\(\{\[\<\/!|#](.*?)[\)\}\]\>\/!|#]//s ) {
         push @names, split ' ', $1;
     }
     # A conditional platform command after the qw list is still a
@@ -607,13 +724,28 @@ sub _helper_aliases_in {
     return \%aliases;
 }
 
+# One name standing whole in text. A hyphen is part of a command,
+# alias or action name, not a boundary: the trailing \b this
+# replaces matched before the hyphen, so text naming only
+# d2 api-debug-extra discharged d2 api-debug. Underscore and the
+# other word characters are part of a name too.
+sub _whole_name_in {
+    my ( $name, $text ) = @_;
+    return $text =~ /(?<![\w-])\Q$name\E(?![\w-])/ ? 1 : 0;
+}
+
+sub _command_documented {
+    my ( $command, $text ) = @_;
+    return _whole_name_in( "d2 $command", $text );
+}
+
 # An alias is documented only in command context: C<skill>, a
 # backticked name, or d2 skill. The bare common words skill and
 # logs stand in any English page, so a bare-word check was vacuous.
 sub _alias_documented {
     my ( $alias, $text ) = @_;
     my $a = quotemeta $alias;
-    return $text =~ /(?:C<$a>|`$a`|\bd2 $a\b)/ ? 1 : 0;
+    return ( $text =~ /(?:C<$a>|`$a`)/ || _command_documented( $alias, $text ) ) ? 1 : 0;
 }
 
 {
@@ -642,11 +774,27 @@ sub _alias_documented {
         [qw(alpha platcmd)],
         'gate probe: commands, a conditional platform helper is enumerated'
     );
+    is_deeply(
+        [ _helper_names_in("sub helper_names {\n return qw(alpha beta), qw(probe_new), 'tail';\n}\n") ],
+        [qw(alpha beta probe_new tail)],
+        'gate probe: commands, every qw list helper_names returns is enumerated'
+    );
     ok( !_alias_documented( 'skill', 'a skill and some logs in prose' )
           && _alias_documented( 'skill', 'C<skill> remains an alias' )
           && _alias_documented( 'logs', 'run d2 logs today' ),
         'gate probe: an alias needs command context, not a bare common word' );
 }
+
+ok( !_command_documented( 'api-debug', 'run d2 api-debug-extra today' )
+      && _command_documented( 'api-debug', 'run d2 api-debug today' )
+      && !_command_documented( 'api', 'run my-d2 api today' )
+      && !_alias_documented( 'skill', 'run d2 skill-extra today' )
+      && _alias_documented( 'skill', 'run d2 skill today' )
+      && !_whole_name_in( 'api debug', 'run d2 api debug-extra today' )
+      && _whole_name_in( 'api debug', 'run d2 api debug today' )
+      && !_whole_name_in( 'api debug', 'run d2 x-api debug today' ),
+    'gate probe: a hyphen is part of a command, alias and action '
+      . 'name, so a longer name discharges no shorter one' );
 
 my @helpers = _helper_names_in($internal_cli);
 my %aliases = %{ _helper_aliases_in($internal_cli) };
@@ -655,9 +803,9 @@ my %aliases = %{ _helper_aliases_in($internal_cli) };
     my @missing;
     for my $command ( @helpers, qw(help version) ) {
         push @missing, "d2 $command is not in the Help catalogue"
-          if $help !~ /\bd2 \Q$command\E\b/;
+          if !_command_documented( $command, $help );
         push @missing, "d2 $command is not in the bin/d2 POD"
-          if $bin_pod !~ /\bd2 \Q$command\E\b/;
+          if !_command_documented( $command, $bin_pod );
     }
     for my $alias ( sort keys %aliases ) {
         push @missing, "alias $alias is not in command context in the bin/d2 POD"
@@ -726,12 +874,37 @@ my @core_sections = _core_sections_from($core);
 
 # ---- 3. CLI actions -------------------------------------------------
 
+# Dispatch literals in one action source, comments out first: a
+# commented out dispatch line dispatches nothing, and leaving the
+# comment in let the skills _exec exclusion pass its stale check
+# with the branch itself gone.
+sub _actions_in {
+    my ( $text, $variables ) = @_;
+    return _eq_literals( _code_without_comments($text), $variables, qr/[\w-]+/ );
+}
+
+is_deeply(
+    [   _actions_in(
+            join( "\n",
+                q{if ( $action eq 'list' ) { return 1 }},
+                q{# if ( $action eq '_exec' ) { return 1 }},
+                q{my $x = 1; # elsif ( $sub eq 'trailing' ) { }},
+                q{if ( $sub eq 'show' ) { return 1 }},
+            ),
+            [qw(action sub)]
+        )
+    ],
+    [qw(list show)],
+    'gate probe: actions, a commented out dispatch line is no action '
+      . 'and keeps no exclusion alive'
+);
+
 {
     my %actions;
     for my $section (@core_sections) {
         next if $internal_commands{ $section->{command} };
         $actions{"$section->{command} $_"} = 1
-          for _eq_literals( $section->{text}, [qw(action sub)], qr/[\w-]+/ );
+          for _actions_in( $section->{text}, [qw(action sub)] );
     }
     my %dispatchers = (
         'lib/Developer/Dashboard/CLI/API.pm'    => 'api',
@@ -741,7 +914,7 @@ my @core_sections = _core_sections_from($core);
     );
     for my $file ( sort keys %dispatchers ) {
         $actions{"$dispatchers{$file} $_"} = 1
-          for _eq_literals( $module_parts{ _path($file) }{code}, ['action'], qr/[\w-]+/ );
+          for _actions_in( $module_parts{ _path($file) }{code}, ['action'] );
     }
     # skills _exec is the skill command runner seam, never typed by a
     # user; docker help and -h are the universal help words.
@@ -749,7 +922,7 @@ my @core_sections = _core_sections_from($core);
     my @stale = grep { !$actions{$_} } sort keys %excluded;
     is_deeply( \@stale, [], 'CLI actions: no stale exclusion' ) or diag "@stale";
     my @units = grep { !$excluded{$_} } sort keys %actions;
-    my @missing = grep { $help !~ /\b\Q$_\E\b/ && $bin_pod !~ /\b\Q$_\E\b/ } @units;
+    my @missing = grep { !_whole_name_in( $_, $help ) && !_whole_name_in( $_, $bin_pod ) } @units;
     _judge( 'CLI actions', scalar @units, \@missing, 57 );
 }
 
@@ -855,6 +1028,13 @@ is_deeply(
     'gate probe: manual options in either quote style or side of eq'
 );
 
+ok( !_options_named_in('only --under-score here')->{'--under_score'}
+      && _options_named_in('the --under_score spelling')->{'--under_score'}
+      && !_options_named_in('only --under_score here')->{'--under-score'}
+      && _options_named_in('the --under-score spelling')->{'--under-score'},
+    'gate probe: an underscore and a hyphen are distinct option '
+      . 'spellings, as Getopt::Long itself judges them' );
+
 {
     my %options;
     my @sources = ( map { $module_parts{$_}{code} } @modules );
@@ -884,7 +1064,7 @@ is_deeply(
     $options{'--no-no-indicators'} = 1;
 
     my @units   = sort keys %options;
-    my @missing = grep { !$corpus_options{ _option_key($_) } } @units;
+    my @missing = grep { !$corpus_options{$_} } @units;
     _judge( 'CLI options', scalar @units, \@missing, 71 );
 }
 
@@ -964,7 +1144,11 @@ sub _configuration_keys_in {
         push @literal_starts, pos($text);
     }
     for my $start (@literal_starts) {
-        my $literal = substr $text, $start, _span_end( $text, $start ) - $start;
+        # Comments out of the literal before its keys are read, or a
+        # comment between two entries would stand between the comma
+        # and the next key and hide it.
+        my $literal = _code_without_comments(
+            substr $text, $start, _span_end( $text, $start, 1 ) - $start );
         $keys{ $1 // $2 // $3 } = 1
           while $literal =~ /(?:\A|[,{\(\[])\s*(?:'([A-Za-z_]\w*)'|"([A-Za-z_]\w*)"|([A-Za-z_]\w*))\s*=>/g;
     }
@@ -990,15 +1174,20 @@ is_deeply(
             q{my $entry = { not_a_setting => 1 };},
             q{my $j = $args{config}{args_held_key};},
             q{my $k = $self->{config}->docker_config->{method_key};},
+            q~my $settings = { format_probe => '}', after_quoted_brace => 1,~,
+            q~    # a comment that doesn't close } anything~,
+            q~    nested_probe => { inner_probe => "}" }, after_nested => 3 };~,
         )
     ],
-    [   qw(after_array_step after_computed args_held_key bare_parent deeper_still
-          default_port direct_hash double_default hash_table_key held_on_self
-          longer_variable_name method_key quoted_default quoted_parent section seeded_key
-          servers spaced web whole_section_key)
+    [   qw(after_array_step after_computed after_nested after_quoted_brace
+          args_held_key bare_parent deeper_still default_port direct_hash
+          double_default format_probe hash_table_key held_on_self inner_probe
+          longer_variable_name method_key nested_probe quoted_default quoted_parent
+          section seeded_key servers spaced web whole_section_key)
     ],
     'gate probe: quoted, bare, spaced, deep, held, direct and hash literal '
-      . 'enumerated, and a lookalike variable is not'
+      . 'enumerated, a quoted closing brace hides no key after it and '
+      . 'nested literals still count, and a lookalike variable is not'
 );
 
 # One verdict per key name, however many files read it: the
@@ -1117,23 +1306,58 @@ is_deeply(
       . 'PowerShell and getenv shapes, and a computed name is not a unit'
 );
 
-{
-    my %variables;
+# The environment sources. bin/d2 stands here once, POD out and
+# generated script text kept, and the bin walk leaves it alone:
+# the raw second pass this replaces recorded $DD_TICKET from a POD
+# example as a read, so a POD example left behind would have kept
+# an exclusion alive after the last code read went.
+sub _environment_sources {
     my @sources;
     for my $path (@modules) {
         my ($code) = _split_pod( _slurp($path), 0 );
         push @sources, [ _relative($path), $code ];
     }
-    push @sources, [ 'bin/d2', $bin_code ];
+    push @sources, [ 'bin/d2', $bin_code_with_scripts ];
     for my $path (
         _files_under( 'share/private-cli', qr/./ ),
         _files_under( 'script',            qr/./ ),
-        _files_under( 'bin', qr/./ ),
+        grep { _relative($_) ne 'bin/d2' } _files_under( 'bin', qr/./ ),
         map { _path($_) } qw(app.psgi install.sh install.ps1 Makefile.PL),
       )
     {
         push @sources, [ _relative($path), _slurp($path) ] if -f $path;
     }
+    return @sources;
+}
+
+my @environment_sources = _environment_sources();
+is( scalar( grep { $_->[0] eq 'bin/d2' } @environment_sources ), 1,
+    'gate probe: bin/d2 is read once for the environment face' );
+is_deeply(
+    [   _env_names_in(
+            (   _split_pod(
+                    join( "\n",
+                        q{my $a = $ENV{CODE_ONE};},
+                        q{my $runner = <<'SH';},
+                        q{echo "$DD_GENERATED_PROBE"},
+                        'SH',
+                        '=head1 EXAMPLE',
+                        q{  echo "$DD_POD_ONLY"},
+                        '=cut',
+                    ),
+                    0
+                )
+            )[0]
+        )
+    ],
+    [qw(CODE_ONE DD_GENERATED_PROBE)],
+    'gate probe: generated script text keeps its environment reads '
+      . 'and a POD example is no read at all'
+);
+
+{
+    my %variables;
+    my @sources = @environment_sources;
     for my $source (@sources) {
         my ( $file, $text ) = @$source;
         $variables{$_}{$file} = 1 for _env_names_in($text);
@@ -1191,23 +1415,29 @@ sub _routes_in {
     my ($text) = @_;
     $text = _code_without_comments($text);
     my %routes = map { $_ => 1 } _eq_literals( $text, ['path'], qr/\/[\w\/.~-]*/ );
-    # The DancerApp literal table: a route verb at statement start,
-    # its quoted slash literal, regex routes staying the named limit.
-    for my $line ( split /\n/, $text ) {
-        next if $line !~ /\A\s*(?:get|post|put|patch|del|any)\b/;
-        $routes{ $1 // $2 } = 1
-          if $line =~ /(?:'(\/[\w\/.~-]*)'|"(\/[\w\/.~-]*)")/;
-    }
+    # The DancerApp literal table: a route verb at statement start
+    # and its quoted slash literal, joined across whitespace, so a
+    # path standing on the line after its verb, or after the method
+    # list of an any route, is the same declaration a line by line
+    # scan saw as a verb with no path and a path with no verb. The
+    # literal must stand where the path stands, straight after the
+    # verb or the method list, so a regex route stays the named
+    # limit and no quoted slash in a handler is taken for a route.
+    $routes{ $1 // $2 } = 1
+      while $text =~ /^\s*(?:get|post|put|patch|del|any)\b(?:\s*\(\s*|\s+)(?:\[[^\]]*\]\s*=>\s*)?(?:'(\/[\w\/.~-]*)'|"(\/[\w\/.~-]*)")/gm;
     return sort keys %routes;
 }
 
 # A route is documented as a whole token: /ajax inside /ajax/<tail>
 # alone does not name the legacy /ajax route, and /loginx names
-# nothing. The root route must stand backticked or in C<...>.
+# nothing. The boundary is the extractor's own path alphabet, tilde
+# and all, so /status~legacy alone does not name /status either,
+# and a slash goes on being part of the token on both sides. The
+# root route must stand backticked or in C<...>.
 sub _route_documented {
     my ( $route, $text ) = @_;
     return $text =~ /`\/`|C<\/>/ ? 1 : 0 if $route eq '/';
-    return $text =~ /(?<![\w\/.-])\Q$route\E(?![\w\/.-])/ ? 1 : 0;
+    return $text =~ /(?<![\w\/.~-])\Q$route\E(?![\w\/.~-])/ ? 1 : 0;
 }
 
 is_deeply(
@@ -1224,17 +1454,31 @@ is_deeply(
             q{get qr{^/regex-dancer/(.+)$} => sub { };},
             q{if ( $path eq '/tilde~route' ) { }},
             q{if ( $path =~ m{^/regex/(.+)$} ) { }},
+            'get',
+            q{  '/next-line' => sub { };},
+            q{any [qw(get post)] =>},
+            q{  "/next-line-any" => sub { };},
+            'get',
+            q{  qr{^/regex-next-line/(.+)$} => sub { return '/handler-slash' };},
         )
     ],
-    [qw(/dancer-any /dancer-probe /double /probe /reversed /reversed-double /tilde~route)],
+    [   qw(/dancer-any /dancer-probe /double /next-line /next-line-any /probe
+          /reversed /reversed-double /tilde~route)
+    ],
     'gate probe: literal routes in either quote style or side of eq, '
-      . 'and a guard, a comment and a regex route are not units'
+      . 'a Dancer path on the line after its verb or method list '
+      . 'included, and a guard, a comment, a regex route and a quoted '
+      . 'slash in a handler are not units'
 );
 ok( !_route_documented( '/ajax', 'see `/ajax/<tail>` only' )
       && _route_documented( '/ajax', 'the `/ajax` route' )
+      && !_route_documented( '/status', 'only `/status~legacy` here' )
+      && _route_documented( '/status~legacy', 'the `/status~legacy` route' )
+      && !_route_documented( '/status', 'only `/old~/status` here' )
       && !_route_documented( '/', 'a/b and -c/--create' )
       && _route_documented( '/', 'a saved index makes `/` redirect' ),
-    'gate probe: a route needs its whole token, and the root its ticks' );
+    'gate probe: a route needs its whole token, tilde and all, and '
+      . 'the root its ticks' );
 
 {
     my %seen;
@@ -1350,8 +1594,9 @@ internal. Never weaken a floor to go green.
     prove -Ilib -Iblib/lib -Iblib/arch t/1178-issue555-documentation-coverage-gate.t
 
 Pure text scanning, no network, no product code loaded, seconds to
-run. It skips cleanly in a distribution tarball, where the wiki
-templates, the private CLI and the ps1 header do not all ship.
+run. It skips cleanly in a distribution tarball, where docs/wiki
+does not ship. A checkout carrying docs/wiki but missing a required
+input fails naming the path instead of skipping.
 
 =head1 WHAT USES IT
 
