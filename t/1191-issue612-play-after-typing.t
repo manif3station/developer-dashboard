@@ -993,6 +993,87 @@ async function scenario(name) {
     dispatch(form, 'focusin', { target: editor });
     await blurAndWait(3000); await settle();
   }
+  else if (name === 'gate_ws_blur_twice') {
+    // The parser-whitespace spellings, tokens in the spec so no
+    // wide character rides the wire to Node: NEL, FEFF and
+    // U+2028 where the two parsers disagree about whitespace.
+    // Blur, then refocus and blur the exact same text again, as
+    // the FEFF edge above: believed, one carrier answers for it.
+    if (spec.instruction)
+      spec.instruction = spec.instruction.split('NEL612TOK').join('\u0085')
+        .split('FEFF612TOK').join('\uFEFF').split('LS612TOK').join('\u2028');
+    typeInstruction();
+    await blurAndWait(3000); await settle();
+    document.activeElement = editor;
+    dispatch(form, 'focusin', { target: editor });
+    await blurAndWait(3000); await settle();
+  }
+  else if (name === 'gate_watchdog_parked') {
+    // A hung Save, Play near the bound re-carrying by a fetch
+    // held unanswered with its render parked behind it, and the
+    // watchdog unlocking the editor under that flight. B is
+    // typed after the unlock and nothing is pressed: the ack
+    // that lands is an answer, never a press, so no render the
+    // watchdog already gave up on may open unasked.
+    typeInstruction(); await pressSave();
+    out.submitsAtHold = out.submits.length;
+    await advance(57000);
+    holdFetches = true;
+    await pointerPlay();
+    out.fetchesAtPlay = out.fetches.length;
+    await advance(5000); await settle();
+    out.lockedAfterWatchdog = (editor.disabled || editor.readOnly
+      || source.disabled || source.readOnly) ? 1 : 0;
+    typeText(spec.instruction_b);
+    releaseFetches(); await settle(); await advance(5000); await settle();
+  }
+  else if (name === 'gate_watchdog_doubt_play'
+      || name === 'gate_watchdog_doubt_save') {
+    // The hung Save of A, the watchdog, B typed and acked whole
+    // by fetch - and only then the captured A submit landing
+    // late over the bridge, exact fields, as a stopped form
+    // navigation finally arriving does, the disk back at A. The
+    // ack never answered that submit, so the next explicit
+    // press still doubts it: Play or Save re-carries B whole,
+    // never a bare render of A and never silence. A form
+    // navigation the press itself makes is landed over the
+    // bridge too, so the disk judges either honest carrier.
+    const land = async submit => bridgeRequest('POST', submit.action,
+      new URLSearchParams(submit.fields).toString(),
+      'application/x-www-form-urlencoded');
+    typeInstruction(); await pressSave();
+    await advance(65000); await settle();
+    out.lockedAfterWatchdog = (editor.disabled || editor.readOnly
+      || source.disabled || source.readOnly) ? 1 : 0;
+    typeText(spec.instruction_b);
+    await blurAndWait(3000); await settle();
+    out.fetchesBeforePress = out.fetches.length;
+    if (out.submits[0]) await land(out.submits[0]);
+    await settle();
+    out.seqBeforePress = carrierSeq;
+    out.submitsBeforePress = out.submits.length;
+    if (name === 'gate_watchdog_doubt_play') await pointerPlay();
+    else await pressSave();
+    await advance(3000); await settle();
+    for (const submit of out.submits.slice(out.submitsBeforePress))
+      await land(submit);
+    await settle();
+  }
+  else if (name === 'gate_401_probe_play_twice') {
+    // 401 once, the session standing again, Play probing by a
+    // fetch held unanswered with its render parked, and Play
+    // again in that window: one press asked twice is one
+    // render, never the parked render and a waiting action
+    // both opening the same page on the one ack.
+    typeInstruction();
+    await blurAndWait(3000);
+    out.alertsAtBlur = out.alerts.length;
+    bridgeHeaders = spec.bridge_headers_b || {};
+    holdFetches = true;
+    await pointerPlay();
+    await pointerPlay();
+    releaseFetches(); await settle(); await advance(5000); await settle();
+  }
   else if (name === 'capture_play') {
     document.activeElement = editor;
     editor.value = spec.instruction;
@@ -8543,7 +8624,7 @@ CHILD
         # one fault injection is the spoofed acknowledgement,
         # labelled in the driver, its nonce read off the wire.
         SKIP: {
-            skip 'node is not available on this machine', 12 if !command_in_path('node');
+            skip 'node is not available on this machine', 29 if !command_in_path('node');
             my $decoded_attr = sub {
                 my ($value) = @_;
                 return '' if !defined $value;
@@ -8553,7 +8634,7 @@ CHILD
             };
             my $capture = sub {
                 my ( $id, $scenario, $extra ) = @_;
-                my ($edit) = $request->( path => "/app/$id/edit" );
+                my ($edit) = $request->( path => $id =~ m{\A/} ? $id : "/app/$id/edit" );
                 my $edit_html = $edit ? $edit->[2] : '';
                 my ($page_script) = grep { /ddPlayButton/ } ( $edit_html =~ /<script>(.*?)<\/script>/gs );
                 $page_script //= '';
@@ -8769,6 +8850,163 @@ CHILD
                 ok( $refused_in_words->($edit) || $feff_honest->( $f, $stored ),
                     '612 gate: a standing FEFF-edged page edited bookmarkless at its own route, the escaped path decoded once as PATH_INFO hands it over, is believed whole, trimmed to a page the disk shows, or refused in words once - never the route id stored and acked correct and the client alerting Save failed over it on every blur' )
                   or diag "$err; stored " . ( $stored ? 1 : 0 ) . '; ' . $facts_of->($f);
+            }
+            # The gate round on the fix for that round. The two
+            # parsers still disagree about whitespace away from
+            # the id edge - Perl's White_Space against the JS \s
+            # in the directive, separator and modern-header
+            # spellings, a newline the server lets stand before
+            # the colon, an inline legacy separator - so a save
+            # the server stores and acks correct is rejected by
+            # an expected id the client read differently, Save
+            # failed over a stored disk on every blur. One cell
+            # a site, outcome only: believed with no alert, one
+            # carrier over two blurs, the marker on disk at the
+            # page either parser names - aligning either side
+            # passes, a stored save alerted over never does.
+            for my $case (
+                [ 'wsnelhost612',
+                    "TITLE: Pin612\n$sep\nBOOKMARKNEL612TOK: wsnelnew612\n$sep\nHTML: <p>ws-nel-dir-612</p>\n",
+                    [ 'wsnelnew612', 'wsnelhost612' ], 'ws-nel-dir-612',
+                    'a NEL between BOOKMARK and its colon' ],
+                [ 'wsfeffhost612',
+                    "TITLE: Pin612\n$sep\nBOOKMARKFEFF612TOK: wsfeffnew612\n$sep\nHTML: <p>ws-feff-dir-612</p>\n",
+                    [ 'wsfeffnew612', 'wsfeffhost612' ], 'ws-feff-dir-612',
+                    'a FEFF between BOOKMARK and its colon' ],
+                [ 'wsnelsephost612',
+                    "TITLE: Pin612\n$sep\nHTML: <p>ws-nel-sep-612</p>\nNEL612TOK---\nBOOKMARK: wsnelsep612\n",
+                    [ 'wsnelsep612', 'wsnelsephost612' ], 'ws-nel-sep-612',
+                    'a NEL before the --- separator' ],
+                [ 'wsfeffsephost612',
+                    "TITLE: Pin612\n$sep\nHTML: <p>ws-feff-sep-612</p>\nFEFF612TOK---\nBOOKMARK: wsfeffsep612\n",
+                    [ 'wsfeffsep612', 'wsfeffsephost612' ], 'ws-feff-sep-612',
+                    'a FEFF before the --- separator' ],
+                [ 'wsnelmodhost612',
+                    "===NEL612TOKBOOKMARKNEL612TOK===\nwsnelmod612\n=== TITLE ===\nPin612\n=== HTML ===\n<p>ws-nel-mod-612</p>\n",
+                    [ 'wsnelmod612', 'wsnelmodhost612' ], 'ws-nel-mod-612',
+                    'NELs inside a modern BOOKMARK header' ],
+                [ 'wsfeffmodhost612',
+                    "=== TITLE ===\nPin612\n===FEFF612TOKBOOKMARKFEFF612TOK===\nwsfeffmod612\n=== HTML ===\n<p>ws-feff-mod-612</p>\n",
+                    [ 'wsfeffmod612', 'wsfeffmodhost612' ], 'ws-feff-mod-612',
+                    'FEFFs inside a modern BOOKMARK header' ],
+                [ 'wslshost612',
+                    "=== TITLE ===\nPin612\n=== BOOKMARK ===LS612TOKwsls612\n=== HTML ===\n<p>ws-ls-612</p>\n",
+                    [ 'wsls612', 'wslshost612' ], 'ws-ls-612',
+                    'a U+2028 where the modern BOOKMARK header ends' ],
+                [ 'wsnlhost612',
+                    "TITLE: Pin612\n$sep\nBOOKMARK\n: wsnlnew612\n$sep\nHTML: <p>ws-nl-612</p>\n",
+                    [ 'wsnlnew612', 'wsnlhost612' ], 'ws-nl-612',
+                    'a newline between BOOKMARK and its colon' ],
+                [ '/',
+                    "TITLE: Pin612\n$sep\nHTML: <p>ws-inline-612</p> $sep BOOKMARK: wsinline612\n",
+                    ['wsinline612'], 'ws-inline-612',
+                    'an inline legacy separator before BOOKMARK, typed at the root where no route id stands' ],
+              )
+            {
+                my ( $id, $instruction, $pages, $marker, $label ) = @$case;
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( $id, 'sec-old-612' ) ) )
+                  if $id ne '/';
+                my ( $f, $err ) = $capture->( $id, 'gate_ws_blur_twice',
+                    { instruction => $instruction } );
+                my @fetches = @{ $f->{fetches} || [] };
+                my $stored = grep {
+                    ( eval { $store->read_saved_entry($_) } // '' ) =~ /\Q$marker\E/
+                } @$pages;
+                ok( @fetches == 1 && ( $fetches[0]{answerStatus} // 0 ) == 200
+                      && !@{ $f->{alerts} || [] } && !@{ $f->{errors} || [] }
+                      && !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] }
+                      && $stored,
+                    "612 gate: $label, blurred and blurred again, is one autosave believed whole with no alert and the marker on disk, never a save stored and acked correct and rejected by an expected id read under the other parser's whitespace" )
+                  or diag "$err; stored " . ( $stored ? 1 : 0 ) . '; ' . $facts_of->($f);
+            }
+            {
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( 'nelkeephost612', 'sec-old-612' ) ) );
+                my ( $f, $err ) = $capture->( 'nelkeephost612', 'gate_ws_blur_twice', {
+                    instruction =>
+                      "=== TITLE ===\nPin612\n=== BOOKMARK ===\nnelkeep612\n=== HTML ===\nkeepme-612NEL612TOK\n",
+                } );
+                my $disk = eval { $store->read_saved_entry('nelkeep612') } // '';
+                ok( @{ $f->{fetches} || [] } == 1 && !@{ $f->{alerts} || [] }
+                      && $disk =~ /keepme-612\x{0085}/,
+                    '612 gate: a modern HTML section ending in a NEL the user typed stands on disk with the NEL whole, the id trim never eating content the server keeps' )
+                  or diag "$err; nel " . ( $disk =~ /\x{0085}/ ? 1 : 0 ) . '; ' . $facts_of->($f);
+            }
+            {
+                my ( $f, $err ) = $stage->( 'wdpark612', 'gate_watchdog_parked', {
+                    instruction_b => $instruction_for->( 'wdpark612', 'wd-b-612' ),
+                } );
+                my $disk = eval { $store->read_saved_entry('wdpark612') } // '';
+                ok( ( $f->{submitsAtHold} // 0 ) == 1 && ( $f->{fetchesAtPlay} // 0 ) >= 1
+                      && !$f->{lockedAfterWatchdog}
+                      && $disk =~ /sec-new-612|wd-b-612/
+                      && !@{ $f->{navigations} || [] }
+                      && @{ $f->{submits} || [] } == 1,
+                    '612 gate: a hung Save, Play re-carrying by a held fetch with its render parked, the watchdog unlocking the editor and B typed with nothing pressed - the late ack navigates nowhere, a render the watchdog gave up on never stranded behind the flight to open unasked' )
+                  or diag "$err; " . $facts_of->($f);
+            }
+            for my $case (
+                [ 'wddoubtp612', 'gate_watchdog_doubt_play', 'Play' ],
+                [ 'wddoubts612', 'gate_watchdog_doubt_save', 'Save' ],
+              )
+            {
+                my ( $id, $scenario, $press ) = @$case;
+                my ( $f, $err ) = $stage->( $id, $scenario, {
+                    instruction_b => $instruction_for->( $id, 'wd-b-612' ),
+                } );
+                my $disk = eval { $store->read_saved_entry($id) } // '';
+                my @new = grep { ( $_->{n} // 0 ) > ( $f->{seqBeforePress} // 0 ) }
+                  ( @{ $f->{fetches} || [] }, @{ $f->{submits} || [] } );
+                my $recarried = grep {
+                    ( $_->{instruction} // '' ) =~ /wd-b-612/
+                      || ( $_->{body} // '' ) =~ /wd-b-612/
+                } @new;
+                my $openings = @{ $f->{navigations} || [] }
+                  + grep { ( $_->{n} // 0 ) > ( $f->{seqBeforePress} // 0 )
+                      && ( $_->{mode} // '' ) eq 'render' } @{ $f->{submits} || [] };
+                ok( !$f->{lockedAfterWatchdog} && $recarried
+                      && $disk =~ /wd-b-612/ && $disk !~ /sec-new-612/
+                      && ( $press eq 'Play' ? $openings == 1
+                        : !@{ $f->{navigations} || [] } ),
+                    "612 gate: A hung, the watchdog, B acked whole and the captured A submit landing late over it - $press re-carries B whole and the disk stands at B, never a bare render of A or silence under an ack that never answered the doubted submit" )
+                  or diag "$err; recarried " . ( $recarried ? 1 : 0 )
+                  . ", openings $openings, disk "
+                  . ( $disk =~ /wd-b-612/ ? 'B' : $disk =~ /sec-new-612/ ? 'A' : 'old' )
+                  . '; ' . $facts_of->($f);
+            }
+            {
+                my ( $f, $err ) = $stage->( 'gateprobe2612', 'gate_401_probe_play_twice', {
+                    %{ $expired->() },
+                    bridge_headers_b => { cookie => $session_cookie->() },
+                } );
+                my $disk = eval { $store->read_saved_entry('gateprobe2612') } // '';
+                ok( ( $f->{alertsAtBlur} // 0 ) >= 1 && $disk =~ /sec-new-612/
+                      && @{ $f->{navigations} || [] } == 1
+                      && !@{ $f->{submits} || [] },
+                    '612 gate: 401 once, the session back, Play probing by a held fetch and Play again in that window - exactly one navigation on the one ack, never the parked render and a waiting action both opening the same page' )
+                  or diag "$err; " . $facts_of->($f);
+            }
+            for my $case (
+                [ 'gatespoofj612', '../logout', '/app/..%2flogout',
+                    'dot segments joined by %2F, one segment decoded and no dot segment seen' ],
+                [ 'gatespooff612', 'foo/', '/app/foo',
+                    'the invalid id foo/ laundered to /app/foo by dropping its empty segment' ],
+                [ 'gatespoofg612', 'a//b', '/app/a/b',
+                    'the invalid id a//b laundered to /app/a/b the same way' ],
+              )
+            {
+                my ( $id, $ack_id, $play_url, $label ) = @$case;
+                my ( $f, $err ) = $stage->( $id, 'gate_ack_spoof_bookmarkless', {
+                    instruction  => $instruction_for->( $ack_id, 'sec-new-612' ),
+                    ack_id       => $ack_id,
+                    ack_play_url => $play_url,
+                } );
+                my $disk = eval { $store->read_saved_entry($id) } // '';
+                ok( $said->($f) && $disk =~ /sec-old-612/ && $disk !~ /sec-new-612/
+                      && !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] },
+                    "612 gate: a spoofed acknowledgement with the nonce off the wire naming $label, an id the server refuses 400 whole, is a shown failure, nothing believed saved and Play over the flight navigating nowhere" )
+                  or diag "$err; " . $facts_of->($f);
             }
         }
     }
