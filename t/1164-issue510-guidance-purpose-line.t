@@ -114,9 +114,9 @@ sub _guide_close {
 }
 
 my $new_sentence =
-    'Each section that is not on this page yet carries its own '
-  . 'purpose line in the section list, so you can see what it '
-  . 'is for before you add it.';
+    'Each section that is not on this page yet carries a '
+  . 'purpose line in the section list; long runs of code blocks '
+  . 'share one.';
 my $old_sentence =
     'Every section in the list on the left carries its own purpose '
   . 'line, so you can see what each one is for before you add it.';
@@ -214,7 +214,7 @@ for my $view (@views) {
     $pod =~ s/\s+/ /g;
     ok( index( $pod, 'every section in the rail carries its own purpose line' ) < 0,
         'guide: the overclaim stands nowhere in Pages.pod' );
-    ok( index( $pod, 'not on this page yet carries its own purpose line' ) >= 0,
+    ok( index( $pod, 'not on this page yet carries a purpose line' ) >= 0,
         'guide: the corrected claim stands in its place' );
 }
 

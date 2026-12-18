@@ -53,6 +53,7 @@ sub states {
 
 sub rail  { $APP->can('_editor_rail_html')->( $_[0], undef, {} ) }
 sub guide { $APP->can('_editor_guide_html')->( $_[0] ) }
+sub intro { $APP->can('_editor_intro_html')->( $_[0] ) }
 
 sub entries {
     my ($html) = @_;
@@ -496,6 +497,36 @@ sub names   { map { $_->{name} } entries( $_[0] ) }
     ok( index( ( $br // '' ) . ( $bg // '' ), '1e+' ) < 0
           && index( ( $br // '' ) . ( $bg // '' ), $big ) < 0,
         'twenty digits: no scientific notation, number nowhere' );
+}
+
+# --- 611: the sentences stay true at the bounds ---
+# Ryan ruled copy true, behaviour unchanged. The fresh intro makes
+# no every-section claim; the existing intro and guide now name
+# the CODE9999 bound and the shared purpose line.
+{
+    my $intro_new = 'the section list carries the state of every section up to CODE9999, on the page or not.';
+    my $guide_new = 'Each section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one.';
+    for my $case (
+        [ 'collapsed', states( CODE20 => 'present' ) ],
+        [ 'CODE9999',  states( CODE9999 => 'present' ) ],
+        [ 'CODE10000', states( CODE10000 => 'present' ) ],
+        [ 'existing',  states() ],
+      )
+    {
+        my ( $label, $st ) = @$case;
+        my $i = intro($st); my $g = guide($st);
+        ok( index( $i, $intro_new ) >= 0, "$label intro: bound named exact" );
+        ok( index( $g, $guide_new ) >= 0, "$label guide: shared purpose exact" );
+        ok( index( $i, 'every section, on the page or not' ) < 0,
+            "$label intro: old false claim absent" );
+        ok( index( $g, 'its own purpose line' ) < 0,
+            "$label guide: old own-line claim absent" );
+    }
+    my %fresh = ( TITLE => 'present', STASH => 'present and empty' );
+    my $fi = intro( \%fresh );
+    ok( index( $fi, 'Start your first page' ) >= 0, 'fresh intro stands' );
+    ok( index( $fi, 'every section' ) < 0, 'fresh intro: no every-section claim' );
+    ok( index( guide( \%fresh ), $guide_new ) >= 0, 'fresh guide: shared purpose exact' );
 }
 
 done_testing();
