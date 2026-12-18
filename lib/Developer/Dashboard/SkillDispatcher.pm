@@ -609,11 +609,16 @@ sub _windows_command_line {
 # file or pipe handles and CreateProcess can refuse one named in a
 # handle list, and the child is created with CREATE_NO_WINDOW, with
 # no console of its own to use one through. GetConsoleMode is the
-# test, never the file type: NUL and other devices are
+# test, never the file type alone: NUL and other devices are
 # FILE_TYPE_CHAR just as a console is, and only a console answers
-# GetConsoleMode. Only a spec that allows NUL - a parent standard
-# handle - is judged this way, so a pipe this spawn opened is never
-# filtered. Win32::API types: N is the
+# GetConsoleMode. That call asks GENERIC_READ, so a console end
+# held with lesser access - write-only, installed as a standard
+# handle - refuses it with ERROR_ACCESS_DENIED (5); that one
+# refusal, on a character device, is a console too. NUL, files
+# and pipes refuse with ERROR_INVALID_HANDLE (6), so they are
+# never taken for one. Only a spec that allows NUL - a parent
+# standard handle - is judged this way, so a pipe this spawn
+# opened is never filtered. Win32::API types: N is the
 # pointer-sized unsigned, so handles, addresses, DWORD_PTR and SIZE_T
 # ride it on both pointer sizes; I is the 32-bit DWORD; P is a string
 # buffer the call reads or fills. The attribute list itself lives on
@@ -635,6 +640,7 @@ sub _bounded_handle_list {
         [ GetLastError   => '',        'I' ],
         [ GetHandleInformation => 'NP', 'I' ],
         [ GetConsoleMode       => 'NP', 'I' ],
+        [ GetFileType          => 'N',  'I' ],
         [ GetCurrentProcess    => '',   'N' ],
         [ DuplicateHandle      => 'NNNPIII', 'I' ],
         [ CreateFileA          => 'PIIPIIN', 'N' ],
@@ -688,10 +694,22 @@ sub _bounded_handle_list {
         if ( $original && $allow_nul ) {
             # A parent console end takes NUL below, never the list.
             # The mode itself is not wanted, only whether a console
-            # answers at all.
+            # answers at all - or refuses for want of GENERIC_READ:
+            # ERROR_ACCESS_DENIED (5) on a character device
+            # (FILE_TYPE_CHAR, 2) is a write-only console end, where
+            # NUL, a file and a pipe refuse with
+            # ERROR_INVALID_HANDLE. The error is read before
+            # GetFileType can set one of its own.
             my $mode_buf = pack( 'L', 0 );
-            $original = 0
-              if $api{GetConsoleMode}->Call( $original, $mode_buf );
+            if ( $api{GetConsoleMode}->Call( $original, $mode_buf ) ) {
+                $original = 0;
+            }
+            else {
+                my $mode_error = $api{GetLastError}->Call();
+                $original = 0
+                  if $mode_error == 5
+                  && $api{GetFileType}->Call($original) == 2;
+            }
         }
         if ($original) {
             my $flags_buf = pack( 'L', 0 );

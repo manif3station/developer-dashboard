@@ -442,6 +442,24 @@ dd_close_spawn_redirects(HANDLE child_in, HANDLE child_out, HANDLE child_err,
    built fails the spawn with the Windows error named, and no
    plain STARTUPINFO path survives. */
 
+/* Whether a handle is a console end. GetConsoleMode answers
+   only a console, but it asks GENERIC_READ: a console handle
+   held with lesser access, a write-only CONOUT$ installed as
+   a standard handle above all, refuses it with
+   ERROR_ACCESS_DENIED, where NUL, a file and a pipe refuse
+   with ERROR_INVALID_HANDLE. That refusal counts only on a
+   character device, so the file type never judges alone -
+   NUL is FILE_TYPE_CHAR too, and stays what it is. The error
+   is read before GetFileType can set one of its own. */
+static int dd_spawn_is_console(HANDLE handle) {
+    DWORD console_mode = 0;
+    DWORD error;
+    if (GetConsoleMode(handle, &console_mode)) return 1;
+    error = GetLastError();
+    return error == ERROR_ACCESS_DENIED
+        && GetFileType(handle) == FILE_TYPE_CHAR;
+}
+
 /* One standard handle made fit for the handle list, which may
    only contain inheritable handles. A handle already
    inheritable is used as it stands. A valid handle that is not
@@ -460,9 +478,15 @@ dd_close_spawn_redirects(HANDLE child_in, HANDLE child_out, HANDLE child_err,
    file or pipe handles and CreateProcess can refuse one named
    in a handle list, and every child here is created with
    CREATE_NO_WINDOW, with no console of its own to use one
-   through. GetConsoleMode is the test, never the file type:
-   NUL and other devices are FILE_TYPE_CHAR just as a console
-   is, and only a console answers GetConsoleMode. Only a
+   through. GetConsoleMode is the test, never the file type
+   alone: NUL and other devices are FILE_TYPE_CHAR just as a
+   console is, and only a console answers GetConsoleMode.
+   That call asks GENERIC_READ, so a write-only console end -
+   CONOUT$ opened GENERIC_WRITE and installed as a standard
+   handle - refuses it with ERROR_ACCESS_DENIED; that one
+   refusal, on a character device, is a console too. NUL,
+   files and pipes refuse with ERROR_INVALID_HANDLE, so they
+   are never taken for one. Only a
    parent standard handle is judged this way - allow_nul is
    what says so - so a redirect or pipe this spawn opened is
    never filtered.
@@ -476,8 +500,7 @@ static HANDLE dd_spawn_inheritable_handle(HANDLE original, DWORD access,
     DWORD flags = 0;
     *owned = NULL;
     if (original != NULL && original != INVALID_HANDLE_VALUE) {
-        DWORD console_mode = 0;
-        if (allow_nul && GetConsoleMode(original, &console_mode)) {
+        if (allow_nul && dd_spawn_is_console(original)) {
             /* A parent console end: NUL below, never the list. */
         }
         else if (GetHandleInformation(original, &flags)) {
