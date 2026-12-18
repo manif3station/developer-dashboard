@@ -1821,7 +1821,8 @@ sub _stop_watcher {
     }
     eval { wait_process( $watch->{pid} ) } if $pid && $watch->{pid} && $watch->{pid} != $pid;
     unlink $watch->{state}, $watch->{verdict}, $watch->{worker},
-      $watch->{watcher}, $watch->{stopping_file}, $watch->{shutdown};
+      $watch->{watcher}, $watch->{stopping_file}, $watch->{shutdown},
+      $watch->{worker} . '.family';
     rmdir $watch->{dir};
     return 0 if $pid && ( !defined $verdict || $verdict != 0 );
     $self->{menu_pid}   = undef;
