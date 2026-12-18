@@ -7,7 +7,7 @@ our $VERSION = '6.59';
 
 use Capture::Tiny qw(capture);
 use Digest::SHA qw(sha256_hex);
-use Encode qw(decode encode FB_CROAK);
+use Encode qw(decode encode FB_CROAK LEAVE_SRC);
 use Errno qw(EACCES ENOENT ENOTDIR EPERM);
 use File::Basename qw(dirname);
 use File::ShareDir qw(dist_dir);
@@ -747,6 +747,14 @@ sub _no_editor_response {
 # Output: array reference of status code, content type, body, and optional headers hash.
 sub handle {
     my ( $self, %args ) = @_;
+    # Text inside, bytes only at the disk and the URL: PATH_INFO
+    # arrives as unflagged UTF-8 bytes, and judged as bytes a
+    # Chinese id never met the page, action or config named in
+    # text, while content carried as bytes was upgraded byte by
+    # byte beside text templates and left as mojibake. A path
+    # that is no UTF-8 at all stands as it arrived and meets
+    # validation in words.
+    $args{path} = _utf8_text( $args{path} ) if defined $args{path};
     my $pages = $self->{pages};
     my $paths = ref($pages) eq 'Developer::Dashboard::PageStore' ? $pages->{paths} : undef;
     if ( ref($paths) eq 'Developer::Dashboard::PathRegistry' ) {
@@ -1779,7 +1787,7 @@ sub _utf8_bytes {
 sub _utf8_text {
     my ($text) = @_;
     return $text if !defined $text || utf8::is_utf8($text);
-    my $decoded = eval { decode( 'UTF-8', $text, FB_CROAK ) };
+    my $decoded = eval { decode( 'UTF-8', $text, FB_CROAK | LEAVE_SRC ) };
     return defined $decoded ? $decoded : $text;
 }
 
@@ -3022,13 +3030,20 @@ function ddExpectedBookmark(instruction) {
   // winning as the server parses it, or null where it names
   // none and the route id stands.
   let expected = null;
-  ddSplitInstruction(instruction).forEach(function(section) {
-    if (ddDirectiveName(section.split('\n')[0] || '') === 'BOOKMARK')
-      expected = ddBlockBody(section);
-  });
-  if (expected === null) {
-    const modern = String(instruction).match(/^===\s*BOOKMARK\s*===\s*$([\s\S]*?)(?=^===\s*[A-Z][A-Z0-9.]*\s*===|$(?![\s\S]))/m);
-    if (modern) expected = ddTrimSectionText(modern[1]);
+  if (/^===\s*[A-Z][A-Z0-9.]*\s*===/m.test(String(instruction))) {
+    // Modern, as the server judges it, and every BOOKMARK
+    // header walked: a duplicate's last header is the page
+    // stored, so expecting the first alerted over a save that
+    // landed whole and left it unsaved for ever.
+    const headers = /^===\s*BOOKMARK\s*===\s*$([\s\S]*?)(?=^===\s*[A-Z][A-Z0-9.]*\s*===|$(?![\s\S]))/gm;
+    let modern;
+    while ((modern = headers.exec(String(instruction))) !== null)
+      expected = ddTrimSectionText(modern[1]);
+  } else {
+    ddSplitInstruction(instruction).forEach(function(section) {
+      if (ddDirectiveName(section.split('\n')[0] || '') === 'BOOKMARK')
+        expected = ddBlockBody(section);
+    });
   }
   return expected === '' ? null : expected;
 }
@@ -3196,7 +3211,22 @@ function ddFetchAutosave() {
   return ddAutosavePromise;
 }
 function ddSubmitEditor(mode, action, explicit) {
-  if (ddNavigating) return;
+  if (ddNavigating) {
+    // No second navigation, ever, but the page still stands:
+    // an explicit action over a newer edit saves it by fetch
+    // while it can, a large one included, its beforeunload
+    // long since fired and no closing carrier able to take it.
+    // An unconfirmed form submit standing is the double-submit
+    // guard whole: actions never post beside their own carrier.
+    // Enter and close still rescue a newer edit over it.
+    if (ddSubmittedInstruction === null && ddUnsavedInstruction() !== null)
+      ddFetchAutosave();
+    return;
+  }
+  // Save over a page nobody touched posts nothing: a canonical
+  // rewrite for nothing drops sections the parser never knew.
+  // Render still opens what stands.
+  if (explicit && mode !== 'render' && ddUnsavedInstruction() === null) return;
   if (ddActionWaiting) {
     // Latest intent wins: Play after a waiting Save still renders.
     ddWaitingAction = { mode: mode, action: action };
@@ -3237,7 +3267,13 @@ function ddSubmitEditor(mode, action, explicit) {
         || (ddPlayButton && ddPlayButton.getAttribute('data-play-url'))
         || ddForm.action;
       ddNavigating = true;
-      ddSubmittedInstruction = ddComposeInstruction();
+      // A bare GET is no carrier: what it renders stands acked
+      // already, and recording the text as submitted made it
+      // pending for good - a newer edit acked over the slow
+      // navigation changed nothing believed, a revert closed
+      // in silence and the acked text posted again and again.
+      // Only an unconfirmed form submit is submitted state.
+      ddSubmittedInstruction = null;
       window.location.href = destination
         + (destination.indexOf('?') >= 0 ? '&' : '?') + 'dd_render=1';
     };
@@ -3255,10 +3291,12 @@ function ddSubmitEditor(mode, action, explicit) {
   ddForm.submit();
 }
 function ddAutosaveEditor(released) {
-  // Blur and press timers never fight a navigation standing: the
-  // double-submit guard stands whole. Close and Enter, which
-  // demand an answer for a newer edit, call the fetch directly.
-  if (ddNavigating) return;
+  // A carrier-free navigation is no reason to drop a blur:
+  // unsaved is the one judge, the acked text itself fetches
+  // nothing, and a newer edit over a slow GET saves while the
+  // page stands. A form submit standing unconfirmed keeps its
+  // guard; Enter and close answer for a newer edit over it.
+  if (ddNavigating && ddSubmittedInstruction !== null) return;
   if (ddForm.contains(document.activeElement)) return;
   // Focus resting on an action normally means the action may
   // still be activated, so a plain blur leaves it alone. A
@@ -4916,13 +4954,17 @@ sub _strip_editor_markers {
             # An empty segment is the user's too: filter=a;;b is
             # one value, and the empty piece continues it exactly
             # as any segment without '=' does.
-            if ( $is_marker->($segment) ) { push @kept, undef; next; }
-            if ( @kept && defined $kept[-1] && index( $segment, '=' ) < 0 ) {
+            # The marker is dropped alone, no break left behind:
+            # a segment without '=' after it still continues the
+            # value before it, so filter=a;marker;;b stands whole
+            # as a;;b with no spurious parameter beside it.
+            next if $is_marker->($segment);
+            if ( @kept && index( $segment, '=' ) < 0 ) {
                 $kept[-1] .= ';' . $segment;
             }
             else { push @kept, $segment; }
         }
-        push @parts, join '&', grep { defined } @kept if grep { defined } @kept;
+        push @parts, join '&', @kept if @kept;
     }
     return $stripped ? join( '&', grep { $_ ne '' } @parts ) : $query;
 }
@@ -5283,7 +5325,11 @@ sub _parse_query {
         if ( defined $v && $name ne 'token' && $name ne 'atoken' ) {
             $v =~ tr/+/ /;
         }
-        $params{$name} = defined $v ? uri_unescape($v) : '';
+        # A form carries UTF-8 bytes; the request boundary is
+        # where they become text, once, so an instruction, its
+        # STASH and its title are stored and answered encoded
+        # exactly once. Invalid bytes stand untouched.
+        $params{ _utf8_text($name) } = defined $v ? _utf8_text( uri_unescape($v) ) : '';
     }
     return %params;
 }

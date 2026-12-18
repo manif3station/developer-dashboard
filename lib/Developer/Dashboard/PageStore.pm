@@ -6,7 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 use utf8;
 
-use Encode qw(decode encode FB_CROAK FB_DEFAULT);
+use Encode qw(decode encode FB_CROAK FB_DEFAULT LEAVE_SRC);
 use Cwd qw(abs_path);
 use Fcntl qw(:DEFAULT :mode);
 use File::Find ();
@@ -275,7 +275,7 @@ sub _nav_fragment_disk_body {
     close $fh;
     return if !$read || !defined $raw;
     return if bytes::length($raw) > 262144;
-    my $text = eval { decode( 'UTF-8', $raw, FB_CROAK ) } || decode( 'UTF-8', $raw, FB_DEFAULT );
+    my $text = eval { decode( 'UTF-8', $raw, FB_CROAK | LEAVE_SRC ) } || decode( 'UTF-8', $raw, FB_DEFAULT );
     return $self->_normalize_legacy_icon_markup($text);
 }
 
@@ -592,11 +592,15 @@ sub _validated_page_id {
     # carry text, and the two must name the one file. Text leaves
     # as its UTF-8 bytes; bytes past ASCII that are no UTF-8 at
     # all - a lone Latin-1 byte - name no page any browser path
-    # can spell, and are refused in words.
+    # can spell, and are refused in words. LEAVE_SRC stands on
+    # every probe: a bare FB_CROAK decode consumes its source in
+    # place, so the id that just proved itself valid UTF-8 stood
+    # empty and every non-ASCII page, standing files included,
+    # was refused as no id at all.
     $id = encode( 'UTF-8', $id ) if defined $id && utf8::is_utf8($id);
     die 'Invalid page id'
       if defined $id && $id =~ /[^\x00-\x7f]/
-      && !defined eval { decode( 'UTF-8', $id, FB_CROAK ) };
+      && !defined eval { decode( 'UTF-8', $id, FB_CROAK | LEAVE_SRC ) };
     my $normalized = $self->_normalized_page_id($id);
     # An id is valid only if the filesystem can hold it whole and
     # the page it names can be opened again. A control character
@@ -854,7 +858,7 @@ sub _read_saved_instruction {
     local $/;
     my $raw = <$fh>;
     close $fh or die "Unable to close $file: $!";
-    my $text = eval { decode( 'UTF-8', $raw, FB_CROAK ) } || decode( 'UTF-8', $raw, FB_DEFAULT );
+    my $text = eval { decode( 'UTF-8', $raw, FB_CROAK | LEAVE_SRC ) } || decode( 'UTF-8', $raw, FB_DEFAULT );
     return $self->_normalize_legacy_icon_markup($text);
 }
 
