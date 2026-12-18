@@ -4721,6 +4721,10 @@ CHILD
         status => 'running', pid => $$,
         config_root  => $fpaths->config_root,
         project_root => $fmanager->_project_identity,
+        # A modern record, policy source included, so
+        # this cell keeps judging the live transition
+        # itself, not the legacy refusal below.
+        editor_policy_files => $fmanager->_editor_policy_files,
     } );
     $ffiles->write( 'web_pid', "$$\n" );
     my $seen   = $fmanager->running_web;
@@ -4985,6 +4989,10 @@ CHILD
         host => '0.0.0.0', port => 17892, workers => 1, ssl => 0,
         status => 'running', pid => $$,
         config_root => $upaths->config_root,
+        # Modern shapes, policy source recorded, so the
+        # refusal below can only be the corruption, never
+        # the legacy record ruled on at the end.
+        editor_policy_files => $umanager->_editor_policy_files,
     );
     my $foreign = { %base, project_root => $other };
     my $own = { %base, project_root => $umanager->_project_identity };
@@ -5472,6 +5480,171 @@ CHILD
     delete $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
     $ENV{HOME} = $home;
     chdir $home or die "chdir $home: $!";
+}
+
+
+# Legacy state without editor_policy_files (Ryan's
+# ruling, 18 Dec 2026: legacy refuses reuse, named).
+# The policy-source round above records where a listener
+# reads its editor marker, but deliberately left a
+# listener predating the record ordinary. In substance
+# that listener is unconfirmed, exactly as a listener
+# recording no project was: project and config root can
+# match this caller exactly while the standing socket
+# reads its policy from home and the caller, under
+# CONFIGS or an overlay at the recorded layer, saves an
+# explicit choice into a file it never reads - or a
+# flagless caller already read-only under its own source
+# is handed the editable socket as success. Nobody
+# proved which file the legacy listener reads, so an
+# explicit choice and a flagless read-only caller refuse
+# it by name, committing nothing; stop it first, and the
+# fresh start writes a modern record. An editable
+# flagless caller asks for no choice and still reuses
+# plainly, as with every other unconfirmed shape above,
+# and same-source modern reuse is guarded in the block
+# above, so the fix may not refuse every listener.
+# Absence is not the only legacy spelling the current
+# condition skips: an empty list and a non-list record
+# name no policy file either, so both are judged, or a
+# fix keyed on the key merely existing leaves them open.
+# The caller's mode comes from its full web settings:
+# read-only by a saved choice over repo false, and by
+# repo value alone with no marker. Explicit --editor
+# from an editable caller is judged too, so a fix that
+# refuses only read-only callers still reds. Real CLI,
+# socket held by this process, housekeeper disabled,
+# state through the product's own writer naming this
+# project and config root and no policy source; a fresh
+# fixture per case, so no red-state success can commit a
+# choice into the next cell's premise.
+{
+    my $sock = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, ReuseAddr => 1,
+    ) or die "listen: $!";
+    my $port = $sock->sockport;
+    my $repo = File::Spec->rel2abs( File::Spec->catdir( $Bin, '..' ) );
+    my $serve = sub {
+        my (%case) = @_;
+        my $fresh   = tempdir( CLEANUP => 1 );
+        my $configs = File::Spec->catdir( $fresh, 'configs' );
+        my $proj    = File::Spec->catdir( $fresh, 'proj' );
+        make_path( $configs, File::Spec->catdir( $proj, '.git' ) );
+        _wfile( File::Spec->catfile( $configs, 'config.json' ),
+            qq|{"collectors":[{"name":"housekeeper","disable":1}]}\n|, 0644 );
+        _wfile( File::Spec->catfile( $proj, '.developer-dashboard.json' ),
+            $case{repo_true}
+            ? qq|{"web":{"no_editor":true}}\n|
+            : qq|{"web":{"no_editor":false}}\n|, 0644 );
+        local $ENV{HOME} = $fresh;
+        local $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $configs;
+        delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+        my $fpaths  = Developer::Dashboard::PathRegistry->new( home => $fresh );
+        my $ffiles  = Developer::Dashboard::FileRegistry->new( paths => $fpaths );
+        my $mkconfig = sub {
+            return Developer::Dashboard::Config->new(
+                files => $ffiles, paths => $fpaths, repo_root => $proj );
+        };
+        chdir $proj or die "chdir $proj: $!";
+        $mkconfig->()->save_global_web_settings( no_editor => 1 )
+          if $case{saved};
+        my $before  = $mkconfig->()->web_settings->{no_editor};
+        my $fconfig = $mkconfig->();
+        my $fmanager = Developer::Dashboard::RuntimeManager->new(
+            app_builder => sub { die "app_builder must not be reached\n" },
+            config => $fconfig, files => $ffiles, paths => $fpaths,
+            runner => Developer::Dashboard::CollectorRunner->new(
+                collectors => Developer::Dashboard::Collector->new( paths => $fpaths ),
+                config => $fconfig, files => $ffiles, paths => $fpaths ),
+        );
+        my %state = ( host => '127.0.0.1', port => $port, workers => 1,
+            ssl => 0, status => 'running', pid => $$,
+            config_root  => $fpaths->config_root,
+            project_root => $fmanager->_project_identity );
+        $state{editor_policy_files} = $case{record} if exists $case{record};
+        $fmanager->_write_web_state( \%state );
+        $ffiles->write( 'web_pid', "$$\n" );
+        my $seen = $fmanager->running_web;
+        my ( $out, $err, $exit ) = capture {
+            system( $^X,
+                '-I' . File::Spec->catdir( $repo, 'blib', 'lib' ),
+                '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
+                '-I' . File::Spec->catdir( $repo, 'lib' ),
+                File::Spec->catfile( $repo, 'bin', 'd2' ),
+                'serve', @{ $case{flags} || [] },
+                '--workers', 1, '--port', $port, '--host', '127.0.0.1' );
+        };
+        my $after    = $mkconfig->()->web_settings->{no_editor};
+        my $standing = $fmanager->running_web;
+        my $cfgbytes = '';
+        if ( open my $fh, '<:raw', File::Spec->catfile( $configs, 'config.json' ) ) {
+            local $/; $cfgbytes = <$fh> // ''; close $fh;
+        }
+        chdir $home or die "chdir $home: $!";
+        return ( $seen, $before, $out, $err, $exit, $after, $standing, $cfgbytes );
+    };
+    my $named = sub {
+        my ( $name, $out, $err, $exit ) = @_;
+        ok( $exit != 0
+              && "$out$err" =~ /already running/i
+              && "$out$err" =~ /policy|legacy|unconfirmed|predates/i
+              && $out !~ /"pid"\s*:/,
+            "$name refuses the legacy listener by name, no success JSON" )
+          or diag "exit=$exit out=$out err=$err";
+    };
+
+    my ( $seen, $before, $out, $err, $exit, $after, $standing, $cfgbytes ) =
+      $serve->( flags => ['--no-editor'] );
+    ok( $seen && $seen->{pid} == $$ && defined $seen->{project_root}
+          && defined $seen->{config_root}
+          && !exists $seen->{editor_policy_files} && $before == 0,
+        'legacy premise: own project and config root confirmed, no policy source recorded, caller editable' );
+    $named->( 'explicit --no-editor', $out, $err, $exit );
+    ok( $after == 0 && $cfgbytes !~ /no_editor_explicit/
+          && $standing && $standing->{pid} == $$
+          && !exists $standing->{editor_policy_files},
+        'refused legacy --no-editor: nothing committed, listener untouched and never branded with this caller policy source' )
+      or diag "after=$after config=$cfgbytes";
+
+    ( undef, $before, $out, $err, $exit, $after, $standing, $cfgbytes ) =
+      $serve->( flags => ['--editor'] );
+    $named->( 'explicit --editor from an editable caller', $out, $err, $exit );
+    ok( $before == 0 && $after == 0 && $cfgbytes !~ /no_editor_explicit/,
+        'refused legacy --editor: no explicit choice was committed either' )
+      or diag "before=$before after=$after config=$cfgbytes";
+
+    ( undef, $before, $out, $err, $exit, $after, $standing ) =
+      $serve->( saved => 1 );
+    ok( $before == 1,
+        'legacy no-flag premise: caller read-only by saved choice over repo false' );
+    $named->( 'a flagless read-only serve', $out, $err, $exit );
+    ok( $after == 1 && $standing && $standing->{pid} == $$
+          && !exists $standing->{editor_policy_files},
+        'refused flagless legacy serve: saved choice stands, listener untouched and unbranded' );
+
+    ( $seen, $before, $out, $err, $exit, $after ) =
+      $serve->( repo_true => 1, record => [] );
+    ok( $seen && ref( $seen->{editor_policy_files} ) eq 'ARRAY'
+          && !@{ $seen->{editor_policy_files} } && $before == 1,
+        'empty record premise: a policy list naming no file, caller read-only by repo alone' );
+    $named->( 'a flagless repo read-only serve over an empty policy record',
+        $out, $err, $exit );
+
+    ( $seen, $before, $out, $err, $exit, $after, $standing, $cfgbytes ) =
+      $serve->( flags => ['--no-editor'], record => 'home' );
+    ok( $seen && ( $seen->{editor_policy_files} // '' ) eq 'home',
+        'malformed record premise: the policy record is no list of files at all' );
+    $named->( 'explicit --no-editor over a malformed policy record',
+        $out, $err, $exit );
+    ok( $after == 0 && $cfgbytes !~ /no_editor_explicit/,
+        'refused malformed-record --no-editor: nothing committed' )
+      or diag "after=$after config=$cfgbytes";
+
+    ( undef, $before, $out, $err, $exit, $after ) = $serve->();
+    ok( $before == 0 && $exit == 0 && $out =~ /"pid"\s*:\s*$$\b/ && $after == 0,
+        'guard: an editable flagless caller still reuses the legacy listener plainly' )
+      or diag "exit=$exit out=$out err=$err after=$after";
+    close $sock;
 }
 
 done_testing();
