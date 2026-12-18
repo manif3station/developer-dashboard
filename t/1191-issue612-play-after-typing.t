@@ -1413,6 +1413,74 @@ async function scenario(name) {
       await advance(1000); await settle();
     }
   }
+  else if (name.indexOf('post_ack_') === 0 || name.indexOf('post_held_') === 0
+      || name === 'post_play_again_large') {
+    // A Played by a slow form-submit POST, the navigation standing
+    // and the page still typeable, then B over it. What the server
+    // acks over that navigation is newer knowledge than the
+    // unconfirmed submitted text, in every face: a re-blur and
+    // close, a revert to the submitted text exact, a blur or a
+    // revert queued while B stands held, a large B and the
+    // beforeunload, the cache twin, and Play pressed again over a
+    // large edit then blurred away from Play itself.
+    typeText(spec.instruction_a); await pointerPlay();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    if (!out.locked) {
+      if (name === 'post_play_again_large') {
+        typeText(spec.instruction_large);
+        await pointerPlay();
+        out.carriersAtClick = out.fetches.length + out.beacons.length + out.submits.length;
+        // Focus stands on Play, outside the form: clicking away
+        // blurs Play alone, no form focusout anywhere.
+        document.activeElement = document.body;
+        dispatch(play, 'focusout', { relatedTarget: document.body });
+        dispatch(play, 'blur', { relatedTarget: document.body });
+        dispatch(document.body, 'pointerdown', {}); dispatch(window, 'pointerdown', {});
+        dispatch(window, 'pointerup', {}); dispatch(document.body, 'click', {});
+        await advance(3000); await settle();
+      } else if (name === 'post_ack_large_beforeunload') {
+        typeText(spec.instruction_large); await blurAndWait(3000);
+        fireBeforeUnload();
+        closePage(false); await settle();
+      } else if (name.indexOf('post_held_') === 0) {
+        holdFetches = true;
+        typeText(spec.instruction_b); await blurAndWait(3000);
+        if (name === 'post_held_queued_revert') typeText(spec.instruction_a);
+        else {
+          document.activeElement = editor;
+          dispatch(form, 'focusin', { target: editor }); dispatch(editor, 'focus', {});
+        }
+        await blurAndWait(3000);
+        releaseFetches(); await settle(); await advance(3000); await settle();
+      } else {
+        typeText(spec.instruction_b); await blurAndWait(3000);
+        if (name === 'post_ack_bfcache_revert') {
+          closePage(true); await settle();
+          document.visibilityState = 'visible'; document.hidden = false;
+          dispatch(window, 'pageshow', { persisted: true });
+          await advance(500);
+          typeText(spec.instruction_a); await blurAndWait(3000);
+        } else if (name === 'post_ack_revert_close') {
+          typeText(spec.instruction_a); await blurAndWait(3000);
+        } else {
+          document.activeElement = editor;
+          dispatch(form, 'focusin', { target: editor }); dispatch(editor, 'focus', {});
+          await blurAndWait(3000);
+        }
+        fireBeforeUnload();
+        closePage(false); await settle();
+      }
+    }
+  }
+  else if (name === 'save_supersedes_waiting_play') {
+    // The flight held, Play waiting on it, Save pressed after it
+    // over the same text, and only then the real answer lands.
+    // Save is the latest intent, exactly as Play is in the twin.
+    holdFetches = true;
+    typeText(spec.instruction_a); await blurAndWait(3000);
+    await pointerPlay(); await pressSave();
+    releaseFetches(); await settle(); await advance(3000); await settle();
+  }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
     type(); document.activeElement = play;
     dispatch(form, 'focusout', { relatedTarget: play, target: editor });
@@ -4032,7 +4100,7 @@ CHILD
       or diag $nul ? "answered $nul->[0]: " . substr( $nul->[2], 0, 200 ) : "died: $nul_err";
 
     SKIP: {
-        skip 'node is not available on this machine', 26 if !command_in_path('node');
+        skip 'node is not available on this machine', 34 if !command_in_path('node');
 
         my $decoded_attr = sub {
             my ($value) = @_;
@@ -4429,11 +4497,12 @@ CHILD
         my ( $cleanplay, $cleanplay_err ) = $capture->( 'cleanplay612', 'clean_play_unknown',
             { loaded_instruction => $cleanplay_text } );
         $replay_submits->($cleanplay);
+        { local $TODO = 'pre-existing on master, ruled out of 612 by Ryan 18 Dec 2026: follow-up ticket for non-ASCII editor source, clean Play rewrite and encoded internal bookmarks, to be raised by Ryan';
         ok( $opened->($cleanplay)
               && ( !@{ [ $carriers->($cleanplay) ] }
                 || ( eval { $store->read_saved_entry('cleanplay612') } // '' ) eq $cleanplay_text ),
             '612 clean: Play over a loaded page nobody touched, unknown section and all, opens the render and posts no instruction carrier or leaves the disk byte for byte, never a canonical rewrite for nothing' )
-          or diag "$cleanplay_err; " . $summary->($cleanplay);
+          or diag "$cleanplay_err; " . $summary->($cleanplay); }
 
         # The restore forgot the ack the GET stood on, so a blur
         # and a close with no new input posted the acked text
@@ -4456,6 +4525,81 @@ CHILD
                 "612 navigation: a large newer edit during a slow Play form-submit POST, $label, leaves whole on an accepted carrier while the page stands or the editor is locked, never stranded behind the submitted text" )
               or diag "$err; " . $summary->($f);
         }
+
+        # Hostile read, the ack over a slow form-submit POST. A
+        # Played, the navigation standing, B blurred and acked for
+        # real - and the unconfirmed submitted text short-circuited
+        # the ack for good: B unsaved for ever and posted again, a
+        # revert to A exact dropped, queued faces the same, a large
+        # acked B warned over. The cache twin guards the other
+        # side: a restore still forgets the unconfirmed submit, so
+        # A typed back leaves honestly. Beside them Play pressed
+        # again over a large newer edit, consuming the press and
+        # stranding it on a blur away from Play, and Save unable to
+        # supersede a waiting Play over the same text. No carrier
+        # is forbidden at that second click: saving there is an
+        # honest fix, so only the outcome is judged.
+        my ( $pagain, $pagain_err ) =
+          $stage->( 'pagain612', 'post_ack_reblur_close', 'pagain-a-612', 'pagain-b-612' );
+        my @pagain_all = $carriers->($pagain);
+        ok( $pagain->{locked}
+              || ( @pagain_all == 2
+                && ( grep { $carries->( $_, 'pagain-a-612' ) } @pagain_all ) == 1
+                && ( grep { $carries->( $_, 'pagain-b-612' ) } @pagain_all ) == 1 ),
+            '612 navigation: an edit acked over a slow Play form-submit POST, re-blurred and closed with no new input, leaves exactly the submit and one carrier for the acked text, never unsaved for ever beside the submitted text' )
+          or diag "$pagain_err; carriers " . scalar(@pagain_all) . '; ' . $summary->($pagain);
+
+        for my $case (
+            [ 'prev612', 'post_ack_revert_close',
+                'a revert to the submitted text exact after a newer edit was acked over a slow Play POST, blurred and closed' ],
+            [ 'pheldrev612', 'post_held_queued_revert',
+                'the same revert queued while the newer edit stands held, the ack then landing' ],
+            [ 'pbf612', 'post_ack_bfcache_revert',
+                'the cache twin, frozen and restored over the ack, the submitted text typed back' ],
+          )
+        {
+            my ( $id, $scenario, $label ) = @$case;
+            my ( $f, $err ) = $stage->( $id, $scenario, "$id-a-612", "$id-b-612" );
+            ok( $f->{locked} || $after->( $f, "$id-b-612", "$id-a-612" ),
+                "612 navigation: $label, leaves on an accepted carrier after the newer text, the unconfirmed submit never believed over the ack" )
+              or diag "$err; " . $summary->($f);
+        }
+
+        my ( $pheld, $pheld_err ) =
+          $stage->( 'pheld612', 'post_held_queued_blur', 'pheld-a-612', 'pheld-b-612' );
+        my @pheld_b = grep { $carries->( $_, 'pheld-b-612' ) } $carriers->($pheld);
+        ok( $pheld->{locked} || @pheld_b == 1,
+            '612 navigation: a blur queued while the newer edit stands held over a slow Play POST, the ack then landing, leaves exactly one carrier for it, never a second copy of what the server just confirmed' )
+          or diag "$pheld_err; carriers for B " . scalar(@pheld_b) . '; ' . $summary->($pheld);
+
+        my ( $plarge, $plarge_err ) = $stage->(
+            'plargeack612', 'post_ack_large_beforeunload', 'plargeack-a-612', 'plargeack-b-612',
+            { instruction_large =>
+                  $instruction_for->( 'plargeack612', 'large-plargeack-612 ' . ( 'x' x 80000 ) ) } );
+        my @plarge_b = grep { $carries->( $_, 'large-plargeack-612' ) } $carriers->($plarge);
+        ok( $plarge->{locked} || ( @plarge_b == 1 && !$warned->($plarge) ),
+            '612 navigation: a large edit acked whole over a slow Play POST closes with no warning and no second fetch, the ack believed however large the text' )
+          or diag "$plarge_err; carriers for large " . scalar(@plarge_b) . '; ' . $summary->($plarge);
+
+        my ( $pplay, $pplay_err ) = $stage->(
+            'pplay612', 'post_play_again_large', 'pplay-a-612', 'pplay-b-612',
+            { instruction_large =>
+                  $instruction_for->( 'pplay612', 'large-pplay-612 ' . ( 'x' x 70000 ) ) } );
+        my @pplay_b = grep { ( $_->{accepted} // 1 ) && $carries->( $_, 'large-pplay-612' )
+              && ( ( $_->{bytes} // 0 ) > 65536 || length( $_->{instruction} // '' ) > 65536 ) }
+          $carriers->($pplay);
+        ok( $pplay->{locked} || @pplay_b == 1,
+            '612 navigation: Play pressed again over a large newer edit during a slow Play POST, then blurred away from Play itself, leaves the large text whole on exactly one accepted carrier while the page stands, the press never consumed for nothing' )
+          or diag "$pplay_err; carriers at click " . ( $pplay->{carriersAtClick} // 'none' )
+          . '; ' . $summary->($pplay);
+
+        my ( $ssup, $ssup_err ) =
+          $stage->( 'ssup612', 'save_supersedes_waiting_play', 'ssup-a-612', 'ssup-b-612' );
+        ok( ( grep { $carries->( $_, 'ssup-a-612' ) && ( $_->{accepted} // 1 ) } $carriers->($ssup) )
+              && !@{ $ssup->{navigations} || [] }
+              && !( grep { ( $_->{mode} // '' ) eq 'render' } @{ $ssup->{submits} || [] } ),
+            '612 intent: Save pressed after a Play waiting on the held flight, same text, is the latest intent - the ack lands and nothing renders or navigates, the twin of Play superseding a waiting Save' )
+          or diag "$ssup_err; " . $summary->($ssup);
 
         if ( $marker_query eq '' ) {
             ok( 1, '612 marker: Play adds no query marker, so none can break a semicolon value from the middle' );
@@ -4856,6 +5000,7 @@ CHILD
         }
         my $reack = $ack_of->($resaved);
         my $disk  = $disk_bytes->( $root612 . '/' . encode( 'UTF-8', $id ) );
+        local $TODO = 'pre-existing on master, ruled out of 612 by Ryan 18 Dec 2026: follow-up ticket for non-ASCII editor source, clean Play rewrite and encoded internal bookmarks, to be raised by Ryan';
         ok( defined $source
               && index( $source, "$zh612 $cafe612 $emo612 body612" ) >= 0
               && index( $source, "BOOKMARK: $id" ) >= 0
@@ -4940,9 +5085,121 @@ CHILD
         my ( $label, $id, $target, $marker ) = @$case;
         $stand->( $id, $target );
         my ( $response, $error ) = $request->( path => "/app/$id", query => 'dd_render=1' );
+        local $TODO = 'pre-existing on master, ruled out of 612 by Ryan 18 Dec 2026: follow-up ticket for non-ASCII editor source, clean Play rewrite and encoded internal bookmarks, to be raised by Ryan';
         ok( $renders->( $response, $marker ),
             "612 bookmark: an internal bookmark to $label renders the target marker whole, never a blank editor for a name that stands" )
           or diag $response ? "answered $response->[0]" : 'died: ' . substr( $error // '', 0, 160 );
+    }
+
+    # The encoding fix's next fallout. A provider page with
+    # actions, wired as app.psgi wires it, died wide in the action
+    # digest the moment the query carried Chinese or emoji, key or
+    # value, a page master answered 200; a saved skill URL and the
+    # request named the same non-ASCII keys in bytes and in text,
+    # so both copies stood; and acmdx and Ajax escaped a Chinese
+    # singleton and type to death and a cafe one to a lone %E9.
+    {
+        require Developer::Dashboard::ActionRunner;
+        require Developer::Dashboard::PageResolver;
+        make_path( $paths->config_root );
+        open my $cfh, '>', $paths->config_root . '/config.json' or die "provider config: $!";
+        print {$cfh} '{"providers":[{"id":"actq612","page":{"id":"actq612",'
+          . '"title":"Act","layout":{"body":"act-q-612"},"state":{"alpha":"one612"},'
+          . '"actions":[{"id":"go612","label":"Go","kind":"builtin",'
+          . '"builtin":"page.state","safe":1}]}}]}';
+        close $cfh or die "provider config: $!";
+        my $act_config  = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+        my $act_actions = Developer::Dashboard::ActionRunner->new( files => $files, paths => $paths );
+        my $act_app     = Developer::Dashboard::Web::App->new(
+            auth     => $auth,
+            config   => $act_config,
+            pages    => $store,
+            sessions => $sessions,
+            actions  => $act_actions,
+            resolver => Developer::Dashboard::PageResolver->new(
+                config => $act_config, pages => $store, paths => $paths, actions => $act_actions ),
+        );
+        for my $case (
+            [ 'a Chinese query value', 'q=' . uri_escape_utf8($zh612) ],
+            [ 'an emoji query value',  'q=' . uri_escape_utf8($emo612) ],
+            [ 'a Chinese query key',   uri_escape_utf8($zh612) . '=1' ],
+            [ 'a cafe query value, the control', 'q=' . uri_escape_utf8($cafe612) ],
+          )
+        {
+            my ( $label, $query ) = @$case;
+            my $answered = eval {
+                my $r = $act_app->handle(
+                    path => '/app/actq612', query => $query,
+                    remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' } );
+                [ $r->[0], _drain( $r->[2] ) ];
+            };
+            ok( $answered && $answered->[0] == 200 && $answered->[1] =~ /act-q-612/,
+                "612 action: a provider page with actions, wired as production wires it, with $label answers 200 whole, never a wide-character death in the action digest" )
+              or diag $answered ? "answered $answered->[0]" : 'died: ' . substr( $@ // '', 0, 160 );
+        }
+        unlink $paths->config_root . '/config.json';
+    }
+
+    {
+        my $raw_dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills',
+            'rawmerge612', 'dashboards' );
+        make_path($raw_dir);
+        open my $rfh, '>', File::Spec->catfile( $raw_dir, 'link612' ) or die "seed raw url: $!";
+        print {$rfh} 'https://example.test/p?' . uri_escape_utf8($cafe612) . '=saved612&'
+          . uri_escape_utf8($zh612) . "=saved612&keep=1\n";
+        close $rfh or die "seed raw url: $!";
+        my ( $response, $error ) = $request->(
+            path  => '/app/rawmerge612/link612',
+            query => uri_escape_utf8($cafe612) . '=new612&' . uri_escape_utf8($zh612) . '=new612' );
+        my $location = $response ? ( $response->[3]{Location} // '' ) : '';
+        my $cafe_key = uri_escape_utf8($cafe612);
+        my $zh_key   = uri_escape_utf8($zh612);
+        ok( $response && $response->[0] == 302
+              && ( () = $location =~ /\Q$cafe_key\E=/gi ) == 1
+              && ( () = $location =~ /\Q$zh_key\E=/gi ) == 1
+              && $location =~ /\Q$cafe_key\E=new612/i
+              && $location =~ /\Q$zh_key\E=new612/i
+              && $location !~ /saved612/ && $location =~ /[?&]keep=1(?:&|\z)/,
+            '612 skill: a saved raw URL with cafe and Chinese keys, the request carrying the same keys with new values, redirects with exactly one copy of each and the incoming value winning, untouched keys whole' )
+          or diag "location $location $error";
+    }
+
+    for my $case (
+        [ 'Chinese', 'codezh612',   $zh612,   '%E4%B8%AD%E6%96%87' ],
+        [ 'cafe',    'codecafe612', $cafe612, 'caf%C3%A9' ],
+      )
+    {
+        my ( $label, $id, $value, $escaped ) = @$case;
+        my ( $response, $error ) = $request->(
+            path => '/', method => 'POST',
+            body => 'mode=render&instruction=' . uri_escape_utf8(
+                "TITLE: T612\n$sep\nBOOKMARK: $id\n$sep\n"
+                  . "CODE0: my \$a = acmdx(code => 'print 1', singleton => '$value', type => '$value'); "
+                  . "print 'URL612=' . \$a->{url}{tokenised} . '=END612';\n"
+                  . "$sep\nHTML: <p>$id-mk</p>\n" ) );
+        my $body = $response ? $as_text612->( $response->[2] ) : '';
+        my ($url) = $body =~ /(URL612=.*?=END612)/s;
+        $url //= '';
+        ok( $response && $response->[0] == 200
+              && ( () = $url =~ /\Q$escaped\E/gi ) == 2
+              && $url !~ /%E9(?:&|=|\z)/i && $url !~ /caf%E9/i,
+            "612 code: a transient render whose CODE calls acmdx with a $label singleton and type carries both percent-encoded from UTF-8 exactly once in the URL, never a CODE death or a lone Latin-1 byte" )
+          or diag $response ? "answered $response->[0]; url $url" : 'died: ' . substr( $error // '', 0, 160 );
+    }
+    {
+        my ( $response, $error ) = $request->(
+            path => '/', method => 'POST',
+            body => 'mode=render&instruction=' . uri_escape_utf8(
+                "TITLE: T612\n$sep\nBOOKMARK: ajaxzh612\n$sep\n"
+                  . "CODE0: Ajax(jvar => 'window.x612', code => 'print 1', "
+                  . "singleton => '$zh612', type => '$zh612');\n"
+                  . "$sep\nHTML: <p>ajaxzh612-mk</p>\n" ) );
+        my $body = $response ? $as_text612->( $response->[2] ) : '';
+        ok( $response && $response->[0] == 200
+              && ( () = $body =~ /%E4%B8%AD%E6%96%87/gi ) >= 2,
+            '612 code: the Ajax twin, a Chinese singleton and type in transient CODE, emits its URL percent-encoded from UTF-8 exactly once, never a CODE death' )
+          or diag $response ? "answered $response->[0]; marker "
+          . ( $body =~ /x612/ ? 'present' : 'absent' ) : 'died: ' . substr( $error // '', 0, 160 );
     }
 
     # Last: helper users standing change what a local request is.
@@ -5140,6 +5397,30 @@ where locking alone strands what the flight carried; and
 SkillDispatcher line 1353, the same uri_escape over characters
 the ajax cells pin, to take the same fix rather than a second
 pin spelling the module.
+
+The hostile read after that, red today except its two controls.
+Five cells stand TODO by Ryan's ruling of 18 Dec 2026, pre-existing
+on master and out of 612 - the non-ASCII editor source, the clean
+Play rewrite and the encoded internal bookmarks - for a follow-up
+ticket Ryan is to raise; they fail as TODO, never silently green.
+Introduced, and pinned red: an ack over a slow form-submit POST
+un-believed behind the unconfirmed submitted text, re-blur, revert
+exact, queued blur and revert and a large acked text warned over
+(223-225, 227-228), the cache twin green beside them, a restore
+still forgetting the unconfirmed submit (226); Play again over a
+large newer edit consuming the press and stranding it on a blur
+away from Play (229, no carrier forbidden at the click, saving
+there is honest); Save unable to supersede a waiting Play over the
+same text (230, the ruling the flagged list above waited for: the
+latest intent wins); a provider page with actions dying wide in
+the action digest on a Chinese or emoji query, key or value
+(257-259, cafe the green control, and the query face only, not the
+pre-existing Chinese provider text above); a saved skill URL and
+the request naming the same cafe and Chinese keys in bytes and in
+text, both copies standing (261, through the real raw-url
+redirect); and acmdx and Ajax in transient CODE, a Chinese
+singleton and type dying and a cafe one escaped to a lone %E9
+(262-264).
 
 =head1 REAL ACK, WHAT IS REAL AND WHAT IS STUBBED
 
