@@ -3291,7 +3291,7 @@ sub _editor_intro_html {
     else {
         $text =
             '<h1>Editing this page</h1>'
-          . '<p>This page already holds its own blocks. They stand below in the order they are emitted, and the section list carries the state of every section, on the page or not.</p>';
+          . '<p>This page already holds its own blocks. They stand below in the order they are emitted, and the section list carries the state of every section up to CODE9999, on the page or not.</p>';
     }
     return '<section class="editor-intro">' . $text . '</section>';
 }
@@ -3374,7 +3374,7 @@ sub _editor_guide_html {
       . '<h3>How Tab works</h3>'
       . '<p>Tab seeds the next block in this sequence:</p>'
       . '<ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2</li></ol>'
-      . '<p>Each section that is not on this page yet carries its own purpose line in the section list, so you can see what it is for before you add it.</p>'
+      . '<p>Each section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one.</p>'
       . '</aside>';
 }
 
