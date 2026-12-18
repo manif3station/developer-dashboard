@@ -1880,18 +1880,39 @@ OPENSSL_CONFIG
 sub _die_if_existing_ssl_pair_outside_validity {
     my ( $cert_file, $key_file ) = @_;
     require IO::Socket::SSL::Utils;
+
+    # Explicit, never transitive: the X509_free below is this
+    # module's own call.
+    require Net::SSLeay;
     my $cert = eval { IO::Socket::SSL::Utils::PEM_file2cert($cert_file) };
     return 1 if !$cert;
-    my $standing = IO::Socket::SSL::Utils::CERT_asHash($cert);
+
+    # The reading is a raw OpenSSL pointer, not an object, so
+    # it is freed on every road out of here - this guard runs
+    # at every SSL server construction, and an unfreed reading
+    # leaks for the life of the process. CERT_asHash can truly
+    # die on a readable certificate; that becomes a death
+    # naming the certificate, never a bare throw and never
+    # silence.
+    my $standing = eval { IO::Socket::SSL::Utils::CERT_asHash($cert) };
+    if ( !$standing ) {
+        my $reason = $@ || 'its standing does not read';
+        Net::SSLeay::X509_free($cert);
+        die "Dashboard SSL certificate $cert_file is unusable: $reason\n";
+    }
     my $now      = time();
     my $road_out = "remove $cert_file and $key_file to generate a new pair, "
       . 'or replace them with a valid pair';
-    die "Dashboard SSL certificate $cert_file has expired; "
+    my $window_death =
+        defined $standing->{not_after} && $standing->{not_after} <= $now
+      ? "Dashboard SSL certificate $cert_file has expired; "
       . "refusing to regenerate an existing pair in silence - $road_out\n"
-      if defined $standing->{not_after} && $standing->{not_after} <= $now;
-    die "Dashboard SSL certificate $cert_file is not yet valid; "
+      : defined $standing->{not_before} && $standing->{not_before} > $now
+      ? "Dashboard SSL certificate $cert_file is not yet valid; "
       . "refusing to regenerate an existing pair in silence - $road_out\n"
-      if defined $standing->{not_before} && $standing->{not_before} > $now;
+      : undef;
+    Net::SSLeay::X509_free($cert);
+    die $window_death if defined $window_death;
     return 1;
 }
 
