@@ -477,7 +477,9 @@ go_ev_wait(long timeout_ms, int *due, int max_due)
        no pids this is exactly one wait, as before. */
     {
         double wait_end = go_ev_now() + (double)wait_ms / 1000.0;
+        int scan_again = 0;
         for (;;) {
+            int wait_error = 0;
             double slice_start = go_ev_now();
             double remaining = wait_end - slice_start;
             long slice_ms;
@@ -532,12 +534,18 @@ go_ev_wait(long timeout_ms, int *due, int max_due)
                        readiness must be resampled like a pid: at most a
                        25ms sleep here, never the whole wait, and the
                        floor below keeps it from busy-spinning. */
-                    if (count == 0 && slice_ms > 0)
+                    if (count == 0 && slice_ms > 0) {
                         Sleep((DWORD)(slice_ms > 25 ? 25 : slice_ms));
+                        /* Readiness arriving during that sleep is
+                           seen by one more scan, even when the sleep
+                           stood to the wait end. */
+                        scan_again = 1;
+                    }
                 } else {
                     fd_set read_set, write_set;
                     struct timeval tv;
                     int max_fd = -1;
+                    int sel_rc;
                     FD_ZERO(&read_set);
                     FD_ZERO(&write_set);
                     for (io = go_ev_ios; io != NULL; io = io->next) {
@@ -556,7 +564,9 @@ go_ev_wait(long timeout_ms, int *due, int max_due)
                        to win32_select(), which only scans fds below nfds, so
                        passing 0 (the Winsock convention) would scan nothing and no
                        IO trigger would ever fire. */
-                    int sel_rc = select(max_fd + 1, &read_set, &write_set, NULL, &tv);
+                    sel_rc = select(max_fd + 1, &read_set, &write_set, NULL, &tv);
+                    if (sel_rc < 0)
+                        wait_error = 1;
                     if (sel_rc > 0) {
                         int stored_io = 0;
                         for (io = go_ev_ios; io != NULL; io = io->next) {
@@ -619,6 +629,8 @@ go_ev_wait(long timeout_ms, int *due, int max_due)
                         fds[i].revents = 0;
                     }
                     rc = go_ev_poll_remaining(fds, (nfds_t)n, slice_ms);
+                    if (rc < 0 && errno != EINTR)
+                        wait_error = 1;
                     if (rc > 0) {
                         int stored_io = 0;
                         i = 0;
@@ -731,8 +743,23 @@ go_ev_wait(long timeout_ms, int *due, int max_due)
                 }
             }
 
-            if (count > 0 || go_ev_now() >= wait_end)
+            if (count > 0)
                 break;
+            /* Issue 636, CodeRabbit PR640: a persistent non-EINTR
+               poll or select error with no timer and no pid standing
+               can never become due - the unchanged request would
+               only fail again every 25ms to the wait end, the hour
+               under pump(undef). Return control to Perl, as before
+               the slice loop. With a timer or pid standing the loop
+               stands: they can still become due, and breaking would
+               return 0 with them unfired. */
+            if (wait_error && go_ev_timers == NULL && go_ev_pids == NULL)
+                break;
+            if (go_ev_now() >= wait_end) {
+                if (!scan_again)
+                    break;
+                scan_again = 0;
+            }
         }
     }
 
