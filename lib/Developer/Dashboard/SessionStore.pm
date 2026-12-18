@@ -614,7 +614,7 @@ Construct and manage session records, and reclaim expired ones with
 C<sweep_expired>. C<create> binds the standing account's session epoch into
 the record (issue 573), the verified epoch the caller hands in or the
 account's own read directly, and a missing, corrupt or epoch-less account
-means no epoch field, so the session fails closed at check time, C<delete> unlinks the deepest copy first and
+means no epoch field, so the session fails closed at check time, C<delete> unlinks the lowest-precedence copy first and
 dies when a standing record will not unlink, so a refusal never
 resurrects a deeper copy behind the effective one, a dangling nearer
 name or intermediate fails closed rather than serving the deeper copy,

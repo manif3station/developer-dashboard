@@ -710,7 +710,7 @@ List the standing helper sessions, or revoke them with the password unchanged:
 Helper sessions show a Logout link in the page chrome. Logging out ends only
 the session presented and keeps the account; rotation, removal, username
 reuse and an explicit revoke cut issued sessions on their next request, a
-live WebSocket connection included. Account output carries username and role
+a live WebSocket connection the session gate admitted included - loopback-exempt and never-gated connections are not swept, and the refusal envelope is best effort where the socket can carry it. Account output carries username and role
 only, no salt, hash or session epoch ever printed. Auth output carries a
 session id only as its first 8 characters; the housekeeper names a
 non-regular or dangling session name whole only where no deeper copy

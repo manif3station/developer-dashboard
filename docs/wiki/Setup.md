@@ -230,9 +230,13 @@ before the dashboard is shared, forwarded or bound wider.
 Rotating a helper password is `d2 auth add-user` again under the same
 username, which rewrites every layered copy that stands in place with a
 fresh salt, creating no shadow copy where none stood, and revokes its
-issued sessions; removing the user cuts them too, deepest copy first, and
-`d2 auth revoke-sessions --all` cuts every session it can and still exits
-non-zero naming any account or standing users root it could not.
+issued sessions; removing the user cuts them too, lowest-precedence copy
+first and stopping at the first refusal, so a failed removal may leave
+the governing copy standing untouched, and
+`d2 auth revoke-sessions --all` cuts every reachable session, discovery
+best effort there alone, and still exits non-zero naming any account,
+standing users root or unjudgeable layer it could not - accounts behind
+an unjudgeable layer stay uncut until storage recovers and it runs again.
 Revocation, password rotation and removal act over every copy in the
 visible chain only - the layers this process discovered; another chain,
 under a different home, layer set or installation this process cannot
