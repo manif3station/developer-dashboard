@@ -503,7 +503,9 @@ persist authenticated helper access between requests.
 
 Construct and manage session records, and reclaim expired ones with
 C<sweep_expired>. C<create> binds the standing account's session epoch into
-the record (issue 573), C<delete> unlinks the deepest copy first and
+the record (issue 573), the verified epoch the caller hands in or the
+account's own read directly, and a missing, corrupt or epoch-less account
+means no epoch field, so the session fails closed at check time, C<delete> unlinks the deepest copy first and
 dies when a standing record will not unlink, so a refusal never
 resurrects a deeper copy behind the effective one, a dangling nearer
 name or intermediate fails closed rather than serving the deeper copy,
@@ -514,8 +516,11 @@ fails closed in C<from_cookie>,
 C<delete_unreadable_presented> lets logout end a record that stands but
 cannot be read, by the presented id, while leaving a readable record
 exactly as C<from_cookie> judged it, and
-C<list_records> lists the unexpired records for the operator listing, which
-never prints a whole session id. Judging a session against its account is
+C<list_records> lists the unexpired effective records for the operator
+listing, dying loud rather than returning an incomplete list over a
+corrupt or unjudgeable record or a standing root it cannot open or read,
+an absent root quiet; the listing itself never prints a whole session id
+or an epoch. Judging a session against its account is
 Auth's C<session_stands>, called by the surfaces that admit a session, not
 by this store.
 

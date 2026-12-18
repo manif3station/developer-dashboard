@@ -65,14 +65,14 @@ full account, with the commands, options and limits.
 | Helper logins | Explicit accounts for shared or forwarded access; login keeps the requested path and query | [Access](Access) |
 | Outsider default | `401` with an empty body and no login form until a helper user exists | [Access](Access) |
 | Helper sessions | File-backed, bound to the remote address, expiring, and judged against the account every request; logout ends that one session and keeps the account; rotation, removal and reuse cut issued sessions, live WebSocket included | [Access](Access) |
-| Session revocation | `d2 auth revoke-sessions <username>` or `--all` (revoke the same), password unchanged, unknown user an error, `--all` best effort then loud; `d2 auth list-sessions` shows username, expiry and an 8-character id prefix only | [Access](Access) |
+| Session revocation | `d2 auth revoke-sessions <username>` or `--all` (revoke the same), password unchanged, unknown user an error, `--all` best effort then loud; `d2 auth list-sessions` shows username, expiry and an 8-character id prefix only; a listing that would be incomplete is a loud failure, and extra arguments die before acting | [Access](Access) |
 | Password storage | PBKDF2-HMAC-SHA256, 210,000 iterations, native OpenSSL where available, same format either way | [Features](Features) |
 | Cross-site checks | Origin or Referer on state-changing requests, and `Sec-Fetch-Site` on every method, at one choke point before trust tiers | [Access](Access) |
 | HTTPS | `serve --ssl` with a generated self-signed certificate, SAN profile from host and config, HTTP redirected, older certs rotated | [Features](Features) |
 | API keys | `d2 api` list, add and remove groups; raw secret hashed, exact routes, child-layer tombstones, `-o json` | [Access](Access) |
-| Machine auth | `X-DD-API-Key` and `X-DD-API-Secret` on registered Ajax routes; wrong credentials get `403` JSON | [Namespacing](Namespacing) |
+| Machine auth | `X-DD-API-Key` and `X-DD-API-Secret` on registered Ajax routes; a refused or revoked helper session falls through to the API key check unchanged; wrong credentials get `403` JSON | [Namespacing](Namespacing) |
 | Transient URL policy | Token and atoken browser execution `403` unless `DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS` is on | [Namespacing](Namespacing) |
-| Logout | `/logout` deletes the presented session only and keeps the account, a refused deletion a named failure, expires the cookie, and redirects by tier, cross-site checks first | [HTTP-API](HTTP-API) |
+| Logout | `/logout` deletes the presented session only and keeps the account, a refused deletion a named `500` failure, expires the cookie, and redirects by tier, cross-site checks first | [HTTP-API](HTTP-API) |
 | Password rotation | `d2 auth add-user` again under the same username rewrites every layered copy that stands in place, creating no shadow copy, with a fresh salt, and revokes its issued sessions | [Access](Access) |
 | Doctor | Audits runtime permissions, helper drift, shell bootstrap placement, certificate expiry and doctor hook results; `--fix` repairs managed content and bashrc bootstrap lines | [Upgrading-and-Diagnostics](Upgrading-and-Diagnostics) |
 | Security policy | Reporting, coordinated disclosure and supported releases | [Security](Security) |

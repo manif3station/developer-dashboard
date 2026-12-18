@@ -220,14 +220,17 @@ before the dashboard is shared, forwarded or bound wider.
   deepest writable `config/api.json`. The raw secret is stored only as a
   SHA-256 digest, so record it where the caller can read it.
 - The stream server follows the same shape: the helper session gates
-  command subscriptions on every bind and every subscription under a
+  command subscriptions and attaches on every bind and every subscription under a
   0.0.0.0 bind, with the loopback-peer exemption. See
   [WebSocket](WebSocket).
 
 Rotating a helper password is `d2 auth add-user` again under the same
-username, which rewrites the record with a fresh salt and revokes its issued
-sessions; removing the user cuts them too, and `d2 auth revoke-sessions
---all` revokes every session standing. Putting the dashboard behind another proxy, and trusting the
+username, which rewrites every layered copy that stands in place with a
+fresh salt, creating no shadow copy where none stood, and revokes its
+issued sessions; removing the user cuts them too, deepest copy first, and
+`d2 auth revoke-sessions --all` cuts every session it can and still exits
+non-zero naming any account or standing users root it could not. An unknown
+user is an error, never silent success. Putting the dashboard behind another proxy, and trusting the
 generated self-signed certificate in an operating system trust store, are not
 supported paths the product configures: trust is decided from the request
 origin and Host header, so a proxy in front changes what the dashboard sees,

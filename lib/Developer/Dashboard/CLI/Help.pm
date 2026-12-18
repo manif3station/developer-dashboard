@@ -41,10 +41,10 @@ my %COMMANDS = (
         description => 'Manage browser dashboard helper users.',
         actions => {
             'add-user'    => [ 'd2 auth add-user <username> <password>', 'Add a helper login; adding an existing username again rotates its password in place in every layered copy that stands, creating no shadow copy, and revokes its issued sessions; exactly two arguments.' ],
-            'list-users'  => [ 'd2 auth list-users', 'List configured helper usernames, no arguments; a corrupt account or a users root it cannot open is a loud failure, never a clean incomplete list.' ],
-            'remove-user' => [ 'd2 auth remove-user <username>', 'Remove a helper login, exactly one username; its sessions are refused from the next request.' ],
-            'list-sessions' => [ 'd2 auth list-sessions', 'List standing helper sessions, no arguments, by username, expiry and an 8-character session id prefix, never a whole session id; a corrupt record or a sessions root it cannot open is a loud failure, never a clean empty list.' ],
-            'revoke-sessions' => [ 'd2 auth revoke-sessions <username>|--all', 'Revoke every session of one helper, or of everyone with --all, password unchanged; revoke is accepted as a spelling of this action. An unknown user is an error, and --all cuts every session it can and still exits non-zero naming any account it could not and any standing users root it could not open or read; an account copy storage cannot judge is loud in a named revoke too, never certified cut.' ],
+            'list-users'  => [ 'd2 auth list-users', 'List configured helper users by username and role only, no arguments; a corrupt governing account or a standing users root it cannot open is a loud failure, never a clean incomplete list.' ],
+            'remove-user' => [ 'd2 auth remove-user <username>', 'Remove a helper login, exactly one username, every layered copy deepest first so a refusal resurrects nothing; an unknown user is an error, and its sessions are refused from the next request.' ],
+            'list-sessions' => [ 'd2 auth list-sessions', 'List standing helper sessions, no arguments, by username, expiry and an 8-character session id prefix, never a whole session id; a corrupt record or a standing sessions root it cannot open or read is a loud failure, never a clean empty list.' ],
+            'revoke-sessions' => [ 'd2 auth revoke-sessions <username>|--all', 'Revoke every session of one helper, or of everyone with --all, exactly one target, no extra arguments, password unchanged; revoke is accepted as a spelling of this action. An unknown user is an error, and --all cuts every session it can and still exits non-zero naming any account it could not and any standing users root it could not open or read; an account copy storage cannot judge is loud in a named revoke too, never certified cut.' ],
         },
     },
     collector => {

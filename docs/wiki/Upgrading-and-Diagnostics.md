@@ -42,8 +42,9 @@ cpanm --no-wget --notest Developer::Dashboard
 Your runtime survives it. Re-running `d2 init` keeps an existing
 `~/.developer-dashboard/config/config.json` intact, preserves user-owned
 saved pages, and refreshes only dashboard-managed helpers under
-`~/.developer-dashboard/cli/dd/` - comparing content first and skipping files
-that already match. User commands and hook directories in
+`~/.developer-dashboard/cli/dd/` - comparing content first, skipping files
+that already match, and restoring the executable bit where a managed helper
+has been stripped of it. User commands and hook directories in
 `~/.developer-dashboard/cli/` and child layers are never overwritten or
 deleted by init. When helper staging reruns during an upgrade, dashboard-owned
 older flat helper files are removed so the command and shell bootstrap
@@ -127,8 +128,8 @@ The built-in collector can be run by hand. One run clears stale hashed state
 roots and dashboard temp files past their minimum age, rotates collector log
 transcripts by their configured lines or window, and sweeps expired helper
 sessions, and it reports what it scanned and what it removed. `--dry-run`
-reports exactly what a real run would scan, remove and rotate, and changes
-nothing - read that first where the state tree holds something you are unsure
+reports what a real run would scan, hold, remove and rotate, and removes
+and rotates nothing itself - read that first where the state tree holds something you are unsure
 about. An aged state root nobody can attribute - no runtime metadata, a
 corrupt or unreadable record, one recording no runtime root, or one recording
 no absolute runtime root - a bare name, blank space, a number or a relative
@@ -137,9 +138,14 @@ deleted unconditionally: it is held whole and named in the report under
 `held`, path and reason, as is a root whose recorded layer storage cannot
 judge. On Windows a root-relative or drive-relative recorded root is held
 too, never judged against the collector drive. No stage loses the report:
-a fault in any one leaves the removals done named, the fault named beside
-them, and `ok` false. Only a layer confirmed absent is stale, so judging an orphan the
-report names is yours. The web log is not rotated by it, or by anything else in the product:
+a fault in any one leaves the removals done named, the fault named in
+`faults` under its stage - `state-roots`, `temp-files`, `collector-logs` or
+`expired-sessions` - `ok` false, and the later stages still run; a sweep
+that cannot judge a layer touches no session at all. An expired session with
+another copy standing in a deeper root, or one storage cannot judge, is left
+governing and uncounted, so cleanup resurrects nothing. Stale is a layer
+confirmed absent, or a standing name judged perfectly well as no directory,
+and nothing else, so judging an orphan the report names is yours. The web log is not rotated by it, or by anything else in the product:
 collector transcripts have a retention policy, the web log simply grows, and
 trimming it is yours.
 
@@ -156,7 +162,7 @@ trimming it is yours.
 | `d2 collector output <name>`, `d2 collector inspect <name>`, `d2 collector job <name>` | The latest output record, combined collector diagnostics, and the job definition. |
 | `d2 indicator list` | Indicator state as the prompt and page strip read it. |
 | `d2 config show` | The effective configuration. |
-| `d2 housekeeper --dry-run` | What a cleanup would scan, remove and rotate, changing nothing. |
+| `d2 housekeeper --dry-run` | What a cleanup would scan, hold, remove and rotate, removing and rotating nothing. |
 | `d2 skills list`, `d2 skills usage <repo-name>` | Installed skills, enabled or disabled, with command, page, docker, collector and indicator counts; `-o json` for the structured form. |
 | `GET /system/status` | The status payload behind the page chrome, as JSON. See [HTTP and API Routes](HTTP-API). |
 | `ws:cmd@d2.ws.status` | The stream server on itself: uptime, live subscriptions and receivers, and one row per identity with owner, activity, producer state, pid, CPU and memory, refreshed every 2 seconds. See [WebSocket](WebSocket). |

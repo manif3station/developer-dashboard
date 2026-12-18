@@ -37,7 +37,7 @@ be called without a helper login by sending `X-DD-API-Key: NAME` and
 `X-DD-API-Secret: RAW-SECRET`. The raw secret is hashed with SHA-256 and
 compared with the stored digest. Missing or wrong credentials for a
 registered route return 403 with the JSON body `{"status":"forbidden"}`.
-Helper-session auth still works on the same routes.
+Helper-session auth still works on the same routes, judged against the account as it stands now: a session cut by rotation, removal, `d2 auth revoke-sessions` or expiry is no session here, and the request falls through to the API key check unchanged - see [Access](Access).
 
 ## Status, assets and login
 

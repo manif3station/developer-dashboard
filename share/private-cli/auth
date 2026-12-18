@@ -33,7 +33,7 @@ public C<d2> entrypoint can stay a thin switchboard.
 
 =head1 PURPOSE
 
-This staged helper exposes helper-user administration commands such as C<d2 auth add-user>, C<list-users>, C<remove-user>, C<list-sessions> and C<revoke-sessions> (C<revoke> the same command). Auth output carries username and role only, and a session id only ever as its first 8 characters. It gives the CLI a focused auth-management entrypoint without putting user-management code in C<bin/d2>.
+This staged helper exposes helper-user administration commands such as C<d2 auth add-user>, C<list-users>, C<remove-user>, C<list-sessions> and C<revoke-sessions> (C<revoke> the same command). Account output carries username and role only, a session id only ever as its first 8 characters, and every action refuses an extra argument loudly before acting. It gives the CLI a focused auth-management entrypoint without putting user-management code in C<bin/d2>.
 
 =head1 WHY IT EXISTS
 
@@ -45,7 +45,7 @@ Use this file when changing the CLI auth command surface or when fixing how help
 
 =head1 HOW TO USE
 
-Users run C<d2 auth ...>. The staged helper forwards the subcommand and arguments into the private built-in runtime, which loads the auth module and updates the runtime user store.
+Users run C<d2 auth ...>. The staged helper forwards the subcommand and arguments into the private built-in runtime, which loads the auth module and reads or updates the runtime user and session stores.
 
 =head1 WHAT USES IT
 
@@ -55,9 +55,11 @@ It is used by administrators creating or removing helper users, by integration s
 
 Example 1:
 
-  d2 auth helper login
+  d2 auth list-users
 
-Run the public built-in command path that stages or re-enters this helper.
+List the helper logins by username and role only, through the public
+built-in command path that stages or re-enters this helper. An unknown
+or mistyped action is a loud non-zero error, never silent success.
 
 Example 2:
 
