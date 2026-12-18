@@ -34,7 +34,7 @@ page claims more than the code keeps.
 | Form | Needs ithreads Perl? | What actually runs |
 | --- | --- | --- |
 | Plain `go sub { ... }` and `go name(args)`, including the sleeping example below | **Yes** | The C engine clones the calling interpreter (`perl_clone`, compiled only under `USE_ITHREADS`) and runs the Perl callback on a native thread. Without ithreads `go()` dies synchronously, inside the module, saying it could not start an engine thread and that this Perl may have been built without interpreter threads; the same message covers other engine-thread start failures. There is no automatic threadless Perl-callback fallback |
-| `context(after => ...)` | **Yes** | Its watcher is another parallel Perl callback on the engine, with its own die if the watcher cannot start. It may be started inside a plain routine too: the watcher is itself a plain routine standing on named channels, with no triggered routine and no cloned record, and the stop function returned to that routine wins over a later cancel. Cancelling a context from a routine is likewise allowed and effective |
+| `context(after => ...)` | **Yes** | Its watcher is another parallel Perl callback on the engine, with its own die if the watcher cannot start. It may be started inside a plain routine too: the watcher is itself a plain routine standing on named channels, with no triggered routine and no cloned record, and a stop that succeeds - the stop function returning 1 - wins over a later cancel. It retries sending the stop for up to 15 seconds and returns 0 if the context is done first or the watcher has still not taken it by then, and a stop that returned 0 for the timeout prevents nothing: a later cancel can still run the code. Cancelling a context from a routine is likewise allowed and effective |
 | Triggered `after`, `every`, `readable`, `writable` and `pid` forms, and `repeat => 1` alone (due at the next pump) | No, in source | C only waits on timers and IO readiness and samples pids; the Perl routine table, pump and dispatch are Perl. Nothing fires unless the main interpreter pumps. The complete list of pumping places is a direct `pump` call, `wait_all`, a blocking channel send or receive on the main interpreter, a blocking `choose` with no default on the main interpreter, `waitgroup(wait)` on the main interpreter, a database-proxy call on the main interpreter waiting for its owner, and the exit drain - so a main program asleep in ordinary `sleep` fires no timer. Callbacks run **synchronously on the main interpreter**, not in parallel: an ordinary sleep, blocking read or CPU stretch stalls the others, while the pumping waits just named pump re-entrantly (bounded at 100 nested pump calls). A pid is polled, never waited on directly, but it does bound the wait: while a pid trigger stands, the C wait runs in slices of at most 25 milliseconds and resamples the pids after each, so while that C wait is running an exit is seen within 50 milliseconds however far away the next timer stands, and a handled signal does not restart or extend the wait's own end. The 50 milliseconds is C wait time only: it excludes time on the Perl side, so a blocking callback, a `%SIG` handler when Perl runs it, or ordinary code between pumps delays the next sample by however long it takes - a main program asleep in ordinary `sleep` still samples nothing |
 | `spawn(\@argv, \%options)` | No, in source | A separate operating system process natively (`posix_spawnp` on Unix, ANSI `CreateProcessA` on Windows). Genuinely parallel because it is another process, not a routine inside this one |
 
@@ -59,9 +59,14 @@ under an id main mints again and fire main's different routine in
 silence. Handle `kill` and `timeout` are main-interpreter controls
 for the same reason: called inside a plain routine they throw,
 naming the restriction, rather than cancelling main's trigger
-through a cloned record or silently doing nothing; handle reads
-inside a routine see the record as it stood when the routine
-started. There is no built-in registration service
+through a cloned record or silently doing nothing. Handle reads
+inside a routine are bounded by the clone: a handle whose record
+stood when the routine started reads that record as it stood then,
+never main's later state, while a handle main created after the
+routine started, sent in over a channel, has no record in the
+routine's table at all, so `status` and the other reads throw
+`invalid go routine handle` there rather than returning a
+snapshot. There is no built-in registration service
 to ask over a channel - a main interpreter standing in `wait_all`
 is pumping, not receiving requests - so arrange registration on the
 main interpreter before the work starts, or design that receiving
@@ -458,8 +463,10 @@ own sweeper thread, whether or not any Perl code is pumping an event
 loop at the time. Contexts are not triggers, and the worker refusal
 above does not touch them: `context(after => ...)` may be started
 inside a plain routine, its watcher a plain routine on named
-channels with no cloned record, the stop function returned to that
-routine winning over a later cancel, and cancelling a context from
+channels with no cloned record, a successful stop - the stop
+function returning 1, within its 15 seconds of retries - winning
+over a later cancel while a stop that returned 0 because the
+watcher never took it prevents nothing, and cancelling a context from
 a routine is allowed and effective, since context state lives by
 name in the locked registry.
 
@@ -471,8 +478,10 @@ readiness and samples pids, and it returns a handle with `status`, `is_running`,
 `age`, `error`, `kill`, `cancel_requested`, `is_killed` and `timeout`.
 Registration is main-interpreter only, refused inside a plain routine
 as above, and so are `kill` and `timeout`: inside a routine they
-throw naming the worker restriction, while reads there see the record
-as it stood when the routine started.
+throw naming the worker restriction. Reads there see only the
+clone: a record that stood when the routine started, as it stood
+then, and `invalid go routine handle` for a handle main created
+afterwards and sent in.
 
 | Trigger | Fires |
 | --- | --- |

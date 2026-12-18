@@ -3045,15 +3045,20 @@ Code that runs when a context is done:
 
 C<after> is Go's AfterFunc: the code runs, in its own routine,
 when the context is done. The call returns a stop function;
-calling it before the context is done prevents the run. The
-boundary is exact: a stop that has completed before the
-watcher commits to firing always wins, and the code never
-runs; a stop that is still racing the firing can lose, as in
-Go, and the code runs. C<after> may be started inside a plain
+a stop that succeeds before the context is done prevents the
+run. It retries sending the stop for up to 15 seconds, returning
+1 when the send completes and 0 if the context is done first or
+the watcher has still not taken it by then. The boundary is
+exact: a stop that has completed before the watcher commits to
+firing always wins, and the code never runs; a stop that is still
+racing the firing, or that returned 0, can lose, as in Go, and
+the code runs. C<after> may be started inside a plain
 routine too: the watcher is itself a plain routine standing on
 named channels, with no triggered routine and no cloned record,
-and the stop function returned to the routine wins over a later
-cancel. Cancelling a context from a routine is likewise allowed
+and a stop that succeeds, the stop function returning 1 within
+its 15 seconds of retries, wins over a later cancel. A stop
+returning 0 because the watcher never took it in that time
+prevents nothing, and a later cancel can still run the code. Cancelling a context from a routine is likewise allowed
 and effective, since context state lives by name in the locked
 registry.
 
@@ -3400,8 +3405,12 @@ running until it finishes or is cancelled. C<kill> and C<timeout>
 are main-interpreter controls: called inside a plain routine they
 throw, naming the worker restriction, rather than cancelling main's
 trigger through a cloned record or silently doing nothing. Reads
-inside a routine see the record as it stood when the routine
-started.
+inside a routine see only the clone: a record that stood when the
+routine started, as it stood then, never main's later state. A
+handle main created after the routine started, sent in over a
+channel, has no record in the routine's table, so C<status> and
+the other reads throw C<invalid go routine handle> there rather
+than returning a snapshot.
 
 =head2 status
 
