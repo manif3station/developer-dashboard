@@ -3621,6 +3621,141 @@ CHILD
     }
 }
 
+# The ajax gate is judged when the code runs, not only
+# when the response is built: _legacy_ajax_response checks
+# no_editor at build and hands back a stream closure the
+# server invokes later, so a response built while editable
+# and streamed after read-only comes into force must
+# refuse inside the closure. The status is already built
+# by then, so the refusal is the standing read-only
+# sentence in the streamed body, with no execution. Both
+# arms of the one closure: a saved file and token code.
+{
+    chdir $home or die "chdir $home: $!";
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+    _wfile( File::Spec->catfile( $paths->dashboards_root, 'ajax', 'streamprobe.txt' ),
+        _counter_code( 'ajax-stream.runs', 'STREAM_AJAX_RAN' ), 0700 );
+    my $stream_token =
+      encode_payload( _counter_code( 'token-stream.runs', 'STREAM_TOKEN_RAN' ) );
+    my $is_stream = sub {
+        my ($r) = @_;
+        return ref $r->[2] eq 'HASH' && ref $r->[2]{stream} eq 'CODE';
+    };
+    my $drain = sub {
+        my ($r) = @_;
+        return '' if !$is_stream->($r);
+        my $out = '';
+        $r->[2]{stream}->( sub { $out .= $_[0] if defined $_[0] } );
+        return $out;
+    };
+
+    $config->save_global_web_settings( no_editor => 0 );
+    my $live = _app($config);
+    my $build = sub {
+        my (%args) = @_;
+        return $live->handle( %args, remote_addr => '127.0.0.1',
+            headers => { host => '127.0.0.1' } );
+    };
+    my @cells = (
+        [ 'saved ajax stream', 'ajax-stream.runs', 'STREAM_AJAX_RAN', sub {
+            $build->( path => '/ajax/streamprobe.txt', query => 'type=text' ) } ],
+        [ 'token ajax stream', 'token-stream.runs', 'STREAM_TOKEN_RAN', sub {
+            $build->( path => '/ajax',
+                query => 'type=text&token=' . uri_escape($stream_token) ) } ],
+    );
+    for my $cell (@cells) {
+        my ( $name, $counter, $marker, $call ) = @{$cell};
+        my $before = _count($counter);
+        my $control = $call->();
+        ok( $control->[0] == 200 && $is_stream->($control)
+              && _count($counter) == $before,
+            "$name, control premise: built while editable, execution deferred to the stream" )
+          or diag "code=$control->[0] count=" . _count($counter) . "/$before";
+        my $cbody = $drain->($control);
+        ok( _count($counter) == $before + 1 && index( $cbody, $marker ) >= 0,
+            "$name, control: invoking the stream while editable executes" )
+          or diag "count=" . _count($counter) . "/$before body=$cbody";
+
+        my $held = $call->();
+        ok( $held->[0] == 200 && $is_stream->($held)
+              && _count($counter) == $before + 1,
+            "$name premise: built again while editable, execution still deferred" )
+          or diag "code=$held->[0] count=" . _count($counter) . "/$before";
+        $config->save_global_web_settings( no_editor => 1 );
+        is( $config->web_settings->{no_editor}, 1,
+            "$name premise: read-only in force before the held stream runs" );
+        my $body = $drain->($held);
+        ok( _count($counter) == $before + 1
+              && $body =~ /read-only no-editor/i
+              && index( $body, $marker ) < 0,
+            "$name: a stream invoked under read-only refuses by name, nothing executes" )
+          or diag "count=" . _count($counter) . "/$before body=$body";
+        $config->save_global_web_settings( no_editor => 0 );
+    }
+}
+
+# An explicit save commits whole or not at all: the layered
+# host and port are written before the operator choice is
+# attempted, so a --no-editor that dies on a garbled home
+# config must not leave the new bind behind for the next
+# serve to inherit once the operator repairs the file -
+# read-only off, on 0.0.0.0, from a save that was refused.
+# The same save over a valid home config persists the
+# settings and the policy together.
+{
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    my $fresh = tempdir( CLEANUP => 1 );
+    my $repo  = File::Spec->catdir( $fresh, 'repo' );
+    my $layer = File::Spec->catdir( $repo, '.developer-dashboard' );
+    _wfile( File::Spec->catfile( $layer, 'config', 'config.json' ),
+        qq|{"web":{"host":"127.0.0.1","port":17890}}\n|, 0644 );
+    my $gpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+    my $gfiles = Developer::Dashboard::FileRegistry->new( paths => $gpaths );
+    my $gcfg   = Developer::Dashboard::Config->new(
+        files => $gfiles, paths => $gpaths, repo_root => $repo );
+    my $file = File::Spec->catfile(
+        $gpaths->home_runtime_path, 'config', 'config.json' );
+    _wfile( $file, "{}\n", 0644 );
+    chdir $repo or die "chdir $repo: $!";
+    my $standing = $gcfg->web_settings;
+    ok( $gpaths->runtime_root eq $layer
+          && $standing->{host} eq '127.0.0.1' && $standing->{port} == 17890
+          && $standing->{no_editor} == 0,
+        'partial-commit premise: layer active, 127.0.0.1:17890 standing, read-only off' )
+      or diag 'runtime_root=' . $gpaths->runtime_root
+      . " host=$standing->{host} port=$standing->{port}";
+
+    _wfile( $file, "{\"collectors\":[{\"name\":\"keep-me\"}],\"web\":{\n", 0644 );
+    my $saved = eval {
+        $gcfg->save_global_web_settings(
+            no_editor => 1, host => '0.0.0.0', port => 17891 );
+        1;
+    };
+    my $error = $@ // '';
+    ok( !$saved && index( $error, $file ) >= 0,
+        'explicit --no-editor with a new bind over a garbled home config dies naming the file' )
+      or diag "saved=" . ( $saved // 'undef' ) . " error=$error file=$file";
+    # The operator repairs the garbled file; only then can
+    # the standing settings be read back at all, and they
+    # must be the ones from before the refused save.
+    _wfile( $file, "{}\n", 0644 );
+    my $after = $gcfg->web_settings;
+    ok( $after->{host} eq '127.0.0.1' && $after->{port} == 17890
+          && $after->{no_editor} == 0,
+        'a refused explicit save leaves the standing host, port and policy unchanged' )
+      or diag "host=$after->{host} port=$after->{port} no_editor=$after->{no_editor}";
+
+    $gcfg->save_global_web_settings(
+        no_editor => 1, host => '0.0.0.0', port => 17891 );
+    my $kept = $gcfg->web_settings;
+    chdir $home or die "chdir $home: $!";
+    ok( $kept->{host} eq '0.0.0.0' && $kept->{port} == 17891
+          && $kept->{no_editor} == 1,
+        'partial-commit guard: the valid save persists bind and policy together' )
+      or diag "host=$kept->{host} port=$kept->{port} no_editor=$kept->{no_editor}";
+}
+
 done_testing();
 
 __END__
