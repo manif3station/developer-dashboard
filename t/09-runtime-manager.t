@@ -5584,6 +5584,194 @@ SCRIPT
         'issue 479 spaced: a perl -e script carrying dashboard words in its arguments is never a starter' );
 }
 
+{
+    # Issue 479, hostile read at 42b657800, the shared
+    # tokeniser judged by both of its callers at once. The
+    # name sweep already refuses the serve subcommands
+    # that are not a serve, but the late watch reads the
+    # named port with no such exclusion, so a real
+    # 'serve workers 2 --port N' - own runtime marker and
+    # all, the marker does not save it - is TERMd and then
+    # KILLd mid-startup by a stop's watch, and 'serve logs
+    # --port N' is claimed alike, for all the current CLI
+    # refuses that option once it reads it. The exclusion
+    # belongs in the shared judging, not in one caller, so
+    # each shape below is asked of both callers alike.
+    # The same read found three more shapes in the
+    # tokeniser itself: an absolute -I swallows a
+    # relative executable ('perl -I/usr/lib bin/d2 serve'
+    # matched before the tokeniser and is invisible now),
+    # the interpreter is any token containing perl, so
+    # perlcritic and perldoc running over dashboard words
+    # are starters, and an -e hidden behind l in the same
+    # cluster is never seen ('perl -lesleep(99) ...' is a
+    # real perl whose script is the program being run and
+    # the dashboard words are only its @ARGV). A versioned
+    # interpreter path stands as the control, so a
+    # basename fix cannot pass by refusing every perl.
+    # Two shapes from the same read are deliberately not
+    # pinned either way here, because they need a ruling
+    # first: the spaced ambiguity a space-joined ps line
+    # cannot settle (an absolute python3 or a perl monitor
+    # script carrying a relative dashboard path in its
+    # arguments), and whether the spaced contract is
+    # POSIX-only (a spaced Windows home, quoted or not,
+    # is invisible today, the real spawn included).
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7911 };
+    my %marker = ( 610_601 => $paths->state_root );
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        my ( undef, $pid, $key ) = @_;
+        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return $marker{$pid};
+    };
+    my $proc = sub { return { pid => $_[0], uid => $< + 0, args => $_[1] } };
+    my %args = (
+        610_601 => 'd2 serve workers 2 --port 7911',
+        610_602 => 'd2 serve logs --port 7911',
+        610_603 => 'perl -I/usr/lib bin/d2 serve --port 7911',
+        610_604 => 'perlcritic bin/d2 serve --port 7911',
+        610_605 => '/usr/bin/perldoc bin/d2 serve --port 7911',
+        610_606 => 'perl -lesleep(99) /home/u/bin/d2 serve --port 7911',
+        610_607 => '/usr/bin/perl5.40.0 bin/d2 serve --port 7911',
+    );
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub {
+        return map { $proc->( $_, $args{$_} ) } sort { $a <=> $b } keys %args;
+    };
+    my %late = map { $_->{pid} => 1 } $manager->_web_start_processes_for_port(7911);
+    my $looks = sub {
+        my ($pid) = @_;
+        return $manager->_looks_like_web_process( $proc->( $pid, $args{$pid} ) );
+    };
+    ok( !$late{610_601},
+        'issue 479 subcommands: serve workers on the named port, own marker and all, is never a starter in the late watch' );
+    ok( !$looks->(610_601),
+        'issue 479 subcommands: serve workers on the named port is never a web process in the sweep' );
+    ok( !$late{610_602},
+        'issue 479 subcommands: serve logs on the named port is never a starter in the late watch' );
+    ok( !$looks->(610_602),
+        'issue 479 subcommands: serve logs on the named port is never a web process in the sweep' );
+    ok( $late{610_603},
+        'issue 479 tokeniser: perl -I/usr/lib bin/d2 serve is a starter claimed on its port' );
+    ok( $looks->(610_603),
+        'issue 479 tokeniser: perl -I/usr/lib bin/d2 serve is a web process in the sweep' );
+    ok( !$late{610_604},
+        'issue 479 tokeniser: perlcritic over dashboard words is never a starter' );
+    ok( !$looks->(610_604),
+        'issue 479 tokeniser: perlcritic over dashboard words is never a web process' );
+    ok( !$late{610_605},
+        'issue 479 tokeniser: perldoc over dashboard words is never a starter' );
+    ok( !$looks->(610_605),
+        'issue 479 tokeniser: perldoc over dashboard words is never a web process' );
+    ok( !$late{610_606},
+        'issue 479 tokeniser: a perl -le script carrying dashboard words in its arguments is never a starter' );
+    ok( !$looks->(610_606),
+        'issue 479 tokeniser: a perl -le script carrying dashboard words in its arguments is never a web process' );
+    ok( $late{610_607},
+        'issue 479 tokeniser: a versioned perl path running bin/d2 serve is still a starter' );
+    ok( $looks->(610_607),
+        'issue 479 tokeniser: a versioned perl path running bin/d2 serve is still a web process' );
+}
+
+SKIP: {
+    # Issue 479, hostile read at 42b657800, stop scope,
+    # staged through the seams this file already mocks
+    # for a stop: the process table, the marker and title
+    # reads, liveness, the listener table and the signal
+    # sender, which is captured rather than delivered, so
+    # the assertions name the signals a stop sends and
+    # never claim a death no process suffered. The stop
+    # itself, running_web, the titled and legacy sweeps,
+    # the teardown bound and the late watch all run for
+    # real; only the websocket companion, the unrelated
+    # ajax records, the port
+    # release wait (the mocked listener table already
+    # says nothing listens) and sleep are held still, so
+    # the cells are bounded and cannot hang. A process
+    # that stays live in the liveness seam after its TERM
+    # is the TERM-resistant shape.
+    # First shape: the recorded pid has been recycled to
+    # a neighbour's titled web - another runtime marker,
+    # another address, another port. Every name road
+    # refuses that neighbour, but the recorded route
+    # trusts any live pid whose title looks like a web
+    # process, so the stop TERMs and KILLs the neighbour.
+    # Second shape: the recorded pid is gone and this
+    # runtime's own titled generation stands on its own
+    # port, reached by the titled sweep alone - no
+    # record, no listener row, no legacy shape. That
+    # sweep is TERM-only and the KILL step covers the
+    # recorded pid, the ajax workers, the listeners and
+    # the legacy pids, so a TERM-resistant titled
+    # generation survives a stop that reported success.
+    # The gone recorded pid is what makes the shape
+    # honest: with no record at all running_web adopts
+    # the titled process as the stop's own pid and the
+    # established KILL step reaches it.
+    skip 'issue 479 stop scope: the titled sweep and its KILL step are the POSIX branch, and Windows has no titled sweep to judge', 4
+      if $^O eq 'MSWin32';
+    $manager->_cleanup_web_files;
+    my ( $state, @rows, %marker, %title, %live, @signals );
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::web_state = sub { return $state };
+    local *Developer::Dashboard::RuntimeManager::_stop_websocket_companion = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7911 };
+    local *Developer::Dashboard::RuntimeManager::_configured_web_host = sub { return '127.0.0.1' };
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @rows };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        my ( undef, $pid, $key ) = @_;
+        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return $marker{$pid};
+    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return $title{ $_[1] } };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live{ $_[1] } ? 1 : 0 };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ map { { pid => $_->{pid}, ppid => 1, ticks => 111 } } @rows ];
+    };
+    local *Developer::Dashboard::RuntimeManager::_census_recorded_ajax_trees = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_managed_ajax_processes = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_terminate_recorded_ajax_trees = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_reap_child_processes = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
+        my ( undef, $signal, @pids ) = @_;
+        push @signals, [ $signal, @pids ];
+        return scalar @pids;
+    };
+    my $signalled = sub {
+        my ( $wanted, $pid ) = @_;
+        return scalar grep {
+            my ( $signal, @pids ) = @{$_};
+            ( !defined $wanted || $signal eq $wanted ) && grep { $_ == $pid } @pids;
+        } @signals;
+    };
+    $state = { pid => 610_701, host => '127.0.0.1', port => 7911, status => 'running' };
+    @rows = ( { pid => 610_701, uid => $< + 0, args => 'd2 web: 192.168.1.50:7000' } );
+    %marker = ( 610_701 => '/tmp/other-runtime-root' );
+    %title  = ( 610_701 => 'd2 web: 192.168.1.50:7000' );
+    %live   = ( 610_701 => 1 );
+    @signals = ();
+    ok( !$manager->_web_process_for_port( $rows[0], 7911 ),
+        'issue 479 stop scope premise: the name roads refuse the neighbour holding the recorded pid' );
+    $manager->stop_web;
+    is( $signalled->( undef, 610_701 ), 0,
+        'issue 479 stop scope: a recorded pid recycled to a neighbour web is never signalled' );
+    $state = { pid => 610_703, host => '127.0.0.1', port => 7911, status => 'running' };
+    @rows = ( { pid => 610_702, uid => $< + 0, args => 'd2 web: 127.0.0.1:7911' } );
+    %marker = ();
+    %title  = ( 610_702 => 'd2 web: 127.0.0.1:7911' );
+    %live   = ( 610_702 => 1 );
+    @signals = ();
+    $manager->stop_web;
+    ok( $signalled->( 'TERM', 610_702 ),
+        'issue 479 stop scope premise: the titled sweep reaches the own generation the record no longer names' );
+    ok( $signalled->( 'KILL', 610_702 ),
+        'issue 479 stop scope: a TERM-resistant titled-only own serve is KILLd before the stop reports success' );
+}
+
 done_testing;
 
 __END__

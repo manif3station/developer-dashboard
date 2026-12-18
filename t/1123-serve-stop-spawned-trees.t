@@ -5190,6 +5190,283 @@ SLOW
         ok( $block =~ /evidenced_attempt[^;]*settled|settled[^;]*evidenced_attempt/s,
             'issue 479 settle loop: the unsettled conviction is guarded by the attempt evidence' );
     }
+
+    # Issue 479, hostile read, the arms judged alone. The
+    # manufactured trees above are held by explained
+    # liveness in every cell, so the headline progress arm
+    # could be deleted whole - the fingerprint reset and
+    # all - and every cell would still pass; the dead tree
+    # is convicted by the exited-CLI fast path and never
+    # reaches the liveness judgement at all; the recheck
+    # the cap promises is refused by the HTTP road itself,
+    # which returns not-ready at or after the cap deadline
+    # without asking the serve; and the maximum the two
+    # clocks allow is shorter than the flat bound they
+    # replaced. These cells drive the shared judgement
+    # through its own seams at a bound of one or two
+    # seconds - the fingerprint, the liveness arm and the
+    # box-wide master scan stood at known values, so no
+    # neighbour suite can hold or convict a cell and none
+    # of them needs a clean box - with a guard in every
+    # readiness test that turns a wait with no cap into a
+    # red cell inside seconds, never a hang: a real cap
+    # ends the wait within two readiness calls of closing,
+    # so only a wait still polling well past every cap
+    # these bounds allow can trip it.
+    {
+        my $log = File::Spec->catfile( $lv_home, 'wscratch', 'arms479.log' );
+        my $web = _unique_free_port();
+
+        # Progress alone, and progress for ever. The
+        # fingerprint moves at every sample and the
+        # liveness arm explains nothing, so the activity
+        # clock is the only thing that can hold the first
+        # wait and the cap is the only thing that can end
+        # the second.
+        my $progress_run = sub {
+            my ($ready_after) = @_;
+            my ( $samples, $over ) = ( 0, 0 );
+            my $t0 = Time::HiRes::time();
+            my $got;
+            {
+                no warnings 'redefine';
+                local *main::_staging_fingerprint =
+                  sub { 'progress-' . ++$samples };
+                local *main::_staging_liveness = sub { 0 };
+                local *main::process_exited    = sub { 0 };
+                local *main::diag              = sub { };
+                $got = _await_staging(
+                    $lv_home, $log, $web, $$, {}, 1, 1,
+                    sub {
+                        my $elapsed = Time::HiRes::time() - $t0;
+                        return 'ready'
+                          if defined $ready_after
+                          && $elapsed >= $ready_after;
+                        return 'guard' if $elapsed > 12 && ++$over > 3;
+                        return undef;
+                    } );
+            }
+            return ( $got, Time::HiRes::time() - $t0, $samples );
+        };
+        my ( $held, $held_seconds, $held_samples ) =
+          $progress_run->(2.2);
+        ok( $held_samples >= 2,
+            'issue 479 progress: the fingerprint moved at every sample while liveness explained nothing (premise)' );
+        ok( defined $held && $held eq 'ready' && $held_seconds > 2,
+            'issue 479 progress: progress alone holds the wait past twice the activity bound to readiness' );
+        my ( $forever, $forever_seconds, $forever_samples ) =
+          $progress_run->(undef);
+        ok( $forever_samples >= 2 && !defined $forever,
+            'issue 479 progress: a staging progressing for ever and never binding is still convicted, never held open-ended' );
+        ok( $forever_seconds >= 2.5,
+            'issue 479 progress: the cap, not the activity clock, closed the progressing staging' );
+
+        # Readiness exactly at the cap, through the HTTP
+        # road itself. A real listener answers not-ready
+        # until the cap the wait's own heartbeat names,
+        # then answers 200: the recheck the judgement
+        # promises when a clock closes must ask the serve
+        # and see it. A request landing just before the
+        # cap is answered only after it, past the deadline
+        # that request carries, so no pre-cap poll can be
+        # the one that reads ready. The cap is learned
+        # from the heartbeat, never assumed, so the cell
+        # stands whatever multiple the cap is ruled to.
+        my $cap_script =
+          File::Spec->catfile( $lv_home, 'wscratch', 'cap479.pl' );
+        _write( $cap_script, <<'CAP479' );
+use strict;
+use warnings;
+use IO::Socket::INET;
+use Time::HiRes ();
+my ( $port, $marker, $flip_file ) = @ARGV;
+$SIG{PIPE} = 'IGNORE';
+my $srv = IO::Socket::INET->new(
+    LocalAddr => '127.0.0.1', LocalPort => $port,
+    Listen => 5, Proto => 'tcp', ReuseAddr => 1 ) or exit 1;
+if ( open my $mfh, '>', $marker ) { print {$mfh} "standing\n"; close $mfh; }
+while ( my $c = $srv->accept ) {
+    my $buf;
+    sysread( $c, $buf, 4096 );
+    my $flip;
+    if ( open my $ffh, '<', $flip_file ) {
+        $flip = <$ffh>;
+        close $ffh;
+    }
+    my $ready = 0;
+    if ( defined $flip && $flip =~ /([\d.]+)/ ) {
+        my $at  = $1;
+        my $now = Time::HiRes::time();
+        if ( $now >= $at - 0.45 ) {
+            Time::HiRes::sleep( $at + 0.05 - $now ) if $now < $at + 0.05;
+            $ready = 1;
+        }
+    }
+    print {$c} $ready
+      ? "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+      : "HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    close $c;
+}
+CAP479
+        my $cap_web    = _unique_free_port();
+        my $cap_marker = File::Spec->catfile( $lv_home, 'wscratch', 'cap479.parked' );
+        my $cap_flip   = File::Spec->catfile( $lv_home, 'wscratch', 'cap479.flip' );
+        my $cap_pid    = spawn(
+            [ $PERL, $cap_script, $cap_web, $cap_marker, $cap_flip ],
+            { env => _child_env($lv_home), stdout => $log, stderr => $log } );
+        _note_pid($cap_pid);
+        my $cap_stood = $await_marker->($cap_marker);
+        my $cap_silent = $cap_stood && !_http_status($cap_web);
+        my ( $cap_started, $cap_seconds, $cap_samples );
+        $cap_samples = 0;
+        my $cap_t0 = Time::HiRes::time();
+        my $cap_ready;
+        {
+            no warnings 'redefine';
+            local *main::_staging_fingerprint = sub {
+                $cap_started = Time::HiRes::time() if !defined $cap_started;
+                return 'progress-' . ++$cap_samples;
+            };
+            local *main::_staging_liveness = sub { 0 };
+            local *main::process_exited    = sub { 0 };
+            local *main::diag              = sub {
+                if ( !defined $cap_seconds && $_[0] =~ /cap (\d+)s/ ) {
+                    $cap_seconds = $1;
+                    _write( $cap_flip,
+                        sprintf "%.6f\n", $cap_started + $cap_seconds );
+                }
+            };
+            $cap_ready = _await_serve_ready( $lv_home, $log, $cap_web,
+                $$, {}, 1 );
+        }
+        my $cap_elapsed = Time::HiRes::time() - $cap_t0;
+        kill 'KILL', $cap_pid;
+        eval { wait_process($cap_pid) };
+        ok( $cap_silent,
+            'issue 479 cap recheck: the listener stood answering not-ready before the cap (premise)' );
+        SKIP: {
+            skip 'the wait named no cap in its heartbeat, so the flip could not be timed to it',
+              2
+              if !defined $cap_seconds;
+            ok( $cap_ready,
+                'issue 479 cap recheck: a serve answering exactly at the cap is seen by the recheck, never refused unread' );
+            ok( $cap_elapsed >= $cap_seconds - 0.2,
+                'issue 479 cap recheck: readiness landed at the cap, not on a pre-cap poll' );
+        }
+
+        # A zombie through the liveness judgement itself.
+        # The CLI is a real unreaped zombie and a listener
+        # stands on its port, so the exited-CLI fast path
+        # cannot fire; the fingerprint stands constant and
+        # the master scan empty, so the tree under
+        # judgement is the zombie alone. A zombie explains
+        # nothing: the arm reads it dead and the activity
+        # clock convicts well before the cap a live park
+        # would be held to.
+        my $z_web = _unique_free_port();
+        my ( $z_cli, $z_p1 ) = $spawn_tree->( 'dead', $z_web, 0, 'zombie479-cli' );
+        my ( $z_l, $z_p2 ) = $spawn_tree->( 'listen', $z_web, 0, 'zombie479-l' );
+        my $z_state = q{};
+        if ( open my $sfh, '<', "/proc/$z_cli/stat" ) {
+            my $stat = do { local $/; <$sfh> };
+            close $sfh;
+            my $rp = defined $stat ? rindex( $stat, ')' ) : -1;
+            if ( $rp >= 0 ) {
+                my @f = split ' ', substr( $stat, $rp + 2 );
+                $z_state = @f ? $f[0] : q{};
+            }
+        }
+        my $z_premise = $z_p1 && $z_p2 && $z_state eq 'Z'
+          && process_exited($z_cli) && _listener_pids($z_web);
+        my ( $z_live, $z_got, $z_over );
+        $z_over = 0;
+        my $z_t0 = Time::HiRes::time();
+        {
+            no warnings 'redefine';
+            local *main::_staging_fingerprint = sub { 'constant' };
+            local *main::_masters             = sub { {} };
+            local *main::diag                 = sub { };
+            $z_live = _staging_liveness( $z_cli, {} );
+            $z_got  = _await_staging(
+                $lv_home, $log, $z_web, $z_cli, {}, 2, 1,
+                sub {
+                    my $elapsed = Time::HiRes::time() - $z_t0;
+                    return 'guard' if $elapsed > 12 && ++$z_over > 3;
+                    return undef;
+                } );
+        }
+        my $z_elapsed = Time::HiRes::time() - $z_t0;
+        kill 'KILL', $z_l;
+        eval { wait_process($z_l) };
+        eval { wait_process($z_cli) };
+        ok( $z_premise,
+            'issue 479 zombie: the CLI stood a zombie with a listener on its port, past the fast path (premise)' );
+        ok( !$z_live,
+            'issue 479 zombie: a zombie tree explains no liveness' );
+        ok( !defined $z_got && $z_elapsed < 5,
+            'issue 479 zombie: the activity clock convicted the zombie staging well before the cap' );
+
+        # The maximum, measured through the roads
+        # themselves and never read from their text: the
+        # bound _start_serve hands the HTTP wait is
+        # captured at its seam, and the deadline that
+        # wait hands its readiness test at that bound is
+        # captured the same way, so the whole wait returns
+        # at once and no constant is assumed. The two
+        # clocks replaced a flat 120 seconds; a staging
+        # still progressing at 100 seconds passed before
+        # them, so their maximum must never be shorter.
+        # The start is read at the first fingerprint, a
+        # breath after the wait's own, hence the half
+        # second of tolerance and no more.
+        my $http_bound;
+        {
+            no warnings 'redefine';
+            local *main::_masters   = sub { {} };
+            local *main::_spawn_cli = sub { $$ };
+            local *main::_note_pid  = sub { };
+            local *main::_await_serve_ready =
+              sub { $http_bound = $_[5]; return 1 };
+            local *main::_await_staging = sub { $$ };
+            _start_serve( $lv_home, $web, 1, 'max479' );
+        }
+        my ( $max_started, $max_deadline );
+        if ($http_bound) {
+            no warnings 'redefine';
+            local *main::_staging_fingerprint = sub {
+                $max_started = Time::HiRes::time() if !defined $max_started;
+                return 'constant';
+            };
+            local *main::_http_status =
+              sub { $max_deadline = $_[1]; return 1 };
+            _await_serve_ready( $lv_home, $log, $web, $$, {}, $http_bound );
+        }
+        my $maximum =
+          defined $max_deadline && defined $max_started
+          ? $max_deadline - $max_started
+          : undef;
+        diag( sprintf 'issue 479 maximum: bound=%s maximum=%s',
+            $http_bound // 'uncaptured',
+            defined $maximum ? sprintf( '%.1fs', $maximum ) : 'uncaptured' );
+        ok( $http_bound && defined $maximum,
+            'issue 479 maximum: the HTTP bound and its deadline were captured at their seams (premise)' );
+        ok( defined $maximum && $maximum >= 119.5,
+            'issue 479 maximum: the staging maximum is at least the flat 120 seconds the clocks replaced, never a shrunk cap' );
+
+        # Two limits, recorded rather than staged in
+        # disguise. A worker binding after the issue 515
+        # gate and inside the teardown cannot be a premise
+        # here: a correct teardown may freeze the family
+        # before any post-gate worker binds, and waiting
+        # for the bind first puts the worker inside the
+        # census, the very shape the cell must not judge -
+        # that evidence needs a product seam in the
+        # teardown, not a longer race. The ownership
+        # marker end to end needs a real serve staged and
+        # stopped whole, which no small bound can promise
+        # under the cover pool; it belongs with the real
+        # serve cells, not these seam cells.
+    }
 }
 
 # Issue 384, cell four: the stop inside the staging window.

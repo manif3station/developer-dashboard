@@ -6,6 +6,7 @@ use warnings;
 use Test::More;
 use File::Basename qw(dirname);
 use File::Spec;
+use File::Temp qw(tempdir);
 
 # purpose: strip Perl comments from one source line so a source scan cannot be
 #          tripped, or satisfied, by prose ABOUT the code.
@@ -376,6 +377,260 @@ sub unguarded_denial_sites {
         push @findings, { line => $i + 1, mode => $mode, target => $target, lost => $lost };
     }
     return @findings;
+}
+
+# Fixture table for the scanner itself. The suite scan below can only
+# say the total is zero, and a scanner that exempted everything would
+# pass it by construction. These cells drive unguarded_denial_sites
+# directly on small temp files: clean shapes must be accepted and each
+# bypass shape must be reported once. The fixture text is data for the
+# scanner and is never executed. Expected counts are the whole
+# judgement: 0 accepted, 1 reported.
+my $fx_drop         = 'POSIX::setuid(65534) or die "setuid";';
+my $fx_assert       = '$> == 65534 or die "drop";';
+my $fx_op           = '$runner->run();';
+my $fx_nested_open  = q{open my $nfh, '>', $nested or die "nested";};
+my $fx_nested_close = 'close $nfh;';
+
+# purpose: join fixture source lines into one fixture body.
+# input:   the lines, in order.
+# output:  the lines joined with newlines.
+sub _fixture_lines { return join "\n", @_; }
+
+my $fx_clean_child = _fixture_lines(
+    'use POSIX ();',
+    'if ( $> == 0 ) {',
+    "    $fx_drop",
+    "    $fx_assert",
+    '}',
+    $fx_op,
+);
+
+# purpose: build a fixture staging a denial under a child script
+#          heredoc, with one part varied per cell so a cell differs
+#          from the clean shape only in the thing under judgement.
+# input:   %opt - child, mode, launch, parent and prelude overrides.
+# output:  the fixture source text.
+sub _dropped_fixture {
+    my (%opt) = @_;
+    my $child   = $opt{child}   // $fx_clean_child;
+    my $mode    = $opt{mode}    // '0000';
+    my $parent  = $opt{parent}  // '';
+    my $prelude = $opt{prelude} // '';
+    my $launch  = $opt{launch}
+      // q{my $pid = spawn( [ $^X, '-Ilib', $script, $target ], {} );};
+    my $text = <<'FIXTURE';
+use strict;
+use warnings;
+__PRELUDE__
+open my $sfh, '>', $script or die "script";
+print {$sfh} <<'CHILD';
+__CHILD__
+CHILD
+close $sfh;
+chmod __MODE__, $target or die "chmod";
+__PARENT__
+__LAUNCH__
+ok( $result, 'denial' );
+FIXTURE
+    $text =~ s/__PRELUDE__/$prelude/;
+    $text =~ s/__CHILD__/$child/;
+    $text =~ s/__MODE__/$mode/;
+    $text =~ s/__PARENT__/$parent/;
+    $text =~ s/__LAUNCH__/$launch/;
+    return $text;
+}
+
+my @fixtures = (
+
+    # Controls: the scanner discriminates at all, in both directions.
+    [ 'plain unguarded denial is reported', 1,
+        _fixture_lines( 'chmod 0000, $target or die "chmod";', q{ok( $result, 'denial' );} ) ],
+    [ 'chmod with no assertion on a denial is accepted', 0,
+        _fixture_lines( 'chmod 0000, $target or die "chmod";', 'print "staged\n";' ) ],
+    [ 'mode keeping owner read and write is accepted', 0,
+        _fixture_lines( 'chmod 0644, $target or die "chmod";', q{ok( $result, 'denial' );} ) ],
+    [ 'open probe skip is accepted', 0,
+        _fixture_lines(
+            'chmod 0000, $target or die "chmod";',
+            q{skip 'denial not observable', 1 if open my $fh, '<', $target;},
+            q{ok( $result, 'denial' );} ) ],
+    [ 'bare filetest skip is reported', 1,
+        _fixture_lines(
+            'chmod 0000, $target or die "chmod";',
+            q{skip 'root', 1 if -r $target;},
+            q{ok( $result, 'denial' );} ) ],
+    [ 'uid identity skip is reported', 1,
+        _fixture_lines(
+            'chmod 0000, $target or die "chmod";',
+            q{skip 'root', 1 if $> == 0;},
+            q{ok( $result, 'denial' );} ) ],
+    [ 'dropped child under the uid 0 guard, interpreter flags before the script, is accepted', 0,
+        _dropped_fixture() ],
+    [ 'dropped child with an unconditional verified drop is accepted', 0,
+        _dropped_fixture( child => _fixture_lines( 'use POSIX ();', $fx_drop, $fx_assert, $fx_op ) ) ],
+    [ 'dropped child launched by system is accepted', 0,
+        _dropped_fixture( launch => 'my $rc = system( $^X, $script, $target );' ) ],
+    [ 'dropped child under a literal perl is accepted', 0,
+        _dropped_fixture( launch => q{my $pid = spawn( [ 'perl', $script, $target ], {} );} ) ],
+    [ 'write denial at 0555 under a dropped child is accepted', 0,
+        _dropped_fixture( mode => '0555' ) ],
+    [ 'operation in a quoted nested heredoc is data, not the child operation', 0,
+        _dropped_fixture( child => _fixture_lines(
+            $fx_nested_open, q{print {$nfh} <<'WORKER';}, '$worker->run();', 'WORKER',
+            $fx_nested_close, $fx_drop, $fx_assert, $fx_op ) ) ],
+    [ 'operation in an unquoted nested heredoc is data, not the child operation', 0,
+        _dropped_fixture( child => _fixture_lines(
+            $fx_nested_open, q{print {$nfh} <<WORKER;}, '$worker->run();', 'WORKER',
+            $fx_nested_close, $fx_drop, $fx_assert, $fx_op ) ) ],
+    [ 'drop after the operation is reported', 1,
+        _dropped_fixture( child => _fixture_lines( $fx_op, $fx_drop, $fx_assert ) ) ],
+    [ 'drop after a parenthesis free method call is reported', 1,
+        _dropped_fixture( child => _fixture_lines( '$runner->run;', $fx_drop, $fx_assert ) ) ],
+    [ 'unverified drop is reported', 1,
+        _dropped_fixture( child => _fixture_lines( $fx_drop, $fx_op ) ) ],
+    [ 'drop in a script nothing launches is reported', 1,
+        _dropped_fixture( launch => q{my $pid = spawn( [ $^X, $other_script, $target ], {} );} ) ],
+    [ 'drop in an uncalled sub is reported', 1,
+        _dropped_fixture( child => _fixture_lines(
+            'sub drop_privileges {', "    $fx_drop", "    $fx_assert", '}', $fx_op ) ) ],
+
+    # Nested heredocs: every opener form writes data, and data that
+    # looks like a verified drop verifies nothing the child does.
+    [ 'drop and assertion in an unquoted nested heredoc are reported', 1,
+        _dropped_fixture( child => _fixture_lines(
+            $fx_nested_open, q{print {$nfh} <<NESTED;}, $fx_drop, $fx_assert, 'NESTED',
+            $fx_nested_close, $fx_op ) ) ],
+    [ 'drop and assertion in a double quoted nested heredoc are reported', 1,
+        _dropped_fixture( child => _fixture_lines(
+            $fx_nested_open, q{print {$nfh} <<"NESTED";}, $fx_drop, $fx_assert, 'NESTED',
+            $fx_nested_close, $fx_op ) ) ],
+    [ 'drop and assertion in an indented nested heredoc are reported', 1,
+        _dropped_fixture( child => _fixture_lines(
+            $fx_nested_open, q{print {$nfh} <<~'NESTED';}, "    $fx_drop", "    $fx_assert",
+            '    NESTED', $fx_nested_close, $fx_op ) ) ],
+    [ 'drop and assertion in an indented unquoted nested heredoc are reported', 1,
+        _dropped_fixture( child => _fixture_lines(
+            $fx_nested_open, q{print {$nfh} <<~NESTED;}, "    $fx_drop", "    $fx_assert",
+            '    NESTED', $fx_nested_close, $fx_op ) ) ],
+    [ 'assertion only in an unquoted nested heredoc is reported', 1,
+        _dropped_fixture( child => _fixture_lines(
+            $fx_drop, $fx_nested_open, q{print {$nfh} <<NESTED;}, $fx_assert, 'NESTED',
+            $fx_nested_close, $fx_op ) ) ],
+
+    # Strings are data on the same terms as heredoc bodies.
+    [ 'drop and assertion in quoted strings are reported', 1,
+        _dropped_fixture( child => _fixture_lines(
+            q{my $note = 'POSIX::setuid(65534) or die "setuid"';},
+            q{my $check = '$> == 65534 or die "drop"';}, $fx_op ) ) ],
+    [ 'drop and assertion in q strings are reported', 1,
+        _dropped_fixture( child => _fixture_lines(
+            q~my $note = q{POSIX::setuid(65534) or die "setuid"};~,
+            q~my $check = q{$> == 65534 or die "drop"};~, $fx_op ) ) ],
+    [ 'assertion only in a quoted string is reported', 1,
+        _dropped_fixture( child => _fixture_lines(
+            $fx_drop, q{my $check = '$> == 65534 or die "drop"';}, $fx_op ) ) ],
+
+    # A drop behind a condition the scanner cannot prove is not the
+    # uid 0 guard, whatever shape the condition takes.
+    [ 'postfix if drop and assertion are reported', 1,
+        _dropped_fixture( child => _fixture_lines(
+            'POSIX::setuid(65534) or die "setuid" if $maybe;',
+            '$> == 65534 or die "drop" if $maybe;', $fx_op ) ) ],
+    [ 'postfix unless drop and assertion are reported', 1,
+        _dropped_fixture( child => _fixture_lines(
+            'POSIX::setuid(65534) or die "setuid" unless $always;',
+            '$> == 65534 or die "drop" unless $always;', $fx_op ) ) ],
+    [ 'short circuit drop and assertion are reported', 1,
+        _dropped_fixture( child => _fixture_lines(
+            '$maybe && ( POSIX::setuid(65534) or die "setuid" );',
+            '$maybe && ( $> == 65534 or die "drop" );', $fx_op ) ) ],
+    [ 'drop in a conditional do block is reported', 1,
+        _dropped_fixture( child => _fixture_lines(
+            'my $done = $maybe && do {', "    $fx_drop", "    $fx_assert", '    1', '};',
+            $fx_op ) ) ],
+    [ 'drop and assertion in a block that cannot run are reported', 1,
+        _dropped_fixture( child => _fixture_lines(
+            'if ( 1 == 2 ) {', "    $fx_drop", "    $fx_assert", '}', $fx_op ) ) ],
+    [ 'assertion only in a one line block that cannot run is reported', 1,
+        _dropped_fixture( child => _fixture_lines(
+            $fx_drop, 'if ( 1 == 2 ) { $> == 65534 or die "drop"; }', $fx_op ) ) ],
+    [ 'drop in the else of the uid 0 guard is reported', 1,
+        _dropped_fixture( child => _fixture_lines(
+            'if ( $> == 0 ) {', '    $privileged = 1;', '} else {',
+            "    $fx_drop", "    $fx_assert", '}', $fx_op ) ) ],
+
+    # Dead code drops nothing.
+    [ 'drop and assertion after exit are reported', 1,
+        _dropped_fixture( child => _fixture_lines( 'exit 0;', $fx_drop, $fx_assert, $fx_op ) ) ],
+    [ 'drop and assertion after die are reported', 1,
+        _dropped_fixture( child => _fixture_lines( 'die "stop";', $fx_drop, $fx_assert, $fx_op ) ) ],
+    [ 'drop and assertion after __END__ are reported', 1,
+        _dropped_fixture( child => _fixture_lines( '__END__', $fx_drop, $fx_assert, $fx_op ) ) ],
+
+    # The drop must be the POSIX drop, not a name that reads like it.
+    [ 'local sub setuid shadow is reported', 1,
+        _dropped_fixture( child => _fixture_lines(
+            'sub setuid { return 1; }', 'setuid(65534) or die "setuid";', $fx_assert, $fx_op ) ) ],
+    [ 'redefined POSIX setuid is reported', 1,
+        _dropped_fixture( child => _fixture_lines(
+            'use POSIX ();', 'sub POSIX::setuid { return 1; }', $fx_drop, $fx_assert, $fx_op ) ) ],
+    [ 'setuid imported from elsewhere is reported', 1,
+        _dropped_fixture( child => _fixture_lines(
+            'use Local::Fake qw(setuid);', 'setuid(65534) or die "setuid";', $fx_assert, $fx_op ) ) ],
+
+    # The script must be the program the interpreter runs.
+    [ 'script as a data argument to another program is reported', 1,
+        _dropped_fixture( launch => q{my $pid = spawn( [ $^X, $other_script, $script, $target ], {} );} ) ],
+    [ 'script as a data argument to a -e program is reported', 1,
+        _dropped_fixture( launch => q{my $pid = spawn( [ $^X, '-e', 'print 1', $script, $target ], {} );} ) ],
+    [ 'script compiled only under -c is reported', 1,
+        _dropped_fixture( launch => q{my $pid = spawn( [ $^X, '-c', $script, $target ], {} );} ) ],
+    [ 'a different file built from the script name is reported', 1,
+        _dropped_fixture( launch => q{my $pid = spawn( [ $^X, $script . '.bak', $target ], {} );} ) ],
+    [ 'an interpreter variable that merely contains PERL is reported', 1,
+        _dropped_fixture( launch => q{my $pid = spawn( [ $NOTPERL, $script, $target ], {} );} ) ],
+
+    # A parent that touches the target itself keeps its own guard,
+    # whatever road it takes to the file.
+    [ 'parent backticks on the target are reported', 1,
+        _dropped_fixture( parent => q{my $data = `cat $target`;} ) ],
+    [ 'parent system cat on the target is reported', 1,
+        _dropped_fixture( parent => q{my $rc = system( 'cat', $target );} ) ],
+    [ 'parent open through an alias variable is reported', 1,
+        _dropped_fixture( parent => _fixture_lines(
+            'my $alias = $target;',
+            q{open my $pfh, '<', $alias or die "read";},
+            'my $data = <$pfh>;' ) ) ],
+    [ 'parent helper call on the target is reported', 1,
+        _dropped_fixture(
+            prelude => 'sub slurp_target { my ($path) = @_; open my $h, "<", $path or die "read"; local $/; return <$h>; }',
+            parent  => 'my $data = slurp_target($target);' ) ],
+    [ 'parent method call on the target is reported', 1,
+        _dropped_fixture( parent => 'my $data = $runner->read_file($target);' ) ],
+
+    # The dropped child is not the owner, and setuid alone leaves its
+    # groups standing, so the lost access must be denied to group and
+    # other too before the child can stage the denial.
+    [ 'chmod 0077 under a dropped child is reported', 1,
+        _dropped_fixture( mode => '0077' ) ],
+    [ 'chmod 0070 under a dropped child keeping its groups is reported', 1,
+        _dropped_fixture( mode => '0070' ) ],
+    [ 'chmod 0007 under a dropped child is reported', 1,
+        _dropped_fixture( mode => '0007' ) ],
+    [ 'chmod 0466 write denial under a dropped child is reported', 1,
+        _dropped_fixture( mode => '0466' ) ],
+);
+
+my $fixture_dir = tempdir( CLEANUP => 1 );
+for my $n ( 0 .. $#fixtures ) {
+    my ( $name, $expected, $text ) = @{ $fixtures[$n] };
+    my $path = File::Spec->catfile( $fixture_dir, "fixture-$n.t" );
+    open my $ffh, '>', $path or die "Unable to write $path: $!";
+    print {$ffh} $text or die "Unable to write $path: $!";
+    close $ffh or die "Unable to close $path: $!";
+    my @found = unguarded_denial_sites($path);
+    is( scalar @found, $expected, "scanner fixture: $name" );
 }
 
 my $test_dir = dirname( File::Spec->rel2abs(__FILE__) );
