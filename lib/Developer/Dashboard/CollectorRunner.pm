@@ -142,7 +142,7 @@ sub run_once {
             code       => $job->{code},
             mode       => $mode,
             cwd        => $cwd,
-            interval   => $job->{interval},
+            interval   => !defined $job->{interval} ? undef : ( defined $job->{interval} && $job->{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $job->{interval} > 0 && $job->{interval} - $job->{interval} == 0 ? $job->{interval} + 0 : 30 ),
             cron       => $job->{cron},
             schedule   => $job->{schedule},
             timeout    => $job->{timeout},
@@ -500,7 +500,7 @@ sub _run_job {
 sub start_loop {
     my ( $self, $job ) = @_;
     my $interval = $self->_effective_interval_seconds($job);
-    my $configured_interval = defined $job->{interval} ? $job->{interval} : 30;
+    my $configured_interval = defined $job->{interval} && $job->{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $job->{interval} > 0 && $job->{interval} - $job->{interval} == 0 ? $job->{interval} + 0 : 30;
     my $name = $job->{name} || die 'Collector job missing name';
     my $schedule_mode = $self->_schedule_mode($job);
     die "Collector '$name' uses manual schedule and should be run on demand" if $schedule_mode eq 'manual';
@@ -676,6 +676,9 @@ sub _start_windows_loop_process {
     my %stored_job = %{$job};
     if ( $schedule_mode eq 'cron' ) {
         delete $stored_job{interval};
+    }
+    elsif ( defined $stored_job{interval} ) {
+        $stored_job{interval} = defined $stored_job{interval} && $stored_job{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $stored_job{interval} > 0 && $stored_job{interval} - $stored_job{interval} == 0 ? $stored_job{interval} + 0 : 30;
     }
     $stored_job{schedule} = $schedule_mode;
     $self->{collectors}->write_job( $name, \%stored_job );

@@ -3448,7 +3448,7 @@ sub _collector_details {
             command        => $job->{command},
             cwd            => $job->{cwd},
             schedule       => $job->{schedule},
-            interval       => $job->{interval},
+            interval       => !defined $job->{interval} ? undef : ( defined $job->{interval} && $job->{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $job->{interval} > 0 && $job->{interval} - $job->{interval} == 0 ? $job->{interval} + 0 : 30 ),
             has_indicator  => $has_indicator,
             indicator      => $indicator,
         );
