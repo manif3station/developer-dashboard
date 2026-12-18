@@ -189,7 +189,7 @@ __END__
 
 =head1 NAME
 
-t/1192-issue623-nav-cache-first-hit.t - literal nav cache first hit
+t/1205-issue623-nav-cache-first-hit.t - literal nav cache first hit
 
 =head1 PURPOSE
 
@@ -206,7 +206,7 @@ Every suite run touching SkillDispatcher nav caching.
 
 =head1 HOW TO USE
 
-prove -Ilib t/1192-issue623-nav-cache-first-hit.t
+prove -Ilib t/1205-issue623-nav-cache-first-hit.t
 
 =head1 WHAT USES IT
 
