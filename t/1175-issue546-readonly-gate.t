@@ -2602,6 +2602,74 @@ SKILL
                 'a .d2 project choice survives the canonical appearing and an outside --editor' );
         }
     }
+
+    # Home itself is one scope, not every scope (Ryan's
+    # confinement ruling): the outside cells above stand in
+    # a directory under HOME, never in HOME itself. A choice
+    # saved with the working directory exactly HOME and no
+    # project over it belongs to that root alone, so it must
+    # not answer for a project that never chose. The home
+    # read is made load-bearing both ways - read-only on
+    # first, then off - so the --editor guard cannot pass on
+    # the plain default. The project carries its own .git,
+    # layer and repo value, as the cells above.
+    {
+        my $fresh = tempdir( CLEANUP => 1 );
+        local $ENV{HOME} = $fresh;
+        my $proj = $project->( $fresh, 'proj', qq|{"web":{"no_editor":true}}\n| );
+        my $root = $phase->( $fresh, $fresh,
+            sub { $_[1]->current_project_root } );
+      SKIP: {
+            skip 'the temporary directory stands inside a git project here', 6
+              if defined $root;
+            ok( !defined $root,
+                'home-cwd premise: no project root stands over HOME itself' );
+            is( $choice->( $fresh, $proj, repo_root => $proj ), 1,
+                'home-cwd premise: the repo true stands, no operator choice yet' );
+            $save->( $fresh, $fresh, 1 );
+            is( $choice->( $fresh, $fresh ), 1,
+                'home-cwd control: --no-editor saved at HOME takes effect at HOME' );
+            $save->( $fresh, $fresh, 0 );
+            is( $choice->( $fresh, $fresh ), 0,
+                'guard: --editor saved at HOME flips HOME itself back off' );
+            is( $choice->( $fresh, $proj, repo_root => $proj ), 1,
+                'an --editor saved at HOME never overrides a project repo true' );
+            $save->( $fresh, $proj, 0, repo_root => $proj );
+            is( $choice->( $fresh, $proj, repo_root => $proj ), 0,
+                'guard: the project own explicit --editor still beats its repo true' );
+        }
+    }
+
+    # The reverse, which confinement demands in the same
+    # words: a scope's choice belongs to that scope alone,
+    # and a silent project inherits no other scope's choice
+    # (the plain-leak cell above), so --no-editor saved at
+    # HOME itself must not make a project whose repo says
+    # nothing about the editor read-only. Its own choice
+    # still does.
+    {
+        my $fresh = tempdir( CLEANUP => 1 );
+        local $ENV{HOME} = $fresh;
+        my $proj = $project->( $fresh, 'proj', qq|{"other":1}\n| );
+        my $root = $phase->( $fresh, $fresh,
+            sub { $_[1]->current_project_root } );
+      SKIP: {
+            skip 'the temporary directory stands inside a git project here', 5
+              if defined $root;
+            ok( !defined $root,
+                'home-cwd reverse premise: no project root stands over HOME itself' );
+            is( $choice->( $fresh, $proj, repo_root => $proj ), 0,
+                'home-cwd reverse premise: a repo silent on the editor reads read-only off' );
+            $save->( $fresh, $fresh, 1 );
+            is( $choice->( $fresh, $fresh ), 1,
+                'guard: --no-editor saved at HOME still answers at HOME' );
+            is( $choice->( $fresh, $proj, repo_root => $proj ), 0,
+                'a --no-editor saved at HOME never makes a silent project read-only' );
+            $save->( $fresh, $proj, 1, repo_root => $proj );
+            is( $choice->( $fresh, $proj, repo_root => $proj ), 1,
+                'guard: the silent project own explicit --no-editor still takes effect' );
+        }
+    }
 }
 
 # One directory, a symlinked spelling, no deadlock: the
@@ -2886,7 +2954,8 @@ then proves the identical request under no_editor is
 refused by name with no new side effect. Status, rendering
 and static reads stay available. The explicit choice itself
 is pinned where it can leak or be lost: a choice saved
-outside any project, the plain value beside the marker, a
+outside any project or at HOME itself, in either
+direction, the plain value beside the marker, a
 project reached through a symlink, the canonical home
 appearing beside .d2, and a symlinked runtime layer in the
 save lock; and the readiness probe where a 127.0.0.1
