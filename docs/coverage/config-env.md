@@ -928,7 +928,7 @@ not here.
   (Web/Server.pm), and on the WebSocket handshake origin, cookie,
   referer, sec-websocket-key, upgrade and host (WebSocket.pm; Origin
   is read first as the browser source, Referer only where no Origin
-  stands, and a cross-site source is refused); and the PSGI
+  stands, and a cross-site source is refused unless it is a trusted local alias, so a localhost Origin can be accepted for a dashboard at 127.0.0.1); and the PSGI
   keys own code reads - HTTP_HOST, HTTP_COOKIE, HTTP_ORIGIN,
   HTTP_REFERER, HTTP_SEC_FETCH_SITE, HTTP_X_DD_API_KEY,
   HTTP_X_DD_API_SECRET, HTTP_X_FORWARDED_PROTO, SERVER_NAME,
