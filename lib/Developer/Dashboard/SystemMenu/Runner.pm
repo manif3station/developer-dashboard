@@ -1436,14 +1436,37 @@ sub _stop_watcher {
         while ( Time::HiRes::time() < $until ) {
             my $code = _watch_state_read( $watch->{shutdown} );
             if ( defined $code && $code =~ /\A([0-9]+)/ ) { $verdict = $1 + 0; last }
-            if ( !process_running($pid) || _process_zombie($pid) ) { $verdict = 0; last }
+            if ( !process_running($pid) || _process_zombie($pid) ) {
+                # A watcher dead at the stop never leaves its
+                # worker an orphan behind a success verdict.
+                my $note2 = _watch_state_read( $watch->{worker} );
+                $self->_end_own_orphan( $watch->{worker} );
+                if ( defined $note2 && $note2 =~ /\A([0-9]+)/ ) {
+                    my ($record) = $self->_read_instance_record( $self->_instance_lock_path );
+                    unlink $self->_instance_lock_path
+                      if $record && $record == $1;
+                }
+                $verdict = 0; last;
+            }
             Time::HiRes::sleep(0.05);
         }
         kill 'KILL', $pid if !defined $verdict;
         eval { wait_process($pid) };
     }
-    eval { wait_process( $watch->{monitor} ) } if $watch->{monitor};
-    eval { wait_process( $watch->{pid} ) } if $watch->{pid};
+    if ( $watch->{monitor} ) {
+        # Never an unbounded wait: a stopped monitor cannot
+        # take its TERM, so the bound ends in a KILL.
+        my $until = Time::HiRes::time() + 3;
+        Time::HiRes::sleep(0.05)
+          while process_running( $watch->{monitor} )
+          && !_process_zombie( $watch->{monitor} )
+          && Time::HiRes::time() < $until;
+        kill 'KILL', $watch->{monitor}
+          if process_running( $watch->{monitor} )
+          && !_process_zombie( $watch->{monitor} );
+        eval { wait_process( $watch->{monitor} ) };
+    }
+    eval { wait_process( $watch->{pid} ) } if $watch->{pid} && $watch->{pid} != ( $pid || 0 );
     unlink $watch->{state}, $watch->{verdict}, $watch->{worker},
       $watch->{watcher}, $watch->{stopping_file}, $watch->{shutdown};
     rmdir $watch->{dir};
