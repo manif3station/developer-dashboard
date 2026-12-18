@@ -145,19 +145,25 @@ sub _manager {
 }
 
 our $signal_file;
+my @strangers;
+my $sleeper_count = 0;
 sub _sleeper {
     # kill(0) proves alive, never unsignalled (Ruth): the
     # innocent records every trappable signal it receives.
+    my $ready = $signal_file . '.ready.' . ++$sleeper_count;
     my $pid = Developer::Dashboard::GoRoutine::spawn(
         [ $^X, '-e', q{
             my $f = $ARGV[0];
             for my $s (qw(TERM INT HUP USR1 USR2 PIPE)) {
                 $SIG{$s} = sub { open my $h, '>>', $f; print {$h} "$s\n"; close $h };
             }
-            open my $r, '>', "$f.ready"; close $r;
+            open my $r, '>', $ARGV[1]; close $r;
             while (1) { sleep 1 }
-          }, $signal_file ], {} );
+          }, $signal_file, $ready ], {} );
     push @own, $pid;
+    push @strangers, $pid;
+    my $d = time() + 10;
+    sleep 0.05 while time() < $d && !-e $ready;
     return $pid;
 }
 
@@ -288,14 +294,17 @@ sub _no_helper_standing {
 sub _cleanup_instance {
     my ( $manager, $starter ) = @_;
     my @records = eval { $manager->_identity_records };
-    kill 'KILL', grep { $_ && $_ != $$ } $starter, map { $_->{pid} } @records;
+    my %stranger = map { $_ => 1 } @strangers;
+    kill 'KILL', grep { $_ && $_ != $$ && !$stranger{$_} } $starter, map { $_->{pid} } @records;
 }
 
 # Real d2 stop in one isolated home, bounded. Returns
 # (exited, output) so a caller can judge naming as well as
 # completion; the stop child is always reaped by KILL here.
+my $stop_count = 0;
 sub _real_d2_stop {
     my ($stop_home) = @_;
+    my $tag = ++$stop_count;    # a home driven twice never reads the first stop's output
     my %env = (
         HOME => $stop_home,
         DEVELOPER_DASHBOARD_LIFETIME_PID => $$,
@@ -307,9 +316,11 @@ sub _real_d2_stop {
     my $stop;
     {
         local @ENV{ keys %env } = values %env;
+        local $ENV{DD_TEST_MODE}; delete $ENV{DD_TEST_MODE};
+        local $ENV{DD_TEST_HOLD_SERVE_WORKERS}; delete $ENV{DD_TEST_HOLD_SERVE_WORKERS};
         $stop = Developer::Dashboard::GoRoutine::spawn(
             [ $^X, "-I$repo/lib", "$repo/bin/d2", 'stop', '-o', 'json' ],
-            { stdout => "$stop_home/stop-out", stderr => "$stop_home/stop-err" } );
+            { stdout => "$stop_home/stop-out-$tag", stderr => "$stop_home/stop-err-$tag" } );
     }
     push @own, $stop;
     my $deadline = time() + 120;
@@ -318,7 +329,7 @@ sub _real_d2_stop {
     my $exited = Developer::Dashboard::GoRoutine::process_exited($stop) ? 1 : 0;
     kill 'KILL', $stop;
     my $output = '';
-    for my $file ( "$stop_home/stop-out", "$stop_home/stop-err" ) {
+    for my $file ( "$stop_home/stop-out-$tag", "$stop_home/stop-err-$tag" ) {
         if ( open my $fh, '<', $file ) { local $/; $output .= <$fh> // ''; CORE::close $fh }
     }
     return ( $exited, $output );
@@ -339,6 +350,8 @@ sub _real_foreground_serve {
     {
         local $ENV{HOME} = $h;
         local $ENV{DEVELOPER_DASHBOARD_LIFETIME_PID} = $$;
+        local $ENV{DD_TEST_MODE}; delete $ENV{DD_TEST_MODE};
+        local $ENV{DD_TEST_HOLD_SERVE_WORKERS}; delete $ENV{DD_TEST_HOLD_SERVE_WORKERS};
         local $ENV{PERL5LIB} = join ':', grep { defined && $_ ne '' }
           ( File::Spec->catdir( $repo, 'blib', 'arch' ),
             File::Spec->catdir( $repo, 'blib', 'lib' ), $ENV{PERL5LIB} );
@@ -366,7 +379,6 @@ delete $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
 my ( $manager, $paths, $files, $config, $runner ) = _manager($home);
 $signal_file = "$home/i617-signals";
 my $innocent = _sleeper();
-{ my $d = time() + 10; sleep 0.05 while time() < $d && !-e "$signal_file.ready"; }
 ok( kill( 0, $innocent ), 'premise: the innocent sleeper stands' );
 
 # AC3: tokenless legacy never deadlocks, never signalled.
@@ -842,6 +854,10 @@ SKIP: {
         '617 seam: held exactly, no release file standing' );
     is( $content7, "$starter7\n",
         '617 seam: the bound cell held file carries exactly the starter pid and one newline' );
+    my ($m7) = _manager($home7);
+    ok( $held7 && _no_listener_until( $port7, $held_at7 + 10 )
+          && _no_helper_standing( $m7, $starter7 ),
+        '617 seam: no helper process or record half way through the bound, not only no listener - a slow instant proceed cannot hide under load' );
     my $first7 = $held7 ? _first_listener_within( $port7, 180 ) : undef;
     ok( $held7 && defined $first7 && $first7 - $held_at7 >= 17,
         '617 seam: no listener before the bound floor, the 20 second hold is really waited' )
@@ -849,7 +865,6 @@ SKIP: {
       . ( defined $first7 ? sprintf( '%.1f seconds', $first7 - $held_at7 ) : 'never' );
     ok( $held7 && defined $first7 && !-e "$home7/hold.release",
         '617 seam: the bound expires without a release file and the road serves, never waits for ever' );
-    my ($m7) = _manager($home7);
     my ($stopped7) = _real_d2_stop($home7);
     ok( $held7 && $stopped7 && !_listener_stands($port7),
         '617 seam: the bound-freed serve stops bounded and is gone' );
@@ -875,73 +890,55 @@ SKIP: {
 }
 
 # Real roads (cross-pair attack: the private guard alone
-# cannot prove a user start or stop). A tokenless record
-# naming a live stranger stands in an isolated home; the
-# real foreground serve must serve beside it, and the real
-# d2 stop must end that serve bounded, stranger untouched.
+# cannot prove a user start or stop). Brought to the new
+# homes standard (repeat attack): the old cell judged a
+# bare TCP listener, never the own record, never naming,
+# never the listener gone, and drove its home once, so a
+# stranger on the number, a silent clobber, a helper left
+# listening, or a record the next start refuses all passed.
+# Now: own record and pid, naming by pid, listener gone,
+# then the same home driven again.
 SKIP: {
-    skip 'real serve road is POSIX here; Windows owed named', 5 if $^O eq 'MSWin32';
-    my $home4 = tempdir( CLEANUP => 1 );
-    my ( undef, undef, $files4 ) = _manager($home4);
-    my $probe = IO::Socket::INET->new(
-        LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, Proto => 'tcp' )
-      or die "cannot find a port: $!";
-    my $port4 = $probe->sockport;
-    CORE::close $probe;
-    _write_raw( $files4->web_state, { pid => $innocent, port => $port4, status => 'running' } );
-    my %env = (
-        HOME => $home4,
-        DEVELOPER_DASHBOARD_LIFETIME_PID => $$,
-        PERL5LIB => join( ':',
-            grep { defined && $_ ne '' }
-            ( File::Spec->catdir( $repo, 'blib', 'arch' ),
-              File::Spec->catdir( $repo, 'blib', 'lib' ), $ENV{PERL5LIB} ) ),
-    );
-    my $serve;
-    {
-        local @ENV{ keys %env } = values %env;
-        $serve = Developer::Dashboard::GoRoutine::spawn(
-            [ $^X, "-I$repo/lib", "$repo/bin/d2", 'serve', '--foreground',
-              '--host', '127.0.0.1', '--port', $port4 ],
-            { stdout => "$home4/out", stderr => "$home4/err" } );
-    }
-    push @own, $serve;
-    my $served = 0;
-    my $deadline = time() + 90;
-    while ( time() < $deadline ) {
-        my $sock = IO::Socket::INET->new(
-            PeerAddr => '127.0.0.1', PeerPort => $port4, Proto => 'tcp', Timeout => 2 );
-        if ($sock) { $served = 1; CORE::close $sock; last }
-        last if Developer::Dashboard::GoRoutine::process_exited($serve);
-        sleep 0.25;
-    }
-    my $err = '';
-    if ( open my $fh, '<', "$home4/err" ) { local $/; $err = <$fh> // ''; CORE::close $fh }
-    ok( $served, '617 road: the real serve starts over a tokenless record naming a stranger' )
-      or diag "serve stderr: $err";
-    ok( kill( 0, $innocent ), '617 road: the start signals no stranger' );
-    my $stop;
-    {
-        local @ENV{ keys %env } = values %env;
-        $stop = Developer::Dashboard::GoRoutine::spawn(
-            [ $^X, "-I$repo/lib", "$repo/bin/d2", 'stop', '-o', 'json' ],
-            { stdout => "$home4/stop-out", stderr => "$home4/stop-err" } );
-    }
-    push @own, $stop;
-    my $stop_deadline = time() + 120;
-    sleep 0.25 while time() < $stop_deadline
-      && !Developer::Dashboard::GoRoutine::process_exited($stop);
-    ok( Developer::Dashboard::GoRoutine::process_exited($stop),
-        '617 road: the real d2 stop completes bounded' );
-    my $gone_deadline = time() + 30;
-    sleep 0.25 while time() < $gone_deadline
+    skip 'real serve road is POSIX here; Windows owed named', 7 if $^O eq 'MSWin32';
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, undef, $ff ) = _manager($h);
+    my $port = _free_port();
+    _write_raw( $ff->web_state, { pid => $innocent, port => $port, status => 'running' } );
+    my ( $serve, $served ) = _real_foreground_serve( $h, $port, 'web-first' );
+    ok( $served && ( eval { $m->web_state->{port} } // 0 ) == $port
+          && ( eval { $m->web_state->{pid} } // 0 ) != $innocent,
+        '617 road: the real serve starts over a tokenless web record under its own record and pid' )
+      or diag "serve output: " . _slurp617( "$h/out-web-first", "$h/err-web-first" );
+    my ( $exited, $stop_out ) = _real_d2_stop($h);
+    my $gone = time() + 30;
+    sleep 0.25 while time() < $gone
       && !Developer::Dashboard::GoRoutine::process_exited($serve);
-    ok( $served && Developer::Dashboard::GoRoutine::process_exited($serve),
-        '617 road: the stop ends the serve it proved' );
+    ok( $served && $exited && Developer::Dashboard::GoRoutine::process_exited($serve)
+          && !_listener_stands($port),
+        '617 road: the stop ends the own serve and the listener is gone, not only the stop exited' );
+    my $all = _slurp617( "$h/out-web-first", "$h/err-web-first" ) . $stop_out;
+    like( $all, qr/(?:tokenless|legacy|unproven)[^\n]*\b$innocent\b|\b$innocent\b[^\n]*(?:tokenless|legacy|unproven)/i,
+        '617 road: the tokenless web legacy is named by its pid in the sequence, never silently clobbered' )
+      or diag "sequence output: $all";
     ok( kill( 0, $innocent ), '617 road: the stranger stands through start and stop' );
-    kill 'KILL', $serve, $stop;
+    kill 'KILL', $serve;
+    my $port2 = _free_port();
+    my ( $serve2, $served2 ) = _real_foreground_serve( $h, $port2, 'web-second' );
+    ok( $served && $served2 && ( eval { $m->web_state->{port} } // 0 ) == $port2
+          && ( eval { $m->web_state->{pid} } // 0 ) != $innocent,
+        '617 road: the same home driven again serves, no deadlock left behind the first fix' )
+      or diag "second serve output: " . _slurp617( "$h/out-web-second", "$h/err-web-second" );
+    my ($exited2) = _real_d2_stop($h);
+    $gone = time() + 30;
+    sleep 0.25 while time() < $gone
+      && !Developer::Dashboard::GoRoutine::process_exited($serve2);
+    ok( $served2 && $exited2 && Developer::Dashboard::GoRoutine::process_exited($serve2)
+          && !_listener_stands($port2),
+        '617 road: the second serve stops bounded and is gone' );
+    ok( kill( 0, $innocent ), '617 road: the stranger stands through the whole home' );
+    kill 'KILL', $serve2;
+    _cleanup_instance( $m, $serve2 );
 }
-
 
 # Ruth repeat: legacy kinds each with their OWN stranger.
 # One shared pid let a stop naming one kind green all three,
@@ -1015,7 +1012,7 @@ SKIP: {
 # same home, so a fix that clears the first deadlock and
 # leaves a record the next start refuses cannot pass.
 SKIP: {
-    skip 'real serve road is POSIX here; Windows owed named', 23 if $^O eq 'MSWin32';
+    skip 'real serve road is POSIX here; Windows owed named', 29 if $^O eq 'MSWin32';
     for my $kind (qw(collector-supervisor collector ajax)) {
         my $h = tempdir( CLEANUP => 1 );
         my ( $m, $pp, $ff ) = _manager($h);
@@ -1036,8 +1033,9 @@ SKIP: {
         }
         my $port = _free_port();
         my ( $serve, $served ) = _real_foreground_serve( $h, $port, 'legacy' );
-        ok( $served && ( eval { $m->web_state->{port} } // 0 ) == $port,
-            "617 legacy start: the real serve starts over a tokenless $kind legacy, by its own record" )
+        ok( $served && ( eval { $m->web_state->{port} } // 0 ) == $port
+              && ( eval { $m->web_state->{pid} } // 0 ) != $stranger,
+            "617 legacy start: the real serve starts over a tokenless $kind legacy, by its own record and pid" )
           or diag "serve output: " . _slurp617( "$h/out-legacy", "$h/err-legacy" );
         my $v = eval { $m->_identity_gate( [$stranger], kind => $kind ) } || {};
         ok( $served && !$v->{$stranger} && kill( 0, $stranger ),
@@ -1056,7 +1054,26 @@ SKIP: {
           or diag "sequence output: $all";
         ok( kill( 0, $stranger ), "617 legacy start: the $kind stranger stands through start and stop" );
         kill 'KILL', $serve;
-        _cleanup_instance( $m, $serve );
+        # Each home driven again: a fix that names the legacy
+        # once and leaves a record, or its own final, that the
+        # next start refuses or adopts cannot pass on one drive.
+        my $port2 = _free_port();
+        my ( $serve2, $served2 ) = _real_foreground_serve( $h, $port2, 'legacy-second' );
+        my $v2 = eval { $m->_identity_gate( [$stranger], kind => $kind ) } || {};
+        ok( $served && $served2 && ( eval { $m->web_state->{port} } // 0 ) == $port2
+              && ( eval { $m->web_state->{pid} } // 0 ) != $stranger && !$v2->{$stranger},
+            "617 legacy start: the $kind home driven again serves under its own pid, stranger still nobody" )
+          or diag "second serve output: " . _slurp617( "$h/out-legacy-second", "$h/err-legacy-second" );
+        my ($exited2) = _real_d2_stop($h);
+        $gone = time() + 30;
+        sleep 0.25 while time() < $gone
+          && !Developer::Dashboard::GoRoutine::process_exited($serve2);
+        ok( $served2 && $exited2
+              && Developer::Dashboard::GoRoutine::process_exited($serve2)
+              && !_listener_stands($port2) && kill( 0, $stranger ),
+            "617 legacy start: the second $kind serve stops gone and the stranger stands" );
+        kill 'KILL', $serve2;
+        _cleanup_instance( $m, $serve2 );
     }
 
     my $h = tempdir( CLEANUP => 1 );
