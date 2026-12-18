@@ -4725,6 +4725,186 @@ FIXTURE
     kill 'KILL', $_ for grep { $_ && kill( 0, $_ ) } @sess_tracked;
 }
 
+# --- Issue 479, Hugo L1: the streaming process group, bare ------
+# _terminate_streaming_command carries the 479 identity gate in
+# its header and on its pid road - only an own unreaped child
+# takes a signal, a live unproven number is named and answered
+# false - and then a group branch in front of it that probes
+# and signals kill TERM/KILL, -$group on a bare number, no
+# provenance, no token, no caller-group guard, and returns 1
+# whatever stood. In life the drain reaps the direct child
+# itself (poll_exit waitpid) and only then calls the teardown
+# with that reaped pid as the group, so the number is exactly
+# the session fault A shape: captured at spawn, judged after
+# the reap, nothing bound while the child stood proven. A
+# group still holding members cannot have its id reissued,
+# but an emptied group can - the pid reissued to a new process
+# that leads its own group inside the grace is named whole by
+# the bare number. Unlike a session, a group can also be
+# joined by any same-session process, so membership alone is
+# never descent either. The census may discover; a bare number
+# must not prove. Staged: a foreign group that is not this
+# process's child at all, and a leaderless foreign group (the
+# reaped-leader shape the drain itself produces), each handed
+# in as the bare number. Controls on the real road first, so a
+# refuse-everything fix reds: a streaming command's plain and
+# TERM-resistant descendants torn down after its leader was
+# reaped, a timeout with the child still standing, and the
+# foreign group standing through both. Named limits: the
+# caller-group shape is not staged live (a red would signal
+# this test's own group; the branch carries no guard to judge
+# at a seam), and an empty group's verdict is not pinned.
+if ( $^O ne 'MSWin32' ) {
+    require Developer::Dashboard::SkillManager;
+    my $grp_dir = tempdir( CLEANUP => 1 );
+    my @grp_tracked;
+    my $gwrite = sub {
+        my ( $name, $text ) = @_;
+        my $path = File::Spec->catfile( $grp_dir, $name );
+        open my $fh, '>', $path or die "write $path: $!";
+        print {$fh} $text;
+        close $fh;
+        return $path;
+    };
+    my $gslurp = sub {
+        my ($path) = @_;
+        return undef if !open my $fh, '<', $path;
+        local $/;
+        my $text = <$fh>;
+        close $fh;
+        return $text;
+    };
+    my $gwait = sub {
+        my ($code) = @_;
+        for ( 1 .. 200 ) {
+            my $value = $code->();
+            return $value if $value;
+            select undef, undef, undef, 0.05;
+        }
+        return undef;
+    };
+    my $glive = sub {
+        my ($pid) = @_;
+        return 0 if !$pid || !kill( 0, $pid );
+        my $row = Developer::Dashboard::GoRoutine::process_row($pid);
+        return $row && ( $row->{state} || '' ) ne 'Z' ? 1 : 0;
+    };
+
+    # A foreign group: an intermediate launches the leader and
+    # ends, so the leader is never this process's child, unreaped
+    # or otherwise. Mode decides whether the leader stands or
+    # leaves its member leaderless. Only this test's sleepers
+    # stand in either group.
+    my $group_fixture = $gwrite->( 'group.pl', <<'FIXTURE' );
+use strict;
+use warnings;
+use POSIX ();
+my ( $mode, $ready ) = @ARGV;
+if ( $mode eq 'launch' || $mode eq 'launch-orphan' ) {
+    my $next = $mode eq 'launch' ? 'leader' : 'orphan';
+    open my $lh, '-|', $^X, $0, $next, $ready or die $!;
+    POSIX::_exit(0);
+}
+setpgrp( 0, 0 ) or die "setpgrp: $!";
+my $member = open my $mh, '-|', $^X, '-e', 'sleep 60 while 1';
+open my $out, '>', $ready or die $!;
+print {$out} "$$ $member\n";
+close $out;
+POSIX::_exit(0) if $mode eq 'orphan';
+sleep 60 while 1;
+FIXTURE
+    my %foreign;
+    for my $shape ( [ live => 'launch' ], [ orphan => 'launch-orphan' ] ) {
+        my ( $name, $mode ) = @{$shape};
+        my $ready = File::Spec->catfile( $grp_dir, "$name.txt" );
+        my $spawn = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, $group_fixture, $mode, $ready ],
+            { cwd => $grp_dir, stdin => File::Spec->devnull() },
+        );
+        Developer::Dashboard::GoRoutine::wait_process($spawn);
+        my $line = $gwait->( sub { $gslurp->($ready) } );
+        my ( $leader, $member ) = split ' ', ( $line || '' );
+        $foreign{$name} = [ $leader, $member ];
+        push @grp_tracked, grep { $_ } ( $leader, $member );
+    }
+    my ( $f_leader, $f_member ) = @{ $foreign{live} };
+    my ( $o_leader, $o_member ) = @{ $foreign{orphan} };
+    ok( $f_leader && $glive->($f_leader) && $glive->($f_member),
+        'group premise: a foreign group stands, leader and member, never this process child' );
+    is( getpgrp($f_member), $f_leader,
+        'group premise: the member stands in the foreign group, not the caller' );
+    ok( $o_leader && $gwait->( sub { !$glive->($o_leader) } ) && $glive->($o_member),
+        'group premise: the second leader is gone and its member stands leaderless' );
+    is( getpgrp($o_member), $o_leader,
+        'group premise: the leaderless member still names the reaped group' );
+
+    # The real road controls. Descendants publish their pids and
+    # stand in the streaming child group; the direct child exits
+    # (reaped by the drain) or stands into the timeout.
+    my $command_fixture = $gwrite->( 'streaming.pl', <<'FIXTURE' );
+use strict;
+use warnings;
+use POSIX ();
+my ( $mode, $plain_file, $resistant_file ) = @ARGV;
+my $plain = open my $ph, '-|', $^X, '-e', 'sleep 60 while 1';
+my $resistant = open my $rh, '-|', $^X, '-e',
+  '$SIG{TERM} = "IGNORE"; sleep 60 while 1';
+for my $pair ( [ $plain_file, $plain ], [ $resistant_file, $resistant ] ) {
+    open my $out, '>', $pair->[0] or die $!;
+    print {$out} "$pair->[1]\n";
+    close $out;
+}
+print "direct-line\n";
+sleep 60 while $mode eq 'stall';
+POSIX::_exit(0);
+FIXTURE
+    my $sm = Developer::Dashboard::SkillManager->new;
+    my %run_pids;
+    for my $shape ( [ exit => 0 ], [ stall => 1_500 ] ) {
+        my ( $mode, $timeout ) = @{$shape};
+        my $plain_file     = File::Spec->catfile( $grp_dir, "$mode-plain.pid" );
+        my $resistant_file = File::Spec->catfile( $grp_dir, "$mode-resistant.pid" );
+        my $run = $sm->_run_streaming_command(
+            command    => [ $^X, $command_fixture, $mode, $plain_file, $resistant_file ],
+            cwd        => $grp_dir,
+            timeout_ms => $timeout,
+        );
+        my ($plain)     = ( $gslurp->($plain_file)     || '' ) =~ /(\d+)/;
+        my ($resistant) = ( $gslurp->($resistant_file) || '' ) =~ /(\d+)/;
+        $run_pids{$mode} = [ $run, $plain, $resistant ];
+        push @grp_tracked, grep { $_ } ( $plain, $resistant );
+    }
+    is( $run_pids{exit}[0]{exit}, 0,
+        'group control: the real streaming exit stands' );
+    ok( $run_pids{exit}[1] && $run_pids{exit}[2],
+        'group control premise: both descendants published their pids' );
+    ok( $gwait->( sub { !$glive->( $run_pids{exit}[1] ) } ),
+        'group control: a real descendant is torn down after its leader was reaped' );
+    ok( $gwait->( sub { !$glive->( $run_pids{exit}[2] ) } ),
+        'group control: the TERM-resistant descendant gets the KILL' );
+    is( $run_pids{stall}[0]{timed_out}, 1,
+        'group control: the standing child times out' );
+    ok( $gwait->( sub { !$glive->( $run_pids{stall}[1] ) && !$glive->( $run_pids{stall}[2] ) } ),
+        'group control: the timeout teardown ends the whole own group' );
+    ok( $glive->($f_leader) && $glive->($f_member) && $glive->($o_member),
+        'group control: the foreign groups stand through the own teardowns' );
+
+    # The faults, bare numbers only, exactly as the drain hands
+    # its reaped pid in.
+    is( $sm->_terminate_streaming_command( $f_leader, $f_leader ), 0,
+        'group fault: a bare foreign group number is unproven, never a clean teardown' );
+    ok( $glive->($f_leader),
+        'group fault: the foreign leader survives the bare number' );
+    ok( $glive->($f_member),
+        'group fault: the foreign member survives the bare number' );
+    is( $sm->_terminate_streaming_command( $o_leader, $o_leader ), 0,
+        'group fault: a reaped leader number proves no group, never clean' );
+    ok( $glive->($o_member),
+        'group fault: the leaderless foreign member survives the reaped number' );
+
+    kill 'KILL', $_ for grep { $_ && kill( 0, $_ ) } @grp_tracked;
+}
+
 done_testing;
 
 __END__
