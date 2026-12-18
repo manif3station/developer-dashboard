@@ -1974,6 +1974,28 @@ async function scenario(name) {
       await advance(5000); await settle();
     }
   }
+  else if (name === 'real_play_over_slow_save_same'
+      || name === 'real_play_over_slow_enter_same'
+      || name === 'real_play_again_slow_play_same') {
+    // The same text, no new input anywhere: Save, implicit
+    // Enter or Play itself submits and that navigation stands
+    // slow or hung, the editor locked over it, and then Play is
+    // pressed on the text standing. A Save or Enter submit
+    // carries an edit, so the press still asks for a render
+    // nobody has opened; a Play submit already carries the
+    // render, the control. The button is no editable field, so
+    // a locked editor never excuses silence here.
+    typeTitle(spec.marker_a);
+    if (name === 'real_play_over_slow_save_same') await pressSave();
+    else if (name === 'real_play_over_slow_enter_same') {
+      implicitSubmit(); await settle(); await advance(1000);
+    }
+    else await pointerPlay();
+    noteLock();
+    out.seqBeforeFinal = carrierSeq;
+    out.navsBeforeFinal = out.navigations.length;
+    await pointerPlay(); await advance(5000); await settle();
+  }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
     type(); document.activeElement = play;
     dispatch(form, 'focusout', { relatedTarget: play, target: editor });
@@ -6401,17 +6423,29 @@ CHILD
     SKIP: {
         skip 'fork, fcntl and descriptor inheritance are POSIX faces here', 3
           if $^O eq 'MSWin32';
+        # Load-proof, no clock bound: the daemon sleeps 30 and
+        # the worker names its pid, so the stream ending with
+        # the worker is judged by the answer standing while
+        # the daemon still lives. A pipe the daemon holds can
+        # only answer once it is dead, however slow the box,
+        # and child startup under load can no longer red a
+        # stream that ended right. Elapsed is diag alone.
         require Time::HiRes;
         my $started = Time::HiRes::time();
         my ( $status, $bytes, $wire_err ) = $saved612->( 'daemon612.pl',
-            q{print 'DAE'.'612-ok'; my $p612 = fork(); }
-              . q{if ( defined $p612 && !$p612 ) { close STDOUT; close STDERR; sleep 6; exit 0; }} );
+            q{my $p612 = fork(); }
+              . q{if ( defined $p612 && !$p612 ) { close STDOUT; close STDERR; sleep 30; exit 0; } }
+              . q{print 'DAE'.'612-ok pid=' . ( $p612 // 'none' );} );
         my $elapsed = Time::HiRes::time() - $started;
+        my ($daemon_pid612) = $bytes =~ /DAE612-ok pid=(\d+)/;
+        my $daemon_alive612 = $daemon_pid612 && kill( 0, $daemon_pid612 ) ? 1 : 0;
+        kill 9, $daemon_pid612 if $daemon_pid612;
         ok( defined $status && $status == 200
-              && index( $bytes, 'DAE612-ok' ) >= 0 && $elapsed < 3,
-            '612 ajax: a daemon forked, both standard handles closed, sleeping past the request - the stream ends with the worker, never held open by a close that did nothing' )
+              && index( $bytes, 'DAE612-ok' ) >= 0 && $daemon_alive612,
+            '612 ajax: a daemon forked, both standard handles closed, sleeping past the request - the stream ends with the worker and answers while the daemon still lives, never held open by a close that did nothing' )
           or diag 'answered ' . ( $status // 'none' ) . '; elapsed '
-          . sprintf( '%.2f', $elapsed ) . '; bytes ' . substr( $bytes, 0, 80 )
+          . sprintf( '%.2f', $elapsed ) . '; daemon pid ' . ( $daemon_pid612 // 'none' )
+          . "; alive $daemon_alive612; bytes " . substr( $bytes, 0, 80 )
           . '; ' . substr( $wire_err // '', 0, 160 );
 
         my ( $nb_status, $nb_bytes, $nb_err ) = $saved612->( 'nonblock612.pl',
@@ -6553,17 +6587,27 @@ CHILD
           or diag 'verdict [' . $disk_bytes->("$hdir612/pipeclose612.txt") . ']; sink ['
           . $disk_bytes->("$hdir612/close-out612.txt") . ']';
 
+        # The twin of the closed-handles daemon above, judged
+        # the same load-proof way: the answer standing while
+        # the sleeping daemon still lives, no clock bound.
         require Time::HiRes;
         my $daemon_started612 = Time::HiRes::time();
         my ( $daemon_status612, $daemon_bytes612 ) = $saved612->( 'daemonnull612.pl',
-            q{print 'DAEN'.'612-ok'; my $p612 = fork(); }
-              . q{if ( defined $p612 && !$p612 ) { open STDOUT, '>', '/dev/null'; open STDERR, '>', '/dev/null'; sleep 6; exit 0; }} );
+            q{my $p612 = fork(); }
+              . q{if ( defined $p612 && !$p612 ) { open STDOUT, '>', '/dev/null'; open STDERR, '>', '/dev/null'; sleep 30; exit 0; } }
+              . q{print 'DAEN'.'612-ok pid=' . ( $p612 // 'none' );} );
         my $daemon_elapsed612 = Time::HiRes::time() - $daemon_started612;
+        my ($daemon_null_pid612) = $daemon_bytes612 =~ /DAEN612-ok pid=(\d+)/;
+        my $daemon_null_alive612 =
+          $daemon_null_pid612 && kill( 0, $daemon_null_pid612 ) ? 1 : 0;
+        kill 9, $daemon_null_pid612 if $daemon_null_pid612;
         ok( defined $daemon_status612 && $daemon_status612 == 200
-              && index( $daemon_bytes612, 'DAEN612-ok' ) >= 0 && $daemon_elapsed612 < 3,
-            '612 handle: a daemon redirecting both standard handles to /dev/null and sleeping past the request holds no stream pipe, the old dup gone with the redirection' )
+              && index( $daemon_bytes612, 'DAEN612-ok' ) >= 0 && $daemon_null_alive612,
+            '612 handle: a daemon redirecting both standard handles to /dev/null and sleeping past the request holds no stream pipe, the answer standing while it still lives, the old dup gone with the redirection' )
           or diag 'answered ' . ( $daemon_status612 // 'none' ) . '; elapsed '
-          . sprintf( '%.2f', $daemon_elapsed612 );
+          . sprintf( '%.2f', $daemon_elapsed612 )
+          . '; daemon pid ' . ( $daemon_null_pid612 // 'none' )
+          . "; alive $daemon_null_alive612";
 
         $hcode612->( 'doubleclose612.pl',
             $result612->('doubleclose612.txt')
@@ -6919,6 +6963,217 @@ CHILD
               . '; editor prevented ' . ( $f->{tabEditorPrevented} // 'none' )
               . '; title prevented ' . ( $f->{tabTitlePrevented} // 'none' )
               . '; errors ' . JSON::PP->new->encode( $f->{errors} || [] );
+        }
+    }
+
+    # Hostile read, the next round of introduced faults. Play
+    # over a slow Save of the same text was dropped whole: the
+    # submitted mode stands nowhere, so an edit submit and a
+    # render submit look alike, the standing text is not unsaved,
+    # and the press found nothing to do - no render, no pending
+    # render, no feedback, the editor locked over a navigation
+    # that may hang for good. Implicit Enter is the same edit
+    # submit by another key. Play again over a slow Play is the
+    # control: that render already stands, and no second carrier
+    # is owed. Beside them the skill raw-URL merge splitting on
+    # the ampersand alone, so a semicolon marker took the
+    # ordinary pair beside it down or leaked inside its value,
+    # saved and incoming alike; and a saved raw or internal
+    # bookmark named edit or source, no editable page for the
+    # standing guard to find, answered a blank editor or a 404
+    # under dd_render where its skill twin redirects whole. The
+    # ordinary editor and source under the same marker, no nested
+    # page standing, stand pinned above as the other control.
+    {
+        SKIP: {
+            skip 'node is not available on this machine', 3 if !command_in_path('node');
+            my $decoded612 = sub {
+                my ($value) = @_;
+                return '' if !defined $value;
+                $value =~ s/&lt;/</g;
+                $value =~ s/&gt;/>/g;
+                $value =~ s/&quot;/"/g;
+                $value =~ s/&#39;/'/g;
+                $value =~ s/&amp;/&/g;
+                return $value;
+            };
+            my $drive612 = sub {
+                my ( $id, $scenario ) = @_;
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( $id, 'old-612' ) ) );
+                my ($edit) = $request->( path => "/app/$id/edit" );
+                my $edit_html = $edit ? $edit->[2] : '';
+                my ($page_script) =
+                  grep { /ddPlayButton/ } ( $edit_html =~ /<script>(.*?)<\/script>/gs );
+                $page_script //= '';
+                my ( $form_attrs, $form_html ) =
+                  $edit_html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+                $form_attrs //= '';
+                $form_html  //= '';
+                my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
+                my ($button_attrs) =
+                  $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
+                my ($play_url) = ( $button_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+                my @inputs;
+                while ( $form_html =~ /<input([^>]*)>/g ) {
+                    my $attrs = $1;
+                    my %input = map {
+                        $_ => $decoded612->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] )
+                    } qw(id name value type);
+                    push @inputs, \%input
+                      if $input{id} ne 'instruction-mode' && $input{name} ne '';
+                }
+                my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, {
+                    scenarios    => [$scenario],
+                    has_play_url => defined $play_url && $play_url ne '' ? 1 : 0,
+                    play_url     => $decoded612->($play_url),
+                    form_action  => $decoded612->($form_action),
+                    inputs       => \@inputs,
+                    real_blocks  => 1,
+                    marker_a     => "$id-a-612",
+                    marker_b     => "$id-b-612",
+                } );
+                my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
+                return ( $facts ? $facts->{$scenario} : {}, "node exit $exit: $err" );
+            };
+            # A form submit is a navigation the vm captures, never
+            # lands, so submits standing after the press are
+            # replayed to the real app whole, exactly as the
+            # rounds above judge them. The slow first submit is
+            # never replayed: hung is the case, and a bare
+            # navigation over it renders the old page on disk.
+            my $replay_after612 = sub {
+                my ($f) = @_;
+                for my $submit ( grep { ( $_->{n} // 0 ) > ( $f->{seqBeforeFinal} // 0 ) }
+                    @{ $f->{submits} || [] } )
+                {
+                    my $destination = $submit->{action} // '';
+                    $destination =~ s{\Ahttps?://[^/]+}{};
+                    my ( $path, $query ) = split /\?/, $destination, 2;
+                    $request->(
+                        path   => $path,
+                        ( defined $query ? ( query => $query ) : () ),
+                        method => 'POST',
+                        body   => join '&',
+                        map { uri_escape($_) . '=' . uri_escape( $submit->{fields}{$_} // '' ) }
+                          sort keys %{ $submit->{fields} || {} },
+                    );
+                }
+            };
+            my $rendered_after612 = sub {
+                my ($f) = @_;
+                return @{ $f->{navigations} || [] } > ( $f->{navsBeforeFinal} // 0 )
+                  || grep { ( $_->{n} // 0 ) > ( $f->{seqBeforeFinal} // 0 )
+                      && ( $_->{mode} // '' ) eq 'render' } @{ $f->{submits} || [] };
+            };
+            my $facts612 = sub {
+                my ($f) = @_;
+                return 'locked ' . ( $f->{locked} // 'none' )
+                  . '; submits ' . scalar @{ $f->{submits} || [] }
+                  . ' (' . join( ',', map { $_->{mode} // '?' } @{ $f->{submits} || [] } ) . ')'
+                  . '; fetches ' . scalar @{ $f->{fetches} || [] }
+                  . '; beacons ' . scalar @{ $f->{beacons} || [] }
+                  . '; navigations ' . scalar @{ $f->{navigations} || [] }
+                  . ' after ' . ( $f->{navsBeforeFinal} // 'none' )
+                  . '; alerts ' . scalar @{ $f->{alerts} || [] }
+                  . '; errors ' . JSON::PP->new->encode( $f->{errors} || [] );
+            };
+            for my $case (
+                [ 'slowsave612', 'real_play_over_slow_save_same',
+                    'Save pressed, its edit submit standing slow or hung and the editor locked over it' ],
+                [ 'slowenter612', 'real_play_over_slow_enter_same',
+                    'implicit Enter, its edit submit standing slow or hung and the editor locked over it' ],
+              )
+            {
+                my ( $id, $scenario, $label ) = @$case;
+                my ( $f, $err ) = $drive612->( $id, $scenario );
+                $replay_after612->($f);
+                my $disk = eval { $store->read_saved_entry($id) } // '';
+                ok( $f->{titleFound} && $disk =~ /\Q$id-a-612\E/
+                      && $rendered_after612->($f),
+                    "612 intent: $label, then Play on the same text with no new input - the press is answered, a render submit or a navigation standing over that text on disk, never silence because the submitted text was not unsaved and its mode stood nowhere" )
+                  or diag "$err; disk typed " . ( $disk =~ /\Q$id-a-612\E/ ? 1 : 0 )
+                  . '; ' . $facts612->($f);
+            }
+            {
+                my ( $f, $err ) = $drive612->( 'slowplay612', 'real_play_again_slow_play_same' );
+                my @carriers_after = grep { ( $_->{n} // 0 ) > ( $f->{seqBeforeFinal} // 0 ) }
+                  ( @{ $f->{submits} || [] }, @{ $f->{fetches} || [] },
+                    @{ $f->{beacons} || [] } );
+                ok( $f->{titleFound}
+                      && ( @{ $f->{navigations} || [] }
+                        || grep { ( $_->{mode} // '' ) eq 'render' } @{ $f->{submits} || [] } )
+                      && !@carriers_after,
+                    '612 intent: Play again over a slow Play of the same text, the control - the render already standing stays standing and the second press posts no duplicate carrier of any kind' )
+                  or diag "$err; carriers after " . scalar(@carriers_after)
+                  . '; ' . $facts612->($f);
+            }
+        }
+
+        my $seed_skill612 = sub {
+            my ( $skill, $name, $content ) = @_;
+            my $dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills',
+                $skill, 'dashboards' );
+            make_path($dir);
+            open my $fh, '>', File::Spec->catfile( $dir, $name )
+              or die "seed $skill/$name: $!";
+            print {$fh} $content;
+            close $fh or die "close $skill/$name: $!";
+        };
+        for my $case (
+            [ 'semisave612', 'https://example.test/p?dd_render=1;a=1', 'dd_render=1',
+                'a=1', 'a saved query dd_render=1;a=1, the marker first' ],
+            [ 'semisaveb612', 'https://example.test/p?a=1;dd_render=1', 'dd_render=1',
+                'a=1', 'a saved query a=1;dd_render=1, the ordinary pair first' ],
+            [ 'semiin612', 'https://example.test/p?keep=1', 'dd_render=1;extra=2',
+                'extra=2', 'an incoming dd_render=1;extra=2, the marker first' ],
+            [ 'semiinb612', 'https://example.test/p?keep=1', 'extra=2;dd_render=1',
+                'extra=2', 'an incoming extra=2;dd_render=1, the ordinary pair first' ],
+            [ 'semitok612', 'https://example.test/p?dd_autosave_token=tok612;a=1',
+                'dd_render=1', 'a=1',
+                'a saved autosave token beside a=1 on a semicolon, the token first' ],
+          )
+        {
+            my ( $skill, $target, $query, $pair, $label ) = @$case;
+            $seed_skill612->( $skill, 'link612', "$target\n" );
+            my ( $response, $error ) = $request->(
+                path => "/app/$skill/link612", query => $query );
+            my $location = $response ? ( $response->[3]{Location} // '' ) : '';
+            ok( $response && $response->[0] == 302
+                  && $location =~ /[?&]\Q$pair\E(?:&|\z)/
+                  && ( $target !~ /keep=1/ || $location =~ /[?&]keep=1(?:&|\z)/ )
+                  && uri_unescape($location) !~ /dd_render|dd_autosave_token|tok612/,
+                "612 skill: a skill raw URL with $label redirects 302 with the ordinary pair whole and no editor marker or token anywhere in the unescaped Location, never split on the ampersand alone" )
+              or diag "target $target; query $query; location $location $error";
+        }
+
+        $stand->( 'rawnest612/edit',   'https://example.test/edit612?keep=1' );
+        $stand->( 'rawnest612/source', 'https://example.test/source612?keep=1' );
+        $stand->( 'intnest612/edit',   '/app/outdead612' );
+        $stand->( 'rawplain612',       'https://example.test/plain612?keep=1' );
+        for my $case (
+            [ '/app/rawnest612/edit', 'https://example.test/edit612', 'keep=1',
+                'a saved external raw bookmark named edit' ],
+            [ '/app/rawnest612/source', 'https://example.test/source612', 'keep=1',
+                'a saved external raw bookmark named source' ],
+            [ '/app/intnest612/edit', 'https://example.test/bookmark', 'from=saved',
+                'a saved internal bookmark named edit, forwarded through its target' ],
+            [ '/app/rawplain612', 'https://example.test/plain612', 'keep=1',
+                'the plain saved raw bookmark beside them, the control' ],
+          )
+        {
+            my ( $path, $destination, $pair, $label ) = @$case;
+            my ( $response, $error ) = $request->(
+                path => $path, query => 'dd_render=1&extra=2' );
+            my $location = $response ? ( $response->[3]{Location} // '' ) : '';
+            ok( $response && $response->[0] == 302
+                  && index( $location, $destination ) == 0
+                  && $location =~ /[?&]\Q$pair\E(?:&|\z)/
+                  && $location =~ /[?&]extra=2(?:&|\z)/
+                  && uri_unescape($location) !~ /dd_render/,
+                "612 marker: $label, carrying dd_render, redirects 302 to its destination whole, every ordinary pair kept and the marker gone, never a blank editor or a 404 because no editable page stood under that name" )
+              or diag "path $path; answered " . ( $response ? $response->[0] : 'none' )
+              . "; location $location $error";
         }
     }
 
@@ -7570,6 +7825,61 @@ guarantees naming the stop; and the standing %00 files flagged
 above with the Latin-1 and CP1252 names, what a name no UTF-8
 path can spell is owed. None of the three is pinned against a
 guess in this file.
+
+The next hostile round, the faults the marker and lock fixes
+introduced again (341-352, the login cells after them). Play
+over a slow or hung Save of the same text, no new input, the
+editor locked over the navigation: the submitted mode stands
+nowhere, an edit submit and a render submit look alike, the
+standing text is not unsaved, and the press was dropped whole -
+no render, no pending render, no feedback (341, red). Implicit
+Enter is the same edit submit by another key (342, red). A
+render submit or a navigation standing over that text on disk
+is demanded, the hung first submit never replayed, so a bare
+navigation over the old page passes nothing; the mechanism, a
+recorded mode, a re-carry with a pending render or a second
+render submit, is the developer's. Play again over a slow Play
+is the control: the render already stands and no duplicate
+carrier of any kind is posted (343). The skill raw-URL merge
+split on the ampersand alone, so a semicolon marker took the
+ordinary pair beside it down or leaked inside its value:
+saved dd_render=1;a=1 and a=1;dd_render=1, incoming
+dd_render=1;extra=2 and extra=2;dd_render=1, and a saved
+autosave token beside a=1 the same way (344-348, red, the
+ordinary pair whole and no marker or token in the unescaped
+Location). And a saved raw or internal bookmark named edit or
+source is no editable page for the standing guard to find, so
+dd_render answered a blank editor or a 404 where the skill
+twin redirects whole: external edit and source and an internal
+edit forwarded through its target (349-351, red, 302 whole,
+every ordinary pair kept, the marker gone), the plain saved
+raw bookmark the control (352) and the ordinary editor and
+source under the same marker, no nested page standing, pinned
+above. The two daemon cells were hardened in the same round,
+nothing weakened: a daemon sleeping 6 judged by an elapsed
+bound under 3 seconds, child startup included, could red under
+load a stream that ended right, so the daemon sleeps 30, the
+worker names its pid, and the answer is judged standing while
+the daemon still lives - a pipe it holds can only answer once
+it is dead, however slow the box.
+
+Flagged, deliberately not pinned here: the stopped or hung
+navigation brick, its ruling still owed - the probe evidence,
+plainly, is that no unlock stands except a persisted pageshow,
+and pagehide over the brick is silent, so a navigation that
+never lands and never restores leaves the editor locked with
+nothing said; what a stop is owed, and which event may name it,
+wants the ruling before a cell can judge it, and 341-342 judge
+the Play press over that navigation, never the brick itself.
+Beside it the guard gaps at the other faces of the same marker:
+a provider page named edit or source, and a skill page reached
+through its bookmarks/ alias, neither found by the standing
+guard the way 349-351 are not, flagged for the fix to judge
+whole rather than pinned face by face here. A bare ? on a raw
+target lost in the merge. A fragment beside incoming
+parameters on a raw target, pre-existing on master and no
+fault of this branch. And t/41 stands dead on master, named so
+no proof reads its silence as a pass.
 
 =head1 PLAY VERSUS STORAGE INVENTORY, NOTHING DELETED
 
