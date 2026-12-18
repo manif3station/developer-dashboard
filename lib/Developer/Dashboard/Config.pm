@@ -317,7 +317,6 @@ sub _operator_config_files {
 sub _operator_editor_choice {
     my ($self) = @_;
     my $key = $self->_operator_root_key;
-    for my $pass ( 0, 1 ) {
     for my $file ( $self->_operator_config_files ) {
         next if !-f $file;
         open my $fh, '<:raw', $file or next;
@@ -330,10 +329,9 @@ sub _operator_editor_choice {
           ? $web->{no_editor_explicit} : {};
         my $home = $self->{paths}->home;
         $home = ( -d $home && abs_path($home) ) || File::Spec->canonpath($home);
-        my $choice = $pass ? $by_root->{$home} : $by_root->{$key};
+        my $choice = $by_root->{$key};
         return { no_editor => $choice->{no_editor} ? 1 : 0, no_editor_explicit => 1 }
           if ref($choice) eq 'HASH' && exists $choice->{no_editor};
-    }
     }
     return {};
 }
