@@ -1149,6 +1149,133 @@ SKIP: {
     _cleanup_instance( $m, $starter );
 }
 
+# Real supervisor, collector and ajax roads (Ryan, 18 Dec:
+# no exclusion). Writer cells handed a pid cannot prove the
+# records a real serve mints, and the ajax initial writer
+# was never driven at all - only its rewrite. A real serve
+# stands a supervisor and at least the housekeeper loop;
+# both records must be token-exact for their live pids,
+# kind and own scope, and provable by the own gate. The
+# ajax road is the product stream itself: a saved file
+# spawned for real beside a tokenless legacy record, its
+# record read while the worker stands.
+SKIP: {
+    skip 'real serve and ajax roads are POSIX here; Windows owed named', 9
+      if $^O eq 'MSWin32';
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, $pp, $ff, undef, $rr ) = _manager($h);
+    my $port = _free_port();
+    my ( $serve, $served ) = _real_foreground_serve( $h, $port, 'real-records' );
+    my ( $sup, $loop, $loop_name );
+    my $deadline = time() + 60;
+    while ( time() < $deadline ) {
+        $sup = eval { $m->_collector_supervisor_state };
+        my $base = File::Spec->catdir( $pp->state_root, 'collectors' );
+        if ( opendir my $dh, $base ) {
+            for my $name ( grep { !/\A\./ } readdir $dh ) {
+                my $state = eval { $rr->loop_state($name) };
+                if ( $state && $state->{pid} && kill( 0, $state->{pid} ) ) {
+                    ( $loop, $loop_name ) = ( $state, $name );
+                }
+            }
+            closedir $dh;
+        }
+        last if $sup && $sup->{pid} && kill( 0, $sup->{pid} ) && $loop;
+        sleep 0.25;
+    }
+    ok( $served && $sup && $sup->{pid} && kill( 0, $sup->{pid} ) && $loop,
+        '617 real premise: a real serve stands a live supervisor and a live collector loop' )
+      or diag "supervisor=" . ( $sup ? $sup->{pid} // 'none' : 'none' )
+      . " loop=" . ( $loop_name // 'none' );
+    my %sup_token = $sup && $sup->{pid}
+      ? $m->_record_identity_fields( $sup->{pid}, 'collector-supervisor' ) : ();
+    ok( $sup && _token_exact( $sup, \%sup_token )
+          && ( $sup->{kind} // '' ) eq 'collector-supervisor'
+          && ( $sup->{runtime} // '' ) eq $pp->state_root
+          && ( $sup->{home} // '' ) eq $pp->home,
+        '617 real: the supervisor record a real serve mints is token-exact, kind and own scope' )
+      or diag 'supervisor record: ' . json_encode( $sup || {} );
+    my %loop_token = $loop ? $rr->_loop_identity_fields( $loop->{pid} ) : ();
+    ok( $loop && _token_exact( $loop, \%loop_token )
+          && ( $loop->{kind} // '' ) eq 'collector'
+          && ( $loop->{runtime} // '' ) eq $pp->state_root
+          && ( $loop->{home} // '' ) eq $pp->home,
+        '617 real: the collector loop record a real serve mints is token-exact, kind and own scope' )
+      or diag 'loop record: ' . json_encode( $loop || {} );
+    my $gate_sup = $sup && $sup->{pid}
+      ? eval { $m->_identity_gate( [ $sup->{pid} ], kind => 'collector-supervisor' ) } || {} : {};
+    my $gate_loop = $loop
+      ? eval { $m->_identity_gate( [ $loop->{pid} ], kind => 'collector' ) } || {} : {};
+    ok( $sup && $loop && $gate_sup->{ $sup->{pid} } && $gate_loop->{ $loop->{pid} },
+        '617 real: both real records prove their processes to the own gate' );
+    my ($exited) = _real_d2_stop($h);
+    ok( $exited && !_listener_stands($port), '617 real: that serve stops and is gone' );
+    _cleanup_instance( $m, $serve );
+
+    # Real ajax: the product stream spawns a saved file; a
+    # tokenless legacy naming a stranger stands beside it.
+    require Developer::Dashboard::PageRuntime;
+    my $h2 = tempdir( CLEANUP => 1 );
+    my ( $m2, $pp2, $ff2 ) = _manager($h2);
+    my $stranger = _sleeper();
+    my $ad = $ff2->ajax_spawn_records_dir; make_path($ad) if !-d $ad;
+    _write_raw( File::Spec->catfile( $ad, "$stranger.record" ),
+        "pid=$stranger\npgid=$stranger\nstarttime=\n" );
+    my $ajax_dir = File::Spec->catdir( $pp2->dashboards_root, 'ajax' );
+    make_path($ajax_dir);
+    my $saved = File::Spec->catfile( $ajax_dir, 'i617-real.pl' );
+    _write_raw( $saved, "print \"worker=\$\$\\n\"; \$| = 1; sleep 30;\n" );
+    chmod 0700, $saved;
+    my ( $worker, $record_body, $proved ) = ( undef, '', 0 );
+    {
+        local $ENV{HOME} = $h2;
+        local $ENV{PERL5LIB} = join ':', grep { defined && $_ ne '' }
+          ( File::Spec->catdir( $repo, 'blib', 'arch' ),
+            File::Spec->catdir( $repo, 'blib', 'lib' ), $ENV{PERL5LIB} );
+        my $runtime = Developer::Dashboard::PageRuntime->new( paths => $pp2 );
+        eval {
+            $runtime->stream_saved_ajax_file(
+                path => $saved, page => 'i617', type => 'text',
+                params => { file => 'i617-real.pl', page => 'i617', type => 'text' },
+                stdout_writer => sub {
+                    my ($chunk) = @_;
+                    if ( defined $chunk && $chunk =~ /worker=(\d+)/ && !$worker ) {
+                        $worker = $1 + 0;
+                        push @own, $worker;
+                        my $d = time() + 10;
+                        while ( time() < $d && $record_body eq '' ) {
+                            for my $f ( glob File::Spec->catfile( $ad, "$worker*.record" ) ) {
+                                $record_body = _slurp617($f);
+                            }
+                            sleep 0.1 if $record_body eq '';
+                        }
+                        my $v = eval { $m2->_identity_gate( [$worker], kind => 'ajax' ) } || {};
+                        $proved = $v->{$worker} ? 1 : 0;
+                    }
+                    return $worker ? 0 : 1;    # disconnect once judged
+                },
+                stderr_writer => sub { return 1 },
+            );
+        };
+    }
+    ok( $worker && $record_body ne '',
+        '617 real premise: the real ajax stream spawned a worker and minted its record while it stood' )
+      or diag "worker=" . ( $worker // 'none' ) . " record=$record_body";
+    my %rec = $record_body =~ /^(\w+)=(.*)$/mg;
+    ok( $worker && ( $rec{pid} // 0 ) == $worker && ( $rec{root} // 0 ) == $worker
+          && ( $rec{pgid} // 0 ) > 0 && ( $rec{starttime} // '' ) =~ /\A\d+\z/
+          && ( $rec{kind} // '' ) eq 'ajax'
+          && ( $rec{runtime} // '' ) eq $pp2->state_root
+          && ( $rec{home} // '' ) eq $pp2->home,
+        '617 real: the ajax record is complete, token standing, kind and own scope, never tokenless' )
+      or diag "ajax record: $record_body";
+    ok( $proved, '617 real: the ajax worker was provable by the own gate while it stood' );
+    my $v2 = eval { $m2->_identity_gate( [$stranger], kind => 'ajax' ) } || {};
+    ok( !$v2->{$stranger} && kill( 0, $stranger ),
+        '617 real: the tokenless ajax legacy beside it was neither adopted nor signalled' );
+    kill 'KILL', $worker if $worker;
+}
+
 # kill(0) never proved unsignalled: the innocent recorded
 # every trappable signal through the whole file.
 {
