@@ -977,8 +977,7 @@ loud refusal, is C<bin/d2>'s seat. A user-owned unmarked regular file at the
 staged helper or core name is preserved the same way and never restaged
 over: managed is judged by the ownership marker or a recognised pre-marker
 managed shape, the judgement staging itself makes, and an unmarked helper
-or core never answers as the built-in - the shipped code runs through the
-interpreter instead, the operator file byte for byte as it stood.
+or core never answers as the built-in - the shipped code runs through the interpreter instead, or the command dies loud naming the helper where no shipped asset stands, an unmanaged helper never its own shipped asset, home candidates counting only where managed, the operator file byte for byte as it stood.
 
 =for comment FULL-POD-DOC START
 

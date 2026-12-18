@@ -160,7 +160,7 @@ around every command.
   config, collectors, indicators, auth state, Docker folders, skills and
   hooks inherit across the chain. A child keeps only its own delta.
   A layer name storage cannot judge is skipped by ordinary discovery,
-  never absent, and loud on the auth and session roads - fix the name
+  never absent, and loud on the auth and session roads, strict everywhere except `revoke-sessions --all`, which attempts the reachable roots beside the failure in words - fix the name
   rather than reading its silence as absence.
 - Hooks: `hooks/` in a layer is the main gate, run before any command is
   resolved, deepest first, and its `[[STOP]]` refuses the invocation.
@@ -233,9 +233,7 @@ fresh salt, creating no shadow copy where none stood, and revokes its
 issued sessions; removing the user cuts them too, lowest-precedence copy
 first and stopping at the first refusal, so a failed removal may leave
 the governing copy standing untouched, and
-`d2 auth revoke-sessions --all` cuts every reachable session, discovery
-best effort there alone, and still exits non-zero naming any account,
-standing users root or unjudgeable layer it could not - accounts behind
+`d2 auth revoke-sessions --all` --all alone is best effort, discovery included: reachable copies are attempted, an untakeable home-end account lock a collected loud failure beside which each reachable copy is attempted under its own layer lock, a skipped copy named, never a false cut, nothing in the failures certified cut, accounts behind an unjudgeable layer uncut until storage recovers and it runs again; a named revoke, login and the session check stay strict, and still exits non-zero naming any account, copy, standing users root or unjudgeable layer it could not cut. One .accounts.lock at the home-end visible root serialises add, rotation, removal, named revoke and the login writes in the same chain, readers never taking it, so a mid-rotation check can see the effective copy new and a deeper one old transiently; chains whose last root differs are not serialised, and the bulk per-copy fallback is not serialised against a standing home lock elsewhere. Add, removal and login beside an unjudgeable home fail closed whole - accounts behind
 an unjudgeable layer stay uncut until storage recovers and it runs again.
 Revocation, password rotation and removal act over every copy in the
 visible chain only - the layers this process discovered; another chain,

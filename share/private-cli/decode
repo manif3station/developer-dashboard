@@ -37,7 +37,7 @@ This staged helper exposes C<d2 decode>, the token-to-text half of the dashboard
 
 =head1 WHY IT EXISTS
 
-It exists because token debugging and manual inspection are useful, but the public switchboard should only dispatch to a private helper, staged where managed and shipped where not, instead of owning the codec implementation itself.
+It exists because token debugging and manual inspection are useful, but the public switchboard should only dispatch to a private helper, staged where managed, shipped where not, or loud naming the helper where no shipped asset stands, an unmanaged staged file never its own asset, instead of owning the codec implementation itself.
 
 =head1 WHEN TO USE
 

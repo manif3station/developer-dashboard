@@ -563,8 +563,7 @@ For each path-registry instance, the account name used in the state-root path
 is reused while the relevant environment values stay unchanged; changes to
 those values are detected and resolved again.
 
-Use `d2 which <target>` to inspect what `d2` would
-execute before you run it. The command prints one
+Use `d2 which <target>` to inspect the file `d2` resolves before you run it, the built-in caveat below standing. The command prints one
 `COMMAND /full/path` line for the resolved file and then one
 `HOOK /full/path` line for each participating hook in runtime execution
 order. For a custom or skill command that file runs; for a
@@ -670,18 +669,14 @@ List the standing helper sessions, or revoke them with the password unchanged:
     d2 auth revoke-sessions --all
 
 Helper sessions show a Logout link in the page chrome. Logging out ends only
-the session presented and keeps the account; rotation, removal, username
-reuse and an explicit revoke cut issued sessions on their next request, a
+the session presented and keeps the account; rotation, removal, username reuse and a successful explicit revoke cut issued sessions on their next request, a
 a live WebSocket connection the session gate admitted included - loopback-exempt and never-gated connections are not swept, and the refusal envelope is best effort where the socket can carry it. Account output carries username and role
 only, no salt, hash or session epoch ever printed. Auth output carries a
 session id only as its first 8 characters; the housekeeper names a
 non-regular or dangling session name whole only where no deeper copy
 stands or cannot be judged, so no live id is printed. An unknown user, an extra argument and a
 listing that would be incomplete are all loud non-zero errors. A
-layer or copy storage cannot judge is loud on the auth and
-session roads and skipped only by unrelated tolerant discovery,
-so a revoke is never certified over a copy in that chain storage
-could not judge, while an unrelated command such as `d2 encode`
+layer or copy storage cannot judge is loud on the auth and session roads, with `--all` the one auth exception: --all alone is best effort, discovery included: reachable copies are attempted, an untakeable home-end account lock a collected loud failure beside which each reachable copy is attempted under its own layer lock, a skipped copy named, never a false cut, nothing in the failures certified cut, accounts behind an unjudgeable layer uncut until storage recovers and it runs again; a named revoke, login and the session check stay strict, and no revoke is ever certified over a copy storage could not judge. One .accounts.lock at the home-end visible root serialises add, rotation, removal, named revoke and the login writes in the same chain, readers never taking it, so a mid-rotation check can see the effective copy new and a deeper one old transiently; chains whose last root differs are not serialised, and the bulk per-copy fallback is not serialised against a standing home lock elsewhere. while an unrelated command such as `d2 encode`
 still answers. Revocation, password rotation and removal act over every copy in the
 visible chain only - the layers this process discovered; another chain,
 under a different home, layer set or installation this process cannot

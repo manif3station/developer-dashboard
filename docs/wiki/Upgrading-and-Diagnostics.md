@@ -97,8 +97,7 @@ structured document - a clean run reads ok true with an issue count of zero.
 It checks that directories are owner-only, that files are readable only by
 the owner unless they are meant to stay owner-executable, and that staged
 dashboard-managed helpers under `~/.developer-dashboard/cli/dd/` still match
-the currently shipped helper assets. The audit is tolerant and
-two-way only: a root or helper storage cannot judge reads as not
+the currently shipped helper assets. The audit is tolerant and two-way only where a shipped asset stands, no shipped asset at all dying naming the helper, an unmanaged staged file never compared against itself: a root or helper storage cannot judge reads as not
 existing or helpers missing, never evidence it is absent; the
 auth and session roads judge strict for themselves.
 

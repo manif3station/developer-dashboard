@@ -252,7 +252,7 @@ names.
 ### The standard wiring
 
 This is a trimmed shape from the shipped entry points. The private CLI
-core, staged where managed and shipped where not, builds more (collectors, doctor, housekeeper, Docker and the
+core, staged where managed, shipped where not, or loud naming the helper where no shipped asset stands, an unmanaged staged file never its own asset, builds more (collectors, doctor, housekeeper, Docker and the
 runtime manager); `app.psgi` builds only the web-facing subset and
 none of those. Trimmed here to the services most programs want. Each
 constructor call is the one in that module's SYNOPSIS or in the entry
@@ -469,7 +469,7 @@ one. What the POD does say, module by module:
 | A public function reference | `GoRoutine`: its FUNCTIONS section is the reference for every public function in the package, and says which are exported and which are called by their fully qualified names. |
 | Ordinary SYNOPSIS and description, no stability mark | Most services and stores: `PathRegistry`, `FileRegistry`, `Config`, `PageStore`, `PageDocument`, `Collector`, `IndicatorStore`, `SessionStore`, `Auth`, `Prompt`, `Doctor`, `Housekeeper`, `EnvLoader`, `EnvAudit`, `CronSchedule`, `JSON`, `Codec`, `Platform`, `Runtime::Result`, `SkillManager`, `SkillDispatcher`, `DockerCompose` and the rest. |
 | Direct use narrowed by its own POD | `WebSocket`: direct use is narrowed to tools that run their own server. `SystemMenu::Runner`: use it from the private foreground runtime, and do not instantiate it from lightweight CLI commands. `System::Menu`: higher-level code should normally use `SystemMenu` and its runner rather than constructing the low-level menu directly. `Ps1`: the thin face of `d2 ps1`, with no Perl reimplementation to fall back to. |
-| Private or internal by name and description | `InternalCLI`, the private runtime helper executables; the private helpers under `share/private-cli/`, staged where managed and shipped where not; `CLI::*` command modules, which implement commands rather than offer a library; `Web::DancerApp`, `Web::StarmanHandler` and `Web::StarmanServer`, which are transport wiring. |
+| Private or internal by name and description | `InternalCLI`, the private runtime helper executables; the private helpers under `share/private-cli/`, staged where managed, shipped where not, or loud naming the helper where no shipped asset stands, an unmanaged staged file never its own asset; `CLI::*` command modules, which implement commands rather than offer a library; `Web::DancerApp`, `Web::StarmanHandler` and `Web::StarmanServer`, which are transport wiring. |
 
 Practical reading of that table: the `d2()` handle, `env->include` and
 GoRoutine are the surfaces documented for your code. The services below
