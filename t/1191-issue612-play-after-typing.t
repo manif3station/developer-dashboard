@@ -1653,6 +1653,166 @@ async function scenario(name) {
       await advance(5000); await settle();
     }
   }
+  else if (name === 'lost_answer_erases_doubt') {
+    // A Played by a slow submit, B stored whole and answered
+    // 500 (alerted), B blurred again and acked for real, and
+    // only then the captured submit lands, disk back at A. The
+    // lost answer forgot the submitted text without doubting
+    // it, so Play and a close believe the ack in silence.
+    typeText(spec.instruction_a); await pointerPlay();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    out.hadSubmit = out.submits.length ? 1 : 0;
+    if (!out.locked && out.hadSubmit) {
+      const late = out.submits[0];
+      typeText(spec.instruction_b);
+      nextFetchOutcome = 'stored_then_500';
+      await blurAndWait(3000); await settle();
+      await blurAndWait(3000); await settle();
+      const landed = await bridgeRequest('POST', late.action,
+        new URLSearchParams(late.fields).toString(),
+        'application/x-www-form-urlencoded');
+      out.lateStatus = landed.status;
+      out.seqBeforeFinal = carrierSeq;
+      await pointerPlay();
+      fireBeforeUnload();
+      closePage(false); await settle();
+    }
+  }
+  else if (name === 'doubt_save' || name === 'doubt_close_small'
+      || name === 'doubt_close_large') {
+    // The doubt honoured by Play alone: A Played by a slow
+    // submit, B (large in its arm) acked over it, A lands late,
+    // disk back at A, then Save, or a close, with no new input.
+    // A passive-looking act over a doubted ack still asks the
+    // page to stand by that text; no carrier and no warning
+    // loses it exactly as a bare Play did.
+    typeText(spec.instruction_a); await pointerPlay();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    out.hadSubmit = out.submits.length ? 1 : 0;
+    if (!out.locked && out.hadSubmit) {
+      const late = out.submits[0];
+      typeText(name === 'doubt_close_large' ? spec.instruction_large : spec.instruction_b);
+      await blurAndWait(3000); await settle();
+      const landed = await bridgeRequest('POST', late.action,
+        new URLSearchParams(late.fields).toString(),
+        'application/x-www-form-urlencoded');
+      out.lateStatus = landed.status;
+      out.seqBeforeFinal = carrierSeq;
+      out.navsBeforeFinal = out.navigations.length;
+      if (name === 'doubt_save') { await pressSave(); await advance(3000); await settle(); }
+      else { fireBeforeUnload(); closePage(false); await settle(); }
+    }
+  }
+  else if (name === 'play_over_slow_save_small') {
+    // The small twin of Play over a slow Save, no flight in
+    // front of it: the press deferred the edit with no pending
+    // render standing, so blurring away from Play itself acked
+    // the text and rendered nothing, ever.
+    typeText(spec.instruction_a); await pressSave();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    out.hadSubmit = out.submits.length ? 1 : 0;
+    if (!out.locked && out.hadSubmit) {
+      typeText(spec.instruction_b);
+      await pointerPlay();
+      document.activeElement = document.body;
+      dispatch(play, 'focusout', { relatedTarget: document.body });
+      dispatch(play, 'blur', { relatedTarget: document.body });
+      await advance(5000); await settle();
+    }
+  }
+  else if (name === 'acked_get_newer_play_again') {
+    // A acked, Play a bare GET standing slow, B typed and acked
+    // over it, Play again with no new input. A pending render
+    // only for unsaved or doubted text leaves this press
+    // silent: the text stands acked and nothing opens.
+    typeText(spec.instruction_a); await blurAndWait(3000); await settle();
+    await pointerPlay();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    if (!out.locked) {
+      typeText(spec.instruction_b); await blurAndWait(3000); await settle();
+      out.seqBeforeFinal = carrierSeq;
+      out.navsBeforeFinal = out.navigations.length;
+      await pointerPlay(); await advance(3000); await settle();
+    }
+  }
+  else if (name === 'doubted_back_to_submitted_play') {
+    // A Saved by a slow submit, B acked over it (the submit
+    // doubted), A typed back byte for byte and acked, then
+    // Play. The doubt names the standing text itself, so the
+    // doubted arm refuses it and the press is silent.
+    typeText(spec.instruction_a); await pressSave();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    out.hadSubmit = out.submits.length ? 1 : 0;
+    if (!out.locked && out.hadSubmit) {
+      typeText(spec.instruction_b); await blurAndWait(3000); await settle();
+      typeText(spec.instruction_a); await blurAndWait(3000); await settle();
+      out.seqBeforeFinal = carrierSeq;
+      out.navsBeforeFinal = out.navigations.length;
+      await pointerPlay(); await advance(3000); await settle();
+    }
+  }
+  else if (name === 'cleared_play_later_blur') {
+    // A acked, Play a bare GET, the editor cleared whole and
+    // Play pressed: the empty text fell through the force
+    // fallback, no fetch and no alert, with a pending render
+    // stranded behind it. A later ordinary edit, blurred,
+    // then navigated on a blur nobody Played.
+    typeText(spec.instruction_a); await blurAndWait(3000); await settle();
+    await pointerPlay();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    if (!out.locked) {
+      const carriersBefore = out.fetches.length + out.beacons.length + out.submits.length;
+      const alertsBefore = out.alerts.length;
+      typeText('');
+      await pointerPlay(); await advance(3000); await settle();
+      out.clearedCarriers =
+        out.fetches.length + out.beacons.length + out.submits.length - carriersBefore;
+      out.clearedAlerts = out.alerts.length - alertsBefore;
+      out.seqBeforeFinal = carrierSeq;
+      out.navsBeforeFinal = out.navigations.length;
+      typeText(spec.instruction_b); await blurAndWait(3000); await settle();
+    }
+  }
+  else if (name === 'queued_drain_after_failure') {
+    // A bare GET standing, B Played and its flight held, C
+    // typed and queued by a blur, and only then B answered
+    // 500. The drain's early return bypassed the failure
+    // clear, so C drained, acked, and rendered after the
+    // alert - where the standing comment says a failure
+    // renders nothing and strands no intent.
+    typeText(spec.instruction_a); await blurAndWait(3000); await settle();
+    await pointerPlay();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    if (!out.locked) {
+      holdFetches = true;
+      typeText(spec.instruction_b);
+      await pointerPlay();
+      typeText(spec.instruction_c); await blurAndWait(3000);
+      out.navsBeforeFinal = out.navigations.length;
+      out.seqBeforeFinal = carrierSeq;
+      releaseFetches('500'); await settle(); await advance(5000); await settle();
+    }
+  }
+  else if (name === 'enter_supersedes_pending_render') {
+    // A bare GET standing, B Played and its flight held, then
+    // Enter in the form over the same text, and only then the
+    // ack. Save supersedes a pending render; Enter, the same
+    // edit intent, left it standing and the ack navigated.
+    typeText(spec.instruction_a); await blurAndWait(3000); await settle();
+    await pointerPlay();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    if (!out.locked) {
+      holdFetches = true;
+      typeText(spec.instruction_b);
+      await pointerPlay();
+      document.activeElement = editor;
+      dispatch(form, 'focusin', { target: editor });
+      implicitSubmit();
+      out.navsBeforeFinal = out.navigations.length;
+      out.seqBeforeFinal = carrierSeq;
+      releaseFetches(); await settle(); await advance(5000); await settle();
+    }
+  }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
     type(); document.activeElement = play;
     dispatch(form, 'focusout', { relatedTarget: play, target: editor });
@@ -4272,7 +4432,7 @@ CHILD
       or diag $nul ? "answered $nul->[0]: " . substr( $nul->[2], 0, 200 ) : "died: $nul_err";
 
     SKIP: {
-        skip 'node is not available on this machine', 43 if !command_in_path('node');
+        skip 'node is not available on this machine', 53 if !command_in_path('node');
 
         my $decoded_attr = sub {
             my ($value) = @_;
@@ -4925,6 +5085,120 @@ CHILD
             '612 intent: Play over a large newer edit during a slow Save submit saves it whole and opens the render once it stands acked, never a save alone for a Play press' )
           or diag "$intent_err; disk large " . ( $intent_disk =~ /large-intent-612/ ? 1 : 0 )
           . '; ' . $summary->($intent);
+
+
+        # Hostile read, the pending render and the doubt in every
+        # face but Play's. A lost answer forgot the submitted
+        # text without doubting it; the doubt was honoured by
+        # Play alone, Save and close (small and large) losing the
+        # acked text over a late submit; a small Play over a slow
+        # Save deferred with no render standing; a pending render
+        # only for unsaved or doubted text left an acked press
+        # silent twice over; a cleared editor fell through the
+        # force fallback and stranded a render a later blur
+        # fired; the queued drain's early return bypassed the
+        # failure clear, rendering after the alert where the
+        # standing comment says a failure renders nothing; and
+        # Enter never superseded a pending render as Save does.
+        my $rendered_after = sub {
+            my ($f) = @_;
+            return @{ $f->{navigations} || [] } > ( $f->{navsBeforeFinal} // 0 )
+              || grep { ( $_->{n} // 0 ) > ( $f->{seqBeforeFinal} // 0 )
+                  && ( $_->{mode} // '' ) eq 'render' } @{ $f->{submits} || [] };
+        };
+        my ( $ld, $ld_err ) =
+          $stage->( 'lostdoubt612', 'lost_answer_erases_doubt', 'lostdoubt-a-612', 'lostdoubt-b-612' );
+        $replay_after->( $ld, $ld->{seqBeforeFinal} );
+        my $ld_disk = eval { $store->read_saved_entry('lostdoubt612') } // '';
+        ok( $ld->{locked} || !$ld->{hadSubmit} || $warned->($ld)
+              || ( $ld_disk =~ /lostdoubt-b-612/ && $ld_disk !~ /lostdoubt-a-612/ ),
+            '612 doubt: a newer text stored whole and answered 500, blurred again and acked, the slow submit landing after it, then Play and a close - the acked text stands back on disk or the close is warned, the lost answer never erasing the doubt' )
+          or diag "$ld_err; disk holds "
+          . ( $ld_disk =~ /lostdoubt-b-612/ ? 'B' : $ld_disk =~ /lostdoubt-a-612/ ? 'A' : 'neither' )
+          . '; ' . $summary->($ld);
+
+        for my $case (
+            [ 'doubtsave612', 'doubt_save', 'doubtsave-b-612', undef,
+                'Save with no new input re-carries the acked text whole and renders nothing, Save being no Play' ],
+            [ 'doubtshut612', 'doubt_close_small', 'doubtshut-b-612', undef,
+                'a close with no new input re-carries the acked text or is warned' ],
+            [ 'doubtlarge612', 'doubt_close_large', 'large-doubtlarge-612',
+                { instruction_large =>
+                      $instruction_for->( 'doubtlarge612', 'large-doubtlarge-612 ' . ( 'x' x 70000 ) ) },
+                'a close over the large acked text is warned or stands it back on disk, no closing carrier able to take it in silence' ],
+          )
+        {
+            my ( $id, $scenario, $marker, $extra, $label ) = @$case;
+            my ( $f, $err ) = $stage->( $id, $scenario, "$id-a-612", "$id-b-612", $extra );
+            $replay_after->( $f, $f->{seqBeforeFinal} );
+            my $disk = eval { $store->read_saved_entry($id) } // '';
+            my $whole = $disk =~ /\Q$marker\E/ && $disk !~ /\Q$id-a-612\E/;
+            ok( $f->{locked} || !$f->{hadSubmit}
+                  || ( $scenario eq 'doubt_save' ? $whole && !$rendered_after->($f)
+                    : $warned->($f) || $whole ),
+                "612 doubt: a submit landing after the ack over it, disk back at the submitted text - $label, the doubt never Play's alone" )
+              or diag "$err; disk marker " . ( $whole ? 1 : 0 ) . '; ' . $summary->($f);
+        }
+
+        my ( $sps, $sps_err ) =
+          $stage->( 'smallplaysave612', 'play_over_slow_save_small', 'sps-a-612', 'sps-b-612' );
+        my ($sps_submit) = @{ $sps->{submits} || [] };
+        $replay_after->( $sps, $sps_submit ? $sps_submit->{n} : 0 );
+        my $sps_disk = eval { $store->read_saved_entry('smallplaysave612') } // '';
+        ok( $sps->{locked} || !$sps->{hadSubmit}
+              || ( $sps_disk =~ /sps-b-612/
+                && ( @{ $sps->{navigations} || [] }
+                  || grep { ( $_->{n} // 0 ) > ( $sps_submit ? $sps_submit->{n} : 0 )
+                      && ( $_->{mode} // '' ) eq 'render' } @{ $sps->{submits} || [] } ) ),
+            '612 intent: Play over a small newer edit during a slow Save submit, no flight in front of it, then blurred away from Play itself - the text acked and the render opened, never a deferred save with no render standing' )
+          or diag "$sps_err; disk B " . ( $sps_disk =~ /sps-b-612/ ? 1 : 0 ) . '; ' . $summary->($sps);
+
+        for my $case (
+            [ 'getplay612', 'acked_get_newer_play_again', 'getplay-b-612',
+                'a newer edit acked over a slow bare GET, Play again with no new input opens the render' ],
+            [ 'backplay612', 'doubted_back_to_submitted_play', 'backplay-a-612',
+                'the submitted text typed back and acked over its own doubt, Play opens the render' ],
+          )
+        {
+            my ( $id, $scenario, $marker, $label ) = @$case;
+            my ( $f, $err ) = $stage->( $id, $scenario, "$id-a-612", "$id-b-612" );
+            $replay_after->( $f, $f->{seqBeforeFinal} );
+            my $disk = eval { $store->read_saved_entry($id) } // '';
+            ok( $f->{locked} || ( $scenario eq 'doubted_back_to_submitted_play' && !$f->{hadSubmit} )
+                  || ( $disk =~ /\Q$marker\E/ && $rendered_after->($f) ),
+                "612 intent: $label, never silence because a pending render stands only for unsaved or doubted text" )
+              or diag "$err; disk marker " . ( $disk =~ /\Q$marker\E/ ? 1 : 0 ) . '; ' . $summary->($f);
+        }
+
+        my ( $clr, $clr_err ) =
+          $stage->( 'cleared612', 'cleared_play_later_blur', 'cleared-a-612', 'cleared-b-612' );
+        $replay_after->( $clr, $clr->{seqBeforeFinal} );
+        my $clr_disk = eval { $store->read_saved_entry('cleared612') } // '';
+        ok( $clr->{locked}
+              || ( ( ( $clr->{clearedCarriers} // 0 ) || ( $clr->{clearedAlerts} // 0 ) )
+                && !$rendered_after->($clr) && $clr_disk =~ /cleared-b-612/ ),
+            '612 intent: a cleared editor Played over a slow GET is answered, a carrier or an alert, and strands no render - a later ordinary edit blurred saves whole and navigates nowhere' )
+          or diag "$clr_err; cleared carriers " . ( $clr->{clearedCarriers} // 'none' )
+          . '; cleared alerts ' . ( $clr->{clearedAlerts} // 'none' )
+          . '; disk B ' . ( $clr_disk =~ /cleared-b-612/ ? 1 : 0 ) . '; ' . $summary->($clr);
+
+        my ( $qdf, $qdf_err ) = $stage->(
+            'qdfail612', 'queued_drain_after_failure', 'qdfail-a-612', 'qdfail-b-612',
+            { instruction_c => $instruction_for->( 'qdfail612', 'qdfail-c-612' ) } );
+        my $qdf_disk = eval { $store->read_saved_entry('qdfail612') } // '';
+        ok( $qdf->{locked}
+              || ( $qdf_disk =~ /qdfail-c-612/ && @{ $qdf->{alerts} || [] }
+                && !$rendered_after->($qdf) ),
+            '612 intent: a Play flight answered 500 with a newer edit queued behind it - the queued text drains whole to disk, the failure is alerted, and nothing renders after that alert, a failure rendering nothing and stranding no intent' )
+          or diag "$qdf_err; disk C " . ( $qdf_disk =~ /qdfail-c-612/ ? 1 : 0 ) . '; ' . $summary->($qdf);
+
+        my ( $ent, $ent_err ) =
+          $stage->( 'enterpend612', 'enter_supersedes_pending_render', 'enterpend-a-612', 'enterpend-b-612' );
+        my $ent_disk = eval { $store->read_saved_entry('enterpend612') } // '';
+        ok( $ent->{locked}
+              || ( $ent_disk =~ /enterpend-b-612/ && !$rendered_after->($ent) ),
+            '612 intent: Enter in the form after a Play waiting on the held flight, same text, is the latest intent exactly as Save is - the ack lands, the text stands on disk and nothing renders' )
+          or diag "$ent_err; disk B " . ( $ent_disk =~ /enterpend-b-612/ ? 1 : 0 ) . '; ' . $summary->($ent);
 
         if ( $marker_query eq '' ) {
             ok( 1, '612 marker: Play adds no query marker, so none can break a semicolon value from the middle' );
@@ -5731,6 +6005,164 @@ CHILD
           : 'died: ' . substr( $error // '', 0, 160 );
     }
 
+    # Hostile read, the tied handle's own contract. Captured
+    # CODE and the saved Ajax child only: the transient streamed
+    # handle's faces of these are pre-existing and flagged in
+    # the POD, never pinned here. PRINT dropped say's newline
+    # and both separators; no OPEN made Capture::Tiny inside
+    # CODE fatal; an overloaded object printing Chinese died
+    # wide and leaked its path; CLOSE a no-op held a daemon's
+    # stream open; BINMODE swallowed UTF-16LE and :crlf in
+    # silence; a nonblocking syswrite claimed bytes the pipe
+    # never took; seek and eof probes died outright; fileno
+    # named a close-on-exec dup no subprocess inherits; and
+    # printf under no warnings warned anyway, from the handle's
+    # own file. Markers are built at run time, so source echoed
+    # in an error can never answer for output.
+    my $saved612 = sub {
+        my ( $name, $code ) = @_;
+        open my $fh, '>', "$root612/ajax/$name" or die "seed $name: $!";
+        print {$fh} $code;
+        close $fh;
+        return $wire_stream->( path => "/ajax/$name" );
+    };
+    my $say612 = q{use feature 'say'; say 'SAY'.'612'; }
+      . q{{ local $, = '-F'.'612-'; local $\ = '-R'.'612'; print 'A'.'612', 'B'.'612'; } }
+      . q{print '=END'.'612';};
+    {
+        my ( $response, $body, $error ) = $code_page612->( 'saycode612', "CODE0: $say612" );
+        ok( $response && $response->[0] == 200
+              && index( $body, "SAY612\nA612-F612-B612-R612=END612" ) >= 0
+              && $body !~ /class="runtime-error"/,
+            '612 code: say keeps its newline and print keeps both separators, $, between the parts and $\ after them, never dropped by the tied PRINT' )
+          or diag $response ? "answered $response->[0]; exact "
+          . ( index( $body, "SAY612\nA612-F612-B612-R612=END612" ) >= 0 ? 1 : 0 )
+          : 'died: ' . substr( $error // '', 0, 160 );
+        my ( $status, $bytes, $wire_err ) = $saved612->( 'say612.pl', $say612 );
+        ok( defined $status && $status == 200
+              && index( $bytes, "SAY612\nA612-F612-B612-R612=END612" ) >= 0,
+            '612 ajax: the saved twin, say and both separators whole on the wire, newline, $, and $\ alike' )
+          or diag 'answered ' . ( $status // 'none' ) . '; bytes '
+          . substr( $bytes, 0, 120 ) . '; ' . substr( $wire_err // '', 0, 160 );
+    }
+    {
+        my ( $response, $body, $error ) = $code_page612->(
+            'capture612',
+            q{CODE0: use Capture::Tiny qw(capture_stdout); my $o612 = capture_stdout { print 'IN'.'612' }; }
+              . q{print 'CAP'.'612=' . $o612 . '=END'.'612';} );
+        ok( $response && $response->[0] == 200
+              && index( $body, 'CAP612=IN612=END612' ) >= 0
+              && $body !~ /class="runtime-error"/ && !$leaks->($body),
+            '612 code: Capture::Tiny capture_stdout inside CODE captures its own print whole and the page stands, never a fatal tied handle with no OPEN' )
+          or diag $response ? "answered $response->[0]; exact "
+          . ( index( $body, 'CAP612=IN612=END612' ) >= 0 ? 1 : 0 )
+          . '; runtime error ' . ( $body =~ /class="runtime-error"/ ? 1 : 0 )
+          : 'died: ' . substr( $error // '', 0, 160 );
+    }
+    {
+        my ( $response, $body, $error ) = $code_page612->(
+            'overload612',
+            q{CODE0: { package Ov612; use overload q{""} => sub { "\x{4e2d}\x{6587}" . 'OV'.'612' }; } }
+              . q{print 'OVL'.'612=', bless( {}, 'Ov612' ), '=END'.'612';} );
+        ok( $response && $response->[0] == 200
+              && index( $body, "OVL612=${zh612}OV612=END612" ) >= 0
+              && $body !~ /Wide character/ && $body !~ /class="runtime-error"/
+              && !$leaks->($body),
+            '612 code: an overloaded object stringifying to Chinese prints exact, encoded once, never a Wide character death leaking a path' )
+          or diag $response ? "answered $response->[0]; exact "
+          . ( index( $body, "OVL612=${zh612}OV612=END612" ) >= 0 ? 1 : 0 )
+          . '; wide ' . ( $body =~ /Wide character/ ? 1 : 0 )
+          . '; leaks ' . ( $leaks->($body) ? 1 : 0 )
+          : 'died: ' . substr( $error // '', 0, 160 );
+    }
+    for my $case (
+        [ 'UTF-16LE', 'utf16612.pl', ':encoding(UTF-16LE)',
+            q{print 'U'.'612Z';}, encode( 'UTF-16LE', 'U612Z' ) ],
+        [ ':crlf', 'crlf612.pl', ':crlf',
+            q{print 'L'.'612' . chr(10) . 'M'.'612' . chr(10);}, "L612\r\nM612\r\n" ],
+      )
+    {
+        my ( $label, $name, $layer, $emit, $want ) = @$case;
+        my ( $status, $bytes, $wire_err ) = $saved612->( $name,
+            "my \$r612 = eval { binmode STDOUT, '$layer' }; "
+              . q~if ( !$r612 ) { print 'REF'.'USED612'; } else { ~ . $emit . ' }' );
+        ok( defined $status && $status == 200
+              && ( index( $bytes, $want ) >= 0 || index( $bytes, 'REFUSED612' ) >= 0 ),
+            "612 ajax: binmode $label either spells the layer's own bytes on the wire or refuses visibly, never swallowed in silence" )
+          or diag 'answered ' . ( $status // 'none' ) . '; bytes hex '
+          . unpack( 'H*', substr( $bytes, 0, 60 ) ) . '; ' . substr( $wire_err // '', 0, 160 );
+    }
+    {
+        my ( $response, $body, $error ) = $code_page612->(
+            'probe612',
+            q{CODE0: my $s612 = seek( STDOUT, 0, 1 ); my $e612 = eof(STDOUT); print 'PROBE'.'612-ok';} );
+        ok( $response && $response->[0] == 200
+              && index( $body, 'PROBE612-ok' ) >= 0
+              && $body !~ /class="runtime-error"/ && $body !~ /locate object method/,
+            '612 code: seek and eof probes on STDOUT answer, whatever they answer, and the block runs on, never a death for asking' )
+          or diag $response ? "answered $response->[0]; marker "
+          . ( index( $body, 'PROBE612-ok' ) >= 0 ? 1 : 0 )
+          . '; runtime error ' . ( $body =~ /class="runtime-error"/ ? 1 : 0 )
+          : 'died: ' . substr( $error // '', 0, 160 );
+    }
+    {
+        my ( $response, $body, $error ) = $code_page612->(
+            'printfwarn612',
+            q{CODE0: { no warnings; printf 'PF'.'612=%d=END'.'612', 'abc'; }} );
+        ok( $response && $response->[0] == 200
+              && index( $body, 'PF612=0=END612' ) >= 0
+              && $body !~ /isn.t numeric/ && $body !~ /StreamHandle/
+              && !$leaks->($body),
+            '612 code: printf under no warnings stays quiet whole, never a warning from the handle own file leaking its path into the page' )
+          or diag $response ? "answered $response->[0]; exact "
+          . ( index( $body, 'PF612=0=END612' ) >= 0 ? 1 : 0 )
+          . '; numeric warning ' . ( $body =~ /isn.t numeric/ ? 1 : 0 )
+          . '; leaks ' . ( $leaks->($body) ? 1 : 0 )
+          : 'died: ' . substr( $error // '', 0, 160 );
+    }
+    SKIP: {
+        skip 'fork, fcntl and descriptor inheritance are POSIX faces here', 3
+          if $^O eq 'MSWin32';
+        require Time::HiRes;
+        my $started = Time::HiRes::time();
+        my ( $status, $bytes, $wire_err ) = $saved612->( 'daemon612.pl',
+            q{print 'DAE'.'612-ok'; my $p612 = fork(); }
+              . q{if ( defined $p612 && !$p612 ) { close STDOUT; close STDERR; sleep 6; exit 0; }} );
+        my $elapsed = Time::HiRes::time() - $started;
+        ok( defined $status && $status == 200
+              && index( $bytes, 'DAE612-ok' ) >= 0 && $elapsed < 3,
+            '612 ajax: a daemon forked, both standard handles closed, sleeping past the request - the stream ends with the worker, never held open by a close that did nothing' )
+          or diag 'answered ' . ( $status // 'none' ) . '; elapsed '
+          . sprintf( '%.2f', $elapsed ) . '; bytes ' . substr( $bytes, 0, 80 )
+          . '; ' . substr( $wire_err // '', 0, 160 );
+
+        my ( $nb_status, $nb_bytes, $nb_err ) = $saved612->( 'nonblock612.pl',
+            q{use Fcntl qw(F_GETFL F_SETFL O_NONBLOCK); my $fl612 = fcntl( STDOUT, F_GETFL, 0 ); }
+              . q{fcntl( STDOUT, F_SETFL, $fl612 | O_NONBLOCK ); }
+              . q{my $n612 = syswrite( STDOUT, 'x' x 200000 ); $n612 = 0 if !defined $n612; }
+              . q{fcntl( STDOUT, F_SETFL, $fl612 ); }
+              . q{print chr(10) . 'RET'.'612=' . $n612 . chr(10);} );
+        my ($claimed) = $nb_bytes =~ /RET612=(\d+)/;
+        my $on_wire = () = $nb_bytes =~ /x/g;
+        ok( defined $nb_status && $nb_status == 200
+              && defined $claimed && $claimed > 0 && $claimed == $on_wire,
+            '612 ajax: a nonblocking syswrite past the pipe buffer claims exactly the bytes the wire took, a retry loop writing them all passing the same way, never the whole buffer claimed over a partial write' )
+          or diag 'answered ' . ( $nb_status // 'none' ) . '; claimed '
+          . ( $claimed // 'none' ) . "; x on wire $on_wire; " . substr( $nb_err // '', 0, 160 );
+
+        my ( $response, $body, $error ) = $code_page612->(
+            'inherit612',
+            q{CODE0: my $fd612 = fileno(STDOUT); }
+              . q{system( $^X, '-e', 'open my $f, ">&=", ' . $fd612 . ' or exit 3; print $f "INH" . "612-ok";' );} );
+        ok( $response && $response->[0] == 200
+              && index( $body, 'INH612-ok' ) >= 0
+              && $body !~ /class="runtime-error"/,
+            '612 code: fileno STDOUT names a descriptor a subprocess inherits and writes through whole, never a close-on-exec dup closed at the exec' )
+          or diag $response ? "answered $response->[0]; marker "
+          . ( index( $body, 'INH612-ok' ) >= 0 ? 1 : 0 )
+          : 'died: ' . substr( $error // '', 0, 160 );
+    }
+
     # Last: helper users standing change what a local request is.
     # The passwords are UTF-8 bytes, as the CLI stores them.
     for my $case (
@@ -6205,6 +6637,51 @@ plainly: Chinese text printed clean, j() bytes encoded once, raw
 bytes whole and syswrite working cannot all be answered by one
 text handle or one byte handle. What answers all four is tied or
 flag-aware; which shape is the developer's, and no cell names it.
+
+=head1 THE PENDING RENDER, THE DOUBT IN EVERY FACE, THE TIED CONTRACT
+
+The round after the doubt outside the cache. Client, ten cells:
+a lost answer (a write stored whole and answered 500, the text
+blurred again and acked, the slow submit landing after it)
+forgot the submitted text without doubting it, Play and a close
+silent over the late submit; the doubt honoured by Play alone,
+Save and a close, small and large, losing the acked text with no
+carrier and no warning, Save judged rendering nothing; Play over
+a slow Save with a small edit and no flight, deferred with no
+pending render, a blur away acking and navigating nowhere; a
+pending render only for unsaved or doubted text, an acked press
+silent over a slow bare GET and again where the doubt named the
+standing text itself; a cleared editor falling through the force
+fallback, no fetch and no alert, its stranded render fired by a
+later ordinary blur; the queued drain's early return bypassing
+the failure clear, the queued text rendering after the alert -
+pinned on the standing comment that a failure renders nothing
+and strands no intent, however arguable a render over the queued
+text looks; and Enter never superseding a pending render as Save
+does.
+
+Server, eleven cells, captured CODE and the saved Ajax child
+only: say's newline and both separators dropped by PRINT, CODE
+and the saved twin; Capture::Tiny capture_stdout fatal with no
+OPEN (plain capture stood, so capture_stdout is the shape
+pinned); an overloaded object stringifying to Chinese dead wide
+with a path leaked; binmode UTF-16LE and :crlf swallowed in
+silence, judged as a disjunction, the layer's own bytes or a
+visible refusal; seek and eof probes dead; printf under no
+warnings warning from the handle file itself, path and all; a
+daemon closing both standard handles and sleeping, its stream
+held by a close that did nothing; a nonblocking syswrite
+claiming the whole buffer over a partial pipe write, the claim
+judged against the bytes on the wire so a retry loop passes the
+same way; and fileno naming a close-on-exec dup no subprocess
+inherits. The POSIX faces, fork, fcntl and descriptor
+inheritance, skip on Windows.
+
+Flagged only, no cell: the transient streamed handle's faces of
+the tied contract, pre-existing and not this round's; the minor
+handle faces and performance of the tied shape; and reserved
+parameter names beside the autosave fields. None is pinned here
+and none should be read as standing green.
 
 =head1 PLAY VERSUS STORAGE INVENTORY, NOTHING DELETED
 
