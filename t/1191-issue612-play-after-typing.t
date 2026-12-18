@@ -516,6 +516,21 @@ async function scenario(name) {
       // saved nothing in these stagings - a proxy, an expired
       // session, a route that never stored - so none is recorded
       // as a save the server accepted.
+      if (outcome === 'stored_then_reject') {
+        // Labelled fault injection, the lost acknowledgement: the
+        // exact bytes are bridged and the real app stores them
+        // whole, and only then the fetch rejects, as an aborted or
+        // dropped answer does on the wire. The disk stands at what
+        // was posted; the page was told nothing. Never a success
+        // path - the page sees a failure, exactly as it would.
+        bridgeRequest(record.method, url, wire.body, wire.contentType).then(a => {
+          record.answerStatus = a.status;
+          record.answerBody = capped(a.body);
+          record.accepted = a.status >= 200 && a.status < 300 ? 1 : 0;
+          reject(new TypeError('Failed to fetch'));
+        }, e => { record.accepted = 0; record.outcome = 'bridge-error'; reject(e); });
+        return;
+      }
       if (outcome === 'ok') {
         bridgeRequest(record.method, url, wire.body, wire.contentType).then(a => {
           record.answerStatus = a.status;
@@ -1115,6 +1130,61 @@ async function scenario(name) {
     fireBeforeUnload();
     releaseFetches(); await settle(); await advance(3000);
     releaseFetches(); await settle();
+  }
+  else if (name === 'bfcache_revert_resurrection') {
+    // A acked for real, B posted and held, the page frozen and
+    // restored, and only then B's real answer lands - the server
+    // stands at B, the answer generation-discarded. A typed back
+    // byte for byte, then Play: what the page remembers as saved
+    // is no longer what the disk holds.
+    typeText(spec.instruction_a); await blurAndWait(3000);
+    holdFetches = true;
+    typeText(spec.instruction_b); await blurAndWait(3000);
+    closePage(true); await settle();
+    document.visibilityState = 'visible'; document.hidden = false;
+    dispatch(window, 'pageshow', { persisted: true });
+    await advance(500);
+    releaseFetches(); await settle(); await advance(1000); await settle();
+    typeText(spec.instruction_a);
+    await pointerPlay();
+  }
+  else if (name === 'queued_revert_ack_lost') {
+    // A acked, B posted and held, A typed back and blurred so the
+    // revert stands queued, and B settles stored-then-aborted:
+    // the real app stored it, the answer never arrived. No
+    // further input of any kind.
+    typeText(spec.instruction_a); await blurAndWait(3000);
+    holdFetches = true;
+    typeText(spec.instruction_b); await blurAndWait(3000);
+    typeText(spec.instruction_a); await blurAndWait(3000);
+    releaseFetches('stored_then_reject'); await settle();
+    await advance(3000); await settle();
+  }
+  else if (name === 'pagehide_beacon_quota') {
+    // About 40KiB closed into the cache, its beacon queued and
+    // holding its share of the one budget, restored, a different
+    // 40KiB typed, then a real close. A beacon the page never
+    // counted is a share the second close never sees.
+    typeText(spec.instruction_a);
+    closePage(true); await settle();
+    document.visibilityState = 'visible'; document.hidden = false;
+    dispatch(window, 'pageshow', { persisted: true });
+    await advance(500);
+    typeText(spec.instruction_b);
+    fireBeforeUnload();
+    closePage(false); await settle();
+  }
+  else if (name === 'enter_after_bfcache_play') {
+    // Play submitted in render mode, the page frozen and restored,
+    // more typed, then implicit Enter in a form field.
+    typeText(spec.instruction_a); await pointerPlay();
+    closePage(true); await settle();
+    document.visibilityState = 'visible'; document.hidden = false;
+    dispatch(window, 'pageshow', { persisted: true });
+    await advance(500);
+    typeText(spec.instruction_b);
+    implicitSubmit();
+    await settle(); await advance(1000);
   }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
     type(); document.activeElement = play;
@@ -3294,6 +3364,278 @@ CHILD
       or diag "answered $zero->[0]: $zero->[1]";
 }
 
+# Hostile read, latest round, every fault proven before it was
+# pinned. Client: a revert typed back after a bfcache restore
+# discarded the answer that stored the newer text, so Play
+# navigated bare over a disk holding the wrong page; a queued
+# revert dropped when the flight was stored and its answer lost;
+# a pagehide beacon never counted against the cumulative quota,
+# so the next close went unwarned and both its carriers were
+# refused; and implicit Enter after a restore from Play, the
+# render mode still standing in the form. Server: a BOOKMARK
+# under a standing page file and an overlong component dying
+# instead of refusing; ordinary semicolon values split by the
+# marker strip; and the semicolon marker itself surviving an
+# internal bookmark on its way out. Outcome only throughout, the
+# real app answering through the bridge, the one labelled fault
+# injection the stored-then-aborted answer.
+{
+    my $sep = ':' . ( '-' x 80 ) . ':';
+    my $instruction_for = sub {
+        my ( $id, $marker ) = @_;
+        return "TITLE: Pin612\n$sep\nBOOKMARK: $id\n$sep\nHTML: <p>$marker</p>\n";
+    };
+    my $request = sub {
+        my (%args) = @_;
+        my $response = eval {
+            my $r = $app->handle(
+                remote_addr => '127.0.0.1',
+                headers     => { host => '127.0.0.1' },
+                %args,
+            );
+            [ $r->[0], $r->[1], _drain( $r->[2] ), $r->[3] || {} ];
+        };
+        return ( $response, $@ );
+    };
+    my $leaks = sub {
+        my ($body) = @_;
+        return $body =~ /\Q$home\E/
+          || $body =~ /\.pm\s+line\s+\d+/
+          || $body =~ m{(?:\A|[\s\"'(=])/(?:home|tmp|var|usr|opt)/}m
+          || $body =~ /[A-Za-z]:\\/;
+    };
+    my $stand = sub {
+        my ( $id, $target ) = @_;
+        my $file = $store->page_file($id);
+        make_path( dirname($file) );
+        open my $fh, '>', $file or die "write $file: $!";
+        print {$fh} $target;
+        close $fh or die "close $file: $!";
+    };
+
+    $store->save_page(
+        Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( 'crew612', 'crew-612' ) ) );
+    for my $case (
+        [ 'a BOOKMARK under a standing page file', 'crew612/child' ],
+        [ 'a BOOKMARK component past 256 characters', 'a' x 300 ],
+      )
+    {
+        my ( $label, $id ) = @$case;
+        $store->save_page(
+            Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( 'refuse612', 'old-612' ) ) );
+        my $before = $store->read_saved_entry('refuse612');
+        my ( $response, $error ) = $request->(
+            path   => '/app/refuse612/edit',
+            method => 'POST',
+            body   => 'mode=edit&instruction=' . uri_escape( $instruction_for->( $id, 'new-612' ) ),
+        );
+        ok( $response && ( $response->[0] < 200 || $response->[0] >= 300 ) && $response->[0] != 500
+              && !$leaks->( $response->[2] )
+              && ( eval { $store->read_saved_entry('refuse612') } // '' ) eq $before
+              && ( eval { $store->read_saved_entry('crew612') } // '' ) =~ /crew-612/,
+            "612 refuse: $label is refused, no 2xx and no 500, no absolute path or module line, and the previous bookmark whole" )
+          or diag $response ? "answered $response->[0]: " . substr( $response->[2], 0, 200 ) : "died: $error";
+    }
+
+    # An ordinary semicolon value is one parameter, not two: with
+    # no marker anywhere in the query the strip has nothing to do,
+    # and the destination is owed the bytes the visitor sent.
+    $stand->( 'outlate612', 'https://example.test/bookmark?from=saved' );
+    my ( $plain, $plain_err ) =
+      $request->( path => '/app/outlate612', query => 'filter=size:L;color:red' );
+    my $plain_location = $plain ? ( $plain->[3]{Location} // '' ) : '';
+    ok( $plain && $plain->[0] == 302
+          && $plain_location =~ /[?&]\Qfilter=size:L;color:red\E(?:&|\z)/,
+        '612 marker: an external redirect with no marker in it forwards an ordinary semicolon value byte for byte, never split into two parameters' )
+      or diag "location $plain_location $plain_err";
+
+    SKIP: {
+        skip 'node is not available on this machine', 7 if !command_in_path('node');
+
+        my $decoded_attr = sub {
+            my ($value) = @_;
+            return '' if !defined $value;
+            $value =~ s/&lt;/</g;
+            $value =~ s/&gt;/>/g;
+            $value =~ s/&quot;/"/g;
+            $value =~ s/&#39;/'/g;
+            $value =~ s/&amp;/&/g;
+            return $value;
+        };
+        my $capture = sub {
+            my ( $id, $scenario, $extra ) = @_;
+            my ($edit) = $request->( path => "/app/$id/edit" );
+            my $edit_html = $edit ? $edit->[2] : '';
+            my ($page_script) = grep { /ddPlayButton/ } ( $edit_html =~ /<script>(.*?)<\/script>/gs );
+            $page_script //= '';
+            $page_script =~ s/^ddSource\.value = .*;$//m;
+            $page_script =~ s/^ddLoadBlocks\(ddSource\.value\);$//m;
+            my ( $form_attrs, $form_html ) =
+              $edit_html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+            $form_attrs //= '';
+            $form_html  //= '';
+            my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
+            my ($play_attrs) = $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
+            my ($play_url) = ( $play_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+            my @inputs;
+            while ( $form_html =~ /<input([^>]*)>/g ) {
+                my $attrs = $1;
+                my %input = map { $_ => $decoded_attr->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] ) } qw(id name value type);
+                push @inputs, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+            }
+            my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, {
+                scenarios    => [$scenario],
+                has_play_url => defined $play_url && $play_url ne '' ? 1 : 0,
+                play_url     => $decoded_attr->($play_url),
+                form_action  => $decoded_attr->($form_action),
+                inputs       => \@inputs,
+                %{ $extra || {} },
+            } );
+            my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
+            return ( $facts ? $facts->{$scenario} : {}, "node exit $exit: $err" );
+        };
+        my $carriers = sub {
+            my ($f) = @_;
+            return sort { ( $a->{n} // 0 ) <=> ( $b->{n} // 0 ) }
+              ( @{ $f->{fetches} || [] }, @{ $f->{beacons} || [] }, @{ $f->{submits} || [] } );
+        };
+        my $carries = sub {
+            my ( $record, $marker ) = @_;
+            return ( $record->{instruction} // '' ) =~ /\Q$marker\E/
+              || ( $record->{body} // '' ) =~ /\Q$marker\E/;
+        };
+        # A form submit is a navigation the bridge never saw; the
+        # browser would post it, so it is replayed whole before
+        # the disk is judged, and an honest submit fix stands.
+        my $replay_submits = sub {
+            my ($f) = @_;
+            for my $submit ( @{ $f->{submits} || [] } ) {
+                my $destination = $submit->{action} // '';
+                $destination =~ s{\Ahttps?://[^/]+}{};
+                my ( $path, $query ) = split /\?/, $destination, 2;
+                $request->(
+                    path   => $path,
+                    ( defined $query ? ( query => $query ) : () ),
+                    method => 'POST',
+                    body   => join '&',
+                    map { uri_escape($_) . '=' . uri_escape( $submit->{fields}{$_} // '' ) }
+                      sort keys %{ $submit->{fields} || {} },
+                );
+            }
+        };
+        my $summary = sub {
+            my ($f) = @_;
+            return JSON::PP->new->encode( {
+                fetches => [ map { +{ n => $_->{n}, bytes => $_->{bytes}, keepalive => $_->{keepalive},
+                        accepted => $_->{accepted}, outcome => $_->{outcome}, mode => $_->{mode} } }
+                      @{ $f->{fetches} || [] } ],
+                beacons      => [ map { +{ n => $_->{n}, bytes => $_->{bytes}, accepted => $_->{accepted} } } @{ $f->{beacons} || [] } ],
+                submits      => [ map { +{ n => $_->{n}, mode => $_->{mode}, action => $_->{action} } } @{ $f->{submits} || [] } ],
+                navigations  => $f->{navigations},
+                beforeunload => $f->{beforeunload},
+                errors       => $f->{errors},
+            } );
+        };
+        my $stage = sub {
+            my ( $id, $scenario, $a, $b ) = @_;
+            $store->save_page(
+                Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( $id, 'old-612' ) ) );
+            return $capture->( $id, $scenario, {
+                instruction_a => $instruction_for->( $id, $a ),
+                instruction_b => $instruction_for->( $id, $b ),
+            } );
+        };
+
+        my ( $bf, $bf_err ) = $stage->( 'bfrevert612', 'bfcache_revert_resurrection', 'bf-a-612', 'bf-b-612' );
+        my ($bf_b) = grep { $carries->( $_, 'bf-b-612' ) } $carriers->($bf);
+        my @bf_a = grep { $bf_b && ( $_->{n} // 0 ) > ( $bf_b->{n} // 0 )
+              && $carries->( $_, 'bf-a-612' ) && ( $_->{accepted} // 1 ) } $carriers->($bf);
+        $replay_submits->($bf);
+        my $bf_disk = eval { $store->read_saved_entry('bfrevert612') } // '';
+        ok( @bf_a && $bf_disk =~ /bf-a-612/ && $bf_disk !~ /bf-b-612/
+              && ( @{ $bf->{navigations} || [] }
+                || grep { ( $_->{mode} // '' ) eq 'render' } @{ $bf->{submits} || [] } ),
+            '612 bfcache: a revert typed back after the discarded answer stored the newer text leaves on an accepted carrier before the render, and the disk stands at the reverted page, never a bare navigation over the wrong one' )
+          or diag "$bf_err; " . $summary->($bf) . '; disk holds ' . ( $bf_disk =~ /bf-b-612/ ? 'B' : $bf_disk =~ /bf-a-612/ ? 'A' : 'neither' );
+
+        my ( $lost, $lost_err ) = $stage->( 'acklost612', 'queued_revert_ack_lost', 'lost-a-612', 'lost-b-612' );
+        my ($lost_b) = grep { $carries->( $_, 'lost-b-612' ) } $carriers->($lost);
+        my @lost_a = grep { $lost_b && ( $_->{n} // 0 ) > ( $lost_b->{n} // 0 )
+              && $carries->( $_, 'lost-a-612' ) && ( $_->{accepted} // 1 ) } $carriers->($lost);
+        $replay_submits->($lost);
+        my $lost_disk = eval { $store->read_saved_entry('acklost612') } // '';
+        ok( @lost_a && $lost_disk =~ /lost-a-612/ && $lost_disk !~ /lost-b-612/,
+            '612 revert: a queued revert whose flight was stored and its answer lost still leaves on an accepted follow-up with no further input, and the disk stands reverted' )
+          or diag "$lost_err; " . $summary->($lost) . '; disk holds ' . ( $lost_disk =~ /lost-b-612/ ? 'B' : $lost_disk =~ /lost-a-612/ ? 'A' : 'neither' );
+
+        my ( $quota, $quota_err ) = $stage->( 'beaconquota612', 'pagehide_beacon_quota',
+            'quota-first-612 ' . ( 'x' x 40000 ), 'quota-newer-612 ' . ( 'y' x 40000 ) );
+        my $warned = grep { $_->{prevented} || ( $_->{returnValue} // '' ) ne '' } @{ $quota->{beforeunload} || [] };
+        my @quota_carried = grep { $carries->( $_, 'quota-newer-612' ) }
+          ( ( grep { $_->{accepted} } @{ $quota->{beacons} || [] } ),
+            ( grep { $_->{accepted} && $_->{keepalive} } @{ $quota->{fetches} || [] } ),
+            @{ $quota->{submits} || [] } );
+        ok( $warned || @quota_carried,
+            '612 quota: a pagehide beacon counts against the cumulative budget, so a different 40KiB edit on the next close is warned or leaves on an accepted carrier, never unwarned with both carriers refused' )
+          or diag "$quota_err; " . $summary->($quota);
+
+        my ( $enter, $enter_err ) = $stage->( 'enterbf612', 'enter_after_bfcache_play', 'enter-a-612', 'enter-b-612' );
+        my ($played) = @{ $enter->{submits} || [] };
+        my @after = grep { $played && ( $_->{n} // 0 ) > ( $played->{n} // 0 ) && $carries->( $_, 'enter-b-612' ) }
+          $carriers->($enter);
+        ok( @after && ( grep { ( $_->{mode} // '' ) eq 'edit' } @after )
+              && !( grep { ( $_->{mode} // '' ) eq 'render' } @after ),
+            '612 enter: implicit Enter after a bfcache restore from Play saves in edit mode, the render mode Play left standing never submitted again' )
+          or diag "$enter_err; " . $summary->($enter);
+
+        # The marker is whatever Play itself added, derived as the
+        # standing cells derive it, no spelling named here.
+        $store->save_page(
+            Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( 'marklate612', 'mark-612' ) ) );
+        my ($played_mark) = $capture->( 'marklate612', 'capture_autosave_then_play',
+            { instruction => $instruction_for->( 'marklate612', 'mark-612' ) } );
+        my $navigation = @{ $played_mark->{navigations} || [] } ? $played_mark->{navigations}[-1] : '';
+        my ( undef, $marker_query ) = split /\?/, $navigation, 2;
+        $marker_query //= '';
+        if ( $marker_query eq '' ) {
+            ok( 1, '612 marker: Play adds no query marker, so no strip can split a semicolon value beside one' );
+            ok( 1, '612 marker: and no internal bookmark can forward one' );
+            ok( 1, '612 marker: in either order' );
+        }
+        else {
+            my @keys = map { ( split /=/, $_, 2 )[0] } split /&/, $marker_query;
+            my ( $beside, $beside_err ) = $request->(
+                path  => '/app/outlate612',
+                query => "$marker_query&filter=size:L;color:red",
+            );
+            my $beside_location = $beside ? ( $beside->[3]{Location} // '' ) : '';
+            ok( $beside && $beside->[0] == 302
+                  && $beside_location =~ /[?&]\Qfilter=size:L;color:red\E(?:&|\z)/
+                  && !( grep { $beside_location =~ /[?&;]\Q$_\E(?:=|[&;]|\z)/ } @keys ),
+                '612 marker: an ampersand marker dropped from an external redirect leaves the ordinary semicolon value whole beside it' )
+              or diag "query $marker_query location $beside_location $beside_err";
+
+            # The internal half, observable at the Location: a
+            # bookmark to a bookmark that leaves. The semicolon
+            # strip read ampersands only on this path, so one order
+            # swallowed the ordinary pair and the other forwarded
+            # the marker encoded inside it.
+            $stand->( 'jumplate612', '/app/outlate612' );
+            for my $case ( [ "$marker_query;keep612=1", 'marker first' ],
+                [ "keep612=1;$marker_query", 'ordinary first' ] )
+            {
+                my ( $semi, $semi_err ) = $request->( path => '/app/jumplate612', query => $case->[0] );
+                my $semi_location = $semi ? ( $semi->[3]{Location} // '' ) : '';
+                ok( $semi && $semi->[0] == 302
+                      && $semi_location =~ /[?&;]keep612=1(?:[&;]|\z)/
+                      && !( grep { $semi_location =~ /[?&;]\Q$_\E(?:=|[&;]|\z)/ } @keys ),
+                    "612 marker: a semicolon marker through an internal bookmark to an external one, $case->[1], is dropped and the ordinary parameter stands as its own pair" )
+                  or diag "query $case->[0] location $semi_location $semi_err";
+            }
+        }
+    }
+}
+
 done_testing();
 
 __END__
@@ -3439,7 +3781,13 @@ failed open leaves discovery nothing to prune by; group widening
 where the mode lands and the chown behind it fails unchecked;
 staging orphans no sweep ever claims; a hardlinked bookmark,
 whose other name the rename leaves stale; and legacy migration
-unlinking its own source, which wants its own ticket.
+unlinking its own source, which wants its own ticket. Flagged in
+the latest round and deliberately not pinned here: the id 0
+through the Ajax PageRuntime path, which tickets 570 and 646 own
+between them, not Play; and the pre-existing CODE shapes standing
+behind a fragment, a POST body and an edit GET, none of them a
+Play save and each wanting its own ticket rather than a cell
+smuggled into this one.
 
 =head1 REAL ACK, WHAT IS REAL AND WHAT IS STUBBED
 
@@ -3466,7 +3814,10 @@ answers survive as fault injection only, never a success path:
 500, network rejection, abort, 204, a redirected login, a stale
 editor 200, saved "0", a bare saved flag, a numeric play_url, and
 the bridge's one mutation, an instruction field lost on the way,
-which the real app then answers itself. The skill 409 is the real
+which the real app then answers itself, and the
+stored-then-aborted answer, where the exact bytes are bridged and
+the real app stores them whole before the fetch rejects, the lost
+acknowledgement on the wire. The skill 409 is the real
 app's. No stub computes a play_url, composes an instruction or
 decides saved; accepted on a bridged record reports only that the
 server answered 2xx. Converted cells all stayed green, so none
@@ -3482,15 +3833,29 @@ posting the edit form (87-88); a warned close cancelled never
 queueing the newer edit (89); semicolon marker strip in both
 orders (153-154); BOOKMARK 0 acked under the old name (180). A
 cleared BOOKMARK answering no 500 or leak (179) is green today.
+Latest round, red today, every fault proven before it was pinned:
+a BOOKMARK under a standing page file and an overlong component
+dying instead of refusing (181-182); an ordinary semicolon value
+split with no marker present (183) and beside an ampersand marker
+(188); a bfcache revert Played bare over the newer text the
+discarded answer stored (184); a queued revert dropped when the
+flight was stored and its answer lost (185); a pagehide beacon
+uncounted against the quota, the next close unwarned and both
+carriers refused (186); implicit Enter after a restore from Play
+submitting the render mode still standing (187); and the semicolon
+marker through an internal bookmark to an external one, both
+orders (189-190).
 
 =head1 PLAY VERSUS STORAGE INVENTORY, NOTHING DELETED
 
-Test numbers after this rebuild, 180 cells. Play scope: 1-105
+Test numbers after this rebuild, 190 cells. Play scope: 1-105
 (editor, state machine, ack fault injection, routes, ordinary
 POSTs), 120-128 (closing carriers), 137-158 (main path, skill,
 answer, code, marker, real rename), 172-175 (save refusals, the
 borderline group - server half of the save, kept with Play here),
-179-180 (falsy id). Storage excess: 106-119 (failed write, 240
+179-180 (falsy id), 181-190 (latest round: the two refusals
+borderline with 172-175, the rest Play and its marker). Storage
+excess: 106-119 (failed write, 240
 character staging and migration, discovery at rename, terminated
 writer, staging spellings), 129-136 (trailing dot root, long root
 basename, occupied staging name), 159-171 (read-only parent,
@@ -3507,9 +3872,10 @@ before the split is ruled would leave them untested.
 Follow-up ticket sketch, storage atomicity: move 106-119, 129-136,
 159-171 and 176-178 whole to their own test under a PageStore
 ticket, and pin there what this round names only - a staging
-marker under umask 0777 left unreadable, a BOOKMARK under a flat
-file answering 500 with a path leak, and overlong components -
-beside the existing failed write, staging home, discovery, marker,
+marker under umask 0777 left unreadable - a BOOKMARK under a flat
+file and overlong components are pinned here now, 181-182, and
+travel with the split - beside the existing failed write, staging
+home, discovery, marker,
 modes, read-only parent and umask cells, with the EXDEV and
 Windows flags above carried over unpinned.
 
