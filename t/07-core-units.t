@@ -6556,7 +6556,8 @@ dies_like(
     my $branch_keeper = Developer::Dashboard::Housekeeper->new( paths => $branch_paths );
     my $state_base = $branch_paths->state_base_root;
     my $active_root = File::Spec->catdir( $branch_home, '.developer-dashboard' );
-    my $stale_dir = File::Spec->catdir( $state_base, 'stale-invalid-json' );
+    my $invalid_dir = File::Spec->catdir( $state_base, 'held-invalid-json' );
+    my $absent_dir = File::Spec->catdir( $state_base, 'stale-absent-runtime' );
     # Issue 479, PR 582 review: a state root's directory name
     # IS its runtime key (the 32-hex hash of its runtime root),
     # so the scanned root is staged in that shape and its
@@ -6569,12 +6570,22 @@ dies_like(
     my $live_dir = File::Spec->catdir( $state_base, $live_key );
     my $existing_runtime_root = File::Spec->catdir( $branch_home, 'existing-runtime', '.developer-dashboard' );
     my $preserved_dir = File::Spec->catdir( $state_base, 'preserved-runtime' );
-    make_path( $active_root, $stale_dir, File::Spec->catdir( $live_dir, 'collectors' ), $existing_runtime_root, $preserved_dir );
+    make_path( $active_root, $invalid_dir, $absent_dir, File::Spec->catdir( $live_dir, 'collectors' ), $existing_runtime_root, $preserved_dir );
 
-    my $stale_meta = File::Spec->catfile( $stale_dir, 'runtime.json' );
-    open my $stale_meta_fh, '>', $stale_meta or die "Unable to write $stale_meta: $!";
-    print {$stale_meta_fh} "{ not-json }\n";
-    close $stale_meta_fh or die "Unable to close $stale_meta: $!";
+    my $invalid_meta = File::Spec->catfile( $invalid_dir, 'runtime.json' );
+    open my $invalid_meta_fh, '>', $invalid_meta or die "Unable to write $invalid_meta: $!";
+    print {$invalid_meta_fh} "{ not-json }\n";
+    close $invalid_meta_fh or die "Unable to close $invalid_meta: $!";
+
+    my $absent_meta = File::Spec->catfile( $absent_dir, 'runtime.json' );
+    open my $absent_meta_fh, '>', $absent_meta or die "Unable to write $absent_meta: $!";
+    print {$absent_meta_fh} json_encode(
+        {
+            runtime_root => File::Spec->catdir( $branch_home, 'gone-runtime', '.developer-dashboard' ),
+            app_name     => $branch_paths->app_name,
+        }
+    );
+    close $absent_meta_fh or die "Unable to close $absent_meta: $!";
 
     my $preserved_meta = File::Spec->catfile( $preserved_dir, 'runtime.json' );
     open my $preserved_meta_fh, '>', $preserved_meta or die "Unable to write $preserved_meta: $!";
@@ -6591,7 +6602,7 @@ dies_like(
     print {$pid_fh} "$$\n";
     close $pid_fh or die "Unable to close $pidfile: $!";
 
-    for my $aged_path ( $stale_dir, $stale_meta, $live_dir, File::Spec->catdir( $live_dir, 'collectors' ), $pidfile, $preserved_dir, $preserved_meta ) {
+    for my $aged_path ( $invalid_dir, $invalid_meta, $absent_dir, $absent_meta, $live_dir, File::Spec->catdir( $live_dir, 'collectors' ), $pidfile, $preserved_dir, $preserved_meta ) {
         utime time - 7200, time - 7200, $aged_path or die "Unable to age $aged_path: $!";
     }
 
@@ -6605,6 +6616,7 @@ dies_like(
     # neither be needed nor accepted here (the hermetic block
     # below carries that negative control).
     my @removed;
+    my $held = [];
     {
         no warnings 'redefine';
         local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub {
@@ -6618,13 +6630,23 @@ dies_like(
         @removed = $branch_keeper->_cleanup_state_roots(
             min_age_seconds => 60,
             scanned         => { state_roots => 0, ajax_temp_files => 0 },
+            held            => $held,
         );
-        ok( !-d $stale_dir, 'cleanup_state_roots removes stale state roots with invalid metadata payloads' );
+        ok( -d $invalid_dir, 'cleanup_state_roots holds aged state roots with invalid metadata payloads whole (issue 573)' );
+        ok(
+            ( grep { $_->{kind} eq 'state-root' && $_->{path} eq $invalid_dir && ( $_->{reason} // '' ) =~ /[A-Za-z]/ } @{$held} ),
+            'cleanup_state_roots names the invalid-metadata root it held, with a reason in words',
+        );
+        ok(
+            !( grep { $_->{path} eq $invalid_dir } @removed ),
+            'cleanup_state_roots never reports an invalid-metadata root as removed',
+        );
+        ok( !-d $absent_dir, 'cleanup_state_roots still removes aged state roots whose recorded runtime root is confirmed absent' );
         ok( -d $live_dir, 'cleanup_state_roots keeps state roots whose collector pidfile points at a live process' );
         ok( -d $preserved_dir, 'cleanup_state_roots keeps old state roots whose runtime metadata still points at an existing runtime root' );
         ok(
-            grep( { $_->{path} eq $stale_dir } @removed ),
-            'cleanup_state_roots reports stale invalid-metadata roots as removed',
+            ( grep { $_->{path} eq $absent_dir } @removed ),
+            'cleanup_state_roots reports confirmed-absent roots as removed',
         );
         ok( !$branch_keeper->_state_root_is_stale( $preserved_dir, 60 ), '_state_root_is_stale keeps roots whose runtime metadata still resolves to a live runtime root' );
         ok( $branch_keeper->_state_root_has_live_collectors($live_dir), '_state_root_has_live_collectors returns true for live collector pidfiles' );
@@ -6637,7 +6659,10 @@ dies_like(
     print {$blank_runtime_meta_fh} json_encode( { runtime_root => '' } );
     close $blank_runtime_meta_fh or die "Unable to close $blank_runtime_meta: $!";
     utime time - 7200, time - 7200, $blank_runtime_meta_dir, $blank_runtime_meta or die "Unable to age $blank_runtime_meta_dir metadata";
-    ok( $branch_keeper->_state_root_is_stale( $blank_runtime_meta_dir, 60 ), '_state_root_is_stale treats empty runtime_root metadata as stale' );
+    ok( !$branch_keeper->_state_root_is_stale( $blank_runtime_meta_dir, 60 ), '_state_root_is_stale never treats empty runtime_root metadata as stale (issue 573)' );
+    my ( $blank_verdict, $blank_reason ) = $branch_keeper->_state_root_verdict( $blank_runtime_meta_dir, 60 );
+    is( $blank_verdict, 'held', '_state_root_verdict holds a root whose metadata records no runtime root' );
+    ok( ( $blank_reason // '' ) =~ /[A-Za-z]/, '_state_root_verdict gives the held rootless root a reason in words' );
 
     my $missing_runtime_meta_dir = File::Spec->catdir( $state_base, 'missing-runtime-root' );
     make_path($missing_runtime_meta_dir);
@@ -6646,7 +6671,7 @@ dies_like(
     print {$missing_runtime_meta_fh} json_encode( { runtime_root => File::Spec->catdir( $branch_home, 'missing-runtime', '.developer-dashboard' ) } );
     close $missing_runtime_meta_fh or die "Unable to close $missing_runtime_meta: $!";
     utime time - 7200, time - 7200, $missing_runtime_meta_dir, $missing_runtime_meta or die "Unable to age $missing_runtime_meta_dir metadata";
-    ok( $branch_keeper->_state_root_is_stale( $missing_runtime_meta_dir, 60 ), '_state_root_is_stale treats missing runtime_root metadata targets as stale' );
+    ok( $branch_keeper->_state_root_is_stale( $missing_runtime_meta_dir, 60 ), '_state_root_is_stale treats a recorded absolute runtime root confirmed absent as stale' );
 
     my $array_meta_dir = File::Spec->catdir( $state_base, 'array-metadata' );
     make_path($array_meta_dir);
@@ -6655,6 +6680,9 @@ dies_like(
     print {$array_meta_fh} "[]\n";
     close $array_meta_fh or die "Unable to close $array_meta_file: $!";
     ok( !$branch_keeper->_read_state_metadata($array_meta_dir), '_read_state_metadata rejects non-hash JSON payloads' );
+    utime time - 7200, time - 7200, $array_meta_dir, $array_meta_file or die "Unable to age $array_meta_dir metadata";
+    my ($array_verdict) = $branch_keeper->_state_root_verdict( $array_meta_dir, 60 );
+    is( $array_verdict, 'held', '_state_root_verdict holds an aged root whose metadata is not a record (issue 573)' );
 
     my $young_dir = File::Spec->catdir( $state_base, 'young-state-root' );
     make_path($young_dir);

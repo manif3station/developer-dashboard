@@ -609,6 +609,15 @@
 #    Held whole and named in the report for the operator, a
 #    truly absent control collected in the same run. Runs on
 #    every leg, no symlink staged.
+# 47. A recorded root that is no absolute path is cannot-tell
+#    too. The writer records an absolute layer path, only, but
+#    metadata recording a bare name, blank space, a number or a
+#    relative path was judged against whatever directory the
+#    collector stood in, and a name absent there deleted the
+#    whole aged root, sessions included, as routine cleanup.
+#    Held whole and named, a truly absent absolute control
+#    collected and a standing absolute layer kept in the same
+#    run. Runs on every leg, no symlink staged.
 #
 # MULTI-SESSION, throughout: one user is several browsers.
 # Three real logins each for rotation, removal and logout,
@@ -4554,6 +4563,125 @@ SEAM
         }
         chdir $REPO or die "Unable to chdir to $REPO: $!";
     }
+
+    # --- (47) A recorded root that is no absolute path ------------
+    # Cell 46 held absent, corrupt and rootless metadata. The
+    # scalar shape stands beside it: metadata that parses and
+    # records a runtime_root the writer could never have written
+    # - it records an absolute layer path, only - such as a bare
+    # name, a relative path, a number or blank space. The stale
+    # test judges that name against whatever directory the
+    # collector happens to stand in, a name absent there reads as
+    # a layer confirmed absent, and the whole aged root goes,
+    # sessions included, as routine cleanup; the same root
+    # judged from another directory could stand, which is
+    # cannot-tell wearing an answer. THE CONTRACT: each such root
+    # is held whole, its sessions standing, never among the
+    # routine removals, and named in the report for the operator,
+    # exactly as cell 46. A truly stale control, its absolute
+    # layer confirmed absent, collected in the same run is the
+    # witness, and an aged root recording a standing absolute
+    # layer stands beside it, so a fix that deletes or holds by
+    # age alone cannot pass. The collector directory is the
+    # throwaway home itself, asserted to hold none of the
+    # recorded names, so the relative judgement is the one
+    # staged and no machine tree decides it. No symlink is
+    # staged, so the block runs on every leg.
+    {
+        require Developer::Dashboard::Housekeeper;
+        my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
+        local $ENV{TEMP}   = $tmp;
+        local $ENV{TMP}    = $tmp;
+        my $home = tempdir( CLEANUP => 1 );
+        my $rt   = build_runtime($home);
+        chdir $home or die "Unable to chdir to $home: $!";
+        my @sess_roots = $rt->{paths}->sessions_roots;
+        my $base = dirname( dirname( $sess_roots[0] ) );
+        my %shapes = (
+            bare573meta     => 'x',
+            blank573meta    => ' ',
+            number573meta   => 123,
+            relative573meta => File::Spec->catdir( 'gone57347', '.developer-dashboard' ),
+        );
+        my %roots;
+        for my $name ( sort keys %shapes ) {
+            my $root = File::Spec->catdir( $base, $name );
+            wfile( File::Spec->catfile( $root, 'sessions', "held-$name.json" ), "{}\n" );
+            wfile( File::Spec->catfile( $root, 'runtime.json' ),
+                $JSON->encode( { runtime_root => $shapes{$name} } ) );
+            $roots{$name} = $root;
+        }
+        my $stale = File::Spec->catdir( $base, 'stale573control47' );
+        wfile( File::Spec->catfile( $stale, 'sessions', 'gone573.json' ), "{}\n" );
+        wfile( File::Spec->catfile( $stale, 'runtime.json' ),
+            $JSON->encode( { runtime_root => File::Spec->catdir( $home, 'gone57347-absent', '.developer-dashboard' ) } ) );
+        my $standing_layer = File::Spec->catdir( $home, '.developer-dashboard' );
+        my $kept = File::Spec->catdir( $base, 'kept573standing47' );
+        wfile( File::Spec->catfile( $kept, 'sessions', 'kept573.json' ), "{}\n" );
+        wfile( File::Spec->catfile( $kept, 'runtime.json' ),
+            $JSON->encode( { runtime_root => $standing_layer } ) );
+        my $old = time() - 7200;
+        for my $dir ( values %roots, $stale, $kept ) {
+            utime $old, $old, $dir or die "Unable to age $dir: $!";
+        }
+        ok( -d $base && -d $standing_layer
+              && !( grep { !-f File::Spec->catfile( $_, 'runtime.json' ) } values %roots )
+              && !( grep { File::Spec->file_name_is_absolute($_) } values %shapes )
+              && !( grep { lstat $_ } values %shapes )
+              && !lstat File::Spec->catdir( $home, 'gone57347-absent' )
+              && !( grep { ( stat $_ )[9] > $old } values %roots, $stale, $kept ),
+            'premise: four aged roots recording no absolute runtime root, a bare name, blank space, a number and a relative path, none standing in the collector directory, sessions in each, the control layer truly absent and a standing absolute layer beside it' );
+
+        my $report = eval {
+            Developer::Dashboard::Housekeeper->new( paths => $rt->{paths} )
+              ->run( min_age_seconds => 3600 );
+        };
+        my $crash = $@ || '';
+        my $encoded = ref $report eq 'HASH' ? $JSON->encode($report) : '';
+        ok( !lstat $stale,
+            'witness: the truly absent aged root really was collected in the same run' )
+          or diag("report [$encoded] crash [$crash]");
+
+        # Every string the report carries, as cell 46, so a path
+        # named under any honest key counts.
+        my @strings;
+        my $collect;
+        $collect = sub {
+            my ($v) = @_;
+            if    ( ref $v eq 'HASH' )  { $collect->($_) for values %{$v} }
+            elsif ( ref $v eq 'ARRAY' ) { $collect->($_) for @{$v} }
+            elsif ( defined $v )        { push @strings, $v }
+        };
+        $collect->($report) if ref $report eq 'HASH';
+        my @removed_paths = ref $report eq 'HASH'
+          ? map { ref $_ eq 'HASH' ? ( $_->{path} // '' ) : '' } @{ $report->{removed} || [] }
+          : ();
+        my %label = (
+            bare573meta     => 'a bare name as its runtime root',
+            blank573meta    => 'blank space as its runtime root',
+            number573meta   => 'a number as its runtime root',
+            relative573meta => 'a relative path as its runtime root',
+        );
+        for my $name ( sort keys %roots ) {
+            my $root = $roots{$name};
+            ok( -d $root
+                  && -f File::Spec->catfile( $root, 'sessions', "held-$name.json" )
+                  && !( grep { $_ eq $root } @removed_paths )
+                  && ( grep { index( $_, $root ) >= 0 } @strings ),
+                "(47) an aged state root recording $label{$name} is held and named in the report, never deleted against the collector directory - its session stands" )
+              or diag( "root standing " . ( -d $root ? 1 : 0 )
+                  . ', session standing '
+                  . ( -f File::Spec->catfile( $root, 'sessions', "held-$name.json" ) ? 1 : 0 )
+                  . " report [$encoded] crash [$crash]" );
+        }
+        ok( -d $kept
+              && -f File::Spec->catfile( $kept, 'sessions', 'kept573.json' )
+              && !( grep { $_ eq $kept } @removed_paths ),
+            '(47) guard: an aged root recording a standing absolute layer stands unremoved - age alone deletes nothing' )
+          or diag("report [$encoded] crash [$crash]");
+        chdir $REPO or die "Unable to chdir to $REPO: $!";
+    }
 }
 
 # =====================================================================
@@ -5411,7 +5539,11 @@ running or dying loud, never a project shadow and never an unknown
 command, a custom command of no built-in name still running; and an aged
 state root with absent, corrupt or rootless metadata is held whole
 and named in the report, never deleted unconditionally, a truly
-absent control collected beside it. The header records the
+absent control collected beside it; and an aged root recording no
+absolute runtime root - a bare name, blank space, a number or a
+relative path, none of which the writer can have written - is held
+and named likewise, never deleted against whatever directory the
+collector happens to stand in. The header records the
 neighbouring suites, the exact three logout pins amended in this
 branch with their measured baseline reds and the one downstream
 staging change, and the guards that must stay green. Every valid
