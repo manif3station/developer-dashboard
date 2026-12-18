@@ -1,6 +1,32 @@
 use strict;
 use warnings;
 
+# Issue 479, Ryan rulings 18 Dec 2026, the identity contract
+# every kill cell in this file is judged by. A pattern, a
+# title, a port number or a dashboard-shaped command line is
+# candidacy, never identity: an ambiguous or unmarked
+# process may be discovered and named, and an unmarked
+# legacy serve may survive a stop reported, but neither is
+# ever signalled. Identity is positive proof only - this
+# runtime's own readable DEVELOPER_DASHBOARD_RUNTIME_ROOT
+# marker, or a record this runtime wrote validated against
+# the live process (start ticks where the record carries
+# them); a recorded pid, pidfile or listener with no such
+# proof survives, however web-shaped or perl-shaped it
+# looks. A specific host must match; a wildcard or a missing
+# host is no identity and is taken only with proof. Pattern
+# termination needs an explicit runtime scope (no scope, no
+# kill), guards init, self and the low system pids before
+# the first TERM, rechecks ticks and marker before KILL,
+# never aborts on one unkillable survivor, returns false
+# while a survivor stands, shares one 15 second deadline
+# for the whole burst, and sends no unchecked Windows tree
+# kill. Every refusal cell carries a proven-own positive
+# control beside it, so refusing everything cannot pass.
+# _looks_like_web_process stays candidacy: spaced and
+# quoted shapes must be visible there, and the identity
+# gate decides the signal.
+
 # Suppress warnings from external libraries while testing
 BEGIN {
     $SIG{__WARN__} = sub {
@@ -99,6 +125,48 @@ sub _isolate_realtime_port {
     close $sock;
     $config->save_global_web_settings( websocket_port => $port );
     return $port;
+}
+
+# _probe_free_web_port()
+# Issue 479: a web port free at the moment of the call, for
+# a real serve in this file. The fixed 7898/7903/7904 binds
+# collided with neighbours on a shared box, and a fixed
+# number invited cleanup by number; each real serve probes
+# its own port just before it starts, exactly as the
+# realtime port above, and cleanup signals only the pid
+# this file recorded, never a listener found by number.
+# Input: none.
+# Output: the probed port.
+sub _probe_free_web_port {
+    my $sock = IO::Socket::INET->new(
+        LocalAddr => '0.0.0.0',
+        LocalPort => 0,
+        Listen    => 1,
+        Proto     => 'tcp',
+    ) or die "cannot probe a free web port: $!";
+    my $port = $sock->sockport;
+    close $sock;
+    return $port;
+}
+
+# _own_runtime_marker_reader($root, @pids)
+# Issue 479: the _read_process_env_marker seam with the
+# named pids carrying this runtime's own marker - the
+# positive identity proof a kill cell needs - and every
+# other read falling through to the real reader, so no
+# other evidence in the cell is faked.
+# Input: this runtime's state root and the proven pids.
+# Output: code reference for the marker seam.
+sub _own_runtime_marker_reader {
+    my ( $root, @pids ) = @_;
+    my %own  = map { $_ => 1 } @pids;
+    my $real = \&Developer::Dashboard::RuntimeManager::_read_process_env_marker;
+    return sub {
+        my ( $self, $pid, $key ) = @_;
+        return $root
+          if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' && $own{$pid};
+        return $self->$real( $pid, $key );
+    };
 }
 
 sub dies_like {
@@ -379,6 +447,7 @@ ok( !defined $manager->web_state, 'no web state file exists initially' );
 }
 
 my $pid;
+my $web_port;
 {
     my @spawned;
     my $windows_pid = 7123;
@@ -628,18 +697,19 @@ my $pid;
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return ( { pid => $$, args => 'perl -Ilib bin/d2 serve' } ) };
     ok( !$manager->running_web, 'no managed web process is running initially' );
     _isolate_realtime_port($config);
-    $pid = $manager->start_web( host => '0.0.0.0', port => 7898 );
+    $web_port = _probe_free_web_port();
+    $pid = $manager->start_web( host => '0.0.0.0', port => $web_port );
 }
 ok( $pid > 0, 'background web start returns a pid' );
 my $running;
 for ( 1 .. 20 ) {
     $running = $manager->running_web;
-    last if $running && $running->{pid} == $pid && ( $running->{port} || 0 ) == 7898;
+    last if $running && $running->{pid} == $pid && ( $running->{port} || 0 ) == $web_port;
     sleep 0.1;
 }
 is( $running->{pid}, $pid, 'running_web reads the managed pid' );
 is( $running->{host}, '0.0.0.0', 'running_web reports configured host' );
-is( $running->{port}, 7898, 'running_web reports configured port' );
+is( $running->{port}, $web_port, 'running_web reports configured port' );
 if ( !$manager->_is_managed_web($pid) ) {
     diag 'managed web identity: pid=' . $pid
       . ' namespace=' . $manager->_same_pid_namespace($pid)
@@ -649,7 +719,7 @@ if ( !$manager->_is_managed_web($pid) ) {
 ok( $manager->_is_managed_web($pid), 'started pid is recognized as a managed web process' );
 my $dedup_pid;
 for ( 1 .. 20 ) {
-    $dedup_pid = scalar( $manager->start_web( host => '0.0.0.0', port => 7898 ) );
+    $dedup_pid = scalar( $manager->start_web( host => '0.0.0.0', port => $web_port ) );
     last if $dedup_pid == $pid;
     sleep 0.1;
 }
@@ -724,11 +794,11 @@ else {
     };
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub {
         my ( undef, $requested_pid ) = @_;
-        return $requested_pid == $pid ? 'd2 web: 127.0.0.1:7898' : undef;
+        return $requested_pid == $pid ? "d2 web: 127.0.0.1:$web_port" : undef;
     };
     my @title_prefixed = $manager->_find_processes_by_prefix('d2 web:');
     ok( scalar @title_prefixed, 'process prefix scan falls back to the readable process title when the ps command line itself is not prefixed' );
-    is( $title_prefixed[0]{args}, 'd2 web: 127.0.0.1:7898', 'process prefix scan returns the recovered process title when the fallback path matches' );
+    is( $title_prefixed[0]{args}, "d2 web: 127.0.0.1:$web_port", 'process prefix scan returns the recovered process title when the fallback path matches' );
 }
 
 $manager->_write_web_state( { pid => $pid, host => 'scan.host', port => 9999, status => 'running' } );
@@ -740,7 +810,7 @@ $files->remove('web_pid');
             {
                 pid  => $pid,
                 uid  => $< + 0,
-                args => 'd2 web: 0.0.0.0:7898',
+                args => "d2 web: 0.0.0.0:$web_port",
             }
         );
     };
@@ -756,7 +826,7 @@ $files->write( 'web_pid', "$pid\n" );
             {
                 pid  => 410_001,
                 uid  => $< + 1,
-                args => 'd2 web: foreign:7898',
+                args => "d2 web: foreign:$web_port",
             },
             {
                 pid  => 410_002,
@@ -858,17 +928,18 @@ ok( !-f $files->web_pid, 'cleanup is idempotent for pid files' );
 # which silently falsifies the missing-file web_log assertion further
 # down). Verify the death here, and kill lingering server processes so
 # the state stop_web promised is the state later assertions see. The
-# server set is the recorded pid plus whatever still holds the port:
-# a pid holding this test's listen socket is this test's server by
-# construction, while the bare recorded pid is only signalled when it
-# still identifies as the managed web process, so a recycled pid
+# Issue 479: the server set is the recorded pid alone. A
+# listener found by port number is not identity - on a
+# shared box that number can be a neighbour's by the time
+# cleanup runs - so cleanup never signals by number, and
+# the recorded pid is only signalled when it still
+# identifies as the managed web process, so a recycled pid
 # belonging to a stranger is never signalled. process_running alone is
 # existence only - a killed child can linger as a zombie - so gone
 # means not running or reported exited.
 my $web_server_pids = sub {
     my %pids;
     $pids{$pid} = 1 if $pid;
-    $pids{$_} = 1 for $manager->_listener_pids_for_port(7898);
     return keys %pids;
 };
 my $process_gone = sub {
@@ -888,10 +959,9 @@ for ( 1 .. 50 ) {
 }
 for my $signal (qw(TERM KILL)) {
     last if $server_gone->();
-    my %listeners = map { $_ => 1 } $manager->_listener_pids_for_port(7898);
     for my $candidate ( $web_server_pids->() ) {
         next if $process_gone->($candidate);
-        next if !$listeners{$candidate} && !$manager->_is_managed_web($candidate);
+        next if !$manager->_is_managed_web($candidate);
         Developer::Dashboard::GoRoutine::terminate_process( $candidate, $signal );
     }
     for ( 1 .. 50 ) {
@@ -1028,12 +1098,13 @@ my $daemon_error_manager = Developer::Dashboard::RuntimeManager->new(
     like( $buffer, qr/^err: daemon boom/, '_run_web_child writes daemon failures to the startup pipe' );
 }
 
+my $serve_error_port = _probe_free_web_port();
 my $serve_error_manager = Developer::Dashboard::RuntimeManager->new(
     app_builder => sub {
         return Local::RuntimeServer->new(
             fail_serve => 1,
             host       => '0.0.0.0',
-            port       => 7904,
+            port       => $serve_error_port,
         );
     },
     config => $config,
@@ -1044,7 +1115,7 @@ my $serve_error_manager = Developer::Dashboard::RuntimeManager->new(
 {
     my $buffer = '';
     open my $writer, '>', \$buffer or die $!;
-    my $serve_exit = $serve_error_manager->_run_web_child( $writer, '0.0.0.0', 7904, detach => 0, redirect => 0 );
+    my $serve_exit = $serve_error_manager->_run_web_child( $writer, '0.0.0.0', $serve_error_port, detach => 0, redirect => 0 );
     is( $serve_exit, 1, '_run_web_child returns a non-zero exit code for serve failures' );
     like( $buffer, qr/^ok\|/, '_run_web_child reports a successful bind before a serve-loop failure' );
     is(
@@ -1833,7 +1904,7 @@ JSON
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::_web_runtime_ready = sub { return 1 };
     _isolate_realtime_port($config);
-    my $restart = $manager->restart_all( host => '0.0.0.0', port => 7903 );
+    my $restart = $manager->restart_all( host => '0.0.0.0', port => _probe_free_web_port() );
     ok( $restart->{web_pid} > 0, 'restart_all starts a background web process' );
     is_deeply(
         [ map { $_->{name} } @{ $restart->{collectors} } ],
@@ -2061,7 +2132,8 @@ END {
 
 {
     _isolate_realtime_port($config);
-    my $web_pid = $manager->start_web( host => '0.0.0.0', port => 7904 );
+    my $restart_port = _probe_free_web_port();
+    my $web_pid = $manager->start_web( host => '0.0.0.0', port => $restart_port );
     ok( $web_pid > 0, 'background web process starts before restart singleton cleanup coverage' );
     local $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = $paths->state_root;
     my $ajax_name = 'RESTART-ME-' . $$;
@@ -2083,7 +2155,7 @@ END {
         return Developer::Dashboard::GoRoutine::process_running($ajax_pid)
           ? ( { pid => $ajax_pid, args => "d2 ajax: $ajax_name" } ) : ();
     };
-    my $restart_with_ajax = $manager->restart_all( host => '0.0.0.0', port => 7904 );
+    my $restart_with_ajax = $manager->restart_all( host => '0.0.0.0', port => $restart_port );
     ok( $restart_with_ajax->{web_pid} > 0, 'restart_all still restarts the web service when singleton ajax workers are present' );
     for ( 1 .. 20 ) {
         last if !Developer::Dashboard::GoRoutine::process_running($ajax_pid);
@@ -2100,6 +2172,11 @@ END {
     sleep 0.2;
     $files->write( 'web_pid', "$stubborn_web\n" );
     $manager->_write_web_state( { pid => $stubborn_web, host => '0.0.0.0', port => 7906, status => 'running' } );
+    # Issue 479: the recorded pid is this runtime's own by
+    # marker, not by the number or the title alone.
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _own_runtime_marker_reader( $paths->state_root, $stubborn_web );
     is( $manager->stop_web, $stubborn_web, 'stop_web returns the stubborn pid before escalating' );
     my $web_exited = _poll_exited( $stubborn_web, 30 );
     if ( !$web_exited && $UNDER_COVER && Developer::Dashboard::GoRoutine::process_running($stubborn_web) ) {
@@ -2274,7 +2351,19 @@ END {
             }
         );
     };
-    ok( $manager->_pkill_perl('^d2 web:'), 'pkill fallback succeeds even when pkill is unavailable' );
+    # Issue 479: the title alone is not identity, and no
+    # scope is no kill. The real unmarked child survives the
+    # unscoped pattern; the same child carrying this
+    # runtime's marker, under an explicit scope, is the
+    # positive control the termination below judges.
+    $manager->_pkill_perl('^d2 web:');
+    sleep 0.2;
+    ok( !Developer::Dashboard::GoRoutine::process_exited($fallback_child),
+        'issue 479: an unmarked titled child is discovered, never signalled, with no scope' );
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _own_runtime_marker_reader( $paths->state_root, $fallback_child );
+    ok( $manager->_pkill_perl( '^d2 web:', undef, { runtime_root => $paths->state_root } ),
+        'pkill fallback succeeds even when pkill is unavailable' );
     # Proof 1137, Windows: this cell polled two seconds, then
     # KILLed the child itself and read the exit immediately.
     # The self-KILL could pass a fallback that terminated
@@ -2298,19 +2387,15 @@ END {
 {
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::capture = sub (&) { return ( '', '', 2 ) };
-    # The stubbed capture makes pkill fail unexpectedly (exit 2), so
-    # the POSIX branch returns undef. Windows never calls pkill - its
-    # branch scans and signals directly and always returns 1 - so the
-    # same stub leaves the Windows result at 1 (build #251 failed this
-    # test on Windows expecting undef). Assert each platform's own
-    # contract; the test count is unchanged either way.
-    my $is_windows = $^O eq 'MSWin32';
-    if ($is_windows) {
-        ok( $manager->_pkill_perl('^d2 web:'), '_pkill_perl returns true on Windows where there is no pkill call to fail' );
-    }
-    else {
-        ok( !defined $manager->_pkill_perl('^d2 web:'), '_pkill_perl returns undef for unexpected pkill failures' );
-    }
+    # Issue 479, obsolete pin restated honestly: the system
+    # pkill road is gone - it named no pids, so it could
+    # honour no floor, scope, identity recheck or
+    # escalation - and with it the old undef-on-unexpected-
+    # pkill-failure contract. Enumeration over a table the
+    # failed capture leaves empty signals nothing and
+    # succeeds, on every platform alike.
+    ok( $manager->_pkill_perl( '^d2 web:', undef, { runtime_root => $paths->state_root } ),
+        'issue 479: _pkill_perl over an empty table signals nothing and succeeds, no system pkill to fail' );
     ok( !scalar( $manager->_ps_processes ), '_ps_processes returns an empty list when ps fails' );
 }
 
@@ -2330,14 +2415,25 @@ END {
                 pid  => 9988,
                 uid  => $< + 0,
                 args => 'd2 web: windows-fallback:9998',
+            },
+            {
+                pid  => 9989,
+                uid  => $< + 0,
+                args => 'd2 web: windows-fallback:9998',
             }
         );
     };
-    ok( $manager->_pkill_perl('^d2 web:'), '_pkill_perl bypasses pkill and succeeds through process scanning on Windows hosts' );
+    # Issue 479: 9988 is unmarked - a title is not identity
+    # on Windows either, where the owner check is vacuous -
+    # and 9989 carries this runtime's marker as the control.
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _own_runtime_marker_reader( $paths->state_root, 9989 );
+    ok( $manager->_pkill_perl( '^d2 web:', undef, { runtime_root => $paths->state_root } ), '_pkill_perl bypasses pkill and succeeds through process scanning on Windows hosts' );
     is_deeply(
         \@signalled,
-        [ [ 'TERM', 9988 ] ],
-        '_pkill_perl Windows fallback terminates matching processes by scanning ps output directly',
+        [ [ 'TERM', 9989 ] ],
+        'issue 479: _pkill_perl on Windows signals only the proven own match, never the unmarked titled twin',
     );
 }
 
@@ -3858,6 +3954,8 @@ TCP6
     # Issue 479: the serve must stand on this stop's own
     # port, or it is a neighbour's by design.
     local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7908 };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _own_runtime_marker_reader( $paths->state_root, $listener );
     local *Developer::Dashboard::RuntimeManager::running_web = sub {
         return $calls++ == 0 ? { pid => $listener, port => 7908 } : undef;
     };
@@ -3906,6 +4004,8 @@ TCP6
     my $wait_calls     = 0;
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7918 };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _own_runtime_marker_reader( $paths->state_root, $late_listener );
     local *Developer::Dashboard::RuntimeManager::running_web = sub {
         return $running_calls++ == 0 ? { pid => $late_listener, port => 7918 } : undef;
     };
@@ -3941,6 +4041,8 @@ TCP6
         my ( undef, $port ) = @_;
         return $port == 7919 ? ($listener) : ();
     };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _own_runtime_marker_reader( $paths->state_root, $listener );
     local *Developer::Dashboard::RuntimeManager::_find_legacy_web_processes = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_pkill_perl = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { return 1 };
@@ -4305,11 +4407,12 @@ SCRIPT
     my $taskkill_args = <$taskkill_args_fh>;
     close $taskkill_args_fh or die "Unable to close $args_file: $!";
     # A TERM is the graceful request (issue 343, CodeRabbit
-    # finding 4915494939): the tree flag without the force
-    # flag, so the tree sees the same first step as a POSIX
-    # TERM. The force flag is the KILL step's alone, pinned
-    # on the KILL send below (finding 4922409347).
-    like( $taskkill_args, qr{/PID 2372 /PID 5868 /T\s*\z}, '_send_signal shells out to Windows taskkill with every requested pid plus the tree flag for a TERM' );
+    # finding 4915494939). Issue 479 supersedes the tree
+    # flag that stood here: /T signals children no identity
+    # check ever saw, so no send carries it - children are
+    # terminated only where each is identity-checked by the
+    # caller. The force flag is the KILL step's alone.
+    like( $taskkill_args, qr{/PID 2372 /PID 5868\s*\z}, 'issue 479: _send_signal shells out to Windows taskkill with every requested pid and no unchecked tree flag for a TERM' );
     unlike( $taskkill_args, qr{/F}, '_send_signal sends a Windows TERM without the force flag' );
     is(
         $manager->_send_signal( 'KILL', 2372, 5868 ),
@@ -4320,7 +4423,8 @@ SCRIPT
       or die "Unable to read $args_file: $!";
     my $kill_args = <$kill_args_fh>;
     close $kill_args_fh or die "Unable to close $args_file: $!";
-    like( $kill_args, qr{/PID 2372 /PID 5868 /T /F}, '_send_signal shells out to Windows taskkill with every requested pid plus tree and force flags for a KILL' );
+    like( $kill_args, qr{/PID 2372 /PID 5868 /F}, 'issue 479: _send_signal shells out to Windows taskkill with every requested pid plus the force flag for a KILL' );
+    unlike( $kill_args, qr{(?:^|\s)/T(?:\s|\z)}, 'issue 479: a Windows KILL carries no unchecked tree flag' );
 }
 
 {
@@ -4756,6 +4860,8 @@ SCRIPT
         return { pid => $$, port => 7890 };
     };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { return ($$) };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _own_runtime_marker_reader( $paths->state_root, $$ );
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return ($$) };
     local *Developer::Dashboard::RuntimeManager::_wait_for_windows_web_shutdown = sub {
         $shutdown_checks++;
@@ -4798,6 +4904,8 @@ SCRIPT
         return { pid => $$, port => 7890 };
     };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { return ($$) };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _own_runtime_marker_reader( $paths->state_root, $$ );
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_wait_for_windows_web_shutdown = do {
         my $calls = 0;
@@ -4820,6 +4928,8 @@ SCRIPT
     local *Developer::Dashboard::RuntimeManager::running_web = sub { return };
     local *Developer::Dashboard::RuntimeManager::web_state = sub { return { port => 8123, status => 'running' } };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { return (424242) };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _own_runtime_marker_reader( $paths->state_root, 424242 );
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
         my ( undef, $signal, @pids ) = @_;
         push @signals, [ $signal, @pids ];
@@ -5331,6 +5441,8 @@ SCRIPT
     local *Developer::Dashboard::RuntimeManager::_find_web_processes = sub {
         return ( { pid => 610_001, uid => $< + 0, args => 'd2 serve --port 7911' } );
     };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _own_runtime_marker_reader( $paths->state_root, 610_001 );
     my $scoped = $manager->running_web( own_port => 7911 );
     is( $scoped && $scoped->{port}, 7911,
         'issue 479: scoped untitled starter returns its own port, not 7890' );
@@ -5338,6 +5450,13 @@ SCRIPT
 {
     # CodeRabbit 4968508225: Getopt auto_abbrev binds --p,
     # --po, --por; last token wins across mixed forms.
+    # Issue 479: the starter is proven own by marker, so
+    # these cells judge the token forms, not identity; the
+    # unmarked twin below is never claimed whatever form
+    # names the port.
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _own_runtime_marker_reader( $paths->state_root, 610_010 );
     my %case = (
         'd2 serve --p 7911'              => 1,
         'd2 serve --po=7911'             => 1,
@@ -5347,9 +5466,11 @@ SCRIPT
         'd2 serve --po 7000'             => 0,
     );
     for my $args ( sort keys %case ) {
-        is( $manager->_web_process_for_port( { pid => 1, args => $args }, 7911 ) ? 1 : 0,
+        is( $manager->_web_process_for_port( { pid => 610_010, args => $args }, 7911 ) ? 1 : 0,
             $case{$args}, "issue 479: port token form [$args]" );
     }
+    ok( !$manager->_web_process_for_port( { pid => 610_011, args => 'd2 serve --port 7911' }, 7911 ),
+        'issue 479 identity: an unmarked starter naming this port, no host, is never claimed' );
 }
 
 {
@@ -5418,19 +5539,19 @@ SCRIPT
     #    usually overwrites the environ marker, proven in
     #    the 440 round, so titled usually lands in arm 2;
     #    where the marker survives readable it still wins.)
-    # 2. No readable marker, titled road: compare the title
-    #    host with _configured_web_host (the standing seam
-    #    beside _configured_web_port). A different specific
-    #    address is a neighbour, never claimed. The same
-    #    address is claimed. A wildcard title (0.0.0.0, ::)
-    #    contends - it holds this runtime's address too -
-    #    and a wildcard configured host likewise contends
-    #    with a specific title. No configured host readable:
-    #    keep the port judgement, recorded routes govern.
-    # 3. No readable marker, token road: the port token
-    #    stands as before (a starter naming this port in
-    #    its window; the marker is what a marked neighbour
-    #    is judged by, arm 1).
+    # 2. RESTATED 18 Dec 2026, Ryan rulings: no readable
+    #    marker is no identity on any road. The same
+    #    address, a wildcard title and a wildcard
+    #    configured host are candidacy only and are never
+    #    claimed unmarked; the proven-own wildcard beside
+    #    them is. A specific host that is not this
+    #    runtime's is refused even with this runtime's
+    #    marker, titled or tokened: the host must match.
+    # 3. No readable marker, token road: likewise never
+    #    claimed, host named or not. A recorded pid
+    #    validated against the live process is the other
+    #    proof, pinned on the recorded routes below; these
+    #    finder cells carry no record.
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7911 };
     my $host = '127.0.0.1';
@@ -5454,15 +5575,23 @@ SCRIPT
         'issue 479 L1: port-token starter with own marker is claimed' );
     ok( !$manager->_web_process_for_port( $proc->( 610_202, 'd2 serve --port 7911' ), 7911 ),
         'issue 479 L1: port-token starter with another runtime marker is never claimed' );
-    ok( $manager->_web_process_for_port( $proc->( 610_203, 'd2 web: 127.0.0.1:7911' ), 7911 ),
-        'issue 479 L1: unmarked titled web on the configured address is claimed' );
+    ok( !$manager->_web_process_for_port( $proc->( 610_203, 'd2 web: 127.0.0.1:7911' ), 7911 ),
+        'issue 479 L1: unmarked titled web on the configured address is discovered, never claimed' );
+    ok( $manager->_looks_like_web_process( $proc->( 610_203, 'd2 web: 127.0.0.1:7911' ) ),
+        'issue 479 L1 premise: the unmarked titled web is still visible as a candidate' );
     ok( !$manager->_web_process_for_port( $proc->( 610_203, 'd2 web: 192.168.1.50:7911' ), 7911 ),
         'issue 479 L1: unmarked titled web on another address is a neighbour, not claimed' );
-    ok( $manager->_web_process_for_port( $proc->( 610_203, 'd2 web: 0.0.0.0:7911' ), 7911 ),
-        'issue 479 L1: wildcard titled web contends for the configured address' );
+    ok( !$manager->_web_process_for_port( $proc->( 610_203, 'd2 web: 0.0.0.0:7911' ), 7911 ),
+        'issue 479 L1: an unproven wildcard titled web is never claimed' );
+    ok( $manager->_web_process_for_port( $proc->( 610_201, 'd2 web: 0.0.0.0:7911' ), 7911 ),
+        'issue 479 L1 control: a wildcard titled web proven own by marker is claimed' );
+    ok( !$manager->_web_process_for_port( $proc->( 610_201, 'd2 web: 192.168.1.50:7911' ), 7911 ),
+        'issue 479 L1: a specific host that is not this runtime is refused even proven own' );
+    ok( !$manager->_web_process_for_port( $proc->( 610_203, 'd2 serve --host 127.0.0.1 --port 7911' ), 7911 ),
+        'issue 479 L1: an unmarked starter naming this host and port is never claimed' );
     $host = '0.0.0.0';
-    ok( $manager->_web_process_for_port( $proc->( 610_203, 'd2 web: 192.168.1.50:7911' ), 7911 ),
-        'issue 479 L1: wildcard configured host contends with a specific title' );
+    ok( !$manager->_web_process_for_port( $proc->( 610_203, 'd2 web: 192.168.1.50:7911' ), 7911 ),
+        'issue 479 L1: a wildcard configured host makes no unmarked title this runtime own' );
     $host = '127.0.0.1';
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub {
         return ( $proc->( 610_201, 'd2 serve --port 7911' ),
@@ -5488,7 +5617,11 @@ SCRIPT
     # not. Port and marker judging stay exactly as they are.
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7911 };
-    my %marker = ( 610_309 => '/tmp/other-runtime-root' );
+    my %marker = (
+        610_301 => $paths->state_root,
+        610_303 => $paths->state_root,
+        610_309 => '/tmp/other-runtime-root',
+    );
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
         my ( undef, $pid, $key ) = @_;
         return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
@@ -5510,6 +5643,8 @@ SCRIPT
         $proc->( 610_308, 'vim /home/a b/dd/serve' ),
         $proc->( 610_309,
             'perl /home/a b/share/private-cli/_dashboard-core serve --port 7911' ),
+        $proc->( 610_310,
+            'perl /home/a b/share/private-cli/_dashboard-core serve --port 7911' ),
     );
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @staged };
     my @found = map { $_->{pid} } $manager->_web_start_processes_for_port(7911);
@@ -5518,7 +5653,9 @@ SCRIPT
     ok( ( grep { $_ == 610_303 } @found ),
         'issue 479 spaced: dd/serve under a spaced home is a starter' );
     is_deeply( \@found, [ 610_301, 610_303 ],
-        'issue 479 spaced: other port, editor, another program arguments and a neighbour marker never qualify' );
+        'issue 479 spaced: other port, editor, another program arguments, a neighbour marker and the unmarked twin never qualify' );
+    ok( $manager->_looks_like_web_process( $staged[-1] ),
+        'issue 479 spaced premise: the unmarked spaced serve is visible, only the signal is gated' );
 }
 
 {
@@ -5606,13 +5743,15 @@ SCRIPT
     # exclusion kept if serve is carried for old titles.
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7911 };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _own_runtime_marker_reader( $paths->state_root, 610_501 );
     my $spaced_interpreter =
       '/home/a b/perl5/bin/perl -I/home/a b/perl5/lib -I/usr/lib /home/a b/.developer-dashboard/cli/_dashboard-core web-foreground --port 7911';
     my @staged = (
         { pid => 610_501, uid => $< + 0, args => $spaced_interpreter },
         { pid => 610_502, uid => $< + 0,
             args => 'perl -e sleep(99) /home/a b/bin/d2 serve --port 7911' },
+        { pid => 610_503, uid => $< + 0, args => $spaced_interpreter },
     );
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @staged };
     my $looks = sub {
@@ -5625,7 +5764,9 @@ SCRIPT
         'issue 479 spaced sweep: a spaced interpreter with spaced -I paths is a web process' );
     my @found = map { $_->{pid} } $manager->_web_start_processes_for_port(7911);
     ok( ( grep { $_ == 610_501 } @found ),
-        'issue 479 spaced: the spaced interpreter web-foreground is a starter claimed on its port' );
+        'issue 479 spaced: the spaced interpreter web-foreground proven own is a starter claimed on its port' );
+    ok( !( grep { $_ == 610_503 } @found ),
+        'issue 479 spaced: the unmarked spaced interpreter twin is never claimed' );
     ok( $looks->('developer-dashboard web-foreground --host 0.0.0.0 --port 7911 --workers 1'),
         'issue 479 title sweep: the rewritten developer-dashboard web-foreground title is a web process' );
     ok( $looks->('developer-dashboard web-ssl-backend-foreground --port 7911'),
@@ -5661,17 +5802,16 @@ SCRIPT
     # the dashboard words are only its @ARGV). A versioned
     # interpreter path stands as the control, so a
     # basename fix cannot pass by refusing every perl.
-    # Two shapes from the same read are deliberately not
-    # pinned either way here, because they need a ruling
-    # first: the spaced ambiguity a space-joined ps line
-    # cannot settle (an absolute python3 or a perl monitor
-    # script carrying a relative dashboard path in its
-    # arguments), and whether the spaced contract is
-    # POSIX-only (a spaced Windows home, quoted or not,
-    # is invisible today, the real spawn included).
+    # Two shapes from the same read needed a ruling first
+    # and now have one (Ryan, 18 Dec 2026), pinned in the
+    # ambiguity and Windows blocks at the end of this file:
+    # the spaced ambiguity a space-joined ps line cannot
+    # settle is never signalled unproven, and a spaced
+    # Windows home, quoted or not, is visible and
+    # identity-gated like every other shape.
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7911 };
-    my %marker = ( 610_601 => $paths->state_root );
+    my %marker = map { $_ => $paths->state_root } ( 610_601, 610_603, 610_607 );
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
         my ( undef, $pid, $key ) = @_;
         return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
@@ -5686,6 +5826,7 @@ SCRIPT
         610_605 => '/usr/bin/perldoc bin/d2 serve --port 7911',
         610_606 => 'perl -lesleep(99) /home/u/bin/d2 serve --port 7911',
         610_607 => '/usr/bin/perl5.40.0 bin/d2 serve --port 7911',
+        610_608 => 'perl -I/usr/lib bin/d2 serve --port 7911',
     );
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub {
         return map { $proc->( $_, $args{$_} ) } sort { $a <=> $b } keys %args;
@@ -5723,6 +5864,8 @@ SCRIPT
         'issue 479 tokeniser: a versioned perl path running bin/d2 serve is still a starter' );
     ok( $looks->(610_607),
         'issue 479 tokeniser: a versioned perl path running bin/d2 serve is still a web process' );
+    ok( !$late{610_608} && $looks->(610_608),
+        'issue 479 tokeniser: the unmarked twin is visible in the sweep shape, never claimed by the late watch' );
 }
 
 SKIP: {
@@ -5748,19 +5891,18 @@ SKIP: {
     # refuses that neighbour, but the recorded route
     # trusts any live pid whose title looks like a web
     # process, so the stop TERMs and KILLs the neighbour.
-    # Second shape: the recorded pid is gone and this
-    # runtime's own titled generation stands on its own
-    # port, reached by the titled sweep alone - no
-    # record, no listener row, no legacy shape. That
-    # sweep is TERM-only and the KILL step covers the
-    # recorded pid, the ajax workers, the listeners and
-    # the legacy pids, so a TERM-resistant titled
-    # generation survives a stop that reported success.
+    # Second shape, restated 18 Dec 2026: the recorded pid
+    # is gone and a titled generation stands on this port,
+    # reached by the titled sweep alone. Unmarked it is a
+    # candidate, never a signal - the title is not identity
+    # - and proven own by marker the same generation takes
+    # its TERM and, TERM-resistant, its KILL, so the sweep
+    # escalation the first read found missing stays pinned.
     # The gone recorded pid is what makes the shape
     # honest: with no record at all running_web adopts
     # the titled process as the stop's own pid and the
     # established KILL step reaches it.
-    skip 'issue 479 stop scope: the titled sweep and its KILL step are the POSIX branch, and Windows has no titled sweep to judge', 4
+    skip 'issue 479 stop scope: the titled sweep and its KILL step are the POSIX branch, and Windows has no titled sweep to judge', 5
       if $^O eq 'MSWin32';
     $manager->_cleanup_web_files;
     my ( $state, @rows, %marker, %title, %live, @signals );
@@ -5818,10 +5960,15 @@ SKIP: {
     %live   = ( 610_702 => 1 );
     @signals = ();
     $manager->stop_web;
+    is( $signalled->( undef, 610_702 ), 0,
+        'issue 479 stop scope: an unmarked titled-only serve on this port is never signalled' );
+    %marker  = ( 610_702 => $paths->state_root );
+    @signals = ();
+    $manager->stop_web;
     ok( $signalled->( 'TERM', 610_702 ),
-        'issue 479 stop scope premise: the titled sweep reaches the own generation the record no longer names' );
+        'issue 479 stop scope premise: the titled sweep reaches the proven own generation the record no longer names' );
     ok( $signalled->( 'KILL', 610_702 ),
-        'issue 479 stop scope: a TERM-resistant titled-only own serve is KILLd before the stop reports success' );
+        'issue 479 stop scope: a TERM-resistant titled-only proven own serve is KILLd before the stop reports success' );
 }
 
 {
@@ -5847,13 +5994,19 @@ SKIP: {
     # cell above already mocks - the table standing across
     # both reads, liveness, the captured signal sender -
     # with sleep held, so the grace is bounded and no real
-    # process is ever signalled.
+    # process is ever signalled. Restated 18 Dec 2026: the
+    # matches are proven own by marker under an explicit
+    # scope, an unmarked twin beside them takes nothing,
+    # and a survivor standing makes the return false (E6),
+    # never 1.
     my ( @rows, @signals, $kill_dies_for );
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { 1 };
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @rows };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _own_runtime_marker_reader( $paths->state_root, 610_801, 610_802, 610_803, 1, 4, $$ );
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
         my ( undef, $signal, @pids ) = @_;
         push @signals, [ $signal, @pids ];
@@ -5870,19 +6023,28 @@ SKIP: {
         } @signals;
     };
     @rows = map { { pid => $_, uid => $< + 0, args => 'd2 web: 127.0.0.1:7911' } }
-      ( 610_801, 610_802 );
+      ( 610_801, 610_802, 610_804 );
     @signals       = ();
     $kill_dies_for = 610_801;
-    my $error = eval { $manager->_pkill_perl('^d2 web:'); 1 } ? '' : $@;
+    my $burst;
+    my $error = eval {
+        $burst = $manager->_pkill_perl( '^d2 web:', undef,
+            { runtime_root => $paths->state_root } );
+        1;
+    } ? '' : $@;
     is( $error, '',
         'issue 479 pkill escalation: a KILL send dying on the first survivor raises no exception to the caller' );
     ok( $signalled->( 'KILL', 610_802 ),
         'issue 479 pkill escalation: the second survivor is still KILLd after the first survivor KILL died' );
+    is( $signalled->( undef, 610_804 ), 0,
+        'issue 479 pkill escalation: the unmarked twin beside the proven survivors is never signalled' );
+    ok( !$burst,
+        'issue 479 E6: a burst with a survivor standing returns false, never 1' );
     @rows = map { { pid => $_, uid => $< + 0, args => 'd2 web: 127.0.0.1:7911' } }
       ( 1, $$, 4, 610_803 );
     @signals       = ();
     $kill_dies_for = undef;
-    $manager->_pkill_perl('^d2 web:');
+    $manager->_pkill_perl( '^d2 web:', undef, { runtime_root => $paths->state_root } );
     my %touched = map { $_ => 1 } map { @{$_}[ 1 .. $#{$_} ] } @signals;
     is_deeply( [ sort { $a <=> $b } keys %touched ], [610_803],
         'issue 479 pkill floor: init, this process and a low system pid are never signalled, only the ordinary match' );
@@ -5908,12 +6070,17 @@ SKIP: {
     # neither road sees them, while a --port standing after
     # the -- separator is a positional argument the CLI
     # never reads as the option, and both roads take it as
-    # the last token today. No marker is readable for any
-    # line here, so the tokens are the whole evidence.
+    # the last token today. Restated 18 Dec 2026: the
+    # claimed lines are proven own by marker, so the cells
+    # judge the tokens; an unmarked twin naming this host
+    # and port, and a proven line naming another specific
+    # host, are never claimed by either road.
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7911 };
     local *Developer::Dashboard::RuntimeManager::_configured_web_host = sub { return '127.0.0.1' };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _own_runtime_marker_reader( $paths->state_root,
+        610_812, 610_813, 610_814, 610_815, 610_816, 610_817 );
     my %args = (
         610_811 => 'd2 serve --host 192.168.1.50 --port 7911',
         610_812 => 'd2 serve --host 127.0.0.1 --port 7911',
@@ -5921,6 +6088,9 @@ SKIP: {
         610_814 => 'd2 serve -p 7911',
         610_815 => 'd2 serve --PORT 7911',
         610_816 => 'd2 serve --port 7000 -- --port 7911',
+        610_817 => 'd2 serve --host 192.168.1.50 --port 7911',
+        610_818 => 'd2 serve --host 127.0.0.1 --port 7911',
+        610_819 => 'd2 serve --port 7911',
     );
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub {
         return map { { pid => $_, uid => $< + 0, args => $args{$_} } }
@@ -5946,6 +6116,12 @@ SKIP: {
         'issue 479 port shapes: a --port after the -- separator never claims the late watch for that port' );
     ok( !$sweep{610_816},
         'issue 479 port shapes: a --port after the -- separator never claims the sweep for that port' );
+    ok( !$late{610_817} && !$sweep{610_817},
+        'issue 479 token host: a proven serve naming another specific host is claimed by neither road' );
+    ok( !$late{610_818} && !$sweep{610_818},
+        'issue 479 identity: the unmarked twin naming this host and port is claimed by neither road' );
+    ok( !$late{610_819} && !$sweep{610_819},
+        'issue 479 identity: an unmarked no-host starter on this port is claimed by neither road' );
 }
 
 SKIP: {
@@ -5963,9 +6139,12 @@ SKIP: {
     # recorded port after the recorded pid is gone is
     # signalled by the number alone, the ownership gate
     # the configured port already carries never applied to
-    # the recorded one. Last, the positive the gates must
+    # the recorded one. Restated 18 Dec 2026: unproven is
+    # refused even at its own endpoint and even perl-shaped;
+    # proof is this runtime's marker or a validated record.
+    # Last, the positive the gates must
     # not lose: the recorded pid gone, nothing listening,
-    # this runtime's own legacy serve reached by the sweep
+    # this runtime's proven legacy serve reached by the sweep
     # alone and still live after its TERM takes its KILL,
     # and the neighbour on another port beside it takes
     # nothing. Staged through the same seams as the stop
@@ -5973,17 +6152,21 @@ SKIP: {
     # shape and the pidfile written for real, so the
     # assertions name the signals a stop sends and the
     # cells cannot hang.
-    skip 'issue 479 stop scope recorded routes: the titled and legacy sweeps judged here are the POSIX branch', 7
+    skip 'issue 479 stop scope recorded routes: the titled and legacy sweeps judged here are the POSIX branch', 9
       if $^O eq 'MSWin32';
     $manager->_cleanup_web_files;
-    my ( $state, @rows, %title, %live, @listeners, @signals );
+    my ( $state, @rows, %marker, %title, %live, @listeners, @signals );
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::web_state = sub { return $state };
     local *Developer::Dashboard::RuntimeManager::_stop_websocket_companion = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7911 };
     local *Developer::Dashboard::RuntimeManager::_configured_web_host = sub { return '127.0.0.1' };
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @rows };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        my ( undef, $pid, $key ) = @_;
+        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return $marker{$pid};
+    };
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return $title{ $_[1] } };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live{ $_[1] } ? 1 : 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return @listeners };
@@ -6027,8 +6210,14 @@ SKIP: {
     %live = ( 610_822 => 1 );
     @signals = ();
     $manager->stop_web;
+    is( $signalled->( undef, 610_822 ), 0,
+        'issue 479 stop scope: a recorded pid titled for its own endpoint but unproven is never signalled' );
+    %marker  = ( 610_822 => $paths->state_root );
+    @signals = ();
+    $manager->stop_web;
     ok( $signalled->( 'TERM', 610_822 ),
-        'issue 479 stop scope control: a recorded pid still titled for its own recorded endpoint is trusted and stopped' );
+        'issue 479 stop scope control: the same recorded pid proven own by marker is stopped' );
+    %marker = ();
 
     $state = { port => 7911, status => 'running' };
     @rows = ( $row->( 610_823, 'python3 -m http.server 7911' ) );
@@ -6055,9 +6244,11 @@ SKIP: {
     @rows = (
         $row->( 610_827, 'perl -Ilib bin/d2 serve --port 7911' ),
         $row->( 610_828, 'perl -Ilib bin/d2 serve --port 7000' ),
+        $row->( 610_829, 'perl -Ilib bin/d2 serve --port 7911' ),
     );
+    %marker = ( 610_827 => $paths->state_root );
     %title = ();
-    %live = ( 610_827 => 1, 610_828 => 1 );
+    %live = ( 610_827 => 1, 610_828 => 1, 610_829 => 1 );
     @listeners = ();
     @signals   = ();
     $manager->stop_web;
@@ -6067,6 +6258,334 @@ SKIP: {
         'issue 479 legacy sweep: the own legacy serve still live after its TERM takes its KILL' );
     is( $signalled->( undef, 610_828 ), 0,
         'issue 479 legacy sweep: the neighbour legacy serve on another port is never signalled' );
+    is( $signalled->( undef, 610_829 ), 0,
+        'issue 479 legacy sweep: the unmarked legacy twin on this port is never signalled' );
+}
+
+{
+    # Issue 479, Ryan rulings 18 Dec 2026, pattern
+    # termination whole: E1 own runtime only under an
+    # explicit scope, no scope no kill, the unmarked match
+    # named and left standing; E4 the identity recheck
+    # before KILL, ticks changed or proof gone withholding
+    # the KILL; E5 the POSIX road escalating a proven
+    # TERM-ignorer exactly as Windows does; E6 a clean
+    # burst still returning true, so the false above is the
+    # survivor and not the shape. The sole product caller
+    # passes its real runtime root as the scope (PageRuntime
+    # _kill_saved_ajax_singleton); a constant there would
+    # leave these cells green and the product unscoped, so
+    # the re-hostile reads that caller, not only this file.
+    my ( @rows, %marker, %live, @signals, @warnings, $ticks, $windows, $on_term );
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { $windows };
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @rows };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live{ $_[1] } ? 1 : 0 };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return defined $ticks
+          ? [ map { { pid => $_->{pid}, ppid => 1, ticks => $ticks } } @rows ]
+          : [];
+    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        my ( undef, $pid, $key ) = @_;
+        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return $marker{$pid};
+    };
+    local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
+        my ( undef, $signal, @pids ) = @_;
+        push @signals, [ $signal, @pids ];
+        $on_term->() if $signal eq 'TERM' && $on_term;
+        return scalar @pids;
+    };
+    my $signalled = sub {
+        my ( $wanted, $pid ) = @_;
+        return scalar grep {
+            my ( $signal, @pids ) = @{$_};
+            ( !defined $wanted || $signal eq $wanted ) && grep { $_ == $pid } @pids;
+        } @signals;
+    };
+    my $row = sub { return { pid => $_[0], uid => $< + 0, args => 'd2 ajax: single' } };
+    my $scope = { runtime_root => $paths->state_root };
+    my $burst = sub {
+        my (@args) = @_;
+        @warnings = ();
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
+        return $manager->_pkill_perl(@args);
+    };
+    $windows = 1;
+    $ticks   = 111;
+    @rows    = map { $row->($_) } ( 610_901, 610_902, 610_903 );
+    %marker  = ( 610_901 => $paths->state_root, 610_902 => '/tmp/other-runtime-root' );
+    %live    = map { $_ => 1 } ( 610_901, 610_902, 610_903 );
+    @signals = ();
+    $burst->('^d2 ajax: single$');
+    is( scalar @signals, 0,
+        'issue 479 E1: no scope, no kill, proven own and unmarked alike' );
+    @signals = ();
+    $burst->( '^d2 ajax: single$', undef, $scope );
+    ok( $signalled->( 'KILL', 610_901 ),
+        'issue 479 E1 control: the own runtime TERM-ignorer is KILLd under its scope' );
+    is( $signalled->( undef, 610_902 ) + $signalled->( undef, 610_903 ), 0,
+        'issue 479 E1: the cross-runtime and unmarked same-title neighbours are never signalled' );
+    ok( ( grep { /610903/ } @warnings ),
+        'issue 479 E1: the unmarked match left standing is named, not silently dropped' );
+    @rows    = ( $row->(610_901) );
+    @signals = ();
+    $on_term = sub { %live = () };
+    ok( $burst->( '^d2 ajax: single$', undef, $scope ),
+        'issue 479 E6 control: a burst that leaves no survivor returns true' );
+    %live    = ( 610_901 => 1 );
+    @signals = ();
+    $on_term = sub { $ticks = 222 };
+    $burst->( '^d2 ajax: single$', undef, $scope );
+    ok( $signalled->( 'TERM', 610_901 ) && !$signalled->( 'KILL', 610_901 ),
+        'issue 479 E4: start ticks changed during the grace withhold the KILL' );
+    $ticks   = undef;
+    @signals = ();
+    $on_term = sub { %marker = () };
+    $burst->( '^d2 ajax: single$', undef, $scope );
+    ok( !$signalled->( 'KILL', 610_901 ),
+        'issue 479 E4: no ticks and no marker at the recheck is unproven, never KILLd' );
+    $windows = 0;
+    $ticks   = 111;
+    $on_term = undef;
+    @rows    = map { $row->($_) } ( 610_901, 610_903 );
+    %marker  = ( 610_901 => $paths->state_root );
+    %live    = map { $_ => 1 } ( 610_901, 610_903 );
+    @signals = ();
+    $burst->( '^d2 ajax: single$', undef, $scope );
+    ok( $signalled->( 'KILL', 610_901 ) && !$signalled->( undef, 610_903 ),
+        'issue 479 E5: POSIX escalates the proven own TERM-ignorer and spares the unmarked neighbour' );
+}
+
+{
+    # Issue 479: termination is 15 seconds total, every
+    # process together, never per pid. Ten proven survivors
+    # refusing taskkill, the real _send_signal kept - its
+    # own wait is where the per-pid cost lives, so an
+    # instant mock would pass vacuously - with only taskkill
+    # faked and the clock charged for every sleep. Charged
+    # sleep and call structure are what this proves: a
+    # taskkill or table read that itself hangs needs a timed
+    # subprocess seam no cell here can invent. One 0.1
+    # second poll past the deadline is the loop's own grain.
+    my $now  = 0;
+    my @rows = map {
+        { pid => 610_910 + $_, uid => $< + 0, args => 'd2 ajax: single' }
+    } 1 .. 10;
+    my $argv_log = "$home/taskkill479.log";
+    local $ENV{TK479} = $argv_log;
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { @rows };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ map { { pid => $_->{pid}, ppid => 1, ticks => 111 } } @rows ];
+    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _own_runtime_marker_reader( $paths->state_root, map { $_->{pid} } @rows );
+    local *Developer::Dashboard::RuntimeManager::sleep = sub { $now += $_[0] };
+    local *Developer::Dashboard::RuntimeManager::time  = sub { $now };
+    local *Time::HiRes::sleep = sub { $now += $_[0] // 0 };
+    local *Time::HiRes::time  = sub { $now };
+    local *Developer::Dashboard::RuntimeManager::_taskkill_command = sub {
+        ( $^X, '-e',
+          'open my $f, ">>", $ENV{TK479}; print {$f} "@ARGV\n"; exit 1',
+          '--' )
+    };
+    my $burst;
+    my $error = eval {
+        local $SIG{__WARN__} = sub { };
+        $burst = $manager->_pkill_perl( '^d2 ajax: single$', undef,
+            { runtime_root => $paths->state_root } );
+        1;
+    } ? '' : $@;
+    is( $error, '',
+        'issue 479 termination budget: refusing survivors raise nothing to the caller' );
+    cmp_ok( $now, '<=', 15.1,
+        'issue 479 termination: ten TERM-refusing survivors share one 15 second deadline, not a budget per pid' );
+    ok( !$burst,
+        'issue 479 termination: the burst that left survivors returns false' );
+    my $sent = do {
+        open my $f, '<', $argv_log or die "taskkill log: $!";
+        local $/;
+        <$f>;
+    } // '';
+    my @forced = grep { m{(?:^|\s)/F(?:\s|$)} } split /\n/, $sent;
+    is( scalar( grep { my $pid = $_->{pid};
+                       grep { m{/PID \Q$pid\E\b} } @forced } @rows ),
+        10,
+        'issue 479 termination control: every survivor stood in a forced send' );
+    unlike( $sent, qr{(?:^|\s)/T(?:\s|$)}m,
+        'issue 479 termination: no send in the burst carries an unchecked tree flag' );
+}
+
+{
+    # Issue 479, ambiguity and Windows shapes, Ryan rulings
+    # 18 Dec 2026. A space-joined ps line whose dashboard
+    # words are another program's arguments can be
+    # byte-identical to a spaced-home serve, so no reading
+    # of the line settles it: unproven, every shape below
+    # survives both claim roads, and the proven genuine
+    # serve beside them is claimed. A spaced Windows home,
+    # quoted or not, spaced -I included, is visible as a
+    # candidate and identity-gated exactly as POSIX is -
+    # these cells run on every host, never POSIX-only.
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7911 };
+    local *Developer::Dashboard::RuntimeManager::_configured_web_host = sub { return '127.0.0.1' };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _own_runtime_marker_reader( $paths->state_root, 610_940, 610_941, 610_942, 610_944 );
+    my @ambiguous = (
+        '/usr/bin/python3 tools/d2 serve --port 7911',
+        'perl /home/u/monitor.pl bin/d2 serve --port 7911',
+        '/usr/bin/vim bin/d2 serve --port 7911',
+        '/usr/bin/cp bin/d2 serve --port 7911',
+        'cp bin/d2 serve --port 7911',
+        '/usr/bin/strace bin/d2 serve --port 7911',
+        'strace bin/d2 serve --port 7911',
+        '/usr/bin/timeout 5 bin/d2 serve --port 7911',
+        'timeout 5 bin/d2 serve --port 7911',
+        '/usr/bin/env bin/d2 serve --port 7911',
+        'env bin/d2 serve --port 7911',
+    );
+    my %args = (
+        610_940 => 'perl -Ilib bin/d2 serve --host 127.0.0.1 --port 7911',
+        610_941 => '"C:\Users\a b\perl.exe" "C:\Users\a b\bin\d2" serve --port 7911',
+        610_942 => 'C:\Users\a b\perl.exe C:\Users\a b\bin\d2 serve --port 7911',
+        610_943 => '"C:\Users\a b\perl.exe" "C:\Users\a b\bin\d2" serve --port 7911',
+        610_944 => '"C:\Program Files\Perl\bin\perl.exe" -I"C:\Users\a b\lib" "C:\Users\a b\bin\d2" serve --port 7911',
+    );
+    $args{ 610_920 + $_ } = $ambiguous[$_] for 0 .. $#ambiguous;
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub {
+        return map { { pid => $_, uid => $< + 0, args => $args{$_} } }
+          sort { $a <=> $b } keys %args;
+    };
+    my %late  = map { $_->{pid} => 1 } $manager->_web_start_processes_for_port(7911);
+    my %sweep = map { $_->{pid} => 1 } $manager->_find_legacy_web_processes( undef, 7911 );
+    for my $i ( 0 .. $#ambiguous ) {
+        my $pid = 610_920 + $i;
+        ok( !$late{$pid} && !$sweep{$pid},
+            "issue 479 ambiguity: unproven <$ambiguous[$i]> is claimed by neither road" );
+    }
+    ok( $late{610_940} && $sweep{610_940},
+        'issue 479 ambiguity control: the proven genuine serve beside them is claimed by both roads' );
+    for my $pid ( 610_941, 610_942, 610_944 ) {
+        ok( $manager->_looks_like_web_process( { pid => $pid, args => $args{$pid} } ),
+            "issue 479 Windows spaced: <$args{$pid}> is visible as a candidate" );
+        ok( $late{$pid} && $sweep{$pid},
+            "issue 479 Windows spaced: the proven <$args{$pid}> is claimed by both roads" );
+    }
+    ok( $manager->_looks_like_web_process( { pid => 610_943, args => $args{610_943} } )
+          && !$late{610_943} && !$sweep{610_943},
+        'issue 479 Windows spaced: the unmarked quoted twin is visible, never claimed' );
+}
+
+{
+    # Issue 479, the recorded routes on both platforms, the
+    # Windows reds and their POSIX twins in one staging: a
+    # recorded pid at its own endpoint, a perl-shaped
+    # listener on the recorded port (not positively
+    # foreign, which is the gate that let it through) and a
+    # perl-shaped pidfile stranger each survive unproven
+    # and stop proven. TERM is the judged signal: the
+    # Windows KILL step asks kill 0 of a staged pid, which
+    # no fixture can make true, and escalation itself is
+    # pinned on the pattern and sweep roads above.
+    my ( $state, @rows, %marker, %title, %live, @listeners, @signals, $windows );
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { $windows };
+    local *Developer::Dashboard::RuntimeManager::web_state = sub { return $state };
+    local *Developer::Dashboard::RuntimeManager::_stop_websocket_companion = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7911 };
+    local *Developer::Dashboard::RuntimeManager::_configured_web_host = sub { return '127.0.0.1' };
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @rows };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
+        my ( undef, $pid, $key ) = @_;
+        return undef if $key ne 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return $marker{$pid};
+    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return $title{ $_[1] } };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live{ $_[1] } ? 1 : 0 };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return @listeners };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ map { { pid => $_->{pid}, ppid => 1, ticks => 111 } } @rows ];
+    };
+    local *Developer::Dashboard::RuntimeManager::_census_recorded_ajax_trees = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_managed_ajax_processes = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_terminate_recorded_ajax_trees = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_wait_for_windows_web_shutdown = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_wait_for_windows_proven_port_release = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_reap_child_processes = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
+        my ( undef, $signal, @pids ) = @_;
+        push @signals, [ $signal, @pids ];
+        return scalar @pids;
+    };
+    my $signalled = sub {
+        my ( $wanted, $pid ) = @_;
+        return scalar grep {
+            my ( $signal, @pids ) = @{$_};
+            ( !defined $wanted || $signal eq $wanted ) && grep { $_ == $pid } @pids;
+        } @signals;
+    };
+    my $row = sub { return { pid => $_[0], uid => $< + 0, args => $_[1] } };
+    for my $platform ( [ 0, 'POSIX' ], [ 1, 'Windows' ] ) {
+        ( $windows, my $name ) = @{$platform};
+        $state = { pid => 610_951, host => '127.0.0.1', port => 7911, status => 'running' };
+        @rows = ( $row->( 610_951, 'd2 web: 127.0.0.1:7911' ) );
+        %marker = ();
+        %title = ( 610_951 => 'd2 web: 127.0.0.1:7911' );
+        %live = ( 610_951 => 1 );
+        @listeners = ();
+        @signals   = ();
+        $manager->stop_web;
+        is( $signalled->( undef, 610_951 ), 0,
+            "issue 479 recorded $name: an unproven recorded pid at its own endpoint is never signalled" );
+        %marker  = ( 610_951 => $paths->state_root );
+        @signals = ();
+        $manager->stop_web;
+        ok( $signalled->( 'TERM', 610_951 ),
+            "issue 479 recorded $name control: the proven recorded pid is stopped" );
+
+        $state = { pid => 610_950, host => '127.0.0.1', port => 7911, status => 'running' };
+        @rows = ( $row->( 610_952, 'perl /home/u/app.pl' ) );
+        %marker = ();
+        %title = ( 610_952 => 'perl /home/u/app.pl' );
+        %live = ( 610_952 => 1 );
+        @listeners = (610_952);
+        @signals   = ();
+        $manager->stop_web;
+        is( $signalled->( undef, 610_952 ), 0,
+            "issue 479 recorded $name: an unproven perl listener on the recorded port is never signalled" );
+        %marker  = ( 610_952 => $paths->state_root );
+        @signals = ();
+        $manager->stop_web;
+        ok( $signalled->( 'TERM', 610_952 ),
+            "issue 479 recorded $name control: the proven listener on the recorded port is stopped" );
+
+        $state = { port => 7911, status => 'running' };
+        @rows = ( $row->( 610_953, 'perl /home/u/app.pl' ) );
+        %marker = ();
+        %title = ( 610_953 => 'perl /home/u/app.pl' );
+        %live = ( 610_953 => 1 );
+        @listeners = ();
+        @signals   = ();
+        $files->write( 'web_pid', "610953\n" );
+        $manager->stop_web;
+        is( $signalled->( undef, 610_953 ), 0,
+            "issue 479 recorded $name: an unproven perl pidfile stranger is never signalled" );
+        %marker  = ( 610_953 => $paths->state_root );
+        @signals = ();
+        $manager->stop_web;
+        $files->remove('web_pid');
+        ok( $signalled->( 'TERM', 610_953 ),
+            "issue 479 recorded $name control: the proven pidfile process is stopped" );
+    }
 }
 
 done_testing;
@@ -6097,7 +6616,9 @@ the unexpected-restart budget.
 It exists because runtime lifecycle management has enough moving parts that a
 code-only review can miss real regressions. Keeping process, watchdog, and
 scheduled-collector expectations in a dedicated test file makes the TDD loop,
-coverage loop, and release gate concrete.
+coverage loop, and release gate concrete. Issue 479: a pattern, title or
+port is candidacy, never identity; only a proven own process is ever
+signalled, and an unmarked legacy serve may survive a stop reported.
 
 =head1 WHEN TO USE
 

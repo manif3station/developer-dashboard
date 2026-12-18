@@ -4313,8 +4313,18 @@ package main;
 # standing before the staging is attempted - standing
 # judged by process_exited, not kill 0, since an
 # unreaped dead child answers kill 0 as a zombie - so
-# the cell can never pass on an unloaded staging. The
-# load is
+# the load stood at launch. Standing at launch is not
+# saturation and this cell does not claim it: six children
+# on an unknown core count cannot be said to reproduce the
+# cover pool, the churn grandchildren and the serve itself
+# are uninstrumented (_child_env carries no PERL5OPT and
+# _spawn_cli adds no cover - faithful to the pool, where
+# the serve is uninstrumented for the same reason), and no
+# load average is judged. What is claimed is measured
+# below: the six instrumented children stood at launch,
+# still stood after the staging, and the spinners' CPU
+# ticks moved during it - a serve staged beside load proven
+# burning for its duration, no more. The load is
 # reaped before the cell ends, whatever the verdict, and
 # a serve left unstaged is stopped through its own form,
 # as the identification-failure path does.
@@ -4386,10 +4396,32 @@ LOAD
     my $load_alive = @working >= @load ? grep { !process_exited($_) } @load : 0;
     ok( $load_alive == @load,
         'issue 479: the manufactured load stands for the staging' );
+    # The spinners are the first four; their ticks are their
+    # own (the churn parents' ticks arrive only as children
+    # are reaped). No saturation fraction is asserted - a
+    # fixed share of an unknown core count, inside a pool
+    # already competing for it, would be unpassable on a
+    # wide box and a flake on a narrow one. Ticks moving at
+    # all, with every child still standing after, is what
+    # separates load burning during the staging from markers
+    # left by children that then stopped.
+    my %pool_ticks0 = map { $_ => _cpu_ticks($_) } @load[ 0 .. 3 ];
+    my $pool_t0     = Time::HiRes::time();
     my ( $ready, $master, $cli ) =
       _start_serve( $pc_home, $pc_port, 2, 'pool479' );
+    my $pool_elapsed = Time::HiRes::time() - $pool_t0;
+    my $pool_ticks   = 0;
+    $pool_ticks += _cpu_ticks($_) - $pool_ticks0{$_} for @load[ 0 .. 3 ];
+    my $pool_standing = grep { !process_exited($_) } @load;
+    diag( sprintf
+          'issue 479 pool: staging %.1fs, spinner ticks +%d, load standing %d of %d',
+        $pool_elapsed, $pool_ticks, $pool_standing, scalar @load );
+    ok( $pool_standing == @load,
+        'issue 479 pool: every load child still stood after the staging, not only at its launch' );
+    ok( $pool_ticks > 0,
+        'issue 479 pool: the instrumented spinners burned CPU during the staging (saturation and cover-pool equivalence are not claimed)' );
     ok( $ready,
-        'issue 479: the serve staged under manufactured pool concurrency' );
+        'issue 479: the serve staged beside six instrumented load children proven burning for its duration' );
     kill 9, @load;
     wait_process($_) for @load;
     if ($ready) {
@@ -5459,6 +5491,193 @@ CAP479
             'issue 479 maximum: the HTTP bound and its deadline were captured at their seams (premise)' );
         ok( defined $maximum && $maximum >= 119.5,
             'issue 479 maximum: the staging maximum is at least the flat 120 seconds the clocks replaced, never a shrunk cap' );
+
+
+        # Issue 479, Ryan ruling 18 Dec 2026: one shared
+        # serve deadline, 180 seconds at most for HTTP
+        # staging plus identification together. The phases
+        # judged alone above cannot see the sum: a 120-second
+        # HTTP cap and a 90-second identification cap, each
+        # honouring its own clocks, spend about 210 between
+        # them. _start_serve is driven whole on a fake clock
+        # - Time::HiRes::time and ::sleep are called fully
+        # qualified by the judgement, so the globs are the
+        # seam, and a fix that reads a different clock from
+        # the judgement it bounds has no seam here. Only the
+        # spawn and the probes are stood at known values,
+        # never the clocks' logic; liveness holds to every
+        # cap, the shape that spends the most. Honesty limit:
+        # the fake clock charges sleeps and, in the silent
+        # run, status probes at their ten-second bound
+        # clamped to any deadline they are handed - /proc
+        # scans are free here, so this proves the clocks
+        # share one budget, not 180 seconds of wall under
+        # load. Cleanup after a failed identification is
+        # stood instant: whether it stands inside the 180
+        # is not ruled, and no identification residue is
+        # pinned either - only the hard upper bound, and
+        # that a late HTTP readiness is still attempted
+        # rather than the bound met by shrinking the HTTP cap
+        # the maximum cell above holds at 119.5.
+        my $budget_run = sub {
+            my ( $http_at, $ident_at, $charge_probe ) = @_;
+            my $now         = 1_000_000;
+            my $t0          = $now;
+            my $ident_calls = 0;
+            my @result;
+            {
+                no warnings 'redefine';
+                local *Time::HiRes::time  = sub { $now };
+                local *Time::HiRes::sleep = sub { $now += $_[0] // 0 };
+                local *main::_masters             = sub { {} };
+                local *main::_spawn_cli           = sub { $$ };
+                local *main::_note_pid            = sub { };
+                local *main::_staging_fingerprint = sub { 'constant' };
+                local *main::_staging_liveness    = sub { 1 };
+                local *main::process_exited       = sub { 0 };
+                local *main::_http_status         = sub {
+                    my ( $port, $deadline ) = @_;
+                    return 1 if $now - $t0 > 400;    # guard: red, never hang
+                    if ($charge_probe) {
+                        my $cost = defined $deadline
+                          ? ( $deadline - $now < 10 ? $deadline - $now : 10 )
+                          : 10;
+                        $now += $cost if $cost > 0;
+                    }
+                    return defined $http_at && $now - $t0 >= $http_at ? 1 : 0;
+                };
+                local *main::_identified_master = sub {
+                    $ident_calls++;
+                    return $$ if $now - $t0 > 400;    # guard: red, never hang
+                    return defined $ident_at && $now - $t0 >= $ident_at
+                      ? $$ : undef;
+                };
+                local *main::_run_form             = sub { 1 };
+                local *main::_diag_staging_failure = sub { 1 };
+                local *main::diag                  = sub { };
+                @result = _start_serve( $lv_home, $web, 1, 'budget479' );
+            }
+            return ( \@result, $now - $t0, $ident_calls );
+        };
+        my ( $late, $late_s, $late_ident ) = $budget_run->( 119, undef );
+        diag("issue 479 budget: HTTP at 119s, unidentified, spent ${late_s}s");
+        ok( $late_ident > 0,
+            'issue 479 budget premise: a serve answering at 119s still reached identification, so the bound is not met by shrinking the HTTP cap' );
+        ok( !$late->[0],
+            'issue 479 budget premise: an unidentified serve is not ready' );
+        cmp_ok( $late_s, '<=', 180,
+            'issue 479 budget: HTTP at 119s plus identification never exceeds one shared 180s serve deadline' );
+        my ( $silent, $silent_s ) = $budget_run->( undef, undef, 1 );
+        diag("issue 479 budget: silent peer, probes charged, spent ${silent_s}s");
+        ok( !$silent->[0],
+            'issue 479 budget premise: a silent peer never stages' );
+        cmp_ok( $silent_s, '<=', 180,
+            'issue 479 budget: charged status probes and the conviction recheck stand inside the shared 180s, never past it' );
+        my ( $early, $early_s ) = $budget_run->( 5, 10 );
+        ok( $early->[0] && $early->[1] == $$,
+            'issue 479 budget control: a serve ready and identified early still stages' );
+
+        # Issue 479, same ruling: neighbours are never this
+        # staging's progress or liveness. The fingerprint
+        # below the judgement counts every master new
+        # anywhere on the box, their ticks and their
+        # children's, and any listener on the port; the
+        # liveness arm queues the CLI plus every new master.
+        # A dead staging beside a busy neighbour is held to
+        # its caps by somebody else's serve. Real trees, one
+        # neighbour at a time so each red names its shape.
+        # The liveness calls carry the home and the port:
+        # at the old two-argument signature the only
+        # neighbour-safe tree is the CLI and its descendants,
+        # which loses the detached, reparented master the
+        # last control stages - tying that master needs this
+        # home's state record and the port, as
+        # _identified_master already ties it. Perl ignores
+        # the extra arguments today, so the cells red cleanly
+        # rather than dying on a missing seam. After the fix
+        # box noise is excluded by construction, so no clean
+        # box is needed; before it, a foreign master can only
+        # deepen a red. The dead CLI is an unreaped zombie,
+        # so its ticks stand still.
+        {
+            my $nbr_web    = _unique_free_port();
+            my $nbr_before = _masters();
+            my ( $nbr_cli, $nbr_p_cli ) =
+              $spawn_tree->( 'dead', $nbr_web, 0, 'nbr479-cli' );
+            my $nbr_log =
+              File::Spec->catfile( $lv_home, 'wscratch', 'nbr479.log' );
+            my $nbr_fp0 = _staging_fingerprint( $lv_home, $nbr_log,
+                $nbr_web, $nbr_cli, $nbr_before );
+            my ( $nbr, $nbr_p ) =
+              $spawn_tree->( 'master-park', $nbr_web, 300, 'nbr479-n' );
+            ok( $nbr_p_cli && $nbr_p && _masters()->{$nbr},
+                'issue 479 neighbours premise: the CLI exited and the neighbour master stands in the master scan' );
+            is( _staging_fingerprint( $lv_home, $nbr_log, $nbr_web,
+                    $nbr_cli, $nbr_before ),
+                $nbr_fp0,
+                'issue 479 neighbours: a new master anywhere on the box, and its ticks, are not this staging progress' );
+            ok( !_staging_liveness( $nbr_cli, $nbr_before, $lv_home, $nbr_web ),
+                'issue 479 neighbours: a neighbour master explains no liveness for a dead staging' );
+            kill 'KILL', $nbr;
+            eval { wait_process($nbr) };
+
+            my $nbr_fp1 = _staging_fingerprint( $lv_home, $nbr_log,
+                $nbr_web, $nbr_cli, $nbr_before );
+            my ( $nbr_lst, $nbr_p_lst ) =
+              $spawn_tree->( 'listen', $nbr_web, 300, 'nbr479-l' );
+            ok( $nbr_p_lst && _listener_pids($nbr_web),
+                'issue 479 neighbours premise: the foreign listener holds the port' );
+            is( _staging_fingerprint( $lv_home, $nbr_log, $nbr_web,
+                    $nbr_cli, $nbr_before ),
+                $nbr_fp1,
+                'issue 479 neighbours: a foreign listener on the port is not progress' );
+            ok( !_staging_liveness( $nbr_cli, $nbr_before, $lv_home, $nbr_web ),
+                'issue 479 neighbours: a foreign listener explains no liveness' );
+
+            # Controls, without which a constant fingerprint
+            # and a liveness arm that explains nothing pass
+            # every cell above: the own parked CLI, the own
+            # log growing, and the own detached master - CLI
+            # dead, master holding the port, this home's state
+            # record naming its pid and port.
+            my ( $nbr_own, $nbr_p_own ) =
+              $spawn_tree->( 'wedge', $nbr_web, 300, 'nbr479-own' );
+            ok( $nbr_p_own
+                  && _staging_liveness( $nbr_own, $nbr_before, $lv_home, $nbr_web ),
+                'issue 479 neighbours control: the own parked CLI explains liveness' );
+            my $nbr_fp2 = _staging_fingerprint( $lv_home, $nbr_log,
+                $nbr_web, $nbr_cli, $nbr_before );
+            _write( $nbr_log, "own progress\n" );
+            isnt( _staging_fingerprint( $lv_home, $nbr_log, $nbr_web,
+                    $nbr_cli, $nbr_before ),
+                $nbr_fp2,
+                'issue 479 neighbours control: the own log growing is progress' );
+            kill 'KILL', $nbr_lst;
+            eval { wait_process($nbr_lst) };
+            my ( $nbr_det, $nbr_p_det ) =
+              $spawn_tree->( 'master', $nbr_web, 300, 'nbr479-det' );
+            require Developer::Dashboard::PathRegistry;
+            require Developer::Dashboard::JSON;
+            my $nbr_paths =
+              Developer::Dashboard::PathRegistry->new( home => $lv_home );
+            make_path( $nbr_paths->state_root );
+            my $nbr_state =
+              File::Spec->catfile( $nbr_paths->state_root, 'web.json' );
+            _write(
+                $nbr_state,
+                Developer::Dashboard::JSON::json_encode(
+                    {   pid    => $nbr_det + 0,
+                        port   => $nbr_web + 0,
+                        host   => '127.0.0.1',
+                        status => 'running'
+                    } ) );
+            ok( $nbr_p_det && _listener_pids($nbr_web)
+                  && _staging_liveness( $nbr_cli, $nbr_before, $lv_home, $nbr_web ),
+                'issue 479 neighbours control: the own detached master, corroborated by this home state record, explains liveness with the CLI dead' );
+            unlink $nbr_state;
+            kill 'KILL', $_ for $nbr_own, $nbr_det;
+            eval { wait_process($_) } for $nbr_own, $nbr_det, $nbr_cli;
+        }
 
         # Two limits, recorded rather than staged in
         # disguise. A worker binding after the issue 515
