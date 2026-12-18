@@ -97,8 +97,10 @@ sub _drain {
 # The real-ack bridge. No test code spells a successful
 # acknowledgement any more: every fetch or beacon the real editor
 # script makes, in the exact wire bytes the vm encoded for it, is
-# handed over a loopback socket to a forked copy of this very
-# fixture - the same app object, the same home on disk - and the
+# handed over a loopback socket to this very fixture, served in
+# this process while node runs beside it (t/246: no direct Perl
+# process duplication in lib or tests) - the same app object, the
+# same home on disk, as a real server holds them - and the
 # app's own status, content type and body bytes come back as the
 # fetch answer. A held fetch is held before the bridge, so the
 # slow-server windows stand; when it is released it is bridged
@@ -115,10 +117,9 @@ sub _run_driver {
         LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 16, ReuseAddr => 1,
     ) or die "bridge listen: $!";
     my $port = $listen->sockport;
-    my $pid  = fork();
-    die "bridge fork: $!" if !defined $pid;
-    if ( !$pid ) {
-        while ( my $client = $listen->accept ) {
+    my $serve_one = sub {
+        my ($client) = @_;
+        {
             my $head = '';
             while ( $head !~ /\r\n\r\n/ ) {
                 my $got = sysread( $client, my $chunk, 8192 );
@@ -191,9 +192,7 @@ sub _run_driver {
               . length($json) . "\r\nConnection: close\r\n\r\n" . $json;
             close $client;
         }
-        exit 0;
-    }
-    close $listen;
+    };
     my $dir = tempdir( CLEANUP => 1 );
     my $write = sub {
         my ( $name, $content ) = @_;
@@ -203,13 +202,45 @@ sub _run_driver {
         close $fh or die "close $path: $!";
         return $path;
     };
-    my ( $out, $err, $exit ) = capture {
-        system( 'node', $write->( 'driver.js', $driver_text ), $write->( 'editor.js', $script_text ),
-            $write->( 'spec.json', JSON::PP->new->encode( { %$spec, bridge_port => $port } ) ) );
+    # Node runs as an open3 child with its standard handles on
+    # files, never pipes this process must drain (Win32 select
+    # answers sockets alone), and the bridge is served here
+    # until node ends: one process holds the app, exactly as
+    # the real server does, so in-memory state a bridged
+    # request moves is state the next request meets.
+    my $out_path = File::Spec->catfile( $dir, 'node-out.txt' );
+    my $err_path = File::Spec->catfile( $dir, 'node-err.txt' );
+    open my $out_fh, '>', $out_path or die "write $out_path: $!";
+    open my $err_fh, '>', $err_path or die "write $err_path: $!";
+    require IPC::Open3;
+    require IO::Select;
+    require POSIX;
+    my $pid = IPC::Open3::open3( my $node_in, '>&' . fileno($out_fh), '>&' . fileno($err_fh),
+        'node', $write->( 'driver.js', $driver_text ), $write->( 'editor.js', $script_text ),
+        $write->( 'spec.json', JSON::PP->new->encode( { %$spec, bridge_port => $port } ) ) );
+    close $node_in;
+    my $select = IO::Select->new($listen);
+    my $exit;
+    while (1) {
+        if ( $select->can_read(0.05) ) {
+            my $client = $listen->accept;
+            $serve_one->($client) if $client;
+        }
+        my $done = waitpid( $pid, POSIX::WNOHANG() );
+        if ( $done == $pid || $done == -1 ) { $exit = $?; last }
+    }
+    close $listen;
+    close $out_fh;
+    close $err_fh;
+    my $slurp = sub {
+        my ($path) = @_;
+        open my $fh, '<', $path or die "read $path: $!";
+        binmode $fh;
+        my $content = do { local $/; <$fh> };
+        close $fh;
+        return $content // '';
     };
-    kill 9, $pid;
-    waitpid $pid, 0;
-    return ( $out, $err, $exit );
+    return ( $slurp->($out_path), $slurp->($err_path), $exit );
 }
 
 my $r = $app->handle(
@@ -7410,7 +7441,7 @@ CHILD
           : 'died: ' . substr( $error // '', 0, 160 );
     }
     SKIP: {
-        skip 'fork, fcntl and descriptor inheritance are POSIX faces here', 3
+        skip 'background spawn, fcntl and descriptor inheritance are POSIX faces here', 3
           if $^O eq 'MSWin32';
         # Load-proof, no clock bound: the daemon sleeps 30 and
         # the worker names its pid, so the stream ending with
@@ -7422,16 +7453,15 @@ CHILD
         require Time::HiRes;
         my $started = Time::HiRes::time();
         my ( $status, $bytes, $wire_err ) = $saved612->( 'daemon612.pl',
-            q{my $p612 = fork(); }
-              . q{if ( defined $p612 && !$p612 ) { close STDOUT; close STDERR; sleep 30; exit 0; } }
-              . q{print 'DAE'.'612-ok pid=' . ( $p612 // 'none' );} );
+            q{system( $^X . q{ -e 'close STDOUT; close STDERR; sleep 30' & echo DAEPID612=$!} ); }
+              . q{print 'DAE'.'612-ok';} );
         my $elapsed = Time::HiRes::time() - $started;
-        my ($daemon_pid612) = $bytes =~ /DAE612-ok pid=(\d+)/;
+        my ($daemon_pid612) = $bytes =~ /DAEPID612=(\d+)/;
         my $daemon_alive612 = $daemon_pid612 && kill( 0, $daemon_pid612 ) ? 1 : 0;
         kill 9, $daemon_pid612 if $daemon_pid612;
         ok( defined $status && $status == 200
               && index( $bytes, 'DAE612-ok' ) >= 0 && $daemon_alive612,
-            '612 ajax: a daemon forked, both standard handles closed, sleeping past the request - the stream ends with the worker and answers while the daemon still lives, never held open by a close that did nothing' )
+            '612 ajax: a daemon spawned inheriting the stream, both standard handles closed, sleeping past the request - the stream ends with the worker and answers while the daemon still lives, never held open by a close that did nothing' )
           or diag 'answered ' . ( $status // 'none' ) . '; elapsed '
           . sprintf( '%.2f', $elapsed ) . '; daemon pid ' . ( $daemon_pid612 // 'none' )
           . "; alive $daemon_alive612; bytes " . substr( $bytes, 0, 80 )
@@ -7480,9 +7510,9 @@ CHILD
     # wire. Saved Ajax children throughout, verdicts in files
     # the child writes itself where its STDOUT stands redirected,
     # alarms where a fault hangs so the cell reds instead of the
-    # suite. POSIX faces, plainly: fork, descriptors and pipes.
+    # suite. POSIX faces, plainly: background spawn, descriptors, pipes.
     SKIP: {
-        skip 'fork, descriptors and pipes are POSIX faces here', 13
+        skip 'background spawn, descriptors and pipes are POSIX faces here', 13
           if $^O eq 'MSWin32';
         my $hdir612 = File::Spec->catdir( $home, 'handle612' );
         make_path($hdir612);
@@ -7582,11 +7612,10 @@ CHILD
         require Time::HiRes;
         my $daemon_started612 = Time::HiRes::time();
         my ( $daemon_status612, $daemon_bytes612 ) = $saved612->( 'daemonnull612.pl',
-            q{my $p612 = fork(); }
-              . q{if ( defined $p612 && !$p612 ) { open STDOUT, '>', '/dev/null'; open STDERR, '>', '/dev/null'; sleep 30; exit 0; } }
-              . q{print 'DAEN'.'612-ok pid=' . ( $p612 // 'none' );} );
+            q{system( $^X . q{ -e 'open STDOUT, q{>}, q{/dev/null}; open STDERR, q{>}, q{/dev/null}; sleep 30' & echo DAENPID612=$!} ); }
+              . q{print 'DAEN'.'612-ok';} );
         my $daemon_elapsed612 = Time::HiRes::time() - $daemon_started612;
-        my ($daemon_null_pid612) = $daemon_bytes612 =~ /DAEN612-ok pid=(\d+)/;
+        my ($daemon_null_pid612) = $daemon_bytes612 =~ /DAENPID612=(\d+)/;
         my $daemon_null_alive612 =
           $daemon_null_pid612 && kill( 0, $daemon_null_pid612 ) ? 1 : 0;
         kill 9, $daemon_null_pid612 if $daemon_null_pid612;
@@ -11087,7 +11116,9 @@ Real now: the editor script bytes from the served page, the form
 action, data-play-url and inputs off that page, the app, every
 successful acknowledgement, and the disk. Each fetch or beacon
 the script makes is handed in its exact wire bytes over a loopback
-socket to a forked copy of the same fixture - same app object,
+socket to the same fixture served in this process while node
+runs as an open3 child beside it (t/246, no direct process
+duplication) - same app object,
 same home - and the app's own status, content type and body come
 back, redirects followed as a browser follows them. A held fetch
 is held before the bridge; released, it is answered for real.
@@ -11338,7 +11369,7 @@ held by a close that did nothing; a nonblocking syswrite
 claiming the whole buffer over a partial pipe write, the claim
 judged against the bytes on the wire so a retry loop passes the
 same way; and fileno naming a close-on-exec dup no subprocess
-inherits. The POSIX faces, fork, fcntl and descriptor
+inherits. The POSIX faces, background spawn, fcntl and descriptor
 inheritance, skip on Windows.
 
 Flagged only, no cell: the transient streamed handle's faces of
