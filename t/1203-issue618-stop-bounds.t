@@ -74,7 +74,12 @@ if ($win) {
         'echo %* >> "%FAKE618_LOG%"',
         'if "%FAKE618_MODE%"=="hang" ping -n 21 127.0.0.1 >nul',
         'if "%FAKE618_MODE%"=="slow" ping -n 2 127.0.0.1 >nul',
+        'if "%FAKE618_MODE%"=="fail" echo ERROR: access denied 1>&2',
         'if "%FAKE618_MODE%"=="fail" exit /b 1',
+        'if "%FAKE618_MODE%"=="nomatch" exit /b 1',
+        'if "%FAKE618_MODE%"=="netnomatch" if "%~n0"=="netstat" exit /b 1',
+        'if "%FAKE618_MODE%"=="neterr" if "%~n0"=="netstat" echo netstat: access denied 1>&2',
+        'if "%FAKE618_MODE%"=="neterr" if "%~n0"=="netstat" exit /b 1',
         "if \"%FAKE618_MODE%\"==\"rows\" echo 618001\t1\t123456",
         'if "%FAKE618_MODE%"=="listener" echo LISTEN 0 5 127.0.0.1:61987 pid=618001',
         'if "%FAKE618_MODE%"=="pids" echo 618001',
@@ -94,11 +99,15 @@ case "$FAKE618_MODE" in
   pids) printf '618001\n' ;;
   emit) printf '%s\n' "$FAKE618_EMIT" ;;
   sigdie) printf 'partial618\n'; kill -TERM $$ ;;
-  treehang|treeok)
+  nomatch) exit 1 ;;
+  netnomatch) case "$0" in *netstat*) exit 1 ;; esac ;;
+  neterr) case "$0" in *netstat*) echo "netstat: access denied" >&2; exit 1 ;; esac ;;
+  treehang|treeok|treeerr)
     case "$*" in
       *"/PID"*) ;;
       *"-Filter"*) printf 'collector-worker-foreground --name x618 --loop-pid 618000 --runtime key618\t123456\n' ;;
       *) if [ "$FAKE618_MODE" = treehang ]; then exec sleep 20; fi
+         if [ "$FAKE618_MODE" = treeerr ]; then echo "CIM: access denied" >&2; exit 1; fi
          printf '618001\t618000\t123456\n618002\t618001\t123457\n' ;;
     esac ;;
 esac
@@ -130,6 +139,8 @@ no warnings 'redefine';
 *Developer::Dashboard::CollectorRunner::_taskkill_command = sub { $fake };
 my $real_col_proof =
   \&Developer::Dashboard::CollectorRunner::_signal_proof_holds;
+my $real_ajax =
+  \&Developer::Dashboard::RuntimeManager::_terminate_recorded_ajax_trees;
 my $proof = $ENV{FAKE618_PROOF} ? 1 : 0;
 *Developer::Dashboard::CollectorRunner::_signal_proof_holds = sub { $proof };
 *Developer::Dashboard::CommandRunner::_signal_proof_holds = sub { $proof };
@@ -563,6 +574,90 @@ my $result = eval {
         $died ? 'die' : sprintf '%d/%s/%s', $v->{root_refused} ? 1 : 0,
           join( ',', @{ $v->{refused} } ) || '-',
           join( ',', @{ $v->{proven} } ) || '-' }
+    elsif ( $cell eq 'lsofscan' || $cell eq 'lsofcount' ) {
+        # The real lsof road in the port judgement: ss
+        # absent, procfs giving nobody, so lsof's own exit
+        # is the whole evidence.
+        *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
+        *Developer::Dashboard::RuntimeManager::command_in_path =
+          sub { $_[0] eq 'ss' ? undef : 1 };
+        *Developer::Dashboard::RuntimeManager::_listener_pids_for_port_via_proc =
+          sub { () };
+        $cell eq 'lsofcount'
+          ? scalar $rt->_listener_pids_for_port(61987)
+          : ( $rt->_wait_for_port_release(61987) ? 1 : 0 ) }
+    elsif ( $cell eq 'netcount' ) {
+        *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+          sub { 1 };
+        scalar $rt->_listener_pids_for_port(61987) }
+    elsif ( $cell =~ /\Aajaxweb(gone|unknown|unproven|proven)\z/ ) {
+        # The real recorded-ajax cash-out inside the real
+        # stop_web, both branches; only the surroundings
+        # are staged, as in the direct-entry cells. The
+        # record is a real file and web cleanup a witness,
+        # so a stop that destroys either over an unknown
+        # or unproven ajax verdict is seen doing it.
+        my $shape = $1;
+        my $dir = $ENV{FAKE618_OUT}; $dir =~ s{[/\\][^/\\]+\z}{};
+        my $record = "$dir/ajax618.json";
+        open my $rf, '>', $record or die $!;
+        print {$rf} '{"pid":618001}'; close $rf;
+        my $cleaned = 0;
+        if ( $shape eq 'gone' || $shape eq 'unknown' ) {
+            $setup_web->();
+            *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+              sub { undef } if $shape eq 'unknown';
+            *Developer::Dashboard::RuntimeManager::_ajax_record_targets =
+              sub { [] };
+            *Developer::Dashboard::RuntimeManager::_ajax_record_roots =
+              sub { {} };
+            *Developer::Dashboard::RuntimeManager::_write_ajax_spawn_record =
+              sub { 1 };
+            *Developer::Dashboard::RuntimeManager::_signal_ajax_record =
+              sub { 1 };
+            *Developer::Dashboard::RuntimeManager::_ajax_record_anything_standing =
+              sub { 0 };
+            *Developer::Dashboard::RuntimeManager::_admit_ajax_records_published_since =
+              sub { ( [], undef, 0 ) };
+        }
+        else {
+            *Developer::Dashboard::RuntimeManager::_progress_emit = sub { 1 };
+            *Developer::Dashboard::RuntimeManager::_stop_websocket_companion = sub { 1 };
+            *Developer::Dashboard::RuntimeManager::web_state = sub { {} };
+            *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { 61987 };
+            *Developer::Dashboard::RuntimeManager::running_web = sub { undef };
+            *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { () };
+            *Developer::Dashboard::RuntimeManager::_proven_own_pids = sub { {} };
+            *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { () };
+            *Developer::Dashboard::RuntimeManager::_ps_processes = sub { () };
+            *Developer::Dashboard::RuntimeManager::_managed_ajax_processes = sub { () };
+            *Developer::Dashboard::RuntimeManager::_find_legacy_web_processes = sub { () };
+            *Developer::Dashboard::RuntimeManager::_identity_snapshot = sub { {} };
+            *Developer::Dashboard::RuntimeManager::_identity_unchanged = sub { () };
+            *Developer::Dashboard::RuntimeManager::_checked_proof = sub { {} };
+            *Developer::Dashboard::RuntimeManager::_runtime_poll_interval = sub { 0.01 };
+            *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { 1 };
+            *Developer::Dashboard::RuntimeManager::_wait_for_windows_proven_port_release = sub { 1 };
+            *Developer::Dashboard::RuntimeManager::_reap_child_processes = sub { 1 };
+            my $live = 1;
+            *Developer::Dashboard::RuntimeManager::_pid_is_running =
+              sub { defined $_[1] && $_[1] == 618001 ? $live : 0 };
+            *Developer::Dashboard::RuntimeManager::_gated_signal =
+              sub { $live = 0 if grep { defined $_ && !ref $_ && $_ eq '618001' } @_; 1 };
+            *Developer::Dashboard::RuntimeManager::_record_proves_pid =
+              sub { $shape eq 'proven' ? 1 : 0 };
+        }
+        *Developer::Dashboard::RuntimeManager::_terminate_recorded_ajax_trees =
+          $real_ajax;
+        *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records =
+          sub { ( { pid => 618001, file => $record } ) };
+        *Developer::Dashboard::RuntimeManager::_cleanup_web_files =
+          sub { $cleaned = 1; 1 };
+        my $v = eval { $rt->stop_web };
+        my $died = $@; push @warnings, $died if $died;
+        sprintf '%s/%d/%d',
+          $died ? 'die' : !defined $v ? 'undef' : $v,
+          -f $record ? 1 : 0, $cleaned }
     else { die "unknown cell $cell" }
 };
 my $err = $@ || '';
@@ -1093,6 +1188,157 @@ SKIP: {
     like( $r->{invoked}, qr/Win32_Process/,
         'unknown refuses: hung collector tree premise, the listing really ran' );
     _bounded( $r, 'unknown refuses: hung collector tree' );
+}
+
+# Ryan's ruling: a nonzero scan is unknown, refuse kill.
+# Only the bound's own 124 (and a signal death's nonzero,
+# once that lands) refused before; an ordinary failure -
+# ss, ps or a PowerShell table exiting 1 with an access
+# error, or empty - read as nobody: the port released, the
+# burst clean, a live worker a bystander, the collector
+# root taskkilled over a tree nobody listed. Mechanism-
+# free: a false verdict or a named die refuses, clean
+# never does, and the tree cell also asks that nobody was
+# signalled on the unknown. Every cell stands inside a
+# stop, deadline standing far away, so no clock check
+# passes and no query outside a stop is judged here.
+#
+# The legitimate nobody, told apart where the tool tells
+# it: ss, ps -eo and the CIM tables exit 0 on nobody, so
+# any nonzero there is unknown, empty or not. lsof exits
+# nonzero empty on no match, and netstat's no-match is
+# taken the same way, so empty nonzero stays a clean
+# control on those two roads and only the error shape -
+# nonzero with stderr - refuses. Named bounds: an error
+# that exits nonzero silent on lsof or netstat is byte-
+# identical to no match and cannot be pinned apart; a
+# per-pid ps -p nonzero empty is a gone pid's own shape,
+# so only its stderr error is pinned, never the empty;
+# the census roads already answer undef, unknown, on any
+# nonzero and are not re-pinned; and the PowerShell
+# listener script must make its legitimate nobody exit 0
+# (Get-NetTCPConnection errors on no match under Stop) -
+# the fake's empty exit 0 is that contract, the script's
+# own shape is implementation's to true, judged on the
+# Windows leg for real.
+{
+    my $e = _run( 'portscan', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
+    is( $e->{result}, 1, 'nonzero control: fast empty ss, exit 0, still released' );
+    my $k = _run( 'pkillscan', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
+    is( $k->{result}, 1, 'nonzero control: fast empty ps, exit 0, clean burst' );
+    my $w = _run( 'portscanwin', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
+    is( $w->{result}, 1,
+        'nonzero control: fast empty PowerShell listener, exit 0, still released' );
+    my $n = _run( 'lsofscan', FAKE618_MODE => 'nomatch', FAKE618_DEADLINE => 30 );
+    is( $n->{result}, 1,
+        'nonzero control: lsof no match, empty nonzero, is legitimate nobody' )
+      or diag "text=$n->{text}";
+    like( $n->{invoked}, qr/lsof|-iTCP|PID=/,
+        'nonzero control premise: lsof really ran' );
+    my $l = _run( 'lsofcount', FAKE618_MODE => 'emit',
+        FAKE618_DEADLINE => 30, FAKE618_EMIT => 'p618001' );
+    is( $l->{result}, 1, 'nonzero control: lsof still reads a live listener' );
+    my $m = _run( 'portscanwinall', FAKE618_MODE => 'netnomatch',
+        FAKE618_DEADLINE => 30 );
+    is( $m->{result}, 1,
+        'nonzero control: netstat no match, empty nonzero, nobody, fallback empty' )
+      or diag "text=$m->{text}";
+    like( $m->{invoked}, qr/-ano/, 'nonzero control premise: netstat really ran' );
+    my $t = _run( 'netcount', FAKE618_MODE => 'emit', FAKE618_DEADLINE => 30,
+        FAKE618_EMIT => 'TCP 127.0.0.1:61987 0.0.0.0:0 LISTENING 618001' );
+    is( $t->{result}, 1, 'nonzero control: netstat still reads a live listener' );
+}
+for my $case (
+    [ 'portscan',       'fail',    'ss error, stderr, port release' ],
+    [ 'portscan',       'nomatch', 'ss empty nonzero, no legitimate nobody shape' ],
+    [ 'pkillscan',      'fail',    'ps error under _pkill_perl' ],
+    [ 'pkillscan',      'nomatch', 'ps empty nonzero under _pkill_perl' ],
+    [ 'pkillscanwin',   'fail',    'PowerShell process table error under _pkill_perl' ],
+    [ 'portscanwin',    'fail',    'PowerShell listener error' ],
+    [ 'portscanwin',    'nomatch', 'PowerShell listener empty nonzero' ],
+    [ 'lsofscan',       'fail',    'lsof error, stderr, not its no match' ],
+    [ 'portscanwinall', 'neterr',  'netstat error, stderr, not laundered by an empty fallback' ],
+  )
+{
+    my ( $cell, $mode, $name ) = @{$case};
+    my $r = _run( $cell, FAKE618_MODE => $mode, FAKE618_DEADLINE => 30 );
+    _refuses( $r, "unknown refuses: $name" );
+    like( $r->{invoked}, qr/PID=/,
+        "unknown refuses: $name premise, the scan really ran" );
+}
+for my $case (
+    [ 'loopscan',      'ps title error over a live loop', qr/\A(?:die|0)\/1\/0\z/ ],
+    [ 'workerscan',    'ps worker title error',           qr/\A(?:die|0)\/1\z/ ],
+    [ 'workerscanwin', 'CIM worker identity error',       qr/\A(?:die|0)\/1\z/ ],
+  )
+{
+    my ( $cell, $name, $kept ) = @{$case};
+    my $r = _run( $cell, FAKE618_MODE => 'fail', FAKE618_DEADLINE => 30 );
+    _scan_refuses( $r, "unknown refuses: $name", $kept );
+    like( $r->{invoked}, qr/PID=/,
+        "unknown refuses: $name premise, the scan really ran" );
+}
+SKIP: {
+    skip 'collector tree argv fake: batch cannot discriminate the script', 3
+      if $win;
+    my $r = _run( 'coltree', FAKE618_MODE => 'treeerr', FAKE618_DEADLINE => 30 );
+    ok( $r->{finished}
+          && ( ( $r->{result} || '' ) =~ /\A(?:1\/|0\/[^-])/
+            || ( ( $r->{result} || '' ) eq 'die'
+              && $r->{text} =~ /unknown|timed|timeout|deadline|spent|ceiling|scan|tree|process|collector|standing|refus|failed|nonzero|124/i ) ),
+        'unknown refuses: CIM tree error, named die or unclean verdict, never clean' )
+      or diag "finished=$r->{finished} text=$r->{text}";
+    like( $r->{invoked}, qr/Win32_Process/,
+        'unknown refuses: CIM tree error premise, the listing really ran' );
+    unlike( $r->{invoked}, qr{/PID },
+        'unknown refuses: nobody taskkilled on an unknown tree' );
+}
+
+# Ryan's ruling: ajax, same policy as serve - refuse,
+# named. stop_web called the recorded-ajax cash-out and
+# threw its verdict away on both branches, and the
+# Windows cash-out itself answered clean over a live
+# unproven record, so an unknown POSIX listing or an
+# unproven Windows holder left the stop clean, the web
+# record cleaned away over it. The real cash-out runs
+# inside the real stop_web here: POSIX unknown is the
+# listing that cannot be read, Windows unproven is a
+# live record no token proves. Mechanism-free: 0, left
+# standing, or a named die; the ajax record and the web
+# record both stand either way, and ajax is named in the
+# refusal, never a bare silent 0. Controls first: a
+# record a listing proves gone and a proven live Windows
+# worker the TERM fells both stop clean, records consumed
+# only then, so refusing every ajax record cannot pass.
+# Named bound: the escape cash-outs beside stop_web, whose
+# deferred KILL is their ruled shape, are not judged here.
+sub _ajax_refuses {
+    my ( $r, $name ) = @_;
+    ok( $r->{finished} && ( $r->{result} || '' ) =~ /\A(?:die|0)\/1\/0\z/,
+        "$name: stop 0 or die, ajax record kept, web record not cleaned" )
+      or diag "finished=$r->{finished} text=$r->{text}";
+    ok( $r->{text} =~ /ajax/i
+          && $r->{text} =~ /unknown|unproven|standing|not proven|refus|listing|left/i,
+        "$name: the refusal names ajax and why" )
+      or diag "text=$r->{text}";
+}
+{
+    my $g = _run( 'ajaxwebgone', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
+    is( $g->{result}, 'undef/0/1',
+        'ajax control, POSIX: a record proven gone stops clean, records consumed only then' )
+      or diag "text=$g->{text}";
+    ok( $g->{finished} && defined $g->{inside} && $g->{inside} < 2,
+        'ajax control, POSIX: fast' );
+    my $p = _run( 'ajaxwebproven', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
+    is( $p->{result}, 'undef/0/1',
+        'ajax control, Windows: a proven live worker stopped clean, records consumed only then' )
+      or diag "text=$p->{text}";
+    ok( $p->{finished} && defined $p->{inside} && $p->{inside} < 2,
+        'ajax control, Windows: fast' );
+    my $u = _run( 'ajaxwebunknown', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
+    _ajax_refuses( $u, 'ajax unknown, POSIX listing unreadable' );
+    my $n = _run( 'ajaxwebunproven', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
+    _ajax_refuses( $n, 'ajax unproven, Windows live record no token proves' );
 }
 
 done_testing();
