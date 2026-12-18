@@ -2266,7 +2266,7 @@ SKIP: {
 # watcher, no verdict) end the worker pid alone today, which
 # is exactly the orphan 521 removed from the direct stop.
 SKIP: {
-    skip 'wedged helper cells need POSIX signals', 11
+    skip 'wedged helper cells need POSIX signals', 14
       if $^O eq 'MSWin32';
     my $wedged = sub {
         my ($dir) = @_;
@@ -2405,6 +2405,45 @@ WORKER
           or diag "first helper $first_helper still stands";
         ok( ( $result // '' ) eq 'served' && _record_clear($lock),
             '521 restart cleanup: result stands, no record' );
+        kill 'KILL', grep { $_ && $_ != $$ }
+          ( _entries($entries), $helper_pids->($helpers) );
+    }
+    # Watcher stopped, then worker dead: the family the
+    # watcher censused lives only in its memory, so the stop
+    # that kills the watcher and ends the orphan must still
+    # take the wedged helper with it, never leave it beside a
+    # success verdict.
+    {
+        my $dir  = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, $entries, $helpers ) = $wedged->($dir);
+        my ( $stood, $first_helper, $result );
+        capture {
+            $result = eval {
+                _runner($command)->run_with( sub {
+                    $stood = _wait_entries( $entries, 1, 20 )
+                      && $wait_helpers->( $helpers, 1 );
+                    ($first_helper) = $helper_pids->($helpers);
+                    kill 'STOP', $first_helper
+                      if $first_helper && $first_helper != $$;
+                    # Let the watcher census the standing family.
+                    select undef, undef, undef, 1;
+                    my ($watcher) = _entry_parents($entries);
+                    kill 'STOP', $watcher if $watcher && $watcher != $$;
+                    my ($worker) = _entries($entries);
+                    kill 'KILL', $worker if $worker && $worker != $$;
+                    return 'served';
+                } );
+            };
+        };
+        ok( $stood, '521 double-death premise: wedged family stood under the watcher' );
+        ok( $first_helper && _gone_inside( 5, $first_helper ),
+            '521 double-death: a stopped watcher and dead worker '
+              . 'still take the wedged helper with them' )
+          or diag "first helper $first_helper still stands";
+        ok( ( $result // '' ) eq 'served' && _record_clear($lock),
+            '521 double-death cleanup: result stands, no record' );
         kill 'KILL', grep { $_ && $_ != $$ }
           ( _entries($entries), $helper_pids->($helpers) );
     }
