@@ -129,7 +129,7 @@ const FORM_ACTION = spec.form_action || '/app/pin612/edit';
 const MARKER = 'typed-marker-612';
 
 async function scenario(name) {
-  const out = { submits: [], fetches: [], beacons: [], navigations: [], alerts: [], texts: [], errors: [] };
+  const out = { submits: [], fetches: [], beacons: [], navigations: [], alerts: [], texts: [], errors: [], beforeunload: [], locked: 0 };
   let now = 0, seq = 0;
   const timers = new Map();
   function setTimeoutStub(fn, ms) { const id = ++seq; timers.set(id, { fn, due: now + (ms || 0) }); return id; }
@@ -301,6 +301,39 @@ async function scenario(name) {
   let nextFetchOutcome = name === 'save_failure' ? '500' : 'ok';
   const heldFetches = [];
   function releaseFetches(override) { holdFetches = false; while (heldFetches.length) heldFetches.shift()(override); }
+  function releaseOne(override) { if (heldFetches.length) heldFetches.shift()(override); }
+  // Harness correction, noted plainly: a genuine save used to
+  // answer 200 "ok", a body no real route sends, so no honest
+  // validation of the answer could ever pass these cells. A
+  // genuine save now answers what the real editor route answers
+  // in shape - the editor page whole, its form, its source field
+  // and its Play button carrying this page's own destination -
+  // and a capture cell may hand in the real app's own answer
+  // instead (spec.fetch_answer), replayed byte for byte. No
+  // acknowledgement spelling is pinned either way: the invalid
+  // cells below answer 204 empty and a redirected login page,
+  // and only the outcome is judged.
+  const escAttr = v => String(v).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+  function editorAnswer() {
+    return '<!DOCTYPE html>\n<html><head><title>Pin612</title></head><body>'
+      + '<button type="button" class="chrome-button" id="play-button" data-play-url="' + escAttr(PLAY_URL)
+      + '" title="Open the rendered page" aria-label="Open the rendered page">Play</button>'
+      + '<button type="button" id="editor-save-button">Save</button>'
+      + '<form method="post" action="' + escAttr(FORM_ACTION) + '" id="instruction-form">'
+      + '<input type="hidden" id="instruction-mode" name="mode" value="edit">'
+      + '<textarea id="instruction-source" name="instruction"></textarea>'
+      + '<div id="instruction-blocks"></div></form></body></html>\n';
+  }
+  class AbortControllerStub {
+    constructor() {
+      const listeners = [];
+      this.signal = { aborted: false,
+        addEventListener(type, fn) { if (type === 'abort') listeners.push(fn); },
+        removeEventListener() {} };
+      this._listeners = listeners;
+    }
+    abort() { this.signal.aborted = true; for (const fn of this._listeners.splice(0)) fn(); }
+  }
   const capped = v => typeof v === 'string' && v.length > 2000 ? v.slice(0, 2000) : v;
   const cappedFields = () => { const f = formFields(); for (const k of Object.keys(f)) f[k] = capped(f[k]); return f; };
   const fetchStub = (url, opts) => {
@@ -315,18 +348,52 @@ async function scenario(name) {
       return Promise.reject(new TypeError('keepalive body over the 64KiB quota'));
     }
     const planned = nextFetchOutcome; nextFetchOutcome = 'ok';
+    let settled = false;
     const settleFetch = (outcome, resolve, reject) => {
+      if (settled) return;
+      settled = true;
       record.outcome = outcome;
-      if (outcome === 'reject') { record.accepted = 0; reject(new TypeError('Failed to fetch')); return; }
-      const ok = outcome === 'ok';
-      if (!ok) record.accepted = 0;
-      resolve({ ok, status: ok ? 200 : 500, url: String(url), redirected: false,
-        headers: { get: () => null },
-        text: () => Promise.resolve(ok ? 'ok' : 'save failed'), json: () => Promise.resolve({}) });
+      if (outcome === 'reject' || outcome === 'aborted') {
+        record.accepted = 0;
+        const error = new TypeError(outcome === 'aborted' ? 'The operation was aborted' : 'Failed to fetch');
+        if (outcome === 'aborted') error.name = 'AbortError';
+        reject(error); return;
+      }
+      // 204 empty and a redirected login page are 2xx answers
+      // that saved nothing - a proxy, an expired session - so
+      // neither is recorded as a save the server accepted.
+      let status = 200, body = editorAnswer(), contentType = 'text/html; charset=utf-8';
+      let answerUrl = String(url), redirected = false;
+      if (outcome === '500') { status = 500; body = 'save failed'; contentType = 'text/plain; charset=utf-8'; record.accepted = 0; }
+      else if (outcome === 'empty204') { status = 204; body = ''; contentType = null; record.accepted = 0; }
+      else if (outcome === 'login200') {
+        body = '<!DOCTYPE html>\n<html><head><title>Sign in</title></head><body>'
+          + '<form method="post" action="/login"><input name="username">'
+          + '<input type="password" name="password"><button type="submit">Sign in</button>'
+          + '</form></body></html>\n';
+        answerUrl = '/login'; redirected = true; record.accepted = 0;
+      }
+      else if (spec.fetch_answer) {
+        status = spec.fetch_answer.status; body = spec.fetch_answer.body || '';
+        contentType = spec.fetch_answer.contentType || null;
+        if (status < 200 || status >= 300) record.accepted = 0;
+      }
+      const ok = status >= 200 && status < 300;
+      resolve({ ok, status, url: answerUrl, redirected,
+        headers: { get: k => String(k).toLowerCase() === 'content-type' ? contentType : null },
+        text: () => Promise.resolve(body),
+        json: () => Promise.resolve().then(() => JSON.parse(body)) });
     };
-    if (holdFetches) return new Promise((resolve, reject) =>
-      heldFetches.push(override => settleFetch(override || planned, resolve, reject)));
-    return new Promise((resolve, reject) => settleFetch(planned, resolve, reject));
+    return new Promise((resolve, reject) => {
+      const signal = opts && opts.signal;
+      if (signal) {
+        if (signal.aborted) { settleFetch('aborted', resolve, reject); return; }
+        if (typeof signal.addEventListener === 'function')
+          signal.addEventListener('abort', () => settleFetch('aborted', resolve, reject));
+      }
+      if (holdFetches) heldFetches.push(override => settleFetch(override || planned, resolve, reject));
+      else settleFetch(planned, resolve, reject);
+    });
   };
   const navigator = { sendBeacon(url, data) {
     const wire = wireEncode(data);
@@ -343,7 +410,8 @@ async function scenario(name) {
   const ctx = { document, window, location, console, fetch: fetchStub, FormData: FormDataStub,
     Blob: BlobStub, Headers: HeadersStub,
     setTimeout: setTimeoutStub, clearTimeout: clearTimeoutStub, setInterval: () => 0, clearInterval() {},
-    requestAnimationFrame: fn => setTimeoutStub(fn, 0), alert: window.alert, URL, URLSearchParams, navigator };
+    requestAnimationFrame: fn => setTimeoutStub(fn, 0), alert: window.alert, URL, URLSearchParams, navigator,
+    AbortController: AbortControllerStub };
   window.window = window;
   vm.createContext(ctx);
   vm.runInContext(script, ctx);
@@ -391,11 +459,35 @@ async function scenario(name) {
     await settle(); await advance(1000);
   }
 
+  function fireBeforeUnload() {
+    const ev = dispatch(window, 'beforeunload', {});
+    out.beforeunload.push({ prevented: ev.defaultPrevented ? 1 : 0,
+      returnValue: ev.returnValue == null ? '' : String(ev.returnValue) });
+    return ev;
+  }
+  function implicitSubmit() {
+    // Enter in a single-line field of the form: the submit event
+    // fires, and unprevented the browser posts the form whole.
+    const ev = dispatch(form, 'submit', {});
+    if (!ev.defaultPrevented) form.submit();
+  }
+
   if (name === 'capture_play') {
     document.activeElement = editor;
     editor.value = spec.instruction;
     dispatch(editor, 'input', {}); dispatch(form, 'input', { target: editor });
     await pointerPlay();
+  }
+  else if (name === 'capture_autosave' || name === 'capture_autosave_then_play') {
+    // The ordinary main path, captured whole for replay: type,
+    // blur away so the autosave fires and is answered, then Play.
+    // Whatever leaves - the autosave post, then a navigation or a
+    // form submit - is judged by the real app, never by spelling.
+    document.activeElement = editor;
+    editor.value = spec.instruction;
+    dispatch(editor, 'input', {}); dispatch(form, 'input', { target: editor });
+    await blurAndWait(3000);
+    if (name === 'capture_autosave_then_play') await pointerPlay();
   }
   else if (name === 'type_then_play' || name === 'save_failure') { type(); await pointerPlay(); }
   else if (name === 'double_play') { type(); await pointerPlay(); dispatch(play, 'click', {}); await settle(); await advance(1000); }
@@ -621,6 +713,96 @@ async function scenario(name) {
     if (!ev.defaultPrevented) form.submit();
     await settle(); closePage(false); await settle();
   }
+  else if (name === 'large_in_flight_close') {
+    // A large edit posted by an ordinary fetch and unanswered
+    // when the page is closed: the fetch is no closing carrier,
+    // so the close must be warned (or the save guaranteed).
+    holdFetches = true;
+    typeText('TITLE: Pin612 large-marker-612 ' + 'x'.repeat(80000));
+    await blurAndWait(3000);
+    fireBeforeUnload();
+    closePage(false); await settle();
+  }
+  else if (name === 'enter_during_fetch') {
+    holdFetches = true;
+    type(); await blurAndWait();
+    document.activeElement = editor;
+    dispatch(form, 'focusin', { target: editor });
+    implicitSubmit();
+    await settle();
+    releaseFetches(); await settle(); await advance(3000); releaseFetches(); await settle();
+  }
+  else if (name === 'enter_while_play_waits') {
+    holdFetches = true;
+    type(); await blurAndWait(); await pointerPlay();
+    document.activeElement = editor;
+    dispatch(form, 'focusin', { target: editor });
+    implicitSubmit();
+    await settle();
+    releaseFetches(); await settle(); await advance(3000); releaseFetches(); await settle();
+  }
+  else if (name === 'save_waiting_then_play') {
+    // Blur held unanswered, Save pressed, Play pressed after it:
+    // Play is the latest intent and must not be swallowed.
+    holdFetches = true;
+    type(); await blurAndWait(); await pressSave(); await pointerPlay();
+    releaseFetches(); await settle(); await advance(3000); releaseFetches(); await settle();
+  }
+  else if (name === 'bfcache_old_fetch_settles') {
+    // Play waiting on a slow fetch, the page frozen and restored,
+    // and only then the old answer lands: no spontaneous render.
+    holdFetches = true;
+    type(); await blurAndWait(); await pointerPlay();
+    closePage(true); await settle();
+    document.visibilityState = 'visible'; document.hidden = false;
+    dispatch(window, 'pageshow', { persisted: true });
+    await advance(500);
+    releaseFetches(); await settle(); await advance(3000); await settle();
+  }
+  else if (name === 'bfcache_old_settle_new_flight') {
+    // Restored, a fresh edit posted and unanswered, and only then
+    // the pre-freeze answer lands. It must not null the new
+    // flight: closing over the posted edit sends no second copy.
+    holdFetches = true;
+    type(); await blurAndWait();
+    closePage(true); await settle();
+    document.visibilityState = 'visible'; document.hidden = false;
+    dispatch(window, 'pageshow', { persisted: true });
+    await advance(500);
+    typeText(SECOND); await blurAndWait();
+    releaseOne(); await settle(); await advance(1000);
+    closePage(false); await settle();
+  }
+  else if (name === 'edit_after_play_submit_then_close') {
+    // Play submitted the form and the navigation is slow, the page
+    // still standing and typeable. A further edit, then close:
+    // content differing from the submitted snapshot is answered
+    // for, by a carrier or a warning, unless the submit locked
+    // the editor so the edit could never be typed at all.
+    type(); await pointerPlay();
+    out.locked = (editor.disabled || editor.readOnly || source.disabled || source.readOnly) ? 1 : 0;
+    if (!out.locked) {
+      typeText(SECOND);
+      fireBeforeUnload();
+      closePage(false); await settle();
+    }
+  }
+  else if (name === 'invalid_empty204_then_close' || name === 'invalid_login200_then_close') {
+    nextFetchOutcome = name === 'invalid_empty204_then_close' ? 'empty204' : 'login200';
+    type(); await blurAndWait(3000);
+    fireBeforeUnload();
+    closePage(false); await settle();
+  }
+  else if (name === 'play_waits_fetch_fails_newer_edit') {
+    // First edit held, a newer edit typed, Play pressed, and the
+    // held save answers 500. The current edit was never the one
+    // that failed: Play must try it, not drop it with the old.
+    holdFetches = true;
+    type(); await blurAndWait();
+    typeText(SECOND);
+    await pointerPlay();
+    releaseFetches('500'); await settle(); await advance(3000); releaseFetches(); await settle();
+  }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
     type(); document.activeElement = play;
     dispatch(form, 'focusout', { relatedTarget: play, target: editor });
@@ -640,15 +822,15 @@ async function scenario(name) {
 }
 (async () => {
   const facts = {};
-  for (const name of (spec.scenarios || ['type_then_play','no_edit','blur_first','save_failure','double_play','keyboard_enter','keyboard_space','blur_save_in_flight','held_second_press','abandoned_press','overwritten_release_timer','keyboard_after_abandoned_press','bfcache_restore','pageshow_not_persisted','press_before_cancel_timer','autosave_in_flight_then_play','save_after_autosave_then_play','save_after_autosave_then_close','blur_timer_during_fetch','close_during_fetch_reblurred','play_waiting_type_then_close','bfcache_dirty_restore','fetch_500_then_play','fetch_reject_then_close','fetch_fails_while_play_waits','fetch_fails_then_play_again','large_blur','implicit_enter_then_close']))
+  for (const name of (spec.scenarios || ['type_then_play','no_edit','blur_first','save_failure','double_play','keyboard_enter','keyboard_space','blur_save_in_flight','held_second_press','abandoned_press','overwritten_release_timer','keyboard_after_abandoned_press','bfcache_restore','pageshow_not_persisted','press_before_cancel_timer','autosave_in_flight_then_play','save_after_autosave_then_play','save_after_autosave_then_close','blur_timer_during_fetch','close_during_fetch_reblurred','play_waiting_type_then_close','bfcache_dirty_restore','fetch_500_then_play','fetch_reject_then_close','fetch_fails_while_play_waits','fetch_fails_then_play_again','large_blur','implicit_enter_then_close','large_in_flight_close','enter_during_fetch','enter_while_play_waits','save_waiting_then_play','bfcache_old_fetch_settles','bfcache_old_settle_new_flight','edit_after_play_submit_then_close','invalid_empty204_then_close','invalid_login200_then_close','play_waits_fetch_fails_newer_edit']))
     facts[name] = await scenario(name);
   process.stdout.write(JSON.stringify(facts));
 })();
 JS
 
 SKIP: {
-    skip 'node is not available on this machine', 54 if !command_in_path('node');
-    skip 'the editor script was not served', 54 if !defined $script;
+    skip 'node is not available on this machine', 66 if !command_in_path('node');
+    skip 'the editor script was not served', 66 if !defined $script;
 
     # Block loading needs a full DOM and is not under test; the
     # wiring under test stands before it. Remove only those two
@@ -675,7 +857,7 @@ SKIP: {
       or diag "node exit $exit: $err";
 
     SKIP: {
-        skip 'the driver produced no facts', 53 if !$facts;
+        skip 'the driver produced no facts', 65 if !$facts;
 
         my $saves = sub { my ($f) = @_; return [ @{ $f->{submits} }, @{ $f->{fetches} }, @{ $f->{beacons} } ] };
         my $render_opened = sub {
@@ -901,6 +1083,86 @@ SKIP: {
         is( scalar @{ $saves->( $facts->{implicit_enter_then_close} ) }, 1,
             '612 enter: an implicit Enter submit then close saves the edit exactly once, no beacon beside the submit' )
           or diag( JSON::PP->new->encode( $facts->{implicit_enter_then_close} ) );
+
+        # Hostile read on the one state machine, the unambiguous
+        # in-scope faults, outcome only. A large edit posted by an
+        # ordinary non-keepalive fetch counted as posted, so
+        # beforeunload and pagehide both returned and a close lost
+        # it in silence. An implicit Enter submit bypassed the
+        # machine whole: during a held fetch it posted the same
+        # content again, and while Play waited it navigated beside
+        # the render the answer then opened. A Save waiting on the
+        # fetch swallowed a later Play outright, no render and no
+        # word. A bfcache restore reset the guards with no
+        # generation, so the pre-freeze answer could render a page
+        # nobody pressed Play on since, or null the fresh flight
+        # standing in its place. The navigating latch answered for
+        # nothing typed after a slow Play submit. And response.ok
+        # alone marked a 204 and a redirected login page saved.
+        # The queued cell is the plain R2 half of a failure
+        # mid-wait: the edit that failed is not the edit standing,
+        # so Play tries the current one; whether that also renders
+        # past the shown failure is not pinned. No cell demands a
+        # large beacon, a stopped-navigation detector, or an
+        # acknowledgement spelling.
+        my $warned = sub {
+            my ($f) = @_;
+            return grep { $_->{prevented} || ( $_->{returnValue} // '' ) ne '' } @{ $f->{beforeunload} || [] };
+        };
+
+        my $large_flight = $facts->{large_in_flight_close};
+        my @large_fetches = grep { $_->{accepted} } @{ $large_flight->{fetches} };
+        my $large_bytes = 0;
+        $large_bytes += $_->{bytes} // 0 for @large_fetches;
+        ok( $warned->($large_flight)
+              || ( @large_fetches && $large_bytes > 65536 && !grep { !$_->{keepalive} } @large_fetches ),
+            '612 large: closing over a large edit in flight on an ordinary fetch is warned, or its carrier is guaranteed, never silent' )
+          or diag( JSON::PP->new->encode( { fetches => $large_flight->{fetches},
+                beforeunload => $large_flight->{beforeunload}, beacons => $large_flight->{beacons} } ) );
+
+        is( scalar @{ $accepted->( $facts->{enter_during_fetch} ) }, 1,
+            '612 enter: Enter in a form field during a held fetch saves the same content exactly once, no duplicate submit beside it' )
+          or diag( JSON::PP->new->encode( $facts->{enter_during_fetch} ) );
+        is( scalar @{ $accepted->( $facts->{enter_while_play_waits} ) }, 1,
+            '612 enter: Enter while Play waits on the fetch still saves exactly once' )
+          or diag( JSON::PP->new->encode( $facts->{enter_while_play_waits} ) );
+        is( @{ $facts->{enter_while_play_waits}{submits} } + @{ $facts->{enter_while_play_waits}{navigations} }, 1,
+            '612 enter: and exactly one navigation follows, never the submit and the render competing' );
+
+        my $swallowed = $facts->{save_waiting_then_play};
+        ok( $render_opened->($swallowed),
+            '612 intent: Save waiting on a slow fetch, then Play, opens the render when the answer lands, the latest intent is never swallowed' )
+          or diag( JSON::PP->new->encode($swallowed) );
+        is( scalar @{ $accepted->($swallowed) }, 1,
+            '612 intent: that Save then Play saves the edit exactly once' );
+
+        is( @{ $facts->{bfcache_old_fetch_settles}{submits} }
+              + @{ $facts->{bfcache_old_fetch_settles}{navigations} }, 0,
+            '612 bfcache: a pre-freeze fetch settling after the restore navigates nowhere, no spontaneous render' )
+          or diag( JSON::PP->new->encode( $facts->{bfcache_old_fetch_settles} ) );
+        is( scalar $carrying->( $facts->{bfcache_old_settle_new_flight}, 'second-marker-612' ), 1,
+            '612 bfcache: that old answer nulls no fresh flight, closing over the posted new edit sends no second copy' )
+          or diag( JSON::PP->new->encode( $facts->{bfcache_old_settle_new_flight} ) );
+
+        my $latched = $facts->{edit_after_play_submit_then_close};
+        ok( $latched->{locked} || $warned->($latched)
+              || $carrying->( $latched, 'second-marker-612' ) == 1,
+            '612 latch: an edit typed after a slow Play submit, differing from the submitted snapshot, is carried out or warned on close, unless the submit locked the editor' )
+          or diag( JSON::PP->new->encode($latched) );
+
+        for my $case ( [ invalid_empty204_then_close => 'a 204 with no body' ],
+            [ invalid_login200_then_close => 'a redirected login page answering 200' ] )
+        {
+            my $invalid = $facts->{ $case->[0] };
+            ok( $alerted->($invalid) || $warned->($invalid)
+                  || $carrying->( $invalid, 'typed-marker-612' ) == 1,
+                "612 answer: $case->[1] is never marked saved, the failure is shown or the edit still leaves on close" )
+              or diag( JSON::PP->new->encode($invalid) );
+        }
+
+        is( scalar $carrying->( $facts->{play_waits_fetch_fails_newer_edit}, 'second-marker-612' ), 1,
+            '612 failure: Play waiting on a held save that answers 500 tries the newer edit standing, exactly once, never drops it with the old' )
+          or diag( JSON::PP->new->encode( $facts->{play_waits_fetch_fails_newer_edit} ) );
 
         ok( !( grep { @{ $facts->{$_}{errors} } } keys %$facts ),
             'no scenario throws in the page script' )
@@ -1606,6 +1868,337 @@ CHILD
     }
 }
 
+# Hostile read, the main path the direct-Play cells above never
+# drove. Direct Play posts with its marker and the save is judged
+# before the matchers, but the ordinary path is blur first: the
+# autosave is answered, Play then only navigates, and the GET it
+# lands on for team/source meets the source matcher and for
+# team/edit the editor matcher, never the render. The skill page
+# is the same shape one step worse: its edit POST answers 200 and
+# stores nothing, the fetch marks the edit saved, and Play opens
+# the stale page in silence.
+#
+# Outcome only, replayed whole: serve the real editor, run its
+# real script, blur so the autosave fires, press Play, replay
+# every post the page made to the real app in its wire encoding,
+# then follow the actual destination - a navigation as a GET, a
+# form submit as its POST - and judge what stands there. A render
+# marker, a query, a reordered dispatch or a Play that posts
+# again all pass if the rendered typed page opens; no spelling is
+# pinned. The skill cell is bridged in two passes so no honest fix
+# is redded by the stub: the first pass captures the autosave and
+# replays it for the real app's own answer, the second hands that
+# answer to the page byte for byte, so a server that refuses or
+# stores the skill edit and a page that never autosaves one are
+# judged on what they actually do.
+{
+    my $sep = ':' . ( '-' x 80 ) . ':';
+    my $instruction_for = sub {
+        my ( $id, $marker ) = @_;
+        return "TITLE: Pin612\n$sep\nBOOKMARK: $id\n$sep\nHTML: <p>$marker</p>\n";
+    };
+    my $request = sub {
+        my (%args) = @_;
+        my $response = eval {
+            my $r = $app->handle(
+                remote_addr => '127.0.0.1',
+                headers     => { host => '127.0.0.1' },
+                %args,
+            );
+            [ $r->[0], $r->[1], _drain( $r->[2] ) ];
+        };
+        return ( $response, $@ );
+    };
+    my $decoded_attr = sub {
+        my ($value) = @_;
+        return '' if !defined $value;
+        $value =~ s/&lt;/</g;
+        $value =~ s/&gt;/>/g;
+        $value =~ s/&quot;/"/g;
+        $value =~ s/&#39;/'/g;
+        $value =~ s/&amp;/&/g;
+        return $value;
+    };
+    my $capture = sub {
+        my ( $edit_html, $scenario, $instruction, $extra ) = @_;
+        my ($page_script) = grep { /ddPlayButton/ } ( $edit_html =~ /<script>(.*?)<\/script>/gs );
+        $page_script //= '';
+        $page_script =~ s/^ddSource\.value = .*;$//m;
+        $page_script =~ s/^ddLoadBlocks\(ddSource\.value\);$//m;
+        my ( $form_attrs, $form_html ) =
+          $edit_html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+        $form_attrs //= '';
+        $form_html  //= '';
+        my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
+        my ($play_attrs) = $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
+        my ($play_url) = ( $play_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+        my @inputs;
+        while ( $form_html =~ /<input([^>]*)>/g ) {
+            my $attrs = $1;
+            my %input = map { $_ => $decoded_attr->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] ) } qw(id name value type);
+            push @inputs, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+        }
+        my $dir = tempdir( CLEANUP => 1 );
+        my $write = sub {
+            my ( $name, $content ) = @_;
+            my $path = File::Spec->catfile( $dir, $name );
+            open my $fh, '>', $path or die "write $path: $!";
+            print {$fh} $content;
+            close $fh or die "close $path: $!";
+            return $path;
+        };
+        my $spec = {
+            scenarios    => [$scenario],
+            has_play_url => defined $play_url && $play_url ne '' ? 1 : 0,
+            play_url     => $decoded_attr->($play_url),
+            form_action  => $decoded_attr->($form_action),
+            inputs       => \@inputs,
+            instruction  => $instruction,
+            %{ $extra || {} },
+        };
+        my ( $out, $err, $exit ) = capture {
+            system( 'node', $write->( 'driver.js', $driver ), $write->( 'editor.js', $page_script ),
+                $write->( 'spec.json', JSON::PP->new->encode($spec) ) );
+        };
+        my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
+        return ( $facts ? $facts->{$scenario} : {}, "node exit $exit: $err" );
+    };
+    my $post_of = sub {
+        my ($record) = @_;
+        return {
+            destination => $record->{url} // $record->{action} // '',
+            method      => $record->{method} || 'POST',
+            contentType => $record->{contentType} // 'application/x-www-form-urlencoded',
+            body        => defined $record->{body} && $record->{body} ne '' ? $record->{body}
+            : join '&',
+            map { uri_escape($_) . '=' . uri_escape( $record->{fields}{$_} // '' ) }
+              sort keys %{ $record->{fields} || {} },
+        };
+    };
+    my $follow = sub {
+        my ($post) = @_;
+        my $destination = $post->{destination} // '';
+        $destination =~ s{\Ahttps?://[^/]+}{};
+        my ( $path, $query ) = split /\?/, $destination, 2;
+        return $request->(
+            path => $path,
+            ( defined $query ? ( query => $query ) : () ),
+            ( $post->{method} ? ( method => $post->{method} ) : () ),
+            ( defined $post->{body} ? ( body => $post->{body} ) : () ),
+            headers => {
+                host           => '127.0.0.1',
+                'content-type' => $post->{contentType} // '',
+                'Content-Type' => $post->{contentType} // '',
+            },
+        );
+    };
+    # The rendered page, never its neighbours: HTML carrying the
+    # marker with no editor form standing in it. The source route
+    # answers plain text and the editor carries the form, so
+    # neither can pass for the render however the marker spells.
+    my $rendered = sub {
+        my ( $response, $marker ) = @_;
+        return $response && $response->[0] == 200
+          && ( $response->[1] // '' ) =~ m{text/html}
+          && $response->[2] =~ /\Q$marker\E/
+          && $response->[2] !~ /id="instruction-form"/;
+    };
+    my $destination_of = sub {
+        my ($played) = @_;
+        return $post_of->( $played->{submits}[-1] ) if @{ $played->{submits} || [] };
+        return { destination => $played->{navigations}[-1] } if @{ $played->{navigations} || [] };
+        return undef;
+    };
+
+    SKIP: {
+        skip 'node is not available on this machine', 9 if !command_in_path('node');
+
+        for my $case ( [ 'team/source', 'main-source-612' ], [ 'team/edit', 'main-edit-612' ] ) {
+            my ( $id, $marker ) = @$case;
+            $store->save_page(
+                Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( $id, 'old-612' ) ) );
+            my ( $edit, $edit_err ) = $request->( path => "/app/$id/edit" );
+            is( $edit && $edit->[0], 200, "setup: $id serves its editor for the autosave main path" )
+              or diag $edit_err;
+            my ( $played, $node_err ) = $capture->(
+                $edit ? $edit->[2] : '', 'capture_autosave_then_play', $instruction_for->( $id, $marker ) );
+            $follow->( $post_of->($_) ) for @{ $played->{fetches} || [] }, @{ $played->{beacons} || [] };
+            my $destination = $destination_of->($played);
+            my ( $response, $response_err ) =
+              $destination ? $follow->($destination) : ( undef, 'Play went nowhere' );
+            ok( $rendered->( $response, $marker ),
+                "612 main path: blur autosave then Play on $id opens the rendered typed page, never the source or editor matcher" )
+              or diag "$node_err; destination "
+              . ( $destination ? $destination->{destination} : 'none' )
+              . ' answered '
+              . ( $response ? "$response->[0] $response->[1]" : "died: $response_err" );
+            like( eval { $store->read_saved_entry($id) } // '', qr/\Q$marker\E/,
+                "612 main path: the full nested id $id stands saved with the typed content" );
+        }
+
+        # The skill page, staged as an installed skill shipping its
+        # own dashboards folder, the fixture shape t/1014 stands on.
+        my $skill_dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills', 'skill612', 'dashboards' );
+        make_path($skill_dir);
+        my $skill_file = File::Spec->catfile( $skill_dir, 'page612' );
+        open my $sfh, '>', $skill_file or die "write $skill_file: $!";
+        print {$sfh} $instruction_for->( 'skill612/page612', 'skill-old-612' );
+        close $sfh or die "close $skill_file: $!";
+        my ( $edit, $edit_err ) = $request->( path => '/app/skill612/page612/edit' );
+        is( $edit && $edit->[0], 200, 'setup: the skill page serves its editor whole' ) or diag $edit_err;
+        my $edit_html   = $edit ? $edit->[2] : '';
+        my $instruction = $instruction_for->( 'skill612/page612', 'skill-new-612' );
+
+        my ( $first, $first_err ) = $capture->( $edit_html, 'capture_autosave', $instruction );
+        my $real_answer;
+        for my $post ( map { $post_of->($_) } @{ $first->{fetches} || [] } ) {
+            my ($response) = $follow->($post);
+            $real_answer = { status => $response->[0], contentType => $response->[1], body => $response->[2] }
+              if $response;
+        }
+        my ( $played, $node_err ) = $capture->(
+            $edit_html, 'capture_autosave_then_play', $instruction,
+            $real_answer ? { fetch_answer => $real_answer } : {} );
+        $follow->( $post_of->($_) ) for @{ $played->{fetches} || [] }, @{ $played->{beacons} || [] };
+        my $destination = $destination_of->($played);
+        my ( $response, $response_err ) =
+          $destination ? $follow->($destination) : ( undef, 'Play went nowhere' );
+        my $shown = @{ $played->{alerts} || [] }
+          || grep { /fail|error|could not|read.only|not saved/i } @{ $played->{texts} || [] };
+        ok( $rendered->( $response, 'skill-new-612' )
+              || ( $shown && !$rendered->( $response, 'skill-old-612' ) ),
+            '612 skill: blur autosave then Play on a skill page opens the typed page, or shows the failure, never the stale page in silence' )
+          or diag "$first_err; $node_err; destination "
+          . ( $destination ? $destination->{destination} : 'none' )
+          . ' answered '
+          . ( $response ? "$response->[0] $response->[1]" : "died: $response_err" )
+          . '; alerts ' . scalar @{ $played->{alerts} || [] };
+        ok( !( grep { @{ $_->{errors} || [] } } $first, $played ),
+            '612 skill: no skill capture throws in the page script' );
+    }
+}
+
+# Hostile read, the staging home beside the root, the layout that
+# kills every save: a writable dashboards root under a read-only
+# parent saved directly for good before staging, and now the
+# sibling staging directory can never be claimed, so every update
+# dies. The same home rethink owes the crossed-device layout too -
+# a root mounted or linked from another filesystem, where a
+# sibling rename answers EXDEV - named in the POD, unpinned here
+# because no test machine hands a suite two filesystems to stand
+# it on. Beside it the open outside the eval: the staging
+# directory claimed, the open inside it failing, and the directory
+# left standing for good. A umask that strips the claimed
+# directory whole stages that open failure for real in a child.
+# Outcome only both ways: the update lands, and no orphan stands
+# beside or inside the root afterwards, whatever home the fix
+# chooses. POSIX permission cells, skipped as root, where mode
+# bits stop nothing.
+{
+    my $sep = ':' . ( '-' x 80 ) . ':';
+    my $instruction_for = sub {
+        my ( $id, $marker ) = @_;
+        return "TITLE: Pin612\n$sep\nBOOKMARK: $id\n$sep\nHTML: <p>$marker</p>\n";
+    };
+    my $store_at = sub {
+        my ($root) = @_;
+        local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $root;
+        return Developer::Dashboard::PageStore->new(
+            paths => Developer::Dashboard::PathRegistry->new( home => tempdir( CLEANUP => 1 ) ) );
+    };
+    my $save_at = sub {
+        my ( $root, $id, $marker ) = @_;
+        local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $root;
+        my $store = $store_at->($root);
+        my $saved = eval {
+            $store->save_page(
+                Developer::Dashboard::PageDocument->from_instruction( $instruction_for->( $id, $marker ) ) );
+            1;
+        };
+        return ( $saved, $@, $store );
+    };
+
+    SKIP: {
+        skip 'the read-only parent staging cell is POSIX only', 2 if $^O eq 'MSWin32';
+        skip 'mode bits stop nothing as root, the read-only parent cannot stand', 2 if $> == 0;
+        my $base = tempdir( CLEANUP => 1 );
+        my $root = File::Spec->catdir( $base, 'dashboards' );
+        make_path($root);
+        $save_at->( $root, 'readonly612', 'old-612' );
+        chmod 0555, $base or die "chmod $base: $!";
+        my ( $saved, $error, $store ) = $save_at->( $root, 'readonly612', 'readonly-new-612' );
+        my $writable_parent = -w $base;
+        chmod 0755, $base;
+        skip 'this filesystem does not enforce the read-only parent', 2 if $writable_parent;
+        ok( $saved,
+            '612 staging: updating a bookmark in a writable root under a read-only parent lands, staging kills no save the direct write made' )
+          or diag $error;
+        local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $root;
+        like( eval { $store->read_saved_entry('readonly612') } // '', qr/readonly-new-612/,
+            '612 staging: that bookmark carries the new content whole' );
+    }
+
+    SKIP: {
+        skip 'the umask open-failure staging cell is POSIX only', 3 if $^O eq 'MSWin32';
+        skip 'mode bits stop nothing as root, the open failure cannot stand', 3 if $> == 0;
+        my $base = tempdir( CLEANUP => 1 );
+        my $root = File::Spec->catdir( $base, 'dashboards' );
+        make_path($root);
+        $save_at->( $root, 'orphan612', 'old-612' );
+        my $names = sub {
+            my @names;
+            for my $dir ( $base, $root ) {
+                opendir my $dh, $dir or die "opendir $dir: $!";
+                push @names, map { "$dir/$_" } grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+                closedir $dh;
+            }
+            return [ sort @names ];
+        };
+        my $before = $names->();
+
+        my $child_source = <<'CHILD';
+use strict;
+use warnings;
+use Developer::Dashboard::PageDocument;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use File::Temp qw(tempdir);
+my ($root) = @ARGV;
+$ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $root;
+delete $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+my $store = Developer::Dashboard::PageStore->new(
+    paths => Developer::Dashboard::PathRegistry->new( home => tempdir( CLEANUP => 1 ) ) );
+my $sep = ':' . ( '-' x 80 ) . ':';
+my $page = Developer::Dashboard::PageDocument->from_instruction(
+    "TITLE: Pin612\n$sep\nBOOKMARK: orphan612\n$sep\nHTML: <p>orphan-new-612</p>\n" );
+umask 0777;
+my $saved = eval { $store->save_page($page); 1 };
+print $saved ? "SAVED\n" : "DIED $@";
+CHILD
+        my $dir        = tempdir( CLEANUP => 1 );
+        my $child_path = File::Spec->catfile( $dir, 'orphan612.pl' );
+        open my $cfh, '>', $child_path or die "write $child_path: $!";
+        print {$cfh} $child_source;
+        close $cfh or die "close $child_path: $!";
+        my ( $out, $err, $exit ) = capture {
+            system( $^X, "-I$Bin/../lib", "-I$Bin/../blib/lib", "-I$Bin/../blib/arch",
+                $child_path, $root );
+        };
+        my $after = $names->();
+        chmod 0755, grep { -d $_ } @$after;
+        like( $out . $err, qr/^(?:SAVED|DIED \S)/m,
+            'setup: the umask child reached the save and answered for it' )
+          or diag "exit $exit: $out$err";
+        is_deeply( $after, $before,
+            '612 staging: a staging open that fails leaves no orphan directory beside or inside the root' )
+          or diag 'standing now: ' . join( ', ', @$after );
+        local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $root;
+        like( eval { $store_at->($root)->read_saved_entry('orphan612') } // '',
+            $out =~ /^SAVED/m ? qr/orphan-new-612/ : qr/old-612/,
+            '612 staging: the bookmark stands whole either way, new if the save landed, old if it died' );
+    }
+}
+
 done_testing();
 
 __END__
@@ -1652,18 +2245,46 @@ beacon, and the staging layouts a trailing dot root, a
 240-character root basename and an occupied staging name break,
 with staging spellings standing as valid ids in discovery.
 
-Ruling needed, deliberately unpinned: a large unsaved edit past
-the 64KiB quota on close has no honest carrier - sendBeacon
-answers false and a keepalive fetch rejects - so whether it
-gets a warning on the way out, an earlier save, or an accepted
-loss is a product ruling, never a pin demanding a large beacon.
-Also unpinned: the skill page whose edit POST answers 200 and
-saves nothing, so Play after a blur renders the stale GET - a
-faithful cell needs the vm fetch bridged to the real app over a
-staged skill fixture, and a server-only cell would red an honest
-page-side fix; and a symlinked root on another filesystem, where
-the staging rename crosses devices, the occupied-name cell
-standing for the staging-home faults here.
+The hostile read on the one state machine adds the main path
+first: blur autosave then Play for team/source and team/edit,
+replaying the autosave and the actual destination to the real
+app, where the GET met the source and editor matchers and never
+the render; and the skill page in two bridged passes, the real
+app's own autosave answer handed to the page byte for byte, so
+the stale render in silence reds and no honest server or page fix
+does. In the vm: a large edit in flight on an ordinary fetch
+warned on close, an implicit Enter during a held fetch and while
+Play waits saving and navigating exactly once, Save waiting then
+Play opening the render as the latest intent, a pre-freeze fetch
+settling after a bfcache restore navigating nowhere and nulling
+no fresh flight, an edit after a slow Play submit answered for on
+close, a 204 and a redirected login page never marked saved, and
+Play trying the newer edit when the held save answers 500. The
+fetch stub was corrected to answer a genuine save with the editor
+page in shape, never 200 "ok", so an honest validation can pass;
+no acknowledgement spelling is pinned. The staging cells add a
+writable root under a read-only parent, where every update died,
+and a umask open failure leaving no orphan, both POSIX and
+skipped as root. A large unposted edit on close is answered by
+the implementation's own warning; no cell demands a large
+beacon past the quota.
+
+Rulings and flags, deliberately unpinned: preserving a shared
+page's mode and group across the staged rename, which wants a
+ruling on what a save owes other writers; a root on another
+filesystem, where a sibling staging rename answers EXDEV - the
+read-only parent already forces the staging home rethink, and no
+suite machine hands over two filesystems to stand it on; the
+fetch timeout duration, a number for a ruling, not a pin; the
+server normalisation echo, where what stands saved differs in
+spelling from what was typed and the page judges dirty against
+its own snapshot; stale carriers after a rename, a beacon or
+fetch for the old name landing after the new; an unedited blur
+posting a stale snapshot over a newer save from elsewhere; the
+cumulative keepalive quota across flights and beacons standing
+together, whose sharing the stub would have to guess at; and a
+Windows junction in the staging path, which no POSIX cell can
+stand faithfully.
 
 =head1 WHY IT EXISTS
 
