@@ -14,6 +14,7 @@ use Developer::Dashboard::PerlEnv ();
 use File::Spec ();
 use Config qw(%Config);
 use Developer::Dashboard::Platform qw(command_in_path is_windows shell_command_argv);
+use Developer::Dashboard::ProcessSupervision qw(_bounded_system _taskkill_command);
 
 # Issue 479: sessions this process has proven its own, by
 # session id. An entry stands only between the moment of proof
@@ -329,7 +330,7 @@ sub _session_pids {
         @pids = map { m{/proc/(\d+)\z} ? $1 : () } glob('/proc/[0-9]*');
     }
     else {
-        my $table = `ps -axo pid= 2>/dev/null`;
+        my ($table) = capture { _bounded_system 'ps', '-axo', 'pid=' };
         @pids = ( defined $table ? $table : '' ) =~ /(\d+)/g;
     }
     # Zombies are excluded: a killed member awaiting its
@@ -931,7 +932,7 @@ sub _signal_proven {
     }
     if ( $signal eq 'TASKKILL' ) {
         my ( undef, undef, $status ) =
-          capture { system 'taskkill', '/PID', $pid, '/F' };
+          capture { _bounded_system _taskkill_command(), '/PID', $pid, '/F' };
         return defined $status && $status == 0 ? 1 : 0;
     }
     return kill( $signal, $pid ) ? 1 : 0;
@@ -1271,7 +1272,7 @@ sub _process_census_rows {
     local $?;
     if ( is_windows() ) {
         my ( $stdout, undef, $exit_code ) = capture {
-            system(
+            _bounded_system(
                 'powershell',
                 '-NoLogo',
                 '-NoProfile',
@@ -1315,7 +1316,7 @@ sub _process_census_rows {
     }
     my ( $table, undef, $exit_code ) = capture {
         local $ENV{TZ} = 'UTC';
-        system 'ps', '-eo', 'pid=,ppid=,pgid=,sess=,stat=,lstart=';
+        _bounded_system 'ps', '-eo', 'pid=,ppid=,pgid=,sess=,stat=,lstart=';
         return $? >> 8;
     };
     return undef if ( defined $exit_code && $exit_code != 0 ) || !$table;

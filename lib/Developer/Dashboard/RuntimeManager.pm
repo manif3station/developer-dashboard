@@ -44,6 +44,7 @@ use Developer::Dashboard::ProcessSupervision qw(
     _same_pid_namespace
     _close_inherited_fds
     _dashboard_core_helper_path
+    _bounded_system
 );
 
 our $SIGNAL_MANAGER;
@@ -56,6 +57,44 @@ our $PROCFS_ROOT = '/proc';
 # Windows tree kill. Direct _send_signal callers keep their contract.
 our $_SIGNAL_DEADLINE;
 our $_SIGNAL_NO_TREE;
+# Issue 618, Ryan's ruling: 180 seconds, shared. One stop
+# sets one absolute deadline in ProcessSupervision and every
+# phase, burst, command and scan under it is charged to that
+# one deadline, so the ceiling is a wall clock the whole stop
+# answers inside, never a sum of sleeps each road counted for
+# itself.
+our $STOP_CEILING_SECONDS = 180;
+
+# _under_stop_ceiling($work)
+# Runs one stop entry's work under the shared ceiling. Where
+# a deadline already stands it is inherited exact and left
+# standing - stop_all's phases share its one deadline, and a
+# direct entry under a caller's deadline never resets it.
+# Where none stands this entry sets its own, 180 seconds
+# from now, and local clears it on a die as on a return, so
+# no spent deadline leaks into later commands.
+# Input: code reference. Output: the work's own, in the
+# caller's context.
+sub _under_stop_ceiling {
+    my ( $self, $work ) = @_;
+    return $work->()
+      if defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE;
+    local $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE =
+      time() + $STOP_CEILING_SECONDS;
+    return $work->();
+}
+
+# _signal_burst_deadline()
+# The 15 second burst wait, never past the shared stop
+# deadline: a burst inside a stop may end sooner than the
+# ceiling, never reset or outlive it, and a burst entered
+# with the ceiling already spent waits for nothing.
+# Input: none. Output: absolute deadline.
+sub _signal_burst_deadline {
+    my $burst = time() + 15;
+    my $shared = $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE;
+    return defined $shared && $shared < $burst ? $shared : $burst;
+}
 
 # new(%args)
 # Constructs the runtime lifecycle manager.
@@ -3022,6 +3061,14 @@ sub _complete_serve_family {
 # definedness. No pid is ever 0, and 0 is never a pid.
 sub stop_web {
     my ( $self, %args ) = @_;
+    return $self->_under_stop_ceiling( sub { $self->_stop_web_work(%args) } );
+}
+
+# _stop_web_work(%args)
+# stop_web's work itself, under the ceiling its entry set or
+# inherited. Input and output: stop_web's.
+sub _stop_web_work {
+    my ( $self, %args ) = @_;
     $self->{_stop_kill_confirmation_failed} = 0;
     my $progress = $args{progress};
     $self->_progress_emit(
@@ -5440,7 +5487,7 @@ sub _terminate_recorded_ajax_trees {
         # birth. A recycled or tokenless record is named and
         # left standing, never signalled. One shared 15
         # second deadline for the burst.
-        local $_SIGNAL_DEADLINE = time() + 15;
+        local $_SIGNAL_DEADLINE = _signal_burst_deadline();
         my @records = $self->_read_ajax_spawn_records;
         return 1 if !@records;
 
@@ -6317,6 +6364,15 @@ sub serve_all {
 # Output: structured collector result hashes when requested; otherwise names.
 sub stop_collectors {
     my ( $self, %args ) = @_;
+    return $self->_under_stop_ceiling(
+        sub { $self->_stop_collectors_work(%args) } );
+}
+
+# _stop_collectors_work(%args)
+# stop_collectors' work itself, under the ceiling its entry
+# set or inherited. Input and output: stop_collectors'.
+sub _stop_collectors_work {
+    my ( $self, %args ) = @_;
     my $progress = $args{progress};
     my %wanted = map { $_ => 1 } @{ $args{names} || [] };
     my @targets = $self->_collector_stop_targets( \%wanted, $args{structured} ? 1 : 0 );
@@ -6739,14 +6795,20 @@ sub _collector_stop_fallback_names {
 # Output: hash reference describing the web and collector stop results.
 sub stop_all {
     my ( $self, %args ) = @_;
-    my @collectors = $self->stop_collectors(
-        progress => $args{progress},
-        ( $args{structured} ? ( structured => 1 ) : () ),
+    # Issue 618: one deadline for the whole stop, both phases
+    # inheriting it exact through their own entries.
+    return $self->_under_stop_ceiling(
+        sub {
+            my @collectors = $self->stop_collectors(
+                progress => $args{progress},
+                ( $args{structured} ? ( structured => 1 ) : () ),
+            );
+            return {
+                web_pid => $self->stop_web( progress => $args{progress} ),
+                collectors => \@collectors,
+            };
+        }
     );
-    return {
-        web_pid    => $self->stop_web( progress => $args{progress} ),
-        collectors => \@collectors,
-    };
 }
 
 # restart_all(%args)
@@ -8013,7 +8075,7 @@ sub _windows_process_tree_rows {
     my $powershell = _powershell_command;
     return if !length $powershell;
     my ( $stdout, undef, $exit_code ) = capture {
-        system(
+        _bounded_system(
             $powershell,
             '-NoLogo',
             '-NoProfile',
@@ -8112,7 +8174,7 @@ sub _kill_exact_pids {
     for my $pid ( grep { defined $_ && /^\d+$/ && $_ > 0 } @pids ) {
         my @taskkill = ( _taskkill_command, '/PID', $pid, '/F' );
         my ( $stdout, $stderr, $exit_code ) = capture {
-            system @taskkill;
+            _bounded_system @taskkill;
             return $? >> 8;
         };
         $ended++ if $exit_code == 0 || join( ' ', grep { defined } $stdout, $stderr ) =~ /not found/i;
@@ -9412,7 +9474,7 @@ sub _replace_path_via_powershell {
     return ( 0, 'Unable to resolve a PowerShell executable for the dashboard runtime' )
       if !length $powershell;
     my ( $stdout, $stderr, $exit_code ) = capture {
-        system $powershell, '-NoLogo', '-NoProfile', '-Command', join '; ', @script;
+        _bounded_system $powershell, '-NoLogo', '-NoProfile', '-Command', join '; ', @script;
         return $? >> 8;
     };
     return ( 1, '' ) if $exit_code == 0;
@@ -9507,7 +9569,7 @@ sub _send_signal {
         # is the KILL step's alone.
         push @taskkill, '/F' if $signal =~ /\AKILL\z/i;
         my ( $stdout, $stderr, $exit_code ) = capture {
-            system @taskkill;
+            _bounded_system @taskkill;
             return $? >> 8;
         };
         return scalar @targets if $exit_code == 0;
@@ -9525,14 +9587,24 @@ sub _send_signal {
             # supported", so the restart died while the web was already
             # down and printed plain text instead of JSON. The stop's goal
             # is the target being gone: verify that directly, with the same
-            # bounded wait the other stop paths use, and only die when a
-            # target is still alive afterwards. Callers re-verify liveness
+            # bounded wait the other stop paths use, and only report a
+            # failure when a target is still alive afterwards. Callers re-verify liveness
             # themselves (stop_web escalates, _ensure_collector_pid_stopped
             # dies on a survivor), so a target that is verifiably gone can
             # never be masked by this.
+            # Issue 618: 124 is the bounded road's timeout -
+            # the command already spent its whole bound, or
+            # the ceiling was spent before it started, so
+            # the verify below reads liveness once and waits
+            # for nothing. Waiting again would charge the
+            # same hang twice.
             for ( 1 .. 20 ) {
+                last if $exit_code == 124;
                 last if !grep { $self->_pid_is_running($_) } @targets;
                 last if defined $_SIGNAL_DEADLINE && time() >= $_SIGNAL_DEADLINE;
+                last
+                  if defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE
+                  && time() >= $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE;
                 sleep 0.1;
             }
             my @still_running = grep { $self->_pid_is_running($_) } @targets;
@@ -9546,10 +9618,18 @@ sub _send_signal {
             # and dying here would end the stop before that
             # step runs (CodeRabbit review 6342170682, third
             # Major). The TERM send returns with nothing
-            # stopped; the die below is the KILL step's alone.
+            # stopped; the named failure below is the KILL step's.
             return 0 if $signal =~ /\ATERM\z/i;
         }
-        die "Failed to stop Windows process ids $joined: $stderr$stdout"
+        # Issue 618: a failed KILL is reported, never fatal.
+        # Dying here ended the whole stop over one survivor,
+        # before the caller's own verdict - every caller
+        # re-verifies liveness itself, so the truthful answer
+        # is nothing stopped, the survivor named, and the
+        # stop's verdict false over it. A hung taskkill
+        # abandoned at its bound lands here the same way.
+        warn "Failed to stop Windows process ids $joined: "
+          . ( $stderr || '' ) . ( $stdout || '' ) . "\n"
           if $signal =~ /\AKILL\z/i;
         return 0;
     }
@@ -9709,7 +9789,7 @@ sub _pkill_perl {
     my ( $self, $pattern, $exclude, $scope ) = @_;
     local $?;
     return 0 if !$scope || !$scope->{runtime_root};
-    local $_SIGNAL_DEADLINE = time() + 15;
+    local $_SIGNAL_DEADLINE = _signal_burst_deadline();
     my $floor = sub { return $_[0] <= 4 || $_[0] == $$ };
     my $token_of = sub { return $self->_identity_snapshot( $_[0] )->{ $_[0] } };
     my $marker_of = sub {
@@ -10188,7 +10268,7 @@ sub _ps_processes {
         my $powershell = _powershell_command;
         return () if !length $powershell;
         my ( $stdout, undef, $exit_code ) = capture {
-            system(
+            _bounded_system(
                 $powershell,
                 '-NoLogo',
                 '-NoProfile',
@@ -10210,7 +10290,7 @@ sub _ps_processes {
         return @procs;
     }
     my ( $stdout, undef, $exit_code ) = capture {
-        system 'ps', '-eo', 'pid=,uid=,args=';
+        _bounded_system 'ps', '-eo', 'pid=,uid=,args=';
         return $? >> 8;
     };
     return if $exit_code != 0;
@@ -10285,7 +10365,7 @@ sub _listener_pids_for_port {
         return $self->_listener_pids_for_port_via_proc($port);
     }
     my ( $stdout, $stderr, $exit_code ) = capture {
-        system 'ss', '-ltnp', "( sport = :$port )";
+        _bounded_system 'ss', '-ltnp', "( sport = :$port )";
         return $? >> 8;
     };
     my @pids;
@@ -10506,7 +10586,7 @@ sub _foreign_listener_pids {
         return () if is_windows();
         local $?;
         my ( $stdout, undef, $exit_code ) = capture {
-            system 'ps', '-eo', 'pid=,ppid=';
+            _bounded_system 'ps', '-eo', 'pid=,ppid=';
             return $? >> 8;
         };
         return () if $exit_code != 0 || !defined $stdout;
@@ -10858,7 +10938,7 @@ sub _listener_pids_for_port_via_lsof {
     local $?;
     return () if !$port;
     my ( $stdout, $stderr, $exit_code ) = capture {
-        system 'lsof', '-nP', "-iTCP:$port", '-sTCP:LISTEN', '-Fp';
+        _bounded_system 'lsof', '-nP', "-iTCP:$port", '-sTCP:LISTEN', '-Fp';
         return $? >> 8;
     };
     return () if $exit_code != 0 || !defined $stdout || $stdout eq '';
@@ -10892,7 +10972,7 @@ sub _listener_pids_for_port_via_netstat {
         # whole; the unfiltered table carries both
         # families and the parser takes TCP LISTENING rows
         # alone.
-        system 'netstat', '-ano';
+        _bounded_system 'netstat', '-ano';
         return $? >> 8;
     };
     return () if $exit_code != 0 || !defined $stdout || $stdout eq '';
@@ -12046,7 +12126,7 @@ sub _read_process_title {
     }
 
     my ( $stdout, undef, $exit_code ) = capture {
-        system 'ps', '-o', 'args=', '-p', $pid;
+        _bounded_system 'ps', '-o', 'args=', '-p', $pid;
         return $? >> 8;
     };
     return if $exit_code != 0;
@@ -12087,7 +12167,7 @@ sub _read_process_state {
     }
 
     my ( $stdout, undef, $exit_code ) = capture {
-        system 'ps', '-o', 'stat=', '-p', $pid;
+        _bounded_system 'ps', '-o', 'stat=', '-p', $pid;
         return $? >> 8;
     };
     return if $exit_code != 0;
