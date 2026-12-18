@@ -37,7 +37,10 @@ use Developer::Dashboard::GoRoutine qw(go wait_all channel context);
 # re-invoked with a mode), so a trigger leaked on master, or a
 # hang, cannot poison another scenario or this file. Workers are
 # proven running by channel rendezvous before each attempt, never
-# by a sleep. Worker status, age and error reads are stale-clone
+# by a sleep. Kill and timeout park the worker and judge the
+# premise at the release gate: main receive pumps, and a 2-3s
+# worker clone on a loaded leg would fire a short routine inside
+# the wait and vacate the attempt. Worker status, age and error reads are stale-clone
 # reads and are out of scope here, named so nobody reads this file
 # as judging them.
 
@@ -186,27 +189,57 @@ sub _run_helper {
 
     if ( $mode eq 'kill' || $mode eq 'timeout' ) {
         my $fired = 0;
-        my $h     = go sub { $fired++ }, { after => 0.6 };
 
-        # Premise, judged not assumed: the routine is standing
-        # pending and unfired before the worker touches it, so a
-        # routine that never registered, or fired early, cannot
-        # green the standing cell below having staged nothing.
+        # The handle must stand before the worker spawns, or the
+        # clone never sees it, and main channel receive pumps while
+        # it waits. A short deadline is therefore a race, not a
+        # premise: on a loaded leg the worker clone alone can take
+        # 2-3s, the routine fires inside that wait, and the worker
+        # then kills a done handle and greens the standing cell on
+        # master having staged nothing. Six seconds stands clear of
+        # that spawn with margin, and the premise is judged at the
+        # gate below, not at registration.
+        my $h = go sub { $fired++ }, { after => 6 };
+        channel( slot => 'r635go', 10 );
+
+        # Parked worker: proven running, then held on a channel
+        # until main releases it, so the premise is truly the state
+        # at the attempt, not a state seconds before it.
+        go sub {
+            channel( send => 'r635', "ran $mode" );
+            channel( receive => 'r635go' );
+            my $handle = eval {
+                $mode eq 'kill' ? $h->kill : $h->timeout(0.05);
+                undef;
+            };
+            my $err = $@ // '';
+            $err =~ s/\s+/ /g;
+            channel(
+                send => 'r635',
+                "RESULT $mode died="
+                  . ( $err ? 1 : 0 )
+                  . " handle="
+                  . ( defined $handle ? 1 : 0 )
+                  . " error=$err"
+            );
+        };
+        _log_line( $log, channel( receive => 'r635' ) );
+
+        # Premise at the gate, judged not assumed: worker running
+        # and parked, routine still pending and unfired in the same
+        # breath as the release. A routine that never registered,
+        # or fired during the spawn, reds here loudly instead of
+        # greening the standing cell.
         _log_line( $log,
             "PREMISE $mode fired=$fired status=" . $h->status );
-        my ( $ran, $result ) = _worker_attempt(
-            $mode,
-            $mode eq 'kill'
-            ? sub { $h->kill; return undef }
-            : sub { $h->timeout(0.05); return undef }
-        );
-        _log_line( $log, $ran );
-        _log_line( $log, $result );
+        channel( send => 'r635go', 'go' );
+        _log_line( $log, channel( receive => 'r635' ) );
 
         # The standing control, not just the die: main's routine
         # must still fire on its own deadline. On master the worker
         # kill cancels its C trigger and it stands pending for ever.
-        _pump_until( 3, sub { $fired } );
+        # The bound stands clear of the 6s deadline on a loaded leg.
+        _pump_until( 12, sub { $fired } );
         _log_line( $log, "STANDING fired=$fired status=" . $h->status );
         $h->kill;
         return;
