@@ -280,6 +280,19 @@ sub _state_root_verdict {
     my $runtime_root = $metadata->{runtime_root};
     return ( 'held', 'its runtime metadata records no runtime root, so nobody can say whose state it is' )
       if !defined $runtime_root || ref $runtime_root || $runtime_root eq '';
+
+    # Issue 573: a recorded root that is no absolute path is
+    # cannot-tell too. The writer records an absolute layer path,
+    # only, so a bare name, blank space, a number or a relative
+    # path is metadata it could never have written. Judging such
+    # a name resolves it against whatever directory the collector
+    # happens to stand in: absent there read as a layer confirmed
+    # absent and deleted the whole aged root, sessions included,
+    # while the same root judged from another directory could
+    # stand. Held whole and named, exactly as the rootless ones;
+    # no file test is ever made of a non-absolute recorded root.
+    return ( 'held', 'its runtime metadata records no absolute runtime root, so nobody can say whose state it is' )
+      if !File::Spec->file_name_is_absolute($runtime_root);
     # Issue 573: cannot-tell is never stale. Tolerant discovery
     # skips a layer it cannot judge, so that layer's aged state
     # root is no active root, and one file test of the recorded
@@ -572,8 +585,11 @@ than dying whole after the cleanup or reporting silent success. An aged state
 root whose recorded layer storage cannot judge is likewise held whole, sessions
 standing, never removed as stale: only confirmed absence, or a standing name
 judged as no directory, is stale. No metadata is cannot-tell too: an aged root
-with no F<runtime.json>, a corrupt or unreadable one, or one recording no
-runtime root is held whole, never deleted unconditionally, and every held root
+with no F<runtime.json>, a corrupt or unreadable one, one recording no
+runtime root, or one recording no absolute runtime root - a bare name, blank
+space, a number or a relative path, none of which the writer can have
+written, and never judged against the collector directory - is held whole,
+never deleted unconditionally, and every held root
 stands in the report under C<held>, path and reason, so the operator can judge
 the orphan - held silently for ever is no answer either.
 

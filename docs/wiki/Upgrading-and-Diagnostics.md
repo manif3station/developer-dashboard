@@ -601,7 +601,9 @@ sessions, and it reports what it scanned and what it removed. `--dry-run`
 reports exactly what a real run would scan, remove and rotate, and changes
 nothing - read that first where the state tree holds something you are unsure
 about. An aged state root nobody can attribute - no runtime metadata, a
-corrupt or unreadable record, or one recording no runtime root - is never
+corrupt or unreadable record, one recording no runtime root, or one recording
+no absolute runtime root - a bare name, blank space, a number or a relative
+path, never judged against the collector directory - is never
 deleted unconditionally: it is held whole and named in the report under
 `held`, path and reason, as is a root whose recorded layer storage cannot
 judge. Only a layer confirmed absent is stale, so judging an orphan the
