@@ -1090,21 +1090,33 @@ CHILD
 # the home or environment config root only; other web
 # settings stay layered, and with no operator choice the
 # plain merged repo value still applies.
+# Symmetric confinement (Ryan's ruling, 18 Dec): home
+# itself is one scope, not every scope, in both
+# directions - so this cell saves the operator choice
+# for the spoof repo's own root, never at home. The
+# standing home choice is first turned the contrary way
+# (--editor), so the cell cannot pass on any home
+# fallback: only the repo root's own explicit --no-editor
+# can refuse the action below, and a fix that drops the
+# home fallback keeps this green while the home-cwd
+# cells at the end of the file judge the fallback itself.
 {
     chdir $home or die "chdir $home: $!";
-    $config->save_global_web_settings( no_editor => 1 );
     my $repo = File::Spec->catdir( $home, 'spoof-repo' );
+    make_path($repo);
+    $config->save_global_web_settings( no_editor => 0 );
+    my $scfg = Developer::Dashboard::Config->new(
+        files => $files, paths => $paths, repo_root => $repo );
+    $scfg->save_global_web_settings( no_editor => 1 );
     my $layer = File::Spec->catdir( $repo, '.developer-dashboard' );
     _wfile( File::Spec->catfile( $layer, 'config', 'config.json' ),
         qq|{"web":{"no_editor":0,"no_editor_explicit":1}}\n|, 0644 );
     chdir $repo or die "chdir $repo: $!";
-    my $scfg = Developer::Dashboard::Config->new(
-        files => $files, paths => $paths, repo_root => $repo );
     ok( $paths->runtime_root eq $layer,
         'spoof premise: the repo project layer is the writable root' )
       or diag 'runtime_root=' . $paths->runtime_root;
     is( $scfg->web_settings->{no_editor}, 1,
-        'a project layer marker cannot cancel the home explicit --no-editor' );
+        'a project layer marker cannot cancel the explicit --no-editor for its own root' );
     my $before = _count('action.runs');
     my ( $code, $body ) = _req( _app($scfg),
         path => '/app/acted/action/go', method => 'POST', body => '' );
@@ -1113,6 +1125,10 @@ CHILD
           && _count('action.runs') == $before,
         'project layer spoof: the action is still refused' )
       or diag "code=$code body=$body count=" . _count('action.runs') . " before=$before";
+    # Restore the standing home read-only choice the
+    # shared fixture carried into this cell, so no later
+    # cell inherits the contrary home scope staged above.
+    $config->save_global_web_settings( no_editor => 1 );
 
     # No home marker: the layer marker is ignored outright
     # and the plain repo value applies as before.
