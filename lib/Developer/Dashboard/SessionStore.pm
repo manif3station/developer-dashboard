@@ -130,7 +130,13 @@ sub delete {
     # An indeterminate copy is not skipped either: its name is unlinked
     # where storage allows, and a refusal dies loud, so logout is never
     # a clean redirect beside a copy live again once it can be judged.
-    for my $file ( $self->_session_file_candidates($session_id) ) {
+    # Deepest first, stopping at the first refusal (issue 573), as
+    # account removal already orders it: unlinking the effective copy
+    # first - an expired nearer record over a live deeper one - and
+    # then meeting a deeper refusal resurrected the session behind a
+    # clean logout. A refusal now leaves the governing copy standing
+    # exactly as it governed, so the cookie stays as dead as it was.
+    for my $file ( reverse $self->_session_file_candidates($session_id) ) {
         my ($state) = _path_judgement($file);
         next if $state eq 'absent';
         unlink $file or die "Unable to delete the session record: $!\n";
@@ -140,8 +146,8 @@ sub delete {
 
 # _path_judgement($path)
 # Judges one record path three ways (issue 573), the same classifier Auth
-# applies: present as a regular file, absent, or indeterminate. ENOENT
-# alone is absent; any other stat failure, and a standing name that is not
+# applies: present as a regular file, absent, or indeterminate.
+# ENOENT with no name standing alone is absent; any other stat failure, and a standing name that is not
 # a regular file, is cannot-tell, which a file test would have read as
 # absent.
 # Input: record file path string.
@@ -152,7 +158,14 @@ sub _path_judgement {
     if ( !@stat ) {
         my $errno = $! + 0;
         my $error = "$!";
-        return $errno == ENOENT ? ('absent') : ( 'indeterminate', $error );
+        return ( 'indeterminate', $error ) if $errno != ENOENT;
+        # Issue 573: a dangling symlink is ENOENT beside a standing
+        # name, so ENOENT alone was never absence - a nearer dangling
+        # record fell through to the deeper copy, and its target
+        # reappearing resurrected what a revoke had certified cut.
+        return lstat $path
+          ? ( 'indeterminate', 'the name stands but its target does not' )
+          : ('absent');
     }
     return S_ISREG( $stat[2] ) ? ('present') : ( 'indeterminate', 'not a regular file' );
 }
@@ -211,7 +224,7 @@ sub list_records {
             # trusting a cut, and a clean list that is not the list is
             # worse than no list at all.
             die "Unable to open the sessions root $root ($error): the session listing would be incomplete\n"
-              if $errno != ENOENT;
+              if $errno != ENOENT || lstat $root;
             next;
         }
         while (1) {
@@ -430,8 +443,11 @@ persist authenticated helper access between requests.
 
 Construct and manage session records, and reclaim expired ones with
 C<sweep_expired>. C<create> binds the standing account's session epoch into
-the record (issue 573), C<delete> dies when a standing record will not
-unlink, a corrupt record fails closed in C<from_cookie>,
+the record (issue 573), C<delete> unlinks the deepest copy first and
+dies when a standing record will not unlink, so a refusal never
+resurrects a deeper copy behind the effective one, a dangling nearer
+name fails closed rather than serving the deeper copy, a corrupt record
+fails closed in C<from_cookie>,
 C<delete_unreadable_presented> lets logout end a record that stands but
 cannot be read, by the presented id, while leaving a readable record
 exactly as C<from_cookie> judged it, and
