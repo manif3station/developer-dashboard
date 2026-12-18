@@ -364,10 +364,24 @@ sub _operator_editor_choice {
         return $closed
           if ref($choice) ne 'HASH'
           || !exists $choice->{no_editor}
-          || !defined $choice->{no_editor}
-          || ref( $choice->{no_editor} ) eq 'HASH'
-          || ref( $choice->{no_editor} ) eq 'ARRAY';
-        return { no_editor => $choice->{no_editor} ? 1 : 0, no_editor_explicit => 1 };
+          || !defined $choice->{no_editor};
+        # Only a JSON boolean or the numbers 0 and 1 are a
+        # choice; an empty string, a word, 2 or a container
+        # is unreadable and stays closed, never an --editor.
+        my $value = $choice->{no_editor};
+        if ( JSON::XS::is_bool($value) ) {
+            $value = $value ? 1 : 0;
+        }
+        else {
+            require B;
+            my $flags = ref($value) ? 0 : B::svref_2object( \$value )->FLAGS;
+            return $closed
+              if ref($value)
+              || !( $flags & ( B::SVf_IOK() | B::SVf_NOK() ) )
+              || ( $value != 0 && $value != 1 );
+            $value = $value + 0;
+        }
+        return { no_editor => $value, no_editor_explicit => 1 };
     }
     return {};
 }
@@ -1197,6 +1211,20 @@ sub ssl_warn_days {
     return $days + 0;
 }
 
+# _refuse_corrupt_web($cfg)
+# Issue 546: a standing non-object web fails closed on
+# read, so an unrelated save to that same file must not
+# replace it with a fresh object and silently open the
+# project. Absent web stays ordinary.
+sub _refuse_corrupt_web {
+    my ( $self, $cfg ) = @_;
+    die "Unreadable config " . $self->_global_config_file
+      . ": web is not an object\n"
+      if ref($cfg) eq 'HASH' && exists $cfg->{web}
+      && ref( $cfg->{web} ) ne 'HASH';
+    return;
+}
+
 # save_global_web_workers($workers)
 # Persists the default Starman worker count in the writable runtime config.
 # Input: positive integer worker count.
@@ -1208,6 +1236,7 @@ sub save_global_web_workers {
 
     my $save_lock = $self->_global_save_lock;
     my $cfg = $self->_load_writable_global;
+    $self->_refuse_corrupt_web($cfg);
     $cfg->{web} = {} if ref( $cfg->{web} ) ne 'HASH';
     $cfg->{web}{workers} = $workers + 0;
     $self->save_global($cfg);
@@ -1298,6 +1327,7 @@ sub save_global_web_settings {
     # Load current config and update with new values
     my $save_lock = $self->_global_save_lock;
     my $cfg = $self->_load_writable_global;
+    $self->_refuse_corrupt_web($cfg) if !defined $args{no_editor};
     $cfg->{web} = {} if ref( $cfg->{web} ) ne 'HASH';
 
     for my $key ( keys %{$result} ) {
@@ -1376,6 +1406,20 @@ sub save_global_web_settings {
         local $/;
         $standing = <$fh> // '';
         close $fh;
+    }
+    # Cheap ordering, not a transaction (full atomicity is
+    # its own ticket): closing writes the policy first, so
+    # an interruption never leaves the new bind editable;
+    # opening writes the bind first, so it never leaves
+    # the old bind editable.
+    if ( $args{no_editor} ) {
+        my $saved = eval {
+            $self->_write_json_atomic( $op_file, json_encode( $stamp->($op) ) );
+            1;
+        };
+        die "Unable to persist the explicit $choice_name choice: $@" if !$saved;
+        $self->save_global($cfg);
+        return $result;
     }
     $self->save_global($cfg);
     my $saved = eval {
