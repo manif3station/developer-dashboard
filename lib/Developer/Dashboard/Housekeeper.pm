@@ -54,10 +54,36 @@ sub run {
         expired_sessions  => 0,
     };
 
+    # Invalid rotation configuration is rejected before anything is
+    # touched, explicitly: a configuration error is no storage fault,
+    # and dying here loses no report because no cleanup has happened.
+    for my $job ( @{ $self->_config->collectors || [] } ) {
+        next if ref($job) ne 'HASH';
+        my $name = $job->{name} || next;
+        my $rotation = $self->_collector_rotation($job);
+        next if !keys %{$rotation};
+        $self->_collector_store->_normalize_rotation( $name, $rotation );
+    }
     my $held = [];
-    push @{$removed}, $self->_cleanup_state_roots( min_age_seconds => $min_age_seconds, scanned => $scanned, dry_run => $dry_run, held => $held );
-    push @{$removed}, $self->_cleanup_temp_files( min_age_seconds => $min_age_seconds, scanned => $scanned, dry_run => $dry_run );
-    push @{$removed}, $self->_rotate_collector_logs( scanned => $scanned, now_epoch => $args{now_epoch}, dry_run => $dry_run );
+    # Issue 573: no stage loses the report. Each stage records its
+    # removals into the report as they happen and is guarded alone, so
+    # a refusal in any one - a temp unlink storage refuses after a
+    # real state removal, a rotation fault - leaves the cleanup done
+    # named, the fault named beside it, ok false, and the later stages
+    # still run. Never cleaned and lost, never silent success.
+    my @faults;
+    my @stages = (
+        [ 'state-roots', sub { $self->_cleanup_state_roots( min_age_seconds => $min_age_seconds, scanned => $scanned, dry_run => $dry_run, held => $held, removed_sink => $removed ) } ],
+        [ 'temp-files', sub { $self->_cleanup_temp_files( min_age_seconds => $min_age_seconds, scanned => $scanned, dry_run => $dry_run, removed_sink => $removed ) } ],
+        [ 'collector-logs', sub { $self->_rotate_collector_logs( scanned => $scanned, now_epoch => $args{now_epoch}, dry_run => $dry_run, removed_sink => $removed ) } ],
+    );
+    for my $stage (@stages) {
+        my $done = eval { $stage->[1]->(); 1 };
+        next if $done;
+        my $fault = $@ || "the $stage->[0] stage failed without a reason\n";
+        $fault =~ s/\s+\z//;
+        push @faults, { kind => $stage->[0], fault => $fault };
+    }
     # Issue 573: the expired-session sweep asks the strict session roots,
     # so beside a layer storage cannot judge it dies loud - after the
     # removals above have really happened. Unguarded, the whole report
@@ -68,7 +94,6 @@ sub run {
     # in the report, the fault is named in it in words, ok is false, and
     # no session is counted as collected. Never cleaned and lost, and
     # never silent success over a layer nobody could judge.
-    my @faults;
     my $swept = eval { $self->_sweep_expired_sessions( dry_run => $dry_run ) };
     if ( defined $swept ) {
         $scanned->{expired_sessions} = $swept;
@@ -125,7 +150,7 @@ sub _rotate_collector_logs {
             now_epoch => $args{now_epoch},
             dry_run   => $args{dry_run},
         );
-        push @rotated, $result if $result;
+        if ($result) { push @rotated, $result; push @{ $args{removed_sink} }, $result if $args{removed_sink}; }
     }
     return @rotated;
 }
@@ -160,7 +185,9 @@ sub _cleanup_state_roots {
             next;
         }
         next if $verdict ne 'stale';
-        push @removed, $self->_remove_tree( $dir, 'state-root', dry_run => $args{dry_run} );
+        my $item = $self->_remove_tree( $dir, 'state-root', dry_run => $args{dry_run} );
+        push @removed, $item;
+        push @{ $args{removed_sink} }, $item if $args{removed_sink};
     }
     closedir $dh;
     return @removed;
@@ -185,10 +212,9 @@ sub _cleanup_temp_files {
             my $label = $kind eq 'ajax-temp-file' ? 'Ajax temp file' : 'runtime result temp file';
             die "Unable to remove stale $label $path: $!";
         }
-        push @removed, {
-            kind => $kind,
-            path => $path,
-        };
+        my $item = { kind => $kind, path => $path };
+        push @removed, $item;
+        push @{ $args{removed_sink} }, $item if $args{removed_sink};
     }
     return @removed;
 }
@@ -291,8 +317,17 @@ sub _state_root_verdict {
     # while the same root judged from another directory could
     # stand. Held whole and named, exactly as the rootless ones;
     # no file test is ever made of a non-absolute recorded root.
+    # On Windows the predicate answers in grades: a root-relative
+    # name (one leading separator, no drive) and a drive-relative
+    # one can read absolute while resolving against the collector
+    # drive or directory - cell 47 transposed. Spelling alone
+    # judges there: fully absolute is a drive with a separator, or
+    # a UNC pair, nothing else.
+    my $fully_absolute = $^O eq 'MSWin32'
+      ? $runtime_root =~ m{\A(?:[A-Za-z]:[\\/]|[\\/]{2})}
+      : File::Spec->file_name_is_absolute($runtime_root);
     return ( 'held', 'its runtime metadata records no absolute runtime root, so nobody can say whose state it is' )
-      if !File::Spec->file_name_is_absolute($runtime_root);
+      if !$fully_absolute;
     # Issue 573: cannot-tell is never stale. Tolerant discovery
     # skips a layer it cannot judge, so that layer's aged state
     # root is no active root, and one file test of the recorded
@@ -581,7 +616,12 @@ actually being removed, rotated, or unlinked on disk. The expired-session
 sweep asks the strict session roots (issue 573): beside a layer storage
 cannot judge it touches no session and the report still stands, naming the
 removals that were done and the fault in C<faults>, with C<ok> false, rather
-than dying whole after the cleanup or reporting silent success. An aged state
+than dying whole after the cleanup or reporting silent success; every other
+stage is guarded the same way, its removals recorded as they happen, so no
+stage fault - a refused temp unlink, a rotation fault - loses the report.
+On Windows a recorded root is fully absolute by spelling alone, a drive
+with a separator or a UNC pair: a root-relative or drive-relative name is
+held, never judged against the collector drive. An aged state
 root whose recorded layer storage cannot judge is likewise held whole, sessions
 standing, never removed as stale: only confirmed absence, or a standing name
 judged as no directory, is stale. No metadata is cannot-tell too: an aged root

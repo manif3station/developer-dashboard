@@ -217,14 +217,19 @@ inherited store, and a sole expired session is collected as before.
 Beside a layer storage cannot judge the housekeeper loses no report:
 the cleanup that can be done is done and named, the session sweep
 touches no session, the fault stands in the report in words with
-C<ok> false, and C<d2 housekeeper> exits non-zero over it. An aged
+C<ok> false, and C<d2 housekeeper> exits non-zero over it; every stage
+is guarded the same way, removals recorded as they happen, so a refused
+temp unlink or a rotation fault loses no report either. An aged
 state root nobody can attribute - no runtime metadata, a corrupt or
 unreadable record, one recording no runtime root, or one recording no
 absolute runtime root - a bare name, blank space, a number or a relative
 path, never judged against the collector directory - is held whole,
 sessions standing, never deleted unconditionally, and named in the
 report under C<held> with its reason, as is a root whose recorded
-layer storage cannot judge; only a layer confirmed absent is stale.
+layer storage cannot judge; only a layer confirmed absent is stale. On
+Windows fully absolute is judged by spelling alone, a drive with a
+separator or a UNC pair, so a root-relative or drive-relative recorded
+root is held, never judged against the collector drive.
 An indeterminate nearer session copy is never served from
 the deeper one, an unknown removal is an error, and every auth action
 refuses an extra argument loudly before acting, the listings included.

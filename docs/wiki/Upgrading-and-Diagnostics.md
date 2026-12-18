@@ -606,7 +606,10 @@ no absolute runtime root - a bare name, blank space, a number or a relative
 path, never judged against the collector directory - is never
 deleted unconditionally: it is held whole and named in the report under
 `held`, path and reason, as is a root whose recorded layer storage cannot
-judge. Only a layer confirmed absent is stale, so judging an orphan the
+judge. On Windows a root-relative or drive-relative recorded root is held
+too, never judged against the collector drive. No stage loses the report:
+a fault in any one leaves the removals done named, the fault named beside
+them, and `ok` false. Only a layer confirmed absent is stale, so judging an orphan the
 report names is yours. The web log is not rotated by it, or by anything else in the product:
 collector transcripts have a retention policy, the web log simply grows, and
 trimming it is yours.
