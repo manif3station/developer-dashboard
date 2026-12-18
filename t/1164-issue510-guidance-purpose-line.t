@@ -13,7 +13,7 @@ use warnings;
 # carrying purposes (design autopilot pass 15, at master
 # 3f0a1b81). The after design's sentence, in both views, is
 # "Each section that is not on this page yet carries its own
-# purpose line in the list on the left, so you can see what it
+# purpose line in the section list, so you can see what it
 # is for before you add it."
 #
 # These pins judge more than the string: in each view the claim
@@ -115,7 +115,7 @@ sub _guide_close {
 
 my $new_sentence =
     'Each section that is not on this page yet carries its own '
-  . 'purpose line in the list on the left, so you can see what it '
+  . 'purpose line in the section list, so you can see what it '
   . 'is for before you add it.';
 my $old_sentence =
     'Every section in the list on the left carries its own purpose '

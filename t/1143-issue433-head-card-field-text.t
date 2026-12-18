@@ -4,7 +4,7 @@
 # The HEAD card's field text on the fresh view ends with a
 # clause about the design rather than the user page: "Add a
 # HEAD block here for the browser title and meta information.
-# Most first pages can leave it empty, but it should never be
+# Most pages can leave it empty, but it should never be
 # invisible." The last clause states a design principle; it
 # names no action the user can take and no fact about their
 # page, and how to add HEAD already stands in the card's
@@ -98,7 +98,7 @@ ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
 is( $status, 200, 'the blank editor serves at the root route' );
 
 my $new_text = 'Add a HEAD block here for the browser title and meta information.'
-  . ' Most first pages can leave it empty.';
+  . ' Most pages can leave it empty.';
 my $old_clause = 'but it should never be invisible';
 
 # The parse guard: the HEAD field text is read whole before
@@ -122,7 +122,7 @@ is( $html_field,
     'the HTML field text stands as built' );
 my ($code_field) = $html =~ /data-section="CODE1".*?<p class="editor-block-placeholder">(.*?)<\/p>/s;
 is( $code_field,
-    'Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained on the right.',
+    'Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained under How Tab works.',
     'the CODE1 field text stands as built' );
 ok( index( $html, 'Missing - never seeded by Tab, add it from the list' ) >= 0,
     'the HEAD state line stands as built' );
@@ -206,7 +206,7 @@ workspace pin files.
 The field text, as the corrected page carries it:
 
   Add a HEAD block here for the browser title and meta information.
-  Most first pages can leave it empty.
+  Most pages can leave it empty.
 
 And the state line above it, unchanged:
 
