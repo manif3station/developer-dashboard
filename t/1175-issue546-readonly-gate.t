@@ -3305,9 +3305,20 @@ CHILD
         $cfg2->()->save_global_web_settings( no_editor => 1 );
         $with = $cfg2->()->web_settings->{no_editor};
     }
-    ok( $root eq File::Spec->catdir( $proj, '0' ) && $with == 1,
+    # Not a string comparison of $root: rel2abs resolves
+    # the working directory physically, so on macOS the
+    # /var (or /tmp) tempdir spelling comes back under
+    # /private and the same directory fails eq. The
+    # marker standing in the expected directory is the
+    # selection, whatever the spelling.
+    my $overlay_bytes = '';
+    if ( open my $ofh, '<:raw',
+        File::Spec->catfile( $proj, '0', 'config.json' ) ) {
+        local $/; $overlay_bytes = <$ofh> // ''; close $ofh;
+    }
+    ok( $overlay_bytes =~ /no_editor_explicit/ && $with == 1,
         'overlay 0 premise: the registry selects it and the choice reads back under it' )
-      or diag "root=$root with=$with";
+      or diag "root=$root with=$with overlay=$overlay_bytes";
     is( $cfg2->()->web_settings->{no_editor}, 0,
         'overlay 0: the choice stands in the overlay, never leaked into home' );
     chdir $home or die "chdir $home: $!";
