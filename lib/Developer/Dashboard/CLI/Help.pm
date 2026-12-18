@@ -615,10 +615,9 @@ Plain functions over one command catalogue, no object and no exports. The
 catalogue is the one place a built-in command's usage, purpose, actions and
 catalogued options are written down for help and completion, so those two
 cannot describe two different command lines. The parsers themselves still
-own what is accepted, and they can drift from the catalogue: collector list
--o/--output is accepted by its parser and missing from the options table,
-so completion never offers it (issue 583). Nothing here runs a command or
-touches the filesystem.
+own what is accepted, and they can drift from the catalogue, so a parser
+option missing from the options table is one completion never offers.
+Nothing here runs a command or touches the filesystem.
 
 =head1 FUNCTIONS
 
@@ -657,8 +656,7 @@ actions, returns an empty list rather than dying.
 
 Takes a command name and an optional action name, and returns the option
 tokens the catalogue carries for that form, always ending with -h and
---help; that is not a promise the parser accepts no others, collector list
--o/--output being the named gap (issue 583). An undefined or
+--help; that is not a promise the parser accepts no others. An undefined or
 empty command returns an empty list; an unknown form still returns just the
 two help tokens, since the catalogue lookup simply finds nothing.
 
