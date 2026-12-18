@@ -28,6 +28,11 @@ my $dashboard_lib = File::Spec->catdir( $Bin, '..', 'lib' );
 require Developer::Dashboard::PathIdentity;
 my $switchboard_cwd = eval { Developer::Dashboard::PathIdentity::current_working_directory() };
 my $switchboard_paths;
+# Issue 573: shipped helper assets _builtin_helper_command handed out
+# because no helper can be staged, keyed by path, so the exec seat runs
+# exactly those through the interpreter and nothing else skips the
+# runnable test.
+my %shipped_helper_assets;
 
 my $cmd = shift @ARGV // '';
 
@@ -505,24 +510,33 @@ sub _builtin_helper_command {
     return () if $helper eq '';
     require Developer::Dashboard::Platform;
     my $paths = _switchboard_paths();
-    # Issue 573: a home storage cannot judge - looped, dangling - can
-    # stage no helper, and ensuring it here bricked every built-in
-    # command, d2 encode included, before any command logic. The
+    # Issue 573: a home that can stage no helper - storage cannot judge
+    # it, looped or dangling, or it stands judged perfectly well as a
+    # regular file usable as no layer - bricked every built-in command,
+    # d2 encode included, in the ensure, before any command logic. The
     # shipped helper is the managed helper's own source, so it runs
     # directly instead: an unrelated command answers as it did when
     # healthy, and a command that does read the home - auth above all,
     # whose roots are strict - still fails closed and loud inside the
     # core over exactly the same home. A healthy or genuinely absent
-    # home stages exactly as before.
-    if ( $paths->home_runtime_unjudgeable ) {
-        if ( Developer::Dashboard::InternalCLI::_helper_uses_dashboard_core($helper) ) {
-            my $core = Developer::Dashboard::InternalCLI::_helper_asset_path('_dashboard-core');
-            return ( $core, $helper ) if defined $core && $core ne '' && -f $core;
-        }
-        else {
-            my $asset = Developer::Dashboard::InternalCLI::_helper_asset_path($helper);
-            return ($asset) if defined $asset && $asset ne '' && -f $asset;
-        }
+    # home stages exactly as before. The asset is named here as shipped,
+    # because only the core asset carries an executable bit: handed out
+    # bare, a non-core built-in was refused by the runnable test at the
+    # exec seat and the switchboard fell through, answering d2 jq as an
+    # unknown command or running a project cli shadow in its place
+    # precisely while the home could not be judged. Named, it runs
+    # through this interpreter - never a chmod copy into a home that
+    # cannot take one, so a read-only installed share works as it is -
+    # and a shipped asset that is not there at all dies loud here rather
+    # than falling through to any custom command of the same name.
+    if ( $paths->home_runtime_unstageable ) {
+        my $uses_core = Developer::Dashboard::InternalCLI::_helper_uses_dashboard_core($helper);
+        my $asset     = Developer::Dashboard::InternalCLI::_helper_asset_path( $uses_core ? '_dashboard-core' : $helper );
+        die "Unable to run built-in d2 command '$helper': the home runtime can stage no helper and the shipped helper "
+          . ( defined $asset && $asset ne '' ? $asset : '(unnamed)' ) . " is not there\n"
+          if !defined $asset || $asset eq '' || !-f $asset;
+        $shipped_helper_assets{$asset} = 1;
+        return $uses_core ? ( $asset, $helper ) : ($asset);
     }
     if ( Developer::Dashboard::Platform::is_windows() && Developer::Dashboard::InternalCLI::_helper_uses_dashboard_core($helper) ) {
         Developer::Dashboard::InternalCLI::ensure_dashboard_core(
@@ -645,6 +659,28 @@ sub _exec_switchboard_command {
             exec { $command[0] } @command, @argv;
             die "Unable to exec $run: $!";
         }
+    }
+    # Issue 573: a shipped helper asset named by _builtin_helper_command
+    # runs through this interpreter, executable bit or not - the assets
+    # are Perl, the installed share may be read-only, and the runnable
+    # test below is for staged and custom commands, whose bits mean
+    # something. Nothing else skips it: the name is recorded only where
+    # the switchboard itself resolved the built-in, so no project shadow
+    # can borrow the seat.
+    if ( $shipped_helper_assets{$path} ) {
+        my @command = (
+            $^X,
+            ( defined $dashboard_lib && -d $dashboard_lib ? ( '-I', $dashboard_lib ) : () ),
+            $path,
+        );
+        if (Developer::Dashboard::Platform::is_windows()) {
+            system @command, @argv;
+            my $status = $?;
+            my $exit_code = $status > 255 ? $status >> 8 : $status;
+            exit $exit_code;
+        }
+        exec { $command[0] } @command, @argv;
+        die "Unable to exec $path: $!";
     }
     if ( my $command_path = Developer::Dashboard::Platform::resolve_runnable_file($path) ) {
         my @command = Developer::Dashboard::Platform::command_argv_for_path($command_path);

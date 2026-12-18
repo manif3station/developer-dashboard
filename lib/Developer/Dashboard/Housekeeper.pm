@@ -57,16 +57,39 @@ sub run {
     push @{$removed}, $self->_cleanup_state_roots( min_age_seconds => $min_age_seconds, scanned => $scanned, dry_run => $dry_run );
     push @{$removed}, $self->_cleanup_temp_files( min_age_seconds => $min_age_seconds, scanned => $scanned, dry_run => $dry_run );
     push @{$removed}, $self->_rotate_collector_logs( scanned => $scanned, now_epoch => $args{now_epoch}, dry_run => $dry_run );
-    $scanned->{expired_sessions} = $self->_sweep_expired_sessions( dry_run => $dry_run );
+    # Issue 573: the expired-session sweep asks the strict session roots,
+    # so beside a layer storage cannot judge it dies loud - after the
+    # removals above have really happened. Unguarded, the whole report
+    # died with it and the operator was told cleanup failed over a tree
+    # already cleaned, with nothing anywhere saying what went. The sweep
+    # resolves every root before it unlinks anything, so a fault here
+    # means no session was touched: the cleanup that can be done stands
+    # in the report, the fault is named in it in words, ok is false, and
+    # no session is counted as collected. Never cleaned and lost, and
+    # never silent success over a layer nobody could judge.
+    my @faults;
+    my $swept = eval { $self->_sweep_expired_sessions( dry_run => $dry_run ) };
+    if ( defined $swept ) {
+        $scanned->{expired_sessions} = $swept;
+    }
+    else {
+        my $fault = $@ || "the expired-session sweep failed without a reason\n";
+        $fault =~ s/\s+\z//;
+        push @faults, {
+            kind  => 'expired-sessions',
+            fault => $fault,
+        };
+    }
 
     return {
-        ok               => 1,
+        ok               => @faults ? 0 : 1,
         happened_at      => _now_iso8601( tz => "utc" ),
         min_age_seconds  => $min_age_seconds + 0,
         dry_run          => $dry_run,
         scanned          => $scanned,
         removed          => $removed,
         removed_count    => scalar @{$removed},
+        ( @faults ? ( faults => \@faults ) : () ),
     };
 }
 
@@ -492,7 +515,11 @@ C<minutes>/C<minute>, C<hours>/C<hour>, C<days>/C<day>, C<weeks>/C<week>, and
 C<months>/C<month> retention values for housekeeper-managed transcript
 rotation. Pass C<< dry_run => 1 >> to C<run> to get the same summary shape
 back - the same items reported as scanned/removed/rotated - without anything
-actually being removed, rotated, or unlinked on disk.
+actually being removed, rotated, or unlinked on disk. The expired-session
+sweep asks the strict session roots (issue 573): beside a layer storage
+cannot judge it touches no session and the report still stands, naming the
+removals that were done and the fault in C<faults>, with C<ok> false, rather
+than dying whole after the cleanup or reporting silent success.
 
 =head1 WHAT USES IT
 

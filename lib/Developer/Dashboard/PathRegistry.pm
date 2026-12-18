@@ -271,6 +271,34 @@ sub home_runtime_unjudgeable {
     return ( _missing_judgement($path) )[0] eq 'indeterminate' ? 1 : 0;
 }
 
+# home_runtime_unstageable()
+# Reports whether no helper can be staged under the home runtime layer
+# and the layer cannot be ensured at all (issue 573): everything
+# home_runtime_unjudgeable names, plus a home name judged perfectly
+# well and usable as no layer - a regular file, a link to one, any
+# standing name that is not a directory - and a name under a plain
+# file, where nothing can stand. Ensuring any of these died in the
+# mkdir, so a regular-file home bricked even d2 encode, cell 39's
+# brick with a clearer name. A genuinely absent home is not
+# unstageable - it is created, as it always was - and neither is a
+# standing directory. Tolerant resolution and the command switchboard
+# ask this so such a home bricks no unrelated command, while strict
+# resolution goes on dying loud over exactly the same home, in the
+# ensure or at the root-open seat, so auth never certifies over a file.
+# Input: none.
+# Output: boolean.
+sub home_runtime_unstageable {
+    my ($self) = @_;
+    my $path = $self->home_runtime_path;
+    if ( stat $path ) {
+        return -d _ ? 0 : 1;
+    }
+    my $errno = $! + 0;
+    return 1 if $errno == ENOTDIR;
+    return 1 if $errno != ENOENT;
+    return ( _missing_judgement($path) )[0] eq 'indeterminate' ? 1 : 0;
+}
+
 # _existing_layer_dirs_for($parent, %args)
 # Returns both existing runtime directory names at one filesystem level in
 # canonical-first order; runtime_layers preserves alias-before-canonical
@@ -402,10 +430,14 @@ sub runtime_layers {
     # without ensuring it likewise: skipping the layer in discovery and
     # then ensuring the same root anyway died in that ensure at core
     # startup, so a looped or dangling home bricked even d2 encode, a
-    # stdin codec needing no layer at all. Strict never reaches here
-    # over such a home - its discovery above has already died loud - so
+    # stdin codec needing no layer at all. A regular-file home is the
+    # same brick judged perfectly well, so the question is unstageable,
+    # not unjudgeable alone. Strict never certifies over either - its
+    # discovery above has already died loud over an unjudgeable home,
+    # and a standing file is ensured and dies in that ensure, or named
+    # read-only and refused loud at the root-open seat under it - so
     # auth fails closed over exactly the home encode walks past.
-    my $home_layer = $args{read_only} || ( !$args{strict} && $self->home_runtime_unjudgeable )
+    my $home_layer = $args{read_only} || ( !$args{strict} && $self->home_runtime_unstageable )
       ? $self->home_runtime_path : $self->home_runtime_root;
     for my $root ( $self->_runtime_layers_from_env, @home_layers, $home_layer, $self->_ancestor_runtime_layers_for_scope( strict => $args{strict} ) ) {
         next if $root eq '';
