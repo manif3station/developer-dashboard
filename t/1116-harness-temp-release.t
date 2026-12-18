@@ -831,7 +831,7 @@ SKIP: {
 # registers both directories and dies, a real steward_main
 # judges them, and its return is the rendezvous.
 SKIP: {
-    skip 'holder scan needs /proc or darwin lsof', 6
+    skip 'holder scan needs /proc or darwin lsof', 7
       if !$HAS_HOLDER_SCAN;
     my $stage = File::Spec->catdir( $SCRATCH, 'c14-stage' );
     my $code  = join( "\n",
@@ -875,6 +875,14 @@ SKIP: {
         'my $starttime = "";',
         'if ( open my $of, "<", "$ENV{STAGE}/owner.txt" ) { local $/; $starttime = <$of> // ""; close $of; }',
         'chomp $starttime;',
+        # Both records verified through the steward's own
+        # validated reader before it starts (CodeRabbit,
+        # PR 569): register() can no-op silently, and a
+        # held directory that never reaches the steward
+        # stands trivially, greening both guard cells.
+        'my @mine = grep { $_->[1]{pid} == $owner } Local::TempSteward::_entries();',
+        'my %by_path = map { $_->[1]{path} => $_->[1] } @mine;',
+        'my $registered = ( @mine == 2 && $by_path{$cwd_dir} && $by_path{$held_dir} ) ? 1 : 0;',
         'my $steward = Developer::Dashboard::GoRoutine::spawn(',
         '    [ $^X, "-I$ts_lib", "-MLocal::TempSteward", "-e",',
         '      q{ Local::TempSteward::steward_main(); open my $fh, ">", $ENV{DONE_TXT} or exit 3; print {$fh} "done\n"; close $fh; } ],',
@@ -904,7 +912,7 @@ SKIP: {
         'my $held_stands = -d $held_dir ? 1 : 0;',
         'kill "KILL", @victims;',
         'open my $rf, ">", "$ENV{RDV}.tmp" or die $!;',
-        'print {$rf} "ready=$ready\nowner_ready=$owner_ready\ndone=$done\ncwd_gone=$cwd_gone\ncwd_alive=$state{cwd}\nheld_stands=$held_stands\nhold_alive=$state{hold}\n";',
+        'print {$rf} "ready=$ready\nowner_ready=$owner_ready\ndone=$done\nregistered=$registered\ncwd_gone=$cwd_gone\ncwd_alive=$state{cwd}\nheld_stands=$held_stands\nhold_alive=$state{hold}\n";',
         'close $rf;',
         'rename "$ENV{RDV}.tmp", $ENV{RDV} or die $!;',
     );
@@ -913,6 +921,8 @@ SKIP: {
     _reap($pid);
     ok( $r->{ready} && $r->{owner_ready},
         'steward gate premise: both victims ready and the owner registered both directories before dying' );
+    ok( $r->{registered},
+        'steward gate premise: both registry records stand under the dead owner, read through the steward validated reader before it starts' );
     ok( $r->{done},
         'steward gate: the real steward judged the dead owner and returned' );
     ok( $r->{cwd_gone},
