@@ -119,6 +119,7 @@ elsif ( $case eq 'exponent' ) {
 }
 elsif ( $case eq 'plain' )    { $args{interval} = 0.5 }
 elsif ( $case eq 'rounding' ) { $args{interval} = 0.3; $args{single_tick} = 0 }
+elsif ( $case eq 'epsilon' )  { $args{interval} = 86400; $args{single_tick} = 0 }
 # 'undef' passes no interval at all.
 
 if ( $case eq 'cadence' ) {
@@ -133,18 +134,21 @@ if ( $case eq 'cadence' ) {
     exit( !$ok && $@ =~ /584-cadence-sentinel/ ? 0 : 3 );
 }
 
-if ( $case eq 'rounding' ) {
+if ( $case eq 'rounding' || $case eq 'epsilon' ) {
 
     # A fake monotonic clock, so the float boundary is exact
     # and no timing race decides the cell. The only
     # clock_gettime reads in the product are the loop's anchor,
     # its cycle and its sleep, in that order: anchored at
-    # 10000, the first cycle wakes at 10000.9 on a 0.3 second
-    # interval, owing the due times 10000, 10000.3, 10000.6
-    # and 10000.9.
+    # 10000, the rounding cycle wakes at 10000.9 on a 0.3
+    # second interval, owing the due times 10000, 10000.3,
+    # 10000.6 and 10000.9, and the epsilon cycle wakes at
+    # 96399.99996 on an 86400 second interval, forty
+    # microseconds before the beat due at 96400.
+    my $cycle_at = $case eq 'epsilon' ? 96399.99996 : 10000.9;
     my $reads = 0;
     local *Time::HiRes::clock_gettime = sub {
-        return ++$reads == 1 ? 10000 : 10000.9;
+        return ++$reads == 1 ? 10000 : $cycle_at;
     };
     local *Developer::Dashboard::CollectorRunner::_sleep_until_next_tick = sub {
         my ( $self, %sleep ) = @_;
@@ -349,6 +353,35 @@ for my $case (
         'rounding boundary: no loop child left standing' );
 }
 
+# CodeRabbit on PR 597, the epsilon follow-up: the correction
+# for the boundary above must not count a beat before its
+# deadline. Anchored at 10000 on an 86400 second interval and
+# waking at 96399.99996, only the beat at 10000 is due; the
+# next stands at 96400, forty microseconds later. An
+# unconditional epsilon on the ratio, which reads just under
+# one, counts two beats and stands the next due time at
+# 182800, skipping the beat almost due and sleeping a day in
+# its place. The same fake monotonic clock makes it exact:
+# the last counted beat is due, and the next beat is future.
+{
+    my $r = _run_case( 'epsilon', 'issue584.epsilon' );
+    ok( $r->{pid}, 'epsilon boundary: the loop child stands spawned (premise)' );
+    ok( $r->{exited} && defined $r->{code} && $r->{code} == 0,
+        'epsilon boundary: the loop reaches its sleep and the sentinel' )
+      or diag( sprintf 'exited=%s code=%s elapsed=%.2f',
+        $r->{exited}, defined $r->{code} ? $r->{code} : 'undef', $r->{elapsed} );
+    is( $r->{ticks}, 1, 'epsilon boundary: the one due beat fires once, never burst' );
+    my $state = $r->{state} || {};
+    is( $state->{ticks_due}, 1,
+        'epsilon boundary: ticks_due counts no beat before its deadline' )
+      or diag( 'ticks_due=' . ( defined $state->{ticks_due} ? $state->{ticks_due} : 'undef' ) );
+    ok( defined $r->{sleep} && $r->{sleep} > 0.00003 && $r->{sleep} < 0.00005,
+        'epsilon boundary: the sleep is the forty microseconds left to the next beat, tiny and positive, never a further interval' )
+      or diag( 'sleep=' . ( defined $r->{sleep} ? $r->{sleep} : 'undef' ) );
+    ok( $r->{pid} && !Developer::Dashboard::GoRoutine::process_running( $r->{pid} ),
+        'epsilon boundary: no loop child left standing' );
+}
+
 done_testing;
 
 __END__
@@ -371,7 +404,11 @@ the CodeRabbit Minors on PR 597: a small positive interval
 the effective rule returns in exponent form stands kept,
 never rejected to the fallback, and the arithmetic advance
 loses no beat on a float boundary, pinned on a fake
-monotonic clock so the boundary is exact.
+monotonic clock so the boundary is exact. A third cell on
+the same clock pins the other side of that correction: no
+beat is counted before its deadline, so a cycle forty
+microseconds short of a day-long interval's next beat sleeps
+those forty microseconds, never a further interval.
 
 =head1 WHY IT EXISTS
 
