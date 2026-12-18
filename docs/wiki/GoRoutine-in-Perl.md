@@ -35,7 +35,7 @@ page claims more than the code keeps.
 | --- | --- | --- |
 | Plain `go sub { ... }` and `go name(args)`, including the sleeping example below | **Yes** | The C engine clones the calling interpreter (`perl_clone`, compiled only under `USE_ITHREADS`) and runs the Perl callback on a native thread. Without ithreads `go()` dies synchronously, inside the module, saying it could not start an engine thread and that this Perl may have been built without interpreter threads; the same message covers other engine-thread start failures. There is no automatic threadless Perl-callback fallback |
 | `context(after => ...)` | **Yes** | Its watcher is another parallel Perl callback on the engine, with its own die if the watcher cannot start |
-| Triggered `after`, `every`, `readable`, `writable` and `pid` forms, and `repeat => 1` alone (due at the next pump) | No, in source | C only waits on timers and IO readiness and samples pids; the Perl routine table, pump and dispatch are Perl. Nothing fires unless the main interpreter pumps - directly, in `wait_all`, in the module's own channel waits, or in the exit drain - so a main program asleep in ordinary `sleep` fires no timer. Callbacks run **synchronously on the main interpreter**, not in parallel: an ordinary sleep, blocking read or CPU stretch stalls the others, while the module's own channel waits pump re-entrantly. A pid is polled, never waited on, and does not bound the wait: with no timer standing, an unbounded pid-only wait can sleep up to an hour past the exit. That is a defect, named here, not a contract |
+| Triggered `after`, `every`, `readable`, `writable` and `pid` forms, and `repeat => 1` alone (due at the next pump) | No, in source | C only waits on timers and IO readiness and samples pids; the Perl routine table, pump and dispatch are Perl. Nothing fires unless the main interpreter pumps. The complete list of pumping places is a direct `pump` call, `wait_all`, a blocking channel send or receive on the main interpreter, a blocking `choose` with no default on the main interpreter, `waitgroup(wait)` on the main interpreter, a database-proxy call on the main interpreter waiting for its owner, and the exit drain - so a main program asleep in ordinary `sleep` fires no timer. Callbacks run **synchronously on the main interpreter**, not in parallel: an ordinary sleep, blocking read or CPU stretch stalls the others, while the pumping waits just named pump re-entrantly (bounded at 100 nested pump calls). A pid is polled, never waited on, and does not bound the wait: with no timer standing, an unbounded pid-only wait can sleep up to an hour past the exit. That is a defect, named here, not a contract |
 | `spawn(\@argv, \%options)` | No, in source | A separate operating system process natively (`posix_spawnp` on Unix, ANSI `CreateProcessA` on Windows). Genuinely parallel because it is another process, not a routine inside this one |
 
 Two edges of that table. An unknown or misspelled option is never
@@ -462,10 +462,14 @@ readiness and samples pids, and it returns a handle with `status`, `is_running`,
 Triggers can be combined: the callback runs when any of them fires.
 The loop is Perl: the pump first dispatches routines made ready by a
 channel send or close, then the C wait - `poll` on Unix, `select` on
-Windows, on a monotonic clock - returns the due routine ids as a
-list, and Perl dispatches from that list, so a callback that
-registers or cancels other routines cannot corrupt the list it was
-dispatched from. The web frontend's SSL stepping runs
+Windows, on a monotonic clock - returns at most one due routine id
+at a time, by design, because the wait consumes that trigger as it
+returns it. Perl dispatches that one, then re-waits with a zero
+bound for anything else already due, so no batch stands consumed but
+undispatched while a callback blocks, and a callback that registers
+or cancels other routines cannot corrupt a list it was dispatched
+from. Routine timeouts are checked in Perl after the wait, and
+pending database-proxy calls are serviced before the pump returns. The web frontend's SSL stepping runs
 as repeating routines of exactly this kind, one per accepted client,
 each stepping its own client's state machine every 0.05 seconds.
 
