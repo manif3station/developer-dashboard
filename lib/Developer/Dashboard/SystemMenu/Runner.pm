@@ -1560,6 +1560,21 @@ sub run_with {
               "system menu could not start and the dashboard serves without it: $start_error";
             $started = undef;
         }
+        if ( $started ) {
+            # Existence is not life: a held exited child reads
+            # running on Windows. Completion state judges.
+            require Time::HiRes;
+            my $until = Time::HiRes::time() + 2;
+            while ( Time::HiRes::time() < $until ) {
+                last if $self->_spawned_child_exited($started);
+                Time::HiRes::sleep(0.05);
+            }
+            if ( $self->_spawned_child_exited($started) ) {
+                $self->{_worker_ended_early} = 1;
+                eval { $self->stop };
+                $started = undef;
+            }
+        }
         print STDERR "system menu worker ended during startup; the dashboard serves without it\n"
           if !$started && $self->{_worker_ended_early};
     }
