@@ -555,10 +555,24 @@ static LPPROC_THREAD_ATTRIBUTE_LIST
 dd_spawn_handle_attribute_list(HANDLE *handles, int count, DWORD *error) {
     SIZE_T size = 0;
     LPPROC_THREAD_ATTRIBUTE_LIST list;
-    if (InitializeProcThreadAttributeList(NULL, 1, 0, &size)
-        || GetLastError() != ERROR_INSUFFICIENT_BUFFER || size == 0) {
-        *error = GetLastError();
+    /* Captured in steps, never one compound condition: a sizing
+       call that unexpectedly succeeds sets no last error, so
+       reading one then would name whatever stale code an earlier
+       call left behind. That outcome, and a 122 that sized
+       nothing, name ERROR_INVALID_PARAMETER directly; a real
+       failure names its own code, read before anything else can
+       set one. */
+    if (InitializeProcThreadAttributeList(NULL, 1, 0, &size)) {
+        *error = ERROR_INVALID_PARAMETER;
+        return NULL;
+    }
+    *error = GetLastError();
+    if (*error != ERROR_INSUFFICIENT_BUFFER) {
         if (*error == ERROR_SUCCESS) *error = ERROR_INVALID_PARAMETER;
+        return NULL;
+    }
+    if (size == 0) {
+        *error = ERROR_INVALID_PARAMETER;
         return NULL;
     }
     list = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(size);

@@ -765,12 +765,19 @@ sub _bounded_handle_list {
 
     # The sizing call is expected to fail with
     # ERROR_INSUFFICIENT_BUFFER (122), and that one failure is success.
+    # Judged in steps: a sizing call that unexpectedly succeeds sets
+    # no last error, so the code read after it is whatever stale
+    # value an earlier call left behind, and naming it would blame
+    # the wrong failure. That outcome, and a 122 that sized nothing,
+    # name ERROR_INVALID_PARAMETER (87) directly; a real failure
+    # names its own code.
     my $size_buf = pack( $ptr, 0 );
     my $sized    = $api{InitializeProcThreadAttributeList}->Call( 0, 1, 0, $size_buf );
-    my $code     = $api{GetLastError}->Call();
-    my $size     = unpack( $ptr, $size_buf );
-    $fail->( 'sizing the attribute list', $code || 87 )
-      if $sized || $code != 122 || !$size;
+    $fail->( 'sizing the attribute list', 87 ) if $sized;
+    my $code = $api{GetLastError}->Call();
+    $fail->( 'sizing the attribute list', $code || 87 ) if $code != 122;
+    my $size = unpack( $ptr, $size_buf );
+    $fail->( 'sizing the attribute list', 87 ) if !$size;
     $attributes = $api{HeapAlloc}->Call( $heap, 8, $size );
     # HeapAlloc sets no last error, so reading one here would name
     # the stale 122 the sizing call left behind, not this failure.
