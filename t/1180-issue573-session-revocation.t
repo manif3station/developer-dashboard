@@ -2664,10 +2664,13 @@ sub _refused {
     }
     return 0;
 }
+# Raw, never text (proof 1237, Windows): a text-mode
+# newline lands CRLF there, and a raw reader judging
+# the marker by an anchored line can never match it.
 sub _note {
     my ($what) = @_;
     my $log = $ENV{DD573_SEAM_LOG} or return;
-    if ( open my $fh, '>>', $log ) { print {$fh} "$what\n"; close $fh }
+    if ( open my $fh, '>>:raw', $log ) { print {$fh} "$what\n"; close $fh }
     return;
 }
 BEGIN {
@@ -6878,10 +6881,11 @@ HOLDER573
 package RaceWitness573;
 use strict;
 use warnings;
+# Raw, never text: see Lock573, proof 1237 Windows CRLF.
 sub _note {
     my ($what) = @_;
     my $marker = $ENV{DD573_RACE_MARKER} or return;
-    if ( open my $fh, '>>', $marker ) { print {$fh} "$what\n"; close $fh }
+    if ( open my $fh, '>>:raw', $marker ) { print {$fh} "$what\n"; close $fh }
     return;
 }
 my $wrapped = 0;
@@ -8178,10 +8182,13 @@ PROBE
 package Lock573;
 use strict;
 use warnings;
+# Raw, never text (proof 1237, Windows): a text-mode
+# newline lands CRLF there, and a raw reader judging
+# the marker by an anchored line can never match it.
 sub _note {
     my ( $path, $what ) = @_;
     return if !defined $path || $path eq '';
-    if ( open my $fh, '>>', $path ) { print {$fh} "$what\n"; close $fh }
+    if ( open my $fh, '>>:raw', $path ) { print {$fh} "$what\n"; close $fh }
     return;
 }
 my $wrapped = 0;
@@ -8293,7 +8300,7 @@ SEAM
             { DD573_LOCK_HOLD => $held, DD573_LOCK_RELEASE => $release, DD573_LOCK_MARKER => '' },
             'auth', 'add-user', 'lock_race', 'lock-race-first-2' );
         my $until = Time::HiRes::time() + 120;
-        while ( !-e $held ) {
+        while ( !-s $held ) {
             my @answer = $poll->($first);
             die "the first rotation finished without standing between its copies, so nothing was held: @answer"
               if @answer;
@@ -8309,7 +8316,7 @@ SEAM
             { DD573_LOCK_HOLD => '', DD573_LOCK_RELEASE => $release, DD573_LOCK_MARKER => $marker },
             'auth', 'add-user', 'lock_race', 'lock-race-second-3' );
         $until = Time::HiRes::time() + 120;
-        while ( !-e $marker ) {
+        while ( !-s $marker ) {
             my @answer = $poll->($second);
             if ( @answer || Time::HiRes::time() >= $until ) {
                 wfile( $release, "go\n" );
@@ -8320,7 +8327,7 @@ SEAM
         ok( $moved == 1 && $lock_slurp->($held) =~ /^held between copies$/m
               && $lock_slurp->($marker) =~ /^reached add_user$/m,
             'premise: the first rotation really stands between its copies, exactly one moved, and the second has reached the account operation itself' )
-          or diag("copies moved $moved");
+          or diag( "copies moved $moved, held marker [" . $lock_slurp->($held) . "], reached marker [" . $lock_slurp->($marker) . "]" );
 
         my @second_early = $wait_for->( $second, 30 );
         my @still = map { $lock_slurp->($_) } @records;
