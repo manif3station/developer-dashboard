@@ -1145,7 +1145,29 @@ sub _escalate_ssl_backend {
     return 1 if _ssl_backend_stranger($pid);
     if ( !$reaped || _ssl_backend_group_running($group) ) {
         $signal->('KILL');
-        Developer::Dashboard::GoRoutine::wait_process($pid) if !$reaped;
+
+        # Confirm death inside the watchdog's kill bound, never
+        # assume it at the signal and never wait unbounded: a
+        # backend in uninterruptible sleep takes the KILL and
+        # stands anyway, and a blocking wait on it hangs the
+        # stop forever. Only what is seen exited is reaped. A
+        # survivor at the bound is warned loudly by id and the
+        # call returns - never silent success beside one.
+        my $confirm = time() + 5;
+        while (1) {
+            if ( !$reaped && _ssl_backend_exited($pid) ) {
+                Developer::Dashboard::GoRoutine::wait_process($pid);
+                $reaped = 1;
+            }
+            last if $reaped && !_ssl_backend_group_running($group);
+            last if time() >= $confirm;
+            select undef, undef, undef, 0.05;
+        }
+        warn "SSL backend $pid"
+          . ( $group ? " (group $group)" : '' )
+          . " still standing after KILL and the confirm bound; "
+          . "it may hold its port until the kernel releases it\n"
+          if !$reaped || _ssl_backend_group_running($group);
     }
     return 1;
 }
