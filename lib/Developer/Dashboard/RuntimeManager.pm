@@ -202,6 +202,7 @@ sub start_web {
     }
 
     my $running = $self->running_web;
+    $running = undef if $running && ( $running->{pid} // 0 ) == $$;
     return $running->{pid}
       if $running
       && $self->_running_web_satisfies_request( $running, $host, $port, $workers, $ssl );
@@ -683,6 +684,148 @@ sub _terminate_spawned_web_child {
     return $status;
 }
 
+
+# _complete_record_or_no_pid($data, $kind)
+# Issue 617: a live pid is published only with its start
+# token. The writer reads the live token itself where the
+# caller carried none; a failed token read drops the pid,
+# never publishes it tokenless (a tokenless record blocks
+# its own instance while no stop may signal it). A pid not
+# running is bookkeeping no gate can prove either way and
+# is left as the caller wrote it.
+# Input: record hash reference and kind. Output: record.
+sub _complete_record_or_no_pid {
+    my ( $self, $data, $kind ) = @_;
+    return $data if ref $data ne 'HASH';
+    my $pid = $data->{pid};
+    return $data if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
+    return $data
+      if ( defined $data->{startticks} && $data->{startticks} ne '' )
+      || ( defined $data->{starttime} && $data->{starttime} ne '' );
+    return $data if !eval { $self->_pid_is_running($pid) };
+    $data = { %$data };
+    delete @{$data}{qw(startticks starttime)};
+    my %fields = eval { $self->_record_identity_fields( $pid, $kind ) };
+    if ( defined $fields{startticks} || defined $fields{starttime} ) {
+        $data->{$_} = $fields{$_}
+          for grep { defined $fields{$_} && !defined $data->{$_} }
+          qw(startticks starttime runtime home kind);
+        $data->{startticks} = $fields{startticks} if defined $fields{startticks};
+        $data->{starttime}  = $fields{starttime}  if defined $fields{starttime};
+    }
+    else {
+        delete $data->{pid};
+    }
+    return $data;
+}
+
+# _name_unproven_identity_records()
+# Issue 617: every live record this runtime cannot prove -
+# tokenless legacy, or a token that mismatches the holder -
+# is named by kind and pid on one line, never signalled,
+# never adopted, and never silently clobbered by the road
+# that is about to start or stop over it. Ajax records the
+# reader skips for an empty token are read raw here, or a
+# stop could never see one to name.
+# Input: none. Output: true.
+sub _name_unproven_identity_records {
+    my ($self) = @_;
+    return 1 if !ref $self || !$self->{paths};
+    my @records = eval { $self->_identity_records };
+    if ( $self->{files} ) {
+        my $dir = eval { $self->{files}->ajax_spawn_records_dir };
+        if ( defined $dir && -d $dir && opendir( my $dh, $dir ) ) {
+            for my $name ( sort grep { /\A\d+(?:-\d+)?\.record\z/ } readdir $dh ) {
+                open my $fh, '<', File::Spec->catfile( $dir, $name ) or next;
+                my %rec = ( kind => 'ajax' );
+                while ( my $line = <$fh> ) {
+                    chomp $line;
+                    $rec{$1} = $2
+                      if $line =~ /\A(pid|starttime|startticks|runtime|home)=(.*)\z/;
+                }
+                CORE::close $fh;
+                next if !defined $rec{pid} || $rec{pid} !~ /^\d+$/;
+                delete $rec{starttime}
+                  if defined $rec{starttime} && $rec{starttime} !~ /^\d+$/;
+                push @records, \%rec
+                  if !grep { ( $_->{kind} // '' ) eq 'ajax'
+                    && ( $_->{pid} // 0 ) == $rec{pid} } @records;
+            }
+            closedir $dh;
+        }
+    }
+    for my $rec (@records) {
+        my $pid  = $rec->{pid};
+        my $kind = $rec->{kind} || 'serve';
+        next if !defined $pid || $pid !~ /^\d+$/ || $pid < 1 || $pid == $$;
+        next if !eval { $self->_pid_is_running($pid) };
+        my $key = join ':', $kind, $pid,
+          ( $rec->{startticks} // '' ), ( $rec->{starttime} // '' );
+        next if $self->{_617_named}{$key}++;
+        my $proven = eval { $self->_proven_own_pid( $pid, kind => $kind ) };
+        next if $proven;
+        my $word = ( defined $rec->{startticks} || defined $rec->{starttime} )
+          ? 'unproven mismatched legacy' : 'tokenless legacy unproven';
+        warn "d2: $word $kind record naming pid $pid is left standing, "
+          . "never signalled and never adopted\n";
+    }
+    return 1;
+}
+
+# prepare_serve_workers_start(%args)
+# Issue 617: a serve workers starter that will actually
+# start the web service proves itself from birth. Before
+# any helper it mints the complete serve record - pid,
+# start token, runtime/home scope, host and port - so its
+# own instance can prove and stop it pre-helper, and no
+# neighbour can. A token that cannot be read mints no
+# record at all, never a tokenless one. The test-mode hold
+# seam stands between the record and serve_all: when
+# DD_TEST_MODE stands and DD_TEST_HOLD_SERVE_WORKERS names
+# a path, "<path>.held" carries exactly the starter pid
+# and one newline, and the road waits for "<path>.release"
+# or a bound (600 seconds, or a positive
+# DD_TEST_HOLD_SERVE_WORKERS_BOUND in test mode), then
+# proceeds with the serve either way.
+# Input: host, port and workers. Output: true.
+sub prepare_serve_workers_start {
+    my ( $self, %args ) = @_;
+    $self->_refuse_start_over_standing_record( self_is_serve => 1 );
+    my %fields = $self->_record_identity_fields( $$, 'serve' );
+    if ( defined $fields{startticks} || defined $fields{starttime} ) {
+        eval {
+            $self->{files}->write( 'web_pid', "$$\n" );
+            $self->_write_web_state(
+                {
+                    host => $args{host}, pid => $$ + 0, port => $args{port} + 0,
+                    process_name => $self->_web_process_title( $args{host}, $args{port} ),
+                    started_at => _now_iso8601( tz => 'utc' ),
+                    status => 'starting', workers => ( $args{workers} || 1 ) + 0,
+                    %fields,
+                }
+            );
+            1;
+        };
+    }
+    else {
+        warn "d2: serve workers starter pid $$ has no readable start token; "
+          . "no tokenless record is minted\n";
+    }
+    my $hold = $ENV{DD_TEST_HOLD_SERVE_WORKERS};
+    if ( $ENV{DD_TEST_MODE} && defined $hold && $hold ne '' ) {
+        if ( open my $fh, '>', "$hold.held" ) {
+            print {$fh} "$$\n";
+            CORE::close $fh;
+        }
+        my $bound = $ENV{DD_TEST_HOLD_SERVE_WORKERS_BOUND};
+        $bound = defined $bound && $bound =~ /\A\d+(?:\.\d+)?\z/ && $bound > 0
+          ? $bound + 0 : 600;
+        my $until = time() + $bound;
+        sleep 0.05 while time() < $until && !-e "$hold.release";
+    }
+    return 1;
+}
+
 # _refuse_start_over_standing_record()
 # Issue 479: a start cleaned the web files unconditionally,
 # so a record a stop had retained over a standing holder -
@@ -699,7 +842,22 @@ sub _refuse_start_over_standing_record {
     my $pid   = $state->{pid};
     $pid = undef
       if !defined $pid || $pid !~ /^\d+$/ || $pid < 1
-      || ( $opts{self_is_serve} && $pid == $$ );
+      || $pid == $$;
+    if ( defined $pid && $self->_pid_is_running($pid)
+        && !eval { $self->_proven_own_pid( $pid, kind => 'serve' ) } )
+    {
+        # Issue 617: liveness alone refused every start for
+        # ever over a tokenless or mismatched record, while
+        # a stop correctly refused to signal the unproven
+        # holder - the deadlock. Named, never signalled,
+        # and the start proceeds over it. A proven holder,
+        # stopped status and all, still refuses below.
+        my $word = ( defined $state->{startticks} || defined $state->{starttime} )
+          ? 'unproven mismatched legacy' : 'tokenless legacy unproven';
+        warn "d2: $word serve record naming pid $pid is left standing, "
+          . "never signalled and never adopted\n";
+        $pid = undef;
+    }
     if ( defined $pid && $self->_pid_is_running($pid) ) {
 
         # A listing that stands and does not name the pid is
@@ -2391,6 +2549,7 @@ sub stop_web {
         warn "d2 stop: websocket companion not proven stopped "
           . "($companion_error); record retained, web stop continues\n";
     }
+    eval { $self->_name_unproven_identity_records };
     my $saved_state = $self->web_state || {};
     # Issue 479: a stop ends its own serve only. The sweeps
     # below used to run box-wide - every titled web and
@@ -3891,6 +4050,27 @@ sub _read_ajax_spawn_records {
 sub _write_ajax_spawn_record {
     my ( $self, $rec ) = @_;
     my $path = $rec->{file} or return 0;
+    # Issue 617: complete or none. A record with no token
+    # reads the live token itself; a failed read publishes
+    # nothing, never an empty starttime.
+    if ( !defined $rec->{starttime} || $rec->{starttime} !~ /^\d+$/ ) {
+        $rec = { %$rec };
+        delete $rec->{starttime};
+        if ( defined $rec->{startticks} && $rec->{startticks} =~ /^\d+$/ ) {
+            $rec->{starttime} = $rec->{startticks};
+        }
+        elsif ( defined $rec->{pid} && $rec->{pid} =~ /^\d+$/
+            && eval { $self->_pid_is_running( $rec->{pid} ) } )
+        {
+            my %fields = eval { $self->_record_identity_fields( $rec->{pid}, 'ajax' ) };
+            $rec->{$_} = $fields{$_}
+              for grep { defined $fields{$_} && !defined $rec->{$_} }
+              qw(startticks starttime runtime home kind);
+            $rec->{starttime} //= $rec->{startticks};
+        }
+        return 0 if !defined $rec->{starttime} || $rec->{starttime} !~ /^\d+$/;
+    }
+    $rec->{pgid} //= $rec->{pid};
     # Merge before replacing (fifth CodeRabbit round,
     # finding 4912894330): the rename is atomic against
     # partial reads, but it publishes the writer's whole
@@ -5182,6 +5362,7 @@ sub serve_all {
     $workers = $args{workers} if defined $args{workers};
     my $ssl = $args{ssl} ? 1 : 0;
     my $foreground = $args{foreground} ? 1 : 0;
+    eval { $self->_name_unproven_identity_records };
 
     if ($foreground) {
         my @collectors = $self->start_collectors( progress => $args{progress} );
@@ -7659,6 +7840,7 @@ sub _write_collector_supervisor_state {
         $data = { %$data,
             $self->_record_identity_fields( $$, 'collector-supervisor' ) };
     }
+    $data = $self->_complete_record_or_no_pid( $data, 'collector-supervisor' );
     my $file = $self->_collector_supervisor_statefile;
     my $tmp = $self->_pending_collector_supervisor_state_file($file);
     open my $fh, '>:raw', $tmp or die "Unable to write $tmp: $!";
@@ -8265,6 +8447,7 @@ sub _write_web_state {
             }
         }
     }
+    $payload = $self->_complete_record_or_no_pid( $payload, 'serve' );
     my $file = $self->{files}->web_state;
     my $tmp = $self->_pending_web_state_file($file);
     open my $fh, '>:raw', $tmp or die "Unable to write $tmp: $!";

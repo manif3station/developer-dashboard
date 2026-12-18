@@ -3555,6 +3555,24 @@ sub _write_loop_state {
     {
         %state = ( %state, $self->_loop_identity_fields($$) );
     }
+    # Issue 617: a live pid is published only with its
+    # token. The writer reads the live token where the
+    # caller carried none; a failed read drops the pid,
+    # never publishes it tokenless.
+    if ( defined $state{pid} && $state{pid} =~ /^\d+$/ && $state{pid} > 0
+        && !defined $state{startticks} && !defined $state{starttime}
+        && kill( 0, $state{pid} ) )
+    {
+        my %fields = eval { $self->_loop_identity_fields( $state{pid} ) };
+        if ( defined $fields{startticks} || defined $fields{starttime} ) {
+            $state{$_} = $fields{$_}
+              for grep { defined $fields{$_} && !defined $state{$_} }
+              qw(startticks starttime runtime home kind);
+            $state{startticks} = $fields{startticks} if defined $fields{startticks};
+            $state{starttime}  = $fields{starttime}  if defined $fields{starttime};
+        }
+        else { delete $state{pid} }
+    }
     if (   defined $started_at_fallback
         && !defined $existing->{started_at}
         && defined $state{started_at} )
