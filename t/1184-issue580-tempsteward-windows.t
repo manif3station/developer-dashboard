@@ -176,13 +176,30 @@ sub _record_files {
 }
 
 sub _write_entry_at {
-    my ( $file, $dir, $pid ) = @_;
+    my ( $file, $dir, $pid, $starttime ) = @_;
     open my $fh, '>', $file or die "entry $file: $!";
     print {$fh} "format=percent-1\n";
     print {$fh} 'path=' . $TS->can('_encode_entry_value')->($dir) . "\n";
     print {$fh} "pid=$pid\n";
+    print {$fh} "starttime=$starttime\n" if defined $starttime;
     close $fh;
     return $file;
+}
+
+# A pid no process can ever be given on this leg: one past
+# the kernel pid_max where /proc names it, else 999999,
+# above the macOS maximum pid of 99999 (the standing shape
+# in t/1008). Unlike a collected pid or a merely absent one,
+# it cannot be allocated to a living stranger between the
+# staging and the judgement, so a pid-only fixture (a steward
+# error log carries no start time) is deterministic.
+sub _absent_pid {
+    if ( open my $fh, '<', '/proc/sys/kernel/pid_max' ) {
+        my $max = <$fh>;
+        close $fh;
+        return $1 + 1 if defined $max && $max =~ /\A(\d+)/;
+    }
+    return 999999;
 }
 
 sub _torn_record {
@@ -728,8 +745,12 @@ print "eperm=$refused\n";
 print 'mismatch=' . $TS->can('_owner_alive')->( $$, $real + 1 ) . "\n";
 print 'match=' . $TS->can('_owner_alive')->( $$, $real ) . "\n";
 print 'unrecorded=' . $TS->can('_owner_alive')->( $$, undef ) . "\n";
-my ($absent) = grep { !-e "/proc/$_" } reverse 900_000 .. 999_999;
-die "no absent pid\n" if !defined $absent;
+# One past pid_max, never a merely absent number the kernel
+# could hand to a stranger before the call below, whose
+# readable start time would then red the unreadable cell.
+open my $mfh, '<', '/proc/sys/kernel/pid_max' or die "pid_max: $!";
+my $absent = (<$mfh> =~ /(\d+)/)[0] + 1;
+close $mfh;
 $ENV{DD580_FAKE_EPERM_PID} = $absent;
 print 'unreadable=' . $TS->can('_owner_alive')->( $absent, $real ) . "\n";
 CHILD
@@ -768,10 +789,13 @@ CHILD
 # can never be mistaken for a pruning failure. The sweep runs
 # in a child whose temp root is the stage; the living owner is
 # this process, the dead one exited first (held against reuse
-# on Windows, collected on POSIX where a zombie reads alive).
+# on Windows; on POSIX identity by start time or a pid no
+# process can be given, and the pid-only error log always the
+# latter there - a collected number carried across two sweeps
+# may be a living stranger by the second, PR 614).
 {
     my $dead = _spawn_sleeper();
-    my ( $dead_handle, $close_handle );
+    my ( $dead_handle, $close_handle, $dead_start, $err_pid );
     if ( $^O eq 'MSWin32' ) {
 
         # This test's own OpenProcess handle, opened while
@@ -794,11 +818,24 @@ CHILD
         kill 'KILL', $dead;
         ok( $dead_handle && _wait_until( _finished($dead), 10 ),
             'space premise: the dead owner exited, its number held by this test handle against reuse' );
+        $err_pid = $dead;    # held, so the pid-only log is safe too
     }
     else {
         # POSIX is the mirror: an uncollected zombie reads
-        # alive, so collected is the only dead staging.
-        ok( _stop($dead), 'space premise: the dead owner is exited and collected' );
+        # alive, so collected is the only dead staging - and
+        # a collected number is the system's again. Its start
+        # time, captured while it lived, is the identity the
+        # records carry, exactly as register writes it; where
+        # /proc gives none (macOS) the dead owner is a pid no
+        # process can be given instead of a number that may
+        # already be a living stranger by the second sweep.
+        $dead_start = $TS->can('_starttime')->($dead);
+        my $collected = _stop($dead);
+        $dead = _absent_pid() if !defined $dead_start;
+        $err_pid = _absent_pid();
+        ok( $collected && !$TS->can('_owner_alive')->( $dead, $dead_start )
+              && !$TS->can('_owner_alive')->( $err_pid, undef ),
+            'space premise: the dead owner reads dead by identity or unallocatable pid, reuse-proof' );
     }
 
     for my $case ( [ 'plain-root', 'a plain temp root (control)' ],
@@ -813,15 +850,17 @@ CHILD
         make_path($dead_dir);
         make_path($living_dir);
         my $dead_record = _write_entry_at(
-            File::Spec->catfile( $reg, 'e-issue580-dead' ), $dead_dir, $dead );
+            File::Spec->catfile( $reg, 'e-issue580-dead' ), $dead_dir, $dead,
+            $dead_start );
         my $living_record = _write_entry_at(
             File::Spec->catfile( $reg, 'e-issue580-living' ), $living_dir, $$ );
         my $gone_record = _write_entry_at(
             File::Spec->catfile( $reg, 'e-issue580-gone' ),
-            File::Spec->catdir( $stage, 'already-removed-dir' ), $dead );
+            File::Spec->catdir( $stage, 'already-removed-dir' ), $dead,
+            $dead_start );
         my $torn_record =
           _torn_record( File::Spec->catfile( $reg, 'e-issue580-torn' ) );
-        my $err_log = File::Spec->catfile( $reg, "steward-$dead.err" );
+        my $err_log = File::Spec->catfile( $reg, "steward-$err_pid.err" );
         open my $efh, '>', $err_log or die $!;
         print {$efh} "dead\n";
         close $efh;
