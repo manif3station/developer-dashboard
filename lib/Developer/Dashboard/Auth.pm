@@ -1095,9 +1095,10 @@ Manage trust decisions, helper users, and login UI.
 
 =head2 session_stands, revoke_sessions, revoke_all_sessions
 
-Issue 573 session revocation. Every account record carries an unpredictable
-session epoch, minted fresh on every C<add_user> and copied into each session
-at issue; C<session_stands> judges a session against the account as it
+Issue 573 session revocation. Every account record written since issue 573
+carries an unpredictable session epoch, minted fresh on every C<add_user>
+and backfilled into a legacy record at its next successful login, the login
+refused if that write fails, and copied into each session at issue; C<session_stands> judges a session against the account as it
 stands now and fails closed on anything missing or corrupt, so rotation,
 removal and username reuse cut issued sessions on their next request.
 C<revoke_sessions> cuts one user by bumping every visible layered copy of
@@ -1124,7 +1125,8 @@ C<.git> marker storage cannot judge, or standing dangling, dies loud at
 those roots alone, so an unrelated command still runs beside it, a
 looped or dangling home included.
 Rotation is in place only, never a shadow: every copy that stands is
-rewritten, none created, a new account alone landing in the write root,
+rewritten best effort across the copies then loud, a copy that cannot be
+judged or rewritten named and left as it stood, none created, a new account alone landing in the write root,
 so a project rotation cuts the home session and old password at home and
 a home-only removal afterwards reaches everything; neither listing drops
 a corrupt record or a root it cannot open in silence, an unknown removal

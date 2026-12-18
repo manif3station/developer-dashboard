@@ -2770,6 +2770,27 @@ it resolves a fresh list on every call. All request-local data is discarded
 before the next request; these filesystem-derived values are never retained
 across operations or requests.
 
+Discovery has two seats. Every ordinary resolution is tolerant: a layer
+storage cannot judge - looped, dangling, a dead mount - is skipped, a
+standing name judged as no directory is simply not a layer, and no
+unrelated command is bricked at startup. Strict is the auth seat alone:
+C<auth_roots>, C<users_roots> through it, and C<sessions_roots> force it,
+judge every layer and, outside the home, every F<.git> marker the walk
+depends on, and die loud over one storage cannot judge, so auth never
+certifies over a shadow it never saw. A strict scan reads and writes no
+tolerant scope snapshot, for the snapshot omits exactly the layer it could
+not judge. C<< read_only => 1 >> names the home, config and session roots
+without ensuring any of them and writes no state metadata, so the per-client
+session recheck stays a read and enters no Windows icacls ensure.
+C<path_unjudgeable> is cannot-tell alone - confirmed absence, and a name
+under a plain file where nothing can stand, are judged perfectly well.
+C<home_runtime_unstageable> is the wider question for the selected home
+runtime: unjudgeable, standing as no directory (a regular file, a link to
+one), or nothing able to stand under it; a genuinely absent home is created
+as it always was, and a standing directory stages as before. Tolerant
+resolution names an unstageable home without ensuring it; strict resolution
+goes on dying loud over exactly the same home.
+
 =head2 _write_state_metadata
 
 Record the runtime-root identity in C<runtime.json> under the private shared

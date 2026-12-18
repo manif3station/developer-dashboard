@@ -1801,7 +1801,8 @@ sub _queue_text {
 # client routes on the identity alone. Issue 389: the envelope
 # also carries a structural kind, set at every emission site -
 # "output" for a producer's own output, "refusal" (with a
-# refusal_kind of "subscription" or "send") for a refusal, and
+# refusal_kind of "subscription", "send" or "session_revoked")
+# for a refusal, and
 # "closing" for the frame that ends a run - so a client tells
 # protocol signals from output by the field, never by the
 # payload text. Extra fields arrive as key/value pairs and are
@@ -4705,22 +4706,27 @@ websocket_port (7531 when unset), read through the same accessors as
 the other web settings. The bind follows the web host setting:
 127.0.0.1 by default. The helper login (the web's own session,
 presented as the dashboard_session cookie) is required before a
-command subscription from a non-loopback peer is accepted, on every
-bind, and before any subscription from a non-loopback peer under a
+command subscription or an attach from a non-loopback peer is
+accepted, on every bind, and before any subscription from a non-loopback peer under a
 0.0.0.0 bind; a subscription of any kind from a loopback peer is
 accepted with no session on either bind (the exemption follows the
 peer, decided once at accept time through Auth's IP loopback
-semantics), and a non-command subscription on a loopback bind runs
+semantics), and a collector or status subscription on a loopback bind runs
 without it.
 
 Issue 573: the session is judged against the account as it stands
-now, not only at admission. A connection the gate admitted is
-session-bound: a sweep about once a second, and a synchronous
-recheck before every send, end it when the login no longer stands -
-password rotation, account removal, logout of that session, an
-explicit revoke or expiry - with one refusal envelope of
-refusal_kind C<session_revoked> under an identity it held, then the
-standing drop. Loopback-exempt and ungated connections are never
+now, not only at admission, where a revoked session keeps the
+standing named refusal exactly and is never told apart from no
+session. A connection the gate admitted is session-bound: a sweep
+about once a second, and a synchronous recheck before every send,
+end it when the login no longer stands - password rotation, account
+removal, logout of that session, an explicit revoke or expiry, a
+corrupt record landing the same way - well inside the pinned
+10-second bound, with one refusal envelope of refusal_kind
+C<session_revoked> under an identity it held, or the subscription
+that bound it where it held none, its payload C<Session revoked: the
+helper login is no longer valid - this connection is closed>, then
+the standing drop. Loopback-exempt and ungated connections are never
 swept, and other users stream on untouched.
 
 Subscriptions arrive as one text frame after the handshake.
@@ -4756,7 +4762,7 @@ verb, a text frame of the form C<send E<lt>identityE<gt>
 E<lt>payloadE<gt>>, resolved against the identities the
 connection holds, longest match wins. The payload is written as
 bytes to the running command's own stdin; only command
-subscriptions take input. The refusals are named, with the
+subscriptions take input. The refusals of the send itself are named, with the
 connection staying open: an identity not held; an identity that
 takes no input (collector streams, the status streams and the
 internal producers); a command that has already ended, kept
@@ -4764,7 +4770,10 @@ distinct from not held while the connection lives; and a full
 input queue. Input is buffered per producer up to 64 KiB and a
 payload larger than the bound is refused whole. Sending input
 works the same on Windows as on the other platforms: the same
-per-command queue, the same bound and the same refusals.
+per-command queue, the same bound and the same refusals. A
+session-bound connection whose login no longer stands is judged
+before any of them and ended with the C<session_revoked> envelope
+above, so no input after a revocation reaches a command.
 
 The all-collectors identity, ws:collectors, takes no arguments
 and is a status stream, not a log: its one shared producer answers
@@ -4876,6 +4885,11 @@ sending input to a command inherits that gate, because a connection can
 send only to a subscription it holds; collector
 subscriptions and the all-collectors status subscription are
 gated on that check for a non-loopback peer under a non-loopback
-bind. The security shape is the web's shape, not a new one.
+bind. Admission is not the last judgement: a connection the gate
+admitted is session-bound, swept about once a second and rechecked
+before every send, and ended with a named C<session_revoked> refusal
+inside 10 seconds of the login being cut or expiring, so a stolen
+or stale session keeps neither output nor input. The security shape
+is the web's shape, not a new one.
 
 =cut

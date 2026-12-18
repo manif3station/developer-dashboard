@@ -863,7 +863,13 @@ global system commands.
 
 =head2 helper_names, helper_aliases, canonical_helper_name, helper_content, helper_path, ensure_helpers
 
-Build and seed the built-in private helper command files.
+Build and seed the built-in private helper command files. Staging is content
+and bit together: a dashboard-managed helper already current by content but
+stripped of its executable bit has the bit restored, off Windows, where a
+shebang needs one. Only a file proven managed reaches that repair - a
+user-owned target is never chmodded, and a standing non-file is preserved,
+never copied over; what the switchboard then does with it, shipped core or a
+loud refusal, is C<bin/d2>'s seat.
 
 =for comment FULL-POD-DOC START
 

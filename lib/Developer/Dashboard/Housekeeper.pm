@@ -550,8 +550,9 @@ from the temp path is deliberately not used, because the built-in C<glob> splits
 on whitespace and honours backslash escapes, so a temp path shaped like a
 typical Windows one both hid the real temp files and produced relative patterns
 that resolved against the process working directory. A temp directory that is
-absent yields an empty scan; one that exists and cannot be read raises an error
-rather than reporting an empty scan.
+absent yields an empty scan; one that exists and cannot be read is named in
+the report as a C<temp-files> fault with C<ok> false, never reported as an
+empty scan, and the later stages still run.
 
 =head1 METHODS
 
@@ -619,6 +620,17 @@ removals that were done and the fault in C<faults>, with C<ok> false, rather
 than dying whole after the cleanup or reporting silent success; every other
 stage is guarded the same way, its removals recorded as they happen, so no
 stage fault - a refused temp unlink, a rotation fault - loses the report.
+Each fault stands in C<faults> under its stage name - C<state-roots>,
+C<temp-files>, C<collector-logs> or C<expired-sessions> - C<ok> is false
+where any stage faulted, the later stages still run, and C<held> and
+C<faults> stand in the report only where they have something to name.
+Invalid rotation configuration is the one refusal before the stages: it dies
+before anything is touched, so there is no cleanup to lose. An expired
+session copy in the write-target root is left governing, and not counted in
+a dry run, where another copy stands in a deeper root - a corrupt one
+included - or storage cannot judge it: routine cleanup neither serves the
+deeper copy again nor reaches into an inherited store, and a sole expired
+session is collected exactly as before.
 On Windows a recorded root is fully absolute by spelling alone, a drive
 with a separator or a UNC pair: a root-relative or drive-relative name is
 held, never judged against the collector drive. An aged state

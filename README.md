@@ -739,8 +739,11 @@ List the standing helper sessions, or revoke them with the password unchanged:
 Helper sessions show a Logout link in the page chrome. Logging out ends only
 the session presented and keeps the account; rotation, removal, username
 reuse and an explicit revoke cut issued sessions on their next request, a
-live WebSocket connection included. Auth output carries username and role
-only, and a session id only ever as its first 8 characters. Helper page views also show the
+live WebSocket connection included. Account output carries username and role
+only, no salt, hash or session epoch ever printed, and a session id only
+ever as its first 8 characters. An unknown user, an extra argument and a
+listing that would be incomplete are all loud non-zero errors, and
+`d2 auth revoke` is accepted as a spelling of `revoke-sessions`. Helper page views also show the
 helper username in the top-right chrome instead of the local system account.
 Exact-loopback admin requests do not show a Logout link.
 

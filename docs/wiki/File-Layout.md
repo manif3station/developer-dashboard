@@ -152,11 +152,11 @@ shared temp tree, `/tmp/<user>/developer-dashboard/state/<key>/` in the
 documented Unix shape, where the key is a 32-hex identity of the runtime root.
 `DEVELOPER_DASHBOARD_STATE_ROOT` can move the base. State directories are
 created owner-only, and the housekeeper removes stale hashed roots and old
-Ajax and result temporary files.
+Ajax and result temporary files. Cannot-tell is never stale: an aged root nobody can attribute from its `runtime.json`, or whose recorded layer storage cannot judge, is held whole and named under `held` in the report, sessions standing.
 
 | Path | What lives there | Page |
 | --- | --- | --- |
-| `<state>/runtime.json` | The runtime-root identity metadata, rewritten for the state root it names, so a stale root can be told from a live one | [Runtime](Runtime) |
+| `<state>/runtime.json` | The runtime-root identity metadata, rewritten for the state root it names, so a live root, a stale one and one nobody can attribute can be told apart - and the last is held, never deleted | [Runtime](Runtime) |
 | `<state>/web.json` | Persisted web service state. Shutdown and duplicate detection do not trust it alone; processes are validated by environment marker or title | [Runtime](Runtime) |
 | `<state>/web.pid` | The web service pid file | [Runtime](Runtime) |
 | `<state>/collector-supervisor.json` and `collector-supervisor.pid` | The watchdog supervisor record and pid | [Collectors](Collectors) |
@@ -234,7 +234,7 @@ errors stand in the Errors guide.
 
 | Path | What lives there | Page |
 | --- | --- | --- |
-| `bin/d2` | The real installed command, thin by design: it stages and execs helper assets | [CLI-Reference](CLI-Reference) |
+| `bin/d2` | The real installed command, thin by design: it stages and execs helper assets, or runs the shipped asset through its own interpreter beside a home that can stage no helper | [CLI-Reference](CLI-Reference) |
 | `share/private-cli/` | The shipped helper scripts, dedicated bodies for a few built-ins and thin wrappers for the rest | [Runtime](Runtime) |
 | `app.psgi` | The PSGI entrypoint that wires the web-facing services only, with no collector runner or runtime manager | [Embedding](Embedding) |
 | `lib/Developer/Dashboard/` | The modules, guides and skill documentation | [Perl-Modules](Perl-Modules) |

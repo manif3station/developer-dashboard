@@ -712,7 +712,12 @@ would do before letting it. That is the install; your own project
 update stays the command below. The housekeeping and audit commands
 negate in the same shape as the serve switches: C<d2 housekeeper
 --dry-run> reports the stale state, temporary files, log rotation and
-expired sessions it would clear without clearing them, and
+expired sessions it would clear without clearing them - cannot-tell is
+never stale there: an aged state root nobody can attribute, or whose
+recorded layer storage cannot judge, is held whole and named under C<held>,
+an expired session with another copy standing deeper is left governing and
+uncounted, and a fault in any one stage is named under C<faults> by stage
+with C<ok> false while the later stages still run - and
 C<--no-dry-run> is the real sweep where a wrapper said otherwise,
 while C<d2 doctor --no-fix> audits and reports only, repairing nothing
 even where C<--fix> stood earlier on the line.
@@ -737,7 +742,8 @@ F<cli/dd/> and preserves user-owned saved pages.
 When C<d2 init> refreshes a dashboard-managed helper, it compares the
 existing content against the shipped content by
 MD5 inside Perl first. If the content already matches, init skips the copy
-instead of rewriting the file unnecessarily.
+instead of rewriting the file unnecessarily, and restores the executable
+bit where a managed helper has been stripped of it.
 
 When bookmark C<HTML:> or shared C<nav/*.tt> fragments hit any Template
 Toolkit failure - syntax, a missing include, a method or eval that died
@@ -753,7 +759,13 @@ F<cli/> and in child-layer
 F<./.developer-dashboard/cli/> roots, and init must not overwrite or delete
 those user-space files while refreshing the home-only dd namespace.
 
-The public C<d2> entrypoint also stays thin for all built-in commands. It only stages and execs helper assets from F<share/private-cli/>: dedicated
+The public C<d2> entrypoint also stays thin for all built-in commands. It only stages and execs helper assets from F<share/private-cli/>, or,
+beside a home runtime that can stage no helper or a staged core that is no
+regular file, runs the shipped asset through its own interpreter instead,
+so a looped, file-shaped or otherwise unstageable home bricks no unrelated
+command while auth still fails loud over it; a canonical built-in is
+terminal either way, its exact path only, never a project shadow or an
+extension sibling: dedicated
 helper bodies for C<d2 jq>, C<d2 yq>, C<d2 of>,
 C<d2 open-file>, C<d2 workspace>, C<d2 path>,
 C<d2 paths>, C<d2 file>, C<d2 files>, and

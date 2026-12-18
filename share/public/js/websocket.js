@@ -99,7 +99,8 @@
 // identity enters or leaves it, so a page may subscribe with
 // either spelling and hear the stream. A refusal travels in an envelope naming the
 // identity it answers and carrying kind "refusal" with a
-// refusal_kind of "subscription" or "send" (issue 389): it is
+// refusal_kind of "subscription", "send" or "session_revoked"
+// (issues 389 and 573): it is
 // delivered to that subscription's handlers (with the envelope
 // itself as the frame's json, so the caller can see which
 // identity was refused); a subscription refusal marks the

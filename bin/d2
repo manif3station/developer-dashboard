@@ -979,8 +979,17 @@ Perl modules loaded by those helpers.
 A canonical built-in is terminal: once one matches, it runs or fails loud
 in words, and no outcome reaches a custom command of the same name or an
 unknown-command answer. A managed helper stripped of its executable bit
-is repaired at staging; beside a home that can stage no helper the shipped
-asset runs through this interpreter instead, never a copy into that home.
+is repaired at staging off Windows, where the bit means something; beside a
+selected home runtime that can stage no helper - storage cannot judge it, it
+stands as no directory, or nothing can stand under it - the shipped asset
+runs through this interpreter, executable bit or not, never a chmod copy
+into that home, so a read-only installed share works as it is, an unrelated
+command is not bricked at staging, and a command that does read the home,
+auth above all with its strict roots, still fails closed and loud over
+exactly the same home. A shipped asset that is not there at all dies loud
+rather than falling through to a custom command of the same name, and a
+directory standing at a managed helper name is no helper: its runner never
+runs as the built-in.
 A built-in is its exact path only - no extension sibling beside an
 unrunnable helper name ever runs in its place - and where the staged
 core a helper delegates to is no regular file, a fifo, directory or

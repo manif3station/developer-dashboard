@@ -147,11 +147,14 @@ username: every layered copy that stands is rewritten in place with a
 fresh salt and hash, and no copy is created where none stood - rotating
 a home-only account from a project makes no project shadow, so a
 home-only removal afterwards reaches everything, while a genuinely new
-account still lands in the write root. The old password stops working at
-once in every context. There is no separate change-password command.
+account still lands in the write root. On success the old password stops working at
+once in every context; a copy storage cannot judge or will not rewrite is
+named in a loud non-zero failure, never certified rotated, and that copy
+stands as it stood until storage recovers. There is no separate change-password command.
 
 B<Session revocation.> A session is judged against the account as it
-stands now, every time it is presented: the account must still exist and
+stands now, every time it is presented for access - logout alone
+excepted, so a revoked or legacy session can still end its own record: the account must still exist and
 still hold the unpredictable epoch copied into the session when it was
 issued. Rotation, C<d2 auth remove-user> and reusing a username for a
 replacement account therefore cut every session issued against the old
@@ -161,7 +164,7 @@ check, unchanged) and at WebSocket admission, layered roots included.
 Adding a helper again never resurrects a cut session, the last-helper case
 included, and a session record from before epochs existed fails closed, so
 everyone logs in again at upgrade; a legacy account mints its epoch on that
-login, and the login is refused in words if the write fails. A live
+login, and the login is refused with a named C<500> if the write fails. A live
 WebSocket connection the gate admitted is session-bound: a sweep about once
 a second, and a recheck before every send, end it with a named
 C<session_revoked> refusal when the login no longer stands - rotation,
@@ -191,9 +194,10 @@ failed directory enumeration is never an empty root. A record whose epoch
 is not a string is repaired at login, never a redirect carrying a session
 born dead. C<d2 auth list-sessions> lists the standing sessions
 by username, expiry and the first 8 characters of the session id and no
-more, and a sessions root it cannot open is a loud failure, never a clean
-empty list, and a corrupt record is loud likewise; C<list-users> is the
-same over a corrupt account or a root it cannot open. Discovery for the
+more, and a standing sessions root it cannot open or read is a loud
+failure, never a clean empty list, and a corrupt record is loud likewise;
+C<list-users> is the same over a corrupt governing account or a standing
+root it cannot open. An absent root is quiet in both. Discovery for the
 account and session roots is strict, and only there: a layer, or the
 C<.git> a project outside the home is found through, that storage cannot
 judge or whose name stands dangling is loud for auth, never a shadow a
@@ -226,7 +230,8 @@ absolute runtime root - a bare name, blank space, a number or a relative
 path, never judged against the collector directory - is held whole,
 sessions standing, never deleted unconditionally, and named in the
 report under C<held> with its reason, as is a root whose recorded
-layer storage cannot judge; only a layer confirmed absent is stale. On
+layer storage cannot judge; stale is a layer confirmed absent, or a standing name judged
+perfectly well as no directory, and nothing else. On
 Windows fully absolute is judged by spelling alone, a drive with a
 separator or a UNC pair, so a root-relative or drive-relative recorded
 root is held, never judged against the collector drive.
@@ -245,12 +250,16 @@ presented id, so it cannot work again once storage recovers. A session
 deletion unlinks the deepest copy first and stops at the first refusal,
 so an expired nearer copy is never removed ahead of a live deeper one a
 refusal then resurrects; a deletion storage refuses is answered with a
-named failure, never the clean redirect beside a live session.
+named C<500> failure, never the clean redirect beside a live session. A
+readable record presented from another remote address is left exactly as
+judged, so another address cannot end a live session by presenting its
+cookie.
 
 C<d2 auth list-users> takes no arguments and prints the helper logins as
 JSON, sorted by username, so it is how you see who has a helper login at
-all. Auth output carries username and role only: no salt, no password hash
-and no session epoch is ever printed, by any auth command.
+all. Account output carries username and role only, from C<add-user> and
+C<list-users> alike: no salt, no password hash and no session epoch is
+ever printed, by any auth command.
 
 The two cross-site checks above sit at one choke point that runs before trust
 tier classification, because the loopback-admin tier authorises on the remote

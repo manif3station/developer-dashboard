@@ -1585,8 +1585,12 @@ after 12 hours
 
 helper page views show a Logout link in the top chrome, display the helper
 username in the top-right user marker, and logging out ends only the
-session presented and keeps the account, while rotation, removal and
-C<d2 auth revoke-sessions> cut issued sessions
+session presented and keeps the account, while a session is judged
+against the account as it stands now on every access, so rotation,
+removal, username reuse and C<d2 auth revoke-sessions> (one user or
+C<--all>, password unchanged) cut issued sessions on their next request,
+a refused Ajax session falling through to a valid API key and a live
+WebSocket connection ended by name
 
 =item *
 
