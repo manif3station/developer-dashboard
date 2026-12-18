@@ -337,6 +337,26 @@ async function scenario(name) {
     if (!ev.defaultPrevented) dispatch(play, 'click', {});
     await settle(); await advance(1000);
   }
+  else if (name === 'bfcache_restore' || name === 'pageshow_not_persisted') {
+    type(); await pointerPlay();
+    dispatch(window, 'pageshow', { persisted: name === 'bfcache_restore' });
+    document.activeElement = editor;
+    editor.value = 'TITLE: Pin612 restored-marker-612';
+    dispatch(editor, 'input', {}); dispatch(form, 'input', { target: editor });
+    await pointerPlay();
+  }
+  else if (name === 'press_before_cancel_timer') {
+    type();
+    dispatch(play, 'pointerdown', {}); dispatch(play, 'mousedown', {});
+    document.activeElement = play;
+    dispatch(form, 'focusout', { relatedTarget: play, target: editor });
+    dispatch(window, 'pointercancel', {});
+    // A new press in the same task, before the cancel timer runs.
+    dispatch(play, 'pointerdown', {}); dispatch(play, 'mousedown', {});
+    await advance(80);
+    dispatch(window, 'pointerup', {}); dispatch(play, 'click', {});
+    await settle(); await advance(1000);
+  }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
     type(); document.activeElement = play;
     dispatch(form, 'focusout', { relatedTarget: play, target: editor });
@@ -356,15 +376,15 @@ async function scenario(name) {
 }
 (async () => {
   const facts = {};
-  for (const name of (spec.scenarios || ['type_then_play','no_edit','blur_first','save_failure','double_play','keyboard_enter','keyboard_space','blur_save_in_flight','held_second_press','abandoned_press','overwritten_release_timer','keyboard_after_abandoned_press']))
+  for (const name of (spec.scenarios || ['type_then_play','no_edit','blur_first','save_failure','double_play','keyboard_enter','keyboard_space','blur_save_in_flight','held_second_press','abandoned_press','overwritten_release_timer','keyboard_after_abandoned_press','bfcache_restore','pageshow_not_persisted','press_before_cancel_timer']))
     facts[name] = await scenario(name);
   process.stdout.write(JSON.stringify(facts));
 })();
 JS
 
 SKIP: {
-    skip 'node is not available on this machine', 28 if !command_in_path('node');
-    skip 'the editor script was not served', 28 if !defined $script;
+    skip 'node is not available on this machine', 34 if !command_in_path('node');
+    skip 'the editor script was not served', 34 if !defined $script;
 
     # Block loading needs a full DOM and is not under test; the
     # wiring under test stands before it. Remove only those two
@@ -391,7 +411,7 @@ SKIP: {
       or diag "node exit $exit: $err";
 
     SKIP: {
-        skip 'the driver produced no facts', 27 if !$facts;
+        skip 'the driver produced no facts', 33 if !$facts;
 
         my $saves = sub { my ($f) = @_; return [ @{ $f->{submits} }, @{ $f->{fetches} } ] };
         my $render_opened = sub {
@@ -455,6 +475,9 @@ SKIP: {
         ok( $render_opened->($flight),
             '612 Minor: Play clicked while the blur save is in flight still opens the render, not dropped' )
           or diag( JSON::PP->new->encode($flight) );
+        is( scalar @{ $saves->($flight) }, 1,
+            '612 Minor: Play after a blur autosave still saves exactly once, no second POST of the same edit' )
+          or diag( JSON::PP->new->encode($flight) );
         my $held = $facts->{held_second_press};
         is( scalar @{ $saves->($held) }, 1,
             '612 Minor: a held second press saves exactly once, the first timer adds none' );
@@ -479,6 +502,22 @@ SKIP: {
           or diag( JSON::PP->new->encode($shift_tab) );
         ok( $typed_saved->($shift_tab) && $render_opened->($shift_tab),
             '612 timer: Enter on Play after an abandoned Save press opens the render, no edit submit first' );
+
+        my $bf = $facts->{bfcache_restore};
+        is( scalar @{ $saves->($bf) }, 2,
+            '612 bfcache: a page restored from bfcache can save again, the submit-once flags do not stand for good' )
+          or diag( JSON::PP->new->encode($bf) );
+        ok( ( grep { ( $_->{instruction} // '' ) =~ /restored-marker-612/ || ( $_->{body} // '' ) =~ /restored-marker-612/ } @{ $saves->($bf) } )
+              && $render_opened->($bf),
+            '612 bfcache: the save after the restore carries the new edit and opens the render' );
+        is( scalar @{ $saves->( $facts->{pageshow_not_persisted} ) }, 1,
+            '612 bfcache: a pageshow that is no restore resets nothing, the double-submit guard stands' );
+        my $cancel = $facts->{press_before_cancel_timer};
+        is( scalar @{ $saves->($cancel) }, 1,
+            '612 timer: a new press before the pointercancel timer runs is never autosaved before its activation' )
+          or diag( JSON::PP->new->encode($cancel) );
+        ok( $typed_saved->($cancel) && $render_opened->($cancel),
+            '612 timer: that press opens the render with the typed content, no edit submit first' );
 
         ok( !( grep { @{ $facts->{$_}{errors} } } keys %$facts ),
             'no scenario throws in the page script' )
@@ -858,6 +897,28 @@ CHILD
       or diag $orphan_out;
     is_deeply( [ $orphan_store->list_saved_pages ], [],
         '612 staging: a staging file a terminated writer left never surfaces as a saved page' );
+}
+
+# CodeRabbit Minor, true: discovery excludes the staging spelling
+# outright, so a real bookmark whose accepted id matches it saves
+# and loads directly yet vanishes from the listing. Outcome only:
+# the valid page lists, and the staging cells above still demand no
+# staging page ever appears, whatever namespace the fix chooses.
+{
+    my $sep  = ':' . ( '-' x 80 ) . ':';
+    my $home2 = tempdir( CLEANUP => 1 );
+    my $store2 = Developer::Dashboard::PageStore->new(
+        paths => Developer::Dashboard::PathRegistry->new( home => $home2 ) );
+    for my $id ( '.dd-pending-1-2-3', 'team/.dd-pending-4-5-6' ) {
+        $store2->save_page(
+            Developer::Dashboard::PageDocument->from_instruction(
+                "TITLE: Pin612\n$sep\nBOOKMARK: $id\n$sep\nHTML: <p>valid-612</p>\n" ) );
+    }
+    like( eval { $store2->read_saved_entry('.dd-pending-1-2-3') } // '', qr/valid-612/,
+        'setup: a bookmark matching the staging spelling saves and loads directly' );
+    is_deeply( [ sort $store2->list_saved_pages ],
+        [ '.dd-pending-1-2-3', 'team/.dd-pending-4-5-6' ],
+        '612 staging: valid saved-page ids are never hidden from discovery by the staging exclusion' );
 }
 
 done_testing();
