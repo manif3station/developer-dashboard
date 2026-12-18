@@ -506,6 +506,27 @@ our $_DISPATCHING_ID;
 my @READY_ROUTINES;
 my $_LOAD_PID = $$; # forked children must not drain the parent's queue
 
+# _refuse_triggered_in_worker($what)
+# Issue 635: triggered routines belong to the main interpreter
+# alone. A worker's %ROUTINES and id counter are clone-time copies,
+# while the C trigger lists are process-global and unlocked, so a
+# worker registration can stand under an id main mints again and
+# main then dispatches its own routine at the worker's deadline,
+# in silence; a worker kill cancels main's real trigger through
+# the cloned record, and a worker timeout is a silent no-op.
+# Refuse loudly and catchably before any id, record or C call.
+# Plain go(), channels, waitgroups and context cancellation are
+# not this: they live in the locked C registries by name, with no
+# cloned record, and stay available in a worker.
+sub _refuse_triggered_in_worker {
+    my ($what) = @_;
+    return unless $_ENG_WORKER;
+    die "$what is not available in a worker routine: triggered "
+        . "routines and their handles belong to the main "
+        . "interpreter; use a plain go(), a channel or a context, "
+        . "or ask main to register the trigger";
+}
+
 sub _routine_record {
     my ($id) = @_;
     return $ROUTINES{$id};
@@ -611,6 +632,14 @@ sub go (&;$) {
     die "go() expects a code reference" unless ref($code) eq 'CODE';
     $opts = {} unless defined $opts;
     die "go() options must be a hash reference" unless ref($opts) eq 'HASH';
+
+    # Issue 635, before IO validation and before any id, record or
+    # C registration: exactly the shapes that would take the
+    # triggered road below are refused in a worker. An empty hash,
+    # a false repeat and undefined trigger keys stay plain.
+    _refuse_triggered_in_worker('triggered go()')
+        if $opts->{repeat}
+        || grep { defined $opts->{$_} } qw(after every readable writable pid);
 
     # Validate the IO triggers before creating the record (R135): a
     # failed go() must not leave a pending record with no triggers,
@@ -1950,6 +1979,12 @@ sub context {
     }
 
     if ( $verb eq 'after' ) {
+
+        # Issue 635: the watcher is started for main's dispatch
+        # discipline, so a worker may not start one. Cancelling a
+        # context from a worker stays in: that state is the locked
+        # C registry by name, not a cloned record.
+        _refuse_triggered_in_worker('context(after)');
         my ( $name, $code ) = @rest;
         die "context(after) needs a name and a code reference"
             unless defined $name && ref $code eq 'CODE';
@@ -2057,6 +2092,11 @@ sub waitgroup {
 # parent's queue. POSIX::_exit still skips END blocks, as before.
 END {
     return if $$ != $_LOAD_PID;
+
+    # Issue 635: a worker's routine table is a clone, but the
+    # cancels below reach the process-global C triggers, so a
+    # worker END would cancel main's services. Main drains alone.
+    return if $_ENG_WORKER;
     for my $id (keys %ROUTINES) {
         my $rec = $ROUTINES{$id};
         next unless $rec && $rec->{repeating};
@@ -2199,12 +2239,16 @@ sub age {
 
 sub kill {
     my ($self) = @_;
+    Developer::Dashboard::GoRoutine::_refuse_triggered_in_worker(
+        'handle kill()');
     my $rec = $self->_rec;
     return Developer::Dashboard::GoRoutine::_cancel_routine($rec->{id}, 'killed') ? 1 : 0;
 }
 
 sub timeout {
     my ($self, $seconds) = @_;
+    Developer::Dashboard::GoRoutine::_refuse_triggered_in_worker(
+        'handle timeout()');
     die "timeout() requires a non-negative number of seconds"
         unless defined($seconds)
             && $seconds =~ /\A(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\z/
@@ -2553,7 +2597,15 @@ the options are not a hash reference; C<go() readable trigger needs a
 filehandle or a file descriptor> (and the C<writable> form of the same
 message) when an IO trigger names neither; C<go named-call target is
 not a CODE reference> when the named-call form resolves to something
-that is not a subroutine.
+that is not a subroutine. A triggered call inside a plain routine
+(a worker) throws too, naming the worker restriction: triggers
+belong to the main interpreter alone, because a worker's routine
+table is a clone while the trigger registry is process-wide, so a
+worker trigger could fire main's different routine in silence. The
+refusal stands before any registration, for every trigger form,
+C<repeat> included. Plain C<go> inside a routine, channels,
+waitgroups and context cancellation are unaffected; ask main over a
+channel where a trigger is wanted.
 
 Inside a routine, Perl C<exit> is scoped to that routine: it unwinds
 the routine instead of ending the process. C<exit> in the main
@@ -2989,7 +3041,11 @@ calling it before the context is done prevents the run. The
 boundary is exact: a stop that has completed before the
 watcher commits to firing always wins, and the code never
 runs; a stop that is still racing the firing can lose, as in
-Go, and the code runs.
+Go, and the code runs. C<after> is started from the main
+interpreter only: inside a plain routine it throws, naming the
+worker restriction. Cancelling a context from a routine stays
+allowed and effective, since context state lives by name in the
+locked registry.
 
 Values:
 
@@ -3330,7 +3386,12 @@ that one service routine. Every method in this section throws
 C<invalid go routine handle> when the handle does not name a live
 routine record. Releasing the handle does not stop the routine: the
 registry holds the callback, not the handle, so the routine keeps
-running until it finishes or is cancelled.
+running until it finishes or is cancelled. C<kill> and C<timeout>
+are main-interpreter controls: called inside a plain routine they
+throw, naming the worker restriction, rather than cancelling main's
+trigger through a cloned record or silently doing nothing. Reads
+inside a routine see the record as it stood when the routine
+started.
 
 =head2 status
 
