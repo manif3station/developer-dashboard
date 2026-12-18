@@ -18,6 +18,7 @@ use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::GoRoutine ();
 use Developer::Dashboard::IndicatorStore;
 use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::RuntimeManager ();
 
 # Issue 584: _run_loop_child trusts its interval argument, and
 # the issue 464 anchored schedule advances the next due time by
@@ -147,7 +148,26 @@ elsif ( $case eq 'effective_numeric' ) {
 }
 elsif ( $case eq 'rounding' ) { $args{interval} = 0.3; $args{single_tick} = 0 }
 elsif ( $case eq 'epsilon' )  { $args{interval} = 86400; $args{single_tick} = 0 }
+elsif ( $case eq 'tiny' )     { $args{interval} = '1e-320'; $args{single_tick} = 0 }
 # 'undef' passes no interval at all.
+
+if ( $case eq 'worker_error_infinite' || $case eq 'worker_error_small' ) {
+
+    # The worker as collector-worker-foreground stands it: the
+    # job read back fresh, so a JSON number 1e999 stands numeric
+    # Inf never stringified, and run_once dies on the missing
+    # cwd before anything rewrites the job. The error state is
+    # the one record this worker owes, and _run_loop_worker
+    # writes the job interval into it raw.
+    my $job = {
+        name     => $name,
+        command  => 'printf child',
+        cwd      => File::Spec->catdir( $home, 'no-such-cwd-584' ),
+        interval => $case eq 'worker_error_infinite' ? '1e999' + 0 : 0.00001,
+    };
+    $runner->_run_loop_worker( $job, $name, $runner->_process_title($name), $$ );
+    exit 3;
+}
 
 if ( $case eq 'cadence' ) {
     my $sleeps = 0;
@@ -161,7 +181,7 @@ if ( $case eq 'cadence' ) {
     exit( !$ok && $@ =~ /584-cadence-sentinel/ ? 0 : 3 );
 }
 
-if ( $case eq 'rounding' || $case eq 'epsilon' ) {
+if ( $case eq 'rounding' || $case eq 'epsilon' || $case eq 'tiny' ) {
 
     # A fake monotonic clock, so the float boundary is exact
     # and no timing race decides the cell. The only
@@ -172,7 +192,7 @@ if ( $case eq 'rounding' || $case eq 'epsilon' ) {
     # 10000.6 and 10000.9, and the epsilon cycle wakes at
     # 96399.99996 on an 86400 second interval, forty
     # microseconds before the beat due at 96400.
-    my $cycle_at = $case eq 'epsilon' ? 96399.99996 : 10000.9;
+    my $cycle_at = $case eq 'epsilon' ? 96399.99996 : $case eq 'tiny' ? 10001 : 10000.9;
     my $reads = 0;
     local *Time::HiRes::clock_gettime = sub {
         return ++$reads == 1 ? 10000 : $cycle_at;
@@ -548,6 +568,151 @@ for my $case (
         'effective route: no loop child left standing' );
 }
 
+# The fourth interval site, swept on Ryan's word:
+# RuntimeManager::_loop_job_for_named_start promotes an explicit
+# manual collector to interval for a named start, and its rule
+# was its own: digits only, at least one. A manual job carrying
+# 1.5, or a JSON number 0.00001 reading 1e-05, was silently
+# clamped to thirty seconds, while every other site keeps the
+# same value. One interval rule everywhere: positive and
+# finite stands kept whatever its spelling, anything else
+# falls back to thirty. The method reads no manager state, so
+# a bare manager stands it, as t/23 and t/236 already do.
+{
+    my $manager = bless {}, 'Developer::Dashboard::RuntimeManager';
+    my $decoded = JSON::XS->new->decode('{"interval":0.00001}');
+    ok( $decoded->{interval} == 0.00001 && "$decoded->{interval}" =~ /e/i,
+        'manual named start: a JSON number 0.00001 decodes numeric in exponent form (premise)' )
+      or diag( 'decoded=' . $decoded->{interval} );
+
+    my $fractional = $manager->_loop_job_for_named_start(
+        { name => 'm', schedule => 'manual', interval => 1.5 } );
+    is( $fractional->{schedule}, 'interval',
+        'manual named start: the manual collector stands promoted to interval' );
+    ok( defined $fractional->{interval} && $fractional->{interval} == 1.5,
+        'manual named start: a fractional 1.5 stands kept, never clamped to thirty' )
+      or diag( 'interval='
+          . ( defined $fractional->{interval} ? $fractional->{interval} : 'undef' ) );
+
+    my $small = $manager->_loop_job_for_named_start(
+        { name => 'm', schedule => 'manual', interval => $decoded->{interval} } );
+    ok( defined $small->{interval}
+          && abs( $small->{interval} - 0.00001 ) < 0.000000001,
+        'manual named start: a numeric exponent-form 0.00001 stands kept, no one second floor of its own' )
+      or diag( 'interval='
+          . ( defined $small->{interval} ? $small->{interval} : 'undef' ) );
+
+    is( $manager->_loop_job_for_named_start(
+            { name => 'm', schedule => 'manual', interval => '1e2' } )->{interval},
+        100,
+        'manual named start: an exponent spelling reads its number, not the fallback' );
+
+    for my $bad (
+        [ 'a non-numeric interval', 'abc' ],
+        [ 'interval 0',             0 ],
+        [ '1e999',                  '1e999' ],
+        [ 'a numeric Inf',          '1e999' + 0 ],
+      )
+    {
+        my ( $label, $value ) = @{$bad};
+        is( $manager->_loop_job_for_named_start(
+                { name => 'm', schedule => 'manual', interval => $value } )->{interval},
+            30,
+            "manual named start: $label falls back to thirty, the extension never passing it on" );
+    }
+}
+
+# Beside the four sites, the raw write at CollectorRunner 1130:
+# _run_loop_worker writes the job interval itself into the
+# error state. The worker re-reads its job fresh, so a JSON
+# number 1e999 stands numeric Inf never stringified, the
+# encoder writes a bare inf, and the one record that says the
+# run failed is not valid JSON at all: loop_state dies on it
+# for every later reader. The child dies run_once on a missing
+# cwd, the reachable shape, never a stubbed failure.
+{
+    my $r = _run_case( 'worker_error_infinite', 'issue584.worker-error-infinite' );
+    ok( $r->{pid}, 'worker error Inf: the worker child stands spawned (premise)' );
+    ok( $r->{exited} && defined $r->{code} && $r->{code} == 255,
+        'worker error Inf: the failing worker exits 255 through its error path' )
+      or diag( sprintf 'exited=%s code=%s elapsed=%.2f',
+        $r->{exited}, defined $r->{code} ? $r->{code} : 'undef', $r->{elapsed} );
+    my $state = $r->{state} || {};
+    ok( ( $state->{status} || '' ) eq 'error',
+        'worker error Inf: the error state stands readable JSON, never a bare inf record' )
+      or diag( 'state status='
+          . ( defined $state->{status} ? $state->{status} : 'undef, state unreadable' ) );
+    ok( ( $state->{status} || '' ) eq 'error'
+          && ( !defined $state->{interval}
+            || ( $state->{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/
+                && $state->{interval} > 0
+                && $state->{interval} - $state->{interval} == 0 ) ),
+        'worker error Inf: no non-finite interval stands in the error state, absent or normalised' )
+      or diag( 'state interval='
+          . ( defined $state->{interval} ? $state->{interval} : 'undef' ) );
+    ok( $r->{pid} && !Developer::Dashboard::GoRoutine::process_running( $r->{pid} ),
+        'worker error Inf: no worker child left standing' );
+
+    my $c = _run_case( 'worker_error_small', 'issue584.worker-error-small' );
+    ok( $c->{exited} && defined $c->{code} && $c->{code} == 255,
+        'worker error control: the failing worker exits 255 beside it' )
+      or diag( sprintf 'exited=%s code=%s elapsed=%.2f',
+        $c->{exited}, defined $c->{code} ? $c->{code} : 'undef', $c->{elapsed} );
+    my $control = $c->{state} || {};
+    ok( ( $control->{status} || '' ) eq 'error'
+          && defined $control->{interval}
+          && abs( $control->{interval} - 0.00001 ) < 0.000000001,
+        'worker error control: a small positive interval stands kept in the error state' )
+      or diag( 'state interval='
+          . ( defined $control->{interval} ? $control->{interval} : 'undef' ) );
+    ok( $c->{pid} && !Developer::Dashboard::GoRoutine::process_running( $c->{pid} ),
+        'worker error control: no worker child left standing' );
+}
+
+# CodeRabbit on PR 597, the tiny end: a very small finite
+# interval passes every regex and finiteness check, and the
+# arithmetic advance then divides the stall by it. 1e-300
+# needs a stall of years to overflow, but 1e-320 overflows on
+# one second: beats reads Inf, ticks_due stands Inf, the state
+# record carries a bare inf no reader can decode, and the next
+# due time stands at infinity, so the loop sleeps forever
+# after one tick. The contract is the outcome, never a
+# spelling: a beats cap, an interval floor or a fallback all
+# pass, so long as the state stands readable, ticks_due finite
+# and the sleep finite. Same fake monotonic clock, anchored
+# at 10000 and waking one second later.
+{
+    my $tiny = '1e-320' + 0;
+    my $ratio = 1 / $tiny;
+    ok( $tiny > 0 && $tiny - $tiny == 0 && $ratio - $ratio != 0,
+        'tiny interval: 1e-320 stands finite and positive, and one second over it overflows (premise)' )
+      or diag("tiny=$tiny ratio=$ratio");
+    my $r = _run_case( 'tiny', 'issue584.tiny' );
+    ok( $r->{pid}, 'tiny interval: the loop child stands spawned (premise)' );
+    ok( $r->{exited} && defined $r->{code} && $r->{code} == 0,
+        'tiny interval: the loop reaches its sleep and the sentinel, never spinning' )
+      or diag( sprintf 'exited=%s code=%s elapsed=%.2f',
+        $r->{exited}, defined $r->{code} ? $r->{code} : 'undef', $r->{elapsed} );
+    is( $r->{ticks}, 1, 'tiny interval: the owed beats fire once, never burst' );
+    my $state = $r->{state} || {};
+    ok( ( $state->{status} || '' ) eq 'running',
+        'tiny interval: the state record stands readable JSON, never a bare inf' )
+      or diag( 'state status='
+          . ( defined $state->{status} ? $state->{status} : 'undef, state unreadable' ) );
+    ok( defined $state->{ticks_due}
+          && $state->{ticks_due} =~ /^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/
+          && $state->{ticks_due} >= 1
+          && $state->{ticks_due} - $state->{ticks_due} == 0,
+        'tiny interval: ticks_due stands finite, capped, floored or fallen back, never Inf' )
+      or diag( 'ticks_due='
+          . ( defined $state->{ticks_due} ? $state->{ticks_due} : 'undef' ) );
+    ok( defined $r->{sleep} && $r->{sleep} =~ /^\d+(?:\.\d+)?$/,
+        'tiny interval: the sleep stands finite, the next due time never at infinity' )
+      or diag( 'sleep=' . ( defined $r->{sleep} ? $r->{sleep} : 'undef' ) );
+    ok( $r->{pid} && !Developer::Dashboard::GoRoutine::process_running( $r->{pid} ),
+        'tiny interval: no loop child left standing' );
+}
+
 done_testing;
 
 __END__
@@ -587,7 +752,18 @@ record. The gate itself is pinned last: a JSON number
 0.00001 decodes numeric in exponent form, and
 _effective_interval_seconds must keep it rather than clamp
 it to thirty before start_loop hands it to the loop, with
-1e999 and a numeric Inf falling back beside it.
+1e999 and a numeric Inf falling back beside it. The fourth
+site and the raw write beside them close the sweep:
+RuntimeManager::_loop_job_for_named_start must keep a manual
+1.5 and a numeric exponent-form 0.00001 for a named start,
+with invalid and non-finite values falling back, and
+_run_loop_worker must never write a numeric Inf raw into its
+error state, where a bare inf would leave the one failure
+record unreadable JSON. The tiny end stands pinned beside
+it on the fake clock: 1e-320 is finite and positive, one
+second over it overflows the beats division to Inf, and the
+outcome owed is readable state, finite ticks_due and a
+finite sleep, by cap, floor or fallback alike.
 
 =head1 WHY IT EXISTS
 
