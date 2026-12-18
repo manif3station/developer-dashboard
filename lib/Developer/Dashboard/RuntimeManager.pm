@@ -48,6 +48,7 @@ use Developer::Dashboard::ProcessSupervision qw(
     _stop_deadline_spent
     _charged_sleep
     _refuse_unknown_stop_scan
+    _rethrow_unknown_stop_scan
 );
 
 our $SIGNAL_MANAGER;
@@ -1368,7 +1369,9 @@ sub _identity_rows {
     my $rows = eval { $self->_proc_tree_rows };
     return $rows if defined $rows;
     if ( is_windows() ) {
+        local $@;
         my $win = eval { $self->_windows_process_tree_rows };
+        _rethrow_unknown_stop_scan($@);
         return undef if !$win;
         return [ map { +{ %$_, ticks => $_->{started} } } @$win ];
     }
@@ -1386,7 +1389,9 @@ sub _identity_token {
     if ( !defined $rows ) {
         $rows = eval { $self->_proc_tree_rows };
         if ( !defined $rows && is_windows() ) {
+            local $@;
             my $win = eval { $self->_windows_process_tree_rows($pid) };
+            _rethrow_unknown_stop_scan($@);
             $rows = $win ? [ map { +{ %$_, ticks => $_->{started} } } @$win ] : undef;
         }
     }
@@ -1399,9 +1404,11 @@ sub _identity_token {
         return %token ? \%token : undef;
     }
     return undef if is_windows();
+    local $@;
     my $epoch = eval {
         Developer::Dashboard::CollectorRunner->_process_creation_epoch_posix($pid);
     };
+    _rethrow_unknown_stop_scan($@);
     return defined $epoch ? { started => int($epoch) . '' } : undef;
 }
 
@@ -4349,7 +4356,8 @@ sub _census_recorded_ajax_trees {
     my @records = $self->_read_ajax_spawn_records;
     return 1 if !@records;
     my $rows = $self->_proc_tree_rows;
-    return 1 if !defined $rows;
+    # Issue 618: no listing is unknown, never a census taken.
+    return 0 if !defined $rows;
     for my $rec (@records) {
         next if $self->_ajax_record_state( $rows, $rec ) eq 'recycled';
         $rec->{targets} = $self->_ajax_record_targets( $rows, $rec );
@@ -4531,7 +4539,15 @@ sub _terminate_recorded_ajax_trees {
     # a listing that fails mid-escalation stops the
     # escalation where it stands and preserves the records.
     my $rows = $self->_proc_tree_rows;
-    return 1 if !defined $rows;
+    # Issue 618: unknown refuses in the verdict too. The
+    # records stand preserved and nothing is signalled, as
+    # above, but a cash-out no listing could judge is not
+    # clean - on a host without procfs the recorded reach
+    # does not exist, and saying so is the truthful answer.
+    # The stop callers keep their own judgements; consuming
+    # this verdict whole needs that census first, or every
+    # stale record there is unclean for ever.
+    return 0 if !defined $rows;
     my @active;
     for my $rec (@records) {
         # A record whose worker's pid stands recycled is
@@ -4577,7 +4593,7 @@ sub _terminate_recorded_ajax_trees {
         # the exit this call precedes is the escape's
         # immediate one.
         $rows = $self->_proc_tree_rows;
-        return 1 if !defined $rows;
+        return 0 if !defined $rows;
         for my $rec (@active) {
             unlink $rec->{file}
               if !$self->_ajax_record_anything_standing( $rows, $rec );
@@ -4628,14 +4644,14 @@ sub _terminate_recorded_ajax_trees {
         }
     }
 
-    return 1 if $listing_failed;
+    return 0 if $listing_failed;
 
     $rows = $self->_proc_tree_rows;
-    return 1 if !defined $rows;
+    return 0 if !defined $rows;
     my ( $admitted, $admit_rows, $admit_failed ) =
       $self->_admit_ajax_records_published_since( \%seen_record_file,
         $own_group );
-    return 1 if $admit_failed;
+    return 0 if $admit_failed;
     if ($admit_rows) {
         $rows = $admit_rows;
         push @active, @$admitted;
@@ -5281,12 +5297,20 @@ sub _collector_pid_proven {
         return 0;
     }
     my $runner = $self->{runner} or return 0;
-    return 1
-      if $runner->can('_is_managed_loop')
-      && eval { $runner->_is_managed_loop( $pid, $name ) };
-    return 1
-      if $runner->can('_state_confirms_managed_loop')
-      && eval { $runner->_state_confirms_managed_loop( $name, $pid ) };
+    # Issue 618: the evals guard a runner that cannot answer,
+    # never a scan the bound ended - that refusal travels,
+    # or unknown reads as unproven and the live holder is
+    # left under a clean verdict.
+    local $@;
+    my $managed = $runner->can('_is_managed_loop')
+      ? eval { $runner->_is_managed_loop( $pid, $name ) } : undef;
+    _rethrow_unknown_stop_scan($@);
+    return 1 if $managed;
+    $@ = '';
+    my $confirmed = $runner->can('_state_confirms_managed_loop')
+      ? eval { $runner->_state_confirms_managed_loop( $name, $pid ) } : undef;
+    _rethrow_unknown_stop_scan($@);
+    return 1 if $confirmed;
     return 0;
 }
 
@@ -6818,6 +6842,14 @@ sub _windows_process_tree_rows {
         );
         return $? >> 8;
     };
+    # Issue 618: unknown refuses. This listing is the
+    # identity evidence itself, and a 124 read as no listing
+    # made every live holder merely unproven - records
+    # cleaned away, collectors reported stopped and a
+    # recorded ajax worker clean, all over processes still
+    # standing. A recycled or tokenless record stays
+    # positively unproven: only the bound's own 124 dies.
+    _refuse_unknown_stop_scan( $exit_code, 'PowerShell process tree' );
     return if $exit_code != 0 || !defined $stdout;
     my @rows;
     for my $line ( split /\n/, $stdout ) {
@@ -10251,6 +10283,10 @@ sub _read_process_title {
         _bounded_system 'ps', '-o', 'args=', '-p', $pid;
         return $? >> 8;
     };
+    # Issue 618: unknown refuses at the per-pid title scan
+    # too, as in the collector runner: no answer is never
+    # the negative answer that leaves a live holder clean.
+    _refuse_unknown_stop_scan( $exit_code, 'process title' );
     return if $exit_code != 0;
     $stdout =~ s/\s+$// if defined $stdout;
     return $stdout;

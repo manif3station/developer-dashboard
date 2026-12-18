@@ -320,7 +320,14 @@ sub _proven_session_from_pidfile {
 # id (proof 1037). The pid list comes from procfs where it stands
 # and ps elsewhere.
 # Input: session id integer.
-# Output: list of member pids, the caller never included.
+# Output: list of member pids, the caller never included, or
+# one undef where the census itself could not be read -
+# unknown, never an empty session. Issue 618: this answers
+# a command teardown, not only a stop, so the refusal is
+# unconditional, no stop deadline needed; a hung ps ended
+# at its bound, or a ps that failed outright, names nobody
+# and proves nobody gone. Every caller judges the undef an
+# unclean verdict, and no census loop retries a hung ps.
 sub _session_pids {
     my ($sid) = @_;
     local $?;    # the ps backticks must not leak a status
@@ -330,7 +337,16 @@ sub _session_pids {
         @pids = map { m{/proc/(\d+)\z} ? $1 : () } glob('/proc/[0-9]*');
     }
     else {
-        my ($table) = capture { _bounded_system 'ps', '-axo', 'pid=' };
+        my ( $table, undef, $exit_code ) = capture {
+            _bounded_system 'ps', '-axo', 'pid=';
+            return $? >> 8;
+        };
+        if ( !defined $exit_code || $exit_code != 0 ) {
+            warn "d2 command: session census scan timed out or "
+              . "failed; who stands in session $sid is unknown, "
+              . "refusing to report the teardown clean\n";
+            return (undef);
+        }
         @pids = ( defined $table ? $table : '' ) =~ /(\d+)/g;
     }
     # Zombies are excluded: a killed member awaiting its
@@ -375,7 +391,8 @@ sub _teardown_command_session {
         # proved ours signal nobody; standing members are an
         # unproven teardown, an empty census is truly empty.
         delete $PROVEN_SESSION{$pid};
-        return _session_pids($pid) ? 0 : 1;
+        my @standing = _session_pids($pid);
+        return @standing ? 0 : 1;
     }
     my $verdict = _teardown_proven_session($pid);
     delete $PROVEN_SESSION{$pid};
@@ -394,6 +411,7 @@ sub _teardown_proven_session {
     # not outlive the snapshot that ended its parent.
     for ( 1 .. 5 ) {
         my @members = _session_pids($pid);
+        return 0 if grep { !defined } @members;
         return 1 if !@members;
         _signal_proven( 'TERM', $_, { kind => 'session', session => $pid } )
           for @members;
@@ -413,12 +431,14 @@ sub _teardown_proven_session {
     # while the session still holds anyone.
     for ( 1 .. 40 ) {
         my @standing = _session_pids($pid);
+        return 0 if grep { !defined } @standing;
         return 1 if !@standing;
         _signal_proven( 'KILL', $_, { kind => 'session', session => $pid } )
           for @standing;
         sleep 0.05;
     }
-    return _session_pids($pid) ? 0 : 1;
+    my @left = _session_pids($pid);
+    return @left ? 0 : 1;
 }
 
 # capped_output($text)
