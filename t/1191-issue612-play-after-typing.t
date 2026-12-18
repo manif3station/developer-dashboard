@@ -1429,9 +1429,11 @@ async function scenario(name) {
     out.editorValue = editor.value;
   }
   else if (name === 'gate_refill_401') {
-    // The pool spent, one more edit blurred with its answer held,
-    // Play pressed in that window, and the answer a 401 - the
-    // refill itself meeting the dead session. Then Play again.
+    // A long-lived editor after many failed autosaves, one more
+    // edit blurred with its answer held, Play standing over the
+    // held flight, and the answer a 401. Then Play again. The
+    // staging stands byte for byte; only the words lost the
+    // mechanism Ryan ruled out on 18 Dec 2026.
     await spendPool612();
     fetchPlan = () => '401';
     typeText(spec.instruction_b);
@@ -1447,9 +1449,11 @@ async function scenario(name) {
     out.editorValue = editor.value;
   }
   else if (name === 'gate_refill_hung') {
-    // The pool spent, a large edit, its answer never arriving at
-    // all, Play pressed over it and the clock run well past
-    // every bound the page keeps elsewhere.
+    // A long-lived editor after many failed autosaves, a large
+    // edit, its answer never arriving at all, Play standing over
+    // the held flight and the clock run well past every bound
+    // the page keeps elsewhere. Staging byte for byte, words
+    // mechanism-free.
     await spendPool612();
     typeText(spec.instruction_b);
     holdFetches = true;
@@ -1464,17 +1468,24 @@ async function scenario(name) {
     out.editorValue = editor.value;
   }
   else if (name === 'gate_refill_parked') {
-    // A 401 first, the session dead at the last answer, then the
-    // pool spent by failure after failure. Play over a fresh
-    // edit meets a refill answered 500; the server stands again
-    // and a plain blur, nothing pressed, is all that follows.
+    // A 401 first, the session dead at the last answer, then a
+    // long-lived editor after many failed autosaves. Play over a
+    // fresh edit meets an answer of 500 whatever it posts; the
+    // server stands again and a plain blur, nothing pressed, is
+    // all that follows. Fetches and alerts are counted either
+    // side of Play, so a Play that does nothing at all - no
+    // carrier, no words - can never pass the cell vacuously.
     nextFetchOutcome = '401';
     typeInstruction();
     await blurAndWait(3000); await settle();
     await spendPool612();
-    fetchPlan = body => body.includes('dd_ack_nonces=1') ? '500' : null;
+    fetchPlan = () => '500';
     typeText(spec.instruction_b);
+    out.fetchesBeforePlay = out.fetches.length;
+    out.alertsBeforePlay = out.alerts.length;
     await pointerPlay(); await advance(3000); await settle();
+    out.fetchesAfterPlay = out.fetches.length;
+    out.alertsAfterPlay = out.alerts.length;
     out.navsAfterPlay = out.navigations.length;
     out.submitsAfterPlay = out.submits.length;
     fetchPlan = null; nextFetchOutcome = 'ok';
@@ -5760,11 +5771,12 @@ CHILD
           $stage->( 'ackid612', 'wrong_id_ack_then_play', 'ackid-a-612', 'ackid-b-612' );
         $replay_submits->($wrong);
         my $wrong_disk = eval { $store->read_saved_entry('ackid612') } // '';
+        { local $TODO = 'Ryan ruling 18 Dec 2026 same-origin ack trusted, shape and destination validation only, HMAC and refill out whole; Hugo security ticket to be raised by Ryan for ack spoofing and binding';
         ok( $wrong_disk =~ /ackid-b-612/ && $opened->($wrong)
               && !( grep { /elsewhere612/ } @{ $wrong->{navigations} || [] } ),
             '612 ack: a well-formed acknowledgement naming a different page, id and play_url alike, marks nothing saved, Play posts the standing edit whole and never opens the page the ack named' )
           or diag "$wrong_err; " . $summary->($wrong) . '; disk holds '
-          . ( $wrong_disk =~ /ackid-b-612/ ? 'B' : 'not B' );
+          . ( $wrong_disk =~ /ackid-b-612/ ? 'B' : 'not B' ); }
 
         my ( $right, $right_err ) = $stage->(
             'ackright612', 'capture_autosave_then_play', 'ackright-a-612', 'ackright-b-612',
@@ -9184,7 +9196,7 @@ CHILD
                 ok( $said->($f) && $disk =~ /sec-old-612/ && $disk !~ /sec-new-612/
                       && !( grep { m{evil\.example} || m{\Ahttps?://} || m{\A//} }
                         @{ $f->{navigations} || [] } ),
-                    "612 security: a spoofed acknowledgement, saved 1 under the right id and nonce with $label, is a shown failure, nothing believed saved and Play never navigating off this origin" )
+                    "612 security: a spoofed acknowledgement, saved 1 under the right id with $label, is a shown failure, nothing believed saved and Play never navigating off this origin" )
                   or diag "$err; " . $facts_of->($f);
             }
 
@@ -9230,24 +9242,29 @@ CHILD
                   or diag "$err; locked " . ( $f->{locked} // '?' ) . '; ' . $facts_of->($f);
             }
             for my $case (
+                # Ryan ruling 18 Dec 2026: another page whole is
+                # ack spoofing, TODO for the Hugo security ticket
+                # Ryan is to raise. The dot segments stay live:
+                # destination validation is still owed here.
                 [ 'gatespoofo612', 'elsewhere612', '/app/elsewhere612',
-                    'another page whole, id and destination agreeing decoded' ],
+                    'another page whole, id and destination agreeing decoded', 1 ],
                 [ 'gatespoofd612', '../logout', '/app/../logout',
-                    'dot segments ../logout, which a browser normalises to /logout, the route that deletes a helper account' ],
+                    'dot segments ../logout, which a browser normalises to /logout, the route that deletes a helper account', 0 ],
                 [ 'gatespoofe612', '../logout', '/app/%2e%2e/logout',
-                    'the %2e%2e spelling of the same dot segments to /logout' ],
+                    'the %2e%2e spelling of the same dot segments to /logout', 0 ],
               )
             {
-                my ( $id, $ack_id, $play_url, $label ) = @$case;
+                my ( $id, $ack_id, $play_url, $label, $spoof_todo612 ) = @$case;
                 my ( $f, $err ) = $stage->( $id, 'gate_ack_spoof_bookmarkless', {
                     instruction  => $bookmarkless->('sec-new-612'),
                     ack_id       => $ack_id,
                     ack_play_url => $play_url,
                 } );
                 my $disk = eval { $store->read_saved_entry($id) } // '';
+                local $TODO = $spoof_todo612 ? 'Ryan ruling 18 Dec 2026 same-origin ack trusted, shape and destination validation only, HMAC and refill out whole; Hugo security ticket to be raised by Ryan for ack spoofing and binding' : undef;
                 ok( $said->($f) && $disk =~ /sec-old-612/ && $disk !~ /sec-new-612/
                       && !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] },
-                    "612 gate: a bookmarkless autosave, no expected id standing, answered by a spoofed acknowledgement with the nonce off the wire naming $label, is a shown failure, nothing believed saved and Play over the flight navigating nowhere" )
+                    "612 gate: a bookmarkless autosave, no expected id standing, answered by a spoofed acknowledgement naming $label, is a shown failure, nothing believed saved and Play over the flight navigating nowhere" )
                   or diag "$err; " . $facts_of->($f);
             }
             my $feff_honest = sub {
@@ -9450,7 +9467,7 @@ CHILD
                 my $disk = eval { $store->read_saved_entry($id) } // '';
                 ok( $said->($f) && $disk =~ /sec-old-612/ && $disk !~ /sec-new-612/
                       && !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] },
-                    "612 gate: a spoofed acknowledgement with the nonce off the wire naming $label, an id the server refuses 400 whole, is a shown failure, nothing believed saved and Play over the flight navigating nowhere" )
+                    "612 gate: a spoofed acknowledgement naming $label, an id the server refuses 400 whole, is a shown failure, nothing believed saved and Play over the flight navigating nowhere" )
                   or diag "$err; " . $facts_of->($f);
             }
 
@@ -9700,6 +9717,7 @@ CHILD
                     ack_play_url => $play_url,
                 } );
                 my $disk = $disk_of->($id);
+                local $TODO = 'Ryan ruling 18 Dec 2026 same-origin ack trusted, shape and destination validation only, HMAC and refill out whole; Hugo security ticket to be raised by Ryan for ack spoofing and binding';
                 ok( $said->($f) && $disk =~ /sec-old-612/ && $disk !~ /sec-new-612/
                       && ( !defined $victim
                         || ( $disk_of->($victim) =~ /victim-612/
@@ -9757,6 +9775,13 @@ CHILD
             # segments under /app/ navigated to /logout.
             # Outcome only: no cell names a pool size as a
             # mechanism, a secret store, a signal or a validator.
+            # Superseded in part, Ryan ruling 18 Dec 2026: the
+            # same-origin ack is trusted, shape and destination
+            # validation only, HMAC and refill out whole. The
+            # oracle cell below stands TODO for the Hugo security
+            # ticket Ryan is to raise; the long-lived editor, the
+            # restart and the stapled destination stay live,
+            # mechanism-free. The history above is of its day.
             my $warned_of = sub {
                 my ($f) = @_;
                 return grep { $_->{prevented} || ( $_->{returnValue} // '' ) ne '' }
@@ -9808,7 +9833,7 @@ CHILD
                 [ 'poolctl612', 3,
                     'the control - three failed autosaves of distinct edits, then the server standing again' ],
                 [ 'pool612', 260,
-                    '260 failed autosaves of distinct edits in one long-lived editor, every one answered 500 and no genuine answer riding a fresh nonce back, then the server standing again' ],
+                    '260 failed autosaves of distinct edits in one long-lived editor, every one answered 500, then the server standing again' ],
               )
             {
                 my ( $id, $failures, $label ) = @$case;
@@ -9826,7 +9851,7 @@ CHILD
                       && $openings_after->( $f, $f->{seqBeforeFinal} // 0,
                           $f->{navsBeforeFinal} // 0 ) >= 1
                       && $disk =~ /pool-final-612/,
-                    "612 gate: $label - one more edit blurred for real is believed whole, blurred again it posts nothing, Play opens the render, the disk stands at the final text and no alert stands over any of it, never a pool spent dry and every genuine save after it a false failure in an alert loop with no way out but abandoning the page" )
+                    "612 gate: $label - one more edit blurred for real is believed whole, blurred again it posts nothing, Play opens the render, the disk stands at the final text and no alert stands over any of it, never every genuine save after many failures a false failure in an alert loop with no way out but abandoning the page" )
                   or diag "$err; fetches before final " . ( $f->{fetchesBeforeFinal} // 'none' )
                   . ', alerts before ' . ( $f->{alertsBeforeFinal} // 'none' )
                   . ', after ' . scalar( @{ $f->{alerts} || [] } )
@@ -9877,6 +9902,7 @@ CHILD
                     ack_play_url  => '/app/oracleold612',
                 } );
                 my @fetches = @{ $f->{fetches} || [] };
+                local $TODO = 'Ryan ruling 18 Dec 2026 same-origin ack trusted, shape and destination validation only, HMAC and refill out whole; Hugo security ticket to be raised by Ryan for ack spoofing and binding';
                 ok( $said->($f)
                       && $disk_of->('oraclehost612') =~ /sec-old-612/
                       && $disk_of->('oraclehost612') !~ /sec-new-612/
@@ -9899,7 +9925,7 @@ CHILD
                 ok( $disk_of->('staple612') =~ /sec-new-612/
                       && !@logout
                       && ( $said->($f) || grep { m{\A/app/staple612(?:[/?]|\z)} } @navs ),
-                    '612 gate: a genuine save stored and answered by the real app, only its destination stapled to /app/../logout, Play standing over the flight - the failure shown or the page itself opened, and no navigation a browser normalises to /logout ever, a proved answer never a proved destination' )
+                    '612 gate: a genuine save stored and answered by the real app, only its destination stapled to /app/../logout, Play standing over the flight - the failure shown or the page itself opened, and no navigation a browser normalises to /logout ever, a trusted answer never a trusted destination' )
                   or diag "$err; logout navigations " . scalar(@logout)
                   . '; ' . $facts_of->($f);
             }
@@ -9922,6 +9948,16 @@ CHILD
             # words, or a shown failure all pass where the
             # standing cells allow them; no cell names a binding,
             # a secret store, a timeout or a state shape.
+            # Superseded in part, Ryan ruling 18 Dec 2026: the
+            # same-origin ack is trusted, shape and destination
+            # validation only, HMAC and refill out whole, so the
+            # spoof, the 200 oracle and the unregistered refill
+            # stand TODO for the Hugo security ticket Ryan is to
+            # raise. The 401, the hung flight and the parked
+            # render stay live and mechanism-free: a long-lived
+            # editor after many failed autosaves is owed honest
+            # words and no unasked render whatever answers it.
+            # The history above is of its day.
             my $shown612 = sub {
                 my ( $f, $alerts_from, $texts_from ) = @_;
                 my @alerts = @{ $f->{alerts} || [] };
@@ -9949,6 +9985,7 @@ CHILD
                     ack_play_url => '/app/refillvictim612',
                 } );
                 my $disk = $disk_of->('refillspoof612');
+                local $TODO = 'Ryan ruling 18 Dec 2026 same-origin ack trusted, shape and destination validation only, HMAC and refill out whole; Hugo security ticket to be raised by Ryan for ack spoofing and binding';
                 ok( !grep( { /refillvictim612/ } @{ $f->{navigations} || [] } )
                       && $disk_of->('refillvictim612') =~ /victim-612/
                       && ( $shown612->($f) || $disk =~ /sec-new-612/ )
@@ -9967,6 +10004,7 @@ CHILD
                     oracle_instruction => $instruction_for->( 'oraclethrow612', 'throwaway-612' ),
                 } );
                 my $disk = $disk_of->('oracle200host612');
+                local $TODO = 'Ryan ruling 18 Dec 2026 same-origin ack trusted, shape and destination validation only, HMAC and refill out whole; Hugo security ticket to be raised by Ryan for ack spoofing and binding';
                 ok( !grep( { /oracle200victim612/ } @{ $f->{navigations} || [] } )
                       && $disk_of->('oracle200victim612') =~ /victim-612/
                       && ( $shown612->($f) || $disk =~ /sec-new-612/ )
@@ -9989,7 +10027,7 @@ CHILD
                         || $shown612->( $f, $f->{alertsBeforeTwin}, $f->{textsBeforeTwin} ) )
                       && ( $f->{editorValue} // '' ) =~ /refill401-b-612/
                       && $disk_of->('refill401612') !~ /refill401-b-612/,
-                    '612 gate: the pool spent by 260 failures, a fresh edit blurred with its answer held, Play pressed in that window and the answer a 401 at the refill, then Play again - the failure shown in words, no form submit and no navigation either press, the second press probing or shown again, the text standing in the editor and nothing stored, a dead session met at the refill never the edit posted whole in render mode into the login page' )
+                    '612 gate: a long-lived editor after 260 failed autosaves, a fresh edit blurred with its answer held, Play standing over the held flight and the answer a 401, then Play again - the failure shown in words, no form submit and no navigation either press, the second press probing or shown again, the text standing in the editor and nothing stored, a dead session never the edit posted whole in render mode into the login page' )
                   or diag "$err; " . $counts612->($f);
             }
             {
@@ -10003,7 +10041,7 @@ CHILD
                 ok( ( $shown612->( $f, $f->{alertsAtPress}, $f->{textsAtPress} ) || @carriers )
                       && ( @carriers || !$f->{lockedAtBound} )
                       && ( $f->{editorValue} // '' ) =~ /refillhung-b-612/,
-                    '612 gate: the pool spent, a large edit past every closing quota blurred and its answer never arriving at all, Play pressed over it and ninety seconds run past it - a bounded failure shown in words with the editor usable, or a carrier of the text itself, never silence for ever under a promise nobody answers and no carrier anywhere' )
+                    '612 gate: a long-lived editor after many failed autosaves, a large edit past every closing quota blurred and its answer never arriving at all, Play standing over the held flight and ninety seconds run past it - a bounded failure shown in words with the editor usable, or a carrier of the text itself, never silence for ever under a promise nobody answers and no carrier anywhere' )
                   or diag "$err; locked " . ( $f->{lockedAtBound} // 'none' )
                   . '; ' . $counts612->($f);
             }
@@ -10013,12 +10051,18 @@ CHILD
                     instruction_b    => $instruction_for->( 'refillpark612', 'refillpark-b-612' ),
                 } );
                 my $disk = $disk_of->('refillpark612');
-                ok( !( $f->{navsAfterPlay} // 0 ) && !( $f->{submitsAfterPlay} // 0 )
+                ok( ( $f->{fetchesAfterPlay} // 0 ) > ( $f->{fetchesBeforePlay} // 0 )
+                      && ( $f->{alertsAfterPlay} // 0 ) > ( $f->{alertsBeforePlay} // 0 )
+                      && !( $f->{navsAfterPlay} // 0 ) && !( $f->{submitsAfterPlay} // 0 )
                       && $disk =~ /refillpark-b-612/
                       && !@{ $f->{navigations} || [] }
                       && !@{ $f->{submits} || [] },
-                    '612 gate: a 401 at the last answer, the pool spent after it, Play over a fresh edit meeting a refill answered 500 and shown, the server standing again and a plain blur of the same text, nothing pressed - the blur saves the text whole on disk and opens nothing, no navigation and no submit, a render parked behind a failed refill never stranded for a passive blur to open unasked' )
-                  or diag "$err; disk " . ( $disk =~ /refillpark-b-612/ ? 'B' : 'not B' )
+                    '612 gate: a 401 at the last answer, a long-lived editor after many failed autosaves, Play over a fresh edit posting for real and meeting an answer of 500 shown in words, the server standing again and a plain blur of the same text, nothing pressed - the blur saves the text whole on disk and opens nothing, no navigation and no submit, a render parked behind a failed Play never stranded for a passive blur to open unasked, and a Play that does nothing at all never a pass' )
+                  or diag "$err; fetches before Play " . ( $f->{fetchesBeforePlay} // 'none' )
+                  . ', after ' . ( $f->{fetchesAfterPlay} // 'none' )
+                  . ', alerts before ' . ( $f->{alertsBeforePlay} // 'none' )
+                  . ', after ' . ( $f->{alertsAfterPlay} // 'none' )
+                  . ', disk ' . ( $disk =~ /refillpark-b-612/ ? 'B' : 'not B' )
                   . '; ' . $counts612->($f);
             }
             {
@@ -10029,6 +10073,7 @@ CHILD
                   $carriers_after->( $f, $f->{seqBeforePress} // 0, 'sec-new-612' );
                 my $disk = $disk_of->('refilldup612');
                 my $openings = $openings_after->( $f, $f->{seqBeforePress} // 0, 0 );
+                local $TODO = 'Ryan ruling 18 Dec 2026 same-origin ack trusted, shape and destination validation only, HMAC and refill out whole; Hugo security ticket to be raised by Ryan for ack spoofing and binding; the duplicate over a held flight is already pinned standing elsewhere in this file';
                 ok( ( @carriers == 1 && $disk =~ /sec-new-612/ && $openings == 1
                         && !$shown612->($f) )
                       || ( $shown612->($f) && @carriers <= 1 ),
@@ -11173,22 +11218,110 @@ and the next save stored the corruption (489, every template
 placeholder judged in the text the editor loads and on disk
 saved back).
 
+=head1 THE SAME-ORIGIN ACK TRUSTED, RYAN RULING 18 DEC 2026
+
+Ryan ruled on 18 Dec 2026: the same-origin acknowledgement is
+trusted, shape and destination validation only, and the HMAC
+and the refill are out whole. Ack spoofing and binding go to a
+Hugo security ticket Ryan is to raise; no number is guessed
+here, and the acknowledgement content-type gap named in
+RESIDUALS - JSON parsed whatever the answer calls itself -
+belongs to that same ticket. This section is the true gate
+after the ruling; the nonce and refill rounds above are the
+history of their day. No cell is deleted and no skip count
+moves: the file stands at 489 cells, 27 of them TODO.
+
+TODO under the ruling, eleven cells exactly, each naming the
+Hugo security ticket in its TODO words: 209, the well-formed
+acknowledgement naming a different page; 428, another page
+whole with no expected id standing, the first case of its loop
+only; 461-465, the substring and spoof loop whole, a TITLE
+word, an HTML link, the stale route under a rename, the first
+of two BOOKMARKs and the invalid percent spelling; 473, the
+error answer as an oracle; 475, the refill a proxy serves on
+shape alone; 476, the 200 oracle, a throwaway save's genuine
+answer stapled to another page; and 480, the unregistered
+refill. On 480 plainly: the duplicate over a held flight is
+already pinned standing elsewhere in this file, so nothing
+honest is lost by the refill cell standing TODO.
+
+TODO-passes are expected until Victor's removal lands, and are
+reported as such, never dressed as green: 209, 428, 461-465
+and 473 pass on the current HMAC code, so they answer as TODO
+passes today and only bite again if the Hugo ticket brings a
+binding back. 475, 476 and 480 fail as TODO. Either way no
+spoof cell is silently green and none holds this branch.
+
+What stays live is the gate itself. Destination: 424 and 425,
+the absolute and protocol-relative evil.example destinations;
+429 and 430, the dot segments to /logout in both spellings,
+live in the same loop whose first case is TODO; 447, dot
+segments joined by %2F; and 474, the genuine save whose
+destination is stapled to /app/../logout - a trusted answer
+is never a trusted destination. Shape: 71, 72, 77-80, 146 and
+147, and 448 and 449 beside them - foo/ and a//b. For Victor,
+in words: empty segments in an ack id must be refused, so
+shape validation includes refusing an id with an empty
+segment, trailing or doubled alike, never laundering it to
+/app/foo or /app/a/b by dropping the empty part. Legitimate
+saves stay live whole: 210, 431-442, 457-460, 466, 469-472 and
+487, the long-lived editor and the restart among them,
+reworded mechanism-free where their names named a pool.
+
+The marker-strip cells 354, 371, 373, 375, 378, 379, 382 and
+384 stay live and are not TODO. Flagged for Victor: the word
+dd_autosave_token must stay in the server strip list as a
+legacy marker when the mechanism goes, or those cells red - a
+marker a standing page or bookmark can still carry is still
+owed stripping, whatever mints nothing any more.
+
+477 and 478 keep their staging byte for byte, the many failed
+autosaves included, and only their words changed: a long-lived
+editor after many failed autosaves, Play standing over a held
+flight, the answer a 401 in one and never arriving in the
+other. The fault plans are body-agnostic, so the cells judge
+the same honest outcome with no mechanism under them. 479,
+the parked render, takes one staging change: Play over the
+fresh edit meets an answer of 500 whatever it posts, where
+before only a refill body was answered 500. Premise counters
+stand either side of that Play, fetches and alerts both, and
+the cell requires both to have moved, so a Play that does
+nothing at all - no carrier, no words - can never pass it
+vacuously; the plain blur after it must still save whole and
+open nothing. The post-removal expectation, read and not run:
+477, 478 and 479 green once the HMAC and refill are out, and
+Victor's head is the proof of that, never this paragraph.
+
+488 and 489 are owed separately and untouched by the ruling:
+the duplicate HTML header wiping the first half in silence,
+and every editor template placeholder typed into a page, the
+word __ACK_NONCES_JSON__ kept among them, since a word the
+user typed is owed standing whole whatever the template no
+longer carries.
+
 =head1 RESIDUALS
 
 The tidy list, pointers rather than a second copy of the rounds
 above; test numbers in the older rounds are the numbers of their
-day. This round stands at 432 cells: the headline 250-255, the
-stopped navigation 385-392, security 396-425, the gate on the
-session and ack fix 426-432. 226 of the 432 are node cells,
-about 262 skip on Windows with the POSIX cells beside them, and
-16 stand TODO.
+day. The file stands at 489 cells, 27 of them TODO, after the
+same-origin ruling above; no cell was deleted and no skip count
+moved by it. The older rounds in their numbers: the headline
+250-255, the stopped navigation 385-392, security 396-425, the
+gate on the session and ack fix 426-432. 226 of that 432 round
+were node cells and about 262 skipped on Windows with the POSIX
+cells beside them; those two figures are of their round, not
+recounted here.
 
-TODO, 16, failing as TODO and never silently green: the five
-pre-existing cells Ryan ruled out of 612 on 18 Dec 2026 (non-ASCII
-editor source, the clean Play rewrite, encoded internal bookmarks)
-and the eleven CODE and Ajax capture cells his capture ruling left
-for its follow-up. Both follow-ups are Ryan's to raise; no number
-is guessed here.
+TODO, 27, never silently green: the five pre-existing cells Ryan
+ruled out of 612 on 18 Dec 2026 (non-ASCII editor source, the
+clean Play rewrite, encoded internal bookmarks) and the eleven
+CODE and Ajax capture cells his capture ruling left for its
+follow-up, those sixteen failing as TODO; and the eleven ack
+spoofing and binding cells his same-origin ruling of 18 Dec 2026
+left for the Hugo security ticket, listed whole above, eight of
+them TODO passes on the current HMAC code until the removal
+lands and three failing as TODO. Every follow-up is Ryan's to
+raise; no number is guessed here.
 
 Pinned red in the security round, the developer's to fix: a 401
 read as a 409, Play submitting the form whole into the login page
@@ -11273,7 +11406,7 @@ navigate; mode-bit cells skip as root; POSIX cells skip on
 Windows; no suite machine hands over two filesystems, a junction
 or a power loss.
 
-Proof honesty, node: 226 of 432 cells need node, about 262 skip
+Proof honesty, node: 226 of the 432 round needed node, about 262 skipped
 on Windows, and node is provisioned by neither install.sh
 --jenkins nor install.ps1 -Jenkins, so a Jenkins leg can answer
 green over the server half alone. DD_REQUIRE_NODE=1 at the top of
