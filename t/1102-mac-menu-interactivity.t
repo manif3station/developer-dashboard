@@ -146,6 +146,24 @@ sub _count_lines {
 # distinguishable from any summary; fail.status fails with a
 # marker on stdout; fresh.status never runs; off.status opts
 # out with macmenu false and must not appear at all.
+
+# Issue 551 proof 1148: the command grammar follows the run
+# path's actual route (issue 494), not the platform alone.
+# Where a POSIX shell stands on Windows it takes every run,
+# so a PowerShell call operator is a shell syntax error
+# (exit 2) and an unquoted backslash path is mangled by the
+# shell; where none stands, PowerShell needs the operator.
+# Fixtures therefore run this test's own Perl on a helper
+# relative to the job's cwd, spelled for the route in force.
+sub _perl_command {
+    my (@args) = @_;
+    require Developer::Dashboard::CommandRunner;
+    my $call = join ' ', map { qq{"$_"} } ( $^X, @args );
+    my $posix = $^O ne 'MSWin32'
+      || defined Developer::Dashboard::CommandRunner::_windows_posix_shell();
+    return $posix ? $call : "& $call";
+}
+
 my $value_file   = File::Spec->catfile( $home, 'value.json' );
 my $cpu_counter  = File::Spec->catfile( $home, 'cpu.runs' );
 my $fail_counter = File::Spec->catfile( $home, 'fail.runs' );
@@ -161,7 +179,7 @@ _write_file( File::Spec->catfile( $home, 'cpu-collector.pl' ),
 
 my $cpu_job = {
     name    => 'cpu.status',
-    command => "\"$^X\" cpu-collector.pl",
+    command => _perl_command('cpu-collector.pl'),
     cwd     => $home,
     indicator =>
       { macmenu => 1, icon => '[% cpu.load %] CPU', label => 'CPU load' },
@@ -192,10 +210,12 @@ my $lines_job = {
 # The append now really executes on Windows, as
 # PowerShell's UTF-16LE '>>' - the live case the
 # newline-byte _count_lines above exists for.
+_write_file( File::Spec->catfile( $home, 'fail-collector.pl' ),
+    "open my \$c, '>>', 'fail.runs' or die \$!; print {\$c} \"run\n\"; close \$c; "
+      . "print \"FAILURE_MARKER_287\n\"; exit 3;\n" );
 my $fail_job = {
     name    => 'fail.status',
-    command => "echo run >> $fail_counter; "
-      . "echo FAILURE_MARKER_287; exit 3",
+    command => _perl_command('fail-collector.pl'),
     cwd     => $home,
     indicator => { macmenu => 1, icon => 'F', label => 'Failing' },
 };
@@ -250,9 +270,7 @@ exit 0;
 PERL
 my $toggle_job = {
     name    => 'toggle.status',
-    command => $^O eq 'MSWin32'
-      ? qq{& "$^X" "$toggle_script" "$toggle_flag" "$toggle_value"}
-      : qq{"$^X" "$toggle_script" "$toggle_flag" "$toggle_value"},
+    command => _perl_command( 'toggle.pl', 'toggle.fail', 'toggle.json' ),
     cwd       => $home,
     indicator =>
       { macmenu => 1, icon => '[% tog.value %] TOG', label => 'Toggle' },

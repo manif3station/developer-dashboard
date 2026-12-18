@@ -69,6 +69,24 @@ sub _write_file {
     return;
 }
 
+
+# Issue 551 proof 1148: the command grammar follows the run
+# path's actual route (issue 494), not the platform alone.
+# Where a POSIX shell stands on Windows it takes every run,
+# so a PowerShell call operator is a shell syntax error
+# (exit 2) and an unquoted backslash path is mangled by the
+# shell; where none stands, PowerShell needs the operator.
+# Fixtures therefore run this test's own Perl on a helper
+# relative to the job's cwd, spelled for the route in force.
+sub _perl_command {
+    my (@args) = @_;
+    require Developer::Dashboard::CommandRunner;
+    my $call = join ' ', map { qq{"$_"} } ( $^X, @args );
+    my $posix = $^O ne 'MSWin32'
+      || defined Developer::Dashboard::CommandRunner::_windows_posix_shell();
+    return $posix ? $call : "& $call";
+}
+
 my $TEMPLATE   = '[% cpu.load %] CPU';
 my $value_file = File::Spec->catfile( $home, 'value.json' );
 _write_file( $value_file, '{"cpu":{"load":7}}' );
@@ -82,7 +100,7 @@ _write_file( File::Spec->catfile( $home, 'read-value.pl' ),
     "open my \$fh, '<', 'value.json' or die \$!; local \$/; print <\$fh>;\n" );
 my $cpu_job = {
     name      => 'cpu.status',
-    command   => "\"$^X\" read-value.pl",
+    command   => _perl_command('read-value.pl'),
     cwd       => $home,
     indicator => { macmenu => 1, icon => $TEMPLATE, label => 'CPU load' },
 };

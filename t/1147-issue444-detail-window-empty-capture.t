@@ -149,11 +149,30 @@ if ( $mode eq 'toggle' ) {
 die "unknown fixture mode $mode\n";
 PERL
 
+
+# Issue 551 proof 1148: the command grammar follows the run
+# path's actual route (issue 494), not the platform alone.
+# Where a POSIX shell stands on Windows it takes every run,
+# so a PowerShell call operator is a shell syntax error
+# (exit 2) and an unquoted backslash path is mangled by the
+# shell; where none stands, PowerShell needs the operator.
+# Fixtures therefore run this test's own Perl on a helper
+# relative to the job's cwd, spelled for the route in force.
+sub _perl_command {
+    my (@args) = @_;
+    require Developer::Dashboard::CommandRunner;
+    my $call = join ' ', map { qq{"$_"} } ( $^X, @args );
+    my $posix = $^O ne 'MSWin32'
+      || defined Developer::Dashboard::CommandRunner::_windows_posix_shell();
+    return $posix ? $call : "& $call";
+}
+
 sub _fixture_command {
     my (@call_args) = @_;
-    my $call = join ' ',
-      map { qq{"$_"} } ( $^X, $fixture_script, @call_args );
-    return $^O eq 'MSWin32' ? "& $call" : $call;
+    # Relative to the job's cwd: an absolute backslash path
+    # is mangled by a POSIX shell on Windows.
+    @call_args = map { my $a=$_; $a =~ s{.*[\\/]}{}; $a } @call_args;
+    return _perl_command( 'fixture-run.pl', @call_args );
 }
 
 my $empty_job = {
@@ -476,6 +495,8 @@ my $entry = _wire_entry();
     make_path($jearly);
     _write_file( File::Spec->catfile( $jearly, 'stdout' ), '' );
 
+    _write_file( File::Spec->catfile( $join_b, 'fixture-run.pl' ),
+        do { local $/; open my $sfh, '<', $fixture_script or die $!; <$sfh> } );
     my $join_job = {
         name    => 'splitlayer.status',
         command => _fixture_command('joined'),

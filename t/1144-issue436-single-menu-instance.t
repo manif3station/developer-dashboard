@@ -203,7 +203,13 @@ my $pid = $runner->start or die "holder could not start its menu worker";
 open my $hfh, '>', "$state_dir/holding" or die $!;
 print {$hfh} "holding $pid\n";
 close $hfh or die $!;
-while (1) { sleep 1; }
+# Windows cannot deliver TERM to a handler (TerminateProcess),
+# so the holder also releases on a file: the release shape is
+# staged for real there, not skipped (issue 551 proof 1148).
+while (1) {
+    if ( -f "$state_dir/release" ) { $runner->stop; exit 0; }
+    select undef, undef, undef, 0.05;
+}
 package Local::SystemMenuTestStore;
 sub new { bless {}, shift }
 sub list_indicators {
@@ -232,7 +238,11 @@ HOLDER
         'the cross-process yield spawns no worker that enters' );
     eval { $d->stop };    # at the defective head D holds a worker: never leave it standing
 
-    terminate_process( $child_pid, 'TERM' );
+    if ( $^O eq 'MSWin32' ) {
+        open my $rfh, '>', File::Spec->catfile( $child_dir, 'release' ) or die $!;
+        close $rfh;
+    }
+    else { terminate_process( $child_pid, 'TERM' ); }
     wait_process($child_pid);
     ok( !process_running($child_pid), 'the holding process ends and releases its instance' );
 

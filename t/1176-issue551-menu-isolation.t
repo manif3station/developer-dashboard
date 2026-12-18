@@ -1692,7 +1692,7 @@ SERVICE
 # two Runner.pm comments still describe the starting and
 # exit-code shapes the code no longer has.
 SKIP: {
-    skip 'runner lifecycle cells stage POSIX processes', 21
+    skip 'runner lifecycle cells stage POSIX processes', 24
       if $^O eq 'MSWin32';
 
     # Restoration cannot spin: the state file gone, every
@@ -1880,6 +1880,29 @@ SKIP: {
             'encode failure: the loss is named loudly' );
         my @left = glob File::Spec->catfile( $tmp, 'd2-menu-watch-*' );
         ok( !@left, 'encode failure: no watch directory left' )
+          or diag "left: @left";
+    }
+    # Q at ddfc9acf: a watcher spawn failure leaves the watch
+    # directory and its state file standing, one per serve.
+    {
+        my $dir = tempdir( CLEANUP => 1 );
+        my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ( $command, undef ) = _worker_command( $dir, 'standing' );
+        my $result;
+        my ( undef, $stderr ) = capture {
+            no warnings 'redefine';
+            local *Developer::Dashboard::SystemMenu::Runner::_spawn_watcher =
+              sub { die "staged spawn failure\n" };
+            $result = eval { _runner($command)->run_with( sub { 'served' } ) };
+        };
+        is( $result, 'served', 'watcher spawn failure: the dashboard serves' );
+        like( $stderr, qr/watcher could not start/i,
+            'watcher spawn failure: named loudly' );
+        my @left = glob File::Spec->catfile( $tmp, 'd2-menu-watch-*' );
+        ok( !@left, 'watcher spawn failure: no watch directory left' )
           or diag "left: @left";
     }
     # A token mismatch names nobody, at the stop too. The
