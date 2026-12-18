@@ -2933,13 +2933,24 @@ sub _is_managed_loop {
       if defined $marker && $marker eq $name
       && ( ( defined $runtime && $runtime eq $key )
         || ( defined $root && $self->{paths} && $root eq $self->{paths}->state_root ) );
+    # Issue 479: the token-exact record is judged before the title.
+    # Both prove the same loop, but on Windows the title is a
+    # PowerShell CIM query and the record's token is another, so a
+    # proven loop paid both on every probe - running_loops over two
+    # loops took about 17 seconds under load in proof 1246, long
+    # enough for a short-lived loop to end inside its own listing.
+    # A record that proves nothing (missing, tokenless, another
+    # holder) returns without a token query wherever it can, and
+    # the launch-argv road below is unchanged for loops with no
+    # proving record.
+    return 1 if $self->_state_confirms_managed_loop( $name, $pid );
     my $title = $self->_read_process_title($pid);
     return 1
       if defined $title
       && $title =~ /\bcollector-loop-foreground\b/
       && $title =~ /--name\s+\Q$name\E(?:\s|\z|")/
       && $title =~ /--runtime\s+\Q$key\E\b/;
-    return $self->_state_confirms_managed_loop( $name, $pid );
+    return 0;
 }
 
 # _find_running_loop($name)
@@ -3168,8 +3179,10 @@ sub _read_process_title {
         # token at its end is followed by a closing quote. Token
         # matches must therefore accept any non-word terminator (a word
         # boundary), not just whitespace or end of string.
-        # The Where-Object filter keeps this to the one
-        # pid instead of scanning the whole table, and the command line
+        # The CIM -Filter keeps this to the one pid at the
+        # provider; a Where-Object pipeline enumerated the whole
+        # process table first and filtered afterwards (issue 479,
+        # proof 1246). The command line
         # is flattened to one line first, mirroring _ps_processes, so a
         # child spawned with a multi-line -e script cannot split the
         # output. A pid the table no longer lists is simply unknown.
@@ -3184,7 +3197,7 @@ sub _read_process_title {
         # concatenation inside it would silently become part of the
         # script text instead of Perl code.
         my $script = sprintf(
-            q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -eq %d } | ForEach-Object { $cmd = $_.CommandLine; if ($null -eq $cmd) { $cmd = '' }; $cmd = $cmd -replace '\s+', ' '; [Console]::Out.WriteLine($cmd) }},
+            q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId = %d' | ForEach-Object { $cmd = $_.CommandLine; if ($null -eq $cmd) { $cmd = '' }; $cmd = $cmd -replace '\s+', ' '; [Console]::Out.WriteLine($cmd) }},
             $pid,
         );
         my ( $title, undef, $exit_code ) = capture {
