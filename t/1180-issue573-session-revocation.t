@@ -863,6 +863,23 @@
 # 75. No home auth directory at all and none can be made
 #    (Ryan, 18 Dec 2026): project-only rotation and removal
 #    degrade loudly named, never die in the ensure.
+# 76. A legacy upgrade refused stale refuses the login whole.
+# 77. The logout fallback preserves a live bound record alone.
+# 78. The modern seat cell 76 named and never pinned: a
+#    PBKDF2 record already carrying its epoch takes no login
+#    write, so nothing re-reads it after the derivation. A
+#    rotation, revocation or removal in that window must
+#    refuse or serialise the login, never a 302 born dead.
+# 79. A shape-valid but out-of-range expiry, which the
+#    timestamp parser croaks over, on every seat that judges
+#    expiry: the request, logout, the housekeeper sweep and
+#    the operator listing - fail closed, dead or loud, never
+#    an unhandled death and never the healthy records with it.
+# 80. The presented id governs, never the id written inside
+#    the record: an expired record naming another session
+#    deletes no victim, a live one logs out dead or loud with
+#    the victim standing, and a refused deletion of an
+#    expired record at its own address is loud.
 #
 # HOW TO USE: prove -b t/1180-issue573-session-revocation.t
 
@@ -7225,6 +7242,86 @@ WITNESS
           && ordinary( $rt, $stand_cookie ) == 200,
         '(67) guard: an unraced legacy login still works whole, the stander standing' )
       or diag("calm login $calm_code");
+
+    # --- (78) The modern login raced, the seat cell 76 named ----
+    # A PBKDF2 record already carrying a valid epoch takes no
+    # login write at all: no upgrade, no backfill, and so no
+    # re-read stands between the derivation and the session
+    # minted from the record as it was. The legacy cells above
+    # cannot see this seat - their writes re-read - and this is
+    # the record every current account actually holds. Same
+    # seam, same witness, same conditioning: landed in the
+    # window means the login is refused, held at a lock means
+    # the child lands after and still wins. Never a 302 whose
+    # cookie is dead on its first request.
+    my $modern_record = sub {
+        my ($name) = @_;
+        my $file = File::Spec->catfile( $rt->{paths}->users_root, "$name.json" );
+        open my $fh, '<:raw', $file or die "Unable to read $file: $!";
+        my $record = $JSON->decode( do { local $/; scalar <$fh> } );
+        close $fh;
+        return $record;
+    };
+    $rt->{auth}->add_user( username => 'm_rot',  password => 'm-rot-old-12345',  role => 'helper' );
+    $rt->{auth}->add_user( username => 'm_rev',  password => 'm-rev-pass-12345', role => 'helper' );
+    $rt->{auth}->add_user( username => 'm_gone', password => 'm-gone-pass-1234', role => 'helper' );
+    my @modern = map { $modern_record->($_) } qw(m_rot m_rev m_gone);
+    my ( undef, $m_rev_live ) = login( $rt, 'm_rev', 'm-rev-pass-12345' );
+    ok( ( grep { ( $_->{password_scheme} || '' ) eq 'pbkdf2-hmac-sha256'
+              && defined $_->{session_epoch} && !ref $_->{session_epoch}
+              && $_->{session_epoch} ne '' } @modern ) == 3
+          && ordinary( $rt, $m_rev_live ) == 200,
+        'premise: three modern PBKDF2 records already carrying their epoch - no login write stands in any of them - and a live session beside the revocation' )
+      or diag( 'schemes ' . join( ',', map { $_->{password_scheme} // 'none' } @modern )
+          . ', epochs ' . join( ',', map { defined $_->{session_epoch} ? 'set' : 'none' } @modern ) );
+
+    my ( $m_rot_code, $m_rot_cookie, undef, $m_rot_out, $m_rot_exit, $m_rot_window ) = $raced_login->(
+        'm_rot', 'm-rot-old-12345', 'auth', 'add-user', 'm_rot', 'm-rot-new-56789' );
+    ok( !$m_rot_window || $m_rot_code != 302,
+        '(78) a modern login raced by a rotation in the derivation window is never a 302 with a born-dead cookie - refused or serialised, never false success' )
+      or diag( "in-window $m_rot_window, raced login $m_rot_code, its cookie then "
+          . ordinary( $rt, $m_rot_cookie ) . ", child exit $m_rot_exit, child output: $m_rot_out" );
+    my ( $m_new_code, $m_new_cookie ) = login( $rt, 'm_rot', 'm-rot-new-56789' );
+    my ($m_old_code) = login( $rt, 'm_rot', 'm-rot-old-12345' );
+    ok( $m_rot_exit == 0 && $m_new_code == 302 && ordinary( $rt, $m_new_cookie ) == 200
+          && $m_old_code == 401 && ordinary( $rt, $m_rot_cookie ) == 401
+          && ordinary( $rt, $stand_cookie ) == 200,
+        '(78) the rotation stands whole either way - the new password alone logs in, the raced login holds no live session, the stander standing' )
+      or diag("child exit $m_rot_exit in-window $m_rot_window, new $m_new_code, old $m_old_code");
+
+    my ( $m_rev_code, $m_rev_cookie, undef, $m_rev_out, $m_rev_exit, $m_rev_window ) = $raced_login->(
+        'm_rev', 'm-rev-pass-12345', 'auth', 'revoke-sessions', 'm_rev' );
+    ok( !$m_rev_window || $m_rev_code != 302,
+        '(78) a modern login raced by a revocation in the window is never a 302 bound to the cut epoch - the password still standing is no ground for a dead cookie' )
+      or diag( "in-window $m_rev_window, raced login $m_rev_code, its cookie then "
+          . ordinary( $rt, $m_rev_cookie ) . ", child exit $m_rev_exit, child output: $m_rev_out" );
+    my ( $m_fresh_code, $m_fresh_cookie ) = login( $rt, 'm_rev', 'm-rev-pass-12345' );
+    ok( $m_rev_exit == 0 && ordinary( $rt, $m_rev_live ) == 401
+          && ordinary( $rt, $m_rev_cookie ) == 401
+          && $m_fresh_code == 302 && ordinary( $rt, $m_fresh_cookie ) == 200
+          && ordinary( $rt, $stand_cookie ) == 200,
+        '(78) the revocation stands whole either way - the old session cut, the raced login holding nothing, the same password logging in fresh' )
+      or diag("child exit $m_rev_exit in-window $m_rev_window, fresh $m_fresh_code");
+
+    my $m_gone_file = File::Spec->catfile( $rt->{paths}->users_root, 'm_gone.json' );
+    my ( $m_gone_code, $m_gone_cookie, undef, $m_gone_out, $m_gone_exit, $m_gone_window ) = $raced_login->(
+        'm_gone', 'm-gone-pass-1234', 'auth', 'remove-user', 'm_gone' );
+    ok( !$m_gone_window || $m_gone_code != 302,
+        '(78) a modern login raced by a removal in the window is never a 302 for an account that no longer stands' )
+      or diag( "in-window $m_gone_window, raced login $m_gone_code, its cookie then "
+          . ordinary( $rt, $m_gone_cookie ) . ", child exit $m_gone_exit, child output: $m_gone_out" );
+    my ($m_gone_again) = login( $rt, 'm_gone', 'm-gone-pass-1234' );
+    ok( $m_gone_exit == 0 && !lstat $m_gone_file && $m_gone_again == 401
+          && ordinary( $rt, $m_gone_cookie ) == 401 && ordinary( $rt, $stand_cookie ) == 200,
+        '(78) the removal stands whole either way - no record recreated, the password refused, the raced login holding nothing' )
+      or diag("child exit $m_gone_exit in-window $m_gone_window, login again $m_gone_again");
+
+    # Guard: an unraced modern login is untouched by any re-read
+    # or lock the cells above ask for.
+    my ( $m_calm_code, $m_calm_cookie ) = login( $rt, 'm_rot', 'm-rot-new-56789' );
+    ok( $m_calm_code == 302 && ordinary( $rt, $m_calm_cookie ) == 200,
+        '(78) guard: an unraced modern login still works whole' )
+      or diag("calm modern login $m_calm_code");
     chdir_to( $REPO );
 }
 
@@ -8831,6 +8928,165 @@ SEAM
     ok( $rt->{sessions}->delete_unreadable_presented($c3) && !-e $f3
           && ordinary( $rt, $stand_cookie ) == 200,
         '(77) guard: a corrupt record with no address is still deleted, the original purpose, stander standing' );
+    chdir_to($REPO);
+}
+
+# =====================================================================
+# (79)-(80) Expiry, hostile (Ryan, 18 Dec 2026). Cell 77 closed
+# the logout fallback guard, and its fix named the next seat in
+# its own comment: a shape-valid but out-of-range expiry is one
+# the timestamp parser croaks over, on_error zero notwithstanding
+# - that contract covers a shape that does not match, never a
+# month of thirteen. The fallback alone was wrapped. The request
+# judgement (which the WebSocket admission and sweep share), the
+# logout first read, the housekeeper sweep and the operator
+# listing all judge the same field. And the expiry cleanup
+# deletes the id written inside the record, not the id
+# presented, so a record naming another session can end a
+# victim or log out clean beside itself still live.
+# =====================================================================
+{
+    my $home = tempdir( CLEANUP => 1 );
+    my $rt   = build_runtime($home);
+    $rt->{auth}->add_user( username => 'exp_user',  password => 'exp-user-pass-12',  role => 'helper' );
+    $rt->{auth}->add_user( username => 'exp_stand', password => 'exp-stand-pass-1',  role => 'helper' );
+    my ( undef, $stand_cookie, $stand_id ) = login( $rt, 'exp_stand', 'exp-stand-pass-1' );
+    my $stand_file = File::Spec->catfile( $rt->{paths}->sessions_root, "$stand_id.json" );
+    my $edit = sub {
+        my ( $file, %fields ) = @_;
+        open my $fh, '<:raw', $file or die "read $file: $!";
+        my $r = $JSON->decode( do { local $/; scalar <$fh> } ); close $fh;
+        $r->{$_} = $fields{$_} for keys %fields;
+        wfile( $file, $JSON->encode($r) );
+        return $r;
+    };
+    my $past = strftime( '%Y-%m-%dT%H:%M:%SZ', gmtime( time() - 3600 ) );
+    # Shape-valid, out of range: the one expiry the parser croaks
+    # over rather than answering the fail-closed nought.
+    my $out_of_range = '2027-13-01T00:00:00Z';
+    my $stage = sub {
+        my ( undef, $cookie, $id ) = login( $rt, 'exp_user', 'exp-user-pass-12' );
+        my $file = File::Spec->catfile( $rt->{paths}->sessions_root, "$id.json" );
+        return ( $cookie, $id, $file );
+    };
+
+    my ( $oor_cookie, undef, $oor_file ) = $stage->();
+    my $was_live = ordinary( $rt, $oor_cookie );
+    $edit->( $oor_file, expires_at => $out_of_range );
+    ok( $was_live == 200 && -f $oor_file && ordinary( $rt, $stand_cookie ) == 200,
+        'premise: a session live at its own address, then given a shape-valid out-of-range expiry in place, the stander live beside it' );
+
+    my $oor_code = 0;
+    my $oor_ok = eval { $oor_code = ordinary( $rt, $oor_cookie ); 1 };
+    my $oor_crash = $@ || '';
+    ok( $oor_ok && $oor_code == 401 && ordinary( $rt, $stand_cookie ) == 200,
+        '(79) an out-of-range expiry fails closed on the request - 401, never an unhandled death out of the judgement the WebSocket seats share' )
+      or diag("request $oor_code, crash [$oor_crash]");
+
+    my ( $lo_cookie, undef, $lo_file ) = $stage->();
+    $edit->( $lo_file, expires_at => $out_of_range );
+    my ( $lo_code, $lo_body ) = ( 0, '' );
+    my $lo_ok = eval { ( $lo_code, $lo_body ) = request( $rt, path => '/logout', cookie => $lo_cookie ); 1 };
+    my $lo_crash = $@ || '';
+    ok( $lo_ok && ( ( $lo_code == 302 && !-e $lo_file ) || $lo_code >= 500 )
+          && ordinary( $rt, $stand_cookie ) == 200,
+        '(79) logout over an out-of-range expiry ends it or answers loud by name - never a death before the fallback that exists to end it' )
+      or diag("logout $lo_code [$lo_body], crash [$lo_crash], file " . ( -e $lo_file ? 1 : 0 ));
+
+    # The housekeeper sweep: the out-of-range record beside a
+    # plain expired one and the live stander. Collected as dead
+    # or left as a named fault are both honest; dying whole,
+    # with the expired records beside it uncollected by entry
+    # order, is not. No fault carries a session id.
+    my ( undef, $sw_id, $sw_file ) = $stage->();
+    $edit->( $sw_file, expires_at => $out_of_range );
+    my ( undef, undef, $dead_file ) = $stage->();
+    $edit->( $dead_file, expires_at => $past );
+    my @faults;
+    my $sw_ok = eval { $rt->{sessions}->sweep_expired( faults => \@faults ); 1 };
+    my $sw_crash = $@ || '';
+    ok( $sw_ok && !-e $dead_file && -f $stand_file
+          && ( !-e $sw_file || @faults )
+          && !( grep { /\Q$sw_id\E/ } @faults ),
+        '(79) the sweep survives an out-of-range expiry - the expired record beside it collected, the stander standing, the bad record collected or a fault in words carrying no session id' )
+      or diag( "crash [$sw_crash], expired standing " . ( -e $dead_file ? 1 : 0 )
+          . ", bad standing " . ( -e $sw_file ? 1 : 0 ) . ", faults [@faults]" );
+
+    # The operator listing, the guard shape: corrupt may die
+    # loud there by contract, and a fail-closed nought may skip
+    # it as expired - either stands, listing it live never does.
+    my ( undef, undef, $list_file ) = $stage->();
+    $edit->( $list_file, expires_at => $out_of_range, username => 'exp_listed_never' );
+    my @listed;
+    my $list_ok = eval { @listed = $rt->{sessions}->list_records; 1 };
+    my $list_crash = $@ || '';
+    ok( !$list_ok
+          || ( !( grep { ( $_->{username} || '' ) eq 'exp_listed_never' } @listed )
+              && ( grep { ( $_->{username} || '' ) eq 'exp_stand' } @listed ) ),
+        '(79) guard: the listing dies loud over an out-of-range expiry or skips it as dead with the stander listed - never a live line for it' )
+      or diag("crash [$list_crash], listed " . join( ',', map { $_->{username} // '?' } @listed ));
+    CORE::unlink($list_file);
+    CORE::unlink($sw_file);
+
+    # (80) The presented id governs. An expired record whose
+    # inner id names a live victim: presenting it must end
+    # nothing but itself.
+    my ( $victim_cookie, $victim_id, $victim_file ) = $stage->();
+    my ( $bad_cookie, undef, $bad_file ) = $stage->();
+    $edit->( $bad_file, expires_at => $past, session_id => $victim_id );
+    my $bad_code = ordinary( $rt, $bad_cookie );
+    ok( $bad_code == 401 && -f $victim_file && ordinary( $rt, $victim_cookie ) == 200
+          && ordinary( $rt, $stand_cookie ) == 200,
+        '(80) an expired record naming another session inside deletes no victim - the presented id governs the cleanup, never the record own word' )
+      or diag( "expired $bad_code, victim file " . ( -e $victim_file ? 1 : 0 )
+          . ", victim then " . ordinary( $rt, $victim_cookie ) );
+    CORE::unlink($bad_file);
+
+    # The same word at logout, live: clean beside itself still
+    # live, the victim gone, is the cell 10 contract broken by
+    # the inner id alone.
+    my ( $victim2_cookie, $victim2_id, $victim2_file ) = $stage->();
+    my ( $live_bad_cookie, undef, $live_bad_file ) = $stage->();
+    $edit->( $live_bad_file, session_id => $victim2_id );
+    my ( $lb_code, $lb_body ) = ( 0, '' );
+    my $lb_ok = eval { ( $lb_code, $lb_body ) = request( $rt, path => '/logout', cookie => $live_bad_cookie ); 1 };
+    my $lb_crash = $@ || '';
+    my $lb_after = ordinary( $rt, $live_bad_cookie );
+    ok( -f $victim2_file && ordinary( $rt, $victim2_cookie ) == 200
+          && ( $lb_after == 401 || !$lb_ok || $lb_code >= 500 ),
+        '(80) logout of a live record naming another session ends the presented one or is loud - never clean beside itself live with the victim deleted' )
+      or diag( "logout $lb_code [$lb_body] crash [$lb_crash], presented then $lb_after, victim file "
+          . ( -e $victim2_file ? 1 : 0 ) );
+    CORE::unlink($live_bad_file);
+
+    # Expired at its own address, the deletion refused: cell 77
+    # pinned the other address, and the first read here swallows
+    # its own cleanup refusal, so only the fallback can be loud.
+    my ( $own_cookie, undef, $own_file ) = $stage->();
+    $edit->( $own_file, expires_at => $past );
+    my ( $own_code, $own_body ) = ( 0, '' );
+    my $own_ok;
+    {
+        local $FAIL_UNLINK_573{$own_file} = 1;
+        $own_ok = eval { ( $own_code, $own_body ) = request( $rt, path => '/logout', cookie => $own_cookie ); 1 };
+    }
+    my $own_crash = $@ || '';
+    ok( ( !$own_ok || $own_code >= 500 || ( $own_code != 302 && $own_body =~ /fail|unable|error|could not/i ) )
+          && -f $own_file && ordinary( $rt, $stand_cookie ) == 200,
+        '(80) a refused deletion of an expired record at its own address is loud - the swallowed cleanup refusal never certifies a clean logout' )
+      or diag("logout $own_code [$own_body] crash [$own_crash]");
+    my ($own_clean) = request( $rt, path => '/logout', cookie => $own_cookie );
+    ok( $own_clean == 302 && !-e $own_file,
+        '(80) guard: storage healthy, the same expired record logs out clean and is gone' )
+      or diag("clean logout $own_clean");
+
+    # Guard: plain expiry on the request is unchanged by any of
+    # this - dead, collected, the stander standing.
+    my ( $plain_cookie, undef, $plain_file ) = $stage->();
+    $edit->( $plain_file, expires_at => $past );
+    ok( ordinary( $rt, $plain_cookie ) == 401 && !-e $plain_file
+          && ordinary( $rt, $stand_cookie ) == 200,
+        '(79) guard: a plain expired session is still dead and collected on its first request' );
     chdir_to($REPO);
 }
 
