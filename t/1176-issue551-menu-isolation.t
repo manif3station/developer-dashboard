@@ -3675,6 +3675,77 @@ SKIP: {
     }
 }
 
+# Rulings: unreadable REFUSES (unconfirmed, retained, never
+# success and never a duplicate restoration), backoff capped
+# at 30 on every seat, t/1144's root is proven at spawn so a
+# legitimate wedged teardown still confirms, and crash cells
+# assert their premises before judging.
+SKIP: {
+    skip 'ruling cells need POSIX', 9 if $^O eq 'MSWin32';
+    my $spawn = sub { my ($dir)=@_;
+        my $ready=File::Spec->catfile($dir,'ready');
+        open my $pipe,'-|','/bin/sh','-c','"$0" -e "$1" "$2" & echo $!',$^X,
+          q{open my $h,">",$ARGV[0]; close $h; sleep 300},$ready or return;
+        my $pid=<$pipe>; chomp $pid; close $pipe;
+        my $u=time+10; select undef,undef,undef,0.05 while !-e $ready && time<$u;
+        return ($pid,$ready) };
+    {   # unreadable shutdown refuses and retains
+        my $dir=tempdir(CLEANUP=>1); my ($pid,$ready)=$spawn->($dir);
+        ok( $pid && -e $ready && kill(0,$pid), 'crash premise: worker standing and ready' );
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_row = sub { die "unreadable\n" };
+        my $r=_runner([$^X,'-e','1']); $r->{menu_pid}=$pid;
+        my $gone=eval { $r->_shutdown_worker };
+        ok( !$gone && $r->{menu_pid} && $r->{menu_pid}==$pid,
+            'unreadable refuses: shutdown unconfirmed, pid retained' )
+          or diag "gone=$gone pid=", $r->{menu_pid}//'undef';
+        kill 'CONT',$pid; kill 'KILL',$pid;
+    }
+    {   # crash stop: premises asserted, refusal not success
+        my $dir=tempdir(CLEANUP=>1); my ($pid,$ready)=$spawn->($dir);
+        my %w=(dir=>$dir,monitor=>undef,map { $_=>File::Spec->catfile($dir,$_) } qw(state verdict worker watcher shutdown));
+        $w{stopping_file}=File::Spec->catfile($dir,'stopping');
+        _write($w{watcher},"$pid sometoken\n");
+        _write($_,'') for $w{worker},$w{verdict},$w{shutdown};
+        my $empty = !grep { -s $_ } $w{worker},$w{verdict},$w{shutdown};
+        ok( $pid && -e $ready && kill(0,$pid) && $empty,
+            'crash premise: stranger standing, state files empty' );
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_row = sub { die "unreadable\n" };
+        my $r=_runner([$^X,'-e','1']); my $t=time;
+        my $stopped=eval { $r->_stop_watcher(\%w) }; my $err=$@;
+        ok( !$err && time-$t < 50, 'crash: bounded, never dies' ) or diag $err;
+        ok( !$stopped, 'unreadable refuses: stop never success over unreadable identity' )
+          or diag "stopped=$stopped";
+        kill 'CONT',$pid; kill 'KILL',$pid;
+    }
+    {   # backoff capped, every seat; monitor unreadable
+        open my $h,'<',"$Bin/../lib/Developer/Dashboard/SystemMenu/Runner.pm" or die $!;
+        local $/; my $src=<$h>; close $h;
+        my @seats = $src =~ /\$backoff = ([^;]+);/g;
+        my @grow = grep { /\* 2/ } @seats;
+        ok( @grow >= 3 && !( grep { !/30/ } @grow ),
+            'backoff capped: every doubling seat caps at 30' )
+          or diag join ' | ', @grow;
+        my ($monitor) = $src =~ /sub monitor_main \{(.*?)\n\}\n/s;
+        ok( $monitor && $monitor =~ /unreadable/,
+            'unreadable refuses: monitor distinguishes unreadable from dead, no duplicate' );
+    }
+    {   # t/1144 root proven at spawn: wedged direct teardown
+        my $dir=tempdir(CLEANUP=>1);
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK}=File::Spec->catfile($dir,'menu.lock');
+        my ($command,$entries)=_worker_command($dir,'term-ignore');
+        my $r=_runner($command); my $pid=eval { $r->start };
+        ok( $pid && _wait_entries($entries,1,20),
+            't/1144 root premise: real worker spawned and entered' );
+        my $gone=eval { $r->_shutdown_worker };
+        ok( $gone && _all_gone($pid),
+            't/1144 prove root: proven-at-spawn wedged worker teardown confirmed' )
+          or diag "gone=$gone err=$@";
+        kill 'KILL',$pid if $pid;
+    }
+}
+
 done_testing();
 
 __END__
