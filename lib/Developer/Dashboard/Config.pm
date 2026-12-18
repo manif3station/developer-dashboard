@@ -1293,6 +1293,15 @@ sub save_global_web_settings {
     }
     # Issue 546: the explicit choice is never the layered
     # file's to hold; other settings stay layered.
+    if ( defined $args{no_editor} ) {
+        my $check = $self->_operator_config_file;
+        if ( -f $check ) {
+            my $op = eval { $self->_load_json_hash_file($check) };
+            die "Unreadable operator config $check: $@" if !$op;
+            die "Unreadable operator config $check: web is not an object\n"
+              if exists $op->{web} && ref( $op->{web} ) ne 'HASH';
+        }
+    }
     $self->save_global($cfg);
     if ( defined $args{no_editor} ) {
         my $saved = eval {

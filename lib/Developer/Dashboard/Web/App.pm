@@ -4534,6 +4534,10 @@ sub _legacy_ajax_response {
         {
             stream => sub {
                 my ($writer) = @_;
+                if ( $self->_editor_disabled ) {
+                    $writer->( _no_editor_response()->[2] );
+                    return;
+                }
                 if ($saved_path ne '') {
                     $self->{runtime}->stream_saved_ajax_file(
                         path          => $saved_path,
