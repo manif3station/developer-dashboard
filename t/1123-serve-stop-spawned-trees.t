@@ -1858,6 +1858,33 @@ sub _web_state {
     return ( $state && ref $state eq 'HASH' ) ? $state : undef;
 }
 
+# _record_own_serve($home, $pid, $port)
+# Issue 479: the record a real serve's spawner writes for
+# its own generation - pid, endpoint, kind, runtime/home
+# scope and the live start token read now - plus its
+# pidfile. A fixture standing under a title alone is a
+# neighbour until this proof stands beside it.
+# Input: fixture home, live pid, port. Output: true when a
+# token could be read and recorded.
+sub _record_own_serve {
+    my ( $home, $pid, $port ) = @_;
+    require Developer::Dashboard::PathRegistry;
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::RuntimeManager;
+    my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    make_path( $paths->state_root );
+    my $rm = bless { paths => $paths, files => $files },
+      'Developer::Dashboard::RuntimeManager';
+    my %identity = $rm->_record_identity_fields( $pid, 'serve' );
+    return 0 if !defined $identity{startticks} && !defined $identity{starttime};
+    $files->write( 'web_pid', "$pid\n" );
+    $rm->_write_web_state( {
+        pid => $pid + 0, port => $port + 0, host => '127.0.0.1',
+        status => 'running', %identity } );
+    return 1;
+}
+
 sub _descendants_of {
     my ($root) = @_;
     my %seen;
@@ -3144,6 +3171,17 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
             File::Spec->catfile( $fm_paths->state_root, 'web.json' ),
             Developer::Dashboard::JSON::json_encode(
                 { pid => $fm_pid + 0, port => $fm_port + 0, host => '127.0.0.1' } ) );
+        # Issue 479: title, listener and a tokenless record
+        # prove nobody - that stop signals nothing. The same
+        # master under its token-exact record is the control
+        # the one-TERM judgement needs.
+        _run_form( $fm_home, 'dupterm-unproven', 'stop' );
+        my $unproven_deliveries = 0;
+        if ( open my $ucf, '<', $count_file ) { $unproven_deliveries++ while <$ucf>; close $ucf; }
+        ok( $unproven_deliveries == 0 && !process_exited($fm_pid),
+            'duplicate TERM: the unproven titled listener under a tokenless record is never signalled' );
+        ok( _record_own_serve( $fm_home, $fm_pid, $fm_port ),
+            'duplicate TERM premise: the master token record stands' );
         _run_form( $fm_home, 'dupterm-stop', 'stop' );
         my $deliveries = 0;
         if ( open my $cf, '<', $count_file ) { $deliveries++ while <$cf>; close $cf; }
@@ -5305,6 +5343,12 @@ SLOW
         ok( $titled_ok && !process_exited($a_titled) && !process_exited($a_starter)
               && !process_exited($b_titled),
             'issue 479 sweep: both homes shapes stand before the stop (premise)' );
+        # Issue 479: own is proven, not titled - the own
+        # web stands under the token record its spawner
+        # would write; the other home's shapes carry no
+        # proof in this runtime at all.
+        ok( _record_own_serve( $b_home, $b_titled, $b_port ),
+            'issue 479 sweep premise: the own web token record stands' );
         _run_form( $b_home, 'sweep479-stop', 'stop', 'web' );
         Time::HiRes::sleep(1);
         ok( !process_exited($a_titled),
@@ -5312,7 +5356,7 @@ SLOW
         ok( !process_exited($a_starter),
             'issue 479 sweep: another home starter survives a stop' );
         ok( process_exited($b_titled),
-            'issue 479 sweep: the own titled web still ends' );
+            'issue 479 sweep: the own token-proven titled web still ends' );
         kill 'KILL', $_ for $a_titled, $a_starter, $b_titled;
         eval { wait_process($_) } for $a_titled, $a_starter, $b_titled;
     }
@@ -6174,6 +6218,17 @@ package main;
     # the fixture must stand the same way.
     my $plain_d2 = File::Spec->catfile( $home, 'wscratch', 'd2' );
     _write( $plain_d2, "sleep 120;\n" );
+    # Issue 479: every own starter is a real script with a
+    # real argv, as the plain serve already was - a $0
+    # rewrite destroys the runtime-root marker, so a titled
+    # space/equals fixture was an unproven neighbour and
+    # rightly refused. Only the editor negative keeps the
+    # rewrite, having no proof to lose.
+    my %starter_argv = (
+        'd2 serve'              => [ $PERL, $plain_d2, 'serve' ],
+        "d2 serve --port=$port" => [ $PERL, $plain_d2, 'serve', "--port=$port" ],
+        "d2 serve --port $port" => [ $PERL, $plain_d2, 'serve', '--port', $port ],
+    );
     for my $title (
         'vim d2 serve', "d2 serve --port=$port",
         "d2 serve --port $port", 'd2 serve' )
@@ -6182,9 +6237,8 @@ package main;
         # marker in their initial environ, as the launcher
         # marks a real serve before exec.
         my $spid = Developer::Dashboard::GoRoutine::spawn(
-            $title eq 'd2 serve'
-              ? [ $PERL, $plain_d2, 'serve' ]
-              : [ $PERL, '-e', '$0 = $ARGV[0]; sleep 120;', $title ],
+            $starter_argv{$title}
+              || [ $PERL, '-e', '$0 = $ARGV[0]; sleep 120;', $title ],
             { process_group => 1,
               env => { %ENV,
                 DEVELOPER_DASHBOARD_RUNTIME_ROOT => $paths->state_root } } );
@@ -6209,8 +6263,8 @@ package main;
             # The plain serve carries its real command line
             # from exec, perl and script path included, so
             # its readiness is that whole line, not a title.
-            my $want = $title eq 'd2 serve'
-              ? "$PERL $plain_d2 serve" : $title;
+            my $want = $starter_argv{$title}
+              ? join( q{ }, @{ $starter_argv{$title} } ) : $title;
             if ( $cmd eq $want ) {
                 $seen_title = 1;
                 last;
@@ -6239,16 +6293,19 @@ package main;
     # ports is a starter for the second, not the first.
     my $other = $port + 7;
     my $rtitle = "d2 serve --port $other --port $port";
+    my @rargv = ( $PERL, $plain_d2, 'serve', '--port', $other, '--port', $port );
     my $rpid = Developer::Dashboard::GoRoutine::spawn(
-        [ $PERL, '-e', '$0 = $ARGV[0]; sleep 120;', $rtitle ],
-        { process_group => 1 } );
+        \@rargv,
+        { process_group => 1,
+          env => { %ENV,
+            DEVELOPER_DASHBOARD_RUNTIME_ROOT => $paths->state_root } } );
     push @sleepers, _pair( $rpid, 'matcher:repeated' );
     my $rdl = time() + 5;
     my $rseen = 0;
     while ( time() < $rdl ) {
         my $cmd = _cmdline_of($rpid);
         $cmd =~ s/\s+$//;
-        if ( $cmd eq $rtitle ) {
+        if ( $cmd eq join( q{ }, @rargv ) ) {
             $rseen = 1;
             last;
         }
@@ -6264,6 +6321,25 @@ package main;
       $mm->_web_start_processes_for_port($other);
     ok( !( grep { $_ == $rpid } @found_first ),
         'starter matcher: a repeated port option is not a starter for its first value' );
+    # Issue 479: the same real shape with no marker and no
+    # record is a neighbour, claimed by no port.
+    my %unmarked_env = %ENV;
+    delete $unmarked_env{DEVELOPER_DASHBOARD_RUNTIME_ROOT};
+    my $upid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, $plain_d2, 'serve', '--port', $port ],
+        { process_group => 1, env => \%unmarked_env } );
+    push @sleepers, _pair( $upid, 'matcher:unmarked' );
+    {
+        my $udl = time() + 5;
+        while ( time() < $udl ) {
+            last if _cmdline_of($upid) =~ /serve --port $port/;
+            Time::HiRes::sleep(0.1);
+        }
+    }
+    my @found_unmarked = map { $_->{pid} }
+      $mm->_web_start_processes_for_port($port);
+    ok( !( grep { $_ == $upid } @found_unmarked ) && !process_exited($upid),
+        'starter matcher: an unmarked starter on this port is never claimed and never signalled' );
     _kill_pairs( \@sleepers );
 
     # The companion bind record (finding 4912894275):
