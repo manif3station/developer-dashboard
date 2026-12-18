@@ -169,7 +169,11 @@ everyone logs in again at upgrade; a legacy account mints its epoch on that
 login, and the login is refused with a named C<500> if the write fails. That
 login write re-reads the record first: a rotation, revocation or removal
 landing during the derivation refuses the stale write, and the raced
-login holds no live session. The re-read stands inside the one
+login holds no live session; a legacy password upgrade refused
+stale the same way refuses the login whole, never a success
+carrying a session bound to the old epoch and born dead, while a
+storage failure beside the record still standing is warned and
+the proven login stands. The re-read stands inside the one
 account lock the account writers in the same chain normally take, so
 no writer holding that lock lands between it and the rename; the
 bulk per-copy fallback below, and a degraded add, rotation or
@@ -238,9 +242,12 @@ command is run in that chain itself. One account lock at the
 home-end root normally serialises the account writers in the same
 chain that take it, so successful rotations fully under that lock
 do not interleave their per-copy renames. Where that lock open
-alone is refused - a read-only or unwritable home end, EACCES,
-EPERM or EROFS - and every copy can be judged with none standing
-in the refused layer, an add, rotation or removal degrades to
+is refused, or the home auth directory never stood and its
+creation is refused the same way - a read-only or unwritable
+home end, EACCES, EPERM or EROFS - and every copy can be judged
+with none standing in the refused layer, an add, rotation or
+removal degrades, loudly, a warning naming the home-end seat
+that could not be taken, never a silent fallback, to
 each standing layer's own account lock, held together and the
 copies judged again inside, so a project-only account can still
 be rotated or removed and no shadow is created; a layered
@@ -354,9 +361,11 @@ deletion unlinks the lowest-precedence copy first and stops at the first refusal
 so an expired nearer copy is never removed ahead of a live deeper one a
 refusal then resurrects; a deletion storage refuses is answered with a
 named C<500> failure, never the clean redirect beside a live session. A
-readable record presented from another remote address is left exactly as
-judged, so another address cannot end a live session by presenting its
-cookie.
+live record bound to an address other than the one presented, none
+presented included, stands, so another address cannot end a live
+session by presenting its cookie; an expired record is ended either
+way, and a deletion storage refuses there is the same named C<500>,
+never a clean redirect swallowing the error.
 
 C<d2 auth list-users> takes no arguments and prints the helper logins as
 JSON, sorted by username, so it is how you see who has a helper login at

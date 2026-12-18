@@ -223,6 +223,12 @@ sub verify_user {
     my $verified = ( $user->{password_scheme} || '' ) ne $PBKDF2_SCHEME
       ? $self->_upgrade_legacy_record( $user, $password, $user_file )
       : $user;
+    # Issue 573: no record back is the stale refusal - the account
+    # changed or vanished in the derivation window, so the password
+    # was proven against a record that no longer stands. The login
+    # is refused whole, never a success carrying a session bound to
+    # the old epoch and born dead.
+    return if !$verified;
     return $self->_ensure_session_epoch( $verified, $user_file );
 }
 
@@ -260,10 +266,15 @@ sub _account_lock {
 # may fall back only where the open itself was refused EACCES,
 # EPERM or EROFS - a read-only or unwritable home end - judged
 # by errno name, never by number or by the words storage chose.
-# Any other open failure carries the same message _account_lock
-# always died with, for the caller to die with unchanged, and a
-# flock failure still dies here: a lock file that opens but will
-# not lock is no ground for writing under another lock.
+# An auth directory that never stood and cannot be made is the
+# same refusal one step earlier: the ensure's failure is caught
+# rather than died over, and where the directory still does not
+# stand one mkdir of that exact path judges the errno firsthand,
+# because the ensure's own error carries none. Any other open or
+# creation failure carries the same message _account_lock always
+# died with, for the caller to die with unchanged, and a flock
+# failure still dies here: a lock file that opens but will not
+# lock is no ground for writing under another lock.
 # Input: users root, or none to discover strict.
 # Output: lexical lock handle, undef where no root stands, or a
 #         hash reference of refused boolean and the die message.
@@ -273,7 +284,25 @@ sub _try_account_lock {
       if !defined $users_root;
     return if !defined $users_root;
     my $root = dirname($users_root);
-    $self->{paths}->_ensure_dir($root) if !-d $root;
+    if ( !-d $root ) {
+        my $ensured = eval { $self->{paths}->_ensure_dir($root); 1 };
+        if ( !$ensured ) {
+            my $message = $@ || "Unable to create $root\n";
+            # Standing after all is a hardening failure, not a
+            # refusal to create: the original death, unchanged.
+            die $message if -d $root;
+            if ( !mkdir $root ) {
+                return {
+                    refused => ( $!{EACCES} || $!{EPERM} || $!{EROFS} ) ? 1 : 0,
+                    message => $message,
+                };
+            }
+            # The probe made it - the ground moved between the
+            # ensure and here - so harden it as the ensure would
+            # have and take the lock in it below.
+            $self->{paths}->_ensure_dir($root);
+        }
+    }
     my $lock = File::Spec->catfile( $root, '.accounts.lock' );
     my $fh;
     if ( !open $fh, '>>', $lock ) {
@@ -293,7 +322,10 @@ sub _try_account_lock {
 # where it stands, nothing below changes, the copies judged
 # inside it and a name that is not a regular file still the
 # caller's to attempt in place. Only where that open is refused
-# EACCES, EPERM or EROFS may the write degrade, and only where
+# EACCES, EPERM or EROFS, or the home auth directory never stood
+# and its creation is refused the same way, may the write
+# degrade - loudly, a warning naming the home-end seat that
+# could not be taken, never a silent fallback - and only where
 # every copy can be judged and no copy stands in the refused
 # layer: a read-only home then bricks no project-only account,
 # while a layered account, an unjudgeable copy, a flock failure
@@ -314,8 +346,7 @@ sub _try_account_lock {
 # itself - another user the home end still admits, or a
 # permissions change mid-write - and a login backfill beside a
 # refused home lock still fails strict, warned, as it always
-# did. A home auth directory that cannot even be created dies
-# in the ensure before the open and is not degraded either.
+# did.
 # Input: candidate record paths in lookup order, and for an add
 #        a coderef naming the write file of a new account.
 # Output: lock handles, the deduplicated copies, their
@@ -371,6 +402,10 @@ sub _account_write_locks {
     my @inside = map { [ _path_judgement($_) ] } @copies;
     die "the account copies changed while the degraded account locks were taken, so nothing was changed\n"
       if grep { $inside[$_][0] ne $judgements[$_][0] } 0 .. $#copies;
+    my $reason = $home_lock->{message};
+    chomp $reason;
+    warn "Auth: the home-end account lock in " . dirname($home_root) . " could not be taken ($reason); "
+      . "writing under the standing layers' own .accounts.lock instead\n";
     return ( \@locks, \@copies, \@inside, $new_file );
 }
 
@@ -418,15 +453,23 @@ sub _record_still_stands {
 # mirrors add_user's record fields but never calls add_user: its username
 # and password validations belong to account creation, and a legacy password
 # that predates them must not fail a login that has already succeeded.
-# Best-effort by ruling: a storage failure never refuses a proven login -
-# the failure is warned, the original record is returned unchanged, and the
-# record upgrades on a later successful login instead.
+# Best-effort by ruling where storage alone refuses: a storage failure
+# beside the record still standing never refuses a proven login - the
+# failure is warned, the original record is returned unchanged, and the
+# record upgrades on a later successful login instead. A stale record
+# is no storage failure (issue 573): a rotation, revocation or removal
+# landing in the derivation window means the password was proven
+# against a record that no longer stands, so nothing is returned and
+# the caller refuses the login - never a success whose session is
+# bound to the old epoch and born dead.
 # Input: verified legacy user hash reference, proven plaintext password,
 # and the record file the account was read from.
-# Output: the upgraded user hash reference, or the original on write failure.
+# Output: the upgraded user hash reference, the original on a storage
+# failure, or undef where the record no longer stands as verified.
 sub _upgrade_legacy_record {
     my ( $self, $user, $password, $file ) = @_;
     my $username = $user->{username};
+    my $stale    = 0;
     local $@;
     my $upgraded = eval {
         my $salt       = unpack 'H*', _csprng_bytes(32);
@@ -443,12 +486,15 @@ sub _upgrade_legacy_record {
             updated_at      => _now_iso8601( tz => "utc" ),
         };
         my $account_lock = $self->_account_lock;
-        die "the account record changed or vanished during the derivation, so the stale upgrade is refused\n"
-          if !_record_still_stands( $user, $file );
+        if ( !_record_still_stands( $user, $file ) ) {
+            $stale = 1;
+            return undef;
+        }
         my $tmp = $self->_pending_user_file($file);
         $self->{paths}->atomic_write_secure( $tmp, $file, json_encode($record) );
         $record;
     };
+    return if $stale;
     if ($@) {
         my $error = $@ || 'unknown error';
         chomp $error;
@@ -1356,7 +1402,7 @@ write. One account lock in the auth directory of the last visible
 root normally serialises the account writers that take it - add, rotation, removal,
 named revoke and the login writes - with derivations outside it, so
 successful rotations fully under that lock do not interleave their
-per-copy renames. Where that lock open alone is refused, a read-only
+per-copy renames. Where that lock open is refused, or the home auth directory never stood and cannot be made, a read-only
 home, and every copy can be judged with none standing in the refused
 layer, an add, rotation or removal degrades to each standing layer's
 own lock held together; a layered or unjudgeable account still fails
