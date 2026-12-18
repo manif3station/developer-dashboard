@@ -1462,7 +1462,16 @@ sub _stop_watcher {
     $watch->{stopping} = 1;
     _watch_state_write( $watch->{stopping_file}, "stopping\n" );
     kill 'TERM', $watch->{monitor} if $watch->{monitor};
-    my $pid = _noted_pid( $watch->{watcher} ) || $watch->{pid};
+    my $pid = _noted_pid( $watch->{watcher} );
+    if ( !$pid ) {
+        # A token mismatch names nobody: never the bare pid.
+        my $note4 = _watch_state_read( $watch->{worker} );
+        $self->_end_own_orphan( $watch->{worker} );
+        if ( defined $note4 && $note4 =~ /\A([0-9]+)/ ) {
+            my ($record) = $self->_read_instance_record( $self->_instance_lock_path );
+            unlink $self->_instance_lock_path if $record && $record == $1;
+        }
+    }
     my $verdict;
     if ($pid) {
         kill 'TERM', $pid;
@@ -1513,7 +1522,7 @@ sub _stop_watcher {
           && !_process_zombie( $watch->{monitor} );
         eval { wait_process( $watch->{monitor} ) };
     }
-    eval { wait_process( $watch->{pid} ) } if $watch->{pid} && $watch->{pid} != ( $pid || 0 );
+    eval { wait_process( $watch->{pid} ) } if $pid && $watch->{pid} && $watch->{pid} != $pid;
     unlink $watch->{state}, $watch->{verdict}, $watch->{worker},
       $watch->{watcher}, $watch->{stopping_file}, $watch->{shutdown};
     rmdir $watch->{dir};
