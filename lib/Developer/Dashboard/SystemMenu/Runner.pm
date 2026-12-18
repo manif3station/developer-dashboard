@@ -1388,13 +1388,13 @@ sub _watch_state_write {
     open my $fh, '>', "$path.tmp-$$" or return 0;
     my $ok = print {$fh} $text;
     $ok = close($fh) && $ok;
-    $ok = rename( "$path.tmp-$$", $path ) && $ok;
+    $ok = $ok && rename( "$path.tmp-$$", $path );
     unlink "$path.tmp-$$" if !$ok;
     return $ok ? 1 : 0;
 }
 sub _watch_state_read {
     my ($path) = @_;
-    open my $fh, '<', $path or return;
+    open my $fh, '<', $path or return '';
     local $/;
     my $text = <$fh>;
     close $fh;
@@ -1650,6 +1650,7 @@ sub watcher_main {
     require Time::HiRes;
     my $state = eval { JSON::XS->new->utf8->decode( _watch_state_read($state_path) ) };
     if ( !$state ) { print STDERR "system menu watch state is gone; the system menu is lost\n"; exit 2 }
+    unlink $state->{shutdown} if $state->{shutdown};
     exit 0 if $state->{stopping_file} && -e $state->{stopping_file};
     my $self  = $class->new(
         config         => $state->{config},
@@ -1749,6 +1750,10 @@ sub watcher_main {
     }
     my $had_worker = $self->{menu_pid} ? 1 : 0;
     my $stopped    = eval { $self->stop };
+    my @final = map { $_->{pid} }
+      grep { $self->_member_identity($_) eq 'stands' } @{$known_family};
+    terminate_process( $_, 'KILL' ) for @final;
+    $self->_family_gone_within( \@final, 5 ) if @final;
     my $code = $had_worker && !$stopped ? 2 : 0;
     _watch_state_write( $state->{shutdown}, "$code\n" ) if $state->{shutdown};
     exit $code;
@@ -1769,6 +1774,7 @@ sub _stop_watcher {
     _watch_state_write( $watch->{stopping_file}, "stopping\n" );
     kill 'TERM', $watch->{monitor} if $watch->{monitor};
     my $pid = _noted_pid( $watch->{watcher} );
+    $pid = $watch->{pid} if !$pid && !-e $watch->{watcher} && $watch->{pid};
     if ( !$pid ) {
         # A token mismatch names nobody: never the bare pid.
         my $note4 = _watch_state_read( $watch->{worker} );
@@ -1832,6 +1838,7 @@ sub _stop_watcher {
     unlink $watch->{state}, $watch->{verdict}, $watch->{worker},
       $watch->{watcher}, $watch->{stopping_file}, $watch->{shutdown},
       $watch->{worker} . '.family';
+    unlink $self->{items_file} if $self->{items_file};
     rmdir $watch->{dir};
     return 0 if $pid && ( !defined $verdict || $verdict != 0 );
     $self->{menu_pid}   = undef;
