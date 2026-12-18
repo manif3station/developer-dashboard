@@ -1996,6 +1996,50 @@ async function scenario(name) {
     out.navsBeforeFinal = out.navigations.length;
     await pointerPlay(); await advance(5000); await settle();
   }
+  else if (name === 'real_typed_play_direct'
+      || name === 'real_slow_save_play_retry') {
+    // A skill editor, its title typed: Play straight away, the
+    // control, and Play over a Save standing slow or hung, then
+    // Play again. The autosave a skill page is refused with is
+    // the real app's answer over the bridge, never spelled here,
+    // and a retry that meets the same refusal for ever renders
+    // nothing however often the button is pressed.
+    typeTitle(spec.marker_a);
+    if (name === 'real_slow_save_play_retry') await pressSave();
+    noteLock();
+    out.seqBeforeFinal = carrierSeq;
+    out.navsBeforeFinal = out.navigations.length;
+    await pointerPlay(); await advance(2000); await settle();
+    if (name === 'real_slow_save_play_retry') {
+      await pointerPlay(); await advance(5000); await settle();
+    }
+  }
+  else if (name.startsWith('real_recarry_refused_')) {
+    // Labelled fault injection, the one synthetic answer: Save
+    // or implicit Enter stands slow or hung, Play re-carries the
+    // standing text and that carrier is refused 409, nothing
+    // stored. The injection is spent on the Play press alone -
+    // cleared after it, so a page that renders without a fetch
+    // never has its next ordinary save poisoned - and everything
+    // after is answered by the real app over the bridge. Then
+    // Save again, or the page closed.
+    typeTitle(spec.marker_a);
+    if (name.includes('_enter_')) {
+      implicitSubmit(); await settle(); await advance(1000);
+    } else await pressSave();
+    noteLock();
+    out.seqBeforeFinal = carrierSeq;
+    out.navsBeforeFinal = out.navigations.length;
+    nextFetchOutcome = '409';
+    await pointerPlay(); await advance(2000); await settle();
+    nextFetchOutcome = 'ok';
+    if (name.endsWith('_close')) {
+      fireBeforeUnload(); closePage(false);
+      await settle(); await advance(1000); await settle();
+    } else {
+      await pressSave(); await advance(3000); await settle();
+    }
+  }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
     type(); document.activeElement = play;
     dispatch(form, 'focusout', { relatedTarget: play, target: editor });
@@ -7177,6 +7221,456 @@ CHILD
         }
     }
 
+    # Hostile read, the round after the submitted mode. Client: a
+    # skill page Played over a slow Save of the same text never
+    # rendered at all - the re-carry is an autosave a skill page
+    # is refused, the alert stood, the editor stayed locked and
+    # every retry met the same refusal, where Play pressed
+    # straight away renders the typed page whole. And a re-carry
+    # refused 4xx on a saved page left the text standing nowhere:
+    # Save again carried nothing and the page closed in silence,
+    # no carrier and no warning, the edit submit that hung being
+    # the only copy. Server: the bookmarks alias stripped in any
+    # position, so a page literally named bookmarks under a team
+    # folder lost its editor and source under the marker; a
+    # disabled nested skill sharing a prefix with a shipping
+    # dashboard 404ed that dashboard's own Play; a POST body
+    # never stripped the way a query is, a semicolon marker
+    # leaking inside the ordinary pair beside it or taking it
+    # down; and the same semicolon marker in the runtime state
+    # of every parsed page but a skill's, the token echoed in
+    # the page or the ordinary pair gone. Outcome only: what
+    # renders, what stands on disk, what a Location or a page
+    # carries - the mechanism is the developer's.
+    {
+        my $seed612 = sub {
+            my ( $skill, $name, $content ) = @_;
+            my $file = File::Spec->catfile( $home, '.developer-dashboard', 'skills',
+                $skill, 'dashboards', split m{/}, $name );
+            make_path( dirname($file) );
+            open my $fh, '>', $file or die "seed $skill/$name: $!";
+            print {$fh} $content;
+            close $fh or die "close $skill/$name: $!";
+        };
+
+        SKIP: {
+            skip 'node is not available on this machine', 6 if !command_in_path('node');
+            my $decoded612 = sub {
+                my ($value) = @_;
+                return '' if !defined $value;
+                $value =~ s/&lt;/</g;
+                $value =~ s/&gt;/>/g;
+                $value =~ s/&quot;/"/g;
+                $value =~ s/&#39;/'/g;
+                $value =~ s/&amp;/&/g;
+                return $value;
+            };
+            # The real served editor at a path, skill or saved
+            # alike, its own action, data-play-url, inputs and
+            # script bytes, the real blocks built by the script.
+            my $drive612 = sub {
+                my ( $path, $scenario, $marker ) = @_;
+                my ($edit) = $request->( path => $path );
+                my $edit_html = $edit ? $edit->[2] : '';
+                my ($page_script) =
+                  grep { /ddPlayButton/ } ( $edit_html =~ /<script>(.*?)<\/script>/gs );
+                $page_script //= '';
+                my ( $form_attrs, $form_html ) =
+                  $edit_html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+                $form_attrs //= '';
+                $form_html  //= '';
+                my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
+                my ($button_attrs) =
+                  $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
+                my ($play_url) = ( $button_attrs // '' ) =~ /data-play-url="([^"]*)"/;
+                my @inputs;
+                while ( $form_html =~ /<input([^>]*)>/g ) {
+                    my $attrs = $1;
+                    my %input = map {
+                        $_ => $decoded612->( ( $attrs =~ /\b$_="([^"]*)"/ )[0] )
+                    } qw(id name value type);
+                    push @inputs, \%input
+                      if $input{id} ne 'instruction-mode' && $input{name} ne '';
+                }
+                my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, {
+                    scenarios    => [$scenario],
+                    has_play_url => defined $play_url && $play_url ne '' ? 1 : 0,
+                    play_url     => $decoded612->($play_url),
+                    form_action  => $decoded612->($form_action),
+                    inputs       => \@inputs,
+                    real_blocks  => 1,
+                    marker_a     => $marker,
+                    marker_b     => "$marker-b",
+                } );
+                my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
+                return ( $facts ? $facts->{$scenario} : {}, "node exit $exit: $err" );
+            };
+            # Submits standing after the press, replayed to the
+            # real app whole; the slow first submit is never
+            # replayed, hung being the case, so nothing it alone
+            # carried can pass a cell.
+            my $replay_after612 = sub {
+                my ($f) = @_;
+                my @answered;
+                for my $submit ( grep { ( $_->{n} // 0 ) > ( $f->{seqBeforeFinal} // 0 ) }
+                    @{ $f->{submits} || [] } )
+                {
+                    my $destination = $submit->{action} // '';
+                    $destination =~ s{\Ahttps?://[^/]+}{};
+                    my ( $path, $query ) = split /\?/, $destination, 2;
+                    my ($response) = $request->(
+                        path   => $path,
+                        ( defined $query ? ( query => $query ) : () ),
+                        method => 'POST',
+                        body   => join '&',
+                        map { uri_escape($_) . '=' . uri_escape( $submit->{fields}{$_} // '' ) }
+                          sort keys %{ $submit->{fields} || {} },
+                    );
+                    push @answered, [ $submit, $response ];
+                }
+                return \@answered;
+            };
+            # The typed page rendered, however the press got
+            # there: a render submit the real app answers 200
+            # with the typed marker and no editor form, or a
+            # navigation standing after the press that answers
+            # the same. A bare navigation over the page as it
+            # stood on disk carries no typed marker and passes
+            # nothing; an alert is neither demanded nor refused.
+            my $rendered_typed612 = sub {
+                my ( $f, $marker, $answered ) = @_;
+                for my $pair (@$answered) {
+                    my ( $submit, $response ) = @$pair;
+                    return 1
+                      if ( $submit->{mode} // '' ) eq 'render'
+                      && $response && $response->[0] == 200
+                      && $response->[2] =~ /\Q$marker\E/
+                      && $response->[2] !~ /id="instruction-form"/;
+                }
+                my @navs = @{ $f->{navigations} || [] };
+                for my $nav ( @navs[ ( $f->{navsBeforeFinal} // 0 ) .. $#navs ] ) {
+                    my $destination = $nav;
+                    $destination =~ s{\Ahttps?://[^/]+}{};
+                    next if $destination !~ m{\A/};
+                    my ( $path, $query ) = split /\?/, $destination, 2;
+                    my ($response) = $request->(
+                        path => $path,
+                        ( defined $query ? ( query => $query ) : () ) );
+                    return 1
+                      if $response && $response->[0] == 200
+                      && $response->[2] =~ /\Q$marker\E/
+                      && $response->[2] !~ /id="instruction-form"/;
+                }
+                return 0;
+            };
+            my $facts612 = sub {
+                my ($f) = @_;
+                return 'locked ' . ( $f->{locked} // 'none' )
+                  . '; submits ' . scalar @{ $f->{submits} || [] }
+                  . ' (' . join( ',', map { $_->{mode} // '?' } @{ $f->{submits} || [] } ) . ')'
+                  . '; fetches ' . scalar @{ $f->{fetches} || [] }
+                  . ' (' . join( ',', map { $_->{answerStatus} // $_->{outcome} // '?' }
+                        @{ $f->{fetches} || [] } ) . ')'
+                  . '; beacons ' . scalar @{ $f->{beacons} || [] }
+                  . '; navigations ' . scalar @{ $f->{navigations} || [] }
+                  . ' after ' . ( $f->{navsBeforeFinal} // 'none' )
+                  . '; alerts ' . scalar @{ $f->{alerts} || [] }
+                  . '; errors ' . JSON::PP->new->encode( $f->{errors} || [] );
+            };
+
+            $seed612->( 'skillslow612', 'page612',
+                $instruction_for->( 'skillslow612/page612', 'skill-slow-old-612' ) );
+            $seed612->( 'skilldirect612', 'page612',
+                $instruction_for->( 'skilldirect612/page612', 'skill-direct-old-612' ) );
+            {
+                my ( $f, $err ) = $drive612->( '/app/skillslow612/page612/edit',
+                    'real_slow_save_play_retry', 'skillslow-a-612' );
+                my $answered = $replay_after612->($f);
+                ok( $f->{titleFound} && $rendered_typed612->( $f, 'skillslow-a-612', $answered ),
+                    '612 skill: a skill editor typed, Save standing slow or hung and the editor locked over it, then Play on the same text and Play again - the typed page renders whole, a render submit or a navigation over that text, never the refused autosave alerted and retried for ever with nothing rendered' )
+                  or diag "$err; " . $facts612->($f);
+            }
+            {
+                my ( $f, $err ) = $drive612->( '/app/skilldirect612/page612/edit',
+                    'real_typed_play_direct', 'skilldirect-a-612' );
+                my $answered = $replay_after612->($f);
+                ok( $f->{titleFound} && $rendered_typed612->( $f, 'skilldirect-a-612', $answered ),
+                    '612 skill: the same skill editor typed and Played straight away, the control - the typed page renders whole, so a typed skill page is a page Play can open' )
+                  or diag "$err; " . $facts612->($f);
+            }
+
+            for my $case (
+                [ 'recsave612', 'real_recarry_refused_save_then_save', 'save',
+                    'Save standing slow or hung, Play re-carrying the text and that carrier refused 409 with nothing stored, then Save again' ],
+                [ 'recclose612', 'real_recarry_refused_save_then_close', 'close',
+                    'Save standing slow or hung, the Play re-carry refused 409, then the page closed' ],
+                [ 'recentersave612', 'real_recarry_refused_enter_then_save', 'save',
+                    'implicit Enter standing slow or hung, the Play re-carry refused 409, then Save again' ],
+                [ 'rcenterclose612', 'real_recarry_refused_enter_then_close', 'close',
+                    'implicit Enter standing slow or hung, the Play re-carry refused 409, then the page closed' ],
+              )
+            {
+                my ( $id, $scenario, $ending, $label ) = @$case;
+                $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                    $instruction_for->( $id, 'old-612' ) ) );
+                my ( $f, $err ) = $drive612->( "/app/$id/edit", $scenario, "$id-a-612" );
+                $replay_after612->($f);
+                my $disk = eval { $store->read_saved_entry($id) } // '';
+                my $warned = grep { $_->{prevented} || ( $_->{returnValue} // '' ) ne '' }
+                  @{ $f->{beforeunload} || [] };
+                ok( $f->{titleFound}
+                      && ( $disk =~ /\Q$id-a-612\E/ || ( $ending eq 'close' && $warned ) ),
+                    $ending eq 'close'
+                    ? "612 refusal: $label - the text leaves on a carrier the real app stores whole or the close is warned, never closed in silence because a refused carrier was remembered as the text standing"
+                    : "612 refusal: $label - that Save carries the text to disk whole, the real app answering it, never nothing because a refused carrier was remembered as the text standing" )
+                  or diag "$err; disk typed " . ( $disk =~ /\Q$id-a-612\E/ ? 1 : 0 )
+                  . '; warned ' . ( $warned ? 1 : 0 ) . '; ' . $facts612->($f);
+            }
+        }
+
+        # The alias in its place and the literal name in its:
+        # bookmarks leading is the alias, bookmarks under a
+        # folder is a page somebody shipped.
+        $seed612->( 'alias612', 'index',
+            $instruction_for->( 'alias612/index', 'al-index-612' ) );
+        $seed612->( 'alias612', 'team/bookmarks',
+            $instruction_for->( 'alias612/team/bookmarks', 'al-teambm-612' ) );
+        $seed612->( 'alias612', 'team/edit',
+            $instruction_for->( 'alias612/team/edit', 'al-teamedit-612' ) );
+        $seed612->( 'alias612', 'team/source',
+            $instruction_for->( 'alias612/team/source', 'al-teamsource-612' ) );
+        $seed612->( 'litbm612', 'index',
+            $instruction_for->( 'litbm612/index', 'lit-index-612' ) );
+        $seed612->( 'litbm612', 'bookmarks',
+            $instruction_for->( 'litbm612/bookmarks', 'lit-bm-612' ) );
+        {
+            my ( $edited, $edit_err ) = $request->(
+                path => '/app/alias612/team/bookmarks/edit', query => 'dd_render=1' );
+            ok( $edited && $edited->[0] == 200
+                  && $edited->[2] =~ /id="instruction-form"/
+                  && $edited->[2] =~ /al-teambm-612/
+                  && $edited->[2] !~ /al-teamedit-612/,
+                '612 skill: a dashboard literally named bookmarks under a team folder, edit and source dashboards beside it, its editor carrying dd_render opens that page in the editor whole, never a 404 because the alias was stripped in any position' )
+              or diag 'editor ' . ( $edited ? $edited->[0] : "died $edit_err" )
+              . '; marker ' . ( $edited && $edited->[2] =~ /al-teambm-612/ ? 1 : 0 );
+            my ( $sourced, $source_err ) = $request->(
+                path => '/app/alias612/team/bookmarks/source', query => 'dd_render=1' );
+            ok( $sourced && $sourced->[0] == 200
+                  && $sourced->[2] =~ m{BOOKMARK: alias612/team/bookmarks}
+                  && $sourced->[2] =~ /al-teambm-612/
+                  && $sourced->[2] !~ /id="instruction-form"/,
+                '612 skill: the same literal bookmarks dashboard, its source carrying dd_render answers that page source whole, never a 404 the same way' )
+              or diag 'source ' . ( $sourced ? $sourced->[0] : "died $source_err" )
+              . '; marker ' . ( $sourced && $sourced->[2] =~ /al-teambm-612/ ? 1 : 0 );
+            my ( $aliased, $alias_err ) = $request->(
+                path => '/app/alias612/bookmarks/team/edit', query => 'dd_render=1' );
+            ok( $aliased && $aliased->[0] == 200
+                  && $aliased->[2] =~ /al-teamedit-612/
+                  && $aliased->[2] !~ /id="instruction-form"/,
+                '612 skill: the true alias beside them, the control - bookmarks leading, then the team edit dashboard carrying dd_render, renders that nested page whole' )
+              or diag 'alias ' . ( $aliased ? $aliased->[0] : "died $alias_err" )
+              . '; marker ' . ( $aliased && $aliased->[2] =~ /al-teamedit-612/ ? 1 : 0 );
+            my ( $literal, $literal_err ) = $request->(
+                path => '/app/litbm612/bookmarks/edit', query => 'dd_render=1' );
+            ok( $literal && $literal->[0] == 200
+                  && $literal->[2] =~ /id="instruction-form"/
+                  && $literal->[2] =~ /lit-bm-612/,
+                '612 skill: a dashboard literally named bookmarks at the top, no edit dashboard shipped, its editor carrying dd_render opens that page whole, the literal face beside the alias' )
+              or diag 'literal ' . ( $literal ? $literal->[0] : "died $literal_err" )
+              . '; marker ' . ( $literal && $literal->[2] =~ /lit-bm-612/ ? 1 : 0 );
+        }
+
+        # A disabled nested skill is no page and takes no page
+        # with it. The twin ships the same dashboard with no
+        # nested skill standing: an enabled nested skill of that
+        # name is a skill in its own right and shadows the folder
+        # honestly, so it is no control for this cell.
+        for my $case (
+            [ 'dnest612', 1, 'a disabled nested skill sharing its prefix' ],
+            [ 'tnest612', 0, 'no nested skill standing, the control' ],
+          )
+        {
+            my ( $skill, $disabled, $label ) = @$case;
+            $seed612->( $skill, 'index',
+                $instruction_for->( "$skill/index", "$skill-index-612" ) );
+            $seed612->( $skill, 'n/edit',
+                $instruction_for->( "$skill/n/edit", "$skill-nedit-612" ) );
+            if ($disabled) {
+                my $nested = File::Spec->catdir( $home, '.developer-dashboard',
+                    'skills', $skill, 'skills', 'n' );
+                make_path( File::Spec->catdir( $nested, 'dashboards' ) );
+                open my $fh, '>', File::Spec->catfile( $nested, '.disabled' )
+                  or die "disable $skill/n: $!";
+                close $fh;
+            }
+            my ( $editor, $editor_err ) =
+              $request->( path => "/app/$skill/n/edit/edit" );
+            my ($play_url) = $editor ? $editor->[2] =~ /data-play-url="([^"]*)"/ : ();
+            $play_url =~ s/&amp;/&/g if defined $play_url;
+            my ( $played, $played_err );
+            if ( defined $play_url && $play_url ne '' ) {
+                my $destination = $play_url
+                  . ( $play_url =~ /\?/ ? '&' : '?' ) . 'dd_render=1';
+                my ( $path, $query ) = split /\?/, $destination, 2;
+                ( $played, $played_err ) =
+                  $request->( path => $path, query => $query );
+            }
+            ok( $editor && $editor->[0] == 200
+                  && $editor->[2] =~ /id="instruction-form"/
+                  && $editor->[2] =~ /\Q$skill-nedit-612\E/
+                  && defined $play_url && $play_url ne ''
+                  && $played && $played->[0] == 200
+                  && $played->[2] =~ /\Q$skill-nedit-612\E/
+                  && $played->[2] !~ /id="instruction-form"/,
+                "612 skill: Play from the real editor of a dashboard named edit under a folder, $label, data-play-url carrying dd_render renders that page whole, never a 404 for a page that stands and opens in its own editor" )
+              or diag 'editor ' . ( $editor ? $editor->[0] : "died $editor_err" )
+              . '; data-play-url ' . ( $play_url // 'none' )
+              . '; played ' . ( $played ? $played->[0] : 'none ' . ( $played_err // '' ) )
+              . '; marker ' . ( $played && $played->[2] =~ /\Q$skill-nedit-612\E/ ? 1 : 0 );
+        }
+
+        # A POST body is parameters the same as a query is, and
+        # the editor markers are stripped from it the same way,
+        # whichever side of the semicolon they stand.
+        $seed612->( 'rawpost612', 'link612', "https://example.test/p?keep=1\n" );
+        $stand->( 'outpost612', 'https://example.test/bookmark?from=saved' );
+        $stand->( 'intpost612', '/app/outpost612' );
+        $stand->( 'extpost612', 'https://example.test/ext?keep=1' );
+        my @post_faces612 = (
+            [ '/app/rawpost612/link612', 'keep=1',     'a skill raw URL' ],
+            [ '/app/intpost612',         'from=saved', 'a saved internal bookmark, forwarded through its target' ],
+            [ '/app/extpost612',         'keep=1',     'a saved external raw bookmark' ],
+        );
+        for my $face (@post_faces612) {
+            my ( $path, $standing, $label ) = @$face;
+            for my $case (
+                [ 'extra=2;dd_autosave_token=tok612', 'the ordinary pair first, the autosave token behind a semicolon' ],
+                [ 'dd_render=1;extra=2',              'the editor marker first, the ordinary pair behind a semicolon' ],
+              )
+            {
+                my ( $body, $order ) = @$case;
+                my ( $response, $error ) = $request->(
+                    path => $path, method => 'POST', body => $body );
+                my $location = $response ? ( $response->[3]{Location} // '' ) : '';
+                ok( $response && $response->[0] == 302
+                      && $location =~ /[?&]extra=2(?:&|\z)/
+                      && $location =~ /[?&]\Q$standing\E(?:&|\z)/
+                      && uri_unescape($location) !~ /dd_render|dd_autosave_token|tok612/,
+                    "612 marker: $label posted a body with $order redirects 302 with extra=2 as its own pair and no editor marker or token anywhere in the unescaped Location, never a body left unstripped where a query is stripped" )
+                  or diag "path $path; body $body; location $location $error";
+            }
+        }
+        {
+            my @answered;
+            for my $face (@post_faces612) {
+                my ($response) = $request->(
+                    path => $face->[0], method => 'POST', body => 'extra=2&dd_render=1' );
+                my $location = $response ? ( $response->[3]{Location} // '' ) : '';
+                push @answered, $response && $response->[0] == 302
+                  && $location =~ /[?&]extra=2(?:&|\z)/
+                  && uri_unescape($location) !~ /dd_render/ ? $location : "wrong: $location";
+            }
+            ok( @answered == 3 && !( grep { /\Awrong:/ } @answered ),
+                '612 marker: the same three faces posted extra=2 and the marker on an ampersand, the control - every one redirects 302 with the ordinary pair whole and the marker gone' )
+              or diag join( '; ', @answered );
+        }
+
+        # The runtime state a parsed page renders from, judged
+        # by the page echoing the ordinary pair whole: extra=2
+        # exact, never the token riding inside its value and
+        # never the pair taken down with the marker beside it.
+        # The echo is the template face a page author writes;
+        # CODE params() is another face again, flagged in the
+        # POD and deliberately not pinned here.
+        my $echo612 = sub {
+            my ($id) = @_;
+            return "TITLE: Pin612\n$sep\nBOOKMARK: $id\n$sep\n"
+              . "HTML: <p>E612=[% extra %]=END612</p>\n";
+        };
+        my $echo_whole612 = sub {
+            my ($response) = @_;
+            return $response && $response->[0] == 200
+              && $response->[2] =~ /E612=2=END612/
+              && $response->[2] !~ /tok612/;
+        };
+        my $echo_seen612 = sub {
+            my ($response) = @_;
+            my ($seen) = $response ? $response->[2] =~ /(E612=[^<"]*?END612)/ : ();
+            return ( $response ? $response->[0] : 'none' ) . ' ' . ( $seen // 'no echo' );
+        };
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $echo612->('echo612') ) );
+        $seed612->( 'echoskill612', 'index', $echo612->('echoskill612/index') );
+        my @echo_orders612 = (
+            [ 'extra=2;dd_autosave_token=tok612', 'the ordinary pair first, the autosave token behind a semicolon' ],
+            [ 'dd_render=1;extra=2',              'the editor marker first, the ordinary pair behind a semicolon' ],
+        );
+        for my $case (@echo_orders612) {
+            my ( $query, $order ) = @$case;
+            my ( $saved, $saved_err ) =
+              $request->( path => '/app/echo612', query => $query );
+            ok( $echo_whole612->($saved),
+                "612 state: a parsed saved page echoing its runtime state, $order, renders extra=2 whole and no token anywhere in the page, never the marker folded into the value or the pair dropped with it" )
+              or diag "query $query; answered " . $echo_seen612->($saved) . " $saved_err";
+            my ( $transient, $transient_err ) = $request->(
+                path  => '/',
+                query => $query . '&mode=render&instruction='
+                  . uri_escape( $echo612->('transecho612') ) );
+            ok( $echo_whole612->($transient),
+                "612 state: a transient page carried in the query, echoing its runtime state, $order, renders extra=2 whole and no token, the same way" )
+              or diag "query $query; answered " . $echo_seen612->($transient) . " $transient_err";
+        }
+        {
+            require Developer::Dashboard::ActionRunner;
+            require Developer::Dashboard::PageResolver;
+            make_path( $paths->config_root );
+            open my $cfh, '>', $paths->config_root . '/config.json'
+              or die "provider config: $!";
+            print {$cfh} '{"providers":[{"id":"echoprov612","page":{"id":"echoprov612",'
+              . '"title":"Act","layout":{"body":"E612=[% extra %]=END612"},'
+              . '"state":{"alpha":"one612"}}}]}';
+            close $cfh or die "provider config: $!";
+            my $prov_config = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+            my $prov_actions = Developer::Dashboard::ActionRunner->new( files => $files, paths => $paths );
+            my $prov_app = Developer::Dashboard::Web::App->new(
+                auth     => $auth,
+                config   => $prov_config,
+                pages    => $store,
+                sessions => $sessions,
+                actions  => $prov_actions,
+                resolver => Developer::Dashboard::PageResolver->new(
+                    config => $prov_config, pages => $store, paths => $paths,
+                    actions => $prov_actions ),
+            );
+            for my $case (@echo_orders612) {
+                my ( $query, $order ) = @$case;
+                my $answered = eval {
+                    my $r = $prov_app->handle(
+                        path => '/app/echoprov612', query => $query,
+                        remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' } );
+                    [ $r->[0], $r->[1], _drain( $r->[2] ), $r->[3] || {} ];
+                };
+                my $answered_err = $@;
+                ok( $echo_whole612->($answered),
+                    "612 state: a config provider page, wired as production wires it, echoing its runtime state, $order, renders extra=2 whole and no token, the same way again" )
+                  or diag "query $query; answered " . $echo_seen612->($answered) . " $answered_err";
+            }
+            unlink $paths->config_root . '/config.json';
+        }
+        {
+            my @answered;
+            for my $case (@echo_orders612) {
+                my ($response) =
+                  $request->( path => '/app/echoskill612', query => $case->[0] );
+                push @answered, $echo_whole612->($response)
+                  ? $case->[0] : 'wrong: ' . $echo_seen612->($response);
+            }
+            ok( @answered == 2 && !( grep { /\Awrong:/ } @answered ),
+                '612 state: the skill page beside them, the control - both semicolon orders render extra=2 whole and no token, the strip the other faces are owed' )
+              or diag join( '; ', @answered );
+        }
+    }
+
     # Last: helper users standing change what a local request is.
     # The passwords are UTF-8 bytes, as the CLI stores them.
     for my $case (
@@ -7880,6 +8374,57 @@ target lost in the merge. A fragment beside incoming
 parameters on a raw target, pre-existing on master and no
 fault of this branch. And t/41 stands dead on master, named so
 no proof reads its silence as a pass.
+
+The round after the submitted mode (353-378, the login cells
+after them, Play scope every one). A skill editor typed, Save
+standing slow or hung, Play on the same text and Play again
+(353, red): the re-carry is an autosave the real app refuses
+409 for a skill page, bridged live, the alert stood, the editor
+stayed locked and the retry met the same 409, nothing rendered
+ever. A render submit the real app answers with the typed
+marker and no editor form, or a navigation answering the same,
+is demanded; the hung submit is never replayed. The alert
+caveat, plainly: the vm records an alert and never blocks on
+it as a browser does, so the cell judges the render alone,
+neither demanding an alert nor refusing one - a fix that alerts
+and then renders passes, an alert standing in place of the
+render does not. Play pressed straight away on the same typed
+skill editor renders it whole (354, the control). A re-carry
+refused 4xx, the labelled 409 injection spent on the Play press
+alone and everything after answered for real: Save again must
+carry the text to disk and a close must carry it or warn, over
+a slow Save and a slow implicit Enter alike (355-358, red,
+nothing on disk, no carrier, no warning). Server: the bookmarks
+alias stripped in any position, so a dashboard literally named
+bookmarks under a team folder, edit and source beside it, lost
+its editor and source under dd_render to a 404 (359-360, red),
+the true alias with bookmarks leading rendering the nested edit
+page and a top-level literal bookmarks editor opening whole as
+the controls (361-362); a disabled nested skill sharing a
+prefix with a shipping edit dashboard 404ing that dashboard's
+own Play, its real data-play-url carrying the marker (363, red),
+the twin with no nested skill rendering whole (364) - an enabled
+nested skill of that name is a skill in its own right and
+shadows the folder honestly, so it is no control here; a POST
+body left unstripped where a query is stripped, skill raw,
+saved internal and saved external, extra=2 with the autosave
+token behind a semicolon and the marker first with extra=2
+behind it (365-370, red, 302 with extra=2 its own pair and no
+marker or token in the unescaped Location demanded), the
+ampersand body on all three faces the control (371); and the
+same semicolon orders in the runtime state of a parsed saved
+page, a transient page and a config provider page wired as
+production wires it, each echoing extra through its template
+(372-377, red, the token riding inside the value or the pair
+gone, extra=2 whole and no token demanded), the skill page in
+both orders the green control (378).
+
+Flagged, deliberately not pinned here: CODE params() under the
+same semicolon marker, another face of the runtime state above,
+left unpinned under the ruling that keeps CODE capture and its
+neighbours out of this file's new cells - 372-378 judge the
+template echo a page author writes, and what params() is owed
+travels with that follow-up, not guessed at here.
 
 =head1 PLAY VERSUS STORAGE INVENTORY, NOTHING DELETED
 
