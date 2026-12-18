@@ -1426,21 +1426,50 @@ like( ( eval { $runner->_run_code( source => '1', cwd => File::Spec->catdir( $ho
     # below passing in-process), and the old fixture discarded the
     # run's return value, so the shell's stderr and exit code that
     # would have named it were thrown away. perl on PATH runs on
-    # every route (see the timeout cell above), the double-quoted -e
-    # form is the one the PowerShell route rewrites to a temp file,
-    # and the code carries no shell metacharacter a double-quoted
-    # string would expand. The target travels as an absolute
-    # forward-slash path, so the removal owes nothing to the shell's
-    # own cwd or to a relative spelling either - this cell judges
-    # the restore failure, not cwd delivery. The bounded retry
-    # covers a transient Windows handle on the directory (indexer,
-    # antivirus); it cannot paper over a locked or non-empty one,
-    # which still stands after it and is named by the diag below.
-    my $target = $old_cwd;
-    $target =~ s{\\}{/}g;
-    my $source = qq{perl -e "for (1..50) { last if rmdir q{$target}; select undef, undef, undef, 0.1 } print -d q{$target} ? q{still-present} : q{removed}; exit(-d q{$target} ? 3 : 0)"};
+    # every route (see the timeout cell above), and the
+    # double-quoted -e form is the one the PowerShell route
+    # rewrites to a temp file.
+    #
+    # The target path stands nowhere in the command string
+    # (issue 479 review, item 49). It used to be embedded in
+    # that double-quoted -e code, so a $ or backtick in the
+    # home or temp path was expanded by sh, bash or zsh on
+    # POSIX and by Git's sh reading its script file on
+    # Windows, an unbalanced } ended the q{} early, and
+    # the forward-slash rewrite corrupted a POSIX name
+    # carrying a backslash;
+    # the remover then aimed at some other spelling and this
+    # cell judged the fixture, not the restore. Quoting the
+    # path harder cannot fix one string read by three routes,
+    # so the path crosses out of band instead: the env
+    # argument, which run_command locals into %ENV before the
+    # spawn and dashboard_child_env does not touch (it
+    # overlays PATH and PERL5LIB only). No shell ever parses
+    # the value, no Win32 command line carries it, and it
+    # keeps its native absolute spelling, so the removal owes
+    # nothing to the shell's own cwd or to a relative spelling
+    # either - this cell judges the restore failure, not cwd
+    # delivery.
+    #
+    # That is also why the code reads the variable as a hash
+    # slice, (@ENV{q{...}})[0], and never as $ENV{...}: a
+    # bare $ inside the double quotes is expanded by the
+    # POSIX and Git shells before perl sees it, while an
+    # escaped \$ would reach perl verbatim on the PowerShell
+    # route, whose rewrite lifts the code out of the quotes
+    # into a temp .pl file untouched - and there it is a
+    # scalar reference, not the path. The slice spelling
+    # carries no $, backtick, backslash or inner quote at
+    # all, so the identical bytes are the program after
+    # double-quote processing on one route and verbatim in
+    # the temp file on the other. The bounded retry covers a
+    # transient Windows handle on the directory (indexer,
+    # antivirus); it cannot paper over a locked or non-empty
+    # one, which still stands after it and is named by the
+    # diag below.
+    my $source = q{perl -e "for (1..50) { last if rmdir((@ENV{q{DD_T103_RESTORE_TARGET}})[0]); select undef, undef, undef, 0.1 } print -d((@ENV{q{DD_T103_RESTORE_TARGET}})[0]) ? q{still-present} : q{removed}; exit(-d((@ENV{q{DD_T103_RESTORE_TARGET}})[0]) ? 3 : 0)"};
     my @result;
-    my $err = eval { @result = $runner->_run_command( source => $source, cwd => $run_cwd, timeout_ms => 30000 ); 1 } ? '' : $@;
+    my $err = eval { @result = $runner->_run_command( source => $source, cwd => $run_cwd, timeout_ms => 30000, env => { DD_T103_RESTORE_TARGET => $old_cwd } ); 1 } ? '' : $@;
     chdir $home or die $!;
     if ( -d $old_cwd ) {
 
@@ -1477,7 +1506,16 @@ like( ( eval { $runner->_run_code( source => '1', cwd => File::Spec->catdir( $ho
     my $run_cwd = File::Spec->catdir( $home, 'restore-run-code' );
     make_path( $old_cwd, $run_cwd );
     chdir $old_cwd or die $!;
-    my $err = eval { $runner->_run_code( source => qq{rmdir '$old_cwd'; 0}, cwd => $run_cwd, timeout_ms => 2000 ); 1 } ? '' : $@;
+
+    # Same out-of-band crossing as the command twin above, for
+    # the same reason in its in-process form: no shell reads
+    # this code, but a path embedded in a single-quoted Perl
+    # literal is still broken by an apostrophe in the home
+    # path, and a backslash pair in it collapses to one.
+    # _run_code locals the env argument into %ENV around
+    # the eval, and with no shell
+    # in between the plain $ENV{...} spelling is honest here.
+    my $err = eval { $runner->_run_code( source => q{rmdir $ENV{DD_T103_RESTORE_TARGET}; 0}, cwd => $run_cwd, timeout_ms => 2000, env => { DD_T103_RESTORE_TARGET => $old_cwd } ); 1 } ? '' : $@;
     chdir $home or die $!;
     like( $err, qr/Unable to restore cwd/, '_run_code dies when it cannot chdir back to the original cwd' );
 }
@@ -2578,7 +2616,16 @@ ok( !defined $runner->stop_loop('stop.missing'), 'stop_loop returns undef with n
     make_path( $skill_lib, $alias_root );
     my $folder_module = File::Spec->catfile( $skill_lib, 'Folder.pm' );
     open my $folder_fh, '>', $folder_module or die "Unable to write $folder_module: $!";
-    print {$folder_fh} "package Folder;\nsub collector_root { return '$alias_root'; }\n1;\n";
+
+    # No shell reads this one, but the path is still embedded
+    # in a single-quoted Perl literal, where an apostrophe in
+    # the home path ends it early and a backslash pair
+    # collapses to one. Backslash and apostrophe are the only
+    # two characters that literal treats specially, so
+    # escaping exactly those makes the module return the path
+    # byte for byte.
+    ( my $alias_literal = $alias_root ) =~ s/([\\'])/\\$1/g;
+    print {$folder_fh} "package Folder;\nsub collector_root { return '$alias_literal'; }\n1;\n";
     close $folder_fh or die "Unable to close $folder_module: $!";
     my $folder_result = $runner->run_once(
         { name => 'problem28.folder-alias', command => 'true', cwd => 'collectorpaths.collector_root' } );

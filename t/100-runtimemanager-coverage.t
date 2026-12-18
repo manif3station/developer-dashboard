@@ -5253,6 +5253,162 @@ SKIP: {
         'CR582-10 control: the unchanged late child still takes the KILL after the grace' );
 }
 
+# --- Issue 479, Hugo pre-read: grep precedence and supervisor re-read -----
+# Grep, judged TRUE. The Windows recorded-ajax verdict at
+# RuntimeManager.pm:4459 is
+#   return grep { $self->_pid_is_running( $_->{pid} ) } @live ? 0 : 1;
+# Perl parses the ternary as the grep list: grep BLOCK (@live ? 0 : 1).
+# The early return above it means @live is never empty here, so the
+# block always runs over the string "0" and dies under strict refs -
+# clean teardown and survivor alike, no verdict ever returned, the
+# stop above it exits on the exception. Not a foreign signal:
+# availability and verdict honesty. The listing, liveness and leaf
+# are the staged seams; the record proof and gated sends are the
+# product's own.
+{
+    no warnings 'redefine';
+    my $dir = tempdir( CLEANUP => 1 );
+    my ( %live, @signals, $mode, $record );
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records =
+      sub { return ($record) };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [ { pid => 7441, ppid => 1, ticks => 74410, started => 7441, state => 'S' } ];
+    };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running =
+      sub { return $live{ $_[1] } ? 1 : 0 };
+    local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
+        my ( undef, $signal, @pids ) = @_;
+        push @signals, [ $signal, @pids ];
+        $live{7441} = 0 if $mode eq 'clean' && $signal eq 'TERM';
+        return scalar @pids;
+    };
+    my $case = sub {
+        ($mode) = @_;
+        my $file = File::Spec->catfile( $dir, "ajax-$mode.record" );
+        open my $fh, '>', $file or die $!;
+        print {$fh} "pid=7441\n";
+        close $fh;
+        $record = { pid => 7441, kind => 'ajax', startticks => '74410',
+                    starttime => '7441', runtime => $paths->state_root,
+                    home => $paths->home, stored_pairs => [], file => $file };
+        %live    = ( 7441 => 1 );
+        @signals = ();
+        delete $manager->{_ajax_escape_cashout};
+        my $verdict = eval { $manager->_terminate_recorded_ajax_trees };
+        my $error = $@;
+        diag "grep $mode error: $error" if $error;
+        return { verdict => $verdict, error => $error, file => $file,
+                 signals => [@signals] };
+    };
+
+    my $clean = $case->('clean');
+    ok( scalar( grep { $_->[0] eq 'TERM' && $_->[1] == 7441 } @{ $clean->{signals} } ),
+        'Hugo grep clean premise: the token-proven recorded worker took its TERM and ended' );
+    is( $clean->{verdict}, 1,
+        'Hugo grep: a clean Windows recorded-ajax teardown returns clean, never dies on its verdict' );
+    ok( !-f $clean->{file},
+        'Hugo grep control: the ended worker record is consumed' );
+
+    my $survivor = $case->('survivor');
+    ok( scalar( grep { $_->[0] eq 'KILL' && $_->[1] == 7441 } @{ $survivor->{signals} } ),
+        'Hugo grep survivor premise: the standing proven worker took its KILL' );
+    is( $survivor->{verdict}, 0,
+        'Hugo grep: a worker standing through TERM and KILL returns not clean, never dies' );
+    ok( -f $survivor->{file},
+        'Hugo grep control: the survivor record is retained' );
+}
+
+# Supervisor re-read, judged TRUE, the CR582-02 shape on a fourth
+# road. _set_collector_supervisor_targets takes only a pid from
+# _collector_supervisor_running, whose gate proved a generation and
+# carried none of it; where the standing record does not prove the
+# holder - the marker-alone supervisor the comment names - the else
+# road re-reads a live token through _record_identity_fields and
+# persists it unchecked. A pid reissued between gate and re-read is
+# written under the replacement holder's own ticks, and a later
+# stop proves that unmarked stranger from the record in full. The
+# world moves at the second listing: the gate's listing is the
+# first and is cached whole, so any later listing is after the
+# approval. Carrying the approved generation, re-gating at the
+# write, or minting no live token at all each pass; persisting the
+# replacement ticks reds. A holder simply gone mints no token today
+# and proves nobody, so that shape is availability, not pinned here.
+{
+    no warnings 'redefine';
+    my $root  = $paths->state_root;
+    my $child = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, '-e', 'sleep 60 while 1' ],
+        { stdin => File::Spec->devnull() } );
+    my ( $rows, %env, $reads, $armed, $swapped, @starts );
+    my $stranger = sub {
+        $rows = [ { pid => $child, ppid => 1, ticks => 999940, started => 9999, state => 'S' } ];
+        %env  = ();
+    };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        $reads++;
+        if ( $armed && $reads >= 2 && !$swapped ) {
+            $swapped = 1;
+            $stranger->();
+        }
+        return $rows;
+    };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      sub { return $env{ $_[1] }{ $_[2] } };
+    local *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records = sub { return () };
+    local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
+    local *Developer::Dashboard::RuntimeManager::_start_collector_supervisor =
+      sub { push @starts, 1; return undef };
+    my $stage = sub {
+        $rows = [ { pid => $child, ppid => 1, ticks => 74420, started => 7442, state => 'S' } ];
+        %env  = ( $child => {
+            DEVELOPER_DASHBOARD_RUNTIME_ROOT         => $root,
+            DEVELOPER_DASHBOARD_COLLECTOR_SUPERVISOR => 1 } );
+        ( $reads, $armed, $swapped, @starts ) = ( 0, 0, 0 );
+        $manager->_cleanup_web_files;
+        $manager->_cleanup_collector_supervisor_files;
+        make_path($root);
+        open my $fh, '>', $manager->_collector_supervisor_pidfile or die $!;
+        print {$fh} $child;
+        close $fh;
+        # Tokenless: the marker alone proves this supervisor, which
+        # is exactly the road that re-reads a live token.
+        $manager->_write_collector_supervisor_state( {
+            pid => $child, process_name => 'd2 collector supervisor',
+            status => 'running', watched_names => ['alpha.collector'],
+            kind => 'collector-supervisor' } );
+    };
+
+    $stage->();
+    is( $manager->_set_collector_supervisor_targets( ['beta.collector'] ), $child,
+        'Hugo supervisor control: the unchanged marker-proven watchdog keeps its seat' );
+    is_deeply( ( $manager->_collector_supervisor_state || {} )->{watched_names},
+        ['beta.collector'],
+        'Hugo supervisor control: and the targets are rewritten' );
+    ok( $manager->_proven_own_pid( $child, kind => 'collector-supervisor' ),
+        'Hugo supervisor control: and it still stands proven after the rewrite' );
+    my $control_ticks = ( $manager->_collector_supervisor_state || {} )->{startticks};
+    ok( !defined $control_ticks || $control_ticks eq '74420',
+        'Hugo supervisor control: any token written is the approved generation' );
+
+    $stage->();
+    $armed = 1;
+    $manager->_set_collector_supervisor_targets( ['beta.collector'] );
+    # Whatever road the fix takes, judge the record against the
+    # replacement holder standing now.
+    $stranger->();
+    my $state = $manager->_collector_supervisor_state || {};
+    isnt( $state->{startticks}, '999940',
+        'Hugo supervisor: a watchdog reissued between gate and record is never persisted under the replacement ticks' );
+    ok( !defined $state->{startticks} || $state->{startticks} eq '74420',
+        'Hugo supervisor: any token standing is the approved generation, never a re-read stranger' );
+    ok( !$manager->_proven_own_pid( $child, kind => 'collector-supervisor' ),
+        'Hugo supervisor: the rewrite does not launder the unmarked stranger into signal proof on disk' );
+    $manager->_cleanup_collector_supervisor_files;
+    kill 'KILL', $child;
+    Developer::Dashboard::GoRoutine::wait_process($child);
+}
+
 done_testing;
 
 __END__
