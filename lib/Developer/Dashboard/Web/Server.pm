@@ -1790,6 +1790,12 @@ sub generate_self_signed_cert {
         return $cert_file;
     }
 
+    # The profile verify is several openssl runs: a pair can
+    # expire inside it. Re-judge the window before any
+    # regeneration, so expiry during verify dies by name,
+    # never a silent replacement.
+    _die_if_existing_ssl_pair_outside_validity( $cert_file, $key_file )
+      if -f $cert_file && -f $key_file;
     $paths->ensure_dir($cert_dir);
     unlink $cert_file if -f $cert_file;
     unlink $key_file  if -f $key_file;
