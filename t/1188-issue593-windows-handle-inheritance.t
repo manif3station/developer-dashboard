@@ -113,6 +113,24 @@ READER
     }
 }
 
+# Stdio shapes the handle list must not break.
+{
+    require Developer::Dashboard::GoRoutine;
+    my $echo = write_script( 'echo.pl',
+        "my \$in = do { local \$/; <STDIN> } // '';\n"
+          . "print qq(out:\$in);\nprint STDERR qq(err line\\n);\n" );
+    my $in = File::Spec->catfile( $dir, 'in.txt' );
+    open my $ifh, '>', $in; print $ifh "hello"; close $ifh;
+    my $same = File::Spec->catfile( $dir, 'same.log' );
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, $echo ],
+        { stdin => $in, stdout => $same, stderr => $same } );
+    Developer::Dashboard::GoRoutine::wait_process($pid);
+    my $got = do { open my $f, '<', $same; local $/; <$f> // '' };
+    like( $got, qr/out:hello/, 'stdin file and stdout file work' );
+    like( $got, qr/err line/, 'stderr to the same file works, dedup safe' );
+}
+
 done_testing();
 
 __END__
