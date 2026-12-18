@@ -93,6 +93,14 @@ case "$FAKE618_MODE" in
   listener) printf 'LISTEN 0 5 127.0.0.1:61987 users:(("x618",pid=618001,fd=3))\n' ;;
   pids) printf '618001\n' ;;
   emit) printf '%s\n' "$FAKE618_EMIT" ;;
+  sigdie) printf 'partial618\n'; kill -TERM $$ ;;
+  treehang|treeok)
+    case "$*" in
+      *"/PID"*) ;;
+      *"-Filter"*) printf 'collector-worker-foreground --name x618 --loop-pid 618000 --runtime key618\t123456\n' ;;
+      *) if [ "$FAKE618_MODE" = treehang ]; then exec sleep 20; fi
+         printf '618001\t618000\t123456\n618002\t618001\t123457\n' ;;
+    esac ;;
 esac
 exit 0
 SH
@@ -120,6 +128,8 @@ no warnings 'redefine';
 *Developer::Dashboard::RuntimeManager::_powershell_command = sub { $fake };
 *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { 1 };
 *Developer::Dashboard::CollectorRunner::_taskkill_command = sub { $fake };
+my $real_col_proof =
+  \&Developer::Dashboard::CollectorRunner::_signal_proof_holds;
 my $proof = $ENV{FAKE618_PROOF} ? 1 : 0;
 *Developer::Dashboard::CollectorRunner::_signal_proof_holds = sub { $proof };
 *Developer::Dashboard::CommandRunner::_signal_proof_holds = sub { $proof };
@@ -530,6 +540,29 @@ my $result = eval {
           : 'nosid';
         kill 9, $child; waitpid( $child, 0 );
         $v eq 'nosid' ? $v : $v ? 1 : 0 }
+    elsif ( $cell eq 'bounded' ) {
+        Developer::Dashboard::ProcessSupervision::_bounded_system($fake);
+        $? >> 8 }
+    elsif ( $cell eq 'coltree' ) {
+        # The real Windows worker tree road, identity gate
+        # and all: only the surroundings are staged. The
+        # filtered per-pid CIM identity and taskkill answer
+        # fast; the unfiltered tree listing is the one call
+        # the fake can hang, told apart by its own argv.
+        *Developer::Dashboard::CollectorRunner::is_windows = sub { 1 };
+        *Developer::Dashboard::CollectorRunner::_powershell_command =
+          sub { $fake };
+        *Developer::Dashboard::CollectorRunner::_read_process_env_marker =
+          sub { undef };
+        *Developer::Dashboard::CollectorRunner::_signal_proof_holds =
+          $real_col_proof;
+        $cr->{paths} = bless {}, 'Fake618Store';
+        my $v = eval { $cr->_taskkill_verified_worker( 618001,
+            { ticks => '123456' }, { name => 'x618', loop_pid => 618000 } ) };
+        my $died = $@; push @warnings, $died if $died;
+        $died ? 'die' : sprintf '%d/%s/%s', $v->{root_refused} ? 1 : 0,
+          join( ',', @{ $v->{refused} } ) || '-',
+          join( ',', @{ $v->{proven} } ) || '-' }
     else { die "unknown cell $cell" }
 };
 my $err = $@ || '';
@@ -758,7 +791,7 @@ for my $cell (qw(ss pslistener foreignps identityps rtstate
 # Controls first, so refusing every scan cannot pass either.
 sub _named_die {
     my ($r) = @_;
-    return $r->{err} =~ /unknown|timed|timeout|deadline|spent|ceiling|scan|listener|port|process|collector|supervisor|standing|did not stop|refus|session|124/i;
+    return $r->{err} =~ /unknown|timed|timeout|deadline|spent|ceiling|scan|listener|port|process|collector|supervisor|standing|did not stop|refus|session|signal|killed|124/i;
 }
 sub _refuses {
     my ( $r, $name ) = @_;
@@ -967,6 +1000,99 @@ SKIP: {
             "unknown refuses: hung session ps, $name premise, ps really ran" );
         _bounded( $r, "unknown refuses: hung session ps, $name" );
     }
+}
+
+# Blast fault: a scan killed by a signal. _bounded_system
+# answered the raw wait status, and every scan road reads
+# its exit code as $? >> 8 - 0 for a signal death, however
+# little output stood before it. So ss cut off mid-listing
+# released the port and ps cut off mid-table made a clean
+# burst, inside a stop, over whoever stood: the 124 refusal
+# never saw a 124. The fake prints a partial, listenerless
+# line and kills itself with TERM (default disposition, as
+# the bounded spawn resets it), so only the death itself
+# can refuse - no listener row does the work, and the
+# shared deadline stands far away, so no clock check does
+# either. Mechanism-free: a false verdict or a named die,
+# and the direct cell asks only that a signal death's exit
+# code, as callers read it, is nonzero (128 plus the signal
+# is the usual shape; any nonzero is truthful). Fast empty
+# controls beside them, so refusing every scan cannot pass.
+# Signals are POSIX: a .bat fake cannot die by one, so the
+# POSIX legs decide these cells and Windows skips by name.
+SKIP: {
+    skip 'signal death: POSIX only, a batch fake cannot die by a signal', 11
+      if $win;
+    my $e = _run( 'portscan', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
+    is( $e->{result}, 1, 'signal control: fast empty ss scan still released' );
+    my $k = _run( 'pkillscan', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
+    is( $k->{result}, 1, 'signal control: fast empty ps scan is a clean burst' );
+    my $o = _run( 'bounded', FAKE618_MODE => 'ok' );
+    is( $o->{result}, 0, 'signal control: a command exiting 0 still answers 0' );
+    my $d = _run( 'bounded', FAKE618_MODE => 'sigdie' );
+    ok( $d->{finished} && defined $d->{result}
+          && $d->{result} =~ /\A\d+\z/ && $d->{result} != 0,
+        'signal death: _bounded_system exit code nonzero, never success' )
+      or diag "text=$d->{text}";
+    like( $d->{invoked}, qr/PID=/, 'signal death premise: the command really ran' );
+    for my $case (
+        [ 'portscan',  'ss killed mid-listing, port release' ],
+        [ 'pkillscan', 'ps killed mid-table under _pkill_perl' ],
+      )
+    {
+        my ( $cell, $name ) = @{$case};
+        my $r = _run( $cell, FAKE618_MODE => 'sigdie', FAKE618_DEADLINE => 30 );
+        _refuses( $r, "unknown refuses: $name" );
+        like( $r->{invoked}, qr/PID=/,
+            "unknown refuses: $name premise, the scan really ran" );
+        _bounded( $r, "unknown refuses: $name" );
+    }
+}
+
+# Blast fault: the collector tree eval swallow.
+# _taskkill_verified_worker evals the Windows tree listing
+# and rethrows nothing, so a listing ended at its bound -
+# the named 124 refusal itself - read as no listing:
+# descendants unknown, yet the root was taskkilled on its
+# direct proof and the verdict came back clean, nobody
+# refused, over a tree nobody listed. The fake tells its
+# calls apart by argv: the unfiltered Win32_Process tree
+# hangs, the filtered per-pid identity answers the proven
+# worker fast, taskkill succeeds - so the real identity
+# gate, token exact and all, is what lets the root through,
+# and only the swallowed refusal can make it clean. The
+# shared deadline stands far away and the per-command bound
+# ends the tree, so a clock check cannot pass. Control
+# first: the same worker with a listed proven descendant
+# stops clean and both exact pids are taskkilled, so
+# refusing every tree cannot pass. Mechanism-free: a named
+# die, the root refused, or a refusal named in the verdict;
+# clean never does. The road is Windows product logic run
+# simulated: a .bat fake cannot discriminate a PowerShell
+# script carrying pipes by argv, so Windows skips by name
+# and the POSIX legs judge the eval, not Windows teardown.
+SKIP: {
+    skip 'collector tree argv fake: batch cannot discriminate the script', 6
+      if $win;
+    my $c = _run( 'coltree', FAKE618_MODE => 'treeok', FAKE618_DEADLINE => 30 );
+    is( $c->{result}, '0/-/618002',
+        'tree control: listed proven descendant sent, root clean' )
+      or diag "text=$c->{text}";
+    like( $c->{invoked}, qr{/PID 618002},
+        'tree control premise: the descendant really taskkilled by exact pid' );
+    ok( $c->{finished} && defined $c->{inside} && $c->{inside} < 2,
+        'tree control: fast' );
+    my $r = _run( 'coltree', FAKE618_MODE => 'treehang',
+        FAKE618_DEADLINE => 30, FAKE618_PERCOMMAND => 2 );
+    ok( $r->{finished}
+          && ( ( $r->{result} || '' ) =~ /\A(?:1\/|0\/[^-])/
+            || ( ( $r->{result} || '' ) eq 'die'
+              && $r->{text} =~ /unknown|timed|timeout|deadline|spent|ceiling|scan|tree|process|collector|standing|refus|124/i ) ),
+        'unknown refuses: hung collector tree, named die or unclean verdict, never clean over an unlisted tree' )
+      or diag "finished=$r->{finished} text=$r->{text}";
+    like( $r->{invoked}, qr/Win32_Process/,
+        'unknown refuses: hung collector tree premise, the listing really ran' );
+    _bounded( $r, 'unknown refuses: hung collector tree' );
 }
 
 done_testing();
