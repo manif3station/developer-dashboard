@@ -202,9 +202,13 @@ After building a distribution, check its release metadata and kwalitee with:
 
   prove -lv t/36-release-kwalitee.t
 
-Security-sensitive changes require the OWASP ASVS 5.0 review and a cross-check
-against the OWASP Top 10, alongside repository security checks. The full
-contribution and release sequence is documented in the contributor guide.
+Security-sensitive changes require an OWASP ASVS review and a cross-check
+against the OWASP Top 10, alongside repository security checks. The
+repository checklist still lists the fourteen ASVS 4.0 chapters; OWASP
+ASVS 5.0.0 has seventeen, and the remap of the checklist and its evidence
+to those chapters is still owed, so full ASVS 5.0 coverage is not claimed.
+The full contribution and release sequence is documented in the contributor
+guide.
 
 Push a C<vX.XX> tag so the tag-triggered GitHub release workflow runs. It
 publishes tarball, checksum, and detached signature assets. The release also
@@ -217,6 +221,15 @@ The release workflow runs tests and all-metric coverage before building or
 publishing; if either gate fails, the previous successful GitHub Release remains
 the latest. Check the tag's workflow run and its first failed step before
 retrying.
+
+Correction, standing over the two paragraphs above: no such workflow stands
+in this tree. C<.github/> holds only a Dockerfile, and the scorecard
+guardrail test pins the retired release workflow absent, so a pushed tag
+publishes nothing from this repository on its own and there is no workflow
+run to check. The paragraphs above describe retired machinery and are kept
+only until the test that pins their wording is corrected with them; do not
+follow them as a release procedure. A signed-release process, if one is
+wanted, has to be defined first and then documented from what stands.
 
 Some optional native integrations are unavailable on release runners. Their
 success and failure paths therefore need deterministic fake-backend tests so
