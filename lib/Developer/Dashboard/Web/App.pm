@@ -3096,6 +3096,8 @@ let ddClosingInstruction = null;
 let ddAutosaveSeq = 0;
 let ddPendingRender = null;
 let ddRefusedInstruction = null;
+let ddNavigationTimer = null;
+let ddNavigationNotice = null;
 function ddLockEditor(locked) {
   // A navigation standing is the page leaving: what is typed
   // into it races a carrier nobody can order - the slow submit
@@ -3166,6 +3168,68 @@ function ddForgetServerState() {
   if (ddSubmittedInstruction !== null)
     ddDoubtedInstruction = ddSubmittedInstruction;
   ddSubmittedInstruction = null; ddSubmittedMode = null;
+}
+function ddCancelNavigationTimer() {
+  if (ddNavigationTimer !== null) {
+    window.clearTimeout(ddNavigationTimer);
+    ddNavigationTimer = null;
+  }
+}
+function ddShowNavigationNotice(words) {
+  if (!ddNavigationNotice) {
+    ddNavigationNotice = document.createElement('p');
+    ddNavigationNotice.setAttribute('role', 'status');
+    ddNavigationNotice.style.margin = '0 0 12px';
+    ddNavigationNotice.style.padding = '10px 12px';
+    ddNavigationNotice.style.border = '1px solid currentColor';
+    ddNavigationNotice.style.borderRadius = '8px';
+    ddForm.insertBefore(ddNavigationNotice, ddForm.firstChild || null);
+  }
+  ddNavigationNotice.textContent = words;
+}
+function ddBeginNavigation() {
+  // The guard holds, never a brick. A navigation locks the
+  // editor and posts no duplicate while it stands honestly in
+  // flight, but no event a browser guarantees names Esc, Stop or
+  // a server that simply hangs: only time passes. Sixty seconds,
+  // twice the thirty the fetch abort already treats as
+  // unanswered, is the bound. Past it the navigation is judged
+  // exactly as a cache restore judges one - a carrier of a
+  // different text makes the disk unknown, a bare GET or an
+  // untouched page doubts nothing - the editor unlocks, the
+  // state is named in words, and nothing is re-submitted unasked:
+  // an explicit press retries the text whole, and a close warns
+  // or carries it, because unknown is never saved. A slow page
+  // that lands after all simply lands; the notice and the unlock
+  // cost it nothing.
+  ddNavigating = true; ddLockEditor(true);
+  if (ddNavigationNotice) ddNavigationNotice.textContent = '';
+  ddCancelNavigationTimer();
+  const generation = ddGeneration;
+  ddNavigationTimer = window.setTimeout(function() {
+    ddNavigationTimer = null;
+    if (generation !== ddGeneration || !ddNavigating) return;
+    const known = ddSavedInstruction !== null
+      ? ddSavedInstruction : ddLoadedInstruction;
+    const unconfirmed = [];
+    if (ddAutosavePromise) unconfirmed.push(ddPostedInstruction);
+    if (ddSubmittedInstruction !== null) unconfirmed.push(ddSubmittedInstruction);
+    if (ddDoubtedInstruction !== null) unconfirmed.push(ddDoubtedInstruction);
+    if (ddClosingCarrier) unconfirmed.push(ddClosingInstruction);
+    const doubted = unconfirmed.some(function(text) { return text !== known; });
+    if (doubted) ddForgetServerState();
+    ddSubmittedInstruction = null; ddSubmittedMode = null;
+    ddNavigating = false;
+    ddLockEditor(false);
+    ddMode.value = 'edit';
+    ddForm.action = ddEditorFormAction;
+    ddShowNavigationNotice(doubted
+      ? 'The last save may not have finished: the server never '
+        + 'confirmed it. The editor is unlocked again - Save or '
+        + 'Play to retry it.'
+      : 'The page did not finish loading, so the editor is '
+        + 'unlocked again. Nothing unsaved was lost.');
+  }, 60000);
 }
 function ddCancelAutosaveTimer() {
   if (ddAutosaveTimer !== null) {
@@ -3360,7 +3424,7 @@ function ddFetchAutosave(force) {
           || (action ? action.replace(/([?&])dd_play=1&?/, '$1').replace(/[?&]$/, '') : null)
           || (ddPlayButton && ddPlayButton.getAttribute('data-play-url'))
           || ddEditorFormAction;
-        ddNavigating = true; ddLockEditor(true);
+        ddBeginNavigation();
         window.location.href = destination
           + (destination.indexOf('?') >= 0 ? '&' : '?') + 'dd_render=1';
       }
@@ -3411,6 +3475,7 @@ function ddSubmitEditor(mode, action, explicit) {
       if (action) ddForm.action = action;
       ddMode.value = 'render';
       ddComposeInstruction();
+      ddBeginNavigation();
       ddForm.submit();
     } else if (ddSubmittedInstruction !== null && mode === 'render') {
       if (ddUnsavedInstruction() !== null) {
@@ -3465,6 +3530,7 @@ function ddSubmitEditor(mode, action, explicit) {
         || (action ? action.replace(/([?&])dd_play=1&?/, '$1').replace(/[?&]$/, '') : null)
         || (ddPlayButton && ddPlayButton.getAttribute('data-play-url'))
         || ddEditorFormAction;
+      ddBeginNavigation();
       window.location.href = destination
         + (destination.indexOf('?') >= 0 ? '&' : '?') + 'dd_render=1';
     }
@@ -3516,7 +3582,7 @@ function ddSubmitEditor(mode, action, explicit) {
         || (action ? action.replace(/([?&])dd_play=1&?/, '$1').replace(/[?&]$/, '') : null)
         || (ddPlayButton && ddPlayButton.getAttribute('data-play-url'))
         || ddForm.action;
-      ddNavigating = true; ddLockEditor(true);
+      ddBeginNavigation();
       // A bare GET is no carrier: what it renders stands acked
       // already, and recording the text as submitted made it
       // pending for good - a newer edit acked over the slow
@@ -3533,7 +3599,7 @@ function ddSubmitEditor(mode, action, explicit) {
   }
   ddCancelAutosaveTimer();
   ddCancelReleaseTimer();
-  ddNavigating = true; ddLockEditor(true);
+  ddBeginNavigation();
   ddSubmittedInstruction = instruction;
   ddSubmittedMode = mode;
   if (action) ddForm.action = action;
@@ -3627,6 +3693,7 @@ window.addEventListener('pagehide', function() {
   // a back-forward restore knows it was never confirmed.
   ddCancelAutosaveTimer();
   ddCancelReleaseTimer();
+  ddCancelNavigationTimer();
   ddMode.value = 'edit';
   if (ddUnsavedInstruction() === null) return;
   const body = ddEncodedForm();
@@ -3699,6 +3766,8 @@ window.addEventListener('pageshow', function(event) {
   ddRefusedInstruction = null;
   ddCancelReleaseTimer();
   ddCancelAutosaveTimer();
+  ddCancelNavigationTimer();
+  if (ddNavigationNotice) ddNavigationNotice.textContent = '';
 });
 ddForm.addEventListener('submit', function(event) {
   // Enter goes through the machine: content posted or saved is
@@ -3730,7 +3799,7 @@ ddForm.addEventListener('submit', function(event) {
   if (ddUnsavedInstruction() === null) { event.preventDefault(); return; }
   ddSubmittedInstruction = instruction;
   ddSubmittedMode = 'edit';
-  ddNavigating = true; ddLockEditor(true);
+  ddBeginNavigation();
   ddCancelAutosaveTimer();
   ddCancelReleaseTimer();
 });
