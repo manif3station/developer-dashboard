@@ -257,7 +257,7 @@ glyphs fall back to C<🏷️>, and common damaged joined emoji sequences such a
 C<🧑‍💻> are repaired so edit and play routes stop showing Unicode replacement
 boxes from older bookmark files.
 
-The default web bind is C<127.0.0.1:7890>. One command breaks it and is a defect: C<d2 serve workers N> on a stopped dashboard starts it on C<0.0.0.0:7890> unless C<--host> and C<--port> are given, ignoring the saved host, port and SSL, so use that command only while the dashboard is running. Every C<d2 serve> also saves the settings it ran with, so a wide bind given once persists into later restarts. Trust is still decided from the request origin and host header, not from the listen address.
+The default web bind is C<127.0.0.1:7890>. One command breaks it and is a defect: C<d2 serve workers N> on a stopped dashboard starts it on C<0.0.0.0:7890> ignoring the saved host, port and SSL - C<--host> and C<--port> each override independently, so C<--host> alone narrows the bind and leaves port 7890 plain HTTP, and C<--port> alone leaves C<0.0.0.0> - so use that command only while the dashboard is running. Every C<d2 serve> also saves the settings it ran with, so a wide bind given once persists into later restarts. Trust is still decided from the request origin and host header, not from the listen address.
 
 C<DD-OOP-LAYERS> comparisons normalise canonical path identities, so symlinked
 aliases such as macOS C</var/...> versus C</private/var/...> do not break

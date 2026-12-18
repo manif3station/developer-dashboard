@@ -28,7 +28,10 @@ pid is still the process a start token was captured for, and
 speak to the kernel in its own language. The native process table shells
 out to no `ps` - a narrower claim than this page used to make, because
 Perl paths outside that table still run `ps` for a pid's arguments, state
-or start time, and for a pid list where procfs does not stand. No
+or start time, for a pid list where procfs does not stand, and in one
+place unconditionally: a full-table `ps -eo pid=,uid=,args=` on POSIX,
+procfs or not, with further `ps` calls in the runtime, command, collector,
+action and menu paths. No
 `git branch` in the prompt. No thread module loaded by your code.
 One compiled extension, loaded once, about 200 KB on x86_64 Linux
 (204,848 bytes as built at the verified commit).
@@ -185,9 +188,11 @@ long before it was dispatched.
 
 ## 3. The process layer: spawn like you mean it
 
-The spawns this layer owns - native child processes, stream producers,
-the menu helper - go through it without a shell unless the work itself is
-a shell command. Not everything does, and this page used to say it did:
+The spawns this layer owns - native child processes and stream
+producers - go through it without a shell unless the work itself is a
+shell command. The menu helper does not: its XS bridge carries its own
+spawn, `CreateProcessW` on Windows and `posix_spawn` on POSIX, separate
+from this layer's. Not everything does, and this page used to say it did:
 saved Ajax workers and some streaming children are `IPC::Open3` children,
 collector commands run through the platform shell by design, and ordinary
 `system` calls stand in several Perl paths. The native layer is the
@@ -320,8 +325,10 @@ a lock.
 
 The Linux and Windows helper sources still stand in the tree. The Windows
 one builds; the Linux one is skipped, with the reason printed, where
-`pkg-config` or the GTK and AppIndicator development packages are absent,
-and no installer manifest brings them. They are a
+`pkg-config` or the GTK and AppIndicator development packages are absent.
+The installer manifests do bring `pkg-config` itself; what none brings is
+the GTK 3 or Ayatana development packages, as the longer account below
+says. They are a
 GTK 3 and Ayatana AppIndicator program and a Win32 tray program with
 owner-drawn popups and `TaskbarCreated` handling, each carrying its
 own small JSON parser - and this page counts their lines because

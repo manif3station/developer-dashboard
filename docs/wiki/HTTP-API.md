@@ -1,8 +1,12 @@
 <!-- verified-at: cdf579729e1ebc447b4efce60ac4f194222feaa3 -->
 # HTTP and API Routes
 
-The web service binds `127.0.0.1:7890` by default; a wider bind can be
-configured or given on the command line. Trust is decided from the remote
+A fresh runtime binds `127.0.0.1:7890`; that is not a standing promise.
+Every serve saves its host and port, so a wider bind given once, configured
+or on the command line, persists into later plain serves, and `serve
+workers N` on a stopped dashboard starts it on `0.0.0.0:7890` plain HTTP
+by default, saved host, port and SSL ignored - a defect, and neither a
+configured nor a commanded bind. Use that form only while running. Trust is decided from the remote
 address and Host header, with `DEVELOPER_DASHBOARD_SSL_PROXIED` removing
 the loopback-admin shortcut and configured SSL subject alternative names
 counting as local aliases. An empty Host from a loopback peer is admin

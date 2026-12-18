@@ -210,9 +210,13 @@ and [Skills](Skills).
 ## Doctor
 
 `d2 doctor`, which audits runtime permissions and staged helper drift
-under `~/.developer-dashboard/cli/dd/`, and with `--fix` repairs
-dashboard-managed helper content and, on Debian-family bash hosts,
-dashboard-managed shell bootstrap lines in `~/.bashrc`. See
+under the home layer's `cli/dd/` (`~/.developer-dashboard/` where it
+exists or nothing does yet, `~/.d2/` where only that name stands), and
+with `--fix` repairs dashboard-managed helper content and
+dashboard-managed shell bootstrap lines in `~/.bashrc`. There is no
+operating system, distribution or shell check on that repair: any host
+carrying the guard and those lines after it gets the finding,
+Debian-family or not. See
 [Manual](Manual) and [Runtime](Runtime).
 
 ## Dotted command
@@ -497,10 +501,15 @@ first collector run. See [Manual](Manual), [Runtime](Runtime) and
 ## Serve
 
 `d2 serve`, which starts the web service in the background by default,
-with the configured collector loops alongside it, on `127.0.0.1:7890`
-unless a host is explicitly configured. `--foreground`, `--ssl`,
-`--no-editor`, `--no-indicators`, `--workers`, `--host` and `--port`
-shape the run; several modes persist for later restarts. See
+with the configured collector loops alongside it. A fresh runtime binds
+`127.0.0.1:7890`, but every serve saves host, port, workers, SSL, editor
+and indicators, so a one-off wide bind persists into later plain serves,
+and `serve workers N` on a stopped dashboard starts it on `0.0.0.0:7890`
+plain HTTP by default, saved settings ignored - a defect; use it only
+while running. `--foreground` alone is not saved. On Windows the worker
+count is never passed to the server, but a background start still
+compares it, so a differing count means the running service is not
+reused. See
 [Runtime](Runtime).
 
 ## Session
@@ -613,9 +622,11 @@ any sorted hook files. It is not a built-in upgrade. See [Runtime](Runtime).
 ## Watchdog
 
 The supervisor managed collector loops run under. If a loop dies
-unexpectedly it restarts it, records the attempt, and after too many
-crashes inside its window marks the collector `attention_required`
-instead of silent restart churn. See [Runtime](Runtime).
+unexpectedly it restarts it and records the attempt. `attention_required`
+is one of three things, not simply too many crashes: the job lookup
+itself died, stopping a stalled loop failed, or the restart budget
+inside the window ran out, a budget counting stalled-but-alive recycles
+as well as deaths. Read `watchdog_last_error` for which. See [Runtime](Runtime).
 
 ## Which
 
