@@ -333,13 +333,17 @@ sub _cookie_session_id {
 # stand beside a record that works again the moment storage recovers. When
 # the presented id names a record that stands but cannot be read as a
 # session, the record is deleted by that id - checked unlinks, so a refusal
-# dies loud for the caller to answer by name. A readable record is left
-# exactly as from_cookie judged it: an expired one is dead already, and a
-# remote-address mismatch must not let another address end a live session
-# by presenting its cookie. No cookie, no id and no standing record are
-# the plain nothing-to-do.
-# Input: raw cookie header string or undef.
-# Output: true when an unreadable record was deleted, false otherwise;
+# dies loud for the caller to answer by name. A readable record on this
+# second look is ended too - matching, unbound or expired, an expired
+# one bound elsewhere included, so a refused deletion there is loud
+# rather than a clean redirect swallowing the error - and the one
+# record preserved is a live one bound to an address other than the one
+# presented, none presented included: another address must not end a
+# live session by presenting its cookie, and no address is not the
+# bound address. No cookie, no id and no standing record are the plain
+# nothing-to-do.
+# Input: raw cookie header string or undef, plus optional remote address.
+# Output: true when a standing record was deleted, false otherwise;
 # dies when a standing record will not unlink.
 sub delete_unreadable_presented {
     my ( $self, $cookie, %args ) = @_;
@@ -354,10 +358,17 @@ sub delete_unreadable_presented {
         # token. The one record another address must not end is a live
         # one bound elsewhere; everything else presented here - matching,
         # unbound or expired - is ended.
+        # Live is from_cookie's own judgement, the same boundary: an
+        # expiry it calls dead is dead here, a malformed one epoch 0,
+        # and a shape-valid but out-of-range one - which the timestamp
+        # parser croaks over - dead likewise, never a death out of the
+        # logout fallback over a record it exists to end.
+        my $expiry = eval { _iso8601_to_epoch( $record->{expires_at}, on_error => 'zero' ) };
+        $expiry = 0 if $@ || !defined $expiry;
         return 0
-          if defined $args{remote_addr}
+          if $expiry > time
           && defined $record->{remote_addr} && $record->{remote_addr} ne ''
-          && $record->{remote_addr} ne $args{remote_addr};
+          && ( !defined $args{remote_addr} || $record->{remote_addr} ne $args{remote_addr} );
     }
     $self->delete($session_id);
     return 1;
@@ -638,7 +649,9 @@ fails closed in C<from_cookie>,
 C<delete_unreadable_presented> lets logout end a record that stands but
 cannot be read, by the presented id, and likewise one readable only on
 the second look after a transient first read - never clean beside a
-live token - while a live record bound to another address stands, and
+live token - while a live record bound to an address other than the
+one presented, none presented included, stands, an expired record
+ended either way and a refused deletion loud, and
 C<list_records> lists the unexpired effective records for the operator
 listing, dying loud rather than returning an incomplete list over a
 corrupt or unjudgeable record or a standing root it cannot open or read,
