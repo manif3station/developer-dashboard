@@ -2217,6 +2217,12 @@ sub _edit_html {
       background: #2273c2;
       color: #fff;
     }
+    .editor-rail-add {
+      cursor: pointer;
+    }
+    .editor-rail-add .editor-rail-name {
+      text-decoration: underline;
+    }
     .editor-rail-name {
       font-size: 14px;
       font-family: Consolas, monospace;
@@ -3055,7 +3061,7 @@ sub _editor_rail_state_line {
     }
     return 'An icon for the page.'
       if $name eq 'ICON';
-    return 'Browser and search settings - add it here, Tab never creates it'
+    return 'Browser and search settings - click to add it, Tab never creates it'
       if $name eq 'HEAD';
     return 'A saved link that appears on the page.'
       if $name eq 'BOOKMARK';
@@ -3072,6 +3078,40 @@ sub _editor_rail_state_line {
     return 'Not on this page yet';
 }
 
+# _editor_code_gaps($states)
+# The CODE gaps below the highest present number (issue 598):
+# CODE1 excluded, the total missing deciding the bound, never
+# one run. Ten or fewer list individually; beyond ten each
+# contiguous run collapses to one range, a singleton single.
+# Input: section states hash reference.
+# Output: highest number, total gaps, and the runs as
+# [first, last] pairs.
+sub _editor_code_gaps {
+    my ($states) = @_;
+    my $highest = 0;
+    for my $name ( keys %$states ) {
+        if ( $name =~ /\ACODE(\d+)\z/ && $1 > $highest ) { $highest = $1; }
+    }
+    my @runs;
+    my $total = 0;
+    for my $n ( 2 .. $highest ) {
+        next if ( $states->{"CODE$n"} || 'missing' ) ne 'missing';
+        $total++;
+        if ( @runs && $runs[-1][1] == $n - 1 ) { $runs[-1][1] = $n; }
+        else { push @runs, [ $n, $n ]; }
+    }
+    return ( $highest, $total, \@runs );
+}
+
+# _editor_gap_label($run)
+# One gap run's name: CODE2 single, CODE2-CODE98 a range.
+# Input: [first, last] pair.
+# Output: label string.
+sub _editor_gap_label {
+    my ($run) = @_;
+    return $run->[0] == $run->[1] ? "CODE$run->[0]" : "CODE$run->[0]-CODE$run->[1]";
+}
+
 # _editor_rail_html($states, $first, $bodies)
 # Renders the Editor Workspace section rail as the mock stands:
 # the heading and intro paragraph, then the sections in emit
@@ -3084,12 +3124,24 @@ sub _editor_rail_state_line {
 sub _editor_rail_html {
     my ( $states, $first, $bodies ) = @_;
     my @names = @EDITOR_SECTION_ORDER;
-    my $highest = 0;
-    for my $name ( keys %$states ) {
-        if ( $name =~ /\ACODE(\d+)\z/ && $1 > $highest ) { $highest = $1; }
-    }
+    my %gap_purpose;
+    my ( $highest, $gap_total, $gap_runs ) = _editor_code_gaps($states);
+    my %run_at = map { $_->[0] => $_ } @$gap_runs;
     for my $n ( 2 .. $highest ) {
-        push @names, "CODE$n" if $states->{"CODE$n"};
+        if ( ( $states->{"CODE$n"} || 'missing' ) ne 'missing' ) {
+            push @names, "CODE$n";
+        }
+        elsif ( $gap_total <= 10 ) {
+            push @names, "CODE$n";
+            $gap_purpose{"CODE$n"} = 'A code block, in number order.';
+        }
+        elsif ( my $run = $run_at{$n} ) {
+            my $label = _editor_gap_label($run);
+            push @names, $label;
+            my $count = $run->[1] - $run->[0] + 1;
+            $gap_purpose{$label} =
+              $count == 1 ? 'A code block, in number order.' : "$count code blocks, in number order.";
+        }
     }
     my @entries;
     for my $name (@names) {
@@ -3097,6 +3149,8 @@ sub _editor_rail_html {
         my $entry_class = 'editor-rail-entry';
         $entry_class .= ' active'
           if defined $first && $name eq $first;
+        $entry_class .= ' editor-rail-add'
+          if $name eq 'HEAD' && $state eq 'missing';
         my $chip_class = 'editor-rail-state';
         my $inner =
             '<span class="editor-rail-name">'
@@ -3104,7 +3158,7 @@ sub _editor_rail_html {
           . '</span> <span class="' . $chip_class . '">'
           . _editor_rail_tag( $name, $state )
           . '</span><span class="editor-rail-purpose">'
-          . _editor_rail_state_line( $name, $state, $bodies->{$name} )
+          . ( $gap_purpose{$name} || _editor_rail_state_line( $name, $state, $bodies->{$name} ) )
           . '</span>';
         my $attrs = '';
         if ( $name eq 'HEAD' && $state eq 'missing' ) {
@@ -3217,15 +3271,19 @@ sub _editor_intro_html {
 sub _editor_guide_html {
     my ($states) = @_;
     my @listed = @EDITOR_SECTION_ORDER;
-    my $highest = 0;
-    for my $name ( keys %$states ) {
-        if ( $name =~ /\ACODE(\d+)\z/ && $1 > $highest ) { $highest = $1; }
-    }
+    my ( $highest, $gap_total, $gap_runs ) = _editor_code_gaps($states);
     for my $n ( 2 .. $highest ) {
-        push @listed, "CODE$n" if $states->{"CODE$n"};
+        push @listed, "CODE$n" if ( $states->{"CODE$n"} || 'missing' ) ne 'missing';
     }
     my @present = grep { ( $states->{$_} || 'missing' ) ne 'missing' } @listed;
     my @missing = grep { ( $states->{$_} || 'missing' ) eq 'missing' } @listed;
+    if ( $gap_total && $gap_total <= 10 ) {
+        push @missing, map { "CODE$_" } map { $_->[0] .. $_->[1] } @$gap_runs;
+    }
+    elsif ($gap_total) {
+        push @missing,
+          "$gap_total code blocks (" . join( ', ', map { _editor_gap_label($_) } @$gap_runs ) . ')';
+    }
     my $count   = scalar @present;
     my $list_for = sub {
         my (@items) = @_;
