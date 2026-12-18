@@ -638,6 +638,55 @@ sub _staged_helper_is_managed {
     return _is_dashboard_managed_helper( $content, $name ) ? 1 : 0;
 }
 
+# _core_file_mentions_command($path, $command)
+# Whether one regular core file mentions one internal command in its
+# text, the same advertisement judgement the supervision resolver
+# makes. Input: file path and command name. Output: boolean.
+sub _core_file_mentions_command {
+    my ( $path, $command ) = @_;
+    return 0 if !defined $path || $path eq '' || !-f $path;
+    return 0 if !defined $command || $command eq '';
+    open my $fh, '<:raw', $path or return 0;
+    local $/;
+    my $content = <$fh>;
+    close $fh or return 0;
+    return defined $content && $content =~ /\Q$command\E/ ? 1 : 0;
+}
+
+# _running_helper_core_path($command, $running_helper)
+# Issue 573: the one judge for the core beside whatever
+# DEVELOPER_DASHBOARD_RUNNING_HELPER names. An inherited environment
+# variable is input, never proof of provenance: the core sets it only
+# where nobody set it first and the staged wrapper exports it to
+# every child, so a builder taking the _dashboard-core beside it
+# unjudged spawned an unmarked operator file as the SSL backend and
+# the menu worker, a fifo there hanging it. Exactly as at the
+# supervision resolver, a standing core stands only where staging
+# judges it managed and it advertises the command; an unmanaged
+# standing name resolves to the shipped core, or dies loud naming
+# the core where no shipped core advertises the command, the
+# operator file untouched. An absent name keeps the standing
+# beside-the-wrapper path: there is no file there for a spawn to
+# run. Input: internal command and the variable's value, already
+# judged present by the caller in its own words.
+# Output: the core path string.
+sub _running_helper_core_path {
+    my ( $command, $running_helper ) = @_;
+    my $core = File::Spec->catfile( dirname($running_helper), '_dashboard-core' );
+    return $core if !lstat $core;
+    my $managed = _staged_helper_is_managed( $core, '_dashboard-core' );
+    return $core if $managed && _core_file_mentions_command( $core, $command );
+    my $shipped = eval { _helper_asset_path('_dashboard-core') };
+    $shipped = '' if !defined $shipped;
+    return $shipped
+      if File::Spec->canonpath($shipped) ne File::Spec->canonpath($core)
+      && _core_file_mentions_command( $shipped, $command );
+    die "Unable to run the internal command '" . ( $command || '' )
+      . "': the core $core beside the running helper is no managed core file and the shipped core is not there\n"
+      if !$managed && defined $command && $command ne '';
+    return $core;
+}
+
 # _helper_asset_path($name)
 # Resolves one private helper asset path from the repo share tree during
 # development or from the installed distribution share dir after install.

@@ -146,18 +146,20 @@ an unsupported collector mode, is that `config` fault: no collector log is
 rotated, and the cleanup that needs no config is done and named as usual,
 at the real `d2 housekeeper` command included - the shared core defers its
 startup config loads for that command alone, and every other command still
-dies loud at startup over such a config; an invalid value for a
-supported rotation key in a config that loaded is still refused
-explicitly before anything is touched, while an unsupported rotation
-key loses no whole run - that job's log alone is not rotated, the fault
-named at `ok` false, the cleanup that needs no rotation done and named.
+dies loud at startup over such a config; a rotation nobody can honour
+loses no whole run, whatever its shape - an unsupported key, an invalid
+value for a supported key, or no hash at all: that job's log alone is
+not rotated, the fault named at `ok` false, the cleanup that needs no
+rotation done and named.
 A fifo or other non-regular session name hangs no sweep: judged
 before any open, left standing and named in the report only where no
 copy stands or cannot be judged in any deeper root either, so a fifo
 shadowing a live deeper session prints the whole bearer token nowhere,
 the expired sessions beside it collected, `ok`
 false. A refused expired-session unlink is a fault in words at `ok`
-false too, the record standing, its whole id nowhere. A sweep
+false too, the record standing, its whole id nowhere, and a corrupt or
+unreadable regular session record is the same unnamed fault, standing,
+the expired sessions beside it collected. A sweep
 that cannot judge a layer touches no session at all. An expired session with
 another copy standing in a deeper root, or one storage cannot judge, is left
 governing and uncounted, so cleanup resurrects nothing. Stale is a layer

@@ -172,7 +172,10 @@ loud refusal - never a project shadow, an extension sibling or an unknown
 answer. The supervised seats judge the core the same way: the web
 listener and the collector supervisor, loop and worker spawn the staged
 core only where staging judges it managed, otherwise the shipped core
-or a loud refusal naming the core. Only a name no built-in claims resolves as a custom or skill command
+or a loud refusal naming the core; the SSL backend and system menu
+worker builders judge the core beside whatever the inherited
+running-helper variable names through one shared judge the same way,
+the variable earning an unmarked standing core nothing. Only a name no built-in claims resolves as a custom or skill command
 from the deepest child layer back to home, extension expansion included, and
 the resolved command is execed. Hook output
 streams to the terminal and is accumulated as JSON in `RESULT`, with
