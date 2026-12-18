@@ -1598,7 +1598,10 @@ C<--all>, password unchanged) cut issued sessions on their next request,
 a refused Ajax session falling through to a valid API key and a live
 WebSocket connection ended, named by a best-effort
 C<session_revoked> envelope where the socket can carry it, the
-close itself certain
+close itself certain. Revocation, password rotation and removal act
+over every copy in the visible chain only; another chain this process
+cannot see keeps its old password and its old sessions standing until
+the command is run in that chain itself
 
 =item *
 

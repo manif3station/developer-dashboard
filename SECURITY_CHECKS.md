@@ -92,7 +92,12 @@ Verify at least these controls and their nearby siblings whenever relevant:
   chain too - a layer, account or session storage cannot judge is
   never absent, tolerant ordinary discovery skips it, the auth and
   session roads stay strict and loud, no deeper copy is served or
-  certified over it, and held housekeeper items are named, not stale
+  certified over it, and held housekeeper items are named, not stale;
+  and the visible-chain limit is stated, never overclaimed -
+  revocation, password rotation and removal act over every copy in
+  the visible chain only, another chain the process cannot see
+  keeping its old password and its old sessions standing until the
+  command is run in that chain itself
 * V4: route authorization, outsider `401` behavior, saved Ajax API auth, and
   redirect-target sanitization
 * V5, V12, and V13: strict input validation, route/file allowlists,

@@ -2777,7 +2777,9 @@ unrelated command is bricked at startup. Strict is the auth seat alone:
 C<auth_roots>, C<users_roots> through it, and C<sessions_roots> force it,
 judge every layer and, outside the home, every F<.git> marker the walk
 depends on, and die loud over one storage cannot judge, so auth never
-certifies over a shadow it never saw. A strict scan reads and writes no
+certifies over a shadow in the discovered chain it never saw; a
+separate chain this process cannot see is outside that promise, and
+keeps its old password and sessions until acted on itself. A strict scan reads and writes no
 tolerant scope snapshot, for the snapshot omits exactly the layer it could
 not judge. C<< read_only => 1 >> names the home, config and session roots
 without ensuring any of them and writes no state metadata, so the per-client

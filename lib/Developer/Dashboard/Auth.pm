@@ -1104,7 +1104,11 @@ removal and username reuse cut issued sessions on their next request.
 C<revoke_sessions> cuts one user by bumping every visible layered copy of
 the account in place, each with its own fresh epoch and the password
 unchanged, so a project-context revoke cuts the inherited session at home
-too and no copy is created where none stood; it dies in words for an
+too and no copy is created where none stood. Revocation, password rotation and removal act over every copy in the
+visible chain only - the layers this process discovered; another chain,
+under a different home, layer set or installation this process cannot
+see, keeps its old password and its old sessions standing until the
+command is run in that chain itself. It dies in words for an
 unknown user or any copy it could not cut. C<remove_user> unlinks deepest
 copy first and stops at the first refusal, so a failed removal never
 resurrects an older record, its password or its sessions; C<revoke_all_sessions>
@@ -1128,7 +1132,8 @@ Rotation is in place only, never a shadow: every copy that stands is
 rewritten best effort across the copies then loud, a copy that cannot be
 judged or rewritten named and left as it stood, none created, a new account alone landing in the write root,
 so a project rotation cuts the home session and old password at home and
-a home-only removal afterwards reaches everything; neither listing drops
+a home-only removal afterwards reaches everything in the visible
+chain; neither listing drops
 a corrupt record or a root it cannot open in silence, an unknown removal
 and an extra argument on any auth action are loud, and the session
 recheck path resolves its roots read-only, ensuring no directory. A login that upgrades a legacy record or backfills an epoch

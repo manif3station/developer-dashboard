@@ -185,7 +185,11 @@ upgrade writes the account's own layer, so it grants nothing a home-only
 revoke or removal cannot reach. A revoke bumps every visible
 layered copy of the account in place, so one run in a project layer cuts
 the inherited session in a home-rooted context too, and no copy is created
-where none stood. Removing a user unlinks the deepest copy first and stops
+where none stood. Revocation, password rotation and removal act over every copy in the
+visible chain only - the layers this process discovered; another chain,
+under a different home, layer set or installation this process cannot
+see, keeps its old password and its old sessions standing until the
+command is run in that chain itself. Removing a user unlinks the deepest copy first and stops
 at the first refusal, so a failed removal never resurrects an older record,
 its password or the sessions a rotation cut. An unknown username is an error,
 never silent success, and so is a mistyped auth action. Cannot-tell is
@@ -204,8 +208,8 @@ C<list-users> is the same over a corrupt governing account or a standing
 root it cannot open. An absent root is quiet in both. Discovery for the
 account and session roots is strict, and only there: a layer, or the
 C<.git> a project outside the home is found through, that storage cannot
-judge or whose name stands dangling is loud for auth, never a shadow a
-command certifies over unseen, while no unrelated command is bricked at
+judge or whose name stands dangling is loud for auth, never a shadow in
+the discovered chain a command certifies over unseen, while no unrelated command is bricked at
 startup - C<d2 encode> beside a looped or dangling layer, the home
 layer included, or a home name standing as a regular file usable as
 no layer, answers as it did when healthy, the shipped helper running
