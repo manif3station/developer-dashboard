@@ -47,6 +47,7 @@ use Developer::Dashboard::ProcessSupervision qw(
     _close_inherited_fds
     _dashboard_core_helper_path
     _taskkill_command
+    _bounded_system
 );
 
 our $SIGNAL_RUNNER;
@@ -1313,7 +1314,7 @@ sub _signal_proven {
     return 0 if !$self->_signal_proof_holds( $pid, $proof );
     if ( $signal eq 'TASKKILL' ) {
         my @taskkill = ( _taskkill_command(), '/PID', $pid, '/F' );
-        my ( undef, undef, $status ) = capture { system @taskkill };
+        my ( undef, undef, $status ) = capture { _bounded_system @taskkill };
         return defined $status && $status == 0 ? 1 : 0;
     }
     if ( is_windows() ) {
@@ -2110,7 +2111,7 @@ sub _process_group_census_rows {
     }
     my ( $table, undef, $exit_code ) = capture {
         local $ENV{TZ} = 'UTC';
-        system 'ps', '-eo', 'pid=,ppid=,pgid=,stat=,lstart=';
+        _bounded_system 'ps', '-eo', 'pid=,ppid=,pgid=,stat=,lstart=';
         return $? >> 8;
     };
     return undef if ( defined $exit_code && $exit_code != 0 ) || !$table;
@@ -2202,7 +2203,7 @@ sub _worker_process_identity {
         $pid,
     );
     my ( $line, undef, $exit_code ) = capture {
-        system( $powershell, '-NoLogo', '-NoProfile', '-Command', $script );
+        _bounded_system( $powershell, '-NoLogo', '-NoProfile', '-Command', $script );
         return $? >> 8;
     };
     return ( undef, undef ) if defined $exit_code && $exit_code != 0;
@@ -2351,7 +2352,7 @@ sub _process_creation_epoch_posix {
     }
     my ( $lstart, undef, $exit_code ) = capture {
         local $ENV{TZ} = 'UTC';
-        system 'ps', '-o', 'lstart=', '-p', $pid;
+        _bounded_system 'ps', '-o', 'lstart=', '-p', $pid;
         return $? >> 8;
     };
     return if defined $exit_code && $exit_code != 0;
@@ -3176,7 +3177,7 @@ sub _read_process_title {
             $pid,
         );
         my ( $title, undef, $exit_code ) = capture {
-            system( $powershell, '-NoLogo', '-NoProfile', '-Command', $script );
+            _bounded_system( $powershell, '-NoLogo', '-NoProfile', '-Command', $script );
             return $? >> 8;
         };
         return if defined $exit_code && $exit_code != 0;
@@ -3187,7 +3188,7 @@ sub _read_process_title {
     }
 
     my ( $title, undef, $exit_code ) = capture {
-        system 'ps', '-o', 'args=', '-p', $pid;
+        _bounded_system 'ps', '-o', 'args=', '-p', $pid;
         return $? >> 8;
     };
     return if defined $exit_code && $exit_code != 0;
@@ -3227,7 +3228,7 @@ sub _read_process_state {
     }
 
     my ( $state, undef, $exit_code ) = capture {
-        system 'ps', '-o', 'stat=', '-p', $pid;
+        _bounded_system 'ps', '-o', 'stat=', '-p', $pid;
         return $? >> 8;
     };
     return if defined $exit_code && $exit_code != 0;
@@ -3365,7 +3366,7 @@ sub _replace_path_via_powershell {
           . ' -Force',
     );
     my ( $stdout, $stderr, $exit_code ) = capture {
-        system $powershell, '-NoLogo', '-NoProfile', '-Command', join '; ', @script;
+        _bounded_system $powershell, '-NoLogo', '-NoProfile', '-Command', join '; ', @script;
         return $? >> 8;
     };
     return ( 1, '' ) if $exit_code == 0;

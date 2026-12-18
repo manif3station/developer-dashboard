@@ -8,9 +8,10 @@ our $VERSION = '6.59';
 use Exporter 'import';
 
 use Capture::Tiny qw(capture);
+use Config qw(%Config);
 use Cwd qw(getcwd);
 use File::Spec;
-use Time::HiRes qw(sleep);
+use Time::HiRes qw(sleep time);
 
 # POSIX WITHOUT IMPORTING, deliberately. Both source modules do
 # `use POSIX qw(close setsid strftime)`, and importing `close` SHADOWS the
@@ -64,6 +65,7 @@ our @EXPORT_OK = qw(
     _helper_file_supports_internal_command
     _same_pid_namespace
     _close_inherited_fds
+    _bounded_system
 );
 
 # _reap_child_process($pid)
@@ -486,6 +488,127 @@ sub _powershell_single_quote {
     $value = '' if !defined $value;
     $value =~ s/'/''/g;
     return "'$value'";
+}
+
+# Issue 618: one shared bounded external-command road.
+# $STOP_DEADLINE, when set, is the ONE absolute wall-clock
+# deadline (Time::HiRes time) every stop command and process
+# scan is charged to: a stop entry sets it once and no burst,
+# phase or leaf may reset it, so a hang per pid can never
+# multiply and scans are charged to the same ceiling as the
+# sends. $EXTERNAL_COMMAND_SECONDS is the per-command bound
+# that stands whether or not a deadline does, so a hung table
+# read outside a stop is bounded too. Both live here, in the
+# one module every leaf already shares, so no road can read a
+# second deadline of its own.
+our $STOP_DEADLINE;
+our $EXTERNAL_COMMAND_SECONDS = 15;
+
+# _bounded_system(@argv)
+# Runs one external command in place of a list-form system(),
+# wall-clock bounded. The bound is the earlier of the shared
+# stop deadline, where one stands, and the per-command bound
+# from now. A deadline already spent starts nothing at all:
+# charging a scan to the ceiling means the command after the
+# ceiling never runs, not that it runs briefly. A command
+# still standing at its bound is ended and reaped, never
+# leaked, and answers 124, the timeout verdict, so every
+# caller reads a truthful failure and no invented rows or
+# success. Output is inherited, so a capture block around
+# the call captures exactly what system() gave it, and the
+# identity gate in front of every send is untouched: this
+# road bounds commands, it judges no pid.
+# The spawn is by the real platform, never a simulated one
+# (Config, not $^O, which a caller can localise):
+# fork and exec on POSIX, in the child's own session so the
+# bound can end what the command itself spawned, and the
+# asynchronous system() form on Windows, where no signal
+# interrupts a synchronous wait.
+# Input: command argv list, never a shell string.
+# Output: raw status as system() answers it, with $? set the
+# same, so "$? >> 8" beside the call reads the exit code.
+sub _bounded_system {
+    my (@argv) = @_;
+    my $per = $EXTERNAL_COMMAND_SECONDS;
+    $per = 15 if !defined $per || $per !~ /\A\d+(?:\.\d+)?\z/ || $per <= 0;
+    my $now   = time();
+    my $bound = $now + $per;
+    $bound = $STOP_DEADLINE
+      if defined $STOP_DEADLINE && $STOP_DEADLINE < $bound;
+    if ( !@argv || !defined $argv[0] || $argv[0] eq '' || $bound <= $now ) {
+        $? = 124 << 8;
+        return $?;
+    }
+
+    # A SIGCHLD handler of the caller's must not reap this
+    # child out from under the wait below: its status is this
+    # command's verdict. local restores the handler on every
+    # exit, and a child of the caller's ending meanwhile is a
+    # zombie for at most this command's bound.
+    local $SIG{CHLD} = 'DEFAULT';
+    my $pid;
+    if ( $Config{osname} eq 'MSWin32' ) {
+        $pid = system 1, @argv;
+        if ( !defined $pid || $pid < 1 ) {
+            $? = 127 << 8;
+            return $?;
+        }
+    }
+    else {
+        $pid = fork();
+        if ( !defined $pid ) {
+            $? = 127 << 8;
+            return $?;
+        }
+        if ( $pid == 0 ) {
+            POSIX::setsid();
+            $SIG{$_} = 'DEFAULT' for qw(TERM INT HUP ALRM CHLD PIPE);
+            if ( !exec { $argv[0] } @argv ) {
+                print {*STDERR} "Can't exec \"$argv[0]\": $!\n";
+            }
+            POSIX::_exit(127);
+        }
+    }
+    my $nohang = $Config{osname} eq 'MSWin32' ? 1 : POSIX::WNOHANG();
+    while (1) {
+        my $reaped = waitpid( $pid, $nohang );
+        return $? if $reaped == $pid;
+        if ( $reaped < 0 ) {
+
+            # Nobody to wait for and no status read: the
+            # command's verdict is unknown, and unknown is a
+            # failure here, never a success nobody saw.
+            $? = 1 << 8;
+            return $?;
+        }
+        last if time() >= $bound;
+        sleep 0.005;
+    }
+
+    # At the bound the command is ended, not abandoned: TERM
+    # to its whole session on POSIX (its own, made at the
+    # spawn, so nothing outside the command can match), a
+    # short grace, then KILL, and the child reaped either
+    # way. The grace is bounded too, so the road answers
+    # inside its bound plus that grace, never a second wait.
+    if ( $Config{osname} eq 'MSWin32' ) { kill 9, $pid }
+    else                    { kill 'TERM', -$pid }
+    my $reaped = 0;
+    my $grace  = time() + 0.25;
+    while ( time() < $grace ) {
+        if ( waitpid( $pid, $nohang ) == $pid ) { $reaped = 1; last }
+        sleep 0.005;
+    }
+    if ( !$reaped ) {
+        if ( $Config{osname} ne 'MSWin32' ) { kill 'KILL', -$pid }
+        my $reap_bound = time() + 2;
+        while ( time() < $reap_bound ) {
+            last if waitpid( $pid, $nohang ) == $pid;
+            sleep 0.005;
+        }
+    }
+    $? = 124 << 8;
+    return $?;
 }
 
 # Default procfs root; tests may use a private fixture directory so process
