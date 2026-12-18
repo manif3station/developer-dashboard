@@ -2406,7 +2406,8 @@ CHILD
         'project premise: product-written listener for editable A, shared config root, B has no choice' )
       or diag "started=" . ( $started // 'undef' ) . " error=$start_error";
     my $serve = sub {
-        my ($proj) = @_;
+        my ( $proj, $flag ) = @_;
+        $flag ||= '--no-editor';
         chdir $proj or die "chdir $proj: $!";
         my ( $out, $err, $exit ) = capture {
             system( $^X,
@@ -2414,7 +2415,7 @@ CHILD
                 '-I' . File::Spec->catdir( $repo, 'blib', 'arch' ),
                 '-I' . File::Spec->catdir( $repo, 'lib' ),
                 File::Spec->catfile( $repo, 'bin', 'd2' ),
-                'serve', '--no-editor',
+                'serve', $flag,
                 '--workers', 1, '--port', $port, '--host', '127.0.0.1' );
         };
         return ( $out, $err, $exit );
@@ -2431,6 +2432,18 @@ CHILD
     ok( $exit == 0 && $out =~ /"pid"\s*:\s*$$\b/ && $choice->($proj_a) == 1,
         'guard: the listener own project still takes explicit --no-editor and it lands' )
       or diag "exit=$exit out=$out err=$err";
+    # Same project through a symlink is the same project:
+    # identity is canonical/stat, never the spelling, so
+    # an explicit choice from the linked path reuses and
+    # lands on the one root.
+  SKIP: {
+        my $link = File::Spec->catdir( $fresh, 'proj-a-link' );
+        skip 'symlinks unavailable', 1 if !eval { symlink $proj_a, $link; 1 } || !-d $link;
+        ( $out, $err, $exit ) = $serve->( $link, '--editor' );
+        ok( $exit == 0 && $out =~ /"pid"\s*:\s*$$\b/ && $choice->($proj_a) == 0,
+            'guard: explicit choice through a symlinked project path reuses and lands' )
+          or diag "exit=$exit out=$out err=$err";
+    }
     chdir $home or die "chdir $home: $!";
     close $sock;
 }
