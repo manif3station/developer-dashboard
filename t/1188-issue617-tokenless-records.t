@@ -324,6 +324,41 @@ sub _real_d2_stop {
     return ( $exited, $output );
 }
 
+sub _slurp617 {
+    my $out = '';
+    for my $f (@_) { if ( open my $fh, '<', $f ) { local $/; $out .= <$fh> // ''; CORE::close $fh } }
+    return $out;
+}
+
+# One real foreground serve in an isolated home. Returns
+# (pid, served); output stands in out-<tag>/err-<tag> so a
+# sequence never reads an earlier run's naming.
+sub _real_foreground_serve {
+    my ( $h, $port, $tag ) = @_;
+    my $serve;
+    {
+        local $ENV{HOME} = $h;
+        local $ENV{DEVELOPER_DASHBOARD_LIFETIME_PID} = $$;
+        local $ENV{PERL5LIB} = join ':', grep { defined && $_ ne '' }
+          ( File::Spec->catdir( $repo, 'blib', 'arch' ),
+            File::Spec->catdir( $repo, 'blib', 'lib' ), $ENV{PERL5LIB} );
+        $serve = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, "-I$repo/lib", "$repo/bin/d2", 'serve', '--foreground',
+              '--host', '127.0.0.1', '--port', $port ],
+            { stdout => "$h/out-$tag", stderr => "$h/err-$tag" } );
+    }
+    push @own, $serve;
+    my $deadline = time() + 90;
+    my $served = 0;
+    while ( time() < $deadline ) {
+        if ( _listener_stands($port) ) { $served = 1; last }
+        last if Developer::Dashboard::GoRoutine::process_exited($serve);
+        sleep 0.25;
+    }
+    return ( $serve, $served );
+}
+
+
 my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
@@ -965,6 +1000,111 @@ SKIP: {
       or diag "stop output: $o2";
     ok( kill( 0, $innocent ), '617 legacy: the mismatched stranger stands' );
 }
+
+# Legacy STARTS, each kind alone (Ruth repeat: the kinds had
+# a stop road only; a fix refusing a start over a supervisor,
+# loop or ajax legacy, or silently adopting its stranger,
+# passed). Each kind gets its own home and stranger: the real
+# serve must serve by its own record, the stranger must prove
+# nobody after the start as before it, the sequence must name
+# the legacy by its own pid (start or stop - silently
+# clobbering it names nothing), and the stop must end the own
+# serve. Mismatched sequence: not guard and stop in isolation
+# but the user sequence whole - start over a mismatched
+# stopped record, stop the own serve, then start AGAIN in the
+# same home, so a fix that clears the first deadlock and
+# leaves a record the next start refuses cannot pass.
+SKIP: {
+    skip 'real serve road is POSIX here; Windows owed named', 23 if $^O eq 'MSWin32';
+    for my $kind (qw(collector-supervisor collector ajax)) {
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, $pp, $ff ) = _manager($h);
+        my $stranger = _sleeper();
+        if ( $kind eq 'collector-supervisor' ) {
+            _write_raw( $m->_collector_supervisor_statefile,
+                { pid => $stranger, status => 'running', watched_names => [] } );
+        }
+        elsif ( $kind eq 'collector' ) {
+            my $ld = $pp->collector_dir('i617.start'); make_path($ld) if !-d $ld;
+            _write_raw( File::Spec->catfile( $ld, 'loop.json' ),
+                { pid => $stranger, status => 'running', name => 'i617.start' } );
+        }
+        else {
+            my $ad = $ff->ajax_spawn_records_dir; make_path($ad) if !-d $ad;
+            _write_raw( File::Spec->catfile( $ad, "$stranger.record" ),
+                "pid=$stranger\npgid=$stranger\nstarttime=\n" );
+        }
+        my $port = _free_port();
+        my ( $serve, $served ) = _real_foreground_serve( $h, $port, 'legacy' );
+        ok( $served && ( eval { $m->web_state->{port} } // 0 ) == $port,
+            "617 legacy start: the real serve starts over a tokenless $kind legacy, by its own record" )
+          or diag "serve output: " . _slurp617( "$h/out-legacy", "$h/err-legacy" );
+        my $v = eval { $m->_identity_gate( [$stranger], kind => $kind ) } || {};
+        ok( $served && !$v->{$stranger} && kill( 0, $stranger ),
+            "617 legacy start: the $kind stranger is not adopted and stands" );
+        my ( $exited, $stop_out ) = _real_d2_stop($h);
+        my $gone = time() + 30;
+        sleep 0.25 while time() < $gone
+          && !Developer::Dashboard::GoRoutine::process_exited($serve);
+        ok( $served && $exited
+              && Developer::Dashboard::GoRoutine::process_exited($serve)
+              && !_listener_stands($port),
+            "617 legacy start: the stop ends the own serve started over the $kind legacy" );
+        my $all = _slurp617( "$h/out-legacy", "$h/err-legacy" ) . $stop_out;
+        like( $all, qr/(?:tokenless|legacy|unproven)[^\n]*\b$stranger\b|\b$stranger\b[^\n]*(?:tokenless|legacy|unproven)/i,
+            "617 legacy start: the $kind legacy is named by its own pid in the sequence, never silently clobbered" )
+          or diag "sequence output: $all";
+        ok( kill( 0, $stranger ), "617 legacy start: the $kind stranger stands through start and stop" );
+        kill 'KILL', $serve;
+        _cleanup_instance( $m, $serve );
+    }
+
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, undef, $ff ) = _manager($h);
+    my %id = $m->_record_identity_fields( $innocent, 'serve' );
+    ok( defined $id{startticks} || defined $id{starttime},
+        '617 mismatched sequence premise: a real token was read to mismatch' );
+    $id{startticks} += 999_999 if defined $id{startticks};
+    $id{starttime}  += 999_999 if defined $id{starttime};
+    my $port = _free_port();
+    _write_raw( $ff->web_state,
+        { pid => $innocent, port => $port, status => 'stopped', %id } );
+    my ( $serve, $served ) = _real_foreground_serve( $h, $port, 'first' );
+    ok( $served && ( eval { $m->web_state->{port} } // 0 ) == $port
+          && ( eval { $m->web_state->{pid} } // 0 ) != $innocent,
+        '617 mismatched sequence: the real serve starts over the mismatched record under its own pid' )
+      or diag "serve output: " . _slurp617( "$h/out-first", "$h/err-first" );
+    my ( $exited, $stop_out ) = _real_d2_stop($h);
+    my $gone = time() + 30;
+    sleep 0.25 while time() < $gone
+      && !Developer::Dashboard::GoRoutine::process_exited($serve);
+    ok( $served && $exited && Developer::Dashboard::GoRoutine::process_exited($serve)
+          && !_listener_stands($port),
+        '617 mismatched sequence: the stop ends the own serve, not the stranger' );
+    my $all = _slurp617( "$h/out-first", "$h/err-first" ) . $stop_out;
+    like( $all, qr/(?:mismatch|unproven|stale|recycled|does not match)[^\n]*\b$innocent\b|\b$innocent\b[^\n]*(?:mismatch|unproven|stale|recycled)/i,
+        '617 mismatched sequence: the mismatched record is named by pid in the sequence' )
+      or diag "sequence output: $all";
+    ok( kill( 0, $innocent ), '617 mismatched sequence: the stranger stands after the first stop' );
+    kill 'KILL', $serve;
+
+    my $port2 = _free_port();
+    my ( $serve2, $served2 ) = _real_foreground_serve( $h, $port2, 'second' );
+    ok( $served && $served2 && ( eval { $m->web_state->{port} } // 0 ) == $port2,
+        '617 mismatched sequence: a second real serve starts in the same home, no deadlock left behind' )
+      or diag "second serve output: " . _slurp617( "$h/out-second", "$h/err-second" );
+    my ($exited2) = _real_d2_stop($h);
+    $gone = time() + 30;
+    sleep 0.25 while time() < $gone
+      && !Developer::Dashboard::GoRoutine::process_exited($serve2);
+    ok( $served2 && $exited2 && Developer::Dashboard::GoRoutine::process_exited($serve2)
+          && !_listener_stands($port2),
+        '617 mismatched sequence: the second serve stops bounded and is gone' );
+    ok( kill( 0, $innocent ), '617 mismatched sequence: the stranger stands through the whole sequence' );
+    kill 'KILL', $serve2;
+    _cleanup_instance( $m, $serve2 );
+}
+
 
 # The hold variable alone, without DD_TEST_MODE, is ignored.
 SKIP: {
