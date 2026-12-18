@@ -42,7 +42,7 @@ for my $path ( sort @source_files ) {
         $line =~ s/(?:'[^'\\]*(?:\\.[^'\\]*)*'|"[^"\\]*(?:\\.[^"\\]*)*")//g;
         $line =~ s/#.*\z//;
         push @fork_calls, "$path:$line_number"
-          if $line =~ /(?<![\w:])(?:CORE::)?fork(?:\s*\(\s*\)|(?=\s*;))/;
+          if $line =~ /(?<![\w:])(?:CORE::)?fork(?:\s*\(\s*\)|(?=\s*(?:;|\/\/|\|\|)))/;
     }
     close $source_fh or die "Unable to close Perl source '$path': $!";
 }

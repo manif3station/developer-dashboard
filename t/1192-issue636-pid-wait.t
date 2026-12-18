@@ -18,7 +18,8 @@ use warnings;
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use POSIX qw(WNOHANG);
+use lib File::Spec->catdir( $Bin, '..', 'lib' );
+use Developer::Dashboard::GoRoutine ();
 use Test::More;
 use Time::HiRes ();
 # No ithreads skip: triggered routines are the threadless road, so
@@ -58,31 +59,24 @@ sub run_case {
     open my $fh, '>', $script or die $!;
     print {$fh} $prelude, $code;
     close $fh;
-    my $pid;
-    if ( $^O eq 'MSWin32' ) {
-        $pid = system( 1, $^X, @inc, $script, $result );
-    }
-    else {
-        $pid = fork // die "fork: $!";
-        if ( !$pid ) {
-            open STDOUT, '>', $result or exit 127;
-            open STDERR, '>&', \*STDOUT or exit 127;
-            exec $^X, @inc, $script, $result or exit 127;
-        }
-    }
-    # Windows helper writes its own result via END-free redirect below
+    # Native spawn, never direct Perl process creation (t/246,
+    # CodeRabbit PR640): redirection, cap and status all preserved.
+    my $errfile = "$result.err";
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, @inc, $script, $result ],
+        { stdout => $result, stderr => $errfile } );
     my $t0 = Time::HiRes::time();
     my $done = 0;
     my $status;
     while ( Time::HiRes::time() - $t0 < $cap ) {
-        if ( waitpid( $pid, WNOHANG ) == $pid ) {
-            $status = $?;    # capture at once, before anything clobbers it
+        if ( Developer::Dashboard::GoRoutine::process_exited($pid) ) {
+            $status = Developer::Dashboard::GoRoutine::wait_process($pid);
             $done = 1;
             last;
         }
         Time::HiRes::sleep(0.05);
     }
-    if ( !$done ) { kill 'KILL', $pid; waitpid( $pid, 0 ) }
+    if ( !$done ) { kill 'KILL', $pid; Developer::Dashboard::GoRoutine::wait_process($pid) }
     # CodeRabbit PR640: reaped is not succeeded. Several helpers print
     # their metrics before a final wait_process, so a die after the
     # print passed every metric. A nonzero exit or signal now reds the
@@ -94,8 +88,8 @@ sub run_case {
         capped => $done ? 0 : 1,
         wall   => Time::HiRes::time() - $t0,
         status => defined $status ? $status : -1,
-        exit   => defined $status ? ( $status >> 8 ) : -1,
-        signal => defined $status ? ( $status & 127 ) : -1,
+        exit   => defined $status ? $status : -1,
+        signal => defined $status && $status > 128 ? $status - 128 : 0,
     );
     if ( open my $in, '<', $result ) {
         while (<$in>) { $h{$1} = $2 if /^(\w+)=(.*)$/ }
@@ -103,8 +97,6 @@ sub run_case {
     diag("$name: " . join( ' ', map { "$_=$h{$_}" } sort keys %h ));
     return \%h;
 }
-# Helpers print to stdout; on Windows the script reopens it.
-$prelude =~ s/sub out/if (\$^O eq 'MSWin32' && \$ARGV[0]) { open STDOUT, '>', \$ARGV[0] or die \$!; open STDERR, '>&', \\*STDOUT; }\nsub out/;
 
 # 1 lone pid wait_all
 my $r = run_case( lone => <<'PERL' );
