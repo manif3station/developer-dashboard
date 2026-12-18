@@ -34,7 +34,7 @@ page claims more than the code keeps.
 | Form | Needs ithreads Perl? | What actually runs |
 | --- | --- | --- |
 | Plain `go sub { ... }` and `go name(args)`, including the sleeping example below and every parallel Perl callback on this page | **Yes** | The C engine clones the calling interpreter (`perl_clone`, compiled only under `USE_ITHREADS`) and runs the Perl callback on a native thread. Without ithreads it dies at the call site: it could not start an engine thread. There is no threadless Perl-callback fallback |
-| Triggered `go sub { ... }, { after => ... }` and the `every`, `readable`, `writable` and `pid` forms | No | A C event loop waits on timers, IO readiness and process exit, then invokes the callback **synchronously on the main interpreter**. Useful, and not parallel: a callback that sleeps or blocks stalls the other triggered callbacks |
+| Triggered `go sub { ... }, { after => ... }` and the `every`, `readable`, `writable` and `pid` forms | No | A C event loop waits on timers, IO readiness and process exit, then invokes the callback **synchronously on the main interpreter**. Useful, and not parallel: a callback that sleeps or blocks stalls the other triggered callbacks. Register these on the main interpreter only - one registered inside a plain `go` worker sits in that worker interpreter's own table, a worker never pumps, and the main interpreter cannot dispatch that record, so the callback does not run |
 | `spawn(\@argv, \%options)` | No | C starts a separate operating system process natively (`posix_spawn` on Unix, `CreateProcess` on Windows). Genuinely parallel because it is another process, not a routine inside this one |
 
 So the honest claim is narrower and still worth making: the engine,
@@ -611,7 +611,12 @@ Proud and true means naming the edges.
   synchronously on the main thread, so one that blocks in an ordinary
   read or sleep prevents the other triggered callbacks from running
   until it returns. Keep triggered callbacks short, and hand blocking
-  work to a plain routine or to `spawn`.
+  work to a plain routine or to `spawn`. Register them on the main
+  interpreter: a triggered callback registered inside a plain `go`
+  worker is recorded only in that worker's interpreter, which never
+  pumps, so neither it nor the main interpreter dispatches it and the
+  callback does not run. Send the request back over a channel and let
+  the main interpreter register it instead.
 - **Cancellation is cooperative.** A routine that never looks at its
   context is never forced, a running routine cannot be interrupted
   safely from outside, and an opaque XS or C call that never returns
