@@ -3756,6 +3756,208 @@ CHILD
       or diag "host=$kept->{host} port=$kept->{port} no_editor=$kept->{no_editor}";
 }
 
+# The same whole-or-not-at-all contract where the garbled
+# check cannot help (CodeRabbit 6410219926): the operator
+# config is valid, so it passes the pre-save validation,
+# the layered bind is written, and only then does the
+# operator save fail - its lock path stands as a directory,
+# a different lock from the project layer's, so nothing
+# earlier can trip on it. The refused --no-editor must not
+# leave the wide host and new port standing with read-only
+# off. Removing the lock directory and repeating the
+# identical save is the guard: the lock was the sole
+# blocker, and bind and policy then persist together.
+{
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    my $fresh = tempdir( CLEANUP => 1 );
+    my $repo  = File::Spec->catdir( $fresh, 'repo' );
+    my $layer = File::Spec->catdir( $repo, '.developer-dashboard' );
+    _wfile( File::Spec->catfile( $layer, 'config', 'config.json' ),
+        qq|{"web":{"host":"127.0.0.1","port":17890}}\n|, 0644 );
+    my $lpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+    my $lfiles = Developer::Dashboard::FileRegistry->new( paths => $lpaths );
+    my $lcfg   = Developer::Dashboard::Config->new(
+        files => $lfiles, paths => $lpaths, repo_root => $repo );
+    my $file = File::Spec->catfile(
+        $lpaths->home_runtime_path, 'config', 'config.json' );
+    _wfile( $file, "{}\n", 0644 );
+    # A directory can never be opened as the lock file, on
+    # any platform or as root.
+    make_path( $file . '.lock' );
+    local $ENV{HOME} = $fresh;
+    chdir $repo or die "chdir $repo: $!";
+    my $standing = $lcfg->web_settings;
+    ok( $lpaths->runtime_root eq $layer && -d $file . '.lock'
+          && $standing->{host} eq '127.0.0.1' && $standing->{port} == 17890
+          && $standing->{no_editor} == 0,
+        'lock-failure premise: layer active, valid home config, operator lock blocked' )
+      or diag 'runtime_root=' . $lpaths->runtime_root
+      . " host=$standing->{host} port=$standing->{port}";
+    my $saved = eval {
+        $lcfg->save_global_web_settings(
+            no_editor => 1, host => '0.0.0.0', port => 17891 );
+        1;
+    };
+    my $error = $@ // '';
+    ok( !$saved && $error =~ /Unable to persist the explicit --no-editor/,
+        'explicit --no-editor with a new bind over a blocked operator lock dies by name' )
+      or diag "saved=" . ( $saved // 'undef' ) . " error=$error";
+    my $after = $lcfg->web_settings;
+    ok( $after->{host} eq '127.0.0.1' && $after->{port} == 17890
+          && $after->{no_editor} == 0,
+        'a lock-failed explicit save leaves the standing host, port and policy unchanged' )
+      or diag "host=$after->{host} port=$after->{port} no_editor=$after->{no_editor}";
+    File::Path::remove_tree( $file . '.lock' );
+    $lcfg->save_global_web_settings(
+        no_editor => 1, host => '0.0.0.0', port => 17891 );
+    my $kept = $lcfg->web_settings;
+    chdir $home or die "chdir $home: $!";
+    ok( $kept->{host} eq '0.0.0.0' && $kept->{port} == 17891
+          && $kept->{no_editor} == 1,
+        'lock-failure guard: lock cleared, the identical save persists bind and policy' )
+      or diag "host=$kept->{host} port=$kept->{port} no_editor=$kept->{no_editor}";
+}
+
+# An operator choice that cannot be read fails closed,
+# never silently editable (CodeRabbit 6410219926). Only
+# the genuinely reachable shapes are pinned, each proven
+# by probe at this head: garbled JSON already dies in
+# load_global, in the canonical home and in the .d2 alias
+# alike (runtime_layers carries both home names, so both
+# are global files), a top-level non-object dies there
+# too, and a non-object web with no repo layer dies in
+# web_settings. What slips through is valid JSON whose
+# choice is unreadable: _operator_editor_choice treats a
+# non-object web, a non-object marker, a non-object root
+# entry or an entry without its value as no choice at
+# all, and a null value as an explicit --editor - so a
+# repo saying false wins over a --no-editor the operator
+# really saved. Each cell saves that choice through the
+# product first, proves it in force, and corrupts only
+# the named shape; the non-object web needs the repo
+# layer joined in, because the repo web object is what
+# replaces it in the merge and stops the upstream die.
+# The contract is never editable silently, not one
+# mechanism: a loud die and no_editor=1 are both safe,
+# exactly as the socket gate already judges it
+# (WebSocket _no_editor_now evals web_settings and an
+# unreadable policy answers 1), so either passes.
+{
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+    delete local $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+    require JSON::PP;
+    my $json = JSON::PP->new->canonical;
+    my $stage = sub {
+        my (%opts) = @_;
+        my $fresh = tempdir( CLEANUP => 1 );
+        my $repo  = File::Spec->catdir( $fresh, 'repo' );
+        _wfile( File::Spec->catfile( $repo, '.developer-dashboard.json' ),
+            qq|{"web":{"no_editor":$opts{repo_value}}}\n|, 0644 );
+        make_path( File::Spec->catdir( $fresh, '.d2' ) ) if $opts{alias_only};
+        my $cpaths = Developer::Dashboard::PathRegistry->new( home => $fresh );
+        my $cfiles = Developer::Dashboard::FileRegistry->new( paths => $cpaths );
+        my $ccfg   = Developer::Dashboard::Config->new(
+            files => $cfiles, paths => $cpaths, repo_root => $repo );
+        return ( $fresh, $repo, $cpaths, $ccfg );
+    };
+    my $corrupt = sub {
+        my ( $file, $mangle ) = @_;
+        open my $fh, '<:raw', $file or die "read $file: $!";
+        local $/;
+        my $cfg = $json->decode( <$fh> );
+        close $fh;
+        my $marker = $cfg->{web}{no_editor_explicit};
+        die "premise lost: no marker object in $file"
+          if ref($marker) ne 'HASH' || !keys %{$marker};
+        $mangle->( $cfg, $marker );
+        _wfile( $file, $json->encode($cfg) . "\n", 0644 );
+    };
+    my $never_editable = sub {
+        my ( $ccfg, $name ) = @_;
+        my $settings = eval { $ccfg->web_settings };
+        my $error    = $@ // '';
+        ok( ( !$settings && $error ne '' )
+              || ( $settings && $settings->{no_editor} == 1 ),
+            "$name: never silently editable - a loud die or read-only" )
+          or diag 'settings='
+          . ( $settings ? "no_editor=$settings->{no_editor}" : 'none' )
+          . " error=$error";
+    };
+
+    for my $case (
+        [ 'web is not an object', sub { $_[0]->{web} = [] } ],
+        [ 'marker is not an object',
+            sub { $_[0]->{web}{no_editor_explicit} = 1 } ],
+        [ 'root entry is not an object',
+            sub { $_[1]->{$_} = 1 for keys %{ $_[1] } } ],
+        [ 'root entry carries no value',
+            sub { $_[1]->{$_} = {} for keys %{ $_[1] } } ],
+        [ 'root entry value is null',
+            sub { $_[1]->{$_} = { no_editor => undef } for keys %{ $_[1] } } ],
+      )
+    {
+        my ( $name, $mangle ) = @{$case};
+        my ( $fresh, $repo, $cpaths, $ccfg ) = $stage->( repo_value => 'false' );
+        local $ENV{HOME} = $fresh;
+        chdir $repo or die "chdir $repo: $!";
+        $ccfg->save_global_web_settings( no_editor => 1 );
+        is( $ccfg->web_settings->{no_editor}, 1,
+            "unreadable choice premise ($name): saved --no-editor in force over repo false" );
+        $corrupt->(
+            File::Spec->catfile(
+                $cpaths->home_runtime_path, 'config', 'config.json' ),
+            $mangle );
+        $never_editable->( $ccfg, "unreadable operator choice, $name" );
+        chdir $home or die "chdir $home: $!";
+    }
+
+    # The alias is the same operator: a choice saved under
+    # .d2, the canonical home standing valid and empty
+    # beside it, must not be skipped on the way to editable
+    # when its root entry is the unreadable part.
+    {
+        my ( $fresh, $repo, $cpaths, $ccfg ) =
+          $stage->( repo_value => 'false', alias_only => 1 );
+        local $ENV{HOME} = $fresh;
+        chdir $repo or die "chdir $repo: $!";
+        $ccfg->save_global_web_settings( no_editor => 1 );
+        _wfile( File::Spec->catfile(
+                $fresh, '.developer-dashboard', 'config', 'config.json' ),
+            "{}\n", 0644 );
+        is( $ccfg->web_settings->{no_editor}, 1,
+            'unreadable alias premise: .d2 --no-editor in force, canonical valid and empty' );
+        $corrupt->(
+            File::Spec->catfile( $fresh, '.d2', 'config', 'config.json' ),
+            sub { $_[1]->{$_} = 1 for keys %{ $_[1] } } );
+        $never_editable->( $ccfg, 'unreadable .d2 root entry beside a valid canonical' );
+        chdir $home or die "chdir $home: $!";
+    }
+
+    # Guards: no operator file at all is not an unreadable
+    # choice - the repo value stands in both directions -
+    # and a valid explicit --editor stays editable, so a
+    # fix may not close everything it cannot prove open.
+    {
+        my ( $fresh, $repo, $cpaths, $ccfg ) = $stage->( repo_value => 'false' );
+        local $ENV{HOME} = $fresh;
+        chdir $repo or die "chdir $repo: $!";
+        my $absent = File::Spec->catfile(
+            $cpaths->home_runtime_path, 'config', 'config.json' );
+        ok( !-e $absent && $ccfg->web_settings->{no_editor} == 0,
+            'unreadable guard: no operator file, repo false still stands' );
+        _wfile( File::Spec->catfile( $repo, '.developer-dashboard.json' ),
+            qq|{"web":{"no_editor":true}}\n|, 0644 );
+        is( $ccfg->web_settings->{no_editor}, 1,
+            'unreadable guard: no operator file, repo true still stands' );
+        $ccfg->save_global_web_settings( no_editor => 0 );
+        my $editor = $ccfg->web_settings->{no_editor};
+        chdir $home or die "chdir $home: $!";
+        is( $editor, 0,
+            'unreadable guard: a valid explicit --editor stays editable' );
+    }
+}
+
 done_testing();
 
 __END__
