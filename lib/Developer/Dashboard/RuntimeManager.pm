@@ -94,14 +94,15 @@ sub new {
 # Best effort beside the serve itself.
 # Input: host, port, workers, ssl. Output: true value.
 sub _write_web_starting_record {
-    my ( $self, $host, $port, $workers, $ssl ) = @_;
+    my ( $self, $host, $port, $workers, $ssl, $status ) = @_;
+    $status = 'starting' if !defined $status;
     eval {
         $self->_write_web_state(
             {
                 host => $host, pid => $$ + 0, port => $port + 0,
                 process_name => $self->_web_process_title( $host, $port ),
                 started_at => _now_iso8601( tz => 'utc' ),
-                status => 'starting', workers => $workers + 0,
+                status => $status, workers => $workers + 0,
                 ssl => $ssl + 0,
                 $self->_record_identity_fields( $$, 'serve' ),
             }
@@ -122,7 +123,7 @@ sub _clear_own_web_starting_record {
         my $state = $self->web_state;
         $self->_cleanup_web_files
           if $state && ( $state->{pid} // 0 ) == $$
-          && ( $state->{status} // '' ) eq 'starting';
+          && ( $state->{status} // '' ) =~ /\A(?:starting|running)\z/;
         1;
     };
     return 1;
@@ -168,7 +169,12 @@ sub start_web {
         local $ENV{DEVELOPER_DASHBOARD_WEB_SSL}     = $ssl;
         local $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT} =
           $self->{paths} ? $self->{paths}->state_root : '';
-        $self->_write_web_starting_record( $host, $port, $workers, $ssl );
+        # One record, before the title: the foreground serve
+        # is this process, so its identity record is the
+        # running record itself, written early enough that a
+        # stop during the build proves it; a failed build
+        # clears it below. No second write replaces it.
+        $self->_write_web_starting_record( $host, $port, $workers, $ssl, 'running' );
         local $0 = $self->_web_process_title( $host, $port );
         my $server = eval { $self->{app_builder}->( host => $host, port => $port, workers => $workers, ssl => $ssl ) };
         if ( my $build_error = $@ ) {
@@ -179,20 +185,7 @@ sub start_web {
         # pid, start token and scope - before it serves, so
         # a later stop proves it instead of guessing from a
         # title. Best effort beside the serve itself.
-        eval {
-            $self->{files}->write( 'web_pid', "$$\n" );
-            $self->_write_web_state(
-                {
-                    host => $host, pid => $$ + 0, port => $port + 0,
-                    process_name => $self->_web_process_title( $host, $port ),
-                    started_at => _now_iso8601( tz => 'utc' ),
-                    status => 'running', workers => $workers + 0,
-                    ssl => $ssl + 0,
-                    $self->_record_identity_fields( $$, 'serve' ),
-                }
-            );
-            1;
-        };
+        eval { $self->{files}->write( 'web_pid', "$$\n" ); 1; };
         $self->_start_websocket_companion;
         my $result    = eval { $server->run };
         my $run_error = $@;
