@@ -1,0 +1,229 @@
+use strict;
+use warnings;
+
+# Issue 598: a missing HEAD is the only clickable section-list
+# entry and must say and look so (Ada pass 22 after mock, Ryan
+# ruling 18 Dec 2026: click wording, cursor pointer, HEAD name
+# underlined); and CODE gaps below the highest present number
+# carry their own missing entry and purpose line, in the rail
+# and in the guide summary alike. Large gaps are bounded by
+# Ryan's ruling: up to ten missing code blocks listed
+# individually; beyond ten, one collapsed entry naming the
+# range (CODE2-CODE98) with the count in its purpose line
+# ("97 code blocks, in number order."), and the summary gives
+# the count and range, never every name.
+
+use File::Temp qw(tempdir);
+use Test::More;
+use FindBin qw($Bin);
+use lib "$Bin/lib";
+use lib "$Bin/../lib";
+use lib "$Bin/../blib/lib";
+use lib "$Bin/../blib/arch";
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::Web::App;
+
+my $APP = 'Developer::Dashboard::Web::App';
+
+sub states {
+    my (%over) = @_;
+    my %s = map { $_ => 'present' } qw(TITLE ICON HEAD BOOKMARK NOTE STASH HTML CODE1);
+    for my $k ( keys %over ) {
+        if ( defined $over{$k} ) { $s{$k} = $over{$k} }
+        else                     { delete $s{$k} }
+    }
+    return \%s;
+}
+
+sub rail  { $APP->can('_editor_rail_html')->( $_[0], undef, {} ) }
+sub guide { $APP->can('_editor_guide_html')->( $_[0] ) }
+
+sub entries {
+    my ($html) = @_;
+    my @out;
+    while ( $html =~ /<a class="(editor-rail-entry[^"]*)"([^>]*)>(.*?)<\/a>/gs ) {
+        my ( $class, $attrs, $inner ) = ( $1, $2, $3 );
+        my ($name)    = $inner =~ /editor-rail-name">([^<]+)</;
+        my ($state)   = $inner =~ /editor-rail-state">([^<]+)</;
+        my ($purpose) = $inner =~ /editor-rail-purpose">([^<]*)</;
+        push @out, { class => $class, attrs => $attrs, name => $name,
+                     state => $state, purpose => $purpose };
+    }
+    return @out;
+}
+sub by_name { my ( $html, $n ) = @_; my ($e) = grep { ( $_->{name} // '' ) eq $n } entries($html); return $e || {} }
+sub names   { map { $_->{name} } entries( $_[0] ) }
+
+# --- HEAD missing: wording and affordance ---
+{
+    my $r = rail( states( HEAD => 'missing' ) );
+    my $h = by_name( $r, 'HEAD' );
+    ok( $h->{name}, 'HEAD missing: entry stands' );
+    is( $h && $h->{purpose},
+        'Browser and search settings - click to add it, Tab never creates it',
+        'HEAD missing: Ada click wording exact' );
+    ok( index( $r, 'add it here' ) < 0, 'HEAD missing: old wording gone' );
+    like( $h ? $h->{attrs} : '', qr/ddAddSection\('HEAD'\)/, 'HEAD missing: click behaviour stands' );
+    like( $h ? $h->{class} : '', qr/\beditor-rail-add\b/,
+        'HEAD missing: entry carries the add affordance class' );
+    my @clickable = grep { $_->{attrs} =~ /onclick|href/ } entries($r);
+    is( scalar @clickable, 1, 'HEAD missing: no other entry is clickable' );
+    my @add = grep { $_->{class} =~ /\beditor-rail-add\b/ } entries($r);
+    is( scalar @add, 1, 'HEAD missing: affordance class on HEAD alone' );
+}
+
+# CSS, from a real served editor page (the t/1187 staging), so
+# the affordance is judged where a browser meets it.
+{
+    my $home = tempdir( CLEANUP => 1 );
+    local $ENV{HOME} = $home;
+    delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+    delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+    my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $app   = Developer::Dashboard::Web::App->new(
+        auth     => Developer::Dashboard::Auth->new( files => $files, paths => $paths ),
+        config   => Developer::Dashboard::Config->new( files => $files, paths => $paths ),
+        pages    => Developer::Dashboard::PageStore->new( paths => $paths ),
+        sessions => Developer::Dashboard::SessionStore->new( paths => $paths ) );
+    my $res  = $app->handle( path => '/', remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' } );
+    my $html = $res->[2];
+    if ( ref $html eq 'HASH' && ref $html->{stream} eq 'CODE' ) {
+        my $out = ''; $html->{stream}->( sub { $out .= $_[0] if defined $_[0] } ); $html = $out;
+    }
+    is( $res->[0], 200, 'fresh editor serves' );
+    like( $html, qr/\.editor-rail-add\s*\{[^}]*cursor:\s*pointer/s,
+        'CSS: the add entry carries cursor pointer' );
+    like( $html, qr/\.editor-rail-add\s+\.editor-rail-name\s*\{[^}]*text-decoration:\s*underline/s,
+        'CSS: the add entry name is underlined' );
+    unlike( $html, qr/\.editor-rail-entry\s*\{[^}]*cursor:\s*pointer/s,
+        'CSS: plain entries gain no pointer' );
+}
+
+# --- HEAD present and empty: unchanged controls ---
+{
+    my $h = by_name( rail( states() ), 'HEAD' );
+    is( $h->{purpose}, 'Already on this page', 'HEAD present: line unchanged' );
+    is( $h->{attrs}, '', 'HEAD present: not clickable' );
+    unlike( $h->{class}, qr/editor-rail-add/, 'HEAD present: no affordance class' );
+    my $e = by_name( rail( states( HEAD => 'present and empty' ) ), 'HEAD' );
+    is( $e->{purpose}, 'Already on this page, empty', 'HEAD empty: line unchanged' );
+    is( $e->{attrs}, '', 'HEAD empty: not clickable' );
+}
+
+# --- CODE1 and CODE3: CODE2 missing, in order, both surfaces ---
+{
+    my $s = states( ICON => 'missing', HEAD => 'missing', CODE3 => 'present' );
+    my $r = rail($s);
+    my @n = names($r);
+    my ($i1) = grep { $n[$_] eq 'CODE1' } 0 .. $#n;
+    is_deeply( [ @n[ $i1 .. $#n ] ], [qw(CODE1 CODE2 CODE3)],
+        'CODE1+CODE3: CODE2 stands between them in emit order' );
+    my $g = by_name( $r, 'CODE2' );
+    is( $g && $g->{state}, 'missing', 'CODE2 gap: state missing' );
+    is( $g && $g->{purpose}, 'A code block, in number order.',
+        'CODE2 gap: Ada purpose line' );
+    ok( index( guide($s), 'ICON, HEAD and CODE2 are not created yet.' ) >= 0,
+        'guide summary names the CODE2 gap' );
+}
+
+# --- Edge cells ---
+{
+    my $r = rail( states( CODE1 => undef, CODE3 => 'present' ) );
+    my @n = names($r);
+    is_deeply( [ grep { /^CODE/ } @n ], [qw(CODE1 CODE2 CODE3)],
+        'CODE3 alone: CODE1 and CODE2 missing below it' );
+    is( by_name( $r, 'CODE2' )->{purpose}, 'A code block, in number order.',
+        'CODE3 alone: gap purpose stands' );
+
+    my $m = rail( states( CODE3 => 'present', CODE6 => 'present' ) );
+    is_deeply( [ grep { /^CODE/ } names($m) ],
+        [qw(CODE1 CODE2 CODE3 CODE4 CODE5 CODE6)],
+        'multiple gaps: every number to the highest, none above' );
+    is( by_name( $m, 'CODE5' )->{state}, 'missing', 'multiple gaps: CODE5 missing' );
+
+    my $none = rail( states( CODE1 => 'missing' ) );
+    is_deeply( [ grep { /^CODE/ } names($none) ], ['CODE1'],
+        'no CODE at all: CODE1 alone, nothing invented' );
+
+    my $c = rail( states( CODE2 => 'present', CODE3 => 'present' ) );
+    is_deeply( [ grep { /^CODE/ } names($c) ], [qw(CODE1 CODE2 CODE3)],
+        'contiguous: unchanged' );
+    is( by_name( $c, 'CODE2' )->{purpose}, 'Already on this page',
+        'contiguous: present line unchanged' );
+    ok( index( guide( states( CODE2 => 'present', CODE3 => 'present' ) ),
+            'every section is on this page.' ) >= 0,
+        'contiguous full page: summary unchanged' );
+}
+
+# --- The bound: ten individual, beyond ten collapsed ---
+{
+    my $ten = rail( states( CODE12 => 'present' ) );
+    is_deeply( [ grep { /^CODE/ } names($ten) ],
+        [ 'CODE1', ( map { "CODE$_" } 2 .. 11 ), 'CODE12' ],
+        'exactly ten gaps: listed individually' );
+
+    my $eleven = rail( states( CODE13 => 'present' ) );
+    is_deeply( [ grep { /^CODE/ } names($eleven) ],
+        [qw(CODE1 CODE2-CODE12 CODE13)],
+        'eleven gaps: one collapsed range entry' );
+    my $e = by_name( $eleven, 'CODE2-CODE12' );
+    is( $e && $e->{state}, 'missing', 'collapsed: state missing' );
+    is( $e && $e->{purpose}, '11 code blocks, in number order.',
+        'collapsed: count in the purpose line' );
+
+    my $s99 = states( CODE1 => undef, CODE99 => 'present' );
+    my $r99 = rail($s99);
+    is_deeply( [ grep { /^CODE/ } names($r99) ],
+        [qw(CODE1 CODE2-CODE98 CODE99)],
+        'CODE99 alone: bounded rail, range named' );
+    is( by_name( $r99, 'CODE2-CODE98' )->{purpose},
+        '97 code blocks, in number order.', 'CODE99: count exact' );
+    my $g99 = guide($s99);
+    ok( index( $g99, '97 code blocks (CODE2-CODE98)' ) >= 0,
+        'CODE99 summary: count and range' );
+    ok( index( $g99, 'CODE50' ) < 0, 'CODE99 summary: never every name' );
+    ok( index( $r99, 'CODE100' ) < 0, 'nothing invented above the highest' );
+}
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1190-issue598-editor-rail-gaps.t - HEAD click visible, CODE gaps listed and bounded
+
+=head1 PURPOSE
+
+Pin Ada pass 22 HEAD wording and affordance, CODE gap entries in
+rail and guide summary, and the ten-gap collapsed bound.
+
+=head1 WHY IT EXISTS
+
+A missing HEAD looked like every plain entry, and a missing CODE2
+had no entry at all, against the 592 sentences.
+
+=head1 WHEN TO USE
+
+When changing the editor section list, guide summary or rail CSS.
+
+=head1 HOW TO USE
+
+prove -Ilib -Iblib/lib -Iblib/arch t/1190-issue598-editor-rail-gaps.t
+
+=head1 WHAT USES IT
+
+The issue 598 TDD cycle.
+
+=head1 EXAMPLES
+
+CODE1 and CODE3 show CODE2 missing between them; CODE99 alone
+shows one CODE2-CODE98 entry.
+
+=cut
