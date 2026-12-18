@@ -687,8 +687,11 @@ sub _terminate_spawned_web_child {
 
 # _complete_record_or_no_pid($data, $kind)
 # Issue 617: a live pid is published only with its start
-# token. The writer reads the live token itself where the
-# caller carried none; a failed token read drops the pid,
+# token. Only self-knowledge may mint that token: a writer
+# handed another live pid with none drops it, never reads a
+# stranger's token and publishes it as proven own (a child
+# may have died and its pid recycled); a failed self read
+# drops the pid too,
 # never publishes it tokenless (a tokenless record blocks
 # its own instance while no stop may signal it). A pid not
 # running is bookkeeping no gate can prove either way and
@@ -705,6 +708,7 @@ sub _complete_record_or_no_pid {
     return $data if !eval { $self->_pid_is_running($pid) };
     $data = { %$data };
     delete @{$data}{qw(startticks starttime)};
+    if ( $pid != $$ ) { delete $data->{pid}; return $data }
     my %fields = eval { $self->_record_identity_fields( $pid, $kind ) };
     if ( defined $fields{startticks} || defined $fields{starttime} ) {
         $data->{$_} = $fields{$_}
@@ -4050,9 +4054,10 @@ sub _read_ajax_spawn_records {
 sub _write_ajax_spawn_record {
     my ( $self, $rec ) = @_;
     my $path = $rec->{file} or return 0;
-    # Issue 617: complete or none. A record with no token
-    # reads the live token itself; a failed read publishes
-    # nothing, never an empty starttime.
+    # Issue 617: complete or none. Only self-knowledge may
+    # mint a token; another pid with none, or a failed self
+    # read, publishes nothing, never an empty starttime and
+    # never a stranger as proven own.
     if ( !defined $rec->{starttime} || $rec->{starttime} !~ /^\d+$/ ) {
         $rec = { %$rec };
         delete $rec->{starttime};
@@ -4060,6 +4065,7 @@ sub _write_ajax_spawn_record {
             $rec->{starttime} = $rec->{startticks};
         }
         elsif ( defined $rec->{pid} && $rec->{pid} =~ /^\d+$/
+            && $rec->{pid} == $$
             && eval { $self->_pid_is_running( $rec->{pid} ) } )
         {
             my %fields = eval { $self->_record_identity_fields( $rec->{pid}, 'ajax' ) };
