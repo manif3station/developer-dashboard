@@ -89,7 +89,6 @@ sub run_case {
         wall   => Time::HiRes::time() - $t0,
         status => defined $status ? $status : -1,
         exit   => defined $status ? $status : -1,
-        signal => defined $status && $status > 128 ? $status - 128 : 0,
     );
     if ( open my $in, '<', $result ) {
         while (<$in>) { $h{$1} = $2 if /^(\w+)=(.*)$/ }
@@ -200,28 +199,35 @@ cmp_ok( $r->{tout} // 99, '<', 2, 'timeout prompt' );
 
 # 7 spin: long child, no early callback, CPU ceiling
 $r = run_case( spin => <<'PERL', 20 );
-my $p=child(4); my $t0=now(); my ($ran,$at)=(0,0);
-go sub { $ran=1; $at=now()-$t0 }, { pid=>$p };
+my $p=child(4); my $t0=now(); my ($ran,$at,$exited)=(0,0,0);
+go sub { $ran=1; $at=now()-$t0;
+  $exited=Developer::Dashboard::GoRoutine::process_exited($p)?1:0 }, { pid=>$p };
 my @c0=times(); wait_all(); my @c1=times();
-out( ran=>$ran, at=>$at, cpu=>($c1[0]+$c1[1])-($c0[0]+$c0[1]) );
+out( ran=>$ran, at=>$at, exited=>$exited, cpu=>($c1[0]+$c1[1])-($c0[0]+$c0[1]) );
 Developer::Dashboard::GoRoutine::wait_process($p);
 PERL
 ok( !$r->{capped} && $r->{ran}, 'long child fires' );
 cmp_ok( $r->{at} // 0, '>=', 3.5, 'no callback before exit' );
 cmp_ok( $r->{at} // 99, '<', 5, 'long child within 1s of a 4s exit' );
 cmp_ok( $r->{cpu} // 99, '<', 0.5, 'no spin: waiter CPU under 0.5s in 4s' );
+ok( $r->{exited}, 'child truly exited inside its callback, not merely late' );
 
 # 8 EINTR: handled signal mid far-timer wait must not extend it
 SKIP: {
     skip 'EINTR is POSIX only', 5 if $^O eq 'MSWin32';
     $r = run_case( eintr => <<'PERL', 15 );
-my $signals=0; $SIG{USR1} = sub { $signals++ };
-my $parent=$$;
+# Synchronised, CodeRabbit PR640: fixed delay from spawn proved no
+# ordering. Sender waits for the ready marker written at wait entry,
+# and the handler counts only signals while the wait flag stands.
+my ($signals,$in_wait)=(0,0); $SIG{USR1} = sub { $signals++ if $in_wait };
+my $parent=$$; my $ready="$ARGV[0].ready";
 my $s = Developer::Dashboard::GoRoutine::spawn(
-  [ $^X, '-e', "select undef,undef,undef,2.5; kill 'USR1', $parent; select undef,undef,undef,0.2; kill 'USR1', $parent;" ], {} );
+  [ $^X, '-e', "my \$d=time()+20; select undef,undef,undef,0.02 while !-e \$ARGV[0] && time()<\$d; select undef,undef,undef,0.8; kill 'USR1', $parent; select undef,undef,undef,0.3; kill 'USR1', $parent;", $ready ], {} );
 my $t0=now(); my $ran=0;
 go sub { $ran=1 }, { after=>3 };
+$in_wait=1; open my $rf,'>',$ready or die $!; close $rf;
 Developer::Dashboard::GoRoutine::pump(undef);
+$in_wait=0;
 out( ran=>$ran, elapsed=>now()-$t0, signals=>$signals );
 Developer::Dashboard::GoRoutine::wait_process($s);
 PERL
@@ -237,17 +243,18 @@ PERL
 # 9 two pids staggered
 $r = run_case( twopids => <<'PERL', 20 );
 my $a=child(1,3); my $b=child(3,4); my $t0=now();
-my %at;
-go sub { $at{a}=now()-$t0 }, { pid=>$a };
-go sub { $at{b}=now()-$t0 }, { pid=>$b };
+my %at; my %ex;
+go sub { $at{a}=now()-$t0; $ex{a}=Developer::Dashboard::GoRoutine::process_exited($a)?1:0 }, { pid=>$a };
+go sub { $at{b}=now()-$t0; $ex{b}=Developer::Dashboard::GoRoutine::process_exited($b)?1:0 }, { pid=>$b };
 wait_all();
-out( a=>$at{a}//-1, b=>$at{b}//-1 );
+out( a=>$at{a}//-1, b=>$at{b}//-1, exa=>$ex{a}//0, exb=>$ex{b}//0 );
 Developer::Dashboard::GoRoutine::wait_process($a);
 Developer::Dashboard::GoRoutine::wait_process($b);
 PERL
 cmp_ok( $r->{a} // 99, '<', 2, 'first pid prompt' );
 cmp_ok( $r->{b} // 0, '>=', 2.5, 'second pid not early' );
 cmp_ok( $r->{b} // 99, '<', 4, 'second pid within 1s of a 3s exit' );
+ok( $r->{exa} && $r->{exb}, 'both children truly exited inside their callbacks' );
 
 # 10 docs: the GoRoutine POD names the ruled bound where pid is
 # described. Wiki is Tim's paper and is not judged here.
