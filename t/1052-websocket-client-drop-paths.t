@@ -108,9 +108,20 @@ my $tick_job = {
     cwd      => 'home',
     interval => 1,
 };
+# Issue 552 caps collector output at 1,000,000 bytes per stream,
+# so one 1 MiB line no longer overflows anything: capped, it stands
+# about 48,000 bytes under MAX_OUT_BUFFER (1,048,576), identical
+# runs are never redelivered, and the producer stands for ever -
+# exactly the proof 1112 red on ARM64 and Windows. The cap is per
+# stream and combined is stdout plus stderr, so 1 MiB on each
+# stream primes 2,000,000 bytes whole at subscribe, before one
+# flush: the overflow latch sets deterministically, with no
+# kernel-buffer arithmetic and no timing race. The premise cell
+# below asserts the staged combined output really passes the
+# bound, so the next cap change reds by name.
 my $firehose_job = {
-    name     => 'ws.firehose',
-    command  => q{perl -e "print q(x) x 1048576, qq(\n)"},
+    name    => 'ws.firehose',
+    command => q{perl -e "print q(x) x 1048576, qq(\n); print STDERR q(y) x 1048576, qq(\n)"},
     cwd      => 'home',
     interval => 1,
 };
@@ -191,7 +202,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'server did not start', 4 if !$started;
+    skip 'server did not start', 6 if !$started;
 
     # The slow client first, while the server is fresh: it reads,
     # pauses, and reads again, and is never dropped.
@@ -210,7 +221,21 @@ SKIP: {
     # The overflow client: it subscribes to the firehose and never
     # reads. Its out-buffer overflows, the flush attempts fail, and
     # the drop must follow: producer emptied, idle-stamped and reaped,
-    # and the socket closed by the server.
+    # and the socket closed by the server. Premise first, waited for
+    # and asserted: the firehose run standing in the combined file
+    # really passes the out-buffer bound, or this case judges
+    # nothing (issue 552's per-stream cap, proof 1112).
+    my $combined_bytes = 0;
+    for ( 1 .. 40 ) {
+        my $combined = $store->read_output('ws.firehose')->{combined};
+        $combined_bytes = defined $combined ? length $combined : 0;
+        last if $combined_bytes > Developer::Dashboard::WebSocket::MAX_OUT_BUFFER();
+        Time::HiRes::sleep(0.5);
+    }
+    ok( $combined_bytes > Developer::Dashboard::WebSocket::MAX_OUT_BUFFER(),
+        'premise: the staged firehose combined output passes MAX_OUT_BUFFER' )
+      or diag "combined bytes standing: $combined_bytes, bound: "
+      . Developer::Dashboard::WebSocket::MAX_OUT_BUFFER();
     my ( $dead, undef ) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $dead, 'ws:collector:ws.firehose' );
     my $dropped = 0;
@@ -279,8 +304,11 @@ pin follows whatever fields the implementation keeps on it.
 
 =head1 EXAMPLES
 
-The firehose collector prints a one-megabyte line every second; the
-overflow case subscribes and never reads, then polls producer_count
+The firehose collector prints a one-megabyte line on each stream
+every second (issue 552 caps each stream at 1,000,000 bytes, so one
+stream alone stands under the out-buffer bound); a premise cell
+asserts the combined output passes that bound, then the overflow
+case subscribes and never reads, polls producer_count
 until the drop and the idle reap show, and checks the server closed
 the socket. The slow control subscribes to the one-line-per-second
 collector, pauses its reading for three seconds, and is still

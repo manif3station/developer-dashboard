@@ -140,15 +140,26 @@ sub start_web {
 # follows the web: it starts with the web, on the web settings'
 # websocket port, and its listener is released when the web stops.
 # A companion that cannot start is reported as a warning and never
-# fails the web start itself.
+# fails the web start itself - with one exception, issue 547:
+# under an SSL serve (DEVELOPER_DASHBOARD_WEB_SSL, set by the
+# foreground roads before the companion starts, the background
+# child included through its --ssl foreground form) the
+# companion terminates TLS with the dashboard certificate, and
+# a certificate death there is rethrown, never swallowed as an
+# ordinary warning: the web must not serve believing the
+# bridge is up while every wss client is refused.
 # Input: none.
 # Output: true when the companion is running, false when it is not.
 sub _start_websocket_companion {
     my ($self) = @_;
     return 1 if $self->{websocket_server};
+    my $ssl = $ENV{DEVELOPER_DASHBOARD_WEB_SSL} ? 1 : 0;
     my $started = eval {
         require Developer::Dashboard::WebSocket;
-        my $server = Developer::Dashboard::WebSocket->new( paths => $self->{paths} );
+        my $server = Developer::Dashboard::WebSocket->new(
+            paths => $self->{paths},
+            ssl   => $ssl,
+        );
         # Issue 343, arm one: register this process's
         # companion teardown as the web server's close hook,
         # so a signal-driven close of the serve - whose
@@ -193,6 +204,20 @@ sub _start_websocket_companion {
             my $ws_port = $self->_configured_websocket_port;
             $self->_record_companion_bind_failure($ws_port)
               if defined $ws_port;
+        }
+        # Issue 547: the certificate death in the ssl form is
+        # the one failure that leaves here as a death, named,
+        # so the serve fails loudly instead of standing with
+        # a dead bridge. Judged by the sentinel WebSocket puts
+        # first on every certificate death (Q review), never
+        # by the wording behind it, and stripped before the
+        # death is shown.
+        my $sentinel = Developer::Dashboard::WebSocket->can('CERTIFICATE_DEATH')
+          ? Developer::Dashboard::WebSocket::CERTIFICATE_DEATH()
+          : undef;
+        if ( $ssl && defined $sentinel && index( $error, $sentinel ) == 0 ) {
+            $error = substr( $error, length $sentinel );
+            die "Dashboard websocket companion did not start: $error\n";
         }
         warn "Dashboard websocket companion did not start: $error\n";
         return 0;

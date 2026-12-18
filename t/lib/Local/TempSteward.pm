@@ -4,6 +4,7 @@ use strict;
 use warnings;
 
 use File::Path qw(remove_tree);
+use Errno qw(EPERM);
 use File::Spec;
 use Time::HiRes ();
 
@@ -136,11 +137,24 @@ sub _read_entry {
     return ( $entry{path} && $entry{pid} ) ? \%entry : undef;
 }
 
+# Registry files by directory reading, never glob: core glob
+# splits its pattern on whitespace, so a temp root containing
+# a space made every record under it invisible.
+sub _registry_files {
+    my ($pattern) = @_;
+    my $root = registry_root();
+    opendir my $dh, $root or return ();
+    my @files = map { File::Spec->catfile( $root, $_ ) }
+      grep { /$pattern/ } readdir $dh;
+    closedir $dh;
+    return @files;
+}
+
 sub _entries {
     my $root = registry_root();
     return () if !-d $root;
     my @entries;
-    for my $file ( glob( File::Spec->catfile( $root, 'e-*' ) ) ) {
+    for my $file ( _registry_files(qr/\Ae-/) ) {
         my $entry = _read_entry($file);
         push @entries, [ $file, $entry ] if $entry;
     }
@@ -168,9 +182,183 @@ sub _starttime {
     return $fields[19];
 }
 
+# Issue 547: the Windows owner watch. A bare kill(0) there is
+# process-object existence, not life: GoRoutine::spawn keeps
+# one handle open per child until it is collected, and prove
+# holds its test's handle while it waits for pipe EOF, so an
+# exited owner read alive for as long as anyone held a handle.
+# The steward, holding the inherited pipe, never saw the
+# death and never exited; the harness waiting on the pipe
+# waited for a process waiting on it. Circular, bounded by
+# nothing, three Windows legs running.
+#
+# The check is the discipline this tree already carries in
+# Local::DockerGuard and ProcessSupervision: OpenProcess for
+# QUERY_LIMITED_INFORMATION on the exact pid, GetProcessId
+# never answering a different pid, and life judged by the
+# signalled process and its exit code - a failed query is
+# no evidence, never a guessed death.
+# Existence is never life, and a live process that cannot be
+# signalled - the System process is the staged case - still
+# reads alive.
+#
+# It stands self-contained here, not imported: the steward is
+# spawned with only this library directory in its path, so the
+# product modules and the GoRoutine XS are not its to require,
+# and DockerGuard would drag its capture machinery into every
+# steward. Win32::API is loaded lazily, once; Unix legs never
+# pay for it.
+my $_WINDOWS_PROCESS_API;
+my $_WINDOWS_PROCESS_API_FAILED;
+my $_WINDOWS_STILL_ACTIVE              = 259;
+my $_WINDOWS_QUERY_LIMITED_INFORMATION = 0x1000;
+my $_WINDOWS_ERROR_ACCESS_DENIED       = 5;
+my $_WINDOWS_SYNCHRONIZE               = 0x00100000;
+my $_WINDOWS_WAIT_OBJECT_0             = 0;
+my $_WINDOWS_WAIT_TIMEOUT              = 258;
+
+sub _windows_process_api {
+    return $_WINDOWS_PROCESS_API if defined $_WINDOWS_PROCESS_API;
+    return undef if $_WINDOWS_PROCESS_API_FAILED;
+    my $api = eval {
+        require Win32::API;
+        my $open_process = Win32::API->new( 'kernel32', 'OpenProcess', 'NIN', 'Q' );
+        die "OpenProcess import failed\n" if !defined $open_process;
+        my $get_exit_code = Win32::API->new( 'kernel32', 'GetExitCodeProcess', 'QP', 'I' );
+        die "GetExitCodeProcess import failed\n" if !defined $get_exit_code;
+        my $get_process_id = Win32::API->new( 'kernel32', 'GetProcessId', 'Q', 'N' );
+        die "GetProcessId import failed\n" if !defined $get_process_id;
+        my $close_handle = Win32::API->new( 'kernel32', 'CloseHandle', 'Q', 'I' );
+        die "CloseHandle import failed\n" if !defined $close_handle;
+        # Imported up front, never after a failed open: the
+        # error is read in the next call, with no import
+        # machinery between the failure and its reading.
+        my $get_last_error = Win32::API->new( 'kernel32', 'GetLastError', '', 'I' );
+        die "GetLastError import failed\n" if !defined $get_last_error;
+        my $wait = Win32::API->new( 'kernel32', 'WaitForSingleObject', 'QN', 'N' );
+        die "WaitForSingleObject import failed\n" if !defined $wait;
+        {
+            open_process   => $open_process,
+            get_exit_code  => $get_exit_code,
+            get_process_id => $get_process_id,
+            close_handle   => $close_handle,
+            get_last_error => $get_last_error,
+            wait_single    => $wait,
+        };
+    };
+    if ( !$api ) {
+        my $reason = $@ // '';
+        $reason =~ s/\s+/ /g;
+        $reason =~ s/\A\s+|\s+\z//g;
+        $_WINDOWS_PROCESS_API_FAILED = $reason ne '' ? $reason : 1;
+        return undef;
+    }
+    $_WINDOWS_PROCESS_API = $api;
+    return $api;
+}
+
+# A watch without the Win32 query refuses, by name
+# (CodeRabbit Major, PR 557). Answering alive in silence was
+# the indefinite poll and the retained directories; a bare
+# kill(0) is the circular wait this check replaced; a guessed
+# death releases a living owner's directories; a lifetime
+# bound is a guessed death by clock. So the check itself dies
+# loudly, a steward that cannot judge its owner exits on that
+# refusal with nothing released, and registration - which must
+# never break the caller's own work - records the directory,
+# names the missing query once, and starts no steward. The
+# refusal is about guessing life or death, not about records
+# that need no owner verdict at all (CodeRabbit, PR 557): a
+# blind registration still prunes an aged record the reader
+# rejects and a record whose directory is already gone, or
+# ordinary File::Temp cleanup would leave one more standing
+# record behind every run. A standing directory, whatever its
+# owner, is never released blind. On a permanently API-less box
+# the directories leak to the machine guard; nothing hangs and
+# nothing living is released.
+sub _blind_watch_message {
+    my $reason = $_WINDOWS_PROCESS_API_FAILED;
+    $reason = defined $reason && $reason ne '1' ? " ($reason)" : '';
+    return "Local::TempSteward: Win32::API unavailable$reason; "
+      . "the owner watch cannot judge a process, so it refuses "
+      . "rather than guessing life or death\n";
+}
+
+sub _windows_watch_blind {
+    return $^O eq 'MSWin32' && !_windows_process_api() ? 1 : 0;
+}
+
+my $BLIND_WATCH_WARNED;
+
+sub _warn_blind_watch_once {
+    return if $BLIND_WATCH_WARNED;
+    $BLIND_WATCH_WARNED = 1;
+    my $message = _blind_watch_message();
+    $message =~ s/\n\z//;
+    warn "$message; no steward is started and no owner is judged, "
+      . "records needing no verdict are pruned and directories "
+      . "are recorded but unmonitored\n";
+    return;
+}
+
+sub _owner_alive_windows {
+    my ($pid) = @_;
+    my $api = _windows_process_api();
+    die _blind_watch_message() if !$api;
+    my $handle = $api->{open_process}->Call( $_WINDOWS_QUERY_LIMITED_INFORMATION | $_WINDOWS_SYNCHRONIZE, 0, $pid );
+    if ( !$handle ) {
+
+        # A failed open is not one answer (CodeRabbit, PR 557;
+        # the GoRoutine XS process_running discipline, t/1145):
+        # ERROR_ACCESS_DENIED means the process stands and
+        # this user may not open it, and a live owner the watch
+        # merely may not open must never read dead, or its
+        # directories are released under it.
+        # Confirmed absence - ERROR_INVALID_PARAMETER for a
+        # pid that does not stand - and every other failure
+        # read dead, as the XS answers.
+        my $error = $api->{get_last_error}->Call();
+        return defined $error && $error == $_WINDOWS_ERROR_ACCESS_DENIED ? 1 : 0;
+    }
+    my $real_pid = $api->{get_process_id}->Call($handle);
+    my $code_buf = pack 'L', 0;
+    my $ok = $api->{get_exit_code}->Call( $handle, $code_buf );
+    my $code = $ok ? unpack( 'L', $code_buf ) : undef;
+    # The signalled process, not the code alone: exit status
+    # 259 is STILL_ACTIVE's own number.
+    my $waited = $api->{wait_single}->Call( $handle, 0 );
+
+    # Closed on every path once opened, and closed before the
+    # verdict: a handle this watch held open would itself keep
+    # the exited owner's object standing.
+    $api->{close_handle}->Call($handle);
+    # Only a different pid is evidence against identity. A
+    # failed GetProcessId answers 0 (undef on a Perl-side call
+    # failure), and that is a query that said nothing about a
+    # handle OpenProcess opened by the exact pid - never a
+    # death, and never a reason to ignore the wait below.
+    return 0 if defined $real_pid && $real_pid && $real_pid != $pid;
+    return 0 if defined $waited && $waited == $_WINDOWS_WAIT_OBJECT_0;
+    return 1 if defined $waited && $waited == $_WINDOWS_WAIT_TIMEOUT;
+    # WAIT_FAILED is no verdict of its own: a real exit code
+    # still proves the end, 259 is ambiguous, and a failed
+    # code read is no evidence at all - ambiguous and no
+    # evidence poll again, never a guessed death releasing a
+    # living owner's directories.
+    return 1 if !defined $code;
+    return $code == $_WINDOWS_STILL_ACTIVE ? 1 : 0;
+}
+
 sub _owner_alive {
     my ( $pid, $starttime ) = @_;
-    return 0 if !$pid || !kill( 0, $pid );
+    return 0 if !$pid || $pid !~ /\A\d+\z/;
+    return _owner_alive_windows($pid) if $^O eq 'MSWin32';
+    if ( !kill( 0, $pid ) ) {
+        # EPERM proves a pid exists, not that it is still the
+        # recorded owner: it reaches the start-time comparison
+        # below, with alive as fallback when /proc cannot read.
+        return 0 if $! != EPERM;
+    }
     return 1 if !defined $starttime;
     my $now = _starttime($pid);
     return 1 if !defined $now;    # cannot read /proc: kill 0 is the evidence
@@ -241,7 +429,7 @@ sub _release {
         remove_tree($dir);
         remove_tree($dir) if -d $dir;
     }
-    for my $file ( glob( File::Spec->catfile( registry_root(), 'e-*' ) ) ) {
+    for my $file ( _registry_files(qr/\Ae-/) ) {
         my $entry = _read_entry($file);
         unlink $file if $entry && $entry->{path} eq $dir;
     }
@@ -263,8 +451,14 @@ sub _scope {
     return defined $abs && $abs ne '' ? $abs : File::Spec->rel2abs($cwd);
 }
 
-sub _sweep {
-    my ($scope) = @_;
+# The prune that needs no liveness verdict, sighted or blind
+# (CodeRabbit, PR 557). An aged record the reader rejects and
+# a record whose directory is already gone say nothing about
+# whether an owner lives, so dropping them guesses neither
+# life nor death. Returns the entries whose directories still
+# stand: only a sighted sweep may go on to judge their owners,
+# and a standing directory is never released blind.
+sub _prune_records_needing_no_verdict {
     # Prune entry files the reader rejects (Q round 3 claim 1,
     # PR 336): a torn write leaves them behind, and every other
     # path iterates only validated entries, so without this pass
@@ -272,17 +466,27 @@ sub _sweep {
     # the file's age: a registration still being written is
     # momentarily partial, and its file is never a minute old,
     # so a live write is never taken.
-    for my $file ( glob( File::Spec->catfile( registry_root(), 'e-*' ) ) ) {
+    for my $file ( _registry_files(qr/\Ae-/) ) {
         next if _read_entry($file);
         my $mtime = ( stat $file )[9];
         unlink $file if defined $mtime && time() - $mtime > 60;
     }
+    my @standing;
     for my $pair ( _entries() ) {
         my ( $file, $entry ) = @$pair;
         if ( !-d $entry->{path} ) {
             unlink $file;
             next;
         }
+        push @standing, $pair;
+    }
+    return @standing;
+}
+
+sub _sweep {
+    my ($scope) = @_;
+    for my $pair ( _prune_records_needing_no_verdict() ) {
+        my ( $file, $entry ) = @$pair;
         next if _owner_alive( $entry->{pid}, $entry->{starttime} );
         # Issue 381: a registration releases only its own suite's
         # dead-owner leftovers. An entry scoped to another suite
@@ -297,8 +501,8 @@ sub _sweep {
         _release( $entry->{path} );
     }
     # Steward error logs of dead stewards are dropped with them.
-    for my $err ( glob( File::Spec->catfile( registry_root(), 'steward-*.err' ) ) ) {
-        if ( $err =~ /steward-(\d+)\.err\z/ && !kill( 0, $1 ) ) {
+    for my $err ( _registry_files(qr/\Asteward-.*\.err\z/) ) {
+        if ( $err =~ /steward-(\d+)\.err\z/ && !_owner_alive( $1, undef ) ) {
             unlink $err;
         }
     }
@@ -318,7 +522,17 @@ sub register {
         }
     }
     my $scope = _scope();
-    _sweep($scope);
+    if ( _windows_watch_blind() ) {
+        _warn_blind_watch_once();
+
+        # No owner is judged and no standing directory is
+        # touched, but the records that need no verdict do not
+        # accumulate just because the watch is blind.
+        _prune_records_needing_no_verdict();
+    }
+    else {
+        _sweep($scope);
+    }
     my $file = _entry_file($dir);
     if ( open my $fh, '>', $file ) {
         print {$fh} "format=percent-1\n";
@@ -335,6 +549,10 @@ sub register {
 
 sub _ensure_steward {
     return if $ENV{DD_HARNESS_STEWARD_CHILD};
+    if ( _windows_watch_blind() ) {
+        _warn_blind_watch_once();
+        return;
+    }
     return if $STEWARD_STARTED_FOR && $STEWARD_STARTED_FOR == $$;
     my $module_path = $INC{'Local/TempSteward.pm'} or return;
     my $lib_dir     = $module_path;
@@ -381,6 +599,11 @@ sub steward_main {
     my $owner_starttime = $ENV{STEWARD_OWNER_STARTTIME};
     $owner_starttime = undef
       if !defined $owner_starttime || $owner_starttime !~ /\A\d+\z/;
+
+    # The child's own path, not the parent's preflight, decides
+    # what this steward can query: a blind steward exits here,
+    # loudly, releasing nothing, rather than polling blind.
+    die _blind_watch_message() if _windows_watch_blind();
     while (1) {
         if ( !_owner_alive( $owner_pid, $owner_starttime ) ) {
             for my $pair ( _entries() ) {
@@ -467,7 +690,14 @@ the space stayed consumed invisibly, and a flooding fixture's log
 grew without bound on a small temporary filesystem. The machine
 guard bounds the impact after hours; this steward is the harness's
 own arrangement, so a run's directories are released when the run
-ends and its files are capped while it runs.
+ends and its files are capped while it runs. On Windows the owner
+watch needs Win32::API for an exact-pid exit proof; without it the
+watch refuses loudly rather than guessing, registration records
+directories unmonitored and starts no steward, and the machine
+guard is what reclaims them. Records needing no liveness verdict
+are still pruned blind - an aged record the reader rejects, and a
+record whose directory is already gone - while no standing
+directory is ever released without the query.
 
 =head1 WHEN TO USE
 
