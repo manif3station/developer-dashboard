@@ -2863,14 +2863,26 @@ SKIP: {
     # Items file: restoration SIGKILLs the orphan, so the
     # worker cannot remove its own items file; cleanup must.
     {
-        my $dir = tempdir( CLEANUP => 1 );
+        my $dir = tempdir( CLEANUP => 1 ); my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
         local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = File::Spec->catfile( $dir, 'menu.lock' );
         my ( $command, $entries ) = _worker_command( $dir, 'standing' );
         my $runner = _runner($command);
         my ( $stood, $restored, $items, $result );
         capture { $result = eval { $runner->run_with( sub {
             $stood = _wait_entries( $entries, 1, 20 );
-            $items = $runner->{items_file};
+            # Never the runner field: the start verdict wait is
+            # seven seconds, so under load the worker enters
+            # after it and the service never learns the items
+            # file (proof 1325, VM, premise undef). The verdict
+            # artefact names it whenever it lands.
+            my ($first) = _entries($entries);
+            my $until = time + 30;
+            while ( time < $until ) {
+                my $v = _slurp( _watch_file( $tmp, 'verdict' ) );
+                if ( $first && $v =~ /\Astarted\t$first\t([^\n]+)/ ) { $items = $1; last }
+                select undef, undef, undef, 0.05;
+            }
             my ($watcher) = _entry_parents($entries);
             kill 'KILL', $watcher if $watcher && $watcher != $$;
             $restored = _wait_entries( $entries, 2, 40 );
@@ -3058,7 +3070,7 @@ SKIP: {
     my $lock = File::Spec->catfile( $dir, 'menu.lock' );
     local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
     my ( $command, $entries ) = _worker_command( $dir, 'standing' );
-    my ( $watcher, $staged );
+    my ( $watcher, $staged, $stopped );
     my %pre = map { $_->{pid} => 1 } grep { $_->{ppid} == $$ }
       @{ Developer::Dashboard::GoRoutine::process_table()->{rows} || [] };
     my $result = eval { _runner($command)->run_with( sub {
@@ -3071,28 +3083,43 @@ SKIP: {
         my $dead = $monitor && _gone_inside( 10, $monitor );
         kill 'STOP', $watcher if $watcher && $watcher != $$;
         my $note = _watch_file( $tmp, 'watcher' );
+        # Signal-recording stranger, not state inference
+        # (proof 1325, macOS state=R): a stopped process state
+        # letter cannot say who signalled it. Pending TERM
+        # delivers on CONT and records; KILL leaves it dead.
+        my $sigfile = File::Spec->catfile( $dir, 'stranger-signals' );
+        my $ready = File::Spec->catfile( $dir, 'stranger-ready' );
         if ( open my $pipe, '-|', '/bin/sh', '-c',
-            '"$0" -e "sleep 300" >/dev/null 2>&1 & echo $!', $^X ) {
+            '"$0" -e \'$SIG{TERM}=sub{open my $h,q{>>},$ARGV[0];print {$h} qq{TERM\n};close $h};open my $r,q{>},$ARGV[1];print {$r} qq{1\n};close $r;sleep 300\' "$1" "$2" >/dev/null 2>&1 & echo $!',
+            $^X, $sigfile, $ready ) {
             $watcher = <$pipe>; chomp $watcher; close $pipe;
+            my $until = time + 30;
+            select undef, undef, undef, 0.05 while !-e $ready && time < $until;
             kill 'STOP', $watcher if $watcher && $watcher != $$;
-            my $until = time + 10;
+            $until = time + 30;
             select undef, undef, undef, 0.05
               while $watcher && time < $until
               && ( ( eval { Developer::Dashboard::GoRoutine::process_row($watcher) } || {} )->{state} || '' ) !~ /\AT/;
+            $stopped = $watcher
+              && ( ( eval { Developer::Dashboard::GoRoutine::process_row($watcher) } || {} )->{state} || '' ) =~ /\AT/ ? 1 : 0;
         }
         if ( $watcher && $note && open my $fh, '>', $note ) {
-            print {$fh} "$watcher \n"; close $fh; $staged = $dead ? 1 : 0;
+            print {$fh} "$watcher \n"; close $fh; $staged = $dead && $stopped ? 1 : 0;
         }
         return 'served';
     } ) };
     ok( $staged, 'empty token premise: stranger noted bare, monitor dead' );
     my $srow = $watcher
       ? eval { Developer::Dashboard::GoRoutine::process_row($watcher) } : undef;
+    my $state_after = $srow ? ( $srow->{state} // 'undef' ) : 'norow';
+    kill 'CONT', $watcher if $watcher && $watcher != $$;
+    select undef, undef, undef, 0.5;
+    my $signals = _slurp( File::Spec->catfile( $dir, 'stranger-signals' ) );
     ok( $watcher && Developer::Dashboard::GoRoutine::process_running($watcher)
-          && $srow && ( $srow->{state} || '' ) =~ /\AT/,
+          && $signals eq '',
         'empty token: a bare pid is never signalled on a token platform' )
       or diag 'stranger=', $watcher // 'undef',
-        ' state=', ( $srow ? ( $srow->{state} // 'undef' ) : 'norow' );
+        ' state=', $state_after, ' signals=[', $signals, ']';
     is( $result, 'served', 'empty token: result stands, bounded' );
     # The STOPped stranger dies here, and every detached sleeper
     # in this file is redirected: left standing on prove's stdout
@@ -4493,7 +4520,11 @@ HANG
         ok( @pids && kill( 0, $child ),
             "hang premise $mode: child entered the stop" )
           or diag "pids=[@pids] err=", _slurp( File::Spec->catfile( $dir, 'err' ) );
-        my $ended = _gone_inside( 30, $child );
+        # The product verdict loop alone is forty seconds, so a
+        # thirty second cell bound reds an honest bounded stop
+        # under load (proof 1325, macOS). Ninety still reds a
+        # forever hang, with the returned artefact required.
+        my $ended = _gone_inside( 90, $child );
         my $returned = _slurp( File::Spec->catfile( $dir, 'returned' ) );
         ok( $ended && $returned =~ /\Aret=/, $name )
           or diag "ended=$ended returned=[$returned] pids=[@pids] err=",
