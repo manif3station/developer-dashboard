@@ -4009,7 +4009,7 @@ LOOP
 # never block orphan cleanup for ever, and an unreadable
 # living orphan is a refusal, never a silent ended.
 SKIP: {
-    skip 'orphan pipe cells need POSIX', 11 if $^O eq 'MSWin32';
+    skip 'orphan pipe cells need POSIX', 15 if $^O eq 'MSWin32';
     require POSIX;
     my $sleeper=sub { Developer::Dashboard::GoRoutine::spawn([ $^X,'-e','sleep 60' ],{}) };
     {   my $dir=tempdir(CLEANUP=>1); my $pid=$sleeper->();
@@ -4173,6 +4173,106 @@ WATCH
                   " started=", scalar(grep { $_ eq 'started' } @seen),
                   " worker=", kill(0,$pid)?'standing':'gone';
         kill 'KILL',$pid;
+    }
+
+    {   # Main loop hang (hostile at 8cbd540): the refusal loop
+        # now checks the stopping file, the main loop and its
+        # wait still never do. The common case is worse than
+        # refusal: a stop that cannot prove the watcher writes
+        # the file and returns without a TERM, and a watcher
+        # with a standing worker ignores it for ever, menu up.
+        my $dir=tempdir(CLEANUP=>1);
+        my %state=( config=>{collectors=>[]}, platform=>'macos',
+            worker_command=>[ $^X,'-e','1' ], indicators=>[], service=>$$,
+            map { $_=>File::Spec->catfile($dir,$_) } qw(verdict worker watcher shutdown) );
+        $state{stopping_file}=File::Spec->catfile($dir,'stopping');
+        $state{state}=File::Spec->catfile($dir,'state.json');
+        _write($state{state}, JSON::XS->new->utf8->canonical->encode(\%state));
+        my $record=File::Spec->catfile($dir,'record');
+        my $script=_write(File::Spec->catfile($dir,'main.pl'), <<'MAIN');
+use strict; use warnings;
+my ($state,$record)=@ARGV;
+require Developer::Dashboard::SystemMenu::Runner;
+my $append=sub { open my $h,'>>',$record or die $!; print {$h} $_[0]; close $h };
+no warnings 'redefine';
+*Developer::Dashboard::SystemMenu::Runner::start=sub {
+    my $self=shift;
+    my $pid=Developer::Dashboard::GoRoutine::spawn([ $^X,'-e','sleep 60' ],{});
+    $self->{menu_pid}=$pid; $self->{items_file}='';
+    $append->("started $pid\n"); return $pid;
+};
+*Developer::Dashboard::SystemMenu::Runner::stop=sub {
+    my $self=shift; $append->("stopped\n");
+    kill 'KILL',$self->{menu_pid} if $self->{menu_pid}; return 1;
+};
+Developer::Dashboard::SystemMenu::Runner->watcher_main($state);
+MAIN
+        my @inc=map { "-I$_" } grep { !ref && length } @INC;
+        my $child=Developer::Dashboard::GoRoutine::spawn(
+          [ $^X,@inc,$script,$state{state},$record ],
+          { stdout=>File::Spec->catfile($dir,'out'), stderr=>File::Spec->catfile($dir,'err') });
+        my $lines=sub { open my $h,'<',$record or return (); map { chomp; $_ } <$h> };
+        my $until=time+30; my $worker;
+        while (time<$until && !$worker) {
+            ($worker)=map { /\Astarted ([0-9]+)/ ? $1 : () } $lines->();
+            select undef,undef,undef,0.05 if !$worker;
+        }
+        ok( $worker && kill(0,$worker) && kill(0,$child),
+            'main loop premise: watcher standing with a live worker' )
+          or diag "record=[", join(',', $lines->()), "] child=$child err=", _slurp(File::Spec->catfile($dir,'err'));
+        _write($state{stopping_file},"1\n");
+        my $ended=_gone_inside(8,$child); kill 'KILL',$child if !$ended;
+        my @seen=$lines->();
+        ok( $ended && grep({ $_ eq 'stopped' } @seen),
+            'main loop: stopping file ends a standing watcher bounded, worker stopped not orphaned' )
+          or diag "ended=$ended record=[@seen] worker=", $worker && kill(0,$worker)?'standing':'gone';
+        kill 'KILL',$worker if $worker;
+    }
+    {   # Same omission in the backoff wait: no worker, stopping
+        # file written before the wait, and the watcher must
+        # never restart the menu the stop just ended.
+        my $dir=tempdir(CLEANUP=>1);
+        my %state=( config=>{collectors=>[]}, platform=>'macos',
+            worker_command=>[ $^X,'-e','1' ], indicators=>[], service=>$$,
+            map { $_=>File::Spec->catfile($dir,$_) } qw(verdict worker watcher shutdown) );
+        $state{stopping_file}=File::Spec->catfile($dir,'stopping');
+        $state{state}=File::Spec->catfile($dir,'state.json');
+        _write($state{state}, JSON::XS->new->utf8->canonical->encode(\%state));
+        my $record=File::Spec->catfile($dir,'record');
+        my $release=File::Spec->catfile($dir,'release');
+        my $script=_write(File::Spec->catfile($dir,'wait.pl'), <<'WAIT');
+use strict; use warnings;
+my ($state,$record,$release)=@ARGV;
+require Developer::Dashboard::SystemMenu::Runner;
+my $append=sub { open my $h,'>>',$record or die $!; print {$h} $_[0]; close $h };
+no warnings 'redefine';
+*Developer::Dashboard::SystemMenu::Runner::start=sub {
+    $append->("started\n");
+    my $until=time+60;
+    select undef,undef,undef,0.05 while !-e $release && time<$until;
+    return undef;
+};
+*Developer::Dashboard::SystemMenu::Runner::stop=
+  sub { $append->("stopped\n"); return 1 };
+Developer::Dashboard::SystemMenu::Runner->watcher_main($state);
+WAIT
+        my @inc=map { "-I$_" } grep { !ref && length } @INC;
+        my $child=Developer::Dashboard::GoRoutine::spawn(
+          [ $^X,@inc,$script,$state{state},$record,$release ],
+          { stdout=>File::Spec->catfile($dir,'out'), stderr=>File::Spec->catfile($dir,'err') });
+        my $lines=sub { open my $h,'<',$record or return (); map { chomp; $_ } <$h> };
+        my $until=time+30;
+        select undef,undef,undef,0.05
+          while !grep({ $_ eq 'started' } $lines->()) && time<$until;
+        ok( grep({ $_ eq 'started' } $lines->()) && kill(0,$child),
+            'backoff wait premise: first start held, no worker' )
+          or diag "record=[", join(',', $lines->()), "] err=", _slurp(File::Spec->catfile($dir,'err'));
+        _write($state{stopping_file},"1\n"); _write($release,"1\n");
+        my $ended=_gone_inside(8,$child); kill 'KILL',$child if !$ended;
+        my @seen=$lines->();
+        ok( $ended && 1 == grep({ $_ eq 'started' } @seen),
+            'backoff wait: stopping file ends it bounded, menu never restarted after the stop' )
+          or diag "ended=$ended starts=", scalar(grep { $_ eq 'started' } @seen), " record=[@seen]";
     }
 }
 
