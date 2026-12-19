@@ -942,6 +942,232 @@ PROBE
     }
 }
 
+# Hugo PR676 low (19 Dec 2026): the Windows link-count and
+# reparse checks fail open on an undeclared runtime dependency.
+# Win32::API stands test-only and Win32API::File nowhere, so a
+# production Windows install without them silently has neither
+# check, and the proof legs carry the test dependency so they
+# cannot see it. Two seats. (1) Declaration, judged by running
+# the carriers, never by module presence: cpanfile through its
+# own DSL and Makefile.PL through a stubbed WriteMakefile, each
+# with $^O stood at MSWin32 and at linux, so runtime-on-Windows
+# and absent-off-Windows are both forced and an unconditional
+# declaration that would break a Linux install reds. dist.ini
+# cannot run here, so its sections are parsed: an MSWin32
+# conditional seat ([OSPrereqs / MSWin32] or [DynamicPrereqs]
+# naming MSWin32) carrying both modules in module form, and
+# neither module unconditional in [Prereqs]. (2) Unread is
+# named, never silent: module absent and API failure, both
+# checks, in a fresh child per case (so a warn-once road is
+# honest), judged as a warning or a refusal naming the check
+# and the failure. Fail-closed and named-warning both pass;
+# silence and a bare module error do not. Successful reads are
+# the controls: a road warning on every call reds there.
+{
+    my $stage = tempdir( CLEANUP => 1 );
+    my $write = sub {
+        my ( $path, $text ) = @_;
+        make_path( dirname($path) );
+        open my $fh, '>', $path or die "write $path: $!";
+        print {$fh} $text;
+        close $fh or die "close $path: $!";
+        return $path;
+    };
+
+    my $cpan_probe = $write->( File::Spec->catfile( $stage, 'cpan628.pl' ), <<'CPAN' );
+use strict;
+use warnings;
+my ( $os, $file ) = @ARGV;
+our $phase = 'runtime';
+sub requires   { print join( "\t", $phase, 'requires',   $_[0] ), "\n" }
+sub recommends { print join( "\t", $phase, 'recommends', $_[0] ), "\n" }
+sub on { my ( $name, $code ) = @_; local $phase = $name; $code->() }
+local $^O = $os;
+my $ok = do $file;
+die "cpanfile: $@" if $@;
+die "cpanfile: $!" if !defined $ok;
+CPAN
+
+    my $stub = File::Spec->catdir( $stage, 'stub' );
+    $write->( File::Spec->catfile( $stub, 'ExtUtils', 'MakeMaker.pm' ), <<'MM' );
+package ExtUtils::MakeMaker;
+use strict;
+use warnings;
+use Exporter qw(import);
+our @EXPORT = qw(WriteMakefile);
+sub WriteMakefile {
+    my %args = @_;
+    for my $seat ( [ runtime => $args{PREREQ_PM} ], [ test => $args{TEST_REQUIRES} ] ) {
+        my ( $phase, $reqs ) = @$seat;
+        print join( "\t", $phase, 'requires', $_ ), "\n" for sort keys %{ $reqs || {} };
+    }
+    return 1;
+}
+1;
+MM
+    $write->( File::Spec->catfile( $stub, 'File', 'ShareDir', 'Install.pm' ), <<'SD' );
+package File::ShareDir::Install;
+use strict;
+use warnings;
+use Exporter qw(import);
+our @EXPORT_OK = qw(install_share);
+sub install_share { return }
+sub postamble { return '' }
+1;
+SD
+    my $make_probe = $write->( File::Spec->catfile( $stage, 'make628.pl' ), <<'MAKE' );
+use strict;
+use warnings;
+my ( $os, $file ) = @ARGV;
+local $^O = $os;
+my $ok = do $file;
+die "Makefile.PL: $@" if $@;
+die "Makefile.PL: $!" if !defined $ok;
+MAKE
+
+    my $carrier = sub {
+        my ( $probe, $os, $rel, @inc ) = @_;
+        my ( $out, $err, $exit ) = capture {
+            system( $^X, ( map { "-I$_" } @inc ), $probe, $os,
+                File::Spec->catfile( $Bin, '..', $rel ) );
+        };
+        my %seen;
+        for my $line ( split /\r?\n/, $out ) {
+            my ( $phase, $kind, $module ) = split /\t/, $line;
+            $seen{$phase}{$module} = $kind if defined $module;
+        }
+        return ( \%seen, $exit, $err );
+    };
+
+    for my $seat (
+        [ 'cpanfile',    $cpan_probe, 'cpanfile' ],
+        [ 'Makefile.PL', $make_probe, 'Makefile.PL', $stub ],
+      )
+    {
+        my ( $name, $probe, $rel, @inc ) = @$seat;
+        my ( $win, $wexit, $werr ) = $carrier->( $probe, 'MSWin32', $rel, @inc );
+        my ( $lin, $lexit, $lerr ) = $carrier->( $probe, 'linux',   $rel, @inc );
+        ok( $wexit == 0 && $lexit == 0
+              && ( $win->{runtime}{'Dancer2'} // '' ) eq 'requires'
+              && ( $lin->{runtime}{'Dancer2'} // '' ) eq 'requires',
+            "628 declaration premise: $name runs whole at both operating systems and its standing runtime set is read back" )
+          or diag "win exit=$wexit err=$werr linux exit=$lexit err=$lerr";
+        ok( ( $win->{runtime}{'Win32::API'} // '' ) eq 'requires'
+              && ( $win->{runtime}{'Win32API::File'} // '' ) eq 'requires',
+            "628 declaration: $name requires Win32::API and Win32API::File at runtime on MSWin32, module form, never test-only or nowhere" )
+          or diag "runtime=[@{[ sort keys %{ $win->{runtime} || {} } ]}] test=[@{[ sort keys %{ $win->{test} || {} } ]}]";
+        ok( !exists $lin->{runtime}{'Win32::API'} && !exists $lin->{runtime}{'Win32API::File'},
+            "628 declaration control: $name carries neither Windows module at runtime off MSWin32, so a Linux install is never asked for them" );
+    }
+
+    my $dist = _slurp( File::Spec->catfile( $Bin, '..', 'dist.ini' ) );
+    my %section;
+    my $current = '';
+    for my $line ( split /\r?\n/, $dist ) {
+        if ( $line =~ /\A\[([^\]]+)\]/ ) { $current = $1; next }
+        $section{$current} .= "$line\n";
+    }
+    my $conditional = '';
+    for my $name ( keys %section ) {
+        $conditional .= $section{$name}
+          if $name =~ /OSPrereqs\s*\/\s*MSWin32/
+          || ( $name =~ /DynamicPrereqs/ && $section{$name} =~ /MSWin32/ );
+    }
+    ok( $conditional =~ /Win32::API/ && $conditional =~ /Win32API::File/,
+        '628 declaration: dist.ini carries both Windows modules in an MSWin32 conditional runtime seat, agreeing with cpanfile and Makefile.PL' )
+      or diag "sections=[@{[ sort keys %section ]}]";
+    ok( ( $section{'Prereqs'} // '' ) !~ /Win32(?:::API|API::File)/,
+        '628 declaration control: dist.ini declares neither Windows module unconditional in [Prereqs]' );
+
+    my $fake = File::Spec->catdir( $stage, 'fake' );
+    $write->( File::Spec->catfile( $fake, 'Win32', 'API.pm' ), <<'API' );
+package Win32::API;
+use strict;
+use warnings;
+die "Win32::API is not installed on this seat\n" if ( $ENV{PIN628_MODE} // '' ) eq 'absent';
+sub new { my ( $class, @args ) = @_; return bless { fn => $args[1] }, $class }
+sub Call {
+    my ( $self, @args ) = @_;
+    my $mode = $ENV{PIN628_MODE} // 'ok';
+    if ( $self->{fn} eq 'GetFileInformationByHandle' ) {
+        return 0 if $mode eq 'callfail';
+        substr( $_[2], 40, 4 ) = pack( 'V', 2 );
+        return 1;
+    }
+    return 0xFFFFFFFF if $mode eq 'callfail';
+    return $ENV{PIN628_ATTRS} // 0x10;
+}
+1;
+API
+    $write->( File::Spec->catfile( $fake, 'Win32API', 'File.pm' ), <<'WF' );
+package Win32API::File;
+use strict;
+use warnings;
+sub GetOsFHandle { return 4660 }
+1;
+WF
+    my $unread_probe = $write->( File::Spec->catfile( $stage, 'unread628.pl' ), <<'UNREAD' );
+use strict;
+use warnings;
+my ( $check, $path ) = @ARGV;
+require Developer::Dashboard::PageStore;
+my @warnings;
+local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+my $result = eval {
+    $check eq 'link'
+      ? Developer::Dashboard::PageStore::_windows_link_count($path)
+      : Developer::Dashboard::PageStore::_windows_reparse($path);
+};
+my $error = $@ // '';
+s/\s+/ /g for $error, @warnings;
+print 'result=', ( defined $result ? $result : 'undef' ), "\n";
+print "error=$error\n";
+print 'warnings=', join( ' | ', @warnings ), "\n";
+UNREAD
+    my $page = $write->( File::Spec->catfile( $stage, 'page628' ), 'standing-628' );
+    my $drive = sub {
+        my ( $check, $mode, $attrs ) = @_;
+        local $ENV{PIN628_MODE}  = $mode;
+        local $ENV{PIN628_ATTRS} = $attrs // 0x10;
+        my ( $out, $err, $exit ) = capture {
+            system( $^X, "-I$fake", "-I$Bin/../lib", "-I$Bin/../blib/lib",
+                "-I$Bin/../blib/arch", $unread_probe, $check, $page );
+        };
+        my %got = $out =~ /^(\w+)=(.*)$/gm;
+        $got{exit} = $exit;
+        $got{err}  = $err;
+        return \%got;
+    };
+    my $failure = qr/unread|unable|could not|cannot|failed|refus|unavailable|missing|not\s+(?:read|available|installed)/i;
+    for my $case (
+        [ 'link',    'absent',   qr/link/i,                  'the modules absent' ],
+        [ 'link',    'callfail', qr/link/i,                  'GetFileInformationByHandle answering failure' ],
+        [ 'reparse', 'absent',   qr/reparse|junction|attributes/i, 'the modules absent' ],
+        [ 'reparse', 'callfail', qr/reparse|junction|attributes/i, 'GetFileAttributesW answering 0xFFFFFFFF on a standing path' ],
+      )
+    {
+        my ( $check, $mode, $named, $shape ) = @$case;
+        my $got  = $drive->( $check, $mode );
+        my $said = join ' ', grep { length } ( $got->{error} // '' ), ( $got->{warnings} // '' );
+        ok( $got->{exit} == 0 && $said =~ $named && $said =~ $failure,
+            "628 unread named: the Windows $check check with $shape warns or refuses naming the check and the failure, never passing in silence" )
+          or diag "exit=$got->{exit} result=$got->{result} said=[$said] err=$got->{err}";
+    }
+    my $link_ok = $drive->( 'link', 'ok' );
+    ok( $link_ok->{exit} == 0 && ( $link_ok->{result} // '' ) eq '2'
+          && !( $link_ok->{error} // '' ) && !( $link_ok->{warnings} // '' ),
+        '628 unread control: a link count read whole answers two and says nothing' )
+      or diag "result=$link_ok->{result} error=$link_ok->{error} warnings=$link_ok->{warnings}";
+    my $junction = $drive->( 'reparse', 'ok', 0x400 );
+    my $plain    = $drive->( 'reparse', 'ok', 0x10 );
+    ok( ( $junction->{result} // '' ) eq '1' && ( $plain->{result} // '' ) eq '0'
+          && !( $junction->{warnings} // '' ) && !( $plain->{warnings} // '' )
+          && !( $junction->{error} // '' ) && !( $plain->{error} // '' ),
+        '628 unread control: attributes read whole judge junction and plain apart and say nothing' )
+      or diag "junction=$junction->{result}/$junction->{warnings} plain=$plain->{result}/$plain->{warnings}";
+}
+
+
 done_testing();
 
 __END__
