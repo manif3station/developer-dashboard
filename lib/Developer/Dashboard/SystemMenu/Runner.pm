@@ -1938,8 +1938,9 @@ sub _stop_watcher {
         kill 'TERM', $pid;
         my $until = Time::HiRes::time() + 40;
         while ( Time::HiRes::time() < $until ) {
-            my $code = _watch_state_read( $watch->{shutdown} );
-            if ( defined $code && $code =~ /\A([0-9]+)/ && ( !process_running($pid) || _process_zombie($pid) ) ) { $verdict = $1 + 0; last }
+            # No verdict road skips orphan cleanup: a dead
+            # watcher below ends its worker first, then its
+            # shutdown code is judged.
             my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
             if ( $row && ( $row->{state} || '' ) =~ /\AT/ ) {
                 if ( !$identity_still->() ) { $verdict = 2; last }
@@ -1994,7 +1995,7 @@ sub _stop_watcher {
     my $standing_refused = 0;
     my ($noted_raw) = $note_text =~ /\A([0-9]+)/;
     if ( $watch->{pid} && ( !$pid || $watch->{pid} != $pid )
-        && ( $pid || !$noted_raw || !$live->($noted_raw) )
+        && !( !$pid && $noted_raw && $noted_raw == $watch->{pid} )
         && $live->( $watch->{pid} ) ) {
         my $state = $self->_identity_state( $watch->{pid}, $watch->{pid_token} );
         if ( $state eq 'stands' ) {
@@ -2024,6 +2025,11 @@ sub _stop_watcher {
         $tok = $watch->{pid_token} if !$tok && $watch->{pid} && $watch->{pid} == $pid;
         $standing_refused = 1
           if $self->_identity_state( $pid, $tok ) ne 'moved';
+    }
+    if ( $own_worker && $live->($own_worker) ) {
+        my ($wtok) = _watch_state_read( $watch->{worker} ) =~ /\A[0-9]+ ([^\s]+)/;
+        $standing_refused = 1
+          if $wtok && $self->_identity_state( $own_worker, $wtok ) ne 'moved';
     }
     # Refusal retains note and state for retry, never success.
     return 0 if $orphan_refused || $standing_refused;
