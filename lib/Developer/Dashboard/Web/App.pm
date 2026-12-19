@@ -2391,6 +2391,12 @@ sub _edit_html {
       background: #2273c2;
       color: #fff;
     }
+    .editor-rail-add {
+      cursor: pointer;
+    }
+    .editor-rail-add .editor-rail-name {
+      text-decoration: underline;
+    }
     .editor-rail-name {
       font-size: 14px;
       font-family: Consolas, monospace;
@@ -4272,13 +4278,13 @@ sub _editor_rail_state_line {
     }
     return 'An icon for the page.'
       if $name eq 'ICON';
-    return 'Browser and search settings - add it here, Tab never creates it'
+    return 'Browser and search settings - click to add it, Tab never creates it'
       if $name eq 'HEAD';
     return 'A saved link that appears on the page.'
       if $name eq 'BOOKMARK';
     return 'A note kept with the page.'
       if $name eq 'NOTE';
-    return 'Not on this page yet - the visible page content'
+    return 'The visible page content.'
       if $name eq 'HTML';
     return 'First code block, then CODE2, CODE3, CODE4 upward'
       if $name eq 'CODE1';
@@ -4287,6 +4293,75 @@ sub _editor_rail_state_line {
     return 'Data the page keeps for its code to read.'
       if $name eq 'STASH';
     return 'Not on this page yet';
+}
+
+# _editor_canonical_states($states)
+# One entry per CODE number: CODE03 and CODE3 are the same block,
+# the canonical label stands, and a present spelling beats an
+# empty or missing one.
+# Input: section states hash reference.
+# Output: new hash reference.
+sub _editor_canonical_states {
+    my ($states) = @_;
+    my %out;
+    my %rank = ( missing => 0, 'present and empty' => 1, present => 2 );
+    for my $name ( keys %$states ) {
+        my $key = $name;
+        if ( $name =~ /\ACODE(\d+)\z/ ) {
+            # CODE9999 is the named maximum (Ryan, 18 Dec 2026):
+            # zero and anything above it is not listed, however
+            # spelled. String work only, so twenty digits can
+            # never become scientific notation.
+            ( my $digits = $1 ) =~ s/\A0+//;
+            next if $digits eq '' || length($digits) > 4;
+            $key = "CODE$digits";
+        }
+        if ( !exists $out{$key}
+            || ( $rank{ $states->{$name} } // 0 ) > ( $rank{ $out{$key} } // 0 ) )
+        {
+            $out{$key} = $states->{$name};
+        }
+    }
+    return \%out;
+}
+
+# _editor_code_gaps($states)
+# The CODE gaps below the highest present number (issue 598):
+# CODE1 excluded, the total missing deciding the bound, never
+# one run. Ten or fewer list individually; beyond ten each
+# contiguous run collapses to one range, a singleton single.
+# Input: section states hash reference.
+# Output: highest number, total gaps, and the runs as
+# [first, last] pairs.
+sub _editor_code_gaps {
+    my ($states) = @_;
+    # Arithmetic over the present numbers, never a walk of the
+    # span: one huge CODE number must not hold the render.
+    my @present = sort { $a <=> $b }
+      grep { $_ >= 2 }
+      map { /\ACODE(\d+)\z/ && ( $states->{$_} || 'missing' ) ne 'missing' ? $1 + 0 : () }
+      keys %$states;
+    my $highest = @present ? $present[-1] : ( $states->{CODE1} ? 1 : 0 );
+    my @runs;
+    my $total = 0;
+    my $next  = 2;
+    for my $n (@present) {
+        if ( $n > $next ) {
+            push @runs, [ $next, $n - 1 ];
+            $total += $n - $next;
+        }
+        $next = $n + 1;
+    }
+    return ( $highest, $total, \@runs, \@present );
+}
+
+# _editor_gap_label($run)
+# One gap run's name: CODE2 single, CODE2-CODE98 a range.
+# Input: [first, last] pair.
+# Output: label string.
+sub _editor_gap_label {
+    my ($run) = @_;
+    return $run->[0] == $run->[1] ? "CODE$run->[0]" : "CODE$run->[0]-CODE$run->[1]";
 }
 
 # _editor_rail_html($states, $first, $bodies)
@@ -4300,13 +4375,28 @@ sub _editor_rail_state_line {
 # Output: HTML string.
 sub _editor_rail_html {
     my ( $states, $first, $bodies ) = @_;
+    $states = _editor_canonical_states($states);
     my @names = @EDITOR_SECTION_ORDER;
-    my $highest = 0;
-    for my $name ( keys %$states ) {
-        if ( $name =~ /\ACODE(\d+)\z/ && $1 > $highest ) { $highest = $1; }
-    }
-    for my $n ( 2 .. $highest ) {
-        push @names, "CODE$n" if $states->{"CODE$n"};
+    my %gap_purpose;
+    my ( $highest, $gap_total, $gap_runs, $code_present ) = _editor_code_gaps($states);
+    my @code_items = sort { $a->[0] <=> $b->[0] }
+      ( ( map { [ $_, 'present' ] } @$code_present ), ( map { [ $_->[0], 'run', $_ ] } @$gap_runs ) );
+    for my $item (@code_items) {
+        if ( $item->[1] eq 'present' ) { push @names, "CODE$item->[0]"; next; }
+        my $run = $item->[2];
+        if ( $gap_total <= 10 ) {
+            for my $n ( $run->[0] .. $run->[1] ) {
+                push @names, "CODE$n";
+                $gap_purpose{"CODE$n"} = 'A code block, in number order.';
+            }
+        }
+        else {
+            my $label = _editor_gap_label($run);
+            push @names, $label;
+            my $count = $run->[1] - $run->[0] + 1;
+            $gap_purpose{$label} =
+              $count == 1 ? 'A code block, in number order.' : "$count code blocks, in number order.";
+        }
     }
     my @entries;
     for my $name (@names) {
@@ -4314,6 +4404,8 @@ sub _editor_rail_html {
         my $entry_class = 'editor-rail-entry';
         $entry_class .= ' active'
           if defined $first && $name eq $first;
+        $entry_class .= ' editor-rail-add'
+          if $name eq 'HEAD' && $state eq 'missing';
         my $chip_class = 'editor-rail-state';
         my $inner =
             '<span class="editor-rail-name">'
@@ -4321,7 +4413,7 @@ sub _editor_rail_html {
           . '</span> <span class="' . $chip_class . '">'
           . _editor_rail_tag( $name, $state )
           . '</span><span class="editor-rail-purpose">'
-          . _editor_rail_state_line( $name, $state, $bodies->{$name} )
+          . ( $gap_purpose{$name} || _editor_rail_state_line( $name, $state, $bodies->{$name} ) )
           . '</span>';
         my $attrs = '';
         if ( $name eq 'HEAD' && $state eq 'missing' ) {
@@ -4401,6 +4493,7 @@ sub _editor_topbar_html {
 # Output: HTML string.
 sub _editor_intro_html {
     my ($states) = @_;
+    $states = _editor_canonical_states($states);
     my @others = grep { $_ ne 'TITLE' && $_ ne 'STASH' } @EDITOR_SECTION_ORDER;
     my $blank =
          ( $states->{TITLE} || '' ) eq 'present'
@@ -4415,7 +4508,7 @@ sub _editor_intro_html {
     else {
         $text =
             '<h1>Editing this page</h1>'
-          . '<p>This page already holds its own blocks. They stand below in the order they are emitted, and the section list carries the state of every section, on the page or not.</p>';
+          . '<p>This page already holds its own blocks. They stand below in the order they are emitted, and the section list carries the state of every section up to CODE9999, on the page or not.</p>';
     }
     return '<section class="editor-intro">' . $text . '</section>';
 }
@@ -4433,16 +4526,19 @@ sub _editor_intro_html {
 # Output: HTML string.
 sub _editor_guide_html {
     my ($states) = @_;
+    $states = _editor_canonical_states($states);
     my @listed = @EDITOR_SECTION_ORDER;
-    my $highest = 0;
-    for my $name ( keys %$states ) {
-        if ( $name =~ /\ACODE(\d+)\z/ && $1 > $highest ) { $highest = $1; }
-    }
-    for my $n ( 2 .. $highest ) {
-        push @listed, "CODE$n" if $states->{"CODE$n"};
-    }
+    my ( $highest, $gap_total, $gap_runs, $code_present ) = _editor_code_gaps($states);
+    push @listed, map { "CODE$_" } @$code_present;
     my @present = grep { ( $states->{$_} || 'missing' ) ne 'missing' } @listed;
     my @missing = grep { ( $states->{$_} || 'missing' ) eq 'missing' } @listed;
+    if ( $gap_total && $gap_total <= 10 ) {
+        push @missing, map { "CODE$_" } map { $_->[0] .. $_->[1] } @$gap_runs;
+    }
+    elsif ($gap_total) {
+        push @missing,
+          "$gap_total code blocks (" . join( ', ', map { _editor_gap_label($_) } @$gap_runs ) . ')';
+    }
     my $count   = scalar @present;
     my $list_for = sub {
         my (@items) = @_;
@@ -4451,6 +4547,9 @@ sub _editor_guide_html {
         return $items[0] . ' and ' . $items[1] if @items == 2;
         return join( ', ', @items[ 0 .. $#items - 1 ] ) . ' and ' . $items[-1];
     };
+    # A collapsed gap item stands for many sections; the verb
+    # agrees with the sections, never the item count.
+    my $missing_sections = @missing + ( $gap_total > 10 ? $gap_total - 1 : 0 );
     my $list = $list_for->(@present);
     my @others = grep { $_ ne 'TITLE' && $_ ne 'STASH' } @EDITOR_SECTION_ORDER;
     my $blank =
@@ -4466,7 +4565,7 @@ sub _editor_guide_html {
           . ( $count == 1 ? ' block present' : ' blocks present' )
           . ( $count ? " ($list)" : '' )
           . ( @missing
-              ? '. ' . $list_for->(@missing) . ( @missing == 1 ? ' is not created yet.' : ' are not created yet.' )
+              ? '. ' . $list_for->(@missing) . ( $missing_sections == 1 ? ' is not created yet.' : ' are not created yet.' )
               : ' - every section is on this page.' );
     }
     else {
@@ -4477,7 +4576,7 @@ sub _editor_guide_html {
           . ( $count == 1 ? ' block present' : ' blocks present' )
           . ( $count ? " ($list)" : '' )
           . ( @missing
-              ? '. ' . $list_for->(@missing) . ( @missing == 1 ? ' is not created yet.' : ' are not created yet.' )
+              ? '. ' . $list_for->(@missing) . ( $missing_sections == 1 ? ' is not created yet.' : ' are not created yet.' )
               : ' - every section is on this page.' );
     }
     my $alert = '';
@@ -4492,7 +4591,7 @@ sub _editor_guide_html {
       . '<h3>How Tab works</h3>'
       . '<p>Tab seeds the next block in this sequence:</p>'
       . '<ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2</li></ol>'
-      . '<p>Each section that is not on this page yet carries its own purpose line in the section list, so you can see what it is for before you add it.</p>'
+      . '<p>Each section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one.</p>'
       . '</aside>';
 }
 
@@ -4507,6 +4606,7 @@ sub _editor_guide_html {
 # Output: HTML string, empty when nothing is addable.
 sub _editor_addables_html {
     my ($states) = @_;
+    $states = _editor_canonical_states($states);
     my @blocks;
     for my $name (qw(HEAD HTML CODE1)) {
         next if ( $states->{$name} || 'missing' ) ne 'missing';
@@ -5828,7 +5928,10 @@ sub _legacy_ajax_allowed {
 # ajax_singleton_stop_response(%args)
 # Terminates one saved-Ajax singleton worker on explicit browser page-lifecycle cleanup.
 # Input: normalized request params containing one singleton name.
-# Output: response array reference with a no-content status.
+# Output: response array reference - no-content only when
+# the stop verdict is clean, an error status while a
+# survivor stands (issue 479: never a clean 204 over a
+# worker that did not stop).
 # Trust note (DD-626, Q-028): any caller who passes the normal auth gate -
 # helper, admin, or API tier alike - may stop ANY singleton by name, including
 # one a different user started. Singleton names are page-defined identifiers,
@@ -5840,7 +5943,9 @@ sub ajax_singleton_stop_response {
     my ( $self, %args ) = @_;
     my ($params) = $self->_request_params(%args);
     my $singleton = $self->{runtime}->_normalize_saved_ajax_singleton( $params->{singleton} );
-    $self->{runtime}->_kill_saved_ajax_singleton($singleton) if $singleton ne '';
+    return [ 500, 'text/plain; charset=utf-8', "Singleton worker did not stop\n" ]
+      if $singleton ne ''
+      && !$self->{runtime}->_kill_saved_ajax_singleton($singleton);
     return [ 204, 'text/plain; charset=utf-8', '' ];
 }
 
@@ -6984,8 +7089,11 @@ the query and body parameters merged.
 =head2 ajax_singleton_stop_response
 
 Terminates one saved-ajax singleton worker, named by the C<singleton> request
-parameter, on explicit browser page-lifecycle cleanup, and answers 204 with no
-body whether or not a worker was standing. The trust choice is deliberate: any
+parameter, on explicit browser page-lifecycle cleanup. It answers 204 with no
+body only on a clean stop verdict - no worker standing, an empty name, or the
+worker proven stopped - and 500 as plain text, C<Singleton worker did not
+stop>, while a survivor stands or the stop could not be proven clean. A clean
+204 is never answered over a worker that did not stop. The trust choice is deliberate: any
 caller who passes the normal auth gate, helper, admin or API tier alike, may stop
 any singleton by name, including one a different user started. Singleton names
 are page-defined identifiers, not per-user secrets, and within this tool's
@@ -6993,7 +7101,7 @@ local-first, small-trusted-circle model that cross-user interference between
 authenticated helpers is accepted rather than tracked.
 
   my $stopped = $app->ajax_singleton_stop_response(
-      %request, query => 'singleton=watcher' );   # 204, standing or not
+      %request, query => 'singleton=watcher' );   # 204 clean, 500 survivor
 
 =head1 PURPOSE
 

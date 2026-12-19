@@ -47,12 +47,12 @@ Identification for the harness: the leftmost region of the three-column layout, 
 | 1 | TITLE | present | Already on this page: Developer Dashboard |
 | 1 | TITLE | missing | The title of the page. |
 | 2 | ICON | missing | An icon for the page. |
-| 3 | HEAD | missing | Browser and search settings - add it here, Tab never creates it |
+| 3 | HEAD | missing | Browser and search settings - click to add it, Tab never creates it |
 | 4 | BOOKMARK | missing | A saved link that appears on the page. |
 | 5 | NOTE | missing | A note kept with the page. |
 | 6 | STASH | present and empty | Already on this page, empty |
 | 6 | STASH | missing | Data the page keeps for its code to read. |
-| 7 | HTML | missing | Not on this page yet - the visible page content |
+| 7 | HTML | missing | The visible page content. |
 | 8 | CODE1 | missing | First code block, then CODE2, CODE3, CODE4 upward |
 
 Update, issue 403 (16 December 2026) - the entry table also carries the missing-state lines for TITLE and STASH, the two entries the mock scene shows present. A missing TITLE serves "The title of the page." and a missing STASH serves "Data the page keeps for its code to read.", so the spec's table matches the served rail for those states as it already did for the other six.
@@ -108,7 +108,7 @@ Role: guidance - the starting-point summary, the HEAD warning, and the Tab seque
   4. h3: "How Tab works".
   5. A paragraph: "Tab seeds the next block in this sequence:"
   6. An ordered list of seven items: TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1, CODE2.
-  7. A paragraph: "Each section that is not on this page yet carries its own purpose line in the section list, so you can see what it is for before you add it."
+  7. A paragraph: "Each section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one."
 
 ## Page-level properties
 
@@ -146,3 +146,5 @@ Update, issue 510 (17 Dec 2026): updated to the approved after design of the des
 Update, issue 526 (17 Dec 2026): updated to the approved after mock of design pass 16 (design/issue526/after.html, branch design/issue526-after-mock). The welcome card paragraph closes with "HEAD, HTML and CODE1 are shown below in place, so you can add them in order. ICON, BOOKMARK and NOTE are in the list on the left." - the issue 375 sentence claimed the missing sections are shown below in place, but the centre stages placeholders for HEAD, HTML and CODE1 only, and ICON, BOOKMARK and NOTE are missing too and stand in the rail only. The fresh install facts ahead of it stand untouched.
 
 Update, issue 592 (17 Dec 2026): Ada passes 17 to 21, composed after mock design/issue592-after-mock. The HEAD card reads "Most pages can leave it empty." in both views; the CODE1 card points to How Tab works by heading, not a direction; no left or right direction stands in the editor, the section list being named instead, since under 900px the rail sits below the centre; the fresh summary names the computed missing sections ("ICON, HEAD, BOOKMARK, NOTE, HTML and CODE1 are not created yet.") with singular, plural and none forms correct; and the existing-page intro says the section list carries the state of every section, on the page or not. Earlier update notes above are history and keep the sentences they recorded.
+
+Update, issues 598 and 611 (18 Dec 2026): the missing HEAD entry reads click to add it and carries the pointer and underline affordance; CODE gaps are listed, long runs collapsed, CODE9999 the named maximum; the guidance closing sentence reads that each section not on the page yet carries a purpose line in the section list and long runs of code blocks share one, and the existing-page intro bounds its every-section claim at CODE9999. Earlier notes are history.
