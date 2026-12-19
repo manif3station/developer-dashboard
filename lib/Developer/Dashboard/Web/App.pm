@@ -6899,10 +6899,18 @@ gate because browsers request it implicitly on every page load.
 Cross-site request forgery defense: every state-changing request (POST, PUT,
 DELETE, PATCH) passes one origin check before any trust-tier dispatch. When
 the request carries an C<Origin> header (or, absent that, a C<Referer>), its
-authority must equal the request's own C<Host> header or name a trusted local
-alias — a numeric loopback literal, the localhost hostname family, or a
-configured C<web.ssl_subject_alt_names> entry, the same alias semantics the
-loopback-admin trust check applies. Anything else, including the opaque
+authority must equal the request's own C<Host> header whole, or name a
+trusted local alias, on C<Host>'s effective port where a C<Host> stands - a
+numeric loopback literal, the localhost hostname family, or a configured
+C<web.ssl_subject_alt_names> entry, the same alias name semantics the
+loopback-admin trust check applies, with the port judged here and not there.
+Where a C<Host> stands a name alone is never this dashboard: another
+service on another localhost port is foreign. An absent port, in the source or in C<Host>, is the source
+scheme's default (80 for C<http> and C<ws>, 443 for C<https> and C<wss>),
+never any port, and on the alias road a malformed port, a port outside 1 to
+65535, or an absent port under a scheme with no default here is refused
+rather than guessed. The scheme is not judged past its default port.
+Anything else, including the opaque
 C<Origin: null>, is refused with an empty 403 on every tier: the
 loopback-admin shortcut, helper sessions, and the machine API tier alike,
 because browsers attach ambient credentials and loopback reachability to
@@ -6918,9 +6926,10 @@ policy — yet C</ajax/E<lt>fileE<gt>> runs an operator-written saved handler as
 a child process from a plain GET, on a tier that needs no cookie. So the same
 choke point additionally refuses, on B<every> method, any request the browser
 labelled C<Sec-Fetch-Site: cross-site> or C<same-site>, unless the
-accompanying C<Origin>/C<Referer> names this dashboard or a trusted local
-alias (the C<localhost>/C<127.0.0.1> pair is one host to the trust model and
-two sites to the browser). C<Sec-Fetch-Site> is set by the browser itself and
+accompanying C<Origin>/C<Referer> names this dashboard under that same
+rule, a trusted local alias on C<Host>'s effective port included (the
+C<localhost>/C<127.0.0.1> pair on the one serving port is one host to the
+trust model and two sites to the browser). C<Sec-Fetch-Site> is set by the browser itself and
 is a forbidden header name, so page script can neither forge nor suppress it.
 Requests carrying no fetch metadata are unaffected, which keeps machine
 clients and browsers too old to send it working unchanged.

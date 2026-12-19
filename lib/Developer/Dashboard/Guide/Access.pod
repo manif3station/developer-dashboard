@@ -113,14 +113,15 @@ helper passwords must be at least 8 characters long
 
 state-changing requests are refused with an empty-bodied C<403> when C<Origin>
 or C<Referer> names anything other than this dashboard or a trusted local
-alias, on every tier
+alias on the C<Host> header's effective port, on every tier
 
 =item *
 
 requests the browser labelled C<Sec-Fetch-Site: cross-site> or C<same-site> are
 refused on every method the check reaches, including C<GET>, unless the
 accompanying C<Origin>/C<Referer> names this dashboard or a trusted local
-alias. The check is not one choke point over the whole served stack: the
+alias on that same effective port. The check is not one choke point over
+the whole served stack: the
 SSL plain-HTTP redirect answers before routing, a framework C<404> or
 C<405> is settled before any handler, and the served C<GET> favicon stands
 outside the authorisation and cross-site gates altogether, so a foreign
@@ -209,6 +210,24 @@ C<GET> is not a safe method on this product — C</ajax/E<lt>fileE<gt>> runs an
 operator-written saved handler as a child process from a plain C<GET> — while
 C<Origin> is frequently absent on a C<GET> and C<Referer> can be suppressed by
 the attacking page.
+
+Where a C<Host> stands, the alias is a name and a port together, never a
+name alone. A source authority equal to C<Host> whole names this dashboard.
+Otherwise the source host must be a trusted local alias - a numeric loopback
+literal, the localhost family, or a configured C<web.ssl_subject_alt_names>
+entry - and its effective port must equal C<Host>'s effective port, so
+another service on another localhost port is a foreign origin that happens
+to share a trusted name, refused where these checks judge it, an autosave
+and a saved handler included. An absent port, in the source or in
+C<Host>, is the source scheme's default - 80 for C<http> and C<ws>, 443 for
+C<https> and C<wss> - never any port. On the alias road a malformed port, a
+port outside 1 to 65535, or an absent port under a scheme with no default
+here names no port at all and is refused, never guessed into the serving
+port. The scheme is not judged past its default port, so the SSL front-proxy
+shape stands: an C<https> page, the serving port in C<Host>, and TLS bytes
+forwarded unmodified. This port rule is the web layer's cross-site check;
+the loopback-admin trust tier still judges the alias name with the remote
+address, as above.
 
 C<Sec-Fetch-Site> is set by the browser and is a forbidden
 header name, so page script can neither forge nor suppress it. Opening the

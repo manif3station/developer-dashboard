@@ -4119,7 +4119,7 @@ reading is strict: a client frame with any RSV bit set, or without
 the mask bit, is a protocol error and closes the connection.
 
 Because a WebSocket is not same-origin-bound, the handshake also
-performs the web layer's own trust checks on every bind: the Host
+performs its own trust checks on every bind: the Host
 must be a trusted local alias through Auth's semantics, and a
 cross-site Origin (or Referer, its legacy fallback) is refused -
 both as a named 403 refusal. Requests carrying neither header are
