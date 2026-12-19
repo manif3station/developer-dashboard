@@ -817,14 +817,173 @@ SKIP: {
     ok( @terminated == 1 && $terminated[0] == $MASTER,
         'issue 619 hostile control: the abort still ends the child itself, nobody else on suspicion' );
 }
-SKIP: {
-    # The one seat no seam in this file drives: a descendant
-    # refusing signals inside a live Standalone stop_web,
-    # real CIM table and real Job Object. Named owed on the
-    # leg that could stage it natively, never a green
-    # fiction; the seam cells above judge the verdicts.
-    skip 'issue 619 OWED native Windows: refused descendant in a live Standalone stop, real CIM and Job Object - skipped, not passed', 1
-      if $^O eq 'MSWin32';
+if ( $^O eq 'MSWin32' ) {
+
+    # Issue 695, the live Windows seat, real CIM and real
+    # taskkill, no seams. Probe of record
+    # (records/i695-staging-probe.md): the detached
+    # Standalone serve is Start-Process, in no Job Object;
+    # Windows TERM is taskkill without /F and KILL is /F,
+    # which a same-account process cannot refuse; and the
+    # family census runs after the serve is killed, when a
+    # plain descendant is unprovable by construction (the
+    # marker is procfs-only, no descendant record exists,
+    # descent needs the parent in the listing, no anchor is
+    # passed). A proven descendant refusing KILL inside
+    # this census is therefore unreachable, not skipped:
+    # that limit is named here, and the reachable live
+    # shape is judged whole - a descendant proven by
+    # descent before the stop that stands after its serve
+    # ends must keep the verdict unfinished, named, record
+    # retained, bystander untouched; one that ends with its
+    # serve stops clean. Children end on their own stop
+    # file, so cleanup is exact even on failure; every
+    # fixture lifetime is bounded.
+    require IO::Socket::INET;
+    my $fixture = File::Spec->catfile( $home, 'i695-fixture.pl' );
+    open my $ffh, '>', $fixture or die "fixture: $!";
+    print {$ffh} <<'FIXTURE';
+use strict; use warnings;
+my ( $mode, @a ) = @ARGV;
+my $nap = sub { select undef, undef, undef, 0.1 };
+if ( $mode eq 'child' ) {
+    my ( $parent, $kind, $stop ) = @a;
+    my $end = time() + 300;
+    while ( time() < $end && !-e $stop ) {
+        last if $kind eq 'cooperating' && !kill 0, $parent;
+        $nap->();
+    }
+    exit 0;
+}
+if ( $mode eq 'sleeper' ) {
+    my ($stop) = @a;
+    my $end = time() + 300;
+    $nap->() while time() < $end && !-e $stop;
+    exit 0;
+}
+# serve: child first, so it inherits no listener, then bind.
+my ( $port, $ready, $kind, $stop ) = @a;
+my $child = system( 1, $^X, $0, 'child', $$, $kind, $stop );
+require IO::Socket::INET;
+my $sock = IO::Socket::INET->new( LocalAddr => '127.0.0.1',
+    LocalPort => $port, Proto => 'tcp', Listen => 5, ReuseAddr => 0 )
+  or exit 3;
+open my $rf, '>', $ready or exit 4;
+print {$rf} "$child\n"; close $rf;
+my $end = time() + 300;
+$nap->() while time() < $end;
+FIXTURE
+    close $ffh or die "fixture: $!";
+
+    my @stop_files;
+    my $end_fixture = sub {
+        my ( $stop, @pids ) = @_;
+        open my $sf, '>', $stop; close $sf if $sf;
+        for ( 1 .. 50 ) {
+            last if !grep { $_ && kill 0, $_ } @pids;
+            select undef, undef, undef, 0.1;
+        }
+        # Exact own pids only, never a tree.
+        system( 'taskkill', '/PID', $_, '/F' )
+          for grep { $_ && kill 0, $_ } @pids;
+    };
+
+    # Bystander: unrecorded, unrelated, same account.
+    my $by_stop = File::Spec->catfile( $home, 'i695-bystander.stop' );
+    my $bystander = system( 1, $^X, $fixture, 'sleeper', $by_stop );
+
+    my $stage = sub {
+        my ($kind) = @_;
+        my $h = tempdir( CLEANUP => 1 );
+        local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} =
+          File::Spec->catdir( $h, 'state' );
+        my $p = Developer::Dashboard::PathRegistry->new( home => $h );
+        my $f = Developer::Dashboard::FileRegistry->new( paths => $p );
+        my $c = Developer::Dashboard::Config->new( files => $f, paths => $p );
+        my $m = bless { paths => $p, files => $f, config => $c },
+          'Developer::Dashboard::RuntimeManager';
+        my $probe = IO::Socket::INET->new( LocalAddr => '127.0.0.1',
+            LocalPort => 0, Proto => 'tcp', Listen => 1 );
+        my $port = $probe->sockport;
+        close $probe;
+        my $ready = File::Spec->catfile( $h, 'ready' );
+        my $stop  = File::Spec->catfile( $h, 'child.stop' );
+        my $serve = system( 1, $^X, $fixture, 'serve', $port, $ready, $kind, $stop );
+        my $child;
+        for ( 1 .. 300 ) {
+            if ( -f $ready && open my $rf, '<', $ready ) {
+                my $line = <$rf>; close $rf;
+                $child = $1 if defined $line && $line =~ /(\d+)/;
+                last if $child;
+            }
+            select undef, undef, undef, 0.1;
+        }
+        my $token = $serve ? $m->_identity_token($serve) : undef;
+        if ( $serve && $token ) {
+            $m->_write_web_state( {
+                host => '127.0.0.1', port => $port + 0, pid => $serve + 0,
+                status => 'running', kind => 'serve',
+                runtime => $p->state_root, home => $p->home,
+                startticks => $token->{ticks},
+            } );
+            $f->write( 'web_pid', "$serve\n" );
+        }
+        return ( $m, $serve, $child, $port, $stop, $token );
+    };
+
+    my $drive = sub {
+        my ($m) = @_;
+        my @warnings;
+        my $verdict;
+        my $ok = eval {
+            local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+            $verdict = $m->stop_web;
+            1;
+        };
+        return ( $ok, $verdict, \@warnings, $ok ? '' : $@ );
+    };
+
+    for my $kind (qw(standing cooperating)) {
+        my ( $m, $serve, $child, $port, $stop, $token ) = $stage->($kind);
+        my $rows = $m->_identity_rows || [];
+        my ($row) = grep { $child && $_->{pid} == $child } @$rows;
+        my $premise = $serve && $child && $token && $row
+          && $row->{ppid} == $serve
+          && kill( 0, $child )
+          && $m->_proven_own_pid( $serve, kind => 'serve' )
+          && $m->_proven_own_pid( $child, kind => 'serve' );
+        ok( $premise,
+            "issue 695 live Windows $kind premise: real CIM names the descendant under the recorded serve and descent proves it before the stop" )
+          or diag "serve=$serve child=" . ( $child // 'none' )
+          . " port=$port token=" . ( $token ? 'yes' : 'none' )
+          . " ppid=" . ( $row ? $row->{ppid} : 'unlisted' );
+        my ( $ok, $verdict, $warnings, $error ) = $premise
+          ? $drive->($m) : ( 0, undef, [], 'premise failed' );
+        if ( $kind eq 'standing' ) {
+            ok( $ok && defined $verdict && $verdict == 0,
+                'issue 695 live Windows: a descendant standing after its serve ends keeps the stop unfinished, never finished' )
+              or diag "verdict=" . ( $verdict // 'undef' ) . " error=$error warnings=@$warnings";
+            ok( $child && kill( 0, $child )
+                  && grep( { /\b$child\b/ && /standing/ } @$warnings ),
+                'issue 695 live Windows: the standing descendant is named by pid and never signalled unproven' )
+              or diag "warnings=@$warnings";
+            my $state = eval { $m->web_state };
+            ok( $state && ( $state->{pid} // 0 ) == $serve,
+                'issue 695 live Windows: the record is retained while the descendant stands' );
+        }
+        else {
+            ok( $ok && defined $verdict && $verdict == $serve
+                  && !( $child && kill 0, $child ),
+                'issue 695 live Windows control: a descendant that ends with its serve stops clean with the serve pid' )
+              or diag "verdict=" . ( $verdict // 'undef' ) . " error=$error warnings=@$warnings";
+            ok( !eval { $m->web_state },
+                'issue 695 live Windows control: the clean stop consumes the record' );
+        }
+        ok( $bystander && kill( 0, $bystander ),
+            "issue 695 live Windows $kind control: the unrecorded bystander survives whole" );
+        $end_fixture->( $stop, $child, $serve );
+    }
+    $end_fixture->( $by_stop, $bystander );
 }
 done_testing();
 
@@ -861,10 +1020,11 @@ Run it against the checkout, in the same environment as the suite:
 
   prove -blv t/1207-family-completeness.t
 
-Cells are staged by the t/09 seams with fake pids, so nothing real is
-signalled. The Windows leg runs every seam cell it can drive and skips
-only the POSIX roads and the live Standalone refused descendant, each by
-name; the real Mac tree road is owed and named. A skip is not a pass.
+Seam cells use fake pids; the issue 695 Windows cells stage real
+bounded fixtures in isolated homes and clean up exact own pids only. The Windows leg runs every seam cell it can drive and skips
+only the POSIX roads, each by name, and judges the live standing
+descendant for real (issue 695; a proven descendant refusing KILL in
+that census is unreachable by construction and named in the file); the real Mac tree road is owed and named. A skip is not a pass.
 
 =head1 WHAT USES IT
 
