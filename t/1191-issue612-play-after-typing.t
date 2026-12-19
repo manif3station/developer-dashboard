@@ -12425,24 +12425,242 @@ CHILD627
             . substr( $response->[2] // '', 0, 160 ) : "died: $error";
     }
 
-    # Rulings owed, no gate guessed (Maya, second tester; Ryan
-    # to rule in writing, on the ticket). Duplicate delivery of
-    # an accepted carrier - beacon beside keepalive, an owed
-    # re-carry, a lost response - strict ordering makes a false
-    # conflict against your own text, and no cell here says
-    # whether that is refused, acked again or acked as standing.
-    # Simultaneous writers likewise: sequential cross-process
-    # passes an unlocked check-then-write that races live under
-    # several workers, and whether the lock is in 627 or the
-    # scope is serial in writing is Ryan's, against the config
-    # surface, never a tester residual.
+    # Duplicate delivery and simultaneous writers, ruled by
+    # Ryan 19 Dec 2026: a duplicate of an accepted carrier is
+    # idempotent and answered ok, and under simultaneous
+    # writers the last sequenced wins. Read with the conflict
+    # ruling, never against it: idempotent is the same carrier
+    # over the text it itself left standing, so the same bytes
+    # after the disk moved on are stale and refused, never a
+    # road back; and two carriers off one base at the same
+    # moment cannot both be sequenced whole, so exactly one is
+    # sequenced and acked with its text standing and the other
+    # refused in plain words, while a carrier sequenced after
+    # another wins however the two arrive. No mechanism is
+    # pinned - lock, atomic compare or sequence file shape are
+    # Victor's - only outcomes a check-then-write without
+    # serialisation can break: both acked, a torn page, a 500,
+    # or the older text standing last.
+    my $form_request627 = sub {
+        my ( $action, $fields, $instruction ) = @_;
+        my @all = ( @$fields, [ instruction => $instruction ] );
+        my ( $path, $query ) = split /\?/, $action, 2;
+        return {
+            path => $path, ( defined $query ? ( query => $query ) : () ),
+            contentType => 'application/x-www-form-urlencoded',
+            body => join '&',
+            map { uri_escape( $_->[0] ) . '=' . uri_escape( $_->[1] ) } @all,
+        };
+    };
+    my $deliver627 = sub {
+        my ($ask) = @_;
+        return $request627->(
+            path => $ask->{path},
+            ( defined $ask->{query} ? ( query => $ask->{query} ) : () ),
+            method => 'POST', body => $ask->{body},
+            headers => { host => '127.0.0.1',
+                'content-type' => $ask->{contentType},
+                'Content-Type' => $ask->{contentType} },
+        );
+    };
     {
-        local $TODO = 'Ryan ruling owed: duplicate-carrier idempotency, no outcome guessed here';
-        ok( 0, '627 duplicate delivery: an accepted carrier delivered again has a ruled outcome, never a false conflict by accident' );
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction627->( 'orddup627', 'standing-627' ) ) );
+        my ( $action, $fields ) = $served_form627->('orddup627');
+        my $carrier = $form_request627->( $action, $fields,
+            $instruction627->( 'orddup627', 'dup-627' ) );
+        my ($first)  = $deliver627->($carrier);
+        my $stood    = $first && $first->[0] < 400 && $holds627->( 'orddup627', 'dup-627', 'standing-627' );
+        my $before   = $disk627->('orddup627');
+        my ($again)  = $deliver627->($carrier);
+        my ($third)  = $deliver627->($carrier);
+        ok( $stood && $again && $again->[0] < 400 && $third && $third->[0] < 400
+              && $disk627->('orddup627') eq $before,
+            '627 duplicate delivery: an accepted editor carrier delivered again byte for byte, and a third time, is answered ok with the disk byte for byte what it left, idempotent and never a false conflict against your own text' )
+          or diag 'first ' . ( $first ? $first->[0] : 'none' ) . ' again '
+          . ( $again ? $again->[0] . ': ' . substr( $again->[2] // '', 0, 160 ) : 'none' )
+          . ' third ' . ( $third ? $third->[0] : 'none' );
+        # The same bytes once the disk has moved on are no longer
+        # a duplicate of what stands: stale, refused loud.
+        my ( $a2, $f2 ) = $served_form627->('orddup627');
+        my ($moved) = $deliver627->( $form_request627->( $a2, $f2,
+            $instruction627->( 'orddup627', 'moved-627' ) ) );
+        my $moved_stood = $moved && $moved->[0] < 400
+          && $holds627->( 'orddup627', 'moved-627', 'dup-627' );
+        my ($late) = $deliver627->($carrier);
+        ok( $moved_stood && $late && $late->[0] >= 400 && $late->[0] < 500
+              && $plain627->( $late->[2] )
+              && ( $late->[2] // '' ) !~ /"saved"\s*:\s*"?1\b/
+              && $holds627->( 'orddup627', 'moved-627', 'dup-627' ),
+            '627 duplicate after a move: the same accepted carrier delivered again after a newer save is refused 4xx in plain words with the newer text standing, idempotency never a road back over moved disk' )
+          or diag "moved stood $moved_stood late " . ( $late ? $late->[0] . ': ' . substr( $late->[2] // '', 0, 160 ) : 'none' );
+    }
+
+    # Two real processes, each its own app over the same home,
+    # both built whole and held at a barrier file so neither
+    # pays its startup inside the race, then released together.
+    # Bounded every wait; a child that never answers is killed
+    # and judged, never a hang in the suite.
+    my $race627 = sub {
+        my (@asks) = @_;
+        my $dir = tempdir( CLEANUP => 1 );
+        my $child = File::Spec->catfile( $dir, 'race627.pl' );
+        open my $cfh, '>', $child or die "write $child: $!";
+        print {$cfh} <<'RACE627';
+use strict;
+use warnings;
+use JSON::PP ();
+use MIME::Base64 qw(decode_base64 encode_base64);
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::Web::App;
+my ( $home, $request_path, $ready, $go ) = @ARGV;
+$ENV{HOME} = $home;
+delete @ENV{qw(DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS DEVELOPER_DASHBOARD_SSL_PROXIED
+  DEVELOPER_DASHBOARD_BOOKMARKS DEVELOPER_DASHBOARD_RUNTIME_LAYERS)};
+chdir $home or die "chdir $home: $!";
+my $ask = do { open my $fh, '<', $request_path or die $!; local $/; JSON::PP->new->decode( <$fh> ) };
+my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $app = Developer::Dashboard::Web::App->new(
+    auth     => Developer::Dashboard::Auth->new( files => $files, paths => $paths ),
+    config   => Developer::Dashboard::Config->new( files => $files, paths => $paths ),
+    pages    => Developer::Dashboard::PageStore->new( paths => $paths ),
+    sessions => Developer::Dashboard::SessionStore->new( paths => $paths ),
+);
+open my $rfh, '>', $ready or die $!; print {$rfh} "ready\n"; close $rfh;
+my $deadline = time + 60;
+select undef, undef, undef, 0.005 while !-e $go && time < $deadline;
+die "barrier never opened\n" if !-e $go;
+my $r = $app->handle(
+    path => $ask->{path},
+    ( defined $ask->{query} ? ( query => $ask->{query} ) : () ),
+    method => 'POST', body => decode_base64( $ask->{body_b64} ),
+    remote_addr => '127.0.0.1',
+    headers => { host => '127.0.0.1', 'content-type' => $ask->{contentType} // '',
+        'Content-Type' => $ask->{contentType} // '' },
+);
+my $body = $r->[2];
+if ( ref($body) eq 'HASH' && ref( $body->{stream} ) eq 'CODE' ) {
+    my $out = '';
+    $body->{stream}->( sub { $out .= $_[0] if defined $_[0] } );
+    $body = $out;
+}
+print JSON::PP->new->encode(
+    { status => $r->[0] + 0, body_b64 => encode_base64( $body // '', '' ) } );
+RACE627
+        close $cfh or die "close $child: $!";
+        require IPC::Open3;
+        require POSIX;
+        my $go = File::Spec->catfile( $dir, 'go' );
+        my @kids;
+        for my $i ( 0 .. $#asks ) {
+            my $request_path = File::Spec->catfile( $dir, "request$i.json" );
+            open my $jfh, '>', $request_path or die $!;
+            print {$jfh} JSON::PP->new->encode( { %{ $asks[$i] },
+                body_b64 => encode_base64( $asks[$i]{body}, '' ) } );
+            close $jfh;
+            my $ready = File::Spec->catfile( $dir, "ready$i" );
+            my $out_path = File::Spec->catfile( $dir, "out$i.txt" );
+            my $err_path = File::Spec->catfile( $dir, "err$i.txt" );
+            open my $ofh, '>', $out_path or die $!;
+            open my $efh, '>', $err_path or die $!;
+            local $ENV{PERL5LIB} = join( $^O eq 'MSWin32' ? ';' : ':', @INC );
+            my $pid = IPC::Open3::open3( my $in, '>&' . fileno($ofh), '>&' . fileno($efh),
+                $^X, $child, $home, $request_path, $ready, $go );
+            close $in;
+            push @kids, { pid => $pid, ready => $ready, out => $out_path,
+                err => $err_path, ofh => $ofh, efh => $efh };
+        }
+        my $deadline = time + 90;
+        select undef, undef, undef, 0.05
+          while time < $deadline && grep { !-e $_->{ready} } @kids;
+        open my $gfh, '>', $go or die $!; print {$gfh} "go\n"; close $gfh;
+        my @answers;
+        for my $kid (@kids) {
+            my $until = time + 90;
+            my $done;
+            while ( time < $until ) {
+                $done = waitpid( $kid->{pid}, POSIX::WNOHANG() );
+                last if $done == $kid->{pid} || $done == -1;
+                select undef, undef, undef, 0.05;
+            }
+            if ( ( $done // 0 ) != $kid->{pid} ) {
+                kill 9, $kid->{pid};
+                waitpid( $kid->{pid}, 0 );
+            }
+            close $kid->{ofh}; close $kid->{efh};
+            my $slurp = sub { open my $fh, '<', $_[0] or return ''; local $/; return <$fh> // '' };
+            my $answer = eval { JSON::PP->new->decode( $slurp->( $kid->{out} ) ) };
+            push @answers, $answer && $answer->{status}
+              ? [ $answer->{status}, decode_base64( $answer->{body_b64} // '' ) ]
+              : [ 0, $slurp->( $kid->{err} ) ];
+        }
+        return @answers;
+    };
+    {
+        # Same base, same moment, three pages so one lucky
+        # serialisation is not the evidence.
+        my @rounds;
+        for my $n ( 1 .. 3 ) {
+            my $id = "ordrace${n}627";
+            $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                $instruction627->( $id, 'standing-627' ) ) );
+            my ( $a1, $f1 ) = $served_form627->($id);
+            my ( $a2, $f2 ) = $served_form627->($id);
+            my @answers = $race627->(
+                $form_request627->( $a1, $f1, $instruction627->( $id, 'one-627' ) ),
+                $form_request627->( $a2, $f2, $instruction627->( $id, 'two-627' ) ),
+            );
+            my @acked   = grep { $answers[$_][0] && $answers[$_][0] < 400 } 0, 1;
+            my @refused = grep { $answers[$_][0] >= 400 && $answers[$_][0] < 500
+                  && $plain627->( $answers[$_][1] ) } 0, 1;
+            my $winner = @acked == 1 ? ( $acked[0] ? 'two-627' : 'one-627' ) : '';
+            my $loser  = $winner eq 'one-627' ? 'two-627' : 'one-627';
+            push @rounds, [ @acked == 1 && @refused == 1
+                  && $holds627->( $id, $winner, $loser )
+                  && $disk627->($id) !~ /standing-627/,
+                "$id answered $answers[0][0]/$answers[1][0] disk "
+                  . ( $disk627->($id) =~ /(one|two|standing)-627/ ? $1 : 'torn' ) ];
+        }
+        ok( (!grep { !$_->[0] } @rounds),
+            '627 simultaneous writers: two processes off one base released together, three pages, exactly one sequenced and acked with its whole text standing and the other refused 4xx in plain words every time, never both acked, never a torn page or a 500' )
+          or diag join '; ', map { $_->[1] } @rounds;
     }
     {
-        local $TODO = 'Ryan ruling owed in writing: simultaneous writers, the lock and multi-worker scope';
-        ok( 0, '627 simultaneous writers: two processes inside one save at once have a ruled outcome, lock or serial scope in writing' );
+        # Last sequenced wins however they arrive: the older
+        # carrier is a duplicate of what stands when the race
+        # opens, the newer was served after it, and both are
+        # released at the same moment in two processes.
+        my @rounds;
+        for my $n ( 1 .. 3 ) {
+            my $id = "ordlast${n}627";
+            $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                $instruction627->( $id, 'standing-627' ) ) );
+            my ( $a1, $f1 ) = $served_form627->($id);
+            my $older = $form_request627->( $a1, $f1, $instruction627->( $id, 'older-627' ) );
+            my ($stood_answer) = $deliver627->($older);
+            my $stood = $stood_answer && $stood_answer->[0] < 400
+              && $holds627->( $id, 'older-627', 'standing-627' );
+            my ( $a2, $f2 ) = $served_form627->($id);
+            my $newer = $form_request627->( $a2, $f2, $instruction627->( $id, 'newer-627' ) );
+            # Spawn order alternates, so a scheduler that always
+            # runs the first child first cannot green this by
+            # arrival alone on a server with no ordering.
+            my @answers = $n % 2 ? $race627->( $older, $newer ) : reverse $race627->( $newer, $older );
+            push @rounds, [ $stood && $answers[1][0] && $answers[1][0] < 400
+                  && $answers[0][0] && $answers[0][0] < 500
+                  && $holds627->( $id, 'newer-627', 'older-627' ),
+                "$id stood $stood older $answers[0][0] newer $answers[1][0] disk "
+                  . ( $disk627->($id) =~ /(older|newer|standing)-627/ ? $1 : 'torn' ) ];
+        }
+        ok( (!grep { !$_->[0] } @rounds),
+            '627 last sequenced wins: an older carrier and the carrier sequenced after it released together in two processes, three pages, the newer acked and standing whole every time however they arrive, the older ok as a duplicate or refused stale but never a 500 and never standing last' )
+          or diag join '; ', map { $_->[1] } @rounds;
     }
 
     # The ack contract documented, judged where the guide stands
@@ -13792,10 +14010,7 @@ process over the same home, refused 4xx in plain words, beside
 a fresh submit that process saves whole. That subsumes
 memory-only ordering; the restart cells stand beside it because
 a standing page being told plain is theirs to judge.
-Simultaneous writers, two processes inside one save at once and
-the lock between them, are not staged: the cells are sequential
-across processes, so a sequence file read and written without a
-lock would pass here and still race live.
+Simultaneous writers stand ruled and staged below Maya's cells.
 
 Maya's pin attack, both rounds, applied as far as ruled.
 Delivery is a premise judged on wire bytes only, never the DOM
@@ -13817,11 +14032,19 @@ only, in order; captured submits keep duplicate fields, their
 content type and dynamically added hidden inputs however named;
 blank editors are blank; normalisation echo stands. Ack parsing
 beyond no saved flag on a refusal is not pinned, no field
-spelling guessed. Two rulings owed stand as TODO cells, no gate
-guessed: duplicate delivery of an accepted carrier, and
-simultaneous writers with the lock and multi-worker scope, both
-Ryan's in writing on the ticket, with the sequence, legacy and
-exact-status-beyond-4xx rulings that today stand in commits and
+spelling guessed. Duplicate delivery and simultaneous writers,
+ruled by Ryan on 19 Dec 2026 and now live cells, no TODO left on
+either: a duplicate of an accepted carrier is idempotent and
+answered ok byte for byte, the same bytes after the disk moved
+refused stale in plain words; two real processes held at a
+barrier and released together, three pages each, exactly one of
+two same-base carriers sequenced and acked whole with the other
+refused 4xx plain, and the carrier sequenced last standing whole
+however it arrives beside the older. Mechanism unpinned; a
+check-then-write without serialisation can break every one of
+those outcomes, though a race cell green once is weaker evidence
+than a sequential red, which is why three pages stand in each.
+Exact status beyond 4xx still stands unruled in commits and
 here. For Hugo, unpinned: ordering is not auth and is guessable
 by construction; the check must sit after auth and CSRF or a
 refusal against a missing page is an existence oracle; any new
