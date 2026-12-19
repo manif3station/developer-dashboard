@@ -5043,6 +5043,16 @@ sub _nav_items_html {
                 };
                 if ( !$nav_entry ) {
                     next if $@ =~ /Instruction document did not contain any sections/;
+                    if ( $@ =~ /\AInvalid (?:page|nav fragment) id/ ) {
+                        # Issue 655: discovery already skips an id no
+                        # page can carry, so this is the race or a
+                        # caller-supplied inventory. One legacy file
+                        # must never re-die into every render.
+                        warn 'Skipping invalid nav entry '
+                          . _loggable_nav_entry($nav_id)
+                          . ": invalid page id, file left untouched\n";
+                        next;
+                    }
                     die $@ if $@;
                     $saved_nav_cacheable = 0;
                     $nav_entry = eval { $self->_load_named_page($nav_id) };
@@ -5382,6 +5392,41 @@ sub _nav_root_for_id {
     return $cached->{root_by_id}{$id};
 }
 
+# _loggable_nav_entry($entry)
+# Spells one discovered nav name for a log line: printable ASCII
+# stands, every other byte becomes \xXX, so an undecodable or
+# control-byte filename is named exactly without putting raw
+# controls or broken UTF-8 into the log.
+# Input: entry name, bytes or text.
+# Output: printable ASCII string.
+sub _loggable_nav_entry {
+    my ($entry) = @_;
+    my $bytes = _utf8_bytes( defined $entry ? $entry : '' );
+    $bytes =~ s/([^\x20-\x7e])/sprintf '\\x%02X', ord $1/ge;
+    return $bytes;
+}
+
+# _nav_id_is_loadable($nav_id)
+# Judges one discovered nav id by the page store's own id rule
+# when the store stands, so discovery and load can never drift:
+# an undecodable Latin-1 name, a control byte, or a spelling
+# whose decode traverses is no page id at all. Without a store
+# the same classes are judged here.
+# Input: nav/<name>.tt id in filename bytes.
+# Output: true when the id may be loaded, false otherwise.
+sub _nav_id_is_loadable {
+    my ( $self, $nav_id ) = @_;
+    my $pages = $self->{pages};
+    if ( blessed($pages) && $pages->can('_validated_page_id') ) {
+        return defined eval { $pages->_validated_page_id($nav_id) } ? 1 : 0;
+    }
+    return 0 if $nav_id =~ /[\x00-\x1f\x7f]/;
+    return 0
+      if $nav_id =~ /[^\x00-\x7f]/
+      && !defined eval { decode( 'UTF-8', $nav_id, FB_CROAK | LEAVE_SRC ) };
+    return 1;
+}
+
 # _scan_nav_directory_ids($dashboards_roots)
 # Scans each available layered nav directory and returns its sorted .tt ids.
 # Input: array reference of dashboard roots in lookup order.
@@ -5410,6 +5455,20 @@ sub _scan_nav_directory_ids {
         $self->_close_nav_directory( $dh, $nav_root );
         for my $entry (@entries) {
             my $nav_id = 'nav/' . $entry;
+            if ( !$self->_nav_id_is_loadable($nav_id) ) {
+                # Issue 655: one legacy Latin-1 or control-byte
+                # file used to be discovered here and re-die in
+                # load, taking down every render. Skip it by
+                # name with its reason, never delete, rename or
+                # rewrite it; valid nav beside it renders as
+                # before. The inventory signature carries the
+                # child names, so the warning repeats only when
+                # the directory changes.
+                warn 'Skipping invalid nav entry '
+                  . _loggable_nav_entry($entry)
+                  . " in $nav_root: undecodable or invalid page id, file left untouched\n";
+                next;
+            }
             if ( !$seen{$nav_id}++ ) {
                 push @nav_ids, $nav_id;
             }
@@ -6105,6 +6164,13 @@ sub _login_redirect_target {
     my ( $self, %args ) = @_;
     my $path = defined $args{path} && $args{path} ne '' ? $args{path} : '/';
     my $query = defined $args{query} && $args{query} ne '' ? '?' . $args{query} : '';
+    # Issue 655: the request path arrives percent-decoded once,
+    # so its bytes are data, not URL syntax: a hash in an id is
+    # no fragment, a question mark no query, a literal percent
+    # no escape. Encode each segment on the way out, separators
+    # literal, query untouched byte for byte. The sanitiser
+    # then judges the encoded target, never re-encodes it.
+    $path = join '/', map { uri_escape($_) } split m{/}, _utf8_bytes($path), -1;
     return $self->_sanitize_redirect_target( $path . $query );
 }
 
@@ -6121,14 +6187,43 @@ sub _login_redirect_target {
 # Output: safe relative redirect target string, or '/' when invalid.
 sub _sanitize_redirect_target {
     my ( $self, $target ) = @_;
-    $target = _trim($target);
+    $target = _trim( _utf8_bytes($target) );
     return '/' if $target eq '';
     return '/' if $target !~ m{\A/};
     return '/' if $target =~ m{\A//};
     return '/' if $target =~ m{\\};
     return '/' if $target =~ m{[\x00-\x1f\x7f]};
-    return '/' if $target =~ m{\A/login(?:\z|[/?#])};
-    return $target;
+
+    # Issue 655: a raw hash or question mark here is URL syntax
+    # (the login target has already encoded the ones that are
+    # data), so path, query and fragment are judged apart. The
+    # path is also judged decoded once, by outcome: an encoded
+    # slash or backslash at the authority seat, an encoded
+    # control anywhere, or an encoded spelling of /login is
+    # the same target the raw checks above refuse, one decode
+    # later. Encoded data deeper in the path - a%23b, a%2500b,
+    # a nested %2F - stands exactly as spelled.
+    my ( $before_fragment, $fragment ) = split /#/, $target, 2;
+    my ( $path, $query ) = split /\?/, $before_fragment, 2;
+    my $decoded = uri_unescape($path);
+    return '/' if $decoded =~ m{\A/[/\\]};
+    return '/' if $decoded =~ m{[\x00-\x1f\x7f]};
+    return '/' if $decoded =~ m{\A/login(?:\z|[/?#])};
+
+    # What leaves is valid header ASCII: standing percent
+    # escapes and path characters keep their spelling, every
+    # other path byte is encoded, and the query and fragment
+    # stay exact apart from bytes no header may carry.
+    $path =~ s{(%[0-9A-Fa-f]{2})|([^A-Za-z0-9\-._~!\$&'()*+,;=:\@/])}
+              { defined $1 ? $1 : sprintf '%%%02X', ord $2 }ge;
+    my $safe = $path;
+    for my $part ( [ '?', $query ], [ '#', $fragment ] ) {
+        next if !defined $part->[1];
+        my $text = $part->[1];
+        $text =~ s/([^\x21-\x7e])/sprintf '%%%02X', ord $1/ge;
+        $safe .= $part->[0] . $text;
+    }
+    return $safe;
 }
 
 # _normalized_saved_page_id($id)
