@@ -32,24 +32,46 @@
 # name to be runnable: a clean refusal and the flat literal file are
 # both honest answers to %252F, the nested file is not.
 #
-# Wire shape: every request goes through the real Dancer2 PSGI app
+# Wire shape: most requests go through the real Dancer2 PSGI app
 # and the repository harness, which hands PATH_INFO percent-decoded
-# once as bytes exactly as Starman does, so the URLs below are wire
-# spellings. The single-%2F controls prove that one decode happened
-# before the app: the server turns it into a slash and the nested
-# file runs legitimately. No socket and no Starman process stand
-# here; that residual is named in the POD.
+# once as bytes, so the URLs below are wire spellings. That harness
+# decode is an assumption about the real parser, and %2F, %00, dot
+# segments and double-encoding are exactly where real parsers can
+# normalise or reject differently, so the last cell set stands the
+# product server itself up in a spawned child (the Starman handler
+# on POSIX, Standalone on Windows, exactly as Web::Server chooses)
+# and sends those spellings down a real socket. Probed on this box
+# 19 Dec 2026: the Starman handler decodes PATH_INFO exactly once,
+# a wire %2F arriving as a slash, %252F as %2F, dot segments kept
+# whole and a %00 passed through, so the socket cells judge the app
+# and not a parser accident.
 #
-# Deliberately not pinned, for Ryan: a handler that prints output
-# and then dies (a not-200 status there forces whole-response
-# buffering and may break long streaming handlers, where delaying
-# the headers until the first byte or the exit keeps streaming);
-# stderr on a zero exit; a symlink inside the saved ajax tree
-# pointing outside it, which executes today while pages and static
-# refuse it, the ticket saying both same containment as pages and
-# containment unchanged; page CODE error bodies and the Dancer
-# adapter raw $@ 500, which leak the same paths outside the ajax
-# error bodies this ticket names.
+# Two cells stand TODO, a Ryan ruling owed before implementation,
+# never decided silently here. A handler that prints output and
+# then dies: AC4 says a failure is not 200 plainly, but a not-200
+# status after output forces whole-response buffering and may break
+# long streaming and singleton handlers, where delaying the headers
+# until the first byte or the exit keeps streaming and cannot take
+# a 200 back. A symlink inside the saved ajax tree pointing outside
+# it, which executes today while pages and static refuse it: AC3
+# says traversal refused and the possible solution says same
+# containment as pages, while the requirements say containment
+# unchanged. Both cells are staged whole with their premises green
+# outside the TODO, so either ruling flips one marker, not a rewrite.
+# Still unpinned for Ryan: stderr on a zero exit; page CODE error
+# bodies and the Dancer adapter raw $@ 500, which leak the same
+# paths outside the ajax error bodies this ticket names.
+#
+# The token road is pinned for the AC facts only, honest either side
+# of issue 546. On this master a caller-supplied transient CODE
+# token executes when DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS opts
+# in, _legacy_ajax_response answering a raw decode $@ at 400 and a
+# token death streamed at 200 with the error appended. Issue 546,
+# passed but not merged here, refuses caller-supplied transient CODE
+# tokens in every mode and the legacy ajax token transport by name
+# before decode. So no cell below requires token code to run: a
+# named refusal and a clean failure status with no absolute path
+# both pass, and a 200 death or any leaked path fails either way.
 
 use strict;
 use warnings;
@@ -61,6 +83,8 @@ use File::Basename qw(dirname);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
+use IO::Select ();
+use IO::Socket::INET ();
 use FindBin qw($Bin);
 use Test::More;
 use URI::Escape qw(uri_escape);
@@ -666,6 +690,360 @@ for my $case (
     }
 }
 
+# -------------------------------------------------------------------
+# Skill-context creation and skill static. A skill page sets the
+# Ajax context with source skill, the skill directory as its runtime
+# root and its own name (PageRuntime, the run_code context), and the
+# emitted URL carries the skill segment: its own encoding road, not
+# the saved one with a prefix painted on. Skill js and css stand
+# under the same shared static decode, reached through the skill
+# route resolution, so one literal and one double-encoded cell each
+# prove the count there too.
+# -------------------------------------------------------------------
+sub _create_skill {
+    my ( $file, $code ) = @_;
+    local $Developer::Dashboard::Zipper::AJAX_CONTEXT = {
+        source               => 'skill',
+        page_id              => 'skillpage656',
+        runtime_root         => File::Spec->catdir( $paths->skills_root, 'skill656' ),
+        skill_name           => 'skill656',
+        paths                => $paths,
+        allow_transient_urls => 0,
+    };
+    my $out = '';
+    open my $fh, '>', \$out or die "capture: $!";
+    my $old = select $fh;
+    my $ok  = eval {
+        Developer::Dashboard::Zipper::Ajax(
+            jvar => 'configs.x', type => 'text', file => $file, code => $code );
+        1;
+    };
+    my $error = $@;
+    select $old;
+    close $fh;
+    my ($url) = $out =~ m{set_chain_value\(configs,'x','([^']+)'\)};
+    return ( $ok ? 1 : 0, $url, $error );
+}
+
+for my $case (
+    [ 'plain ASCII control', 'skillascii656.pl',    'SKILLASCIICREATED656', 'skillasciicreated' ],
+    [ 'Chinese',             $zh . 'made656.pl',    'SKILLZHCREATED656',    'skillzhcreated' ],
+    [ 'cafe-acute',          $cafe . 'made656.pl',  'SKILLCAFECREATED656',  'skillcafecreated' ],
+  )
+{
+    my ( $label, $file, $marker, $counter ) = @{$case};
+    my ( $created, $url, $error ) = _create_skill( $file, _perl_handler( $marker, $counter ) );
+    ok( $created && defined $url && $url =~ m{\A/ajax/skill656/[\x21-\x7e]+\z},
+        "656 AC1: a $label handler is created through Ajax in a skill context and the emitted URL names the skill in plain ASCII wire spelling" )
+      or diag "created=$created url=" . ( $url // '-' ) . " error=" . _short($error);
+    my ( $code, $body ) = defined $url ? _admin($url) : ( 0, 'no url emitted' );
+    ok( $code == 200 && index( $body, $marker ) >= 0 && _count($counter) == 1,
+        "656 AC1: the skill-created $label handler runs at its own emitted URL, marker answered and its counter moved exactly once" )
+      or diag "answered $code counter=" . _count($counter) . ' ' . _short($body);
+}
+
+{
+    my $skill_public = File::Spec->catdir( $paths->skills_root, 'skill656', 'dashboards', 'public' );
+    _write( "$skill_public/js/plain656.js",      "SKILLJS656\n" );
+    _write( "$skill_public/js/space name656.js", "SKILLJSSPACE656\n" );
+    _write( "$skill_public/js/lit%20name656.js", "SKILLJSLIT656\n" );
+    _write( "$skill_public/css/plain656.css",      "SKILLCSS656\n" );
+    _write( "$skill_public/css/space name656.css", "SKILLCSSSPACE656\n" );
+    _write( "$skill_public/css/lit%20name656.css", "SKILLCSSLIT656\n" );
+
+    for my $case (
+        [ 'js',  'SKILLJS656',  'SKILLJSSPACE656',  'SKILLJSLIT656' ],
+        [ 'css', 'SKILLCSS656', 'SKILLCSSSPACE656', 'SKILLCSSLIT656' ],
+      )
+    {
+        my ( $type, $plain, $space, $lit ) = @{$case};
+        my ( $status, $body ) = _admin("/$type/skill656/plain656.$type");
+        ok( $status == 200 && index( $body, $plain ) >= 0,
+            "656 AC5 control: a plain skill $type file serves through the skill route" )
+          or diag "answered $status " . _short($body);
+        ( $status, $body ) = _admin("/$type/skill656/lit%2520name656.$type");
+        ok( $status == 200 && index( $body, $lit ) >= 0,
+            "656 AC5: one decode names the skill $type literal percent file itself, never a second decode past it" )
+          or diag "answered $status " . _short($body);
+        ( $status, $body ) = _admin("/$type/skill656/space%2520name656.$type");
+        ok( $status >= 400 && index( $body, $space ) < 0,
+            "656 AC5: a double-encoded skill $type name is not served, the shared static decode counts once in the skill tree too" )
+          or diag "answered $status " . _short($body);
+    }
+}
+
+# -------------------------------------------------------------------
+# The token ajax road, AC facts only. The opt-in environment stands
+# set for these cells, the most permissive mode this master has, so
+# a refusal here is a real refusal and not the default deny. Token
+# execution success is deliberately never required: issue 546
+# refuses caller-supplied transient CODE tokens in every mode, the
+# legacy ajax token transport by name before decode, and a pin that
+# demanded the marker would red on that merge for doing the right
+# thing. What is required either side of 546: no absolute install
+# or home path in any answer, and a dying or malformed token never
+# answers 200.
+# -------------------------------------------------------------------
+{
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = '1';
+    require Developer::Dashboard::Codec;
+    my $token_url = sub {
+        my ($code) = @_;
+        return '/ajax?type=text&token='
+          . uri_escape( Developer::Dashboard::Codec::encode_payload($code) );
+    };
+
+    my ( $status, $body ) = _admin( $token_url->(q{print "TOKENOK656\n";}) );
+    ok( ( $status == 200 && index( $body, 'TOKENOK656' ) >= 0 )
+          || ( $status >= 400 && index( $body, 'TOKENOK656' ) < 0 ),
+        '656 AC4 premise: a sound token either runs whole in the opt-in mode or is refused whole by name, never a half answer, so the failure cells below judge a road known to be reached' )
+      or diag "answered $status " . _short($body);
+    diag "656 token road on this tree: sound token answered $status";
+
+    my $dying = q{Developer::Dashboard::Zipper::saved_ajax_file_path(file => '../x656.pl', runtime_root => $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT} || '.');};
+    ( $status, $body ) = _admin( $token_url->($dying) );
+    ok( $status >= 400 && _leaks($body) eq '',
+        '656 AC4: a dying token handler answers a failure status, never a 200 stream with the error appended, and no absolute install or home path reaches the caller' )
+      or diag "answered $status leak=" . _leaks($body) . ' ' . _short($body);
+
+    ( $status, $body ) = _admin( $token_url->(q{die "BOOM656 token death";}) );
+    ok( $status >= 400 && _leaks($body) eq '',
+        '656 AC4: a plain token death answers a failure status with no absolute path in the body' )
+      or diag "answered $status leak=" . _leaks($body) . ' ' . _short($body);
+
+    ( $status, $body ) = _admin('/ajax?type=text&token=notarealtoken656');
+    ok( $status >= 400 && _leaks($body) eq '',
+        '656 AC4: a malformed token is refused with a failure status and no raw decode error carrying an absolute path' )
+      or diag "answered $status leak=" . _leaks($body) . ' ' . _short($body);
+}
+
+# -------------------------------------------------------------------
+# The two ruling cells. Staged whole, premises green outside the
+# TODO, the judgement itself TODO until Ryan rules. AC4 says failure
+# not 200 plainly and AC3 traversal refused plainly; against that,
+# a not-200 after output forces whole-response buffering, and the
+# requirements say containment unchanged where the possible solution
+# says same containment as pages. The tester does not settle a
+# product ruling by pin, and does not leave it unbuilt either.
+# -------------------------------------------------------------------
+{
+    _write( "$ajax/partial656.pl",
+        "print qq{PARTIAL656\\n};\n" . q{die "BOOM656 after output";} . "\n" );
+    ok( -f "$ajax/partial656.pl",
+        '656 premise: the output-then-death handler stands seeded, output first and a death after it' );
+    my ( $status, $body ) = _admin('/ajax/partial656.pl');
+    diag "656 output-then-death on this tree: answered $status";
+  TODO: {
+        local $TODO = 'Ryan ruling owed: AC4 failure not 200 against whole-response buffering and long streaming or singleton handlers';
+        ok( $status >= 400 && _leaks($body) eq '',
+            '656 AC4: a handler that prints output and then dies answers a failure status, never 200, with no absolute path in the body' )
+          or diag "answered $status leak=" . _leaks($body) . ' ' . _short($body);
+    }
+
+  SKIP: {
+        my $target = File::Spec->catfile( $paths->dashboards_root, 'linktarget656.pl' );
+        _write( $target, _perl_handler( 'LINKTARGET656', 'linktarget' ) );
+        my $made = eval { symlink( $target, "$ajax/link656.pl" ) ? 1 : 0 };
+        skip 'this machine does not allow the test to create a symlink, the ajax containment ruling cells cannot run', 2
+          if !$made;
+        ok( -l "$ajax/link656.pl" && _count('linktarget') == 0,
+            '656 premise: a symlink inside the saved ajax tree points at a runnable handler outside it, its counter unmoved' );
+        my ( $code, $answer ) = _admin('/ajax/link656.pl');
+        diag "656 ajax symlink on this tree: answered $code counter=" . _count('linktarget');
+      TODO: {
+            local $TODO = 'Ryan ruling owed: AC3 traversal refused and same containment as pages against containment unchanged';
+            ok( $code >= 400 && _count('linktarget') == 0 && index( $answer, 'LINKTARGET656' ) < 0,
+                '656 AC3: a symlink inside the saved ajax tree pointing outside it never executes, resolved containment as pages and static have it' )
+              or diag "answered $code counter=" . _count('linktarget') . ' ' . _short($answer);
+        }
+    }
+}
+
+# -------------------------------------------------------------------
+# The real wire. The product server itself, spawned as a child on a
+# loopback port against this same seeded home, and the spellings a
+# parser could treat differently sent down a real socket exactly as
+# spelt: no client library normalising dot segments or re-encoding
+# a percent on the way. Bounded waits throughout, a fresh port per
+# attempt, the child stopped whatever happens, and the whole set
+# skipped by name where the server cannot start on a leg. A parser
+# that itself refuses a spelling answers a failure status, which is
+# an honest refusal; what never passes is the wrong file running, a
+# 200 failure, or a leaked absolute path.
+# -------------------------------------------------------------------
+my $wire_pid;
+END { kill 'KILL', $wire_pid if $wire_pid }
+
+{
+    my $script = File::Spec->catfile( $home, 'server656.pl' );
+    _write( $script, <<'SERVER656' );
+use strict;
+use warnings;
+my ( $home, $port ) = @ARGV;
+$ENV{HOME} = $home;
+delete $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+delete $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+delete $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+delete $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+chdir $home or die "chdir $home: $!";
+require Developer::Dashboard::Auth;
+require Developer::Dashboard::Config;
+require Developer::Dashboard::FileRegistry;
+require Developer::Dashboard::PageStore;
+require Developer::Dashboard::PathRegistry;
+require Developer::Dashboard::SessionStore;
+require Developer::Dashboard::Web::App;
+require Developer::Dashboard::Web::Server;
+my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $store = Developer::Dashboard::PageStore->new( paths => $paths );
+my $app   = Developer::Dashboard::Web::App->new(
+    auth     => Developer::Dashboard::Auth->new( files => $files, paths => $paths ),
+    config   => Developer::Dashboard::Config->new( files => $files, paths => $paths ),
+    pages    => $store,
+    sessions => Developer::Dashboard::SessionStore->new( paths => $paths ),
+);
+Developer::Dashboard::Web::Server->new(
+    app => $app, paths => $paths, host => '127.0.0.1', port => $port, workers => 1,
+)->run;
+SERVER656
+
+    my $raw_request = sub {
+        my ( $port, $path ) = @_;
+        my $sock = IO::Socket::INET->new(
+            PeerAddr => '127.0.0.1', PeerPort => $port, Proto => 'tcp', Timeout => 5 );
+        return ( 0, 'no connection' ) if !$sock;
+        $sock->autoflush(1);
+        print {$sock} "GET $path HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        my $raw = '';
+        my $sel = IO::Select->new($sock);
+        # No idle cut: headers can stand seconds ahead of a handler
+        # child on a loaded box, and an idle break there reads a
+        # running handler as an empty answer. The read ends on a
+        # whole answer, on EOF, or on the deadline alone.
+        my $end = time() + 30;
+        while ( time() < $end ) {
+            next if !$sel->can_read(0.5);
+            my $chunk = '';
+            my $n = sysread( $sock, $chunk, 8192 );
+            last if !defined $n || $n == 0;
+            $raw .= $chunk;
+            # A whole answer ends the read at once, never an idle
+            # wait: the closing chunk, or the declared length met.
+            if ( $raw =~ /\r\n\r\n/ ) {
+                my ( $seen_head, $seen_body ) = split /\r\n\r\n/, $raw, 2;
+                last if $seen_head =~ /transfer-encoding:\s*chunked/i
+                  && $seen_body =~ /(?:\A|\r\n)0[^\r\n]*\r\n\r\n\z/;
+                last if $seen_head =~ /content-length:\s*(\d+)/i
+                  && length($seen_body) >= $1;
+            }
+        }
+        close $sock;
+        my ( $head, $body ) = split /\r\n\r\n/, $raw, 2;
+        $body = '' if !defined $body;
+        my ($status) = ( $head || '' ) =~ m{\AHTTP/[\d.]+ (\d+)};
+        if ( ( $head || '' ) =~ /transfer-encoding:\s*chunked/i ) {
+            my $whole = '';
+            while ( $body =~ s/\A([0-9a-fA-F]+)[^\r\n]*\r\n// ) {
+                my $len = hex($1);
+                last if $len == 0;
+                $whole .= substr( $body, 0, $len );
+                $body = substr( $body, $len + 2 );
+            }
+            $body = $whole;
+        }
+        return ( $status || 0, $body );
+    };
+
+    my ( $port, $ready );
+    for my $attempt ( 1 .. 3 ) {
+        my $probe = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, Proto => 'tcp' );
+        last if !$probe;
+        $port = $probe->sockport;
+        close $probe;
+        require Developer::Dashboard::GoRoutine;
+        my $log = File::Spec->catfile( $home, "server656-$attempt.log" );
+        $wire_pid = eval {
+            Developer::Dashboard::GoRoutine::spawn(
+                [ $^X, ( map { ( '-I', $_ ) } grep { defined && !ref && -d $_ } @INC ),
+                    $script, $home, $port ],
+                { stdin => File::Spec->devnull(), stdout => $log, stderr => $log } );
+        };
+        next if !$wire_pid;
+        my $end = time() + 25;
+        while ( time() < $end && !$ready ) {
+            my ( $status, $body ) = $raw_request->( $port, '/others/space%20name656.txt' );
+            $ready = 1 if $status == 200 && index( $body, 'SPACE656' ) >= 0;
+            select undef, undef, undef, 0.25 if !$ready;
+        }
+        last if $ready;
+        kill 'KILL', $wire_pid;
+        $wire_pid = undef;
+    }
+
+  SKIP: {
+        skip 'the product server could not start on a loopback port on this machine, the real socket wire cells cannot run', 8
+          if !$ready;
+
+        my $before = _count('nested');
+        my ( $status, $body ) = $raw_request->( $port, '/ajax/team656%2Finner656.pl' );
+        ok( $status == 200 && index( $body, 'NESTED656' ) >= 0 && _count('nested') == $before + 1,
+            '656 AC2 wire control: a single %2F down a real socket is the real parser one decode and the nested handler runs legitimately' )
+          or diag "answered $status nested $before to " . _count('nested') . ' ' . _short($body);
+
+        $before = _count('nested');
+        ( $status, $body ) = $raw_request->( $port, '/ajax/team656%252Finner656.pl' );
+        ok( _count('nested') == $before && index( $body, 'NESTED656' ) < 0
+              && ( $status >= 400 || ( $status == 200 && index( $body, 'FLAT656' ) >= 0 ) ),
+            '656 AC2 wire: a %252F down a real socket never executes the nested file, refused cleanly or the flat literal name alone' )
+          or diag "answered $status nested $before to " . _count('nested') . ' ' . _short($body);
+
+        ( $status, $body ) = $raw_request->( $port, '/others/lit%2520name656.txt' );
+        ok( $status == 200 && $body eq "LITSPACE656\n",
+            '656 AC5 wire: one real parser decode names the literal percent static file itself and serves its exact bytes' )
+          or diag "answered $status " . _short($body);
+
+        ( $status, $body ) = $raw_request->( $port, '/others/space%2520name656.txt' );
+        ok( $status >= 400 && index( $body, 'SPACE656' ) < 0,
+            '656 AC5 wire: a double-encoded static name down a real socket is not served' )
+          or diag "answered $status " . _short($body);
+
+        ( $status, $body ) = $raw_request->( $port, '/ajax/die656.pl' );
+        ok( $status >= 400 && _leaks($body) eq '',
+            '656 AC4 wire: a failing handler down a real socket answers a failure status on the status line itself, never 200, with no absolute path in the body' )
+          or diag "answered $status leak=" . _leaks($body) . ' ' . _short($body);
+
+        for my $case (
+            [ 'plain dot segments',   '/ajax/../outside656.pl' ],
+            [ 'single-encoded dots',  '/ajax/%2e%2e/outside656.pl' ],
+            [ 'a NUL suffix',         '/ajax/apiallowed656.pl%00.txt' ],
+          )
+        {
+            my ( $label, $path ) = @{$case};
+            my $outside_before = _count('outside');
+            my ( $code, $answer ) = $raw_request->( $port, $path );
+            ok( $code >= 400 && _count('outside') == $outside_before
+                  && index( $answer, 'OUTSIDE656' ) < 0 && _leaks($answer) eq '',
+                "656 AC3 wire: $label down a real socket is refused, by the parser or the app, the outside handler never runs and nothing leaks" )
+              or diag "answered $code " . _short($answer);
+        }
+    }
+
+    if ($wire_pid) {
+        kill 'TERM', $wire_pid;
+        my $end = time() + 5;
+        my $reaped = 0;
+        while ( time() < $end && !$reaped ) {
+            $reaped = 1 if waitpid( $wire_pid, 1 ) == $wire_pid || !kill( 0, $wire_pid );
+            select undef, undef, undef, 0.2 if !$reaped;
+        }
+        kill 'KILL', $wire_pid if !$reaped;
+        $wire_pid = undef;
+    }
+}
+
+
 done_testing();
 
 __END__
@@ -686,7 +1064,12 @@ refused in every spelling; a handler death, compile error, silent
 non-zero exit, non-Perl failure and unlaunchable interpreter answer
 a failure status with no absolute install or home path in the body;
 and static serving decodes once, consistently, with literal percent
-files proving the count.
+files proving the count. The skill creation road and skill js and css carry their own
+cells, the token ajax road is pinned for the AC facts alone so it
+stands honest either side of issue 546 refusing transient tokens,
+output-then-death and the ajax symlink stand built as TODO cells
+awaiting a Ryan ruling, and the parser-sensitive spellings go down
+a real socket to the product server itself.
 
 =head1 WHY IT EXISTS
 
@@ -714,10 +1097,15 @@ It builds one temporary home, seeds saved and skill handlers with
 execution counters, a scoped API key and static files including
 literal percent names, then sends wire-spelt requests through the
 real Dancer2 PSGI application and the repository harness, which
-percent-decodes PATH_INFO once as bytes exactly as the production
-server does. Non-Perl cells use the shell each platform carries;
-the Python, missing-interpreter and symlink cells skip by name
-where the machine cannot stage them, and a skip is not a pass.
+percent-decodes PATH_INFO once as bytes. The last set spawns the
+product server itself on a loopback port against the same home and
+sends the single %2F control, %252F, the literal percent static
+file, a double-encoded static name, a failing handler, plain and
+encoded dot segments and a NUL suffix down a real socket, bounded
+throughout and the child stopped after. Non-Perl cells use the
+shell each platform carries; the Python, missing-interpreter,
+symlink and cannot-start-the-server cells skip by name where the
+machine cannot stage them, and a skip is not a pass.
 
 =head1 WHAT USES IT
 
@@ -738,12 +1126,17 @@ walks past it to a space name that does not exist.
 
 =head1 RESIDUALS
 
-No socket and no Starman process: the harness decode is the PSGI
-spec decode the production parser also does, but the live server
-leg belongs to the Jenkins proof. Unpinned for a ruling: output
-printed before a death, stderr on a zero exit, a symlink inside
-the saved ajax tree pointing outside it, page CODE error bodies,
-the Dancer adapter raw exception 500, and whether a literal percent
+The socket set runs the server this platform chooses, Starman on
+POSIX and Standalone on Windows, so each leg proves its own parser
+and no leg proves the other; a leg where the server cannot start
+skips those cells by name, which is not a pass. Built as TODO cells
+awaiting a Ryan ruling, premises green: output printed before a
+death, AC4 against whole-response buffering and streaming, and a
+symlink inside the saved ajax tree pointing outside it, AC3 and same
+containment as pages against containment unchanged. The token cells
+never require token code to run, so they stand either side of issue
+546. Unpinned: stderr on a zero exit, page CODE error bodies, the
+Dancer adapter raw exception 500, and whether a literal percent
 handler name must run rather than be refused cleanly. Hugo clean,
 AC6, is a scan gate, not a test cell.
 
