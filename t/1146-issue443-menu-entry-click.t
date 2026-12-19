@@ -126,14 +126,49 @@ sub _count_lines {
 # record name while the job and its capture stand under the
 # filing name. plain.status is the ordinary shape: no indicator
 # name, so record name and filing name are the same.
+
+# Issue 551 proof 1148: the command grammar follows the run
+# path's actual route (issue 494), not the platform alone.
+# Where a POSIX shell stands on Windows it takes every run,
+# so a PowerShell call operator is a shell syntax error
+# (exit 2) and an unquoted backslash path is mangled by the
+# shell; where none stands, PowerShell needs the operator.
+# Fixtures therefore run this test's own Perl on a helper
+# relative to the job's cwd, spelled for the route in force.
+sub _perl_command {
+    my (@args) = @_;
+    require Developer::Dashboard::CommandRunner;
+    my $call = join ' ', map { qq{"$_"} } ( $^X, @args );
+    my $posix = $^O ne 'MSWin32'
+      || defined Developer::Dashboard::CommandRunner::_windows_posix_shell();
+    return $posix ? $call : "& $call";
+}
+
+
+_write_file( File::Spec->catfile( $home, 'counter-collector.pl' ),
+    "my (\$counter, \$marker) = \@ARGV; open my \$c, '>>', \$counter or die \$!; "
+      . "print {\$c} \"run\n\"; close \$c; print \"\$marker\n\";\n" );
+sub _counter_command {
+    my ( $counter, $marker ) = @_;
+    my $base = $counter; $base =~ s{.*[\\/]}{};
+    return _perl_command( 'counter-collector.pl', $base, $marker );
+}
 my $split_counter = File::Spec->catfile( $home, 'split.runs' );
 my $plain_counter = File::Spec->catfile( $home, 'plain.runs' );
 my $split_value   = File::Spec->catfile( $home, 'split-value.txt' );
 _write_file( $split_value, "SPLIT_VALUE_ONE\n" );
+# Issue 551: no shell utility in the collector command - cat
+# is not on the new Windows box's shell path (exit 127 in
+# t/1079), and the absolute paths stood unquoted. This test's
+# own Perl appends the run record and reads the value beside
+# it, both relative to the job's cwd.
+_write_file( File::Spec->catfile( $home, 'split-collector.pl' ),
+    "open my \$c, '>>', 'split.runs' or die \$!; print {\$c} \"run\n\"; close \$c; "
+      . "open my \$fh, '<', 'split-value.txt' or die \$!; local \$/; print <\$fh>;\n" );
 
 my $split_job = {
     name    => 'builds',
-    command => "echo run >> $split_counter; cat $split_value",
+    command => _perl_command('split-collector.pl'),
     cwd     => $home,
     indicator => {
         name    => 'build.status',
@@ -142,9 +177,15 @@ my $split_job = {
         label   => 'Builds',
     },
 };
+_write_file( File::Spec->catfile( $home, 'plain-collector.pl' ),
+    "open my \$c, '>>', 'plain.runs' or die \$!; print {\$c} \"run\n\"; close \$c; "
+      . "print \"PLAIN_MARKER\n\";\n" );
+_write_file( File::Spec->catfile( $home, 'broken-collector.pl' ),
+    "open my \$c, '>>', 'broken.runs' or die \$!; print {\$c} \"run\n\"; close \$c; "
+      . "print \"SPLIT_FAILURE_MARKER\n\"; exit 3;\n" );
 my $plain_job = {
     name    => 'plain.status',
-    command => "echo run >> $plain_counter; echo PLAIN_MARKER",
+    command => _perl_command('plain-collector.pl'),
     cwd     => $home,
     indicator => { macmenu => 1, icon => 'P', label => 'Plain' },
 };
@@ -168,8 +209,7 @@ my $broken_job = {
     # exit 3 as the script's own exit; no assertion in this
     # file reads the marker off stderr specifically - the
     # failure-visibility pins read it off the payload.
-    command => "echo run >> $broken_counter; "
-      . "echo SPLIT_FAILURE_MARKER; exit 3",
+    command => _perl_command('broken-collector.pl'),
     cwd     => $home,
     indicator => {
         name    => 'broken.status',
@@ -272,7 +312,13 @@ ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
         $stage_outside->();
         $saw_record = ( grep { $_->{name} eq 'outside.status' }
               $estore->list_indicators ) ? 1 : 0;
-        $estore->sync_collectors( [$plain_job] );
+        # The whole fixture set, not plain alone: sync cleanup
+        # deletes managed records outside the synced set, and
+        # a plain-only sync here deleted the split records
+        # whose payloads are judged below - invisible until
+        # issue 472 made a missing bridge record withhold
+        # the capture, correctly.
+        $estore->sync_collectors( $config->{collectors} );
         $control_deleted = !( grep { $_->{name} eq 'outside.status' }
               $estore->list_indicators ) ? 1 : 0;
         $stage_outside->();
@@ -288,7 +334,7 @@ ok( !exists $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS},
             );
             $guarded_blind = !( grep { $_->{name} eq 'outside.status' }
                   $gstore->list_indicators ) ? 1 : 0;
-            $gstore->sync_collectors( [$plain_job] );
+            $gstore->sync_collectors( $config->{collectors} );
         }
         $guarded_left_standing =
           ( grep { $_->{name} eq 'outside.status' }
@@ -500,7 +546,7 @@ is( _count_lines($split_counter), 3,
 my $decoy_counter = File::Spec->catfile( $home, 'decoy.runs' );
 my $decoy_job = {
     name    => 'build.status',
-    command => "echo run >> $decoy_counter; echo DECOY_MARKER",
+    command => _counter_command( $decoy_counter, 'DECOY_MARKER' ),
     cwd     => $home,
     indicator =>
       { name => 'decoy.status', macmenu => 0, icon => 'D', label => 'Decoy' },
@@ -622,7 +668,7 @@ my $gone_counter     = File::Spec->catfile( $home, 'gone.runs' );
 my $impostor_counter = File::Spec->catfile( $home, 'impostor.runs' );
 my $gone_job         = {
     name    => 'gone',
-    command => "echo run >> $gone_counter; echo GONE_MARKER",
+    command => _counter_command( $gone_counter, 'GONE_MARKER' ),
     cwd     => $home,
     indicator =>
       { name => 'gone.status', macmenu => 1, icon => 'G', label => 'Gone' },
@@ -631,7 +677,7 @@ push @{ $config->{collectors} }, $gone_job;
 $store->sync_collectors( $config->{collectors} );
 my $impostor_job = {
     name    => 'gone.status',
-    command => "echo run >> $impostor_counter; echo IMPOSTOR_MARKER",
+    command => _counter_command( $impostor_counter, 'IMPOSTOR_MARKER' ),
     cwd     => $home,
     indicator => {
         name    => 'impostor.status',
@@ -680,7 +726,7 @@ is( _count_lines($gone_counter), 0,
 my $claimant_counter = File::Spec->catfile( $home, 'claimant.runs' );
 my $claimant_job     = {
     name    => 'build.status',
-    command => "echo run >> $claimant_counter; echo CLAIMANT_MARKER",
+    command => _counter_command( $claimant_counter, 'CLAIMANT_MARKER' ),
     cwd     => $home,
     indicator => {
         name    => 'build.status',
@@ -731,7 +777,7 @@ my $alpha_counter = File::Spec->catfile( $home, 'alpha.runs' );
 my $beta_counter  = File::Spec->catfile( $home, 'beta.runs' );
 my $alpha_job     = {
     name    => 'alpha',
-    command => "echo run >> $alpha_counter; echo ALPHA_MARKER",
+    command => _counter_command( $alpha_counter, 'ALPHA_MARKER' ),
     cwd     => $home,
     indicator => {
         name    => 'shared.status',
@@ -742,7 +788,7 @@ my $alpha_job     = {
 };
 my $beta_job = {
     name    => 'beta',
-    command => "echo run >> $beta_counter; echo BETA_MARKER",
+    command => _counter_command( $beta_counter, 'BETA_MARKER' ),
     cwd     => $home,
     indicator => {
         name    => 'shared.status',
@@ -810,7 +856,7 @@ my $zzz_counter = File::Spec->catfile( $home, 'zzz.runs' );
 my %dual_jobs = (
     aaa => {
         name    => 'aaa',
-        command => "echo run >> $aaa_counter; echo AAA_MARKER",
+        command => _counter_command( $aaa_counter, 'AAA_MARKER' ),
         cwd     => $home,
         indicator => {
             name    => 'dual.status',
@@ -821,7 +867,7 @@ my %dual_jobs = (
     },
     mmm => {
         name    => 'mmm',
-        command => "echo run >> $mmm_counter; echo MMM_MARKER",
+        command => _counter_command( $mmm_counter, 'MMM_MARKER' ),
         cwd     => $home,
         indicator => {
             name    => 'dual.status',
@@ -832,7 +878,7 @@ my %dual_jobs = (
     },
     zzz => {
         name    => 'zzz',
-        command => "echo run >> $zzz_counter; echo ZZZ_MARKER",
+        command => _counter_command( $zzz_counter, 'ZZZ_MARKER' ),
         cwd     => $home,
         indicator => {
             name    => 'dual.status',
@@ -881,7 +927,7 @@ my $bbb_counter = File::Spec->catfile( $home, 'bbb.runs' );
 my $qqq_counter = File::Spec->catfile( $home, 'qqq.runs' );
 my $bbb_job     = {
     name    => 'bbb',
-    command => "echo run >> $bbb_counter; echo BBB_MARKER",
+    command => _counter_command( $bbb_counter, 'BBB_MARKER' ),
     cwd     => $home,
     indicator => {
         name    => 'solo.status',
@@ -892,7 +938,7 @@ my $bbb_job     = {
 };
 my $qqq_job = {
     name    => 'qqq',
-    command => "echo run >> $qqq_counter; echo QQQ_MARKER",
+    command => _counter_command( $qqq_counter, 'QQQ_MARKER' ),
     cwd     => $home,
     indicator => {
         name    => 'solo.status',
@@ -954,7 +1000,7 @@ my $ccc_counter  = File::Spec->catfile( $home, 'ccc.runs' );
 my $ccc2_counter = File::Spec->catfile( $home, 'ccc2.runs' );
 my $ccc_job_v1   = {
     name    => 'ccc',
-    command => "echo run >> $ccc_counter; echo CCC_MARKER",
+    command => _counter_command( $ccc_counter, 'CCC_MARKER' ),
     cwd     => $home,
     indicator => {
         name    => 'trio.status',
@@ -970,7 +1016,7 @@ push @{ $config->{collectors} }, $ccc_job_v1;
 $store->sync_collectors( $config->{collectors} );
 my $ccc_job_v2 = {
     name    => 'ccc',
-    command => "echo run >> $ccc2_counter; echo MOVED_MARKER",
+    command => _counter_command( $ccc2_counter, 'MOVED_MARKER' ),
     cwd     => $home,
     indicator => {
         name    => 'moved.status',
@@ -1030,7 +1076,7 @@ is( _count_lines($ccc2_counter), 1,
 my $eee_counter = File::Spec->catfile( $home, 'eee.runs' );
 my $eee_job     = {
     name    => 'eee',
-    command => "echo run >> $eee_counter; echo EEE_MARKER",
+    command => _counter_command( $eee_counter, 'EEE_MARKER' ),
     cwd     => $home,
     indicator => {
         name    => 'gone2.status',
@@ -1100,7 +1146,7 @@ is( _count_lines($eee_counter), 1,
 my $fff_counter = File::Spec->catfile( $home, 'fff.runs' );
 my $fff_job_v1  = {
     name    => 'fff',
-    command => "echo run >> $fff_counter; echo OLD_MARKER",
+    command => _counter_command( $fff_counter, 'OLD_MARKER' ),
     cwd     => $home,
     indicator => {
         name    => 'old.status',
@@ -1121,7 +1167,7 @@ like( $collectors->read_output('fff')->{combined} // '',
       . 'the filing name is the old name\'s output' );
 my $fff_job_v2 = {
     name    => 'fff',
-    command => "echo run >> $fff_counter; echo NEW_MARKER",
+    command => _counter_command( $fff_counter, 'NEW_MARKER' ),
     cwd     => $home,
     indicator => {
         name    => 'new.status',
@@ -1178,7 +1224,7 @@ is( _count_lines($fff_counter), 2,
 my $ggg_counter = File::Spec->catfile( $home, 'ggg.runs' );
 my $ggg_job_v1  = {
     name    => 'ggg',
-    command => "echo run >> $ggg_counter; echo FIRST_MARKER",
+    command => _counter_command( $ggg_counter, 'FIRST_MARKER' ),
     cwd     => $home,
     indicator => {
         name    => 'first.status',
@@ -1194,7 +1240,7 @@ push @{ $config->{collectors} }, $ggg_job_v1;
 $store->sync_collectors( $config->{collectors} );
 my $ggg_job_v2 = {
     name    => 'ggg',
-    command => "echo run >> $ggg_counter; echo SECOND_MARKER",
+    command => _counter_command( $ggg_counter, 'SECOND_MARKER' ),
     cwd     => $home,
     indicator => {
         name    => 'second.status',
@@ -1260,7 +1306,7 @@ require Time::HiRes;
 my $hhh_counter = File::Spec->catfile( $home, 'hhh.runs' );
 my $hhh_job_v1  = {
     name    => 'hhh',
-    command => "echo run >> $hhh_counter; echo UNO_MARKER",
+    command => _counter_command( $hhh_counter, 'UNO_MARKER' ),
     cwd     => $home,
     indicator => {
         name    => 'uno.status',
@@ -1276,7 +1322,7 @@ push @{ $config->{collectors} }, $hhh_job_v1;
 $store->sync_collectors( $config->{collectors} );
 my $hhh_job_v2 = {
     name    => 'hhh',
-    command => "echo run >> $hhh_counter; echo DOS_MARKER",
+    command => _counter_command( $hhh_counter, 'DOS_MARKER' ),
     cwd     => $home,
     indicator => {
         name    => 'dos.status',
@@ -1356,7 +1402,7 @@ is( _count_lines($hhh_counter), 3,
 my $jjj_counter = File::Spec->catfile( $home, 'jjj.runs' );
 my $jjj_job_v1  = {
     name    => 'jjj',
-    command => "echo run >> $jjj_counter; echo J_UNO1_MARKER",
+    command => _counter_command( $jjj_counter, 'J_UNO1_MARKER' ),
     cwd     => $home,
     indicator => {
         name    => 'j1.status',
@@ -1372,7 +1418,7 @@ push @{ $config->{collectors} }, $jjj_job_v1;
 $store->sync_collectors( $config->{collectors} );
 my $jjj_job_v2 = {
     name    => 'jjj',
-    command => "echo run >> $jjj_counter; echo J_DOS_MARKER",
+    command => _counter_command( $jjj_counter, 'J_DOS_MARKER' ),
     cwd     => $home,
     indicator => {
         name    => 'j2.status',
@@ -1387,7 +1433,7 @@ is( $jjj_run_v2->{exit_code}, 0,
     'interleave premise: the j2 run succeeds' );
 my $jjj_job_v3 = {
     name    => 'jjj',
-    command => "echo run >> $jjj_counter; echo J_UNO2_MARKER",
+    command => _counter_command( $jjj_counter, 'J_UNO2_MARKER' ),
     cwd     => $home,
     indicator => {
         name    => 'j1.status',
@@ -1411,7 +1457,7 @@ like( _payload( $entry_j1->{'j1.status'} ), qr/J_UNO2_MARKER/,
 my $kkk_counter = File::Spec->catfile( $home, 'kkk.runs' );
 my $kkk_job_v1  = {
     name    => 'kkk',
-    command => "echo run >> $kkk_counter; echo K_UNO_MARKER",
+    command => _counter_command( $kkk_counter, 'K_UNO_MARKER' ),
     cwd     => $home,
     indicator => {
         name    => 'k1.status',
@@ -1427,7 +1473,7 @@ push @{ $config->{collectors} }, $kkk_job_v1;
 $store->sync_collectors( $config->{collectors} );
 my $kkk_job_v2 = {
     name    => 'kkk',
-    command => "echo run >> $kkk_counter; echo K_DOS_MARKER",
+    command => _counter_command( $kkk_counter, 'K_DOS_MARKER' ),
     cwd     => $home,
     indicator => {
         name    => 'k2.status',
@@ -1511,7 +1557,7 @@ is( _count_lines($kkk_counter), 3,
 my $lll_counter = File::Spec->catfile( $home, 'lll.runs' );
 my $lll_job_v1  = {
     name    => 'lll',
-    command => "echo run >> $lll_counter; echo L_UNO_MARKER",
+    command => _counter_command( $lll_counter, 'L_UNO_MARKER' ),
     cwd     => $home,
     indicator => {
         name    => 'l1.status',
@@ -1527,7 +1573,7 @@ push @{ $config->{collectors} }, $lll_job_v1;
 $store->sync_collectors( $config->{collectors} );
 my $lll_job_v2 = {
     name    => 'lll',
-    command => "echo run >> $lll_counter; echo L_DOS_MARKER",
+    command => _counter_command( $lll_counter, 'L_DOS_MARKER' ),
     cwd     => $home,
     indicator => {
         name    => 'l2.status',
@@ -1617,7 +1663,7 @@ is( _count_lines($lll_counter), 3,
 my $nnn_counter = File::Spec->catfile( $home, 'nnn.runs' );
 my $nnn_job     = {
     name    => 'nnn',
-    command => "echo run >> $nnn_counter; echo N_MARKER",
+    command => _counter_command( $nnn_counter, 'N_MARKER' ),
     cwd     => $home,
     indicator => {
         name    => 'n1.status',

@@ -11,6 +11,16 @@ use lib 'lib';
 
 use Developer::Dashboard::GoRoutine;
 
+# This file's instance lock stands in its own temp directory,
+# on the lock-path seam, never at the production account path
+# (issue 551, t/1144's discipline): the enabled cells start a
+# real runner, so without the seam they claim the machine's
+# one system menu - yielding to, or clearing, a standing
+# installed instance that is not this test's to touch.
+my $suite_lock_dir = tempdir( CLEANUP => 1 );
+$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK}
+  = File::Spec->catfile( $suite_lock_dir, 'menu.lock' );
+
 my $runner_loaded = eval { require Developer::Dashboard::SystemMenu::Runner; 1 };
 ok( $runner_loaded, 'system-menu runner module loads without starting a native menu' )
   or diag( $@ || 'runner module failed to load' );

@@ -580,13 +580,86 @@ sub _filing_name_for {
     return $record_name;
 }
 
+# _cap_payload($text, $cap)
+# Caps one menu payload at its bound (issue 551): text at or
+# under the cap stands byte exact; text over it keeps a
+# substantial head and tail behind a named marker carrying
+# the true byte count, marker included in the bound, so the
+# elision is never silent and the tail, where the error
+# usually is, always stands. The menu caps its own read on
+# purpose: a capture can predate any runner cap or arrive
+# by another writer, and an unbounded payload was recomposed
+# every poll.
+# Input: payload text and its cap in bytes.
+# Output: the payload, capped where it stood over.
+sub _cap_payload {
+    my ( $text, $cap ) = @_;
+    # The ruling is bytes, marker included (issue 551
+    # reviewer round): a decoded status can make the hint a
+    # character string standing under 500 characters and
+    # well over 500 bytes, so the judgement and the cut run
+    # on the UTF-8 bytes, and a character payload is handed
+    # back as characters.
+    my $was_utf8 = utf8::is_utf8($text);
+    my $bytes    = $text;
+    if ($was_utf8) {
+        require Encode;
+        $bytes = Encode::encode( 'UTF-8', $text );
+    }
+    my $total = length $bytes;
+    return $text if $total <= $cap;
+    my $marker = "\n... elided: $total bytes captured, showing head and tail ...\n";
+    my $keep = $cap - length $marker;
+    $keep = 0 if $keep < 0;
+    my $head      = int( $keep / 2 );
+    my $head_text = substr( $bytes, 0, $head );
+    my $tail_text = $keep ? substr( $bytes, $total - ( $keep - $head ) ) : '';
+    # The cut never splits a UTF-8 sequence (issue 551
+    # hostile read). A head ending inside a sequence drops
+    # that sequence whole, and a tail opening on
+    # continuation bytes skips them, so a payload that
+    # decoded whole before the cap decodes whole after it,
+    # never as mojibake.
+    my $valid = $was_utf8 || eval { require Encode; Encode::decode( 'UTF-8', $bytes, Encode::FB_CROAK() ); 1 };
+    if ( $valid && $head_text =~ /([\xC0-\xFF])([\x80-\xBF]*)\z/ ) {
+        my $want = ord($1) >= 0xF0 ? 4 : ord($1) >= 0xE0 ? 3 : 2;
+        $head_text = substr( $head_text, 0, length($head_text) - 1 - length($2) )
+          if 1 + length($2) < $want;
+    }
+    $tail_text =~ s/\A[\x80-\xBF]+// if $valid;
+    my $capped = $head_text . $marker . $tail_text;
+    return $was_utf8 ? Encode::decode( 'UTF-8', $capped ) : $capped;
+}
+
+# _root_identity(@entries)
+# The summary root's menu name (issue 551): D2, unless a
+# collector entry already takes that name, where the root
+# carries a reserved internal identity instead - and that
+# identity is itself checked against the entry set, so no
+# collector name, reserved spelling included, can collide
+# with the root and die the whole menu on the duplicate-name
+# validation. The collector keeps its own name either way.
+# Projection, wire and refresh all derive the name here from
+# the entry set, so every lookup finds the same root.
+# Input: the summary menu entries.
+# Output: the root name, unique against the entries.
+sub _root_identity {
+    my %taken = map { $_->{name} => 1 } @_;
+    return 'D2' if !$taken{'D2'};
+    my $reserved = '__d2_dashboard_root__';
+    $reserved .= '_' while $taken{$reserved};
+    return $reserved;
+}
+
 # _entry_payloads($entry, $collector)
 # Builds one macOS entry's hover hint and detail payloads from the
 # collector's last captured state only - building them never runs
-# anything. The detail is the full captured output (stdout with
-# stderr appended, the collector store's own combined shape); the
-# hint is a summary naming the entry's status and capture time
-# with the first captured line. A collector with no capture yet
+# anything. The detail is the captured output (stdout with
+# stderr appended, the collector store's own combined shape),
+# capped at 64 KB under issue 551; the hint is a summary
+# naming the entry's status and capture time with the first
+# captured line, capped at 500 - each keeping head and tail
+# behind the named true-size marker where it stood over. A collector with no capture yet
 # gets one plain statement for both payloads. The capture is read
 # under the collector's filing name (see _filing_name_for): the
 # entry stands under its record name, and a separately-named
@@ -1196,7 +1269,12 @@ sub _entry_payloads {
       : 'missing';
     my $hint = "$status - captured $last_run";
     $hint .= ": $first" if $first ne '';
-    return ( $hint, $detail );
+    # Issue 551 caps, judged on the composed payloads: the
+    # hint at 500, the detail at 64 KB, each keeping head
+    # and tail behind the named true-size marker where it
+    # stood over. The no-output statement stands under
+    # either cap and is untouched.
+    return ( _cap_payload( $hint, 500 ), _cap_payload( $detail, 65_536 ) );
 }
 
 # _entry_click($name)
@@ -1521,7 +1599,7 @@ sub _macos_summary_items {
     my $counts = _bucket_counts(@entries);
     return [
         {
-            name   => 'D2',
+            name   => _root_identity(@entries),
             counts => $counts,
             title  => _summary_title($counts),
             menu   => \@entries,
@@ -1626,7 +1704,7 @@ sub refresh_summary {
         }
         my $counts = _bucket_counts(@entries);
         return {
-            name   => 'D2',
+            name   => _root_identity(@entries),
             counts => $counts,
             title  => _summary_title($counts),
             menu   => \@entries,
@@ -1653,7 +1731,7 @@ sub refresh_summary {
 
     my $counts = _bucket_counts(@entries);
     return {
-        name   => 'D2',
+        name   => _root_identity(@entries),
         counts => $counts,
         title  => _summary_title($counts),
         menu   => \@entries,

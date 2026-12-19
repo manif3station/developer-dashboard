@@ -113,6 +113,22 @@ sub _wait_for_file {
     return -f $path ? 1 : 0;
 }
 
+# Content, never existence, for pid files: they are written
+# non-atomically (open creates the file empty, the print is
+# buffered to close), so an existence poll under load slurps
+# an empty helper-pid and stages nobody (proof 1330, zombie
+# premise helper absent). The arbiter lock file is empty by
+# design, so this is its own wait, never _wait_for_file.
+sub _wait_for_pid_file {
+    my ( $path, $seconds ) = @_;
+    my $tries = int( $seconds / 0.05 );
+    for ( 1 .. $tries ) {
+        return 1 if -f $path && -s $path;
+        select undef, undef, undef, 0.05;
+    }
+    return ( -f $path && -s $path ) ? 1 : 0;
+}
+
 sub _enabled_config {
     return { collectors => [
         { name => 'build', indicator => { macmenu => JSON::XS::true, icon => "\x{2705}" } },
@@ -629,6 +645,64 @@ sub _read_lock {
     my $text = do { local $/; <$fh> };
     close $fh;
     return defined $text ? $text : '';
+}
+
+# _run_unconfirmed($runner, $callback)
+# Runs run_with behind a genuinely unconfirmable
+# shutdown. Issue 551 moved the worker under a spawned
+# watcher on POSIX, so in-process process_exited and
+# process_running redefinitions no longer stage anything
+# there: the watcher sees the real worker and confirms
+# its end honestly. The real POSIX shape is a watcher
+# whose stop cannot finish - the callback holds the
+# claim arbiter, the watcher's stop ends the worker and
+# blocks clearing the record under that arbiter, no
+# shutdown verdict ever lands, and the service stop
+# bounds out unconfirmed (its forty-second bound is the
+# cell's cost). On Windows the start stands direct, so
+# the redefinitions still stage the unconfirmable worker
+# in this process, as before.
+sub _run_unconfirmed {
+    my ( $runner, $callback ) = @_;
+    if ( $^O eq 'MSWin32' ) {
+        no warnings 'redefine';
+        local *Developer::Dashboard::GoRoutine::process_exited = sub { return 0 };
+        local *Developer::Dashboard::SystemMenu::Runner::process_running = sub { return 1 };
+        my $result = eval { $runner->run_with($callback) };
+        return ( $result, $@ || '' );
+    }
+    require Fcntl;
+    my $arbiter_fh;
+    my $result = eval {
+        $runner->run_with( sub {
+
+            # Premise, load-bearing (551 recompose flake, test
+            # 145): the watched start bounds its verdict wait,
+            # so under load the callback can run before the
+            # worker stands, and a shutdown with no worker
+            # confirms honestly. Wait for the completed record
+            # naming a live worker before holding the arbiter;
+            # never standing is a premise death, not a pass.
+            my $until = time + 60;
+            my $worker;
+            while ( time < $until ) {
+                ($worker) = _read_lock() =~ /\A([0-9]+) \S+/;
+                last if $worker && process_running($worker);
+                $worker = undef;
+                select undef, undef, undef, 0.05;
+            }
+            die "premise: no live worker stood for the unconfirmed shutdown\n"
+              if !$worker;
+            open $arbiter_fh, '>>', "$d_lock-arbiter"
+              or die "Unable to open arbiter: $!";
+            flock( $arbiter_fh, Fcntl::LOCK_EX() )
+              or die "Unable to hold arbiter: $!";
+            return $callback->();
+        } );
+    };
+    my $error = $@ || '';
+    close $arbiter_fh if $arbiter_fh;
+    return ( $result, $error );
 }
 
 # The claim half, contender end: a tokenless record naming
@@ -1227,7 +1301,7 @@ ZCHILD
           $zb_script, $zb_lock, $zb_dir, $zb_result ],
         {},
     );
-    _wait_for_file( File::Spec->catfile( $zb_dir, 'worker-pid' ), 10 );
+    _wait_for_pid_file( File::Spec->catfile( $zb_dir, 'worker-pid' ), 10 );
     my $zb_dead = do {
         my $text = _slurp( File::Spec->catfile( $zb_dir, 'worker-pid' ) );
         $text =~ /([0-9]+)/ ? $1 + 0 : 0;
@@ -1956,7 +2030,7 @@ F5DRIVER
       or die "Unable to write G2 worker '$g2_script': $!";
     close $nfh or die "Unable to close G2 worker '$g2_script': $!";
     $g2_zombie = spawn( [ $^X, $g2_script ], {} );
-    _wait_for_file( File::Spec->catfile( $g2_dir, 'worker-pid' ), 10 );
+    _wait_for_pid_file( File::Spec->catfile( $g2_dir, 'worker-pid' ), 10 );
     select undef, undef, undef, 0.5;
     require Developer::Dashboard::CollectorRunner;
     my $g2_ticks = Developer::Dashboard::CollectorRunner->_process_start_ticks_posix($g2_zombie);
@@ -2736,14 +2810,7 @@ H10CHILD
 # runs stay valid controls.
 {
     my $j4 = _new_runner($d_lock_dir);
-    my ( $j4_result, $j4_error );
-    {
-        no warnings 'redefine';
-        local *Developer::Dashboard::GoRoutine::process_exited = sub { return 0 };
-        local *Developer::Dashboard::SystemMenu::Runner::process_running = sub { return 1 };
-        $j4_result = eval { $j4->run_with( sub { return 'served' } ) };
-        $j4_error = $@ || '';
-    }
+    my ( $j4_result, $j4_error ) = _run_unconfirmed( $j4, sub { return 'served' } );
     ok( $j4_error =~ /shutdown|stop/i && !defined $j4_result,
         'run_with surfaces an unconfirmed shutdown rather than the service result (AC2)' );
     eval { $j4->stop };
@@ -3096,14 +3163,7 @@ H10CHILD
 # exception, not under it.
 {
     my $l4 = _new_runner($d_lock_dir);
-    my ( $l4_result, $l4_error );
-    {
-        no warnings 'redefine';
-        local *Developer::Dashboard::GoRoutine::process_exited = sub { return 0 };
-        local *Developer::Dashboard::SystemMenu::Runner::process_running = sub { return 1 };
-        $l4_result = eval { $l4->run_with( sub { die "service blew up\n" } ) };
-        $l4_error = $@ || '';
-    }
+    my ( $l4_result, $l4_error ) = _run_unconfirmed( $l4, sub { die "service blew up\n" } );
     ok( $l4_error =~ /service blew up/ && $l4_error =~ /shutdown/i,
         'run_with reports the unconfirmed shutdown alongside the service exception (AC2)' );
     eval { $l4->stop };
@@ -3267,6 +3327,40 @@ H10CHILD
         . ', standing generation now: '
         . ( eval { $m1->_record_generation($d_lock) } // 'undef' )
         . ' (generation fields: device:inode:mtime:ctime)' );
+    _write_lock('');
+}
+
+# M1 deterministic (proof 1330): the ctime race above is
+# intermittent, so stage it. The start snapshot's ctime is
+# set to the pre-rename reading (the mtime, or just before
+# it where the fields already agree), same device, inode,
+# mtime and pid, no writer in between. A stop must still
+# clear its own record; a successor differs by inode or
+# mtime, never ctime alone.
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::GoRoutine::process_table
+      = sub { return { table_absent => 0, rows => [] } };
+    local *Developer::Dashboard::GoRoutine::process_table_capabilities
+      = sub { return { pidfd => 0, token_source => 'none' } };
+    _write_lock('');
+    my $ct_dir = tempdir( CLEANUP => 1 );
+    my $ct = _new_runner($ct_dir);
+    my $ct_pid = eval { $ct->start };
+    my $ct_staged = 0;
+    if ( $ct_pid && $ct->{_instance_record} && $ct->{_instance_record}[2] ) {
+        my @g = split /:/, $ct->{_instance_record}[2];
+        if ( @g == 4 ) {
+            $g[3] = $g[3] eq $g[2] ? $g[2] - 0.002 : $g[2];
+            $ct->{_instance_record}[2] = join ':', @g;
+            $ct_staged = $ct->{_instance_record}[2] ne ( eval { $ct->_record_generation($d_lock) } // '' );
+        }
+    }
+    ok( $ct_staged, 'ctime premise: snapshot differs from standing by ctime alone' );
+    my $ct_stopped = eval { $ct->stop } if $ct_pid;
+    ok( $ct_stopped && _read_lock() eq '',
+        'stop clears its own record where only the snapshot ctime settled late (AC2)' )
+      or diag 'stopped=' . ( $ct_stopped // 'undef' ) . ' record=[' . _read_lock() . ']';
     _write_lock('');
 }
 
@@ -3851,7 +3945,7 @@ K521WORKER
     my $kw_helper_file = File::Spec->catfile( $kw_dir, 'helper-pid' );
     my $kw_ready = $kw_pid
       && _wait_for_file( File::Spec->catfile( $kw_dir, 'worker-ready' ), 10 )
-      && _wait_for_file( $kw_helper_file, 10 );
+      && _wait_for_pid_file( $kw_helper_file, 10 );
     my ($kw_helper) = _slurp($kw_helper_file) =~ /([0-9]+)/;
     kill 'STOP', $kw_helper if $kw_helper;
     # The premise is load-bearing, not assumed: the helper must
@@ -3897,7 +3991,7 @@ K521WORKER
     my $kc_helper_file = File::Spec->catfile( $kc_dir, 'helper-pid' );
     my $kc_ready = $kc_pid
       && _wait_for_file( File::Spec->catfile( $kc_dir, 'worker-ready' ), 10 )
-      && _wait_for_file( $kc_helper_file, 10 );
+      && _wait_for_pid_file( $kc_helper_file, 10 );
     my ($kc_helper) = _slurp($kc_helper_file) =~ /([0-9]+)/;
     ok( $kc_ready && $kc_helper && process_running($kc_helper),
         'issue 521: a cooperative worker stands with its helper (premise)' );
@@ -4027,6 +4121,11 @@ close $fh or die $!;
 sleep 1 while 1;
 K521DEAF
     close $ksf or die "Unable to close 521 deaf worker: $!";
+    # Issue 551: the root is proven at spawn, so a mocked
+    # table must carry the worker's real captured token.
+    # A fabricated token reads moved and the census never
+    # runs, which stages nothing the cells claim.
+    my $ks_token;
     my $ks_start = sub {
         my $dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
         _write_lock('');
@@ -4034,7 +4133,8 @@ K521DEAF
         my $pid = eval { $runner->start };
         my $ready = $pid
           && _wait_for_file( File::Spec->catfile( $dir, 'worker-ready' ), 10 );
-        return ( $runner, $pid, $ready );
+        $ks_token = $runner->{menu_pid_token};
+        return ( $runner, $pid, $ready && defined $ks_token && $ks_token ne '' );
     };
 
     # Absent table: the family is unseen, so gone is unproven.
@@ -4067,15 +4167,16 @@ K521DEAF
             local *Developer::Dashboard::GoRoutine::process_table = sub {
                 $reads++;
                 return { table_absent => 0, rows => [
-                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $pid, ppid => $$, state => 'S', start_token => $ks_token },
                     { pid => $foreign, ppid => $pid, state => 'S',
                       start_token => ( $reads == 1 ? 'OLD' : 'NEW' ) },
                 ] };
             };
             local *Developer::Dashboard::GoRoutine::process_row = sub {
                 my ($want) = @_;
+                return { pid => $pid, ppid => $$, state => 'T', start_token => $ks_token } if $want == $pid;
                 return { pid => $want, ppid => $pid, state => 'T',
-                         start_token => ( $want == $foreign ? 'NEW' : 'W1' ) };
+                         start_token => ( $want == $foreign ? 'NEW' : $ks_token ) };
             };
             eval { $runner->stop } if $ready;
         }
@@ -4108,16 +4209,17 @@ K521DEAF
                 $reads++;
                 my $shown = $reads < @sleepers ? $reads : scalar @sleepers;
                 return { table_absent => 0, rows => [
-                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $pid, ppid => $$, state => 'S', start_token => $ks_token },
                     map { { pid => $sleepers[$_], ppid => $pid, state => 'S',
                             start_token => "S$_" } } 0 .. $shown - 1,
                 ] };
             };
             local *Developer::Dashboard::GoRoutine::process_row = sub {
                 my ($want) = @_;
+                return { pid => $pid, ppid => $$, state => 'T', start_token => $ks_token } if $want == $pid;
                 my ($i) = grep { $sleepers[$_] == $want } 0 .. $#sleepers;
                 return { pid => $want, ppid => $pid, state => 'T',
-                         start_token => ( defined $i ? "S$i" : 'W1' ) };
+                         start_token => ( defined $i ? "S$i" : $ks_token ) };
             };
             $stopped = $ready ? eval { $runner->stop } : undef;
         }
@@ -4167,15 +4269,16 @@ K521DEAF
             no warnings 'redefine';
             local *Developer::Dashboard::GoRoutine::process_table = sub {
                 return { table_absent => 0, rows => [
-                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $pid, ppid => $$, state => 'S', start_token => $ks_token },
                     { pid => $zombie, ppid => $pid, state => 'Z', start_token => 'Z1' },
                 ] };
             };
             local *Developer::Dashboard::GoRoutine::process_row = sub {
                 my ($want) = @_;
+                return { pid => $pid, ppid => $$, state => 'T', start_token => $ks_token } if $want == $pid;
                 return { pid => $want, ppid => $pid,
                          state => ( $want == $zombie ? 'Z' : 'T' ),
-                         start_token => ( $want == $zombie ? 'Z1' : 'W1' ) };
+                         start_token => ( $want == $zombie ? 'Z1' : $ks_token ) };
             };
             $stopped = $ready ? eval { $runner->stop } : undef;
         }
@@ -4196,14 +4299,14 @@ K521DEAF
             no warnings 'redefine';
             local *Developer::Dashboard::GoRoutine::process_table = sub {
                 return { table_absent => 0, rows => [
-                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $pid, ppid => $$, state => 'S', start_token => $ks_token },
                     { pid => $foreign, ppid => $pid, state => 'S', start_token => 'F1' },
                 ] };
             };
             local *Developer::Dashboard::GoRoutine::process_row = sub {
                 my ($want) = @_;
                 return $want == $pid
-                  ? { pid => $pid, ppid => $$, state => 'T', start_token => 'W1' }
+                  ? { pid => $pid, ppid => $$, state => 'T', start_token => $ks_token }
                   : undef;
             };
             $unreadable_stopped = $ready ? eval { $runner->stop } : undef;
@@ -4236,16 +4339,16 @@ K521DEAF
             no warnings 'redefine';
             local *Developer::Dashboard::GoRoutine::process_table = sub {
                 return { table_absent => 0, rows => [
-                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $pid, ppid => $$, state => 'S', start_token => $ks_token },
                     { pid => $child, ppid => $pid, state => 'S', start_token => 'C1' },
                 ] };
             };
             local *Developer::Dashboard::GoRoutine::process_row = sub {
                 my ($want) = @_;
-                return { pid => $pid, ppid => $$, state => 'T', start_token => 'W1' } if $want == $pid;
+                return { pid => $pid, ppid => $$, state => 'T', start_token => $ks_token } if $want == $pid;
                 return undef if !$reads_work;
                 return { pid => $want, ppid => $pid, state => 'T',
-                         start_token => ( $want == $child ? 'C1' : 'W1' ) };
+                         start_token => ( $want == $child ? 'C1' : $ks_token ) };
             };
             $first = $ready ? eval { $runner->stop } : undef;
             $reads_work = 1;
@@ -4275,14 +4378,14 @@ K521DEAF
             no warnings 'redefine';
             local *Developer::Dashboard::GoRoutine::process_table = sub {
                 return { table_absent => 0, rows => [
-                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $pid, ppid => $$, state => 'S', start_token => $ks_token },
                     { pid => $child, ppid => $pid, state => 'S', start_token => 'C1' },
                 ] };
             };
             local *Developer::Dashboard::GoRoutine::process_row = sub {
                 my ($want) = @_;
                 return $want == $pid
-                  ? { pid => $pid, ppid => $$, state => 'T', start_token => 'W1' }
+                  ? { pid => $pid, ppid => $$, state => 'T', start_token => $ks_token }
                   : undef;
             };
             $first = $ready ? eval { $runner->stop } : undef;
@@ -4314,14 +4417,14 @@ K521DEAF
             no warnings 'redefine';
             local *Developer::Dashboard::GoRoutine::process_table = sub {
                 return { table_absent => 0, rows => [
-                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $pid, ppid => $$, state => 'S', start_token => $ks_token },
                     { pid => $child, ppid => $pid, state => 'S', start_token => 'C1' },
                 ] };
             };
             local *Developer::Dashboard::GoRoutine::process_row = sub {
                 my ($want) = @_;
                 return $want == $pid
-                  ? { pid => $pid, ppid => $$, state => 'T', start_token => 'W1' }
+                  ? { pid => $pid, ppid => $$, state => 'T', start_token => $ks_token }
                   : undef;
             };
             $stopped = $ready ? eval { $runner->stop } : undef;
@@ -4348,16 +4451,16 @@ K521DEAF
             no warnings 'redefine';
             local *Developer::Dashboard::GoRoutine::process_table = sub {
                 return { table_absent => 0, rows => [
-                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $pid, ppid => $$, state => 'S', start_token => $ks_token },
                     { pid => $child, ppid => $pid, state => 'S', start_token => 'C1' },
                 ] };
             };
             local *Developer::Dashboard::GoRoutine::process_row = sub {
                 my ($want) = @_;
-                return { pid => $pid, ppid => $$, state => 'T', start_token => 'W1' } if $want == $pid;
+                return { pid => $pid, ppid => $$, state => 'T', start_token => $ks_token } if $want == $pid;
                 return undef if !$reads_work;
                 return { pid => $want, ppid => $pid, state => 'T',
-                         start_token => ( $want == $child ? 'C1' : 'W1' ) };
+                         start_token => ( $want == $child ? 'C1' : $ks_token ) };
             };
             $first = $ready ? eval { $runner->stop } : undef;
             $reads_work = 1;
@@ -4395,12 +4498,12 @@ K521DEAF
             no warnings 'redefine';
             local *Developer::Dashboard::GoRoutine::process_table = sub {
                 return { table_absent => 0, rows => [
-                    { pid => $pid, ppid => $$, state => 'S', start_token => 'W1' },
+                    { pid => $pid, ppid => $$, state => 'S', start_token => $ks_token },
                 ] };
             };
             local *Developer::Dashboard::GoRoutine::process_row = sub {
                 my ($want) = @_;
-                return { pid => $want, ppid => $$, state => 'S', start_token => 'W1' };
+                return { pid => $want, ppid => $$, state => 'S', start_token => $ks_token };
             };
             $stopped = $ready ? eval { $runner->stop } : undef;
         }
@@ -4472,9 +4575,9 @@ K479MID
         my $kl_middleman = spawn(
             [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch",
               $kl_mid, $kl_dir, @{ $k_command->( $kl_dir, 'wedged' ) } ], {} );
-        my $kl_ready = _wait_for_file( File::Spec->catfile( $kl_dir, 'foreign-pid' ), 10 )
+        my $kl_ready = _wait_for_pid_file( File::Spec->catfile( $kl_dir, 'foreign-pid' ), 10 )
           && _wait_for_file( File::Spec->catfile( $kl_dir, 'worker-ready' ), 10 )
-          && _wait_for_file( File::Spec->catfile( $kl_dir, 'helper-pid' ), 10 );
+          && _wait_for_pid_file( File::Spec->catfile( $kl_dir, 'helper-pid' ), 10 );
         my ($kl_foreign) = _slurp( File::Spec->catfile( $kl_dir, 'foreign-pid' ) ) =~ /([0-9]+)/;
         my ($kl_helper)  = _slurp( File::Spec->catfile( $kl_dir, 'helper-pid' ) ) =~ /([0-9]+)/;
         my $kl_row = $kl_helper
@@ -4508,7 +4611,7 @@ K479MID
         my $kp_pid = spawn( $k_command->( $kp_dir, 'wedged' ), {} );
         my $kp_ready = $kp_pid
           && _wait_for_file( File::Spec->catfile( $kp_dir, 'worker-ready' ), 10 )
-          && _wait_for_file( File::Spec->catfile( $kp_dir, 'helper-pid' ), 10 );
+          && _wait_for_pid_file( File::Spec->catfile( $kp_dir, 'helper-pid' ), 10 );
         my ($kp_helper) = _slurp( File::Spec->catfile( $kp_dir, 'helper-pid' ) ) =~ /([0-9]+)/;
         my $kp = _new_runner($kp_dir);
         my ( $kp_family, $kp_family_state ) = $kp_ready
@@ -4576,7 +4679,7 @@ K479ZOMBIE
               $kz_worker, $kz_dir, $k_helper ], {} );
         my $kz_ready = $kz_pid
           && _wait_for_file( File::Spec->catfile( $kz_dir, 'worker-ready' ), 10 )
-          && _wait_for_file( File::Spec->catfile( $kz_dir, 'helper-pid' ), 10 );
+          && _wait_for_pid_file( File::Spec->catfile( $kz_dir, 'helper-pid' ), 10 );
         my ($kz_helper) = _slurp( File::Spec->catfile( $kz_dir, 'helper-pid' ) ) =~ /([0-9]+)/;
         my $kz_live        = $kz_row->($kz_pid);
         my $kz_helper_live = $kz_row->($kz_helper);
@@ -4618,7 +4721,7 @@ K479ZOMBIE
                 . ( $kz_dead ? 'state=' . ( $kz_dead->{state} // q{} ) . ' ppid=' . ( $kz_dead->{ppid} // q{} ) : 'absent' )
                 . '; helper row: '
                 . ( $kz_orphan ? 'state=' . ( $kz_orphan->{state} // q{} ) . ' ppid=' . ( $kz_orphan->{ppid} // q{} ) : 'absent' )
-                . '; worker=' . ( $kz_pid // 'unknown' ) . " test=$$";
+                . '; worker=' . ( $kz_pid // 'unknown' ) . '; helper=' . ( $kz_helper // 'unknown' ) . '; staged=' . ( $kz_staged ? 1 : 0 ) . " test=$$";
         my $kz = _new_runner($kz_dir);
         my ( $kz_family, $kz_family_state ) = $kz_premise
           ? $kz->_close_worker_family($kz_pid)

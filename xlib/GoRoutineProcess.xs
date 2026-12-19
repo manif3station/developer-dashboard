@@ -314,7 +314,17 @@ process_exited(pid)
         }
         else if (result < 0)
             croak("unable to inspect GoRoutine child process: %s", strerror(errno));
-        else RETVAL = info.si_pid != 0 ? 1 : 0;
+        else {
+            /* Darwin reports CLD_STOPPED here even without
+               WSTOPPED, so si_pid alone reads a stopped child
+               as exited and a bounded reap then blocks in the
+               waiting wait for ever (issue 551, proof 1330).
+               Only an actual end is exited. */
+            RETVAL = info.si_pid != 0
+                && (info.si_code == CLD_EXITED
+                    || info.si_code == CLD_KILLED
+                    || info.si_code == CLD_DUMPED) ? 1 : 0;
+        }
     }
 #endif
   OUTPUT:

@@ -67,8 +67,18 @@ use Developer::Dashboard::IndicatorStore;
 use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::Prompt;
 use Developer::Dashboard::SystemMenu;
-use Developer::Dashboard::SystemMenu::Runner;
 use JSON::XS ();
+
+# This file's instance lock stands in its own temp directory,
+# on the lock-path seam, never at the production account path
+# (issue 551, t/1144's discipline): the lifecycle cells start
+# a real runner, so without the seam they claim the machine's
+# one system menu - yielding to, or clearing, a standing
+# installed instance that is not this test's to touch.
+my $suite_lock_dir = tempdir( CLEANUP => 1 );
+$ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK}
+  = File::Spec->catfile( $suite_lock_dir, 'menu.lock' );
+require Developer::Dashboard::SystemMenu::Runner;
 
 my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;

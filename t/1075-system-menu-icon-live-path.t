@@ -535,7 +535,13 @@ SKIP: {
           qq{while IFS= read -r line || [ -n "\$line" ]; do printf '%s' "\$line"; done < "$shell_path"};
     }
     else {
-        $rt_command = "cat $value_file";
+        # Issue 551 sweep: no shell utility and no unquoted
+        # path on the POSIX legs either; this test's own Perl
+        # reads the value beside it. The Windows loop above
+        # stands as build 932 proved it.
+        _write_file( File::Spec->catfile( $home4, 'read-value.pl' ),
+            "open my \$fh, '<', 'value.json' or die \$!; local \$/; print <\$fh>;\n" );
+        $rt_command = "\"$^X\" read-value.pl";
     }
     my $rt_job = {
         name      => 'rt.status',
