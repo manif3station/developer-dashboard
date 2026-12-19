@@ -1825,19 +1825,36 @@ SKIP: {
             open STDERR, '>', $errfile or die "stderr: $!";
             $result = eval {
                 _runner($command)->run_with( sub {
-                    _wait_entries( $entries, 1, 20 );
+                    _wait_entries( $entries, 1, 60 );
                     my ($watcher) = _entry_parents($entries);
-                    my $state = _watch_file( $tmp, 'state.json' );
-                    $staged = $watcher && $state && unlink($state);
+                    # The monitor is proven alive before any
+                    # wreckage (19 Dec 2026, zero restorations
+                    # under load): it reads the state file only
+                    # at its own startup, so unlinking the state
+                    # while a loaded monitor is still loading
+                    # modules makes it exit lost, correctly, and
+                    # nothing is left to restore. One real
+                    # restoration and a second worker first; only
+                    # then is the state removed under a monitor
+                    # that holds it in memory.
                     kill 'KILL', $watcher if $watcher && $watcher != $$;
-                    my $until = Time::HiRes::time() + 120;
+                    my $proved = _wait_entries( $entries, 2, 180 );
+                    my $state = _watch_file( $tmp, 'state.json' );
+                    my @parents = _entry_parents($entries);
+                    my $second = $parents[-1];
+                    my $base = () =
+                      _slurp($errfile) =~ /restoring the menu/g;
+                    $staged = $proved && $second && $state
+                      && unlink($state);
+                    kill 'KILL', $second if $second && $second != $$;
+                    my $until = Time::HiRes::time() + 180;
                     while ( @restored_at < 4
                         && Time::HiRes::time() < $until )
                     {
                         my $seen = () =
                           _slurp($errfile) =~ /restoring the menu/g;
                         push @restored_at, Time::HiRes::time()
-                          while @restored_at < $seen;
+                          while @restored_at < $seen - $base;
                         select undef, undef, undef, 0.05;
                     }
                     return 'served';
@@ -1859,7 +1876,8 @@ SKIP: {
           . ', gaps: '
           . join( ', ',
             map { sprintf '%.2f', $restored_at[$_] - $restored_at[ $_ - 1 ] }
-              1 .. $#restored_at );
+              1 .. $#restored_at )
+          . ', stderr: ' . substr( _slurp($errfile), -600 );
         is( $result, 'served',
             'restoration backoff: the service serves and its '
               . 'stop stands bounded through the wreckage' );
