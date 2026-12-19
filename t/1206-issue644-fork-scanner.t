@@ -23,7 +23,7 @@ my $repo = File::Spec->catdir( $Bin, File::Spec->updir );
 my $scanner_src = File::Spec->catfile( $repo, 't', '246-no-direct-perl-' . $F . '.t' );
 ok( -f $scanner_src, 'the real t/246 scanner stands in the repository' );
 
-my $ppi_available = eval { require PPI; require PPI::Document; PPI::Document->new( \\q{my $x = 1;} ) or die; 1 } ? 1 : 0;
+my $ppi_available = eval { require PPI; require PPI::Document; PPI::Document->new( \q{my $x = 1;} ) or die; 1 } ? 1 : 0;
 note $ppi_available ? 'PPI loads here: tier B cells are live'
   : 'PPI does not load here: tier B cells skip by name, tier A still gates';
 
