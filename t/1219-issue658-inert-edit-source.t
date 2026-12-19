@@ -208,7 +208,16 @@
 # mode, duplicate x last-wins, a query and body mode that
 # disagree with the body winning, and every handler marker,
 # so each red is the array itself and never a handler that
-# failed to run.
+# failed to run. Lena pin-attack correction (19 Dec 2026):
+# recognised Ajax modes pinned beside one and two (differing
+# mode=edit and mode=render executes last-wins, a single
+# mode=edit executes), and QUERY_STRING judged exactly once,
+# so an array expanded to repeated pairs reds beside collapsed
+# params. Red record, run whole at 785fe4aa2 plus these pins:
+# plan 828, 799 green, 29 red - the 26 standing reds plus the
+# recognised-duplicates QUERY_STRING, JSON and params() cells;
+# the single mode=edit cell green whole, every control and
+# handler marker green.
 #
 # Named limits and unpinned faces, by the ACs-govern ruling,
 # not widened silently. A ruling is owed if any of these is
@@ -290,7 +299,7 @@ use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 # An exact plan, never done_testing: a dropped loop or a
 # shrunk matrix reds as a count, it does not shrink silently.
-use Test::More tests => 818;
+use Test::More tests => 828;
 use URI::Escape qw(uri_escape);
 
 use lib "$Bin/../lib";
@@ -2050,8 +2059,9 @@ PERL
             "$label: the handler really ran, its own marker in the stream" )
           or diag "body starts: " . substr( $r->[2], 0, 300 );
         my ($qs) = $r->[2] =~ /^QS=\[(.*)\]$/m;
-        ok( defined $qs && $qs =~ /(?:\A|&)\Q$key\E=\Q$want\E(?:&|\z)/ && $qs !~ /ARRAY/,
-            "$label: QUERY_STRING carries $key=$want, the last value a string, never ARRAY(0x" )
+        ok( defined $qs && $qs =~ /(?:\A|&)\Q$key\E=\Q$want\E(?:&|\z)/
+              && scalar( () = $qs =~ /(?:\A|&)\Q$key\E=/g ) == 1 && $qs !~ /ARRAY/,
+            "$label: QUERY_STRING carries $key=$want exactly once, the last value a string, never repeated pairs or ARRAY(0x" )
           or diag "QUERY_STRING was: " . ( $qs // '(none)' );
         my ($pj) = $r->[2] =~ /PJ=\[(.*?)\n\]\nPM=/s;
         ok( defined $pj && $pj =~ /"\Q$key\E"\s*:\s*"\Q$want\E"/ && $pj !~ /"\Q$key\E"\s*:\s*\[/,
@@ -2096,6 +2106,19 @@ PERL
     $ajax_cell->( marker => $skill, want => 'two',
         label => '658 ajax skill: identical duplicates through the skill handler',
         request => { path => '/ajax/skill658/echo658.pl', method => 'GET', query => 'mode=two&mode=two' } );
+
+    # Lena pin-attack correction (19 Dec 2026): one and two
+    # red a fix that judges unknown Ajax modes, but a fix
+    # refusing only recognised contradictions, or mode=edit
+    # alone, would green them. Ajax never reads the mode, so
+    # recognised words stand as today too: it executes, and
+    # the last value is the string handed over.
+    $ajax_cell->( marker => $saved, want => 'render',
+        label => '658 ajax saved: differing recognised duplicates mode=edit and mode=render',
+        request => { path => '/ajax', method => 'GET', query => 'file=echo658.pl&mode=edit&mode=render' } );
+    $ajax_cell->( marker => $saved, want => 'edit',
+        label => '658 ajax saved: a single recognised mode=edit',
+        request => { path => '/ajax', method => 'GET', query => 'file=echo658.pl&mode=edit' } );
 
     # The transient token code block, the other unjudged Ajax
     # boundary: it runs in process, so params() is the face a
