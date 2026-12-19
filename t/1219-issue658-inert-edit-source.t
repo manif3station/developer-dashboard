@@ -716,8 +716,12 @@ sub _redirect_and_landing {
     $location = $args{location}
       if $location !~ m{\A/app/[^?]+\?dd_render=1\z};
     my ( $path, $query ) = split /\?/, $location, 2;
+    # Iris ground: the landing judges the TYPED version, not
+    # merely the shared body marker, so a composition that
+    # redirects without storing and lands on the standing page
+    # reds exactly as one that never redirects.
     return _cell( $ctx, tag => $args{tag}, want => 1, status => 200,
-        shape => 'render',
+        shape => 'render', version => $args{version},
         label => "$args{label}, the landing GET",
         request => { path => $path, method => 'GET', query => $query } );
 }
@@ -883,6 +887,7 @@ sub _read_file {
     # really executes.
     _redirect_and_landing( $main, tag => 'root',
         location => '/app/root658?dd_render=1',
+        version => 'base',
         label => '658 premise root: instruction POST mode=render, saved Play redirects',
         request => { path => '/', method => 'POST',
             body => _form( mode => 'render', instruction => $root->('base') ) } );
@@ -1658,10 +1663,11 @@ my $skill_text;
     # render, and the landing stands exactly as a single mode.
     _redirect_and_landing( $main, tag => 'root',
         location => '/app/root658?dd_render=1',
+        version => 'vrootbodydup',
         label => '658 duplicate root: instruction POST mode=render twice redirects on the judged mode',
         request => { path => '/', method => 'POST',
             body => 'mode=render&mode=render&instruction='
-              . uri_escape( _instruction( $main, tag => 'root', id => 'root658', version => 'vdefault' ) ) } );
+              . uri_escape( _instruction( $main, tag => 'root', id => 'root658', version => 'vrootbodydup' ) ) } );
 
     for my $case (
         [ 'skill mode=EDIT', '/app/skill658/page658', 'mode=EDIT' ],
@@ -2044,7 +2050,7 @@ CHILD
 
         _disk_like( $main, 'pin658', 'version658-vplay',
             '658 no-editor saved: the disk is byte for byte unchanged after autosave, instruction and refusals' );
-        _disk_like( $main, 'root658', 'version658-vdefault',
+        _disk_like( $main, 'root658', 'version658-vrootbodydup',
             '658 no-editor root: the disk is byte for byte unchanged after every instruction POST' );
         is( _read_file($skill_file), $skill_text,
             '658 no-editor skill: the skill file is byte for byte unchanged after source, autosave, Play and refusals' );
@@ -2089,22 +2095,23 @@ CHILD
 # no-leak stands for the autosave plain 409 and every 400,
 # differing and contradicted skill modes already pinned above.
 # D: the rename mode faces 658 never staged. The editor is back
-# on, pin658 stands at vplay, root658 at vdefault and the skill
+# on, pin658 stands at vplay, root658 at vrootbodydup and the skill
 # file whole, each fixture already executed on real renders, so
 # no cell here can green on a page that never worked.
 # ----------------------------------------------------------------
 {
-    my $root_text = _instruction( $main, tag => 'root', id => 'root658', version => 'vdefault' );
-    _redirect_and_landing( $main, tag => 'root',
+    # Iris ground: fresh versions the disk never held, judged
+    # on the landing, so redirect-without-storing reds.
+    _redirect_and_landing( $main, tag => 'root', version => 'vrootquerydup',
         location => '/app/root658?dd_render=1',
         label => '658 seam A root: query mode=render twice beside the instruction redirects on the judged mode',
         request => { path => '/', method => 'POST', query => 'mode=render&mode=render',
-            body => _form( instruction => $root_text ) } );
-    _redirect_and_landing( $main, tag => 'root',
+            body => _form( instruction => _instruction( $main, tag => 'root', id => 'root658', version => 'vrootquerydup' ) ) } );
+    _redirect_and_landing( $main, tag => 'root', version => 'vrootagree',
         location => '/app/root658?dd_render=1',
         label => '658 seam A root: query and body agreeing mode=render redirects, never a raw-string render in place',
         request => { path => '/', method => 'POST', query => 'mode=render',
-            body => _form( mode => 'render', instruction => $root_text ) } );
+            body => _form( mode => 'render', instruction => _instruction( $main, tag => 'root', id => 'root658', version => 'vrootagree' ) ) } );
 
     # C, the skill shapes the raw edit read would miss. An array
     # of identical edits is edit; a query and body that agree on
@@ -2148,6 +2155,7 @@ CHILD
     my $rename = sub { _instruction( $main, tag => 'saved', id => 'rename658', version => $_[0] ) };
     _redirect_and_landing( $main, tag => 'saved',
         location => '/app/rename658?dd_render=1',
+        version => 'vrename',
         label => '658 seam D rename: marked dd_play Play renaming pin658 lands where it was written',
         request => { path => '/app/pin658', method => 'POST', query => 'dd_play=1',
             body => _form( mode => 'render', instruction => $rename->('vrename') ) } );
@@ -2155,11 +2163,13 @@ CHILD
         '658 seam D rename: the renamed page on disk is the typed instruction whole' );
     _redirect_and_landing( $main, tag => 'saved',
         location => '/app/rename658?dd_render=1',
+        version => 'vrenamedup',
         label => '658 seam D rename: editor POST mode=render twice redirects on the judged mode, an array never renders at the old URL',
         request => { path => '/app/pin658/edit', method => 'POST',
             body => 'mode=render&mode=render&instruction=' . uri_escape( $rename->('vrenamedup') ) } );
     _redirect_and_landing( $main, tag => 'saved',
         location => '/app/rename658?dd_render=1',
+        version => 'vrenameagree',
         label => '658 seam D rename: marked Play, query and body agreeing mode=render, lands at the new id',
         request => { path => '/app/pin658', method => 'POST', query => 'dd_play=1&mode=render',
             body => _form( mode => 'render', instruction => $rename->('vrenameagree') ) } );
