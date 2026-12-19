@@ -51,6 +51,7 @@ use Developer::Dashboard::ProcessSupervision qw(
     _stop_deadline_spent
     _charged_sleep
     _refuse_unknown_stop_scan
+    _rethrow_unknown_stop_scan
 );
 
 our $SIGNAL_RUNNER;
@@ -1650,6 +1651,12 @@ sub _taskkill_verified_worker {
         require Developer::Dashboard::RuntimeManager;
         Developer::Dashboard::RuntimeManager->_windows_process_tree_rows;
     };
+
+    # Issue 618: the eval must not swallow the unknown
+    # refusal itself. Swallowed, a tree nobody listed read
+    # as no listing and the root was taskkilled clean over
+    # it; the refusal travels and nobody is signalled.
+    _rethrow_unknown_stop_scan($@);
     my @targets;
     if ($rows) {
         my ($root) = grep { $_->{pid} == $pid } @{$rows};
@@ -2306,7 +2313,7 @@ sub _worker_process_identity {
         q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId = %d' | ForEach-Object { $cmd = $_.CommandLine; if ($null -eq $cmd) { $cmd = '' }; $cmd = $cmd -replace '\s+', ' '; $t = ''; if ($null -ne $_.CreationDate) { $t = $_.CreationDate.ToUniversalTime().Ticks.ToString() }; [Console]::Out.WriteLine($cmd + [char]9 + $t) }},
         $pid,
     );
-    my ( $line, undef, $exit_code ) = capture {
+    my ( $line, $stderr, $exit_code ) = capture {
         _bounded_system( $powershell, '-NoLogo', '-NoProfile', '-Command', $script );
         return $? >> 8;
     };
@@ -2316,7 +2323,7 @@ sub _worker_process_identity {
     # verdict, and left a live loop tokenless. Inside a
     # stop a 124 dies by name, record and active set kept;
     # outside one the query degrades as it always did.
-    _refuse_unknown_stop_scan( $exit_code, 'collector process identity' );
+    _refuse_unknown_stop_scan( $exit_code, 'collector process identity', $stderr );
     return ( undef, undef ) if defined $exit_code && $exit_code != 0;
     return ( undef, undef ) if !defined $line;
     $line =~ s/\s+$//;
@@ -2473,7 +2480,7 @@ sub _process_creation_epoch_posix {
             return $btime + $start_ticks / $hz;
         }
     }
-    my ( $lstart, undef, $exit_code ) = capture {
+    my ( $lstart, $stderr, $exit_code ) = capture {
         local $ENV{TZ} = 'UTC';
         _bounded_system 'ps', '-o', 'lstart=', '-p', $pid;
         return $? >> 8;
@@ -2481,7 +2488,7 @@ sub _process_creation_epoch_posix {
     # Issue 618: a creation time the bound ended is
     # unknown, never the failed creation bound that reads
     # a live recorded worker as a bystander.
-    _refuse_unknown_stop_scan( $exit_code, 'collector process creation time' );
+    _refuse_unknown_stop_scan( $exit_code, 'collector process creation time', $stderr );
     return if defined $exit_code && $exit_code != 0;
     return if !defined $lstart;
     $lstart =~ s/\s+/ /g;
@@ -3435,14 +3442,14 @@ sub _read_process_title {
             q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId = %d' | ForEach-Object { $cmd = $_.CommandLine; if ($null -eq $cmd) { $cmd = '' }; $cmd = $cmd -replace '\s+', ' '; [Console]::Out.WriteLine($cmd) }},
             $pid,
         );
-        my ( $title, undef, $exit_code ) = capture {
+        my ( $title, $stderr, $exit_code ) = capture {
             _bounded_system( $powershell, '-NoLogo', '-NoProfile', '-Command', $script );
             return $? >> 8;
         };
         # Issue 618: unknown refuses. A hung title scan made
         # a live loop unrecognized, so its stop marked it
         # stopped and destroyed its record over it.
-        _refuse_unknown_stop_scan( $exit_code, 'collector process title' );
+        _refuse_unknown_stop_scan( $exit_code, 'collector process title', $stderr );
         return if defined $exit_code && $exit_code != 0;
         return if !defined $title;
         $title =~ s/\s+$//;
@@ -3450,11 +3457,11 @@ sub _read_process_title {
         return $title;
     }
 
-    my ( $title, undef, $exit_code ) = capture {
+    my ( $title, $stderr, $exit_code ) = capture {
         _bounded_system 'ps', '-o', 'args=', '-p', $pid;
         return $? >> 8;
     };
-    _refuse_unknown_stop_scan( $exit_code, 'collector process title' );
+    _refuse_unknown_stop_scan( $exit_code, 'collector process title', $stderr );
     return if defined $exit_code && $exit_code != 0;
     $title =~ s/\s+$// if defined $title;
     return $title;
