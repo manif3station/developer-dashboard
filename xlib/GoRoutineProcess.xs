@@ -403,6 +403,22 @@ terminate_process(pid, signal_name="TERM")
         if (strEQ(signal_name, "KILL")) code = 137;
         else if (strEQ(signal_name, "TERM")) code = 143;
         else croak("unsupported GoRoutine termination signal '%s'", signal_name);
+        /* The pid is bounded before anything is terminated, the
+           same invalid-identifier answer the POSIX branch gives
+           for pid 0 and for a pid past its pid_t range, and the
+           same DWORD bound process_exited and wait_process carry
+           on this platform. Without it a pid above the DWORD
+           range - a negative caller pid arrives here as a huge
+           UV, and an oversized one keeps its high bits - would
+           truncate in the (DWORD) cast below and terminate
+           whatever unrelated process holds the low bits, while
+           pid 0 would fail the open and come back as a silent
+           zero instead of the documented exception. The check
+           stands ahead of the job lookup too, so an invalid
+           identifier is one exception whichever path the pid
+           would have taken. */
+        if (pid == 0 || pid > (UV)0xFFFFFFFFUL)
+            croak("invalid GoRoutine child process identifier");
         /* A process that runs in a Job Object (issue 313 D2) is
            terminated over the job's whole membership: the tree
            is the unit, including any member that left the

@@ -119,10 +119,10 @@ is( scalar(@restating), 0,
     'no rail purpose line merely restates its section\'s state' );
 
 is( $purpose{HEAD} // '',
-    'Browser and search settings - add it here, Tab never creates it',
+    'Browser and search settings - click to add it, Tab never creates it',
     'HEAD\'s purpose line stands unchanged' );
-is( $purpose{HTML} // '', 'Not on this page yet - the visible page content',
-    'HTML\'s purpose line stands unchanged' );
+is( $purpose{HTML} // '', 'The visible page content.',
+    'HTML\'s purpose line reads as ruled on issue 372' );
 is( $purpose{CODE1} // '', 'First code block, then CODE2, CODE3, CODE4 upward',
     'CODE1\'s purpose line stands unchanged' );
 is( $purpose{STASH} // '', 'Already on this page, empty',

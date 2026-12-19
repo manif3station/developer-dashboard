@@ -8,6 +8,7 @@ our $VERSION = '6.59';
 use Capture::Tiny qw(capture);
 use Developer::Dashboard::PathIdentity qw(current_working_directory);
 use Digest::SHA qw(sha256_hex);
+use Encode qw(encode);
 use File::Spec;
 
 use Developer::Dashboard::Codec qw(encode_payload decode_payload);
@@ -77,8 +78,13 @@ sub encode_action_payload {
         source       => $args{source} || 'saved',
         page_source  => $page->can('canonical_instruction') ? $page->canonical_instruction : '',
         action       => $action,
+        # A digest takes bytes: decoded text (a Chinese query
+        # reaching the canonical instruction) is UTF-8 exactly
+        # once per part, a byte string stands untouched, never a
+        # wide-character death and never Latin-1 upgraded by join.
         trusted_id   => sha256_hex(
             join ':',
+            map { utf8::is_utf8($_) ? encode( 'UTF-8', $_ ) : $_ }
             $args{source} || 'saved',
             ( $page->as_hash->{id} || '' ),
             ( $action->{id} || '' ),
@@ -230,45 +236,228 @@ sub _spawn_background_action {
     };
 }
 
-# _terminate_background_child($pid)
-# Ends one supervisor command child, including every descendant it spawned.
-# On Windows the command runs through PowerShell, so the real command is a
-# grandchild: terminating only the direct child orphans it, and the orphan
-# inherits the harness stdio pipe handles (CreateProcess bInheritHandles),
-# so prove never sees EOF and the run stalls after the test prints its plan
-# (round 58: t/121 printed 1..13, then the Windows leg sat silent until the
-# 180s watchdog killed it). CommandRunner::terminate_command_process
-# kills the whole tree (taskkill /T) - the discipline CollectorRunner already
-# follows - so the supervisor uses it on Windows. POSIX commands run as
-# shell -c, and any compound command, pipeline, background job or spawning
-# script makes grandchildren, so the command child is spawned in its own
-# process group and teardown signals that group: group TERM, the standing
-# grace wait, then group KILL where the group still stands (issue 520; a
-# single-pid sequence orphaned grandchildren at ppid 1 on timeout and on
-# stop). The group is signalled only while the child verifiably leads it and
-# it is not the supervisor's own group, so no foreign process is touched. A
-# grandchild that deliberately detaches into a new session has left
-# supervision on purpose and is out of scope.
+# _own_child_standing($pid)
+# Issue 479: whether the kernel still holds one pid as this
+# process's own unreaped child, standing. process_exited
+# proves no such thing - its waitid answers ECHILD for a
+# child another waiter or a SIGCHLD disposition already
+# reaped, and the fallback probe then reads whoever holds
+# the reissued number as a live child - so no signal and no
+# census root here stands on it. A WNOHANG waitpid answering
+# zero is the proof: the child stands, it is still ours, and
+# its number cannot have been reissued. A waitpid that
+# collects the child, or knows no such child, ends the proof
+# in the same moment. The window that stays is named: a
+# child that exits and is reaped elsewhere between this
+# answer and the send can see its number reissued inside
+# that gap; the supervisor is a fresh process with no other
+# waiter, so here the gap holds no reaper this code knows.
+# Input: pid integer.
+# Output: boolean.
+sub _own_child_standing {
+    my ($pid) = @_;
+    return 0 if !defined $pid || $pid !~ /\A\d+\z/ || $pid <= 1 || $pid == $$;
+    local $?;
+    require POSIX;
+    return waitpid( $pid, POSIX::WNOHANG() ) == 0 ? 1 : 0;
+}
+
+# _token_not_before($token, $bound)
+# Whether one start token stands at or after another, like
+# for like within one table: raw start ticks on Linux,
+# seconds and microseconds on macOS. A real descendant
+# never starts before its parent, so a chain hop that does
+# is a reissued number the non-atomic table read caught
+# mid-change, and it proves nobody. Compared in parts,
+# never as a float; a token that cannot be read proves
+# nothing.
+# Input: two start tokens.
+# Output: boolean.
+sub _token_not_before {
+    my ( $token, $bound ) = @_;
+    return 0 if !defined $token || $token !~ /\A\d+(?:\.\d+)?\z/;
+    return 0 if !defined $bound || $bound !~ /\A\d+(?:\.\d+)?\z/;
+    my ( $t_sec, $t_frac ) = split /\./, $token;
+    my ( $b_sec, $b_frac ) = split /\./, $bound;
+    return length($t_sec) > length($b_sec) ? 1 : 0
+      if length($t_sec) != length($b_sec);
+    return $t_sec gt $b_sec ? 1 : 0 if $t_sec ne $b_sec;
+    $t_frac = substr( ( $t_frac // '' ) . '000000', 0, 6 );
+    $b_frac = substr( ( $b_frac // '' ) . '000000', 0, 6 );
+    return $t_frac ge $b_frac ? 1 : 0;
+}
+
+# _census_command_family($pid)
+# One census of a standing command child (issue 479): the
+# root must stand in the snapshot live, with this process
+# named as its parent - it was this supervisor's own
+# unreaped child when the census was called for, so that row
+# is the command itself, never a reissued number's - and a
+# descendant stands only where the ppid chain in this same
+# snapshot ends at the root with every hop started not
+# before its parent. Membership of the command's process
+# group proves nobody: an unreaped leader pins the group
+# number, not its membership, and a process that joined the
+# group is no descendant for standing in it. A live group
+# member no chain binds - the joiner, and the grandchild
+# orphaned out of every chain before this census, whom the
+# bare group signal once took unchecked with the joiner -
+# is returned refused, so the teardown names it and leaves
+# it instead of dropping it in silence.
 # Input: direct command child pid integer.
-# Output: true value.
+# Output: (hashref of proven pid to start token, arrayref of
+#         refused group members), or an empty list where no
+#         table names the root.
+sub _census_command_family {
+    my ($pid) = @_;
+    my $snapshot = eval { Developer::Dashboard::GoRoutine::process_table() };
+    return if !$snapshot || $snapshot->{table_absent};
+    my %table = map { $_->{pid} => $_ } @{ $snapshot->{rows} || [] };
+    my $root = $table{$pid};
+    return
+      if !$root
+      || ( $root->{ppid} // 0 ) != $$
+      || ( $root->{state} // '' ) eq 'Z'
+      || !defined $root->{start_token};
+    my %proven;
+    for my $candidate (
+        @{ Developer::Dashboard::GoRoutine::descendants_of(
+                $snapshot->{rows}, $pid ) } )
+    {
+        my %seen;
+        my $current = $candidate;
+        my $chain   = 1;
+        while ( $current != $pid ) {
+            my $row = $table{$current};
+            if ( !$row || $seen{$current}++ ) { $chain = 0; last; }
+            my $parent = $table{ $row->{ppid} };
+            if ( !$parent
+                || !_token_not_before( $row->{start_token},
+                    $parent->{start_token} ) )
+            {
+                $chain = 0;
+                last;
+            }
+            $current = $row->{ppid};
+        }
+        $proven{$candidate} = $table{$candidate}{start_token} if $chain;
+    }
+    my @refused;
+    if ( ( getpgrp($pid) || 0 ) == $pid && $pid != getpgrp(0) ) {
+        @refused = sort { $a <=> $b } grep {
+            $_ != $pid
+              && !$proven{$_}
+              && ( $table{$_}{state} // '' ) ne 'Z'
+              && ( getpgrp($_) || 0 ) == $pid
+        } keys %table;
+    }
+    return ( \%proven, \@refused );
+}
+
+# _signal_command_census($targets, $signal)
+# Signals one censused set, exact pids only, every entry
+# revalidated against its start token at the send by the
+# native validate-and-signal step: a number reissued since
+# the census is refused there, never signalled on the
+# census's word. The pidfd window that step names stands.
+# Input: pid to start token hash reference and signal name.
+# Output: nothing.
+sub _signal_command_census {
+    my ( $targets, $signal ) = @_;
+    my $number = $signal eq 'TERM' ? 15 : 9;
+    for my $pid ( sort { $a <=> $b } keys %{$targets} ) {
+        Developer::Dashboard::GoRoutine::validate_and_signal(
+            $pid, $targets->{$pid}, $number );
+    }
+    return;
+}
+
+# _terminate_background_child($pid)
+# Ends one supervisor command child, including every proven
+# descendant it spawned. On Windows the command runs through
+# PowerShell, so the real command is a grandchild:
+# terminating only the direct child orphans it, and the
+# orphan inherits the harness stdio pipe handles
+# (CreateProcess bInheritHandles), so prove never sees EOF
+# and the run stalls after the test prints its plan (round
+# 58: t/121 printed 1..13, then the Windows leg sat silent
+# until the 180s watchdog killed it). The supervisor uses
+# CommandRunner::terminate_command_process there, whose
+# census and exact-pid sends are that file's gate; the spawn
+# registry handle race it stands on - the native spawn
+# closes its handle, the registry reopens the bare pid, and
+# a failed open leaves the entry unpinned - is a native
+# change to close, named here because this road inherits it.
+# POSIX commands run as shell -c, and any compound command,
+# pipeline, background job or spawning script makes
+# grandchildren, so teardown censuses the family while the
+# command stands proven this supervisor's own unreaped child
+# (issue 520's grandchildren, issue 479's proof): the proven
+# leader and each proven descendant take TERM by exact pid,
+# the standing grace wait runs, a leader still standing is
+# censused once more so a descendant born inside the grace
+# is bound while its chain reads, and the recorded set takes
+# KILL token-exact, so a TERM-resistant grandchild reparented
+# by the command's death still escalates. No signal here is
+# a process-group signal: the negative pid took every group
+# member unchecked, a joiner included, on a process_exited
+# answer that never proved the leader unreaped. What is left
+# is named, never taken on trust: a leader no longer provable
+# - already reaped, or a zombie whose grandchildren
+# reparented at its exit - signals nobody, an absent table
+# takes the proven leader alone, and a group member no chain
+# binds is warned and left. A grandchild that deliberately
+# detaches into a new session is still reached while its
+# chain reads; one orphaned out of every chain before the
+# census is the refused case above.
+# Input: direct command child pid integer.
+# Output: true where the whole proven family was covered,
+#         false where anyone was left unproven or uncensused.
 sub _terminate_background_child {
     my ($pid) = @_;
     if ( is_windows() ) {
         require Developer::Dashboard::CommandRunner;
-        Developer::Dashboard::CommandRunner::terminate_command_process($pid);
-        return 1;
+        # Truthful verdict (Ryan ruling, 479): a survivor or
+        # unproven number is false here, never success.
+        return Developer::Dashboard::CommandRunner::terminate_command_process($pid) ? 1 : 0;
     }
-    my $owns_group = $pid > 1 && ( getpgrp($pid) || 0 ) == $pid && $pid != getpgrp(0);
-    kill 'TERM', -$pid if $owns_group;
-    Developer::Dashboard::GoRoutine::terminate_process( $pid, 'TERM' );
-    _wait_background_child_exit($pid, 0.2);
-    Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' )
-      if !Developer::Dashboard::GoRoutine::process_exited($pid);
-    # The unreaped child keeps the group id from being reissued, so a group
-    # that still answers here is still this command's: a TERM-resistant
-    # grandchild escalates, a zombie alone shrugs the KILL off.
-    kill 'KILL', -$pid if $owns_group && kill 0, -$pid;
-    return 1;
+    if ( !_own_child_standing($pid) ) {
+        warn "background action supervisor: command pid "
+          . ( defined $pid ? $pid : 'undef' )
+          . " could not be proven this supervisor's own unreaped "
+          . "child, so nobody was signalled on its number\n";
+        return 0;
+    }
+    my ( $targets, $refused ) = _census_command_family($pid);
+    my $complete = 1;
+    if ( !defined $targets ) {
+        $targets  = {};
+        $refused  = [];
+        $complete = 0;
+        warn "background action supervisor: the process table does "
+          . "not name command pid $pid standing as this supervisor's "
+          . "child, so no descendant census "
+          . "could be taken, no group signal is sent in its place, "
+          . "and the proven leader alone is terminated\n";
+    }
+    for my $member ( @{$refused} ) {
+        $complete = 0;
+        warn "background action supervisor: process $member stands "
+          . "in command pid $pid process group but no chain proves "
+          . "it the command's own, so it was left alone\n";
+    }
+    Developer::Dashboard::GoRoutine::terminate_process( $pid, 'TERM' )
+      if _own_child_standing($pid);
+    _signal_command_census( $targets, 'TERM' );
+    _wait_background_child_exit( $pid, 0.2 );
+    if ( _own_child_standing($pid) ) {
+        my ($fresh) = _census_command_family($pid);
+        $targets->{$_} = $fresh->{$_} for keys %{ $fresh || {} };
+        Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' )
+          if _own_child_standing($pid);
+    }
+    _signal_command_census( $targets, 'KILL' );
+    return $complete;
 }
 
 # run_background_supervisor($payload_json)
@@ -300,8 +489,10 @@ sub run_background_supervisor {
             cwd    => $payload->{cwd},
             stdout => $payload->{log},
             stderr => $payload->{log},
-            # POSIX teardown signals the command's own group (issue 520);
-            # Windows tree-kills and its spawn stands unchanged.
+            # The command leads its own group (issue 520), which is
+            # how teardown finds the members it must judge - never
+            # a group it signals bare (issue 479); Windows goes
+            # through CommandRunner and its spawn stands unchanged.
             ( is_windows() ? () : ( process_group => 1 ) ),
         },
     );

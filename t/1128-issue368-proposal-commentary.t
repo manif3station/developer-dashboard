@@ -143,7 +143,7 @@ ok( defined $tab_list && $tab_list !~ /HEAD/,
 
 # The Tab paragraph rewrite, in the after mock's words: its
 # guidance kept, its comparison gone (judged above).
-ok( $text =~ /\QEach section that is not on this page yet carries its own purpose line in the section list, so you can see what it is for before you add it.\E/,
+ok( $text =~ /\QEach section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one.\E/,
     'the Tab paragraph keeps its guidance in user voice, in the after design words' );
 # Issue 510: the pass 12 sentence claimed a purpose line for
 # every section, present sections included, and present

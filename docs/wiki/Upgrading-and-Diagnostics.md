@@ -92,6 +92,11 @@ What does exist in the product:
   runtime layer the current directory resolves to: collector loops are
   recorded per layer, so a stop run from home leaves the loops a project
   layer started still running, and step 1 below stops each layer in turn.
+  It signals only proven identity - never a title, port or pid file number
+  alone - so an unrecorded, tokenless or neighbouring process is warned by
+  name and left standing, and a survivor keeps its record rather than the
+  stop reporting clean over it. Stop a foreground serve on an unrecorded,
+  unconfigured port where you started it.
 
 There is no service to deregister on any platform. Neither installer nor
 any command writes a launch agent, a systemd or other service unit, a
@@ -532,7 +537,7 @@ trimming it is yours.
 | --- | --- |
 | `d2 version` | What is installed. |
 | `d2 serve logs`, `d2 log web` | The web-service log. `-t` prefixes UTC timestamps, `--tail N` or `-n N` limits the start, `-f` follows. |
-| `d2 log`, `d2 logs` | Web log plus collector logs combined, same flags: `d2 logs -f -t --tail 50`. `--tail=0` prints no lines; negative or non-integer counts are rejected with usage. |
+| `d2 log`, `d2 logs`, `d2 log all` | Web log plus collector logs combined (`all` is the default scope spelled out, adding and narrowing nothing), same flags: `d2 logs -f -t --tail 50`. `--tail=0` prints no lines; negative or non-integer counts are rejected with usage. |
 | `d2 collector list` | Every collector, its schedule as the runner resolves it, and the running loop's uptime. A collector with no running loop shows no uptime figure. |
 | `d2 collector status <name>` | One collector, including watchdog metadata: `watchdog_restart_count`, `watchdog_last_unexpected_stop_at`, `watchdog_last_restart_at` and `watchdog_attention_required`, so repeated crashes are visible instead of looking like silent disappearance. |
 | `d2 collector log [name]` | One transcript where a name is given, and every collector transcript joined where none is - not a list of known streams. A configured collector that has not run yet prints an explicit no-log message, not blank output. |
