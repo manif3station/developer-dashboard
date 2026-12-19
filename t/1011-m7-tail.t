@@ -1460,6 +1460,15 @@ sub _m7_tokened_rows {
     {
         no warnings qw(redefine);
         local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 1 };
+        # The fabricated pids must meet no real listing: on real
+        # Windows _identity_rows falls through to the PowerShell
+        # tree, where a standing pid 1008 (or a tokened 1001)
+        # would judge these rows against a stranger's generation.
+        # An ANSWERED listing naming none of them, never [] or
+        # undef: empty conflated answered-nobody with unknown,
+        # and unknown is what 618 refuses on.
+        local *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+          sub { _m7_tokened_rows(999001) };
         local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
             my ( $self, $pid, $key ) = @_;
             return $marker{"$pid:$key"};
@@ -3478,8 +3487,34 @@ sub _m7_fake_powershell_dir {
             'terminate_loop_workers: the withheld worker is named' );
         no warnings qw(redefine);
         local *Developer::Dashboard::CollectorRunner::_worker_process_identity = $m7_cim;
+        # The tree listing is the other system fact, and it must
+        # agree with the staged CIM: on real Windows the unstubbed
+        # PowerShell listing names the victim in its real
+        # generation, never the staged 638... ticks, so
+        # _taskkill_verified_worker rightly refused the root whole
+        # and the worker stood through TERM and KILL alike.
+        # ANSWERED rows consistent with the staged generation,
+        # never undef: undef was clean over an unknown tree,
+        # against the 479/618 unknown-refuses policy, and it
+        # deleted the generation refusal cover - restored
+        # just below, the same root in another generation.
+        my $m7_ticks = $m7_token->{ticks};
+        {
+            my $other = $m7_ticks;
+            substr( $other, -1 ) = substr( $other, -1 ) eq '9' ? '8' : '9';
+            local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows =
+              sub { [ { pid => $victim, ppid => $$, started => $other } ] };
+            my @refusal_warnings;
+            local $SIG{__WARN__} = sub { push @refusal_warnings, @_ };
+            my $refused = $runner->_taskkill_verified_worker(
+                $victim, $m7_token, $m7_identity );
+            ok( $refused->{root_refused} && !@{ $refused->{proven} },
+                'terminate_loop_workers: a listing naming the root in another generation refuses it whole' );
+            ok( $runner->_pid_is_running($victim),
+                'terminate_loop_workers: the generation-refused worker was never signalled' );
+        }
         local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows =
-          $m7_tree_for->($victim);
+          sub { [ { pid => $victim, ppid => $$, started => $m7_ticks } ] };
         $runner->_terminate_loop_workers(
             { $victim => { ticks => '638000000000000001', started => "$m7_created" } },
             $m7_identity );
@@ -3500,8 +3535,10 @@ sub _m7_fake_powershell_dir {
         local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
         no warnings qw(redefine);
         local *Developer::Dashboard::CollectorRunner::_worker_process_identity = $m7_cim;
+        # Answered listing, the stubborn worker alone in its
+        # staged generation, as above: never unknown-clean.
         local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows =
-          $m7_tree_for->($stubborn);
+          sub { [ { pid => $stubborn, ppid => $$, started => $m7_token->{ticks} } ] };
         is( $runner->_terminate_loop_workers( { $stubborn => $m7_token }, $m7_identity ), 1,
             'terminate_loop_workers: a TERM-ignoring worker stops at the escalation kill' );
     }

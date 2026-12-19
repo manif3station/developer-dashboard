@@ -37,8 +37,11 @@ use warnings;
 # Every hung cell runs in a child driver under a hard parent
 # timeout, so a product hang reds a cell and never hangs a leg.
 # The fake taskkill/PowerShell hangs 20 seconds; a bounded road
-# answers inside its 2 second deadline plus grace. Windows
-# decides the taskkill cells for real (batch fake); POSIX runs
+# answers inside its 2 second deadline plus grace. A batch
+# fake on Windows decides the bound and teardown roads, never
+# the real taskkill/PowerShell shape (Ruth attack, slice B at
+# the end judges that shape with the real System32 commands
+# on MSWin32, and the exact gated argv on POSIX); POSIX runs
 # the same cells with is_windows simulated and a shell fake,
 # which judges the bound but not Windows process teardown.
 # Named Windows bound (Iris attack): a bare system('taskkill')
@@ -106,6 +109,7 @@ if ( my $path = $ENV{FAKE618_LOG} ) {
 my $mode = $ENV{FAKE618_MODE} || '';
 if ( $mode eq 'hang' ) { sleep 20; exit 0 }
 if ( $mode eq 'slow' ) { sleep 1;  exit 0 }
+if ( $mode eq 'slow15' ) { select undef, undef, undef, 1.5; exit 0 }
 if ( $mode eq 'fail' ) { print STDERR "ERROR: access denied\n"; exit 1 }
 if ( $mode eq 'rows' ) { print "618001\t1\t123456\n"; exit 0 }
 if ( $mode eq 'listener' ) {
@@ -123,6 +127,9 @@ if ( $mode eq 'psgone2' ) {
 }
 if ( $mode eq 'pseperm' ) {
     print STDERR "ps: Operation not permitted\n"; exit 1;
+}
+if ( $mode eq 'pskernel' ) {
+    print STDERR "ps: could not read kernel table\n"; exit 1;
 }
 if ( $mode eq 'netlink' && $name eq 'ss' ) {
     print STDERR "Cannot open netlink socket: No such file or directory\n";
@@ -163,6 +170,7 @@ echo "PID=$$ $@" >> "$FAKE618_LOG"
 case "$FAKE618_MODE" in
   hang) exec sleep 20 ;;
   slow) sleep 1 ;;
+  slow15) sleep 1.5 ;;
   fail) echo "ERROR: access denied" >&2; exit 1 ;;
   rows) printf '618001\t1\t123456\n' ;;
   listener) printf 'LISTEN 0 5 127.0.0.1:61987 users:(("x618",pid=618001,fd=3))\n' ;;
@@ -173,6 +181,29 @@ case "$FAKE618_MODE" in
   psgone) echo "ps: 444444: No such process" >&2; exit 1 ;;
   psgone2) echo "ps: 444444: pid too large" >&2; exit 1 ;;
   pseperm) echo "ps: Operation not permitted" >&2; exit 1 ;;
+  pskernel) echo "ps: could not read kernel table" >&2; exit 1 ;;
+  realgateexact|realgaterecycled)
+    # Ruth slice B: one fake behind both seams. A /PID call
+    # is taskkill (TERM has no /F; in the recycled shape the
+    # worker ends on it and a stranger, ticks 999999, holds
+    # the pid from then on; a /F call fells the holder). CIM
+    # answers the same truth the state file holds.
+    st=""; if [ -n "$FAKE618_STATE" ] && [ -f "$FAKE618_STATE" ]; then st=$(cat "$FAKE618_STATE"); fi
+    case "$*" in
+      *"/PID"*)
+        case "$*" in
+          *"/F"*) printf 'dead' > "$FAKE618_STATE" ;;
+          *) if [ "$FAKE618_MODE" = realgaterecycled ]; then printf 'stranger' > "$FAKE618_STATE"; fi ;;
+        esac ;;
+      *)
+        h=123456; if [ "$st" = stranger ]; then h=999999; fi; if [ "$st" = dead ]; then h=""; fi
+        case "$*" in
+          *"-Filter"*) if [ -n "$h" ]; then printf '618001\t1\t%s\n' "$h"; fi ;;
+          *Win32_Process*)
+            if [ -n "$h" ]; then printf '618001\t1\t%s\n' "$h"; fi
+            printf '618003\t1\t50000\n' ;;
+        esac ;;
+    esac ;;
   netlink) case "${0##*/}" in ss) echo "Cannot open netlink socket: No such file or directory" >&2; exit 255 ;; esac ;;
   ssgone) case "${0##*/}" in ss) echo "Can't exec \"ss\": No such file or directory" >&2; exit 127 ;; esac ;;
   lsofgone) case "${0##*/}" in lsof) echo "Can't exec \"lsof\": No such file or directory" >&2; exit 127 ;; esac ;;
@@ -229,13 +260,15 @@ case "$FAKE618_MODE" in
   notoken) printf '618001\t1\t\n' ;;
   netnomatch) case "$0" in *netstat*) exit 1 ;; esac ;;
   neterr) case "$0" in *netstat*) echo "netstat: access denied" >&2; exit 1 ;; esac ;;
-  treehang|treeok|treeerr)
+  treehang|treeok|treeerr|treerecycled)
     case "$*" in
       *"/PID"*) ;;
       *"-Filter"*) printf 'collector-worker-foreground --name x618 --loop-pid 618000 --runtime key618\t123456\n' ;;
       *) if [ "$FAKE618_MODE" = treehang ]; then exec sleep 20; fi
          if [ "$FAKE618_MODE" = treeerr ]; then echo "CIM: access denied" >&2; exit 1; fi
-         printf '618001\t618000\t123456\n618002\t618001\t123457\n' ;;
+         if [ "$FAKE618_MODE" = treerecycled ]; then
+           printf '618001\t618000\t999999\n618002\t618001\t1000000\n'
+         else printf '618001\t618000\t123456\n618002\t618001\t123457\n'; fi ;;
     esac ;;
 esac
 exit 0
@@ -389,11 +422,12 @@ my $real_companion =
 my $proof = $ENV{FAKE618_PROOF} ? 1 : 0;
 *Developer::Dashboard::CollectorRunner::_signal_proof_holds = sub { $proof };
 *Developer::Dashboard::CommandRunner::_signal_proof_holds = sub { $proof };
+# The deadline is armed at $t0 below, after every stub and
+# setup definition stands, never here: a pause in driver
+# setup (cold Windows scheduling, a slow require) once ate
+# a 2 second span before the cell ran, reddening an innocent
+# product for the staging's own clock.
 my $span = $ENV{FAKE618_DEADLINE};
-if ( defined $span ) {
-    my $when = time() + $span;
-    $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE = $when;
-}
 $Developer::Dashboard::ProcessSupervision::EXTERNAL_COMMAND_SECONDS = $ENV{FAKE618_PERCOMMAND} if defined $ENV{FAKE618_PERCOMMAND};
 *Developer::Dashboard::CommandRunner::is_windows = sub { 1 };
 my @warnings;
@@ -419,6 +453,23 @@ _mark618('stubs');
 # kill 0, and stands until a proven signal is sent, so a
 # fix that re-judges liveness before refusing is judged on
 # a truly live pid, never a staged corpse.
+# An ANSWERED census, never undef: undef is the unknown
+# shape 618 refuses on, so a control stubbing it clean
+# proved a clean stop over a group nobody censused. The
+# leader alone stands listed, no member proven or refused;
+# the group KILL verdict is read off that same census.
+my $answered_census = sub {
+    my ( undef, $pid ) = @_;
+    my $row = { pid => $pid + 0, ppid => 1, pgid => $pid + 0,
+                state => 'S', ticks => 123, started => 123456 };
+    return { rows => [$row], listed => [$row], proven => [], refused => [] };
+};
+my $kill_from_census = sub {
+    my ( $self, $pid, $generation, $recorded ) = @_;
+    my $c = $self->_census_group_members( $pid, $generation, $recorded );
+    return ("group $pid") if !$c;
+    return map { $_->{pid} } @{ $c->{refused} };
+};
 my $setup_scan = sub {
     my ($w) = @_;
     *Developer::Dashboard::CollectorRunner::is_windows = sub { $w };
@@ -428,10 +479,14 @@ my $setup_scan = sub {
     *Developer::Dashboard::CollectorRunner::_same_pid_namespace = sub { 1 };
     *Developer::Dashboard::CollectorRunner::_reap_child_process = sub { 0 };
     *Developer::Dashboard::CollectorRunner::_loop_start_token = sub { { ticks => 123 } };
-    *Developer::Dashboard::CollectorRunner::_census_group_members = sub { undef };
-    *Developer::Dashboard::CollectorRunner::_kill_proven_group_members = sub { () };
-    *Developer::Dashboard::CollectorRunner::_taskkill_verified_worker =
-      sub { { refused => [], proven => [], root_refused => 0 } };
+    *Developer::Dashboard::CollectorRunner::_census_group_members = $answered_census;
+    *Developer::Dashboard::CollectorRunner::_kill_proven_group_members = $kill_from_census;
+    # The Windows tree is answered too, the worker alone in
+    # its staged generation (ticks 123), so the real
+    # _taskkill_verified_worker judges a listed root instead
+    # of a clean verdict stubbed over an unlisted tree.
+    *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows =
+      sub { [ { pid => $$, ppid => 1, started => '123' } ] };
     my $gone = 0;
     *Developer::Dashboard::CollectorRunner::_pid_is_running = sub { $gone ? 0 : 1 };
     *Developer::Dashboard::CollectorRunner::_signal_proven = sub { $gone = 1; 1 };
@@ -451,7 +506,10 @@ my $setup_web = sub {
     *Developer::Dashboard::RuntimeManager::_listener_pids_from_state = sub { () };
     *Developer::Dashboard::RuntimeManager::_proven_own_pids = sub { {} };
     *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { () };
-    *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { [] };
+    # Answered, not empty-or-unknown: one unrelated row, so
+    # no staged pid stands in a listing that truly answered.
+    *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+      sub { [ { pid => 618900, ppid => 1, pgid => 618900, state => 'S', ticks => 1, started => 1 } ] };
     *Developer::Dashboard::RuntimeManager::_find_web_processes = sub { () };
     *Developer::Dashboard::RuntimeManager::_census_recorded_ajax_trees = sub { 1 };
     *Developer::Dashboard::RuntimeManager::_managed_ajax_processes = sub { () };
@@ -481,10 +539,13 @@ my $same_seen = sub {
 my $encode = sub {
     my ( $before, $after_ok, $extra ) = @_;
     return 'undef' if !@seen || !defined $seen[0];
-    sprintf '%d/%d/%d/%d', int( $seen[0] - $before + 0.5 ),
-      $same_seen->() ? 1 : 0, $after_ok ? 1 : 0, $extra ? 1 : 0;
+    sprintf '%d/%d/%d/%d/%d', int( $seen[0] - $before + 0.5 ),
+      $same_seen->() ? 1 : 0, $after_ok ? 1 : 0, $extra ? 1 : 0,
+      scalar @seen;
 };
 my $t0 = time();
+$Developer::Dashboard::ProcessSupervision::STOP_DEADLINE = $t0 + $span
+  if defined $span;
 _mark618('before-cell');
 my $result = eval {
     if ( $cell eq 'send' ) { $rt->_send_signal( 'KILL', 618001 ) }
@@ -566,6 +627,27 @@ my $result = eval {
             !defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE,
             $died ) }
 
+    elsif ( $cell eq 'dieweb' || $cell eq 'dieall' ) {
+        # Die-clearing beyond the collector entry: the web
+        # entry dies in its ajax cash-out, stop_all in its
+        # collector supervisor after the web phase. Each
+        # clears only the deadline it set itself.
+        $setup_web->();
+        $setup_col->() if $cell eq 'dieall';
+        if ( $cell eq 'dieweb' ) {
+            *Developer::Dashboard::RuntimeManager::_terminate_recorded_ajax_trees =
+              sub { $see->(); die "sentinel618\n" };
+        }
+        else {
+            *Developer::Dashboard::RuntimeManager::_stop_collector_supervisor =
+              sub { $see->(); die "sentinel618\n" };
+        }
+        my $before = time();
+        my $ok = eval { $cell eq 'dieweb' ? $rt->stop_web : $rt->stop_all; 1 };
+        my $died = !$ok && $@ =~ /sentinel618/;
+        $encode->( $before,
+            !defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE,
+            $died ) }
     elsif ( $cell eq 'pkill' ) {
         *Developer::Dashboard::RuntimeManager::_ps_processes = sub { ( { pid => 618001, args => 'x618 burst' } ) };
         *Developer::Dashboard::RuntimeManager::_proc_owned_by_current_user = sub { 1 };
@@ -659,7 +741,8 @@ my $result = eval {
         my $admitted = 0;
         *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records =
           sub { $cell eq 'ajaxnone' ? () : ( { pid => 618001, file => '/nonexistent618' } ) };
-        *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { [] };
+        *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+          sub { [ { pid => 618900, ppid => 1, pgid => 618900, state => 'S', ticks => 1, started => 1 } ] };
         *Developer::Dashboard::RuntimeManager::_ajax_record_targets = sub { [] };
         *Developer::Dashboard::RuntimeManager::_ajax_record_roots = sub { {} };
         *Developer::Dashboard::RuntimeManager::_write_ajax_spawn_record = sub { 1 };
@@ -738,8 +821,8 @@ my $result = eval {
         elsif ( $cell eq 'collectorworkers' ) {
             *Developer::Dashboard::CollectorRunner::_active_worker_tokens = sub { {} };
             *Developer::Dashboard::CollectorRunner::_worker_pid_is_verified = sub { 1 };
-            *Developer::Dashboard::CollectorRunner::_census_group_members = sub { undef };
-            *Developer::Dashboard::CollectorRunner::_kill_proven_group_members = sub { () };
+            *Developer::Dashboard::CollectorRunner::_census_group_members = $answered_census;
+            *Developer::Dashboard::CollectorRunner::_kill_proven_group_members = $kill_from_census;
             my $v = $cr->_terminate_loop_workers(
                 { 618001 => 1 }, { name => 'x618', loop_pid => 618000 } );
             $v ? 1 : 0
@@ -751,8 +834,8 @@ my $result = eval {
             *Developer::Dashboard::CollectorRunner::_state_active_worker_pids = sub { (618002) };
             *Developer::Dashboard::CollectorRunner::_same_pid_namespace = sub { 1 };
             *Developer::Dashboard::CollectorRunner::_is_managed_loop = sub { 1 };
-            *Developer::Dashboard::CollectorRunner::_census_group_members = sub { undef };
-            *Developer::Dashboard::CollectorRunner::_kill_proven_group_members = sub { () };
+            *Developer::Dashboard::CollectorRunner::_census_group_members = $answered_census;
+            *Developer::Dashboard::CollectorRunner::_kill_proven_group_members = $kill_from_census;
             *Developer::Dashboard::CollectorRunner::_terminate_loop_workers = sub { 1 };
             *Developer::Dashboard::CollectorRunner::_state_recorded_at = sub { undef };
             my $v = $cr->stop_loop('x618'); defined $v && $v ? 1 : 0
@@ -1230,9 +1313,9 @@ my $result = eval {
         *Developer::Dashboard::CollectorRunner::_is_managed_loop =
           sub { 1 };
         *Developer::Dashboard::CollectorRunner::_census_group_members =
-          sub { undef };
+          $answered_census;
         *Developer::Dashboard::CollectorRunner::_kill_proven_group_members =
-          sub { () };
+          $kill_from_census;
         *Developer::Dashboard::CollectorRunner::_terminate_loop_workers =
           sub { 1 };
         *Developer::Dashboard::CollectorRunner::_state_recorded_at =
@@ -1393,6 +1476,147 @@ my $result = eval {
           : !defined $v || $v eq '' ? 'undef'
           : $reader eq 'creation' ? ( $v =~ /\A\d+(?:\.\d+)?\z/ ? 'epoch' : 'bad' )
           : $v }
+    elsif ( $cell =~ /\Aall618(cross|survivor)\z/ ) {
+        # Ruth attack, slice A: the real stop_all, both real
+        # phases, one preset deadline inherited exact. Named
+        # seam, honestly: the web phase's charged work stands
+        # at the companion seam as the real teardown-bound
+        # loop over a pid that never goes (10 second natural
+        # window; the web survivor verdict itself is judged
+        # in winshutdown), and the collector phase is the
+        # colkill staging whole - real stop_collectors, real
+        # stop_loop, alpha618 standing through TERM and KILL,
+        # beta618 ending on TERM. cross lets the web wait eat
+        # the whole budget, so the collector phase starts past
+        # the deadline and may add no grace of its own;
+        # survivor leaves the web instant, so the plain
+        # stop_all answer over a standing collector is judged
+        # on its own. Plain road: collectors names only who
+        # stopped, so alpha omitted AND named in a warning is
+        # truthful, alpha listed is a clean fleet that is not.
+        my $shape = $1;
+        my $real_teardown =
+          \&Developer::Dashboard::RuntimeManager::_wait_for_web_teardown_bound;
+        $setup_web->();
+        my %pids = ( alpha618 => 618001, beta618 => 618002 );
+        my %live = ( 618001 => 1, 618002 => 1, 618009 => 1 );
+        my @sent;
+        my $witness = sub {
+            push @sent, $_[0];
+            open my $lf, '>>', $ENV{FAKE618_LOG} or die $!;
+            print {$lf} "$_[0]\n"; close $lf;
+        };
+        if ( $shape eq 'cross' ) {
+            *Developer::Dashboard::RuntimeManager::_stop_websocket_companion =
+              sub { $see->(); $witness->('webwait');
+                    $_[0]->$real_teardown(618009); 1 };
+        }
+        *Developer::Dashboard::CollectorRunner::is_windows = sub { 0 };
+        *Developer::Dashboard::CollectorRunner::_pid_is_running =
+          sub { $live{ $_[1] } ? 1 : 0 };
+        *Developer::Dashboard::CollectorRunner::_signal_proven = sub {
+            my ( undef, $signal, $pid ) = @_;
+            $witness->("signal $signal $pid");
+            $live{$pid} = 0 if $pid == 618002;
+            1 };
+        *Developer::Dashboard::CollectorRunner::_loop_start_token =
+          sub { { ticks => 123 } };
+        *Developer::Dashboard::CollectorRunner::_generation_at_kill =
+          sub { 'exact' };
+        *Developer::Dashboard::CollectorRunner::_reap_child_process =
+          sub { 0 };
+        *Developer::Dashboard::CollectorRunner::_pidfile =
+          sub { "/nonexistent618/$_[1].pid" };
+        *Developer::Dashboard::CollectorRunner::_statefile =
+          sub { "/nonexistent618/$_[1].json" };
+        *Developer::Dashboard::CollectorRunner::_find_running_loop =
+          sub { $pids{ $_[1] } };
+        *Developer::Dashboard::CollectorRunner::_state_active_worker_pids =
+          sub { () };
+        *Developer::Dashboard::CollectorRunner::_same_pid_namespace =
+          sub { 1 };
+        *Developer::Dashboard::CollectorRunner::_is_managed_loop =
+          sub { 1 };
+        *Developer::Dashboard::CollectorRunner::_census_group_members =
+          sub { undef };
+        *Developer::Dashboard::CollectorRunner::_kill_proven_group_members =
+          sub { () };
+        *Developer::Dashboard::CollectorRunner::_terminate_loop_workers =
+          sub { 1 };
+        *Developer::Dashboard::CollectorRunner::_state_recorded_at =
+          sub { undef };
+        *Developer::Dashboard::CollectorRunner::_cleanup_loop_files =
+          sub { 1 };
+        $cr->{paths}      = bless {}, 'Fake618Store';
+        $cr->{collectors} = bless { marked => 0 }, 'Fake618Store';
+        $rt->{runner}     = $cr;
+        *Developer::Dashboard::RuntimeManager::_collector_stop_targets =
+          sub { $see->(); ( { name => 'alpha618', pid => 618001 },
+                  { name => 'beta618',  pid => 618002 } ) };
+        *Developer::Dashboard::RuntimeManager::_stop_collector_supervisor =
+          sub { 1 };
+        *Developer::Dashboard::RuntimeManager::_pid_is_running =
+          sub { $live{ $_[1] } ? 1 : 0 };
+        *Developer::Dashboard::RuntimeManager::_runtime_marker_judgement =
+          sub { undef };
+        *Developer::Dashboard::RuntimeManager::_collector_pid_proven =
+          sub { 0 };
+        *Developer::Dashboard::RuntimeManager::_same_pid_namespace =
+          sub { 1 };
+        my $preset = $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE;
+        my $ret = eval { $rt->stop_all };
+        my $died = $@ || '';
+        push @warnings, $died if $died;
+        my @cols = ( ref $ret eq 'HASH' && ref $ret->{collectors} eq 'ARRAY' )
+          ? @{ $ret->{collectors} } : ();
+        my $alpha_claimed = grep { defined $_ && !ref $_ && $_ eq 'alpha618' } @cols;
+        my $beta_stopped  = grep { defined $_ && !ref $_ && $_ eq 'beta618' } @cols;
+        my $alpha_named   = grep { /alpha618/ && /standing|did not stop|left/i } @warnings;
+        my $same = ( @seen >= 2 && defined $preset
+              && !grep { !defined $_ || $_ != $preset } @seen ) ? 1 : 0;
+        sprintf '%s/%d/%d/%d/%d/%d/%d',
+          $died ? 'die' : 'ok', $same,
+          $alpha_claimed ? 1 : 0, $beta_stopped ? 1 : 0,
+          $alpha_named ? 1 : 0, $live{618001} ? 1 : 0,
+          $live{618002} ? 0 : 1 }
+    elsif ( $cell =~ /\Arealgate(exact|recycled|notoken|otherscope|legacy)\z/ ) {
+        # Ruth slice B: the real Windows ajax cash-out with
+        # the gate whole - _record_proves_pid, _checked_proof,
+        # _gated_signal and _send_signal are the product's
+        # own, nothing stubbed between the record and the
+        # fake taskkill's argv. Only the surroundings stand
+        # staged: no procfs (as Windows), the record file and
+        # its reader, and liveness read from the same state
+        # file the fake CIM/taskkill writes, so TERM, the
+        # grace, the recheck before KILL and the verdict all
+        # judge one truth. A check-once-then-bare-kill fix
+        # taskkills the stranger with /F and reds on argv.
+        my $shape = $1;
+        my $dir = $ENV{FAKE618_OUT}; $dir =~ s{[/\\][^/\\]+\z}{};
+        my $record = "$dir/ajax618.json";
+        open my $rf, '>', $record or die $!;
+        print {$rf} '{"pid":618001}'; close $rf;
+        *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+          sub { undef };
+        *Developer::Dashboard::RuntimeManager::_pid_is_running = sub {
+            my $st = '';
+            if ( open my $sf, '<', $ENV{FAKE618_STATE} ) {
+                local $/; $st = <$sf> || ''; close $sf }
+            $st eq 'dead' ? 0 : 1 };
+        $rt->{paths} = bless {}, 'Fake618Store';
+        my %rec = ( pid => 618001, file => $record, pgid => 618001,
+                    stored_pairs => [] );
+        @rec{qw(startticks starttime)} = ( '123456', '123456' )
+          if $shape ne 'notoken';
+        if ( $shape ne 'legacy' ) {
+            $rec{kind}    = 'ajax';
+            $rec{runtime} = $shape eq 'otherscope' ? '/other618' : '/root618';
+            $rec{home}    = '/home618';
+        }
+        *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records =
+          sub { ( {%rec} ) };
+        my $v = $rt->_terminate_recorded_ajax_trees;
+        sprintf '%s/%d', defined $v ? $v : 'undef', -f $record ? 1 : 0 }
     else { die "unknown cell $cell" }
 };
 my $err = $@ || '';
@@ -1512,6 +1736,15 @@ sub _evidence {
 # pass a child never reaped at all. < 4 still leaves 1.75
 # seconds over the stated grace and discriminates the 20
 # second hang by five times over.
+# Spawn-inclusive fast controls only: on real Windows the
+# fake is cmd plus a cold perl, and this file's own record
+# is 12 seconds of cold startup on that leg, so < 2 there
+# judges the spawn, not the product, and false-reds. 6
+# still reds a 20 second hang and a full natural grace
+# slept in a normal stop; POSIX keeps < 2 exact, and every
+# no-spawn inside bound (boot, spent _prompt, websocket)
+# stays < 2 on every leg.
+my $spawn_fast = $win ? 6 : 2;
 sub _bounded {
     my ( $r, $name ) = @_;
     ok( $r->{finished} && defined $r->{inside} && $r->{inside} < 4,
@@ -1565,7 +1798,7 @@ sub _bounded {
         'boot618 premise: the marks road itself stands, boot to after-cell' )
       or diag _evidence($b);
     my $c = _run( 'capturefake', FAKE618_MODE => 'ok' );
-    ok( $c->{finished} && defined $c->{inside} && $c->{inside} < 4,
+    ok( $c->{finished} && defined $c->{inside} && $c->{inside} < ( $win ? $spawn_fast : 4 ),
         'capturefake premise: Capture::Tiny around the fake spawn answers fast, no product loaded' )
       or diag _evidence($c);
     is( $c->{result}, 1, 'capturefake premise: the fake exited clean under capture' )
@@ -1579,7 +1812,7 @@ sub _bounded {
 # refusing or abandoning everything cannot pass.
 for my $cell (qw(send collector command)) {
     my $r = _run( $cell, FAKE618_MODE => 'ok' );
-    ok( $r->{finished} && defined $r->{inside} && $r->{inside} < 2, "$cell control: normal stop fast" )
+    ok( $r->{finished} && defined $r->{inside} && $r->{inside} < $spawn_fast, "$cell control: normal stop fast" )
       or diag _evidence($r);
     is( $r->{result}, 1, "$cell control: send reported" )
       or diag _evidence($r);
@@ -1590,11 +1823,21 @@ for my $cell (qw(send collector command)) {
     my $r = _run( 'exact', FAKE618_MODE => 'ok' );
     is( $r->{result}, 8, 'exact control: eight pids ended' )
       or diag _evidence($r);
+    is( scalar( () = $r->{invoked} =~ /PID=/g ), 8,
+        'exact control premise: taskkill really invoked eight times, once per pid' )
+      or diag _evidence($r);
     my $t = _run( 'tree', FAKE618_MODE => 'rows' );
     is( $t->{result}, 1, 'tree control: listing read' )
       or diag _evidence($t);
+    like( $t->{invoked}, qr/PID=/,
+        'tree control premise: the PowerShell listing really ran' )
+      or diag _evidence($t);
     my $s = _run( 'send', FAKE618_MODE => 'slow', FAKE618_DEADLINE => 4 );
     is( $s->{result}, 1, 'boundary: a command finishing before the deadline succeeds' )
+      or diag _evidence($s);
+    like( $s->{invoked}, qr/PID=/, 'boundary premise: the slow command really ran' );
+    ok( defined $s->{inside} && $s->{inside} >= 0.9,
+        'boundary: the slow command was truly waited for, never answered before it finished' )
       or diag _evidence($s);
 }
 
@@ -1611,6 +1854,8 @@ for my $cell (qw(send collector command)) {
     _bounded( $r, 'exact hung taskkill, eight pids' );
     is( $r->{result}, 0,
         'exact: one shared deadline, a hang per pid never multiplies' );
+    like( $r->{invoked}, qr/PID=/,
+        'exact hung premise: taskkill really ran and hung' );
 }
 
 # Scans charged to the same deadline.
@@ -1619,6 +1864,8 @@ for my $cell (qw(tree ps)) {
     _bounded( $r, "$cell hung table read" );
     ok( $r->{finished} && ( $r->{result} eq 'undef' || $r->{result} eq '0' ),
         "$cell hung table read: no invented rows" );
+    like( $r->{invoked}, qr/PID=/,
+        "$cell hung premise: the table command really ran" );
 }
 {
     my $r = _run( 'send', FAKE618_MODE => 'ok', FAKE618_DEADLINE => -1 );
@@ -1673,6 +1920,10 @@ for my $cell (qw(netstat lsof cmdcensus colcensus posixps title)) {
     my $r = _run( $cell, FAKE618_MODE => 'hang', FAKE618_DEADLINE => 2 );
     _bounded( $r, "$cell hung external command" );
     like( $r->{invoked}, qr/PID=/, "$cell premise: fake really ran" );
+    ok( $r->{finished}
+          && ( _named_die($r) || ( $r->{result} || '' ) eq 'undef' ),
+        "$cell hung verdict: named refusal or unknown undef, never empty-clean or invented rows" )
+      or diag _evidence($r);
 }
 
 # Abandoned child and per-command behaviour with no deadline.
@@ -1700,24 +1951,33 @@ for my $cell (qw(netstat lsof cmdcensus colcensus posixps title)) {
 # phase, or cleared early reds. Empty stops are the control:
 # clean undef / empty list beside the ceiling, so refusing
 # everything cannot pass.
-for my $cell (qw(directweb directcol directcolnames directall)) {
+# Witness counts exact, measured on the real entries, not
+# >= 2: web 3 (companion, late watch, ajax cash-out),
+# collectors 2 (targets, then supervisor or target removal,
+# never both), stop_all the 5 joined. A phase skipped or
+# run twice reds by count.
+for my $case ( [ directweb => 3 ], [ directcol => 2 ],
+               [ directcolnames => 2 ], [ directall => 5 ] ) {
+    my ( $cell, $witnesses ) = @{$case};
     my $r = _run( $cell, FAKE618_MODE => 'ok' );
-    like( $r->{result} || '', qr/\A(?:179|180)\/1\/1\/1\z/,
-        "$cell: one 180s deadline through every phase, cleared after, clean return" )
+    like( $r->{result} || '', qr/\A(?:179|180)\/1\/1\/1\/$witnesses\z/,
+        "$cell: one 180s deadline through every phase, cleared after, clean return, $witnesses witnesses exact" )
       or diag "$cell=$r->{result} $r->{text}";
     is( $r->{err}, '', "$cell: direct stop not fatal" );
 }
-for my $cell (qw(inheritweb inheritcol)) {
+for my $case ( [ inheritweb => 3 ], [ inheritcol => 2 ] ) {
+    my ( $cell, $witnesses ) = @{$case};
     my $r = _run( $cell, FAKE618_MODE => 'ok', FAKE618_DEADLINE => 37 );
-    like( $r->{result} || '', qr/\A1\/1\/\d+\z/,
-        "$cell: a standing deadline inherited exact and left standing, never reset or cleared" )
+    like( $r->{result} || '', qr/\A1\/1\/$witnesses\z/,
+        "$cell: a standing deadline inherited exact and left standing, never reset or cleared, $witnesses witnesses exact" )
       or diag "$cell=$r->{result} $r->{text}";
 }
-{
-    my $r = _run( 'diecol', FAKE618_MODE => 'ok' );
-    like( $r->{result} || '', qr/\A(?:179|180)\/1\/1\/1\z/,
-        'diecol: own deadline cleared on a die too, no spent deadline leaked' )
-      or diag "diecol=$r->{result} $r->{text}";
+for my $case ( [ diecol => 2 ], [ dieweb => 3 ], [ dieall => 5 ] ) {
+    my ( $cell, $witnesses ) = @{$case};
+    my $r = _run( $cell, FAKE618_MODE => 'ok' );
+    like( $r->{result} || '', qr/\A(?:179|180)\/1\/1\/1\/$witnesses\z/,
+        "$cell: own deadline cleared on a die too, no spent deadline leaked, $witnesses witnesses exact" )
+      or diag "$cell=$r->{result} $r->{text}";
 }
 
 # Iris re-attack faults 2 and 3: _pkill_perl reset, and the
@@ -1737,6 +1997,10 @@ for my $cell (qw(ss pslistener foreignps identityps rtstate
     my $r = _run( $cell, FAKE618_MODE => 'hang', FAKE618_DEADLINE => 2 );
     _bounded( $r, "$cell hung external command" );
     like( $r->{invoked}, qr/PID=/, "$cell premise: fake really ran" );
+    ok( $r->{finished}
+          && ( _named_die($r) || ( $r->{result} || '' ) eq 'undef' ),
+        "$cell hung verdict: named refusal or unknown undef, never empty-clean or invented rows" )
+      or diag _evidence($r);
 }
 
 
@@ -1752,7 +2016,11 @@ for my $cell (qw(ss pslistener foreignps identityps rtstate
 # Controls first, so refusing every scan cannot pass either.
 sub _named_die {
     my ($r) = @_;
-    return $r->{err} =~ /unknown|timed|timeout|deadline|spent|ceiling|scan|listener|port|process|collector|supervisor|standing|did not stop|refus|session|signal|killed|124/i;
+    # The product's refusal phrases only, never bare words
+    # like process or port that any staging die carries:
+    # the unknown-scan refusal whole, or a named collector
+    # standing through its stop.
+    return $r->{err} =~ /\Ad2 stop: .*refusing to report the stop clean|Collector '[^']+' (?:did not stop after TERM and KILL|workers did not stop|process group survivors withheld)/s;
 }
 sub _refuses {
     my ( $r, $name ) = @_;
@@ -1800,6 +2068,7 @@ for my $case (
         FAKE618_DEADLINE => 30, FAKE618_PERCOMMAND => 1 );
     _refuses( $a, 'unknown refuses: hung netstat never falls through to a free port' );
     like( $a->{invoked}, qr/PID=/, 'unknown refuses: netstat premise, it really ran' );
+    _bounded( $a, 'unknown refuses: hung netstat, per-command bound' );
 }
 for my $case (
     [ 'portscan',    'ss port release' ],
@@ -1874,7 +2143,7 @@ sub _scan_refuses {
     my ( $r, $name, $kept ) = @_;
     ok( $r->{finished} && ( $r->{result} || '' ) =~ $kept
           && ( $r->{result} !~ /\Adie/
-            || $r->{text} =~ /unknown|timed|timeout|deadline|spent|ceiling|scan|process|collector|standing|did not stop|refus|124/i ),
+            || $r->{text} =~ /d2 stop: .*refusing to report the stop clean|Collector '[^']+' (?:did not stop|workers did not stop)/s ),
         "$name: false verdict or named die, record kept, never clean" )
       or diag "finished=$r->{finished} text=$r->{text}";
 }
@@ -1890,7 +2159,7 @@ for my $case (
     is( $c->{result}, 'pid/0/1',
         "loop control, $road: a fast proven loop stops clean, record cleaned only then" )
       or diag "text=$c->{text}";
-    ok( $c->{finished} && defined $c->{inside} && $c->{inside} < 2,
+    ok( $c->{finished} && defined $c->{inside} && $c->{inside} < $spawn_fast,
         "loop control, $road: fast" );
     like( $c->{invoked}, qr/PID=/, "loop control, $road premise: the scan really ran" );
     my $r = _run( $cell, FAKE618_MODE => 'hang',
@@ -1914,7 +2183,7 @@ for my $case (
     is( $c->{result}, '1/0',
         "worker control, $road: a fast proven worker stops clean and leaves the set" )
       or diag "text=$c->{text}";
-    ok( $c->{finished} && defined $c->{inside} && $c->{inside} < 2,
+    ok( $c->{finished} && defined $c->{inside} && $c->{inside} < $spawn_fast,
         "worker control, $road: fast" );
     like( $c->{invoked}, qr/PID=/, "worker control, $road premise: the scan really ran" );
     my $r = _run( $cell, FAKE618_MODE => 'hang',
@@ -1941,7 +2210,7 @@ SKIP: {
     is( $e->{result}, 1,
         'session control: a genuinely empty fast ps census is clean' )
       or diag "text=$e->{text}";
-    ok( $e->{finished} && defined $e->{inside} && $e->{inside} < 2,
+    ok( $e->{finished} && defined $e->{inside} && $e->{inside} < $spawn_fast,
         'session control: fast' );
     my $l = _run( 'sessionlive', FAKE618_MODE => 'emit' );
     is( $l->{result}, 0,
@@ -2041,14 +2310,14 @@ SKIP: {
       or diag "text=$c->{text}";
     like( $c->{invoked}, qr{/PID 618002},
         'tree control premise: the descendant really taskkilled by exact pid' );
-    ok( $c->{finished} && defined $c->{inside} && $c->{inside} < 2,
+    ok( $c->{finished} && defined $c->{inside} && $c->{inside} < $spawn_fast,
         'tree control: fast' );
     my $r = _run( 'coltree', FAKE618_MODE => 'treehang',
         FAKE618_DEADLINE => 30, FAKE618_PERCOMMAND => 2 );
     ok( $r->{finished}
           && ( ( $r->{result} || '' ) =~ /\A(?:1\/|0\/[^-])/
             || ( ( $r->{result} || '' ) eq 'die'
-              && $r->{text} =~ /unknown|timed|timeout|deadline|spent|ceiling|scan|tree|process|collector|standing|refus|124/i ) ),
+              && $r->{text} =~ /d2 stop: .*refusing to report the stop clean/s ) ),
         'unknown refuses: hung collector tree, named die or unclean verdict, never clean over an unlisted tree' )
       or diag "finished=$r->{finished} text=$r->{text}";
     like( $r->{invoked}, qr/Win32_Process/,
@@ -2151,7 +2420,7 @@ SKIP: {
     ok( $r->{finished}
           && ( ( $r->{result} || '' ) =~ /\A(?:1\/|0\/[^-])/
             || ( ( $r->{result} || '' ) eq 'die'
-              && $r->{text} =~ /unknown|timed|timeout|deadline|spent|ceiling|scan|tree|process|collector|standing|refus|failed|nonzero|124/i ) ),
+              && $r->{text} =~ /d2 stop: .*refusing to report the stop clean/s ) ),
         'unknown refuses: CIM tree error, named die or unclean verdict, never clean' )
       or diag "finished=$r->{finished} text=$r->{text}";
     like( $r->{invoked}, qr/Win32_Process/,
@@ -2193,13 +2462,13 @@ sub _ajax_refuses {
     is( $g->{result}, 'undef/0/1',
         'ajax control, POSIX: a record proven gone stops clean, records consumed only then' )
       or diag "text=$g->{text}";
-    ok( $g->{finished} && defined $g->{inside} && $g->{inside} < 2,
+    ok( $g->{finished} && defined $g->{inside} && $g->{inside} < $spawn_fast,
         'ajax control, POSIX: fast' );
     my $p = _run( 'ajaxwebproven', FAKE618_MODE => 'rows', FAKE618_DEADLINE => 30 );
     is( $p->{result}, 'undef/0/1',
         'ajax control, Windows: a proven live worker stopped clean, records consumed only then' )
       or diag "text=$p->{text}";
-    ok( $p->{finished} && defined $p->{inside} && $p->{inside} < 2,
+    ok( $p->{finished} && defined $p->{inside} && $p->{inside} < $spawn_fast,
         'ajax control, Windows: fast' );
     my $u = _run( 'ajaxwebunknown', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
     _ajax_refuses( $u, 'ajax unknown, POSIX listing unreadable' );
@@ -2232,7 +2501,7 @@ sub _ajax_refuses {
     is( $d->{result}, 'undef/0/1',
         'ajax dead, no procfs: a pid not running, no retained pairs, stops clean and the record is consumed, never unclean for ever' )
       or diag "text=$d->{text}";
-    ok( $d->{finished} && defined $d->{inside} && $d->{inside} < 2,
+    ok( $d->{finished} && defined $d->{inside} && $d->{inside} < $spawn_fast,
         'ajax dead, no procfs: fast' );
 }
 
@@ -3082,6 +3351,400 @@ for my $case (
           && $e->{text} =~ /unknown|refus|scan failed/i,
         'operation not permitted: the POSIX spelling of access denied refuses too' )
       or diag "finished=$e->{finished} text=$e->{text}";
+}
+
+# Ruth attack, slice A: cumulative charging. The spent (-1)
+# cells above cannot tell a charged wait from a fix that
+# checks the clock once at entry and then sleeps its whole
+# natural window, resets or extends the clock on successful
+# work, or stacks a private grace per phase. This section
+# starts every wait BEFORE a live deadline and lets it cross.
+# All twelve sleep-wait roads the spent table names are rerun
+# crossing, none omitted: teardownwait, winshutdown, portwait,
+# winprovenwait, ajaxposix, ajaxgrace, supervisorwait,
+# ensurecollector, collectorworkers, collectorloop, latewatch
+# and collectorgroup. The thirteenth, the WebSocket waitgroup,
+# already crosses a live deadline in wswedged above. These
+# cells spawn nothing - the standing work is staged at the
+# poll seams - so the inside timer is the wait itself: at
+# least 1.15 seconds is the poll premise (the loop really
+# slept and polled before the deadline; an entry refusal or a
+# vacuous staging answers at once), and under 2.7 for a 1.5
+# second deadline reds every natural window here (measured natural
+# windows 3.25 to 11.5 seconds, the shortest collectorgroup)
+# while leaving 1.2 seconds of scheduling slack on a loaded
+# leg. The verdict must stay unclean, survivor named where the
+# road names one.
+sub _crosses {
+    my ( $r, $name, $deadline ) = @_;
+    ok( $r->{finished} && defined $r->{inside}
+          && $r->{inside} >= $deadline - 0.35,
+        "$name crossing premise: the wait really ran up to the live deadline, no entry refusal" )
+      or diag _evidence($r);
+    ok( $r->{finished} && defined $r->{inside}
+          && $r->{inside} < $deadline + 1.2,
+        "$name crossing: cut at the shared deadline, never its whole natural window" )
+      or diag _evidence($r);
+}
+for my $cell (qw(teardownwait winshutdown portwait winprovenwait
+                 ajaxposix ajaxgrace supervisorwait ensurecollector
+                 collectorworkers collectorloop)) {
+    my $r = _run( $cell, FAKE618_MODE => 'ok', FAKE618_DEADLINE => 1.5 );
+    _crosses( $r, $cell, 1.5 );
+    _refuses( $r, "$cell crossing: work remains, verdict not clean" );
+}
+for my $case ( [ 'latewatch', 'standing618001' ],
+               [ 'collectorgroup', 'standing618002' ] )
+{
+    my ( $cell, $standing ) = @{$case};
+    my $r = _run( $cell, FAKE618_MODE => 'ok', FAKE618_DEADLINE => 1.5 );
+    _crosses( $r, $cell, 1.5 );
+    ok( $r->{finished}
+          && ( ( $r->{result} || '' ) eq $standing || _named_die($r) ),
+        "$cell crossing: survivor named in the return or a named die, never clean" )
+      or diag "text=$r->{text}";
+}
+
+# One cumulative slow-success cell, the central acceptance:
+# eight exact-pid taskkills, each a slow SUCCESS of about 1.5
+# seconds, under one 4 second deadline. Success is the point -
+# a hung command was already judged, and a fix that resets or
+# extends the clock whenever work succeeds, or checks it only
+# at each command's entry, greens every hung and spent cell
+# above. Charged whole: about three commands start, the one
+# standing at the deadline is cut, no more start, and the
+# ended count is honestly short of eight. A reset-on-success
+# fix runs all eight (invoked 8, ended 8, about 12 seconds);
+# an entry-only fix lets the third success finish past the
+# deadline (ended 3). Counts carry spawn slack, the ended
+# ceiling does not: two 1.5 second successes fit a 4 second
+# budget, a third never does. Inside under 6.5, not tighter,
+# because the known Windows reap burn can add its 2 seconds
+# to the cut command - that fault is named on its own cells
+# above, and this cell judges charging, which the counts
+# decide either way.
+{
+    my $r = _run( 'exact', FAKE618_MODE => 'slow15', FAKE618_DEADLINE => 4 );
+    my $invoked = () = $r->{invoked} =~ /^PID=/mg;
+    ok( $invoked >= 2 && $invoked <= 4,
+        "cumulative slow success: only the commands the one budget holds ever start (invoked $invoked of 8)" )
+      or diag _evidence($r);
+    ok( defined $r->{result} && $r->{result} =~ /\A[12]\z/,
+        'cumulative slow success: ended count honest and short, no success past the deadline, clock never reset' )
+      or diag _evidence($r);
+    ok( $r->{finished} && defined $r->{inside}
+          && $r->{inside} >= 3.2 && $r->{inside} < 6.5,
+        'cumulative slow success: the whole sequence answers at the one deadline plus reap, never eight private budgets' )
+      or diag _evidence($r);
+    unlike( $r->{invoked}, qr/61800[678]/,
+        'cumulative slow success: the tail of the list never starts' );
+}
+
+# Stop_all composition, and the plain survivor. Cross: the web
+# phase's real teardown wait eats the whole 2.5 second budget,
+# so the collector phase starts past the deadline - total
+# inside the deadline plus one grace reds a per-phase grace
+# stacking fix, and the second phase must still attempt its
+# collectors and name alpha618 unclean, never skip or clean
+# them for want of budget. Survivor: web instant, alpha
+# standing through TERM and KILL on the plain road, where the
+# collectors list names only who stopped - alpha omitted from
+# it AND named standing in the warning, beta stopped, so an
+# omitted survivor can never read as a clean fleet.
+{
+    my $r = _run( 'all618cross', FAKE618_MODE => 'ok',
+        FAKE618_DEADLINE => 2.5 );
+    like( $r->{invoked}, qr/webwait.*signal TERM 618001/s,
+        'stop_all composition premise: web wait really ran, collectors really attempted after it' )
+      or diag _evidence($r);
+    _crosses( $r, 'stop_all composition', 2.5 );
+    is( $r->{result}, 'ok/1/0/1/1/1/1',
+        'stop_all composition: one deadline exact both phases, second phase survivor named unclean, beta stopped, nobody claimed clean' )
+      or diag _evidence($r);
+    my $v = _run( 'all618survivor', FAKE618_MODE => 'ok',
+        FAKE618_DEADLINE => 2 );
+    like( $v->{invoked}, qr/signal TERM 618001\nsignal KILL 618001/,
+        'stop_all survivor premise: alpha really took TERM then KILL' )
+      or diag _evidence($v);
+    _crosses( $v, 'stop_all plain survivor', 2 );
+    is( $v->{result}, 'ok/1/0/1/1/1/1',
+        'stop_all plain survivor: alpha never in the stopped list, named standing, beta stopped - no clean fleet' )
+      or diag _evidence($v);
+    ok( $v->{text} =~ /alpha618/ && $v->{text} =~ /standing|did not stop/i,
+        'stop_all plain survivor: the verdict names the survivor and why' )
+      or diag "text=$v->{text}";
+}
+
+# Timing on the no-spawn normal roads. Result alone let an
+# always-sleep-the-full-grace fix, or a fixed private sleep in
+# a direct entry, green every control above. These roads spawn
+# nothing, so under 1.5 seconds inside is scheduling slack
+# many times over their real cost (hundredths) and still reds
+# any grace slept whole; spawn controls keep no such bound,
+# cold startup on the Windows leg being the file's own named
+# 12 second lesson. The clear late watch is the one honest
+# exception: its quiet window is about 2 seconds by design,
+# so it is bounded by that window plus slack, never called
+# instant.
+for my $case (
+    [ 'teardowngone', 1,             { FAKE618_DEADLINE => 30 } ],
+    [ 'ajaxnone',     1,             { FAKE618_DEADLINE => 30 } ],
+    [ 'colkillclean', 'ok/1/1/1/0/0/1', { FAKE618_DEADLINE => 30 } ],
+    [ 'directweb',    '180/1/1/1/3',   {} ],
+    [ 'directcol',    '180/1/1/1/2',   {} ],
+    [ 'directall',    '180/1/1/1/5',   {} ],
+  )
+{
+    my ( $cell, $want, $env ) = @{$case};
+    my $r = _run( $cell, FAKE618_MODE => 'ok', %{$env} );
+    is( $r->{result}, $want, "$cell normal road: clean result stands" )
+      or diag _evidence($r);
+    ok( $r->{finished} && defined $r->{inside} && $r->{inside} < 1.5,
+        "$cell normal road: fast, no grace or private sleep taken whole" )
+      or diag _evidence($r);
+}
+{
+    my $r = _run( 'lateclear', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
+    is( $r->{result}, 'clean', 'lateclear normal road: clear watch stays clean' );
+    ok( $r->{finished} && defined $r->{inside} && $r->{inside} < 3.5,
+        'lateclear normal road: inside its own quiet window plus slack, no longer sleep' )
+      or diag _evidence($r);
+}
+
+# =================================================================
+# Ruth attack slice B (ba8226bbf faults 2, 3, 4 and the generic
+# ps half of 7): the identity recheck unstubbed, exact taskkill
+# argv, every hung pid dead, a generic ps failure, and one real
+# Windows shape cell. The ajaxweb driver above replaces
+# _gated_signal, _gated_kill and _send_signal with one counter,
+# so a check-once-at-entry then bare-kill fix, a /T tree kill of
+# unproven descendants, or flags real taskkill rejects all
+# greened it. Here the gate is the product's own and the fake's
+# logged argv is judged byte for byte per call: /PID <pid> /F
+# and nothing else means no /T, no /IM, no extra pid can hide.
+# Named distinction, not a ban: ProcessSupervision ending its
+# OWN unreaped hung child legitimately uses taskkill /PID <pid>
+# /T /F by absolute System32 path (the child cannot have been
+# recycled; POSIX ends its group the same way) - that road
+# never rides the fake seam and nothing here forbids it. The
+# gated roads, judging a recorded pid from a file, may never
+# carry /T.
+SKIP: {
+    skip 'Ruth B argv and real-gate fake: batch cannot discriminate the script', 24
+      if $win;
+    my $taskkill_argv = sub {
+        my ($r) = @_;
+        [ map { /^PID=\d+ (\/PID .*?)\s*$/ ? $1 : () }
+              split /\n/, $r->{invoked} ] };
+    my $state = File::Spec->catfile( $tmp, 'state618' );
+    my $gate_run = sub {
+        my ( $shape, $mode ) = @_;
+        unlink $state, "$state.childgone";
+        _run( "realgate$shape", FAKE618_MODE => $mode,
+            FAKE618_DEADLINE => 30, FAKE618_STATE => $state ) };
+
+    # Exact argv at the plain leaves first.
+    my $s = _run( 'send', FAKE618_MODE => 'ok' );
+    is_deeply( $taskkill_argv->($s), ['/PID 618001 /F'],
+        'exact argv, send KILL: /PID 618001 /F alone, no /T, no /IM, no extra pid' )
+      or diag _evidence($s);
+    my $e = _run( 'exact', FAKE618_MODE => 'ok' );
+    is_deeply( $taskkill_argv->($e),
+        [ map { "/PID $_ /F" } 618001 .. 618008 ],
+        'exact argv, exact road: one /PID <pid> /F call per pid, eight calls, nothing wider' )
+      or diag _evidence($e);
+
+    # The real gate, control: token exact at TERM and again at
+    # KILL, so refusing everyone cannot pass. TERM carries no
+    # force flag; KILL is the exact pid forced, alone.
+    my $c = $gate_run->( 'exact', 'realgateexact' );
+    is( $c->{result}, '1/0',
+        'real gate control: proven worker stopped clean, record consumed' )
+      or diag _evidence($c);
+    is_deeply( $taskkill_argv->($c),
+        [ '/PID 618001', '/PID 618001 /F' ],
+        'real gate control argv: TERM unforced, then /PID 618001 /F alone' )
+      or diag _evidence($c);
+    ok( ( () = $c->{invoked} =~ /-Filter/g ) >= 2,
+        'real gate control premise: the holder was re-read, not judged once at entry' )
+      or diag _evidence($c);
+
+    # Recycled before KILL: the worker ends on the TERM and a
+    # stranger (ticks 999999) holds the pid through the grace.
+    # Only the real recheck before KILL spares it; a bare kill
+    # on the entry proof logs /F here and reds.
+    my $r = $gate_run->( 'recycled', 'realgaterecycled' );
+    is( $r->{result}, '1/0',
+        'real gate recycled: proven gone, record consumed, never a survivor' )
+      or diag _evidence($r);
+    is_deeply( $taskkill_argv->($r), ['/PID 618001'],
+        'real gate recycled: the stranger unsignalled, no KILL call at all' )
+      or diag _evidence($r);
+    ok( ( () = $r->{invoked} =~ /-Filter/g ) >= 2,
+        'real gate recycled premise: identity re-read after the grace' )
+      or diag _evidence($r);
+
+    # Unrecorded and ambiguous: no token, and a token exact in
+    # another runtime's scope. Neither proves anybody.
+    for my $case ( [ notoken => 'no recorded token' ],
+                   [ otherscope => 'token exact, another runtime scope' ] ) {
+        my ( $shape, $name ) = @{$case};
+        my $u = $gate_run->( $shape, 'realgateexact' );
+        is( $u->{result}, '0/1',
+            "real gate, $name: unclean, record left standing" )
+          or diag _evidence($u);
+        is_deeply( $taskkill_argv->($u), [],
+            "real gate, $name: nobody signalled" )
+          or diag _evidence($u);
+    }
+
+    # Legacy: a record from before kinds and scope fields,
+    # judged by its file and its exact token (the product's
+    # stated contract), still through the whole real gate.
+    my $l = $gate_run->( 'legacy', 'realgateexact' );
+    is( $l->{result}, '1/0',
+        'real gate legacy: kindless, scopeless, token exact, stopped clean' )
+      or diag _evidence($l);
+    is_deeply( $taskkill_argv->($l),
+        [ '/PID 618001', '/PID 618001 /F' ],
+        'real gate legacy argv: exact pid only, never a tree' )
+      or diag _evidence($l);
+
+    # One real-proof leaf beside ajax: the collector tree with
+    # the real _signal_proof_holds (the coltree driver restores
+    # it). Proven descendant and root, exact argv each; then
+    # the listing names the root in another generation while
+    # its direct CIM identity still answers, and nobody - root
+    # or child - is touched.
+    my $t = _run( 'coltree', FAKE618_MODE => 'treeok', FAKE618_DEADLINE => 30 );
+    is( $t->{result}, '0/-/618002',
+        'real-proof leaf control: proven descendant sent, root clean' )
+      or diag _evidence($t);
+    is_deeply( $taskkill_argv->($t),
+        [ '/PID 618002 /F', '/PID 618001 /F' ],
+        'real-proof leaf argv: descendant then root, /PID <pid> /F each, no /T' )
+      or diag _evidence($t);
+    my $x = _run( 'coltree', FAKE618_MODE => 'treerecycled',
+        FAKE618_DEADLINE => 30 );
+    like( $x->{result} || '', qr/\A1\//,
+        'real-proof leaf recycled: root refused over a listing naming another generation' )
+      or diag _evidence($x);
+    is_deeply( $taskkill_argv->($x), [],
+        'real-proof leaf recycled: stranger and its child unsignalled' )
+      or diag _evidence($x);
+
+    # Every logged pid dead, not the first of one road: a hung
+    # send, a hung table scan and a hung collector leaf. The
+    # fake hangs 20 seconds, so an abandoned child is still
+    # live to be caught; a short settle covers the reap only.
+    for my $cell (qw(send tree collector)) {
+        my $h = _run( $cell, FAKE618_MODE => 'hang', FAKE618_DEADLINE => 2 );
+        my @pids = $h->{invoked} =~ /^PID=(\d+)/gm;
+        ok( @pids >= 1, "hung $cell premise: fake really ran, pids logged" )
+          or diag _evidence($h);
+        my $until = time() + 2;
+        sleep 0.05 while grep { kill 0, $_ } @pids and time() < $until;
+        my @live = grep { kill 0, $_ } @pids;
+        is_deeply( \@live, [],
+            "hung $cell: every logged pid dead after the bound, none leaked" )
+          or diag _evidence($h);
+        kill 9, @live;
+    }
+}
+
+# Generic ps failure (Ruth fault 7). The shape cells above read
+# exit 1, empty stdout as gone whatever stderr says, access
+# spellings aside - so a ps that could not read the kernel
+# table at all, naming no pid and no access refusal, is
+# laundered to dead and a stop cleans over a holder nobody
+# saw. PRODUCT FAULT NAMED, for Henrik and Ryan's ruling: this
+# reds the current shape contract on purpose. The gone cells
+# keep their ground (stderr naming the pid: no such process,
+# pid too large); a failure to look must refuse as unknown.
+for my $case (
+    [ 'pspidcreation', 'collector creation time' ],
+    [ 'pspidcoltitle', 'collector title' ],
+    [ 'pspidrttitle',  'runtime title' ],
+  )
+{
+    my ( $cell, $name ) = @{$case};
+    my $r = _run( $cell, FAKE618_MODE => 'pskernel', FAKE618_DEADLINE => 30 );
+    like( $r->{invoked}, qr/-p 444444/,
+        "generic ps failure, $name premise: the per-pid ps really ran" );
+    ok( $r->{finished} && ( $r->{result} || '' ) eq 'die'
+          && $r->{text} =~ /unknown|refus|scan failed/i,
+        "generic ps failure, $name: could not read kernel table refuses as unknown, never dead" )
+      or diag "finished=$r->{finished} text=$r->{text}";
+}
+
+# The real Windows shape, MSWin32 only: the System32 taskkill
+# and PowerShell the product spawns, in the exact shapes it
+# emits, over this test's own sleeper and then over nobody.
+# A fake can never judge that real taskkill accepts /PID <pid>
+# /F, that the CIM -Filter script parses and answers the tab
+# row the readers split, or that the nobody shapes are the
+# ones the product reads (CIM exit 0 empty; taskkill nonzero
+# naming not found). Safe: the only pid ever forced is the
+# sleeper spawned here, and the nobody call runs only after
+# CIM has just answered that pid absent.
+SKIP: {
+    skip 'real Windows taskkill/PowerShell shape: MSWin32 only', 5 if !$win;
+    my $root = $ENV{SystemRoot} || 'C:\\Windows';
+    my $taskkill = File::Spec->catfile( $root, 'System32', 'taskkill.exe' );
+    my $powershell = File::Spec->catfile( $root, 'System32',
+        'WindowsPowerShell', 'v1.0', 'powershell.exe' );
+    ok( -f $taskkill && -f $powershell,
+        'real Windows premise: System32 taskkill and PowerShell stand' );
+    my $real = sub {
+        my (@argv) = @_;
+        my $file = File::Spec->catfile( $tmp, 'real618.log' );
+        open my $nullfh, '<', File::Spec->devnull or die $!;
+        open my $logfh, '>', $file or die $!;
+        my $dup = '>&' . fileno($logfh);
+        my $pid = open3( '<&' . fileno($nullfh), $dup, $dup, @argv );
+        close $nullfh;
+        my $until = time() + 30;
+        my $done = 0;
+        while ( time() < $until ) {
+            my $w = waitpid( $pid, WNOHANG );
+            if ( $w == $pid || $w == -1 ) { $done = 1; last }
+            sleep 0.05;
+        }
+        my $status = $done ? $? : -1;
+        if ( !$done ) { kill 9, $pid; waitpid( $pid, 0 ) }
+        close $logfh;
+        open my $fh, '<', $file or die $!; local $/;
+        my $text = <$fh> || ''; close $fh;
+        ( $status, $text );
+    };
+    my $cim = sub {
+        my ($pid) = @_;
+        $real->( $powershell, '-NoLogo', '-NoProfile', '-Command',
+            q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process }
+              . "-Filter 'ProcessId = $pid' "
+              . q{| ForEach-Object { $t = ''; if ($null -ne $_.CreationDate) { $t = $_.CreationDate.ToUniversalTime().Ticks.ToString() }; [Console]::Out.WriteLine($_.ProcessId.ToString() + [char]9 + $_.ParentProcessId.ToString() + [char]9 + $t) }} );
+    };
+    # 120 seconds, not the helper's 20: a cold PowerShell
+    # must never find the sleeper already ended on its own.
+    my $child = open3( my $cin, my $cout, my $cerr, $^X, '-e', 'sleep 120' );
+    close $cin;
+    my ( $st, $row ) = $cim->($child);
+    ok( $st == 0 && $row =~ /^\Q$child\E\t\d+\t\d+\s*$/m,
+        'real PowerShell: the product CIM -Filter script answers pid, ppid, ticks' )
+      or diag "status=$st row=[$row]";
+    my ( $kst, $ktext ) = $real->( $taskkill, '/PID', $child, '/F' );
+    is( $kst, 0, 'real taskkill: /PID <own sleeper> /F accepted, exit 0' )
+      or diag "status=$kst text=[$ktext]";
+    my $until = time() + 10;
+    sleep 0.05 while waitpid( $child, WNOHANG ) == 0 && time() < $until;
+    my ( $nst, $nobody ) = $cim->($child);
+    ok( $nst == 0 && $nobody !~ /\S/,
+        'real PowerShell nobody-shape: exit 0, no row, the sleeper truly gone' )
+      or diag "status=$nst text=[$nobody]";
+    my ( $gst, $gtext ) = $real->( $taskkill, '/PID', $child, '/F' );
+    ok( $gst != 0 && $gtext =~ /not found/i,
+        'real taskkill nobody-shape: nonzero, not found named, as the product reads it' )
+      or diag "status=$gst text=[$gtext]";
 }
 
 done_testing();
