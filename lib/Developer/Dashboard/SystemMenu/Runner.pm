@@ -1439,6 +1439,7 @@ sub _watch_state_write {
 }
 sub _watch_state_read {
     my ($path) = @_;
+    return '' if !-f $path;
     open my $fh, '<', $path or return '';
     local $/;
     my $text = <$fh>;
@@ -1493,6 +1494,13 @@ sub _end_own_orphan {
     my $items = _watch_state_read( $file . '.items' ); chomp $items;
     require Time::HiRes;
     my $pid = _noted_pid($file);
+    if ( !$pid && _watch_state_read($file) =~ /\A([0-9]+) ([^\s]+)/ ) {
+        my ( $noted, $token ) = ( $1 + 0, $2 );
+        if ( $noted != $$ && process_running($noted) ) {
+            my $row = eval { Developer::Dashboard::GoRoutine::process_row($noted) };
+            return 0 if !$row || !defined $row->{start_token};
+        }
+    }
     # Recheck between note and any signal (551): identity that
     # moved after the note names nobody, STOP included.
     $pid = undef if $pid && ( _noted_pid($file) || 0 ) != $pid;
@@ -1508,10 +1516,10 @@ sub _end_own_orphan {
         my $killed = $kill_stands->(@saved);
         $self->_family_gone_within( $killed, 5 ) if @{$killed};
         unlink $items if $items;
-        return;
+        return 1;
     }
     my ( $family, undef ) = $self->_close_worker_family($pid);
-    if ( ( _noted_pid($file) || 0 ) != $pid ) { unlink $items if $items; return }
+    if ( ( _noted_pid($file) || 0 ) != $pid ) { unlink $items if $items; return 1 }
     kill 'TERM', $pid;
     my $until = Time::HiRes::time() + 3;
     Time::HiRes::sleep(0.05)
