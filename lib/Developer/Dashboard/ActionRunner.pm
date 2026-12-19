@@ -8,6 +8,7 @@ our $VERSION = '6.59';
 use Capture::Tiny qw(capture);
 use Developer::Dashboard::PathIdentity qw(current_working_directory);
 use Digest::SHA qw(sha256_hex);
+use Encode qw(encode);
 use File::Spec;
 
 use Developer::Dashboard::Codec qw(encode_payload decode_payload);
@@ -77,8 +78,13 @@ sub encode_action_payload {
         source       => $args{source} || 'saved',
         page_source  => $page->can('canonical_instruction') ? $page->canonical_instruction : '',
         action       => $action,
+        # A digest takes bytes: decoded text (a Chinese query
+        # reaching the canonical instruction) is UTF-8 exactly
+        # once per part, a byte string stands untouched, never a
+        # wide-character death and never Latin-1 upgraded by join.
         trusted_id   => sha256_hex(
             join ':',
+            map { utf8::is_utf8($_) ? encode( 'UTF-8', $_ ) : $_ }
             $args{source} || 'saved',
             ( $page->as_hash->{id} || '' ),
             ( $action->{id} || '' ),

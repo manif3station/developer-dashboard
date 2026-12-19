@@ -203,7 +203,7 @@
           "tag": "present and empty"
         },
         {
-          "description": "Not on this page yet - the visible page content",
+          "description": "The visible page content.",
           "name": "HTML",
           "order": 7,
           "state": "normal",
