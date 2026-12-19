@@ -9238,6 +9238,285 @@ SEAM
       or diag( 'actions: ' . join q{ }, @actions );
 }
 
+# =====================================================================
+# (84) Amazon Q, 19 Dec 2026, ruled real by Ryan: verify_user
+# returns the record whole when its epoch is invalid, before
+# the final re-read that judges the record as it stands now.
+# The login route refuses that record today, so no cookie is
+# minted there (cell 82), but verify_user itself answers an
+# authenticated user for an account removed, rotated or
+# revoked in the derivation window - the one check every
+# future caller would trust. An invalid or missing epoch must
+# not authenticate: no user back, a revoked session in that
+# state staying refused, the login refused handled, and a
+# repairable epoch-less account still logging in live.
+# The window is staged in process: the derivation runs whole,
+# the incident lands on disk, then the derivation answers, so
+# the backfill meets a record that no longer stands exactly
+# as the child-raced cells above stage it.
+# =====================================================================
+{
+    my $home = tempdir( CLEANUP => 1 );
+    my $rt   = build_runtime($home);
+    my %pass = map { $_ => "$_-pass-12345" } qw(q_gone q_rot q_rev q_login q_calm);
+    $rt->{auth}->add_user( username => $_, password => $pass{$_}, role => 'helper' )
+      for sort keys %pass;
+    my ( undef, $rev_cookie ) = login( $rt, 'q_rev', $pass{q_rev} );
+    my $file_of = sub { File::Spec->catfile( $rt->{paths}->users_root, "$_[0].json" ) };
+    my $record_of = sub {
+        open my $fh, '<:raw', $file_of->( $_[0] ) or die "read $_[0]: $!";
+        my $record = $JSON->decode( do { local $/; scalar <$fh> } );
+        close $fh;
+        return $record;
+    };
+    my $set_epoch = sub {
+        my ( $name, $epoch ) = @_;
+        my $record = $record_of->($name);
+        if ( defined $epoch ) { $record->{session_epoch} = $epoch }
+        else                  { delete $record->{session_epoch} }
+        wfile( $file_of->($name), $JSON->encode($record) );
+    };
+    ok( ordinary( $rt, $rev_cookie ) == 200
+          && ( grep { defined $record_of->($_)->{session_epoch} } sort keys %pass ) == 5,
+        'premise: five modern accounts carrying their epoch, the revocation session live' );
+
+    # in_derivation($mutate, $action) - the first derivation
+    # runs whole, $mutate lands the incident, then the answer.
+    my $in_derivation = sub {
+        my ( $mutate, $action ) = @_;
+        my $real  = \&Developer::Dashboard::Auth::_pbkdf2_hmac_sha256_hex;
+        my $fired = 0;
+        my $answer;
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::Auth::_pbkdf2_hmac_sha256_hex = sub {
+                my $derived = $real->(@_);
+                $mutate->() if !$fired++;
+                return $derived;
+            };
+            $answer = $action->();
+        }
+        die 'the derivation seam never fired, so nothing was raced' if !$fired;
+        return $answer;
+    };
+    my $verify = sub {
+        my ($name) = @_;
+        return sub {
+            my $user;
+            my $lived = eval {
+                $user = $rt->{auth}->verify_user( username => $name, password => $pass{$name} );
+                1;
+            };
+            return [ $user, $lived ? '' : ( $@ || 'died' ) ];
+        };
+    };
+
+    $set_epoch->( 'q_gone', undef );
+    my ( $gone_user, $gone_crash ) = @{ $in_derivation->(
+        sub { CORE::unlink( $file_of->('q_gone') ) or die "remove q_gone: $!" },
+        $verify->('q_gone') ) };
+    ok( !lstat( $file_of->('q_gone') ) && !$gone_user && $gone_crash eq '',
+        '(84) a missing epoch and a removal in the derivation window authenticate nobody - verify_user answers no user, never the stale record' )
+      or diag( 'user ' . ( $gone_user ? ( $gone_user->{username} // 'unnamed' ) : 'none' )
+          . ", crash [$gone_crash]" );
+
+    $set_epoch->( 'q_rot', [] );
+    my ( $rot_user, $rot_crash ) = @{ $in_derivation->(
+        sub {
+            my $record = $record_of->('q_rot');
+            $record->{session_epoch} = 'f573' x 16;
+            $record->{password_hash} = '0' x 64;
+            wfile( $file_of->('q_rot'), $JSON->encode($record) );
+        },
+        $verify->('q_rot') ) };
+    ok( $record_of->('q_rot')->{password_hash} eq '0' x 64 && !$rot_user && $rot_crash eq '',
+        '(84) an invalid epoch and a rotation in the window authenticate nobody - the old password proven against a record that no longer stands is no user' )
+      or diag( 'user ' . ( $rot_user ? ( $rot_user->{username} // 'unnamed' ) : 'none' )
+          . ", crash [$rot_crash]" );
+
+    $rt->{auth}->revoke_sessions('q_rev');
+    my $cut = ordinary( $rt, $rev_cookie );
+    $set_epoch->( 'q_rev', '' );
+    my ( $rev_user, $rev_crash ) = @{ $in_derivation->(
+        sub { $set_epoch->( 'q_rev', 'a573' x 16 ) },
+        $verify->('q_rev') ) };
+    ok( $cut == 401 && !$rev_user && $rev_crash eq ''
+          && ordinary( $rt, $rev_cookie ) == 401,
+        '(84) a revoked session in the invalid-epoch state stays refused, and the raced verify answers no user beside it' )
+      or diag( "cut $cut, user " . ( $rev_user ? ( $rev_user->{username} // 'unnamed' ) : 'none' )
+          . ", crash [$rev_crash], session then " . ordinary( $rt, $rev_cookie ) );
+
+    $set_epoch->( 'q_login', undef );
+    my ( $login_code, $login_cookie, $login_crash ) = @{ $in_derivation->(
+        sub { CORE::unlink( $file_of->('q_login') ) or die "remove q_login: $!" },
+        sub {
+            my ( $code, $cookie ) = ( 0, '' );
+            my $lived = eval { ( $code, $cookie ) = login( $rt, 'q_login', $pass{q_login} ); 1 };
+            return [ $code, $cookie, $lived ? '' : ( $@ || 'died' ) ];
+        } ) };
+    ok( $login_code != 302 && $login_crash eq ''
+          && ( $login_cookie eq '' || ordinary( $rt, $login_cookie ) == 401 ),
+        '(84) the login seat is refused handled - no 302, no live cookie, no unhandled death' )
+      or diag("login $login_code, crash [$login_crash]");
+
+    $set_epoch->( 'q_calm', undef );
+    my ( $calm_code, $calm_cookie ) = login( $rt, 'q_calm', $pass{q_calm} );
+    ok( $calm_code == 302 && ordinary( $rt, $calm_cookie ) == 200
+          && defined $record_of->('q_calm')->{session_epoch},
+        '(84) guard: an unraced epoch-less account still backfills and logs in live - repairable is never refused' )
+      or diag("calm login $calm_code");
+    chdir_to($REPO);
+}
+
+# =====================================================================
+# (85) Hugo, 19 Dec 2026, medium, ruled in scope by Ryan: the
+# WebSocket gate calls only 0.0.0.0 wide open, and gates only
+# a wide bind, a command or an attach. Bound to one specific
+# LAN address, a non-loopback peer streams a collector log
+# and the all-collectors snapshot with no session at all, so
+# revocation cannot cut what was never admitted by session.
+# Contract: every non-loopback peer needs a valid session on
+# every bind, collector streams included; loopback unchanged.
+# Staged through start() on the real interface address, never
+# a hand-built gate record, so the fix may stand in the bind
+# judgement or the gate alike. Each collector log carries its
+# own marker, so a refusal beside the data still reds.
+# =====================================================================
+{
+    my $LAN_CELLS = 9;
+    my $loaded    = $Config::Config{useithreads}
+      ? eval { require Developer::Dashboard::WebSocket; 1 }
+      : undef;
+  SKIP: {
+        skip 'this perl is built without interpreter threads', $LAN_CELLS
+          if !$Config::Config{useithreads};
+        skip 'the WebSocket module did not load - red above', $LAN_CELLS if !$loaded;
+        require Developer::Dashboard::Collector;
+        my $home = Local::WebSocketProbe::make_home();
+        $ENV{HOME} = $home;
+        chdir_to($home);
+        my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
+        my $rt    = build_runtime( $home, $paths, $config );
+        my $store = Developer::Dashboard::Collector->new( paths => $paths );
+        my @jobs;
+        for my $name (qw(lan573valid lan573none lan573rev lan573loop)) {
+            my $job = {
+                name     => $name,
+                command  => q{perl -e "print 1"},
+                cwd      => 'home',
+                interval => 3600,
+            };
+            push @jobs, $job;
+            $store->write_job( $name, $job );
+            wfile( File::Spec->catfile( $paths->collector_dir($name), 'combined' ),
+                "SECRET573-$name\n" );
+        }
+        $config->save_global( { %{ $config->load_global }, collectors => \@jobs } );
+
+        my $ask = sub {
+            my ( $port, $host, $identity, $cookie ) = @_;
+            my ( $sock, $status ) = Local::WebSocketProbe::ws_handshake(
+                $port, host => $host, $cookie ? ( cookie => $cookie ) : () );
+            return ( undef, $status, [] ) if !$sock || ( $status // '' ) !~ m{\AHTTP/1\.[01] 101\b};
+            Local::WebSocketProbe::ws_send_text( $sock, $identity );
+            my ($frames) = read_frames( $sock, 6, sub {
+                my $raw = join "\n", @{ $_[0] };
+                return $raw =~ /Subscription refused|SECRET573-|lan573valid/;
+            } );
+            close $sock;
+            return ( 1, $status, $frames );
+        };
+
+        # Loopback first, on its own bind: the guard every fix
+        # must keep, and it needs no LAN to run.
+        my $lo_port = Local::WebSocketProbe::free_port();
+        Local::WebSocketProbe::set_web_config( $config,
+            { host => '127.0.0.1', websocket_port => $lo_port } );
+        my $lo_server  = Developer::Dashboard::WebSocket->new( paths => $paths );
+        my $lo_started = eval { $lo_server->start; 1 };
+        ok( $lo_started, '(85) premise: the loopback server starts' );
+        my ( undef, undef, $lo_frames ) = $lo_started
+          ? $ask->( $lo_port, '127.0.0.1', 'ws:collector:lan573loop', undef )
+          : ( undef, undef, [] );
+        eval { $lo_server->stop } if $lo_server;
+        ok( ( join "\n", @{$lo_frames} ) =~ /SECRET573-lan573loop/,
+            '(85) guard: a loopback peer still streams a collector with no session' )
+          or diag( 'frames: ' . join( ' | ', @{$lo_frames} ) );
+
+        my $lan = lan_ip();
+      SKIP: {
+            skip 'no non-loopback interface address on this machine - the specific LAN bind cells', 7
+              if !$lan;
+            my $port = Local::WebSocketProbe::free_port();
+            Local::WebSocketProbe::set_web_config( $config,
+                { host => $lan, websocket_port => $port, ssl_subject_alt_names => [$lan] } );
+            my $server  = Developer::Dashboard::WebSocket->new( paths => $paths );
+            my $started = eval { $server->start; 1 };
+            ok( $started, '(85) the server starts bound to one specific LAN address, never 0.0.0.0' )
+              or diag( 'bind ' . $lan . ': ' . ( $@ || '' ) );
+          SKIP: {
+                skip 'specific LAN server did not start', 6 if !$started;
+                # A command is gated on every bind today, so its
+                # refusal proves the peer really presented as
+                # non-loopback. No HTTP answer at all is the
+                # unpresentable machine the wide cells above
+                # already name; any answer makes the rest the
+                # product's.
+                my ( $up, $status, $probe ) =
+                  $ask->( $port, $lan, 'ws:cmd:lan573probe:wsfixture.lines?lan573', undef );
+                skip 'no non-loopback peer could be presented - no upgrade answer on the interface address', 6
+                  if !defined $status || $status !~ /\S/;
+                my $gated = $up && ( join "\n", @{$probe} ) =~ /\Q$GATE_REFUSAL\E/;
+                ok( $gated,
+                    'premise: the presented peer is non-loopback - a command with no session draws the named refusal on the specific bind' )
+                  or diag( 'status ' . ( $status // 'none' ) . ', frames: ' . join( ' | ', @{$probe} ) );
+              SKIP: {
+                    skip 'the presentation premise failed - see the red above', 5 if !$gated;
+
+                    $rt->{auth}->add_user( username => 'lan_valid', password => 'lan-valid-1234', role => 'helper' );
+                    $rt->{auth}->add_user( username => 'lan_rev',   password => 'lan-rev-pass-12', role => 'helper' );
+                    my ( undef, $valid_cookie ) = login( $rt, 'lan_valid', 'lan-valid-1234', $lan );
+                    my ( undef, $rev_cookie )   = login( $rt, 'lan_rev',   'lan-rev-pass-12', $lan );
+                    $rt->{auth}->revoke_sessions('lan_rev');
+
+                    my ( undef, undef, $none ) = $ask->( $port, $lan, 'ws:collector:lan573none', undef );
+                    my $none_raw = join "\n", @{$none};
+                    ok( $none_raw =~ /\Q$GATE_REFUSAL\E/ && $none_raw !~ /SECRET573-/,
+                        '(85) a non-loopback peer with no session is refused a collector log on a specific LAN bind, no log line beside the refusal' )
+                      or diag("frames: $none_raw");
+
+                    my ( undef, undef, $all ) = $ask->( $port, $lan, 'ws:collectors', undef );
+                    my $all_raw = join "\n", @{$all};
+                    ok( $all_raw =~ /\Q$GATE_REFUSAL\E/ && $all_raw !~ /lan573valid|SECRET573-/,
+                        '(85) the all-collectors snapshot likewise - refused, no collector named' )
+                      or diag("frames: $all_raw");
+
+                    my ( undef, undef, $bad ) = $ask->( $port, $lan, 'ws:collectors',
+                        'dashboard_session=' . ( 'd573' x 16 ) );
+                    my $bad_raw = join "\n", @{$bad};
+                    ok( $bad_raw =~ /\Q$GATE_REFUSAL\E/ && $bad_raw !~ /lan573valid|SECRET573-/,
+                        '(85) an invented session is no session on the specific bind either' )
+                      or diag("frames: $bad_raw");
+
+                    my ( undef, undef, $rev ) = $ask->( $port, $lan, 'ws:collector:lan573rev', $rev_cookie );
+                    my $rev_raw = join "\n", @{$rev};
+                    ok( $rev_raw =~ /\Q$GATE_REFUSAL\E/ && $rev_raw !~ /SECRET573-/,
+                        '(85) a revoked session cannot stream a collector on the specific bind - revocation effective here' )
+                      or diag("frames: $rev_raw");
+
+                    my ( undef, undef, $valid ) = $ask->( $port, $lan, 'ws:collector:lan573valid', $valid_cookie );
+                    my $valid_raw = join "\n", @{$valid};
+                    ok( $valid_raw =~ /SECRET573-lan573valid/ && $valid_raw !~ /\Q$GATE_REFUSAL\E/,
+                        '(85) guard: a valid session still streams its collector on the specific LAN bind' )
+                      or diag("frames: $valid_raw");
+                }
+            }
+            eval { $server->stop } if $server;
+        }
+        chdir_to($REPO);
+    }
+}
+
 done_testing();
 
 __END__
