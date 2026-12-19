@@ -3272,11 +3272,24 @@ END {
         $polls++;
         return $polls >= 2 ? 1 : 0;
     };
-    ok(
-        $manager->_web_runtime_ready( 8809, 7921 ),
-        '_web_runtime_ready falls back to a local TCP probe when listener pid discovery has not populated yet',
-    );
-    is( $polls, 4, '_web_runtime_ready only keeps the short confirmation window once the local TCP probe succeeds' );
+    # Issue 620: this cell once pinned the bare TCP fallback
+    # itself. A connect answering where discovery proved no
+    # listener is a stranger as easily as a lagging table, so
+    # POSIX readiness never takes it; the Windows shape is
+    # issue 579's seat and keeps its standing judgement here.
+    if ( $^O eq 'MSWin32' ) {
+        ok(
+            $manager->_web_runtime_ready( 8809, 7921 ),
+            '_web_runtime_ready falls back to a local TCP probe when listener pid discovery has not populated yet (Windows, issue 579)',
+        );
+        is( $polls, 4, '_web_runtime_ready only keeps the short confirmation window once the local TCP probe succeeds (Windows, issue 579)' );
+    }
+    else {
+        ok(
+            !$manager->_web_runtime_ready( 8809, 7921 ),
+            'issue 620: _web_runtime_ready never falls back to a bare TCP probe where discovery proved no listener',
+        );
+    }
 }
 
 {
