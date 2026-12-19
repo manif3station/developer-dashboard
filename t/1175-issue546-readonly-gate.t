@@ -23,7 +23,12 @@ use warnings;
 # (listeners are stubbed at the established seams), the
 # directory writers and explicit overlay shapes, the A
 # schema spelling, macOS path canonicalisation and Windows
-# inode 0 identity. Unruled safe defaults are flagged
+# inode 0 identity, the 479 composition cells at the end
+# excepted in part: their scope reads judge a directory by
+# identity where the inode stands and by spelling where it
+# reads 0, and their dead-master CLI cell holds a real
+# socket in a plain sleeper, the one contention shape
+# judged end to end. Unruled safe defaults are flagged
 # beside their cells as Ryan judgement still owed; no cell
 # in this file is a ruling. AC GATE (Ryan, 18 Dec): only
 # issue 546 ACs gate - read-only surfaces, reads stay,
@@ -9330,6 +9335,8 @@ CHILD
     # liveness and parentage from the real table.
     {
         sub Local::Issue546ForegroundServer::run { return $_[0]->{run}->() }
+        sub Local::Issue546ChildServer::start_daemon { return $_[0]->{daemon} }
+        sub Local::Issue546ChildServer::serve_daemon { return $_[0]->{serve}->() }
         delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT};
         local $ENV{DEVELOPER_DASHBOARD_RUNTIME_STABILITY_POLLS}    = 3;
         local $ENV{DEVELOPER_DASHBOARD_RUNTIME_CONFIRMATION_POLLS} = 2;
@@ -9374,22 +9381,42 @@ CHILD
         # guard above spells them: the one policy file under
         # the configs directory by name, both roots by stat
         # identity with the directories the test made.
+        # One directory under any spelling, never a string
+        # alone and never inode 0: a canonicalised writer
+        # (/private/var for /var on macOS) is the same
+        # directory by device and inode, and where the
+        # inode reads 0 (Windows) identity proves nothing,
+        # so the canonical spelling decides there, case
+        # folded as that filesystem folds it.
+        my $comp_same_dir = sub {
+            my ( $a, $b ) = @_;
+            return 0 if !defined $a || !defined $b || $a eq '' || $b eq '';
+            my @sa = stat $a;
+            my @sb = stat $b;
+            return ( $sa[0] == $sb[0] && $sa[1] == $sb[1] ) ? 1 : 0
+              if @sa && @sb && $sa[1] && $sb[1];
+            my $ca = File::Spec->canonpath($a);
+            my $cb = File::Spec->canonpath($b);
+            return ( $^O eq 'MSWin32' ? lc($ca) eq lc($cb) : $ca eq $cb )
+              ? 1 : 0;
+        };
         my $comp_full_scope = sub {
             my ( $state, $configs, $proj ) = @_;
             return 0 if ref($state) ne 'HASH';
-            my @conf  = stat $configs;
-            my @croot = defined $state->{config_root} ? stat $state->{config_root} : ();
-            my @proj_s = stat $proj;
-            my @proot = defined $state->{project_root} ? stat $state->{project_root} : ();
-            return defined $state->{config_root}
-              && defined $state->{project_root}
-              && ref( $state->{editor_policy_files} ) eq 'ARRAY'
+            my $policy = ref( $state->{editor_policy_files} ) eq 'ARRAY'
               && @{ $state->{editor_policy_files} } == 1
-              && $state->{editor_policy_files}[0]
-                eq File::Spec->catfile( $configs, 'config.json' )
-              && @conf && @croot && $conf[0] == $croot[0] && $conf[1] == $croot[1]
-              && @proj_s && @proot
-              && $proj_s[0] == $proot[0] && $proj_s[1] == $proot[1] ? 1 : 0;
+              ? $state->{editor_policy_files}[0] : undef;
+            return 0 if !defined $policy || ref $policy;
+            # The policy file by its directory and name,
+            # never its own inode: a hardlink in another
+            # directory is one inode today and another file
+            # after the atomic replace a save makes.
+            my ( $volume, $dir, $name ) = File::Spec->splitpath($policy);
+            return $name eq 'config.json'
+              && $comp_same_dir->( File::Spec->catpath( $volume, $dir, '' ),
+                $configs )
+              && $comp_same_dir->( $state->{config_root}, $configs )
+              && $comp_same_dir->( $state->{project_root}, $proj ) ? 1 : 0;
         };
         my $comp_modern = sub {
             my ( $ctx, $port, $pid ) = @_;
@@ -9463,6 +9490,46 @@ CHILD
             );
         };
 
+        # The background child lifecycle, staged whole:
+        # _run_web_child with no detach and no redirect, a
+        # real bound socket for its daemon and the record
+        # read while serve_daemon serves, so the running
+        # record that replaces any starting one is the
+        # record judged. A composition that scopes the
+        # starting record and then replaces it scopeless
+        # (master's running write carries the 479 identity
+        # alone, this branch's the 546 scope alone) reds
+        # here, where the starting cells alone would pass.
+        my $comp_run_child = sub {
+            my ( $ctx, $fresh ) = @_;
+            my ( $sock, $port ) = $comp_socket->();
+            my $served = 0;
+            my $during;
+            my $manager = $comp_manager->( $ctx, sub {
+                return bless { daemon => $sock, serve => sub {
+                    $served++;
+                    $during = $ctx->{manager}->web_state;
+                    return 1;
+                } }, 'Local::Issue546ChildServer';
+            } );
+            open my $writer, '>', File::Spec->catfile( $fresh, 'startup.pipe' )
+              or die "startup pipe: $!";
+            local $ENV{DEVELOPER_DASHBOARD_WEB_SERVICE};
+            local $ENV{DEVELOPER_DASHBOARD_WEB_HOST};
+            local $ENV{DEVELOPER_DASHBOARD_WEB_PORT};
+            local $ENV{DEVELOPER_DASHBOARD_WEB_WORKERS};
+            local $ENV{DEVELOPER_DASHBOARD_WEB_SSL};
+            my $opt = { listeners => [], spawned => 0, torn_down => 0 };
+            my $rc  = $comp_seams->( $opt, sub {
+                return eval { $manager->_run_web_child( $writer,
+                    '127.0.0.1', $port,
+                    detach => 0, redirect => 0, workers => 1, ssl => 0 ) };
+            } );
+            my $error = $@ // '';
+            close $sock;
+            return ( $rc, $error, $during, $port, $served );
+        };
+
         # (1) The foreground serve, end to end at the
         # app_builder seam t/09 establishes: the record is
         # read while the serve serves, so a record written
@@ -9498,6 +9565,7 @@ CHILD
                 'foreground composition premise: a read-only project, nothing standing, the serve itself ran' )
               or diag "before=$before ran=$ran error=$error";
             ok( $during && ( $during->{pid} // 0 ) == $$
+                  && ( $during->{port} // 0 ) == $port
                   && ( $during->{status} // '' ) eq 'running'
                   && $comp_full_scope->( $during, $configs, $proj ),
                 'foreground composition: the record standing while the own serve serves carries the full 546 scope, spelled independently' )
@@ -9531,6 +9599,30 @@ CHILD
             }
         }
 
+        # (1, the background child) Unguarded, because the
+        # lifecycle stands on both trees: this branch scopes
+        # its running record, so the cell proves its own
+        # staging green here and judges the composed merge
+        # for the scope the identity write could displace.
+        {
+            my ( $ctx, $fresh, $configs, $proj ) = $comp_fresh->( read_only => 1 );
+            my ( $rc, $error, $during, $port, $served ) =
+              $comp_run_child->( $ctx, $fresh );
+            ok( $served == 1 && defined $rc && $rc == 0 && $error eq '',
+                'web child composition premise: the child bound its socket and served' )
+              or diag 'rc=' . ( $rc // 'undef' ) . " served=$served error=$error";
+            ok( $during && ( $during->{pid} // 0 ) == $$
+                  && ( $during->{port} // 0 ) == $port
+                  && ( $during->{status} // '' ) eq 'running'
+                  && $comp_full_scope->( $during, $configs, $proj ),
+                'web child composition: the running record standing while the child serves carries the full 546 scope, spelled independently' )
+              or diag 'during=' . ( $during
+                  ? join( ',', map { "$_=" . ( ref $during->{$_}
+                        ? join( '|', @{ $during->{$_} } ) : $during->{$_} // 'undef' ) }
+                        qw(pid port status config_root project_root editor_policy_files) )
+                  : 'no record at all' );
+        }
+
         # (1, the 479 writer itself) The starting record a
         # staging helper stands under before its running
         # record replaces it. Triggered by the method
@@ -9545,7 +9637,7 @@ CHILD
         # can be read.
       SKIP: {
             skip 'pre-composition: this branch has no _write_web_starting_record; the method existing triggers these cells composed',
-              3
+              4
               if !Developer::Dashboard::RuntimeManager->can(
                 '_write_web_starting_record' );
             my ( $ctx, $fresh, $configs, $proj ) = $comp_fresh->( read_only => 1 );
@@ -9555,6 +9647,9 @@ CHILD
                 '127.0.0.1', $port, 1, 0 );
             my $state = $ctx->{manager}->web_state || {};
             ok( ( $state->{pid} // 0 ) == $$
+                  && ( $state->{host} // '' ) eq '127.0.0.1'
+                  && ( $state->{port} // 0 ) == $port
+                  && ( $state->{workers} // 0 ) == 1
                   && ( $state->{status} // '' ) eq 'starting'
                   && ( $state->{kind} // '' ) eq 'serve'
                   && defined $state->{runtime} && defined $state->{home},
@@ -9580,6 +9675,26 @@ CHILD
             ok( $explicit && $flagless,
                 'starting record: neither an explicit choice nor a flagless read-only caller is refused as legacy over the own starting serve' )
               or diag "explicit=$explicit_error flagless=$flagless_error";
+            # Both tickets in the child's running record
+            # too: the merge of the two writes (identity on
+            # master, scope here) may drop either half, and
+            # each half alone leaves a serve some guard
+            # refuses or no stop can prove.
+            my ( $cctx, $cfresh, $cconfigs, $cproj ) =
+              $comp_fresh->( read_only => 1 );
+            my ( undef, $cerror, $cduring, $cport, $cserved ) =
+              $comp_run_child->( $cctx, $cfresh );
+            ok( $cserved == 1 && $cduring
+                  && ( $cduring->{kind} // '' ) eq 'serve'
+                  && defined $cduring->{runtime} && defined $cduring->{home}
+                  && $comp_full_scope->( $cduring, $cconfigs, $cproj ),
+                'web child composition: the running record carries the 479 identity and the 546 scope together' )
+              or diag "served=$cserved error=$cerror during="
+              . ( $cduring
+                  ? join( ',', map { "$_=" . ( ref $cduring->{$_}
+                        ? join( '|', @{ $cduring->{$_} } ) : $cduring->{$_} // 'undef' ) }
+                        qw(kind runtime home config_root project_root editor_policy_files) )
+                  : 'no record at all' );
         }
 
         # (2) The workers-only change, both background roads
@@ -9617,7 +9732,7 @@ CHILD
                       && $comp_full_scope->( $standing, $configs, $proj ),
                     "workers change $name premise: a live modern own-scope listener at workers 1, the request workers 2 alone" );
                 ok( !defined $got
-                      && $error =~ /already running|still standing|retained|held|stop it/i,
+                      && $error =~ /already|standing|retained|held|stop|refus|restart|workers|in use|contention/i,
                     "workers change $name: the change over the live listener refuses loudly, no pid returned" )
                   or diag 'got=' . ( $got // 'undef' ) . " error=$error";
                 ok( ( _bytes( $ctx->{files}->web_state ) // '' ) eq $state_bytes
@@ -9646,7 +9761,7 @@ CHILD
             } );
             my $error = $@ // '';
             ok( !defined $got && $error !~ /app_builder reached/
-                  && $error =~ /already running|still standing|retained|held|stop it/i,
+                  && $error =~ /already|standing|retained|held|stop|refus|restart|workers|in use|contention/i,
                 'workers change foreground: a foreground serve over the live modern listener refuses by name' )
               or diag 'got=' . ( $got // 'undef' ) . " error=$error";
             ok( ( _bytes( $ctx->{files}->web_state ) // '' ) eq $state_bytes
@@ -9664,19 +9779,71 @@ CHILD
         # (3) The dead master over an unproven live listener.
         # The explicit road is the real CLI, because the
         # marker save is the harm and only the CLI saves it:
-        # the socket is real and held here, the recorded
-        # master a real process reaped, the record modern
-        # own scope, so nothing but the dead pid and the
-        # unproven holder can decide it. The flagless road
-        # is direct at the seams, counted. Which guard
-        # speaks, and in what words beyond naming a standing
-        # or unconfirmed listener, is not prescribed.
+        # the socket is real and held by a plain sleeper of
+        # its own, never this test - a holder that is the
+        # CLI's own ancestor, carrying this run's title and
+        # environ, is a family question no cell here should
+        # lean on - the recorded master a real process
+        # reaped, the record modern own scope, so nothing
+        # but the dead pid and the unproven holder can
+        # decide it. The flagless road is direct at the
+        # seams, counted. Which guard speaks, and in what
+        # words beyond naming the standing, dead or
+        # unproven shape, is not prescribed, and loudness
+        # stands in its own cell beside the safety cells: a
+        # contention die after the marker is loud and still
+        # reds the marker and the record. Byte-identical is
+        # the refusal shape on purpose, here and above: the
+        # 479 guard dies before anything is cleaned, and a
+        # refusal that rewrites the record it refuses over
+        # has committed something. A flagless editable
+        # caller over this shape stands unjudged, Ryan
+        # judgement owed: it asks for no choice, and
+        # whether it meets this refusal or the ordinary
+        # contention die is not this ticket's safety line.
         {
+            # A reaped pid is a number the platform may
+            # reissue at once, Windows eagerly, and a live
+            # stranger wearing it stages a standing master,
+            # not a dead one. Every live process a cell
+            # needs is therefore spawned first, and the dead
+            # pid is read back not running before it is
+            # recorded, another taken where it was reissued.
             my $dead_for = sub {
-                my $dead = Developer::Dashboard::GoRoutine::spawn(
-                    [ $^X, '-e', 'exit 0' ], {} );
-                _bounded_wait($dead);
+                my $dead;
+                for ( 1 .. 20 ) {
+                    $dead = Developer::Dashboard::GoRoutine::spawn(
+                        [ $^X, '-e', 'exit 0' ], {} );
+                    _bounded_wait($dead);
+                    last if !Developer::Dashboard::GoRoutine::process_running($dead);
+                }
                 return $dead;
+            };
+            my $holder_for = sub {
+                my ($fresh) = @_;
+                my $script = File::Spec->catfile( $fresh, 'holder.pl' );
+                my $ready  = File::Spec->catfile( $fresh, 'holder.port' );
+                _wfile( $script, join( "\n",
+                    'use IO::Socket::INET;',
+                    'my $s = IO::Socket::INET->new( LocalAddr => q{127.0.0.1},',
+                    '    LocalPort => 0, Listen => 1 ) or die $!;',
+                    'open my $fh, q{>}, $ARGV[0] or die $!;',
+                    'print {$fh} $s->sockport;',
+                    'close $fh;',
+                    'while (1) { sleep 1 }', '' ), 0644 );
+                my $pid = Developer::Dashboard::GoRoutine::spawn(
+                    [ $^X, $script, $ready ], {} );
+                my $port;
+                for ( 1 .. 300 ) {
+                    my $bytes = _bytes($ready);
+                    if ( defined $bytes && $bytes =~ /\A(\d+)\z/ ) {
+                        $port = $1 + 0;
+                        last;
+                    }
+                    Time::HiRes::sleep(0.1);
+                }
+                die "holder never bound\n" if !$port;
+                return ( $pid, $port );
             };
             for my $cell (
                 [ '--editor', 1, 'a read-only caller opening the gate' ],
@@ -9686,8 +9853,9 @@ CHILD
                 my ( $flag, $choice, $who ) = @{$cell};
                 my ( $ctx, $fresh, $configs, $proj ) =
                   $comp_fresh->( read_only => $choice );
-                my ( $sock, $port ) = $comp_socket->();
+                my ( $holder, $port ) = $holder_for->($fresh);
                 my $dead = $dead_for->();
+                my $dead_still = !Developer::Dashboard::GoRoutine::process_running($dead);
                 my ( $state_bytes, $pid_bytes ) =
                   $comp_modern->( $ctx, $port, $dead );
                 my $before = $ctx_for->( $fresh, $proj )->{config}
@@ -9697,10 +9865,13 @@ CHILD
                 $exit = defined $exit ? $exit : 0;
                 my $after = $ctx_for->( $fresh, $proj )->{config}
                   ->web_settings->{no_editor};
-                ok( $before == $choice && $dead != $$ && defined $state_bytes,
-                    "dead master CLI $flag premise: $who, a reaped recorded master, this test holding the recorded port unproven" );
+                ok( $before == $choice && $dead != $$ && $dead != $holder
+                      && $dead_still && $holder != $$
+                      && Developer::Dashboard::GoRoutine::process_running($holder)
+                      && defined $state_bytes,
+                    "dead master CLI $flag premise: $who, a reaped recorded master read back dead, a plain sleeper holding the recorded port unproven" );
                 ok( $exit != 0 && $out !~ /"pid"\s*:/
-                      && "$out$err" =~ /already running|still standing|retained|held|unconfirmed|unproven|stop it|staging failed/i,
+                      && "$out$err" =~ /already|standing|retained|held|unconfirm|unprov|not proven|cannot be proven|dead|listener|refus|stop|in use|contention|staging failed/i,
                     "dead master CLI: an explicit $flag over the unproven listener dies loudly, no success JSON" )
                   or diag "exit=$exit out=$out err=$err";
                 ok( $after == $choice,
@@ -9711,15 +9882,16 @@ CHILD
                     "dead master CLI $flag: the record stands byte-identical, the socket never left scopeless" )
                   or diag 'state after='
                   . ( _bytes( $ctx->{files}->web_state ) // 'gone' );
-                close $sock;
+                $comp_reap->($holder);
             }
             {
                 my ( $ctx, $fresh, $configs, $proj ) =
                   $comp_fresh->( read_only => 1 );
                 my ( $sock, $port ) = $comp_socket->();
-                my $dead         = $dead_for->();
                 my $standing_pid = $comp_sleeper->();
                 my $spawn_pid    = $comp_sleeper->();
+                my $dead         = $dead_for->();
+                my $dead_still   = !Developer::Dashboard::GoRoutine::process_running($dead);
                 my ( $state_bytes, $pid_bytes ) =
                   $comp_modern->( $ctx, $port, $dead );
                 my $opt = { listeners => [$standing_pid],
@@ -9729,8 +9901,10 @@ CHILD
                         host => '127.0.0.1', port => $port, workers => 1, ssl => 0 ) };
                 } );
                 my $error = $@ // '';
+                ok( $dead_still && $dead != $standing_pid && $dead != $spawn_pid,
+                    'dead master flagless premise: the recorded master read back dead, the listener a live sleeper of its own' );
                 ok( !defined $got
-                      && $error =~ /already running|still standing|retained|held|unconfirmed|unproven|stop it|staging failed/i,
+                      && $error =~ /already|standing|retained|held|unconfirm|unprov|not proven|cannot be proven|dead|listener|refus|stop|in use|contention|staging failed/i,
                     'dead master flagless: a read-only caller is refused over the unproven listener, never reuse' )
                   or diag 'got=' . ( $got // 'undef' ) . " error=$error";
                 ok( ( _bytes( $ctx->{files}->web_state ) // '' ) eq $state_bytes
@@ -9755,6 +9929,7 @@ CHILD
                 my ( $sock, $port ) = $comp_socket->();
                 close $sock;
                 my $dead = $dead_for->();
+                my $dead_still = !Developer::Dashboard::GoRoutine::process_running($dead);
                 $comp_modern->( $ctx, $port, $dead );
                 my $opt = { spawn_pid => $$, spawned => 0, torn_down => 0 };
                 $opt->{listeners} = sub { return $opt->{spawned} ? ($$) : () };
@@ -9764,7 +9939,7 @@ CHILD
                 } );
                 my $error = $@ // '';
                 my $state = $ctx->{manager}->web_state || {};
-                ok( defined $got && $got == $$ && $opt->{spawned} == 1
+                ok( $dead_still && defined $got && $got == $$ && $opt->{spawned} == 1
                       && ( $state->{pid} // 0 ) == $$
                       && $comp_full_scope->( $state, $configs, $proj ),
                     'guard: a dead record with nothing on the port still starts clean and writes the full scope' )
@@ -9827,7 +10002,7 @@ marker, a project reached through a symlink, the
 canonical home appearing beside .d2, and a symlinked
 runtime layer in the save lock; and the readiness probe
 where a 127.0.0.1 bystander must never answer for a ::1
-serve. The issue 479 composition shapes are pinned beside them: the foreground and starting records carrying this ticket's scope beside the 479 identity, a workers-only change over a live modern listener refused with its record byte-identical, and a dead recorded master over an unproven live listener refused before any marker, cleanup or spawn, a dead record alone still starting clean. Named residuals stand in the file header and
+serve. The issue 479 composition shapes are pinned beside them: the foreground, starting and background child running records carrying this ticket's scope beside the 479 identity, a workers-only change over a live modern listener refused with its record byte-identical, and a dead recorded master over an unproven live listener refused before any marker, cleanup or spawn, a dead record alone still starting clean. Named residuals stand in the file header and
 beside their cells: saved coded rendering, the menu
 helper, machine collectors, the CLI itself, SSL transport,
 a live Starman encoded spelling, end-to-end socket
