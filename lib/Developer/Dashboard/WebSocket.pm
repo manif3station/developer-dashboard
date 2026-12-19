@@ -4132,7 +4132,15 @@ sub _termination_standing {
         $targets{$_} = $set->{$_} for keys %{$set};
     }
     return 0 if !%targets;
-    my ( $table, undef ) = _table_snapshot();
+    my ( $table, undef, $absent ) = _table_snapshot();
+
+    # Issue 619: an absent table holds no target because it
+    # holds nobody, never because the targets are gone. A
+    # recorded set no table can judge stands unjudged, so
+    # no record is freed and no teardown reads clean over
+    # it; a termination with no recorded set keeps the
+    # ruled absent-table degradation.
+    return 1 if $absent;
     for my $pid ( keys %targets ) {
         my $row = $table->{$pid} or next;
 
@@ -4191,13 +4199,15 @@ sub _termination_completion_step {
     my ( $producer, $targets ) = @_;
     $targets = $producer->{termination_targets} if !defined $targets;
     $targets = {} if !defined $targets;
+    my $table_lost = 0;
     if ( $producer->{pid} ) {
         if ( process_exited( $producer->{pid} ) ) {
             _collect_ended_producer($producer);
             $producer->{pid} = undef;
         }
         else {
-            my ( $table, $rows ) = _table_snapshot();
+            my ( $table, $rows, $absent ) = _table_snapshot();
+            $table_lost = $absent ? 1 : 0;
             my $fresh = _proven_descendants( $producer, $table, $rows );
             $targets->{$_} = $fresh->{$_} for keys %{ $fresh || {} };
             _forget_unproven_leader($producer)
@@ -4206,7 +4216,7 @@ sub _termination_completion_step {
     }
     _signal_targets( $targets, 'KILL' );
     $producer->{termination_targets} = $targets;
-    return;
+    return $table_lost;
 }
 
 # _terminate_with_escalation(@producers)
@@ -4258,7 +4268,10 @@ sub _terminate_with_escalation {
         select( undef, undef, undef, 0.05 );
         $waited += 0.05;
     }
-    _termination_completion_step( $producers[$_], $targets[$_] )
+    my $table_lost = 0;
+    $table_lost =
+      _termination_completion_step( $producers[$_], $targets[$_] )
+      || $table_lost
       for 0 .. $#producers;
 
     # Issue 479: the KILL is looked for, bounded, as the TERM
@@ -4275,10 +4288,20 @@ sub _terminate_with_escalation {
         select( undef, undef, undef, 0.05 );
         $waited += 0.05;
     }
-    # An absent table stays the ruled degradation (issue
-    # 325, warned once above): no descendant was ever listed
-    # standing, so none is a survivor this verdict can name.
+    # An absent table from the first read stays the ruled
+    # degradation (issue 325, warned once above). Issue 619:
+    # a table this escalation read and then lost - at the
+    # completion census, or by the final judgement - judged
+    # no descendant born inside the interval, so it is a
+    # failure stop() carries, never a clean teardown over a
+    # family never rejudged whole.
+    my ( undef, undef, $final_absent ) = _table_snapshot();
+    $table_lost = 1 if !$absent && $final_absent;
     my @failures;
+    push @failures,
+      'the process table was lost mid-termination, so the producers'
+      . ' families were not judged whole'
+      if $table_lost && !$absent;
     if ( _termination_standing( \@producers, \@targets ) ) {
         push @failures,
           'producers or their recorded descendants still standing '
