@@ -295,6 +295,39 @@ ok( issue_for($second,'nfd660') && issue_for($second,'long660') && issue_for($se
   ok(!grep({ !issue_for($r, sprintf('u%02x660',$_)) } @undef), 'each undefined layered refusal its own issue, aggregate cannot green');
 }
 
+# Hostile read cells (Iris, 19 Dec 2026): combinations the first
+# pins did not stage. A legacy-encoded directory holding an ASCII
+# page was silent (only a legacy filename inside it was named), so
+# the page stayed invisible with doctor saying nothing; and a
+# backslash in a POSIX name was "rescued" fixed=1 into a name
+# listing mangles (backslash read as a separator), still unlisted.
+# Both must be refused and named, files untouched - never silent,
+# never a rescue into an unopenable name.
+{
+  my $h2 = tempdir( CLEANUP => 1 );
+  my $p2 = Developer::Dashboard::PathRegistry->new( home => $h2 );
+  my $r2 = $p2->dashboards_root; make_path($r2);
+  my $seed3 = sub {
+    my ( $n, $c ) = @_;
+    my $f = "$r2/$n"; my ($d) = $f =~ m{\A(.*)/[^/]+\z}; make_path($d);
+    open my $h, '>:raw', $f or die "$f: $!"; print {$h} $c; close $h; chmod 0600, $f;
+  };
+  $seed3->( "legdir\xe9/plain660",  page_text('Plain660') );
+  $seed3->( "back\\slash\xe9-660",  page_text('Back660') );
+  my $s2 = Developer::Dashboard::PageStore->new( paths => $p2 );
+  is( scalar( () = $s2->list_saved_pages ), 0, 'premise: neither page lists before doctor' );
+  my $rep = Developer::Dashboard::Doctor->new( paths => $p2 )->run( fix => 1 );
+  my @li = legacy_issues($rep);
+  my ($dir_issue) = grep { flat($_) =~ /legdir/ } @li;
+  ok( $dir_issue && !$dir_issue->{fixed},
+      'legacy directory holding an ASCII page is named and refused, never silent' );
+  ok( -e "$r2/legdir\xe9/plain660", 'ASCII page under legacy directory untouched' );
+  my ($back_issue) = grep { flat($_) =~ /slash/ } @li;
+  ok( $back_issue && !$back_issue->{fixed},
+      'backslash legacy name refused and named, not rescued into an unlisted name' );
+  ok( -e "$r2/back\\slash\xe9-660", 'backslash legacy file untouched' );
+}
+
 done_testing();
 
 __END__
