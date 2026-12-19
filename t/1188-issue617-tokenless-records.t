@@ -187,6 +187,18 @@ use Developer::Dashboard::SystemMenu::Runner;
 
 
 my $repo = getcwd();
+
+# One child PERL5LIB for every spawn seat, native path
+# separator: a literal colon is broken on Windows (C:\...
+# splits at the drive), the leg still owed, and five
+# hand-written joins are five chances for one seat to drift
+# back. blib first, ambient PERL5LIB kept whole after it.
+sub _child_perl5lib {
+    return join $Config::Config{path_sep},
+      grep { defined && $_ ne '' }
+      ( File::Spec->catdir( $repo, 'blib', 'arch' ),
+        File::Spec->catdir( $repo, 'blib', 'lib' ), $ENV{PERL5LIB} );
+}
 my @own;
 my %own_token;
 my @instances;
@@ -348,10 +360,7 @@ sub _spawn_held_starter {
         local $ENV{DD_TEST_HOLD_SERVE_WORKERS} = $hold;
         local $ENV{DD_TEST_HOLD_SERVE_WORKERS_BOUND} = $bound;
         delete $ENV{DD_TEST_HOLD_SERVE_WORKERS_BOUND} if !defined $bound;
-        local $ENV{PERL5LIB} = join $Config::Config{path_sep},
-          grep { defined && $_ ne '' }
-          ( File::Spec->catdir( $repo, 'blib', 'arch' ),
-            File::Spec->catdir( $repo, 'blib', 'lib' ), $ENV{PERL5LIB} );
+        local $ENV{PERL5LIB} = _child_perl5lib();
         $starter = Developer::Dashboard::GoRoutine::spawn(
             [ $^X, "-I$repo/lib", "$repo/bin/d2", 'serve', 'workers', '2',
               '--host', '127.0.0.1', '--port', $port ],
@@ -492,10 +501,7 @@ sub _real_d2_stop {
     my %env = (
         HOME => $stop_home,
         DEVELOPER_DASHBOARD_LIFETIME_PID => $$,
-        PERL5LIB => join( ':',
-            grep { defined && $_ ne '' }
-            ( File::Spec->catdir( $repo, 'blib', 'arch' ),
-              File::Spec->catdir( $repo, 'blib', 'lib' ), $ENV{PERL5LIB} ) ),
+        PERL5LIB => _child_perl5lib(),
     );
     my $stop;
     {
@@ -604,9 +610,7 @@ sub _real_foreground_serve {
         local $ENV{DEVELOPER_DASHBOARD_LIFETIME_PID} = $$;
         local $ENV{DD_TEST_MODE}; delete $ENV{DD_TEST_MODE};
         local $ENV{DD_TEST_HOLD_SERVE_WORKERS}; delete $ENV{DD_TEST_HOLD_SERVE_WORKERS};
-        local $ENV{PERL5LIB} = join $Config::Config{path_sep}, grep { defined && $_ ne '' }
-          ( File::Spec->catdir( $repo, 'blib', 'arch' ),
-            File::Spec->catdir( $repo, 'blib', 'lib' ), $ENV{PERL5LIB} );
+        local $ENV{PERL5LIB} = _child_perl5lib();
         $serve = Developer::Dashboard::GoRoutine::spawn(
             [ $^X, "-I$repo/lib", "$repo/bin/d2", 'serve', '--foreground',
               '--host', '127.0.0.1', '--port', $port ],
@@ -1440,9 +1444,7 @@ SKIP: {
         local $ENV{HOME} = $h; local $ENV{DEVELOPER_DASHBOARD_LIFETIME_PID} = $$;
         local $ENV{DD_TEST_MODE}; delete $ENV{DD_TEST_MODE};
         local $ENV{DD_TEST_HOLD_SERVE_WORKERS} = "$h/hold";
-        local $ENV{PERL5LIB} = join $Config::Config{path_sep}, grep { defined && $_ ne '' }
-          ( File::Spec->catdir( $repo, 'blib', 'arch' ),
-            File::Spec->catdir( $repo, 'blib', 'lib' ), $ENV{PERL5LIB} );
+        local $ENV{PERL5LIB} = _child_perl5lib();
         $starter = Developer::Dashboard::GoRoutine::spawn(
             [ $^X, "-I$repo/lib", "$repo/bin/d2", 'serve', 'workers', '2',
               '--host', '127.0.0.1', '--port', $port ],
@@ -1560,9 +1562,7 @@ SKIP: {
     my ( $worker, $record_body, $proved, $stream_err ) = ( undef, '', 0, '' );
     {
         local $ENV{HOME} = $h2;
-        local $ENV{PERL5LIB} = join $Config::Config{path_sep}, grep { defined && $_ ne '' }
-          ( File::Spec->catdir( $repo, 'blib', 'arch' ),
-            File::Spec->catdir( $repo, 'blib', 'lib' ), $ENV{PERL5LIB} );
+        local $ENV{PERL5LIB} = _child_perl5lib();
         my $runtime = Developer::Dashboard::PageRuntime->new( paths => $pp2 );
         eval {
             $runtime->stream_saved_ajax_file(
