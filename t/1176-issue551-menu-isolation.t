@@ -4578,7 +4578,7 @@ HANG
 # filters by WEXITED, which is why only the Mac leg hung,
 # twice. A stopped child is not exited, on any platform.
 SKIP: {
-    skip 'stopped child cell needs POSIX', 2 if $^O eq 'MSWin32';
+    skip 'stopped child cell needs POSIX', 3 if $^O eq 'MSWin32';
     my $pid = Developer::Dashboard::GoRoutine::spawn( [ $^X, '-e', 'sleep 120' ], {} );
     kill 'STOP', $pid;
     my $state = '';
@@ -4591,8 +4591,18 @@ SKIP: {
       or diag "state=$state pid=$pid";
     ok( !Developer::Dashboard::GoRoutine::process_exited($pid),
         'a stopped own child is never exited, so no bounded reap can block on it' );
-    kill 'CONT', $pid;
+    # The unconsumed stop report (WNOWAIT) must not mask the
+    # death that follows it: a stopped child KILLed without a
+    # CONT is exited, bounded, or every reap of a once-stopped
+    # child waits out its bound on the Mac.
     kill 'KILL', $pid;
+    my $exited = 0;
+    for ( 1 .. 200 ) {
+        $exited = Developer::Dashboard::GoRoutine::process_exited($pid);
+        last if $exited;
+        select undef, undef, undef, 0.05;
+    }
+    ok( $exited, 'a stopped child then killed is exited, the stop report masks nothing' );
     waitpid( $pid, 0 );
 }
 
