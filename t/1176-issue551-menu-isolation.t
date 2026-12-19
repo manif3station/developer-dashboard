@@ -4289,7 +4289,7 @@ WAIT
 # read beside it still opens a pipe blocking. Each road runs
 # in its own child so a hang reds inside a bound.
 SKIP: {
-    skip 'hang orphan cells need POSIX', 14 if $^O eq 'MSWin32';
+    skip 'hang orphan cells need POSIX', 22 if $^O eq 'MSWin32';
     require POSIX;
     my $script_text = <<'HANG';
 use strict; use warnings;
@@ -4351,6 +4351,28 @@ if ($mode eq 'moved-stopped') {
   $w->{monitor}=$pid; $w->{monitor_token}='a-token';
   no warnings 'redefine';
   *Developer::Dashboard::SystemMenu::Runner::_identity_state=sub { 'unproven' };
+} elsif ($mode eq 'original-no-noted') {
+  # Replacement noted and dead, so no noted pid at all, yet
+  # the captured original stands proven. A standing check
+  # that requires a noted pid never sees it.
+  my $original=$sleeper->(); my $dead=$sleeper->();
+  push @pids,$original,$dead;
+  kill 'KILL',$dead;
+  $w->{pid}=$original;
+  $w->{pid_token}=Developer::Dashboard::GoRoutine::process_row($original)->{start_token};
+  $write->($w->{watcher},"$dead oldtoken\n");
+} elsif ($mode eq 'main-unreadable') {
+  # Noted watcher proves at the note, then its row cannot be
+  # read. Failure that erases the stopping file leaves the
+  # standing watcher free to carry on unnamed.
+  my $pid=$sleeper->(); push @pids,$pid;
+  Developer::Dashboard::SystemMenu::Runner::_note_pid($w->{watcher},$pid);
+  my $real=\&Developer::Dashboard::GoRoutine::process_row; my $calls=0;
+  no warnings qw(redefine prototype);
+  *Developer::Dashboard::GoRoutine::process_row=sub {
+    return undef if $_[0] && $_[0]==$pid && ++$calls>1;
+    return $real->(@_);
+  };
 } elsif ($mode eq 'record-pipe') {
   my $dead=$sleeper->(); kill 'KILL',$dead;
   select undef,undef,undef,0.05
@@ -4373,6 +4395,10 @@ HANG
           'hang: monitor identity moved before KILL, stop bounded' ],
         [ 'monitor-unproven',
           'hang: unproven monitor stop bounded' ],
+        [ 'original-no-noted',
+          'hang: proven original standing with no noted watcher, stop bounded' ],
+        [ 'main-unreadable',
+          'hang: noted watcher unreadable after the note, stop bounded' ],
         [ 'record-pipe',
           'hang: pipe at the instance record never blocks the orphan stop' ],
     ) {
@@ -4397,10 +4423,11 @@ HANG
         ok( $ended && $returned =~ /\Aret=/, $name )
           or diag "ended=$ended returned=[$returned] pids=[@pids] err=",
           _slurp( File::Spec->catfile( $dir, 'err' ) );
-        if ( $mode eq 'original-standing' || $mode eq 'monitor-unproven' ) {
+        if ( $mode eq 'original-standing' || $mode eq 'monitor-unproven'
+            || $mode eq 'original-no-noted' || $mode eq 'main-unreadable' ) {
             my $standing = @pids && kill( 0, $pids[0] )
               && ( ( eval { Developer::Dashboard::GoRoutine::process_row( $pids[0] ) } || {} )->{state} || '' ) !~ /\AZ/;
-            my $stopping = -e File::Spec->catfile( $dir, 'stopping' );
+            my $stopping = -e File::Spec->catfile( $dir, 'stopping' ) ? 1 : 0;
             ok( !( $standing && $returned =~ /\Aret=1\b/ ),
                 "hang verdict $mode: never success beside a standing own process" )
               or diag "standing=$standing returned=[$returned] stopping=$stopping";
