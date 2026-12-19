@@ -384,7 +384,15 @@
     });
   }
 
-  function noteFrame() {
+  function noteFrame(source) {
+    // Only the standing socket proves itself alive (issue
+    // 549): onmessage is never detached, so a frame already
+    // in flight on an old socket can land after its successor
+    // stands open and silent. It may still reach its handler,
+    // but it advances no clock and publishes no state here -
+    // the successor's stale bound is judged on frames the
+    // successor itself received.
+    if (source !== socket) return;
     lastFrameAt = Date.now();
     // Only a socket standing open recovers (issue 549): a
     // frame already in flight landing on a socket closing
@@ -523,16 +531,17 @@
     if (sub) { sub.live = false; sub.serverEnded = false; }
   }
 
-  function route(data) {
+  function route(data, source) {
     var raw = typeof data === 'string' ? data : String(data);
-    noteFrame();
+    noteFrame(source);
     var env = null;
     try { env = JSON.parse(raw); } catch (err) { env = null; }
     if (!env || typeof env !== 'object' || typeof env.identity !== 'string'
         || !Object.prototype.hasOwnProperty.call(env, 'payload')) {
       // Not an envelope: the connection-level protocol error. It
       // answers to no identity, so it is delivered nowhere; it
-      // still proved the connection alive (noteFrame above).
+      // still proved the standing socket alive, when it
+      // arrived on that socket (noteFrame above).
       return;
     }
     // The liveness identity carries two payload shapes: the
@@ -1290,7 +1299,7 @@
         sub.transmitted = true;
       });
     };
-    ws.onmessage = function (event) { route(event.data); };
+    ws.onmessage = function (event) { route(event.data, ws); };
     // The close path, shared by the close event and the
     // error arm. A transport can deliver the error event
     // and never the close event - the refused connect on
