@@ -52,7 +52,7 @@ Identification for the harness: the leftmost region of the three-column layout, 
 | 5 | NOTE | missing | A note kept with the page. |
 | 6 | STASH | present and empty | Already on this page, empty |
 | 6 | STASH | missing | Data the page keeps for its code to read. |
-| 7 | HTML | missing | Not on this page yet - the visible page content |
+| 7 | HTML | missing | The visible page content. |
 | 8 | CODE1 | missing | First code block, then CODE2, CODE3, CODE4 upward |
 
 Update, issue 403 (16 December 2026) - the entry table also carries the missing-state lines for TITLE and STASH, the two entries the mock scene shows present. A missing TITLE serves "The title of the page." and a missing STASH serves "Data the page keeps for its code to read.", so the spec's table matches the served rail for those states as it already did for the other six.

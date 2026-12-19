@@ -3067,7 +3067,7 @@ sub _editor_rail_state_line {
       if $name eq 'BOOKMARK';
     return 'A note kept with the page.'
       if $name eq 'NOTE';
-    return 'Not on this page yet - the visible page content'
+    return 'The visible page content.'
       if $name eq 'HTML';
     return 'First code block, then CODE2, CODE3, CODE4 upward'
       if $name eq 'CODE1';
