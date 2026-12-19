@@ -5,6 +5,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Digest::SHA qw(sha1);
+use Encode ();
 use Errno ();
 use Fcntl qw(O_NONBLOCK O_RDWR O_WRONLY);
 use File::Spec;
@@ -42,6 +43,7 @@ use constant RECENT_LINES     => 50;
 use constant MAX_FRAME_PAYLOAD => 4_194_304;
 use constant MAX_HANDSHAKE_BYTES => 16_384;
 use constant MAX_CLIENTS => 64;
+use constant SELECT_SET_BOUND => 60;
 use constant MAX_OUT_BUFFER    => 1_048_576;
 
 my $NEXT_SERVER_ID = 0;
@@ -59,7 +61,11 @@ my $NEXT_SERVER_ID = 0;
 #        when omitted, the same production window) and optional
 #        setup_seconds (how long start() waits for the serving
 #        routine's first setup outcome before reporting the start
-#        as failed; 5 when omitted).
+#        as failed; 5 when omitted) and optional
+#        liveness_seconds (issue 549: how long an open connection
+#        may receive nothing before it is dropped and its slot
+#        and producers reclaimed; 45 when omitted, the production
+#        bound, with the ping and heartbeat beat at a third).
 # Output: server object.
 sub new {
     my ( $class, %args ) = @_;
@@ -73,6 +79,9 @@ sub new {
     my $setup = defined $args{setup_seconds} ? $args{setup_seconds} : 5;
     die "setup_seconds must be a non-negative number\n"
       if $setup !~ /\A\d+(?:\.\d+)?\z/;
+    my $liveness = defined $args{liveness_seconds} ? $args{liveness_seconds} : 45;
+    die "liveness_seconds must be a non-negative number\n"
+      if $liveness !~ /\A\d+(?:\.\d+)?\z/;
     my $id = join( ':', ++$NEXT_SERVER_ID, $$, refaddr( \$paths ) );
     my $self = bless {
         id           => $id,
@@ -80,6 +89,7 @@ sub new {
         idle_seconds => $idle + 0,
         handshake_seconds => $handshake + 0,
         setup_seconds => $setup + 0,
+        liveness_seconds => $liveness + 0,
         running      => 0,
         listener     => undef,
         port         => undef,
@@ -161,6 +171,7 @@ sub start {
             windows      => is_windows() ? 1 : 0,
             idle_seconds => $self->{idle_seconds},
             handshake_seconds => $self->{handshake_seconds},
+            liveness_seconds => $self->{liveness_seconds},
             listener_fd  => fileno($listener),
             chan_registry => $self->{chan_registry},
             chan_setup    => $chan_setup,
@@ -363,7 +374,19 @@ sub _drain_registry {
             { default => 1 },
         );
         last if $which < 0;
-        $self->{producer_map} = $snapshot if ref $snapshot eq 'HASH';
+        if ( ref $snapshot eq 'HASH' ) {
+
+            # The snapshot crosses from the serving routine
+            # as UTF-8 bytes (issue 549, named at the publish
+            # boundary), while identities here are character
+            # strings: decode the keys once, so producer_count
+            # finds a non-ASCII collector under the identity
+            # its subscriber used.
+            $self->{producer_map} = {
+                map { Encode::decode( 'UTF-8', $_, Encode::FB_DEFAULT() ) => 1 }
+                  keys %{$snapshot}
+            };
+        }
     }
     return;
 }
@@ -420,7 +443,7 @@ sub _envelope_form {
 # Output: nothing.
 sub _send_refusal {
     my ( $state, $client, $identity, $message ) = @_;
-    _queue_envelope( $client, $identity, $message,
+    _queue_bounded_refusal( $client, $identity, $message,
         kind => 'refusal', refusal_kind => 'send' );
     _flush_client( $state, $client );
     return;
@@ -507,7 +530,7 @@ sub _handle_send {
         }
     }
     if ( !defined $identity ) {
-        my ($token) = split /\s+/, $rest, 2;
+        my ($token) = $rest =~ /\A([^ \t\n\f\r\x0B]*)/;
         my ($parsed) = _parse_subscription( defined $token ? $token : '' );
         if ( $parsed && $client->{ended_subs}{ $parsed->{identity} } ) {
             _send_refusal( $state, $client, $token,
@@ -528,7 +551,10 @@ sub _handle_send {
             "Send refused: the command for '$form' has ended" );
         return;
     }
-    my $bytes = $payload . "\n";
+    # Issue 549: the send verb is a text frame, decoded once at
+    # the frame boundary; the command receives its UTF-8 bytes,
+    # and the queue bound counts those bytes.
+    my $bytes = Encode::encode_utf8($payload) . "\n";
     if ( length($bytes) > INPUT_QUEUE_MAX
         || length( $producer->{in_queue} // '' ) + length($bytes) > INPUT_QUEUE_MAX )
     {
@@ -1105,8 +1131,7 @@ sub _serve_loop {
         last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
         last if -e $state->{force_exit};
 
-        my ( $readers, $writers ) = _select_sets($state);
-        my ( $ready_r, $ready_w ) = IO::Select->select( $readers, $writers, undef, 0.05 );
+        my ( $ready_r, $ready_w ) = _select_ready( $state, 0.05 );
         for my $sock ( @{ $ready_r || [] } ) {
             if ( $sock == $listener ) {
                 _guard( 'accept', sub { _accept_clients( $cfg, $state ) } );
@@ -1125,7 +1150,7 @@ sub _serve_loop {
         _guard( 'producer tick', sub { _tick_producers( $cfg, $state, $collectors ) } );
         _guard( 'idle reap',     sub { _reap_idle( $cfg, $state ) } );
         _guard( 'handshake reap', sub { _reap_handshakes( $cfg, $state ) } );
-        _guard( 'liveness',      sub { _tick_liveness($state) } );
+        _guard( 'liveness',      sub { _tick_liveness( $cfg, $state ) } );
         if ( $state->{dirty} ) {
             # The dirty flag clears only on a publish the channel
             # accepted: a dropped snapshot leaves the registry owed,
@@ -1182,21 +1207,97 @@ sub _serve_loop {
     return;
 }
 
-# _select_sets($state)
-# Builds the read and write select sets for one loop slice: the
-# listener and every client for reading, and every client with a
-# pending out-buffer for writing.
-# Input: serving state.
+# _select_sets($state, $clients, $with_listener)
+# Builds the read and write select sets for one group of clients:
+# the listener when it is named and every client in the group for
+# reading, and every client in the group with a pending out-buffer
+# for writing.
+# Input: serving state, an array reference of client records, and a
+#        flag naming whether the listener stands in this group.
 # Output: (IO::Select for reading, IO::Select for writing).
 sub _select_sets {
-    my ($state) = @_;
-    my $readers = IO::Select->new( $state->{listener} );
+    my ( $state, $clients, $with_listener ) = @_;
+    my $readers = IO::Select->new;
+    $readers->add( $state->{listener} ) if $with_listener;
     my $writers = IO::Select->new;
-    for my $client ( values %{ $state->{clients} } ) {
+    for my $client ( @{$clients} ) {
         $readers->add( $client->{sock} );
         $writers->add( $client->{sock} ) if length $client->{out};
     }
     return ( $readers, $writers );
+}
+
+# _select_ready($state, $timeout)
+# Waits one loop slice for sockets ready to read or write, without
+# ever handing one select a set a platform may quietly shorten.
+# Issue 549: the readers are the listener plus every client, so the
+# 64th client at the MAX_CLIENTS cap makes 65, and Winsock silently
+# drops sockets past FD_SETSIZE (64) from an fd_set, as
+# xlib/GoRoutineEvent.h already documents in this product. The
+# dropped handshake was never read, no 101 was sent, and the cap
+# never filled on Windows. While each set stands at most
+# SELECT_SET_BOUND, safely under 64, this is the single select the
+# loop has always run, unchanged on every platform. Over the bound
+# the clients are chunked in fd order, SELECT_SET_BOUND to a chunk
+# with the listener in the first, so no set passes 61, and read and
+# write sets are chunked together by client. A zero-timeout sweep of
+# every chunk answers at once when anything is ready; when nothing
+# is, one blocking select spends the slice on a rotating chunk and
+# the sweep runs again, so the slice stays about its named length,
+# a chunk away from the rotation waits at most one extra slice, and
+# no chunk starves. The threshold is the same on every platform, so
+# the cap cell exercises the chunked road where it can be seen, not
+# only on the leg that starved. The cap itself, handshake bounds and
+# producers are untouched: producers were never in select.
+# Input: serving state and the slice length in seconds.
+# Output: (array reference of readable sockets, array reference of
+#         writable sockets).
+sub _select_ready {
+    my ( $state, $timeout ) = @_;
+    my @clients = values %{ $state->{clients} };
+    my $writing = grep { length $_->{out} } @clients;
+    if ( @clients + 1 <= SELECT_SET_BOUND && $writing <= SELECT_SET_BOUND ) {
+        my ( $ready_r, $ready_w ) = IO::Select->select(
+            _select_sets( $state, \@clients, 1 ), undef, $timeout );
+        return ( $ready_r || [], $ready_w || [] );
+    }
+
+    @clients = sort { $a->{fd} <=> $b->{fd} } @clients;
+    my @chunks;
+    push @chunks, [ splice @clients, 0, SELECT_SET_BOUND ] while @clients;
+    my $chunk_select = sub {
+        my ( $index, $wait ) = @_;
+        my ( $ready_r, $ready_w ) = IO::Select->select(
+            _select_sets( $state, $chunks[$index], $index == 0 ),
+            undef, $wait );
+        return ( $ready_r || [], $ready_w || [] );
+    };
+    my $sweep = sub {
+        my ( @ready_r, @ready_w );
+        for my $index ( 0 .. $#chunks ) {
+            my ( $r, $w ) = $chunk_select->( $index, 0 );
+            push @ready_r, @{$r};
+            push @ready_w, @{$w};
+        }
+        return ( \@ready_r, \@ready_w );
+    };
+
+    my ( $ready_r, $ready_w ) = $sweep->();
+    return ( $ready_r, $ready_w ) if @{$ready_r} || @{$ready_w};
+
+    my $turn = ( $state->{select_chunk} // 0 ) % @chunks;
+    $state->{select_chunk} = $turn + 1;
+    my ( $waited_r, $waited_w ) = $chunk_select->( $turn, $timeout );
+    ( $ready_r, $ready_w ) = $sweep->();
+
+    # The waited chunk may answer in both readings; a socket is
+    # serviced once a slice, as the single select always had it.
+    my $once = sub {
+        my %seen;
+        return [ grep { !$seen{"$_"}++ } @_ ];
+    };
+    return ( $once->( @{$waited_r}, @{$ready_r} ),
+        $once->( @{$waited_w}, @{$ready_w} ) );
 }
 
 # _accept_clients($cfg, $state)
@@ -1206,7 +1307,21 @@ sub _select_sets {
 # Output: nothing.
 sub _accept_clients {
     my ( $cfg, $state ) = @_;
+    # The handshake phase is bounded by MAX_CLIENTS like the
+    # open phase (issue 549 security scan): a socket that never
+    # speaks stands until the reap, so an uncapped accept is an
+    # uncapped descriptor table. Counted before the loop and
+    # carried through it, so a bulk backlog cannot jump the
+    # cap in one call; connections past it are accepted and
+    # closed, never left pending to spin the listener.
+    my $handshaking = grep { ( $_->{phase} // '' ) eq 'handshake' }
+      values %{ $state->{clients} };
     while ( my $sock = $state->{listener}->accept ) {
+        if ( $handshaking >= MAX_CLIENTS ) {
+            close $sock;
+            next;
+        }
+        $handshaking++;
         $sock->blocking(0);
         my $peer = $sock->peerhost;
         my $fd   = fileno $sock;
@@ -1231,7 +1346,11 @@ sub _accept_clients {
             subs        => {},
             ended_subs  => {},
             last_sent_at => time(),
-            liveness_seq => 0,
+            # Issue 549: the last-received clock, stamped at
+            # accept and on every frame, pong included.
+            last_received_at => Time::HiRes::time(),
+            last_ping_at     => undef,
+            liveness_seq     => 0,
         };
     }
     return;
@@ -1255,6 +1374,11 @@ sub _read_client {
         _drop_client( $cfg, $state, $client );
         return;
     }
+    # A draining transport (issue 549) is already evicted:
+    # whatever it still sends is discarded, never routed, so
+    # no subscription can stand again behind the close frame.
+    # End of file above still drops it at once.
+    return if $client->{phase} eq 'draining';
     $client->{in} .= $chunk;
     if ( $client->{phase} eq 'handshake' ) {
         if ( index( $client->{in}, "\r\n\r\n" ) < 0 ) {
@@ -1333,6 +1457,7 @@ sub _answer_handshake {
       . "Connection: Upgrade\r\n"
       . "Sec-WebSocket-Accept: $accept\r\n\r\n";
     $client->{phase} = 'open';
+    $client->{last_received_at} = Time::HiRes::time();
     _flush_client( $state, $client );
     my $open = grep { $_->{phase} eq 'open' } values %{ $state->{clients} };
     _drop_client( $cfg, $state, $client ) if $open > MAX_CLIENTS;
@@ -1421,9 +1546,55 @@ sub _source_authority {
     return $authority;
 }
 
+# _decode_file_text($bytes)
+# Issue 549, the one decode at the file boundary: output files
+# and logs are bytes, the wire is text, so a line is decoded as
+# UTF-8 exactly once here and the utf8 JSON encoder encodes it
+# exactly once. Valid text arrives as itself; an invalid
+# sequence becomes U+FFFD by named rule, with the valid text
+# around it intact, never a death and never mojibake.
+# Input: byte string.
+# Output: character string.
+sub _decode_file_text {
+    my ($bytes) = @_;
+    return Encode::decode( 'UTF-8', $bytes, Encode::FB_DEFAULT() );
+}
+
+# _disk_name($name)
+# A collector name as it stands on disk: identities are character
+# strings from the decoded text frame, and the filesystem carries
+# their UTF-8 bytes, named here rather than left to whatever
+# encoding a syscall would guess.
+# Input: collector name character string.
+# Output: byte string.
+sub _disk_name {
+    my ($name) = @_;
+    return Encode::encode_utf8($name);
+}
+
+# _spawn_bytes($text)
+# Issue 549, the one encode at the spawn boundary: the native
+# spawn reads argv, environment and redirect paths as bytes
+# (SvPVbyte), which downgrades a character string that fits in
+# Latin-1 to those single bytes and dies on a wider one, so a
+# decoded subscription argument must be encoded as UTF-8
+# exactly once here. The utf8 flag is the judgement: a flagged
+# string is characters and is encoded, an unflagged string is
+# already bytes - a path read from disk, an environment value
+# from the process - and passes unchanged, never double-encoded.
+# ASCII reads the same either way.
+# Input: character or byte string.
+# Output: byte string.
+sub _spawn_bytes {
+    my ($text) = @_;
+    return Encode::is_utf8($text) ? Encode::encode_utf8($text) : $text;
+}
+
 # _consume_frames($cfg, $state, $client, $collectors, $sessions, $dispatcher)
 # Parses and acts on every complete frame in the client's in-buffer:
-# text and binary messages go to the subscription router, a close is
+# text messages go to the subscription router decoded once
+# (issue 549; invalid UTF-8 closes with 1007, binary stays
+# unjudged bytes), a close is
 # answered with a close and drops the client, a ping is answered
 # with a pong. Fragmented messages are accumulated until their
 # final fragment.
@@ -1440,6 +1611,7 @@ sub _consume_frames {
             return;
         }
         substr( $client->{in}, 0, $consumed ) = '';
+        $client->{last_received_at} = Time::HiRes::time();
         if ( $opcode == 8 ) {     # close
             _queue_frame( $client, 8, '' );
             _flush_client( $state, $client );
@@ -1450,7 +1622,7 @@ sub _consume_frames {
             _queue_frame( $client, 10, $payload );
             next;
         }
-        next if $opcode == 10;    # pong: nothing to do
+        next if $opcode == 10;    # pong: the stamp above is its whole job
         if ( $opcode == 0 || $opcode == 1 || $opcode == 2 ) {
             if ( $opcode != 0 ) {
                 $client->{frag_opcode} = $opcode;
@@ -1462,10 +1634,25 @@ sub _consume_frames {
             }
             $client->{frag_data} .= $payload;
             next if !$fin;
-            my $message = $client->{frag_data};
+            my $message  = $client->{frag_data};
+            my $kind     = $client->{frag_opcode};
             $client->{frag_opcode} = undef;
             $client->{frag_data}   = '';
-            _route_subscription( $cfg, $state, $client, $message, $collectors, $sessions, $dispatcher );
+            # Issue 549: a binary message is bytes, never UTF-8
+            # judged, and this protocol carries no binary verb,
+            # so it is received and left at that. A text message
+            # is decoded once, strictly: invalid UTF-8 is the
+            # RFC's invalid payload, closed with 1007, never
+            # routed as mojibake.
+            next if defined $kind && $kind == 2;
+            my $text = eval { Encode::decode( 'UTF-8', $message, Encode::FB_CROAK() ) };
+            if ( !defined $text ) {
+                _queue_frame( $client, 8, pack( 'n', 1007 ) );
+                _flush_client( $state, $client );
+                _drop_client( $cfg, $state, $client );
+                return;
+            }
+            _route_subscription( $cfg, $state, $client, $text, $collectors, $sessions, $dispatcher );
             my $fd = $client->{fd};
             return if !defined $fd || !$state->{clients}{$fd};
         }
@@ -1515,6 +1702,11 @@ sub _parse_frame {
         $offset += 8;
     }
     return -1 if $length > MAX_FRAME_PAYLOAD;
+    # RFC 6455 control frames (issue 549 security scan): 125
+    # bytes at most, never fragmented. Judged here at the frame
+    # layer, so an oversized ping is never echoed whole as a
+    # pong and no control payload reaches a queue unbounded.
+    return -1 if $opcode >= 8 && ( !$fin || $length > 125 );
     my $mask = '';
     if ($masked) {
         return if length $buffer < $offset + 4;
@@ -1563,9 +1755,23 @@ sub _frame_bytes {
 # Output: nothing.
 sub _queue_frame {
     my ( $client, $opcode, $payload ) = @_;
+    # Nothing is routed behind a draining loud close
+    # (issue 549): the 4001 or 4002 frame ends the stream.
+    return if ( $client->{phase} // '' ) eq 'draining';
     return if $client->{overflow};
-    $client->{out} .= _frame_bytes( $opcode, $payload );
-    $client->{overflow} = 1 if length $client->{out} > MAX_OUT_BUFFER;
+    # The retained-bytes ceiling (issue 549 security scan): a
+    # frame that would carry the queue past MAX_OUT_BUFFER is
+    # refused whole and sets the latch, never appended first -
+    # one frame could otherwise retain megabytes past the cap.
+    # The frames before it stay, so the loud 4002 close behind
+    # them still parses, and the latch means the refusal is
+    # never a silent discard with a hole in the stream.
+    my $frame = _frame_bytes( $opcode, $payload );
+    if ( length( $client->{out} ) + length($frame) > MAX_OUT_BUFFER ) {
+        $client->{overflow} = 1;
+        return;
+    }
+    $client->{out} .= $frame;
     return;
 }
 
@@ -1578,6 +1784,10 @@ sub _queue_frame {
 sub _queue_text {
     my ( $client, $text ) = @_;
     $client->{last_sent_at} = time();
+    # The envelope arrives as JSON bytes already; a bare
+    # character string (a protocol error naming a non-ASCII
+    # token) is encoded once, here at the wire.
+    $text = Encode::encode_utf8($text) if Encode::is_utf8($text);
     _queue_frame( $client, 1, $text );
     return;
 }
@@ -1623,31 +1833,129 @@ sub _queue_envelope {
 # Output: nothing.
 sub _queue_subscription_refusal {
     my ( $client, $identity, $message ) = @_;
-    _queue_envelope( $client, $identity, $message,
+    _queue_bounded_refusal( $client, $identity, $message,
         kind => 'refusal', refusal_kind => 'subscription' );
+    return;
+}
+
+# _queue_bounded_refusal($client, $identity, $message, %extra)
+# One refusal envelope, bounded whole (issue 549 security
+# scan). A refusal echoes a client-named identity, and control
+# characters escape sixfold in JSON, so a hostile half-megabyte
+# identity drew a multi-megabyte answer retained on a socket
+# that never reads. An answer inside MAX_HANDSHAKE_BYTES - the
+# bound a whole request head already takes - travels exact, so
+# ordinary identities are refused by their exact name; past it
+# the identity and the message are cut to a named prefix, the
+# refusal still named, never echoed unbounded and never
+# silently swallowed. A cut identity no longer routes to the
+# page entry that named it: that is the price of the bound, and
+# no lawful page names an identity anywhere near it.
+# Input: client record, identity, refusal text, envelope fields.
+# Output: nothing.
+sub _queue_bounded_refusal {
+    my ( $client, $identity, $message, %extra ) = @_;
+    my $text = _envelope( $identity, $message, %extra );
+    if ( length($text) > MAX_HANDSHAKE_BYTES - 10 ) {
+        my $cut = sub {
+            my ($value) = @_;
+            $value = '' if !defined $value;
+            return length($value) > 512
+              ? substr( $value, 0, 512 ) . '...'
+              : $value;
+        };
+        $text = _envelope( $cut->($identity), $cut->($message), %extra );
+    }
+    _queue_text( $client, $text );
+    return;
+}
+
+# _begin_draining_close($state, $client, $code, $reason, $bound, $now)
+# The one loud bounded close (issue 549), shared by the liveness
+# eviction (4001) and the output overflow (4002) so the two can
+# never drift apart. A plain socket close reads to the page as an
+# ordinary network drop, and its replay would restart short-form
+# commands that finished meanwhile, so the application code is
+# what ends those entries. The frame drains, it is not discarded:
+# the client can stand here with a backlog pending, the kernel
+# may end mid-frame, and one flush then a drop would lose the
+# close with the backlog and read as 1006 - close bytes behind a
+# blindly truncated frame would parse as its payload. So the
+# logical slot and the subscriptions are reclaimed at once (the
+# cap counts open clients, producers take their idle stamp),
+# nothing further is routed either way, and the transport stands
+# draining its whole-frame backlog until the close frame is out
+# or one bound passes. The close is appended directly, past the
+# overflow latch, and the deadline bounds the drain. A bound that
+# is not positive (liveness disabled) takes the production 45
+# seconds: disabling liveness must not silence the overflow
+# close, and the drain stays bounded either way.
+# Input: serving state, client record, close code and reason,
+#        drain bound in seconds, and the current HiRes time.
+# Output: nothing.
+sub _begin_draining_close {
+    my ( $state, $client, $code, $reason, $bound, $now ) = @_;
+    $bound = 45 if !defined $bound || $bound <= 0;
+    # The draining phase is bounded by MAX_CLIENTS (issue 549
+    # security scan), here at the one transition both loud
+    # closes share, so neither the eviction nor the overflow
+    # road can accumulate transports and retained backlogs past
+    # it by repeated cycles. Past the cap the oldest draining
+    # transport - the earliest deadline, the one that has had
+    # longest to deliver its close - is dropped for the new
+    # one, rather than a total cap that would block legitimate
+    # new clients behind peers that never read.
+    my @draining = grep { ( $_->{phase} // '' ) eq 'draining' }
+      values %{ $state->{clients} };
+    while ( @draining >= MAX_CLIENTS ) {
+        my ($oldest) = sort {
+            ( $a->{drain_deadline} // 0 ) <=> ( $b->{drain_deadline} // 0 )
+        } @draining;
+        _drop_client( $state->{cfg} || {}, $state, $oldest );
+        @draining = grep { $_ != $oldest } @draining;
+    }
+    $client->{out} .= _frame_bytes( 8, pack( 'n', $code ) . $reason );
+    $client->{overflow}       = 0;
+    $client->{phase}          = 'draining';
+    $client->{drain_deadline} = $now + $bound;
+    $client->{in}             = '';
+    _leave_subscriptions( $state, $client );
     return;
 }
 
 # _flush_client($state, $client)
 # Writes as much of the client's out-buffer as the socket takes.
-# Two failures drop the client whole instead of retrying it for
-# ever: the overflow latch (the client's queued output passed the
+# The overflow latch (the client's queued output passed the
 # out-buffer bound, so its stream is already being discarded at
 # queue time and the connection can never deliver it whole - the
 # kernel may still accept the backlog into its own buffers, so the
-# latch, not a write error, is the reliable signal), and a write
-# that fails with a real error (a dead socket). A would-block
-# failure under the bound is transient and the buffer is kept for
-# the next slice, so a live but slow client is untouched.
+# latch, not a write error, is the reliable signal) ends the
+# connection loudly, never silently (issue 549): close 4002
+# d2-overflow drains behind the buffered whole frames inside one
+# liveness bound, the slot and subscriptions reclaimed the slice
+# the latch is met. A write that fails with a real error (a dead
+# socket) still drops the client whole. A would-block failure
+# under the bound is transient and the buffer is kept for the
+# next slice, so a live but slow client is untouched.
 # Input: serving state and client record.
 # Output: nothing.
 sub _flush_client {
     my ( $state, $client ) = @_;
     if ( $client->{overflow} ) {
-        _drop_client( $state->{cfg} || {}, $state, $client );
+        # Only a client still standing can drain; one already
+        # dropped has no transport left to be loud on.
+        return if !$state->{clients}{ $client->{fd} };
+        _begin_draining_close(
+            $state, $client, 4002, 'd2-overflow',
+            ( $state->{cfg} || {} )->{liveness_seconds},
+            Time::HiRes::time() );
+        # Fall through: this slice already tries the drain.
+    }
+    if ( !length $client->{out} ) {
+        _drop_client( $state->{cfg} || {}, $state, $client )
+          if ( $client->{phase} // '' ) eq 'draining';
         return;
     }
-    return if !length $client->{out};
     my $written = syswrite( $client->{sock}, $client->{out} );
     if ( !defined $written || $written == 0 ) {
         my $errno = $! + 0;
@@ -1656,6 +1964,11 @@ sub _flush_client {
         return;
     }
     substr( $client->{out}, 0, $written ) = '';
+    # The drain is done the moment the close frame is out
+    # (issue 549): the transport closes behind it, so a
+    # resumed reader ends on the loud code, never a plain drop.
+    _drop_client( $state->{cfg} || {}, $state, $client )
+      if ( $client->{phase} // '' ) eq 'draining' && !length $client->{out};
     return;
 }
 
@@ -1669,33 +1982,86 @@ sub _flush_client {
 # Output: nothing.
 sub _flush_pending {
     my ($state) = @_;
-    for my $client ( values %{ $state->{clients} } ) {
-        _flush_client( $state, $client ) if length $client->{out};
+    # An array snapshot: a flush can begin a draining close
+    # that drops another transport, and a values list holds
+    # aliases a deleted entry would free under the loop.
+    my @clients = values %{ $state->{clients} };
+    for my $client (@clients) {
+        _flush_client( $state, $client )
+          if $state->{clients}{ $client->{fd} } && length $client->{out};
     }
     return;
 }
 
-# _tick_liveness($state)
-# The connection heartbeat (item 87): a connection that has had
-# no frame queued to it for 15 seconds receives one liveness
+# _tick_liveness($cfg, $state)
+# Issue 549 first: an open connection that has received nothing
+# for liveness_seconds (45 in production) is evicted: its
+# subscriptions leave their producers, empty producers take
+# their idle stamp, and the slot returns, inside the bound plus
+# one loop tick, while the transport drains its pending bytes
+# and the 4001 close frame inside one further bound. A protocol ping rides a
+# third of the bound of received silence; a browser pongs it
+# itself, and any frame at all restamps the clock, so a healthy
+# idle page stands and a busy one is never pinged into a drop.
+# The connection heartbeat (item 87) stays beside it: a
+# connection that has had no frame queued to it for the same
+# beat (15 seconds in production) receives one liveness
 # envelope under the reserved ws:liveness identity, its payload
 # an object carrying a per-connection rising sequence number.
 # Any other traffic resets the clock (every queue stamps
 # last_sent_at), so a busy connection never sees a beat, and the
 # reserved identity is never a subscription - it sits outside
 # the subscription grammar, so no client can subscribe to it.
-# A client can therefore treat 45 seconds of total silence as a
-# stale connection. Only established connections are beaten on:
+# A client can therefore treat the bound of total silence as a
+# stale connection and close it itself. Only established connections are beaten on:
 # a socket still in its handshake phase is not in the frame
 # protocol yet.
 # Input: serving state.
 # Output: nothing.
 sub _tick_liveness {
-    my ($state) = @_;
-    my $now = time();
-    for my $client ( values %{ $state->{clients} } ) {
+    my ( $cfg, $state ) = @_;
+    my $bound = $cfg->{liveness_seconds};
+    $bound = 45 if !defined $bound;
+    my $beat = $bound / 3;
+    my $now  = Time::HiRes::time();
+    my @clients = values %{ $state->{clients} };
+    for my $client (@clients) {
+        next if !$state->{clients}{ $client->{fd} };
+        if ( $client->{phase} eq 'draining' ) {
+            # The drain deadline (issue 549): a peer that never
+            # reads loses the transport inside one liveness
+            # bound of its close. The flush slices carry
+            # the bytes meanwhile.
+            _drop_client( $cfg, $state, $client )
+              if defined $client->{drain_deadline}
+              && $now >= $client->{drain_deadline};
+            next;
+        }
         next if $client->{phase} ne 'open';
-        next if $now - ( $client->{last_sent_at} // $now ) < 15;
+        my $received = $client->{last_received_at};
+        if ( $bound > 0 && defined $received && $now - $received >= $bound ) {
+            # The eviction is distinguishable on the wire
+            # (issue 549): application code 4001 with reason
+            # d2-liveness, through the shared draining close -
+            # a trickling client can stand here with a backlog
+            # pending, and the close must drain behind it, not
+            # be lost with it.
+            _begin_draining_close( $state, $client, 4001,
+                'd2-liveness', $bound, $now );
+            _flush_client( $state, $client );
+            next;
+        }
+        if ( $beat > 0
+            && defined $received
+            && $now - $received >= $beat
+            && ( !defined $client->{last_ping_at} || $now - $client->{last_ping_at} >= $beat ) )
+        {
+            $client->{last_ping_at} = $now;
+            _queue_frame( $client, 9, '' );
+            _flush_client( $state, $client );
+            next if !$state->{clients}{ $client->{fd} };
+        }
+        next if $beat <= 0 || time() - ( $client->{last_sent_at} // time() ) < $beat;
         _queue_envelope( $client, 'ws:liveness',
             { seq => ++$client->{liveness_seq} } );
         _flush_client( $state, $client );
@@ -1717,6 +2083,23 @@ sub _drop_client {
     my $fd = $client->{fd};
     return if !defined $fd || !$state->{clients}{$fd};
     delete $state->{clients}{$fd};
+    _leave_subscriptions( $state, $client );
+    close $client->{sock};
+    return;
+}
+
+# _leave_subscriptions($state, $client)
+# Removes one client from every producer it subscribed to,
+# stamping the idle clock on any producer it leaves empty, and
+# clears its subscription set. The drop path and the liveness
+# eviction share it: an evicted transport may stand draining,
+# but its subscriptions are reclaimed the moment it is evicted
+# (issue 549).
+# Input: serving state and client record.
+# Output: nothing.
+sub _leave_subscriptions {
+    my ( $state, $client ) = @_;
+    my $fd = $client->{fd};
     for my $identity ( keys %{ $client->{subs} } ) {
         my $producer = $state->{producers}{$identity};
         if ( !$producer || !$producer->{subscribers}{$fd} ) {
@@ -1733,7 +2116,6 @@ sub _drop_client {
         }
     }
     $client->{subs} = {};
-    close $client->{sock};
     return;
 }
 
@@ -1852,7 +2234,11 @@ sub _route_subscription {
         # the identity it answers - the frame's own string, minus
         # any arguments part it carried.
         if ( $raw !~ /\Aws:/ ) {
-            my ($token) = split /\s+/, $raw;
+            my ($token) = $raw =~ /\A([^ \t\n\f\r\x0B]*)/;
+            # Bounded like every refusal (issue 549): the bare
+            # token is client-named and echoed raw.
+            $token = substr( $token, 0, 512 ) . '...'
+              if defined $token && length($token) > 512;
             _queue_text( $client,
                 "Protocol error: invalid frame - '"
                   . ( defined $token ? $token : '' )
@@ -1950,7 +2336,7 @@ sub _route_subscription {
     }
     if ( !$producer ) {
         if ( $parsed->{kind} eq 'collector' ) {
-            my $job = eval { $collectors->read_job( $parsed->{name} ) };
+            my $job = eval { $collectors->read_job( _disk_name( $parsed->{name} ) ) };
             if ( !$job ) {
                 _queue_subscription_refusal( $client, $raw, "Subscription refused: unknown collector '$parsed->{name}'" );
                 _flush_client( $state, $client );
@@ -2213,6 +2599,7 @@ sub _status_row {
 # Output: pid or undef.
 sub _collector_loop_pid {
     my ( $paths, $name ) = @_;
+    $name = _disk_name($name);
     my $state_file = File::Spec->catfile( $paths->collector_dir($name), 'loop.json' );
     return undef if !-f $state_file;
     open my $fh, '<:raw', $state_file or return undef;
@@ -2343,7 +2730,7 @@ sub _payload_rows {
 sub _new_collector_producer {
     my ( $cfg, $parsed ) = @_;
     my $file = File::Spec->catfile(
-        $cfg->{paths}->collector_dir( $parsed->{name} ),
+        $cfg->{paths}->collector_dir( _disk_name( $parsed->{name} ) ),
         'combined',
     );
     my $producer = {
@@ -2352,7 +2739,7 @@ sub _new_collector_producer {
         identity      => $parsed->{identity},
         file          => $file,
         log_file      => File::Spec->catfile(
-            $cfg->{paths}->collector_dir( $parsed->{name} ),
+            $cfg->{paths}->collector_dir( _disk_name( $parsed->{name} ) ),
             'log',
         ),
         subscribers   => {},
@@ -2468,6 +2855,16 @@ sub _capture_root_token {
 sub _new_command_producer {
     my ( $cfg, $parsed, $dispatcher ) = @_;
     my ( $skill, $command ) = split /\./, $parsed->{command}, 2;
+    # Issue 549: the dispatcher joins these names to roots
+    # read from the process as bytes - a UTF-8 home above
+    # all - and a decoded name joined to a byte root makes
+    # perl upgrade the root's bytes as Latin-1, mojibaking
+    # the very path that stands on disk. The names cross
+    # to disk bytes here, before any join, as collector
+    # names already do; the identity and refusal words
+    # keep the decoded command.
+    $skill   = _disk_name($skill)   if defined $skill;
+    $command = _disk_name($command) if defined $command;
     my $spec = $command ? $dispatcher->command_spec( $skill, $command ) : undef;
     my $path = $spec ? $spec->{cmd_path} : undef;
     return ( undef, "Subscription refused: unknown command '$parsed->{command}'" )
@@ -2475,7 +2872,18 @@ sub _new_command_producer {
     my $env_overlay = _command_env_overlay( $cfg, $dispatcher, $skill, $spec );
     return ( undef, "Subscription refused: the skill environment could not be loaded for command '$parsed->{command}'" )
       if !$env_overlay;
-    my @args = defined $parsed->{args} ? grep { $_ ne '' } split /\s+/, $parsed->{args} : ();
+    # Issue 549: the frame was decoded once, and decoding
+    # must not re-tokenise it. Only the ASCII separators the
+    # byte road always split on may split, so a nonbreaking
+    # space stays inside its argument. The tokens are matched
+    # rather than split out on purpose: perl's split on a
+    # whitespace-only pattern takes its special whitespace
+    # road and splits a decoded string on Unicode whitespace
+    # whatever the pattern names, /a and an explicit ASCII
+    # class included - measured on this perl. The two frame
+    # tokens above are matched the same way for the same
+    # reason.
+    my @args = defined $parsed->{args} ? $parsed->{args} =~ /([^ \t\n\f\r\x0B]+)/g : ();
     my $tmp  = File::Temp->new( UNLINK => 0, SUFFIX => '.wslog' );
     my $file = $tmp->filename;
     close $tmp;
@@ -2524,11 +2932,19 @@ sub _new_command_producer {
             $keeper = undef;
         }
     }
+    # Issue 549: every string the native spawn reads crosses
+    # the spawn boundary as bytes - the redirect paths and the
+    # environment overlay here, the argv below - so a decoded
+    # skill path or environment value is encoded once and a
+    # byte string from disk or the process is left as it stands.
     my %spawn_options = (
-        stdout        => $file,
+        stdout        => _spawn_bytes($file),
         stderr        => File::Spec->devnull(),
         process_group => 1,
-        env           => $env_overlay,
+        env           => {
+            map { _spawn_bytes($_) => _spawn_bytes( $env_overlay->{$_} ) }
+              keys %{$env_overlay}
+        },
     );
     if ( $cfg->{windows} ) {
         $spawn_options{stdin_pipe} = 1;
@@ -2538,10 +2954,11 @@ sub _new_command_producer {
         $spawn_options{job_object} = 1;
     }
     else {
-        $spawn_options{stdin} = defined $fifo ? $fifo : File::Spec->devnull();
+        $spawn_options{stdin} = defined $fifo ? _spawn_bytes($fifo) : File::Spec->devnull();
     }
     my $pid = eval {
-        spawn( [ $^X, '-e', $wrapper, $path, @args ], \%spawn_options );
+        spawn( [ map { _spawn_bytes($_) } ( $^X, '-e', $wrapper, $path, @args ) ],
+            \%spawn_options );
     };
     if ( !$pid ) {
         close $keeper if $keeper;
@@ -2641,12 +3058,18 @@ sub _subreaper_prefix {
 # Output: array reference of lines (no trailing newlines).
 sub _recent_block {
     my ($producer) = @_;
-    my @lines = _log_recent_lines($producer);
+
+    # The already-settled compare is on the raw bytes, never
+    # the decoded lines (issue 549): two runs differing only
+    # in invalid bytes decode to the same U+FFFD line, and
+    # comparing decoded suppressed the newer run. Decoding
+    # happens once, on the lines actually delivered.
+    my @lines = _log_recent_lines_raw($producer);
     my ( $content, $signature ) = _read_collector_content($producer);
     if ( defined $content ) {
         $producer->{last_content} = $content;
         $producer->{last_stat}    = $signature;
-        my @current = _content_lines($content);
+        my @current = _content_lines_raw($content);
         if (@current) {
             my $already = @lines >= @current
               && join( "\n", @lines[ -@current .. -1 ] ) eq join( "\n", @current );
@@ -2654,10 +3077,10 @@ sub _recent_block {
         }
     }
     splice( @lines, 0, @lines - RECENT_LINES ) if @lines > RECENT_LINES;
-    return \@lines;
+    return [ map { _decode_file_text($_) } @lines ];
 }
 
-# _log_recent_lines($producer)
+# _log_recent_lines_raw($producer)
 # Extracts the stdout lines of the collector log's most recent
 # entries: the log is append-only, one formatted entry per run
 # (Collector's append_log_entry), so its tail is the collector's
@@ -2665,7 +3088,7 @@ sub _recent_block {
 # backwards until RECENT_LINES lines are gathered.
 # Input: producer record.
 # Output: list of lines (no trailing newlines), oldest first.
-sub _log_recent_lines {
+sub _log_recent_lines_raw {
     my ($producer) = @_;
     my $file = $producer->{log_file};
     return if !defined $file || !-f $file;
@@ -2741,6 +3164,16 @@ sub _read_collector_content {
 # Output: list of lines.
 sub _content_lines {
     my ($content) = @_;
+    return map { _decode_file_text($_) } _content_lines_raw($content);
+}
+
+# _content_lines_raw($content)
+# The same split on the raw bytes, for a compare that must tell
+# runs differing only in invalid bytes apart (issue 549).
+# Input: content byte string.
+# Output: list of byte lines (no trailing newlines).
+sub _content_lines_raw {
+    my ($content) = @_;
     return if !defined $content || $content eq '';
     my @lines = split /\n/, $content, -1;
     pop @lines if @lines && $lines[-1] eq '';
@@ -2808,9 +3241,11 @@ sub _poll_tail {
     $producer->{content_observed} = 1;
     my $data = $producer->{partial} . $bytes;
     my @lines = split /\n/, $data, -1;
+    # The held partial stays bytes: a character split across
+    # polls is decoded only once its line stands whole.
     $producer->{partial} = pop @lines;
     for (@lines) { s/\r\z// }
-    return @lines;
+    return map { _decode_file_text($_) } @lines;
 }
 
 # _note_output_read_failure($producer)
@@ -3100,7 +3535,7 @@ sub _tick_command {
     if ( length( $producer->{partial} // '' ) ) {
         my $tail = $producer->{partial};
         $tail =~ s/\r\z//;
-        _broadcast( $state, $producer, $tail, 1 );
+        _broadcast( $state, $producer, _decode_file_text($tail), 1 );
         $producer->{partial} = '';
     }
     _broadcast( $state, $producer,
@@ -3131,6 +3566,7 @@ sub _tick_command {
 # Output: true when the loop is running.
 sub _collector_running {
     my ( $paths, $name ) = @_;
+    $name = _disk_name($name);
     my $state_file = File::Spec->catfile( $paths->collector_dir($name), 'loop.json' );
     if ( -f $state_file ) {
         if ( open my $fh, '<:raw', $state_file ) {
@@ -3953,7 +4389,12 @@ sub _close_producer_files {
 # Output: true when the snapshot was accepted, false when dropped.
 sub _publish_registry {
     my ( $cfg, $state ) = @_;
-    my $snapshot = { map { $_ => 1 } keys %{ $state->{producers} } };
+    # Identities are character strings here and the channel
+    # carries bytes, so the keys are encoded as UTF-8 once at
+    # this boundary (issue 549); _drain_registry decodes them.
+    # _spawn_bytes leaves an unflagged key as it stands, so no
+    # byte identity is ever encoded twice.
+    my $snapshot = { map { _spawn_bytes($_) => 1 } keys %{ $state->{producers} } };
     my $which = choose( { send => [ $cfg->{chan_registry}, $snapshot ] }, { default => 1 } );
     return $which == 0;
 }
