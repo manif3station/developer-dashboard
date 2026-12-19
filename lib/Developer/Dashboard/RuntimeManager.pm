@@ -10798,7 +10798,7 @@ sub _read_process_title {
     # Issue 618: unknown refuses at the per-pid title scan
     # too, as in the collector runner: no answer is never
     # the negative answer that leaves a live holder clean.
-    _refuse_unknown_stop_scan( $exit_code, 'process title', $stderr );
+    _refuse_unknown_stop_scan( $exit_code, 'process title', $stderr, 0, $stdout );
     return if $exit_code != 0;
     $stdout =~ s/\s+$// if defined $stdout;
     return $stdout;
