@@ -2265,12 +2265,26 @@ F5DRIVER
 # the published path judges the worker's life as the
 # fallback path does. The fake worker completes the
 # record in the publish shape and exits at once; it
-# takes its token from the platform table, holds the
-# validation arbiter across the rename so an
-# arbiter-guarded check can only run after its death,
-# and a live publisher stands as the control.
+# takes its token from the platform table and holds
+# the validation arbiter across the rename, and a live
+# publisher stands as the control. The arbiter alone
+# is no death barrier (proof 1270, tests 107-108): it
+# proves the rename is finished, not that the
+# publisher has ended - an exiting publisher can
+# release it in its exit tail, token intact and not
+# yet a zombie, and the ruled behaviour there is that
+# it reads standing and the next contender takes its
+# record over dead. This pin judges the other side of
+# that ruling, the publisher confirmed ended before
+# validation reads it, so the fixture must stage that
+# ordering rather than race the exit tail: a barrier
+# at the table boundary validation cannot skip, in
+# L2's shape below, settles the publisher's row to Z
+# or gone before any read validation makes can
+# observe the window.
 {
     my $h7_dir = tempdir( CLEANUP => 1, DIR => '/tmp' );
+    my $h7_published = File::Spec->catfile( $h7_dir, 'published' );
     my $h7_worker = File::Spec->catfile( $h7_dir, 'publishes.pl' );
     open my $pwf, '>', $h7_worker or die "Unable to write H7 worker '$h7_worker': $!";
     print {$pwf} "use Fcntl qw(:flock);\n"
@@ -2285,16 +2299,64 @@ F5DRIVER
       . "my \$tmp = \"\$lock.completing-\$\$\";\n"
       . "open my \$tf, '>', \$tmp or die \$!; print {\$tf} \"\$\$ \$token\n\"; close \$tf or die \$!;\n"
       . "rename \$tmp, \$lock or die \$!;\n"
+      . "open my \$gf, '>', '$h7_published.tmp-' . \$\$ or die \$!; print {\$gf} \$\$; close \$gf or die \$!;\n"
+      . "rename '$h7_published.tmp-' . \$\$, '$h7_published' or die \$!;\n"
       . "exit 0;\n"
       or die "Unable to write H7 worker '$h7_worker': $!";
     close $pwf or die "Unable to close H7 worker '$h7_worker': $!";
     _write_lock('');
     my $h7 = _new_runner( $h7_dir, [ $^X, "-I$d_repo/lib", "-I$d_repo/blib/lib", "-I$d_repo/blib/arch", $h7_worker ] );
-    my $h7_pid = eval { $h7->start };
-    my $h7_error = $@ || '';
+    my ( $h7_pid, $h7_error );
+    my $h7_exit_confirmed = 0;
+    {
+        no warnings 'redefine';
+        # The death barrier, keyed on the flag the worker
+        # stands only after its rename, still holding the
+        # arbiter: before the flag every read passes
+        # through untouched, so the barrier can never
+        # wait on a worker blocked on an arbiter this
+        # start holds, and after it the worker's exit is
+        # already its next act, owing nothing to any
+        # lock. A read that finds the publisher still
+        # standing in its exit tail waits, bounded, and
+        # reads again; the snapshot served is always a
+        # real one, its row at Z or the row gone with the
+        # child's own exit or bare absence confirming it
+        # - a missing row alone confirms nothing, since
+        # validation rightly leaves that undecided while
+        # the process stands. Nothing here judges for
+        # the code: the claim, the liveness judgement and
+        # the clear are the product's, on evidence the
+        # platform really gave.
+        my $real_table = \&Developer::Dashboard::GoRoutine::process_table;
+        my $real_exited = \&Developer::Dashboard::GoRoutine::process_exited;
+        local *Developer::Dashboard::GoRoutine::process_table = sub {
+            my $table = $real_table->(@_);
+            return $table if $h7_exit_confirmed || !-e $h7_published;
+            my ($pub_pid) = _slurp($h7_published) =~ /([0-9]+)/;
+            return $table if !$pub_pid;
+            for my $try ( 1 .. 41 ) {
+                my ($row) = grep { $_->{pid} && $_->{pid} == $pub_pid } @{ $table->{rows} || [] };
+                if ( ( $row && ( $row->{state} // '' ) eq 'Z' )
+                    || ( !$row && ( $real_exited->($pub_pid) || !process_running($pub_pid) ) ) )
+                {
+                    $h7_exit_confirmed = 1;
+                    last;
+                }
+                last if $try == 41;
+                select undef, undef, undef, 0.25;
+                $table = $real_table->(@_);
+            }
+            return $table;
+        };
+        $h7_pid = eval { $h7->start };
+        $h7_error = $@ || '';
+    }
     my $h7_note = _slurp( File::Spec->catfile( $h7_dir, 'publisher-note' ) );
     ok( $h7_note =~ /token=\S+/ && $h7_note !~ /UNDEF/,
         'the H7 publisher read its token from the platform table (fixture)' );
+    ok( $h7_exit_confirmed,
+        'the H7 publisher stands confirmed ended, row at Z or gone, before validation reads it (fixture)' );
     ok( !$h7_pid && !$h7_error,
         'a start whose worker publishes and dies inside the grace reports none standing (AC1)' );
     ok( _read_lock() eq '',
