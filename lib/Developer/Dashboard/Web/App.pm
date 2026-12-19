@@ -2070,6 +2070,7 @@ sub _edit_html {
     }
     .editor-block-label {
       display: flex;
+      gap: 12px;
       justify-content: space-between;
       align-items: baseline;
       color: #1c2733;
@@ -2086,6 +2087,7 @@ sub _edit_html {
     .editor-block-state {
       color: #5a6d82;
       font-size: 13px;
+      text-align: right;
     }
     .editor-block-missing {
       border: 1px dashed #2273c2;
