@@ -1054,8 +1054,12 @@ sub _saved_page_error_response {
 # a dot segment or nothing a URL can hold. The text is marked
 # unsaved in the served script, or a second Play would believe
 # what loaded and bare-GET the old page over the refusal.
-# Input: page (optional), instruction, words, route id, request.
-# Output: 400 editor HTML response.
+# Input: page (optional), instruction, words, route id, request,
+# and optionally the earned status and source kind: a transient
+# 403 and a skill 409 keep their own status, never flattened to
+# the 400 an invalid save earned, and a skill page keeps its
+# skill routes instead of being spelled a saved page it is not.
+# Output: editor HTML response at that status.
 sub _refused_save_editor_response {
     my ( $self, %args ) = @_;
     my $page = $args{page} || Developer::Dashboard::PageDocument->new(
@@ -1067,8 +1071,14 @@ sub _refused_save_editor_response {
     $page->{meta}{editor_notice}   = $args{words};
     if ( defined $args{route_id} && $args{route_id} ne '' ) {
         $page->{id} = $args{route_id};
-        $page->{meta}{source_kind} = 'saved';
-        delete @{$page->{meta}}{qw(edit_route render_route source_route form_action)};
+        if ( ( $args{source_kind} // '' ) eq 'skill' ) {
+            $page->{meta}{source_kind} = 'skill';
+            $self->_decorate_skill_page_routes($page);
+        }
+        else {
+            $page->{meta}{source_kind} = 'saved';
+            delete @{$page->{meta}}{qw(edit_route render_route source_route form_action)};
+        }
     }
     else {
         $page->{id} = undef;
@@ -1080,7 +1090,7 @@ sub _refused_save_editor_response {
         remote_addr => $args{remote_addr},
         headers     => $args{headers} || {},
     );
-    return [ 400, 'text/html; charset=utf-8', $self->_edit_html($page) ];
+    return [ $args{status} || 400, 'text/html; charset=utf-8', $self->_edit_html($page) ];
 }
 
 # The refusal words, one spelling wherever a form save meets
@@ -1332,7 +1342,26 @@ sub root_response {
         $page->{meta}{raw_instruction} = $instruction;
         my $page_id = $page->id // '';
         if ( $page_id eq '' && !_transient_url_tokens_allowed() ) {
-            return _transient_url_forbidden_response();
+            # Issue 651: the default config and a page with no
+            # BOOKMARK yet - the first thing a new user types.
+            # A form Play or Save is refused into the editor
+            # standing at the 403 it earned, typed whole; the
+            # autosave and a query-string instruction keep the
+            # plain machine refusal.
+            return _transient_url_forbidden_response()
+              if ( $body_params->{dd_autosave} // '' ) eq '1'
+              || !exists $body_params->{instruction};
+            return $self->_refused_save_editor_response(
+                page        => $page,
+                instruction => $instruction,
+                status      => 403,
+                words       => 'Transient token URLs are disabled: this page has no BOOKMARK, '
+                  . 'so nothing was saved or rendered. Your edit stands below - '
+                  . 'add a BOOKMARK and try again.',
+                path        => $path,
+                remote_addr => $args{remote_addr},
+                headers     => $headers,
+            );
         }
         my $source_kind = 'transient';
         if ( exists $body_params->{instruction} && $page_id ne '' ) {
@@ -1957,8 +1986,25 @@ sub page_edit_post_response {
             # page shows the failure and Play posts the typed
             # instruction itself instead of rendering stale.
             return [ 409, 'text/plain; charset=utf-8', "Skill pages are read only, not saved\n" ]
-              if ( $body_params->{dd_autosave} // '' ) eq '1'
-              || ( $params->{mode} || $body_params->{mode} || 'edit' ) eq 'edit';
+              if ( $body_params->{dd_autosave} // '' ) eq '1';
+            # Issue 651: an explicit Save is a form save like any
+            # other - refused into the editor standing at the 409
+            # it earned, typed whole on the skill routes, never a
+            # plain line over the only copy. Play still renders
+            # in memory below.
+            return $self->_refused_save_editor_response(
+                page        => $page,
+                instruction => $instruction,
+                status      => 409,
+                source_kind => 'skill',
+                words       => 'Skill pages are read only, not saved: nothing was saved. '
+                  . 'Your edit stands below - Play renders it in memory.',
+                route_id    => $args{id},
+                path        => $args{path},
+                remote_addr => $args{remote_addr},
+                headers     => $args{headers},
+              )
+              if ( $params->{mode} || $body_params->{mode} || 'edit' ) eq 'edit';
             $self->_decorate_skill_page_routes($page);
         }
         else {
