@@ -3312,6 +3312,16 @@ function ddSectionRank(name) {
 function ddAddSection(name) {
   if (ddNavigating) return;
   const blocks = Array.prototype.slice.call(ddBlocks.querySelectorAll('.editor-block:not(.editor-block-missing)'));
+  // Issue 687: one exact-name guard. Present blocks carry no
+  // data-section (placeholders only), so identity is read from
+  // the block text itself. Exact name only: CODE1 never blocks
+  // CODE2, and a second ICON or HEAD click adds nothing.
+  // Identity is trimmed the way ddComposeInstruction trims: a
+  // leading blank line or spaces in front of ICON or HEAD still
+  // composes as that section, so the click must add nothing.
+  if (blocks.some(function(block) {
+    return ddDirectiveName(ddTrimSectionText(ddBlockText(block)).split('\n')[0] || '') === name;
+  })) return;
   const newBlock = ddCreateEditorBlock(name + ':', blocks.length);
   ddInsertBlockInOrder(newBlock, name);
   ddRemovePlaceholder(name);
@@ -4757,7 +4767,7 @@ sub _editor_rail_state_line {
         }
         return 'Already on this page';
     }
-    return 'An icon for the page.'
+    return 'An icon for the page - click to add it, Tab never creates it'
       if $name eq 'ICON';
     return 'Browser and search settings - click to add it, Tab never creates it'
       if $name eq 'HEAD';
@@ -4886,7 +4896,7 @@ sub _editor_rail_html {
         $entry_class .= ' active'
           if defined $first && $name eq $first;
         $entry_class .= ' editor-rail-add'
-          if $name eq 'HEAD' && $state eq 'missing';
+          if ( $name eq 'HEAD' || $name eq 'ICON' ) && $state eq 'missing';
         my $chip_class = 'editor-rail-state';
         my $inner =
             '<span class="editor-rail-name">'
@@ -4897,8 +4907,8 @@ sub _editor_rail_html {
           . ( $gap_purpose{$name} || _editor_rail_state_line( $name, $state, $bodies->{$name} ) )
           . '</span>';
         my $attrs = '';
-        if ( $name eq 'HEAD' && $state eq 'missing' ) {
-            $attrs = ' href="#" onclick="ddAddSection(\'HEAD\'); return false;"';
+        if ( ( $name eq 'HEAD' || $name eq 'ICON' ) && $state eq 'missing' ) {
+            $attrs = ' href="#" onclick="ddAddSection(\'' . $name . '\'); return false;"';
         }
         push @entries,
           '<a class="' . $entry_class . '"' . $attrs . '>' . $inner . '</a>';
