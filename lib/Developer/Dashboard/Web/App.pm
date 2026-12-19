@@ -19,7 +19,7 @@ use URI::Escape qw(uri_escape uri_unescape);
 use Cwd qw(abs_path);
 use Time::HiRes ();
 use bytes ();
-use Developer::Dashboard::PathIdentity qw(current_working_directory);
+use Developer::Dashboard::PathIdentity qw(current_working_directory _same_or_descendant_path);
 
 use Developer::Dashboard::JSON qw(json_encode);
 use Developer::Dashboard::Platform qw(command_in_path is_windows);
@@ -5876,20 +5876,19 @@ sub _ajax_error_bytes {
 # _run_ajax_stream(%args)
 # Runs one ajax handler, saved file or token code, against a
 # response whose status is not decided until it has to be.
-# Issue 656: the headers wait for the first stdout byte or the
-# exit, whichever comes first. Stdout then streams live exactly
-# as it always did, so a long or singleton handler keeps
-# streaming and no whole response is buffered; a handler that
+# Issue 656: the headers wait until the verdict is known on the
+# ordinary road, and for the first stdout byte or the exit on
+# the singleton streaming road; a handler that
 # dies, fails to compile, exits non-zero, is killed by a signal
 # or cannot launch before printing anything answers 500, never
 # the 200 that used to be sent before it even ran. Stderr is
 # held, capped, and appended sanitised at the end, because a
 # path split across two live chunks could not be recognised in
 # either, and because stderr alone must not commit a 200 over a
-# death. Output printed before a death keeps the 200 it already
-# committed, with the sanitised error after it: taking that
-# status back would force whole-response buffering, which is a
-# ruling still owed, not one made here. A caller that supplies
+# death. An ordinary handler is buffered whole (Ryan, 19 Dec
+# 2026), so output before a death answers 500 with the partial
+# output dropped; a singleton handler streams live and keeps
+# the 200 its first byte committed. A caller that supplies
 # no begin callback (a direct internal drain) gets the same
 # bytes with no status to decide.
 # Input: writer and optional begin callbacks, saved_path or code
@@ -5925,9 +5924,19 @@ sub _run_ajax_stream {
         }
         return 1;
     };
+    # Ryan, 19 Dec 2026: an ordinary handler is buffered whole,
+    # so output printed before a death still answers a failure
+    # status. The singleton parameter is the genuine streaming
+    # opt-in a page emits for a long handler, so that road alone
+    # keeps live streaming and commits at its first byte.
+    my $streaming = ( $args{saved_path} || '' ) ne ''
+      && defined $args{params}{singleton}
+      && $args{params}{singleton} ne '';
+    my @buffered;
     my $stdout_writer = sub {
         my ($chunk) = @_;
         return 1 if !defined $chunk || $chunk eq '';
+        if ( !$streaming ) { push @buffered, $chunk; return 1 }
         $commit->(200);
         my $continued = $writer->($chunk);
         return defined $continued ? $continued : 1;
@@ -5938,6 +5947,8 @@ sub _run_ajax_stream {
         $held .= "[stderr truncated]\n" if $stderr_cut;
         $error = _ajax_error_bytes($error);
         if ( $failed && !$committed ) {
+            # Buffered partial output is dropped, never the body
+            # of a failure.
             $commit->(500);
             my $body = $held . $error;
             $body = "Ajax handler failed\n" if $body =~ /\A\s*\z/;
@@ -5945,6 +5956,7 @@ sub _run_ajax_stream {
             return;
         }
         $commit->(200);
+        $writer->($_) for @buffered;
         $writer->($held)  if $held ne '';
         $writer->($error) if $error ne '';
         return;
@@ -6026,6 +6038,16 @@ sub _legacy_ajax_response {
         };
         return [ 400, 'text/plain; charset=utf-8', _ajax_error_bytes($@) ] if $@;
         return [ 404, 'text/plain; charset=utf-8', "Ajax handler not found\n" ] if $saved_path eq '' || !-f $saved_path;
+        # Issue 656, Ryan 19 Dec 2026: resolved containment as
+        # pages and static have it. A symlink inside the ajax
+        # tree pointing outside it never executes; identity
+        # resolution, not abs_path, so Windows links count too.
+        return [ 404, 'text/plain; charset=utf-8', "Ajax handler not found\n" ]
+          if !_same_or_descendant_path(
+            $saved_path,
+            File::Spec->catdir( $runtime_root, 'dashboards', 'ajax' ),
+            empty_fallback => 0,
+          );
     }
     else {
         return [ 400, 'text/plain; charset=utf-8', "missing token\n" ];
