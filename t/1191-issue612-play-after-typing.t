@@ -7158,19 +7158,49 @@ CHILD
           or diag "location $location $error";
     }
 
+    # Issue 651: a saved page named in the blank editor no
+    # longer renders at the root it was typed into - the root
+    # road answers a redirect to where the page was written,
+    # before any preparation, so CODE runs once on the GET
+    # that lands. These CODE cells post that identical root
+    # render and judge the rendered page, so the fixture
+    # follows the redirect as a browser does, and only that
+    # one: a redirect whose path is not the named page under
+    # /app/, encoded segment by segment, is handed back
+    # unfollowed and the cell stands red on it, and a 200 in
+    # place is handed back as it stands (the landing itself
+    # is cell 563's to judge). The app is handed the landing
+    # path percent-decoded once as bytes with the query raw,
+    # as a production stack hands it PATH_INFO. No assertion
+    # below moves: 200 and the CODE outcome whole, now read
+    # where the browser reads them.
+    my $root_render612 = sub {
+        my ( $id, $instruction ) = @_;
+        my ( $response, $error ) = $request->(
+            path => '/', method => 'POST',
+            body => 'mode=render&instruction=' . uri_escape_utf8($instruction) );
+        return ( $response, $error )
+          if !$response || $response->[0] !~ /\A30[12378]\z/;
+        my ( $path, $query ) = split /\?/, ( $response->[3]{Location} // '' ), 2;
+        my $expected = '/app/'
+          . join '/', map { uri_escape( encode( 'UTF-8', $_ ) ) } split m{/+}, $id;
+        return ( $response, $error ) if ( $path // '' ) ne $expected;
+        return $request->(
+            path => uri_unescape($path),
+            ( defined $query ? ( query => $query ) : () ) );
+    };
+
     for my $case (
         [ 'Chinese', 'codezh612',   $zh612,   '%E4%B8%AD%E6%96%87' ],
         [ 'cafe',    'codecafe612', $cafe612, 'caf%C3%A9' ],
       )
     {
         my ( $label, $id, $value, $escaped ) = @$case;
-        my ( $response, $error ) = $request->(
-            path => '/', method => 'POST',
-            body => 'mode=render&instruction=' . uri_escape_utf8(
+        my ( $response, $error ) = $root_render612->( $id,
                 "TITLE: T612\n$sep\nBOOKMARK: $id\n$sep\n"
                   . "CODE0: my \$a = acmdx(code => 'print 1', singleton => '$value', type => '$value'); "
                   . "print 'URL612=' . \$a->{url}{tokenised} . '=END612';\n"
-                  . "$sep\nHTML: <p>$id-mk</p>\n" ) );
+                  . "$sep\nHTML: <p>$id-mk</p>\n" );
         my $body = $response ? $as_text612->( $response->[2] ) : '';
         my ($url) = $body =~ /(URL612=.*?=END612)/s;
         $url //= '';
@@ -7189,13 +7219,11 @@ CHILD
         # allowed for this request alone, the token path is the
         # one under test; the saved-file shape stands just below.
         local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
-        my ( $response, $error ) = $request->(
-            path => '/', method => 'POST',
-            body => 'mode=render&instruction=' . uri_escape_utf8(
+        my ( $response, $error ) = $root_render612->( 'ajaxzh612',
                 "TITLE: T612\n$sep\nBOOKMARK: ajaxzh612\n$sep\n"
                   . "CODE0: Ajax(jvar => 'window.x612', code => 'print 1', "
                   . "singleton => '$zh612', type => '$zh612');\n"
-                  . "$sep\nHTML: <p>ajaxzh612-mk</p>\n" ) );
+                  . "$sep\nHTML: <p>ajaxzh612-mk</p>\n" );
         my $body = $response ? $as_text612->( $response->[2] ) : '';
         ok( $response && $response->[0] == 200
               && ( () = $body =~ /%E4%B8%AD%E6%96%87/gi ) >= 2,
@@ -7215,13 +7243,11 @@ CHILD
     # carries Chinese died the same wide death on the way to
     # disk, absolute path and all in the page.
     {
-        my ( $response, $error ) = $request->(
-            path => '/', method => 'POST',
-            body => 'mode=render&instruction=' . uri_escape_utf8(
+        my ( $response, $error ) = $root_render612->( 'ajaxsaved612',
                 "TITLE: T612\n$sep\nBOOKMARK: ajaxsaved612\n$sep\n"
                   . "CODE0: Ajax(jvar => 'window.x612', code => 'print 1', file => 'h612.pl', "
                   . "singleton => '$zh612', type => '$zh612');\n"
-                  . "$sep\nHTML: <p>ajaxsaved612-mk</p>\n" ) );
+                  . "$sep\nHTML: <p>ajaxsaved612-mk</p>\n" );
         my $body = $response ? $as_text612->( $response->[2] ) : '';
         local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
         ok( $response && $response->[0] == 200
@@ -7237,12 +7263,10 @@ CHILD
           : 'died: ' . substr( $error // '', 0, 160 );
     }
     {
-        my ( $response, $error ) = $request->(
-            path => '/', method => 'POST',
-            body => 'mode=render&instruction=' . uri_escape_utf8(
+        my ( $response, $error ) = $root_render612->( 'codeout612',
                 "TITLE: T612\n$sep\nBOOKMARK: codeout612\n$sep\n"
                   . "CODE0: print 'OUT612=$zh612 $cafe612=END612';\n"
-                  . "$sep\nHTML: <p>codeout612-mk</p>\n" ) );
+                  . "$sep\nHTML: <p>codeout612-mk</p>\n" );
         my $body = $response ? $as_text612->( $response->[2] ) : '';
         local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
         ok( $response && $response->[0] == 200
@@ -7256,13 +7280,11 @@ CHILD
           : 'died: ' . substr( $error // '', 0, 160 );
     }
     {
-        my ( $response, $error ) = $request->(
-            path => '/', method => 'POST',
-            body => 'mode=render&instruction=' . uri_escape_utf8(
+        my ( $response, $error ) = $root_render612->( 'handler612',
                 "TITLE: T612\n$sep\nBOOKMARK: handler612\n$sep\n"
                   . "CODE0: Ajax(jvar => 'window.y612', code => 'print \"$zh612\"', "
                   . "file => 'hz612.pl');\n"
-                  . "$sep\nHTML: <p>handler612-mk</p>\n" ) );
+                  . "$sep\nHTML: <p>handler612-mk</p>\n" );
         my $body = $response ? $as_text612->( $response->[2] ) : '';
         my $disk = $disk_bytes->("$root612/ajax/hz612.pl");
         ok( $response && $response->[0] == 200
@@ -7359,9 +7381,7 @@ CHILD
         my $instruction = "TITLE: T612\n$sep\nBOOKMARK: $id\n$sep\n"
           . join( "$sep\n", map { "$_\n" } @blocks )
           . "$sep\nHTML: <p>$id-mk</p>\n";
-        my ( $response, $error ) = $request->(
-            path => '/', method => 'POST',
-            body => 'mode=render&instruction=' . uri_escape_utf8($instruction) );
+        my ( $response, $error ) = $root_render612->( $id, $instruction );
         return ( $response, $response ? $as_text612->( $response->[2] ) : '', $error );
     };
     {
