@@ -1085,10 +1085,12 @@ is( $manager->_send_signal( 'TERM', undef, 0, 'nope' ), 0, '_send_signal ignores
     my @cap;
     local *Developer::Dashboard::RuntimeManager::capture = sub (&) { return @cap };
     # fb4897d5: _send_signal forgives a non-zero taskkill exit when every
-    # target is verifiably gone, so the die only fires when a target is
-    # still alive. Pin the target alive here, or the assertion depends on
-    # whether pid 111 happens to exist on the test host.
+    # target is verifiably gone, so the failure only stands when a target
+    # is still alive. Pin the target alive here, or the assertion depends
+    # on whether pid 111 happens to exist on the test host.
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return 1 };
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
     @cap = ( '', '', 0 );
     is( $manager->_send_signal( 'TERM', 111 ), 1, '_send_signal Windows returns the target count on success' );
     @cap = ( '', 'process not found', 1 );
@@ -1097,10 +1099,25 @@ is( $manager->_send_signal( 'TERM', undef, 0, 'nope' ), 0, '_send_signal ignores
     is( $manager->_send_signal( 'TERM', 111 ), 1, '_send_signal Windows treats a not-found stdout as already stopped' );
     @cap = ( '', 'hard error', 1 );
     is( $manager->_send_signal( 'TERM', 111 ), 0, '_send_signal Windows returns zero on a refused TERM so the caller can escalate' );
-    my $err = eval { $manager->_send_signal( 'KILL', 111 ); 1 } ? '' : $@;
-    like( $err, qr/Failed to stop Windows process ids/, '_send_signal Windows dies on a hard KILL failure' );
+    is_deeply( \@warnings, [],
+        '_send_signal Windows warns on none of success, not-found or a refused TERM' );
+    # Issue 618: a hard KILL failure is reported, never
+    # fatal - the send returns a truthful zero and names
+    # the survivor, so the caller's own liveness verdict
+    # (false over the survivor) still runs instead of the
+    # whole stop dying here.
+    my $kill_ret;
+    my $err = eval { $kill_ret = $manager->_send_signal( 'KILL', 111 ); 1 } ? '' : $@;
+    is( $err, '', '_send_signal Windows does not die on a hard KILL failure (issue 618)' );
+    is( $kill_ret, 0,
+        '_send_signal Windows returns zero on a hard KILL failure - nothing stopped, never a false success' );
+    is( scalar @warnings, 1, '_send_signal Windows warns exactly once on a hard KILL failure' );
+    is( $warnings[0], "Failed to stop Windows process ids 111: hard error\n",
+        '_send_signal Windows warning names the surviving pid and taskkill failure' );
     @cap = ( undef, undef, 1 );
     is( $manager->_send_signal( 'HUP', 111 ), 0, '_send_signal Windows returns zero for a non-terminating signal failure' );
+    is( scalar @warnings, 1,
+        '_send_signal Windows names no stop failure for a non-terminating signal - the warning is the KILL step alone' );
 }
 
 # _send_signal Windows: issue 479, no send carries the unchecked tree flag.
@@ -2219,6 +2236,20 @@ $manager->_cleanup_web_files;
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_reap_child_processes = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_find_web_processes = sub { return () };
+    # Issue 618 (Jenkins 1291): the simulated Unix machine must
+    # supply its own process table too. The finders above are
+    # stubbed, but the stop still reads the table direct - the
+    # transition check and the late-generation watch both ask
+    # _web_start_processes_for_port, which scans _ps_processes.
+    # On a real Windows host is_windows=0 sends that scan down
+    # the POSIX road to a real ps -eo, and inside the stop
+    # ceiling its nonzero exit is unknown and refuses, exactly
+    # as ruled: the product is right and the staging was short
+    # one surrounding. Empty is the machine this block already
+    # stages everywhere else - no listeners, no titled, ajax or
+    # legacy processes - so no starter stands either, and the
+    # assertions below judge the same stop as before.
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
         return [ { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } ];
@@ -3024,6 +3055,12 @@ $manager->_cleanup_web_files;
     local *Developer::Dashboard::RuntimeManager::_reap_child_processes = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_find_web_processes = sub { return () };
+    # Issue 618: the same supplied table as the Unix stop block
+    # above. No port is recorded here, so the transition check
+    # and the late-generation watch read no table today; the
+    # simulated machine still owns its table, never the real
+    # host's ps inside the stop ceiling.
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
         return [ { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } ];
@@ -3123,7 +3160,16 @@ $manager->_cleanup_web_files;
     local *Developer::Dashboard::RuntimeManager::_collector_supervisor_running = sub { return undef };
     require Developer::Dashboard::GoRoutine;
     my ( $spawned_command, $spawned_options );
+    # Issue 618: capture the supervisor helper spawn alone. The
+    # identity read after the spawn runs ps through _bounded_system,
+    # which spawns through GoRoutine where no procfs stands
+    # (macOS); that spawn must run for real, never overwrite the
+    # helper capture or answer it with the fixture pid.
+    my $real_spawn = \&Developer::Dashboard::GoRoutine::spawn;
     local *Developer::Dashboard::GoRoutine::spawn = sub {
+        return $real_spawn->(@_)
+          if !grep { defined $_ && !ref $_ && /collector-supervisor-foreground|_dashboard-core/ }
+              @{ $_[0] };
         ( $spawned_command, $spawned_options ) = @_;
         return 9876;
     };
@@ -3151,7 +3197,16 @@ $manager->_cleanup_web_files;
     local *Developer::Dashboard::RuntimeManager::_dashboard_core_helper_path = sub { return "C:/dd/$_[1]" };
     require Developer::Dashboard::GoRoutine;
     my ( $spawned_command, $spawned_options );
+    # Issue 618: capture the supervisor helper spawn alone, as
+    # the Unix twin does. Any other spawn the start reaches (the
+    # post-spawn identity read runs its external command through
+    # _bounded_system and GoRoutine on POSIX) must run for real,
+    # never overwrite the capture or take the fixture pid.
+    my $real_spawn = \&Developer::Dashboard::GoRoutine::spawn;
     local *Developer::Dashboard::GoRoutine::spawn = sub {
+        return $real_spawn->(@_)
+          if !grep { defined $_ && !ref $_ && /collector-supervisor-foreground|_dashboard-core/ }
+              @{ $_[0] };
         ( $spawned_command, $spawned_options ) = @_;
         return 5566;
     };
@@ -3269,6 +3324,15 @@ is( $manager->_tail_text( "\n", 5 ), '', '_tail_text returns empty for a lone ne
 {
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::stop_collectors = sub { return () };
+    # Issue 618: stop_web stands stubbed beside it, as in every
+    # neighbouring stop_target and restart_target block. Left
+    # real, the web call below ran a whole stop of the real
+    # machine - discovery, the configured port's listener scans
+    # and the process table - to judge a target label, and
+    # inside the stop ceiling any scan that cannot answer now
+    # refuses by name. The label is settled before the stop is
+    # called, so the stub judges nothing the assertions claim.
+    local *Developer::Dashboard::RuntimeManager::stop_web = sub { return 1 };
     my $r = $manager->stop_target( scope => 'collector', name => '' );
     is( $r->{target}, 'all', 'stop_target treats an empty collector name as all' );
     my $r2 = $manager->stop_target( scope => 'web', name => '' );

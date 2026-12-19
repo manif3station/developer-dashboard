@@ -8,9 +8,10 @@ our $VERSION = '6.59';
 use Exporter 'import';
 
 use Capture::Tiny qw(capture);
+use Config qw(%Config);
 use Cwd qw(getcwd);
 use File::Spec;
-use Time::HiRes qw(sleep);
+use Time::HiRes qw(sleep time);
 
 # POSIX WITHOUT IMPORTING, deliberately. Both source modules do
 # `use POSIX qw(close setsid strftime)`, and importing `close` SHADOWS the
@@ -64,6 +65,11 @@ our @EXPORT_OK = qw(
     _helper_file_supports_internal_command
     _same_pid_namespace
     _close_inherited_fds
+    _bounded_system
+    _stop_deadline_spent
+    _charged_sleep
+    _refuse_unknown_stop_scan
+    _rethrow_unknown_stop_scan
 );
 
 # _reap_child_process($pid)
@@ -486,6 +492,366 @@ sub _powershell_single_quote {
     $value = '' if !defined $value;
     $value =~ s/'/''/g;
     return "'$value'";
+}
+
+# Issue 618: one shared bounded external-command road.
+# $STOP_DEADLINE, when set, is the ONE absolute wall-clock
+# deadline (Time::HiRes time) every stop command and process
+# scan is charged to: a stop entry sets it once and no burst,
+# phase or leaf may reset it, so a hang per pid can never
+# multiply and scans are charged to the same ceiling as the
+# sends. $EXTERNAL_COMMAND_SECONDS is the per-command bound
+# that stands whether or not a deadline does, so a hung table
+# read outside a stop is bounded too. Both live here, in the
+# one module every leaf already shares, so no road can read a
+# second deadline of its own.
+our $STOP_DEADLINE;
+our $EXTERNAL_COMMAND_SECONDS = 15;
+
+# _stop_deadline_spent()
+# True where a shared stop deadline stands and the wall clock
+# has reached it. No deadline is never spent: outside a stop
+# every wait keeps its own established bound.
+sub _stop_deadline_spent {
+    return defined $STOP_DEADLINE && time() >= $STOP_DEADLINE ? 1 : 0;
+}
+
+# _charged_sleep($seconds)
+# One stop wait's sleep, charged to the shared ceiling: where
+# a deadline stands the sleep is cut at it, and a deadline
+# already spent sleeps nothing, so a poll loop entered past
+# the ceiling reaches its verdict at once instead of sleeping
+# its whole private window uncharged. Outside a stop it is
+# the plain sleep it replaces. The loop's own poll count or
+# condition still decides the verdict: this bounds the
+# waiting, it judges nobody.
+sub _charged_sleep {
+    my ($seconds) = @_;
+    return 0 if !defined $seconds || $seconds <= 0;
+    if ( defined $STOP_DEADLINE ) {
+        my $left = $STOP_DEADLINE - time();
+        return 0 if $left <= 0;
+        $seconds = $left if $left < $seconds;
+    }
+    # Through the caller's own sleep, exactly once: each
+    # consuming module imports its own, and a road that
+    # slept behind its caller's back would change what
+    # that module's waits are.
+    my $sleep = ( caller() )[0]->can('sleep');
+    return $sleep ? $sleep->($seconds) : sleep $seconds;
+}
+
+# _refuse_unknown_stop_scan($exit_code, $what, $nomatch_stderr, $absent_falls_through, $per_pid_stdout, $per_pid_pid)
+# Ryan's rulings, issue 618: unknown refuses, and an
+# ordinary nonzero scan inside a stop is unknown too. A
+# scan ended at its bound answers 124, one killed by a
+# signal 128 plus the signal, and ss, ps -eo or a CIM
+# table exiting nonzero has no legitimate nobody shape -
+# they exit 0 on nobody - so empty must never read as
+# nobody: a failed ss released the port and a failed ps
+# made a burst a clean success over whoever stood. Where
+# a stop deadline stands the scan dies by name, so the
+# refusal travels to the verdict whichever bound or
+# failure ended it. Outside a stop a query keeps
+# degrading as it always did: no rows, no die, so a slow
+# or failing table read in a readiness poll is not fatal.
+# The third argument is passed only where the tool itself
+# tells a legitimate nobody apart by silence: lsof and
+# netstat no match, and a per-pid ps or CIM read of a gone
+# pid. That nobody is exit 1 silent, exactly - never any
+# silent nonzero. A fork or spawn failure in the bounded
+# road answers 127 silent, and a scan that never ran must
+# refuse, not read as the no match it never looked for;
+# the bound's 124, a signal death and nonzero with stderr
+# refuse likewise. The fourth argument stands only where
+# another road beside this scan can answer (lsof beside
+# proc, netstat beside PowerShell): there the bounded
+# road's own 127 Can't exec shape is the tool absent, not
+# unknown, and the caller falls through to that road.
+# Silent 127 never takes it, and no other scan does - a
+# missing identity read has no second road to answer it.
+# The fifth argument stands only on a per-pid ps read, and
+# carries that read's stdout; the sixth is the pid read.
+# Exit 1 with empty stdout is gone only where ps says so
+# about that pid, or says nothing at all (procps). macOS
+# ps writes stderr for a dead or out-of-range pid (Jenkins
+# 1281, saved pid 444444 killed an ordinary stop), and
+# that line names the pid itself gone or out of range, in
+# either vendor wording. Any other stderr is a ps that
+# could not look - denied, not permitted, a kernel table
+# it could not read, a failure naming no pid or another
+# one - and refuses by name, because reading it as gone
+# would clean a stop over a holder nobody saw. A holder
+# on stdout,
+# any other exit, the bound and a signal death keep the
+# judgements above; whole-table and listener scans never
+# pass it, so their nonzero shapes are untouched.
+sub _refuse_unknown_stop_scan {
+    my ( $exit_code, $what, $nomatch_stderr, $absent_falls_through,
+        $per_pid_stdout, $per_pid_pid )
+      = @_;
+    return 0 if !defined $STOP_DEADLINE;
+    return 0 if !defined $exit_code || $exit_code == 0;
+    if ( $exit_code == 124 ) {
+        die "d2 stop: $what scan timed out or the stop deadline "
+          . "is spent; who stands is unknown, refusing to report "
+          . "the stop clean\n";
+    }
+    return 0
+      if $absent_falls_through
+      && $exit_code == 127
+      && defined $nomatch_stderr
+      && $nomatch_stderr =~ /Can't exec/;
+    return 0
+      if @_ > 4
+      && $exit_code == 1
+      && !( defined $per_pid_stdout && $per_pid_stdout =~ /\S/ )
+      && defined $per_pid_pid
+      && $per_pid_pid =~ /\A\d+\z/
+      && defined $nomatch_stderr
+      && $nomatch_stderr !~ /denied|not permitted|permission|privilege|EPERM|EACCES/i
+      && $nomatch_stderr =~ /(?<![0-9])\Q$per_pid_pid\E(?![0-9])/
+      && $nomatch_stderr
+        =~ /no such process|no process|not found|does not exist|nonexistent|too large|out of range|invalid (?:pid|process)|unknown pid/i;
+    return 0
+      if @_ > 2
+      && $exit_code == 1
+      && !( defined $nomatch_stderr && $nomatch_stderr =~ /\S/ );
+    die "d2 stop: $what scan failed with exit code $exit_code; "
+      . "who stands is unknown, refusing to report the stop clean\n";
+}
+
+# _rethrow_unknown_stop_scan($error)
+# An eval that guards a best-effort read must not swallow
+# the refusal above: swallowed, unknown reads as unproven,
+# and unproven beside a live holder has roads that answer
+# clean. The refusal travels, timed out or failed alike;
+# every other error keeps the eval's own established
+# handling.
+sub _rethrow_unknown_stop_scan {
+    my ($error) = @_;
+    die $error
+      if defined $error
+      && $error =~ /\Ad2 stop: .* scan (?:timed out or the stop deadline is spent|failed with exit code \d+);/s;
+    return 0;
+}
+
+# _bounded_system(@argv)
+# Runs one external command in place of a list-form system(),
+# wall-clock bounded. The bound is the earlier of the shared
+# stop deadline, where one stands, and the per-command bound
+# from now. A deadline already spent starts nothing at all:
+# charging a scan to the ceiling means the command after the
+# ceiling never runs, not that it runs briefly. A command
+# still standing at its bound is ended and reaped, never
+# leaked, and answers 124, the timeout verdict, so every
+# caller reads a truthful failure and no invented rows or
+# success. Output is inherited, so a capture block around
+# the call captures exactly what system() gave it, and the
+# identity gate in front of every send is untouched: this
+# road bounds commands, it judges no pid.
+# The spawn is by the real platform, never a simulated one
+# (Config, not $^O, which a caller can localise):
+# GoRoutine's native spawn on POSIX (t/246: no direct Perl
+# fork), in the child's own process group so the bound can
+# end what the command itself spawned, and the
+# asynchronous system() form on Windows, where no signal
+# interrupts a synchronous wait.
+# Input: command argv list, never a shell string.
+# Output: raw status as system() answers it, with $? set the
+# same, so "$? >> 8" beside the call reads the exit code.
+sub _bounded_system {
+    my (@argv) = @_;
+
+    # The run itself is guarded: its waits and spawns never
+    # leak an incidental status into the caller (t/159). The
+    # one status published is the command's own verdict,
+    # set here deliberately because this road stands in
+    # place of a list-form system() and its callers read
+    # the exit code beside the call, exactly as they read
+    # system()'s. Unknown or incidental is never published.
+    my $status;
+    {
+        local $?;
+        $status = _bounded_system_run(@argv);
+    }
+    $? = $status;
+    return $status;
+}
+
+# _bounded_system_run(@argv)
+# The guarded run behind _bounded_system: every wait and
+# spawn status stays local, and the command's raw verdict
+# is answered as a value alone.
+# Input: command argv list, never a shell string.
+# Output: raw status as system() answers it.
+sub _bounded_system_run {
+    my (@argv) = @_;
+    local $?;
+    my $per = $EXTERNAL_COMMAND_SECONDS;
+    $per = 15 if !defined $per || $per !~ /\A\d+(?:\.\d+)?\z/ || $per <= 0;
+    my $now   = time();
+    my $bound = $now + $per;
+    $bound = $STOP_DEADLINE
+      if defined $STOP_DEADLINE && $STOP_DEADLINE < $bound;
+    if ( !@argv || !defined $argv[0] || $argv[0] eq '' || $bound <= $now ) {
+        $? = 124 << 8;
+        return $?;
+    }
+
+    # A SIGCHLD handler of the caller's must not reap this
+    # child out from under the wait below: its status is this
+    # command's verdict. local restores the handler on every
+    # exit, and a child of the caller's ending meanwhile is a
+    # zombie for at most this command's bound.
+    local $SIG{CHLD} = 'DEFAULT';
+    my $pid;
+    if ( $Config{osname} eq 'MSWin32' ) {
+        $pid = system 1, @argv;
+        if ( !defined $pid || $pid < 1 ) {
+            $? = 127 << 8;
+            return $?;
+        }
+    }
+    else {
+        require Developer::Dashboard::GoRoutine;
+        $pid = eval {
+            Developer::Dashboard::GoRoutine::spawn(
+                \@argv, { process_group => 1 } );
+        };
+        if ( !$pid ) {
+
+            # A shebang-less shim, as execvp always answered
+            # it: ENOEXEC alone retries through /bin/sh, the
+            # script resolved through PATH where a bare name
+            # found it. Every other failure is the absent
+            # shape below, never a shell over a missing tool.
+            my $error = $@ || '';
+            if ( $error =~ /unable to spawn GoRoutine child process: /
+                && index( $error, POSIX::strerror( POSIX::ENOEXEC() ) ) >= 0 )
+            {
+                my ( $program, @rest ) = @argv;
+                if ( $program !~ m{/} ) {
+                    for my $dir ( split /:/, $ENV{PATH} // '' ) {
+                        my $cand = File::Spec->catfile(
+                            $dir eq '' ? '.' : $dir, $program );
+                        if ( -f $cand && -x $cand ) { $program = $cand; last }
+                    }
+                }
+                $pid = eval {
+                    Developer::Dashboard::GoRoutine::spawn(
+                        [ '/bin/sh', $program, @rest ],
+                        { process_group => 1 } );
+                };
+                $error = $@ || '' if !$pid;
+            }
+            if ( !$pid ) {
+                $error =~ s/\Aunable to spawn GoRoutine child process: //;
+                $error =~ s/ at \S+ line \d+\.?\s*\z//;
+                $error =~ s/\s+\z//;
+                print {*STDERR} "Can't exec \"$argv[0]\": "
+                  . ( $error ne '' ? $error : 'No such file or directory' )
+                  . "\n";
+                $? = 127 << 8;
+                return $?;
+            }
+        }
+    }
+    my $nohang = $Config{osname} eq 'MSWin32' ? 1 : POSIX::WNOHANG();
+    while (1) {
+        my $reaped = waitpid( $pid, $nohang );
+        if ( $reaped == $pid ) {
+
+            # A signal death is not success: the raw wait
+            # status carries the signal in its low bits, so
+            # "$? >> 8" read 0 for a scan killed mid-listing
+            # and its partial output stood as the whole
+            # table. Answer 128 plus the signal, the shell's
+            # shape, so every caller reads a nonzero exit.
+            $? = ( 128 + ( $? & 127 ) ) << 8 if $? & 127;
+            return $?;
+        }
+        if ( $reaped < 0 ) {
+
+            # Nobody to wait for and no status read: the
+            # command's verdict is unknown, and unknown is a
+            # failure here, never a success nobody saw.
+            $? = 1 << 8;
+            return $?;
+        }
+        last if time() >= $bound;
+        sleep 0.005;
+    }
+
+    # At the bound the command is ended, not abandoned: TERM
+    # to its whole group on POSIX (its own, made at the
+    # spawn, so nothing outside the command can match), a
+    # short grace, then KILL, and the child reaped either
+    # way. The grace is bounded too, so the road answers
+    # inside its bound plus that grace, never a second wait.
+    my $killer;
+    if ( $Config{osname} eq 'MSWin32' ) {
+        $killer = _windows_end_bounded_tree($pid);
+    }
+    else { kill 'TERM', -$pid }
+    my $reaped = 0;
+    my $grace  = time() + 0.25;
+    while ( time() < $grace ) {
+        if ( waitpid( $pid, $nohang ) == $pid ) { $reaped = 1; last }
+        sleep 0.005;
+    }
+    if ( !$reaped ) {
+        if ( $Config{osname} ne 'MSWin32' ) { kill 'KILL', -$pid }
+        my $reap_bound = time() + 2;
+        while ( time() < $reap_bound ) {
+            last if waitpid( $pid, $nohang ) == $pid;
+            sleep 0.005;
+        }
+    }
+    waitpid( $killer, $nohang ) if $killer;
+    $? = 124 << 8;
+    return $?;
+}
+
+# _windows_end_bounded_tree($pid)
+# Ends one hung bounded command on Windows, tree and all.
+# Jenkins 1291 proved kill 9 alone never landed the reap
+# (2 bound + 0.25 grace + the whole 2 second reap wait),
+# and a root-only end leaks what the command itself
+# spawned - cmd plus its child, PowerShell plus its own -
+# where POSIX ends the command's own group. The tree here
+# is not a recorded process judged from a file: it is the
+# child this road spawned itself and has not reaped, so
+# its pid cannot have been reused and its descendants are
+# the command's own, exactly the POSIX group. The killer
+# is the real System32 taskkill.exe by absolute path,
+# never _taskkill_command: PATH may hold the very fake or
+# shim whose hang is being ended. Its output goes to NUL,
+# never into a caller's capture of the command's rows.
+# Input: pid of the unreaped bounded child.
+# Output: killer pid to reap, or undef where no taskkill
+# stands and the bare kill fallback was sent.
+sub _windows_end_bounded_tree {
+    my ($pid) = @_;
+    my $root    = $ENV{SystemRoot} || 'C:\\Windows';
+    my $killer  = File::Spec->catfile( $root, 'System32', 'taskkill.exe' );
+    if ( !-f $killer ) { kill 9, $pid; return undef }
+    my $kpid;
+    my ( $saved_out, $saved_err );
+    open $saved_out, '>&', \*STDOUT;
+    open $saved_err, '>&', \*STDERR;
+    if ( $saved_out && $saved_err
+        && open STDOUT, '>', File::Spec->devnull
+        && open STDERR, '>', File::Spec->devnull )
+    {
+        $kpid = system 1, $killer, '/PID', $pid, '/T', '/F';
+    }
+    open STDOUT, '>&', $saved_out if $saved_out;
+    open STDERR, '>&', $saved_err if $saved_err;
+    CORE::close($saved_out) if $saved_out;
+    CORE::close($saved_err) if $saved_err;
+    if ( !defined $kpid || $kpid < 1 ) { kill 9, $pid; return undef }
+    return $kpid;
 }
 
 # Default procfs root; tests may use a private fixture directory so process

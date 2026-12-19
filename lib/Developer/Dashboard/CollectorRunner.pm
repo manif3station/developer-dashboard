@@ -47,6 +47,11 @@ use Developer::Dashboard::ProcessSupervision qw(
     _close_inherited_fds
     _dashboard_core_helper_path
     _taskkill_command
+    _bounded_system
+    _stop_deadline_spent
+    _charged_sleep
+    _refuse_unknown_stop_scan
+    _rethrow_unknown_stop_scan
 );
 
 our $SIGNAL_RUNNER;
@@ -1314,7 +1319,7 @@ sub _signal_proven {
     return 0 if !$self->_census_row_still_live_holder( $pid, $proof );
     if ( $signal eq 'TASKKILL' ) {
         my @taskkill = ( _taskkill_command(), '/PID', $pid, '/F' );
-        my ( $out, $err, $status ) = capture { system @taskkill };
+        my ( $out, $err, $status ) = capture { _bounded_system @taskkill };
         return 1 if defined $status && $status == 0;
 
         # A proven target that ended between the live-holder
@@ -1646,6 +1651,12 @@ sub _taskkill_verified_worker {
         require Developer::Dashboard::RuntimeManager;
         Developer::Dashboard::RuntimeManager->_windows_process_tree_rows;
     };
+
+    # Issue 618: the eval must not swallow the unknown
+    # refusal itself. Swallowed, a tree nobody listed read
+    # as no listing and the root was taskkilled clean over
+    # it; the refusal travels and nobody is signalled.
+    _rethrow_unknown_stop_scan($@);
     my @targets;
     if ($rows) {
         my ($root) = grep { $_->{pid} == $pid } @{$rows};
@@ -1849,7 +1860,7 @@ sub _terminate_loop_workers {
     for my $pid ( keys %{$active_workers} ) {
         for ( 1 .. 20 ) {
             last if !$self->_pid_is_running($pid);
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
 
         # A command child that ignores SIGTERM can still be
@@ -1906,7 +1917,7 @@ sub _terminate_loop_workers {
         # waits and reaps; it exits at once when the child is gone.
         for ( 1 .. 20 ) {
             last if !$self->_pid_is_running($pid);
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
         $self->_reap_child_process($pid);
 
@@ -2125,7 +2136,7 @@ sub _kill_proven_group_members {
         last
           if !grep { $self->_pid_is_running( $_->{pid} ) }
           @{ $census->{proven} }, @{ $census->{refused} };
-        sleep 0.1;
+        _charged_sleep 0.1;
     }
     my %survivor = map { $_ => 1 }
       grep { $self->_pid_is_running($_) }
@@ -2211,7 +2222,7 @@ sub _process_group_census_rows {
     }
     my ( $table, undef, $exit_code ) = capture {
         local $ENV{TZ} = 'UTC';
-        system 'ps', '-eo', 'pid=,ppid=,pgid=,stat=,lstart=';
+        _bounded_system 'ps', '-eo', 'pid=,ppid=,pgid=,stat=,lstart=';
         return $? >> 8;
     };
     return undef if ( defined $exit_code && $exit_code != 0 ) || !$table;
@@ -2302,10 +2313,17 @@ sub _worker_process_identity {
         q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId = %d' | ForEach-Object { $cmd = $_.CommandLine; if ($null -eq $cmd) { $cmd = '' }; $cmd = $cmd -replace '\s+', ' '; $t = ''; if ($null -ne $_.CreationDate) { $t = $_.CreationDate.ToUniversalTime().Ticks.ToString() }; [Console]::Out.WriteLine($cmd + [char]9 + $t) }},
         $pid,
     );
-    my ( $line, undef, $exit_code ) = capture {
-        system( $powershell, '-NoLogo', '-NoProfile', '-Command', $script );
+    my ( $line, $stderr, $exit_code ) = capture {
+        _bounded_system( $powershell, '-NoLogo', '-NoProfile', '-Command', $script );
         return $? >> 8;
     };
+    # Issue 618: unknown refuses at the per-pid identity
+    # scan too. No answer read as a negative answer deleted
+    # a live recorded worker as a bystander under a clean
+    # verdict, and left a live loop tokenless. Inside a
+    # stop a 124 dies by name, record and active set kept;
+    # outside one the query degrades as it always did.
+    _refuse_unknown_stop_scan( $exit_code, 'collector process identity', $stderr );
     return ( undef, undef ) if defined $exit_code && $exit_code != 0;
     return ( undef, undef ) if !defined $line;
     $line =~ s/\s+$//;
@@ -2462,11 +2480,15 @@ sub _process_creation_epoch_posix {
             return $btime + $start_ticks / $hz;
         }
     }
-    my ( $lstart, undef, $exit_code ) = capture {
+    my ( $lstart, $stderr, $exit_code ) = capture {
         local $ENV{TZ} = 'UTC';
-        system 'ps', '-o', 'lstart=', '-p', $pid;
+        _bounded_system 'ps', '-o', 'lstart=', '-p', $pid;
         return $? >> 8;
     };
+    # Issue 618: a creation time the bound ended is
+    # unknown, never the failed creation bound that reads
+    # a live recorded worker as a bystander.
+    _refuse_unknown_stop_scan( $exit_code, 'collector process creation time', $stderr, 0, $lstart, $pid );
     return if defined $exit_code && $exit_code != 0;
     return if !defined $lstart;
     $lstart =~ s/\s+/ /g;
@@ -2751,7 +2773,7 @@ sub stop_loop {
         my $grace = 20 + 20 * scalar(@state_worker_pids);
         for ( 1 .. $grace ) {
             last if !$self->_pid_is_running($pid);
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
         # On Windows the loop's SIGTERM handler can never run (Perl kill TERM
         # terminates the process without delivering the signal), so the record
@@ -2797,7 +2819,7 @@ sub stop_loop {
           if $self->_pid_is_running($pid) && !$withheld;
         for ( 1 .. 20 ) {
             last if !$self->_pid_is_running($pid);
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
         # Backstop after the loop is gone: sweep any worker the loop did not
         # reap (the KILL escalation path skips its handler). Fix A keeps the
@@ -3420,10 +3442,14 @@ sub _read_process_title {
             q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId = %d' | ForEach-Object { $cmd = $_.CommandLine; if ($null -eq $cmd) { $cmd = '' }; $cmd = $cmd -replace '\s+', ' '; [Console]::Out.WriteLine($cmd) }},
             $pid,
         );
-        my ( $title, undef, $exit_code ) = capture {
-            system( $powershell, '-NoLogo', '-NoProfile', '-Command', $script );
+        my ( $title, $stderr, $exit_code ) = capture {
+            _bounded_system( $powershell, '-NoLogo', '-NoProfile', '-Command', $script );
             return $? >> 8;
         };
+        # Issue 618: unknown refuses. A hung title scan made
+        # a live loop unrecognized, so its stop marked it
+        # stopped and destroyed its record over it.
+        _refuse_unknown_stop_scan( $exit_code, 'collector process title', $stderr );
         return if defined $exit_code && $exit_code != 0;
         return if !defined $title;
         $title =~ s/\s+$//;
@@ -3431,10 +3457,11 @@ sub _read_process_title {
         return $title;
     }
 
-    my ( $title, undef, $exit_code ) = capture {
-        system 'ps', '-o', 'args=', '-p', $pid;
+    my ( $title, $stderr, $exit_code ) = capture {
+        _bounded_system 'ps', '-o', 'args=', '-p', $pid;
         return $? >> 8;
     };
+    _refuse_unknown_stop_scan( $exit_code, 'collector process title', $stderr, 0, $title, $pid );
     return if defined $exit_code && $exit_code != 0;
     $title =~ s/\s+$// if defined $title;
     return $title;
@@ -3472,7 +3499,7 @@ sub _read_process_state {
     }
 
     my ( $state, undef, $exit_code ) = capture {
-        system 'ps', '-o', 'stat=', '-p', $pid;
+        _bounded_system 'ps', '-o', 'stat=', '-p', $pid;
         return $? >> 8;
     };
     return if defined $exit_code && $exit_code != 0;
@@ -3610,7 +3637,7 @@ sub _replace_path_via_powershell {
           . ' -Force',
     );
     my ( $stdout, $stderr, $exit_code ) = capture {
-        system $powershell, '-NoLogo', '-NoProfile', '-Command', join '; ', @script;
+        _bounded_system $powershell, '-NoLogo', '-NoProfile', '-Command', join '; ', @script;
         return $? >> 8;
     };
     return ( 1, '' ) if $exit_code == 0;

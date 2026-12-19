@@ -44,6 +44,11 @@ use Developer::Dashboard::ProcessSupervision qw(
     _same_pid_namespace
     _close_inherited_fds
     _dashboard_core_helper_path
+    _bounded_system
+    _stop_deadline_spent
+    _charged_sleep
+    _refuse_unknown_stop_scan
+    _rethrow_unknown_stop_scan
 );
 
 our $SIGNAL_MANAGER;
@@ -56,6 +61,44 @@ our $PROCFS_ROOT = '/proc';
 # Windows tree kill. Direct _send_signal callers keep their contract.
 our $_SIGNAL_DEADLINE;
 our $_SIGNAL_NO_TREE;
+# Issue 618, Ryan's ruling: 180 seconds, shared. One stop
+# sets one absolute deadline in ProcessSupervision and every
+# phase, burst, command and scan under it is charged to that
+# one deadline, so the ceiling is a wall clock the whole stop
+# answers inside, never a sum of sleeps each road counted for
+# itself.
+our $STOP_CEILING_SECONDS = 180;
+
+# _under_stop_ceiling($work)
+# Runs one stop entry's work under the shared ceiling. Where
+# a deadline already stands it is inherited exact and left
+# standing - stop_all's phases share its one deadline, and a
+# direct entry under a caller's deadline never resets it.
+# Where none stands this entry sets its own, 180 seconds
+# from now, and local clears it on a die as on a return, so
+# no spent deadline leaks into later commands.
+# Input: code reference. Output: the work's own, in the
+# caller's context.
+sub _under_stop_ceiling {
+    my ( $self, $work ) = @_;
+    return $work->()
+      if defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE;
+    local $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE =
+      time() + $STOP_CEILING_SECONDS;
+    return $work->();
+}
+
+# _signal_burst_deadline()
+# The 15 second burst wait, never past the shared stop
+# deadline: a burst inside a stop may end sooner than the
+# ceiling, never reset or outlive it, and a burst entered
+# with the ceiling already spent waits for nothing.
+# Input: none. Output: absolute deadline.
+sub _signal_burst_deadline {
+    my $burst = time() + 15;
+    my $shared = $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE;
+    return defined $shared && $shared < $burst ? $shared : $burst;
+}
 
 # new(%args)
 # Constructs the runtime lifecycle manager.
@@ -602,7 +645,7 @@ sub _terminate_spawned_web_child {
         my %known = ( $pid => 1 );
         my $quiet = 0;
         my $until = time() + 10;
-        while ( $quiet < 2 && time() < $until ) {
+        while ( $quiet < 2 && time() < $until && !_stop_deadline_spent() ) {
             my $rows = $self->_proc_tree_rows or last;
             my ( %children_of, %row_of );
             for my $row ( @{$rows} ) {
@@ -643,7 +686,7 @@ sub _terminate_spawned_web_child {
             else {
                 $quiet++;
             }
-            sleep 0.02 if $quiet < 2;
+            _charged_sleep 0.02 if $quiet < 2;
         }
         warn "Dashboard web staging cleanup incomplete: the spawned child's family did not close inside the census bound, so a late worker may still stand\n"
           if $quiet < 2;
@@ -663,7 +706,7 @@ sub _terminate_spawned_web_child {
     }
     my $status = Developer::Dashboard::GoRoutine::wait_process($pid);
     my $until  = time() + 5;
-    while ( @family > 1 && time() < $until ) {
+    while ( @family > 1 && time() < $until && !_stop_deadline_spent() ) {
         my $rows = $self->_proc_tree_rows or last;
         my %row_of = map { $_->{pid} => $_ } @{$rows};
         my @standing = grep {
@@ -678,7 +721,7 @@ sub _terminate_spawned_web_child {
             $self->_checked_proof( 'spawn-family-ticks-exact', @standing ),
             $_, 'KILL' )
           for @standing;
-        sleep 0.05;
+        _charged_sleep 0.05;
     }
     return $status;
 }
@@ -1359,7 +1402,9 @@ sub _identity_rows {
     my $rows = eval { $self->_proc_tree_rows };
     return $rows if defined $rows;
     if ( is_windows() ) {
+        local $@;
         my $win = eval { $self->_windows_process_tree_rows };
+        _rethrow_unknown_stop_scan($@);
         return undef if !$win;
         return [ map { +{ %$_, ticks => $_->{started} } } @$win ];
     }
@@ -1377,7 +1422,9 @@ sub _identity_token {
     if ( !defined $rows ) {
         $rows = eval { $self->_proc_tree_rows };
         if ( !defined $rows && is_windows() ) {
+            local $@;
             my $win = eval { $self->_windows_process_tree_rows($pid) };
+            _rethrow_unknown_stop_scan($@);
             $rows = $win ? [ map { +{ %$_, ticks => $_->{started} } } @$win ] : undef;
         }
     }
@@ -1390,9 +1437,11 @@ sub _identity_token {
         return %token ? \%token : undef;
     }
     return undef if is_windows();
+    local $@;
     my $epoch = eval {
         Developer::Dashboard::CollectorRunner->_process_creation_epoch_posix($pid);
     };
+    _rethrow_unknown_stop_scan($@);
     return defined $epoch ? { started => int($epoch) . '' } : undef;
 }
 
@@ -1615,6 +1664,125 @@ sub _record_proves_pid {
     return "$rec->{starttime}" eq $token->{started} ? 1 : 0
       if defined $rec->{starttime} && defined $token->{started};
     return 0;
+}
+
+# _record_pid_recycled($rec, $pid, $rows, $kind)
+# Issue 618: proven gone, told apart from merely unproven.
+# A holder whose token is readable, comparable with the
+# record's own and different is positively not the process
+# the record names, so a stop may consume that record
+# clean and never signal the stranger. Everything short
+# of that - no record token, no readable holder token, no
+# field both carry, a record out of scope or of another
+# kind - is unproven, never recycled: unknown still
+# refuses. The field judged is the one _record_proves_pid
+# judges, ticks in preference, so the two verdicts can
+# never both stand.
+# Input: record, pid, optional listing, optional kind.
+# Output: boolean.
+sub _record_pid_recycled {
+    my ( $self, $rec, $pid, $rows, $kind ) = @_;
+    return 0 if !$rec || !defined $rec->{pid} || $rec->{pid} !~ /^\d+$/ || $rec->{pid} != $pid;
+    return 0
+      if defined $kind && defined $rec->{kind} && $rec->{kind} ne ''
+      && $rec->{kind} ne $kind;
+    return 0 if !$self->_record_in_scope($rec);
+    return 0 if !defined $rec->{startticks} && !defined $rec->{starttime};
+    my $token = $self->_identity_token( $pid, $rows ) or return 0;
+    return "$rec->{startticks}" eq $token->{ticks} ? 0 : 1
+      if defined $rec->{startticks} && defined $token->{ticks};
+    return "$rec->{starttime}" eq $token->{started} ? 0 : 1
+      if defined $rec->{starttime} && defined $token->{started};
+    return 0;
+}
+
+# _recycled_ajax_child_standing($rec, $pid)
+# Issue 618: Windows never reparents, so a recycled ajax
+# record is not judged on the one-pid filter alone. A child
+# still naming the recorded pid, started not before the
+# worker and before the stranger now holding the pid, is
+# the dead worker's own orphan standing, and consuming the
+# record clean would discard the only record of it. A child
+# started not before the stranger is the stranger's own,
+# and one older than the worker was never its child. A
+# listing that cannot be read, a holder no longer in it, or
+# a claimant with no readable token is unknown, and unknown
+# refuses: the record stands, nobody is signalled.
+# Input: record, pid. Output: reason string, or undef where
+# no orphan or unknown claimant stands.
+sub _recycled_ajax_child_standing {
+    my ( $self, $rec, $pid ) = @_;
+    my $rows = $self->_identity_rows;
+    return 'the process listing could not be read' if !defined $rows;
+    my ($holder) = grep { $_->{pid} == $pid } @$rows;
+    return 'the holder is no longer in the listing' if !$holder;
+    my $worker = defined $rec->{startticks} ? "$rec->{startticks}"
+      : defined $rec->{starttime} ? "$rec->{starttime}" : undef;
+    my $stranger = defined $holder->{ticks} && $holder->{ticks} =~ /\A\d+\z/
+      ? "$holder->{ticks}" : "$holder->{started}";
+    return 'the tokens cannot be compared'
+      if !defined $worker || $worker !~ /\A\d+\z/
+      || !defined $stranger || $stranger !~ /\A\d+\z/;
+
+    # Issue 618: a holder older than the worker cannot be
+    # the pid's next generation, and the child interval
+    # between them is empty by construction. Tokens that
+    # cannot both be true of one pid are unknown, never
+    # proven gone.
+    return 'the holder token is older than the worker token, so who stands is unknown'
+      if !_process_started_not_before( $stranger, $worker );
+    for my $row (@$rows) {
+        next if $row->{pid} == $pid || !defined $row->{ppid} || $row->{ppid} != $pid;
+        my $child = defined $row->{ticks} && $row->{ticks} =~ /\A\d+\z/
+          ? "$row->{ticks}" : $row->{started};
+        return "child pid $row->{pid} carries no readable token"
+          if !defined $child || $child !~ /\A\d+\z/;
+        next if !_process_started_not_before( $child, $worker );
+        next if _process_started_not_before( $child, $stranger );
+        return "child pid $row->{pid} of the dead worker is still standing";
+    }
+    return undef;
+}
+
+# _dead_ajax_child_standing($rec, $pid)
+# Issue 618: the dead form of the judgement above. Windows
+# never reparents, so a worker already dead - at the first
+# pass, or ended on the TERM inside the grace - can leave
+# a live child still naming its pid, and liveness alone
+# consuming the record would discard the only record of
+# that orphan clean. A claimant started not before the
+# worker stands; one older was never its child; a claimant
+# with no readable token, or a record with no token to
+# compare one against, is unknown. A listing that hung or
+# failed dies by name in the scan itself inside a stop; a
+# listing empty of every row, or no road at all, is
+# unreadable here and refuses the same way.
+# Input: record, pid. Output: reason string, or undef.
+sub _dead_ajax_child_standing {
+    my ( $self, $rec, $pid ) = @_;
+    my $rows = $self->_identity_rows;
+
+    # Issue 618: a full listing exiting 0 with no row at
+    # all, not even the reader itself, answers no rows
+    # here, and so does a road that never answered. That
+    # is unreadable, never a table that answered nobody:
+    # no claimant was judged, so unknown refuses.
+    return 'the process listing could not be read, empty or unreadable'
+      if !defined $rows || !@$rows;
+    my $worker = defined $rec->{startticks} ? "$rec->{startticks}"
+      : defined $rec->{starttime} ? "$rec->{starttime}" : undef;
+    for my $row (@$rows) {
+        next if $row->{pid} == $pid || !defined $row->{ppid} || $row->{ppid} != $pid;
+        return "child pid $row->{pid} stands and the record carries no token to judge it against"
+          if !defined $worker || $worker !~ /\A\d+\z/;
+        my $child = defined $row->{ticks} && $row->{ticks} =~ /\A\d+\z/
+          ? "$row->{ticks}" : $row->{started};
+        return "child pid $row->{pid} carries no readable token"
+          if !defined $child || $child !~ /\A\d+\z/;
+        next if !_process_started_not_before( $child, $worker );
+        return "child pid $row->{pid} of the dead worker is still standing";
+    }
+    return undef;
 }
 
 # _started_not_before($child_row, $parent_row)
@@ -2368,6 +2536,14 @@ sub _escalate_proven_pids {
 # definedness. No pid is ever 0, and 0 is never a pid.
 sub stop_web {
     my ( $self, %args ) = @_;
+    return $self->_under_stop_ceiling( sub { $self->_stop_web_work(%args) } );
+}
+
+# _stop_web_work(%args)
+# stop_web's work itself, under the ceiling its entry set or
+# inherited. Input and output: stop_web's.
+sub _stop_web_work {
+    my ( $self, %args ) = @_;
     my $progress = $args{progress};
     $self->_progress_emit(
         $progress,
@@ -2462,6 +2638,7 @@ sub stop_web {
       ? grep { !$proven_listeners->{$_} } @all_listeners
       : ();
     my @dropped_at_term;
+    my $ajax_unclean = 0;
     my $send_checked = sub {
         my ( $signal, $basis, @pids ) = @_;
         return $self->_gated_signal( $signal,
@@ -2495,9 +2672,23 @@ sub stop_web {
         warn "d2 stop: pid $_ dropped unproven at the TERM is still "
           . "standing; record retained\n"
           for @dropped;
-        return 0 if @standing || @holders || @dropped || $companion_error;
+        return 0 if @standing || @holders || @dropped || $companion_error || $ajax_unclean;
         $self->_cleanup_web_files;
         return 1;
+    };
+    # Issue 618, Ryan's ruling: ajax takes the serve
+    # policy. The cash-out's verdict is consumed, never
+    # thrown away: unknown, unproven or standing ajax
+    # refuses by name, the ajax and web records both kept.
+    my $cash_ajax = sub {
+        my $clean = $self->_terminate_recorded_ajax_trees;
+        if ( !$clean ) {
+            $ajax_unclean = 1;
+            warn "d2 stop: recorded ajax unknown, unproven or "
+              . "left standing; ajax and web records retained, "
+              . "refusing to report the stop clean\n";
+        }
+        return $clean;
     };
     if ( !$pid && @listener_pids == 1 ) {
         $pid = $listener_pids[0];
@@ -2698,7 +2889,7 @@ sub stop_web {
         my $shutdown_waited = 0;
         while ( $self->_wait_for_windows_web_shutdown( $pid, $port, \@listener_pids, !$port_from_record ) ) {
             last if $shutdown_waited >= 10;
-            sleep $self->_runtime_poll_interval;
+            _charged_sleep $self->_runtime_poll_interval;
             $shutdown_waited += $self->_runtime_poll_interval;
         }
         my @still_listening = grep { kill 0, $_ } @listener_pids;
@@ -2754,7 +2945,7 @@ sub stop_web {
         # Windows; micro t/989 proved the child was dead and only the
         # registry entry survived). Mirror the reap here.
         $self->_reap_child_processes( $pid, @listener_pids, @legacy_web_pids, @ajax_worker_pids );
-        $self->_terminate_recorded_ajax_trees;
+        $cash_ajax->();
         my $win_clean = $cleanup_unless_standing->(
             $win_snapshot, $pid, @listener_pids, @ajax_worker_pids,
             @legacy_web_pids, @late_escalated_win );
@@ -2913,7 +3104,7 @@ sub stop_web {
             legacy_pids   => \@legacy_web_pids,
             titled_pids   => \@titled_web_pids,
         );
-        sleep $self->_runtime_poll_interval;
+        _charged_sleep $self->_runtime_poll_interval;
     }
 
     $self->_wait_for_web_teardown_bound( $pid, @titled_web_pids );
@@ -2933,7 +3124,7 @@ sub stop_web {
     $send_checked->( 'KILL', 'token-exact-unchanged', $unchanged->( 'serve', @still_listening ) );
     $send_checked->( 'KILL', 'token-exact-unchanged', $unchanged->( 'serve', grep { $self->_pid_is_running($_) } @legacy_web_pids ) );
     $send_checked->( 'KILL', 'token-exact-unchanged', $unchanged->( 'serve', grep { $self->_pid_is_running($_) } @titled_web_pids ) );
-    sleep $self->_runtime_poll_interval;
+    _charged_sleep $self->_runtime_poll_interval;
     my $released = $self->_wait_for_port_release($port);
     my @late_escalated;
     if ( !$released && $port ) {
@@ -3005,7 +3196,7 @@ sub stop_web {
     # spawn can land behind the teardown's back, with the
     # validated record reach beside the title and marker
     # finders above.
-    $self->_terminate_recorded_ajax_trees;
+    $cash_ajax->();
 
     # Issue 479: the late escalated generations stand in
     # the cleanup judgement too - a proven late listener
@@ -3614,7 +3805,7 @@ sub _stop_web_late_generations {
                 $self->_reap_child_processes(@overdue_pids);
             }
         }
-        sleep $self->_runtime_poll_interval;
+        _charged_sleep $self->_runtime_poll_interval;
         $waited += $self->_runtime_poll_interval;
     }
 
@@ -3642,18 +3833,24 @@ sub _stop_web_late_generations {
 # wait is the same ten seconds of polling however the clock
 # behaves.
 # Input: web pids (undef entries ignored).
-# Output: true value.
+# Output: 1 where none stands, 0 where one stands past the bound.
 sub _wait_for_web_teardown_bound {
     my ( $self, @pids ) = @_;
     @pids = grep { defined $_ && $_ =~ /^\d+$/ && $_ > 0 } @pids;
     return 1 if !@pids;
-    my $waited = 0;
+    my $waited   = 0;
+    my $standing = 0;
     while ( grep { $self->_pid_is_running($_) } @pids ) {
+        $standing = 1;
         last if $waited >= 10;
-        sleep $self->_runtime_poll_interval;
+        _charged_sleep $self->_runtime_poll_interval;
         $waited += $self->_runtime_poll_interval;
+        $standing = 0;
     }
-    return 1;
+    # Issue 618: the verdict is who stands, never the wait
+    # itself - pids standing past the window, or past a spent
+    # shared deadline that cut the window short, are unclean.
+    return $standing ? 0 : 1;
 }
 
 # _wait_for_unix_web_shutdown(%args)
@@ -3857,7 +4054,13 @@ sub _read_ajax_spawn_records {
         close $fh;
         next if !defined $rec{pid} || $rec{pid} !~ /^\d+\z/;
         next if !defined $rec{starttime} || $rec{starttime} !~ /^\d+\z/;
-        $rec{pgid} = $rec{pid} if !defined $rec{pgid} || $rec{pgid} !~ /^\d+\z/;
+        # Issue 618: a group of 0 or 1 is corrupt, never a
+        # worker's group - left standing it skipped every
+        # group probe and a dead leader was consumed clean
+        # over its orphan group. The spawn's own shape is
+        # the pid, as for a field that does not parse.
+        $rec{pgid} = $rec{pid}
+          if !defined $rec{pgid} || $rec{pgid} !~ /^\d+\z/ || $rec{pgid} <= 1;
         delete $rec{startticks}
           if defined $rec{startticks} && $rec{startticks} !~ /^\d+\z/;
         $rec{file}         = $path;
@@ -4421,7 +4624,8 @@ sub _census_recorded_ajax_trees {
     my @records = $self->_read_ajax_spawn_records;
     return 1 if !@records;
     my $rows = $self->_proc_tree_rows;
-    return 1 if !defined $rows;
+    # Issue 618: no listing is unknown, never a census taken.
+    return 0 if !defined $rows;
     for my $rec (@records) {
         next if $self->_ajax_record_state( $rows, $rec ) eq 'recycled';
         $rec->{targets} = $self->_ajax_record_targets( $rows, $rec );
@@ -4542,14 +4746,49 @@ sub _terminate_recorded_ajax_trees {
         # birth. A recycled or tokenless record is named and
         # left standing, never signalled. One shared 15
         # second deadline for the burst.
-        local $_SIGNAL_DEADLINE = time() + 15;
+        local $_SIGNAL_DEADLINE = _signal_burst_deadline();
         my @records = $self->_read_ajax_spawn_records;
         my @live;
+        my @unproven;
         for my $rec (@records) {
             my $pid = $rec->{pid};
-            next if !$self->_pid_is_running($pid);
+            if ( !$self->_pid_is_running($pid) ) {
+
+                # Issue 618: dead is not childless on
+                # Windows. A live child still naming the
+                # recorded pid keeps the record and the stop
+                # unclean, nobody signalled; the escape form
+                # keeps its ruled bounded shape.
+                if ( !$self->{_ajax_escape_cashout}
+                    && ( my $why = $self->_dead_ajax_child_standing( $rec, $pid ) ) )
+                {
+                    warn "d2 stop: recorded ajax pid $pid dead but $why; record left standing\n";
+                    push @unproven, $rec;
+                }
+                next;
+            }
             if ( !$self->_record_proves_pid( $rec, $pid, undef, 'ajax' ) ) {
-                warn "d2 stop: recorded ajax pid $pid is unproven or recycled; left standing\n";
+
+                # Issue 618: a readable different token is
+                # proven gone, not unclean for ever. The
+                # record is consumed and the stranger never
+                # signalled; a record carrying retained
+                # pairs is not consumed here, because those
+                # pairs name pids no listing has cleared.
+                # No readable token stays unproven below.
+                if ( !@{ $rec->{stored_pairs} || [] }
+                    && $self->_record_pid_recycled( $rec, $pid, undef, 'ajax' ) )
+                {
+                    if ( my $why = $self->_recycled_ajax_child_standing( $rec, $pid ) ) {
+                        warn "d2 stop: recorded ajax pid $pid recycled but $why; record left standing\n";
+                        push @unproven, $rec;
+                        next;
+                    }
+                    unlink $rec->{file};
+                    next;
+                }
+                warn "d2 stop: recorded ajax pid $pid is unproven; left standing\n";
+                push @unproven, $rec;
                 next;
             }
             push @live, $rec;
@@ -4560,12 +4799,20 @@ sub _terminate_recorded_ajax_trees {
                 1;
             };
         }
-        return 1 if $self->{_ajax_escape_cashout} || !@live;
+        return 1 if $self->{_ajax_escape_cashout};
+
+        # Issue 618: a live record no token proves is left
+        # standing and unclean, never a clean cash-out over
+        # it. The escape form above keeps its ruled shape.
+        return @unproven ? 0 : 1 if !@live;
         for ( 1 .. 20 ) {
             last if !grep { $self->_pid_is_running( $_->{pid} ) } @live;
             last if time() >= $_SIGNAL_DEADLINE;
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
+        my %proven_gone;
+        my %unclean;
+        my %consumed;
         for my $rec (@live) {
             my $pid = $rec->{pid};
             if ( $self->_pid_is_running($pid) ) {
@@ -4578,17 +4825,82 @@ sub _terminate_recorded_ajax_trees {
                         1;
                     };
                 }
+                elsif ( !@{ $rec->{stored_pairs} || [] }
+                    && $self->_record_pid_recycled( $rec, $pid, undef, 'ajax' ) )
+                {
+
+                    # The worker ended in the grace and a
+                    # stranger holds the pid now: proven
+                    # gone, consumed, never a survivor -
+                    # unless its own child still stands
+                    # naming it (issue 618), where the
+                    # record stands and the stop is unclean.
+                    if ( my $why = $self->_recycled_ajax_child_standing( $rec, $pid ) ) {
+
+                        # Issue 618: latched. The stranger
+                        # exiting just after the listing that
+                        # named the child must not unname it:
+                        # the verdict the stop's own evidence
+                        # made stands, the record with it.
+                        $unclean{ $rec->{file} } = 1;
+                        warn "d2 stop: recorded ajax pid $pid recycled but $why; record left standing\n";
+                    }
+                    else {
+                        $proven_gone{ $rec->{file} } = 1;
+                        unlink $rec->{file};
+                    }
+                }
                 else {
+                    $unclean{ $rec->{file} } = 1;
                     warn "d2 stop: recorded ajax pid $pid changed generation during the grace; left standing\n";
                 }
             }
-            unlink $rec->{file} if !$self->_pid_is_running($pid);
+            if ( !$unclean{ $rec->{file} }
+                && !$proven_gone{ $rec->{file} }
+                && !$self->_pid_is_running($pid) )
+            {
+
+                # Issue 618: never unconditional. A proven
+                # worker ending on the TERM or the KILL can
+                # leave its child standing, and the record
+                # is consumed only where no claimant does.
+                if ( my $why = $self->_dead_ajax_child_standing( $rec, $pid ) ) {
+                    $unclean{ $rec->{file} } = 1;
+                    warn "d2 stop: recorded ajax pid $pid dead but $why; record left standing\n";
+                }
+                else {
+                    $consumed{ $rec->{file} } = 1;
+                    unlink $rec->{file};
+                }
+            }
         }
-        # Parenthesised whole: unparenthesised, grep takes
-        # the ternary as its list and this returned the
-        # grep of 0 or 1, never whether a record stands.
-        return ( grep { $self->_pid_is_running( $_->{pid} ) } @live ) ? 0 : 1;
-    }
+        # Issue 618: the verdict in the open. The one-line
+        # form parsed the ternary into grep's list, so a
+        # survivor answered undef, no verdict at all.
+        my @survivors = grep {
+            !$proven_gone{ $_->{file} } && $self->_pid_is_running( $_->{pid} )
+        } @live;
+
+        # Issue 618: the slow KILL. A worker still running
+        # at the dead gate above and dead by this survivor
+        # probe was judged by neither, and clean over its
+        # standing child is the verdict neither made. Every
+        # record no gate consumed and no survivor probe
+        # names is judged dead here, at the moment the
+        # verdict itself rests on.
+        my %survivor = map { $_->{file} => 1 } @survivors;
+        for my $rec (@live) {
+            next if $survivor{ $rec->{file} } || $unclean{ $rec->{file} }
+              || $proven_gone{ $rec->{file} } || $consumed{ $rec->{file} };
+            if ( my $why = $self->_dead_ajax_child_standing( $rec, $rec->{pid} ) ) {
+                $unclean{ $rec->{file} } = 1;
+                warn "d2 stop: recorded ajax pid $rec->{pid} dead but $why; record left standing\n";
+            }
+            else {
+                unlink $rec->{file};
+            }
+        }
+        return ( @survivors || @unproven || %unclean ) ? 0 : 1;    }
     my @records = $self->_read_ajax_spawn_records;
     return 1 if !@records;
     my $own_group = getpgrp(0);
@@ -4602,7 +4914,59 @@ sub _terminate_recorded_ajax_trees {
     # a listing that fails mid-escalation stops the
     # escalation where it stands and preserves the records.
     my $rows = $self->_proc_tree_rows;
-    return 1 if !defined $rows;
+    # Issue 618: unknown refuses in the verdict too. The
+    # records stand preserved and nothing is signalled, as
+    # above, but a cash-out no listing could judge is not
+    # clean - on a host without procfs the recorded reach
+    # does not exist, and saying so is the truthful answer.
+    # A live holder there still needs that census; a dead
+    # record carrying nothing retained does not.
+    if ( !defined $rows ) {
+
+        # Issue 618: one record no listing is needed to
+        # judge. A pid not running, carrying no retained
+        # pairs, names nobody standing, so it is consumed
+        # clean instead of unclean for ever on a host with
+        # no procfs. A live holder under the unreadable
+        # listing, and a dead worker whose retained pairs
+        # name pids no listing has cleared, still refuse
+        # with their records preserved.
+        my $unknown = 0;
+        for my $rec (@records) {
+            # Issue 618: a dead leader is not a dead group.
+            # A worker that exited leaving a live child in
+            # its group, no retained pairs, must not be
+            # consumed clean over that orphan. The group
+            # probe needs no listing; a group still standing
+            # (EPERM is standing too, never dead) refuses
+            # with the record preserved, and the unproven
+            # child is left alive, never group-signalled on
+            # membership alone.
+            my $pgid = $rec->{pgid};
+            $pgid = $rec->{pid}
+              if !defined $pgid || $pgid !~ /\A\d+\z/ || $pgid <= 1;
+            # Issue 618: the field alone is not trusted. A
+            # corrupt pgid naming a truly dead third group
+            # answers nobody over the orphan's own group,
+            # so the recorded pid's own group is probed
+            # beside the field and either standing refuses.
+            my $group_standing = 0;
+            for my $group ( $pgid, $rec->{pid} ) {
+                next if !defined $group || $group !~ /\A\d+\z/ || $group <= 1;
+                $group_standing = 1 if kill( 0, -$group ) || $!{EPERM};
+            }
+            if ( !$self->_pid_is_running( $rec->{pid} )
+                && !$group_standing
+                && !@{ $rec->{stored_pairs} || [] } )
+            {
+                unlink $rec->{file};
+            }
+            else {
+                $unknown = 1;
+            }
+        }
+        return $unknown ? 0 : 1;
+    }
     my @active;
     for my $rec (@records) {
         # A record whose worker's pid stands recycled is
@@ -4648,7 +5012,7 @@ sub _terminate_recorded_ajax_trees {
         # the exit this call precedes is the escape's
         # immediate one.
         $rows = $self->_proc_tree_rows;
-        return 1 if !defined $rows;
+        return 0 if !defined $rows;
         for my $rec (@active) {
             unlink $rec->{file}
               if !$self->_ajax_record_anything_standing( $rows, $rec );
@@ -4661,7 +5025,7 @@ sub _terminate_recorded_ajax_trees {
     while ( $waited < 5 ) {
         my $standing = grep { $self->_ajax_record_anything_standing( $rows, $_ ) } @active;
         last if !$standing;
-        sleep $self->_runtime_poll_interval;
+        _charged_sleep $self->_runtime_poll_interval;
         $waited += $self->_runtime_poll_interval;
         $rows = $self->_proc_tree_rows;
         if ( !defined $rows ) { $listing_failed = 1; last; }
@@ -4699,14 +5063,14 @@ sub _terminate_recorded_ajax_trees {
         }
     }
 
-    return 1 if $listing_failed;
+    return 0 if $listing_failed;
 
     $rows = $self->_proc_tree_rows;
-    return 1 if !defined $rows;
+    return 0 if !defined $rows;
     my ( $admitted, $admit_rows, $admit_failed ) =
       $self->_admit_ajax_records_published_since( \%seen_record_file,
         $own_group );
-    return 1 if $admit_failed;
+    return 0 if $admit_failed;
     if ($admit_rows) {
         $rows = $admit_rows;
         push @active, @$admitted;
@@ -4785,7 +5149,7 @@ sub _terminate_recorded_ajax_trees {
             }
             my $grace = 0;
             while ( $grace < 2 ) {
-                sleep $self->_runtime_poll_interval;
+                _charged_sleep $self->_runtime_poll_interval;
                 $grace += $self->_runtime_poll_interval;
             }
             $rows = $self->_proc_tree_rows;
@@ -4817,7 +5181,7 @@ sub _terminate_recorded_ajax_trees {
             $rows = $self->_proc_tree_rows;
             last if !defined $rows;
             last if !grep { $self->_ajax_record_anything_standing( $rows, $_ ) } @active;
-            sleep $self->_runtime_poll_interval;
+            _charged_sleep $self->_runtime_poll_interval;
             $settle += $self->_runtime_poll_interval;
         }
     }
@@ -4982,7 +5346,7 @@ sub _wait_for_windows_proven_port_release {
         return 1
           if !scalar $self->_proven_serve_listeners( $port, \@standing )
           && !$self->_web_start_processes_for_port($port);
-        sleep 0.1;
+        _charged_sleep 0.1;
     }
     my @standing = $self->_listener_pids_for_port( $port, 1 );
     return !scalar $self->_proven_serve_listeners( $port, \@standing )
@@ -5249,6 +5613,15 @@ sub serve_all {
 # Output: list of stopped collector name strings.
 sub stop_collectors {
     my ( $self, %args ) = @_;
+    return $self->_under_stop_ceiling(
+        sub { $self->_stop_collectors_work(%args) } );
+}
+
+# _stop_collectors_work(%args)
+# stop_collectors' work itself, under the ceiling its entry
+# set or inherited. Input and output: stop_collectors'.
+sub _stop_collectors_work {
+    my ( $self, %args ) = @_;
     my $progress = $args{progress};
     my %wanted = map { $_ => 1 } @{ $args{names} || [] };
     my @targets = $self->_collector_stop_targets( \%wanted, $args{structured} ? 1 : 0 );
@@ -5278,19 +5651,40 @@ sub stop_collectors {
           && !( defined $loop_marker && !$loop_marker )
           ? $self->_identity_snapshot( $loop->{pid} )
           : undef;
+        # Issue 618: a collector proven standing through its
+        # TERM and KILL, its workers standing, or group
+        # survivors withheld unproven is this collector's
+        # unclean verdict, never the fleet's fatality - the
+        # re-die here left every collector after the survivor
+        # unattempted and returned no verdict at all. Only
+        # those standing shapes are consumed: an unknown scan
+        # refusal and every other failure still travel as the
+        # death they were, so unknown is never softened into
+        # a list a caller could read clean.
+        my $standing;
+        my $is_standing = sub {
+            my ($error) = @_;
+            return defined $error
+              && $error =~ /\ACollector '\Q$name\E' (?:did not stop after TERM and KILL|workers did not stop|process group survivors withheld)/;
+        };
         my $pid = eval { $self->{runner}->stop_loop($name) };
         if ($@) {
             my $error = $@;
             chomp $error;
-            $self->_progress_emit(
-                $progress,
-                {
-                    task_id => "stop_collector:$name",
-                    status  => 'failed',
-                    label   => "Stop collector $name",
-                }
-            );
-            die "Failed to stop collector '$name': $error\n";
+            if ( $is_standing->($error) ) {
+                $standing = $error;
+            }
+            else {
+                $self->_progress_emit(
+                    $progress,
+                    {
+                        task_id => "stop_collector:$name",
+                        status  => 'failed',
+                        label   => "Stop collector $name",
+                    }
+                );
+                die "Failed to stop collector '$name': $error\n";
+            }
         }
         # Issue 479: the confirmation signals only a holder
         # proven this collector - the runner-proven
@@ -5301,7 +5695,12 @@ sub stop_collectors {
         # signals), or proof standing now. A
         # pidfile number the runner refused is named and
         # left standing, never TERMd and KILLd here.
-        if ( defined $loop->{pid} && $loop->{pid} =~ /^\d+$/
+        if ( $standing ) {
+            # stop_loop already judged the survivor; no second
+            # escalation runs over its verdict inside the same
+            # ceiling.
+        }
+        elsif ( defined $loop->{pid} && $loop->{pid} =~ /^\d+$/
             && $self->_pid_is_running( $loop->{pid} )
             && !(
                 ( $proven_snapshot
@@ -5322,13 +5721,41 @@ sub stop_collectors {
             # snapshot captured before stop_loop, token exact
             # or nothing - never as a bare caller assertion
             # the escalation mints a basis from unchecked.
-            $self->_ensure_collector_pid_stopped(
-                $name, $loop->{pid},
-                $proven_snapshot
-                ? { proof => $self->_checked_proof(
-                        'caller-proven-collector', $loop->{pid} ),
-                    snapshot => $proven_snapshot }
-                : undef );
+            my $ensured = eval {
+                $self->_ensure_collector_pid_stopped(
+                    $name, $loop->{pid},
+                    $proven_snapshot
+                    ? { proof => $self->_checked_proof(
+                            'caller-proven-collector', $loop->{pid} ),
+                        snapshot => $proven_snapshot }
+                    : undef );
+                1;
+            };
+            if ( !$ensured ) {
+                my $error = $@ || 'unknown error';
+                chomp $error;
+                die "$error\n" if !$is_standing->($error);
+                $standing = $error;
+            }
+        }
+        if ( $standing ) {
+            warn "d2 stop: collector '$name' left standing: $standing; "
+              . "record retained, remaining collectors continue\n";
+            $self->_progress_emit(
+                $progress,
+                {
+                    task_id => "stop_collector:$name",
+                    status  => 'failed',
+                    label   => "Stop collector $name",
+                }
+            );
+            push @stopped, {
+                name    => $name,
+                pid     => defined $pid ? $pid : $loop->{pid},
+                status  => 'left standing',
+                details => $standing,
+            };
+            next;
         }
         if ( $args{structured} && !defined $loop->{pid} ) {
             # The command layer's stop (d2 collector stop, and the
@@ -5361,7 +5788,10 @@ sub stop_collectors {
         };
     }
     return @stopped if $args{structured};
-    return @names;
+    # The plain road names only who stopped: a survivor in
+    # this list was read stopped by every caller that maps it.
+    return map { $_->{name} }
+      grep { ( $_->{status} // '' ) eq 'stopped' } @stopped;
 }
 
 # _collector_pid_proven($name, $pid)
@@ -5398,12 +5828,20 @@ sub _collector_pid_proven {
         return 0;
     }
     my $runner = $self->{runner} or return 0;
-    return 1
-      if $runner->can('_is_managed_loop')
-      && eval { $runner->_is_managed_loop( $pid, $name ) };
-    return 1
-      if $runner->can('_state_confirms_managed_loop')
-      && eval { $runner->_state_confirms_managed_loop( $name, $pid ) };
+    # Issue 618: the evals guard a runner that cannot answer,
+    # never a scan the bound ended - that refusal travels,
+    # or unknown reads as unproven and the live holder is
+    # left under a clean verdict.
+    local $@;
+    my $managed = $runner->can('_is_managed_loop')
+      ? eval { $runner->_is_managed_loop( $pid, $name ) } : undef;
+    _rethrow_unknown_stop_scan($@);
+    return 1 if $managed;
+    $@ = '';
+    my $confirmed = $runner->can('_state_confirms_managed_loop')
+      ? eval { $runner->_state_confirms_managed_loop( $name, $pid ) } : undef;
+    _rethrow_unknown_stop_scan($@);
+    return 1 if $confirmed;
     return 0;
 }
 
@@ -5483,7 +5921,7 @@ sub _ensure_collector_pid_stopped {
         $self->_checked_proof( 'caller-proven-collector', $pid ), $pid );
     for ( 1 .. 20 ) {
         last if !$self->_pid_is_running($pid);
-        sleep 0.1;
+        _charged_sleep 0.1;
     }
 
     # Rechecked before KILL: the generation the TERM went
@@ -5498,7 +5936,7 @@ sub _ensure_collector_pid_stopped {
             $self->_checked_proof( 'token-exact-unchanged', $pid ), $pid );
         for ( 1 .. 20 ) {
             last if !$self->_pid_is_running($pid);
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
     }
 
@@ -5669,10 +6107,18 @@ sub _collector_stop_fallback_names {
 # Output: hash reference describing stopped processes.
 sub stop_all {
     my ( $self, %args ) = @_;
-    return {
-        web_pid   => $self->stop_web( progress => $args{progress} ),
-        collectors => [ $self->stop_collectors( progress => $args{progress} ) ],
-    };
+
+    # Issue 618: one deadline for the whole stop, both phases
+    # inheriting it exact through their own entries.
+    return $self->_under_stop_ceiling(
+        sub {
+            return {
+                web_pid => $self->stop_web( progress => $args{progress} ),
+                collectors =>
+                  [ $self->stop_collectors( progress => $args{progress} ) ],
+            };
+        }
+    );
 }
 
 # restart_all(%args)
@@ -5886,11 +6332,18 @@ sub restart_target {
             ( @names ? ( names => \@names ) : () ),
             structured => 1,
         );
+        # Issue 618: a collector left standing is never started
+        # over and never written restarted; it rides into the
+        # result with the stop's own verdict.
+        my @standing =
+          grep { ( $_->{status} // '' ) ne 'stopped' } @stopped;
+        @stopped = grep { ( $_->{status} // '' ) eq 'stopped' } @stopped;
         my @started;
         if (@names) {
-            @started = ( $self->start_named_collector( name => $names[0], progress => $args{progress} ) );
+            @started = ( $self->start_named_collector( name => $names[0], progress => $args{progress} ) )
+              if !@standing;
         }
-        elsif (@stopped) {
+        elsif ( @stopped || @standing ) {
             # Restart the collectors that were actually running, including
             # manual ones. start_collectors with no names skips manual
             # collectors, so restart each stopped collector by name.
@@ -5903,14 +6356,23 @@ sub restart_target {
         }
         my %stopped = map { $_->{name} => $_ } @stopped;
         $result{collectors} = [
-            map {
+            ( map {
                 {
                     name   => $_->{name},
                     pid    => $_->{pid},
                     status => 'restarted',
                     details => defined $stopped{ $_->{name} } ? 'stopped then started' : 'started',
                 }
-            } @started
+            } @started ),
+            ( map {
+                {
+                    name    => $_->{name},
+                    pid     => $_->{pid},
+                    status  => 'left standing',
+                    details => $_->{details}
+                      || 'stop left the collector standing; no second loop started',
+                }
+            } @standing ),
         ];
         return \%result;
     }
@@ -6895,7 +7357,7 @@ sub _stop_web_pid_for_lifetime_owner {
         $self->_checked_proof( 'gate:serve', $pid ), $pid );
     for ( 1 .. 30 ) {
         return $pid if !$self->_pid_is_running($pid);
-        sleep $self->_runtime_poll_interval;
+        _charged_sleep $self->_runtime_poll_interval;
     }
     $self->_gated_signal( 'KILL',
         $self->_checked_proof( 'token-exact-unchanged', $pid ), $pid )
@@ -6939,7 +7401,7 @@ sub _windows_process_tree_rows {
     my $powershell = _powershell_command;
     return if !length $powershell;
     my ( $stdout, undef, $exit_code ) = capture {
-        system(
+        _bounded_system(
             $powershell,
             '-NoLogo',
             '-NoProfile',
@@ -6957,6 +7419,14 @@ sub _windows_process_tree_rows {
         );
         return $? >> 8;
     };
+    # Issue 618: unknown refuses. This listing is the
+    # identity evidence itself, and a 124 read as no listing
+    # made every live holder merely unproven - records
+    # cleaned away, collectors reported stopped and a
+    # recorded ajax worker clean, all over processes still
+    # standing. A recycled or tokenless record stays
+    # positively unproven: only the bound's own 124 dies.
+    _refuse_unknown_stop_scan( $exit_code, 'PowerShell process tree' );
     return if $exit_code != 0 || !defined $stdout;
     my @rows;
     for my $line ( split /\n/, $stdout ) {
@@ -7038,7 +7508,7 @@ sub _kill_exact_pids {
     for my $pid ( grep { defined $_ && /^\d+$/ && $_ > 0 } @pids ) {
         my @taskkill = ( _taskkill_command, '/PID', $pid, '/F' );
         my ( $stdout, $stderr, $exit_code ) = capture {
-            system @taskkill;
+            _bounded_system @taskkill;
             return $? >> 8;
         };
         $ended++ if $exit_code == 0 || join( ' ', grep { defined } $stdout, $stderr ) =~ /not found/i;
@@ -7154,7 +7624,7 @@ sub _stop_web_pid_as_its_watcher {
     for ( 1 .. 30 ) {
         return $refused_standing->() ? undef : $pid
           if !$self->_pid_is_running($pid);
-        sleep $self->_runtime_poll_interval;
+        _charged_sleep $self->_runtime_poll_interval;
     }
 
     # Issue 479: the final kill rechecks the generation the
@@ -7299,7 +7769,7 @@ sub _web_pid_outlives_stop_confirm {
     my $looks = $self->_web_stop_confirm_looks;
     for my $look ( 1 .. $looks ) {
         return 0 if !$self->_pid_is_running($pid);
-        sleep $self->_web_stop_confirm_pause_seconds if $look < $looks;
+        _charged_sleep $self->_web_stop_confirm_pause_seconds if $look < $looks;
     }
     return 1;
 }
@@ -7455,7 +7925,7 @@ sub _stop_collector_supervisor {
             $pid );
         for ( 1 .. 20 ) {
             last if !$self->_pid_is_running($pid);
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
 
         # Issue 479: KILL only the generation the TERM went
@@ -7467,7 +7937,7 @@ sub _stop_collector_supervisor {
             { kind => 'collector-supervisor' } );
         for ( 1 .. 20 ) {
             last if !$self->_pid_is_running($pid);
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
         $self->_reap_child_process($pid);
 
@@ -8306,7 +8776,7 @@ sub _replace_path_via_powershell {
     return ( 0, 'Unable to resolve a PowerShell executable for the dashboard runtime' )
       if !length $powershell;
     my ( $stdout, $stderr, $exit_code ) = capture {
-        system $powershell, '-NoLogo', '-NoProfile', '-Command', join '; ', @script;
+        _bounded_system $powershell, '-NoLogo', '-NoProfile', '-Command', join '; ', @script;
         return $? >> 8;
     };
     return ( 1, '' ) if $exit_code == 0;
@@ -8401,7 +8871,7 @@ sub _send_signal {
         # is the KILL step's alone.
         push @taskkill, '/F' if $signal =~ /\AKILL\z/i;
         my ( $stdout, $stderr, $exit_code ) = capture {
-            system @taskkill;
+            _bounded_system @taskkill;
             return $? >> 8;
         };
         return scalar @targets if $exit_code == 0;
@@ -8419,15 +8889,25 @@ sub _send_signal {
             # supported", so the restart died while the web was already
             # down and printed plain text instead of JSON. The stop's goal
             # is the target being gone: verify that directly, with the same
-            # bounded wait the other stop paths use, and only die when a
-            # target is still alive afterwards. Callers re-verify liveness
+            # bounded wait the other stop paths use, and only report a
+            # failure when a target is still alive afterwards. Callers re-verify liveness
             # themselves (stop_web escalates, _ensure_collector_pid_stopped
             # dies on a survivor), so a target that is verifiably gone can
             # never be masked by this.
+            # Issue 618: 124 is the bounded road's timeout -
+            # the command already spent its whole bound, or
+            # the ceiling was spent before it started, so
+            # the verify below reads liveness once and waits
+            # for nothing. Waiting again would charge the
+            # same hang twice.
             for ( 1 .. 20 ) {
+                last if $exit_code == 124;
                 last if !grep { $self->_pid_is_running($_) } @targets;
                 last if defined $_SIGNAL_DEADLINE && time() >= $_SIGNAL_DEADLINE;
-                sleep 0.1;
+                last
+                  if defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE
+                  && time() >= $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE;
+                _charged_sleep 0.1;
             }
             my @still_running = grep { $self->_pid_is_running($_) } @targets;
             return scalar @targets if !@still_running;
@@ -8440,10 +8920,18 @@ sub _send_signal {
             # and dying here would end the stop before that
             # step runs (CodeRabbit review 6342170682, third
             # Major). The TERM send returns with nothing
-            # stopped; the die below is the KILL step's alone.
+            # stopped; the named failure below is the KILL step's.
             return 0 if $signal =~ /\ATERM\z/i;
         }
-        die "Failed to stop Windows process ids $joined: $stderr$stdout"
+        # Issue 618: a failed KILL is reported, never fatal.
+        # Dying here ended the whole stop over one survivor,
+        # before the caller's own verdict - every caller
+        # re-verifies liveness itself, so the truthful answer
+        # is nothing stopped, the survivor named, and the
+        # stop's verdict false over it. A hung taskkill
+        # abandoned at its bound lands here the same way.
+        warn "Failed to stop Windows process ids $joined: "
+          . ( $stderr || '' ) . ( $stdout || '' ) . "\n"
           if $signal =~ /\AKILL\z/i;
         return 0;
     }
@@ -8603,7 +9091,7 @@ sub _pkill_perl {
     my ( $self, $pattern, $exclude, $scope ) = @_;
     local $?;
     return 0 if !$scope || !$scope->{runtime_root};
-    local $_SIGNAL_DEADLINE = time() + 15;
+    local $_SIGNAL_DEADLINE = _signal_burst_deadline();
     my $floor = sub { return $_[0] <= 4 || $_[0] == $$ };
     my $token_of = sub { return $self->_identity_snapshot( $_[0] )->{ $_[0] } };
     my $marker_of = sub {
@@ -8642,7 +9130,7 @@ sub _pkill_perl {
         for ( 1 .. 20 ) {
             last if !grep { $self->_pid_is_running($_) } @pids;
             last if time() >= $_SIGNAL_DEADLINE;
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
     };
 
@@ -9082,7 +9570,7 @@ sub _ps_processes {
         my $powershell = _powershell_command;
         return () if !length $powershell;
         my ( $stdout, undef, $exit_code ) = capture {
-            system(
+            _bounded_system(
                 $powershell,
                 '-NoLogo',
                 '-NoProfile',
@@ -9091,6 +9579,7 @@ sub _ps_processes {
             );
             return $? >> 8;
         };
+        _refuse_unknown_stop_scan( $exit_code, 'PowerShell process table' );
         return if $exit_code != 0;
         return () if !defined $stdout;
         my @procs;
@@ -9104,9 +9593,10 @@ sub _ps_processes {
         return @procs;
     }
     my ( $stdout, undef, $exit_code ) = capture {
-        system 'ps', '-eo', 'pid=,uid=,args=';
+        _bounded_system 'ps', '-eo', 'pid=,uid=,args=';
         return $? >> 8;
     };
+    _refuse_unknown_stop_scan( $exit_code, 'ps process table' );
     return if $exit_code != 0;
     my @procs;
     for my $line ( split /\n/, $stdout ) {
@@ -9171,16 +9661,23 @@ sub _listener_pids_for_port {
         }
         my $powershell = _powershell_command;
         return () if !length $powershell;
+
+        # Issue 618: Get-NetTCPConnection errors on no match
+        # under Stop, and a nonzero scan inside a stop is
+        # unknown. The legitimate nobody - ObjectNotFound
+        # alone - exits 0 empty; every other error travels
+        # nonzero and refuses.
         my ( $stdout, undef, $exit_code ) = capture {
-            system(
+            _bounded_system(
                 $powershell,
                 '-NoLogo',
                 '-NoProfile',
                 '-Command',
-                qq{\$ErrorActionPreference = 'Stop'; Get-NetTCPConnection -LocalPort $port -State Listen | Select-Object -ExpandProperty OwningProcess},
+                qq{\$ErrorActionPreference = 'Stop'; try { Get-NetTCPConnection -LocalPort $port -State Listen | Select-Object -ExpandProperty OwningProcess } catch { if (\$_.CategoryInfo.Category -eq 'ObjectNotFound' -or \$_.FullyQualifiedErrorId -match 'NotFound') { exit 0 }; throw }},
             );
             return $? >> 8;
         };
+        _refuse_unknown_stop_scan( $exit_code, 'PowerShell listener' );
         if ( $exit_code == 0 && defined $stdout && $stdout ne '' ) {
             my %seen;
             return grep { !$seen{$_}++ } map { /^\s*(\d+)\s*$/ ? ($1 + 0) : () } split /\n/, $stdout;
@@ -9188,32 +9685,93 @@ sub _listener_pids_for_port {
         return ();
     }
     if ( !command_in_path('ss') ) {
+        delete $self->{_listener_lsof_answered};
         my @pids = $self->_listener_pids_for_port_via_lsof($port);
         return @pids if @pids;
-        return $self->_listener_pids_for_port_via_proc($port);
+        return $self->_listener_pids_for_port_via_proc( $port,
+            defined $self->{_listener_lsof_answered}
+              && !$self->{_listener_lsof_answered} ? 1 : 2 );
     }
     my ( $stdout, $stderr, $exit_code ) = capture {
-        system 'ss', '-ltnp', "( sport = :$port )";
+        _bounded_system 'ss', '-ltnp', "( sport = :$port )";
         return $? >> 8;
     };
     my @pids;
     my $has_stdout = defined $stdout && $stdout ne '';
     if ( $exit_code == 0 && $has_stdout ) {
+
+        # Issue 618: a LISTEN row with no pid= is a listener
+        # the scan itself proved standing, its owner unknown
+        # (another user's socket, ss without the rights to
+        # name it). Inside a stop that refuses, as the proc
+        # inode does; the fallback roads giving nobody never
+        # launder it, and a query keeps degrading.
+        if ( defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE ) {
+
+            # Issue 618: re-read before refusing, as the proc
+            # inode does. A pidless listener closing under
+            # its own judgement is the ordinary stop race,
+            # and dying on the first read makes an ordinary
+            # stop fatal for a listener already gone. One
+            # standing on every read refuses exactly as
+            # before; a fresh read naming pids, or nobody,
+            # is the judgement that stands.
+            for ( 1 .. 3 ) {
+                last
+                  if !grep { /\bLISTEN\b/ && !/pid=\d+/ }
+                  split /\n/, $stdout;
+                die "d2 stop: ss listener scan for port $port found a "
+                  . "listener standing with its owner unknown, refusing "
+                  . "to report the stop clean\n"
+                  if $_ == 3;
+                _charged_sleep 0.1;
+                my ( $fresh, undef, $fresh_exit ) = capture {
+                    _bounded_system 'ss', '-ltnp', "( sport = :$port )";
+                    return $? >> 8;
+                };
+                _refuse_unknown_stop_scan( $fresh_exit, 'ss listener' );
+                $stdout = defined $fresh ? $fresh : '';
+            }
+        }
         my %seen;
         @pids = grep { !$seen{$_}++ } ( $stdout =~ /pid=(\d+)/g );
         @pids = $self->_listener_pids_with_proc_holders( \@pids, $port ) if @pids;
     }
     else {
-        my $ss_missing = 0;
-        if ( $exit_code == 127 || $exit_code == 255 ) {
-            $ss_missing = 1;
+        # Issue 618: inside a stop, ss absent is the
+        # bounded road's own 127 Can't exec shape, exactly.
+        # Exit 255 with "Cannot open netlink socket: No
+        # such file or directory" is ss standing and
+        # failing - neither the code nor the words are
+        # absence - and it refuses, the lsof and proc roads
+        # giving nobody never laundering a scan that never
+        # answered. Outside a stop a query keeps its old
+        # degradation whole: 127, 255 or a missing-tool
+        # stderr takes those roads, any other failure
+        # answers nobody, never fatal.
+        my $ss_missing;
+        if ( defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE ) {
+            $ss_missing =
+                 $exit_code == 127
+              && defined $stderr
+              && $stderr =~ /Can't exec/ ? 1 : 0;
+            _refuse_unknown_stop_scan( $exit_code, 'ss listener' )
+              if !$ss_missing;
         }
-        elsif ( defined $stderr && $stderr =~ /(?:not found|No such file or directory|Can't exec)/i ) {
-            $ss_missing = 1;
+        else {
+            $ss_missing =
+              ( $exit_code == 127 || $exit_code == 255 )
+              || ( defined $stderr
+                && $stderr =~ /(?:not found|No such file or directory|Can't exec)/i )
+              ? 1 : 0;
         }
         if ($ss_missing) {
+            delete $self->{_listener_lsof_answered};
             @pids = $self->_listener_pids_for_port_via_lsof($port);
-            @pids = $self->_listener_pids_for_port_via_proc($port) if !@pids;
+            @pids = $self->_listener_pids_for_port_via_proc( $port,
+                defined $self->{_listener_lsof_answered}
+                  && !$self->{_listener_lsof_answered} ? 1 : 2 )
+              if !@pids;
         }
     }
     return @pids;
@@ -9414,7 +9972,7 @@ sub _foreign_listener_pids {
         return () if is_windows();
         local $?;
         my ( $stdout, undef, $exit_code ) = capture {
-            system 'ps', '-eo', 'pid=,ppid=';
+            _bounded_system 'ps', '-eo', 'pid=,ppid=';
             return $? >> 8;
         };
         return () if $exit_code != 0 || !defined $stdout;
@@ -9523,10 +10081,23 @@ sub _listener_pids_for_port_via_lsof {
     local $?;
     return () if !$port;
     my ( $stdout, $stderr, $exit_code ) = capture {
-        system 'lsof', '-nP', "-iTCP:$port", '-sTCP:LISTEN', '-Fp';
+        _bounded_system 'lsof', '-nP', "-iTCP:$port", '-sTCP:LISTEN', '-Fp';
         return $? >> 8;
     };
-    return () if $exit_code != 0 || !defined $stdout || $stdout eq '';
+    _refuse_unknown_stop_scan( $exit_code, 'lsof listener', $stderr, 1 );
+
+    # Issue 618: whether this road answered at all. Exit 0,
+    # and exit 1 silent (no match, or a holder printed all
+    # the same), are answers; the 127 Can't exec absence is
+    # not, and only then must the proc road behind it answer
+    # or refuse. A holder lsof itself printed on exit 1 is
+    # read, never discarded into nobody.
+    my $silent = !( defined $stderr && $stderr =~ /\S/ );
+    $self->{_listener_lsof_answered} =
+      ( $exit_code == 0 || ( $exit_code == 1 && $silent ) ) ? 1 : 0;
+    return ()
+      if !( $exit_code == 0 || ( $exit_code == 1 && $silent ) )
+      || !defined $stdout || $stdout eq '';
     my %seen;
     my @pids;
     for my $line ( split /\n/, $stdout ) {
@@ -9551,10 +10122,11 @@ sub _listener_pids_for_port_via_netstat {
     # status.
     local $?;
     return () if !$port;
-    my ( $stdout, undef, $exit_code ) = capture {
-        system 'netstat', '-ano', '-p', 'tcp';
+    my ( $stdout, $stderr, $exit_code ) = capture {
+        _bounded_system 'netstat', '-ano', '-p', 'tcp';
         return $? >> 8;
     };
+    _refuse_unknown_stop_scan( $exit_code, 'netstat listener', $stderr, 1 );
     return () if $exit_code != 0 || !defined $stdout || $stdout eq '';
     my %seen;
     my @pids;
@@ -9572,10 +10144,79 @@ sub _listener_pids_for_port_via_netstat {
 # Input: TCP port integer.
 # Output: list of process ids.
 sub _listener_pids_for_port_via_proc {
-    my ( $self, $port ) = @_;
-    my %inode = map { $_ => 1 } $self->_listener_socket_inodes_for_port($port);
-    return () if !%inode;
-    return $self->_process_pids_for_socket_inodes( \%inode );
+    my ( $self, $port, $road_required ) = @_;
+
+    # Issue 618: where ss and lsof are both absent this is
+    # the only road left, and inside a stop no road answered
+    # is unknown, never a released port. A table standing
+    # empty answered and stays clean; no table at all
+    # refuses, and a listening inode no fd attributes is a
+    # listener proven standing with its owner unknown. The
+    # union and query roads pass no requirement: ss already
+    # answered there, and a query keeps degrading.
+    my $in_stop =
+      defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE;
+    my $required = $road_required && $road_required == 1 && $in_stop;
+
+    # Issue 618: lsof answering nobody (exit 1 silent,
+    # another user's socket exactly) never launders a proc
+    # table proving a listener. Mode 2 judges a table that
+    # stands; no table at all stays lsof's road, clean,
+    # and only the required road dies for want of one.
+    my $judge = $road_required && $in_stop;
+    if ($required) {
+        my @tables = grep { -r $_ } $self->_listener_socket_table_paths;
+        die "d2 stop: no listener scan road answered for port $port; "
+          . "who stands is unknown, refusing to report the stop clean\n"
+          if !@tables;
+    }
+    if ( !$judge ) {
+        my %inode = map { $_ => 1 } $self->_listener_socket_inodes_for_port($port);
+        return () if !%inode;
+        return $self->_process_pids_for_socket_inodes( \%inode );
+    }
+
+    # Issue 618: the fresh table whole, never only the
+    # inode first refused. A listener replaced during the
+    # fd scan, attribution lost between scans, and a
+    # listener closing mid-scan are all one shape: the
+    # table moved, so it is judged again whole, bounded.
+    # Holders come from the judging scan itself, never a
+    # further scan nobody judged; a wait asking again
+    # reads any loss after that moment for itself.
+    for my $attempt ( 1 .. 4 ) {
+        my %inode = map { $_ => 1 } $self->_listener_socket_inodes_for_port($port);
+        return () if !%inode;
+        my ( @pids, @unattributed, %seen );
+        for my $inode ( sort { $a <=> $b } keys %inode ) {
+            my @holders =
+              $self->_process_pids_for_socket_inodes( { $inode => 1 } );
+            if (@holders) {
+                push @pids, grep { !$seen{$_}++ } @holders;
+            }
+            else {
+                push @unattributed, $inode;
+            }
+        }
+        return @pids if !@unattributed;
+        my %still = map { $_ => 1 }
+          $self->_listener_socket_inodes_for_port($port);
+        return () if !%still;
+        my $moved =
+          ( join( ',', sort { $a <=> $b } keys %still )
+              ne join( ',', sort { $a <=> $b } keys %inode ) ) ? 1 : 0;
+        if ($moved) {
+            next if $attempt < 4;
+            die "d2 stop: listener scan for port $port never stood "
+              . "still long enough to judge; who stands is unknown, "
+              . "refusing to report the stop clean\n";
+        }
+        die "d2 stop: listener scan for port $port found a listening "
+          . "socket no process attributes; a listener is standing, "
+          . "its owner unknown, refusing to report the stop clean\n"
+          if grep { $still{$_} } @unattributed;
+    }
+    return ();
 }
 
 # _listener_addrs_for_port($port)
@@ -9774,7 +10415,7 @@ sub _wait_for_port_release {
     # port accepts.
     for ( 1 .. 50 ) {
         return 1 if !scalar $self->_listener_pids_for_port( $port, 1 );
-        sleep 0.1;
+        _charged_sleep 0.1;
     }
     return !scalar $self->_listener_pids_for_port( $port, 1 );
 }
@@ -10409,10 +11050,14 @@ sub _read_process_title {
         return;
     }
 
-    my ( $stdout, undef, $exit_code ) = capture {
-        system 'ps', '-o', 'args=', '-p', $pid;
+    my ( $stdout, $stderr, $exit_code ) = capture {
+        _bounded_system 'ps', '-o', 'args=', '-p', $pid;
         return $? >> 8;
     };
+    # Issue 618: unknown refuses at the per-pid title scan
+    # too, as in the collector runner: no answer is never
+    # the negative answer that leaves a live holder clean.
+    _refuse_unknown_stop_scan( $exit_code, 'process title', $stderr, 0, $stdout, $pid );
     return if $exit_code != 0;
     $stdout =~ s/\s+$// if defined $stdout;
     return $stdout;
@@ -10451,7 +11096,7 @@ sub _read_process_state {
     }
 
     my ( $stdout, undef, $exit_code ) = capture {
-        system 'ps', '-o', 'stat=', '-p', $pid;
+        _bounded_system 'ps', '-o', 'stat=', '-p', $pid;
         return $? >> 8;
     };
     return if $exit_code != 0;

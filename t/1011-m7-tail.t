@@ -1276,8 +1276,7 @@ sub _m7_tokened_rows {
     my @matches = $M7_MANAGER->_managed_ajax_processes(
         [ { pid => $plain, uid => $<, args => 'd2 ajax: singleton' } ] );
     is( scalar(@matches), 0,
-        'ajax processes: a prefix title with no marker proves nobody on any platform' );
-    _m7_kill_child($plain);
+        'ajax processes: a prefix title with no marker proves nobody on any platform' );    _m7_kill_child($plain);
 
     my $root = $M7_MANAGER->{paths}->state_root;
     my $one = _m7_spawn_sleep(
@@ -1381,6 +1380,15 @@ sub _m7_tokened_rows {
     {
         no warnings qw(redefine);
         local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 1 };
+        # The fabricated pids must meet no real listing: on real
+        # Windows _identity_rows falls through to the PowerShell
+        # tree, where a standing pid 1008 (or a tokened 1001)
+        # would judge these rows against a stranger's generation.
+        # An ANSWERED listing naming none of them, never [] or
+        # undef: empty conflated answered-nobody with unknown,
+        # and unknown is what 618 refuses on.
+        local *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+          sub { _m7_tokened_rows(999001) };
         local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
             my ( $self, $pid, $key ) = @_;
             return $marker{"$pid:$key"};
@@ -1986,10 +1994,13 @@ sub _m7_tokened_rows {
 # TERM wait sees a dead target at once. The no-op fake exits 1
 # without ending anything, so the wait runs its full budget and
 # the target is still running. What the two sends then do is
-# the settled contract (issue 343): the TERM send returns 0
-# and does not die, because a standing target after a graceful
-# TERM is the caller's escalation to make; the KILL send to
-# the same survivor dies, naming the pid.
+# the settled contract (issue 343, KILL half restated by
+# issue 618): the TERM send returns 0 and does not die,
+# because a standing target after a graceful TERM is the
+# caller's escalation to make; the KILL send to the same
+# survivor also returns - a truthful 0, never a die that
+# ends the whole stop before the caller's own verdict -
+# and warns once, naming the surviving pid.
 {
     my $dir     = tempdir( CLEANUP => 1 );
     my $fakebin = File::Spec->catdir( $dir, 'fakebin' );
@@ -2015,18 +2026,46 @@ sub _m7_tokened_rows {
     my $dir     = tempdir( CLEANUP => 1 );
     my $fakebin = File::Spec->catdir( $dir, 'fakebin' );
     mkdir $fakebin or die "Unable to mkdir $fakebin: $!";
-    _make_executable( File::Spec->catfile( $fakebin, 'taskkill' ),
-        "#!/bin/sh\nexit 1\n" );
+    # By real OS, as _kill_exact_pids above (R188): an
+    # extensionless sh script wins command_in_path on real
+    # Windows too, but CreateProcess cannot run it, so the
+    # bounded road answered its 127 spawn failure and the
+    # survivor cells passed on a command that never ran. The
+    # .bat is the no-op taskkill itself, exiting 1.
+    if ( $^O eq 'MSWin32' ) {
+        _make_executable( File::Spec->catfile( $fakebin, 'taskkill.bat' ),
+            "\@echo off\r\nexit /b 1\r\n" );
+    }
+    else {
+        _make_executable( File::Spec->catfile( $fakebin, 'taskkill' ),
+            "#!/bin/sh\nexit 1\n" );
+    }
     local $ENV{PATH} = join $Config{path_sep}, $fakebin, $ENV{PATH};
     local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
     my $victim = _m7_spawn_sleep();
+    my @warnings;
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    my $failed = sub { return grep { /Failed to stop Windows process ids/ } @warnings };
     my $term_ret;
     my $term_ok = eval { $term_ret = $M7_MANAGER->_send_signal( 'TERM', $victim ); 1 };
     ok( $term_ok && defined $term_ret && $term_ret == 0,
         'send signal: a TERM the target survives returns 0 and does not die - the caller escalates' );
-    eval { $M7_MANAGER->_send_signal( 'KILL', $victim ); 1 };
-    like( $@, qr/Failed to stop Windows process ids $victim/,
-        'send signal: a KILL the target survives dies, naming the surviving pid' );
+    is( scalar $failed->(), 0,
+        'send signal: a TERM the target survives names no stop failure - that is the KILL step alone' );
+    my $kill_ret;
+    my $kill_ok = eval { $kill_ret = $M7_MANAGER->_send_signal( 'KILL', $victim ); 1 };
+    my $kill_error = $kill_ok ? '' : $@;
+    is( $kill_error, '',
+        'send signal: a KILL the target survives does not die (issue 618) - the caller verdict still runs' );
+    is( $kill_ret, 0,
+        'send signal: a KILL the target survives returns 0 - nothing stopped, never a false success' );
+    my @named = $failed->();
+    is( scalar @named, 1,
+        'send signal: a KILL the target survives warns exactly once' );
+    like( $named[0] || '', qr/\AFailed to stop Windows process ids $victim:/,
+        'send signal: the warning names the surviving pid' );
+    is( $M7_MANAGER->_pid_is_running($victim), 1,
+        'send signal: the target really is still standing, so the zero is the truth (premise)' );
     _m7_kill_child($victim);
 }
 
@@ -3109,8 +3148,7 @@ HELPER
         open my $bfh, '>', $bat or die "Unable to write $bat: $!";
         print {$bfh} "\@echo off\r\n";
         print {$bfh} '"' . $^X . '" "' . $helper . "\" %*\r\n";
-        print {$bfh} "exit /b %ERRORLEVEL%\r\n";
-        close $bfh or die "Unable to close $bat: $!";
+        print {$bfh} "exit /b %ERRORLEVEL%\r\n";        close $bfh or die "Unable to close $bat: $!";
         return $dir;
     }
     my $script = File::Spec->catfile( $dir, 'taskkill' );
@@ -3333,9 +3371,34 @@ sub _m7_fake_powershell_dir {
             'terminate_loop_workers: the withheld worker is named' );
         no warnings qw(redefine);
         local *Developer::Dashboard::CollectorRunner::_worker_process_identity = $m7_cim;
+        # The tree listing is the other system fact, and it must
+        # agree with the staged CIM: on real Windows the unstubbed
+        # PowerShell listing names the victim in its real
+        # generation, never the staged 638... ticks, so
+        # _taskkill_verified_worker rightly refused the root whole
+        # and the worker stood through TERM and KILL alike.
+        # ANSWERED rows consistent with the staged generation,
+        # never undef: undef was clean over an unknown tree,
+        # against the 479/618 unknown-refuses policy, and it
+        # deleted the generation refusal cover - restored
+        # just below, the same root in another generation.
+        my $m7_ticks = $m7_token->{ticks};
+        {
+            my $other = $m7_ticks;
+            substr( $other, -1 ) = substr( $other, -1 ) eq '9' ? '8' : '9';
+            local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows =
+              sub { [ { pid => $victim, ppid => $$, started => $other } ] };
+            my @refusal_warnings;
+            local $SIG{__WARN__} = sub { push @refusal_warnings, @_ };
+            my $refused = $runner->_taskkill_verified_worker(
+                $victim, $m7_token, $m7_identity );
+            ok( $refused->{root_refused} && !@{ $refused->{proven} },
+                'terminate_loop_workers: a listing naming the root in another generation refuses it whole' );
+            ok( $runner->_pid_is_running($victim),
+                'terminate_loop_workers: the generation-refused worker was never signalled' );
+        }
         local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows =
-          $m7_tree_for->($victim);
-        $runner->_terminate_loop_workers(
+          sub { [ { pid => $victim, ppid => $$, started => $m7_ticks } ] };        $runner->_terminate_loop_workers(
             { $victim => { ticks => '638000000000000001', started => "$m7_created" } },
             $m7_identity );
         ok( $runner->_pid_is_running($victim),
@@ -3355,9 +3418,10 @@ sub _m7_fake_powershell_dir {
         local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
         no warnings qw(redefine);
         local *Developer::Dashboard::CollectorRunner::_worker_process_identity = $m7_cim;
+        # Answered listing, the stubborn worker alone in its
+        # staged generation, as above: never unknown-clean.
         local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows =
-          $m7_tree_for->($stubborn);
-        is( $runner->_terminate_loop_workers( { $stubborn => $m7_token }, $m7_identity ), 1,
+          sub { [ { pid => $stubborn, ppid => $$, started => $m7_token->{ticks} } ] };        is( $runner->_terminate_loop_workers( { $stubborn => $m7_token }, $m7_identity ), 1,
             'terminate_loop_workers: a TERM-ignoring worker stops at the escalation kill' );
     }
     ok( !$runner->_pid_is_running($stubborn),
