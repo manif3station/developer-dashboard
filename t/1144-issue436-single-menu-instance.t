@@ -659,6 +659,24 @@ sub _run_unconfirmed {
     my $arbiter_fh;
     my $result = eval {
         $runner->run_with( sub {
+
+            # Premise, load-bearing (551 recompose flake, test
+            # 145): the watched start bounds its verdict wait,
+            # so under load the callback can run before the
+            # worker stands, and a shutdown with no worker
+            # confirms honestly. Wait for the completed record
+            # naming a live worker before holding the arbiter;
+            # never standing is a premise death, not a pass.
+            my $until = time + 60;
+            my $worker;
+            while ( time < $until ) {
+                ($worker) = _read_lock() =~ /\A([0-9]+) \S+/;
+                last if $worker && process_running($worker);
+                $worker = undef;
+                select undef, undef, undef, 0.05;
+            }
+            die "premise: no live worker stood for the unconfirmed shutdown\n"
+              if !$worker;
             open $arbiter_fh, '>>', "$d_lock-arbiter"
               or die "Unable to open arbiter: $!";
             flock( $arbiter_fh, Fcntl::LOCK_EX() )

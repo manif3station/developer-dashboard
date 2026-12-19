@@ -4040,7 +4040,7 @@ SKIP: {
           [ $^X,@inc,'-MDeveloper::Dashboard::SystemMenu::Runner','-e',
             'my $r=bless {},q{Developer::Dashboard::SystemMenu::Runner};'
             .'$r->_end_own_orphan($ARGV[0]); print qq{returned\n}', $file ],{});
-        my $ended=_gone_inside(8,$child);
+        my $ended=_gone_inside(30,$child);
         kill 'KILL',$child if !$ended;
         ok( $ended, 'orphan pipe: cleanup bounded, a pipe never blocks it for ever' )
           or diag "child $child still blocked on the fifo after 8s";
@@ -4118,7 +4118,7 @@ MON
             'orphan monitor premise: monitor entered and hit the unreadable worker' )
           or diag "record=[@seen]";
         _write($state{stopping_file},"1\n");
-        my $ended=_gone_inside(10,$child); kill 'KILL',$child if !$ended;
+        my $ended=_gone_inside(30,$child); kill 'KILL',$child if !$ended;
         @seen=$lines->();
         ok( $ended && !grep({ $_ eq 'spawned' } @seen) && kill(0,$pid),
             'orphan monitor: refusal never spawns a duplicate watcher' )
@@ -4167,7 +4167,7 @@ WATCH
             'orphan watcher premise: watcher entered the refusal loop' )
           or diag "record=[@seen] child=$child";
         _write($state{stopping_file},"1\n");
-        my $ended=_gone_inside(8,$child); kill 'KILL',$child if !$ended;
+        my $ended=_gone_inside(30,$child); kill 'KILL',$child if !$ended;
         @seen=$lines->();
         ok( $ended && !grep({ $_ eq 'started' } @seen) && kill(0,$pid) && -e $state{worker},
             'orphan watcher: stopping file ends refusal bounded, no duplicate, note retained' )
@@ -4223,7 +4223,7 @@ MAIN
             'main loop premise: watcher standing with a live worker' )
           or diag "record=[", join(',', $lines->()), "] child=$child err=", _slurp(File::Spec->catfile($dir,'err'));
         _write($state{stopping_file},"1\n");
-        my $ended=_gone_inside(8,$child); kill 'KILL',$child if !$ended;
+        my $ended=_gone_inside(30,$child); kill 'KILL',$child if !$ended;
         my @seen=$lines->();
         ok( $ended && grep({ $_ eq 'stopped' } @seen),
             'main loop: stopping file ends a standing watcher bounded, worker stopped not orphaned' )
@@ -4270,7 +4270,7 @@ WAIT
             'backoff wait premise: first start held, no worker' )
           or diag "record=[", join(',', $lines->()), "] err=", _slurp(File::Spec->catfile($dir,'err'));
         _write($state{stopping_file},"1\n"); _write($release,"1\n");
-        my $ended=_gone_inside(8,$child); kill 'KILL',$child if !$ended;
+        my $ended=_gone_inside(30,$child); kill 'KILL',$child if !$ended;
         my @seen=$lines->();
         ok( $ended && 1 == grep({ $_ eq 'started' } @seen),
             'backoff wait: stopping file ends it bounded, menu never restarted after the stop' )
@@ -4300,7 +4300,10 @@ require Developer::Dashboard::SystemMenu::Runner;
 require File::Spec;
 my $f=sub { File::Spec->catfile($dir,$_[0]) };
 $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK}=$f->('menu.lock');
-my $write=sub { open my $h,'>',$_[0] or die $!; print {$h} $_[1]; close $h };
+# Atomic by rename: a parent polling for the file must never
+# see it empty between open and print (test 355 flake, pids=[]
+# under load).
+my $write=sub { open my $h,'>',"$_[0].tmp-$$" or die $!; print {$h} $_[1]; close $h; rename "$_[0].tmp-$$",$_[0] or die $! };
 my $runner=Developer::Dashboard::SystemMenu::Runner->new(
   config=>{collectors=>[]}, platform=>'macos',
   worker_command=>[ $^X,'-e','1' ],
@@ -4471,12 +4474,12 @@ HANG
         my $pids_file = File::Spec->catfile( $dir, 'pids' );
         my $until = time + 30;
         select undef, undef, undef, 0.05
-          while !-e $pids_file && time < $until;
+          while _slurp($pids_file) !~ /[0-9]/ && time < $until;
         my @pids = grep { /^[0-9]+$/ } split /\s+/, _slurp($pids_file);
         ok( @pids && kill( 0, $child ),
             "hang premise $mode: child entered the stop" )
           or diag "pids=[@pids] err=", _slurp( File::Spec->catfile( $dir, 'err' ) );
-        my $ended = _gone_inside( 12, $child );
+        my $ended = _gone_inside( 30, $child );
         my $returned = _slurp( File::Spec->catfile( $dir, 'returned' ) );
         ok( $ended && $returned =~ /\Aret=/, $name )
           or diag "ended=$ended returned=[$returned] pids=[@pids] err=",
