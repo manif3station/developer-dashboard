@@ -1908,11 +1908,14 @@ sub _stop_watcher {
     kill 'TERM', $watch->{monitor} if $monitor_proven->();
     my ($own_worker) = _watch_state_read( $watch->{worker} ) =~ /\A([0-9]+)/;
     my $pid = _noted_pid( $watch->{watcher} );
-    my $note_text = _watch_state_read( $watch->{watcher} );
-    if ( !$pid && $note_text !~ /\A[0-9]+ [^\s]+/ && $watch->{pid} && $watch->{pid_token} ) {
-        my $r = eval { Developer::Dashboard::GoRoutine::process_row( $watch->{pid} ) };
-        $pid = $watch->{pid} if $r && ( $r->{start_token} || '' ) eq $watch->{pid_token};
-    }
+    # Identity decides, never the raw note (issue 551): a
+    # note that proves nobody - absent, bare, or a token
+    # matching no row - cannot hide the original watcher
+    # this service captured at spawn. The captured token
+    # matching the live row is proof; anything else is not.
+    $pid = $watch->{pid}
+      if !$pid && $watch->{pid}
+      && $self->_identity_state( $watch->{pid}, $watch->{pid_token} ) eq 'stands';
     return 0 if !$pid && _note_unreadable( $watch->{watcher} );
     my $orphan_refused = 0;
     if ( !$pid ) {
@@ -1993,9 +1996,7 @@ sub _stop_watcher {
     # to end on the stopping file itself before refusal.
     my $live = sub { $_[0] && process_running( $_[0] ) && !_process_zombie( $_[0] ) };
     my $standing_refused = 0;
-    my ($noted_raw) = $note_text =~ /\A([0-9]+)/;
     if ( $watch->{pid} && ( !$pid || $watch->{pid} != $pid )
-        && !( !$pid && $noted_raw && $noted_raw == $watch->{pid} )
         && $live->( $watch->{pid} ) ) {
         my $state = $self->_identity_state( $watch->{pid}, $watch->{pid_token} );
         if ( $state eq 'stands' ) {
