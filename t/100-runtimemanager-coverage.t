@@ -2265,6 +2265,20 @@ $manager->_cleanup_web_files;
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_reap_child_processes = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_find_web_processes = sub { return () };
+    # Issue 618 (Jenkins 1291): the simulated Unix machine must
+    # supply its own process table too. The finders above are
+    # stubbed, but the stop still reads the table direct - the
+    # transition check and the late-generation watch both ask
+    # _web_start_processes_for_port, which scans _ps_processes.
+    # On a real Windows host is_windows=0 sends that scan down
+    # the POSIX road to a real ps -eo, and inside the stop
+    # ceiling its nonzero exit is unknown and refuses, exactly
+    # as ruled: the product is right and the staging was short
+    # one surrounding. Empty is the machine this block already
+    # stages everywhere else - no listeners, no titled, ajax or
+    # legacy processes - so no starter stands either, and the
+    # assertions below judge the same stop as before.
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
         return [ { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } ];
@@ -3070,6 +3084,12 @@ $manager->_cleanup_web_files;
     local *Developer::Dashboard::RuntimeManager::_reap_child_processes = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_find_web_processes = sub { return () };
+    # Issue 618: the same supplied table as the Unix stop block
+    # above. No port is recorded here, so the transition check
+    # and the late-generation watch read no table today; the
+    # simulated machine still owns its table, never the real
+    # host's ps inside the stop ceiling.
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
         return [ { pid => $$, ppid => 1, ticks => 5000, started => 500, state => 'S' } ];
@@ -3333,6 +3353,15 @@ is( $manager->_tail_text( "\n", 5 ), '', '_tail_text returns empty for a lone ne
 {
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::stop_collectors = sub { return () };
+    # Issue 618: stop_web stands stubbed beside it, as in every
+    # neighbouring stop_target and restart_target block. Left
+    # real, the web call below ran a whole stop of the real
+    # machine - discovery, the configured port's listener scans
+    # and the process table - to judge a target label, and
+    # inside the stop ceiling any scan that cannot answer now
+    # refuses by name. The label is settled before the stop is
+    # called, so the stub judges nothing the assertions claim.
+    local *Developer::Dashboard::RuntimeManager::stop_web = sub { return 1 };
     my $r = $manager->stop_target( scope => 'collector', name => '' );
     is( $r->{target}, 'all', 'stop_target treats an empty collector name as all' );
     my $r2 = $manager->stop_target( scope => 'web', name => '' );
