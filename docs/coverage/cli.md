@@ -45,21 +45,13 @@ and macOS behaviour, and Jenkins job definitions (none stand in
 the tree), were source-traced only.
 
 Reproducing the counts. Parse %ACTION_ORDER: 17 keys, 70 entries.
-Parse %OPTIONS as source text: 48 lines carrying 191 spellings,
-47 unique keys and 189 spellings once the duplicate is counted
-once (serve workers stands twice with identical values, two
-spellings each time, issue 583; the built hash has already lost
-the first entry, so parsing the hash alone prints 47 keys and
-189 spellings and hides the duplicate). Drop
+Parse %OPTIONS: 48 lines, 48 unique keys, 191 spellings. Drop
 exactly seven keys: api (bare api is api ls), restart web, stop
 web and log web (scope spellings of the bare form), source (dead),
-and the two empty lists cpan and docker development. That leaves
-40 forms and 167 spellings. Restore one named form the table is
-missing, collector list --output/-o, which the parser in
-_dashboard-core accepts and TAB completion never offers (issue
-583): 41 forms, 169 spellings. The restoration is part of the
-rule, so a re-run that omits it and prints 167 has not followed
-the rule, and a drift in 70, 167 or 169 means this list is stale.
+and the two empty lists cpan and docker development. Those seven
+carry 22 spellings, leaving 41 forms and 169 spellings, collector
+list --output/-o included from the table itself. A drift in 70,
+191 or 169 means this list is stale.
 
 Counting rules. A command is one canonical switchboard word; alias
 words and the global help flags are counted beside it, not inside
@@ -237,9 +229,7 @@ denominator is 79 because line 25 does not dispatch.
 
 ## Canonical option spellings (169, 41 forms)
 
-Generated from %OPTIONS under the rule above, with collector list
---output/-o restored (the parser accepts it; issue 583) and the
-duplicate serve workers key counted once. Negations are inside
+Generated from %OPTIONS under the rule above. Negations are inside
 these numbers, for example --no-ssl, --no-fix, --no-dry-run,
 --no-enabled, --no-disabled, --no-print, --no-online, --no-edit,
 --no-color and --no-no-indicators.
@@ -320,13 +310,9 @@ taken verbatim. Of and open-file --print before grep or rg must be
 the exact first token; --no-print, an abbreviation or --line there
 falls into the ordinary parser and treats grep as a target.
 
-Code defects flagged, not fixed here: Help.pm %OPTIONS is missing
-collector list -o/--output, so TAB completion never offers it, and
-the same table carries a duplicate serve workers key; that is
-issue 583, filed with a completion test required, and no docs
-change should quietly change completion behaviour. The built-in
-native grep usage text names no long form at all (it says "and
-their long forms"), not two omitted names. `d2 ask --docs` still
+Code defects flagged, not fixed here: the built-in native grep
+usage text names no long form at all (it says "and their long
+forms"), not two omitted names. `d2 ask --docs` still
 tells agents to run the dead source command (probed). The ps1
 catalogue entry carries an empty options list and is right only
 because the renderer falls back to %OPTIONS.
