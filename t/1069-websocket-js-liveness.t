@@ -139,10 +139,10 @@ ok( $page !~ /status-ws-state/,
     'dashboard: no part of the page addresses a connection state element (issue 256)' );
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 9 if !$served;
-    skip 'node is not available on this machine', 9 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 9 if !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 9 if !$Config::Config{useithreads};
+    skip 'the library was not served, so the driver cannot run', 10 if !$served;
+    skip 'node is not available on this machine', 10 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 10 if !command_in_path('timeout');
+    skip 'this perl is built without interpreter threads', 10 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -166,6 +166,14 @@ SKIP: {
     my $pa = $obs{phaseA} || {};
     ok( $pa->{openSeen}, 'liveness: a heartbeat-only connection reports itself open' );
     ok( !$pa->{staleSeen}, 'liveness: heartbeat traffic alone never marks the connection stale' );
+    # Issue 549: open plus no-stale alone would also pass a
+    # connection the server evicted and the library reconnected,
+    # since heartbeat envelopes keep the client clock fresh. The
+    # healthy page is one socket standing: no close, no reconnect.
+    # The driver pongs protocol pings as a browser does.
+    ok( defined $pa->{closeSeen} && !$pa->{closeSeen},
+        'liveness: the healthy heartbeat-only socket is never closed or reconnected (issue 549)' )
+        or diag 'phase A states: ' . join( ',', @{ $pa->{states} || [] } );
     my $pb = $obs{phaseB} || {};
     ok( ( $pb->{staleAt} // -1 ) >= 43 && ( $pb->{staleAt} // 999 ) <= 52,
         'stale: 45 seconds of silence marks the connection stale' );

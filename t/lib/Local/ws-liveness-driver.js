@@ -31,6 +31,8 @@ class CookieWebSocket {
     this._listeners = {};
     this._buf = Buffer.alloc(0);
     this._frag = [];
+    this.pingsAnswered = 0;
+    CookieWebSocket.last = this;
     const m = /^ws:\/\/([^/:]+):(\d+)(\/.*)$/.exec(wsUrl);
     if (!m) throw new Error('unsupported url ' + wsUrl);
     const key = crypto.randomBytes(16).toString('base64');
@@ -71,7 +73,15 @@ class CookieWebSocket {
         if (this._buf.length < off + len) return;
         const payload = this._buf.slice(off, off + len);
         this._buf = this._buf.slice(off + len);
-        if (opcode === 9) { continue; }
+        if (opcode === 9) {
+          // A browser pongs a protocol ping itself, below script
+          // (issue 549). Discarding it staged a half-open peer, not
+          // the healthy page phase A claims: the server's received
+          // clock, stamped at the handshake, would evict at 45s.
+          this.pingsAnswered++;
+          this._sendFrame(0x8a, payload);
+          continue;
+        }
         if (opcode === 8) { this.readyState = 3; this._emit('close', {}); return; }
         if (opcode === 1 || opcode === 2 || opcode === 0) {
           this._frag.push(payload);
@@ -97,13 +107,13 @@ class CookieWebSocket {
     const idx = arr.indexOf(fn);
     if (idx >= 0) arr.splice(idx, 1);
   }
-  send(data) {
-    const payload = Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8');
+  send(data) { this._sendFrame(0x81, Buffer.isBuffer(data) ? data : Buffer.from(String(data), 'utf8')); }
+  _sendFrame(first, payload) {
     const mask = crypto.randomBytes(4);
     let head;
-    if (payload.length < 126) { head = Buffer.from([0x81, 0x80 | payload.length]); }
-    else if (payload.length < 65536) { head = Buffer.alloc(4); head[0] = 0x81; head[1] = 0x80 | 126; head.writeUInt16BE(payload.length, 2); }
-    else { head = Buffer.alloc(10); head[0] = 0x81; head[1] = 0x80 | 127; head.writeBigUInt64BE(BigInt(payload.length), 2); }
+    if (payload.length < 126) { head = Buffer.from([first, 0x80 | payload.length]); }
+    else if (payload.length < 65536) { head = Buffer.alloc(4); head[0] = first; head[1] = 0x80 | 126; head.writeUInt16BE(payload.length, 2); }
+    else { head = Buffer.alloc(10); head[0] = first; head[1] = 0x80 | 127; head.writeBigUInt64BE(BigInt(payload.length), 2); }
     const masked = Buffer.from(payload);
     for (let i = 0; i < masked.length; i++) masked[i] ^= mask[i % 4];
     this._sock.write(Buffer.concat([head, mask, masked]));
@@ -153,7 +163,9 @@ function loadLibrary(transport) {
   libA.onstate((s) => statesA.push(s));
   libA.connect({ url });
   await sleep(22000);
-  obs('phaseA', { states: statesA, staleSeen: statesA.indexOf('stale') >= 0, openSeen: statesA.indexOf('open') >= 0 });
+  obs('phaseA', { states: statesA, staleSeen: statesA.indexOf('stale') >= 0, openSeen: statesA.indexOf('open') >= 0,
+    closeSeen: statesA.some((s) => s === 'close' || s === 'reconnecting' || s === 'reconnected'),
+    pingsAnswered: CookieWebSocket.last ? CookieWebSocket.last.pingsAnswered : 0 });
   libA.close();
   await sleep(300);
 
