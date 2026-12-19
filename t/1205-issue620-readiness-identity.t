@@ -74,7 +74,9 @@ use warnings;
 # an IPv6 ::1 serve where the box honestly binds it - the
 # master probe is an IPv4 socket, so those cells demand a
 # probe that can ask the configured family, and a box with
-# no ::1 skips them named. An empty host is not a serve
+# no ::1, or one where IO::Socket::IP does not load, skips
+# them named - the module is optional, never a compile-time
+# demand of this file. An empty host is not a serve
 # input at all: the web settings read it as 127.0.0.1 and
 # saving one dies, judged below instead of pinning an
 # impossible start. Named residuals: the IPv6 wildcard ::
@@ -128,8 +130,13 @@ use warnings;
 use File::Temp qw(tempdir);
 use File::Spec;
 use IO::Socket::INET;
-use IO::Socket::IP ();
 use Test::More;
+
+# IO::Socket::IP is optional here (Ryan, 19 Dec 2026): the ::1
+# cells run where it loads, and skip named where it does not,
+# never taking the whole file down at compile time for a
+# family one leg cannot ask.
+my $have_socket_ip = eval { require IO::Socket::IP; 1 } ? 1 : 0;
 
 use lib 'lib';
 
@@ -179,6 +186,7 @@ $foreign++ while kill 0, $foreign;
 # Input: address string. Output: socket or undef.
 sub _listen {
     my ($addr) = @_;
+    return undef if $addr =~ /:/ && !$have_socket_ip;
     my $class = $addr =~ /:/ ? 'IO::Socket::IP' : 'IO::Socket::INET';
     return $class->new(
         LocalAddr => $addr,
@@ -195,6 +203,7 @@ sub _listen {
 # Input: address and port. Output: boolean.
 sub _accepts {
     my ( $addr, $port ) = @_;
+    return 0 if $addr =~ /:/ && !$have_socket_ip;
     my $class  = $addr =~ /:/ ? 'IO::Socket::IP' : 'IO::Socket::INET';
     my $socket = $class->new(
         PeerAddr => $addr,
@@ -567,12 +576,15 @@ ok( !eval { $config->save_global_web_settings( host => '' ); 1 } && $@ =~ /Host 
 # their own serve down; the readiness cells hold the same
 # ground against a fix whose required connect cannot ask
 # the configured family.
-my $v6_probe = _listen('::1');
+my $v6_probe = $have_socket_ip ? _listen('::1') : undef;
 my $v6_bindable = $v6_probe ? 1 : 0;
 close $v6_probe if $v6_probe;
+my $v6_skip = !$have_socket_ip
+  ? 'IO::Socket::IP does not load on this box, so the IPv6 seat is judged on the legs where it does, never passed here'
+  : 'this box will not bind ::1, so the IPv6 seat is judged on the legs that do, never passed here';
 
 SKIP: {
-    skip 'this box will not bind ::1, so the IPv6 seat is judged on the legs that do, never passed here', 10
+    skip $v6_skip, 10
       if !$v6_bindable;
 
     for my $road (@roads) {
@@ -704,7 +716,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'this box will not bind ::1, so the IPv6 readiness seat is judged on the legs that do', 4
+    skip $v6_skip, 4
       if !$v6_bindable;
 
     for my $road (@roads) {
@@ -919,9 +931,9 @@ forced and staged as t/09 forces them, so every leg judges
 them, and the POSIX roads force is_windows off the same way.
 What stays issue 579 is netstat address filtering, unproven
 PID adoption and generation handoff, none of them pinned here.
-A box that will not bind 127.0.0.2 or ::1 skips those cells
-named, a real MSWin32 leg skips the shell-script fallback cells
-named (the fallback is judged on the forced legs only, never
+A box that will not bind 127.0.0.2 or ::1, or where
+IO::Socket::IP does not load, skips those cells named, a real
+MSWin32 leg skips the shell-script fallback cells named (the fallback is judged on the forced legs only, never
 real), and a skip is not a pass. The IPv6 wildcard and a
 LAN-resolving hostname are named residuals in the file header.
 
