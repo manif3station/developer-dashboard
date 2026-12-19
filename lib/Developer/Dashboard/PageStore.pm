@@ -518,6 +518,13 @@ sub list_saved_pages {
         for my $entry ( $self->_saved_page_entries_for_root($root) ) {
             my $id = $entry->{id};
             next if !defined $id || $id eq '';
+
+            # A standing non-NFC name is no page this store offers:
+            # it validates onto the NFC file, so listing it beside
+            # its twin offered one page twice under two spellings,
+            # root and nested alike. Skipped whole, never renamed,
+            # migrated or deleted (issue 661).
+            next if _nfc_id_spelling($id) ne $id;
             my $ok = eval {
                 my $instruction = $self->_read_saved_instruction( $entry->{file}, root => $root, id => $id );
                 $self->_load_page_instruction( $instruction, id => $id );
@@ -620,7 +627,9 @@ sub _nfc_id_spelling {
 # separated: CON, PRN, AUX, NUL, COM0 to COM9, LPT0 to LPT9,
 # COM and LPT with superscript one to three (U+00B9, U+00B2,
 # U+00B3, which Win32 reserves beside the ASCII digits), CONIN$
-# and CONOUT$, any case, bare or under any extension; a
+# and CONOUT$, any case, bare or under any extension, spaces between stem and
+# first dot included (Win32 judges that stem and ignores them, so
+# CON .txt is CON, while CON x.txt and console .txt stand); a
 # component closing in a dot or a space, which Win32 strips; and
 # the characters no Windows name can hold, the alternate data
 # stream colon among them. Judged on the literal id only, never a
@@ -645,9 +654,33 @@ sub _refuse_unholdable_page_id {
     }
     die 'Invalid page id' if $judged =~ /[<>:\"|?*]/;
     die 'Invalid page id'
-      if $judged =~ m{(?:\A|[\\/])(?:CON|PRN|AUX|NUL|(?:COM|LPT)(?:[0-9]|[\x{00B9}\x{00B2}\x{00B3}])|CONIN\$|CONOUT\$)(?:\.|[\\/]|\z)}i;
+      if $judged =~ m{(?:\A|[\\/])(?:CON|PRN|AUX|NUL|(?:COM|LPT)(?:[0-9]|[\x{00B9}\x{00B2}\x{00B3}])|CONIN\$|CONOUT\$)(?: *\.|[\\/]|\z)}i;
     die 'Invalid page id' if $judged =~ m{[. ](?:[\\/]|\z)};
     return 1;
+}
+
+# _white_space_edge($id, $end)
+# Whether one edge of an id is Unicode White_Space. Byte-level
+# \s never sees U+2003 or U+3000, but flagged text is trimmed
+# Unicode-aware when a saved-page href is built, so an accepted
+# edge name was offered a URL naming a different page. Judged on
+# a decoded copy, so flagged text and UTF-8 bytes (the form
+# road) meet the one rule; the whole White_Space property, never
+# a copied list. Interior Unicode space is trimmed nowhere and
+# stands.
+# Input: page id bytes, and 'leading' or 'trailing'.
+# Output: true where that edge is White_Space.
+sub _white_space_edge {
+    my ( $id, $end ) = @_;
+    return 0 if !defined $id || $id eq '';
+    my $judged = $id;
+    if ( !utf8::is_utf8($judged) && $judged =~ /[^\x00-\x7f]/ ) {
+        my $text = eval { decode( 'UTF-8', $judged, FB_CROAK | LEAVE_SRC ) };
+        $judged = $text if defined $text;
+    }
+    return $end eq 'leading'
+      ? ( $judged =~ /\A\p{White_Space}/ ? 1 : 0 )
+      : ( $judged =~ /\p{White_Space}\z/ ? 1 : 0 );
 }
 
 # _validated_page_id($id)
@@ -692,11 +725,13 @@ sub _validated_page_id {
     # Win32 strips the same edge at the filesystem. A space
     # inside the id, opening an interior component included, is
     # a name every leg can hold and stands.
-    die 'Invalid page id' if defined $id && $id =~ /\A\s|\s\z/;
+    die 'Invalid page id'
+      if defined $id
+      && ( _white_space_edge( $id, 'leading' ) || _white_space_edge( $id, 'trailing' ) );
     my $normalized = $self->_normalized_page_id($id);
     # The same edge behind a stripped prefix - slash then space -
     # is the same refusal, not a page stored under the space.
-    die 'Invalid page id' if $normalized =~ /\A\s/;
+    die 'Invalid page id' if _white_space_edge( $normalized, 'leading' );
     # An id is valid only if the filesystem can hold it whole and
     # the page it names can be opened again. A control character
     # does neither: a NUL truncates the path at the filesystem,
