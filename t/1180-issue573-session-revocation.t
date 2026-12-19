@@ -9090,6 +9090,67 @@ SEAM
     chdir_to($REPO);
 }
 
+# =====================================================================
+# (81) Account inner username (Ryan, 19 Dec 2026). Cell 80 closed
+# the session record own word; the account mirror stands: a record
+# resolved by filename for A but naming B inside mints, on A own
+# correct password, a session for B carrying A epoch - a 302 whose
+# cookie is dead on its first request, no race needed. A missing
+# inner name dies unhandled in session creation. Either honest
+# shape stands: the presented username governs and the login is
+# live as A, or the record is refused handled and fail closed.
+# Born-dead success and an unhandled death never do.
+# =====================================================================
+{
+    my $home = tempdir( CLEANUP => 1 );
+    my $rt   = build_runtime($home);
+    $rt->{auth}->add_user( username => 'inner_a', password => 'inner-a-pass-123', role => 'helper' );
+    $rt->{auth}->add_user( username => 'inner_b', password => 'inner-b-pass-123', role => 'helper' );
+    my ( undef, $b_cookie ) = login( $rt, 'inner_b', 'inner-b-pass-123' );
+    my $a_file = File::Spec->catfile( $rt->{paths}->users_root, 'inner_a.json' );
+    open my $afh, '<:raw', $a_file or die "read $a_file: $!";
+    my $original = $JSON->decode( do { local $/; scalar <$afh> } ); close $afh;
+    my ( $pre_code, $pre_cookie ) = login( $rt, 'inner_a', 'inner-a-pass-123' );
+    ok( $pre_code == 302 && ordinary( $rt, $pre_cookie ) == 200
+          && ordinary( $rt, $b_cookie ) == 200 && $original->{username} eq 'inner_a',
+        'premise: A and B both live on their own passwords before A record is edited in place' );
+
+    my $judge = sub {
+        my ($label) = @_;
+        my ( $code, $cookie ) = ( 0, '' );
+        my $lived = eval { ( $code, $cookie ) = login( $rt, 'inner_a', 'inner-a-pass-123' ); 1 };
+        my $crash = $@ || '';
+        my $after = $cookie ne '' ? ordinary( $rt, $cookie ) : 0;
+        # Live as the presented user, or a handled refusal minting
+        # no live cookie. A 302 dead on first request, a cookie
+        # beside a refusal that works, and a crash all red.
+        my $honest = $lived && ( ( $code == 302 && $after == 200 )
+            || ( ( $code == 401 || $code >= 500 ) && $after != 200 ) );
+        ok( $honest && ordinary( $rt, $b_cookie ) == 200,
+            "(81) $label: presented username governs live or the record is refused handled - never born-dead success, never unhandled, B standing" )
+          or diag("login $code, first request $after, crash [$crash]");
+    };
+
+    my %mismatch = %{$original}; $mismatch{username} = 'inner_b';
+    wfile( $a_file, $JSON->encode( \%mismatch ) );
+    $judge->('A record naming B inside');
+
+    my %missing = %{$original}; delete $missing{username};
+    wfile( $a_file, $JSON->encode( \%missing ) );
+    $judge->('A record with no inner username');
+
+    my %empty = %{$original}; $empty{username} = '';
+    wfile( $a_file, $JSON->encode( \%empty ) );
+    $judge->('A record with an empty inner username');
+
+    wfile( $a_file, $JSON->encode($original) );
+    my ( $back_code, $back_cookie ) = login( $rt, 'inner_a', 'inner-a-pass-123' );
+    ok( $back_code == 302 && ordinary( $rt, $back_cookie ) == 200
+          && ordinary( $rt, $b_cookie ) == 200,
+        '(81) guard: the record restored, A logs in live again and B was never touched' );
+    chdir_to($REPO);
+}
+
 done_testing();
 
 __END__
