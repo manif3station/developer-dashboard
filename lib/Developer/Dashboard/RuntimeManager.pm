@@ -1183,6 +1183,24 @@ sub _start_web_windows_background {
         my @listener_pids = $self->_port_listeners_contending(
             $port, $host, $self->_listener_pids_for_port( $port, 1 ) );
 
+        # Issue 546, as the POSIX start: the foreign check
+        # judges the contending listeners whole, before
+        # the gate. Behind the gate it only ever saw the
+        # proven - a positively foreign holder is unproven
+        # by construction, so it was filtered away and a
+        # start beside it on the same address reported
+        # success on the spawn alone. Positive evidence
+        # of a held port fails the staging loudly; a
+        # listener the check cannot judge is the gate's.
+        if (@listener_pids) {
+            my @foreign = $self->_foreign_listener_pids( $pid, @listener_pids );
+            if (@foreign) {
+                $self->_terminate_spawned_web_child( $pid, $anchor );
+                die "Dashboard web service staging failed on $host:$port: the port is held by process(es) "
+                  . join( ', ', @foreign )
+                  . " that are not part of this serve - a previous serve's processes still hold it\n";
+            }
+        }
         # Issue 479 F-B: as the POSIX start, at the central
         # gate anchored on the spawn. Any listener the port
         # showed was minted here - spawn X beside an
@@ -1195,17 +1213,6 @@ sub _start_web_windows_background {
         @unproven = grep { !$proven->{$_} } @listener_pids;
         @listener_pids = grep { $proven->{$_} } @listener_pids;
         if (@listener_pids) {
-            # Issue 546: a listener outside the spawned
-            # family is another serve's, never this one's to
-            # adopt or record under this caller's config
-            # scope - the POSIX staging verdict, on Windows.
-            my @foreign = $self->_foreign_listener_pids( $pid, @listener_pids );
-            if (@foreign) {
-                $self->_terminate_spawned_web_child($pid);
-                die "Dashboard web service staging failed on $host:$port: the port is held by process(es) "
-                  . join( ', ', @foreign )
-                  . " that are not part of this serve - a previous serve's processes still hold it\n";
-            }
             # See _start_web_background: record the master pid, never a
             # worker an enumeration happens to list first.
             my $listener_pid = $self->_preferred_listener_pid( $pid, @listener_pids );
