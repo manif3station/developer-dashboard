@@ -631,8 +631,11 @@ sub _judge {
         my $next = $i < $#{$tokens} ? $tokens->[ $i + 1 ] : undef;
 
         if ( $t->{type} eq 'symbol' && $t->{content} =~ /\A&(?:CORE::)?fork\z/ ) {
-            # &fork and &fork() call it, \&fork aliases it; only a
-            # question about the subroutine is not a use of it.
+            # &fork and &fork() call it, \&fork aliases it into a
+            # coderef someone can call later, so both are uses and
+            # both are caught on purpose (t/1206 coderef alias cell
+            # wants it caught); only a question about the
+            # subroutine is not a use of it.
             next if $prev && $prev->{type} eq 'word'
               && $prev->{content} =~ /\A(?:defined|exists|undef)\z/;
             push @{$calls}, "$path:$t->{line}";
