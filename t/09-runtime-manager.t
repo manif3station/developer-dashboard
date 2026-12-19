@@ -3267,29 +3267,28 @@ END {
     };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub {
-        my ( undef, $port ) = @_;
-        return 0 if $port != 7921;
+        # The port is the one bare-number argument, whichever
+        # side of it a host argument stands: this stub judges
+        # the verdict, never the probe's argument order.
+        my ($port) = grep { defined $_ && /^\d+$/ } @_[ 1 .. $#_ ];
+        return 0 if !defined $port || $port != 7921;
         $polls++;
         return $polls >= 2 ? 1 : 0;
     };
-    # Issue 620: this cell once pinned the bare TCP fallback
-    # itself. A connect answering where discovery proved no
-    # listener is a stranger as easily as a lagging table, so
-    # POSIX readiness never takes it; the Windows shape is
-    # issue 579's seat and keeps its standing judgement here.
-    if ( $^O eq 'MSWin32' ) {
-        ok(
-            $manager->_web_runtime_ready( 8809, 7921 ),
-            '_web_runtime_ready falls back to a local TCP probe when listener pid discovery has not populated yet (Windows, issue 579)',
-        );
-        is( $polls, 4, '_web_runtime_ready only keeps the short confirmation window once the local TCP probe succeeds (Windows, issue 579)' );
-    }
-    else {
-        ok(
-            !$manager->_web_runtime_ready( 8809, 7921 ),
-            'issue 620: _web_runtime_ready never falls back to a bare TCP probe where discovery proved no listener',
-        );
-    }
+    # Issue 620, Windows ruled in: this cell once pinned the
+    # bare TCP fallback itself, and then kept the Windows
+    # shape standing for issue 579. A connect answering where
+    # discovery proved no listener is a stranger as easily as
+    # a lagging table on either road, so neither branch takes
+    # it; 579 keeps netstat address filtering, unproven PID
+    # adoption and generation handoff, none of them this cell.
+    # The probe still answers from the second poll on, so a
+    # branch that asks it and believes it reds here; how often
+    # a correct branch asks, if at all, is not pinned.
+    ok(
+        !$manager->_web_runtime_ready( 8809, 7921 ),
+        'issue 620: _web_runtime_ready never falls back to a bare TCP probe where discovery proved no listener, Windows branch included',
+    );
 }
 
 {

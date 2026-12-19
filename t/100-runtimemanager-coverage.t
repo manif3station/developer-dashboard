@@ -3975,8 +3975,12 @@ is( $manager->_port_accepting_connections(0),     0, '_port_accepting_connection
 {
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { return 0 };
-    # Gated discovery named the token-exact record on disk; the socket
-    # table merely lags, which is the one road a TCP answer may confirm.
+    # Gated discovery named the token-exact record on disk and the
+    # socket table names nobody. Issue 620: that was the one road a
+    # TCP answer could confirm, and a bare connect there is a
+    # foreign acceptor the lagging table missed as easily as the own
+    # serve, so readiness takes no bare TCP answer at all - only a
+    # listener discovery names and the gate proves.
     $manager->_write_web_state( { pid => 5, port => 7890, status => 'running', startticks => '500',
         runtime => $paths->state_root, home => $paths->home, kind => 'serve' } );
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
@@ -3986,7 +3990,7 @@ is( $manager->_port_accepting_connections(0),     0, '_port_accepting_connection
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { my ( undef, $p ) = @_; return $p == 5 ? 1 : 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 1 };
-    is( $manager->_web_runtime_ready( 5, 7890 ), 1, 'issue 479: a lagging socket table over the gated matching record confirms via the port probe' );
+    is( $manager->_web_runtime_ready( 5, 7890 ), 0, 'issue 620: a lagging socket table over the gated matching record never confirms via a bare TCP probe' );
 }
 
 # --- WAVE 4: remaining sides ------------------------------------------------
