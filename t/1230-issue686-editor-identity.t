@@ -1,0 +1,225 @@
+# Issue 686 pins: root editor identity once, in the topbar.
+# Counts per response, never presence: a presence assertion is
+# how the duplicate user span and duplicate id="logout-url"
+# shipped. Ada after mock: design/issue686-after-mock
+# 9eb221d3, picture on the issue. Eyeball 99 percent desktop
+# and phone is Ada's gate, not claimed here. Test number 1230
+# provisional, Ryan assigns. No coverage gate.
+use strict;
+use warnings;
+use Config ();
+use File::Basename qw(dirname);
+use File::Path qw(make_path);
+use File::Temp qw(tempdir);
+use FindBin qw($Bin);
+use Test::More;
+use URI::Escape qw(uri_escape);
+use lib "$Bin/../lib";
+use lib "$Bin/../blib/lib";
+use lib "$Bin/../blib/arch";
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::Web::App;
+
+$ENV{PERL5LIB} = join $Config::Config{path_sep}, "$Bin/../lib",
+  "$Bin/../blib/lib", "$Bin/../blib/arch",
+  grep { length } ( $ENV{PERL5LIB} // '' );
+my $home = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home;
+local $ENV{USER} = 'admin686';
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+chdir $home or die "chdir $home: $!";
+
+my $paths    = Developer::Dashboard::PathRegistry->new( home => $home );
+my $files    = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $store    = Developer::Dashboard::PageStore->new( paths => $paths );
+my $config   = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+my $auth     = Developer::Dashboard::Auth->new( files => $files, paths => $paths );
+my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+my $app      = Developer::Dashboard::Web::App->new(
+    auth => $auth, config => $config, pages => $store, sessions => $sessions );
+
+my $sep  = ':' . ( '-' x 80 ) . ':';
+my $file = $store->page_file('page686');
+make_path( dirname($file) );
+open my $fh, '>', $file or die $!;
+print $fh "BOOKMARK: page686\n$sep\nHTML: <p>MARK686</p>\n";
+close $fh or die $!;
+
+$auth->add_user( username => 'helper686', password => 'helper-pass-123' );
+my $session = $sessions->create(
+    username => 'helper686', role => 'helper', remote_addr => '10.0.0.2' );
+my $cookie = 'dashboard_session=' . $session->{session_id};
+
+sub req {
+    my (%args) = @_;
+    my $r = $app->handle(%args);
+    my $body = $r->[2] // '';
+    $body = '' if ref $body;
+    return ( $r->[0], $body, $r->[3] || {} );
+}
+sub admin  { req( remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' }, @_ ) }
+sub helper { req( remote_addr => '10.0.0.2',
+    headers => { host => '10.0.0.3:7890', cookie => $cookie }, @_ ) }
+sub count { my ( $h, $n ) = @_; my $c = 0; $c++ while $h =~ /\Q$n\E/g; $c }
+sub topbar { $_[0] =~ m{(<header class="editor-topbar">.*?</header>)}s ? $1 : '' }
+# Strip plus its wiring script, up to the workspace: identity
+# anywhere in that span is the defect, script included.
+sub strip {
+    my ($b) = @_;
+    return '' unless $b =~ /class="dd-top-chrome"/;
+    my $s = substr( $b, index( $b, 'class="dd-top-chrome"' ) );
+    my $e = index( $s, 'class="editor-workspace"' );
+    return $e >= 0 ? substr( $s, 0, $e ) : $s;
+}
+my $USER   = 'class="user-name-and-icon"';
+my $LOGOUT = 'id="logout-url"';
+
+# Helper root editor.
+{
+    my ( $code, $b ) = helper( path => '/', query => '' );
+    is( $code, 200, 'helper root editor answers 200' );
+    ok( topbar($b) ne '' && strip($b) ne '',
+        'premise: topbar and dd-top-chrome strip both stand' );
+    is( count( $b, $USER ), 1, 'helper root: user span exactly once' );
+    ok( count( topbar($b), $USER ) == 1 && topbar($b) =~ /helper686/,
+        'helper root: the one user span is the helper, in the topbar' );
+    is( count( $b, $LOGOUT ), 1, 'helper root: id logout-url exactly once' );
+    like( topbar($b),
+        qr{<a href="/logout" id="logout-url" class="editor-topbar-logout">Logout</a>},
+        'helper root: Logout keeps topbar shape and href' );
+    ok( count( strip($b), $USER ) == 0 && strip($b) !~ /Logout|helper686/,
+        'helper root: strip carries no identity at all' );
+    ok( count( strip($b), 'id="status-server"' ) == 1
+          && count( strip($b), 'id="status-datetime"' ) == 1
+          && count( strip($b), 'id="status-on-top"' ) == 1
+          && strip($b) =~ /websocket\.js/,
+        'helper root: strip machine status and wiring intact' );
+    is( count( $b, 'id="play-button"' ), 1, 'helper root: Play exactly once' );
+}
+
+# Admin root editor.
+{
+    my ( $code, $b ) = admin( path => '/', query => '' );
+    is( $code, 200, 'admin root editor answers 200' );
+    is( count( $b, $USER ), 1, 'admin root: user span exactly once' );
+    ok( count( topbar($b), $USER ) == 1 && topbar($b) =~ /admin686/,
+        'admin root: the one user span is the admin, in the topbar' );
+    ok( count( $b, $LOGOUT ) == 0 && $b !~ />Logout</,
+        'admin root: no Logout anywhere' );
+    ok( count( strip($b), $USER ) == 0
+          && count( strip($b), 'id="status-server"' ) == 1
+          && count( strip($b), 'id="status-on-top"' ) == 1,
+        'admin root: strip status only' );
+}
+
+# Root save response: share link stands, identity still once.
+{
+    my $src = "BOOKMARK: saved686\n$sep\nHTML: <p>SAVED686</p>\n";
+    my ( $code, $b ) = helper( path => '/', method => 'POST',
+        body => 'mode=edit&instruction=' . uri_escape($src) );
+    is( $code, 200, 'helper root save answers 200' );
+    ok( count( $b, 'id="share-url"' ) == 1
+          && $b =~ m{<a href="/app/saved686/edit" id="share-url">},
+        'save: share link once, encoded editor URL' );
+    ok( count( $b, $USER ) == 1 && count( $b, $LOGOUT ) == 1
+          && count( topbar($b), $LOGOUT ) == 1,
+        'save: identity once, in the topbar' );
+    is( count( $b, 'id="play-button"' ), 1, 'save: Play exactly once' );
+}
+
+# Transient share guard, both ways.
+{
+    my $tr = "HTML: <p>TRANS686</p>\n";
+    {
+        local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+        my ( $code, $b ) = admin( path => '/', method => 'POST',
+            body => 'mode=edit&instruction=' . uri_escape($tr) );
+        ok( $code == 200 && count( $b, 'id="share-url"' ) == 1
+              && $b =~ /token=/,
+            'transient allowed: token share link stands once' );
+        is( count( $b, $USER ), 1, 'transient allowed: user span once' );
+    }
+    {
+        local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 0;
+        my ( undef, $b ) = admin( path => '/', method => 'POST',
+            body => 'mode=edit&instruction=' . uri_escape($tr) );
+        is( count( $b, 'id="share-url"' ), 0,
+            'transient denied: no token share advertised' );
+    }
+}
+
+# Indicators disabled: Logout was never gated by that switch.
+{
+    $config->save_global_web_settings( no_indicators => 1 );
+    my ( $code, $b ) = helper( path => '/', query => '' );
+    is( $code, 200, 'no-indicators helper root answers 200' );
+    ok( count( $b, $LOGOUT ) == 1 && count( topbar($b), $LOGOUT ) == 1,
+        'no-indicators: exactly one Logout, in the topbar' );
+    is( count( $b, $USER ), 1, 'no-indicators: user span once' );
+    # Blank root, no share, no status, no nav left: an empty
+    # bordered strip is orphan furniture.
+    is( count( $b, 'class="dd-top-chrome"' ), 0,
+        'no-indicators: no empty strip furniture left behind' );
+    my $src = "BOOKMARK: saved686\n$sep\nHTML: <p>SAVED686</p>\n";
+    my ( $scode, $sb ) = helper( path => '/', method => 'POST',
+        body => 'mode=edit&instruction=' . uri_escape($src) );
+    ok( $scode == 200 && count( $sb, 'id="share-url"' ) == 1
+          && count( $sb, $LOGOUT ) == 1 && count( $sb, $USER ) == 1,
+        'no-indicators save: share stands, identity once' );
+    $config->save_global_web_settings( no_indicators => 0 );
+}
+
+# Rendered pages unchanged: no editor topbar, chrome owns it.
+{
+    my ( $code, $b ) = helper( path => '/app/page686', query => '' );
+    ok( $code == 200 && $b =~ /MARK686/ && topbar($b) eq '',
+        'rendered helper premise: page, no editor topbar' );
+    ok( count( $b, $USER ) == 1 && $b =~ /helper686/
+          && count( $b, $LOGOUT ) == 1
+          && count( $b, 'id="share-url"' ) == 1,
+        'rendered helper: identity, Logout and share once each' );
+    my ( $acode, $ab ) = admin( path => '/app/page686', query => '' );
+    ok( $acode == 200 && count( $ab, $USER ) == 1
+          && count( $ab, $LOGOUT ) == 0
+          && count( $ab, 'id="share-url"' ) == 1,
+        'rendered admin: user and share once, no Logout' );
+}
+
+# Named editor unchanged.
+{
+    my ( $code, $b ) = helper( path => '/app/page686/edit', query => '' );
+    ok( $code == 200 && count( $b, 'class="dd-top-chrome"' ) == 0,
+        'named editor: no strip, as today' );
+    ok( count( $b, $USER ) == 1 && count( $b, $LOGOUT ) == 1
+          && count( topbar($b), $LOGOUT ) == 1
+          && count( $b, 'id="play-button"' ) == 1,
+        'named editor: identity and Play once in topbar' );
+}
+
+# Logout behaviour untouched (573 is not this ticket).
+{
+    my ( $code, undef, $headers ) = helper( path => '/logout', query => '' );
+    ok( $code == 302 && ( $headers->{Location} // '' ) eq '/login',
+        'logout still redirects to login' );
+}
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1230-issue686-editor-identity.t - root editor identity counts
+
+=head1 PURPOSE
+
+Exactly one user span and one logout id on root editor faces,
+strip machine status only, rendered and named controls whole.
+
+=cut
