@@ -3,8 +3,9 @@
 
 Documented environment variables for users, hooks, commands, skill code
 and saved Ajax handlers. Variables the program uses only to talk to
-itself are not settings and are not listed. No value of any secret is
-shown, only names.
+itself are not settings; the internal markers named in their own
+section below are documented as internal, never as settings. No value
+of any secret is shown, only names.
 
 Layered `.env` and `.env.pl` files, their order and their expansion forms are
 in [EnvFiles](EnvFiles). Values exported by the invoking shell have the
@@ -232,6 +233,16 @@ environment name.
 | `PERL_LOCAL_LIB_ROOT` | The PowerShell bootstrap | Rendered back as an assignment, list entries merged |
 | `PERL_MB_OPT` | The PowerShell bootstrap | A scalar option string, not a list: rendered as a direct assignment that replaces the live value, with no list merge |
 | `PERL_MM_OPT` | The PowerShell bootstrap | Likewise scalar: a direct assignment replacing the live value, never list-merged |
+
+## Internal markers, not settings
+
+The program talking to itself. Neither is a setting, neither takes a
+value from you, and no value of either is shown here.
+
+| Variable | Set where | Meaning |
+| --- | --- | --- |
+| `DD_COMMAND_SESSION_PROOF` | The command runner, for one command launch on POSIX | A one-run proof the runner hands its own launcher, so the session that command starts in can still be proven this runtime's after the leader is reaped. The launcher deletes it from its environment before the exec, so the command itself never sees it, and the runner overwrites any value standing there for that launch. Setting it yourself proves nothing and is unsupported |
+| `DEVELOPER_DASHBOARD_WORKER_RUNTIME` | The collector runner, in a collector worker's initial environment | Names the one runtime that worker belongs to, so a worker whose title cannot be observed still names its runtime, and beside the runtime root it is the collector worker's own role word in the identity gate, never the collector loop's. The worker deletes it before its job runs, so no command child carries it, and a serve that starts the web service deletes an inherited one rather than proving the wrong kind. A readable marker naming another runtime refuses that process; setting it yourself is unsupported and can only make a process unproven |
 
 ## Read, set nowhere, effective if exported: `_PORT`
 

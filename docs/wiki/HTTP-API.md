@@ -88,8 +88,10 @@ do not run before everything in the served stack: the SSL redirect, framework
 
 ## Parameters
 
-`POST /app/<id>` is neither Play nor a save for a stored page: it renders
-it and ignores an `instruction` field. The other shapes stand: a missing
+`POST /app/<id>` without the editor's own Play marker is neither Play nor
+a save for a stored page: it renders it and ignores an `instruction`
+field. The marked form is the editor save, under the markers below. The
+other shapes stand: a missing
 single segment is the blank editor, a nested missing page 404, a raw entry
 a 302 or internal forward, and provider and skill pages render. An external
 redirect appends the raw query string where one stands, otherwise the merged
@@ -107,6 +109,29 @@ and `=`. Named parameters are `instruction`, `mode`, `token`, `atoken`,
 `token`, `atoken`, `id`, `mode` and `instruction` are stripped from page
 state, and a saved `/app` render passes an empty runtime-context parameter
 hash, though merged page state still stands.
+
+The editor's own request markers are internal, not a page interface, and
+a page never sees them: they are deleted from page state and from the
+parameters CODE and templates receive, and stripped from internal
+forwards and redirects, a marker joined by semicolon included, so an
+ordinary pair beside one stands whole. `dd_play` at `1`, carried in the
+query of the address Play posts to, with an `instruction` in the body,
+names that `POST /app/<id>` the editor save for the full id, judged
+before the source, edit and action shapes, so a nested id ending in one
+of those words still saves; an instruction field alone names nothing.
+`dd_render` at `1` on a GET names the full id to render, judged before
+those shapes; where the tail itself spells edit, source or an action,
+only a page standing under that full id takes the render, and with none
+the editor or source the address spells answers whole.
+`dd_autosave` at `1` in the body asks for the structured autosave
+acknowledgement rather than a page - stored, no BOOKMARK to save, or an
+instruction missing - while a skill page is refused plainly, read only,
+never acknowledged as stored. `dd_autosave_token` and
+`dd_ack_nonces` are reserved marker names stripped the same way; nothing
+in the program sets either or reads a value from either today, so no
+meaning is claimed for them beyond the reservation. Setting any of the
+five yourself is unsupported: the first three only steer the editor's
+own requests, and none reaches a page.
 
 On `/`, `instruction` in the query does not simply render: the default mode
 is edit, an unnamed transient document is 403 while transient URLs are
