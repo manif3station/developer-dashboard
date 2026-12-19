@@ -6,7 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Capture::Tiny qw(capture);
-use Encode qw(decode LEAVE_SRC);
+use Encode qw(decode encode LEAVE_SRC);
 use Developer::Dashboard::DataHelper qw(j je);
 use File::Spec;
 use File::Temp qw(tempfile);
@@ -699,7 +699,7 @@ sub stream_code_block {
             next if ref($value) ne 'HASH' && ref($value) ne 'ARRAY';
             my $text = $self->_runtime_value_text($value);
             $args{return_writer}->(
-                utf8::is_utf8($text) ? Encode::encode( 'UTF-8', $text ) : $text );
+                utf8::is_utf8($text) ? encode( 'UTF-8', $text ) : $text );
         }
     }
 
@@ -1670,12 +1670,11 @@ sub _query_string_from_params {
     my ($params) = @_;
     return '' if ref($params) ne 'HASH' || !%{$params};
     require URI::Escape;
-    require Encode;
     # Percent-escaping takes bytes: params the request boundary
     # decoded are characters, which died escaping a Chinese
     # query and spelled cafe with a lone Latin-1 byte. Flagged
     # text is UTF-8 bytes exactly once; bytes stand untouched.
-    my $bytes = sub { utf8::is_utf8( $_[0] ) ? Encode::encode( 'UTF-8', $_[0] ) : $_[0] };
+    my $bytes = sub { utf8::is_utf8( $_[0] ) ? encode( 'UTF-8', $_[0] ) : $_[0] };
     return join '&',
       map {
           URI::Escape::uri_escape( $bytes->($_) ) . '='

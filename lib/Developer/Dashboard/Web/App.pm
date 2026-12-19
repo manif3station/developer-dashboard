@@ -2014,7 +2014,7 @@ sub _named_page_exists {
     # editor and source to a 404.
     my @segments = grep { $_ ne '' } split m{/+}, $id;
     my $spec = eval { $self->_resolve_skill_route_spec(@segments) };
-    my @route = @{ $spec->{route_segments} || [] } if $spec;
+    my @route = $spec ? @{ $spec->{route_segments} || [] } : ();
     if ( $spec && @route > 1 && $route[0] eq 'bookmarks' ) {
         my $alias = join '/', $spec->{skill_name}, @route[ 1 .. $#route ];
         return 1 if eval { $self->_load_skill_named_page($alias) };
