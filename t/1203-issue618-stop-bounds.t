@@ -1706,6 +1706,32 @@ my $result = eval {
           sub { ( {%rec} ) };
         my $v = $rt->_terminate_recorded_ajax_trees;
         sprintf '%s/%d', defined $v ? $v : 'undef', -f $record ? 1 : 0 }
+    elsif ( $cell eq 'stampwin' || $cell eq 'stampps' ) {
+        # Hostile read f0f12dea5: the descendant live-holder
+        # gate re-reads identity at the send through
+        # _live_start_stamp, today a bare unbounded system()
+        # (PowerShell CIM, or ps where procfs is absent), so
+        # a hung identity read defeats the shared ceiling
+        # inside the very gate 479 requires. The real
+        # _signal_proven and live-holder gate run whole; only
+        # _signal_proof_holds stands stubbed by the common
+        # staging (descent is 479's own pins, not this bound).
+        # The resolver seam is stubbed to the fake in both
+        # namespaces a fix could call it through, so routing
+        # through _powershell_command reaches the same fake
+        # the bare PATH name reaches today; the bound, not
+        # the spelling, is judged.
+        *Developer::Dashboard::CommandRunner::_powershell_command =
+          sub { $fake };
+        *Developer::Dashboard::ProcessSupervision::_powershell_command =
+          sub { $fake };
+        *Developer::Dashboard::CommandRunner::is_windows =
+          sub { $cell eq 'stampwin' ? 1 : 0 };
+        Developer::Dashboard::CommandRunner::_signal_proven(
+            'TASKKILL', 618001,
+            { kind => 'descendant',
+              rows => [ { pid => 618001,
+                          started => $cell eq 'stampwin' ? '123456' : '0' } ] } ) }
     else { die "unknown cell $cell" }
 };
 my $err = $@ || '';
@@ -4153,6 +4179,50 @@ SKIP: {
           && ( !$holder || $holder->{started} ne $started ),
         'real Windows nobody: the product -Filter listing names nobody in the sleeper generation' )
       or diag "err=[$gone_err] started=[$started]";
+}
+
+# Hostile read f0f12dea5, item 3: hung identity read at the
+# descendant send gate. Bounded and truthful means the send
+# answers 0 inside the shared deadline plus grace, the
+# identity fake really ran and is dead, and taskkill was
+# never invoked over an identity nobody read. The answered
+# control beside it proves the same gate still sends when
+# the stamp reads exact, so refusing everything reds.
+{
+    my $r = _run( 'stampwin', FAKE618_MODE => 'hang', FAKE618_DEADLINE => 2 );
+    _bounded( $r, 'stampwin hung CIM identity read' );
+    like( $r->{invoked}, qr/PID=/, 'stampwin premise: identity fake really ran' );
+    unlike( $r->{invoked}, qr{/PID 618001},
+        'stampwin hung: taskkill never invoked over an unread identity' );
+    is( $r->{result}, 0, 'stampwin hung: truthful failure, nobody signalled' );
+    _no_logged_pid_live( $r, 'stampwin hung CIM identity read' );
+    my $s = _run( 'stampwin', FAKE618_MODE => 'hang', FAKE618_DEADLINE => -1 );
+    ok( $s->{finished} && defined $s->{inside} && $s->{inside} < 2,
+        'stampwin spent deadline: identity read never starts a fresh wait' )
+      or diag _evidence($s);
+    is( $s->{result}, 0, 'stampwin spent: truthful failure' );
+    my $c = _run( 'stampwin', FAKE618_MODE => 'emit',
+        FAKE618_EMIT => '123456', FAKE618_DEADLINE => 4 );
+    is( $c->{result}, 1,
+        'stampwin control: exact live stamp still sends' )
+      or diag _evidence($c);
+    like( $c->{invoked}, qr{/PID 618001},
+        'stampwin control premise: taskkill reached only after the exact read' );
+}
+SKIP: {
+    skip 'stamp ps road: procfs stands or Windows, the Mac leg decides', 6
+      if $win || -d '/proc';
+    my $r = _run( 'stampps', FAKE618_MODE => 'hang', FAKE618_DEADLINE => 2 );
+    _bounded( $r, 'stampps hung ps identity read' );
+    like( $r->{invoked}, qr/PID=/, 'stampps premise: ps fake really ran' );
+    unlike( $r->{invoked}, qr{/PID 618001},
+        'stampps hung: taskkill never invoked over an unread identity' );
+    is( $r->{result}, 0, 'stampps hung: truthful failure, nobody signalled' );
+    _no_logged_pid_live( $r, 'stampps hung ps identity read' );
+    my $c = _run( 'stampps', FAKE618_MODE => 'emit',
+        FAKE618_EMIT => 'Thu Jan 01 00:00:00 1970', FAKE618_DEADLINE => 4 );
+    is( $c->{result}, 1, 'stampps control: exact live stamp still sends' )
+      or diag _evidence($c);
 }
 
 done_testing();
