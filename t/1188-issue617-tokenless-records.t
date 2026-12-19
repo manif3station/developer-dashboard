@@ -1739,6 +1739,124 @@ SKIP: {
     }
 }
 
+# Hostile read, Pavel head. Unreadable is not mismatched:
+# a token-carrying record whose live token cannot be read
+# was retained by 479, and 617 may pass only tokenless or
+# positively mismatched records. Treating an unreadable
+# proven holder as legacy spawns a second serve beside it.
+{
+    # Isolated home: the shared home carries records of
+    # other kinds from earlier cells, and a cross-kind
+    # record naming the holder is a gate refusal of its
+    # own, not this cell's premise.
+    my $h617 = tempdir( CLEANUP => 1 );
+    my ( $manager, undef, $files ) = _manager($h617);
+    my %identity = $manager->_record_identity_fields( $innocent, 'serve' );
+    SKIP: {
+        skip 'no identity token readable on this leg; unreadable owed', 2
+          if !defined $identity{startticks} && !defined $identity{starttime};
+        _write_raw( $files->web_state,
+            { pid => $innocent, port => 1, status => 'running', %identity } );
+        my $proven = eval { $manager->_proven_own_pid( $innocent, kind => 'serve' ) };
+        ok( $proven, '617 hostile premise: the holder is proven while identity is readable' );
+        my ( $ok, $error );
+        {
+            no warnings 'redefine';
+            local *Developer::Dashboard::RuntimeManager::_identity_rows  = sub { undef };
+            local *Developer::Dashboard::RuntimeManager::_identity_token = sub { undef };
+            ( $ok, $error ) = _captured617(
+                sub { $manager->_refuse_start_over_standing_record } );
+        }
+        ok( $proven && !$ok && $error =~ /retained|standing|unreadable/i
+              && kill( 0, $innocent ),
+            '617 hostile: a token-carrying holder unreadable now still refuses, never legacy by blindness' )
+          or diag "ok=" . ( $ok // 'undef' ) . " error=$error";
+    }
+    unlink $files->web_state;
+}
+
+# A bogus or empty token is tokenless (the file's own
+# judging above), so no writer may publish a live pid
+# behind one: web judged a non-empty string a token, the
+# loop judged a defined empty string one.
+{
+    eval { $manager->_write_web_state(
+        { pid => $innocent, port => 1, status => 'running', startticks => 'banana' } ) };
+    $werr617 = $@;
+    ok( $werr617 eq ''
+          && !_tokenless_pid_standing( _read617( sub { $manager->web_state } ) ),
+        '617 hostile: the web writer publishes no live pid behind a bogus token' )
+      or diag "error=$werr617";
+    unlink $files->web_state;
+    my $dir = $paths->collector_dir('i617.empty');
+    make_path($dir) if !-d $dir;
+    eval { $runner->_write_loop_state( 'i617.empty',
+        { pid => $innocent, status => 'running', startticks => '' } ) };
+    $werr617 = $@;
+    ok( $werr617 eq ''
+          && !_tokenless_pid_standing( _read617( sub { $runner->loop_state('i617.empty') } ) ),
+        '617 hostile: the loop writer publishes no live pid behind an empty token' )
+      or diag "error=$werr617";
+}
+
+# Naming reads ajax records raw, in serve and in stop: a
+# FIFO where a record should stand must never hang either
+# road for ever. Regular files only, as every other state
+# read now judges.
+SKIP: {
+    skip 'FIFO shape is POSIX here; Windows owed named', 2 if $^O eq 'MSWin32';
+    require POSIX;
+    my $dir = $files->ajax_spawn_records_dir;
+    make_path($dir) if !-d $dir;
+    my $fifo = File::Spec->catfile( $dir, '424242.record' );
+    unlink $fifo;
+    my $made = POSIX::mkfifo( $fifo, 0600 );
+    ok( $made && -p $fifo, '617 hostile premise: a FIFO stands where an ajax record should' );
+    # In its own child, bounded by the parent: a deferred
+    # signal need not interrupt a blocking open, so an alarm
+    # here could hang the suite instead of redding the cell.
+    my $done = "$home/i617-naming-returned";
+    unlink $done;
+    my $child;
+    {
+        local $ENV{PERL5LIB} = _child_perl5lib();
+        $child = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, "-I$repo/lib", '-e', q{
+                my ( $home, $done ) = @ARGV;
+                require Developer::Dashboard::Collector;
+                require Developer::Dashboard::CollectorRunner;
+                require Developer::Dashboard::Config;
+                require Developer::Dashboard::FileRegistry;
+                require Developer::Dashboard::PathRegistry;
+                require Developer::Dashboard::RuntimeManager;
+                my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+                my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+                my $runner = Developer::Dashboard::CollectorRunner->new(
+                    collectors => Developer::Dashboard::Collector->new( paths => $paths ),
+                    files => $files, paths => $paths );
+                my $m = Developer::Dashboard::RuntimeManager->new(
+                    app_builder => sub { die "no app\n" },
+                    config => Developer::Dashboard::Config->new( files => $files, paths => $paths ),
+                    files => $files, paths => $paths, runner => $runner );
+                my $r = $m->_name_unproven_identity_records;
+                open my $h, '>', $done or exit 3;
+                print {$h} $r ? "returned\n" : "empty\n";
+                close $h;
+              }, $home, $done ],
+            { stdout => "$home/i617-naming.out", stderr => "$home/i617-naming.err" } );
+    }
+    _register_own($child);
+    my $started = time();
+    sleep 0.1 while time() - $started < 20 && !-e $done
+      && !Developer::Dashboard::GoRoutine::process_exited($child);
+    my $returned = -e $done ? 1 : 0;
+    _kill_own_tree($child) if !$returned;
+    ok( $made && $returned && time() - $started < 20,
+        '617 hostile: naming over a FIFO ajax record returns bounded, serve and stop never hang' )
+      or diag "returned=$returned elapsed=" . ( time() - $started );
+    unlink $fifo;
+}
+
 # kill(0) never proved unsignalled: the innocent recorded
 # every trappable signal through the whole file.
 {
