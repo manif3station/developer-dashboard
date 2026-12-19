@@ -1652,6 +1652,16 @@ sub _start_watched {
     return ( $watch, $started, 1 );
 }
 
+# _stopping_requested(\%state)
+# The one stopping predicate (issue 551): the stop's file.
+# A stop that cannot prove a watcher writes it and returns
+# without a TERM, so every loop and wait in watcher and
+# monitor must ask this, never a local copy of the check.
+sub _stopping_requested {
+    my ($state) = @_;
+    return $state->{stopping_file} && -e $state->{stopping_file} ? 1 : 0;
+}
+
 # monitor_main($state_path)
 # The monitor process (issue 551 hostile read): restoration
 # cannot live in a service SIGCHLD handler, because the real
@@ -1673,7 +1683,7 @@ sub monitor_main {
     $SIG{TERM} = sub { exit 0 };
     my $backoff = 1;
     my $since = Time::HiRes::time();
-    while ( _service_alive( $state->{service} ) && !-e $state->{stopping_file} ) {
+    while ( _service_alive( $state->{service} ) && !_stopping_requested($state) ) {
         my $pid = _noted_pid( $state->{watcher} );
         if ( !$pid && _note_unreadable( $state->{watcher} ) ) {
             # unreadable is not dead: no duplicate watcher
@@ -1692,7 +1702,7 @@ sub monitor_main {
                 # Refusal: unreadable worker standing, never a duplicate.
                 my $until = Time::HiRes::time() + $backoff;
                 Time::HiRes::sleep(0.05)
-                  while Time::HiRes::time() < $until && !-e $state->{stopping_file};
+                  while Time::HiRes::time() < $until && !_stopping_requested($state);
                 next;
             }
             unlink $1 if _watch_state_read( $state->{verdict} ) =~ /started\t[0-9]+\t([^\n]+)/;
@@ -1738,7 +1748,7 @@ sub watcher_main {
     my $state = eval { JSON::XS->new->utf8->decode( _watch_state_read($state_path) ) };
     if ( !$state ) { print STDERR "system menu watch state is gone; the system menu is lost\n"; exit 2 }
     unlink $state->{shutdown} if $state->{shutdown};
-    exit 0 if $state->{stopping_file} && -e $state->{stopping_file};
+    exit 0 if _stopping_requested($state);
     my $self  = $class->new(
         config         => $state->{config},
         platform       => $state->{platform},
@@ -1751,6 +1761,9 @@ sub watcher_main {
     $SIG{TERM} = sub { $stopping = 1 };
     $SIG{INT}  = sub { $stopping = 1 };
     my $service_gone = sub { !_service_alive( $state->{service} ) };
+    # One ending judgement for every loop and wait below:
+    # signal, stopping file, or service gone.
+    my $ending = sub { $stopping || _stopping_requested($state) || $service_gone->() };
     my $note_worker = sub {
             $self->{menu_pid}
           ? _note_pid( $state->{worker}, $self->{menu_pid} )
@@ -1770,9 +1783,7 @@ sub watcher_main {
     while ( !( $self->_end_own_orphan( $state->{worker} ) // 1 ) ) {
         # Refusal: never start a duplicate beside the unreadable worker.
         _watch_state_write( $state->{verdict}, "none\n" );
-        if ( $stopping || $service_gone->()
-            || ( $state->{stopping_file} && -e $state->{stopping_file} ) )
-        {
+        if ( $ending->() ) {
             # Bounded even when no TERM can be proven: the
             # unreadable worker and its note stand, unconfirmed.
             _watch_state_write( $state->{shutdown}, "2\n" ) if $state->{shutdown};
@@ -1795,14 +1806,14 @@ sub watcher_main {
     my $wait = sub {
         my ($seconds) = @_;
         my $until = Time::HiRes::time() + $seconds;
-        while ( !$stopping && !$service_gone->() && Time::HiRes::time() < $until ) {
+        while ( !$ending->() && Time::HiRes::time() < $until ) {
             Time::HiRes::sleep(0.05);
         }
     };
     my $backoff = 1;
     my $known_family = [];
     my $since   = Time::HiRes::time();
-    while ( !$stopping && !$service_gone->() ) {
+    while ( !$ending->() ) {
         my $pid = $self->{menu_pid};
         if ( $pid && process_running($pid) && !$self->_spawned_child_exited($pid) ) {
             $backoff = 1 if Time::HiRes::time() - $since >= 60;
@@ -1838,7 +1849,7 @@ sub watcher_main {
         }
         $wait->($backoff);
         $backoff = $backoff * 2 > 30 ? 30 : $backoff * 2;
-        last if $stopping || $service_gone->();
+        last if $ending->();
         _watch_state_write( $state->{worker}, "starting\n" );
         my $restarted = eval { $self->start };
         if ( my $error = $@ ) {
