@@ -670,7 +670,7 @@ sub _run_single_block {
     ) if !$sandpit;
 
     my $package = $sandpit->{package} || die 'Missing sandpit package';
-    my $wrapped_code = $self->_code_header($state) . $code;
+    my $wrapped_code = $self->_code_header($state) . _decoded_source($code);
     my @returns;
     my $skill_env = $self->_code_env_overlay( $args{page} );
     local $Developer::Dashboard::Zipper::AJAX_CONTEXT = {
