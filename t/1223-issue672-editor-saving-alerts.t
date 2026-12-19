@@ -29,8 +29,10 @@
 # made it 19 Dec 2026, narrowest consistent road: for the
 # dd_autosave=1 no-id post only, keep the default refusal
 # status 403 and return the structured autosave ack JSON with
-# error exactly "no BOOKMARK to save"; non-autosave transient
-# roads keep the existing plain 403 words unchanged; the
+# error exactly "no BOOKMARK to save"; beside it, 651 as merged
+# refuses a form post into the editor standing (403 HTML, notice,
+# typed whole, unsaved) and only a query-string instruction keeps
+# the plain 403 words; the
 # transient-allowed road stays as it stands (409, same JSON).
 # The client keys R4 on that exact JSON error only, never on
 # 403 or 409 alone, never on client BOOKMARK state alone. No
@@ -86,7 +88,8 @@
 # where R4 is owed: default blur, allowed blur, default
 # Save fetch, empty BOOKMARK, refused then saved). Green:
 # transient-allowed 409 JSON exact, non-autosave and
-# dd_autosave=2 plain 403 word for word, skill, invalid,
+# dd_autosave=2 plain 403 word for word (at that base; 651 has
+# since made both the refused editor, trued below), skill, invalid,
 # every with- and no-BOOKMARK fault injection (500, lost,
 # 401 session, different JSON error, extra-words and
 # shortened near misses, exact words plain), and success.
@@ -118,7 +121,7 @@ use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::SessionStore;
 use Developer::Dashboard::Web::App;
 
-plan tests => 33;
+plan tests => 34;
 
 my $R4 =
     'Save failed: this page has no BOOKMARK yet. Add a BOOKMARK '
@@ -223,26 +226,49 @@ is_deeply( _shape($allowed),
     [ 409, 'application/json; charset=utf-8', $ACK ],
     'transient-allowed road stays as it stands: 409, the same JSON error' );
 
-# Only the dd_autosave=1 post is structured. The transient
-# refusal beside it keeps its plain words word for word, with
+# Only the dd_autosave=1 post is structured. As 651 merged, a
+# form post beside it is refused into the editor standing, with
 # the marker absent and with another value standing, so a fix
 # structuring every transient refusal, or keying on truthiness
-# rather than the exact 1, reds here.
+# rather than the exact 1, reds here; the refused page is
+# transient with no id, so its guide must carry the cannot-save
+# paragraph. A query-string instruction, no body instruction,
+# keeps the plain words word for word.
 my $PLAIN_403 = [
     403,
     'text/plain; charset=utf-8',
     "Transient token URLs are disabled. Save the page as a bookmark file or set DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS=1.\n",
 ];
+my $CANNOT_672 =
+    'This page cannot save yet. Add a BOOKMARK first - it names '
+  . 'the page and where it is saved. After that, edits save '
+  . 'automatically when you move out of the editor, and Save '
+  . 'page saves straight away.';
+sub _refused_editor_672 {
+    my ($answer) = @_;
+    return $answer->[0] == 403
+      && ( $answer->[1] // '' ) =~ m{text/html}
+      && $answer->[2] =~ /id="instruction-form"/
+      && $answer->[2] =~ /role="alert">\s*\S[^<]*</
+      && index( $answer->[2], 'alert-672-marker' ) >= 0
+      && $answer->[2] =~ /ddLoadedInstruction = null;\s*<\/script>/
+      && index( $answer->[2], '<h3>How saving works</h3>' ) >= 0
+      && index( $answer->[2], $CANNOT_672 ) >= 0
+      && index( $answer->[2], '"no BOOKMARK to save"' ) < 0;
+}
+ok(
+    _refused_editor_672( _request( path => '/', method => 'POST',
+        body => 'mode=edit&instruction=' . _escape($no_bookmark) ) ),
+    'non-autosave transient form post, no id: 651 refused editor whole, cannot-save guide, never structured JSON' );
+ok(
+    _refused_editor_672( _request( path => '/', method => 'POST',
+        body => 'mode=edit&dd_autosave=2&instruction=' . _escape($no_bookmark) ) ),
+    'dd_autosave=2 is not the autosave post: the same refused editor, never structured JSON' );
 is_deeply(
     _request( path => '/', method => 'POST',
-        body => 'mode=edit&instruction=' . _escape($no_bookmark) ),
+        query => 'mode=edit&instruction=' . _escape($no_bookmark) ),
     $PLAIN_403,
-    'non-autosave transient post, no id: the plain 403 unchanged, never structured' );
-is_deeply(
-    _request( path => '/', method => 'POST',
-        body => 'mode=edit&dd_autosave=2&instruction=' . _escape($no_bookmark) ),
-    $PLAIN_403,
-    'dd_autosave=2 is not the autosave post: the plain 403 unchanged' );
+    'query-string instruction, no id, no body instruction: the plain 403 word for word' );
 
 {
     my $dir = File::Spec->catdir( $home, '.developer-dashboard',
@@ -544,8 +570,9 @@ alert naming no cause. Parent evidence of 19 Dec 2026 showed
 the default install meets a 403 transient refusal before any
 409 JSON. Ryan ruled the mechanism 19 Dec 2026: the
 dd_autosave=1 no-id post keeps 403 and answers the structured
-JSON error exactly "no BOOKMARK to save", every other transient
-road plain and unchanged, and the client keys the R4 words on
+JSON error exactly "no BOOKMARK to save", a form post beside it the 651
+refused editor and a query-string instruction plain, and the
+client keys the R4 words on
 that exact JSON error only.
 
 =head1 WHEN TO USE
