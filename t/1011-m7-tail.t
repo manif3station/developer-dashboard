@@ -1673,7 +1673,7 @@ sub _m7_tokened_rows {
     local $ENV{PATH} = join $Config{path_sep}, $fakebin, $ENV{PATH};
     local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
     SKIP: {
-        skip 'the tree fake uses shell arithmetic and printf, which cmd cannot run, and the managed-web proof here is the /proc env marker, which needs procfs', 1
+        skip 'the tree fake uses shell arithmetic and printf, which cmd cannot run, and the managed-web proof here is the /proc env marker, which needs procfs', 4
           if $^O eq 'MSWin32' || !$M7_MANAGER->_procfs_available;
         my $web = _m7_spawn_sleep(
             env => _m7_serve_env( $M7_PATHS->state_root ) );
@@ -1682,8 +1682,28 @@ sub _m7_tokened_rows {
         $script =~ s/WEBPID/$web/g;
         $script =~ s/CHILD/$child/g;
         _make_executable( File::Spec->catfile( $fakebin, 'powershell' ), $script );
-        is( $M7_MANAGER->_stop_web_pid_as_its_watcher( $web, $log_path, q{} ), $web,
-            'watcher stop: a second listing that fails ends the looks loop' );
+        # Issue 619: a listing lost after one that worked is not
+        # clean, watcher road included. The tree was ended from
+        # the first listing, but a descendant born in between
+        # was never judged, so the stop is not a success and
+        # returns undef, never the pid. This cell expected the
+        # pid before 619; trued at the 620 composition, where
+        # proof 1366 red it, and strengthened so undef alone
+        # cannot pass on a stop that never ran.
+        is( $M7_MANAGER->_stop_web_pid_as_its_watcher( $web, $log_path, q{} ), undef,
+            'watcher stop: a second listing that fails is not a success' );
+        my $calls = _m7_read_file($counter);
+        ok( defined $calls && $calls =~ /(\d+)/ && $1 >= 2,
+            'watcher stop: the listing really was asked again' );
+        my $gone = 0;
+        for my $i ( 1 .. 20 ) {
+            if ( !$M7_MANAGER->_pid_is_running($web) ) { $gone = 1; last }
+            Time::HiRes::sleep(0.1);
+        }
+        ok( $gone, 'watcher stop: the web was ended from the first listing' );
+        like( _m7_read_file($log_path),
+            qr/web tree listing lost: the process tree of web pid $web could not be listed again.*not a success/,
+            'watcher stop: the lost listing is named in the log' );
         _m7_kill_child($child);
     }
 }
@@ -1834,7 +1854,7 @@ sub _m7_tokened_rows {
     local $ENV{PATH} = join $Config{path_sep}, $fakebin, $ENV{PATH};
     local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
     SKIP: {
-        skip 'the tree fake uses shell arithmetic and printf, which cmd cannot run', 1
+        skip 'the tree fake uses shell arithmetic and printf, which cmd cannot run', 4
           if $^O eq 'MSWin32';
         my $web = _m7_spawn_sleep(
             env => _m7_serve_env( $M7_PATHS->state_root ) );
@@ -1855,9 +1875,23 @@ sub _m7_tokened_rows {
                   if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
                 return _m7_kind_marker_value( 'serve', $key );
             };
-            is( $M7_MANAGER->_stop_web_pid_as_its_watcher( $web, $log_path, q{} ), $web,
-                'watcher stop macOS: a second listing that fails ends the looks loop' );
+            # Issue 619, as the procfs cell above: lost is not
+            # clean, so undef, with the stop proven to have run.
+            is( $M7_MANAGER->_stop_web_pid_as_its_watcher( $web, $log_path, q{} ), undef,
+                'watcher stop macOS: a second listing that fails is not a success' );
         }
+        my $calls = _m7_read_file($counter);
+        ok( defined $calls && $calls =~ /(\d+)/ && $1 >= 2,
+            'watcher stop macOS: the listing really was asked again' );
+        my $gone = 0;
+        for my $i ( 1 .. 20 ) {
+            if ( !$M7_MANAGER->_pid_is_running($web) ) { $gone = 1; last }
+            Time::HiRes::sleep(0.1);
+        }
+        ok( $gone, 'watcher stop macOS: the web was ended from the first listing' );
+        like( _m7_read_file($log_path),
+            qr/web tree listing lost: the process tree of web pid $web could not be listed again.*not a success/,
+            'watcher stop macOS: the lost listing is named in the log' );
         _m7_kill_child($child);
     }
 }
