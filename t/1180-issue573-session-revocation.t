@@ -7235,6 +7235,19 @@ WITNESS
       or diag( "child exit $bfr_exit in-window $bfr_window, raced login $bfr_code, new $bfr_new_code, "
           . "old $bfr_old_code, raced cookie " . ordinary( $rt, $bfr_cookie ) . ", child output: $bfr_out" );
 
+    # Amazon Q, 19 Dec 2026: the stale backfill returns the
+    # epoch-less record, said to mint a born-dead cookie. The
+    # route refuses a record with no valid epoch in words
+    # (App.pm _handle_login), so no cookie is issued - pinned
+    # on the status itself here, where the cells above judged
+    # only that the raced login holds no live session.
+    ok( !$bf_window || $bf_code != 302,
+        '(82) a backfill refused stale by a removal in the window is never a 302 - the epoch-less record mints no cookie' )
+      or diag("in-window $bf_window, raced login $bf_code, cookie [$bf_cookie]");
+    ok( !$bfr_window || $bfr_code != 302,
+        '(82) a backfill refused stale by a rotation in the window is never a 302 either' )
+      or diag("in-window $bfr_window, raced login $bfr_code, cookie [$bfr_cookie]");
+
     # Guard: an unraced legacy login still upgrades and lives.
     $legacy->( 'race_calm', 'race-calm-pass-12' );
     my ( $calm_code, $calm_cookie ) = login( $rt, 'race_calm', 'race-calm-pass-12' );
@@ -9148,6 +9161,57 @@ SEAM
     ok( $back_code == 302 && ordinary( $rt, $back_cookie ) == 200
           && ordinary( $rt, $b_cookie ) == 200,
         '(81) guard: the record restored, A logs in live again and B was never touched' );
+    chdir_to($REPO);
+}
+
+# =====================================================================
+# (82) Amazon Q, 19 Dec 2026, the other two items judged.
+# JSON canonicality: verify_user judges the record that would
+# mint whole against a re-read by json_encode equality, so a
+# non-canonical encoder could spuriously refuse valid logins.
+# Developer::Dashboard::JSON::json_encode is canonical on both
+# backends (JSON::XS and the JSON::PP salvage, same settings);
+# pinned direct and at the real seat - a modern record on disk
+# with keys in reverse order, a numeric epoch and numeric,
+# boolean, null and nested hand-edit fields logs in live, so
+# key order and scalar type move nothing.
+# WebSocket envelope identity: no pin added, deliberately. The
+# ruled contract (cell 4) is one refusal envelope under AN
+# identity the connection held, best effort, the drop not; the
+# alphabetically first held subscription is a held identity,
+# and the live cells hold two subscriptions and accept either.
+# The session-binding raw string is the last gated subscription
+# attempted, which an attach or unknown refusal can leave never
+# held at all - preferring it could break the held contract.
+# =====================================================================
+{
+    require Developer::Dashboard::JSON;
+    my $enc = \&Developer::Dashboard::JSON::json_encode;
+    my $dec = \&Developer::Dashboard::JSON::json_decode;
+    ok( $enc->( $dec->('{"z":1,"a":{"y":0,"b":true},"n":12345,"x":null}') )
+          eq $enc->( $dec->('{"x":null,"n":12345,"a":{"b":true,"y":0},"z":1}') ),
+        '(82) json_encode is canonical - shuffled keys, nested, numeric, boolean and null encode byte-identical' );
+
+    my $home = tempdir( CLEANUP => 1 );
+    my $rt   = build_runtime($home);
+    for my $case ( [ 'canon_n', 12345 ], [ 'canon_z', 0 ] ) {
+        my ( $name, $epoch ) = @{$case};
+        $rt->{auth}->add_user( username => $name, password => "$name-pass-12345", role => 'helper' );
+        my $file = File::Spec->catfile( $rt->{paths}->users_root, "$name.json" );
+        open my $fh, '<:raw', $file or die "read $file: $!";
+        my $record = $JSON->decode( do { local $/; scalar <$fh> } ); close $fh;
+        $record->{session_epoch} = $epoch + 0;
+        $record->{zz_extra} = { y => 0, b => JSON::PP::true(), n => undef, list => [ 3, 2, 1 ] };
+        $record->{aa_count} = 7;
+        # Keys on disk in reverse order, by hand, so no encoder
+        # in the test can canonicalise the staging away.
+        my @keys = reverse sort keys %{$record};
+        wfile( $file, '{' . join( ',', map { $JSON->encode($_) . ':' . $JSON->encode( $record->{$_} ) } @keys ) . "}\n" );
+        my ( $code, $cookie ) = login( $rt, $name, "$name-pass-12345" );
+        ok( $code == 302 && ordinary( $rt, $cookie ) == 200,
+            "(82) a modern record with reverse-order keys, numeric epoch $epoch and typed hand-edit fields logs in live - the whole-record re-read refuses nobody spuriously" )
+          or diag("login $code, first request " . ( $cookie ne '' ? ordinary( $rt, $cookie ) : 0 ));
+    }
     chdir_to($REPO);
 }
 
