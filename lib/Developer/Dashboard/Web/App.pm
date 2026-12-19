@@ -5488,7 +5488,7 @@ sub _action_response {
         $self->{actions}->run_page_action(
             action => $action,
             page   => $page,
-            params => $args{params} || {},
+            params => _handler_params( $args{params} ),
             source => $args{source} || 'saved',
         );
     };
@@ -5511,7 +5511,7 @@ sub _encoded_action_response {
     my $result = eval {
         $self->{actions}->run_encoded_action(
             token  => $args{token},
-            params => $args{params} || {},
+            params => _handler_params( $args{params} ),
         );
     };
     if ($@) {
@@ -5905,7 +5905,16 @@ sub _build_query {
 # Output: response array reference.
 sub _legacy_ajax_response {
     my ( $self, %args ) = @_;
-    my $params = $args{params} || {};
+    # Issue 658: Ajax is designed execution outside any mode
+    # judgement, so the duplicate mode array the parser keeps
+    # for that judgement never reaches a handler. Collapsed
+    # here, the one seat every Ajax route converges on, saved,
+    # skill, /ajax/<file>, custom and the transient token code
+    # block alike, the handler reads the last value a string in
+    # QUERY_STRING exactly once, the params JSON and params(),
+    # as it did before this issue. Nothing is judged: an unknown
+    # or recognised mode, differing or identical, executes.
+    my $params = _handler_params( $args{params} );
     my $type  = $params->{type} || 'text';
     my $code;
     my $saved_path = '';
@@ -6028,6 +6037,41 @@ sub ajax_singleton_stop_response {
       if $singleton ne ''
       && !$self->{runtime}->_kill_saved_ajax_singleton($singleton);
     return [ 204, 'text/plain; charset=utf-8', '' ];
+}
+
+# _handler_params($params)
+# Issue 658: the handler-facing copy of one merged parameter
+# hash. Duplicate mode keys stand whole at the one parser only
+# so a mode judgement can refuse a contradiction; a consumer
+# outside that judgement must never inherit the array where a
+# last-wins string stood before this issue. The merge has
+# already let the body win whole over the query, so collapsing
+# a surviving array to its last element is exactly the old
+# last-wins reading, QUERY_STRING carrying the pair once.
+# Audit of every parser consumer (19 Dec 2026): Ajax collapses
+# at _legacy_ajax_response and the actions at _action_response
+# (the saved page action and the transient POST /action) and
+# _encoded_action_response (the encoded atoken action), though
+# no action runner reads the request params today, so no future
+# runner inherits the array. A prepared page already collapses
+# in PageRuntime, page state deletes mode outright, a skill
+# raw-URL merge already takes an array's last element, query
+# building expands an array to repeated pairs for the internal
+# bookmark forward whose destination must judge them whole and
+# for an external redirect, and the remaining readers (login,
+# singleton stop, the dd_play and dd_render markers, the named
+# editor and source) never hand mode to a handler at all. The
+# judged faces, instruction, token, editor POST and skill page,
+# keep the array whole until page_request_mode has read it.
+# Input: parameter hash reference, possibly missing.
+# Output: a copy with an array mode collapsed to its last value.
+sub _handler_params {
+    my ($params) = @_;
+    return {} if ref($params) ne 'HASH';
+    my %params = %{$params};
+    $params{mode} = @{ $params{mode} } ? $params{mode}[-1] : ''
+      if ref( $params{mode} ) eq 'ARRAY';
+    return \%params;
 }
 
 # _parse_query($query)

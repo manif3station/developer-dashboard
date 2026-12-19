@@ -216,8 +216,9 @@ saved or executed. An array value is the duplicate mode keys of one string
 standing whole: differing duplicates are a contradiction and bad,
 identical duplicates are the one mode they name, and any other reference
 is bad. The web and skill dispatch code share this one
-judgement, so edit and source stay inert and only render prepares a page,
-face by face never.
+judgement, so an editor or a source view stays inert on every judged face;
+render prepares a page there, and the action route, which judges no mode,
+prepares one too as designed.
 
 =for comment FULL-POD-DOC START
 

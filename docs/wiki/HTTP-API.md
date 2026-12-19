@@ -99,8 +99,13 @@ Body parameters are parsed only for POST on the generic routes. A skill Ajax
 handler that exists parses the body on GET or POST (HEAD never reaches it),
 and a custom route to one keeps that; a direct missing skill file falls to
 the saved path first, so its GET body is dropped. Duplicate keys are
-last-wins, except `mode`, whose duplicates stand whole for the mode
-judgement below. The body is always read as urlencoded `key=value` pairs with no
+last-wins, except `mode`, whose duplicates stand whole for a mode
+judgement that reads them (issue 658); a handler outside that judgement,
+Ajax and an action runner included, still reads the last `mode` value as
+one string, the body winning whole over the query first, so an Ajax
+`QUERY_STRING` carries the pair exactly once and its params JSON and
+`params()` hold a string, never an array. The body is always read as
+urlencoded `key=value` pairs with no
 Content-Type check: a JSON body is never decoded as JSON, only split on `&`
 and `=`. Named parameters are `instruction`, `mode`, `token`, `atoken`,
 `id`, `file`, `page`, `type`, `singleton`, `username`, `password` and
@@ -112,18 +117,30 @@ hash, though merged page state still stands.
 On `/`, `instruction` in the query does not simply render: the default mode
 is edit, an unnamed transient document is 403 while transient URLs are
 disabled, and no-editor is 403. Edit and source execute nothing (issue 658):
-only render, Play included, prepares a page, so its CODE blocks and
-templates never run on the way to an editor or a source view, and a page
-whose CODE hangs still opens for the edit that fixes it. The modes are
-`edit`, `source` and `render` spelled exactly. On an instruction, a token,
-an editor POST carrying an instruction (a blur autosave included) and a
-skill page route, an unknown mode, a query and body mode that disagree, or
-differing duplicate `mode` keys in one string is 400 `Invalid mode` before
-anything is saved or executed and before no-editor, and the refusal carries
-none of the page; identical duplicates are the one mode they name, and an
-accepted mode under no-editor is 403, the read-only skill 409s being
-editor-enabled only. The named `/edit` and `/source` routes govern whatever
-mode or marker rides beside them, a POST edit with no instruction included.
+on a face that reads the mode, render, Play included, is the mode that
+prepares a page, so its CODE blocks and templates never run on the way to
+an editor or a source view, and a page whose CODE hangs still opens for
+the edit that fixes it; the page action route, which reads no mode,
+prepares its page too, its prepared state being load-bearing, and Ajax
+executes its handler as designed. The modes are `edit`, `source` and
+`render` spelled exactly, and the 400 faces carry their qualifiers: beside
+an instruction, on `/` and on an editor POST alike, a blur autosave and a
+marked `dd_play` save included, an unknown mode, a query and body mode
+that disagree or differing duplicate `mode` keys in one string is 400
+`Invalid mode` before anything is saved, refused read-only or executed
+and before no-editor, while an accepted mode there under no-editor is 403
+and the read-only skill 409s are editor-enabled only; a `/` token, where
+transient URLs are allowed at all, judges the same bad modes 400 before
+the page is loaded, and under no-editor its source is 403 while its edit
+is forced to render and its render answers 200; a skill page route that
+resolves to a page, a raw-URL bookmark 302ing before any judgement,
+answers the same bad modes and `mode=edit` 400 before preparation, its
+source 403 under no-editor and its render, no mode included, 200 there.
+Every such refusal carries none of the page, and identical duplicates are
+the one mode they name. The named `/edit` and `/source` routes govern
+whatever mode or marker rides beside them, a POST edit with no instruction
+included, and are 403 under no-editor; a saved render, an action and Ajax
+judge no mode at all.
 A skill page route reads the mode: `mode=source` shows the source inert and
 403 under no-editor, `mode=edit` is no mode a render route accepts and is
 400 `Invalid mode` before preparation, no editor and no Play path handed
