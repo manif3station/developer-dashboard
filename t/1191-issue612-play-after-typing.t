@@ -3055,6 +3055,37 @@ async function scenario(name) {
       }
     }
   }
+  else if (name === 'capture_play_651') {
+    // Issue 651: capture_play whole - typed, no blur, Play straight
+    // away - plus the page left standing recorded at the end, so a
+    // fix that checks the save before leaving is judged on the
+    // editor the user still holds, not only on its carriers.
+    document.activeElement = editor;
+    editor.value = spec.instruction;
+    dispatch(editor, 'input', {}); dispatch(form, 'input', { target: editor });
+    await pointerPlay();
+    await settle(); await advance(3000); await settle();
+    out.finalEditorValue = editor.value;
+    out.finalSourceValue = source.value;
+    out.finalEditorLocked = fieldLocked(editor) ? 1 : 0;
+    out.finalSourceLocked = fieldLocked(source) ? 1 : 0;
+  }
+  else if (name === 'trim_651') {
+    // Issue 651: the real served ddTrimSectionText, judged on what
+    // it answers, never on the clock. The long interior run is the
+    // quadratic shape's own input, answered exact here; the cost
+    // shape is pinned in Perl over the served script.
+    const trim = ctx.ddTrimSectionText;
+    out.trimFound = typeof trim === 'function' ? 1 : 0;
+    if (out.trimFound) {
+      const run = ' '.repeat(16000);
+      out.trimInterior = trim('  x' + run + 'y \t\r\n') === 'x' + run + 'y' ? 1 : 0;
+      out.trimAllSpace = trim(' \t\r\n  ') === '' ? 1 : 0;
+      out.trimFeff = trim(' \uFEFFx\uFEFF ') === '\uFEFFx\uFEFF' ? 1 : 0;
+      out.trimEdges = trim('\t\n a\tb \n\r') === 'a\tb' ? 1 : 0;
+      out.trimEmpty = trim('') === '' && trim('x') === 'x' ? 1 : 0;
+    }
+  }
   else if (name === 'keyboard_enter' || name === 'keyboard_space') {
     type(); document.activeElement = play;
     dispatch(form, 'focusout', { relatedTarget: play, target: editor });
@@ -7268,19 +7299,49 @@ CHILD
           or diag "location $location $error";
     }
 
+    # Issue 651: a saved page named in the blank editor no
+    # longer renders at the root it was typed into - the root
+    # road answers a redirect to where the page was written,
+    # before any preparation, so CODE runs once on the GET
+    # that lands. These CODE cells post that identical root
+    # render and judge the rendered page, so the fixture
+    # follows the redirect as a browser does, and only that
+    # one: a redirect whose path is not the named page under
+    # /app/, encoded segment by segment, is handed back
+    # unfollowed and the cell stands red on it, and a 200 in
+    # place is handed back as it stands (the landing itself
+    # is cell 563's to judge). The app is handed the landing
+    # path percent-decoded once as bytes with the query raw,
+    # as a production stack hands it PATH_INFO. No assertion
+    # below moves: 200 and the CODE outcome whole, now read
+    # where the browser reads them.
+    my $root_render612 = sub {
+        my ( $id, $instruction ) = @_;
+        my ( $response, $error ) = $request->(
+            path => '/', method => 'POST',
+            body => 'mode=render&instruction=' . uri_escape_utf8($instruction) );
+        return ( $response, $error )
+          if !$response || $response->[0] !~ /\A30[12378]\z/;
+        my ( $path, $query ) = split /\?/, ( $response->[3]{Location} // '' ), 2;
+        my $expected = '/app/'
+          . join '/', map { uri_escape( encode( 'UTF-8', $_ ) ) } split m{/+}, $id;
+        return ( $response, $error ) if ( $path // '' ) ne $expected;
+        return $request->(
+            path => uri_unescape($path),
+            ( defined $query ? ( query => $query ) : () ) );
+    };
+
     for my $case (
         [ 'Chinese', 'codezh612',   $zh612,   '%E4%B8%AD%E6%96%87' ],
         [ 'cafe',    'codecafe612', $cafe612, 'caf%C3%A9' ],
       )
     {
         my ( $label, $id, $value, $escaped ) = @$case;
-        my ( $response, $error ) = $request->(
-            path => '/', method => 'POST',
-            body => 'mode=render&instruction=' . uri_escape_utf8(
+        my ( $response, $error ) = $root_render612->( $id,
                 "TITLE: T612\n$sep\nBOOKMARK: $id\n$sep\n"
                   . "CODE0: my \$a = acmdx(code => 'print 1', singleton => '$value', type => '$value'); "
                   . "print 'URL612=' . \$a->{url}{tokenised} . '=END612';\n"
-                  . "$sep\nHTML: <p>$id-mk</p>\n" ) );
+                  . "$sep\nHTML: <p>$id-mk</p>\n" );
         my $body = $response ? $as_text612->( $response->[2] ) : '';
         my ($url) = $body =~ /(URL612=.*?=END612)/s;
         $url //= '';
@@ -7299,13 +7360,11 @@ CHILD
         # allowed for this request alone, the token path is the
         # one under test; the saved-file shape stands just below.
         local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
-        my ( $response, $error ) = $request->(
-            path => '/', method => 'POST',
-            body => 'mode=render&instruction=' . uri_escape_utf8(
+        my ( $response, $error ) = $root_render612->( 'ajaxzh612',
                 "TITLE: T612\n$sep\nBOOKMARK: ajaxzh612\n$sep\n"
                   . "CODE0: Ajax(jvar => 'window.x612', code => 'print 1', "
                   . "singleton => '$zh612', type => '$zh612');\n"
-                  . "$sep\nHTML: <p>ajaxzh612-mk</p>\n" ) );
+                  . "$sep\nHTML: <p>ajaxzh612-mk</p>\n" );
         my $body = $response ? $as_text612->( $response->[2] ) : '';
         ok( $response && $response->[0] == 200
               && ( () = $body =~ /%E4%B8%AD%E6%96%87/gi ) >= 2,
@@ -7325,13 +7384,11 @@ CHILD
     # carries Chinese died the same wide death on the way to
     # disk, absolute path and all in the page.
     {
-        my ( $response, $error ) = $request->(
-            path => '/', method => 'POST',
-            body => 'mode=render&instruction=' . uri_escape_utf8(
+        my ( $response, $error ) = $root_render612->( 'ajaxsaved612',
                 "TITLE: T612\n$sep\nBOOKMARK: ajaxsaved612\n$sep\n"
                   . "CODE0: Ajax(jvar => 'window.x612', code => 'print 1', file => 'h612.pl', "
                   . "singleton => '$zh612', type => '$zh612');\n"
-                  . "$sep\nHTML: <p>ajaxsaved612-mk</p>\n" ) );
+                  . "$sep\nHTML: <p>ajaxsaved612-mk</p>\n" );
         my $body = $response ? $as_text612->( $response->[2] ) : '';
         local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
         ok( $response && $response->[0] == 200
@@ -7347,12 +7404,10 @@ CHILD
           : 'died: ' . substr( $error // '', 0, 160 );
     }
     {
-        my ( $response, $error ) = $request->(
-            path => '/', method => 'POST',
-            body => 'mode=render&instruction=' . uri_escape_utf8(
+        my ( $response, $error ) = $root_render612->( 'codeout612',
                 "TITLE: T612\n$sep\nBOOKMARK: codeout612\n$sep\n"
                   . "CODE0: print 'OUT612=$zh612 $cafe612=END612';\n"
-                  . "$sep\nHTML: <p>codeout612-mk</p>\n" ) );
+                  . "$sep\nHTML: <p>codeout612-mk</p>\n" );
         my $body = $response ? $as_text612->( $response->[2] ) : '';
         local $TODO = 'Ryan ruling 18 Dec 2026 CODE capture back to master, tied handle out; follow-up for non-ASCII CODE/Ajax capture';
         ok( $response && $response->[0] == 200
@@ -7366,13 +7421,11 @@ CHILD
           : 'died: ' . substr( $error // '', 0, 160 );
     }
     {
-        my ( $response, $error ) = $request->(
-            path => '/', method => 'POST',
-            body => 'mode=render&instruction=' . uri_escape_utf8(
+        my ( $response, $error ) = $root_render612->( 'handler612',
                 "TITLE: T612\n$sep\nBOOKMARK: handler612\n$sep\n"
                   . "CODE0: Ajax(jvar => 'window.y612', code => 'print \"$zh612\"', "
                   . "file => 'hz612.pl');\n"
-                  . "$sep\nHTML: <p>handler612-mk</p>\n" ) );
+                  . "$sep\nHTML: <p>handler612-mk</p>\n" );
         my $body = $response ? $as_text612->( $response->[2] ) : '';
         my $disk = $disk_bytes->("$root612/ajax/hz612.pl");
         ok( $response && $response->[0] == 200
@@ -7469,9 +7522,7 @@ CHILD
         my $instruction = "TITLE: T612\n$sep\nBOOKMARK: $id\n$sep\n"
           . join( "$sep\n", map { "$_\n" } @blocks )
           . "$sep\nHTML: <p>$id-mk</p>\n";
-        my ( $response, $error ) = $request->(
-            path => '/', method => 'POST',
-            body => 'mode=render&instruction=' . uri_escape_utf8($instruction) );
+        my ( $response, $error ) = $root_render612->( $id, $instruction );
         return ( $response, $response ? $as_text612->( $response->[2] ) : '', $error );
     };
     {
@@ -11511,6 +11562,700 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
     }
 }
 
+# Issue 651, the 612 follow-up from the PR 613 CodeRabbit round:
+# direct Play recovery. Three faults, all on the road where Play is
+# pressed straight after typing, no blur first. One: a refused
+# direct save - a BOOKMARK naming an existing directory - replaces
+# the editor with a plain 400, the typed text no longer editable in
+# place, where the blur road already keeps the edit pinned above.
+# Two: a direct Play rename saves the new bookmark whole and then
+# renders the new content at the old URL, where the blur road opens
+# the ack destination pinned above. Three: ddTrimSectionText scans
+# trailing whitespace with an unbounded end-anchored regex, which
+# is quadratic over a long interior space run (8000 spaces about
+# 133ms, 16000 about 574ms on the reviewer's measure), and direct
+# Play composes more times than the blur road.
+#
+# Outcome only, the standing shape of this file: the real served
+# editor, its real script in the vm, typed and Played with no blur,
+# fetches bridged to the real app live, and whatever navigation or
+# form submit leaves replayed to the real app and followed through
+# its redirects to where the user actually lands. Checking the save
+# before leaving, answering the refusal with the editor standing,
+# navigating the marked render for the id written, a redirect to
+# it - every honest mechanism passes if the outcome holds. The
+# marked render query is no fault: dd_render and dd_play are the
+# page's own markers, their stripping out of forwarded parameters
+# pinned in the 612 cells above, so the landed path is judged and
+# the query is not.
+{
+    # The trim cost, judged by shape and never by wall clock, as the
+    # ticket rules: a timing pin on a loaded proof machine is a
+    # flake with a number on it. The one known quadratic shape is
+    # forbidden over the whole served script, wherever a fix might
+    # move it - a regex literal opening on a character class, a
+    # group or \s, quantified without bound and anchored at the
+    # end alone, which the engine retries at every position of a
+    # long interior run that cannot match. A single pass scan from
+    # the end, a bounded slice, an anchored-whole match, composing
+    # once - none of those is spelled here and all pass. A pattern
+    # built at run time through RegExp is outside this shape cell;
+    # the behaviour cells below still judge what it answers.
+    ok( defined $script
+          && $script !~ m{/(?:\([^)]*\)|\[[^\]]*\]|\\s)(?:\+|\*|\{1,\})\??\$/[a-z]*},
+        '651 trim: the served editor script carries no unbounded end-anchored whitespace regex, the quadratic trailing scan over a long interior space run, judged by shape and never by a load-flaky clock' )
+      or diag 'the served script still spells the quadratic trailing scan';
+
+    my $sep651 = ':' . ( '-' x 80 ) . ':';
+    my $instruction651 = sub {
+        my ( $id, $marker ) = @_;
+        return "TITLE: Pin651\n$sep651\nBOOKMARK: $id\n$sep651\nHTML: <p>$marker</p>\n";
+    };
+    my $request651 = sub {
+        my (%args) = @_;
+        my $response = eval {
+            my $r = $app->handle(
+                remote_addr => '127.0.0.1',
+                headers     => { host => '127.0.0.1' },
+                %args,
+            );
+            [ $r->[0], $r->[1], _drain( $r->[2] ), $r->[3] || {} ];
+        };
+        return ( $response, $@ );
+    };
+    my $decoded651 = sub {
+        my ($value) = @_;
+        return '' if !defined $value;
+        $value =~ s/&lt;/</g; $value =~ s/&gt;/>/g;
+        $value =~ s/&quot;/"/g; $value =~ s/&#39;/'/g; $value =~ s/&amp;/&/g;
+        return $value;
+    };
+    # The capture helper of the 612 main-path cells, spelled again
+    # in this scope as those cells spell it in theirs: the served
+    # script, form action, data-play-url and inputs whole, the
+    # block-loading lines left out so the typed instruction stands
+    # in the one stub block exactly as capture_play stages it.
+    my $capture651 = sub {
+        my ( $edit_html, $scenario, $instruction ) = @_;
+        my ($page_script) = grep { /ddPlayButton/ } ( $edit_html =~ /<script>(.*?)<\/script>/gs );
+        $page_script //= '';
+        $page_script =~ s/^ddSource\.value = .*;$//m;
+        $page_script =~ s/^ddLoadBlocks\(ddSource\.value\);$//m;
+        my ( $form_attrs, $form_html ) =
+          $edit_html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+        $form_attrs //= ''; $form_html //= '';
+        my ($form_action) = $form_attrs =~ /\baction="([^"]*)"/;
+        my ($attrs) = $edit_html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
+        my ($play_url) = ( $attrs // '' ) =~ /data-play-url="([^"]*)"/;
+        my @inputs;
+        while ( $form_html =~ /<input([^>]*)>/g ) {
+            my $one = $1;
+            my %input = map { $_ => $decoded651->( ( $one =~ /\b$_="([^"]*)"/ )[0] ) } qw(id name value type);
+            push @inputs, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+        }
+        my ( $out, $err, $exit ) = _run_driver( $driver, $page_script, {
+            scenarios    => [$scenario],
+            has_play_url => defined $play_url && $play_url ne '' ? 1 : 0,
+            play_url     => $decoded651->($play_url),
+            form_action  => $decoded651->($form_action),
+            inputs       => \@inputs,
+            instruction  => $instruction,
+        } );
+        my $facts = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
+        return ( $facts ? $facts->{$scenario} : {}, "node exit $exit: $err" );
+    };
+    my $destination651 = sub {
+        my ($played) = @_;
+        if ( @{ $played->{submits} || [] } ) {
+            my $record = $played->{submits}[-1];
+            return {
+                destination => $record->{url} // $record->{action} // '',
+                method      => $record->{method} || 'POST',
+                contentType => $record->{contentType} // 'application/x-www-form-urlencoded',
+                body        => defined $record->{body} && $record->{body} ne '' ? $record->{body}
+                : join '&',
+                map { uri_escape($_) . '=' . uri_escape( $record->{fields}{$_} // '' ) }
+                  sort keys %{ $record->{fields} || {} },
+            };
+        }
+        return { destination => $played->{navigations}[-1] } if @{ $played->{navigations} || [] };
+        return undef;
+    };
+    # Followed as a browser follows it, redirects included, so the
+    # URL judged is the one standing in the address bar at the end,
+    # never the first hop a mechanism happened to choose.
+    my $land651 = sub {
+        my ($post) = @_;
+        return ( undef, '', 'Play went nowhere' ) if !$post;
+        my $current = $post;
+        for my $hop ( 1 .. 6 ) {
+            my $destination = $current->{destination} // '';
+            $destination =~ s{\Ahttps?://[^/]+}{};
+            # As a browser: a fragment is never sent, a raw space in
+            # the path is percent-encoded. A destination built by
+            # concatenating an unencoded id loses everything after
+            # its hash here, exactly as the user would lose it.
+            $destination =~ s/#.*\z//s;
+            $destination =~ s/ /%20/g;
+            my ( $path, $query ) = split /\?/, $destination, 2;
+            # The address bar keeps the percent spelling above, and
+            # that is what the cells judge; the app is handed what
+            # a production stack hands it, PATH_INFO percent-decoded
+            # once as bytes, the query raw beside it. Handing the
+            # encoded path over whole made the encoded rename red
+            # on the harness, not the product: no server ever asks
+            # the app for my%20page%231. Every hop alike, the first
+            # captured POST included, so an encoded form action is
+            # read the same way a redirect is.
+            my ( $response, $error ) = $request651->(
+                path => uri_unescape( utf8::is_utf8($path) ? encode( 'UTF-8', $path ) : $path ),
+                ( defined $query ? ( query => $query ) : () ),
+                ( $current->{method} ? ( method => $current->{method} ) : () ),
+                ( defined $current->{body} ? ( body => $current->{body} ) : () ),
+                headers => {
+                    host           => '127.0.0.1',
+                    'content-type' => $current->{contentType} // '',
+                    'Content-Type' => $current->{contentType} // '',
+                },
+            );
+            return ( undef, $destination, $error ) if !$response;
+            my $location = $response->[3]{Location};
+            return ( $response, $destination, '' )
+              if $response->[0] !~ /\A30[12378]\z/ || !$location;
+            $current = { destination => $location };
+        }
+        return ( undef, $current->{destination}, 'redirects never settled' );
+    };
+    my $path651 = sub { my ($url) = @_; $url //= ''; $url =~ s{\Ahttps?://[^/]+}{}; $url =~ s/\?.*\z//s; return $url };
+    my $rendered651 = sub {
+        my ( $response, $marker ) = @_;
+        return $response && $response->[0] == 200
+          && ( $response->[1] // '' ) =~ m{text/html}
+          && $response->[2] =~ /\Q$marker\E/
+          && $response->[2] !~ /id="instruction-form"/;
+    };
+    my @errors651;
+
+    SKIP: {
+        skip 'node is not available on this machine', 21 if !command_in_path('node');
+
+        # One: the refused direct save. dir651 stands as a directory
+        # holding a real child page, so the BOOKMARK typed over it
+        # cannot be stored by any honest fix; only what the user is
+        # left holding is in question.
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction651->( 'dir651/child651', 'child-old-651' ) ) );
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction651->( 'refuse651', 'refuse-old-651' ) ) );
+        ok( -d File::Spec->catdir( $home, '.developer-dashboard', 'dashboards', 'dir651' )
+              && ( eval { $store->read_saved_entry('dir651/child651') } // '' ) =~ /child-old-651/,
+            '651 setup: dir651 stands as an existing directory holding its child page, so a BOOKMARK naming it is a save the server must refuse' );
+        my ( $refuse_edit, $refuse_err ) = $request651->( path => '/app/refuse651/edit' );
+        is( $refuse_edit && $refuse_edit->[0], 200, '651 setup: the page to refuse serves its editor whole' )
+          or diag $refuse_err;
+        my ( $refused, $refused_err ) = $capture651->(
+            $refuse_edit ? $refuse_edit->[2] : '', 'capture_play_651',
+            $instruction651->( 'dir651', 'refused-typed-651' ) );
+        push @errors651, @{ $refused->{errors} || [] };
+        my $refuse_destination = $destination651->($refused);
+        my ( $refuse_response, $refuse_url, $refuse_land_err ) =
+          $refuse_destination ? $land651->($refuse_destination) : ( undef, '', '' );
+        # Editable either way a fix can honestly leave it: the page
+        # never left, its editor unlocked with the typed text whole,
+        # or the answer landed on an editor carrying that text.
+        my $editable = $refuse_destination
+          ? ( $refuse_response && $refuse_response->[2] =~ /id="instruction-form"/
+              && $refuse_response->[2] =~ /refused-typed-651/
+              && $refuse_response->[2] =~ /dir651/ )
+          : ( ( $refused->{finalEditorValue} // '' ) =~ /refused-typed-651/
+              && ( $refused->{finalEditorValue} // '' ) =~ /BOOKMARK: dir651/
+              && !$refused->{finalEditorLocked} );
+        ok( $editable,
+            '651 refusal: direct Play on a BOOKMARK naming an existing directory leaves the typed text editable in place, the editor never replaced by a plain 400 and no edit stranded' )
+          or diag "$refused_err; landed "
+          . ( $refuse_destination
+              ? "$refuse_url answered " . ( $refuse_response ? "$refuse_response->[0] $refuse_response->[1]: " . substr( $refuse_response->[2], 0, 160 ) : "died: $refuse_land_err" )
+              : 'nowhere, editor locked=' . ( $refused->{finalEditorLocked} // '?' ) . ' holding ' . substr( $refused->{finalEditorValue} // '', 0, 160 ) );
+        # Words where the user stands, never the page's own script:
+        # every editor script carries "Save failed: your session
+        # has expired", so judging the whole body greens an editor
+        # landed with no refusal shown at all. Script and style
+        # blocks go, and so do this cell's own markers - the typed
+        # text spells refused itself and must not answer for the
+        # product.
+        my $words = $refuse_destination
+          ? ( $refuse_response ? $refuse_response->[2] : '' )
+          : join ' ', @{ $refused->{alerts} || [] }, @{ $refused->{texts} || [] };
+        $words =~ s{<script\b.*?</script>}{}gsi;
+        $words =~ s{<style\b.*?</style>}{}gsi;
+        $words =~ s/refused-typed-651|refuse-old-651|refuse651//g;
+        ok( $words =~ /invalid|refus|not saved|could not|directory|failed/i,
+            '651 refusal: the refusal is shown in words where the user stands, never swallowed into silence or a render of nothing stored' )
+          or diag 'words standing: ' . substr( $words, 0, 300 );
+        ok( ( eval { $store->read_saved_entry('refuse651') } // '' ) =~ /refuse-old-651/
+              && ( eval { $store->read_saved_entry('dir651/child651') } // '' ) =~ /child-old-651/
+              && ( eval { $store->read_saved_entry('dir651') } // '' ) !~ /refused-typed-651/,
+            '651 refusal: the disk stands untouched whole, the old page, the child page and no page over the directory' );
+
+        # The ordinary control beside it: the same direct road, a
+        # save nothing refuses, so a recovery that holds every Play
+        # back is red here however kindly it refuses.
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction651->( 'plain651', 'plain-old-651' ) ) );
+        my ( $plain_edit, $plain_err ) = $request651->( path => '/app/plain651/edit' );
+        is( $plain_edit && $plain_edit->[0], 200, '651 setup: the ordinary page serves its editor whole' )
+          or diag $plain_err;
+        my ( $plain, $plain_node_err ) = $capture651->(
+            $plain_edit ? $plain_edit->[2] : '', 'capture_play_651',
+            $instruction651->( 'plain651', 'plain-new-651' ) );
+        push @errors651, @{ $plain->{errors} || [] };
+        my ( $plain_response, $plain_url, $plain_land_err ) = $land651->( $destination651->($plain) );
+        ok( $rendered651->( $plain_response, 'plain-new-651' ) && $path651->($plain_url) eq '/app/plain651',
+            '651 control: an ordinary direct Play still renders the typed page at its own URL' )
+          or diag "$plain_node_err; landed $plain_url answered "
+          . ( $plain_response ? $plain_response->[0] : "died: $plain_land_err" );
+        like( eval { $store->read_saved_entry('plain651') } // '', qr/plain-new-651/,
+            '651 control: the ordinary direct Play stands saved with the typed content' );
+
+        # Two: the direct rename. The old bookmark is judged by
+        # nobody here - whether a rename keeps or clears it is the
+        # standing rename contract above, not this ticket - only
+        # where the user lands and what stands at the new id.
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction651->( 'old651', 'old-page-651' ) ) );
+        my ( $old_edit, $old_err ) = $request651->( path => '/app/old651/edit' );
+        is( $old_edit && $old_edit->[0], 200, '651 setup: the page to rename serves its editor whole' )
+          or diag $old_err;
+        my ( $renamed651, $renamed_err ) = $capture651->(
+            $old_edit ? $old_edit->[2] : '', 'capture_play_651',
+            $instruction651->( 'team/new', 'renamed-new-651' ) );
+        push @errors651, @{ $renamed651->{errors} || [] };
+        my ( $rename_response, $rename_url, $rename_land_err ) = $land651->( $destination651->($renamed651) );
+        ok( $path651->($rename_url) eq '/app/team/new'
+              && $rendered651->( $rename_response, 'renamed-new-651' )
+              && $rename_response->[2] !~ /old-page-651/,
+            '651 rename: a direct Play rename lands /app/team/new rendering the new content, never the new page standing at the old URL' )
+          or diag "$renamed_err; landed $rename_url answered "
+          . ( $rename_response ? "$rename_response->[0] $rename_response->[1]" : "died: $rename_land_err" );
+        like( eval { $store->read_saved_entry('team/new') } // '', qr/renamed-new-651/,
+            '651 rename: the new bookmark stands on disk whole with the typed content' );
+
+        # The same rename to an id a URL cannot spell raw: a space
+        # and a hash. The ack play_url is already percent-encoded
+        # segment by segment, so an honest fix lands whole; a fix
+        # concatenating '/app/' and the typed id loses the fragment
+        # and everything after it, which the browser-shaped landing
+        # above makes visible instead of forgiving.
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction651->( 'oldenc651', 'old-enc-651' ) ) );
+        my ( $oldenc_edit, $oldenc_err ) = $request651->( path => '/app/oldenc651/edit' );
+        is( $oldenc_edit && $oldenc_edit->[0], 200, '651 setup: the page to rename to an encoded id serves its editor whole' )
+          or diag $oldenc_err;
+        my ( $enc651, $enc_err ) = $capture651->(
+            $oldenc_edit ? $oldenc_edit->[2] : '', 'capture_play_651',
+            $instruction651->( 'team/my page#1', 'renamed-enc-651' ) );
+        push @errors651, @{ $enc651->{errors} || [] };
+        my ( $enc_response, $enc_url, $enc_land_err ) = $land651->( $destination651->($enc651) );
+        ok( $path651->($enc_url) eq '/app/team/my%20page%231'
+              && $rendered651->( $enc_response, 'renamed-enc-651' )
+              && $enc_response->[2] !~ /old-enc-651/,
+            '651 rename: a direct Play rename to a space and hash id lands its percent-encoded URL rendering the new content, never a fragment-truncated or concatenated address' )
+          or diag "$enc_err; landed $enc_url answered "
+          . ( $enc_response ? "$enc_response->[0] $enc_response->[1]" : "died: $enc_land_err" );
+        like( eval { $store->read_saved_entry('team/my page#1') } // '', qr/renamed-enc-651/,
+            '651 rename: the encoded bookmark stands on disk whole with the typed content' );
+
+        # The skill control the ticket names: an unpersisted skill
+        # edit renders in memory today, and a fix that checks the
+        # save before leaving meets the skill 409 on this road - it
+        # must still render the typed page, never refuse Play with
+        # the save or open the stale file.
+        my $skill_dir651 = File::Spec->catdir( $home, '.developer-dashboard', 'skills', 'skill651', 'dashboards' );
+        make_path($skill_dir651);
+        my $skill_file651 = File::Spec->catfile( $skill_dir651, 'page651' );
+        open my $sfh651, '>', $skill_file651 or die "write $skill_file651: $!";
+        print {$sfh651} $instruction651->( 'skill651/page651', 'skill-old-651' );
+        close $sfh651;
+        my ( $skill_edit, $skill_err ) = $request651->( path => '/app/skill651/page651/edit' );
+        is( $skill_edit && $skill_edit->[0], 200, '651 setup: the skill page serves its editor whole' )
+          or diag $skill_err;
+        my ( $skill651, $skill_node_err ) = $capture651->(
+            $skill_edit ? $skill_edit->[2] : '', 'capture_play_651',
+            $instruction651->( 'skill651/page651', 'skill-new-651' ) );
+        push @errors651, @{ $skill651->{errors} || [] };
+        my ( $skill_response, $skill_url, $skill_land_err ) = $land651->( $destination651->($skill651) );
+        ok( $rendered651->( $skill_response, 'skill-new-651' ),
+            '651 skill: a direct Play on a typed skill page still renders the typed page in memory, the unpersisted edit never refused with its save and never the stale file' )
+          or diag "$skill_node_err; landed $skill_url answered "
+          . ( $skill_response ? "$skill_response->[0] $skill_response->[1]: " . substr( $skill_response->[2], 0, 160 ) : "died: $skill_land_err" );
+        my $skill_disk = do { open my $dfh, '<', $skill_file651 or die "read $skill_file651: $!"; local $/; <$dfh> // '' };
+        ok( $skill_disk =~ /skill-old-651/ && $skill_disk !~ /skill-new-651/,
+            '651 skill: the skill file stands old whole under the in-memory render, nothing persisted behind it' );
+
+        # Three, the behaviour beside the shape: the real served
+        # trim on the quadratic input itself and on the edges the
+        # standing cells fight over. FEFF is the documented edge -
+        # JavaScript whitespace eats it, the server keeps it whole -
+        # so a trimEnd fix is red here however linear it runs.
+        my ( $trim651, $trim_err ) = $capture651->( $html, 'trim_651', '' );
+        push @errors651, @{ $trim651->{errors} || [] };
+        ok( $trim651->{trimFound} && $trim651->{trimInterior},
+            '651 trim: a 16000-space interior run stands preserved exact with the edges trimmed, the long run answered whole and not one space eaten inside' )
+          or diag $trim_err;
+        ok( $trim651->{trimFeff},
+            '651 trim: a FEFF edge stands kept whole with the plain spaces outside it trimmed, the server whitespace and never JavaScript whitespace' );
+        ok( $trim651->{trimEdges} && $trim651->{trimAllSpace} && $trim651->{trimEmpty},
+            '651 trim: tab, carriage return and newline edges trim, an interior tab stands, and all-whitespace, empty and single character answer exact' );
+
+        is( scalar @errors651, 0, '651: no direct Play capture throws in the page script' )
+          or diag join '; ', @errors651;
+    }
+
+    # Recovery everywhere, the hostile read's server half: the
+    # editor cells above drive one refused road through the page
+    # script, and the same refusal stands at routes no script
+    # cell visits. Small direct posts to the real app, no node, so
+    # these stand on every machine. Own pages throughout, nothing
+    # borrowed from the skipped block above.
+    my $post651 = sub {
+        my ( $path, $instruction, %extra ) = @_;
+        return $request651->(
+            path   => $path,
+            method => 'POST',
+            body   => join( '&',
+                ( map { "$_=" . uri_escape( $extra{$_} ) } sort keys %extra ),
+                'instruction=' . uri_escape($instruction) ),
+            headers => { host => '127.0.0.1', 'content-type' => 'application/x-www-form-urlencoded' },
+        );
+    };
+    my $editor651 = sub {
+        my ( $response, $typed ) = @_;
+        return $response && $response->[0] == 400
+          && ( $response->[1] // '' ) =~ m{text/html}
+          && $response->[2] =~ /id="instruction-form"/
+          && $response->[2] =~ /role="alert"/
+          && $response->[2] =~ /\Q$typed\E/;
+    };
+    $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+        $instruction651->( 'recdir651/child651', 'rec-child-651' ) ) );
+    $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+        $instruction651->( 'rec651', 'rec-old-651' ) ) );
+
+    my ($sectionless651) = $post651->( '/app/rec651/edit', "just typed words 651, no sections at all\n", mode => 'render' );
+    my ($sectionless_root651) = $post651->( '/', "root typed words 651, no sections either\n", mode => 'render' );
+    ok( $editor651->( $sectionless651, 'just typed words 651' )
+          && $editor651->( $sectionless_root651, 'root typed words 651' ),
+        '651 recovery: a sectionless form save answers the editor standing at the page and at the root alike, 400 with the refusal announced and the typed text whole, never a plain line over the only copy' )
+      or diag 'answered ' . join '; ', map { $_ ? "$_->[0] $_->[1]" : 'nothing' } $sectionless651, $sectionless_root651;
+
+    my ($root_refused651) = $post651->( '/', $instruction651->( 'recdir651', 'root-refused-651' ), mode => 'render' );
+    ok( $editor651->( $root_refused651, 'root-refused-651' )
+          && ( eval { $store->read_saved_entry('recdir651/child651') } // '' ) =~ /rec-child-651/,
+        '651 recovery: a root save naming an existing directory is refused into the editor whole, the child page untouched under it' )
+      or diag 'answered ' . ( $root_refused651 ? "$root_refused651->[0] $root_refused651->[1]" : 'nothing' );
+
+    # The autosave beside it stays a machine answer: the script
+    # reads a plain refusal and keeps the edit itself, and an
+    # editor page fed to that reader would be a second fault.
+    my @autosave651 = (
+        ( $post651->( '/app/rec651/edit', $instruction651->( 'recdir651', 'auto-651' ), dd_autosave => 1 ) )[0],
+        ( $post651->( '/app/rec651/edit', "no sections here 651\n", dd_autosave => 1 ) )[0],
+        ( $post651->( '/', $instruction651->( 'recdir651', 'auto-root-651' ), dd_autosave => 1 ) )[0],
+    );
+    ok( 3 == ( grep { $_ && $_->[0] == 400 && ( $_->[1] // '' ) =~ m{text/plain} && $_->[2] !~ /id="instruction-form"/ } @autosave651 ),
+        '651 recovery: autosave refusals stay plain 400 at every route, invalid id and sectionless alike, the editor answer for form saves alone' )
+      or diag 'answered ' . join '; ', map { $_ ? "$_->[0] $_->[1]" : 'nothing' } @autosave651;
+
+    # Nothing refused is prepared: a page the server would not
+    # store runs no CODE on its way back. The control beside it
+    # runs the same spelling on a save nothing refuses, so the
+    # silence is the refusal and never a CODE block nobody reads.
+    my $side651 = sub {
+        my ($name) = @_;
+        my $file = File::Spec->catfile( $home, $name );
+        my $spelled = $file;
+        $spelled =~ s{\\}{/}g;
+        $spelled =~ s/'/\\'/g;
+        return ( $file, "$sep651\nCODE1: open my \$fh, '>', '$spelled'; print \$fh 'ran'; close \$fh;\n" );
+    };
+    my ( $refused_side651, $refused_code651 ) = $side651->('ran-refused-651');
+    my ($code_refused651) = $post651->( '/app/rec651/edit',
+        $instruction651->( 'recdir651', 'code-refused-651' ) . $refused_code651, mode => 'render' );
+    ok( $editor651->( $code_refused651, 'code-refused-651' ) && !-e $refused_side651,
+        '651 recovery: a refused save carrying CODE comes back in the editor with none of it run, no side effect from a page never stored' );
+    my ( $kept_side651, $kept_code651 ) = $side651->('ran-kept-651');
+    $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+        $instruction651->( 'code651', 'code-old-651' ) ) );
+    my ($code_kept651) = $post651->( '/app/code651/edit',
+        $instruction651->( 'code651', 'code-new-651' ) . $kept_code651, mode => 'render' );
+    ok( $code_kept651 && $code_kept651->[0] == 200 && -e $kept_side651,
+        '651 control: the same CODE on a save nothing refuses runs on the render, so the refused silence above is load-bearing' );
+
+    # The typed text comes back as text: a closing textarea and a
+    # script typed into a refused page stand escaped in the
+    # editor, never live markup the refusal itself served.
+    my ($xss651) = $post651->( '/app/rec651/edit',
+        "TITLE: Pin651\n$sep651\nBOOKMARK: recdir651\n$sep651\nHTML: </textarea><script>alert(651651)</script>\n",
+        mode => 'render' );
+    ok( $editor651->( $xss651, 'alert(651651)' )
+          && $xss651->[2] !~ m{</textarea><script>alert\(651651\)}
+          && $xss651->[2] =~ /&lt;script&gt;alert\(651651\)/,
+        '651 recovery: markup typed into a refused page stands escaped in the editor that comes back, the typed text readable and never executed' );
+
+    # The blank editor's direct Play, the rename fault at the
+    # root: a BOOKMARK typed into a page that had no id at all
+    # saves whole and must land where it was written, encoded
+    # segment by segment, never rendering the new page at the
+    # root address it was typed into. Red on the hostile head,
+    # which answers 200 at the root - the same fault class as the
+    # rename above, one route earlier.
+    my ( $root_play651, $root_url651, $root_land_err651 ) = $land651->( {
+        destination => '/',
+        method      => 'POST',
+        contentType => 'application/x-www-form-urlencoded',
+        body        => 'mode=render&instruction='
+          . uri_escape( $instruction651->( 'root651/my page#1', 'root-new-651' ) ),
+    } );
+    ok( $path651->($root_url651) eq '/app/root651/my%20page%231'
+          && $rendered651->( $root_play651, 'root-new-651' ),
+        '651 rename: a blank editor direct Play naming a space and hash bookmark lands its percent-encoded URL rendering the typed page, never the new page standing at the root' )
+      or diag "landed $root_url651 answered "
+      . ( $root_play651 ? "$root_play651->[0] $root_play651->[1]" : "died: $root_land_err651" );
+    like( eval { $store->read_saved_entry('root651/my page#1') } // '', qr/root-new-651/,
+        '651 rename: the blank editor bookmark stands on disk whole with the typed content, only the landing in question' );
+
+    # The refusals the recovery above left plain, found on the
+    # hostile read of the landing fix. One: the default config,
+    # transient token URLs off, a page typed into the blank editor
+    # with no BOOKMARK yet - the first thing a new user types -
+    # answered Play and Save alike with a plain 403, no form, no
+    # alert, not one typed word in the answer, the only copy gone
+    # with the editor it replaced. Two: an explicit Save on a
+    # typed skill page answered a plain 409 the same way, where
+    # its Play already renders in memory in the cells above. A
+    # refusal is a refusal at every route: the editor standing,
+    # the words announced, the typed text whole and marked
+    # unsaved, so a second Play never believes what loaded and
+    # bare-GETs over it. The status is the refusal's own or the
+    # 400 the standing recovery answers, never a 200 over nothing
+    # stored; the autosave beside each stays the plain machine
+    # answer the script reads. Outcome only, small server posts,
+    # no node, own fixtures throughout.
+    my $refused_editor651 = sub {
+        my ( $response, $typed, @statuses ) = @_;
+        return $response
+          && ( grep { $response->[0] == $_ } @statuses )
+          && ( $response->[1] // '' ) =~ m{text/html}
+          && $response->[2] =~ /id="instruction-form"/
+          && $response->[2] =~ /role="alert">\s*\S[^<]*</
+          && $response->[2] =~ /\Q$typed\E/
+          && $response->[2] =~ /ddLoadedInstruction = null;\s*<\/script>/;
+    };
+    my $dashboards651 = sub {
+        my $root = File::Spec->catdir( $home, '.developer-dashboard', 'dashboards' );
+        my @found;
+        my $walk;
+        $walk = sub {
+            my ($dir) = @_;
+            opendir my $dh, $dir or return;
+            for my $name ( sort grep { $_ ne '.' && $_ ne '..' } readdir $dh ) {
+                my $path = File::Spec->catfile( $dir, $name );
+                if    ( -d $path ) { $walk->($path) }
+                else {
+                    open my $fh, '<', $path or next;
+                    local $/;
+                    push @found, substr( $path, length $root ) . "\0" . ( <$fh> // '' );
+                    close $fh;
+                }
+            }
+            closedir $dh;
+        };
+        $walk->($root) if -d $root;
+        return join "\0\0", @found;
+    };
+    {
+        # The default config said out loud, never inherited from
+        # whatever an earlier cell or the machine left standing.
+        delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+        my $unnamed651 = sub {
+            my ($marker) = @_;
+            return "TITLE: Pin651 unnamed\n$sep651\nHTML: <p>$marker</p>\n";
+        };
+        my $disk_before651 = $dashboards651->();
+        my ($transient_play651) = $post651->( '/', $unnamed651->('transient-play-651'), mode => 'render' );
+        ok( $refused_editor651->( $transient_play651, 'transient-play-651', 403, 400 ),
+            '651 transient: direct Play on an unnamed page in the default config is refused into the editor standing, the refusal announced in words, the typed text whole and marked unsaved, never a plain 403 over the only copy' )
+          or diag 'answered ' . ( $transient_play651 ? "$transient_play651->[0] $transient_play651->[1]" : 'nothing' );
+        my ($transient_save651) = $post651->( '/', $unnamed651->('transient-save-651'), mode => 'edit' );
+        ok( $refused_editor651->( $transient_save651, 'transient-save-651', 403, 400 ),
+            '651 transient: an explicit Save on an unnamed page in the default config meets the same editor standing, words, typed text and unsaved mark, never the plain line Play earned' )
+          or diag 'answered ' . ( $transient_save651 ? "$transient_save651->[0] $transient_save651->[1]" : 'nothing' );
+        my ($transient_auto651) = $post651->( '/', $unnamed651->('transient-auto-651'), dd_autosave => 1 );
+        ok( $transient_auto651 && $transient_auto651->[0] == 403
+              && ( $transient_auto651->[1] // '' ) =~ m{text/plain}
+              && $transient_auto651->[2] !~ /id="instruction-form"/,
+            '651 transient: the unnamed autosave beside them stays a plain 403 machine answer, the editor for form saves alone' )
+          or diag 'answered ' . ( $transient_auto651 ? "$transient_auto651->[0] $transient_auto651->[1]" : 'nothing' );
+        is( $dashboards651->(), $disk_before651,
+            '651 transient: nothing reached the dashboards folder under any of the three refusals, no page invented for a page with no name' );
+
+        # The control: tokens allowed, the same unnamed page is
+        # no refusal at all, so the cells above judge the default
+        # deny and never a page nobody could render.
+        local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+        my ($transient_ok651) = $post651->( '/', $unnamed651->('transient-ok-651'), mode => 'render' );
+        ok( $rendered651->( $transient_ok651, 'transient-ok-651' ),
+            '651 control: with transient token URLs allowed the same unnamed direct Play renders the typed page whole' )
+          or diag 'answered ' . ( $transient_ok651 ? "$transient_ok651->[0] $transient_ok651->[1]" : 'nothing' );
+    }
+
+    # The skill Save, staged as the standing cells stage a skill:
+    # an installed skill shipping its own dashboards folder. Own
+    # fixture, since the script cells' skill stands inside the
+    # node skip and these posts run on every machine.
+    my $skill_dir_rec651 = File::Spec->catdir( $home, '.developer-dashboard', 'skills', 'skillrec651', 'dashboards' );
+    make_path($skill_dir_rec651);
+    my $skill_file_rec651 = File::Spec->catfile( $skill_dir_rec651, 'page651' );
+    open my $sfh_rec651, '>', $skill_file_rec651 or die "write $skill_file_rec651: $!";
+    print {$sfh_rec651} $instruction651->( 'skillrec651/page651', 'skill-rec-old-651' );
+    close $sfh_rec651;
+    my ( $skill_rec_edit651, $skill_rec_err651 ) = $request651->( path => '/app/skillrec651/page651/edit' );
+    is( $skill_rec_edit651 && $skill_rec_edit651->[0], 200,
+        '651 setup: the skill page to Save serves its editor whole' )
+      or diag $skill_rec_err651;
+    my ($skill_save651) = $post651->( '/app/skillrec651/page651/edit',
+        $instruction651->( 'skillrec651/page651', 'skill-rec-typed-651' ), mode => 'edit' );
+    ok( $refused_editor651->( $skill_save651, 'skill-rec-typed-651', 409, 400 ),
+        '651 skill: an explicit Save on a typed skill page is refused into the editor standing, read only announced in words, the typed text whole and marked unsaved, never a plain 409 over the only copy' )
+      or diag 'answered ' . ( $skill_save651 ? "$skill_save651->[0] $skill_save651->[1]" : 'nothing' );
+    my $skill_rec_disk651 = do {
+        open my $dfh, '<', $skill_file_rec651 or die "read $skill_file_rec651: $!";
+        local $/; <$dfh> // '';
+    };
+    ok( $skill_rec_disk651 =~ /skill-rec-old-651/ && $skill_rec_disk651 !~ /skill-rec-typed-651/,
+        '651 skill: the skill file stands old whole under the refused Save, nothing persisted behind the editor' );
+    my ($skill_auto651) = $post651->( '/app/skillrec651/page651/edit',
+        $instruction651->( 'skillrec651/page651', 'skill-rec-auto-651' ), dd_autosave => 1 );
+    ok( $skill_auto651 && $skill_auto651->[0] == 409
+          && ( $skill_auto651->[1] // '' ) =~ m{text/plain}
+          && $skill_auto651->[2] !~ /id="instruction-form"/,
+        '651 skill: the skill autosave beside it stays a plain 409 machine answer, so the script still shows the failure itself' )
+      or diag 'answered ' . ( $skill_auto651 ? "$skill_auto651->[0] $skill_auto651->[1]" : 'nothing' );
+
+    # The redirect status exact, unpinned until now: the landing
+    # helper follows 301, 302, 303, 307 and 308 alike and always
+    # as a GET, so a 307 or 308 would stand green here while a
+    # real browser re-posted the whole instruction at the new
+    # address, CODE and all, and a 301 or 308 could be cached
+    # past the next rename. 303 is the one status that says the
+    # landing is a GET whatever posted, judged at the first hop
+    # of the rename and the root alike.
+    $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+        $instruction651->( 'redir651', 'redir-old-651' ) ) );
+    my ($redir_rename651) = $post651->( '/app/redir651/edit',
+        $instruction651->( 'redirnew651', 'redir-new-651' ), mode => 'render' );
+    ok( $redir_rename651 && $redir_rename651->[0] == 303
+          && $path651->( $redir_rename651->[3]{Location} // '' ) eq '/app/redirnew651',
+        '651 rename: the direct Play rename redirects 303 exact to the new address, the landing a GET whatever posted, never a 307 or 308 re-posting the instruction there' )
+      or diag 'answered ' . ( $redir_rename651
+          ? "$redir_rename651->[0] " . ( $redir_rename651->[3]{Location} // 'no Location' ) : 'nothing' );
+    my ($redir_root651) = $post651->( '/',
+        $instruction651->( 'rootredir651', 'root-redir-651' ), mode => 'render' );
+    ok( $redir_root651 && $redir_root651->[0] == 303
+          && $path651->( $redir_root651->[3]{Location} // '' ) eq '/app/rootredir651',
+        '651 rename: the blank editor direct Play redirects 303 exact to where the page was written, the same GET landing at the root as at the rename' )
+      or diag 'answered ' . ( $redir_root651
+          ? "$redir_root651->[0] " . ( $redir_root651->[3]{Location} // 'no Location' ) : 'nothing' );
+
+    # Hugo's scan of PR 679 at 85f438b0f83d, Medium and gating:
+    # a refused root editor has no route id, so it stands
+    # transient, and its Play button was served a transient token
+    # URL spelling the whole typed text reversibly encoded, CODE
+    # and STASH included. The second Play then posts the body to
+    # that URL, and the typed page leaves the body for browser
+    # history, server and proxy logs and any later Referer, in
+    # the default tokens-off config above all, where the route
+    # itself refuses such a token; a large page mints a URL a
+    # server may refuse outright. Outcome only: no token anywhere
+    # in a refused editor, no URL in it carrying the typed text,
+    # a Play button standing with a bare destination, and that
+    # destination actually recovering the fixed edit. An empty
+    # destination is no fix, since the topbar drops the button
+    # with it. A normal transient page with tokens allowed keeps
+    # its share token, so a fix that kills tokens whole is red.
+    {
+        my $bare_play651 = sub {
+            my ( $response, $typed ) = @_;
+            return undef if !$response;
+            my $html = $response->[2] // '';
+            my ($play) = $html =~ /data-play-url="([^"]*)"/;
+            $play = $decoded651->($play);
+            my @urls = $html =~ /(?:href|action|data-play-url)="([^"]*)"/g;
+            return $html !~ /token=/
+              && $play =~ m{\A/(?:\?mode=render)?\z}
+              && !( grep { /\Q$typed\E/ || length($_) > 200 } @urls )
+              ? $play : undef;
+        };
+        my $secret651 = 'stash-secret-651-'
+          . join '', map { sprintf '%08x', ( $_ * 2654435761 ) % 4294967296 } 1 .. 500;
+        {
+            delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+            my @refusals651 = (
+                [ 'sectionless 400', "typed $secret651, no sections at all\n", 400 ],
+                [ 'unnamed 403', "TITLE: Pin651 hugo\n$sep651\nHTML: <p>$secret651</p>\n", 403 ],
+                [ 'invalid BOOKMARK 400', $instruction651->( 'recdir651', $secret651 ), 400 ],
+            );
+            for my $case (@refusals651) {
+                my ($refused) = $post651->( '/', $case->[1], mode => 'render' );
+                my $play = $bare_play651->( $refused, $secret651 );
+                ok( $refused_editor651->( $refused, $secret651, $case->[2], 400 ) && defined $play,
+                    "651 hugo: the default-config $case->[0] refused editor serves no token anywhere and no URL carrying the typed text, its Play button standing on a bare destination, the page never leaving the body for history, logs or a Referer" )
+                  or diag 'answered ' . ( $refused
+                      ? "$refused->[0] tokens=" . scalar( () = $refused->[2] =~ /token=/g )
+                        . ' play=' . substr( ( $refused->[2] =~ /data-play-url="([^"]*)"/ )[0] // 'none', 0, 120 )
+                      : 'nothing' );
+            }
+
+            # Recovery through the destination actually served,
+            # marked as the page script marks it: the fixed edit
+            # posts its body there and lands where it was written.
+            my ($refused) = $post651->( '/',
+                "TITLE: Pin651 hugo\n$sep651\nHTML: <p>hugo-rec-typed-651</p>\n", mode => 'render' );
+            my ($served) = ( $refused ? $refused->[2] : '' ) =~ /data-play-url="([^"]*)"/;
+            $served = $decoded651->($served);
+            my ( $landed, $landed_url, $land_err ) = $land651->( $served eq '' ? undef : {
+                destination => $served . ( $served =~ /\?/ ? '&' : '?' ) . 'dd_play=1',
+                method      => 'POST',
+                contentType => 'application/x-www-form-urlencoded',
+                body        => 'mode=render&instruction='
+                  . uri_escape( $instruction651->( 'hugorec651', 'hugo-recovered-651' ) ),
+            } );
+            ok( $path651->($landed_url) eq '/app/hugorec651'
+                  && $rendered651->( $landed, 'hugo-recovered-651' )
+                  && $landed_url !~ /token=/,
+                '651 hugo: Play from the refused editor still recovers whole through the destination served, landing the fixed page at its bookmark with no token in the address bar' )
+              or diag "landed $landed_url answered " . ( $landed ? $landed->[0] : "died: $land_err" );
+        }
+        {
+            # Tokens allowed changes nothing for a refusal: the
+            # typed text is the user's unsaved copy, not a page
+            # they chose to share.
+            local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+            my ($refused) = $post651->( '/', "typed $secret651, no sections either\n", mode => 'render' );
+            ok( $refused_editor651->( $refused, $secret651, 400 )
+                  && defined $bare_play651->( $refused, $secret651 ),
+                '651 hugo: with transient tokens allowed a refused editor still serves no token and a bare Play, an unsaved refusal never minted into a share URL' )
+              or diag 'answered ' . ( $refused
+                  ? "$refused->[0] tokens=" . scalar( () = $refused->[2] =~ /token=/g ) : 'nothing' );
+            my ($normal) = $post651->( '/',
+                "TITLE: Pin651 hugo\n$sep651\nHTML: <p>hugo-share-651</p>\n", mode => 'render' );
+            ok( $rendered651->( $normal, 'hugo-share-651' ) && $normal->[2] =~ /token=/,
+                '651 control: a normal transient page with tokens allowed renders whole and keeps its share token, only the refused editor losing one' )
+              or diag 'answered ' . ( $normal ? "$normal->[0] $normal->[1]" : 'nothing' );
+        }
+    }
+}
+
 # Issue 630, the acknowledgement content type, Hugo's ruling
 # relayed by Ryan: the gap RESIDUALS named - ddFetchAutosave
 # parses the answer as JSON whatever the answer calls itself -
@@ -13589,6 +14334,80 @@ judging the second answer; bridged fetches now carry their own
 answer and only form submits are replayed, the navigation
 followed where Play opened one. Both cells stand green after
 the fix, and no standing cell moved.
+
+=head1 ISSUE 651, DIRECT PLAY RECOVERY
+
+The 612 follow-up from the PR 613 CodeRabbit round, pinned at the
+end of this file because the harness is this file's: the real
+served editor, its real script in the vm, fetches bridged to the
+real app, the navigation or submit that leaves replayed and
+followed through its redirects. Play is pressed straight after
+typing in every cell, no blur first, because the blur road already
+keeps a refused edit and opens the ack destination in the cells
+above.
+
+Three reds on master, one per fault. A BOOKMARK naming an existing
+directory lands a plain 400, Invalid page id, the editor gone; the
+cell allows either honest recovery, the page never leaving with
+its editor unlocked and the typed text whole, or the answer landing
+on an editor carrying that text, with the refusal shown in words
+and the disk untouched beside it. A direct rename saves team/new
+whole and renders it at the old URL; the cell judges the landed
+path and the content, never the marked render query, whose
+stripping out of forwarded parameters stands pinned above, and
+whether the old bookmark stands is the standing rename contract,
+not this ticket. The trim cost is judged by shape and never by
+wall clock, as the ticket rules: the one known quadratic spelling,
+an unbounded end-anchored regex literal, is forbidden over the
+whole served script, and the real ddTrimSectionText answers the
+16000-space interior run exact, keeps a FEFF edge whole so a
+JavaScript-whitespace fix is red however linear it runs, and trims
+its documented edges. A pattern built at run time through RegExp
+is outside the shape cell, NEL and NBSP edges are left unpinned
+because the code and its own comment disagree there and this ticket
+is the cost, not the set, and a renamed trim function would need
+the behaviour cells re-pointed. The controls stand green on master:
+an ordinary direct Play renders and saves, and a typed skill page
+renders in memory with its file old, so a check-before-leaving fix
+that refuses Play with the skill 409 is red.
+
+The hostile round on the fix adds recovery everywhere, small
+server posts needing no node: a sectionless form save answers
+the editor standing at the page and the root, a root save naming
+a directory is refused into the editor with the child untouched,
+autosave refusals stay plain 400 at every route, a refused page
+runs no CODE with the same spelling running on a kept save
+beside it, and markup typed into a refused page stands escaped.
+The landing helper now hands the app the path percent-decoded
+once as bytes, every hop and the first captured POST alike, the
+query raw and the percent address kept for judging: the encoded
+rename had been red on the harness, no server asking the app for
+an encoded PATH_INFO. One red stands from that round, the
+developer's: the blank editor's direct Play naming a bookmark
+saves whole and renders the new page at the root it was typed
+into, the rename fault one route earlier, pinned encoded so the
+landing and its spelling are judged together. Named, not gated:
+the exotic slash-space ids, a segment opening on a space and its
+kin, stand unpinned residual for a follow-up ruling, never this
+ticket's gate; and for Hugo's scan, the blank editor's
+data-play-url still spells a transient token URL, a token riding
+served HTML and any history it reaches, whether or not the route
+honours it - his to judge, no red smuggled in here.
+
+The hostile read of that landing fix adds the refusals the
+recovery left plain. In the default config, transient token URLs
+off, a page typed into the blank editor with no BOOKMARK yet
+answered Play and Save alike with a plain 403 carrying not one
+typed word; an explicit Save on a typed skill page answered a
+plain 409 the same way. Each is pinned into the editor standing,
+the refusal announced, the typed text whole and marked unsaved,
+at the refusal's own status or the 400 the standing recovery
+answers, with the plain autosave beside it, nothing on disk, the
+skill file old, and the tokens-allowed render as control. The
+redirect status is pinned 303 exact at the first hop of the
+rename and the root: the landing helper follows every 30x as a
+GET, so a 307 or 308 stood green here while a real browser
+re-posted the instruction, CODE and all, at the new address.
 
 =head1 RESIDUALS
 
