@@ -6526,9 +6526,48 @@ sub _top_chrome_html {
 <script>
 (function() {
   var topRows = [];
+  function escapeTopText(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+  function escapeTopStatus(value) {
+    // Collector data is text, never markup (issue 544). The
+    // one restoration is the product's own icon shape: an
+    // anchored numeric character reference, decimal or
+    // lowercase-x hex, semicolon required. A character
+    // reference parses as a character, so even a hostile
+    // one cannot become an element or a handler.
+    return escapeTopText(value)
+      .replace(/&amp;(#(?:[0-9]+|x[0-9a-fA-F]+);)/g, '&$1');
+  }
+  function escapeTopAlias(value) {
+    // An alias that is nothing but numeric references, every
+    // one naming a real character, renders as those
+    // characters - the product's whale alias. Anything else
+    // is text, escaped whole.
+    var text = String(value == null ? '' : value);
+    if (/^(?:&#(?:[0-9]+|x[0-9a-fA-F]+);)+$/.test(text)) {
+      var refs = text.match(/&#(?:x([0-9a-fA-F]+)|([0-9]+));/g) || [];
+      var real = refs.every(function(ref) {
+        var m = ref.match(/&#(?:x([0-9a-fA-F]+)|([0-9]+));/);
+        var cp = m[1] ? parseInt(m[1], 16) : parseInt(m[2], 10);
+        return cp >= 1 && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF);
+      });
+      if (real) return text;
+    }
+    return escapeTopText(text);
+  }
   function renderTopStatus(items) {
     return (items || []).map(function(row) {
-      return '<span id="status-' + row.prog + '">' + row.status + row.alias + '</span> ';
+      // The id carries the name percent-encoded outside a
+      // plain name's own characters: no quote, space or
+      // equals from data can stand inside the tag at all.
+      var prog = String(row.prog == null ? '' : row.prog)
+        .replace(/[^A-Za-z0-9_.-]/g, function(c) {
+          var h = c.charCodeAt(0).toString(16).toUpperCase();
+          return '%' + (h.length < 2 ? '0' + h : h);
+        });
+      return '<span id="status-' + prog + '">' + escapeTopStatus(row.status) + escapeTopAlias(row.alias) + '</span> ';
     }).join('');
   }
   function paintTopStatus() {
@@ -6813,6 +6852,46 @@ sub _ip_pairs_from_ifconfig {
     return @pairs;
 }
 
+# _escape_top_status($text)
+# Escapes one collector status for the page chrome (issue 544):
+# collector data is text, never markup, with the one restoration
+# being the product's own icon shape - an anchored numeric
+# character reference, decimal or lowercase-x hex, semicolon
+# required. A character reference parses as a character, so even
+# a hostile one cannot become an element or a handler. The header
+# script's escapeTopStatus is the twin of this rule.
+# Input: raw status text, possibly undefined.
+# Output: escaped status string.
+sub _escape_top_status {
+    my ($text) = @_;
+    my $escaped = _escape_html($text);
+    $escaped =~ s/&amp;(#(?:[0-9]+|x[0-9a-fA-F]+);)/&$1/g;
+    return $escaped;
+}
+
+# _escape_top_alias($text)
+# An alias that is nothing but numeric character references,
+# every one naming a real character (1 to 0x10FFFF, surrogates
+# refused), renders as those characters - the product's whale
+# alias. Anything else is text, escaped whole. Twin of the
+# header script's escapeTopAlias.
+# Input: raw alias text, possibly undefined.
+# Output: escaped alias string.
+sub _escape_top_alias {
+    my ($text) = @_;
+    $text = '' if !defined $text;
+    if ( $text =~ /\A(?:&#(?:[0-9]+|x[0-9a-fA-F]+);)+\z/ ) {
+        my @cps;
+        while ( $text =~ /&#(?:x([0-9a-fA-F]+)|([0-9]+));/g ) {
+            push @cps, defined $1 ? hex($1) : $2;
+        }
+        return $text
+          if @cps
+          && !grep { $_ < 1 || $_ > 0x10FFFF || ( $_ >= 0xD800 && $_ <= 0xDFFF ) } @cps;
+    }
+    return _escape_html($text);
+}
+
 # _prompt_summary()
 # Renders the older page-header indicator summary for page chrome without
 # copying the payload array or building a second intermediate list. Reuses the
@@ -6827,7 +6906,9 @@ sub _prompt_summary {
     my $payload = $self->_page_status_payload( \$unchanged, defined $cached_summary ? 1 : 0 );
     return $cached_summary if $unchanged && defined $cached_summary;
 
-    my $summary = join ' ', map { $_->{status} . $_->{alias} } @{ $payload->{array} || [] };
+    my $summary = join ' ',
+      map { _escape_top_status( $_->{status} ) . _escape_top_alias( $_->{alias} ) }
+      @{ $payload->{array} || [] };
     $self->{_prompt_summary_cache} = $summary;
     return $summary;
 }
@@ -7205,10 +7286,21 @@ gate because browsers request it implicitly on every page load.
 Cross-site request forgery defense: every state-changing request (POST, PUT,
 DELETE, PATCH) passes one origin check before any trust-tier dispatch. When
 the request carries an C<Origin> header (or, absent that, a C<Referer>), its
-authority must equal the request's own C<Host> header or name a trusted local
-alias — a numeric loopback literal, the localhost hostname family, or a
-configured C<web.ssl_subject_alt_names> entry, the same alias semantics the
-loopback-admin trust check applies. Anything else, including the opaque
+authority must equal the request's own C<Host> header whole, or name a
+trusted local alias, on C<Host>'s effective port where a C<Host> stands - a
+numeric loopback literal, the localhost hostname family, or a configured
+C<web.ssl_subject_alt_names> entry, the same alias name semantics the
+loopback-admin trust check applies, with the port judged here and not there.
+Where a C<Host> stands a name alone is never this dashboard: another
+service on another localhost port is foreign. An absent port, in the source or in C<Host>, is the source
+scheme's default (80 for C<http> and C<ws>, 443 for C<https> and C<wss>),
+never any port, and on the alias road a malformed port, a port outside 1 to
+65535, or an absent port under a scheme with no default here is refused
+rather than guessed. The scheme is not judged past its default port.
+With no C<Host> at all no port comparison is made and a parseable
+source naming a trusted local alias counts on the name alone, the
+headerless shape; a browser request carries C<Host>.
+Anything else, including the opaque
 C<Origin: null>, is refused with an empty 403 on every tier: the
 loopback-admin shortcut, helper sessions, and the machine API tier alike,
 because browsers attach ambient credentials and loopback reachability to
@@ -7224,9 +7316,10 @@ policy — yet C</ajax/E<lt>fileE<gt>> runs an operator-written saved handler as
 a child process from a plain GET, on a tier that needs no cookie. So the same
 choke point additionally refuses, on B<every> method, any request the browser
 labelled C<Sec-Fetch-Site: cross-site> or C<same-site>, unless the
-accompanying C<Origin>/C<Referer> names this dashboard or a trusted local
-alias (the C<localhost>/C<127.0.0.1> pair is one host to the trust model and
-two sites to the browser). C<Sec-Fetch-Site> is set by the browser itself and
+accompanying C<Origin>/C<Referer> names this dashboard under that same
+rule, a trusted local alias on C<Host>'s effective port included (the
+C<localhost>/C<127.0.0.1> pair on the one serving port is one host to the
+trust model and two sites to the browser). C<Sec-Fetch-Site> is set by the browser itself and
 is a forbidden header name, so page script can neither forge nor suppress it.
 Requests carrying no fetch metadata are unaffected, which keeps machine
 clients and browsers too old to send it working unchanged.

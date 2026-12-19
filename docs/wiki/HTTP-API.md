@@ -140,7 +140,11 @@ than a page - stored, no BOOKMARK to save, or an instruction missing -
 while a skill page is refused plainly, read only, never acknowledged as
 stored. It is not universal: an unmarked `POST /app/<id>` on the legacy
 road ignores it, and an editor-disabled or invalid-instruction answer
-is not that structured acknowledgement. `dd_autosave_token` and
+is not that structured acknowledgement. The acknowledgement is answered
+as `application/json`, and the editor believes it only under that media
+type whole, parameters such as a charset allowed; a 2xx under another
+name is an invalid acknowledgement, not a refusal, and nothing is marked
+saved. `dd_autosave_token` and
 `dd_ack_nonces` are reserved marker names stripped the same way; nothing
 in the program sets either or reads a value from either today, so no
 meaning is claimed for them beyond the reservation. Setting any of the
@@ -221,7 +225,7 @@ above apart.
 | GET, HEAD | `/favicon.ico` | Outside the authorisation and cross-site gates. A `others/favicon.ico` in the runtime, dashboards or home roots overrides the bundled icon; an unreadable override falls back to the bundled one. |
 | GET | `/login` | The dispatcher branch, GET only as served, the direct declaration below taking every POST. Authorised, a 302 to `/`. Unauthenticated, the 401 login form, an empty 401 where helper access is disabled, or 403 for a foreign browser context. |
 | POST | `/login` | The helper login submission, cross-site checks first. POST validates the submitted credentials whatever session stands: bad or empty credentials answer 401, success sets the session cookie and 302s to the sanitised `redirect_to`. |
-| GET, HEAD | `/logout` | Deletes that one session and, for a helper account, the account record, expires the cookie, and 302s to `/` for loopback admin or `/login` otherwise. Deletion results are not checked, so the redirect does not confirm both records are gone. A cross-site or same-site fetch label is refused unless the browser source names this dashboard or a trusted alias; Origin wins over Referer where both stand. There is no separate Origin check on a request carrying no fetch metadata. HEAD does the same work: a current defect, above. |
+| GET, HEAD | `/logout` | Deletes that one session and, for a helper account, the account record, expires the cookie, and 302s to `/` for loopback admin or `/login` otherwise. Deletion results are not checked, so the redirect does not confirm both records are gone. A cross-site or same-site fetch label is refused unless the browser source names this dashboard or a trusted alias on the Host header's effective port where a Host stands (no Host keeps the alias name alone), the port rule in [Access](Access); Origin wins over Referer where both stand. There is no separate Origin check on a request carrying no fetch metadata. HEAD does the same work: a current defect, above. |
 | GET, POST, HEAD | `/marked.min.js` | A shim, not marked: `window.marked` only where none stands, `parse` returning its input, or an empty string for a falsy input. |
 | GET, POST, HEAD | `/tiff.min.js` | A shim: `window.Tiff` only where none stands, a function that does nothing. |
 | GET, POST, HEAD | `/loading.webp` | 200, `image/webp`, empty body. Not a spinner image. |
@@ -343,7 +347,11 @@ route identically.
 | `unsubscribe <identity>` | Leave one stream, silent where held; an identity this connection does not hold is refused by name. |
 
 The handshake accepts any path, answers 101, 400 for a missing key or
-upgrade, and 403 for an untrusted Host or a foreign browser source.
+upgrade, and 403 for an untrusted Host that stands or a foreign browser
+source. Its alias checks are name-only, unlike the web layer's port rule
+in [Access](Access): no effective-port comparison is made, so a trusted
+local name on another port passes here, and an absent or empty Host
+passes the Host check.
 Origin wins over Referer where both stand, so a foreign Referer beside a
 same-site Origin refuses nothing; Referer is read only where no Origin
 stands. The
