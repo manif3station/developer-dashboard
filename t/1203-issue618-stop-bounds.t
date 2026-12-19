@@ -92,6 +92,8 @@ if ($win) {
         'if "%FAKE618_MODE%"=="lsofgone" if "%~n0"=="lsof" exit /b 127',
         'if "%FAKE618_MODE%"=="lsof127" if "%~n0"=="lsof" exit /b 127',
         'if "%FAKE618_MODE%"=="net127" if "%~n0"=="netstat" exit /b 127',
+        'if "%FAKE618_MODE%"=="lsofholder1" echo p618001',
+        'if "%FAKE618_MODE%"=="lsofholder1" exit /b 1',
         "if \"%FAKE618_MODE%\"==\"recycled\" echo 618001\t1\t999999",
         "if \"%FAKE618_MODE%\"==\"notoken\" echo 618001\t1\t",
         'exit /b 0', '' );
@@ -115,6 +117,17 @@ case "$FAKE618_MODE" in
   lsofgone) case "${0##*/}" in lsof) echo "Can't exec \"lsof\": No such file or directory" >&2; exit 127 ;; esac ;;
   lsof127) case "${0##*/}" in lsof) exit 127 ;; esac ;;
   net127) case "${0##*/}" in netstat) exit 127 ;; esac ;;
+  lsofholder1) printf 'p618001\n'; exit 1 ;;
+  realps) case "${0##*/}" in ps) for q in /bin/ps /usr/bin/ps; do
+      if [ -x "$q" ]; then exec "$q" "$@"; fi; done ;; esac ;;
+  recycledchild|recycledstrangerchild)
+    c=200000; if [ "$FAKE618_MODE" = recycledstrangerchild ]; then c=1000000; fi
+    case "$*" in
+      *"ParentProcessId ="*|*"ParentProcessId="*|*"ProcessId = 618002"*|*"ProcessId=618002"*)
+        printf '618002\t618001\t%s\n' "$c" ;;
+      *"-Filter"*) printf '618001\t1\t999999\n' ;;
+      *Win32_Process*) printf '618001\t1\t999999\n618002\t618001\t%s\n' "$c" ;;
+    esac ;;
   recycled) printf '618001\t1\t999999\n' ;;
   notoken) printf '618001\t1\t\n' ;;
   netnomatch) case "$0" in *netstat*) exit 1 ;; esac ;;
@@ -149,6 +162,8 @@ require Developer::Dashboard::CollectorRunner;
 require Developer::Dashboard::CommandRunner;
 require Developer::Dashboard::ProcessSupervision;
 no warnings 'redefine';
+my $real_pid_running =
+  \&Developer::Dashboard::RuntimeManager::_pid_is_running;
 *Developer::Dashboard::RuntimeManager::is_windows = sub { 1 };
 *Developer::Dashboard::RuntimeManager::_taskkill_command = sub { $fake };
 *Developer::Dashboard::RuntimeManager::_powershell_command = sub { $fake };
@@ -630,7 +645,7 @@ my $result = eval {
               sub { () };
             $rt->_wait_for_port_release(61987) ? 1 : 0
         } }
-    elsif ( $cell =~ /\Aajaxweb(gone|unknown|unproven|proven|dead|recycled|notoken|tokenexact)\z/ ) {
+    elsif ( $cell =~ /\Aajaxweb(gone|unknown|unproven|proven|dead|recycled|notoken|tokenexact|recycledchild|recycledstrangerchild)\z/ ) {
         # The real recorded-ajax cash-out inside the real
         # stop_web, both branches; only the surroundings
         # are staged, as in the direct-entry cells. The
@@ -644,6 +659,8 @@ my $result = eval {
         print {$rf} '{"pid":618001}'; close $rf;
         my $cleaned = 0;
         my $signalled = 0;
+        my $child_live = 1;
+        my $child_signalled = 0;
         if ( $shape eq 'gone' || $shape eq 'unknown' || $shape eq 'dead' ) {
             $setup_web->();
             *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
@@ -693,13 +710,21 @@ my $result = eval {
             *Developer::Dashboard::RuntimeManager::_wait_for_windows_proven_port_release = sub { 1 };
             *Developer::Dashboard::RuntimeManager::_reap_child_processes = sub { 1 };
             my $live = 1;
-            *Developer::Dashboard::RuntimeManager::_pid_is_running =
-              sub { defined $_[1] && $_[1] == 618001 ? $live : 0 };
-            *Developer::Dashboard::RuntimeManager::_gated_signal = sub {
+            *Developer::Dashboard::RuntimeManager::_pid_is_running = sub {
+                return $live       if defined $_[1] && $_[1] == 618001;
+                return $child_live if defined $_[1] && $_[1] == 618002;
+                0 };
+            my $send = sub {
                 if ( grep { defined $_ && !ref $_ && $_ eq '618001' } @_ ) {
                     $signalled++; $live = 0;
                 }
+                if ( grep { defined $_ && !ref $_ && $_ eq '618002' } @_ ) {
+                    $child_signalled++; $child_live = 0;
+                }
                 1 };
+            *Developer::Dashboard::RuntimeManager::_gated_signal = $send;
+            *Developer::Dashboard::RuntimeManager::_gated_kill   = $send;
+            *Developer::Dashboard::RuntimeManager::_send_signal  = $send;
             if ( $shape eq 'proven' || $shape eq 'unproven' ) {
                 *Developer::Dashboard::RuntimeManager::_record_proves_pid =
                   sub { $shape eq 'proven' ? 1 : 0 };
@@ -726,8 +751,126 @@ my $result = eval {
         my $out = sprintf '%s/%d/%d',
           $died ? 'die' : !defined $v ? 'undef' : $v,
           -f $record ? 1 : 0, $cleaned;
-        $shape =~ /\A(?:recycled|notoken|tokenexact)\z/
+        $shape =~ /\Arecycled(?:child|strangerchild)\z/
+          ? "$out/$signalled/$child_signalled/$child_live"
+          : $shape =~ /\A(?:recycled|notoken|tokenexact)\z/
           ? "$out/$signalled" : $out }
+    elsif ( $cell =~ /\Aajaxgroup(standing|gone)\z/ ) {
+        # A real process group, not a staged listing: the
+        # leader setsid's, forks the child and exits, so the
+        # recorded pid is truly dead and (standing) a live
+        # child truly stands in its group, or (gone) the
+        # whole group is truly gone. No procfs, as macOS
+        # stands; the real listing road, the real liveness
+        # probe, the real cash-out inside the real stop_web,
+        # and a truthful ps beside them (mode realps), so a
+        # group probe and a ps census are judged alike.
+        # Nothing inside the cash-out is staged. The poll
+        # interval is wide so a census road's escalation
+        # window is seconds, not hundreds of listings.
+        my $shape = $1;
+        require POSIX;
+        my $dir = $ENV{FAKE618_OUT}; $dir =~ s{[/\\][^/\\]+\z}{};
+        my $record = "$dir/ajax618.json";
+        open my $rf, '>', $record or die $!;
+        print {$rf} '{"pid":0}'; close $rf;
+        my $childfile = "$dir/child618.pid";
+        my $leader = fork();
+        die "fork: $!" if !defined $leader;
+        if ( !$leader ) {
+            POSIX::setsid();
+            my $c = fork();
+            POSIX::_exit(2) if !defined $c;
+            if ( !$c ) {
+                sleep 20 if $shape eq 'standing';
+                POSIX::_exit(0);
+            }
+            open my $cf, '>', $childfile or POSIX::_exit(3);
+            print {$cf} $c; close $cf;
+            POSIX::_exit(0);
+        }
+        waitpid( $leader, 0 );
+        open my $cfh, '<', $childfile or die $!;
+        my $child = <$cfh>; close $cfh; $child =~ s/\D//g;
+        if ( $shape eq 'gone' ) {
+            my $until = time() + 3;
+            sleep 0.05 while kill( 0, -$leader ) && time() < $until;
+        }
+        my $premise =
+            $shape eq 'standing'
+          ? ( $child && kill( 0, $child ) && getpgrp($child) == $leader
+              && !kill( 0, $leader ) && kill( 0, -$leader ) ) ? 1 : 0
+          : ( $child && !kill( 0, $leader ) && !kill( 0, -$leader ) ) ? 1 : 0;
+        $setup_web->();
+        *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+          $real_proc_rows;
+        *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 0 };
+        *Developer::Dashboard::RuntimeManager::_pid_is_running =
+          $real_pid_running;
+        # Its one-directional XS veto only: doubt answers
+        # false by its own contract, and the native bundle
+        # stands in blib, not this checkout. The probe
+        # around it stays the real one.
+        *Developer::Dashboard::ProcessSupervision::_process_has_exited =
+          sub { 0 };
+        *Developer::Dashboard::RuntimeManager::_runtime_poll_interval =
+          sub { 1 };
+        *Developer::Dashboard::RuntimeManager::_terminate_recorded_ajax_trees =
+          $real_ajax;
+        *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records =
+          sub { ( { pid => $leader, file => $record, pgid => $leader,
+                    starttime => '1', stored_pairs => [] } ) };
+        my $cleaned = 0;
+        *Developer::Dashboard::RuntimeManager::_cleanup_web_files =
+          sub { $cleaned = 1; 1 };
+        my $v = eval { $rt->stop_web };
+        my $died = $@; push @warnings, $died if $died;
+        my $child_alive = ( $child && kill( 0, $child ) ) ? 1 : 0;
+        kill 9, $child if $child;
+        sprintf '%s/%d/%d/%d/%d',
+          $died ? 'die' : !defined $v ? 'undef' : $v,
+          -f $record ? 1 : 0, $cleaned, $child_alive, $premise }
+    elsif ( $cell =~ /\Aport(noroad|procempty|inode|inodepid)\z/ ) {
+        # The real lsof and proc roads: ss absent, lsof
+        # absent by its 127 Cant exec shape, and the proc
+        # tables staged only through their own seams - no
+        # table at all, a table standing with nobody on the
+        # port, a listening inode no fd attributes, or that
+        # inode attributed to a holder by a real fd symlink.
+        my $shape = $1;
+        my $dir = $ENV{FAKE618_OUT}; $dir =~ s{[/\\][^/\\]+\z}{};
+        *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
+        *Developer::Dashboard::RuntimeManager::command_in_path =
+          sub { $_[0] eq 'ss' ? undef : 1 };
+        *Developer::Dashboard::RuntimeManager::_procfs_available =
+          sub { $shape eq 'noroad' ? 0 : 1 };
+        my $table = "$dir/tcp618";
+        if ( $shape ne 'noroad' ) {
+            open my $tf, '>', $table or die $!;
+            print {$tf} "  sl  local_address rem_address   st tx_queue "
+              . "rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+            print {$tf} "   0: 0100007F:F223 00000000:0000 0A "
+              . "00000000:00000000 00:00000000 00000000  1000        0 "
+              . "618999 1 0000000000000000 100 0 0 10 0\n"
+              if $shape =~ /\Ainode/;
+            close $tf;
+        }
+        *Developer::Dashboard::RuntimeManager::_listener_socket_table_paths =
+          sub { $shape eq 'noroad' ? ( "$dir/no-tcp618", "$dir/no-tcp6-618" )
+                  : ($table) };
+        my @fds;
+        if ( $shape eq 'inodepid' ) {
+            require File::Path;
+            File::Path::make_path("$dir/proc618/618001/fd");
+            symlink 'socket:[618999]', "$dir/proc618/618001/fd/3"
+              or die "symlink: $!";
+            @fds = ("$dir/proc618/618001/fd/3");
+        }
+        *Developer::Dashboard::RuntimeManager::_process_fd_paths =
+          sub { @fds };
+        $shape eq 'inodepid'
+          ? scalar $rt->_listener_pids_for_port(61987)
+          : ( $rt->_wait_for_port_release(61987) ? 1 : 0 ) }
     else { die "unknown cell $cell" }
 };
 my $err = $@ || '';
@@ -1521,6 +1664,175 @@ sub _ajax_refuses {
     like( $n->{invoked}, qr/-ano/,
         'unknown refuses: netstat 127 premise, netstat really ran' );
 }
+
+# Hostile round on the ordinary-stops head (923cc466): the
+# clean roads above each consume one shape nobody judged.
+# Named unpinned here, for Ryan's scope ruling: (a) netstat
+# absent on real Windows - the absence fallthrough is dead
+# there, a spawn failure answering 127 silent and cmd exit 1
+# with text, never the bounded road's 127 Cant exec, so a
+# missing netstat refuses where PowerShell could answer, and
+# only the real Windows leg can stage those shapes honestly;
+# (b) the bounded road's waitpid < 0, answering exit 1
+# silent, byte-identical to lsof and netstat no match;
+# (c) the EPERM probe - kill 0 answering false for a live
+# process of another user, so liveness reads dead; (d) the
+# unchecked record unlink, a failed unlink still reported
+# consumed clean. None is cheap and clear at these seams.
+
+# Fault 1: no procfs, dead ajax leader, its group still
+# standing. The dead-pid road (RuntimeManager, the no-listing
+# cash-out) unlinked on the pid alone: a worker that exited
+# leaving a live child in its group, no retained pairs, was
+# consumed clean over that child, records and all - the
+# ordinary macOS orphan shape. The group here is real (see
+# the driver): leader dead and reaped, child live in its
+# group, that premise asserted on its own. Mechanism-free: a
+# group probe or a census, but the verdict refuses, both
+# records stand, and the unproven child is left alive,
+# never group-signalled on age or membership alone. Control
+# beside it: the whole real group gone still stops clean,
+# so refusing every no-procfs record cannot pass; the fake
+# dead cell above stands too.
+SKIP: {
+    skip 'real process group: POSIX shape, no setsid on Windows', 5 if $win;
+    my $g = _run( 'ajaxgroupgone', FAKE618_MODE => 'realps',
+        FAKE618_DEADLINE => 30 );
+    like( $g->{result} || '', qr/\Aundef\/0\/1\/0\/1\z/,
+        'ajax control, no procfs: leader and whole group truly gone stops clean, record consumed, premise standing' )
+      or diag "text=$g->{text}";
+    my $r = _run( 'ajaxgroupstanding', FAKE618_MODE => 'realps',
+        FAKE618_DEADLINE => 30 );
+    like( $r->{result} || '', qr/\A(?:die|0|undef)\/\d\/\d\/1\/1\z/,
+        'ajax group premise: leader dead, live child in its real group, child still alive after the stop' )
+      or diag "text=$r->{text}";
+    ok( $r->{finished}
+          && ( $r->{result} || '' ) =~ /\A(?:die|0)\/1\/0\/1\/1\z/,
+        'ajax group standing, no procfs: refuses unclean, ajax record kept, web record not cleaned, never clean over the orphan' )
+      or diag "finished=$r->{finished} text=$r->{text}";
+    ok( $r->{text} =~ /ajax/i
+          && $r->{text} =~ /unknown|unproven|standing|not proven|refus|listing|left|group/i,
+        'ajax group standing: the refusal names ajax and why' )
+      or diag "text=$r->{text}";
+    ok( $r->{finished} && defined $r->{inside} && $r->{inside} < 11,
+        'ajax group standing: answered inside the driver bound, never a hang' );
+}
+
+# Fault 2: the absence fallthrough where no road answered.
+# ss absent and lsof absent (127 Cant exec) fell through to
+# proc, and proc with no tables at all answered nobody, so
+# a host with none of the three roads released every port.
+# The tables stand only through their own seams here. A
+# table standing empty is a road that answered and stays
+# clean beside it, and a listening inode no fd attributes
+# is a listener proven standing with its owner unknown,
+# never nobody; that same inode attributed by a real fd
+# symlink still reads its holder, so refusing every proc
+# answer cannot pass.
+{
+    my $e = _run( 'portprocempty', FAKE618_MODE => 'lsofgone',
+        FAKE618_DEADLINE => 30 );
+    is( $e->{result}, 1,
+        'no-road control: ss and lsof absent, proc table standing with nobody on the port, still released' )
+      or diag "text=$e->{text}";
+    my $r = _run( 'portnoroad', FAKE618_MODE => 'lsofgone',
+        FAKE618_DEADLINE => 30 );
+    _refuses( $r,
+        'unknown refuses: ss absent, lsof 127 Cant exec, no proc tables, no road answered' );
+    like( $r->{invoked}, qr/PID=/,
+        'unknown refuses: no-road premise, the lsof road really ran' );
+    my $i = _run( 'portinode', FAKE618_MODE => 'lsofgone',
+        FAKE618_DEADLINE => 30 );
+    _refuses( $i,
+        'unknown refuses: proc listening inode no fd attributes, a listener standing, owner unknown' );
+    like( $i->{invoked}, qr/PID=/,
+        'unknown refuses: inode premise, the lsof road really ran' );
+}
+SKIP: {
+    skip 'fd symlink staging: no socket symlink on Windows', 1 if $win;
+    my $h = _run( 'portinodepid', FAKE618_MODE => 'lsofgone',
+        FAKE618_DEADLINE => 30 );
+    is( $h->{result}, 1,
+        'inode control: the same listening inode attributed by its fd still reads the holder' )
+      or diag "text=$h->{text}";
+}
+
+# Fault 3: lsof exit 1, stderr silent, a holder on stdout.
+# No match was judged on the code and the silence alone, so
+# the holder the scan itself printed was discarded and the
+# port read nobody. Either honest road passes: the holder
+# read, or the shape refused by name as unknown; nobody
+# never does. Controls already standing above fence both
+# sides: exit 1 silent and empty is the legitimate no
+# match, exit 0 with the holder reads it.
+{
+    my $r = _run( 'lsofcount', FAKE618_MODE => 'lsofholder1',
+        FAKE618_DEADLINE => 30 );
+    ok( $r->{finished}
+          && ( ( defined $r->{result} && $r->{result} eq '1' )
+            || _named_die($r) ),
+        'unknown refuses: lsof exit 1 silent with a holder on stdout, holder read or named die, never nobody clean' )
+      or diag "finished=$r->{finished} text=$r->{text}";
+    like( $r->{invoked}, qr/PID=/,
+        'unknown refuses: lsof holder premise, the scan really ran' );
+}
+
+# Fault 4: Windows recycled ajax, the worker's child still
+# naming it. A readable different token consumed the record
+# on the one-pid CIM filter alone, but Windows never
+# reparents: a child naming the recorded pid as parent,
+# started after the worker and before the stranger, is the
+# dead worker's own orphan standing, and consuming clean
+# discarded the only record of it. The fake CIM tells the
+# roads apart as the real one does - the one-pid filter
+# names the stranger alone, an unfiltered or parent-filtered
+# listing names the child - and that staging is asserted
+# first, direct. Mechanism-free: refuse with the record
+# kept and nobody signalled, or consume clean only with the
+# child dealt with on a gated road and gone; the stranger
+# is never signalled either way. Fence beside it: a child
+# started after the stranger is the stranger's own, and
+# that record still consumes clean untouched, as the
+# childless recycled cell above does, so refusing every
+# parent claimant cannot pass.
+SKIP: {
+    skip 'collector tree argv fake: batch cannot discriminate the script', 6
+      if $win;
+    my $cim = sub {
+        my ($script) = @_;
+        local %ENV = %ENV;
+        $ENV{FAKE618_MODE} = 'recycledchild';
+        $ENV{FAKE618_LOG}  = $log;
+        open my $fh, '-|', $fake, '-Command', $script or die $!;
+        local $/; my $out = <$fh> || ''; close $fh; $out;
+    };
+    is( $cim->("Get-CimInstance Win32_Process -Filter 'ProcessId = 618001'"),
+        "618001\t1\t999999\n",
+        'ajax child premise: the one-pid CIM filter names the stranger alone' );
+    like( $cim->('Get-CimInstance Win32_Process'),
+        qr/^618002\t618001\t200000$/m,
+        'ajax child premise: the listing names the child, ppid the recorded pid, started before the stranger' );
+    my $s = _run( 'ajaxwebrecycledstrangerchild',
+        FAKE618_MODE => 'recycledstrangerchild', FAKE618_DEADLINE => 30 );
+    is( $s->{result}, 'undef/0/1/0/0/1',
+        'ajax control, Windows: a child started after the stranger is the strangers own, record still consumed clean, nobody signalled' )
+      or diag "text=$s->{text}";
+    my $r = _run( 'ajaxwebrecycledchild', FAKE618_MODE => 'recycledchild',
+        FAKE618_DEADLINE => 30 );
+    ok( $r->{finished}
+          && ( ( $r->{result} || '' ) =~ /\A(?:die|0)\/1\/0\/0\/0\/1\z/
+            || ( $r->{result} || '' ) =~ /\Aundef\/0\/1\/0\/[1-9]\d*\/0\z/ ),
+        'ajax recycled child, Windows: record kept unclean, or clean only with the orphan dealt with and gone, stranger never signalled' )
+      or diag "finished=$r->{finished} text=$r->{text}";
+    ok( ( $r->{result} || '' ) =~ /\Aundef\//
+          || ( $r->{text} =~ /ajax/i
+            && $r->{text} =~ /unknown|unproven|standing|not proven|refus|listing|left|child|tree/i ),
+        'ajax recycled child: a refusal names ajax and why' )
+      or diag "text=$r->{text}";
+    like( $r->{invoked}, qr/Win32_Process/,
+        'ajax recycled child premise: the CIM road really ran' );
+}
+
 
 done_testing();
 
