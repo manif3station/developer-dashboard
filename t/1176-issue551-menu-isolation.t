@@ -415,12 +415,26 @@ SKIP: {
         my $lock = File::Spec->catfile( $dir, 'menu.lock' );
         local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
         my ( $command, $entries ) = _worker_command( $dir, 'standing' );
+        my $tmp = tempdir( CLEANUP => 1 );
+        local $ENV{TMPDIR} = $tmp;
         my $runner = _runner($command);
         my ( $stood, $items_file );
         my $result = eval {
             $runner->run_with( sub {
-                $stood = _wait_entries( $entries, 1, 20 );
-                $items_file = $runner->{items_file};
+                $stood = _wait_entries( $entries, 1, 60 );
+                # The verdict artefact, never the service field:
+                # a worker entered after the seven second verdict
+                # bound leaves items_file undef in the service
+                # under load, and cleanup was then judged on
+                # nothing (19 Dec 2026 composed run).
+                my $until = Time::HiRes::time() + 60;
+                while ( !$items_file && Time::HiRes::time() < $until ) {
+                    my $v = _watch_file( $tmp, 'verdict' );
+                    $items_file = $1
+                      if $v && _slurp($v) =~ /started\t[0-9]+\t([^\n]+)/;
+                    $items_file ||= $runner->{items_file};
+                    select undef, undef, undef, 0.05 if !$items_file;
+                }
                 return 'served';
             } );
         };
@@ -433,7 +447,8 @@ SKIP: {
         ok( _record_clear($lock),
             'normal cleanup: no instance record claims a worker' );
         ok( $items_file && !-e $items_file,
-            'normal cleanup: the items file is removed' );
+            'normal cleanup: the items file is removed' )
+          or diag 'items=', $items_file // 'undef';
     }
 
     # --- Worker death: restarted twice, gaps growing ----------
