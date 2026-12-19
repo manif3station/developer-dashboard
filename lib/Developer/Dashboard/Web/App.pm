@@ -1104,6 +1104,11 @@ sub _refused_save_editor_response {
     );
     $page->{meta}{raw_instruction} = $args{instruction};
     $page->{meta}{editor_notice}   = $args{words};
+    # Issue 651, Hugo scan: an unsaved refusal is the user's only
+    # copy, not a page they chose to share. It mints no transient
+    # token in either config, or the typed text would leave the
+    # body for history, logs and any later Referer.
+    $page->{meta}{refused_unsaved} = 1;
     if ( defined $args{route_id} && $args{route_id} ne '' ) {
         $page->{id} = $args{route_id};
         if ( ( $args{source_kind} // '' ) eq 'skill' ) {
@@ -2303,6 +2308,15 @@ sub _page_route_urls {
     my $source_kind = $meta->{source_kind} || '';
     my $is_saved = $source_kind eq 'saved' && $page_id ne '';
     my $is_transient = $source_kind eq 'transient';
+    if ( $is_transient && $meta->{refused_unsaved} ) {
+
+        # A refused editor with no route id stands at the root:
+        # Play posts the body to the bare root, and no edit,
+        # source or share URL spells the typed text. Tokens
+        # allowed changes nothing - an unsaved refusal was
+        # never chosen for sharing.
+        return { page_url => '/', form_action => '/', edit => '', render => '/', source => '' };
+    }
     my $page_url = $is_saved ? $self->_saved_page_href($page_id) : '';
     return {
         page_url    => $is_transient ? $self->{pages}->editable_url($page) : $page_url,
