@@ -212,8 +212,36 @@ sub save_global_defaults {
 # missing and leaving any existing file untouched.
 # Input: none.
 # Output: writable configuration file path string.
+# _lookup_blocked($file)
+# Issue 546: errno alone cannot tell absence from a blocked
+# lookup. Windows spells a path under a regular file ENOENT
+# (path not found), where POSIX says ENOTDIR, so a saved
+# --no-editor hidden behind a file where its directory
+# belongs read absent there. The ancestors can always tell:
+# walk up from the parent, and the first one that stands
+# decides - a directory means the file is genuinely absent
+# below it, anything else (a regular file, a link to one, a
+# dangling link) blocks the lookup. An ancestor that cannot
+# even be inspected for any reason but ENOENT blocks it too.
+# Input: file path whose own lstat already failed.
+# Output: true when an ancestor blocks the lookup.
+sub _lookup_blocked {
+    my ( $self, $file ) = @_;
+    my ( $volume, $dirs ) = File::Spec->splitpath($file);
+    my @dirs = File::Spec->splitdir($dirs);
+    pop @dirs while @dirs && $dirs[-1] eq '';
+    while (@dirs) {
+        my $dir = File::Spec->catpath( $volume, File::Spec->catdir(@dirs), '' );
+        return -d $dir ? 0 : 1 if lstat $dir;
+        return 1 if !$!{ENOENT};
+        pop @dirs;
+    }
+    return 0;
+}
+
 # Issue 546: absence, for a config a writer may replace, is
-# ENOENT alone. A standing path that is no regular file - a
+# ENOENT with no ancestor blocking the lookup. A standing
+# path that is no regular file - a
 # dangling symlink, a FIFO, a directory - fails the editor
 # policy closed at read, so renaming a fresh editable file
 # over it would silently open every root it was closing; a
@@ -224,8 +252,10 @@ sub save_global_defaults {
 sub _standing_regular_config {
     my ( $self, $file ) = @_;
     if ( !lstat $file ) {
-        return 0 if $!{ENOENT};
-        die "Unable to inspect config $file: $!\n";
+        my $enoent = $!{ENOENT};
+        my $error  = "$!";
+        return 0 if $enoent && !$self->_lookup_blocked($file);
+        die "Unable to inspect config $file: $error\n";
     }
     die "Refusing to replace $file: it stands but is not a "
       . "regular file, and may be a read-only editor policy "
@@ -426,11 +456,13 @@ sub _operator_editor_choice {
         # nobody repaired, and stat decides before any
         # open could hang on it.
         if ( !lstat $file ) {
-            # Only ENOENT is absence: EACCES on a parent or
-            # ENOTDIR under a regular file may be hiding the
-            # saved --no-editor behind a lookup that cannot
+            # Only ENOENT with no blocking ancestor is
+            # absence: EACCES on a parent, ENOTDIR under a
+            # regular file, or the ENOENT Windows spells
+            # that same lookup may be hiding the saved
+            # --no-editor behind a lookup that cannot
             # reach it.
-            next if $!{ENOENT};
+            next if $!{ENOENT} && !$self->_lookup_blocked($file);
             return $closed;
         }
         return $closed if !-f $file;
