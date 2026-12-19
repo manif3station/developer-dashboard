@@ -182,7 +182,7 @@ use strict; use warnings;
 my ($dir) = @ARGV;
 $SIG{TERM} = sub {
     open my $f, '>', "$dir/stopped" or exit 1;
-    print {$f} "stopped\n"; close $f; exit 0;
+    print {$f} "stopped\n"; close $f; sleep 3; exit 0;
 };
 local $/; my $json = <STDIN>;
 open my $e, '>', "$dir/entered" or die $!;
@@ -210,6 +210,13 @@ my $runner = Developer::Dashboard::SystemMenu::Runner->new(
 $runner->run_with( sub {
     my $deadline = time + 20;
     while ( !-f "$dir/entered" && time < $deadline ) { select undef, undef, undef, 0.05 }
+    # The companion registration the real serve makes inside
+    # this callback (RuntimeManager, after the menu started):
+    # it must not evict the menu teardown, nor the menu it.
+    Developer::Dashboard::Web::StarmanServer->set_close_hook( sub {
+        open my $c, '>', "$dir/companion" or die $!;
+        print {$c} "companion\n"; close $c;
+    } );
     # The signal close, exactly: hook, then exit, no return.
     bless( {}, 'Developer::Dashboard::Web::StarmanServer' )->pre_server_close_hook;
     POSIX::_exit(0);
@@ -225,6 +232,10 @@ CHILD
         my $stopped = $wait_file->( File::Spec->catfile( $dir, 'stopped' ), 5 );
         ok( $stopped,
             'a signal close stops the menu worker inside the close hook, though run_with never returns' );
+        ok( -f File::Spec->catfile( $dir, 'companion' ),
+            'the companion teardown registered after the menu still runs: one hook never evicts the other' );
+        ok( $worker_pid && !kill( 0, $worker_pid ),
+            'the close confirms the worker gone before the process exits, not fire-and-forget TERM' );
         my $record = $slurp->($lock);
         ok( !defined $record || $record !~ /\d/,
             'the confirmed close-hook stop leaves no instance record blocking the next helper' );
@@ -271,13 +282,14 @@ CHILD
         my $helper = $write->( File::Spec->catfile( $dir, 'helper.pl' ), <<'HELPER' );
 use strict; use warnings;
 my ($mode) = @ARGV;
-$SIG{TERM} = 'IGNORE' if $mode eq 'stubborn';
+$SIG{TERM} = 'IGNORE' if $mode eq 'stubborn' || $mode eq 'helper-stubborn';
 while (1) { sleep 1 }
 HELPER
         my $menu = $write->( File::Spec->catfile( $dir, 'menu.pl' ), <<'MENU' );
 use strict; use warnings;
 my ( $mode, $dir, $helper ) = @ARGV;
 $SIG{TERM} = 'IGNORE' if $mode eq 'stubborn';
+$SIG{TERM} = sub { sleep 3; exit 0 } if $mode eq 'slow';
 my $helper_pid = open my $pipe, '-|', $^X, $helper, $mode;
 die "helper spawn failed" if !$helper_pid;
 open my $f, '>', "$dir/family" or die $!;
@@ -341,24 +353,45 @@ SERVE
             my $row = eval { $probe->_table_row($record_pid) };
             my $record_token = ( $row && $row->{start_token} )
               || $probe->_start_ticks($record_pid);
+            $record_token = '1' if $opts->{stale_token};
             $write->( $lock, "$record_pid $record_token\n" ) if defined $record_token;
         }
 
+        my $ppid_of = sub {
+            my ($p) = @_;
+            if ( open my $f, '<', "/proc/$p/stat" ) {
+                local $/; my $t = <$f>; close $f;
+                return $1 if defined $t && $t =~ /\) \S (\d+)/;
+            }
+            my $out = `ps -o ppid= -p $p 2>/dev/null`;
+            return $out =~ /(\d+)/ ? $1 : undef;
+        };
+        my %premise = (
+            serve_pid => $serve_pid, menu_pid => $menu_pid,
+            helper_pid => $helper_pid,
+            all_alive => ( $manager->_pid_is_running($serve_pid)
+                && ( !$menu_pid || $manager->_pid_is_running($menu_pid) )
+                && ( !$helper_pid || $manager->_pid_is_running($helper_pid) ) ) ? 1 : 0,
+            descent => ( !$menu_pid
+                || ( ( $ppid_of->($menu_pid) || 0 ) == $serve_pid
+                  && ( $ppid_of->($helper_pid) || 0 ) == $menu_pid ) ) ? 1 : 0,
+            recorded => ( ( $slurp->($lock) || '' ) =~ /^\d+ \S+/ ) ? 1 : 0,
+        );
         my $started = Time::HiRes::time();
         my $result;
+        my @warnings;
         {
             local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+            local $SIG{__WARN__} = sub { push @warnings, $_[0] };
             $result = $manager->stop_web;
         }
         my $elapsed = Time::HiRes::time() - $started;
+        # Judged at the instant stop returns: confirmation is
+        # the product's job, a grace here would pass
+        # fire-and-forget.
         my $gone = sub {
             my ($p) = @_;
-            return 1 if !$p;
-            my $deadline = Time::HiRes::time() + 3;
-            while ( Time::HiRes::time() < $deadline ) {
-                return 1 if !$manager->_pid_is_running($p);
-                Time::HiRes::sleep(0.05);
-            }
+            return 0 if !$p;
             return $manager->_pid_is_running($p) ? 0 : 1;
         };
         my %judged = (
@@ -368,19 +401,32 @@ SERVE
             helper_gone => $gone->($helper_pid),
             bystander_alive => $manager->_pid_is_running($bystander) ? 1 : 0,
             serve_pid => $serve_pid,
+            premise => \%premise, warnings => join( '', @warnings ),
+            menu_pid => $menu_pid, helper_pid => $helper_pid,
+            lock_left => ( ( $slurp->($lock) || '' ) =~ /\d/ ) ? 1 : 0,
         );
         kill 'KILL', grep { $_ } ( $serve_pid, $menu_pid, $helper_pid, $bystander );
         return \%judged;
     };
 
+    my $premise_ok = sub {
+        my ( $r, $name ) = @_;
+        my $p = $r->{premise};
+        ok( $p->{menu_pid} && $p->{helper_pid} && $p->{all_alive}
+              && $p->{descent} && $p->{recorded},
+            "premise ($name): menu and helper stood alive, in proven descent, recorded - no green with no menu" )
+          or diag "serve=$p->{serve_pid} menu=$p->{menu_pid} helper=$p->{helper_pid} alive=$p->{all_alive} descent=$p->{descent} recorded=$p->{recorded}";
+    };
     {
         my $r = $run_family->('prompt');
+        $premise_ok->( $r, 'prompt' );
         ok( $r->{serve_gone}, 'control: the proven serve itself stops' );
         ok( $r->{menu_gone},
             'stop confirms the menu worker captured by proven descent before the TERM is gone' );
         ok( $r->{helper_gone}, 'the native helper under the worker is gone too, no orphan' );
-        is( $r->{result}, $r->{serve_pid},
-            'a family confirmed gone is the clean stopped verdict' );
+        ok( $r->{menu_gone} && $r->{helper_gone}
+              && defined $r->{result} && $r->{result} == $r->{serve_pid},
+            'clean verdict only over a family confirmed gone, never over orphans' );
         ok( $r->{bystander_alive}, 'control: another runtime process is never signalled' );
         cmp_ok( $r->{elapsed}, '<', 8,
             'fast path: a prompt family takes no confirmation bound' )
@@ -388,12 +434,49 @@ SERVE
     }
     {
         my $r = $run_family->('stubborn');
+        $premise_ok->( $r, 'stubborn' );
         ok( $r->{menu_gone} && $r->{helper_gone},
             'a TERM-resistant menu family is KILLed inside its own family only' );
         ok( $r->{bystander_alive}, 'control: the escalation never reaches the neighbour' );
         cmp_ok( $r->{elapsed}, '<', 20,
             'the stubborn bound is shared, not web and menu bounds stacked' )
           or diag "elapsed $r->{elapsed}";
+    }
+    {
+        my $r = $run_family->('slow');
+        $premise_ok->( $r, 'slow' );
+        ok( $r->{menu_gone},
+            'a worker that takes seconds to die is confirmed gone before stop returns, never fire-and-forget' );
+        ok( $r->{menu_gone} && defined $r->{result} && $r->{result} == $r->{serve_pid}, 'the slow confirmed family is clean' );
+    }
+    {
+        my $r = $run_family->('helper-stubborn');
+        $premise_ok->( $r, 'helper-stubborn' );
+        ok( $r->{helper_gone},
+            'a TERM-resistant helper is escalated even after its worker died, from the capture before TERM' );
+        ok( $r->{bystander_alive}, 'control: helper escalation stays in family' );
+    }
+    {
+        # Survivor: record token stale. Either descent alone
+        # proves and ends it, or it stands named with the
+        # left-standing verdict - never clean over a survivor.
+        my $r = $run_family->( 'prompt', { stale_token => 1 } );
+        $premise_ok->( $r, 'survivor' );
+        my $clean_gone = $r->{menu_gone} && $r->{helper_gone}
+          && defined $r->{result} && $r->{result} == $r->{serve_pid};
+        my $named_standing = !$r->{menu_gone}
+          && defined $r->{result} && $r->{result} == 0
+          && $r->{warnings} =~ /$r->{menu_pid}/;
+        ok( $clean_gone || $named_standing,
+            'a survivor is named by pid with verdict 0, or proven gone: rc=0 clean over a standing family never' )
+          or diag "result=" . ( $r->{result} // 'undef' ) . " menu_gone=$r->{menu_gone} warnings=$r->{warnings}";
+        ok( $r->{bystander_alive}, 'control: survivor road signals no neighbour' );
+    }
+    {
+        my $r = $run_family->('nomenu');
+        is( $r->{result}, $r->{serve_pid},
+            'control: no menu at all still stops clean, the fix requires no helper' );
+        cmp_ok( $r->{elapsed}, '<', 8, 'control: no-menu fast path' );
     }
     {
         my $r = $run_family->( 'nomenu', { record_bystander => 1 } );
