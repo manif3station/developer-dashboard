@@ -19,13 +19,9 @@ use Developer::Dashboard::CLI::RuntimeControl ();
 # reads as success to every caller, script and user. These
 # cells judge the exit code at the RuntimeControl seam with
 # a stand-in runtime, exactly as t/26 stages it. The family
-# cells (menu worker and native helper confirmed gone or
-# named, bystander runtime untouched) are deliberately not
-# here yet: the ticket puts the cause evidence to Ryan
-# before the pins are finalised, and how stop proves the
-# machine-wide menu instance is its own - descent captured
-# before the web TERM, or runtime identity added to the
-# instance record - is his ruling, not a pin's guess.
+# family cells below follow Ryan's c+a ruling of 19 Dec
+# 2026: menu stop in the serve close hook, plus proven
+# descent captured before the web TERM.
 
 {
     package Test::I574::Runtime;
@@ -109,6 +105,306 @@ sub web_result {
     isnt( $rc, 0, 'a restart that left the old generation standing is non-zero too' );
 }
 
+# ----------------------------------------------------------------
+# Family cells, Ryan ruling c+a (19 Dec 2026): (c) the menu
+# stop runs in the serve's close hook, because a signal close
+# exits from inside the close and code after the serve never
+# runs; (a) stop_web captures the menu family by proven
+# descent before it TERMs the serve - the instance record's
+# worker, token exact, standing as a descendant of the proven
+# serve, and that worker's descendants - then confirms it
+# gone, escalating TERM to KILL inside the shared bound
+# (confirm up to 10s, KILL own family only, confirm 5s, fast
+# path at once; the menu confirmation shares 479's teardown
+# deadline, it does not stack a second full bound on top).
+# Identity road only: a neighbour runtime's recorded worker,
+# no descent from this serve, is never signalled and never
+# blocks the stop; an unproven survivor is named, never
+# killed. Detail window state changes nothing here - the
+# helper is a process either way; the Mac rig cell (AC4)
+# judges the real window. Windows is skipped by name: the
+# system menu road judged here is the POSIX serve close and
+# proc/ps descent, and a skip is not a pass.
+# ----------------------------------------------------------------
+
+SKIP: {
+    skip 'menu family cells are POSIX; Windows skip is not a pass', 1
+      if $^O eq 'MSWin32';
+
+    require File::Temp;
+    require File::Spec;
+    require Time::HiRes;
+    require Developer::Dashboard::RuntimeManager;
+    require Developer::Dashboard::GoRoutine;
+
+    my $write = sub {
+        my ( $path, $text ) = @_;
+        open my $fh, '>', $path or die "write $path: $!";
+        print {$fh} $text;
+        close $fh or die "close $path: $!";
+        return $path;
+    };
+    my $slurp = sub {
+        my ($path) = @_;
+        open my $fh, '<', $path or return undef;
+        local $/;
+        my $text = <$fh>;
+        close $fh;
+        return $text;
+    };
+    my $wait_file = sub {
+        my ( $path, $seconds ) = @_;
+        my $deadline = Time::HiRes::time() + $seconds;
+        while ( Time::HiRes::time() < $deadline ) {
+            return 1 if -f $path && -s $path;
+            Time::HiRes::sleep(0.05);
+        }
+        return -f $path ? 1 : 0;
+    };
+    my @inc = map { "-I$_" } grep { !ref $_ && -d $_ } @INC;
+
+    # --- (c) close hook: run_with's worker dies in the close ---
+    # The child is the web-foreground shape: a runner with a
+    # fake worker, a callback that ends the way Net::Server's
+    # signal close ends - pre_server_close_hook, then the
+    # process exits without returning, so run_with's own stop
+    # after the callback can never run. Whatever registration
+    # the fix uses, the menu stop must be inside that close,
+    # and it must not evict the companion teardown
+    # RuntimeManager registers in the real serve (hostile
+    # judges the coexistence in the product wiring).
+    {
+        my $dir  = File::Temp::tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        my $worker = $write->(
+            File::Spec->catfile( $dir, 'worker.pl' ), <<'WORKER' );
+use strict; use warnings;
+my ($dir) = @ARGV;
+$SIG{TERM} = sub {
+    open my $f, '>', "$dir/stopped" or exit 1;
+    print {$f} "stopped\n"; close $f; exit 0;
+};
+local $/; my $json = <STDIN>;
+open my $e, '>', "$dir/entered" or die $!;
+print {$e} "$$\n"; close $e;
+while (1) { sleep 1 }
+WORKER
+        my $child = $write->(
+            File::Spec->catfile( $dir, 'foreground.pl' ), <<'CHILD' );
+use strict; use warnings;
+use POSIX ();
+use JSON::XS ();
+my ( $dir, $worker ) = @ARGV;
+require Developer::Dashboard::SystemMenu::Runner;
+require Developer::Dashboard::Web::StarmanServer;
+{ package I574Store;
+  sub new { bless {}, shift }
+  sub list_indicators { return ( { name => 'build', icon => 'x', status => 'ok' } ) } }
+my $runner = Developer::Dashboard::SystemMenu::Runner->new(
+    config => { collectors => [
+        { name => 'build', indicator => { macmenu => JSON::XS::true, icon => 'x' } } ] },
+    platform => 'macos',
+    store => I574Store->new,
+    worker_command => [ $^X, $worker, $dir ],
+);
+$runner->run_with( sub {
+    my $deadline = time + 20;
+    while ( !-f "$dir/entered" && time < $deadline ) { select undef, undef, undef, 0.05 }
+    # The signal close, exactly: hook, then exit, no return.
+    bless( {}, 'Developer::Dashboard::Web::StarmanServer' )->pre_server_close_hook;
+    POSIX::_exit(0);
+} );
+CHILD
+        my $pid = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, @inc, $child, $dir, $worker ],
+            { env => { DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK => $lock } } );
+        my $entered = $wait_file->( File::Spec->catfile( $dir, 'entered' ), 30 );
+        ok( $entered, 'close-hook premise: the menu worker stood before the close' );
+        my $worker_pid = $entered ? ( $slurp->( File::Spec->catfile( $dir, 'entered' ) ) =~ /(\d+)/ )[0] : undef;
+        Developer::Dashboard::GoRoutine::wait_process($pid);
+        my $stopped = $wait_file->( File::Spec->catfile( $dir, 'stopped' ), 5 );
+        ok( $stopped,
+            'a signal close stops the menu worker inside the close hook, though run_with never returns' );
+        my $record = $slurp->($lock);
+        ok( !defined $record || $record !~ /\d/,
+            'the confirmed close-hook stop leaves no instance record blocking the next helper' );
+        kill 'KILL', $worker_pid if $worker_pid && !$stopped;
+    }
+
+    # --- (a) stop-side proven descent ---
+    # Real processes, real identity gate, real signals. The
+    # subclass stands in only for discovery this cell is not
+    # judging (titled/ajax/legacy sweeps empty, no listeners,
+    # late watch clear) and the recorded state; the serve
+    # carries this runtime's marker and a token-exact record,
+    # the menu worker is its child with the instance record
+    # naming it token exact, the helper is the worker's child.
+    {
+        package Test::I574::Paths;
+        sub new { my ( $c, $root ) = @_; return bless { root => $root }, $c }
+        sub state_root { return $_[0]->{root} }
+        sub home { return $_[0]->{root} }
+        sub collectors_root { return $_[0]->{root} . '/no-collectors' }
+    }
+    {
+        package Test::I574::Manager;
+        use parent 'Developer::Dashboard::RuntimeManager';
+        sub web_state { return $_[0]->{_i574_state} }
+        sub running_web { return undef }
+        sub _stop_websocket_companion { return 1 }
+        sub _listener_pids_from_state { return () }
+        sub _configured_web_port { return $_[0]->{_i574_state}{port} }
+        sub _find_web_processes { return () }
+        sub _find_legacy_web_processes { return () }
+        sub _managed_ajax_processes { return () }
+        sub _census_recorded_ajax_trees { return 1 }
+        sub _terminate_recorded_ajax_trees { return 1 }
+        sub _stop_web_late_generations { return {} }
+        sub _wait_for_port_release { return 1 }
+        sub _web_start_processes_for_port { return 0 }
+        sub _collector_supervisor_state { return undef }
+        sub _cleanup_web_files { $_[0]->{_i574_cleaned} = 1; return 1 }
+    }
+
+    my $family_scripts = sub {
+        my ($dir) = @_;
+        my $helper = $write->( File::Spec->catfile( $dir, 'helper.pl' ), <<'HELPER' );
+use strict; use warnings;
+my ($mode) = @ARGV;
+$SIG{TERM} = 'IGNORE' if $mode eq 'stubborn';
+while (1) { sleep 1 }
+HELPER
+        my $menu = $write->( File::Spec->catfile( $dir, 'menu.pl' ), <<'MENU' );
+use strict; use warnings;
+my ( $mode, $dir, $helper ) = @ARGV;
+$SIG{TERM} = 'IGNORE' if $mode eq 'stubborn';
+my $helper_pid = open my $pipe, '-|', $^X, $helper, $mode;
+die "helper spawn failed" if !$helper_pid;
+open my $f, '>', "$dir/family" or die $!;
+print {$f} "$$ $helper_pid\n"; close $f;
+while (1) { sleep 1 }
+MENU
+        my $serve = $write->( File::Spec->catfile( $dir, 'serve.pl' ), <<'SERVE' );
+use strict; use warnings;
+my ( $mode, $dir, $menu, $helper ) = @ARGV;
+if ( $mode ne 'nomenu' ) {
+    my $menu_pid = open my $pipe, '-|', $^X, $menu, $mode, $dir, $helper;
+    die "menu spawn failed" if !$menu_pid;
+}
+else {
+    open my $f, '>', "$dir/family" or die $!;
+    print {$f} "0 0\n"; close $f;
+}
+while (1) { sleep 1 }
+SERVE
+        return ( $serve, $menu, $helper );
+    };
+
+    my $run_family = sub {
+        my ( $mode, $opts ) = @_;
+        $opts ||= {};
+        my $dir  = File::Temp::tempdir( CLEANUP => 1 );
+        my $root = File::Spec->catdir( $dir, 'runtime' );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        my ( $serve, $menu, $helper ) = $family_scripts->($dir);
+        my $serve_pid = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, $serve, $mode, $dir, $menu, $helper ],
+            { env => {
+                DEVELOPER_DASHBOARD_RUNTIME_ROOT => $root,
+                DEVELOPER_DASHBOARD_WEB_SERVICE  => '1',
+            } } );
+        $wait_file->( File::Spec->catfile( $dir, 'family' ), 30 );
+        my ( $menu_pid, $helper_pid ) =
+          ( $slurp->( File::Spec->catfile( $dir, 'family' ) ) || '' ) =~ /(\d+) (\d+)/;
+
+        # A bystander of another runtime, never a descendant.
+        my $bystander = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, $helper, 'prompt' ],
+            { env => { DEVELOPER_DASHBOARD_RUNTIME_ROOT => "$root-neighbour" } } );
+
+        my $manager = bless { paths => Test::I574::Paths->new($root) },
+          'Test::I574::Manager';
+        my $token = $manager->_identity_token($serve_pid) || {};
+        $manager->{_i574_state} = {
+            pid => $serve_pid, port => 7891, kind => 'serve',
+            runtime => $root, home => $root,
+            ( defined $token->{ticks}   ? ( startticks => $token->{ticks} )   : () ),
+            ( defined $token->{started} ? ( starttime  => $token->{started} ) : () ),
+        };
+
+        # The instance record: own worker token exact, or the
+        # neighbour's in the bystander cell.
+        my $record_pid = $opts->{record_bystander} ? $bystander : $menu_pid;
+        if ($record_pid) {
+            require Developer::Dashboard::SystemMenu::Runner;
+            my $probe = bless {}, 'Developer::Dashboard::SystemMenu::Runner';
+            my $row = eval { $probe->_table_row($record_pid) };
+            my $record_token = ( $row && $row->{start_token} )
+              || $probe->_start_ticks($record_pid);
+            $write->( $lock, "$record_pid $record_token\n" ) if defined $record_token;
+        }
+
+        my $started = Time::HiRes::time();
+        my $result;
+        {
+            local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+            $result = $manager->stop_web;
+        }
+        my $elapsed = Time::HiRes::time() - $started;
+        my $gone = sub {
+            my ($p) = @_;
+            return 1 if !$p;
+            my $deadline = Time::HiRes::time() + 3;
+            while ( Time::HiRes::time() < $deadline ) {
+                return 1 if !$manager->_pid_is_running($p);
+                Time::HiRes::sleep(0.05);
+            }
+            return $manager->_pid_is_running($p) ? 0 : 1;
+        };
+        my %judged = (
+            result => $result, elapsed => $elapsed,
+            serve_gone => $gone->($serve_pid),
+            menu_gone => $gone->($menu_pid),
+            helper_gone => $gone->($helper_pid),
+            bystander_alive => $manager->_pid_is_running($bystander) ? 1 : 0,
+            serve_pid => $serve_pid,
+        );
+        kill 'KILL', grep { $_ } ( $serve_pid, $menu_pid, $helper_pid, $bystander );
+        return \%judged;
+    };
+
+    {
+        my $r = $run_family->('prompt');
+        ok( $r->{serve_gone}, 'control: the proven serve itself stops' );
+        ok( $r->{menu_gone},
+            'stop confirms the menu worker captured by proven descent before the TERM is gone' );
+        ok( $r->{helper_gone}, 'the native helper under the worker is gone too, no orphan' );
+        is( $r->{result}, $r->{serve_pid},
+            'a family confirmed gone is the clean stopped verdict' );
+        ok( $r->{bystander_alive}, 'control: another runtime process is never signalled' );
+        cmp_ok( $r->{elapsed}, '<', 8,
+            'fast path: a prompt family takes no confirmation bound' )
+          or diag "elapsed $r->{elapsed}";
+    }
+    {
+        my $r = $run_family->('stubborn');
+        ok( $r->{menu_gone} && $r->{helper_gone},
+            'a TERM-resistant menu family is KILLed inside its own family only' );
+        ok( $r->{bystander_alive}, 'control: the escalation never reaches the neighbour' );
+        cmp_ok( $r->{elapsed}, '<', 20,
+            'the stubborn bound is shared, not web and menu bounds stacked' )
+          or diag "elapsed $r->{elapsed}";
+    }
+    {
+        my $r = $run_family->( 'nomenu', { record_bystander => 1 } );
+        ok( $r->{bystander_alive},
+            'a recorded worker with no descent from this serve is a neighbour, never signalled' );
+        is( $r->{result}, $r->{serve_pid},
+            'the neighbour record does not block this stop confirmation' );
+    }
+}
+
+
 done_testing();
 
 __END__
@@ -142,14 +438,15 @@ t/26, t/09 and t/1123.
 
 prove -Ilib t/1181-issue574-stop-confirmation.t
 
-The runtime is a stand-in returning each verdict shape
-stop_target really produces; no process is signalled.
+The CLI runtime is a stand-in returning each verdict shape
+stop_target really produces. The family cells stage real
+own processes under temp runtime and lock seams, never the
+installed menu, and clean up every fixture.
 
 =head1 WHAT USES IT
 
-The issue 574 TDD cycle, and the family confirmation cells
-that join this file once Ryan rules how stop proves the
-menu instance is its own.
+The issue 574 TDD cycle: exit code, close-hook menu stop,
+and stop-side proven-descent family confirmation.
 
 =head1 EXAMPLES
 
