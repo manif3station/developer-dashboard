@@ -212,7 +212,8 @@ sub ws_send_text {
 # exercise the parser's strictness and the fragmenter: fin (default 1),
 # rsv (the three RSV bits as a number 0-7, default 0), opcode (default
 # 1), masked (default 1; client frames are masked on the wire unless a
-# pin deliberately sends one unmasked), payload (default empty).
+# pin deliberately sends one unmasked), payload (default empty),
+# timeout (write bound in seconds, default 30).
 # Output: 1.
 sub ws_send_frame {
     my ( $sock, %opts ) = @_;
@@ -243,7 +244,7 @@ sub ws_send_frame {
             $body = $payload ^ $stream;
         }
     }
-    return ws_write_all( $sock, $header . $mask . $body, 30 );
+    return ws_write_all( $sock, $header . $mask . $body, $opts{timeout} // 30 );
 }
 
 # ws_write_all($sock, $bytes, $timeout)
@@ -331,7 +332,9 @@ sub ws_recv_frame {
             # here was a protocol error the strict server drops
             # the client for, so any collect long enough to meet
             # a liveness ping died on the fixture, not the product.
-            ws_send_frame( $sock, opcode => 10, payload => $payload );
+            my $left = $end - time();
+            return if $left <= 0;
+            ws_send_frame( $sock, opcode => 10, payload => $payload, timeout => $left );
             next;
         }
         return ( $opcode, $payload );
