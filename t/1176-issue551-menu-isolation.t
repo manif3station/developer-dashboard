@@ -4009,7 +4009,7 @@ LOOP
 # never block orphan cleanup for ever, and an unreadable
 # living orphan is a refusal, never a silent ended.
 SKIP: {
-    skip 'orphan pipe cells need POSIX', 5 if $^O eq 'MSWin32';
+    skip 'orphan pipe cells need POSIX', 9 if $^O eq 'MSWin32';
     require POSIX;
     my $sleeper=sub { Developer::Dashboard::GoRoutine::spawn([ $^X,'-e','sleep 60' ],{}) };
     {   my $dir=tempdir(CLEANUP=>1); my $pid=$sleeper->();
@@ -4046,10 +4046,81 @@ SKIP: {
     {   my $dir=tempdir(CLEANUP=>1); my $pid=$sleeper->();
         my $file=File::Spec->catfile($dir,'worker');
         Developer::Dashboard::SystemMenu::Runner::_note_pid($file,$pid);
-        my $err; eval { _runner([ $^X,'-e','1' ])->_end_own_orphan($file); 1 } or $err=$@;
-        ok( !$err && _all_gone($pid),
-            'orphan pipe positive: regular noted orphan still ended' )
-          or diag "err=", $err//'';
+        my ($ret,$err); $ret=eval { _runner([ $^X,'-e','1' ])->_end_own_orphan($file) }; $err=$@;
+        ok( !$err && $ret && _all_gone($pid),
+            'orphan pipe positive: regular noted orphan ended and success returned, never refusal-shaped' )
+          or diag "ret=", $ret//'undef', " err=", $err//'';
+        kill 'KILL',$pid;
+    }
+    {   # Caller wiring (hostile at cde4a8752): a refusal every
+        # caller ignores is the silent ended again. The stop
+        # unlinked the worker note and returned success beside
+        # the standing unreadable worker.
+        my $dir=tempdir(CLEANUP=>1); my $pid=$sleeper->();
+        my $w={ dir=>$dir, monitor=>undef,
+            map { $_=>File::Spec->catfile($dir,$_) } qw(state verdict worker watcher shutdown) };
+        $w->{stopping_file}=File::Spec->catfile($dir,'stopping');
+        _write($w->{worker},"$pid a-token\n"); _write($w->{watcher},"\n");
+        ok( kill(0,$pid) && -e $w->{worker},
+            'orphan stop premise: unreadable living worker, no watcher' );
+        my ($ret,$err);
+        {   no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_row=sub { die "row unreadable\n" };
+            $ret=eval { _runner([ $^X,'-e','1' ])->_stop_watcher($w) }; $err=$@;
+        }
+        ok( !$err && defined $ret && !$ret && kill(0,$pid) && -e $w->{worker},
+            'orphan stop: refusal is failure, worker standing, note retained for retry' )
+          or diag "ret=", $ret//'undef', " err=[$err] note=", -e $w->{worker}?'kept':'unlinked';
+        kill 'KILL',$pid;
+    }
+    {   # Monitor wiring, real child: watcher dead, worker
+        # unreadable. Spawning a new watcher starts a duplicate
+        # beside the standing worker.
+        my $dir=tempdir(CLEANUP=>1); my $pid=$sleeper->();
+        my %state=( config=>{collectors=>[]}, platform=>'macos',
+            worker_command=>[ $^X,'-e','1' ], indicators=>[], service=>$$,
+            map { $_=>File::Spec->catfile($dir,$_) } qw(verdict worker watcher shutdown) );
+        $state{stopping_file}=File::Spec->catfile($dir,'stopping');
+        $state{state}=File::Spec->catfile($dir,'state.json');
+        _write($state{state}, JSON::XS->new->utf8->canonical->encode(\%state));
+        _write($state{worker},"$pid a-token\n");
+        my $dead=$sleeper->(); kill 'KILL',$dead; _gone_inside(10,$dead);
+        _write($state{watcher},"$dead oldtoken\n");
+        my $record=File::Spec->catfile($dir,'record');
+        my $script=_write(File::Spec->catfile($dir,'mon.pl'), <<'MON');
+use strict; use warnings;
+my ($state,$record,$worker)=@ARGV;
+require Developer::Dashboard::SystemMenu::Runner;
+my $real=\&Developer::Dashboard::GoRoutine::process_row;
+my $append=sub { open my $h,'>>',$record or die $!; print {$h} $_[0]; close $h };
+no warnings 'redefine';
+*Developer::Dashboard::GoRoutine::process_row=sub {
+    if ($_[0] && $_[0]==$worker) { $append->("lookup\n"); die "unreadable\n" }
+    return $real->(@_);
+};
+*Developer::Dashboard::SystemMenu::Runner::_spawn_watcher=
+  sub { $append->("spawned\n"); return $$ };
+Developer::Dashboard::SystemMenu::Runner->monitor_main($state);
+MON
+        my @inc=map { "-I$_" } grep { !ref && length } @INC;
+        my $child=Developer::Dashboard::GoRoutine::spawn(
+          [ $^X,@inc,$script,$state{state},$record,$pid ],
+          { stdout=>File::Spec->catfile($dir,'out'), stderr=>File::Spec->catfile($dir,'err') });
+        my $lines=sub { open my $h,'<',$record or return (); map { chomp; $_ } <$h> };
+        my $until=time+30;
+        select undef,undef,undef,0.05
+          while !grep({ $_ eq 'lookup' } $lines->()) && time<$until;
+        select undef,undef,undef,1;
+        my @seen=$lines->();
+        ok( grep({ $_ eq 'lookup' } @seen),
+            'orphan monitor premise: monitor entered and hit the unreadable worker' )
+          or diag "record=[@seen]";
+        _write($state{stopping_file},"1\n");
+        my $ended=_gone_inside(10,$child); kill 'KILL',$child if !$ended;
+        @seen=$lines->();
+        ok( !grep({ $_ eq 'spawned' } @seen) && kill(0,$pid),
+            'orphan monitor: refusal never spawns a duplicate watcher' )
+          or diag "record=[@seen] ended=$ended";
         kill 'KILL',$pid;
     }
 }
