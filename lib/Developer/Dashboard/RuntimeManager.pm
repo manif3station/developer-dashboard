@@ -9597,13 +9597,65 @@ sub _powershell_listener_table {
 # a name a stranger chooses, so a comm spelled pid=own
 # attributed the stranger listener, and its address, to
 # the own pid in discovery and in the address read alike.
-# Only the pid field standing after the quoted name in a
-# tuple is a pid.
+# Real ss does not escape a quote in comm either, so a
+# comm closing the quote and spelling pid=own (or even a
+# short pid with fd= and a bracket, inside the 15 byte
+# Linux comm bound) must not be read as the tuple. Each
+# line is therefore parsed whole from the tuple end: the
+# pid standing with fd= at the end of a tuple, tuples
+# standing in sequence and nothing left over. An ordinary
+# line parses with no quote inside any comm; a line a
+# quote has spoiled parses only where every comm stands
+# inside the real 15 byte bound, and only where exactly
+# one reading of the line stands - an ambiguous line
+# names nobody rather than a pid a stranger chose.
 # Input: ss output or one line. Output: pid list.
 sub _ss_listener_pids {
     my ($text) = @_;
     return () if !defined $text;
-    return ( $text =~ /\("(?:[^"\\]|\\.)*",pid=(\d+)(?:,|\))/g );
+    my @pids;
+    for my $line ( split /\n/, $text ) {
+        $line =~ s/\r\z//;
+        next if $line !~ /users:\((.*)\)[ \t]*\z/;
+        my $tuples = $1;
+        for my $quoted ( 0, 1 ) {
+            my $parse;
+            $parse = sub {
+                my ($rest) = @_;
+                return ( [] ) if $rest eq '';
+                return ()
+                  if $rest !~ /",pid=(\d+),fd=\d+\)\z/;
+                my $pid = $1;
+                my ( @lists, %seen );
+                while ( $rest =~ /\(\"/g ) {
+                    my $at = $-[0];
+                    next
+                      if $at
+                      && substr( $rest, $at - 1, 1 ) ne ',';
+                    my $before =
+                      $at ? substr( $rest, 0, $at - 1 ) : '';
+                    next if $before ne '' && $before !~ /\)\z/;
+                    next
+                      if substr( $rest, $at )
+                      !~ /\A\("(.*)",pid=\d+,fd=\d+\)\z/s;
+                    my $comm = $1;
+                    next if $quoted ? length($comm) > 15
+                      : $comm =~ /"/;
+                    for my $head ( $parse->($before) ) {
+                        my @list = ( @{$head}, $pid );
+                        push @lists, \@list
+                          if !$seen{ join ',', @list }++;
+                    }
+                }
+                return @lists;
+            };
+            my @parses = $parse->($tuples);
+            next if !@parses;
+            push @pids, @{ $parses[0] } if @parses == 1;
+            last;
+        }
+    }
+    return @pids;
 }
 
 # _resolver_ipv4($host)
