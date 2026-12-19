@@ -10264,6 +10264,219 @@ CHILD
     chdir $home or die "chdir $home: $!";
 }
 
+# Issue 612/630 composition seams (546 seam map,
+# 8babcab9): the day's master added three dispatch
+# roads this file never staged - dd_play judged before
+# the source/edit/action matchers, dd_render before
+# them on GET, dd_autosave on edit and root - plus
+# marker separation in the one query parser and
+# port-aware same-site. Reading found no ungated road;
+# these cells judge them, so a green proof is evidence
+# and not absence. Saved CODE rendering through
+# dd_render is scope A and runs in both modes; a skill
+# page, an ajax forward, a save and a caller token
+# never do in read-only. The root autosave with no
+# instruction answers its 400 ack before the gate
+# today: no execution and nothing stored is the AC
+# fact pinned, named 403 versus 400 ack is Ryan
+# judgement still owed, not prescribed here.
+{
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+    my $sep = ':' . ( '-' x 80 ) . ":\n";
+    $config->save_global_web_settings( no_editor => 0 );
+    $store->save_page( Developer::Dashboard::PageDocument->new(
+        id => 'seam546', title => 'Seam',
+        layout => { body => '<div>seam-546-body</div>' } ) );
+    $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+        "TITLE: Run\n${sep}BOOKMARK: team546/action/run\n${sep}HTML: seam-run-body\n" ) );
+    $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+        "TITLE: Edit\n${sep}BOOKMARK: team546/edit\n${sep}HTML: seam-nested-edit-body\n${sep}CODE1: "
+          . _counter_code( 'seam-edit.runs', 'SEAM_EDIT_RAN' ) ) );
+    _wfile( File::Spec->catfile( $paths->dashboards_root, 'fwd-seam-ajax' ),
+        "/ajax/probe.txt?type=text\n", 0644 );
+    my $play = sub {
+        my ( $id, $marker, $counter ) = @_;
+        my $instruction =
+            "TITLE: Play\n${sep}BOOKMARK: $id\n${sep}HTML: $marker\n${sep}CODE1: "
+          . _counter_code( $counter, 'SEAM_PLAY_RAN' );
+        return _req( $app, path => "/app/$id", method => 'POST',
+            query => 'dd_play=1',
+            body => 'mode=render&instruction=' . uri_escape($instruction) );
+    };
+    my $autosave = sub {
+        my ($marker) = @_;
+        my $instruction =
+            "TITLE: Seam\n${sep}BOOKMARK: seam546\n${sep}HTML: $marker\n${sep}CODE1: "
+          . _counter_code( 'seam-auto.runs', 'SEAM_AUTO_RAN' );
+        return _req( $app, path => '/app/seam546/edit', method => 'POST',
+            body => 'dd_autosave=1&instruction=' . uri_escape($instruction) );
+    };
+
+    # Normal controls: every road acts, autosave alone
+    # storing without ever executing its CODE.
+    {
+        my $before = _count('seam-auto.runs');
+        my ( $code, $body ) = $autosave->('seam-auto-546-body');
+        ok( $code == 200 && $body =~ /"saved"\s*:\s*1/
+              && ( _bytes( $store->page_file('seam546') ) // '' ) =~ /seam-auto-546-body/
+              && _count('seam-auto.runs') == $before,
+            'dd_autosave edit, control: normal mode stores, acks saved, and the CODE never runs' )
+          or diag "code=$code body=$body";
+    }
+    for my $cell (
+        [ 'plain', 'seam546', 'seam-play-546-body', 'seam-play.runs' ],
+        [ 'nested action-shaped', 'team546/action/run',
+            'seam-play-run-body', 'seam-play-run.runs' ],
+      )
+    {
+        my ( $name, $id, $marker, $counter ) = @{$cell};
+        my $before = _count($counter);
+        my ( $code, $body ) = _attempt( sub { $play->( $id, $marker, $counter ) } );
+        ok( $code == 200 && _count($counter) > $before
+              && ( _bytes( $store->page_file($id) ) // '' ) =~ /\Q$marker\E/,
+            "dd_play $name, control: normal mode saves the full id and renders it" )
+          or diag "code=$code count=" . _count($counter)
+          . " before=$before body=" . substr( $body, 0, 200 );
+    }
+    {
+        my ( $code, $body ) = _req( $app, path => '/app/route-skill/index',
+            query => 'dd_render=1' );
+        ok( $code == 200 && $body =~ /Skill Index/,
+            'dd_render skill page, control: normal mode renders it' )
+          or diag "code=$code body=" . substr( $body, 0, 200 );
+        my $before = _count('ajax.runs');
+        ( $code, $body ) = _req( $app, path => '/app/fwd-seam-ajax',
+            query => 'dd_render=1' );
+        ok( $code == 200 && _count('ajax.runs') == $before + 1,
+            'dd_render forward to ajax, control: normal mode redispatched handler runs' )
+          or diag "code=$code count=" . _count('ajax.runs') . " before=$before";
+    }
+    my $port_req = sub {
+        my ($origin) = @_;
+        my $r = $app->handle( path => '/ajax/probe.txt', method => 'POST',
+            body => 'type=text', remote_addr => '127.0.0.1',
+            headers => { host => '127.0.0.1:18999', origin => $origin } );
+        my $body = $r->[2];
+        if ( ref $body eq 'HASH' && ref $body->{stream} eq 'CODE' ) {
+            my $out = '';
+            $body->{stream}->( sub { $out .= $_[0] if defined $_[0] } );
+            $body = $out;
+        }
+        return ( $r->[0], defined $body ? $body : '' );
+    };
+    {
+        my $before = _count('ajax.runs');
+        my ( $code, $body ) = _attempt( sub { $port_req->('http://127.0.0.1:18999') } );
+        ok( $code == 200 && _count('ajax.runs') == $before + 1,
+            '630 own name own port POST ajax, control: the dashboard itself still acts' )
+          or diag "code=$code body=" . substr( $body, 0, 160 );
+        $before = _count('ajax.runs');
+        ( $code, $body ) = _attempt( sub { $port_req->('http://127.0.0.1:9999') } );
+        ok( $code == 403 && _count('ajax.runs') == $before && $body !~ /AJAX_RAN/,
+            '630 own name wrong port POST ajax: another localhost service is foreign, refused, nothing runs' )
+          or diag "code=$code count=" . _count('ajax.runs') . " before=$before";
+    }
+    my @marker_tokens = (
+        [ 'marker beside token', 'dd_render=1&token=' . uri_escape($page_token) ],
+        [ 'semicolon marker before token', 'dd_play=1;token=' . uri_escape($page_token) ],
+        [ 'semicolon marker after token', 'token=' . uri_escape($page_token) . ';dd_render=1' ],
+    );
+    for my $phase ( 'normal', 'read-only' ) {
+        $config->save_global_web_settings( no_editor => $phase eq 'read-only' ? 1 : 0 );
+        for my $cell (@marker_tokens) {
+            my ( $name, $query ) = @{$cell};
+            my $before = _count('page-token.runs');
+            my ( $code, $body ) = _attempt( sub {
+                _req( $app, path => '/', query => $query ) } );
+            ok( $code >= 400 && $code <= 499
+                  && _count('page-token.runs') == $before
+                  && $body !~ /PAGE_TOKEN_RAN/,
+                "612 parser $name: $phase caller CODE token never runs" )
+              or diag "code=$code count=" . _count('page-token.runs')
+              . " before=$before body=" . substr( $body, 0, 200 );
+        }
+        # Scope A through the new marker, both modes: a
+        # saved coded page, and a nested edit-shaped one
+        # rendered as the page it is, never the editor.
+        my $before = _count('coded.runs');
+        my ( $code, $body ) = _req( $app, path => '/app/coded', query => 'dd_render=1' );
+        ok( $code == 200 && _count('coded.runs') > $before,
+            "dd_render saved CODE guard: $phase configured rendering unchanged" )
+          or diag "code=$code count=" . _count('coded.runs') . " before=$before";
+        $before = _count('seam-edit.runs');
+        ( $code, $body ) = _req( $app, path => '/app/team546/edit',
+            query => 'dd_render=1' );
+        ok( $code == 200 && $body =~ /seam-nested-edit-body/
+              && $body !~ /instruction-form/
+              && _count('seam-edit.runs') > $before,
+            "dd_render nested edit-shaped saved page: $phase renders the page whole, never the editor" )
+          or diag "code=$code count=" . _count('seam-edit.runs')
+          . " before=$before body=" . substr( $body, 0, 200 );
+    }
+
+    # Read-only stands from the phase loop. The identical
+    # saving and executing requests, refused by name,
+    # disk and counters untouched.
+    for my $cell (
+        [ 'plain', 'seam546', 'seam-hostile-546-body', 'seam-play.runs' ],
+        [ 'nested action-shaped', 'team546/action/run',
+            'seam-hostile-run-body', 'seam-play-run.runs' ],
+      )
+    {
+        my ( $name, $id, $marker, $counter ) = @{$cell};
+        my $before = _count($counter);
+        my $disk   = _bytes( $store->page_file($id) );
+        my ( $code, $body ) = _attempt( sub { $play->( $id, $marker, $counter ) } );
+        ok( $code == 403 && $body =~ /read-only no-editor/i
+              && _count($counter) == $before
+              && ( _bytes( $store->page_file($id) ) // '' ) eq ( $disk // '' ),
+            "dd_play $name: read-only refuses by name, nothing saves or executes" )
+          or diag "code=$code count=" . _count($counter)
+          . " before=$before body=" . substr( $body, 0, 200 );
+    }
+    {
+        my $disk = _bytes( $store->page_file('seam546') );
+        my ( $code, $body ) = $autosave->('seam-hostile-auto-body');
+        ok( $code == 403 && $body =~ /read-only no-editor/i
+              && ( _bytes( $store->page_file('seam546') ) // '' ) eq ( $disk // '' ),
+            'dd_autosave edit: read-only refuses by name and the disk stands byte-identical' )
+          or diag "code=$code body=" . substr( $body, 0, 200 );
+        my $instruction =
+            "TITLE: Seam\n${sep}BOOKMARK: seam546\n${sep}HTML: seam-hostile-root-body\n";
+        ( $code, $body ) = _req( $app, path => '/', method => 'POST',
+            body => 'dd_autosave=1&instruction=' . uri_escape($instruction) );
+        ok( $code == 403 && $body =~ /read-only no-editor/i
+              && ( _bytes( $store->page_file('seam546') ) // '' ) eq ( $disk // '' ),
+            'dd_autosave root with instruction: read-only refuses by name, nothing stored' )
+          or diag "code=$code body=" . substr( $body, 0, 200 );
+        ( $code, $body ) = _req( $app, path => '/', method => 'POST',
+            body => 'dd_autosave=1' );
+        ok( $code >= 400 && $code <= 499 && $body !~ /"saved"\s*:\s*1/
+              && ( _bytes( $store->page_file('seam546') ) // '' ) eq ( $disk // '' ),
+            'dd_autosave root missing instruction: read-only 4xx, never saved, nothing stored (400 ack versus named 403, Ryan judgement owed)' )
+          or diag "code=$code body=" . substr( $body, 0, 200 );
+        ( $code, $body ) = _req( $app, path => '/app/route-skill/index',
+            query => 'dd_render=1' );
+        ok( $code == 403 && $body =~ /read-only no-editor/i
+              && $body !~ /Skill Index/,
+            'dd_render skill page: read-only refuses by name, the marker buys no skill road' )
+          or diag "code=$code body=" . substr( $body, 0, 200 );
+        my $before = _count('ajax.runs');
+        ( $code, $body ) = _req( $app, path => '/app/fwd-seam-ajax',
+            query => 'dd_render=1' );
+        ok( $code == 403 && $body =~ /read-only no-editor/i
+              && _count('ajax.runs') == $before,
+            'dd_render forward to ajax: read-only gate stands on the redispatched road' )
+          or diag "code=$code count=" . _count('ajax.runs') . " before=$before";
+        $before = _count('ajax.runs');
+        ( $code, $body ) = _attempt( sub { $port_req->('http://127.0.0.1:9999') } );
+        ok( $code == 403 && _count('ajax.runs') == $before,
+            '630 wrong port POST ajax: read-only refused either way, nothing runs' )
+          or diag "code=$code";
+    }
+    $config->save_global_web_settings( no_editor => 0 );
+}
+
 done_testing();
 
 __END__
@@ -10311,7 +10524,7 @@ marker, a project reached through a symlink, the
 canonical home appearing beside .d2, and a symlinked
 runtime layer in the save lock; and the readiness probe
 where a 127.0.0.1 bystander must never answer for a ::1
-serve. The issue 479 composition shapes are pinned beside them: the foreground, starting and background child running records carrying this ticket's scope beside the 479 identity, a workers-only change over a live modern listener refused with its record byte-identical, and a dead recorded master over an unproven live listener refused before any marker, cleanup or spawn, a dead record alone still starting clean. Named residuals stand in the file header and
+serve. The issue 479 composition shapes are pinned beside them: the foreground, starting and background child running records carrying this ticket's scope beside the 479 identity, a workers-only change over a live modern listener refused with its record byte-identical, and a dead recorded master over an unproven live listener refused before any marker, cleanup or spawn, a dead record alone still starting clean. The 612 composition roads are judged beside them: dd_play plain and nested action-shaped, dd_render saved, nested edit-shaped, skill and ajax-forward, dd_autosave edit and root, marker-beside and semicolon token spellings, and 630 own-name wrong-port. Named residuals stand in the file header and
 beside their cells: saved coded rendering, the menu
 helper, machine collectors, the CLI itself, SSL transport,
 a live Starman encoded spelling, end-to-end socket
