@@ -23,7 +23,7 @@ my $repo = File::Spec->catdir( $Bin, File::Spec->updir );
 my $scanner_src = File::Spec->catfile( $repo, 't', '246-no-direct-perl-' . $F . '.t' );
 ok( -f $scanner_src, 'the real t/246 scanner stands in the repository' );
 
-my $ppi_available = eval { require PPI; 1 } ? 1 : 0;
+my $ppi_available = eval { require PPI; require PPI::Document; PPI::Document->new( \\q{my $x = 1;} ) or die; 1 } ? 1 : 0;
 note $ppi_available ? 'PPI loads here: tier B cells are live'
   : 'PPI does not load here: tier B cells skip by name, tier A still gates';
 
@@ -55,6 +55,7 @@ my $fixture = File::Spec->catfile( $root, 't', 'fixture644.t' );
 
 # One bounded child, streams in separate files, never a pipe to drain.
 sub _run {
+    my $bound = ( @_ && $_[0] =~ /\A\d+\z/ ) ? shift @_ : 30;
     my (@argv) = @_;
     my $out = File::Spec->catfile( $root, 'child-out.txt' );
     my $err = File::Spec->catfile( $root, 'child-err.txt' );
@@ -64,7 +65,7 @@ sub _run {
     my $pid = IPC::Open3::open3(
         '<&' . fileno($in_fh), '>&' . fileno($out_fh), '>&' . fileno($err_fh), @argv );
     my $status;
-    my $deadline = time + 30;
+    my $deadline = time + $bound;
     while ( time < $deadline ) {
         my $done = waitpid( $pid, WNOHANG );
         if ( $done == $pid ) { $status = $?; last }
@@ -96,12 +97,14 @@ sub _verdict {
     my ( $status, $out, $err ) = _run( $^X, File::Spec->catfile( 't', '246-no-direct-perl-' . $F . '.t' ) );
     chdir $cwd or die "chdir back: $!";
     my $all = $out . $err;
+    my ($caught_line) = $all =~ /fixture644\.t:(\d+)/;
     return {
         syntax_ok => $syntax_ok,
         syntax_diag => $c_out . $c_err,
         status => $status,
         output => $all,
-        caught => ( $all =~ /fixture644\.t:\d+/ ? 1 : 0 ),
+        caught => ( $caught_line // 0 ),
+        failed => ( $all =~ /^not ok /m ? 1 : 0 ),
         ran => ( $all =~ /^(?:ok|not ok) /m ? 1 : 0 ),
     };
 }
@@ -109,8 +112,12 @@ sub _verdict {
 sub _cell {
     my ( $want, $name, $text ) = @_;
     my $v = _verdict($text);
+    # Caught means the guard failed, at the fixture line, with a
+    # non-zero exit: naming the file in a passing diag is not a catch.
     my $ok = $v->{syntax_ok} && $v->{ran} && $v->{status} ne 'timeout'
-      && ( $want eq 'caught' ? $v->{caught} : ( !$v->{caught} && $v->{status} eq '0' ) );
+      && ( $want eq 'caught'
+        ? ( $v->{caught} && $v->{caught} <= 2 && $v->{failed} && $v->{status} ne '0' )
+        : ( !$v->{caught} && !$v->{failed} && $v->{status} eq '0' ) );
     ok( $ok, "$name is $want" )
       or diag "syntax=$v->{syntax_ok} $v->{syntax_diag} status=$v->{status} caught=$v->{caught}\n$v->{output}";
     return $v;
@@ -191,11 +198,37 @@ TODO: {
 # a leg can never read a fallback or a vacuous scan as the full guard.
 {
     my $v = _verdict("my \$x = 1;\n");
-    like( $v->{output}, qr/\b(?:PPI|regex fallback)\b/i,
-        'the scanner names the engine it ran, PPI or regex fallback' );
-    like( $v->{output}, qr/scanned\s+\d+\s+files/i,
-        'the scanner names how many files it scanned' );
+    # The named engine must be the engine this leg can run: a PPI leg
+    # claiming the fallback, or a fallback leg claiming PPI, reds.
+    if ($ppi_available) {
+        like( $v->{output}, qr/\bPPI\b/, 'a leg with PPI names PPI as its engine' );
+    }
+    else {
+        like( $v->{output}, qr/regex fallback/i,
+            'a leg without PPI names the regex fallback, never PPI' );
+    }
+    my ($scanned) = $v->{output} =~ /scanned\s+(\d+)\s+files/i;
+    ok( defined $scanned && $scanned >= 4,
+        'the denominator covers the whole staged corpus, not a vacuous count' )
+      or diag 'scanned=' . ( $scanned // 'unnamed' ) . "\n$v->{output}";
     is( $v->{status}, '0', 'an ordinary clean corpus still passes whole' );
+}
+
+# The real corpus, where it was right, still judged the same: the
+# guard passes over this repository and its denominator is the real
+# file count, so a scanner that quietly scans nothing cannot green.
+{
+    my $cwd = File::Spec->rel2abs( File::Spec->curdir );
+    chdir $repo or die "chdir $repo: $!";
+    my ( $status, $out, $err ) =
+      _run( 300, $^X, File::Spec->catfile( 't', '246-no-direct-perl-' . $F . '.t' ) );
+    chdir $cwd or die "chdir back: $!";
+    is( $status, '0', 'the real repository corpus passes the guard whole' )
+      or diag $out . $err;
+    my ($scanned) = ( $out . $err ) =~ /scanned\s+(\d+)\s+files/i;
+    ok( defined $scanned && $scanned >= 500,
+        'the real denominator is the repository, hundreds of files' )
+      or diag 'scanned=' . ( $scanned // 'unnamed' );
 }
 
 done_testing;
