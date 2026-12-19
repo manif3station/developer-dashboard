@@ -1316,10 +1316,27 @@ sub _signal_proven {
     return 0 if $signal !~ /\A(?:TERM|KILL|TASKKILL)\z/;
     return 0 if !defined $pid || $pid !~ /\A\d+\z/ || $pid <= 1 || $pid == $$;
     return 0 if !$self->_signal_proof_holds( $pid, $proof );
+    return 0 if !$self->_census_row_still_live_holder( $pid, $proof );
     if ( $signal eq 'TASKKILL' ) {
         my @taskkill = ( _taskkill_command(), '/PID', $pid, '/F' );
-        my ( undef, undef, $status ) = capture { _bounded_system @taskkill };
-        return defined $status && $status == 0 ? 1 : 0;
+        my ( $out, $err, $status ) = capture { _bounded_system @taskkill };
+        return 1 if defined $status && $status == 0;
+
+        # A proven target that ended between the live-holder
+        # read and the send - the ordinary case where a slow
+        # CIM road outlives a short-lived descendant - answers
+        # taskkill's not-found, which is the stop's goal met,
+        # never a refused survivor kept forever (proof 1278:
+        # a descendant refused on exactly this, no left-alone
+        # warning, worker kept). The same reading
+        # _kill_exact_pids already takes. Every other failure
+        # is named with taskkill's own words, so a survivor
+        # warning never stands unexplained again.
+        my $said = join ' ', grep { defined && /\S/ } $out, $err;
+        return 1 if $said =~ /not found/i;
+        $said =~ s/\s+/ /g;
+        warn "d2 stop: taskkill pid $pid failed: $said\n";
+        return 0;
     }
     if ( is_windows() ) {
 
@@ -1340,6 +1357,82 @@ sub _signal_proven {
         return $sent ? 1 : 0;
     }
     return kill( $signal eq 'TERM' ? 15 : 9, $pid ) ? 1 : 0;
+}
+
+# _census_row_still_live_holder($pid, $proof)
+# Issue 479, PR 582 review: a census row is not the process
+# now holding its number. _signal_proof_holds recomputes
+# descent and record from the snapshot as captured, which
+# is all a snapshot can say; between that census and this
+# send stand the root's own stop, a filtered CIM
+# re-verification and one spawn per target already sent,
+# so a descendant that ended in the window - the ordinary
+# case once its root is stopped - and whose number was
+# reissued was signalled on the saved row alone. At the
+# send itself, then, a group member's row token and a
+# Windows descendant's listed CIM creation ticks must read
+# exact against a fresh per-process read of the live
+# holder, the same live judgement the loop and worker
+# kinds already take inside the gate (which is why those
+# kinds pass here untouched). An unreadable or absent live
+# holder fails closed: nobody there to read is nobody
+# proven, never a licence to send on the row. The named
+# residual is the compare-to-send instant after this read;
+# no pidfd or held handle rides the proof.
+# Input: exact pid and proof hash reference.
+# Output: boolean.
+sub _census_row_still_live_holder {
+    my ( $self, $pid, $proof ) = @_;
+    my $kind = $proof->{kind} || '';
+    return 1 if $kind ne 'group-member' && $kind ne 'windows-descendant';
+    return 0 if ref( $proof->{rows} ) ne 'ARRAY';
+    my ($row) = grep { $_->{pid} == $pid } @{ $proof->{rows} };
+    return 0 if !$row;
+    if ( $kind eq 'group-member' ) {
+
+        # The live read comes from the census source itself,
+        # read again at the send, never a different per-process
+        # source: a row and its re-read then carry the same
+        # token shape from the same table (procfs ticks, or the
+        # ps start where procfs is absent), so a proven
+        # descendant still in its censused generation is
+        # signalled and only a number genuinely reissued since
+        # the census - another token in the fresh table, or no
+        # row at all - is refused. Judging the row against a
+        # second source refused the proven descendant whenever
+        # the two sources disagreed on shape or rounding, which
+        # left it standing through TERM and KILL alike.
+        my $fresh = $self->_process_group_census_rows or return 0;
+        my ($live) = grep { $_->{pid} == $pid } @{$fresh};
+        return 0 if !$live;
+        return _tokens_exact(
+            { ticks => $row->{ticks}, started => $row->{started} },
+            { ticks => $live->{ticks}, started => $live->{started} } )
+          ? 1 : 0;
+    }
+    return 0
+      if !defined $row->{started} || $row->{started} !~ /\A\d+\z/;
+
+    # Windows: both live roads read the one CIM field, the
+    # CreationDate ticks of the number's holder - the
+    # filtered per-process identity, and the listing source
+    # read again at the send, one pid through its -Filter,
+    # never a full enumeration. Either road reading the
+    # listed ticks exact proves the holder still stands in
+    # the listed generation, since a reissued number carries
+    # its new holder's ticks on every CIM read alike and
+    # matches neither; an absent or unreadable holder
+    # matches neither either. Identity first, so the
+    # ordinary proven descendant pays one filtered read.
+    my ( undef, undef, $ticks ) = $self->_worker_process_identity($pid);
+    return 1 if defined $ticks && "$ticks" eq "$row->{started}";
+    my $fresh = eval {
+        require Developer::Dashboard::RuntimeManager;
+        Developer::Dashboard::RuntimeManager->_windows_process_tree_rows($pid);
+    };
+    return 0 if !$fresh;
+    my ($live) = grep { $_->{pid} == $pid } @{$fresh};
+    return $live && ( $live->{started} // '' ) eq "$row->{started}" ? 1 : 0;
 }
 
 # _signal_proof_holds($pid, $proof)
@@ -1839,6 +1932,14 @@ sub _terminate_loop_workers {
         # standing in the listing that refused it, and
         # this process has no proof of what became of a
         # process it could not prove.
+        # Proven descendants get the same bounded wait the
+        # worker got: taskkill returning is not the process
+        # object gone under slow scheduling.
+        for ( 1 .. 20 ) {
+            last if !grep { $self->_pid_is_running($_) }
+              keys %{ $tree_proven{$pid} || {} };
+            sleep 0.1;
+        }
         @group_survivors =
           grep { !/\A\d+\z/ || kill 0, $_ } @group_survivors;
         my @tree_survivors = (
@@ -2296,7 +2397,19 @@ sub _worker_scope_proven {
     return 0 if !$self->{paths};
     my $key  = $self->_runtime_state_key;
     my $root = $self->{paths}->state_root;
-    return 0 if $text =~ /--runtime\s+(\S+)/ && $1 ne $key;
+    # A readable scope is a runtime key - 32 hex digits -
+    # never any text after the word. On Windows the visible
+    # command line is the launch argv, which can carry the
+    # worker's own code, and a literal --runtime followed by
+    # source text is not a scope naming another runtime:
+    # judging it one refused a verified worker before its
+    # spawn token, the real Windows channel, was ever read,
+    # and the stop reported clean over it standing (proof
+    # 1239). Every key-shaped value judges, so this runtime's
+    # key first and a foreign key later still refuses.
+    return 0
+      if grep { lc($_) ne $key }
+      $text =~ /--runtime\s+([0-9a-fA-F]{32})(?![0-9a-fA-F])/g;
     my $marker =
       $self->_read_process_env_marker( $pid, 'DEVELOPER_DASHBOARD_WORKER_RUNTIME' );
     return 0 if defined $marker && $marker ne '' && $marker ne $key;
@@ -2375,7 +2488,7 @@ sub _process_creation_epoch_posix {
     # Issue 618: a creation time the bound ended is
     # unknown, never the failed creation bound that reads
     # a live recorded worker as a bystander.
-    _refuse_unknown_stop_scan( $exit_code, 'collector process creation time', $stderr, 0, $lstart );
+    _refuse_unknown_stop_scan( $exit_code, 'collector process creation time', $stderr, 0, $lstart, $pid );
     return if defined $exit_code && $exit_code != 0;
     return if !defined $lstart;
     $lstart =~ s/\s+/ /g;
@@ -2930,26 +3043,135 @@ sub _process_title {
 sub _is_managed_loop {
     my ( $self, $pid, $name ) = @_;
     return 0 if !$pid || !kill 0, $pid;
-    return 0 if !$self->_same_pid_namespace($pid);
-    my $key     = $self->_runtime_state_key;
-    my $runtime = $self->_read_process_env_marker( $pid, 'DEVELOPER_DASHBOARD_LOOP_RUNTIME' );
-    return 0 if defined $runtime && $runtime ne '' && $runtime ne $key;
-    my $root = $self->_read_process_env_marker( $pid, 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' );
+    return $self->_is_managed_loop_in_scope(
+        $pid, $name,
+        {   key    => $self->_runtime_state_key,
+            root   => sub { $self->{paths} ? $self->{paths}->state_root : undef },
+            record => sub { $self->_state_confirms_managed_loop( $name, $pid ) },
+        } );
+}
+
+# _is_managed_loop_in_state_root($pid, $name, $dir)
+# Issue 479, PR 582 review: liveness of a collector in a
+# SCANNED state root, judged read-only in that root's own
+# scope, for housekeeping only - nothing is ever signalled
+# on this answer, and signalling keeps the strict current
+# scope of _is_managed_loop above. Housekeeping used to ask
+# the current runtime's gate about every aged root, so a
+# neighbour's living loop was refused for correctly naming
+# the neighbour - another runtime's readable marker, an
+# argv key that is not the current key, a record read from
+# the wrong root - and an aged root with no readable
+# metadata was removed from under it; the current runtime's
+# own collector, named by a stale pidfile in the scanned
+# root, was accepted just as wrongly. A state root's
+# directory name is its runtime key (the 32-hex hash of its
+# runtime root), so the scanned scope is that key where the
+# name carries one, the directory itself, and that
+# directory's own loop record, token exact against the
+# live holder - on Linux the only proof a running loop
+# still carries, its environ and cmdline overwritten by
+# its own $0 assignment. No path here creates or rewrites
+# anything in the scanned root: state_root is never called
+# for it, and a missing or unreadable record proves
+# nothing rather than dying.
+# Input: process id, collector name and state root path.
+# Output: boolean managed flag.
+sub _is_managed_loop_in_state_root {
+    my ( $self, $pid, $name, $dir ) = @_;
+    return 0 if !defined $dir || $dir eq '';
+    $dir =~ s{[/\\]+\z}{} if length $dir > 1;
+    my ($key) = $dir =~ m{(?:\A|[/\\])([0-9a-fA-F]{32})\z};
+    return $self->_is_managed_loop_in_scope(
+        $pid, $name,
+        {   key    => $key,
+            root   => $dir,
+            record => sub {
+                $self->_scanned_record_confirms_loop( $dir, $name, $pid );
+            },
+        } );
+}
+
+# _scanned_record_confirms_loop($dir, $name, $pid)
+# The scanned root's own loop record, read where it stands
+# and judged by the one record rule, in the scanned scope:
+# its runtime, where the record names one, must be this
+# directory, and no home is asked for, because the scanned
+# runtime's home is not this process's to know. The name
+# comes from a pidfile entry, so a name that is no plain
+# directory entry reads no record at all.
+# Input: state root path, collector name and pid.
+# Output: boolean.
+sub _scanned_record_confirms_loop {
+    my ( $self, $dir, $name, $pid ) = @_;
     return 0
-      if defined $root && $root ne '' && $self->{paths}
-      && $root ne $self->{paths}->state_root;
+      if !defined $name || $name eq '' || $name =~ m{[/\\\0]}
+      || $name eq '.' || $name eq '..';
+    my $file = File::Spec->catfile( $dir, 'collectors', $name, 'loop.json' );
+    return 0 if !-f $file;
+    my $state = eval {
+        open my $fh, '<', $file or die "Unable to read $file: $!";
+        local $/;
+        my $payload = scalar <$fh>;
+        close $fh;
+        json_decode( $payload // '' );
+    };
+    return $self->_loop_record_confirms( $state, $name, $pid, $dir, undef );
+}
+
+# _is_managed_loop_in_scope($pid, $name, $scope)
+# The one loop identity gate, in a named scope: the runtime
+# key (where one is known), the state root, and the record
+# judgement for that scope. See _is_managed_loop for the
+# channels; a readable marker naming another key or root
+# refuses outright in every scope.
+# Input: pid, collector name and scope hash reference.
+# Output: boolean managed flag.
+sub _is_managed_loop_in_scope {
+    my ( $self, $pid, $name, $scope ) = @_;
+    return 0 if !$pid || !kill 0, $pid;
+    return 0 if !$self->_same_pid_namespace($pid);
+    my $key     = $scope->{key};
+    my $runtime = $self->_read_process_env_marker( $pid, 'DEVELOPER_DASHBOARD_LOOP_RUNTIME' );
+    return 0
+      if defined $runtime && $runtime ne ''
+      && ( !defined $key || $runtime ne $key );
+    my $root = $self->_read_process_env_marker( $pid, 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' );
+
+    # The scope root is resolved only where a readable root
+    # marker asks for it: the current scope's state_root
+    # rewrites its own metadata, which a probe of a dead or
+    # markerless holder never used to do.
+    my $scope_root = defined $root
+      ? ( ref( $scope->{root} ) eq 'CODE' ? $scope->{root}->() : $scope->{root} )
+      : undef;
+    return 0
+      if defined $root && $root ne '' && defined $scope_root
+      && $root ne $scope_root;
     my $marker = $self->_read_process_env_marker( $pid, 'DEVELOPER_DASHBOARD_LOOP_NAME' );
     return 1
       if defined $marker && $marker eq $name
-      && ( ( defined $runtime && $runtime eq $key )
-        || ( defined $root && $self->{paths} && $root eq $self->{paths}->state_root ) );
+      && ( ( defined $runtime && defined $key && $runtime eq $key )
+        || ( defined $root && defined $scope_root && $root eq $scope_root ) );
+    # Issue 479: the token-exact record is judged before the title.
+    # Both prove the same loop, but on Windows the title is a
+    # PowerShell CIM query and the record's token is another, so a
+    # proven loop paid both on every probe - running_loops over two
+    # loops took about 17 seconds under load in proof 1246, long
+    # enough for a short-lived loop to end inside its own listing.
+    # A record that proves nothing (missing, tokenless, another
+    # holder) returns without a token query wherever it can, and
+    # the launch-argv road below is unchanged for loops with no
+    # proving record.
+    return 1 if $scope->{record}->();
+    return 0 if !defined $key;
     my $title = $self->_read_process_title($pid);
     return 1
       if defined $title
       && $title =~ /\bcollector-loop-foreground\b/
       && $title =~ /--name\s+\Q$name\E(?:\s|\z|")/
       && $title =~ /--runtime\s+\Q$key\E\b/;
-    return $self->_state_confirms_managed_loop( $name, $pid );
+    return 0;
 }
 
 # _find_running_loop($name)
@@ -3105,6 +3327,25 @@ sub _state_confirms_managed_loop {
     return 0 if !defined $name || $name eq '';
     return 0 if !$pid || !kill 0, $pid;
     my $state = eval { $self->loop_state($name) };
+    return $self->_loop_record_confirms(
+        $state, $name, $pid,
+        $self->{paths} ? $self->{paths}->state_root : undef,
+        $self->{paths} ? $self->{paths}->home       : undef );
+}
+
+# _loop_record_confirms($state, $name, $pid, $root, $home)
+# The one loop-record rule, for the current runtime's record
+# and a scanned root's alike: pid, name, title and kind exact,
+# the runtime and home the scope knows exact where the record
+# names them, and the start token exact against the live
+# holder. A scope that knows no home (a scanned root) asks
+# for none.
+# Input: record hash or undef, name, pid, state root or undef,
+# home or undef. Output: boolean.
+sub _loop_record_confirms {
+    my ( $self, $state, $name, $pid, $root, $home ) = @_;
+    return 0 if !defined $name || $name eq '';
+    return 0 if !$pid || !kill 0, $pid;
     return 0 if !$state || ref($state) ne 'HASH';
     return 0 if ( $state->{pid} || 0 ) != $pid;
     return 0 if ( $state->{name} || '' ) ne $name;
@@ -3120,10 +3361,12 @@ sub _state_confirms_managed_loop {
     # A record with no token (an older version's loop) is
     # discovery only; the loop's own next state write stamps
     # its token, so a living loop proves itself again.
-    if ( $self->{paths} ) {
-        return 0 if defined $state->{runtime} && $state->{runtime} ne $self->{paths}->state_root;
-        return 0 if defined $state->{home}    && $state->{home}    ne $self->{paths}->home;
-    }
+    return 0
+      if defined $root && defined $state->{runtime}
+      && $state->{runtime} ne $root;
+    return 0
+      if defined $home && defined $state->{home}
+      && $state->{home} ne $home;
     # Kind is read, not assumed from the file the record
     # sits in: a serve, supervisor or ajax record copied
     # into a collector state proves no collector, token
@@ -3178,8 +3421,10 @@ sub _read_process_title {
         # token at its end is followed by a closing quote. Token
         # matches must therefore accept any non-word terminator (a word
         # boundary), not just whitespace or end of string.
-        # The Where-Object filter keeps this to the one
-        # pid instead of scanning the whole table, and the command line
+        # The CIM -Filter keeps this to the one pid at the
+        # provider; a Where-Object pipeline enumerated the whole
+        # process table first and filtered afterwards (issue 479,
+        # proof 1246). The command line
         # is flattened to one line first, mirroring _ps_processes, so a
         # child spawned with a multi-line -e script cannot split the
         # output. A pid the table no longer lists is simply unknown.
@@ -3194,7 +3439,7 @@ sub _read_process_title {
         # concatenation inside it would silently become part of the
         # script text instead of Perl code.
         my $script = sprintf(
-            q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -eq %d } | ForEach-Object { $cmd = $_.CommandLine; if ($null -eq $cmd) { $cmd = '' }; $cmd = $cmd -replace '\s+', ' '; [Console]::Out.WriteLine($cmd) }},
+            q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId = %d' | ForEach-Object { $cmd = $_.CommandLine; if ($null -eq $cmd) { $cmd = '' }; $cmd = $cmd -replace '\s+', ' '; [Console]::Out.WriteLine($cmd) }},
             $pid,
         );
         my ( $title, $stderr, $exit_code ) = capture {
@@ -3216,7 +3461,7 @@ sub _read_process_title {
         _bounded_system 'ps', '-o', 'args=', '-p', $pid;
         return $? >> 8;
     };
-    _refuse_unknown_stop_scan( $exit_code, 'collector process title', $stderr, 0, $title );
+    _refuse_unknown_stop_scan( $exit_code, 'collector process title', $stderr, 0, $title, $pid );
     return if defined $exit_code && $exit_code != 0;
     $title =~ s/\s+$// if defined $title;
     return $title;

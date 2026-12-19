@@ -121,7 +121,12 @@ sub _proven_loop_state {
 # runtime's title, and root alone is no kind's proof). It
 # announces readiness only after its TERM disposition and title
 # are in place, so the gate never races it. The identity gate
-# itself is never stubbed.
+# itself is never stubbed. Lifetime 600s, never 60: proof 1278
+# Windows teardown of two workers took 71s of CIM listings, a
+# 60s worker expired mid-teardown, its console descendant was
+# gone at the live-holder read and refused, and a refused pid
+# is never re-judged for liveness, so the set was kept over a
+# dead number. The cell judges teardown, not natural expiry.
 # Input: runner, directory, collector name, optional ignore_term
 # and process_group flags.
 # Output: worker pid.
@@ -131,7 +136,7 @@ sub _spawn_verified_worker {
     my $pid   = Developer::Dashboard::GoRoutine::spawn(
         [
             $^X, '-e',
-            q{my ( $name, $ready, $ignore, $key ) = @ARGV; $SIG{TERM} = $ignore ? 'IGNORE' : 'DEFAULT'; $0 = "d2 collector worker: $name --runtime $key"; open my $fh, '>', $ready or die $!; print {$fh} $$; close $fh; select undef, undef, undef, 60;},
+            q{my ( $name, $ready, $ignore, $key ) = @ARGV; $SIG{TERM} = $ignore ? 'IGNORE' : 'DEFAULT'; $0 = "d2 collector worker: $name --runtime $key"; open my $fh, '>', $ready or die $!; print {$fh} $$; close $fh; select undef, undef, undef, 600;},
             $name, $ready, ( $options{ignore_term} ? 1 : 0 ), $runner->_runtime_state_key,
             'collector-worker-foreground', '--name', $name, '--loop-pid', $$,
         ],
@@ -305,6 +310,21 @@ PAGE
         $descendant_pid = $1 if defined $published && $published =~ /\A(\d+)\s*\z/;
     }
     ok( $descendant_pid, 'collector timeout premise: the sleeping process published its own pid before the bound' );
+
+    # Issue 479: the published number alone is never
+    # signalled. Its start token is bound at this first
+    # observation, while the process still stands, and
+    # the cleanup below kills only that exact generation
+    # revalidated at the signal: a sleeper that ended
+    # inside the poll and whose pid was recycled would
+    # otherwise lend its replacement to a bare KILL. No
+    # token, or a token no longer exact, signals nobody -
+    # the sleeper's own 60 seconds end any true leftover.
+    my $descendant_token
+        = $descendant_pid
+        && !eval { Developer::Dashboard::GoRoutine::process_exited($descendant_pid) }
+        ? eval { $runner->_loop_start_token($descendant_pid) }
+        : undef;
     my $descendant_down = 0;
     if ($descendant_pid) {
         for ( 1 .. 100 ) {
@@ -326,7 +346,11 @@ PAGE
         }
     }
     ok( $descendant_down, 'collector timeout: the published sleeping process is provably down after the teardown' );
-    _kill_child($descendant_pid) if $descendant_pid && !$descendant_down;
+    if ( $descendant_pid && !$descendant_down ) {
+        my $live_token = eval { $runner->_loop_start_token($descendant_pid) };
+        _kill_child($descendant_pid)
+          if Developer::Dashboard::CollectorRunner::_tokens_exact( $descendant_token, $live_token );
+    }
     ok( Developer::Dashboard::CollectorRunner::_cron_match( '*/5', 10 ), 'collector cron step matches divisible values' );
     ok( !Developer::Dashboard::CollectorRunner::_cron_match( '*/5', 3 ), 'collector cron step does not match unrelated values' );
     ok( !Developer::Dashboard::CollectorRunner::_cron_match( '9', 3 ), 'collector cron exact value can fail to match' );
@@ -514,11 +538,11 @@ PAGE
         delete $ENV{DEVELOPER_DASHBOARD_WORKER_RUNTIME};
         $0 = "d2 collector worker: $name --runtime $key";
         my $gc = Developer::Dashboard::GoRoutine::spawn(
-            [ $^X, '-e', q{$SIG{TERM} = 'IGNORE'; open my $gf, '>', $ARGV[0] or die $!; print {$gf} $$; close $gf; select undef, undef, undef, 60;}, $gc_file ],
+            [ $^X, '-e', q{$SIG{TERM} = 'IGNORE'; open my $gf, '>', $ARGV[0] or die $!; print {$gf} $$; close $gf; select undef, undef, undef, 600;}, $gc_file ],
             {},
         );
         die "GoRoutine spawn failed: $!" if !defined $gc;
-        select undef, undef, undef, 60;
+        select undef, undef, undef, 600;
     };
     my @include = map { '-I' . File::Spec->catdir( $repo_root, $_ ) } qw(lib blib/lib blib/arch);
     my $worker = Developer::Dashboard::GoRoutine::spawn(
@@ -686,7 +710,7 @@ SKIP: {
     my $orphan = Developer::Dashboard::GoRoutine::spawn(
         [
             $^X, '-e',
-            q{my ( $wname, $key, $ready ) = @ARGV; $0 = "d2 collector worker: $wname --runtime $key"; $SIG{TERM} = 'DEFAULT'; open my $fh, '>', $ready or die $!; print {$fh} $$; close $fh; select undef, undef, undef, 60;},
+            q{my ( $wname, $key, $ready ) = @ARGV; $0 = "d2 collector worker: $wname --runtime $key"; $SIG{TERM} = 'DEFAULT'; open my $fh, '>', $ready or die $!; print {$fh} $$; close $fh; select undef, undef, undef, 600;},
             $cname, $runner->_runtime_state_key, $orphan_ready, @worker_shape,
         ],
         {   cwd           => $home,
@@ -1231,7 +1255,7 @@ SKIP: {
     my $child_a = _spawn_verified_worker( $runner, $home, $workers_name );
     my $child_b = _spawn_verified_worker( $runner, $home, $workers_name );
     my $bystander = Developer::Dashboard::GoRoutine::spawn(
-        [ $^X, '-e', 'select undef, undef, undef, 60;' ], { cwd => $home, env => { HOME => $home } },
+        [ $^X, '-e', 'select undef, undef, undef, 600;' ], { cwd => $home, env => { HOME => $home } },
     );
     die "GoRoutine spawn failed: $!" if !defined $bystander;
     # The loop's own set: each worker it spawned held by its spawn
@@ -1253,7 +1277,15 @@ SKIP: {
         '_terminate_loop_workers keeps the whole set when no loop identity proves it' );
     like( join( '', @warnings ), qr/no loop identity to prove them: pid .*\b$child_a\b/,
         '_terminate_loop_workers names the pids it left alone without an identity' );
-    ok( $runner->_terminate_loop_workers( \%active, _worker_identity($workers_name) ), '_terminate_loop_workers returns true after terminating active workers' );
+    my @stop_warnings;
+    my $stopped;
+    {
+        local $SIG{__WARN__} = sub { push @stop_warnings, $_[0] };
+        $stopped = $runner->_terminate_loop_workers( \%active, _worker_identity($workers_name) );
+    }
+    diag "workers $child_a $child_b bystander $bystander active @{[ sort keys %active ]} warnings: @stop_warnings"
+      if !$stopped;
+    ok( $stopped, '_terminate_loop_workers returns true after terminating active workers' );
     is_deeply( \%active, {}, '_terminate_loop_workers clears the active worker set' );
     is( waitpid( $child_a, WNOHANG ), -1, '_terminate_loop_workers reaps the first worker child it manages' );
     is( waitpid( $child_b, WNOHANG ), -1, '_terminate_loop_workers reaps the second worker child it manages' );

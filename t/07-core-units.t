@@ -6526,7 +6526,16 @@ dies_like(
     my $state_base = $branch_paths->state_base_root;
     my $active_root = File::Spec->catdir( $branch_home, '.developer-dashboard' );
     my $stale_dir = File::Spec->catdir( $state_base, 'stale-invalid-json' );
-    my $live_dir = File::Spec->catdir( $state_base, 'live-collector' );
+    # Issue 479, PR 582 review: a state root's directory name
+    # IS its runtime key (the 32-hex hash of its runtime root),
+    # so the scanned root is staged in that shape and its
+    # collector identifies THIS directory, never the scanning
+    # runtime. The old fixture returned the scanning runtime's
+    # own key and root for a collector in another directory,
+    # which masked the housekeeper judging every scanned root
+    # in the current runtime's scope.
+    my $live_key = '4790c011ec7044790c011ec7044790ab';
+    my $live_dir = File::Spec->catdir( $state_base, $live_key );
     my $existing_runtime_root = File::Spec->catdir( $branch_home, 'existing-runtime', '.developer-dashboard' );
     my $preserved_dir = File::Spec->catdir( $state_base, 'preserved-runtime' );
     make_path( $active_root, $stale_dir, File::Spec->catdir( $live_dir, 'collectors' ), $existing_runtime_root, $preserved_dir );
@@ -6558,9 +6567,12 @@ dies_like(
     # DD-598: _state_root_has_live_collectors confirms identity via
     # CollectorRunner's _is_managed_loop rather than a bare kill(0,$$).
     # Issue 479: the gate is not stubbed - this pid is staged with a
-    # real loop's scoped environ (name plus this runtime's key and
-    # root) at the reader seam, so retention is tested through the
-    # same proof a living loop carries.
+    # real loop's scoped environ (name plus the SCANNED root's key
+    # and root) at the reader seam, so retention is tested through
+    # the same proof a living loop of that root carries. The
+    # scanning runtime is a different runtime, and its scope must
+    # neither be needed nor accepted here (the hermetic block
+    # below carries that negative control).
     my @removed;
     {
         no warnings 'redefine';
@@ -6568,8 +6580,8 @@ dies_like(
             my ( undef, $asked, $key ) = @_;
             return undef if $asked != $$;
             return 'housekeeper'               if $key eq 'DEVELOPER_DASHBOARD_LOOP_NAME';
-            return $branch_paths->state_root_key if $key eq 'DEVELOPER_DASHBOARD_LOOP_RUNTIME';
-            return $branch_paths->state_root     if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+            return $live_key if $key eq 'DEVELOPER_DASHBOARD_LOOP_RUNTIME';
+            return $live_dir if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
             return undef;
         };
         @removed = $branch_keeper->_cleanup_state_roots(
@@ -6616,6 +6628,123 @@ dies_like(
     my $young_dir = File::Spec->catdir( $state_base, 'young-state-root' );
     make_path($young_dir);
     ok( !$branch_keeper->_state_root_is_stale( $young_dir, 3600 ), '_state_root_is_stale keeps roots that are not yet old enough' );
+}
+
+{
+    # Issue 479, PR 582 review: housekeeping scans an aged root's
+    # pidfiles with a runner configured for the CURRENT root, and
+    # the stricter _is_managed_loop scope check rejects a live
+    # collector correctly identifying the scanned root - another
+    # runtime's readable marker refuses outright, its argv key is
+    # not the current key, and the loop record is read from the
+    # current root, not the scanned one. Without readable runtime
+    # metadata the aged root is then removed from under its living
+    # loop. The Linux shape is the sharp one: a running loop's $0
+    # assignment has overwritten its environ and cmdline, so the
+    # scanned root's own loop.json, token exact, is the only proof
+    # it carries. Liveness must be judged read-only in the scanned
+    # root's scope, while signalling keeps the strict current
+    # scope. A collector identifying a different runtime from the
+    # scanned root proves nothing for that root.
+    my $scope_cwd = getcwd();
+    my $scope_neutral = tempdir(CLEANUP => 1);
+    chdir $scope_neutral or die "Unable to chdir to $scope_neutral: $!";
+    local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} = tempdir(CLEANUP => 1);
+    local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+    my $current_home   = tempdir(CLEANUP => 1);
+    my $neighbour_home = tempdir(CLEANUP => 1);
+    my $foreign_home   = tempdir(CLEANUP => 1);
+    local $ENV{HOME} = $current_home;
+    my $current_paths   = Developer::Dashboard::PathRegistry->new( home => $current_home );
+    my $neighbour_paths = Developer::Dashboard::PathRegistry->new( home => $neighbour_home );
+    my $foreign_paths   = Developer::Dashboard::PathRegistry->new( home => $foreign_home );
+    my $current_keeper  = Developer::Dashboard::Housekeeper->new( paths => $current_paths );
+
+    # Captured as strings before the metadata is taken away:
+    # state_root itself rewrites runtime.json, and a reader seam
+    # calling it would quietly restore the very metadata whose
+    # absence this cell stages.
+    my $current_root   = $current_paths->state_root;
+    my $current_key    = $current_paths->state_root_key;
+    my $neighbour_root = $neighbour_paths->state_root;
+    my $foreign_root   = $foreign_paths->state_root;
+    isnt( $neighbour_root, $current_root, 'issue 479 housekeeper scope: the neighbour state root is a different runtime under the same base' );
+
+    my $neighbour_runner = Developer::Dashboard::CollectorRunner->new(
+        collectors => Developer::Dashboard::Collector->new( paths => $neighbour_paths ),
+        files      => Developer::Dashboard::FileRegistry->new( paths => $neighbour_paths ),
+        paths      => $neighbour_paths,
+    );
+    my $stage_aged_root = sub {
+        my ($root) = @_;
+        make_path( File::Spec->catdir( $root, 'collectors' ) );
+        my $pidfile = File::Spec->catfile( $root, 'collectors', 'housekeeper.pid' );
+        open my $fh, '>', $pidfile or die "Unable to write $pidfile: $!";
+        print {$fh} "$$\n";
+        close $fh or die "Unable to close $pidfile: $!";
+        my $metadata = File::Spec->catfile( $root, 'runtime.json' );
+        unlink $metadata or die "Unable to remove $metadata: $!" if -e $metadata;
+        utime time - 7200, time - 7200, $root, File::Spec->catdir( $root, 'collectors' ), $pidfile
+          or die "Unable to age $root: $!";
+        return $pidfile;
+    };
+
+    # The neighbour loop's record, written the way its own spawner
+    # writes it: its kind, its runtime and home scope, and this
+    # live holder's start token, in the neighbour root.
+    _proven_loop_state( $neighbour_runner, 'housekeeper', $$ );
+    $stage_aged_root->($neighbour_root);
+
+    my $scope_token = $neighbour_runner->_loop_start_token($$);
+    SKIP: {
+        skip 'no readable start token for this process on this platform', 3
+          if !$scope_token || ( !defined $scope_token->{ticks} && !defined $scope_token->{started} );
+        no warnings 'redefine';
+        # The running Linux loop: environ overwritten, bare title.
+        # Neither is identity; the scanned record is.
+        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub { return undef };
+        local *Developer::Dashboard::CollectorRunner::_read_process_title      = sub { return 'd2 collector: housekeeper' };
+        ok(
+            $current_keeper->_state_root_has_live_collectors($neighbour_root),
+            'issue 479 housekeeper scope: a live collector proven by the scanned root own loop record is live, judged in that root scope'
+        );
+        my @scope_removed = $current_keeper->_cleanup_state_roots(
+            min_age_seconds => 60,
+            scanned         => { state_roots => 0 },
+        );
+        ok( -d $neighbour_root, 'issue 479 housekeeper scope: an aged root with no readable metadata is kept while its own collector lives' );
+        ok(
+            !( grep { $_->{path} eq $neighbour_root } @scope_removed ),
+            'issue 479 housekeeper scope: the live neighbour root is not reported removed'
+        );
+    }
+
+    # Negative control: the pidfile in the scanned root points at a
+    # collector correctly identifying the CURRENT runtime - a stale
+    # pidfile over a reused number. That is no proof for the scanned
+    # root, however well it proves the current one, so the aged,
+    # metadata-less root stays stale.
+    $stage_aged_root->($foreign_root);
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub {
+            my ( undef, $asked, $key ) = @_;
+            return undef if $asked != $$;
+            return 'housekeeper'  if $key eq 'DEVELOPER_DASHBOARD_LOOP_NAME';
+            return $current_key   if $key eq 'DEVELOPER_DASHBOARD_LOOP_RUNTIME';
+            return $current_root  if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+            return undef;
+        };
+        ok(
+            !$current_keeper->_state_root_has_live_collectors($foreign_root),
+            'issue 479 housekeeper scope: a collector of a different runtime is no live collector of the scanned root'
+        );
+        ok(
+            $current_keeper->_state_root_is_stale( $foreign_root, 60 ),
+            'issue 479 housekeeper scope: an aged metadata-less root naming another runtime collector stays stale'
+        );
+    }
+    chdir $scope_cwd or die "Unable to chdir back to $scope_cwd: $!";
 }
 
 {

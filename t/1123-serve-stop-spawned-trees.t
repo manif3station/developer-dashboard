@@ -425,46 +425,6 @@ if ( _env('DD1123_CHILD') eq 'ajaxthrow' ) {
     exit 0;
 }
 
-if ( _env('DD1123_CHILD') eq 'recyclehelper' ) {
-    # The recycled-pid cell's table hand: waits out
-    # its delay, then copies the prepared payload's
-    # per-pid stat files over the staged process-table
-    # root the cash-out is reading, so the table the
-    # later passes read is the recycled world.
-    my $from  = _env('DD1123_SWAP_FROM');
-    my $to    = _env('DD1123_SWAP_TO');
-    my $donef = _env('DD1123_SWAP_DONE');
-    my $delay = _env('DD1123_DELAY') || 2;
-    select undef, undef, undef, $delay;
-    if ( opendir my $dh, $from ) {
-        for my $entry ( readdir $dh ) {
-            next if $entry !~ /^\d+\z/;
-            my $sfile = File::Spec->catfile( $from, $entry, 'stat' );
-            my $ddir  = File::Spec->catdir( $to, $entry );
-            make_path($ddir);
-            if ( open my $sf, '<', $sfile ) {
-                my $text = do { local $/; <$sf> };
-                close $sf;
-                if ( open my $df, '>', File::Spec->catfile( $ddir, 'stat' ) ) {
-                    print {$df} $text;
-                    close $df;
-                }
-                # The done marker (CodeRabbit finding
-                # 4915495254): the copying is complete
-                # when this stands, and the cells judge
-                # the cash-out outlasted it, so a later
-                # listing provably consumed the swap.
-            }
-        }
-        closedir $dh;
-    }
-    if ( $donef && open my $mf, '>', $donef ) {
-        print {$mf} "done\n";
-        close $mf;
-    }
-    exit 0;
-}
-
 if ( _env('DD1123_CHILD') eq 'watchpair' ) {
     # The wait-loop admission cell's death clock:
     # waits for the start file the parent writes at
@@ -842,10 +802,20 @@ END {
 # the END cleanup signals only identities that still
 # verify: a fixture process that exited and whose pid was
 # recycled is never signalled in its replacement's place.
+# A caller holding a token captured in the same process
+# table read that proved the pid this run's passes it as
+# the second argument, and it is recorded as given, never
+# refreshed: a fresh read after the census names whoever
+# holds the number then, so a descendant that exited and
+# whose pid was recycled in the gap would be noted under
+# its replacement's generation and KILLed in END (issue
+# 479). An explicit undef is a tokenless census row and
+# notes nobody, rather than falling back to that fresh
+# read.
 sub _note_pid {
     my ($pid) = @_;
     return $pid if !$pid;
-    my $token = _start_token($pid);
+    my $token = @_ > 1 ? $_[1] : _start_token($pid);
     push @known_pairs, [ $pid, $token ] if defined $token;
     return $pid;
 }
@@ -1134,7 +1104,15 @@ sub _masters {
     return \%found;
 }
 
-sub _children_of {
+# One parent's children as pid and start-token pairs, the
+# token taken from the same /proc stat read that proved
+# the parentage (field 22, index 19 past the comm, as
+# _start_token reads it): the census and the generation
+# it proved can then never be separated by an exit and a
+# pid reuse between two reads (issue 479). A row whose
+# token does not read as digits carries undef; callers
+# that note or signal refuse it.
+sub _children_census_of {
     my ($ppid) = @_;
     my @kids;
     for my $dir ( glob('/proc/[0-9]*') ) {
@@ -1145,9 +1123,18 @@ sub _children_of {
         my $rp = rindex( $stat, ')' );
         next if $rp < 0;
         my @f = split ' ', substr( $stat, $rp + 2 );
-        push @kids, $1 if $f[1] == $ppid && $dir =~ m{/(\d+)$};
+        if ( $f[1] == $ppid && $dir =~ m{/(\d+)$} ) {
+            my $kid = $1;
+            my $token = defined $f[19] && $f[19] =~ /\A\d+\z/ ? $f[19] : undef;
+            push @kids, [ $kid, $token ];
+        }
     }
     return @kids;
+}
+
+sub _children_of {
+    my ($ppid) = @_;
+    return map { $_->[0] } _children_census_of($ppid);
 }
 
 # The pids holding a listening socket on a port, read from
@@ -1222,42 +1209,148 @@ sub _await_port_timewait_clear {
     }
 }
 
-sub _fixture_owned {
+# Issue 479, PR 582 review: ownership is a generation,
+# never a number. This helper used to discard the start
+# tokens @known_pairs was saved with and accept a bare pid
+# or numeric ancestry match, so a fixture pid recycled to
+# an unrelated port holder - or an unrelated holder whose
+# ancestry passed through a recycled fixture number - was
+# classified as this run's and sent KILL. Every noted pair
+# carries a token by construction (_note_pid and _pair
+# record a pid only where its token was read, from the same
+# /proc stat field _start_token reads now), so requiring
+# the proving root to still stand under a saved token costs
+# no legitimate cleanup: a live fixture root, and a live
+# descendant of one, match exactly as before. A noted
+# number standing under another generation proves nothing
+# and the walk carries on above it, since the kernel's ppid
+# chain is genuine ancestry and a token-exact root higher
+# up is still proof. No readable holder token, or no
+# token-exact root inside the bound, is unproven.
+# Input: holder pid. Output: the holder's own start token
+# where ownership is proven, undef otherwise, so the caller
+# can revalidate that exact generation before it signals.
+sub _fixture_owned_token {
     my ($pid) = @_;
-    my %known = map { ( $_->[0] => 1 ) } @known_pairs;
+    my $holder_token = _start_token($pid);
+    return undef if !defined $holder_token;
+    my %known;
+    push @{ $known{ $_->[0] } }, $_->[1]
+      for grep { defined $_->[1] } @known_pairs;
     my $cur = $pid;
     for ( 1 .. 8 ) {
-        return 1 if $known{$cur};
+        if ( $known{$cur} ) {
+            my $cur_token = $cur == $pid ? $holder_token : _start_token($cur);
+            return $holder_token
+              if defined $cur_token
+              && ( grep { $_ eq $cur_token } @{ $known{$cur} } )
+              && _alive( $cur, $cur_token );
+        }
         my $parent = _ppid_of($cur);
-        return 0 if !$parent || $parent == $cur;
+        return undef if !$parent || $parent == $cur;
         $cur = $parent;
     }
-    return 0;
+    return undef;
+}
+
+# Notes a standing master's whole descendant set, each
+# under its own start token, while the ancestry that
+# proves them this run's still stands. A serve's workers
+# inherit both listeners from the master, and once the
+# master is gone they are reparented away: a worker never
+# noted in its own right is then unrecognizable to the
+# port clearing below, however plainly this run spawned
+# it (build 1274, Muse VM leg: the fg-int master 64600
+# closed at 01:16:22 and holders 64611 and 64613, born
+# with it and gone within seconds, stood unrecognized
+# because the foreground cells noted the master alone).
+# Input: master pid. Output: the descendant pids noted.
+sub _note_serve_descendants {
+    my ($master) = @_;
+    return () if !$master;
+    my $desc = _descendants_of($master);
+    my @pids = sort { $a <=> $b } keys %$desc;
+    # The census token itself, never a refreshed read:
+    # see _note_pid.
+    _note_pid( $_, $desc->{$_} ) for @pids;
+    return @pids;
 }
 
 sub _clear_port_holders {
-    my ( $p1, $p2 ) = @_;
-    my @pids = ( _listener_pids($p1), _listener_pids($p2) );
-    return 1 if !@pids;
+    my ( $p1, $p2, $bound ) = @_;
+    $bound = 20 if !defined $bound;
     # Only fixture-owned holders are signalled - a pid
-    # this run noted, or a descendant of one (CodeRabbit
-    # finding 4910254195). An unrecognized holder is left
-    # standing and named; the calling cell's premises
-    # then fail on the held port, which is the honest
-    # outcome, rather than a foreign process being killed
-    # by a test's housekeeping.
-    my @own     = grep { _fixture_owned($_) } @pids;
-    my @foreign = grep { !_fixture_owned($_) } @pids;
-    diag("clearing leftover port holders before the port cell: @own") if @own;
-    diag("leaving unrecognized port holders standing: @foreign") if @foreign;
-    return 0 if @foreign;
-    kill 'KILL', @own;
-    my $deadline = time() + 10;
-    while ( time() < $deadline ) {
-        return 1 if !_listener_pids($p1) && !_listener_pids($p2);
+    # this run noted, or a descendant of one, in either
+    # case with the proving generation still standing
+    # under its saved start token (CodeRabbit finding
+    # 4910254195, and the PR 582 review above). An
+    # unrecognized holder is never signalled. It is,
+    # though, waited out inside one bound before it
+    # convicts the calling cell's premise: a serve's own
+    # ending is not synchronous with its ports, since
+    # Net::Server's close_children sends each worker a
+    # TERM, reaps once without waiting, and the master
+    # exits - so workers that were told to end, and do
+    # end, can hold both inherited listeners for seconds
+    # past the master on a loaded box, reparented and, if
+    # a respawn was never noted, unrecognizable (build
+    # 1274 above: the next serve bound the same two ports
+    # seconds later). One snapshot taken inside that gap
+    # failed a staging premise at once, with no wait at
+    # all. The wait masks nothing a cell judges: the
+    # cells that end a serve judge their recorded workers
+    # and trees dead in their own right first, and a
+    # holder still standing at the bound - wedged worker
+    # or true foreigner alike - is left standing, named
+    # with its parent and title, and the premise fails on
+    # the held port, which is the honest outcome, rather
+    # than a foreign process being killed by a test's
+    # housekeeping. Every poll classifies the holders as
+    # they stand then, in one pass, so a holder is never
+    # judged own in one list and foreign in the other, a
+    # recycled number is judged as its new generation,
+    # and a holder that simply ended clears honestly.
+    my $deadline = Time::HiRes::time() + $bound;
+    my %named;
+    while (1) {
+        my %seen;
+        my @pids = grep { !$seen{$_}++ }
+          ( _listener_pids($p1), _listener_pids($p2) );
+        return 1 if !@pids;
+        my ( @own, @foreign );
+        for my $pid (@pids) {
+            my $token = _fixture_owned_token($pid);
+            if ( defined $token ) { push @own, [ $pid, $token ] }
+            else                  { push @foreign, $pid }
+        }
+        # Each own holder's generation is revalidated
+        # immediately before its signal, pid by pid: a
+        # holder that ended and whose number was recycled
+        # since the classification, or whose token can no
+        # longer be read, takes no KILL, and the next poll
+        # judges the port as it stands.
+        for my $pair (@own) {
+            next if !_alive( $pair->[0], $pair->[1] );
+            diag( 'clearing leftover port holder before the port cell: '
+                  . $pair->[0] )
+              if !$named{ $pair->[0] }++;
+            kill 'KILL', $pair->[0];
+        }
+        if ( Time::HiRes::time() >= $deadline ) {
+            for my $pid (@foreign) {
+                my $cmd = _cmdline_of($pid);
+                $cmd =~ s/\s+\z//;
+                diag( "leaving unrecognized port holder standing past the ${bound}s self-exit wait: "
+                      . "pid $pid ppid " . ( _ppid_of($pid) // q{?} )
+                      . " title [$cmd]" );
+            }
+            diag( 'fixture-owned port holders still standing past the wait: '
+                  . join( ' ', map { $_->[0] } @own ) )
+              if @own && !@foreign;
+            return 0;
+        }
         Time::HiRes::sleep(0.25);
     }
-    return !_listener_pids($p1) && !_listener_pids($p2);
 }
 
 sub _ppid_of {
@@ -1820,6 +1913,13 @@ sub _start_serve {
             $deadline );
         if ( defined $master ) {
             _note_pid($master);
+            # The workers too, while the master stands to
+            # prove them: they inherit both listeners and
+            # outlive the master by seconds on its own
+            # ending, reparented, so a worker noted only
+            # through its master is unrecognizable exactly
+            # when the next cell's port clearing meets it.
+            _note_serve_descendants($master);
         }
         else {
             # Identification failed: the serve is stopped
@@ -1885,14 +1985,40 @@ sub _record_own_serve {
     return 1;
 }
 
+# A root's descendants as pid to start token, each token
+# captured in the census read that proved its parentage,
+# never a bare pid a caller re-reads a generation for
+# afterwards (issue 479: that gap noted a recycled pid
+# under its replacement's token, and END then KILLed the
+# replacement). The walk carries generations, not
+# numbers: a parent is expanded only where the token the
+# census bound for it still stands before its children
+# scan and again after it, since the scan is many table
+# reads and a parent that exited and was recycled inside
+# it would otherwise lend the replacement's children to
+# this tree. The root's token is read as the census
+# opens and held to the same before-and-after rule. A
+# tokenless row, a root already gone, and a scan whose
+# parent generation did not stand through it admit
+# nobody - a leftover is visible, a stranger killed is
+# gone. Input: root pid. Output: pid-to-token hash
+# reference.
 sub _descendants_of {
     my ($root) = @_;
+    my $root_token = $root ? _start_token($root) : undef;
+    return {} if !defined $root_token;
     my %seen;
-    my @queue = ($root);
+    my @queue = ( [ $root, $root_token ] );
     while (@queue) {
-        my $p = shift @queue;
-        for my $kid ( _children_of($p) ) {
-            next if $seen{$kid}++;
+        my ( $p, $token ) = @{ shift @queue };
+        my $before = _start_token($p);
+        next if !defined $before || $before ne $token;
+        my @kids = _children_census_of($p);
+        my $after = _start_token($p);
+        next if !defined $after || $after ne $token;
+        for my $kid (@kids) {
+            next if !defined $kid->[1] || exists $seen{ $kid->[0] };
+            $seen{ $kid->[0] } = $kid->[1];
             push @queue, $kid;
         }
     }
@@ -2627,12 +2753,25 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
         _judge_alive( "fg-$tag: the Ajax tree stands before the signal", $pairs );
         _judge_alive( "fg-$tag: the producer family stands before the signal", $wfam );
         my $master_pair = _pair( $master, "fg-$tag:master" );
+        # The worker set as it stands at the signal, late
+        # respawns included, each under its own token.
+        # The master exits without waiting for them
+        # (close_children TERMs and reaps once), so their
+        # ending is judged in its own right below rather
+        # than left for the next cell's port clearing to
+        # meet unrecognized, as build 1274 met it.
+        _note_serve_descendants($master);
+        my @worker_pairs = map { _pair( $_, "fg-$tag:worker:$_" ) }
+          grep { _cmdline_of($_) =~ /^starman worker/ } _children_of($master);
+        ok( @worker_pairs >= 1, "fg-$tag: the serve workers stand before the signal (premise)" );
         kill $sig, $master;
         _judge_dead( "a direct $sig ends the foreground serve", [$master_pair], 10 );
         _judge_dead( "a direct $sig terminates the Ajax tree through the serve's own teardown",
             $pairs, 10 );
         _judge_dead( "a direct $sig terminates the producer family through the serve's own teardown",
             $wfam, 10 );
+        _judge_dead( "a direct $sig terminates the serve workers, not only the master",
+            \@worker_pairs, 30 );
         _kill_pairs($pairs);
         _kill_pairs($wfam);
         _stop_quietly($home) if _http_status($port);
@@ -2833,7 +2972,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
             # then the master takes a KILL and no stop
             # path runs on the record.
             my $desc = _descendants_of($master);
-            my @desc_pairs = map { [ $_, _start_token($_), 'xgen:desc' ] } keys %$desc;
+            my @desc_pairs = map { [ $_, $desc->{$_}, 'xgen:desc' ] } keys %$desc;
             kill 'KILL', $master if _alive( $master, _start_token($master) );
             _kill_pairs( \@desc_pairs );
             _await_exit( $cli, 10 );
@@ -3599,6 +3738,151 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     }
 }
 
+# The recycled cells' table hand, as a rendezvous
+# rather than a timed helper process. The first shape
+# spawned a helper that slept two seconds and then
+# rewrote the staged root, and judged the cash-out
+# outlasted its done marker by a second; on a loaded
+# Muse VM (proof 1270) the helper was starved past
+# the whole cash-out - the swap landed at the
+# cash-out's own closing second - so the evidence
+# premise went red on scheduling luck, and even green
+# it only inferred consumption from two whole-second
+# clocks. This probe, on the record-reread probe's
+# precedent below, holds no clock at all: the real
+# cash-out runs whole, its real listing read and its
+# real signal send are wrapped and otherwise
+# untouched, and the swap is keyed to the cash-out's
+# own steps. A TERM the cash-out actually sends to
+# the recorded tree arms the swap; the very next
+# listing the cash-out takes first rewrites the
+# staged root synchronously, in this process, and
+# only then reads it - so that listing cannot return
+# the old table, and every later pass (the wait
+# loop's re-walks, the KILL step's own listing, the
+# settle) reads the recycled world. The wrapper also
+# records what each listing in fact carried: the
+# recorded worker under its own token with no
+# presented child before the swap, and after it the
+# worker's pid under the unrelated process's token
+# with the child presented as its descendant. The
+# evidence the cells judge is those records, never a
+# time: a cash-out that sends the tree no TERM, or
+# takes no listing after it, or is handed a listing
+# the swap did not reach, leaves the evidence red -
+# the premise stays load-bearing, it is only no
+# longer a race. The cash-out does list again by its
+# own shape (the wait loop while anything stands,
+# and the KILL step's listing unconditionally), so
+# the rendezvous is achievable without the cell
+# driving any pass itself.
+package D2RecycledTableProbe;
+use parent 'Developer::Dashboard::RuntimeManager';
+
+sub _gated_kill {
+    my ( $self, $sig, $proof, @pids ) = @_;
+    my $sent = $self->SUPER::_gated_kill( $sig, $proof, @pids );
+    my $swap = $self->{_probe_swap};
+    if ( $swap
+        && $sig eq 'TERM'
+        && $sent
+        && !defined $self->{_probe_term_after_listings}
+        && grep { $_ == $swap->{worker} || $_ == $swap->{descendant} } @pids )
+    {
+        $self->{_probe_term_after_listings} = $self->{_probe_listings} || 0;
+    }
+    return $sent;
+}
+
+sub _probe_rewrite_table {
+    my ($self) = @_;
+    my $swap = $self->{_probe_swap} or return 0;
+    opendir my $dh, $swap->{from} or return 0;
+    my @entries = grep {/^\d+\z/} readdir $dh;
+    closedir $dh;
+    return 0 if !@entries;
+    for my $entry (@entries) {
+        my $sfile = File::Spec->catfile( $swap->{from}, $entry, 'stat' );
+        open my $sf, '<', $sfile or return 0;
+        my $text = do { local $/; <$sf> };
+        close $sf;
+        return 0 if !defined $text || $text eq q{};
+        my $ddir = File::Spec->catdir( $swap->{to}, $entry );
+        File::Path::make_path($ddir);
+        open my $df, '>', File::Spec->catfile( $ddir, 'stat' ) or return 0;
+        print {$df} $text;
+        close $df or return 0;
+    }
+    return 1;
+}
+
+sub _proc_tree_rows {
+    my $self = shift;
+    $self->{_probe_listings} = ( $self->{_probe_listings} || 0 ) + 1;
+    if ( defined $self->{_probe_term_after_listings}
+        && !defined $self->{_probe_swapped_at}
+        && $self->_probe_rewrite_table )
+    {
+        $self->{_probe_swapped_at} = $self->{_probe_listings};
+    }
+    my $rows = $self->SUPER::_proc_tree_rows;
+    my $swap = $self->{_probe_swap};
+    if ( $swap && $rows ) {
+        my %by_pid = map { $_->{pid} => $_ } @$rows;
+        my $worker = $by_pid{ $swap->{worker} };
+        my $child  = $by_pid{ $swap->{child} };
+        if ( !defined $self->{_probe_swapped_at} ) {
+            $self->{_probe_pre_swap} = 1
+              if $worker
+              && defined $worker->{ticks}
+              && $worker->{ticks} == $swap->{worker_ticks}
+              && !$child;
+        }
+        elsif ( $worker
+            && defined $worker->{ticks}
+            && $worker->{ticks} == $swap->{recycled_ticks}
+            && $child
+            && $child->{ppid} == $swap->{worker}
+            && defined $child->{ticks}
+            && $child->{ticks} == $swap->{child_ticks} )
+        {
+            $self->{_probe_consumed} = ( $self->{_probe_consumed} || 0 ) + 1;
+            $self->{_probe_first_consumed} = $self->{_probe_listings}
+              if !defined $self->{_probe_first_consumed};
+        }
+    }
+    return $rows;
+}
+
+package main;
+
+# Whether a recycled cell's rendezvous in fact ran:
+# a pre-swap listing carrying the recorded worker,
+# the cash-out's own TERM to that tree, and the first
+# listing after that TERM - not some later one, so
+# no pass after the TERM judged the old table -
+# carrying the recycled pid and its presented child.
+# Returns the verdict and, for the diagnostic, the
+# probe's records in one line.
+sub _recycled_swap_evidence {
+    my ($rm) = @_;
+    my $term  = $rm->{_probe_term_after_listings};
+    my $first = $rm->{_probe_first_consumed};
+    my $ok    = ( $rm->{_probe_pre_swap}
+          && defined $term
+          && defined $first
+          && $first == $term + 1 ) ? 1 : 0;
+    my $line = join( ', ',
+        'listings=' . ( $rm->{_probe_listings} || 0 ),
+        'pre-swap=' . ( $rm->{_probe_pre_swap} ? 'yes' : 'no' ),
+        'term-after-listing=' . ( defined $term ? $term : 'never' ),
+        'swapped-at='
+          . ( defined $rm->{_probe_swapped_at} ? $rm->{_probe_swapped_at} : 'never' ),
+        'first-consumed=' . ( defined $first ? $first : 'never' ),
+        'consumed=' . ( $rm->{_probe_consumed} || 0 ) );
+    return ( $ok, $line );
+}
+
 # The recycled-pid cell, ahead of the fix for the
 # review body's additional finding on the record
 # cash-out: the passes after the first re-census and
@@ -3616,8 +3900,9 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
 # failed-listing cell's precedent: a recorded tree
 # staged under the real root, the cash-out driven
 # under a staged root that first copies the real
-# table for the recorded pids, and a helper that
-# rewrites the staged root inside the signal window
+# table for the recorded pids, and the rendezvous
+# probe above, which rewrites the staged root at
+# the first listing after the cash-out's own TERM
 # so the worker's pid stands there under an
 # unrelated process's own start token, with that
 # process's child presented as the recycled pid's
@@ -3694,30 +3979,28 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
         $cstat = substr( $cstat, 0, $rp + 2 ) . join( ' ', @f ) . "\n";
         _write( File::Spec->catfile( $cdir, 'stat' ), $cstat );
     }
-    my $swap_log  = File::Spec->catfile( $rc_home, 'wscratch', 'recyclehelper.log' );
-    my $swap_done = File::Spec->catfile( $rc_home, 'wscratch', 'recycle-swap.done' );
-    unlink $swap_done;
-    my $helper = _spawn_self( $rc_home, $swap_log,
-        DD1123_CHILD     => 'recyclehelper',
-        DD1123_SWAP_FROM => $payload,
-        DD1123_SWAP_TO   => $sroot,
-        DD1123_SWAP_DONE => $swap_done,
-        DD1123_DELAY     => 2 );
     require Developer::Dashboard::FileRegistry;
     require Developer::Dashboard::RuntimeManager;
     my $rc_files = Developer::Dashboard::FileRegistry->new( paths => $rc_paths );
-    my $rc_rm = bless { files => $rc_files }, 'Developer::Dashboard::RuntimeManager';
-    my $cash_start = time();
+    my $rc_rm = bless { files => $rc_files, _probe_swap => {
+            from           => $payload,
+            to             => $sroot,
+            worker         => $w_pair->[0],
+            descendant     => $d_pair->[0],
+            child          => $c_pid,
+            worker_ticks   => $w_pair->[1],
+            recycled_ticks => $u_pair->[1],
+            child_ticks    => $c_pair->[1],
+        } },
+      'D2RecycledTableProbe';
     {
         local $Developer::Dashboard::RuntimeManager::PROCFS_ROOT = $sroot;
         $rc_rm->_terminate_recorded_ajax_trees;
     }
-    my $cash_end = time();
-    _await_exit( $helper, 15 );
-    ok( -e $swap_done && ( $cash_end - ( stat $swap_done )[9] ) >= 1,
+    my ( $swap_seen, $swap_line ) = _recycled_swap_evidence($rc_rm);
+    ok( $swap_seen,
         'recycled pid: a later listing consumed the swapped table before the judgements (evidence)' )
-      or diag( 'swap done at ' . ( -e $swap_done ? ( stat $swap_done )[9] : 'never' )
-          . ", cash-out ran $cash_start to $cash_end" );
+      or diag("swap rendezvous: $swap_line");
     _judge_alive( 'recycled pid: the child presented under the recycled pid is not signalled',
         [$c_pair], 5 );
     _judge_alive( 'recycled pid: the unrelated process is not signalled',
@@ -3813,15 +4096,6 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
         $cstat = substr( $cstat, 0, $rp + 2 ) . join( ' ', @f ) . "\n";
         _write( File::Spec->catfile( $cdir, 'stat' ), $cstat );
     }
-    my $swap_log  = File::Spec->catfile( $rc_home, 'wscratch', 'recyclehelper7.log' );
-    my $swap_done = File::Spec->catfile( $rc_home, 'wscratch', 'recycle7-swap.done' );
-    unlink $swap_done;
-    my $helper = _spawn_self( $rc_home, $swap_log,
-        DD1123_CHILD     => 'recyclehelper',
-        DD1123_SWAP_FROM => $payload,
-        DD1123_SWAP_TO   => $sroot,
-        DD1123_SWAP_DONE => $swap_done,
-        DD1123_DELAY     => 2 );
     my $watch_out = File::Spec->catfile( $rc_home, 'wscratch', 'watchpair.out' );
     my $watch_start = File::Spec->catfile( $rc_home, 'wscratch', 'watchpair.start' );
     my $watch_log = File::Spec->catfile( $rc_home, 'wscratch', 'watchpair.log' );
@@ -3835,19 +4109,26 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     require Developer::Dashboard::RuntimeManager;
     require Time::HiRes;
     my $rc_files = Developer::Dashboard::FileRegistry->new( paths => $rc_paths );
-    my $rc_rm = bless { files => $rc_files }, 'Developer::Dashboard::RuntimeManager';
+    my $rc_rm = bless { files => $rc_files, _probe_swap => {
+            from           => $payload,
+            to             => $sroot,
+            worker         => $w_pair->[0],
+            descendant     => $d_pair->[0],
+            child          => $c_pid,
+            worker_ticks   => $w_pair->[1],
+            recycled_ticks => $u_pair->[1],
+            child_ticks    => $c_pair->[1],
+        } },
+      'D2RecycledTableProbe';
     _write( $watch_start, sprintf( "%.3f\n", Time::HiRes::time() ) );
-    my $cash_start = time();
     {
         local $Developer::Dashboard::RuntimeManager::PROCFS_ROOT = $sroot;
         $rc_rm->_terminate_recorded_ajax_trees;
     }
-    my $cash_end = time();
-    _await_exit( $helper, 15 );
-    ok( -e $swap_done && ( $cash_end - ( stat $swap_done )[9] ) >= 1,
+    my ( $swap_seen, $swap_line ) = _recycled_swap_evidence($rc_rm);
+    ok( $swap_seen,
         'wait-loop admission: a later listing consumed the swapped table before the judgements (evidence)' )
-      or diag( 'swap done at ' . ( -e $swap_done ? ( stat $swap_done )[9] : 'never' )
-          . ", cash-out ran $cash_start to $cash_end" );
+      or diag("swap rendezvous: $swap_line");
     _await_exit( $watcher, 30 );
     my %death;
     if ( open my $wf, '<', $watch_out ) {

@@ -1426,21 +1426,50 @@ like( ( eval { $runner->_run_code( source => '1', cwd => File::Spec->catdir( $ho
     # below passing in-process), and the old fixture discarded the
     # run's return value, so the shell's stderr and exit code that
     # would have named it were thrown away. perl on PATH runs on
-    # every route (see the timeout cell above), the double-quoted -e
-    # form is the one the PowerShell route rewrites to a temp file,
-    # and the code carries no shell metacharacter a double-quoted
-    # string would expand. The target travels as an absolute
-    # forward-slash path, so the removal owes nothing to the shell's
-    # own cwd or to a relative spelling either - this cell judges
-    # the restore failure, not cwd delivery. The bounded retry
-    # covers a transient Windows handle on the directory (indexer,
-    # antivirus); it cannot paper over a locked or non-empty one,
-    # which still stands after it and is named by the diag below.
-    my $target = $old_cwd;
-    $target =~ s{\\}{/}g;
-    my $source = qq{perl -e "for (1..50) { last if rmdir q{$target}; select undef, undef, undef, 0.1 } print -d q{$target} ? q{still-present} : q{removed}; exit(-d q{$target} ? 3 : 0)"};
+    # every route (see the timeout cell above), and the
+    # double-quoted -e form is the one the PowerShell route
+    # rewrites to a temp file.
+    #
+    # The target path stands nowhere in the command string
+    # (issue 479 review, item 49). It used to be embedded in
+    # that double-quoted -e code, so a $ or backtick in the
+    # home or temp path was expanded by sh, bash or zsh on
+    # POSIX and by Git's sh reading its script file on
+    # Windows, an unbalanced } ended the q{} early, and
+    # the forward-slash rewrite corrupted a POSIX name
+    # carrying a backslash;
+    # the remover then aimed at some other spelling and this
+    # cell judged the fixture, not the restore. Quoting the
+    # path harder cannot fix one string read by three routes,
+    # so the path crosses out of band instead: the env
+    # argument, which run_command locals into %ENV before the
+    # spawn and dashboard_child_env does not touch (it
+    # overlays PATH and PERL5LIB only). No shell ever parses
+    # the value, no Win32 command line carries it, and it
+    # keeps its native absolute spelling, so the removal owes
+    # nothing to the shell's own cwd or to a relative spelling
+    # either - this cell judges the restore failure, not cwd
+    # delivery.
+    #
+    # That is also why the code reads the variable as a hash
+    # slice, (@ENV{q{...}})[0], and never as $ENV{...}: a
+    # bare $ inside the double quotes is expanded by the
+    # POSIX and Git shells before perl sees it, while an
+    # escaped \$ would reach perl verbatim on the PowerShell
+    # route, whose rewrite lifts the code out of the quotes
+    # into a temp .pl file untouched - and there it is a
+    # scalar reference, not the path. The slice spelling
+    # carries no $, backtick, backslash or inner quote at
+    # all, so the identical bytes are the program after
+    # double-quote processing on one route and verbatim in
+    # the temp file on the other. The bounded retry covers a
+    # transient Windows handle on the directory (indexer,
+    # antivirus); it cannot paper over a locked or non-empty
+    # one, which still stands after it and is named by the
+    # diag below.
+    my $source = q{perl -e "for (1..50) { last if rmdir((@ENV{q{DD_T103_RESTORE_TARGET}})[0]); select undef, undef, undef, 0.1 } print -d((@ENV{q{DD_T103_RESTORE_TARGET}})[0]) ? q{still-present} : q{removed}; exit(-d((@ENV{q{DD_T103_RESTORE_TARGET}})[0]) ? 3 : 0)"};
     my @result;
-    my $err = eval { @result = $runner->_run_command( source => $source, cwd => $run_cwd, timeout_ms => 30000 ); 1 } ? '' : $@;
+    my $err = eval { @result = $runner->_run_command( source => $source, cwd => $run_cwd, timeout_ms => 30000, env => { DD_T103_RESTORE_TARGET => $old_cwd } ); 1 } ? '' : $@;
     chdir $home or die $!;
     if ( -d $old_cwd ) {
 
@@ -1477,7 +1506,16 @@ like( ( eval { $runner->_run_code( source => '1', cwd => File::Spec->catdir( $ho
     my $run_cwd = File::Spec->catdir( $home, 'restore-run-code' );
     make_path( $old_cwd, $run_cwd );
     chdir $old_cwd or die $!;
-    my $err = eval { $runner->_run_code( source => qq{rmdir '$old_cwd'; 0}, cwd => $run_cwd, timeout_ms => 2000 ); 1 } ? '' : $@;
+
+    # Same out-of-band crossing as the command twin above, for
+    # the same reason in its in-process form: no shell reads
+    # this code, but a path embedded in a single-quoted Perl
+    # literal is still broken by an apostrophe in the home
+    # path, and a backslash pair in it collapses to one.
+    # _run_code locals the env argument into %ENV around
+    # the eval, and with no shell
+    # in between the plain $ENV{...} spelling is honest here.
+    my $err = eval { $runner->_run_code( source => q{rmdir $ENV{DD_T103_RESTORE_TARGET}; 0}, cwd => $run_cwd, timeout_ms => 2000, env => { DD_T103_RESTORE_TARGET => $old_cwd } ); 1 } ? '' : $@;
     chdir $home or die $!;
     like( $err, qr/Unable to restore cwd/, '_run_code dies when it cannot chdir back to the original cwd' );
 }
@@ -2138,8 +2176,25 @@ RECORDER
     local *Developer::Dashboard::CollectorRunner::_reap_child_process = sub { return 1 };
     local *Developer::Dashboard::CollectorRunner::sleep               = sub { return 0 };
     local *Developer::Dashboard::CollectorRunner::_taskkill_command   = sub { $helper_calls++; return ( $^X, $recorder ) };
+    # The filtered CIM read answers per pid, as the real one does:
+    # only the worker carries the worker argv, its command
+    # descendants are plain processes, and each live holder stands
+    # in the generation the tree listing below names for it. One
+    # answer for every pid made the proven descendants holders of
+    # another generation, whom the seam rightly refuses. The older
+    # 808083 is exact against its own row too, so the generation
+    # bound alone refuses it, never a tick mismatch. A pid nobody
+    # listed reads as no holder at all, never as the worker.
+    my %live_identity = (
+        808080 => [ "perl _dashboard-core collector-worker-foreground --name $name --loop-pid $$", 1000, '111' ],
+        808081 => [ 'cmd.exe /c perl -e sleep', 1000, '222' ],
+        808082 => [ 'perl -e sleep',            1000, '333' ],
+        808083 => [ 'perl -e sleep',            1000, '50' ],
+    );
     local *Developer::Dashboard::CollectorRunner::_worker_process_identity = sub {
-        return ( "perl _dashboard-core collector-worker-foreground --name $name --loop-pid $$", 1000, '111' );
+        my ( undef, $want ) = @_;
+        my $live_row = $live_identity{$want};
+        return $live_row ? @{$live_row} : ( undef, undef, undef );
     };
     my $tree_rows = [
         { pid => 808080, ppid => 1,      started => '111' },
@@ -2578,7 +2633,16 @@ ok( !defined $runner->stop_loop('stop.missing'), 'stop_loop returns undef with n
     make_path( $skill_lib, $alias_root );
     my $folder_module = File::Spec->catfile( $skill_lib, 'Folder.pm' );
     open my $folder_fh, '>', $folder_module or die "Unable to write $folder_module: $!";
-    print {$folder_fh} "package Folder;\nsub collector_root { return '$alias_root'; }\n1;\n";
+
+    # No shell reads this one, but the path is still embedded
+    # in a single-quoted Perl literal, where an apostrophe in
+    # the home path ends it early and a backslash pair
+    # collapses to one. Backslash and apostrophe are the only
+    # two characters that literal treats specially, so
+    # escaping exactly those makes the module return the path
+    # byte for byte.
+    ( my $alias_literal = $alias_root ) =~ s/([\\'])/\\$1/g;
+    print {$folder_fh} "package Folder;\nsub collector_root { return '$alias_literal'; }\n1;\n";
     close $folder_fh or die "Unable to close $folder_module: $!";
     my $folder_result = $runner->run_once(
         { name => 'problem28.folder-alias', command => 'true', cwd => 'collectorpaths.collector_root' } );
@@ -2707,6 +2771,174 @@ ok( !defined $runner->stop_loop('stop.missing'), 'stop_loop returns undef with n
     ok( @checks >= 2 && @checks <= 4, 'a loop with a lifetime owner polls it once per poll period of slept time, not on every slice' );
     is_deeply( $checks[0], [ 'coverage.owner', $owner, $workers ],
         'the sleep hands the loop name, the owner state and the workers to the owner check' );
+}
+
+# ===========================================================================
+# Issue 479, CodeRabbit PR 582 findings 19 and 26: a census row is not
+# the process now holding its number. Judged by interval, not by the
+# word TOCTOU. POSIX here is fresh per phase with no sleep in it - the
+# group census before TERM, a fresh census in _kill_proven_group_members
+# after the grace, the command census before TERM and a fresh one for
+# the descendant KILL after its reap poll - and a Linux census measured
+# 5-7ms, so that much is the accepted compare-to-send instant. The seam
+# is shared with roads that are not an instant: a Windows tree listing
+# (a full CIM enumeration, seconds by this file's own note at
+# _worker_process_identity) is reused across the root's filtered CIM
+# re-verification and then one taskkill spawn per descendant, the
+# command's CIM listing across its root and descendant taskkills, and
+# on macOS ps spawns stand between census and send. A descendant that
+# ends in that window - its root is stopped first, so ending is the
+# ordinary case - and whose number is reissued is signalled on the
+# saved row alone, because neither descendant kind ever reads the live
+# holder. Every other kind in these files already does: the loop and
+# worker tokens exact against the live holder at this seam, the menu
+# member re-judged by a fresh per-process read, ActionRunner through
+# validate_and_signal. The pin is only that a holder ALREADY in another
+# generation when the seam judges it is refused; the compare-to-send
+# gap after a live read, no pidfd or held handle riding the proof,
+# stays the named residual and nothing here asks for a handle.
+# ===========================================================================
+{
+    my $cr_alive = sub {
+        my ($pid) = @_;
+        my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+        return $row && ( $row->{state} // '' ) ne 'Z' ? 1 : 0;
+    };
+    my $cr_gone = sub {
+        my ($pid) = @_;
+        for ( 1 .. 100 ) {
+            return 1 if !$cr_alive->($pid);
+            select undef, undef, undef, 0.05;
+        }
+        return $cr_alive->($pid) ? 0 : 1;
+    };
+    my $cr_end = sub {
+        my ($pid) = @_;
+        return if !$pid;
+        kill 9, $pid;
+        waitpid( $pid, 0 );
+        return;
+    };
+
+    SKIP: {
+        skip 'the group and command descendant stagings need POSIX signals', 6
+          if $^O eq 'MSWin32';
+
+        # Finding 19, group member: the row names the live number in
+        # an earlier generation, descent and group exact as the
+        # census read them. That is the reissued number, not a
+        # malformed proof, so only a live read can refuse it.
+        for my $case (qw(stale control)) {
+            my $pid  = _spawn_sleeping_loop_process( "cr582 group $case", 0 );
+            my $live = $runner->_loop_start_token($pid);
+            my %row  = %{$live};
+            if ( $case eq 'stale' ) {
+                $row{ticks}   = int( $row{ticks} / 2 )   if $row{ticks};
+                $row{started} = $row{started} - 1000    if $row{started};
+            }
+            my %leader;
+            $leader{ticks}   = int( $row{ticks} / 2 ) if $row{ticks};
+            $leader{started} = $row{started} - 10    if $row{started};
+            my $leader_pid = 999999;
+            my $rows = [
+                { pid => $leader_pid, ppid => 1, pgid => $leader_pid,
+                  state => 'S', %leader },
+                { pid => $pid, ppid => $leader_pid, pgid => $leader_pid,
+                  state => 'S', %row },
+            ];
+            my $premise = $live && $cr_alive->($pid);
+            my $sent = $runner->_signal_proven(
+                'TERM', $pid,
+                {   kind       => 'group-member',
+                    rows       => $rows,
+                    leader     => $leader_pid,
+                    generation => \%leader,
+                    recorded   => undef,
+                } );
+            if ( $case eq 'stale' ) {
+                ok( $premise,
+                    'issue 479: a live holder stands under a census row of an earlier generation (premise)' );
+                ok( !$sent && $cr_alive->($pid),
+                    'issue 479: a group member whose number was reissued since the census is never signalled on the saved row' );
+            }
+            else {
+                ok( $sent && $cr_gone->($pid),
+                    'issue 479: control, a group member still in the censused generation is signalled' );
+            }
+            $cr_end->($pid);
+        }
+
+        # Finding 26, command descendant: the recorded stamp exact
+        # against the saved row, which is all the seam reads today,
+        # and another generation holding the number live.
+        for my $case (qw(stale control)) {
+            my $pid = _spawn_sleeping_loop_process( "cr582 command $case", 0 );
+            my $all = Developer::Dashboard::CommandRunner::_process_census_rows();
+            my ($real) = grep { $_->{pid} == $pid } @{ $all || [] };
+            my $started = $real
+              ? ( $case eq 'stale' ? int( $real->{started} / 2 ) : $real->{started} )
+              : 0;
+            my $rows = [ { pid => $pid, ppid => 1, pgid => $pid, sid => $pid,
+                           state => 'S', started => "$started" } ];
+            my $premise = $real && $cr_alive->($pid);
+            my $sent = $real
+              ? Developer::Dashboard::CommandRunner::_signal_proven(
+                    'TERM', $pid,
+                    {   kind     => 'descendant',
+                        rows     => $rows,
+                        root     => 999998,
+                        recorded => { $pid => "$started" },
+                    } )
+              : undef;
+            if ( $case eq 'stale' ) {
+                ok( $premise,
+                    'issue 479: a live holder stands under a recorded descendant stamp of an earlier generation (premise)' );
+                ok( defined $sent && !$sent && $cr_alive->($pid),
+                    'issue 479: a command descendant whose number was reissued since the census is never signalled on the saved row' );
+            }
+            else {
+                ok( $sent && $cr_gone->($pid),
+                    'issue 479: control, a command descendant still in the recorded generation is signalled' );
+            }
+            $cr_end->($pid);
+        }
+    }
+
+    # Finding 19, the Windows half, where the interval is longest:
+    # the listing bounds the descendant to the root's generation,
+    # and the live CIM identity of that number is another process.
+    # Evidence seams only, in this file's manner - the listing, the
+    # filtered CIM read, the per-process row and the taskkill
+    # program - the gate itself for real.
+    {
+        my $pid        = _spawn_sleeping_loop_process( 'cr582 windows descendant', 0 );
+        my $live_ticks = '999';
+        no warnings 'redefine';
+        local *Developer::Dashboard::CollectorRunner::is_windows = sub { return 1 };
+        local *Developer::Dashboard::CollectorRunner::_taskkill_command
+          = sub { return ( $^X, '-e', 'exit 0', '--' ) };
+        local *Developer::Dashboard::CollectorRunner::_worker_process_identity = sub {
+            my ( undef, $want ) = @_;
+            return ( 'perl', 1000, $want == 808080 ? '111' : $live_ticks );
+        };
+        local *Developer::Dashboard::GoRoutine::process_row = sub {
+            my ($want) = @_;
+            return { pid => $want, ppid => 808080, state => 'S',
+                     start_token => $want == 808080 ? '111' : $live_ticks };
+        };
+        my $rows = [
+            { pid => 808080, ppid => 1,      started => '111' },
+            { pid => $pid,   ppid => 808080, started => '222' },
+        ];
+        my $proof = { kind => 'windows-descendant', rows => $rows,
+                      root => 808080, bound => '111' };
+        ok( !$runner->_signal_proven( 'TASKKILL', $pid, $proof ),
+            'issue 479: a Windows descendant reissued since the tree listing is never taskkilled on the listing alone' );
+        $live_ticks = '222';
+        ok( $runner->_signal_proven( 'TASKKILL', $pid, $proof ),
+            'issue 479: control, a Windows descendant still in the listed generation is taskkilled' );
+        $cr_end->($pid);
+    }
 }
 
 done_testing;

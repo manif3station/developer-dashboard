@@ -110,6 +110,65 @@ sub _unproven_stop_detail {
     return ( [ map { $_->[2] } grep { $_->[0] eq 'terminate' } @{$calls} ], [] );
 }
 
+# _real_child_state($pid)
+# Issue 479, item 61: the one question cleanup may act on, answered by the
+# kernel and by nothing else. A WNOHANG waitpid answering zero is the only
+# proof that the pid still stands as this process's own unreaped child, and
+# an unreaped child's number cannot have been reissued, even where it exits
+# a moment later and stands as a zombie until this process collects it. A
+# waitpid that collects the child here, or answers ECHILD because the
+# fixture's own _died_for_real or the supervisor's identity gate already
+# collected it, ends the proof in the same moment: the number may by then
+# belong to anybody, so nobody is signalled on it. An interrupted wait
+# answered nothing and is asked again; any other answer proves nothing.
+# This test process installs no SIGCHLD disposition and runs no other
+# waiter, so no reaper stands between the proof and a send it permits.
+# Input: pid integer spawned by this process.
+# Output: 'standing', 'collected' or 'unproven'.
+sub _real_child_state {
+    my ($pid) = @_;
+    local $?;
+    for ( 1 .. 100 ) {
+        my $collected   = waitpid( $pid, WNOHANG );
+        my $interrupted = $!{EINTR};
+        my $no_child    = $!{ECHILD};
+        return 'standing'  if $collected == 0;
+        return 'collected' if $collected == $pid;
+        next if $interrupted;
+        return $no_child ? 'collected' : 'unproven';
+    }
+    return 'unproven';
+}
+
+# _cleanup_real_child($pid)
+# Ends one real fixture child without ever signalling a collected number.
+# The grace-exit controls reach here already reaped - _died_for_real
+# collected the child in the act of proving its death, or the supervisor's
+# gate collected the zombie - and the old unconditional KILL then aimed at
+# a bare number a reused pid could hold. Now KILL is sent only where the
+# kernel has just proven the child this process's own and unreaped, and the
+# reap after it is bounded where the old blocking waitpid could hang the
+# file for ever. The child spawns nobody, so the leader alone is the whole
+# cleanup. A child still standing after the bound, or one whose state
+# cannot be proven at all, is a loud fixture failure, never a silent leak
+# and never a signal on a guess.
+# Input: pid integer spawned by this process. Output: none, or dies.
+sub _cleanup_real_child {
+    my ($pid) = @_;
+    my $state = _real_child_state($pid);
+    return if $state eq 'collected';
+    die "real child $pid state could not be proven, so nobody was signalled on its number"
+      if $state ne 'standing';
+    kill 9, $pid;
+    for ( 1 .. 500 ) {
+        $state = _real_child_state($pid);
+        return if $state eq 'collected';
+        die "real child $pid state could not be proven after KILL" if $state ne 'standing';
+        select undef, undef, undef, 0.01;
+    }
+    die "real child $pid still standing unreaped 5 seconds after KILL";
+}
+
 # _real_child_shape($ignore_term, $poll, $timeout_ms)
 # The positive control: one real child of this process, spawned for real
 # through GoRoutine and ready (its TERM disposition set) before the
@@ -155,19 +214,23 @@ sub _real_child_shape {
         local *Developer::Dashboard::GoRoutine::wait_process = sub { push @calls, [ wait => @_ ]; return 0 };
         $status = $run->($timeout_ms);
     }
-    kill 9, $pid;
-    waitpid( $pid, 0 );
+    _cleanup_real_child($pid);
     return ( $status, \@calls, $pid );
 }
 
 # _died_for_real($pid)
 # Waits, bounded, until the real child has really died, reaping it in the
-# act - what a process_exited answer of true claims. Output: boolean.
+# act - what a process_exited answer of true claims. The kernel's wait
+# answer is the whole of it: no existence probe stands beside it, because
+# a probe of a number already collected reads whoever holds the number
+# now, not this child. A state that cannot be proven claims no death.
+# Output: boolean.
 sub _died_for_real {
     my ($pid) = @_;
     for ( 1 .. 500 ) {
-        return 1 if waitpid( $pid, WNOHANG ) == $pid;
-        return 1 if !kill 0, $pid;
+        my $state = _real_child_state($pid);
+        return 1 if $state eq 'collected';
+        return 0 if $state ne 'standing';
         select undef, undef, undef, 0.01;
     }
     return 0;
@@ -334,7 +397,7 @@ for my $payload (
 # the Windows road delegates to CommandRunner's census gate, covered
 # there, and its stubbed tree call already stands in every block above.
 SKIP: {
-    skip 'real-child gate controls are the POSIX road', 8 if $^O eq 'MSWin32';
+    skip 'real-child gate controls are the POSIX road', 11 if $^O eq 'MSWin32';
     my ( undef, $calls, $pid ) = _real_child_shape( 1,
         sub { select undef, undef, undef, 1.1 if $_[0] == 1; return 0 }, 1 );
     is_deeply( [ map { $_->[0] } @{$calls} ], [ 'terminate', 'terminate', 'wait' ],
@@ -361,6 +424,26 @@ SKIP: {
         sub { my ( $n, $p ) = @_; if ( $n == 1 ) { _deliver_stop_signal('INT'); return 0 } return _died_for_real($p) }, 0 );
     is_deeply( [ map { $_->[0] } @{$calls} ], [ 'terminate', 'wait' ],
         'control: INT handling terminates then reaps the proven command child' );
+
+    # Item 61 cleanup controls. In every control above the child reaches
+    # cleanup already collected or a zombie the first wait collects, so
+    # the standing road - the backstop that matters exactly where the
+    # supervisor left its child alive - is proven here on a child nobody
+    # has signalled: cleanup KILLs it while the kernel still holds it this
+    # process's own unreaped child and reaps it, leaving no zombie. The
+    # second run is the collected road the grace-exit controls take; what
+    # a test can prove of it is the return, the no-signal half standing on
+    # the state gate above, since no test can force a pid reissue to watch.
+    my $standing = $_real_spawn->( [ $^X, '-e', 'select undef, undef, undef, 60' ],
+        { process_group => 1 } );
+    die "cleanup control spawn failed" if !$standing;
+    is( _real_child_state($standing), 'standing',
+        'control: an unsignalled fixture child stands as this process own unreaped child' );
+    _cleanup_real_child($standing);
+    is( _real_child_state($standing), 'collected',
+        'control: cleanup KILLs and reaps a proven standing child, leaving no zombie' );
+    ok( eval { _cleanup_real_child($standing); 1 },
+        'control: cleanup on an already collected child returns on the state gate alone' );
 }
 
 done_testing;

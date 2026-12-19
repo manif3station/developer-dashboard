@@ -942,9 +942,11 @@ sub _start_web_background {
         # proven listener is recorded; none proven keeps
         # polling to the bound, then the spawn is torn down.
         my @own_listeners;
+        my $generations = {};
         if (@listener_pids) {
-            my $proven =
-              $self->_identity_gate( \@listener_pids, anchors => [$anchor], kind => 'serve' );
+            my $proven;
+            ( $proven, $generations ) = $self->_identity_gate_generations(
+                \@listener_pids, anchors => [$anchor], kind => 'serve' );
             @own_listeners = grep { $proven->{$_} } @listener_pids;
         }
         if (@own_listeners && $self->_port_accepting_connections($port)) {
@@ -961,20 +963,33 @@ sub _start_web_background {
             # it is the pid stop_web can terminate and reap), otherwise
             # the listener the other listeners were forked from.
             my $listener_pid = $self->_preferred_listener_pid( $pid, @own_listeners );
-            my $state = {
-                host         => $host,
-                pid          => $listener_pid,
-                port         => $port + 0,
-                process_name => $self->_web_process_title( $host, $port ),
-                started_at   => _now_iso8601( tz => 'utc' ),
-                status       => 'running',
-                workers      => $workers + 0,
-                ssl          => $ssl + 0,
-                $self->_record_identity_fields( $listener_pid, 'serve' ),
-            };
-            $self->{files}->write( 'web_pid', "$listener_pid\n" );
-            $self->_write_web_state($state);
-            return $listener_pid;
+
+            # Issue 479, PR 582 review: the port probe above
+            # stands between the gate and the record, so the
+            # holder is compared with the generation the
+            # gate approved before anything is written. A
+            # listener reissued or gone inside that interval
+            # mints nothing and is never returned accepted;
+            # the poll runs on, and a holder that stands
+            # again is judged whole on a later poll.
+            my $identity = $self->_approved_record_identity_fields(
+                $listener_pid, 'serve', $generations->{$listener_pid} );
+            if ($identity) {
+                my $state = {
+                    host         => $host,
+                    pid          => $listener_pid,
+                    port         => $port + 0,
+                    process_name => $self->_web_process_title( $host, $port ),
+                    started_at   => _now_iso8601( tz => 'utc' ),
+                    status       => 'running',
+                    workers      => $workers + 0,
+                    ssl          => $ssl + 0,
+                    %{$identity},
+                };
+                $self->{files}->write( 'web_pid', "$listener_pid\n" );
+                $self->_write_web_state($state);
+                return $listener_pid;
+            }
         }
         sleep $self->_runtime_poll_interval;
     }
@@ -1045,9 +1060,10 @@ sub _start_web_windows_background {
         # showed was minted here - spawn X beside an
         # unmarked stranger Y recorded and returned Y, and a
         # later stop proved it from that record.
-        my $proven = @listener_pids
-          ? $self->_identity_gate( \@listener_pids, anchors => [$anchor], kind => 'serve' )
-          : {};
+        my ( $proven, $generations ) = @listener_pids
+          ? $self->_identity_gate_generations( \@listener_pids,
+            anchors => [$anchor], kind => 'serve' )
+          : ( {}, {} );
         @unproven = grep { !$proven->{$_} } @listener_pids;
         @listener_pids = grep { $proven->{$_} } @listener_pids;
         if (@listener_pids) {
@@ -1065,8 +1081,24 @@ sub _start_web_windows_background {
                 ssl          => $ssl + 0,
             };
             if ( $self->_port_accepting_connections($port) ) {
-                $accepted = 1;
-                last;
+
+                # Issue 479, PR 582 review: as the POSIX
+                # start. The descendant's generation stands
+                # only in the gate listing - the spawn anchor
+                # names nobody below the spawn - and it is
+                # compared with the holder standing after
+                # the port probe, before the loop is left.
+                # A reissued or gone listener accepts
+                # nothing; the poll runs on and judges what
+                # stands then whole.
+                my $identity = $self->_approved_record_identity_fields(
+                    $listener_pid, 'serve', $generations->{$listener_pid} );
+                if ($identity) {
+                    $running->{_identity_fields} = $identity;
+                    $accepted = 1;
+                    last;
+                }
+                $running = undef;
             }
         }
         else {
@@ -1086,6 +1118,7 @@ sub _start_web_windows_background {
     # port accepted mints a record; exhaustion without it
     # is the named failure below, as on POSIX.
     if ( $running && $accepted ) {
+        my $identity = delete $running->{_identity_fields};
         my $state = {
             %{$running},
             host         => $host,
@@ -1096,7 +1129,7 @@ sub _start_web_windows_background {
             status       => 'running',
             workers      => $workers + 0,
             ssl          => $ssl + 0,
-            $self->_record_identity_fields( $running->{pid} ? $running->{pid} : $pid, 'serve' ),
+            %{$identity},
         };
         $self->{files}->write( 'web_pid', "$state->{pid}\n" );
         $self->_write_web_state($state);
@@ -1420,17 +1453,99 @@ sub _identity_token {
 # Input: pid and kind. Output: hash of record fields.
 sub _record_identity_fields {
     my ( $self, $pid, $kind ) = @_;
+    return $self->_record_identity_fields_from_token( $kind,
+        scalar eval { $self->_identity_token($pid) } );
+}
+
+# _record_identity_fields_from_token($kind, $token)
+# The record fields above, from a token the caller already
+# holds, so a verified generation is written as judged and
+# never re-read into another one.
+# Input: kind and token hash reference or undef.
+# Output: hash of record fields.
+sub _record_identity_fields_from_token {
+    my ( $self, $kind, $token ) = @_;
     my %fields = ( kind => $kind );
     if ( ref $self && $self->{paths} ) {
         $fields{runtime} = $self->{paths}->state_root;
         $fields{home}    = $self->{paths}->home;
     }
-    my $token = eval { $self->_identity_token($pid) };
     if ($token) {
         $fields{startticks} = $token->{ticks}   if defined $token->{ticks};
         $fields{starttime}  = $token->{started} if defined $token->{started};
     }
     return %fields;
+}
+
+# _identity_gate_generations(\@pids, %opts)
+# Issue 479, PR 582 review: the gate's verdict names pids,
+# never the generations it approved, and a record minted
+# from a token re-read after the gate laundered a pid
+# reissued inside that interval - the replacement holder
+# persisted under its own ticks, which a later stop then
+# proved in full. A road that mints a record therefore
+# takes its listing once, reads every candidate's token
+# from that listing (the creation epoch where no listing
+# exists, before the gate, so a holder that moves between
+# the reads can only mismatch), and hands the same listing
+# to the gate: the token carried is the generation judged,
+# for a descendant no anchor names as much as for a spawn.
+# Input: array reference of pids and gate options.
+# Output: sealed verdict, and a hash reference of pid to
+# approved token (undef where none was readable).
+sub _identity_gate_generations {
+    my ( $self, $pids, %opts ) = @_;
+    my $rows = $self->_identity_rows;
+    my %generation;
+    for my $pid ( @{ $pids || [] } ) {
+        next if !defined $pid || $pid !~ /^\d+$/;
+        $generation{$pid} = defined $rows
+          ? $self->_identity_token( $pid, $rows )
+          : eval { $self->_identity_token($pid) };
+    }
+    my $proven = $self->_identity_gate( $pids, %opts, rows => $rows );
+    return ( $proven, \%generation );
+}
+
+# _generation_unchanged($approved, $live)
+# Whether a live token is the approved generation: ticks
+# decide alone where both sides carry them, as the anchor
+# judgement reads (the boot-carried epoch can shift under
+# one generation), the epoch is the fallback, and a side
+# missing, or nothing comparable, is no proof at all.
+# Input: two token hash references or undef. Output: boolean.
+sub _generation_unchanged {
+    my ( $approved, $live ) = @_;
+    return 0 if !$approved || !$live;
+    for my $key (qw(ticks started)) {
+        next if !defined $approved->{$key} || !defined $live->{$key};
+        return "$approved->{$key}" eq "$live->{$key}" ? 1 : 0;
+    }
+    return 0;
+}
+
+# _approved_record_identity_fields($pid, $kind, $approved)
+# The record fields for a gate-approved pid, only where the
+# holder standing now is still the approved generation. A
+# reissued, gone or unreadable holder mints nothing: the
+# caller polls again, keeps the record it had, or fails its
+# start, and no pid is published for a serve that is gone.
+# The approved ticks stand in the record where they were
+# read; the epoch is the live one, so a boot shift under
+# one generation is recorded as it now stands.
+# Input: pid, kind, approved token.
+# Output: hash reference of record fields, or undef.
+sub _approved_record_identity_fields {
+    my ( $self, $pid, $kind, $approved ) = @_;
+    my $live = eval { $self->_identity_token($pid) };
+    return undef if !_generation_unchanged( $approved, $live );
+    my %token;
+    $token{ticks} = defined $approved->{ticks} ? $approved->{ticks} : $live->{ticks}
+      if defined $approved->{ticks} || defined $live->{ticks};
+    $token{started} =
+      defined $live->{started} ? $live->{started} : $approved->{started}
+      if defined $live->{started} || defined $approved->{started};
+    return { $self->_record_identity_fields_from_token( $kind, \%token ) };
 }
 
 # _identity_records()
@@ -4418,6 +4533,24 @@ sub _ajax_record_anything_standing {
 # Output: true value.
 sub _signal_ajax_record {
     my ( $self, $rows, $rec, $targets, $sig, $own_group ) = @_;
+    my @individual = $self->_ajax_record_signal_pids( $rows, $rec, $targets );
+    $self->_gated_kill( $sig,
+        $self->_checked_proof(
+            'gate-roots-token-targets-retained-pairs', @individual ),
+        @individual );
+    return 1;
+}
+
+# _ajax_record_signal_pids($rows, $rec, $targets)
+# The exact pids one record's reach names in one listing,
+# judged whole in that listing and signalled by nobody
+# here, so the KILL step can carry the set it TERMd across
+# its grace and revalidate those generations - and only
+# those - in the listing taken after it.
+# Input: listing rows, record hash reference, census pairs.
+# Output: list of pids.
+sub _ajax_record_signal_pids {
+    my ( $self, $rows, $rec, $targets ) = @_;
 
     # Issue 479: no group signal at all. A group send reaches
     # members no census in this listing proved - a younger
@@ -4461,13 +4594,8 @@ sub _signal_ajax_record {
         $valid;
     } @{ $targets || [] };
     my @retained_pids = map { $_->[0] } @{ $retained || [] };
-    my @individual = grep { !$signalled{$_}++ && $_ != $$ && $_ > 1 }
+    return grep { !$signalled{$_}++ && $_ != $$ && $_ > 1 }
       ( keys %$roots, @target_pids, @retained_pids );
-    $self->_gated_kill( $sig,
-        $self->_checked_proof(
-            'gate-roots-token-targets-retained-pairs', @individual ),
-        @individual );
-    return 1;
 }
 
 # _census_recorded_ajax_trees()
@@ -4772,8 +4900,7 @@ sub _terminate_recorded_ajax_trees {
                 unlink $rec->{file};
             }
         }
-        return ( @survivors || @unproven || %unclean ) ? 0 : 1;
-    }
+        return ( @survivors || @unproven || %unclean ) ? 0 : 1;    }
     my @records = $self->_read_ajax_spawn_records;
     return 1 if !@records;
     my $own_group = getpgrp(0);
@@ -4985,14 +5112,69 @@ sub _terminate_recorded_ajax_trees {
             }
         }
         if ($fresh_termed) {
+
+            # Issue 479, PR 582 review: the grace is two
+            # seconds, and the KILL used to be judged whole
+            # against the census taken before it, for every
+            # active record, the old worker included - a
+            # pid reissued inside the grace took a KILL
+            # meant for the dead generation, where the
+            # Windows road already re-proves its record
+            # after its wait. The set each record TERMd is
+            # carried across the grace as generations, the
+            # listing is taken again after it, and the KILL
+            # reaches only a carried pid still standing
+            # under its own token there. Refreshing the
+            # census whole instead would admit a root first
+            # found after the grace to a KILL with no TERM
+            # before it, the very shape the grace stands
+            # against: what was born inside the grace takes
+            # no KILL here, keeps its record standing below,
+            # and is judged whole by the next cash-out. A
+            # listing that fails after the grace sends no
+            # KILL on the stale one and preserves the
+            # records, the discipline of every re-read above.
+            my %by_pid = map { $_->{pid} => $_ } @$rows;
+            for my $rec (@active) {
+                $rec->{_kill_generations} = {
+                    map {
+                        my $row = $by_pid{$_};
+                        $_ => {
+                            ticks   => $row ? $row->{ticks}   : undef,
+                            started => $row ? $row->{started} : undef,
+                        }
+                    } $self->_ajax_record_signal_pids( $rows, $rec,
+                        $rec->{targets} )
+                };
+            }
             my $grace = 0;
             while ( $grace < 2 ) {
                 _charged_sleep $self->_runtime_poll_interval;
                 $grace += $self->_runtime_poll_interval;
             }
+            $rows = $self->_proc_tree_rows;
+            return 1 if !defined $rows;
+            %by_pid = map { $_->{pid} => $_ } @$rows;
+            for my $rec (@active) {
+                my $carried = delete $rec->{_kill_generations};
+                my @individual = grep {
+                    my $row = $by_pid{$_};
+                    $row
+                      && ( $row->{state} || '' ) ne 'Z'
+                      && _generation_unchanged( $carried->{$_},
+                        { ticks => $row->{ticks}, started => $row->{started} } );
+                } keys %{$carried};
+                $self->_gated_kill( 'KILL',
+                    $self->_checked_proof(
+                        'gate-roots-token-targets-retained-pairs', @individual ),
+                    @individual );
+            }
         }
-        for my $rec (@active) {
-            $self->_signal_ajax_record( $rows, $rec, $rec->{targets}, 'KILL', $own_group );
+        else {
+            for my $rec (@active) {
+                $self->_signal_ajax_record( $rows, $rec, $rec->{targets}, 'KILL',
+                    $own_group );
+            }
         }
         my $settle = 0;
         while ( $settle < 2 ) {
@@ -6675,16 +6857,46 @@ sub _set_collector_supervisor_targets {
     # kind and scope, so the immediate stop could no longer
     # prove the watchdog its own spawner recorded and left
     # it standing. The recorded proof rides along while it
-    # still names the holder; a supervisor proven by marker
-    # alone is recorded on its live token now.
+    # still names the holder. A supervisor the record does
+    # not prove - the marker-alone road - is never recorded
+    # on a token merely re-read here: the running check
+    # above proved a generation and carried none of it, so
+    # a pid reissued between that gate and a bare re-read
+    # was persisted under the replacement holder's own
+    # ticks, and a later stop proved that unmarked stranger
+    # from the record in full. The token is minted only
+    # from a fresh gate at write time, shape and all, and
+    # only as the generation that gate approved; a holder
+    # the fresh gate cannot prove, or one that moved inside
+    # it, keeps its seat and its targets with no token at
+    # all - tokenless proves nobody, and refusing the pid
+    # here would start a second watchdog beside a running
+    # one on a read that may only have failed.
     my %identity;
     if ($pid) {
-        %identity =
-            $self->_record_proves_pid( $existing, $pid, undef,
-                'collector-supervisor' )
-          ? map { defined $existing->{$_} ? ( $_ => $existing->{$_} ) : () }
-              qw(kind startticks starttime runtime home)
-          : $self->_record_identity_fields( $pid, 'collector-supervisor' );
+        if ( $self->_record_proves_pid( $existing, $pid, undef,
+                'collector-supervisor' ) )
+        {
+            %identity =
+              map { defined $existing->{$_} ? ( $_ => $existing->{$_} ) : () }
+              qw(kind startticks starttime runtime home);
+        }
+        else {
+            my ( $proven, $generations ) = $self->_identity_gate_generations(
+                [$pid],
+                kind           => 'collector-supervisor',
+                ancestor_kinds => ['serve'],
+            );
+            my $approved =
+              $proven->{$pid} && $self->_collector_supervisor_shape($pid)
+              ? $self->_approved_record_identity_fields( $pid,
+                'collector-supervisor', $generations->{$pid} )
+              : undef;
+            %identity = $approved
+              ? %{$approved}
+              : $self->_record_identity_fields_from_token(
+                'collector-supervisor', undef );
+        }
         $identity{kind} = 'collector-supervisor';
     }
     $self->_write_collector_supervisor_state(
@@ -7792,6 +8004,21 @@ sub _is_collector_supervisor {
       if ref $record eq 'HASH'
       && $self->_record_proves_pid( $record, $pid, undef, 'collector-supervisor' );
     return 0 if !$self->_proven_own_pid( $pid, kind => 'collector-supervisor', ancestor_kinds => ['serve'] );
+    return $self->_collector_supervisor_shape($pid);
+}
+
+# _collector_supervisor_shape($pid)
+# The shape half of _is_collector_supervisor alone: the
+# supervisor environ flag, its exact title, or the helper
+# command shape. Shape is candidacy, never identity -
+# every runtime's supervisor carries it - so this is
+# called only after the central gate has proven the
+# holder, by _is_collector_supervisor above and by the
+# targets rewrite minting a token from its fresh gate.
+# Input: process id integer.
+# Output: boolean supervisor-shape flag.
+sub _collector_supervisor_shape {
+    my ( $self, $pid ) = @_;
     my $marker = $self->_read_process_env_marker( $pid, 'DEVELOPER_DASHBOARD_COLLECTOR_SUPERVISOR' );
     return 1 if defined $marker && $marker eq '1';
     my $title = $self->_read_process_title($pid);
@@ -10521,10 +10748,22 @@ sub _proven_ready_listener {
 # minted.
 sub _adopt_ready_listener {
     my ( $self, $listener_pid, $running ) = @_;
-    return if !$self->_proven_own_pid( $listener_pid, kind => 'serve' );
+    return if !defined $listener_pid;
+
+    # Issue 479, PR 582 review: the generation this proof
+    # approved rides to the record, where the holder is
+    # compared with it before anything is written. The
+    # adopter's only guard refused a missing token, never
+    # a different one, so a listener reissued between the
+    # proof and the record was adopted under the
+    # replacement's own ticks.
+    my ( $proven, $generations ) = $self->_identity_gate_generations(
+        [$listener_pid], kind => 'serve' );
+    return if !$proven->{$listener_pid};
     return $self->_adopt_web_listener_pid(
-        listener_pid => $listener_pid,
-        state        => $running,
+        listener_pid   => $listener_pid,
+        state          => $running,
+        approved_token => $generations->{$listener_pid},
     );
 }
 
@@ -10563,7 +10802,31 @@ sub _adopt_web_listener_pid {
     # read now; no readable token leaves no token fields,
     # never the wrapper's.
     delete @{$state}{qw(startticks starttime)};
-    %{$state} = ( %{$state}, $self->_record_identity_fields( $listener_pid, 'serve' ) );
+    $state->{status}     = 'running';
+    $state->{updated_at} = _now_iso8601( tz => "utc" );
+    my $title = $self->_read_process_title($listener_pid);
+    $state->{process_name} = $title if defined $title && $title ne '';
+
+    # Issue 479, PR 582 review: where the caller carried
+    # the generation its proof approved, that comparison
+    # is the last judgement before the write - the
+    # namespace read and the title above both stand between
+    # the proof and here. A reissued, gone or unreadable
+    # holder, or an approved generation no token could be
+    # read for, mints nothing, pidfile included, and the
+    # caller keeps the record it had. A caller that owns
+    # its proof whole and carries no token keeps the
+    # established read.
+    if ( exists $args{approved_token} ) {
+        my $identity = $self->_approved_record_identity_fields(
+            $listener_pid, 'serve', $args{approved_token} );
+        return if !$identity;
+        %{$state} = ( %{$state}, %{$identity} );
+    }
+    else {
+        %{$state} =
+          ( %{$state}, $self->_record_identity_fields( $listener_pid, 'serve' ) );
+    }
 
     # Issue 479 hostile eight: a failed token read mints no
     # record at all. The wrapper's token is deleted above,
@@ -10573,10 +10836,6 @@ sub _adopt_web_listener_pid {
     # pidfile included, and the caller keeps the record it
     # had; a later poll whose token read stands adopts then.
     return if !defined $state->{startticks} && !defined $state->{starttime};
-    $state->{status} = 'running';
-    $state->{updated_at} = _now_iso8601( tz => "utc" );
-    my $title = $self->_read_process_title($listener_pid);
-    $state->{process_name} = $title if defined $title && $title ne '';
     $self->{files}->write( 'web_pid', "$listener_pid\n" );
     $self->_write_web_state($state);
     return $listener_pid;
@@ -10798,7 +11057,7 @@ sub _read_process_title {
     # Issue 618: unknown refuses at the per-pid title scan
     # too, as in the collector runner: no answer is never
     # the negative answer that leaves a live holder clean.
-    _refuse_unknown_stop_scan( $exit_code, 'process title', $stderr, 0, $stdout );
+    _refuse_unknown_stop_scan( $exit_code, 'process title', $stderr, 0, $stdout, $pid );
     return if $exit_code != 0;
     $stdout =~ s/\s+$// if defined $stdout;
     return $stdout;

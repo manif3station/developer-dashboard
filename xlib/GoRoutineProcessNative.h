@@ -641,15 +641,94 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
     }
     ZeroMemory(&startup, sizeof(startup));
     ZeroMemory(&process, sizeof(process));
-    startup.cb = sizeof(startup);
     startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdInput = child_in;
-    startup.hStdOutput = stdout_path ? child_out : GetStdHandle(STD_OUTPUT_HANDLE);
-    startup.hStdError = stderr_path ? child_err : GetStdHandle(STD_ERROR_HANDLE);
-    if (!CreateProcessA(NULL, line, NULL, NULL, TRUE,
-                        CREATE_NO_WINDOW | (job_object ? CREATE_SUSPENDED : 0),
-                        NULL, cwd, &startup, &process)) {
+    /* Issue 479, proof 1239: bInheritHandles alone handed the
+       child every inheritable handle this process held, so a
+       fully redirected long-lived child - a temp steward -
+       still carried the parent's own stdout pipe as an extra
+       unnamed handle, and a harness reading that pipe to end
+       of file never saw it close while the steward stood.
+       The child now inherits exactly the three standard
+       handles it is handed, named in a handle list, and
+       nothing else: no pipe ends, no listener sockets, no
+       saved duplicates. A standard handle this process does
+       not hold in a form a windowless child can use - absent,
+       invalid, or a console - becomes NUL for that slot; a
+       disk or pipe handle stands as itself, made inheritable
+       so the list can carry it. No silent fall back to
+       inheriting everything: a list that cannot be built
+       fails the spawn closed, named. */
+    HANDLE std_given[3];
+    HANDLE std_nul[3] = { NULL, NULL, NULL };
+    HANDLE inherit_list[3];
+    int inherit_count = 0;
+    std_given[0] = child_in;
+    std_given[1] = stdout_path ? child_out : GetStdHandle(STD_OUTPUT_HANDLE);
+    std_given[2] = stderr_path ? child_err : GetStdHandle(STD_ERROR_HANDLE);
+    for (int slot = 0; slot < 3; slot++) {
+        int created = slot == 0 ? (stdin_pipe || stdin_path != NULL)
+            : slot == 1 ? stdout_path != NULL : stderr_path != NULL;
+        HANDLE handle = std_given[slot];
+        if (!created
+            && (handle == NULL || handle == INVALID_HANDLE_VALUE
+                || GetFileType(handle) == FILE_TYPE_CHAR
+                || GetFileType(handle) == FILE_TYPE_UNKNOWN
+                || !SetHandleInformation(handle, HANDLE_FLAG_INHERIT,
+                                         HANDLE_FLAG_INHERIT))) {
+            handle = CreateFileA("NUL",
+                slot == 0 ? GENERIC_READ : GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit_sa,
+                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+            std_nul[slot] = handle;
+        }
+        std_given[slot] = handle;
+        int seen = 0;
+        for (int i = 0; i < inherit_count; i++)
+            if (inherit_list[i] == handle) seen = 1;
+        if (!seen && handle != NULL && handle != INVALID_HANDLE_VALUE)
+            inherit_list[inherit_count++] = handle;
+    }
+    startup.hStdInput = std_given[0];
+    startup.hStdOutput = std_given[1];
+    startup.hStdError = std_given[2];
+    STARTUPINFOEXA startup_ex;
+    ZeroMemory(&startup_ex, sizeof(startup_ex));
+    startup_ex.StartupInfo = startup;
+    startup_ex.StartupInfo.cb = sizeof(startup_ex);
+    SIZE_T attributes_size = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &attributes_size);
+    LPPROC_THREAD_ATTRIBUTE_LIST attributes =
+        attributes_size ? (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(attributes_size) : NULL;
+    if (attributes == NULL
+        || !InitializeProcThreadAttributeList(attributes, 1, 0, &attributes_size)
+        || !UpdateProcThreadAttribute(attributes, 0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit_list,
+                (SIZE_T)inherit_count * sizeof(HANDLE), NULL, NULL)) {
         DWORD error = GetLastError();
+        if (attributes != NULL) free(attributes);
+        for (int slot = 0; slot < 3; slot++)
+            if (std_nul[slot] != NULL && std_nul[slot] != INVALID_HANDLE_VALUE)
+                CloseHandle(std_nul[slot]);
+        dd_close_spawn_redirects(child_in, child_out, child_err,
+            stdin_path, stdout_path, stderr_path);
+        if (stdin_pipe) { CloseHandle(pipe_read); CloseHandle(pipe_write); }
+        free(line); free(argv);
+        croak("unable to build the GoRoutine child handle list (Windows error %lu)",
+              (unsigned long)error);
+    }
+    startup_ex.lpAttributeList = attributes;
+    BOOL created_process = CreateProcessA(NULL, line, NULL, NULL, TRUE,
+                        CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT
+                            | (job_object ? CREATE_SUSPENDED : 0),
+                        NULL, cwd, &startup_ex.StartupInfo, &process);
+    DWORD create_error = created_process ? ERROR_SUCCESS : GetLastError();
+    DeleteProcThreadAttributeList(attributes);
+    free(attributes);
+    for (int slot = 0; slot < 3; slot++)
+        if (std_nul[slot] != NULL && std_nul[slot] != INVALID_HANDLE_VALUE)
+            CloseHandle(std_nul[slot]);
+    if (!created_process) {
+        DWORD error = create_error;
         dd_close_spawn_redirects(child_in, child_out, child_err,
             stdin_path, stdout_path, stderr_path);
         if (stdin_pipe) { CloseHandle(pipe_read); CloseHandle(pipe_write); }

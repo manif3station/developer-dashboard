@@ -39,7 +39,7 @@ ok( index( $html, 'ICON, HEAD, BOOKMARK, NOTE, HTML and CODE1 are not created ye
     'fresh summary names the computed missing sections' );
 ok( index( $html, 'ICON, BOOKMARK and NOTE are in the section list.' ) >= 0, 'intro without direction' );
 ok( index( $html, 'add HEAD from the section list.' ) >= 0, 'HEAD alert without direction' );
-ok( index( $html, 'carries its own purpose line in the section list, so you can see what it is for before you add it.' ) >= 0,
+ok( index( $html, 'carries a purpose line in the section list; long runs of code blocks share one.' ) >= 0,
     'purpose line without direction' );
 for my $old ( 'on the left', 'on the right', 'first pages', 'the rest are not created' ) {
     ok( index( $html, $old ) < 0, "fresh view carries no '$old'" );
@@ -49,7 +49,7 @@ my %existing = map { $_ => 'present' } qw(TITLE BOOKMARK NOTE STASH HTML CODE1);
 $existing{ICON} = 'missing'; $existing{HEAD} = 'missing';
 my $intro = Developer::Dashboard::Web::App::_editor_intro_html( \%existing );
 my $guide = Developer::Dashboard::Web::App::_editor_guide_html( \%existing );
-ok( index( $intro, 'the section list carries the state of every section, on the page or not.' ) >= 0,
+ok( index( $intro, 'the section list carries the state of every section up to CODE9999, on the page or not.' ) >= 0,
     'existing intro true with missing chips' );
 for my $old ( 'on the left', 'on the right' ) {
     ok( index( $intro . $guide, $old ) < 0, "existing view carries no '$old'" );

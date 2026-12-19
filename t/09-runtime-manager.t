@@ -2748,7 +2748,13 @@ END {
         my ( undef, $pid ) = @_;
         return $pid == $foreign_pid ? 0 : 1;
     };
-    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return '1' };
+    # Issue 479, CodeRabbit item 14 sibling: '1' for every
+    # key made the root another runtime's and the role a
+    # conflict, so the gate refused this holder whether or
+    # not the namespace check stood. Own root and the serve
+    # word, per key: the namespace is the one defect left.
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+      _staged_marker_reader( { $foreign_pid => $paths->state_root } );
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { return 'd2 web: 0.0.0.0:7890' };
     local *Developer::Dashboard::RuntimeManager::_find_web_processes = sub { return () };
     $files->write( 'web_pid', "$foreign_pid\n" );
@@ -10093,7 +10099,7 @@ SKIP: {
     # without judging the holder; _pkill_perl default basis
     # carries no evidence, so a holder recycled between
     # scan and TERM is signalled on the scan assertion.
-    skip 'issue 479 hostile nine assertion roads: seam POSIX', 4 if $^O eq 'MSWin32';
+    skip 'issue 479 hostile nine assertion roads: seam POSIX', 6 if $^O eq 'MSWin32';
     my ( @leaf, $proven, $live );
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
@@ -10115,26 +10121,47 @@ SKIP: {
     ok( $ok && @leaf && $leaf[0][0] eq 'TERM',
         'issue 479 hostile nine control: the proven collector still gets its TERM' );
 
-    my ( $reads, $stable );
+    # Issue 479, CodeRabbit item 14: the root for every key
+    # is three specific kind words at once, a conflict the
+    # moment a kind is judged, and the bare 'hostile479h9'
+    # pattern evaded that judgement - kind comes from the
+    # pattern, and no real caller sends one without web or
+    # ajax in it. Per key now, as a spawner leaves it: the
+    # root key alone counts and changes, WEB_SERVICE reads
+    # 1, every other word absent; the pattern is the web
+    # pattern a caller sends, so serve is judged. The
+    # withheld warning is asserted beside the empty leaf,
+    # so a holder refused unproven at the scan - no TERM
+    # for the wrong reason - reds here, and a TERM recheck
+    # that stopped re-reading the marker reds on both.
+    my ( $reads, $stable, @warnings );
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub {
         return ( { pid => 613_894, args => 'd2 web: hostile479h9' } );
     };
     local *Developer::Dashboard::RuntimeManager::_proc_owned_by_current_user = sub { 1 };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
-        $reads++;
-        return ( $stable || $reads == 1 ) ? $paths->state_root : '/another/runtime';
+        my ( undef, undef, $key ) = @_;
+        if ( $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT' ) {
+            $reads++;
+            return ( $stable || $reads == 1 ) ? $paths->state_root : '/another/runtime';
+        }
+        return _kind_marker_value( 'serve', $key );
     };
     local *Developer::Dashboard::RuntimeManager::_identity_snapshot = sub { return { 613_894 => '111' } };
     local *Developer::Dashboard::RuntimeManager::_identity_records = sub { return () };
-    $proven = 0; $stable = 0; $reads = 0; $live = 1; @leaf = ();
-    { local $SIG{__WARN__} = sub { };
-      $manager->_pkill_perl( 'hostile479h9', undef,
+    is( $manager->_marker_role(613_894), 'serve',
+        'issue 479 hostile nine premise: the staged holder reads one role, serve, never a conflict' );
+    $proven = 0; $stable = 0; $reads = 0; $live = 1; @leaf = (); @warnings = ();
+    { local $SIG{__WARN__} = sub { push @warnings, @_ };
+      $manager->_pkill_perl( '^d2 web: hostile479h9$', undef,
           { runtime_root => $paths->state_root } ); }
     is( scalar( grep { $_->[0] eq 'TERM' } @leaf ), 0,
         'issue 479 hostile nine: a match whose marker changed after the scan reaches no TERM' );
+    ok( scalar( grep { /613894 changed or lost its proof between the scan and the TERM/ } @warnings ),
+        'issue 479 hostile nine: the scan proved the serve and the TERM recheck withheld it, named' );
     $stable = 1; $reads = 0; $live = 1; $proven = 1; @leaf = ();
     { local $SIG{__WARN__} = sub { };
-      $manager->_pkill_perl( 'hostile479h9', undef,
+      $manager->_pkill_perl( '^d2 web: hostile479h9$', undef,
           { runtime_root => $paths->state_root } ); }
     ok( scalar( grep { $_->[0] eq 'TERM' } @leaf ),
         'issue 479 hostile nine control: the stable proven match still gets its TERM' );

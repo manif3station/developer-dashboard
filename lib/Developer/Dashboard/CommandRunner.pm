@@ -916,9 +916,11 @@ sub forward_command_signal {
 # _own_unreaped_child); a descendant's descent, session or
 # recorded token is recomputed here from the census rows the
 # proof carries, judged as captured - the census was taken
-# while the leader stood proven, and reading the table again
-# inside the seam would only widen the window it claims to
-# close; a session member's getsid is re-judged live here and
+# while the leader stood proven - and the row's stamp is
+# then read exact against the live holder at the send
+# (_descendant_row_still_live_holder), because the snapshot
+# alone cannot say who holds the number now; a session
+# member's getsid is re-judged live here and
 # the caller must stand outside that session; self names this
 # process and no other.
 # Input: 'TERM', 'KILL', 'INT', 'HUP', 'ALRM' or 'TASKKILL',
@@ -933,6 +935,7 @@ sub _signal_proven {
     return 0 if $signal !~ /\A(?:TERM|KILL|INT|HUP|ALRM|TASKKILL)\z/;
     return 0 if !defined $pid || $pid !~ /\A\d+\z/ || ( $pid <= 1 && $pid != $$ );
     return 0 if !_signal_proof_holds( $signal, $pid, $proof );
+    return 0 if !_descendant_row_still_live_holder( $pid, $proof );
     if ( $signal eq 'ALRM' ) {
 
         # Issue 552: fractional seconds mean what they say.
@@ -953,6 +956,93 @@ sub _signal_proven {
         return defined $status && $status == 0 ? 1 : 0;
     }
     return kill( $signal, $pid ) ? 1 : 0;
+}
+
+# _descendant_row_still_live_holder($pid, $proof)
+# Issue 479, PR 582 review: a census row is not the process
+# now holding its number. The descendant proof recomputes
+# descent, session or record from the snapshot as captured,
+# but the command is stopped first, so a descendant ending
+# before its own send is the ordinary case, and on Windows
+# a full CIM listing and one taskkill spawn per target
+# already sent stand in that window: a number reissued
+# there was signalled on the saved row alone, recorded
+# stamp exact against the row and read against nobody live.
+# At the send itself, then, the row's start stamp must read
+# exact against a fresh per-process read of the live holder
+# in the census's own stamp space. The other kinds already
+# judge the live holder inside the gate (own-child pinned
+# by the kernel, session by a live getsid, self), so they
+# pass here untouched. An unreadable or absent live holder
+# fails closed. The named residual is the compare-to-send
+# instant after this read; no pidfd or held handle rides
+# the proof.
+# Input: exact pid and proof hash reference.
+# Output: boolean.
+sub _descendant_row_still_live_holder {
+    my ( $pid, $proof ) = @_;
+    return 1 if ( $proof->{kind} || '' ) ne 'descendant';
+    return 0 if ref( $proof->{rows} ) ne 'ARRAY';
+    my ($row) = grep { $_->{pid} == $pid } @{ $proof->{rows} };
+    return 0
+      if !$row || !defined $row->{started}
+      || $row->{started} !~ /\A\d+\z/;
+    my $live = _live_start_stamp($pid);
+    return defined $live && "$live" eq "$row->{started}" ? 1 : 0;
+}
+
+# _live_start_stamp($pid)
+# One live process's start stamp in _process_census_rows'
+# own space, read for that process alone, never a fresh
+# full census per send: the filtered CIM creation ticks on
+# Windows, the procfs start ticks where procfs stands, else
+# the ps start time parsed to a whole-second epoch under
+# UTC, exactly as the census reads each. A zombie still
+# carries its own stamp - it is the same generation, and a
+# send to it reaches nobody else. Absent or unreadable is
+# undef, never a stamp.
+# Input: pid integer. Output: digit string or undef.
+sub _live_start_stamp {
+    my ($pid) = @_;
+    local $?;
+    return if !defined $pid || $pid !~ /\A\d+\z/;
+    if ( is_windows() ) {
+        my $script = sprintf(
+            q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process -Filter 'ProcessId = %d' | ForEach-Object { if ($null -ne $_.CreationDate) { [Console]::Out.WriteLine($_.CreationDate.ToUniversalTime().Ticks.ToString()) } }},
+            $pid,
+        );
+        my ( $stdout, undef, $exit_code ) = capture {
+            system( 'powershell', '-NoLogo', '-NoProfile',
+                '-NonInteractive', '-Command', $script );
+            return $? >> 8;
+        };
+        return if !defined $exit_code || $exit_code != 0 || !defined $stdout;
+        return $stdout =~ /\A\s*(\d+)\s*\z/ ? $1 : undef;
+    }
+    if ( -d '/proc' ) {
+        open my $fh, '<', "/proc/$pid/stat" or return;
+        my $stat = <$fh>;
+        close $fh;
+        return if !defined $stat;
+        my $rp = rindex( $stat, ')' );
+        return if $rp < 0;
+        my @f = split ' ', substr( $stat, $rp + 2 );
+        return defined $f[19] && $f[19] =~ /\A\d+\z/ ? $f[19] : undef;
+    }
+    my ( $lstart, undef, $exit_code ) = capture {
+        local $ENV{TZ} = 'UTC';
+        system 'ps', '-o', 'lstart=', '-p', $pid;
+        return $? >> 8;
+    };
+    return if ( defined $exit_code && $exit_code != 0 ) || !$lstart;
+    $lstart =~ s/\s+/ /g;
+    $lstart =~ s/\A\s+|\s+\z//g;
+    return if $lstart eq '';
+    my $piece = eval {
+        require Time::Piece;
+        Time::Piece->strptime( $lstart, '%a %b %d %H:%M:%S %Y' );
+    };
+    return $piece ? $piece->epoch : undef;
 }
 
 # _signal_proof_holds($signal, $pid, $proof)
