@@ -509,12 +509,23 @@ sub _ppi_tokens {
                 }
             }
         }
-        my $line    = $content =~ /fork|eval/ ? ( $t->location ? $t->location->[0] : 1 ) : 1;
-        if ( $class eq 'PPI::Token::HereDoc' ) {
-            my $body = join q{}, $t->heredoc;
+        # A location is read only for a token that can be named in a
+        # call, but what can be named is the code a token carries,
+        # not the spelling of the token itself: a heredoc opener
+        # never spells what its body runs, so gating on the opener
+        # alone reported every heredoc body near line 1 however
+        # deep it stood. The body decides, as the fallback's own
+        # body line always did.
+        my $heredoc = $class eq 'PPI::Token::HereDoc' ? join q{}, $t->heredoc : undef;
+        my $located = ( $content =~ /fork|eval/ || ( defined $heredoc && $heredoc =~ /fork|eval/ ) )
+          ? $t->location
+          : undef;
+        my $line = $located ? $located->[0] : 1;
+        if ( defined $heredoc ) {
+            my $body = $heredoc;
             push @tokens,
               { type => 'literal', content => 'heredoc', line => $line, kind => 'heredoc',
-                body => $body,
+                body => $body, body_line => $line + 1,
                 snippets => $content =~ /\A<<~?\s*'/ ? []
                 : [ _interpolation_code( $body, $line + 1 ) ] };
         }
@@ -602,7 +613,7 @@ sub _judge {
                 && $tokens->[$j]{kind} =~ /\A(?:string|heredoc)\z/ )
             {
                 $consumed{$j} = 1;
-                _judge( _lex( $tokens->[$j]{body}, $tokens->[$j]{line} ),
+                _judge( _lex( $tokens->[$j]{body}, $tokens->[$j]{body_line} // $tokens->[$j]{line} ),
                     $path, $calls, $depth + 1 );
             }
             next;
