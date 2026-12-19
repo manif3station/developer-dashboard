@@ -12,6 +12,7 @@ use Fcntl qw(:DEFAULT :mode);
 use File::Find ();
 use File::Spec;
 use File::Basename qw(basename dirname);
+use Unicode::Normalize qw(NFC);
 use URI::Escape qw(uri_escape uri_unescape);
 use Time::HiRes ();
 use bytes ();
@@ -55,6 +56,19 @@ sub page_file {
     return File::Spec->catfile( $self->{paths}->dashboards_root, $self->_validated_page_id($id) );
 }
 
+# canonical_page_id($id)
+# Names one saved page as it stands on disk: the validated relative
+# id, NFC UTF-8 bytes, whatever spelling arrived. Callers that
+# answer for a stored page - the autosave acknowledgement above
+# all - name this, never the spelling typed, so the id and the
+# href beside it open the file that was written.
+# Input: page id string, optionally already prefixed with /app/.
+# Output: relative bookmark id bytes, or dies with Invalid page id.
+sub canonical_page_id {
+    my ( $self, $id ) = @_;
+    return $self->_validated_page_id($id);
+}
+
 # save_page($page)
 # Persists a page document as canonical instruction text.
 # Input: page hash reference or Developer::Dashboard::PageDocument object.
@@ -67,9 +81,15 @@ sub save_page {
 
     my $id = $page->as_hash->{id};
     die 'Saved pages require an id' if !defined $id || $id eq '';
+    my $validated = $self->_validated_page_id($id);
+    # Issue 661: NFC inside the file as well as in its name, so a
+    # loaded document never answers with the NFD spelling typed.
+    # Only the composition changes - a prefix or any other part
+    # of the spelling stands as the author wrote it.
+    $page->{id} = _nfc_id_spelling($id);
     return $self->_write_saved_page(
         $self->{paths}->dashboards_root,
-        $self->_validated_page_id($id),
+        $validated,
         $page->canonical_instruction,
     );
 }
@@ -214,11 +234,12 @@ sub _write_saved_page {
 # Output: Developer::Dashboard::PageDocument object.
 sub load_saved_page {
     my ( $self, $id ) = @_;
-    my ( $file, $root ) = $self->_existing_page_file($id);
+    my $validated = $self->_validated_page_id($id);
+    my ( $file, $root ) = $self->_existing_page_file($validated);
     die "Page '$id' not found" if !$file;
-    my $instruction = $self->_read_saved_instruction( $file, root => $root, id => $id );
-    my $page = $self->_load_page_instruction( $instruction, id => $id );
-    $page->{id} = $id if !defined $page->{id} || $page->{id} eq '';
+    my $instruction = $self->_read_saved_instruction( $file, root => $root, id => $validated );
+    my $page = $self->_load_page_instruction( $instruction, id => $validated );
+    $page->{id} = $validated if !defined $page->{id} || $page->{id} eq '';
     $page->{meta}{source_kind} = 'saved';
     $page->{meta}{raw_instruction} = $instruction;
     return $page;
@@ -572,20 +593,66 @@ sub _page_file_candidates {
     } @roots;
 }
 
+# _nfc_id_spelling($id)
+# Composes one page id to NFC in the form it arrived in: flagged
+# text stays text, UTF-8 bytes stay bytes, and anything else -
+# ASCII, or bytes that are no UTF-8 at all - stands untouched for
+# the validation below to judge. Issue 661, Michael's ruling of
+# 19 Dec 2026: NFC everywhere, so one page however the id was
+# spelled, typed or carried across a boundary.
+# Input: page id string or undef.
+# Output: the same id composed to NFC where it can be.
+sub _nfc_id_spelling {
+    my ($id) = @_;
+    return $id if !defined $id || ref($id);
+    return NFC($id) if utf8::is_utf8($id);
+    return $id if $id !~ /[^\x00-\x7f]/;
+    my $text = eval { decode( 'UTF-8', $id, FB_CROAK | LEAVE_SRC ) };
+    return defined $text ? encode( 'UTF-8', NFC($text) ) : $id;
+}
+
+# _refuse_unholdable_page_id($id)
+# The one filename judgement every road takes, fast paths included.
+# Issue 661: reserved names refused everywhere, not on Windows
+# alone, so a page written on one leg can stand on every leg and
+# no leg dies at the operating system or is stripped by Win32 into
+# a standing page. Refused in any component, slash or backslash
+# separated: CON, PRN, AUX, NUL, COM0 to COM9, LPT0 to LPT9,
+# CONIN$ and CONOUT$, any case, bare or under any extension; a
+# component closing in a dot or a space, which Win32 strips; and
+# the characters no Windows name can hold, the alternate data
+# stream colon among them. Judged on the literal id only, never a
+# percent-decoded spelling: %43ON and a%2F are legal literal names
+# stored whole under the t/1191 contract, and legal punctuation
+# past this list stands as it always did.
+# Input: relative page id bytes.
+# Output: true, or dies with Invalid page id.
+sub _refuse_unholdable_page_id {
+    my ($id) = @_;
+    die 'Invalid page id' if $id =~ /[<>:\"|?*]/;
+    die 'Invalid page id'
+      if $id =~ m{(?:\A|[\\/])(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]|CONIN\$|CONOUT\$)(?:\.|[\\/]|\z)}i;
+    die 'Invalid page id' if $id =~ m{[. ](?:[\\/]|\z)};
+    return 1;
+}
+
 # _validated_page_id($id)
 # Validates one bookmark id before it is joined to a dashboards root. Canonical
-# flat ASCII names bypass the general prefix and path-component normalization.
+# flat ASCII names bypass the general prefix and path-component normalization,
+# but no road bypasses the filename judgement: CON, nav/CON.tt and a trailing
+# dot all spell canonical ASCII, and each is refused where it stands.
 # Input: page id string, optionally already prefixed with /app/.
-# Output: relative bookmark id with no current/parent-directory components.
+# Output: relative bookmark id, NFC bytes, with no current/parent-directory
+# components.
 sub _validated_page_id {
     my ( $self, $id ) = @_;
-    return $id
-      if defined $id && !ref($id)
-      && $id =~ m{\Anav/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.tt\z}
-      && index( $id, '..' ) < 0;
-    return $id
-      if defined $id && !ref($id)
-      && $id =~ m{\A[A-Za-z0-9_-][A-Za-z0-9_.-]*\z};
+    if ( defined $id && !ref($id)
+        && ( ( $id =~ m{\Anav/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.tt\z} && index( $id, '..' ) < 0 )
+            || $id =~ m{\A[A-Za-z0-9_-][A-Za-z0-9_.-]*\z} ) )
+    {
+        _refuse_unholdable_page_id($id);
+        return $id;
+    }
 
     # One on-disk spelling, whatever boundary the id crossed:
     # a form carries UTF-8 bytes, PATH_INFO and a decoded file
@@ -596,12 +663,26 @@ sub _validated_page_id {
     # every probe: a bare FB_CROAK decode consumes its source in
     # place, so the id that just proved itself valid UTF-8 stood
     # empty and every non-ASCII page, standing files included,
-    # was refused as no id at all.
+    # was refused as no id at all. Composition comes first, so
+    # the NFC and NFD spellings are the one file, and a name
+    # legal in NFC is never refused for its decomposed bytes.
+    $id = "$id" if ref($id);
+    $id = _nfc_id_spelling($id) if defined $id;
     $id = encode( 'UTF-8', $id ) if defined $id && utf8::is_utf8($id);
     die 'Invalid page id'
       if defined $id && $id =~ /[^\x00-\x7f]/
       && !defined eval { decode( 'UTF-8', $id, FB_CROAK | LEAVE_SRC ) };
+    # Whitespace at either edge of the whole id is a refusal,
+    # never a trim: the trim below used to hide it, so a trailing
+    # space overwrote the standing page under a lying name, and
+    # Win32 strips the same edge at the filesystem. A space
+    # inside the id, opening an interior component included, is
+    # a name every leg can hold and stands.
+    die 'Invalid page id' if defined $id && $id =~ /\A\s|\s\z/;
     my $normalized = $self->_normalized_page_id($id);
+    # The same edge behind a stripped prefix - slash then space -
+    # is the same refusal, not a page stored under the space.
+    die 'Invalid page id' if $normalized =~ /\A\s/;
     # An id is valid only if the filesystem can hold it whole and
     # the page it names can be opened again. A control character
     # does neither: a NUL truncates the path at the filesystem,
@@ -614,6 +695,7 @@ sub _validated_page_id {
     # a%20b, stands as it always did.
     die 'Invalid page id' if $normalized eq '';
     die 'Invalid page id' if $normalized =~ /[\x00-\x1f\x7f]/;
+    _refuse_unholdable_page_id($normalized);
     # The decoded spelling is judged for path structure only -
     # traversal, empty components, a drive - never for controls:
     # a standing file spelled a%0A or a%7F, percent literal in
@@ -814,7 +896,14 @@ sub _load_page_instruction {
     }
 
     my $page = eval { Developer::Dashboard::PageDocument->from_instruction($instruction) };
-    return $page if $page;
+    if ($page) {
+        # Issue 661: a standing file written before NFC, or by
+        # hand, can carry the decomposed spelling inside; the
+        # document handed back names its page NFC either way.
+        $page->{id} = _nfc_id_spelling( $page->{id} )
+          if defined $page->{id} && $page->{id} ne '';
+        return $page;
+    }
 
     if ($looks_like_nav_fragment) {
         return $self->_raw_nav_fragment_page(
@@ -971,6 +1060,16 @@ Manage saved and transient pages.
 Takes a page id and returns the raw saved bookmark entry from disk, unparsed,
 from the root that holds it. Dies when no root holds that id.
 
+=head2 canonical_page_id
+
+Takes a page id in any spelling a boundary carried - text or UTF-8 bytes,
+NFC or NFD, optionally prefixed with F</app/> - and returns the validated
+relative id as it stands on disk, NFC bytes. Dies with C<Invalid page id>
+for a name no leg can hold whole: a reserved name in any component, a
+component closing in a dot or a space, an illegal character, a control, or
+whitespace at either edge of the whole id. Percent spellings are literal
+names and are never decoded into the name they spell.
+
 =head1 PURPOSE
 
 This module persists and lists saved dashboard pages under the runtime dashboards tree. It turns page IDs into concrete bookmark files, writes edited pages back to disk, and provides the saved-page inventory used by the browser and CLI page commands.
@@ -979,7 +1078,12 @@ Canonical single-segment ASCII ids use a narrow validation fast path that
 avoids general prefix normalization and path splitting. Prefixed, nested,
 Unicode, whitespace-bearing, and reference ids still follow the full
 normalization and validation path; traversal checks and secure path containment
-remain in force for every file operation.
+remain in force for every file operation. No road bypasses the filename
+judgement of issue 661: ids stand on disk NFC, and reserved names, illegal
+characters and stripped shapes are refused in words on every platform, so a
+page written on one leg can stand on every leg. A standing file that judgement
+now refuses, or one still spelled NFD, is never deleted or rewritten by a
+listing, a load or a refused save.
 
 =head1 WHY IT EXISTS
 

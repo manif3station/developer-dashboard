@@ -1828,7 +1828,18 @@ sub _autosave_ack_response {
     # empty segment the client guard rightly refused - Save
     # failed over a stored disk, re-alerted on every blur. One
     # normalisation, the server's, for id and destination alike.
-    $id = $self->_normalized_saved_page_id($id) if defined $id && $id ne '';
+    # Issue 661: that normalisation is the store's own, so an NFD
+    # BOOKMARK stored NFC is acked NFC in the id and in the href
+    # bytes alike, never at a destination no file stands under.
+    # A store that cannot name it - a stand-in in a test, or an id
+    # its validation refuses after the fact - keeps the route
+    # normalisation this always used.
+    if ( defined $id && $id ne '' ) {
+        my $stored = $self->{pages} && $self->{pages}->can('canonical_page_id')
+          ? eval { $self->{pages}->canonical_page_id($id) }
+          : undef;
+        $id = defined $stored && $stored ne '' ? $stored : $self->_normalized_saved_page_id($id);
+    }
     return [ $status, 'application/json; charset=utf-8',
         json_encode( { saved => $status == 200 ? 1 : 0,
             ( defined $id && $id ne '' ? ( id => _utf8_text($id), play_url => $self->_saved_page_href($id) ) : () ),
