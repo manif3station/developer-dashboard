@@ -13146,6 +13146,86 @@ RACE627
           or diag join '; ', map { $_->[1] } @rounds;
     }
 
+    # Q, PR706: where the ordering home cannot be made or its
+    # state file cannot be opened, an ordered carrier was checked
+    # and acked with no lock at all - two same-base processes can
+    # both pass, the exact guarantee 627 claims, in silence. The
+    # home is staged genuinely unmakeable (a regular file where
+    # the directory must stand, so root and Windows stage it the
+    # same, no chmod vacuity), the premise asserted by a failed
+    # open under it, never assumed. An ordered save there must
+    # fail loud and leave the disk standing; the writable control
+    # beside it saves whole.
+    {
+        my $stage627 = sub {
+            my ($blocked) = @_;
+            my $h = tempdir( CLEANUP => 1 );
+            my $p = Developer::Dashboard::PathRegistry->new( home => $h );
+            my $f = Developer::Dashboard::FileRegistry->new( paths => $p );
+            my $st = Developer::Dashboard::PageStore->new( paths => $p );
+            my $a = Developer::Dashboard::Web::App->new(
+                auth => Developer::Dashboard::Auth->new( files => $f, paths => $p ),
+                config => Developer::Dashboard::Config->new( files => $f, paths => $p ),
+                pages => $st,
+                sessions => Developer::Dashboard::SessionStore->new( paths => $p ) );
+            $st->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                $instruction627->( 'ordlock627', 'standing-627' ) ) );
+            my ($edit) = $request627->( _app627 => $a, path => '/app/ordlock627/edit' );
+            my $html = $edit ? $edit->[2] : '';
+            my ( $attrs, $form_html ) =
+              $html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+            my ($action) = ( $attrs // '' ) =~ /\baction="([^"]*)"/;
+            $action //= ''; $action =~ s/&amp;/&/g;
+            my @fields;
+            while ( ( $form_html // '' ) =~ /<input([^>]*)>/g ) {
+                my $input = $1;
+                my ($name)  = $input =~ /\bname="([^"]*)"/;
+                my ($value) = $input =~ /\bvalue="([^"]*)"/;
+                next if !defined $name || $name eq '' || $name eq 'instruction';
+                $value //= '';
+                $value =~ s/&quot;/"/g; $value =~ s/&#39;/'/g;
+                $value =~ s/&lt;/</g;   $value =~ s/&gt;/>/g; $value =~ s/&amp;/&/g;
+                push @fields, [ $name, $name eq 'mode' ? 'edit' : $value ];
+            }
+            my $premise = 1;
+            if ($blocked) {
+                my $dir = File::Spec->catdir( dirname( $p->dashboards_root ), 'page-ordering' );
+                open my $bf, '>', $dir or die "block ordering home: $!";
+                print {$bf} "not a directory\n"; close $bf;
+                $premise = -f $dir
+                  && !open( my $probe, '+>>', File::Spec->catfile( $dir, 'probe.state' ) );
+            }
+            my @all = ( @fields,
+                [ instruction => $instruction627->( 'ordlock627', 'ordered-627' ) ] );
+            my ( $path, $query ) = split /\?/, $action, 2;
+            my ( $response, $error ) = $action eq '' ? ( undef, 'no form' )
+              : $request627->( _app627 => $a,
+                    path => $path, ( defined $query ? ( query => $query ) : () ),
+                    method => 'POST',
+                    headers => { host => '127.0.0.1',
+                        'content-type' => 'application/x-www-form-urlencoded',
+                        'Content-Type' => 'application/x-www-form-urlencoded' },
+                    body => join '&',
+                      map { uri_escape( $_->[0] ) . '=' . uri_escape( $_->[1] ) } @all );
+            my $disk = eval { $st->read_saved_entry('ordlock627') } // '';
+            return ( $premise, \@fields, $response, $error // '', $disk );
+        };
+        my ( $premise, $fields, $response, $error, $disk ) = $stage627->(1);
+        ok( $premise && @$fields > 1
+              && ( $error ne '' || ( $response && $response->[0] >= 400 ) )
+              && ( !$response || ( $response->[2] // '' ) !~ /"saved"\s*:\s*"?1\b/ )
+              && $disk =~ /standing-627/ && $disk !~ /ordered-627/,
+            '627 unwritable ordering: an ordered carrier where the ordering home cannot be made is never acked unlocked - it fails loud and the standing disk is unchanged, never a silent save with no lock' )
+          or diag "premise $premise fields " . scalar(@$fields)
+            . ' answered ' . ( $response ? $response->[0] : 'none' )
+            . " error [$error] disk " . ( $disk =~ /(standing|ordered)-627/ ? $1 : 'other' );
+        my ( $ok_premise, $ok_fields, $ok_response, $ok_error, $ok_disk ) = $stage627->(0);
+        ok( $ok_premise && @$ok_fields > 1 && $ok_response && $ok_response->[0] < 400
+              && $ok_disk =~ /ordered-627/ && $ok_disk !~ /standing-627/,
+            '627 control: the same ordered carrier in a writable home saves whole, so the unwritable refusal is the lock and not the staging' )
+          or diag 'answered ' . ( $ok_response ? $ok_response->[0] : 'none' ) . " error [$ok_error]";
+    }
+
     # The ack contract documented, judged where the guide stands
     # today: it may not go on claiming last to land wins with no
     # conflict shown once the cells above hold, and the stale
