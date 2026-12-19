@@ -6556,19 +6556,40 @@ sub _stop_collectors_work {
           && !( defined $loop_marker && !$loop_marker )
           ? $self->_identity_snapshot( $loop->{pid} )
           : undef;
+        # Issue 618: a collector proven standing through its
+        # TERM and KILL, its workers standing, or group
+        # survivors withheld unproven is this collector's
+        # unclean verdict, never the fleet's fatality - the
+        # re-die here left every collector after the survivor
+        # unattempted and returned no verdict at all. Only
+        # those standing shapes are consumed: an unknown scan
+        # refusal and every other failure still travel as the
+        # death they were, so unknown is never softened into
+        # a list a caller could read clean.
+        my $standing;
+        my $is_standing = sub {
+            my ($error) = @_;
+            return defined $error
+              && $error =~ /\ACollector '\Q$name\E' (?:did not stop after TERM and KILL|workers did not stop|process group survivors withheld)/;
+        };
         my $pid = eval { $self->{runner}->stop_loop($name) };
         if ($@) {
             my $error = $@;
             chomp $error;
-            $self->_progress_emit(
-                $progress,
-                {
-                    task_id => "stop_collector:$name",
-                    status  => 'failed',
-                    label   => "Stop collector $name",
-                }
-            );
-            die "Failed to stop collector '$name': $error\n";
+            if ( $is_standing->($error) ) {
+                $standing = $error;
+            }
+            else {
+                $self->_progress_emit(
+                    $progress,
+                    {
+                        task_id => "stop_collector:$name",
+                        status  => 'failed',
+                        label   => "Stop collector $name",
+                    }
+                );
+                die "Failed to stop collector '$name': $error\n";
+            }
         }
         # Issue 479: the confirmation signals only a holder
         # proven this collector - the runner-proven
@@ -6579,7 +6600,12 @@ sub _stop_collectors_work {
         # signals), or proof standing now. A
         # pidfile number the runner refused is named and
         # left standing, never TERMd and KILLd here.
-        if ( defined $loop->{pid} && $loop->{pid} =~ /^\d+$/
+        if ( $standing ) {
+            # stop_loop already judged the survivor; no second
+            # escalation runs over its verdict inside the same
+            # ceiling.
+        }
+        elsif ( defined $loop->{pid} && $loop->{pid} =~ /^\d+$/
             && $self->_pid_is_running( $loop->{pid} )
             && !(
                 ( $proven_snapshot
@@ -6601,14 +6627,44 @@ sub _stop_collectors_work {
             # snapshot captured before stop_loop, token exact
             # or nothing - never as a bare caller assertion
             # the escalation mints a basis from unchecked.
-            my $confirmed = $self->_ensure_collector_pid_stopped(
-                $name, $loop->{pid},
-                $proven_snapshot
-                ? { proof => $self->_checked_proof(
-                        'caller-proven-collector', $loop->{pid} ),
-                    snapshot => $proven_snapshot }
-                : undef );
-            $status = 'left standing' if !$confirmed;
+            my $ensured = eval {
+                my $confirmed = $self->_ensure_collector_pid_stopped(
+                    $name, $loop->{pid},
+                    $proven_snapshot
+                    ? { proof => $self->_checked_proof(
+                            'caller-proven-collector', $loop->{pid} ),
+                        snapshot => $proven_snapshot }
+                    : undef );
+                $confirmed ? 1 : 0;
+            };
+            if ( $@ ) {
+                my $error = $@ || 'unknown error';
+                chomp $error;
+                die "$error\n" if !$is_standing->($error);
+                $standing = $error;
+            }
+            elsif ( !$ensured ) {
+                $standing = "collector '$name' pid $loop->{pid} is unproven; left standing";
+            }
+        }
+        if ( $standing ) {
+            warn "d2 stop: collector '$name' left standing: $standing; "
+              . "record retained, remaining collectors continue\n";
+            $self->_progress_emit(
+                $progress,
+                {
+                    task_id => "stop_collector:$name",
+                    status  => 'failed',
+                    label   => "Stop collector $name",
+                }
+            );
+            push @stopped, {
+                name    => $name,
+                pid     => defined $pid ? $pid : $loop->{pid},
+                status  => 'left standing',
+                details => $standing,
+            };
+            next;
         }
         if ( $args{structured} && !defined $loop->{pid} ) {
             # The command layer's stop (d2 collector stop, and the
@@ -6641,7 +6697,10 @@ sub _stop_collectors_work {
         };
     }
     return @stopped if $args{structured};
-    return @names;
+    # The plain road names only who stopped: a survivor in
+    # this list was read stopped by every caller that maps it.
+    return map { $_->{name} }
+      grep { ( $_->{status} // '' ) eq 'stopped' } @stopped;
 }
 
 # _collector_pid_proven($name, $pid)
@@ -7183,11 +7242,18 @@ sub restart_target {
             ( @names ? ( names => \@names ) : () ),
             structured => 1,
         );
+        # Issue 618: a collector left standing is never started
+        # over and never written restarted; it rides into the
+        # result with the stop's own verdict.
+        my @standing =
+          grep { ( $_->{status} // '' ) ne 'stopped' } @stopped;
+        @stopped = grep { ( $_->{status} // '' ) eq 'stopped' } @stopped;
         my @started;
         if (@names) {
-            @started = ( $self->start_named_collector( name => $names[0], progress => $args{progress} ) );
+            @started = ( $self->start_named_collector( name => $names[0], progress => $args{progress} ) )
+              if !@standing;
         }
-        elsif (@stopped) {
+        elsif ( @stopped || @standing ) {
             # Restart the collectors that were actually running, including
             # manual ones. start_collectors with no names skips manual
             # collectors, so restart each stopped collector by name.
@@ -7200,14 +7266,23 @@ sub restart_target {
         }
         my %stopped = map { $_->{name} => $_ } @stopped;
         $result{collectors} = [
-            map {
+            ( map {
                 {
                     name   => $_->{name},
                     pid    => $_->{pid},
                     status => 'restarted',
                     details => defined $stopped{ $_->{name} } ? 'stopped then started' : 'started',
                 }
-            } @started
+            } @started ),
+            ( map {
+                {
+                    name    => $_->{name},
+                    pid     => $_->{pid},
+                    status  => 'left standing',
+                    details => $_->{details}
+                      || 'stop left the collector standing; no second loop started',
+                }
+            } @standing ),
         ];
         return \%result;
     }
