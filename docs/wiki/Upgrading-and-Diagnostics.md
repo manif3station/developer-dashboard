@@ -92,6 +92,11 @@ What does exist in the product:
   runtime layer the current directory resolves to: collector loops are
   recorded per layer, so a stop run from home leaves the loops a project
   layer started still running, and step 1 below stops each layer in turn.
+  It signals only proven identity - never a title, port or pid file number
+  alone - so an unrecorded, tokenless or neighbouring process is warned by
+  name and left standing, and a survivor keeps its record rather than the
+  stop reporting clean over it. Stop a foreground serve on an unrecorded,
+  unconfigured port where you started it.
 
 There is no service to deregister on any platform. Neither installer nor
 any command writes a launch agent, a systemd or other service unit, a
