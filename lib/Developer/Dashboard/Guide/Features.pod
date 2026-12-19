@@ -154,7 +154,7 @@ Run the web interface with:
 
   d2 serve
 
-By default it listens on C<127.0.0.1:7890> (a wider address only when a host is explicitly configured), so you can open it in a browser at:
+By default it listens on C<127.0.0.1:7890> - with one defective exception, C<d2 serve workers N> on a stopped dashboard, which starts it on C<0.0.0.0:7890> ignoring the saved host and port, so start with C<d2 serve> - and you can open it in a browser at:
 
   http://127.0.0.1:7890/
 
@@ -174,7 +174,8 @@ body, and what its CODE block printed.
 =end html
 
 A failure stays on the page, in the open. A CODE block that dies, what a
-block writes to STDERR, and a Template Toolkit syntax error in the body or a
+block writes to STDERR, and any Template Toolkit failure - syntax, a missing include, a method or
+eval that died inside the template - in the body or a
 shared nav fragment each show as a C<runtime-error> block below the rendered
 body, never as raw source: the request still answers 200 and the chrome
 renders around it. Where a block failed the body and the output of blocks
@@ -193,7 +194,9 @@ At phone width the workspace stacks in one column, editing first, nothing
 folded away.
 
 Run C<d2 serve --ssl> to enable HTTPS with a generated self-signed
-certificate under F<~/.developer-dashboard/certs/>, then open:
+certificate under the home layer's F<certs/> (F<~/.developer-dashboard/>
+where it exists or nothing does yet, F<~/.d2/> where only that name stands),
+then open:
 
   https://127.0.0.1:7890/
 
@@ -454,6 +457,14 @@ with the trailing date-time segment, and the second row keeps tmux's normal
 session and indexed window list. Ordinary tmux sessions keep the normal
 inline prompt.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/tmux-two-row.png" alt="A live tmux workspace session for demo-app: collector list output in the pane, and the two-row bottom status block, the d2 indicator strip with its date-time on the first row and tmux's session and window list on the second." /></p>
+
+=end html
+
+Both rows of the workspace status block in a live session: indicators above, tmux's own session and window list below.
+
 The
 workspace workflow seeds a dedicated
 C<DEVELOPER_DASHBOARD_TMUX_STATUS=1> session flag for that behaviour, and
@@ -461,9 +472,14 @@ Developer Dashboard also treats the older C<TICKET_REF> session reference as a
 fallback signal so older workspace sessions do not keep duplicating indicators in the
 inline prompt.
 
-Developer Dashboard updates tmux through session-local runtime
-commands instead of editing any user tmux config file or changing unrelated
-tmux sessions on the same server. Configured collector indicators now prefer the configured icon in both places,
+Developer Dashboard updates tmux through runtime commands instead of
+editing any user tmux config file. The status options are not
+session-local, though: the workspace sets them globally on that tmux
+server, with C<set-option -gq> for the status position, the two rows, the
+refresh interval and the row formats, so another session on the same
+server with no local overrides of its own inherits the same status block.
+That is a current limitation, named as one, not a promise that unrelated
+sessions are left alone. Configured collector indicators now prefer the configured icon in both places,
 and when a collector is renamed the old managed indicator is cleaned up
 automatically so the prompt and top-right browser strip do not show both the
 old and new names at the same time.

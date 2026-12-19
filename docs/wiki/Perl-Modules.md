@@ -1,19 +1,19 @@
-<!-- verified-at: 5ce23b0f2fcf8aaf55d17a8405dd276113192dcc -->
+<!-- verified-at: cdf579729e1ebc447b4efce60ac4f194222feaa3 -->
 # Perl Modules
 
 > Authored in the repository under docs/wiki. Verified from the code
-> at the verified commit named in the footer of this page: the
-> [Embedding](Embedding) guide, each module's own SYNOPSIS and
-> description POD, and the constructors as written. Code examples below
-> come from that POD, or from the wiring in the shipped entry points,
-> and are marked as such. The repository is the source of truth;
-> [API Reference](API-Reference) indexes the modules' own POD, which
-> is the reference for arguments and return values.
+> itself at the commit in the verified-at line at the top of the
+> template, which the wiki sync carries into the generated page
+> footer: the parsers, constructors and runtimes as written, not a
+> catalogue of them. Where current behaviour is a defect, this page
+> says so plainly and tells you how to guard against it; it does not
+> present a defect as a contract. The repository is the source of
+> truth; [API Reference](API-Reference) indexes the modules' own POD,
+> which is the reference for arguments and return values.
 
 There are three ways in, in the order most Perl code should try them:
 
-1. `use Developer::Dashboard` and the `d2()` handle, for the same
-   runtime the command line resolves.
+1. `use Developer::Dashboard` and the `d2()` handle.
 2. The GoRoutine functions, exported by the same import, for parallel
    work and native processes.
 3. The individual modules, wired by hand, when you need a store, the
@@ -21,11 +21,9 @@ There are three ways in, in the order most Perl code should try them:
 
 ## First choice: the d2() handle
 
-Perl code that wants a configured path alias, or the output of any other
-subcommand, does not need to build a path registry, file registry and
-config loader by hand. `use Developer::Dashboard` exports `d2()`, a
-memoised runtime handle scoped to the current working directory. From
-the [Embedding](Embedding) guide:
+`use Developer::Dashboard` exports `d2()`, a handle memoised per
+working directory at the moment `d2()` is called. From the
+[Embedding](Embedding) guide:
 
 ```perl
 use Developer::Dashboard;
@@ -35,97 +33,128 @@ my $out = d2->doctor->();          # shells to `d2 doctor`
 my $lst = d2->collector->list->(); # shells to `d2 collector list`
 ```
 
-`d2->paths` resolves in-process, the same table `d2 paths` prints:
-built-in runtime roots plus any custom alias added with `d2 path add`
-(`foo` above is such an alias; an alias nobody added is simply absent
-from the table, not an error).
-Any other bareword method name starts a lazy chain that mirrors the
-CLI's own dispatch at arbitrary depth, and nothing executes until the
-chain is terminated with a call, the trailing `->()`.
+Limits of that scoping, from `Handle.pm`: only the in-process paths
+registry is scoped to the handle's directory. `run()` never changes
+directory, so a shelled command executes in the process's current
+directory. A program that changes directory after taking a handle
+therefore reads paths for the old directory and executes commands in
+the new one. Take a fresh handle after changing directory.
 
-The rules, from `Developer::Dashboard::Handle` and its POD:
+`d2->paths` is not the table `d2 paths` prints. The handle returns
+`PathRegistry->all_path_aliases`; the command prints `all_paths` plus
+skill `Folder` aliases the handle never loads. The handle table is
+closer to `d2 path list`, minus those Folder aliases. An alias nobody
+added is absent, not an error.
+
+A bareword method name the handle does not already have starts a lazy
+chain. Names that resolve first never chain: `new`, `paths`, `run`,
+the private `_registry` and `AUTOLOAD` itself, and the universal
+`can`, `isa`, `DOES`, `VERSION` and `DESTROY`. The proxy a chain
+returns has resolved names of its own too - its private helpers and
+`AUTOLOAD` - so those words cannot be later segments either; use
+`run()` for a command spelled with one of them. Nothing
+executes until the chain is terminated with a call, the trailing
+`->()`.
 
 - An un-terminated chain is inert in boolean, numeric and string
-  context, and stringifies to something obviously non-executing such as
-  `d2 proxy: collector.list`, so a stray debug print cannot run a
-  command.
-- A chain onto an installed skill keeps the dotted form the switchboard
-  accepts for skill commands, such as `d2 example-skill.hello`. Any
-  other chain dispatches its segments as separate words, the spaced form
-  multi-word built-ins accept, such as `d2 collector list`.
-- Underscores become hyphens in every segment, because a Perl method
-  name cannot contain a hyphen. The cost: a command genuinely spelled
-  with an underscore cannot be named through the chain. Use `run()` for
-  those; it is verbatim.
+  context, and stringifies to something obviously non-executing such
+  as `d2 proxy: collector.list`.
+- The dotted-versus-spaced test is only this: is the first segment an
+  installed skill, disabled skills included? There is no built-in
+  precedence in the handle, so an installed skill named, say,
+  `collector` makes `d2->collector->list->()` dispatch the dotted
+  skill form instead of the built-in. That is current behaviour to
+  guard against, not a promise. Use `run()` where the distinction
+  matters.
+- Underscores become hyphens in every segment. A command genuinely
+  spelled with an underscore cannot be named through the chain; use
+  `run()`, which is verbatim.
 - In a chain, an even-length argument list is treated as complete
-  `key => value` pairs and translated to CLI flags, so
-  `d2->somecmd( arg1 => 1 )->()` runs `d2 somecmd --arg1 1`. An
-  odd-length list can never be complete pairs, so it passes through
-  unchanged as positional arguments, as in
-  `d2->path->del('myalias')->()`. Perl cannot tell `('a' => 'b')` apart
-  from `('a', 'b')` at run time, so two positional arguments through a
-  chain would be read as one flag pair. `run()` is the escape hatch.
-- `d2->run(...)` takes its words as separate arguments and changes
-  nothing: `d2->run('an_underscored_command')`, or a dotted skill
-  command followed by its flags as separate words.
-- Output is decoded from JSON into a real Perl structure automatically
-  when the command's stdout parses as a JSON structure, and returned as
-  plain trimmed text otherwise. A failing subcommand raises an
-  exception with its error output attached, rather than returning
-  silently as if it had succeeded.
-- Everything except `paths` shells out to the real `d2` command, found
-  on `PATH`, so layered env files and hooks run exactly as they do in a
-  shell. That also means `d2` must be installed and on `PATH` for those
-  calls, even though the modules are loaded.
-- One handle is memoised per working directory, and the paths table is
-  cached on the handle. A long-running program that adds a path alias
-  through the CLI should not expect `d2->paths` in the same process to
-  pick it up.
+  `key => value` pairs and translated to CLI flags; an odd-length
+  list passes through as positional arguments. Perl cannot tell
+  `('a' => 'b')` from `('a', 'b')` at run time, so two positional
+  arguments through a chain read as one flag pair. `run()` is the
+  escape hatch.
+- Output is decoded from JSON when stdout parses as a JSON structure,
+  and returned as plain trimmed text otherwise. A non-zero exit code
+  raises an exception with the error output attached. Defect: the
+  status is only shifted right by eight bits, so a `d2` killed by a
+  signal shifts to zero and its stdout is returned as success. Do
+  not treat a returned value alone as proof the command completed.
+- Everything except `paths` shells out to the real `d2` on `PATH` -
+  with one in-process step first: a chain of two or more segments
+  builds a `SkillManager` in the embedding program to test whether
+  its first segment is an installed skill. It is not exactly as in a
+  shell either: output is captured through pipes, so the command
+  sees no terminal; it inherits the embedding program's environment;
+  and it runs in the process directory, not the handle's. Layered
+  env files and hooks do run, because the real switchboard runs
+  them - except the main hook gate, which is skipped when
+  `DEVELOPER_DASHBOARD_MAIN_GATE` stands true in the inherited
+  environment. It stands true inside a main-gate hook, where the
+  gate sets it locally for its own hook loop alone; the previous
+  state is restored when that loop returns, so per-command hooks,
+  which run afterwards, do not inherit it from the gate and see it
+  true only if it already stood true before the gate. Otherwise a
+  nested `d2` started by a per-command hook can run the main gate
+  again. An empty or `0` value does not skip the gate.
+- The paths table is cached on the handle. A long-running program
+  that adds a path alias through the CLI should not expect
+  `d2->paths` in the same process to pick it up.
 
-`Handle`'s own POD is plain about who this is for: nothing in the
-shipped CLI uses it; it is a convenience entry point for external Perl
-code that embeds this distribution. See [Embedding](Embedding) for the
-guide, and [CLI Reference](CLI-Reference) for the commands a chain can
-reach.
+Nothing in the shipped CLI uses `Handle`; it is a convenience entry
+point for external Perl code. See [Embedding](Embedding) and
+[CLI Reference](CLI-Reference).
 
 ## Env includes from Perl
 
-`use Developer::Dashboard` also makes `env->include(...)` available, the
-`.env.pl` counterpart to the `# include <skill.path>` comment directive
-a plain `.env` file can use. It pulls one named skill's own `.env` and
-`.env.pl` in by its dotted path, namespacing every resulting variable
-under the skill's path in UPPERCASE with double underscores: `foo`'s
-nested `bar` sub-skill's own `BOB=1` arrives as `$ENV{FOO_BAR__BOB}`,
-never a bare `$ENV{BOB}`. From the [Embedding](Embedding) guide:
+`use Developer::Dashboard` also makes `env->include(...)` available,
+the `.env.pl` counterpart to the `# include <skill.path>` directive.
 
 ```perl
 use Developer::Dashboard;
 
-env->include('foo.bar');      # foo's nested bar sub-skill only
-env->include('foo.bar.*');    # foo.bar, plus every sub-skill nested under it
+env->include('foo.bar');      # every layer copy of foo's nested bar
+env->include('foo.bar.*');    # plus nested skill directories, recursively
 ```
 
-`env` is a real second package declared inside `Developer::Dashboard`,
-not an exported sub, because Perl resolves a bareword immediately before
-`->` as a literal package name at parse time. Loading the module is what
-makes it available. That example assumes a skill `foo` with a nested
-`bar` is installed. The return is always an array reference, the env
-files loaded in order: a name no layer has installed is not an error,
-it loads nothing and returns an empty array reference - which is true,
-so a plain truth check on it detects nothing - and an installed skill
-with no env files returns the same empty reference. Dereference it to
-see whether any file loaded, and where installation itself must be
-checked, look for the nested directory itself - `foo/skills/bar`
-under one of the skills roots `PathRegistry`'s `skills_roots`
-returns, which is exactly where the include looks - rather than
-reading anything into this return. `SkillManager`'s `get_skill_path`
-and `list` inventory top-level skills only, so they can confirm
-`foo` but never `foo.bar`. See [EnvFiles](EnvFiles) for the
-file-native directive and the layer order.
+What it actually does, from `EnvInclude.pm` and `EnvLoader.pm`:
 
-To inspect where a value came from after layered loading,
-`Developer::Dashboard::EnvAudit` records which dashboard-managed env
-file supplied each effective variable. Its SYNOPSIS:
+- It is not one skill. Every runtime layer copy is loaded, disabled
+  skills included, and the recursive form walks the children of each
+  skill's `skills/` directory and then their own `skills/` children,
+  not only registered sub-skills and not every directory beneath a
+  skill: an unrelated `docs/` inside a nested skill is not traversed.
+- Not every variable arrives namespaced. Only keys the files added or
+  changed are merged, so if a bare `BOB=1` is already set to the same
+  value, no `FOO__BOB` is created at all. Deletions are dropped, and
+  an empty namespace prefix merges keys bare. Treat a missing
+  namespaced key as possible, and check for it.
+- The return is an array reference of files loaded when it returns,
+  but it does not always return: an empty specification, an
+  unreadable directory or an unreadable file dies. Files pulled in by
+  a nested include directive are omitted from the list. A name no
+  layer has installed loads nothing and returns an empty array
+  reference, which is true, so dereference it to see whether
+  anything loaded.
+- Lookup uses a fresh default `PathRegistry`, not a registry your
+  program built, so `foo/skills/bar` is sought under the default
+  skills roots. `SkillManager`'s `get_skill_path` and `list`
+  inventory top-level skills only.
+
+`env` is a real second package declared inside `Developer::Dashboard`,
+because Perl resolves a bareword before `->` as a literal package
+name at parse time. See [EnvFiles](EnvFiles).
+
+`Developer::Dashboard::EnvAudit` records provenance, with two
+caveats: an include records its source as `include:<name>`, not a
+file path; and caller-exported variables are protected from being
+overwritten or attributed only when `bin/d2` set the inherited-keys
+variable - and `PERL5LIB` is not protected whole even then: the
+inherited entries are merged with whatever the files set, so a file
+can add path entries a caller never had. In embedding Perl that
+never went through the switchboard, a caller variable can be
+overwritten and then attributed to a file.
 
 ```perl
 use Developer::Dashboard::EnvAudit;
@@ -134,32 +163,29 @@ my $entry = Developer::Dashboard::EnvAudit->key('FOO');
 my $all   = Developer::Dashboard::EnvAudit->keys;
 ```
 
-Caller-exported variables are not attributed to env files.
-
 ## Parallel work and native processes: GoRoutine
 
-`Developer::Dashboard::GoRoutine` is part of this distribution; callers
-do not need to install or load a separate GoRoutine distribution. For a
-single-import interface, `use Developer::Dashboard` exports `d2` and
-GoRoutine's exported functions. At the verified commit named in the footer of this page those
-are `go`, `wait_all`, `channel`, `choose`, `waitgroup`, `context`,
-`spawn`, `process_running`, `process_exited`, `wait_process`,
-`write_stdin`, `close_stdin` and `terminate_process`, and the source
-syntax for `go sub { ... }` is installed by that import as well. The
-original `use Developer::Dashboard::GoRoutine` import remains available.
-The module requires the compiled XS bundle and dies without it; there is
-no Perl fallback.
+`use Developer::Dashboard` exports `d2` and GoRoutine's exported
+functions: `go`, `wait_all`, `channel`, `choose`, `waitgroup`,
+`context`, `spawn`, `process_running`, `process_exited`,
+`wait_process`, `write_stdin`, `close_stdin` and
+`terminate_process`, and installs the `go sub { ... }` syntax. The
+original `use Developer::Dashboard::GoRoutine` remains available.
 
-Routines run genuinely in parallel on a C engine reached through the XS
-bundle. No Perl code ever sees a thread: there is no `fork()` and no Perl
-`threads` module, and the exported functions are the whole surface.
-There is no shared state between routines. The module POD marks `share`
-as retired, so do not write new code around shared variables, whatever
-an older example shows: routines exchange values through named channels,
-a set of routines is waited on with a `waitgroup`, and cancellation and
-deadlines travel through a `context`.
+Requirements: the compiled XS bundle, with no Perl fallback, and -
+for a plain `go`, and for the watcher `context(after)` starts on
+the same engine entry point - a Perl built with ithreads. Because the main
+module loads GoRoutine, a missing XS bundle also breaks `d2()` and
+`env->include`, not only routines.
 
-The module's own SYNOPSIS:
+Plain routines run in parallel on a C engine and share no Perl state.
+Triggered and service routines do not: their callbacks run
+synchronously on the main interpreter and share its lexicals, so
+"no shared state between routines" is true only of the plain form.
+The exports are not the whole surface either: pump, child-reaping and
+process-table functions and native entry points sit outside them, and
+channels are not named-only. The module POD marks `share` as retired;
+do not write new code around shared variables.
 
 ```perl
 use Developer::Dashboard::GoRoutine;
@@ -171,77 +197,78 @@ go sub {
 my $job = channel(receive => 'jobs');
 print $job->{status};
 wait_all();
-
-go sub {
-    my $value = channel(receive => 'numbers');
-    print $value;
-};
-
-channel(send => 'numbers', 123);
-wait_all();
 ```
 
-Points that decide real code, all from the module POD:
+Points that decide real code:
 
-- A plain `go` returns nothing. There is no handle, no process id and no
-  name to wait on: waiting for one routine is receiving on a channel it
-  sends on when it finishes, waiting for a set is a `waitgroup`, and
-  waiting for everything is `wait_all`. A plain routine that dies has
-  its error caught by the engine and simply ends.
-- `go(sub { ... }, \%opts)` with triggers - `after`, `every`,
-  `readable`, `writable`, `pid` - is a service routine. It keeps its
-  main-thread dispatch and returns a routine handle, with eight methods:
-  `status`, `is_running`, `age`, `error`, `timeout`, `kill`,
-  `cancel_requested` and `is_killed`. `status` is the routine's state and
-  `is_running` is true only while that state is running; `age` is the
-  seconds from when `go` scheduled it to its finish, or to now while it is
-  unfinished; `error` is what a failed routine died with, undefined
-  otherwise. `timeout` sets a deadline in seconds, zero clearing it, and
-  returns the handle, and `kill` asks the routine to stop.
-  `cancel_requested` is true once a kill or a timeout has asked a running
-  routine to stop, so a callback that yields should check it and wind down,
-  and `is_killed` is true when the routine ended killed or timed out. Those
-  methods are the triggered form's alone.
-- A plain engine routine may block; a blocked plain routine stalls only
-  itself. A triggered service routine is not covered: its callback runs
-  synchronously on the main-thread dispatcher, so a callback that blocks
-  in an ordinary read, sleep or other call that does not return to the
-  dispatcher prevents the other triggered callbacks from running until
-  it returns. Keep triggered callbacks short, and hand blocking work to
-  a plain routine or `spawn`. Output printed by routines running at the
-  same time interleaves, so routines
-  that must present output in order should pass it through a channel to
-  one place that prints it.
-- Cancellation is cooperative and travels through a `context`. A routine
-  that never looks is never forced, and an opaque XS or C call that never
-  returns cannot be forcibly torn down safely.
-- Inside a routine, Perl `exit` unwinds that routine instead of
-  terminating the whole process.
-- A channel name is the channel, and the first use of a name creates it.
-  With no `slot` set, a send waits until a receiver takes the value hand
-  to hand, so receive the results before calling `wait_all()` on an
-  unbuffered channel - waiting first waits for a sender that is itself
-  waiting for the receive - or set a `slot` first. What a channel
-  carries is decided by the value's kind, and
-  each kind has its limits, set out in full in the module POD.
-- `wait_all()` waits until no finite routine is still running. Repeating
-  routines are services, not tasks, and are not waited for.
+- A plain `go` returns nothing. Waiting for one routine is receiving
+  on a channel it sends on; waiting for a set is a `waitgroup`. A
+  plain routine that dies has its error caught and simply ends.
+- `go(sub { ... }, \%opts)` with `after`, `every`, `readable`,
+  `writable` or `pid` is a service routine - and so is `repeat => 1`
+  on its own. Unknown options are silently ignored, so a misspelled
+  trigger name quietly becomes a plain routine; spell options
+  carefully. The service form returns a handle with `status`,
+  `is_running`, `age`, `error`, `timeout`, `kill`,
+  `cancel_requested` and `is_killed`, as the module POD describes.
+  Service routines belong to the main interpreter alone: a triggered
+  call inside a plain routine dies catchably, naming the worker
+  restriction, before any registration, and handle `kill` and
+  `timeout` throw there too. Plain `go`, channels, waitgroups and
+  contexts stay available in a routine, `context(after)` included -
+  its watcher is a plain routine on named channels, not a trigger.
+- A triggered callback that blocks in an ordinary read or sleep
+  prevents the other triggered callbacks from running until it
+  returns. The library's own blocking calls are the exception: a
+  channel send or receive, or a waitgroup wait, on the main
+  interpreter pumps the dispatcher while it waits, so other
+  triggered callbacks can run nested inside that wait. That is
+  re-entrancy, not parallelism - shared lexicals can change under a
+  callback that thought it was merely waiting. Keep callbacks short.
+- Cancellation is cooperative for a routine that is running, but not
+  never forced: a pending service routine that is killed or times
+  out does not run again, and the exit drain cancels repeating
+  routines. Pending is an overloaded word, so do not read it as
+  never ran: a repeating routine goes back to pending between runs,
+  while a callback waiting in a channel receive on an empty channel
+  stays running and pumps on its existing call stack: when a value
+  arrives the receive returns on that stack, and the callback is not
+  left pending or re-dispatched. An opaque XS or C call that never
+  returns cannot be
+  torn down safely.
+- Perl `exit` inside a routine is turned into an exception by the
+  engine, so `eval { exit }` catches it and the routine continues.
+  `POSIX::_exit` is not scoped that way.
+- A channel name creates the channel on first use, except that
+  `slot`, `send` and `close` on a name ending in `:done` die: that
+  suffix belongs to a context's done channel. Receiving from one
+  stays valid, and is how a routine waits for cancellation:
+  `channel(receive => 'job:done')` returns `undef` once the
+  context is done and its done channel is closed. With no `slot`, a sender returns
+  once its value is queued for a waiting receiver, which is not the
+  same as the receiver having taken it hand to hand; and calling
+  `wait_all()` first may itself pump the receiver. Receive results
+  explicitly, or set a `slot`, rather than relying on either
+  ordering story.
+- `wait_all()` in the main program waits for the engine and pending
+  non-repeating routines, not for a triggered callback already
+  running, and not for repeating routines. Inside a worker routine
+  it returns at once.
 
-`spawn` and its companions are a separate API for operating-system child
-processes. `spawn` takes an executable argument vector and optional
-working-directory and standard-stream paths; the vector is never
-parsed by a shell, though on a Unix without the spawn chdir file
-action (Alpine and other musl systems) a named working directory is
-entered by a small `/bin/sh` wrapper that then execs the vector as
-given.
-Use it where a distinct process id, process isolation, or child-process
-lifecycle is required. Worker routines are not substitutes for those
-process semantics. From the module POD, with the working directory named:
+`spawn` is a separate API for operating-system child processes. It
+takes an argument vector and an options hash reference - the hash is
+not omittable - with working directory, standard-stream paths, and
+also `env`, `stdin_pipe`, `process_group` and `job_object`.
+`process_group` is ignored on Windows, and `job_object` is silently
+ignored on POSIX - each option means something on one side only, and
+neither side says so at run time. The vector is never parsed by
+a shell, though some Unix builds enter a named working directory
+through a small `/bin/sh` wrapper that then execs the vector.
 
 ```perl
 use Developer::Dashboard::GoRoutine ();
 
-my $workspace = '.';   # any directory that exists; see below for a missing one
+my $workspace = '.';   # any directory that exists; see below
 
 my $pid = Developer::Dashboard::GoRoutine::spawn(
     [ $^X, '-e', 'sleep 1' ],
@@ -253,173 +280,181 @@ while (!Developer::Dashboard::GoRoutine::process_exited($pid)) {
 my $exit = Developer::Dashboard::GoRoutine::wait_process($pid);
 ```
 
-A missing working directory is platform-dependent, so do not rely on
-`spawn` refusing it. Where the spawn file actions carry the chdir
-(glibc Linux and macOS) `spawn` dies there and no child starts. On
-Alpine and other musl systems `spawn` succeeds and returns a process
-id: the wrapper shell fails to change to the missing directory and
-exits without ever running the requested command. Either way the
-child's own result is the check that holds everywhere - collect it
-with `wait_process` and judge the exit status, rather than taking a
-returned process id as proof the command ran.
+A missing working directory is decided at compile time, not by a
+glibc-versus-musl guess at run time. Builds with `__GLIBC__` or
+`__APPLE__` carry the chdir in the spawn file actions and `spawn`
+dies, so there is no process id to collect. Every other Unix gets
+the wrapper shell, which fails to change directory and exits without
+running the command, so a process id comes back for a command that
+never ran. Windows croaks. The glibc and Apple form checks both the
+addchdir call and the spawn itself and croaks when either reports an
+error; that a missing directory surfaces in one of those two on
+macOS is read from the code here, not proved on a Mac in this pass.
+An empty `cwd` splits by platform: POSIX ignores it, while Windows
+passes the empty string to `CreateProcessA`, the create fails and
+`spawn` croaks. Where a
+process id does come back, collect it with `wait_process` and judge
+the exit status.
 
-The module POD's FUNCTIONS section is the reference for every public
-function in the package, exported and fully qualified alike. Read it
-before using channels for code references, handles or database handles,
-and before relying on process behaviour on Windows, where the spawn
-wrapper keeps one handle open per child until `wait_process` collects it.
+The module POD's FUNCTIONS section is not every public function:
+`close_job` and `subreaper_syscall`, for example, are documented in
+a later section. On Windows the spawn registry may store a plain
+marker rather than a handle, and reaping can release a child before
+`wait_process` is called, so do not rely on one handle being held
+open per child until collection.
 
 ## Wiring the modules yourself
 
 ### The constructor pattern
 
-Constructors take named arguments and bless a hash reference. There is no
-object framework to learn. Collaborators are passed in, and the paths
-registry is the one almost everything needs: most constructors that take
-`paths` die with `Missing paths registry` without it, through the shared
-guard in `Developer::Dashboard::PathsRegistryArg`. `Config` also dies
-without its file registry. A few modules build what they were not given:
-`SkillManager` builds a paths registry from the home directory when
-`paths` is omitted, `SkillDispatcher` builds its manager, and
-`PathRegistry` itself needs only a home directory, which it resolves
-from the environment when `home` is not passed.
+Counted by the dated textual scan at
+cdf579729e1ebc447b4efce60ac4f194222feaa3, whose method is stated
+in words in [Architecture](Architecture) beside the snapshot kept
+there as hand-maintained text between markers: 91 modules, 30 with
+a column-0 `sub new`, and exactly
+7 users of the shared `PathsRegistryArg` guard - `Collector`,
+`Doctor`, `FileRegistry`, `Housekeeper`, `IndicatorStore`,
+`PageStore` and `Prompt`. So there is no central constructor
+contract. Other constructors that take `paths` die with their own
+wording (`Config`, `Auth`, `WebSocket`), or do not require it at all
+(`PageRuntime` takes everything optionally; `Web::Server`'s paths
+are optional). Most constructors bless a hash reference, but
+`IndicatorStore::Watch->new` can return undef when no native backend
+is available, and the Starman classes inherit their construction.
+Read the constructor you are calling.
 
-Some modules are not classes at all. `JSON`, `Codec`, `HtmlEscape`,
-`CronSchedule`, `Platform`, `Runtime::Result` and the small helpers are
-plain functions, exported on request or called by their fully qualified
-names.
+Collaborators are often built inside rather than passed in:
+`SkillManager` builds a paths registry when none is given,
+`SkillDispatcher` builds its manager, `CLI::Suggest` and
+`RuntimeManager` build collaborators, `Web::App` builds a page
+runtime it was not given, and several more build lazily on first use.
+
+Some modules are not classes: `JSON`, `Codec`, `HtmlEscape`,
+`CronSchedule`, `Platform`, `Runtime::Result`, `WriteSequence` and
+the small helpers are plain functions. `WriteSequence` is live - the
+collector and indicator stores take their standing write counter
+from it - and its own POD documents the counter, the torn-counter
+failure and the maximum.
 
 ### The standard wiring
 
-This is a trimmed shape from the shipped entry points. The staged CLI
-core builds more (collectors, doctor, housekeeper, Docker and the
-runtime manager); `app.psgi` builds only the web-facing subset and
-none of those. Trimmed here to the services most programs want. Each
-constructor call is the one in that module's SYNOPSIS or in the entry
-points:
+A trimmed shape from the shipped entry points. The staged CLI core
+builds more; `app.psgi` builds a web-facing subset and, as written,
+passes no config to `Web::App` and no paths to `Web::Server`, so
+skill extensions cannot load through it. Do not copy `app.psgi` as a
+complete wiring.
 
 ```perl
 use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::FileRegistry;
 use Developer::Dashboard::Config;
 use Developer::Dashboard::PageStore;
-use Developer::Dashboard::IndicatorStore;
-use Developer::Dashboard::Prompt;
 
-my $paths = Developer::Dashboard::PathRegistry->new(home => $ENV{HOME});
-my $root  = $paths->current_project_root;
-
+my $paths  = Developer::Dashboard::PathRegistry->new(home => $ENV{HOME});
 my $files  = Developer::Dashboard::FileRegistry->new(paths => $paths);
 my $config = Developer::Dashboard::Config->new(files => $files, paths => $paths);
 my $merged = $config->merged;
 
 my $pages = Developer::Dashboard::PageStore->new(paths => $paths);
-# A fresh d2 init seeds no saved pages and load_saved_page dies on a
-# missing id, so create welcome first where it does not already exist.
-my $page = eval { $pages->load_saved_page('welcome') };
+my $page  = eval { $pages->load_saved_page('welcome') };
 if ( !$page ) {
+    die $@ if $@ !~ /not found/;   # never overwrite a corrupt page
     $pages->save_page( { id => 'welcome', title => 'Welcome' } );
     $page = $pages->load_saved_page('welcome');
 }
-
-my $indicators = Developer::Dashboard::IndicatorStore->new(paths => $paths);
-my $prompt = Developer::Dashboard::Prompt->new(
-    paths      => $paths,
-    indicators => $indicators,
-);
-binmode STDOUT, ':encoding(UTF-8)';   # the prompt carries wide characters
-print $prompt->render(jobs => 1);
 ```
 
-Notes on that example:
+That guard matters: an earlier form of this example swallowed every
+failure in `eval` and then saved, so a corrupt, unreadable or
+unparseable existing page was silently overwritten in the real home
+directory. Only a not-found error may lead to a save.
 
-- `Config->merged` is the merged global and repo-local configuration.
-  Matching collector and provider entries merge by logical identity, so
-  deeper layers can override fields such as `interval` or nested
-  `indicator` metadata without discarding inherited defaults. The entry
-  points also register the configured aliases back into the registries -
-  `$files->register_named_files( $config->file_aliases )`, and
-  `Handle` registers `$config->path_aliases` into the paths - so do the
-  same if your program resolves configured aliases.
-- `FileRegistry` maps logical file names to concrete runtime files:
-  `my $json = $files->read('global_config');` is its SYNOPSIS line.
-- `Prompt` renders from cached indicator state, current directory
-  context and git metadata. It is not what `d2 ps1` runs: that command
-  runs the native engine in `Developer::Dashboard::Ps1`, which renders
-  the same format byte for byte. `Prompt` remains the renderer for the
-  prompt's other consumers. See [Prompt](Prompt).
-- Building services directly does not load the layered env files for
-  you. The switchboard does that before a command runs; a program that
-  wires modules itself and wants the same environment calls
-  `Developer::Dashboard::EnvLoader->load_runtime_layers(paths => $paths)`,
-  from that module's SYNOPSIS, and should read [EnvFiles](EnvFiles) for
-  the order and for caller-value precedence first.
+Notes:
 
-### Small examples from module SYNOPSIS sections
+- `Config->merged` merges the global configuration - skill config
+  fragments included, each namespaced under its own underscored
+  skill key rather than merged into the top level - with the
+  repo-local configuration. Collectors, providers and indicators
+  merge by logical identity; hashes merge recursively; other arrays
+  and scalars are replaced wholesale by the right-hand side of each
+  merge. Right wins, not depth as such: in `merged` the repo
+  configuration is the right side, and any other caller of the
+  merge decides its own winner by argument order.
+- Alias registration is not something every entry point does.
+  `app.psgi` registers neither file nor path aliases; the CLI core
+  registers file aliases eagerly as it wires, and path aliases
+  lazily, on first need; `Handle` registering
+  `$config->path_aliases` is the handle's mechanism, not the core's.
+  Register what your own program resolves.
+- `Prompt` is not what `d2 ps1` runs (that is the native engine in
+  `Ps1`), and it is not a live renderer for other consumers either:
+  no production code calls its `render` or `render_tmux_status`.
+  Objects are constructed and handed about, and `Web::App` reads the
+  indicator store out of one. Do not build on it as a renderer.
+- Building services directly does not load the layered env files.
+  Call `Developer::Dashboard::EnvLoader->load_runtime_layers(paths => $paths)`
+  if you want them, and read [EnvFiles](EnvFiles) first.
 
-Collectors. `Collector` owns the on-disk storage model for job
-definitions, status records, latest outputs and log transcripts. Its
-SYNOPSIS writes a job definition, so treat the first half as a write to
-the runtime, not a read:
+### Small examples, checked against the code
+
+Collectors. `readfile`'s fourth value is the `Collector` object
+itself, not a record; it builds its own store from all folders,
+ignoring any registry you built; and a job that has never run gives
+undefined values.
 
 ```perl
 use Developer::Dashboard::PathRegistry;
-use Developer::Dashboard::Collector;
+use Developer::Dashboard::Collector qw(readfile);
 
 my $paths = Developer::Dashboard::PathRegistry->new(home => $ENV{HOME});
 my $collector = Developer::Dashboard::Collector->new(paths => $paths);
 $collector->write_job('sample', { name => 'sample', command => 'true' });
 
-use Developer::Dashboard::Collector qw(readfile);
-my ( $stdout, $stderr, $last_run, $record ) = readfile('sample');
+my ( $stdout, $stderr, $last_run, $store ) = readfile('sample');
 ```
 
-Running jobs is `CollectorRunner`, constructed in the entry points from
-the collectors, files, indicators and paths, with
-`$runner->run_once($job)` in its SYNOPSIS. Prefer the `d2` handle or the
-command line unless you are building runtime machinery: scheduling,
-timeouts, process naming and persisted loop state are the runner's, and
-the managed loops and watchdog belong to `RuntimeManager`. See
-[Collectors](Collectors).
+Running jobs is `CollectorRunner`, and four production places
+construct one: the CLI core, `Housekeeper`, `RuntimeManager` and
+`SystemMenu`. There is no single shared runner to assume. Its
+indicators argument is optional; a runner owns the managed loops it
+started and `RuntimeManager` supervises them. Prefer the `d2`
+handle or the command line unless you are building runtime machinery.
+See [Collectors](Collectors).
 
-Indicators. `IndicatorStore` stores the small status indicators the
-prompt and dashboard views consume. Its SYNOPSIS line,
-`$store->set_indicator('docker', status => 'ok');`, writes state that
-those surfaces will then show.
-
-Doctor. `Doctor` audits the current home runtime and any older dashboard
-roots in the home directory: owner-only directories and files, and staged
-helpers against the shipped assets.
+Doctor audits runtime permissions and staged-helper drift, and also
+shell bootstrap, SSL certificates and doctor hook results. The SSL
+audit is called without the fix flag, so `fix => 1` does not repair
+everything it reports.
 
 ```perl
-use Developer::Dashboard::PathRegistry;
-use Developer::Dashboard::Doctor;
-
-my $paths = Developer::Dashboard::PathRegistry->new(home => $ENV{HOME});
 my $doctor = Developer::Dashboard::Doctor->new(paths => $paths);
-my $report = $doctor->run;              # audit only
-my $fixed  = $doctor->run(fix => 1);   # the SYNOPSIS form: repairs as it goes
+my $report = $doctor->run;            # audit only
+my $fixed  = $doctor->run(fix => 1);  # repairs what fix reaches
 ```
 
-Pages as data. `PageDocument` is the common page model for saved,
-transient encoded and provider-generated pages:
+Pages as data. Run before it was printed here: without a `BOOKMARK`
+section the id is undefined, and `canonical_instruction` serialises
+to the older colon-and-separator form, not the `===` headers it
+parsed.
 
 ```perl
 use Developer::Dashboard::PageDocument;
 
-my $text = "===TITLE===\nDemo\n===HTML===\n<p>Hello</p>\n";
+my $text = "===TITLE===\nDemo\n===BOOKMARK===\ndemo\n===HTML===\n<p>Hello</p>\n";
 my $page = Developer::Dashboard::PageDocument->from_instruction($text);
-my $id = $page->id;
-print $page->canonical_instruction;
+my $id = $page->id;                    # 'demo'; undef without BOOKMARK
+print $page->canonical_instruction;    # colon-and-separator form
 ```
 
-The section headers stand on their own lines, `===TITLE===` and
-`===HTML===` above; a `TITLE:` line with the rest trailing after it is
-the legacy single-section form, which takes the whole remainder as the
-title and leaves the body empty. Rendering and `CODE*` execution are
-`PageRuntime`, constructed with the
-files, paths and configured aliases; resolution from saved files and
-generated sources is `PageResolver`. See [Pages](Pages).
+A `TITLE:` line takes the whole remainder as a single section only
+when the text carries no section separator; with a separator it is
+one section among several. Parts that are not a recognised section
+name and a colon are dropped silently, in both forms - a misspelled
+section name loses its text without an error, so check what parsed
+before saving over the original. `PageRuntime`'s files, paths and aliases
+are all optional. `PageResolver`, by contrast, dies without each of
+config, pages, paths and actions - and then never uses the actions
+object it required. See [Pages](Pages).
 
 Cron expressions, without any state:
 
@@ -430,11 +465,8 @@ my ($fields, $error) = Developer::Dashboard::CronSchedule::parse_cron_expression
 my $inside = Developer::Dashboard::CronSchedule::cron_expression_matches_now('0 9 * * MON');
 ```
 
-The module is pure: it never decides whether a job should fire.
-
-Hooks. Perl hook and custom command code reads what earlier hooks did
-through `Developer::Dashboard::Runtime::Result`, which hides whether the
-payload stayed inline in `RESULT` or spilled into `RESULT_FILE`:
+Hooks read earlier hooks through `Runtime::Result`, which hides
+whether the payload stayed inline or spilled to a file:
 
 ```perl
 use Developer::Dashboard::Runtime::Result;
@@ -445,115 +477,92 @@ my $prev   = Developer::Dashboard::Runtime::Result::last_result();
 my $stop   = Developer::Dashboard::Runtime::Result::stop_requested($prev);
 ```
 
-Skills. `SkillManager` manages the lifecycle of installed skills and
-`SkillDispatcher` executes their commands. Their SYNOPSIS sections show
-`install`, `list`, `get_skill_path`, `update` and `uninstall` on the
-manager, and `dispatch`, `execute_hooks`, `get_skill_config` and
-`get_skill_path` on the dispatcher, both constructed with no arguments
-or with your paths registry. Those calls clone, pull, delete and execute,
-so the command line and [Skills](Skills) are the safer first read.
+Skills. Both SYNOPSIS sections show `->new()` with no arguments;
+neither shows a paths form, whatever the constructors accept. Those
+calls clone, pull, delete and execute, so [Skills](Skills) is the
+safer first read.
 
 Platform and small helpers:
 
 ```perl
-use Developer::Dashboard::Platform qw(
-    native_shell_name
-    shell_command_argv
-    command_argv_for_path
-);
-
+use Developer::Dashboard::Platform qw(native_shell_name shell_command_argv);
 my $shell = native_shell_name();
-my @cmd = shell_command_argv('git status');
+my @cmd   = shell_command_argv('git status');
 
-use Developer::Dashboard::JSON qw(json_encode json_decode);
 use Developer::Dashboard::Codec qw(encode_payload decode_payload);
-my $text = 'a page instruction, or any other string';
-my $token = encode_payload($text);
+my $token = encode_payload('a page instruction, or any other string');
 my $back  = decode_payload($token);
 ```
 
-`Codec` is the compact payload transport for transient page and action
-tokens. Browser routes that execute a transient payload are disabled by
-default; see [Namespacing](Namespacing) and [Access](Access) before
-building token URLs.
+Browser routes that execute a transient payload are disabled by
+default; see [Namespacing](Namespacing) and [Access](Access).
 
-The WebSocket server directly. Its POD says the web control layer starts
-and stops it with the web service, and direct use is for tools
-that need a server bound to a chosen home's web settings:
+The WebSocket server directly. Its POD narrows direct use to tests
+and tools running against a fixture home. `app.psgi` starts no
+WebSocket at all. A companion failure is not one story: in a managed
+background start, a recorded bind failure on a realtime port of its
+own - or that port found held by processes outside the serve - makes
+staging terminate the spawned web child and die, so the serve does
+not continue without its companion. Warning-and-continue is the
+foreground form, and companion failures other than that bind. So a
+foreground service may hold no realtime port at all, and a bind
+failure's wording is the operating system's, not a guaranteed
+"address in use".
 
 ```perl
-use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::WebSocket;
 
-my $paths = Developer::Dashboard::PathRegistry->new(home => $ENV{HOME});
 my $server = Developer::Dashboard::WebSocket->new(
     paths             => $paths,
-    idle_seconds      => 30,    # optional; 30 is the production default
-    handshake_seconds => 30,    # optional; 30 is the production default
-    setup_seconds     => 5,     # optional; 5 is the production default
+    idle_seconds      => 30,
+    handshake_seconds => 30,
+    setup_seconds     => 5,
 );
-$server->start;            # binds the web settings' websocket_port
-my $port  = $server->port;
-my $total = $server->producer_count;
-$server->stop;             # releases the listener
+$server->start;
+my $port = $server->port;
+$server->stop;
 ```
-
-Construction dies without the paths registry, a bind failure dies in
-`start`, and a setup that fails or does not complete within
-`setup_seconds` is a failed start with the listener closed. Run it where
-no dashboard is already serving, or point `web.websocket_port` in that
-home's config at a free port first: the running service holds 7531 by
-default, and the second bind dies naming the address in use. To consume
-streams rather than run a server, see [WebSocket](WebSocket).
 
 ### Code inside pages and skills
 
-Saved page `CODE*` blocks are Perl too, with help already in place. Each
-CODE block imports `j` and `je` from `Developer::Dashboard::DataHelper`
-automatically. `File`, `Folder`, `DataHelper` and `Zipper` are the older
-compatibility helpers kept under the `Developer::Dashboard::` namespace
-for bookmark code: file input and output with alias support, folder path
-resolution, JSON helpers, and token encoding and Ajax command building.
-Skill pages get the ordered skill env files in a request-local overlay
-and the skill `lib/` directories scoped into `@INC`, with the
-page-providing skill first. A skill `lib/Dashboard.pm` can register
-Dancer2 hooks for the shared app; the worked hook example is in the
-`Web::DancerApp` POD, indexed from [API Reference](API-Reference), and
-the authoring rules are in [Skills](Skills) and [Pages](Pages).
+Each saved page `CODE*` block imports `j` and `je` from `DataHelper`
+automatically. `Folder`, `DataHelper` and `Zipper` are compatibility
+helpers for bookmark code; `File` has no production caller at all and
+survives for older bookmark code that names it directly. A skill
+`lib/Dashboard.pm` can register Dancer2 hooks for the shared app; see
+the `Web::DancerApp` POD, [Skills](Skills) and [Pages](Pages).
 
 ## What is public, and what the POD does not say
 
-The module POD does not mark a stability level, a support promise or a
-deprecation policy for individual modules. This page will not invent
-one. What the POD does say, module by module:
+The module POD marks no stability level, support promise or
+deprecation policy. This page will not invent one.
 
-| Signal in the POD | Modules |
+| Signal | Modules |
 | --- | --- |
-| Written for external Perl code | `Developer::Dashboard` and `Handle`: a convenience entry point for scripts and other distributions that embed this one. `env->include(...)` for `.env.pl` files. |
-| A public function reference | `GoRoutine`: its FUNCTIONS section is the reference for every public function in the package, and says which are exported and which are called by their fully qualified names. |
-| Ordinary SYNOPSIS and description, no stability mark | Most services and stores: `PathRegistry`, `FileRegistry`, `Config`, `PageStore`, `PageDocument`, `Collector`, `IndicatorStore`, `SessionStore`, `Auth`, `Prompt`, `Doctor`, `Housekeeper`, `EnvLoader`, `EnvAudit`, `CronSchedule`, `JSON`, `Codec`, `Platform`, `Runtime::Result`, `SkillManager`, `SkillDispatcher`, `DockerCompose` and the rest. |
-| Direct use narrowed by its own POD | `WebSocket`: direct use is narrowed to tools that run their own server. `SystemMenu::Runner`: use it from the private foreground runtime, and do not instantiate it from lightweight CLI commands. `System::Menu`: higher-level code should normally use `SystemMenu` and its runner rather than constructing the low-level menu directly. `Ps1`: the thin face of `d2 ps1`, with no Perl reimplementation to fall back to. |
-| Private or internal by name and description | `InternalCLI`, the private runtime helper executables; the staged helpers under `share/private-cli/`; `CLI::*` command modules, which implement commands rather than offer a library; `Web::DancerApp`, `Web::StarmanHandler` and `Web::StarmanServer`, which are transport wiring. |
+| Written for external Perl code | `Developer::Dashboard`, `Handle`, `env->include(...)`, GoRoutine's exported functions. |
+| Author-facing surfaces inside the product | `Runtime::Result` for hook and custom command code; `File`, `Folder`, `DataHelper` and `Zipper` for bookmark code; a skill `lib/Dashboard.pm` and its Dancer2 hooks. These are real surfaces, and an earlier form of this table wrongly excluded them. |
+| Ordinary SYNOPSIS, no stability mark | Most services and stores, `WriteSequence` included. |
+| Direct use narrowed by its own POD | `WebSocket` (tests and tools, fixture home), `SystemMenu::Runner`, `System::Menu`, `Ps1`. |
+| Private or internal | `InternalCLI`; `ProcessSupervision`, whose POD says no public API; `StreamDrain`; the helpers whose source is `share/private-cli/`, staged under the runtime `cli/dd/` - 40 of its 41 files, `source` never staged and not a working command; `CLI::*`, which are command implementations and also helpers and catalogues, not command modules only; `Web::DancerApp`, which is not mere transport wiring - it owns the route table, skill extension loading and the auth bypass list - with `Web::StarmanHandler` and `Web::StarmanServer`. |
+| Dead, documented here as dead | `UpdateManager` (no production caller; the real upgrade is `CLI::Upgrade`), `CLI::SeededPages` (no live caller, and its `page_for_id` always dies), the `Prompt` renderer, `File` in production, and `PageResolver`'s required-but-unused actions dependency. |
 
-Practical reading of that table: the `d2()` handle, `env->include` and
-GoRoutine are the surfaces documented for your code. The services below
-them are documented and readable, and wiring them as the entry points do
-is reasonable, but no POD promises that a constructor argument or a
-return shape will stay as it is. Pin what you depend on with your own
-tests, and re-read the module POD when you upgrade.
+Practical reading: the `d2()` handle, `env->include`, GoRoutine and
+the author-facing surfaces are what your code should use. Services
+below them are readable and wiring them is reasonable, but no POD
+promises a constructor argument or return shape will stay. Pin what
+you depend on with your own tests.
 
-Two more cautions. Several of these objects write to the runtime -
-stores, the doctor with `fix`, the skill manager, the housekeeper - and
-direct calls bypass the switchboard's hooks and env loading. And the
-native pieces differ in what happens without the compiled extension:
-HTML escaping has a documented Perl path, PBKDF2 and file watching
-degrade as their POD describes, and `GoRoutine` and `Ps1` die.
+Two cautions. Several objects write to the runtime, and direct calls
+bypass the switchboard's hooks and env loading. And the native pieces
+differ without the compiled extension: HTML escaping has a documented
+Perl path; file watching returns no watcher; `Crypto::PBKDF2` does
+not degrade - it returns undef and the caller must run its own Perl
+implementation; `GoRoutine` and `Ps1` die.
 
 ## See also
 
-[Embedding](Embedding) for the guide this page builds on,
-[API Reference](API-Reference) for the modules' own POD,
-[Architecture](Architecture) for how the layers fit together,
-[Collectors](Collectors), [Pages](Pages), [WebSocket](WebSocket),
-[Skills](Skills), [EnvFiles](EnvFiles), [Prompt](Prompt),
-[Access](Access) and [CLI Reference](CLI-Reference).
+[Embedding](Embedding), [API Reference](API-Reference),
+[Architecture](Architecture), [Collectors](Collectors),
+[Pages](Pages), [WebSocket](WebSocket), [Skills](Skills),
+[EnvFiles](EnvFiles), [Prompt](Prompt), [Access](Access) and
+[CLI Reference](CLI-Reference).

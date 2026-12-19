@@ -7,9 +7,13 @@ Developer::Dashboard::Guide::Errors - errors, warnings and exit codes
 =head1 DESCRIPTION
 
 What Developer Dashboard says when something is wrong: the exit codes a
-script can rely on, every warning verbatim, the HTTP error responses, and
+script can rely on, the warnings verbatim, the HTTP error responses, and
 the error messages themselves grouped by area, so a message in a terminal,
-a log or a browser can be searched for here.
+a log or a browser can be searched for here. Exactly which classes are
+counted whole, which are hand-read, and which are known but not counted -
+so what a fruitless search here does and does not prove - is stated under
+How to read a message, below. This guide does not promise every error
+text in the product.
 
 This guide is part of the L<Developer::Dashboard> manual. The main page is
 the front door for the whole set. For the diagnostic commands themselves -
@@ -47,32 +51,67 @@ diagnostic, not part of the message, and is the first thing to quote in a
 bug report along with the command you ran.
 
 There is no error code registry and no numbered errors. The message text
-is the identifier, which is why it is all written down here.
+is the identifier, which is why the counted classes are written down
+here in full, and the uncounted one is named rather than passed over.
 
-What this catalogue covers, counted from the code at master C<413db3b91>
-(the full unit list, method and exclusions stand in
-C<docs/coverage/errors.md> in the repository): 1,324 user-visible Perl
-C<die> and C<warn> sites in the product (936 distinct normalised texts;
-the same text raised from several areas is listed once per area below),
-104 literal error, message, detail and problem field sites, the compiled
-engine (93 XS C<croak> sites, 19 C<ps1_die> and 24 C<ps1_die_errno> sites,
+What this catalogue covers, as enumerated from the code at master
+C<f3d1fec1>, re-enumerated
+independently under the written rule after a first count at
+C<cdf579729>. The instrument that counted it is not in the tree, so the
+numbers are a dated enumeration at that commit rather than a re-runnable
+claim; a maintained coverage gate is issue 596 (the classes and counts,
+counting rule, what the scan did and did not cover, limits and exclusions
+stand in
+C<docs/coverage/errors.md>): 1,549 product Perl sites, the generated Perl
+programs the product runs included - 1,492 C<die>, 44
+C<warn> and 13 direct prints to standard error, with 2 further prints in a
+quoted generated producer program named in the coverage record - of which 8
+are internal sentinels and 1,541 can reach a terminal, a log, a JSON field
+or an API caller, with 959 distinct normalised literal texts (the same text
+raised from several areas is listed once per area below), 107 literal error,
+message, detail and problem field sites (104 in the library, 3 in the
+private command core), the compiled
+engine (93 XS C<croak> sites, one of them an internal exit sentinel, 18
+C<ps1_die> call sites, one of them the forwarding call inside
+C<ps1_die_errno>, and 23 C<ps1_die_errno> call sites, their two definitions
+excluded,
 17 C<fprintf> to standard error), the 11 HTTP statuses the product
 returns (101, 200, 204, 302, 307, 400, 401, 403, 404, 500 and 501), the
 two WebSocket refusal kinds with the handshake refusal, the protocol
 errors, the three closing lines and the silent-drop rules, the browser
-JavaScript (six C<D2WS.runCommand> rejection kinds and 12 texts in all),
-the user install routes (29 C<install.sh> failure sites and 25
-C<install.ps1> thrown texts, plus the unknown-argument refusal), and the
+JavaScript (six C<D2WS.runCommand> rejection kinds and 11 distinct texts in
+all),
+the user install routes (the C<install.sh> failure texts and
+unknown-argument refusal, and the C<install.ps1> thrown texts; those
+classes are hand-read, so no exact total is quoted for them), and the
 exit codes C<0>, C<1>, C<2>, C<3>, C<111>, C<124>, C<127>, C<128 + signal>,
 C<255>, C<-1> in a result field, and the child's own code. Named and
 excluded, in the coverage list rather than here: maintainer and CI
 machinery (the C<script/> tools, C<bin/sync-readme-from-pod>, the
-maintainer audit gate with its own exit codes 3, 4 and 5, and the
-test-node routes of both installers), test-only hooks, internal sentinel
-tokens caught before any user sees them, propagation re-dies that carry
-no new text, vendored jQuery, and success messages, which are not errors.
-No product command exits 4 or 5; those codes belong to the maintainer
-maintainer audit gate alone.
+maintainer gates with their own exit codes, and the test-node routes of
+both installers), test-only hooks, internal sentinel tokens caught before
+any user sees them, propagation re-dies that carry no new text, vendored
+jQuery, and success messages, which are not errors. No product command
+exits 4 or 5; those codes belong to maintainer gates - the audit gate, and
+the coverage gate and checker beside it.
+
+What it does not cover whole, named so the promise above is read no wider
+than it is. Returned and variable-built error strings - a text a
+subroutine returns, pushes onto an error list, stores for a caller, or
+builds in a variable across statements - are in no mechanical count: the
+scan counted die, warn, literal fields and standard-error prints at the
+site that raises them, and a returned text is none of those where its
+words stand. A hostile re-read hand-found at least 18 literal returned
+or pushed sites, with variable-built texts beside them; those texts
+stand below under Returned and variable-built messages, but the class
+has no denominator, so a text of that shape can reach you and stand
+nowhere here. That is a gap in this catalogue, not proof the message is
+not the product's. Counting the class, with tests, is issue 596. The
+hand-read classes above carry the same limit in smaller form: read from
+source, not mechanically counted, and no exact total where none is
+quoted. The counts are also a dated enumeration at the commit named: a
+later commit can add a message this page has not caught up with, as one
+did between the first count and this one.
 
 =head1 Exit codes
 
@@ -82,7 +121,7 @@ maintainer audit gate alone.
 
 The command did its work. Read the output as well as the code in three
 cases. C<d2 doctor> exits 0 whether or not the audit is clean: the report
-itself carries ok true or false and the issue count. An unrecognised
+itself carries C<ok> 1 or 0 and the issue count. An unrecognised
 sub-action under some commands, for example under C<indicator>, C<config>,
 C<auth>, C<page> or C<action>, falls through and exits 0 with no output at
 all, so a silent 0 from a mistyped action is not proof anything happened.
@@ -127,7 +166,7 @@ and on Windows, silently, window class registration failing.
 Silent: the Windows helper prints nothing at all, so 3 in a helper record
 means its hidden host window was not created and no menu stood. (Exit
 codes 4 and 5 are not product codes; they belong to the maintainer
-maintainer audit gate, named in the coverage list.)
+audit gate, named in the coverage list.)
 
 =item C<111> - the Linux system menu helper ran out of memory
 
@@ -303,6 +342,7 @@ A warning is printed to standard error and the work usually carries on, in a red
   - Developer::Dashboard::System::Menu: invalid helper event
   - Developer::Dashboard::System::Menu: shutdown cleanup failed: <value>
   - IndicatorStore optional filesystem watcher disabled: <value>
+  - '<value>' was not found locally; pass --online to search Maven Central.
   - Option <value> does not support negation
   - Option <value> does not take an argument
   - Option <value> is ambiguous (several options match)
@@ -387,8 +427,14 @@ The status and the body, verbatim. An empty 401 means no helper user exists yet,
   - 500 Internal Server Error
   - 501 Action runner is not configured
 
-Those are all the error statuses: no 405, 409, 413, 422, 429, 502 or 503
-stands anywhere in the product. The non-error statuses, so a log line is
+Those are all the error statuses the product itself returns: no 409,
+413, 422, 429, 502 or 503 stands anywhere in it, and no 405 either.
+The served stack can still answer one status the product table does
+not own: a framework 405, where the method name is outside the
+framework's supported set. PUT, DELETE, PATCH, OPTIONS and QUERY get
+the framework 404 instead, unless a skill route registers that
+method. So a 405 in a log is the framework refusing the method name,
+never a dashboard handler. The non-error statuses, so a log line is
 never a mystery: 101 Switching Protocols answers a WebSocket handshake,
 200 is the ordinary page, file and JSON answer (a page whose code died
 included, below), 204 with an empty body answers the ajax
@@ -943,9 +989,15 @@ permission finding carries no text at all: it is the fields C<path>,
 C<kind> (file or directory), C<current_mode>, C<expected_mode> (0700 for a
 directory or an executable, 0600 for a plain file) and C<fixed>. A helper
 or shell-bootstrap finding carries its C<problem> text below, and a
-certificate finding its C<detail> and a severity: C<unknown> where the
-certificate could not be parsed, C<failure> where it has expired, and
-C<warning> where it expires inside the warning window. Only the findings
+certificate finding its C<detail> and a severity: C<unknown> where
+C<openssl> itself refuses the certificate, C<failure> where it has
+expired, and C<warning> where it expires inside the warning window
+(C<web.ssl_warn_days>, 30 days by default). Two edges are defects, not
+contract: where C<openssl> succeeds but the end date will not parse, the
+check returns nothing at all, which reads as clean - unparseable is not
+always C<unknown> - and the day count is truncated toward zero, so a
+certificate that expired under 24 hours ago reports that it expires in 0
+days, as a warning, not a failure. Only the findings
 that support repair - permission, helper and shell-bootstrap - carry C<fixed>: where
 doctor is asked to fix, it says whether the repair stood, and one of those
 findings returning after a fix means the repair did not hold, so check
@@ -1178,6 +1230,8 @@ Check the page or action exists, its source parses, and the port and runtime are
   - Missing stdout handle
   - Missing web app
   - Missing worker count
+  - no input - C<stash()> in page CODE or saved-Ajax code called with no
+    defined input; pass a hash reference to merge, or a key to read back
   - Page '<value>' not found
   - Page action must be a hash
   - Page document must be a hash reference
@@ -1625,6 +1679,7 @@ The system menu is macOS only in the product; helper messages name the helper, i
   - store must provide list_indicators
   - summary menu must be an array reference
   - summary must be a hash reference
+  - system menu helper stop unconfirmed; its collection stands pending
   - system menu runner is already active
   - System menu shutdown could not be confirmed for the menu worker
   - System::Menu helper is not running or command write failed
@@ -1977,6 +2032,45 @@ These reach a Perl caller as exceptions: a missing or wrongly typed argument, an
   - waitgroup(wait) failed for counter '<value>'
   - Windows notification path is too large
   - Windows notification path must be a defined scalar
+
+=head1 Returned and variable-built messages
+
+The known but uncounted class named at the top: texts returned to a
+caller, pushed onto an error list, stored as the last error, or built in
+a variable, hand-found at the commit this guide was enumerated against.
+These are the ones found, never a total; the class has no denominator
+until issue 596 counts it. Watch texts surface through the watcher
+warnings, overwrite and PowerShell texts folded into the state-file
+failure that raised them, and the web service texts as the start failure
+itself.
+
+  - Can't exec "<value>": No such file or directory
+  - FindCloseChangeNotification failed (GetLastError=<value>)
+  - FindFirstChangeNotificationW failed for '<value>' (GetLastError=<value>)
+  - FindNextChangeNotification failed (GetLastError=<value>)
+  - FSEvents watch handle is malformed
+  - FSEvents watch handle is malformed during close
+  - Loop state file <value> was empty
+  - No existing directories were provided to FSEvents
+  - No existing directories were provided to Windows notifications
+  - Unable to close filesystem watch descriptor
+  - Unable to close filesystem watch descriptor: <system error>
+  - Unable to close SSL frontend listener: <system error>
+  - Unable to configure macOS FSEvents: <value>
+  - Unable to confirm dashboard web service stayed running on <value> (pid <value>)
+  - Unable to open <value> for in-place overwrite: <system error>
+  - Unable to read <value> for in-place overwrite: <system error>
+  - Unable to read macOS FSEvents: <value>
+  - Unable to resolve a PowerShell executable for the dashboard runtime
+  - Unable to resolve a PowerShell executable for Windows state-file replacement
+  - Unable to restart dashboard web service on <value>
+  - Unable to stop macOS FSEvents: <value>
+  - Unable to watch directory '<value>'
+  - Unable to write <value> during in-place overwrite: <system error>
+  - WaitForSingleObject failed (GetLastError=<value>)
+  - WaitForSingleObject returned unexpected status <value>
+  - Windows notification handle set is malformed
+  - Windows notification handle set is malformed during close
 
 =head1 Messages that are not the product's words
 

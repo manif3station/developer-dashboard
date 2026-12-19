@@ -1,4 +1,5 @@
 <!-- verified-at: 5ce23b0f2fcf8aaf55d17a8405dd276113192dcc -->
+<!-- routes and features claims re-read at master cdf579729e1ebc447b4efce60ac4f194222feaa3, the base of the documentation branch carrying them; the page stamp above stands, because the rest of this page was not re-verified in that pass and a stamp names the tree actually checked. -->
 # Dictionary
 
 The documented domain terms the guides use, in alphabetical order. Each definition
@@ -17,9 +18,20 @@ the transient URL flag. See [Pages](Pages) and [Namespacing](Namespacing).
 
 Perl code stored under the saved dashboard ajax tree by the `Ajax` helper
 in a page CODE block, usually with an explicit `file => 'name.json'`,
-served at a stable endpoint such as `/ajax/name.json?type=text`. It runs
-as a real process, defaulting to Perl unless the file starts with a
-shebang, and streams stdout and stderr to the browser as they happen.
+served at a stable endpoint such as `/ajax/name.json?type=text` for a saved page, or the skill-prefixed `/ajax/<skill>/name.json?type=text` for a skill page, unless, for a skill page only, a custom ajax route targets that handler file itself, when that route's path is used instead; a custom page route does not change the Ajax URL, and a saved page keeps its helper-generated URL even where a root custom route targets its handler, because the helper looks routes up only where a skill name stands. It runs
+as a real process and streams stdout and stderr to the browser as they
+happen. The runner is by extension and shebang, not extension alone:
+`.pl` Perl and `.py` Python unconditionally; `.ps1`, `.cmd`, `.bat`,
+`.sh` and `.bash` always to `command_argv_for_path`, shebang first there
+and their own runner with none, so on Unix a saved `.sh` file with a Perl
+shebang runs with Perl; every other name, `.js`, `.go` and `.java`
+included, to the resolver only where a shebang stands and Perl with none,
+so a shebang-less `.js` is Perl, never node. In that resolver, on Windows
+a recognised Perl shebang, or a `sh` or `bash` shebang in the
+`#!/usr/bin/env` or `#!/bin/` forms, is honoured, and any other shebang
+falls back to the extension rules, node, Go or Java for `.js`, `.go` or
+`.java`; on POSIX a non-Perl shebang executes the file itself and needs
+its executable bit.
 See [Namespacing](Namespacing).
 
 ## API group
@@ -41,8 +53,12 @@ use "API key", not "access key". See [Access](Access) and
 The saved page document itself, in the original separator-line format
 with directive headers such as `TITLE:`, `STASH:`, `HEAD:`, `HTML:` and
 `CODE1:`. `BOOKMARK: some-id` names the id `/app/some-id` resolves. A
-saved bookmark whose raw content is an HTTP(S) URL redirects to that URL.
-See [Pages](Pages).
+saved bookmark whose raw content is not a document is read as a target:
+an HTTP(S) URL or a scheme-relative `//host/path` redirects, a local
+token URL is resolved in place where its check passes, and an internal
+path is dispatched inside the server as a GET with the request
+parameters merged over the target's own. See [Pages](Pages) and
+[Formats](Formats).
 
 ## Bootstrap (shell)
 
@@ -74,7 +90,9 @@ skill or sub-skill. See [Skills](Skills).
 
 ## CODE block
 
-A numbered Perl section of a page, `CODE0:` to `CODE1000:`. Earlier CODE
+A numbered Perl section of a page, `CODE` followed by any digits,
+`CODE9999:` included, with no cap at 1000 in either parser. `CODE0` to
+`CODE1000` is a declared legacy key list, not the limit. Earlier CODE
 blocks run before Template Toolkit rendering, so they can feed the stash
 the page body reads; returned hashes and arrays are also dumped into the
 runtime output area. See [Pages](Pages).
@@ -118,8 +136,11 @@ PowerShell forms. Project layers are searched before home. See
 ## Custom route
 
 A canonical public path declared in `config/routes.json`, pointing at a
-saved app page, skill page, Ajax handler or public asset. Smart routes
-are checked first; a custom path only after the smart route misses. See
+saved app page, skill page, Ajax handler or public asset. A custom path
+is reached only where no dispatcher pattern matches at all, which is
+stricter than after a miss: a missing smart-route target returns its
+handler result, 404 included, and never falls through, so a custom path
+under a matching pattern is silently dead. See
 [Namespacing](Namespacing).
 
 ## d2
@@ -175,7 +196,7 @@ See [Docker](Docker).
 ## Directive
 
 The header on a page block's first line - `TITLE:`, `ICON:`, `HEAD:`,
-`BOOKMARK:`, `NOTE:`, `STASH:`, `HTML:`, `CODE0:` to `CODE1000:` - which
+`BOOKMARK:`, `NOTE:`, `STASH:`, `HTML:`, `CODE` followed by any digits, with no cap at 1000 in either parser - which
 labels the block in the editor. See [Pages](Pages).
 
 ## Disabled marker
@@ -189,9 +210,13 @@ and [Skills](Skills).
 ## Doctor
 
 `d2 doctor`, which audits runtime permissions and staged helper drift
-under `~/.developer-dashboard/cli/dd/`, and with `--fix` repairs
-dashboard-managed helper content and, on Debian-family bash hosts,
-dashboard-managed shell bootstrap lines in `~/.bashrc`. See
+under the home layer's `cli/dd/` (`~/.developer-dashboard/` where it
+exists or nothing does yet, `~/.d2/` where only that name stands), and
+with `--fix` repairs dashboard-managed helper content and
+dashboard-managed shell bootstrap lines in `~/.bashrc`. There is no
+operating system, distribution or shell check on that repair: any host
+carrying the guard and those lines after it gets the finding,
+Debian-family or not. See
 [Manual](Manual) and [Runtime](Runtime).
 
 ## Dotted command
@@ -202,9 +227,11 @@ nested skill roots for forms such as `d2 nest.level1.level2.here`. See
 
 ## Editor Workspace
 
-The browser editor's layout for a page: a section rail on the left, the
-page's blocks in the centre, and a guidance panel. Presentation only; the
-document model and save behaviour are unchanged. See [Pages](Pages).
+The browser editor's layout for a page: in a wide window, a section list,
+the page's blocks and a guidance panel side by side; at 900px or narrower,
+one column, the page's blocks first, then the section list, with the
+guidance last. Presentation only; the document model and save behaviour are
+unchanged. See [Pages](Pages).
 
 ## Envelope
 
@@ -383,10 +410,10 @@ same id. See [Features](Features).
 
 ## NOTE
 
-One of the page sections, between BOOKMARK and STASH in emission order,
-shown in the editor rail only and seeded by Tab after BOOKMARK. The rail
-carries its one-line purpose; the guides do not reproduce that line, so
-no fuller definition is given here. See [Pages](Pages).
+One of the page sections, between BOOKMARK and STASH in emission order:
+the page description, and visible. A non-empty NOTE is escaped and
+rendered as a paragraph above the body, so it is not a private comment
+and not editor-rail only. See [Pages](Pages) and [Formats](Formats).
 
 ## Page
 
@@ -476,10 +503,15 @@ first collector run. See [Manual](Manual), [Runtime](Runtime) and
 ## Serve
 
 `d2 serve`, which starts the web service in the background by default,
-with the configured collector loops alongside it, on `127.0.0.1:7890`
-unless a host is explicitly configured. `--foreground`, `--ssl`,
-`--no-editor`, `--no-indicators`, `--workers`, `--host` and `--port`
-shape the run; several modes persist for later restarts. See
+with the configured collector loops alongside it. A fresh runtime binds
+`127.0.0.1:7890`, but every serve saves host, port, workers, SSL, editor
+and indicators, so a one-off wide bind persists into later plain serves,
+and `serve workers N` on a stopped dashboard starts it on `0.0.0.0:7890`
+by default, saved host and port ignored and saved SSL reloaded by the background child - a defect; use it only
+while running. `--foreground` alone is not saved. On Windows the worker
+count is never passed to the server, but a background start still
+compares it, so a differing count means the running service is not
+reused. See
 [Runtime](Runtime).
 
 ## Session
@@ -511,8 +543,9 @@ See [Skills](Skills).
 
 The longest-prefix dispatcher for `/app`, `/ajax`, `/js`, `/css` and
 `/others`, which resolves skill and nested-skill pages, handlers and
-assets without copying them into the shared roots. Custom paths are
-fallback only. See [Namespacing](Namespacing) and [Skills](Skills).
+assets without copying them into the shared roots. Custom paths stand
+behind the patterns, not behind the results: only a path no dispatcher
+pattern matches reaches one, a handler 404 never falling through. See [Namespacing](Namespacing) and [Skills](Skills).
 
 ## Stash
 
@@ -591,9 +624,11 @@ any sorted hook files. It is not a built-in upgrade. See [Runtime](Runtime).
 ## Watchdog
 
 The supervisor managed collector loops run under. If a loop dies
-unexpectedly it restarts it, records the attempt, and after too many
-crashes inside its window marks the collector `attention_required`
-instead of silent restart churn. See [Runtime](Runtime).
+unexpectedly it restarts it and records the attempt. `attention_required`
+is one of three things, not simply too many crashes: the job lookup
+itself died, stopping a stalled loop failed, or the restart budget
+inside the window ran out, a budget counting stalled-but-alive recycles
+as well as deaths. Read `watchdog_last_error` for which. See [Runtime](Runtime).
 
 ## Which
 

@@ -14,8 +14,12 @@ canonical HTTPS installer for your platform - `install.sh` on Linux and
 macOS, `install.ps1` on Windows - validates that the response has the
 expected Developer Dashboard installer shape, writes it to a private
 temporary file, and executes it as an argument list, never by interpolating
-remote content through a command string. The installer's own exit code is
-the command's exit code.
+remote content through a command string. Where the installer runs and
+exits, its exit code is the command's; an installer killed by a signal
+reports 128 plus that signal, an installer that cannot be started dies
+naming that, and everything before the installer - the download, its
+bounds, the shape check, a missing PowerShell - dies in the upgrade
+command itself, so not every failure code here is the installer's.
 
 `--dry-run` prints the platform, the installer URL and the command that
 would run, without downloading or executing anything. Run that first if you
@@ -40,11 +44,12 @@ cpanm --no-wget --notest Developer::Dashboard
 ```
 
 Your runtime survives it. Re-running `d2 init` keeps an existing
-`~/.developer-dashboard/config/config.json` intact, preserves user-owned
-saved pages, and refreshes only dashboard-managed helpers under
-`~/.developer-dashboard/cli/dd/` - comparing content first and skipping files
-that already match. User commands and hook directories in
-`~/.developer-dashboard/cli/` and child layers are never overwritten or
+`config/config.json` in the home layer intact - `~/.developer-dashboard/`,
+or `~/.d2/` where only that name stands - preserves user-owned
+saved pages, and refreshes only dashboard-managed helpers under that layer's
+`cli/dd/` - comparing content first and skipping files
+that already match. User commands and hook directories in its
+`cli/` and child layers are never overwritten or
 deleted by init. When helper staging reruns during an upgrade, dashboard-owned
 older flat helper files are removed so the command and shell bootstrap
 converge on the current helper generation instead of silently reusing stale
@@ -87,6 +92,11 @@ What does exist in the product:
   runtime layer the current directory resolves to: collector loops are
   recorded per layer, so a stop run from home leaves the loops a project
   layer started still running, and step 1 below stops each layer in turn.
+  It signals only proven identity - never a title, port or pid file number
+  alone - so an unrecorded, tokenless or neighbouring process is warned by
+  name and left standing, and a survivor keeps its record rather than the
+  stop reporting clean over it. Stop a foreground serve on an unrecorded,
+  unconfigured port where you started it.
 
 There is no service to deregister on any platform. Neither installer nor
 any command writes a launch agent, a systemd or other service unit, a
@@ -292,7 +302,7 @@ is not put back: where the installer set it to `RemoteSigned` it stays
 
 The installers install into a user-local Perl tree, `~/perl5` by default
 on every platform (`DD_INSTALL_ROOT` can name another on Windows; the
-Unix installer always uses `~/perl5`), contained, so the distribution and
+Unix installer always uses `~/perl5`), so the distribution and
 its CPAN dependencies sit there beside anything else you installed into
 the same tree. Do not delete `~/perl5` wholesale unless the dashboard is
 the only thing that ever used it.
@@ -302,9 +312,16 @@ but name the install root and the `cpanm` itself outright. Step 2 took
 the `local::lib` setup and the profile block away, so a bare `cpanm`
 either is not found at all or, where Perl's site directories are
 writable, searches the site tree instead of `~/perl5`, reports the
-distribution absent and leaves it installed. `--local-lib-contained`
-with the root is what the installers installed with, and it aims the
-uninstall at the same tree whatever the shell environment now says.
+distribution absent and leaves it installed. `--local-lib-contained` with the root aims the uninstall at the same tree
+whatever the shell environment now says. It is not quite what both
+installers installed with: the Windows installer installs the dashboard
+contained, while on Unix only the bootstrap (`local::lib`,
+`App::cpanminus`, `File::ShareDir::Install`) is contained and the
+dashboard itself is installed by a plain `cpanm --notest` into the
+local::lib environment the bootstrap activated. The tree is the same on
+an ordinary install, which is why the uninstall below works; where that
+environment pointed somewhere else, the packlist is where it pointed, not
+necessarily in `~/perl5`.
 
 Linux and macOS, where the installer put `App::cpanminus` into the
 root beside everything else:
@@ -460,23 +477,36 @@ d2 doctor --fix
 
 `d2 doctor` audits the current home runtime and any older dashboard roots
 still in your home directory, and reports every root it checked as a
-structured document - a clean run reads ok true with an issue count of zero.
+structured document - a clean run reads `"ok" : 1` with an issue count of
+zero. The field is a number, 1 or 0, not a JSON boolean, which matters to
+anything parsing it strictly.
 It checks that directories are owner-only, that files are readable only by
 the owner unless they are meant to stay owner-executable, and that staged
-dashboard-managed helpers under `~/.developer-dashboard/cli/dd/` still match
+dashboard-managed helpers under the home layer's `cli/dd/` (the long or
+short home name, as above) still match
 the currently shipped helper assets.
 
 `--fix` repairs what the audit found: it applies the expected 0700 and 0600
 policy where needed, restages drifted helpers through the managed helper path
-when the installed assets are current, and on Debian-family bash hosts also
-repairs dashboard-managed shell bootstrap lines previously appended after the
-non-interactive `return` guard in `~/.bashrc`.
+when the installed assets are current, and also repairs dashboard-managed
+shell bootstrap lines previously appended after the non-interactive
+`return` guard in `~/.bashrc`. There is no operating system, distribution
+or shell check on that repair: any host carrying a `~/.bashrc` with that
+guard and those lines after it gets the finding, Debian-family or not.
+The comment in the code names Debian-family bash as where it was met; the
+code does not test for it.
 
 Two more checks ride in the same report. Where an SSL certificate stands,
 the doctor reports it expired as a failure, near expiry inside
-`web.ssl_warn_days` (30 days by default) as a warning, and unparseable as
-its own unknown - never as clean; no certificate at all raises nothing, and
-`--fix` does not regenerate one, since generation belongs to a web start.
+`web.ssl_warn_days` (30 days by default) as a warning, and a certificate
+`openssl` itself refuses as its own unknown. Two edges are defects, named
+so a clean report is not read as more than it is: where `openssl` succeeds
+but the end date will not parse, the check returns nothing at all, which
+reads as clean; and the day count is truncated toward zero, so a
+certificate that expired under 24 hours ago reports that it expires in 0
+days, as a warning, not a failure. No certificate at all raises nothing,
+and `--fix` does not regenerate one, since generation belongs to a web
+start.
 And hooks on the doctor command itself are read back: a hook result carrying
 a non-zero exit code is counted in `hook_failures` and makes the run not ok,
 which is how a site-specific check joins the audit without the doctor knowing
@@ -507,25 +537,31 @@ trimming it is yours.
 | --- | --- |
 | `d2 version` | What is installed. |
 | `d2 serve logs`, `d2 log web` | The web-service log. `-t` prefixes UTC timestamps, `--tail N` or `-n N` limits the start, `-f` follows. |
-| `d2 log`, `d2 logs` | Web log plus collector logs combined, same flags: `d2 logs -f -t --tail 50`. `--tail=0` prints no lines; negative or non-integer counts are rejected with usage. |
+| `d2 log`, `d2 logs`, `d2 log all` | Web log plus collector logs combined (`all` is the default scope spelled out, adding and narrowing nothing), same flags: `d2 logs -f -t --tail 50`. `--tail=0` prints no lines; negative or non-integer counts are rejected with usage. |
 | `d2 collector list` | Every collector, its schedule as the runner resolves it, and the running loop's uptime. A collector with no running loop shows no uptime figure. |
 | `d2 collector status <name>` | One collector, including watchdog metadata: `watchdog_restart_count`, `watchdog_last_unexpected_stop_at`, `watchdog_last_restart_at` and `watchdog_attention_required`, so repeated crashes are visible instead of looking like silent disappearance. |
-| `d2 collector log [name]` | Known log streams, or one transcript. A configured collector that has not run yet prints an explicit no-log message, not blank output. |
+| `d2 collector log [name]` | One transcript where a name is given, and every collector transcript joined where none is - not a list of known streams. A configured collector that has not run yet prints an explicit no-log message, not blank output. |
 | `d2 collector output <name>`, `d2 collector inspect <name>`, `d2 collector job <name>` | The latest output record, combined collector diagnostics, and the job definition. |
 | `d2 indicator list` | Indicator state as the prompt and page strip read it. |
 | `d2 config show` | The effective configuration. |
 | `d2 housekeeper --dry-run` | What a cleanup would scan, remove and rotate, changing nothing. |
 | `d2 skills list`, `d2 skills usage <repo-name>` | Installed skills, enabled or disabled, with command, page, docker, collector and indicator counts; `-o json` for the structured form. |
-| `GET /system/status` | The status payload behind the page chrome, as JSON. See [HTTP and API Routes](HTTP-API). |
+| `GET` or `POST /system/status` | The status payload behind the page chrome, as JSON. See [HTTP and API Routes](HTTP-API). |
 | `ws:cmd@d2.ws.status` | The stream server on itself: uptime, live subscriptions and receivers, and one row per identity with owner, activity, producer state, pid, CPU and memory, refreshed every 2 seconds. See [WebSocket](WebSocket). |
 | `system-menu-poll-heartbeat-<pid>.json` | macOS only: the menu worker's diagnostic record in the runtime state root, overwritten each refresh cycle with the outcome, cycle count, stamp and pid. A menu that stops moving names itself here - with the honest limit that `advanced` proves the refresh computation returned, not that the cycle reached the menu. |
+| `Developer::Dashboard::EnvAudit` | A Perl API, not a command - no `d2 env` ships in a default installation. `->key('FOO')` says where one dashboard-loaded environment key came from; `->keys` is the full inventory. |
+| `d2 which <cmd>` | Prints the resolved command file and every hook in execution order. `d2 which --edit <cmd>` is not that inspection with an extra: it opens the resolved file through `open-file` instead and prints no command or hook list. The target is required either way - a bare `d2 which` prints usage - and may also be `<skill>.<cmd>` or `<skill>.<sub-skill>.<cmd>`. |
 
 Reading the failures:
 
-- **A collector marked `attention_required`** crashed too many times inside
-  the watchdog window. The watchdog restarts a loop that dies unexpectedly
-  and records each attempt; the mark is the point where it stops churning
-  silently and asks you to look.
+- **A collector marked `attention_required`** is one of three things, and
+  the recorded error says which. The job lookup itself died, so there was
+  nothing to restart; stopping a stalled loop failed, so the old loop may
+  still stand; or the restart budget inside the watchdog window ran out,
+  a budget that counts stalled-but-alive recycles as well as deaths. Only
+  the last is anything like a crash loop, and even that one may be a
+  collector that keeps stalling. Read `watchdog_last_error` before
+  diagnosing it.
 - **A start refused, naming port holders** (POSIX) means the port is held by
   processes outside the serve just spawned - usually a previous serve's
   survivors. It will not report success on their answers. See [Runtime](Runtime).
@@ -536,12 +572,14 @@ Reading the failures:
   empty body on a state-changing request, or a refused cross-site GET, is
   the cross-site defence working. See [Access](Access) and [FAQ](FAQ).
 - **A `runtime-error` block on a page** is a CODE block that died, what a
-  block wrote to STDERR, or a Template Toolkit syntax error in `HTML:` or a
-  shared nav fragment, shown instead of leaking raw source, on a request
-  that still answers 200. A dying block stops the blocks after it; a failed
-  template leaves that body empty.
+  block wrote to STDERR, or any Template Toolkit failure in `HTML:` or a
+  shared nav fragment - syntax, a missing include, a method or eval that
+  died inside the template - shown instead of leaking raw source, on a
+  request that still answers 200. The error text is Template Toolkit's
+  own. A dying block stops the blocks after it; a failed template leaves
+  that body empty.
 
-The messages themselves - every error and warning verbatim, the HTTP error
+The messages themselves - the counted error and warning classes verbatim, the known but uncounted returned and variable-built texts named as such, the HTTP error
 responses, and the exit codes a script can rely on, including the cases
 where 0 is not success - are in [Errors, Warnings and Exit Codes](Errors).
 This page is the diagnostic commands; that page is what they say. [FAQ](FAQ)

@@ -328,8 +328,8 @@ proof.
 
 The HTML rail entry: the markdown table's row, the
 JSON entry's description and the served rail's
-purpose span all read "Not on this page yet - the
-visible page content"; altering any one of the
+purpose span all read "The visible page content."
+(issue 372); altering any one of the
 three fails this file's cells for that entry.
 
 The guidance summary: the serve splits the text

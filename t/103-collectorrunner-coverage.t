@@ -119,6 +119,60 @@ my $runner          = Developer::Dashboard::CollectorRunner->new(
     is( $portable_child_cwd, $portable_expected_cwd, 'coverage-instrumented GoRoutine children start in the checkout while ordinary fixtures retain the temporary HOME cwd' );
 }
 
+# _proven_loop_state($runner, $name, $pid, %extra)
+# Issue 479: records a loop the way its spawner does - pid, name and
+# title plus the collector kind, this runtime/home scope and the live
+# holder's start token. A tokenless record is a claim, not identity.
+# Input: runner, collector name, live pid and extra state fields.
+# Output: merged state hash reference.
+sub _proven_loop_state {
+    my ( $runner, $name, $pid, %extra ) = @_;
+    return $runner->_write_loop_state( $name, {
+        pid => $pid, name => $name, process_name => $runner->_process_title($name),
+        status => 'running', %extra, $runner->_loop_identity_fields($pid) } );
+}
+
+# _scoped_loop_markers($runner, $name, $pid)
+# The initial-environ evidence a real loop carries, as a reader seam:
+# this loop's name AND this runtime's key and root, for one pid only.
+# A bare name marker proves nothing; the gate itself runs for real.
+# Input: runner, collector name, pid. Output: env-marker reader.
+sub _scoped_loop_markers {
+    my ( $runner, $name, $pid ) = @_;
+    return sub {
+        my ( undef, $asked, $key ) = @_;
+        return undef if $asked != $pid;
+        return $name                            if $key eq 'DEVELOPER_DASHBOARD_LOOP_NAME';
+        return $runner->_runtime_state_key      if $key eq 'DEVELOPER_DASHBOARD_LOOP_RUNTIME';
+        return $runner->{paths}->state_root     if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return undef;
+    };
+}
+
+# _spawn_verified_worker($dir, $name)
+# A TERM-ignoring worker carrying a real worker's evidence: the
+# collector-worker-foreground argv naming this collector and this
+# process as its loop, and the worker title it sets on itself,
+# announced ready only once both handler and title are in place.
+# Input: directory, collector name. Output: worker pid.
+sub _spawn_verified_worker {
+    my ( $dir, $name ) = @_;
+    my $ready = File::Spec->catfile( $dir, "verified-worker.$$.ready" );
+    unlink $ready;
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, '-e',
+          q{my ( $name, $ready ) = @ARGV; $SIG{TERM} = 'IGNORE'; $0 = "d2 collector worker: $name"; open my $fh, '>', $ready or die $!; close $fh; select undef, undef, undef, 60;},
+          $name, $ready, 'collector-worker-foreground', '--name', $name, '--loop-pid', $$ ],
+        { process_group => 1 },
+    );
+    die "GoRoutine spawn failed: $!" if !defined $pid;
+    my $deadline = time + 30;
+    until ( -f $ready || time > $deadline ) { select undef, undef, undef, 0.02 }
+    die "verified worker fixture $name never became ready" if !-f $ready;
+    unlink $ready;
+    return $pid;
+}
+
 my $PKG = 'Developer::Dashboard::CollectorRunner';
 
 # write_raw_state: force a specific loop.json payload for a collector so the
@@ -352,7 +406,13 @@ is( $runner->_pid_is_running(0),     0, '_pid_is_running rejects a zero pid' );
 {
     no warnings 'redefine';
     local *Developer::Dashboard::CollectorRunner::_same_pid_namespace     = sub { return 1 };
-    local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub { return 'other-loop' };
+    local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub {
+        my ( undef, undef, $key ) = @_;
+        return 'other-loop'                 if $key eq 'DEVELOPER_DASHBOARD_LOOP_NAME';
+        return $runner->_runtime_state_key  if $key eq 'DEVELOPER_DASHBOARD_LOOP_RUNTIME';
+        return $runner->{paths}->state_root if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return undef;
+    };
     local *Developer::Dashboard::CollectorRunner::_read_process_title      = sub { return 'unrelated' };
     is( $runner->_is_managed_loop( $$, 'demo' ), 0, '_is_managed_loop rejects a pid whose env marker names a different loop' );
 }
@@ -382,12 +442,18 @@ is( $runner->_state_confirms_managed_loop( 'demo', 0 ), 0, '_state_confirms_mana
 }
 {
     write_raw_state( 'confirm.ok', json_encode( { pid => $$, name => 'confirm.ok', process_name => $runner->_process_title('confirm.ok'), status => 'running' } ) );
+    is( $runner->_state_confirms_managed_loop( 'confirm.ok', $$ ), 0, '_state_confirms_managed_loop refuses a tokenless record, pid name and title notwithstanding' );
+    write_raw_state( 'confirm.ok', json_encode( { pid => $$, name => 'confirm.ok', process_name => $runner->_process_title('confirm.ok'), status => 'running', $runner->_loop_identity_fields($$), startticks => '1', starttime => '1' } ) );
+    is( $runner->_state_confirms_managed_loop( 'confirm.ok', $$ ), 0, '_state_confirms_managed_loop refuses a holder whose start token is not the record token' );
+    write_raw_state( 'confirm.ok', json_encode( { pid => $$, name => 'confirm.ok', process_name => $runner->_process_title('confirm.ok'), status => 'running', $runner->_loop_identity_fields($$), kind => 'serve' } ) );
+    is( $runner->_state_confirms_managed_loop( 'confirm.ok', $$ ), 0, '_state_confirms_managed_loop refuses another kind record, token exact and all' );
+    write_raw_state( 'confirm.ok', json_encode( { pid => $$, name => 'confirm.ok', process_name => $runner->_process_title('confirm.ok'), status => 'running', $runner->_loop_identity_fields($$) } ) );
     is( $runner->_state_confirms_managed_loop( 'confirm.ok', $$ ), 1, '_state_confirms_managed_loop confirms a live recorded loop identity' );
 }
 {
     # Matching identity with no recorded status: the status fallback yields the
     # empty string, which is not 'stopped', so the loop is still confirmed.
-    write_raw_state( 'confirm.nostatus', json_encode( { pid => $$, name => 'confirm.nostatus', process_name => $runner->_process_title('confirm.nostatus') } ) );
+    write_raw_state( 'confirm.nostatus', json_encode( { pid => $$, name => 'confirm.nostatus', process_name => $runner->_process_title('confirm.nostatus'), $runner->_loop_identity_fields($$) } ) );
 is( $runner->_state_confirms_managed_loop( 'confirm.nostatus', $$ ), 1, '_state_confirms_managed_loop confirms a live recorded loop with no recorded status' );
 }
 
@@ -1213,10 +1279,18 @@ like( ( eval { $runner->_run_command( source => 'true', cwd => File::Spec->catdi
     # unfired there (solo #412, test 228). Mock both builders; each
     # platform calls exactly one of them.
     local *Developer::Dashboard::CommandRunner::_windows_powershell_argv = sub { die "argv boom\n" };
+    # Issue 494 (proof 1216): a Windows box with a POSIX shell
+    # takes that route and calls neither builder, so pin the
+    # resolution absent and the PowerShell builder is the one
+    # judged there.
+    local *Developer::Dashboard::CommandRunner::_windows_posix_shell = sub { return undef };
     like( ( eval { $runner->_run_command( source => 'true', cwd => $home, timeout_ms => 1000 ); 1 } ? '' : $@ ), qr/argv boom/, '_run_command re-throws a non-timeout error from the command build' );
 }
 {
-    my ( $stdout, $stderr, $exit_code, $timed_out ) = $runner->_run_command( source => qq{$^X -e 'sleep 5'}, cwd => $home, timeout_ms => 100 );
+    # Proof 1216: $^X unquoted is a backslash path under the
+    # 494 POSIX shell on Windows, exit 127 before any timeout.
+    # perl on PATH runs on every route.
+    my ( $stdout, $stderr, $exit_code, $timed_out ) = $runner->_run_command( source => q{perl -e "sleep 5"}, cwd => $home, timeout_ms => 100 );
     is( $exit_code, 124, '_run_command reports a timeout exit code' );
     ok( $timed_out, '_run_command flags a timed-out command' );
 }
@@ -1336,8 +1410,95 @@ like( ( eval { $runner->_run_code( source => '1', cwd => File::Spec->catdir( $ho
     # survived, and the chdir back succeeded instead of dying (solo
     # #413, test 253). Give it the product's own 30s default budget;
     # the point of the test is the restore failure, not the timeout.
-    my $err = eval { $runner->_run_command( source => qq{rmdir '$old_cwd'}, cwd => $run_cwd, timeout_ms => 30000 ); 1 } ? '' : $@;
+    #
+    # The remover is perl, not a bare rmdir. rmdir is no shell builtin:
+    # on POSIX it is /bin/rmdir, in PowerShell an alias, but on the
+    # issue 494 route it is a coreutils binary in Git's usr/bin - and
+    # that route spawns the shell by absolute path, non-login, from
+    # the well-known locations precisely when the Windows PATH may
+    # not carry usr/bin at all. A non-login sh never sources
+    # /etc/profile, and the child PATH dashboard_child_env builds is
+    # the inherited Windows PATH plus the current perl, so nothing
+    # puts usr/bin on it: bare rmdir can exit 127, command not found,
+    # while the neighbouring cells pass because true and printf are
+    # builtins and perl is PATH-repaired. That fits the shape seen on
+    # Windows at 79ef3224e (test 256, err empty, the _run_code twin
+    # below passing in-process), and the old fixture discarded the
+    # run's return value, so the shell's stderr and exit code that
+    # would have named it were thrown away. perl on PATH runs on
+    # every route (see the timeout cell above), and the
+    # double-quoted -e form is the one the PowerShell route
+    # rewrites to a temp file.
+    #
+    # The target path stands nowhere in the command string
+    # (issue 479 review, item 49). It used to be embedded in
+    # that double-quoted -e code, so a $ or backtick in the
+    # home or temp path was expanded by sh, bash or zsh on
+    # POSIX and by Git's sh reading its script file on
+    # Windows, an unbalanced } ended the q{} early, and
+    # the forward-slash rewrite corrupted a POSIX name
+    # carrying a backslash;
+    # the remover then aimed at some other spelling and this
+    # cell judged the fixture, not the restore. Quoting the
+    # path harder cannot fix one string read by three routes,
+    # so the path crosses out of band instead: the env
+    # argument, which run_command locals into %ENV before the
+    # spawn and dashboard_child_env does not touch (it
+    # overlays PATH and PERL5LIB only). No shell ever parses
+    # the value, no Win32 command line carries it, and it
+    # keeps its native absolute spelling, so the removal owes
+    # nothing to the shell's own cwd or to a relative spelling
+    # either - this cell judges the restore failure, not cwd
+    # delivery.
+    #
+    # That is also why the code reads the variable as a hash
+    # slice, (@ENV{q{...}})[0], and never as $ENV{...}: a
+    # bare $ inside the double quotes is expanded by the
+    # POSIX and Git shells before perl sees it, while an
+    # escaped \$ would reach perl verbatim on the PowerShell
+    # route, whose rewrite lifts the code out of the quotes
+    # into a temp .pl file untouched - and there it is a
+    # scalar reference, not the path. The slice spelling
+    # carries no $, backtick, backslash or inner quote at
+    # all, so the identical bytes are the program after
+    # double-quote processing on one route and verbatim in
+    # the temp file on the other. The bounded retry covers a
+    # transient Windows handle on the directory (indexer,
+    # antivirus); it cannot paper over a locked or non-empty
+    # one, which still stands after it and is named by the
+    # diag below.
+    my $source = q{perl -e "for (1..50) { last if rmdir((@ENV{q{DD_T103_RESTORE_TARGET}})[0]); select undef, undef, undef, 0.1 } print -d((@ENV{q{DD_T103_RESTORE_TARGET}})[0]) ? q{still-present} : q{removed}; exit(-d((@ENV{q{DD_T103_RESTORE_TARGET}})[0]) ? 3 : 0)"};
+    my @result;
+    my $err = eval { @result = $runner->_run_command( source => $source, cwd => $run_cwd, timeout_ms => 30000, env => { DD_T103_RESTORE_TARGET => $old_cwd } ); 1 } ? '' : $@;
     chdir $home or die $!;
+    if ( -d $old_cwd ) {
+
+        # The run only returns at all when the restore succeeded, so
+        # its stdout, stderr, exit code and timed-out flag stand here
+        # exactly when they are needed: 127 with a shell error is a
+        # missing remover, exit 3 with an empty listing a held
+        # directory, a listing with names a directory that was never
+        # empty. Never discard them again.
+        my @names;
+        if ( opendir my $dh, $old_cwd ) {
+            @names = grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+            closedir $dh;
+        }
+        diag(   'restore-old-cmd survived the command: err=['
+              . $err
+              . '] stdout=['
+              . ( $result[0] // '' )
+              . '] stderr=['
+              . ( $result[1] // '' )
+              . '] exit=['
+              . ( $result[2] // '' )
+              . '] timed_out=['
+              . ( $result[3] // '' )
+              . '] contents=['
+              . join( ',', @names )
+              . ']' );
+    }
+    ok( !-d $old_cwd, 'premise: the command really removed the original cwd' );
     like( $err, qr/Unable to restore cwd/, '_run_command dies when it cannot chdir back to the original cwd' );
 }
 {
@@ -1345,7 +1506,16 @@ like( ( eval { $runner->_run_code( source => '1', cwd => File::Spec->catdir( $ho
     my $run_cwd = File::Spec->catdir( $home, 'restore-run-code' );
     make_path( $old_cwd, $run_cwd );
     chdir $old_cwd or die $!;
-    my $err = eval { $runner->_run_code( source => qq{rmdir '$old_cwd'; 0}, cwd => $run_cwd, timeout_ms => 2000 ); 1 } ? '' : $@;
+
+    # Same out-of-band crossing as the command twin above, for
+    # the same reason in its in-process form: no shell reads
+    # this code, but a path embedded in a single-quoted Perl
+    # literal is still broken by an apostrophe in the home
+    # path, and a backslash pair in it collapses to one.
+    # _run_code locals the env argument into %ENV around
+    # the eval, and with no shell
+    # in between the plain $ENV{...} spelling is honest here.
+    my $err = eval { $runner->_run_code( source => q{rmdir $ENV{DD_T103_RESTORE_TARGET}; 0}, cwd => $run_cwd, timeout_ms => 2000, env => { DD_T103_RESTORE_TARGET => $old_cwd } ); 1 } ? '' : $@;
     chdir $home or die $!;
     like( $err, qr/Unable to restore cwd/, '_run_code dies when it cannot chdir back to the original cwd' );
 }
@@ -1389,37 +1559,49 @@ like( ( eval { $runner->start_loop( {} ); 1 } ? '' : $@ ), qr/missing name/, 'st
 
 # start_loop existing-pidfile branch: an already-running loop recognized by
 # process identity, by recorded state, a stale pidfile, and a falsy recorded pid.
+# Issue 479: the gate is never stubbed - scoped environ evidence proves
+# the first, the spawner's token record the second (a foreign namespace
+# makes process identity answer no, so the record alone must carry it),
+# and a holder with neither is replaced.
 {
     my $name = 'existing.managed.loop';
     open my $fh, '>', $runner->_pidfile($name) or die $!;
-    print {$fh} "12345\n";
+    print {$fh} "$$\n";
     close $fh;
     no warnings 'redefine';
-    local *Developer::Dashboard::CollectorRunner::_is_managed_loop = sub { return 1 };
-    is( $runner->start_loop( { name => $name, command => 'sleep 1', cwd => $home, interval => 5, schedule => 'interval' } ), 12345, 'start_loop returns and refreshes an already-running managed loop' );
+    local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub {
+        my ( undef, undef, $key ) = @_;
+        return $key eq 'DEVELOPER_DASHBOARD_LOOP_NAME' ? $name : undef;
+    };
+    local *Developer::Dashboard::CollectorRunner::_read_process_title = sub { return $runner->_process_title($name) };
+    is( $runner->_is_managed_loop( $$, $name ), 0, '_is_managed_loop refuses a bare title and name marker with no runtime scope' );
+    local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = _scoped_loop_markers( $runner, $name, $$ );
+    is( $runner->start_loop( { name => $name, command => 'sleep 1', cwd => $home, interval => 5, schedule => 'interval' } ), $$, 'start_loop returns and refreshes an already-running managed loop' );
     is( $runner->loop_state($name)->{status}, 'running', 'start_loop refreshes state for an already-running managed loop' );
     $runner->_cleanup_loop_files($name);
 }
 {
     my $name = 'existing.confirmed.loop';
     open my $fh, '>', $runner->_pidfile($name) or die $!;
-    print {$fh} "23456\n";
+    print {$fh} "$$\n";
     close $fh;
+    _proven_loop_state( $runner, $name, $$ );
     no warnings 'redefine';
-    local *Developer::Dashboard::CollectorRunner::_is_managed_loop            = sub { return 0 };
-    local *Developer::Dashboard::CollectorRunner::_state_confirms_managed_loop = sub { return 1 };
-    is( $runner->start_loop( { name => $name, command => 'sleep 1', cwd => $home, interval => 5 } ), 23456, 'start_loop returns a state-confirmed already-running loop' );
+    local *Developer::Dashboard::CollectorRunner::_same_pid_namespace      = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub { return undef };
+    local *Developer::Dashboard::CollectorRunner::_read_process_title      = sub { return '' };
+    is( $runner->start_loop( { name => $name, command => 'sleep 1', cwd => $home, interval => 5 } ), $$, 'start_loop returns a state-confirmed already-running loop' );
     $runner->_cleanup_loop_files($name);
 }
 {
     my $name = 'existing.stale.loop';
     open my $fh, '>', $runner->_pidfile($name) or die $!;
-    print {$fh} "34567\n";
+    print {$fh} "$$\n";
     close $fh;
     no warnings 'redefine';
-    local *Developer::Dashboard::CollectorRunner::_is_managed_loop            = sub { return 0 };
-    local *Developer::Dashboard::CollectorRunner::_state_confirms_managed_loop = sub { return 0 };
-    local *Developer::Dashboard::CollectorRunner::_find_running_loop           = sub { return undef };
+    local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub { return undef };
+    local *Developer::Dashboard::CollectorRunner::_read_process_title      = sub { return 'unrelated' };
+    local *Developer::Dashboard::CollectorRunner::_find_running_loop       = sub { return undef };
     local *Developer::Dashboard::GoRoutine::spawn = sub { return 636363 };
     is( $runner->start_loop( { name => $name, command => 'sleep 1', cwd => $home, interval => 5 } ), 636363, 'start_loop replaces a stale pidfile and starts a new loop' );
     $runner->_cleanup_loop_files($name);
@@ -1502,6 +1684,29 @@ like( ( eval { $runner->_run_loop_child( job => {} ); 1 } ? '' : $@ ), qr/Missin
     my $perl5opt = $ENV{PERL5OPT};
     my $loopname = $ENV{DEVELOPER_DASHBOARD_LOOP_NAME};
     my $loopstat = $ENV{DEVELOPER_DASHBOARD_LOOP_STATUS};
+
+    # Interval zero in interval mode: the anchored schedule
+    # advances the due time by the interval, so zero never
+    # advances and the due loop spins forever, single tick
+    # or not. The loop must floor the interval and return.
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::CollectorRunner::_job_is_due              = sub { return 1 };
+        local *Developer::Dashboard::CollectorRunner::_reap_finished_loop_workers = sub { return 0 };
+        local *Developer::Dashboard::CollectorRunner::_start_loop_worker       = sub { $main::zero_ticks++; return 0 };
+        local *Developer::Dashboard::CollectorRunner::_sleep_until_next_tick   = sub { return 1 };
+        local *Developer::Dashboard::CollectorRunner::_settle_single_tick_workers = sub { return 1 };
+        my $done = eval {
+            local $SIG{ALRM} = sub { die "interval zero spun\n" };
+            alarm 5;
+            my $r = $runner->_run_loop_child( daemonize => 0, single_tick => 1, interval => 0, job => { command => 'true', cwd => $home }, name => 'tick.zero', schedule_mode => 'interval', title => 't' );
+            alarm 0;
+            $r;
+        };
+        alarm 0;
+        ok( $done, q{_run_loop_child returns bounded at interval zero} );
+        ok( ($main::zero_ticks || 0) <= 1, q{_run_loop_child ticks at most once at interval zero} );
+    }
 
     # Tick with due=false: no worker spawned; effective interval equals the job
     # interval so configured_interval is omitted.
@@ -1783,7 +1988,14 @@ like( ( eval { $runner->_run_loop_child( job => {} ); 1 } ? '' : $@ ), qr/Missin
     local *Developer::Dashboard::CollectorRunner::_windows_background_worker_command = sub { my ( undef, $name, $loop ) = @_; return ( 'perl.exe', $name, $loop ) };
     local *Developer::Dashboard::CollectorRunner::_spawn_windows_background_command = sub { shift; @spawned = @_; return 6262 };
     is( $runner->_start_loop_worker( { command => 'true' }, 'win.worker', 'title' ), 6262, '_start_loop_worker returns the detached Windows worker pid' );
-    is_deeply( \@spawned, [ 'perl.exe', 'win.worker', $$ ], '_start_loop_worker forwards the Windows worker command' );
+    # Issue 479: the runtime scope travels with the command, in the spawn
+    # env, so the worker can later prove which runtime it belongs to. A
+    # command forwarded without that scope is the obsolete shape.
+    is_deeply( \@spawned,
+        [ 'perl.exe', 'win.worker', $$,
+          { env => { DEVELOPER_DASHBOARD_WORKER_RUNTIME => $paths->state_root_key,
+                     DEVELOPER_DASHBOARD_RUNTIME_ROOT   => $paths->state_root } } ],
+        '_start_loop_worker forwards the Windows worker command with its runtime scope' );
 }
 {
     no warnings 'redefine';
@@ -1886,13 +2098,48 @@ like( ( eval { $runner->_run_loop_child( job => {} ); 1 } ? '' : $@ ), qr/Missin
 # ===========================================================================
 ok( $runner->_terminate_loop_workers(undef), '_terminate_loop_workers tolerates an undef worker set' );
 {
+    # Issue 479, evidence seams only, gate for real: CIM argv verifies
+    # the worker for this loop and carries its creation ticks, so the
+    # token is exact at KILL; no tree listing takes the verified
+    # worker alone, never a tree on trust; the holder dies on KILL.
+    require Developer::Dashboard::RuntimeManager;
+    my $name = 'windows.branch.worker';
+    my $live = 1;
     no warnings 'redefine';
-    local *Developer::Dashboard::CollectorRunner::is_windows        = sub { return 1 };
-    local *Developer::Dashboard::CollectorRunner::_pid_is_running   = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::is_windows          = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::_pid_is_running     = sub { return $live };
     local *Developer::Dashboard::CollectorRunner::_reap_child_process = sub { return 1 };
-    local *Developer::Dashboard::CollectorRunner::sleep             = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::sleep               = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_taskkill_command   = sub { return ( $^X, '-e', 'exit 0', '--' ) };
+    local *Developer::Dashboard::CollectorRunner::_worker_process_identity = sub {
+        return ( "perl _dashboard-core collector-worker-foreground --name $name --loop-pid $$", 1000, '111' );
+    };
+    local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows = sub { return undef };
+    my @terminated;
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub { push @terminated, [@_]; $live = 0 if $_[1] eq 'KILL'; return 1 };
     my %active = ( 909090 => 1 );
-    ok( $runner->_terminate_loop_workers( \%active ), '_terminate_loop_workers skips process-group kills on the Windows branch' );
+    my @warnings;
+    my $bare;
+    {
+        local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+        $bare = $runner->_terminate_loop_workers( \%active );
+    }
+    is( $bare, 0, '_terminate_loop_workers refuses a bare worker set with no loop identity on the Windows branch' );
+    like( join( '', @warnings ), qr/no loop identity to prove them: pid 909090/,
+        '_terminate_loop_workers names the worker it left alone without an identity' );
+    # Name and loop pid are not scope: the same argv with no spawn token
+    # recorded for this pid is a neighbour runtime's worker as far as
+    # anyone can prove, so nobody is signalled on its number.
+    $runner->_terminate_loop_workers( \%active, { name => $name, loop_pid => $$, recorded_at => 2000 } );
+    is_deeply( \@terminated, [], '_terminate_loop_workers signals no tokenless Windows worker, however exact its argv' );
+    # Positive control, same shape: the spawn token this runtime captured
+    # (ticks exact against the CIM holder) proves the scope, and that
+    # worker IS terminated, TERM first and KILL on escalation, so the
+    # refusal above cannot pass by doing nothing.
+    %active = ( 909090 => { ticks => '111', started => '1000' } );
+    ok( $runner->_terminate_loop_workers( \%active, { name => $name, loop_pid => $$, recorded_at => 2000 } ), '_terminate_loop_workers skips process-group kills on the Windows branch' );
+    is_deeply( \@terminated, [ [ 909090, 'TERM' ], [ 909090, 'KILL' ] ],
+        '_terminate_loop_workers control: the token-proven Windows worker is signalled' );
     is_deeply( \%active, {}, '_terminate_loop_workers still clears the active set on the Windows branch' );
 }
 {
@@ -1900,8 +2147,13 @@ ok( $runner->_terminate_loop_workers(undef), '_terminate_loop_workers tolerates 
     # _taskkill_command helper, the one RuntimeManager's _send_signal uses,
     # instead of handing a bare name to system(). The helper is replaced
     # here with a Perl recorder so the check runs the same way on every
-    # platform and never starts a real taskkill: both tree kills (the first
-    # one on the live worker and the escalation one) must go through it.
+    # platform and never starts a real taskkill. Issue 479: no /T ever -
+    # the tree is listed, a descendant stands only bound to the worker's
+    # captured generation (the older child below is refused and named),
+    # proven descendants die deepest first by exact pid /F, then the
+    # worker, first on the live worker and again on escalation. The same
+    # holder standing through both returns 0, kept and named.
+    require Developer::Dashboard::RuntimeManager;
     no warnings qw(redefine prototype);
     my $recorder = File::Spec->catfile( $home, 'r93-taskkill-recorder.pl' );
     my $recorded = File::Spec->catfile( $home, 'r93-taskkill-args.txt' );
@@ -1914,17 +2166,61 @@ exit 0;
 RECORDER
     close $recorder_fh or die "Unable to close $recorder: $!";
     local $ENV{R93_TASKKILL_ARGS} = $recorded;
+    my $name = 'windows.tree.worker';
+    my $live = 1;
+    my $dies = 1;
     my $helper_calls = 0;
     my @terminated;
     local *Developer::Dashboard::CollectorRunner::is_windows          = sub { return 1 };
-    local *Developer::Dashboard::CollectorRunner::_pid_is_running     = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::_pid_is_running     = sub { return $live };
     local *Developer::Dashboard::CollectorRunner::_reap_child_process = sub { return 1 };
     local *Developer::Dashboard::CollectorRunner::sleep               = sub { return 0 };
     local *Developer::Dashboard::CollectorRunner::_taskkill_command   = sub { $helper_calls++; return ( $^X, $recorder ) };
-    local *Developer::Dashboard::GoRoutine::terminate_process         = sub { push @terminated, [@_]; return 1 };
-    my %active = ( 808080 => 1 );
-    ok( $runner->_terminate_loop_workers( \%active ), '_terminate_loop_workers returns true when taskkill is resolved through the helper' );
-    is( $helper_calls, 2, '_terminate_loop_workers asks _taskkill_command for both Windows tree kills' );
+    # The filtered CIM read answers per pid, as the real one does:
+    # only the worker carries the worker argv, its command
+    # descendants are plain processes, and each live holder stands
+    # in the generation the tree listing below names for it. One
+    # answer for every pid made the proven descendants holders of
+    # another generation, whom the seam rightly refuses. The older
+    # 808083 is exact against its own row too, so the generation
+    # bound alone refuses it, never a tick mismatch. A pid nobody
+    # listed reads as no holder at all, never as the worker.
+    my %live_identity = (
+        808080 => [ "perl _dashboard-core collector-worker-foreground --name $name --loop-pid $$", 1000, '111' ],
+        808081 => [ 'cmd.exe /c perl -e sleep', 1000, '222' ],
+        808082 => [ 'perl -e sleep',            1000, '333' ],
+        808083 => [ 'perl -e sleep',            1000, '50' ],
+    );
+    local *Developer::Dashboard::CollectorRunner::_worker_process_identity = sub {
+        my ( undef, $want ) = @_;
+        my $live_row = $live_identity{$want};
+        return $live_row ? @{$live_row} : ( undef, undef, undef );
+    };
+    my $tree_rows = [
+        { pid => 808080, ppid => 1,      started => '111' },
+        { pid => 808081, ppid => 808080, started => '222' },
+        { pid => 808082, ppid => 808081, started => '333' },
+        { pid => 808083, ppid => 808080, started => '50' },
+    ];
+    local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows = sub { return $tree_rows };
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub {
+        push @terminated, [@_];
+        $live = 0 if $dies && $_[1] eq 'KILL';
+        return 1;
+    };
+    my $identity = { name => $name, loop_pid => $$, recorded_at => 2000 };
+    # The spawn token is the scope proof (see the tokenless refusal
+    # above); a bare 1 here proved nobody and the whole block passed or
+    # failed on a worker nobody had vouched for.
+    my %active = ( 808080 => { ticks => '111', started => '1000' } );
+    my @warnings;
+    my $returned;
+    {
+        local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+        $returned = $runner->_terminate_loop_workers( \%active, $identity );
+    }
+    is( $returned, 0, '_terminate_loop_workers never calls a tree with a refused descendant a success' );
+    is( $helper_calls, 6, '_terminate_loop_workers asks _taskkill_command for every exact Windows kill' );
     my @recorded_lines;
     if ( open my $recorded_fh, '<', $recorded ) {
         @recorded_lines = <$recorded_fh>;
@@ -1933,25 +2229,50 @@ RECORDER
     }
     is_deeply(
         \@recorded_lines,
-        [ '/PID 808080 /T /F', '/PID 808080 /T /F' ],
-        '_terminate_loop_workers runs the resolved taskkill with the tree-kill arguments, first on the live worker and again on escalation'
+        [ ('/PID 808082 /F', '/PID 808081 /F', '/PID 808080 /F') x 2 ],
+        '_terminate_loop_workers taskkills proven descendants deepest first by exact pid /F, never /T, first on the live worker and again on escalation'
     );
+    ok( !grep( { m{(?:\s|^)/T(?:\s|$)} } @recorded_lines ),
+        '_terminate_loop_workers sends no unchecked tree kill' );
+    like( join( '', @warnings ), qr/worker descendant left alone: under worker pid 808080, pid 808083/,
+        '_terminate_loop_workers names the older descendant it refused' );
     is_deeply(
         \@terminated,
         [ [ 808080, 'TERM' ], [ 808080, 'KILL' ] ],
-        '_terminate_loop_workers still terminates a worker the tree kill leaves behind, TERM first and KILL on escalation'
+        '_terminate_loop_workers still terminates a worker the exact kills leave behind, TERM first and KILL on escalation'
     );
-    is_deeply( \%active, {}, '_terminate_loop_workers clears the active set after the helper-resolved tree kills' );
+    is_deeply( \%active, { 808080 => { ticks => '111', started => '1000' } },
+        '_terminate_loop_workers keeps the worker whose refused descendant stands, record and all' );
+    like( join( '', @warnings ), qr/worker pid 808080 kept, survivors refused or standing: 808083/,
+        '_terminate_loop_workers names the refused survivor it kept the worker for' );
+    # Clean control, same shape minus the older descendant: every proven
+    # pid dies, nothing is refused, and only then is the road a success
+    # with the set cleared.
+    $tree_rows = [ @{$tree_rows}[ 0 .. 2 ] ];
+    ( $live, $dies ) = ( 1, 1 );
+    my %clean = ( 808080 => { ticks => '111', started => '1000' } );
+    ok( $runner->_terminate_loop_workers( \%clean, $identity ),
+        '_terminate_loop_workers control: a wholly proven tree that dies is a success' );
+    is_deeply( \%clean, {}, '_terminate_loop_workers control: the clean tree clears the active set' );
+    ( $live, $dies ) = ( 1, 0 );
+    my %standing = ( 808080 => { ticks => '111', started => '1000' } );
+    @warnings = ();
+    {
+        local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+        $returned = $runner->_terminate_loop_workers( \%standing, $identity );
+    }
+    is( $returned, 0, '_terminate_loop_workers never calls a Windows worker standing through TERM and KILL a success' );
+    is_deeply( \%standing, { 808080 => { ticks => '111', started => '1000' } }, '_terminate_loop_workers keeps a standing Windows worker in the active set' );
+    like( join( '', @warnings ), qr/worker pid 808080 still standing.*kept in the active set/,
+        '_terminate_loop_workers names the standing Windows worker it kept' );
 }
 {
-    # Real POSIX branch: a stubborn worker child that ignores SIGTERM.
-    my $worker = Developer::Dashboard::GoRoutine::spawn(
-        [ $^X, '-e', q{$SIG{TERM} = 'IGNORE'; select undef, undef, undef, 30;} ],
-        { process_group => 1 },
-    );
-    die "GoRoutine spawn failed: $!" if !defined $worker;
-    select undef, undef, undef, 0.1;
-    ok( $runner->_terminate_loop_workers( { $worker => 1 } ), '_terminate_loop_workers group-kills a stubborn worker on the POSIX branch' );
+    # Real branch: a stubborn verified worker child that ignores SIGTERM.
+    my $worker_name = 'coverage.stubborn.worker';
+    my $worker = _spawn_verified_worker( $home, $worker_name );
+    ok( $runner->_terminate_loop_workers( { $worker => 1 },
+            { name => $worker_name, loop_pid => $$, recorded_at => time } ),
+        '_terminate_loop_workers group-kills a stubborn verified worker on the POSIX branch' );
     kill 9, $worker;
     waitpid( $worker, 0 ) if kill 0, $worker;
 }
@@ -1980,7 +2301,13 @@ ok( !defined $runner->stop_loop('stop.missing'), 'stop_loop returns undef with n
     $runner->_write_loop_state( $name, { pid => $child, name => $name, process_name => $runner->_process_title($name), status => 'running' } );
     {
         no warnings 'redefine';
-        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub { return $name };
+        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub {
+            my ( undef, undef, $key ) = @_;
+            return $key eq 'DEVELOPER_DASHBOARD_LOOP_NAME' ? $name : undef;
+        };
+        is( $runner->_is_managed_loop( $child, $name ), 0,
+            'a bare name marker and tokenless record prove no loop to stop' );
+        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = _scoped_loop_markers( $runner, $name, $child );
         is( $runner->stop_loop($name), $child, 'stop_loop returns the pid of a managed loop it terminates' );
     }
     select undef, undef, undef, 0.2;
@@ -2000,7 +2327,9 @@ ok( !defined $runner->stop_loop('stop.missing'), 'stop_loop returns undef with n
     {
         no warnings 'redefine';
         local *Developer::Dashboard::CollectorRunner::is_windows               = sub { return 1 };
-        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub { return $name };
+        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = _scoped_loop_markers( $runner, $name, $child );
+        # CIM creation ticks, the Windows token evidence, exact at KILL.
+        local *Developer::Dashboard::CollectorRunner::_worker_process_identity = sub { return ( '', 1000, '111' ) };
         is( $runner->stop_loop($name), $child, 'stop_loop returns the managed loop pid on the Windows branch' );
     }
     select undef, undef, undef, 0.2;
@@ -2053,8 +2382,9 @@ ok( !defined $runner->stop_loop('stop.missing'), 'stop_loop returns undef with n
         no warnings 'redefine';
         local *Developer::Dashboard::CollectorRunner::_read_process_env_marker  = sub { return undef };
         local *Developer::Dashboard::CollectorRunner::_read_process_title       = sub { return 'unrelated-title' };
-        local *Developer::Dashboard::CollectorRunner::_state_confirms_managed_loop = sub { return 0 };
-        local *Developer::Dashboard::CollectorRunner::_terminate_loop_workers   = sub { return 1 };
+        # No gate or road stub: the unrelated tokenless record refuses
+        # for real, and the recorded worker number is already gone, so
+        # the real sweep clears it without signalling anybody.
         is( $runner->stop_loop($name), $child, 'stop_loop sweeps recorded workers for an unrecognized live loop' );
     }
     kill 9, $child;
@@ -2096,7 +2426,7 @@ ok( !defined $runner->stop_loop('stop.missing'), 'stop_loop returns undef with n
     # Live loop recognized only by recorded state (process identity unavailable).
     my $confirmed = _spawn_sleeping_loop_process( 'confirmed-process', 0 );
     { open my $fh, '>', File::Spec->catfile( $root, 'rl.confirmed.pid' ) or die $!; print {$fh} $confirmed; close $fh; }
-    $rl_runner->_write_loop_state( 'rl.confirmed', { pid => $confirmed, name => 'rl.confirmed', process_name => $rl_runner->_process_title('rl.confirmed'), status => 'running' } );
+    _proven_loop_state( $rl_runner, 'rl.confirmed', $confirmed );
 
     # Unrecognized same-namespace live loop -> pidfile swept.
     my $unrec = _spawn_sleeping_loop_process( 'unrecognized-process', 0 );
@@ -2109,7 +2439,7 @@ ok( !defined $runner->stop_loop('stop.missing'), 'stop_loop returns undef with n
     my %by_name;
     {
         no warnings 'redefine';
-        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub { my ( undef, $pid ) = @_; return $pid == $managed ? 'rl.managed' : undef };
+        local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = _scoped_loop_markers( $rl_runner, 'rl.managed', $managed );
         local *Developer::Dashboard::CollectorRunner::_read_process_title      = sub { my ( undef, $pid ) = @_; return $pid == $managed ? $rl_runner->_process_title('rl.managed') : 'other-title' };
         local *Developer::Dashboard::CollectorRunner::_same_pid_namespace      = sub { my ( undef, $pid ) = @_; return $pid == $foreign ? 0 : 1 };
         %by_name = map { $_->{name} => $_ } $rl_runner->running_loops;
@@ -2303,7 +2633,16 @@ ok( !defined $runner->stop_loop('stop.missing'), 'stop_loop returns undef with n
     make_path( $skill_lib, $alias_root );
     my $folder_module = File::Spec->catfile( $skill_lib, 'Folder.pm' );
     open my $folder_fh, '>', $folder_module or die "Unable to write $folder_module: $!";
-    print {$folder_fh} "package Folder;\nsub collector_root { return '$alias_root'; }\n1;\n";
+
+    # No shell reads this one, but the path is still embedded
+    # in a single-quoted Perl literal, where an apostrophe in
+    # the home path ends it early and a backslash pair
+    # collapses to one. Backslash and apostrophe are the only
+    # two characters that literal treats specially, so
+    # escaping exactly those makes the module return the path
+    # byte for byte.
+    ( my $alias_literal = $alias_root ) =~ s/([\\'])/\\$1/g;
+    print {$folder_fh} "package Folder;\nsub collector_root { return '$alias_literal'; }\n1;\n";
     close $folder_fh or die "Unable to close $folder_module: $!";
     my $folder_result = $runner->run_once(
         { name => 'problem28.folder-alias', command => 'true', cwd => 'collectorpaths.collector_root' } );
@@ -2432,6 +2771,174 @@ ok( !defined $runner->stop_loop('stop.missing'), 'stop_loop returns undef with n
     ok( @checks >= 2 && @checks <= 4, 'a loop with a lifetime owner polls it once per poll period of slept time, not on every slice' );
     is_deeply( $checks[0], [ 'coverage.owner', $owner, $workers ],
         'the sleep hands the loop name, the owner state and the workers to the owner check' );
+}
+
+# ===========================================================================
+# Issue 479, CodeRabbit PR 582 findings 19 and 26: a census row is not
+# the process now holding its number. Judged by interval, not by the
+# word TOCTOU. POSIX here is fresh per phase with no sleep in it - the
+# group census before TERM, a fresh census in _kill_proven_group_members
+# after the grace, the command census before TERM and a fresh one for
+# the descendant KILL after its reap poll - and a Linux census measured
+# 5-7ms, so that much is the accepted compare-to-send instant. The seam
+# is shared with roads that are not an instant: a Windows tree listing
+# (a full CIM enumeration, seconds by this file's own note at
+# _worker_process_identity) is reused across the root's filtered CIM
+# re-verification and then one taskkill spawn per descendant, the
+# command's CIM listing across its root and descendant taskkills, and
+# on macOS ps spawns stand between census and send. A descendant that
+# ends in that window - its root is stopped first, so ending is the
+# ordinary case - and whose number is reissued is signalled on the
+# saved row alone, because neither descendant kind ever reads the live
+# holder. Every other kind in these files already does: the loop and
+# worker tokens exact against the live holder at this seam, the menu
+# member re-judged by a fresh per-process read, ActionRunner through
+# validate_and_signal. The pin is only that a holder ALREADY in another
+# generation when the seam judges it is refused; the compare-to-send
+# gap after a live read, no pidfd or held handle riding the proof,
+# stays the named residual and nothing here asks for a handle.
+# ===========================================================================
+{
+    my $cr_alive = sub {
+        my ($pid) = @_;
+        my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+        return $row && ( $row->{state} // '' ) ne 'Z' ? 1 : 0;
+    };
+    my $cr_gone = sub {
+        my ($pid) = @_;
+        for ( 1 .. 100 ) {
+            return 1 if !$cr_alive->($pid);
+            select undef, undef, undef, 0.05;
+        }
+        return $cr_alive->($pid) ? 0 : 1;
+    };
+    my $cr_end = sub {
+        my ($pid) = @_;
+        return if !$pid;
+        kill 9, $pid;
+        waitpid( $pid, 0 );
+        return;
+    };
+
+    SKIP: {
+        skip 'the group and command descendant stagings need POSIX signals', 6
+          if $^O eq 'MSWin32';
+
+        # Finding 19, group member: the row names the live number in
+        # an earlier generation, descent and group exact as the
+        # census read them. That is the reissued number, not a
+        # malformed proof, so only a live read can refuse it.
+        for my $case (qw(stale control)) {
+            my $pid  = _spawn_sleeping_loop_process( "cr582 group $case", 0 );
+            my $live = $runner->_loop_start_token($pid);
+            my %row  = %{$live};
+            if ( $case eq 'stale' ) {
+                $row{ticks}   = int( $row{ticks} / 2 )   if $row{ticks};
+                $row{started} = $row{started} - 1000    if $row{started};
+            }
+            my %leader;
+            $leader{ticks}   = int( $row{ticks} / 2 ) if $row{ticks};
+            $leader{started} = $row{started} - 10    if $row{started};
+            my $leader_pid = 999999;
+            my $rows = [
+                { pid => $leader_pid, ppid => 1, pgid => $leader_pid,
+                  state => 'S', %leader },
+                { pid => $pid, ppid => $leader_pid, pgid => $leader_pid,
+                  state => 'S', %row },
+            ];
+            my $premise = $live && $cr_alive->($pid);
+            my $sent = $runner->_signal_proven(
+                'TERM', $pid,
+                {   kind       => 'group-member',
+                    rows       => $rows,
+                    leader     => $leader_pid,
+                    generation => \%leader,
+                    recorded   => undef,
+                } );
+            if ( $case eq 'stale' ) {
+                ok( $premise,
+                    'issue 479: a live holder stands under a census row of an earlier generation (premise)' );
+                ok( !$sent && $cr_alive->($pid),
+                    'issue 479: a group member whose number was reissued since the census is never signalled on the saved row' );
+            }
+            else {
+                ok( $sent && $cr_gone->($pid),
+                    'issue 479: control, a group member still in the censused generation is signalled' );
+            }
+            $cr_end->($pid);
+        }
+
+        # Finding 26, command descendant: the recorded stamp exact
+        # against the saved row, which is all the seam reads today,
+        # and another generation holding the number live.
+        for my $case (qw(stale control)) {
+            my $pid = _spawn_sleeping_loop_process( "cr582 command $case", 0 );
+            my $all = Developer::Dashboard::CommandRunner::_process_census_rows();
+            my ($real) = grep { $_->{pid} == $pid } @{ $all || [] };
+            my $started = $real
+              ? ( $case eq 'stale' ? int( $real->{started} / 2 ) : $real->{started} )
+              : 0;
+            my $rows = [ { pid => $pid, ppid => 1, pgid => $pid, sid => $pid,
+                           state => 'S', started => "$started" } ];
+            my $premise = $real && $cr_alive->($pid);
+            my $sent = $real
+              ? Developer::Dashboard::CommandRunner::_signal_proven(
+                    'TERM', $pid,
+                    {   kind     => 'descendant',
+                        rows     => $rows,
+                        root     => 999998,
+                        recorded => { $pid => "$started" },
+                    } )
+              : undef;
+            if ( $case eq 'stale' ) {
+                ok( $premise,
+                    'issue 479: a live holder stands under a recorded descendant stamp of an earlier generation (premise)' );
+                ok( defined $sent && !$sent && $cr_alive->($pid),
+                    'issue 479: a command descendant whose number was reissued since the census is never signalled on the saved row' );
+            }
+            else {
+                ok( $sent && $cr_gone->($pid),
+                    'issue 479: control, a command descendant still in the recorded generation is signalled' );
+            }
+            $cr_end->($pid);
+        }
+    }
+
+    # Finding 19, the Windows half, where the interval is longest:
+    # the listing bounds the descendant to the root's generation,
+    # and the live CIM identity of that number is another process.
+    # Evidence seams only, in this file's manner - the listing, the
+    # filtered CIM read, the per-process row and the taskkill
+    # program - the gate itself for real.
+    {
+        my $pid        = _spawn_sleeping_loop_process( 'cr582 windows descendant', 0 );
+        my $live_ticks = '999';
+        no warnings 'redefine';
+        local *Developer::Dashboard::CollectorRunner::is_windows = sub { return 1 };
+        local *Developer::Dashboard::CollectorRunner::_taskkill_command
+          = sub { return ( $^X, '-e', 'exit 0', '--' ) };
+        local *Developer::Dashboard::CollectorRunner::_worker_process_identity = sub {
+            my ( undef, $want ) = @_;
+            return ( 'perl', 1000, $want == 808080 ? '111' : $live_ticks );
+        };
+        local *Developer::Dashboard::GoRoutine::process_row = sub {
+            my ($want) = @_;
+            return { pid => $want, ppid => 808080, state => 'S',
+                     start_token => $want == 808080 ? '111' : $live_ticks };
+        };
+        my $rows = [
+            { pid => 808080, ppid => 1,      started => '111' },
+            { pid => $pid,   ppid => 808080, started => '222' },
+        ];
+        my $proof = { kind => 'windows-descendant', rows => $rows,
+                      root => 808080, bound => '111' };
+        ok( !$runner->_signal_proven( 'TASKKILL', $pid, $proof ),
+            'issue 479: a Windows descendant reissued since the tree listing is never taskkilled on the listing alone' );
+        $live_ticks = '222';
+        ok( $runner->_signal_proven( 'TASKKILL', $pid, $proof ),
+            'issue 479: control, a Windows descendant still in the listed generation is taskkilled' );
+        $cr_end->($pid);
+    }
 }
 
 done_testing;

@@ -1,22 +1,29 @@
-$ d2 serve --no-editor --no-endit
+$ d2 serve
 {
    "collectors" : [
       {
          "name" : "housekeeper",
-         "pid" : 59581
+         "pid" : 555827
       },
       {
          "name" : "demo.clock",
-         "pid" : 59582
+         "pid" : 555875
       },
       {
          "name" : "demo.disk",
-         "pid" : 59594
+         "pid" : 555891
       }
    ],
-   "host" : "0.0.0.0",
-   "pid" : 59522,
+   "host" : "127.0.0.1",
+   "pid" : 554869,
    "port" : 7890,
    "ssl" : 0,
    "workers" : 1
 }
+
+Issue 555 pictures finish, Linux, branch code at 3c9b0476b (master
+413db3b91 code), isolated demo home only, no personal data. Times,
+process ids and demo paths are volatile. Plain d2 serve on the clean demo home:
+the current loopback default, 127.0.0.1, replacing the stale
+0.0.0.0 session. The web and stream listeners were verified live
+before the browser captures were taken from this same run.

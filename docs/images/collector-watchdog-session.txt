@@ -1,0 +1,37 @@
+$ d2 collector status demo.disk
+{
+   "active_runs" : 0,
+   "capture_domain" : "4cb4411e75231bf0051151a32f887009",
+   "capture_seq" : "21",
+   "enabled" : 1,
+   "last_completed_at" : "2026-12-17T17:56:55+0000",
+   "last_exit_code" : "0",
+   "last_failure_at" : null,
+   "last_run" : "2026-12-17T17:56:55+0000",
+   "last_started_at" : "2026-12-17T17:56:55+0000",
+   "last_success" : 1,
+   "last_success_at" : "2026-12-17T17:56:55+0000",
+   "name" : "demo.disk",
+   "output_format" : null,
+   "running" : 0,
+   "schedule" : "interval",
+   "timed_out" : 0,
+   "updated_at_epoch" : 1797530215.54203,
+   "watchdog_attention_required" : 0,
+   "watchdog_last_error" : null,
+   "watchdog_last_restart_at" : "2026-12-17T17:56:51Z",
+   "watchdog_last_restart_at_epoch" : 1797530211.89302,
+   "watchdog_last_unexpected_stop_at" : "2026-12-17T17:56:51Z",
+   "watchdog_last_unexpected_stop_at_epoch" : 1797530211.89302,
+   "watchdog_restart_count" : 1,
+   "watchdog_restart_window_started_at" : "2026-12-17T17:56:51Z",
+   "watchdog_restart_window_started_at_epoch" : 1797530211.89294,
+   "watchdog_status" : "running"
+}
+
+Issue 555 pictures finish, Linux, branch code at 3c9b0476b (master
+413db3b91 code), isolated demo home only, no personal data. Times,
+process ids and demo paths are volatile. d2 serve was running
+with demo.clock and demo.disk; the demo.disk loop process was killed
+with SIGKILL, the supervisor watchdog restarted it, and this status
+was read afterwards. Nothing was edited by hand.

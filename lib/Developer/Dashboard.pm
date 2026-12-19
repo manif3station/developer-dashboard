@@ -291,25 +291,63 @@ when a system package manager requires elevated access. It prepares the
 runtime and shell configuration for future sessions; a terminal-backed
 installation also activates the new shell setup when possible.
 
-Security and release validation use a hardened Perl baseline: C<5.44>. The
-Unix bootstrap accepts an existing host Perl from C<5.40.5>
+The Linux perlbrew fallback is a plain perlbrew build, C<perl-5.44.0> by
+default: no hardening flags stand anywhere in the installer - an earlier
+version of this page called it a hardened baseline, and nothing in the
+source hardens it - no threads flag either, and C<DD_INSTALL_PERLBREW_PERL>
+overrides the version outright. That is the scope of the claim, and an
+earlier version of this page also said more:
+release validation as shipped in this tree is not uniformly C<5.44>, since
+the Unix test-node route builds C<perl-5.40.5> and the Windows test-node
+route still pins a Strawberry Perl below the distribution floor, a stale
+pin named as one in the operator reference rather than smoothed over here.
+The Unix bootstrap accepts an existing host Perl from C<5.40.5>
 (C<5.040005> in F<install.sh>), a bootstrap minimum stricter than the
-distribution's own C<5.40.0> floor. The isolated perlbrew fallback is
-Linux only: on Alpine, Debian, Ubuntu, or Fedora, a host Perl below that
-minimum makes it install C<perlbrew --notest install perl-5.44.0>. On macOS
-there is no such fallback; a Perl below C<5.40.5> stops the installer with
-an error naming the required minimum, so install a newer Perl first.
-The dependency set also pins C<HTTP::Tiny> to C<0.096> so the transitive
+distribution's own C<5.40.0> floor, which is a floor and never a pin. The
+isolated perlbrew fallback is Linux only: on Alpine, Debian, Ubuntu, or
+Fedora, a host Perl below that minimum makes it install
+C<perlbrew --notest install> of that Perl, with no threads flag, so whether
+the WebSocket streams start under it depends on how that Perl was built -
+streams need interpreter threads, and a Perl without them serves pages
+with no streams. On macOS there is no perlbrew fallback, but no Perl need
+stand first either: the Homebrew packages, C<perl> among them, are
+installed first and that Perl is preferred, so the minimum stops the run
+only where the Homebrew Perl is still below C<5.40.5> or a custom manifest
+left it out. A C compiler is required on every route and the brew manifest
+carries none, so a Mac needs the Xcode Command Line Tools first.
+The dependency set also requires C<HTTP::Tiny> C<0.096> or newer - a
+minimum in F<Makefile.PL>, F<cpanfile> and F<dist.ini>, not a pin - so the
+transitive
 minimum inherited through Plack cannot resolve to versions with known TLS,
 request-validation, or cross-origin redirect credential vulnerabilities. It
-requires C<YAML> C<1.30> or newer because lower releases are affected by
-CPANSA-YAML-2017-20285.
+requires C<YAML> C<1.30> or newer. The provenance, exactly: the repository's fixed-bugs record
+records the floor raised from 1.28 after a live declared-chain audit named
+CPANSA-YAML-2017-20285 as permitting 1.28. Nothing else in the tree confirms
+that identifier - the audit exclusion list names no YAML advisory, and the
+security metadata test names a different one, CPANSA-YAML-2019-01, against a
+fixture - so this page claims the declared floor and that recorded reason,
+not an advisory the current gate lists re-confirm. The podlators advisory
+below stands differently: the gate, its exclusion list and the test all name
+it.
 
 The Unix-like installer prepares its user-local Perl dependencies before
 installing the checkout and initialising the runtime.
 
-On Windows, F<install.ps1> installs Git, Strawberry Perl, and Node.js when
-needed, then installs the dashboard and initialises its runtime. It configures
+On Windows, F<install.ps1> installs Git and Node.js where missing and
+Strawberry Perl only where no C<perl.exe> or C<perl> is found on C<PATH> - the
+lookup is C<Get-Command> and nothing else, so a C<perl.bat> or C<perl.cmd> on
+C<PATH> is accepted too and a Perl standing off C<PATH> counts as
+absent and a second one is installed - while a Perl on C<PATH> of any version
+is accepted with no version check. Winget is the primary route and chooses
+the build itself; the installer's own architecture choice - the x64
+Strawberry build on x64 and on ARM64 too, an unrecognised 64-bit
+architecture defaulting to x64, and x86 only for x86 or a 32-bit
+machine - stands only in the
+official vendor MSI fallback, reached where winget itself is broken. A Node
+present without C<npm> or without C<npx> - either missing - is a thrown
+error rather than a repair.
+It then installs the dashboard and initialises its runtime. It installs no tmux,
+so the tmux workspace on Windows needs a C<tmux> you supplied. It configures
 the current user's PowerShell profile to load the generated environment and
 shell bootstrap files. Use C<d2 shell ps> to refresh those generated
 PowerShell files later.
@@ -318,7 +356,7 @@ Future PowerShell sessions do not rely on installer-only helper functions
 while loading the generated profile block.
 
 The generated bash, zsh, POSIX sh, and PowerShell bootstraps share the same
-tmux prompt behaviour. In a C<d2 workspace> session with
+tmux prompt behaviour, where a C<tmux> binary stands to run it in. In a C<d2 workspace> session with
 C<DEVELOPER_DASHBOARD_TMUX_STATUS=1>, indicators appear on the first row of the
 two-line bottom status block. The second row keeps tmux's session and window
 list.
@@ -326,17 +364,23 @@ list.
 The inline
 prompt suppresses indicator fragments with C<d2 ps1 --no-indicators>.
 
-Ordinary tmux sessions keep the normal inline prompt. Developer Dashboard
-does not edit the user's tmux config file to provide that behaviour, and it
-uses session-local tmux options
-instead of changing the whole tmux server. Those dashboard-managed tmux
+Developer Dashboard does not edit the user's tmux config file to provide
+that behaviour. The shell hook sets its status options on the session it
+runs in, apart from the saved default status it records globally, but
+C<d2 workspace> sets the status options globally on that tmux server -
+C<set-option -gq>, position, rows, interval and formats included - so
+another session on the same server that inherits them picks up the same
+two-line block. That is a defect against the session-local behaviour this
+page used to promise, named as one rather than documented as a contract.
+Those dashboard-managed tmux
 sessions also refresh the status block at a 15-second cadence instead of a
 hot 2-second loop.
 
 When helper staging reruns during upgrades, the managed home runtime also
-removes dashboard-owned older flat helper files from
-F<~/.developer-dashboard/cli/> so the public command and shell bootstrap
-always converge on the current F<~/.developer-dashboard/cli/dd/> helper
+removes dashboard-owned older flat helper files from the home runtime's
+F<cli/> - F<~/.developer-dashboard/>, or F<~/.d2/> where only that name
+stands - so the public command and shell bootstrap
+always converge on the current F<cli/dd/> helper
 generation instead of silently reusing stale wrappers from older releases.
 
 The Windows bootstrap does not try to self-install C<App::cpanminus> while the downloaded
@@ -360,10 +404,12 @@ ran, so it is not guaranteed to be the same snapshot that shipped the
 installer; to install a particular checkout or tarball, name it in
 C<DD_INSTALL_CPAN_TARGET>.
 
-The Windows smoke gate also checks that a new profile-loaded PowerShell
-session can resolve C<d2>, print C<d2 version>, run
-C<d2 logs>, run C<d2 restart>, and install at least one real
-skill after that streamed bootstrap completes.
+The Windows smoke script also checks that a new profile-loaded PowerShell
+session can resolve C<dashboard>, print C<d2 version>, run
+C<d2 restart>, install one deterministic local fixture skill - a temporary
+directory carrying a C<.env>, a C<cpanfile>, a C<Makefile> whose targets
+append to a log, and an empty C<.git> directory, not a published skill -
+check that its make targets ran, and run C<d2 logs>.
 
 The generated PowerShell shell
 bootstrap now forces UTF-8 console input and output encoding before it returns
@@ -388,28 +434,36 @@ Install from CPAN with:
 The CLI renders its usage and help output through C<Pod::Usage> and
 C<Pod::Text>. The distribution requires C<Pod::Text> 6.1.1 or later because
 older C<podlators> releases are vulnerable to CPU and memory exhaustion when
-formatting deeply nested POD (CVE-2026-82560). The minimum is declared in
+formatting deeply nested POD (CPANSA-podlators-2026-82560, the advisory
+the audit gate and its exclusion list name). The minimum is declared in
 C<cpanfile>, C<Makefile.PL>, and C<dist.ini>, and regression tests keep the
 three dependency sources aligned.
 
-The cross-platform test workflow also declares C<Test::Harness> 3.48 as a
-test-only prerequisite. Its C<TAP::Harness::Env> module is needed by nested
-Windows test runs and is not guaranteed to be present in Strawberry Perl, so
-the Windows job installs and verifies it in the local test environment. This
-does not add C<Test::Harness> to end-user runtime installation. The workflow
-uses separate full-suite steps: Unix-like runners retain C<prove> in Bash,
-while Windows uses PowerShell and invokes C<App::Prove> through the
-workflow-selected Perl. This avoids Git Bash selecting or rewriting paths for
-a different Perl installation. C<Makefile.PL> always declares
+No GitHub Actions workflow stands in this tree - F<.github> carries a
+Dockerfile and nothing else - and an earlier version of this page
+described a cross-platform test workflow, a Windows job and an
+C<App::Prove> invocation that the tree does not contain. What the tree
+does contain is this. C<Test::Harness> 3.48 is a test-only prerequisite,
+and C<TAP::Harness::Env>, needed by nested Windows test runs and not
+guaranteed in Strawberry Perl, stands in the F<cpanfile> test phase beside
+C<DBI>, C<DBD::SQLite> and C<CPAN::Audit>; none of that adds a test module
+to end-user runtime installation. C<Makefile.PL> always declares
 C<Test::Harness> for test runs and declares C<Devel::Cover> only outside
-Windows, so an ordinary Windows configure does not require coverage tools;
-the comments beside that declaration and its F<cpanfile> twin say Windows
-CI installs C<Devel::Cover> explicitly and fails if coverage
-instrumentation is unavailable. F<dist.ini> lists it with no platform
-condition. The Maintainer guide reads the sources separately.
+Windows, so an ordinary Windows configure does not require coverage tools.
+A comment beside that declaration, and its F<cpanfile> twin, says Windows
+CI installs C<Devel::Cover> explicitly; a comment is not a workflow, and
+nothing in this tree does it. F<dist.ini> lists C<Devel::Cover> with no
+platform condition. The Maintainer guide reads the sources separately.
 
-Or install from a checkout with:
+Or install from a checkout, with the dependency step first, because
+C<Makefile.PL> needs C<File::ShareDir::Install> before it can configure at
+all and the suite needs the F<cpanfile> test phase that C<TEST_REQUIRES>
+does not name in full. C<File::ShareDir::Install> stands in the configure
+phase alone, so the step asks for that phase by name; cpanm already
+includes the test phase for a root C<--installdeps>, and has no
+C<--with-test> option to ask with:
 
+  cpanm --installdeps --with-configure .
   perl Makefile.PL
   make
   make test
@@ -417,9 +471,13 @@ Or install from a checkout with:
 
 C<Makefile.PL> uses a project-local C<.perl5> library when it contains
 installed modules. Otherwise it checks the user's C<perl5> library under
-C<HOME> on Unix or C<USERPROFILE> on Windows. If neither home variable is set,
-it safely uses only the project-local candidate and emits no
-undefined-variable warning.
+C<HOME>, or C<USERPROFILE> where C<HOME> is unset or empty, and falls back
+to the project-local candidate as the named root where neither carries
+modules. One case uses neither: a non-empty C<PERL5LIB> is taken as the
+active runtime's dependency contract, and no local library path is appended
+at all, so a checkout-local tree built for another Perl cannot shadow the
+modules you named. If neither home variable is set, it uses only the
+project-local candidate and emits no undefined-variable warning.
 
 =head2 First Run
 
@@ -698,12 +756,15 @@ Audit runtime permissions:
   d2 doctor
   d2 doctor --fix
 
-The doctor command also checks staged helper drift under
-F<~/.developer-dashboard/cli/dd/> and repairs dashboard-managed helper content
-with C<--fix> when the installed helper assets are current. On Debian-family
-bash hosts it also repairs dashboard-managed shell bootstrap lines that were
+The doctor command also checks staged helper drift under the home runtime's
+F<cli/dd/> (the long or short home name, as above) and repairs
+dashboard-managed helper content with C<--fix> when the installed helper
+assets are current. It also repairs dashboard-managed shell bootstrap lines
 previously appended after the non-interactive C<return> guard in
-F<~/.bashrc>.
+F<~/.bashrc>, with no operating system, distribution or shell check: any host
+carrying that file, that guard and those lines after it gets the finding,
+Debian-family or not. A comment in the code names Debian-family bash as where
+it was met; the code does not test for it.
 
 Resolve or open files from the CLI:
 
@@ -750,8 +811,16 @@ Interactive restarts print a task board on C<stderr>. The active step is
 highlighted, and completed or failed steps receive a status marker. The final
 JSON result remains on C<stdout>.
 
-Stop and restart use numeric POSIX signals. This supports minimal Alpine and
-iSH Perl builds that do not accept signal names such as C<TERM>.
+The central stop helper converts a signal name to its number before
+signalling, which is what a minimal Alpine or iSH Perl that does not accept
+names such as C<TERM> needs. The collector fleet is numeric too, signalling
+15 then 9 on POSIX. Other teardown paths - command and action endings, the
+temp steward where procfs stands, parts of the runtime and skill managers,
+the serve-children ending, and menu teardown's named C<STOP> while it
+censuses a wedged helper's family - still signal by name, and Windows ends
+processes with C<taskkill>. So a name-rejecting Perl
+is supported on the central path and not promised a clean stop on every
+path; that gap is a defect, not a property.
 
 Create a helper login user:
 
@@ -768,7 +837,7 @@ Exact-loopback admin requests do not show a Logout link.
 
 =head1 SECURITY
 
-Security-sensitive changes require the OWASP ASVS 5.0 review and a cross-check against the OWASP Top 10, alongside repository security checks.
+Security-sensitive changes require an OWASP ASVS review and a cross-check against the OWASP Top 10, alongside repository security checks. The repository checklist still lists the fourteen ASVS 4.0 chapters; OWASP ASVS 5.0.0 has seventeen, and the remap of the checklist and its evidence to those chapters is still owed, so full ASVS 5.0 coverage is not claimed.
 
 =head1 SEE ALSO
 
@@ -816,8 +885,10 @@ Developer Dashboard Contributors
 
 This library is free software; you can redistribute it and/or modify it under
 the terms of the MIT licence. The repository root C<LICENSE> file carries the
-canonical MIT text used for repository metadata, GitHub licence detection, and
-distribution packaging.
+canonical MIT text for the repository and for GitHub licence detection. It is
+not the file the distribution packages: F<dist.ini> excludes the root
+C<LICENSE> from the gathered tree and generates the licence file from the
+declared MIT licence instead.
 
 Like most widely used open-source licences, those licence texts include strong
 disclaimers. In practical terms the software is provided C<"as is">, no

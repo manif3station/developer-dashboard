@@ -109,7 +109,7 @@ sub run {
     delete $RUNTIME{$id};
 
     if (!$ok) {
-        eval { _stop() if _running() };
+        eval { _stop() };
         die $error;
     }
 
@@ -305,7 +305,8 @@ sub stop {
         $rt->{active} = 0;
     }
 
-    _stop() if _running();
+    die "system menu helper stop unconfirmed; its collection stands pending\n"
+      if !_stop();
     return $self;
 }
 
@@ -402,7 +403,7 @@ sub _shutdown_active_helpers {
     return 0 if !grep { $_->{active} } values %RUNTIME;
 
     my $ok = eval {
-        _stop() if _running();
+        _stop();
         1;
     };
     warn "Developer::Dashboard::System::Menu: shutdown cleanup failed: $@"
@@ -532,8 +533,13 @@ the loop stops the native side and propagates.
   $menu->stop;
 
 Takes no argument. Marks this menu's runtime inactive, so its run loop ends,
-and stops the native side when it is running. Returns the menu object, and is
-safe on a menu that never ran.
+and asks the native side to stop, whether or not a helper still reads as
+running, so a helper whose collection stands pending is waited for here too.
+On POSIX the wait for the helper is bounded: a helper that does not end
+inside it is killed and waited for inside a second bound, and a collection
+that still cannot be confirmed dies naming the stop unconfirmed, the helper
+remembered for a later stop rather than reported gone. Otherwise returns the
+menu object, and is safe on a menu that never ran.
 
 =head1 PURPOSE
 

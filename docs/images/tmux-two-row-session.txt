@@ -1,0 +1,25 @@
+root@htch-runtime:~/projects/demo-app# pwd; ls
+/tmp/d2-demo/projects/demo-app
+app.pl
+root@htch-runtime:~/projects/demo-app# d2 collector list
+Name         Working  Running  Health  Last run                  Uptime  Schedule
+-----------  -------  -------  ------  ------------------------  ------  ---------------
+demo.clock   no       no       ok      2026-12-17T17:59:02+0000  -       each 5 seconds
+demo.disk    no       no       ok      2026-12-17T17:56:55+0000  -       each 5 minutes
+housekeeper  no       no       ok      2026-12-17T17:56:47+0000  -       each 15 minutes
+root@htch-runtime:~/projects/demo-app#
+
+
+
+🚨D ✅B ✅C ✅P ✅Q ✅T 🕒2026-12-17 18:00:53
+[demo-app]0:Code1*                                                              "htch-runtime" 18:00 17-Dec-26
+
+Issue 555 pictures finish, Linux, branch code at 3c9b0476b (master
+413db3b91 code), isolated demo home only, no personal data. Times,
+process ids and demo paths are volatile. A real d2 workspace
+ demo-app tmux session (path alias to /tmp/d2-demo/projects/demo-app,
+six indicators set with d2 indicator set), attached inside an outer
+tmux pane so capture-pane holds both status rows as tmux drew them;
+the captured pane text, colour included, was rendered in headless
+Chromium. The machine name in the prompt and tmux's own row is
+volatile.

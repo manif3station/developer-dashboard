@@ -168,18 +168,41 @@ sub capture_failure {
 {
     no warnings 'redefine';
 
-    # Windows background start where the listener pid is not truthy, so the
-    # spawned pid is used as the fallback in the persisted state.
+    # Issue 479: a listener pid that is not truthy mints nothing. The
+    # spawn is never reported as a serve nothing proved, however the
+    # port answers; exhaustion is the named failure, only the spawn is
+    # torn down, and the proven control beside it - bound descent from
+    # the tokened spawn - is persisted with its ticks. Evidence seams
+    # only are stubbed; the identity gate is real.
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { 1 };
     local *Developer::Dashboard::RuntimeManager::_windows_background_web_command = sub { return ('noop') };
     local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command = sub { return 4242 };
-    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (0) };
+    my @listeners = (0);
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return @listeners };
     local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_runtime_stability_polls = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
-    my $pid = $manager->_start_web_windows_background( host => '127.0.0.1', port => 47993, workers => 1, ssl => 0 );
-    is( $pid, 4242, 'the Windows background start falls back to the spawned pid when the listener pid is not truthy' );
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub {
+        return [
+            { pid => 4242, ppid => 1,    ticks => 1000, started => 100, state => 'S' },
+            { pid => 4243, ppid => 4242, ticks => 1100, started => 101, state => 'S' },
+        ];
+    };
+    my @terminated;
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub { push @terminated, $_[0]; return 1 };
+    local *Developer::Dashboard::GoRoutine::wait_process      = sub { return 255 };
+    my $err = eval { $manager->_start_web_windows_background( host => '127.0.0.1', port => 47993, workers => 1, ssl => 0 ); 1 } ? '' : $@;
+    like( $err, qr/Unable to start dashboard web service/, 'issue 479: a falsy Windows listener is a named failure, never the spawn as success' );
+    is( $manager->web_state, undef, 'issue 479: no web state is minted for a falsy listener' );
+    is_deeply( \@terminated, [4242], 'issue 479: only the spawned child is torn down' );
+    @listeners = (4243);
+    is( $manager->_start_web_windows_background( host => '127.0.0.1', port => 47993, workers => 1, ssl => 0 ),
+        4243, 'issue 479 control: the listener proven by bound descent from the spawn is persisted' );
+    is( $manager->web_state->{startticks}, '1100', 'issue 479 control: the minted record carries the proven ticks' );
+    $manager->_cleanup_web_files;
 }
 
 # GoRoutine collector-supervisor start failures.

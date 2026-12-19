@@ -506,6 +506,27 @@ our $_DISPATCHING_ID;
 my @READY_ROUTINES;
 my $_LOAD_PID = $$; # forked children must not drain the parent's queue
 
+# _refuse_triggered_in_worker($what)
+# Issue 635: triggered routines belong to the main interpreter
+# alone. A worker's %ROUTINES and id counter are clone-time copies,
+# while the C trigger lists are process-global and unlocked, so a
+# worker registration can stand under an id main mints again and
+# main then dispatches its own routine at the worker's deadline,
+# in silence; a worker kill cancels main's real trigger through
+# the cloned record, and a worker timeout is a silent no-op.
+# Refuse loudly and catchably before any id, record or C call.
+# Plain go(), channels, waitgroups and context cancellation are
+# not this: they live in the locked C registries by name, with no
+# cloned record, and stay available in a worker.
+sub _refuse_triggered_in_worker {
+    my ($what) = @_;
+    return unless $_ENG_WORKER;
+    die "$what is not available in a worker routine: triggered "
+        . "routines and their handles belong to the main "
+        . "interpreter; use a plain go(), a channel or a context, "
+        . "or ask main to register the trigger";
+}
+
 sub _routine_record {
     my ($id) = @_;
     return $ROUTINES{$id};
@@ -612,6 +633,32 @@ sub go (&;$) {
     $opts = {} unless defined $opts;
     die "go() options must be a hash reference" unless ref($opts) eq 'HASH';
 
+    # Issue 635: options as first read. Each known key is read from
+    # the caller's hash exactly once, here, and classification, the
+    # worker guard, IO validation and registration all read this
+    # snapshot, so they cannot disagree by construction - not even
+    # for a self-mutating tied hash that would otherwise classify
+    # triggered, vanish at registration and fire a readiness
+    # callback with no data, strand a pending record that hangs the
+    # END drain, or move a timer deadline. Unknown keys were never
+    # read and still are not.
+    $opts = { map { $_ => $opts->{$_} }
+          qw(repeat after every readable writable pid) };
+
+    # One classification, judged once: the worker refusal and the
+    # plain/triggered fork below read the same verdict, so the two
+    # can never drift apart and let a shape through the guard onto
+    # the triggered road (or refuse a plain one). An empty hash, a
+    # false repeat and undefined trigger keys stay plain.
+    my $triggered_call = ( $opts->{repeat}
+        || grep { defined $opts->{$_} } qw(after every readable writable pid) )
+        ? 1 : 0;
+
+    # Issue 635, before IO validation and before any id, record or
+    # C registration: exactly the shapes that would take the
+    # triggered road below are refused in a worker.
+    _refuse_triggered_in_worker('triggered go()') if $triggered_call;
+
     # Validate the IO triggers before creating the record (R135): a
     # failed go() must not leave a pending record with no triggers,
     # which would hang every later wait_all().
@@ -629,9 +676,7 @@ sub go (&;$) {
     # ruling). Triggered routines (after, every, readable, writable,
     # pid) are services: they keep the main-thread dispatch below,
     # which is also what the product's one go() call site uses.
-    if ( !$opts->{repeat}
-        && !grep { defined $opts->{$_} } qw(after every readable writable pid) )
-    {
+    if ( !$triggered_call ) {
         my $rc = _eng_go($code);
         die "go() could not start an engine thread "
             . "(this perl may have been built without interpreter threads)"
@@ -1950,6 +1995,12 @@ sub context {
     }
 
     if ( $verb eq 'after' ) {
+
+        # Issue 635: no worker guard here. The watcher is a plain
+        # engine routine standing on named channels in the locked
+        # registry - no triggered id, no cloned record, nothing in
+        # main's scheduler - so a worker may start one, and the
+        # stop sub it is returned works from the worker's hand.
         my ( $name, $code ) = @rest;
         die "context(after) needs a name and a code reference"
             unless defined $name && ref $code eq 'CODE';
@@ -2057,6 +2108,11 @@ sub waitgroup {
 # parent's queue. POSIX::_exit still skips END blocks, as before.
 END {
     return if $$ != $_LOAD_PID;
+
+    # Issue 635: a worker's routine table is a clone, but the
+    # cancels below reach the process-global C triggers, so a
+    # worker END would cancel main's services. Main drains alone.
+    return if $_ENG_WORKER;
     for my $id (keys %ROUTINES) {
         my $rec = $ROUTINES{$id};
         next unless $rec && $rec->{repeating};
@@ -2199,12 +2255,16 @@ sub age {
 
 sub kill {
     my ($self) = @_;
+    Developer::Dashboard::GoRoutine::_refuse_triggered_in_worker(
+        'handle kill()');
     my $rec = $self->_rec;
     return Developer::Dashboard::GoRoutine::_cancel_routine($rec->{id}, 'killed') ? 1 : 0;
 }
 
 sub timeout {
     my ($self, $seconds) = @_;
+    Developer::Dashboard::GoRoutine::_refuse_triggered_in_worker(
+        'handle timeout()');
     die "timeout() requires a non-negative number of seconds"
         unless defined($seconds)
             && $seconds =~ /\A(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\z/
@@ -2448,10 +2508,20 @@ C<wait_all()> is the explicit barrier: call it whenever outstanding routines
 must finish before the program continues or exits.  It waits until no finite
 routine is still running.  Repeating routines (a repeating timer, the accept loop)
 are services, not tasks, and are not waited for.  At normal process exit an
-END block drains outstanding finite routines first (repeating routines are
-cancelled), with a 30 second bound, so a routine that was scheduled but never
-waited for still runs before the process ends.  C<POSIX::_exit> skips the
-drain, as before.
+END block cancels repeating routines and drains pending triggered
+routines against a 30 second deadline, checked only between pump
+calls and not between callbacks: one pump call can dispatch every
+ready and due callback, and any that become due while it runs, well
+past the deadline even where every callback returns, and a triggered
+callback that blocks after dispatch never returns to that check, so
+it can hang process exit indefinitely.
+A plain C<go> routine never registers
+in the table that drain reads, so a plain routine started and never waited
+for is abandoned at exit, its work unfinished: that is a defect, and
+C<wait_all()> - which does wait for plain engine routines, and for routines
+started during the wait, within the limits under L</wait_all> - is the
+way round it today.  C<POSIX::_exit> skips
+the drain, as before.
 
 =head1 NATIVE PROCESSES
 
@@ -2516,6 +2586,19 @@ exits clean. A compile-time use is unchanged, the filter and the
 prototypes exactly as before, including a use inside a file that
 is itself required at runtime, and a use inside an eval string.
 
+=head2 import
+
+Called by C<use>, or explicitly after a C<require>. While the caller's
+file is still compiling it registers the source filter that rewrites
+the named-call form of C<go> and then copies the requested exported
+names into the caller's package. Called at runtime, after the caller's
+file has compiled, it copies the names alone and registers no filter,
+because there is no source left to rewrite; every function then works
+under its imported name in its plain call form. The paragraphs above
+state the whole compile-time and runtime behaviour, including a use
+inside a file that is itself required at runtime and a use inside an
+eval string.
+
 =head2 go
 
 Exported. Starts a routine: a Perl callback on the C engine. A
@@ -2543,7 +2626,19 @@ the options are not a hash reference; C<go() readable trigger needs a
 filehandle or a file descriptor> (and the C<writable> form of the same
 message) when an IO trigger names neither; C<go named-call target is
 not a CODE reference> when the named-call form resolves to something
-that is not a subroutine.
+that is not a subroutine. A triggered call inside a plain routine
+(a worker) throws too, naming the worker restriction: triggers
+belong to the main interpreter alone, because a worker's routine
+table is a clone while the trigger registry is process-wide, so a
+worker trigger could fire main's different routine in silence. The
+refusal stands before any registration, for every trigger form,
+C<repeat> included. Plain C<go> inside a routine, channels,
+waitgroups and context cancellation are unaffected; ask main over a
+channel where a trigger is wanted. Options are judged as first
+read: each known key is snapshotted once at the top of the call, and
+classification, validation and registration all read that snapshot,
+so a hash that changes its answers between reads can neither split
+the verdicts nor move a deadline.
 
 Inside a routine, Perl C<exit> is scoped to that routine: it unwinds
 the routine instead of ending the process. C<exit> in the main
@@ -2580,7 +2675,11 @@ descriptor; on Windows an IO trigger is for sockets. With C<repeat>
 set to a true value the trigger stays registered after it fires, so
 the routine repeats; without it the trigger fires once.
 
-C<pid> fires when the named process exits.
+C<pid> fires when the named process exits. While a pid trigger
+stands, the event wait runs in 25ms slices and resamples the pids
+after each, so an exit is seen within 50ms however far away the
+next timer or caller bound stands, and a handled signal never
+extends the wait.
 
 Triggers can be combined in one options hash: the callback runs when
 any of them fires. With no trigger at all, the callback runs at once,
@@ -2849,7 +2948,9 @@ receives on that channel:
 =head2 wait_all
 
 Exported. The wait-for-everything barrier: it waits until every
-finite routine started before the call has finished, so call it
+finite routine in the calling interpreter started before the call,
+and any a routine or callback starts there during the wait itself,
+has finished, so call it
 whenever outstanding routines must finish before the program
 continues or exits. It waits for the slowest of them, and it
 imposes no order: routines finish in whatever order their work
@@ -2861,10 +2962,24 @@ Repeating routines are services, not tasks, and are not waited
 for, or the call would wait forever. A routine that is currently
 running, which is the case when C<wait_all> is called from inside
 a callback, is not waited for either, or it would wait for itself.
-At normal process exit an END block drains outstanding finite
-routines first, with a 30 second bound, so a routine that was
-started but never waited for still runs before the process ends;
-see DESCRIPTION. For waiting on one named set of routines rather
+Two further limits stand on the wait. A worker interpreter cannot
+register a triggered routine at all - triggered C<go> there is
+refused - so no triggered routine stands outside the caller's
+table. Inside a worker interpreter
+C<wait_all> returns at once and waits for nothing. And a plain
+routine a timer callback starts during the wait can hang it if
+that routine blocks on a later main-thread timer: the next pass
+joins the routine before the timer can fire, so the main thread
+waits on a thread that is waiting on the main thread.
+At normal process exit an END block cancels repeating routines
+and drains pending triggered routines against a 30 second
+deadline checked only between pump calls, not between callbacks,
+so one pump call can dispatch every ready and due callback well
+past the deadline, and a callback that blocks after dispatch can
+hang exit indefinitely; a plain
+C<go> routine is not in that drain at all and is abandoned at
+exit if never waited for. See DESCRIPTION. For waiting on one
+named set of routines rather
 than everything, see C<waitgroup>.
 
 =head2 context
@@ -2959,11 +3074,22 @@ Code that runs when a context is done:
 
 C<after> is Go's AfterFunc: the code runs, in its own routine,
 when the context is done. The call returns a stop function;
-calling it before the context is done prevents the run. The
-boundary is exact: a stop that has completed before the
-watcher commits to firing always wins, and the code never
-runs; a stop that is still racing the firing can lose, as in
-Go, and the code runs.
+a stop that succeeds before the context is done prevents the
+run. It retries sending the stop for up to 15 seconds, returning
+1 when the send completes and 0 if the context is done first or
+the watcher has still not taken it by then. The boundary is
+exact: a stop that has completed before the watcher commits to
+firing always wins, and the code never runs; a stop that is still
+racing the firing, or that returned 0, can lose, as in Go, and
+the code runs. C<after> may be started inside a plain
+routine too: the watcher is itself a plain routine standing on
+named channels, with no triggered routine and no cloned record,
+and a stop that succeeds, the stop function returning 1 within
+its 15 seconds of retries, wins over a later cancel. A stop
+returning 0 because the watcher never took it in that time
+prevents nothing, and a later cancel can still run the code. Cancelling a context from a routine is likewise allowed
+and effective, since context state lives by name in the locked
+registry.
 
 Values:
 
@@ -3257,10 +3383,12 @@ Not exported. Signals one process only when it is the very
 process a captured start token names (issue 325 Stage 2): the
 process's fresh start token is read and compared first, and a
 mismatch is a refusal - the pid has been recycled to an
-unrelated process, which is never signalled. On Linux, where
-the kernel offers pidfd, the signal travels through the
-entry's pidfd, so the validation and the signal are one
-atomic step.
+unrelated process. On Linux, where the kernel offers pidfd,
+the signal travels through a pidfd opened after the
+comparison, which pins whoever holds the pid at open. That
+is narrower than compare-then-kill, not atomic: a pid
+recycled between the comparison and the open still receives
+the signal (issue 479).
 
 Takes: a process id, a start token and a signal number.
 
@@ -3304,7 +3432,16 @@ that one service routine. Every method in this section throws
 C<invalid go routine handle> when the handle does not name a live
 routine record. Releasing the handle does not stop the routine: the
 registry holds the callback, not the handle, so the routine keeps
-running until it finishes or is cancelled.
+running until it finishes or is cancelled. C<kill> and C<timeout>
+are main-interpreter controls: called inside a plain routine they
+throw, naming the worker restriction, rather than cancelling main's
+trigger through a cloned record or silently doing nothing. Reads
+inside a routine see only the clone: a record that stood when the
+routine started, as it stood then, never main's later state. A
+handle main created after the routine started, sent in over a
+channel, has no record in the routine's table, so C<status> and
+the other reads throw C<invalid go routine handle> there rather
+than returning a snapshot.
 
 =head2 status
 

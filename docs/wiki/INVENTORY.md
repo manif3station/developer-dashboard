@@ -68,7 +68,7 @@ the boundary by page and by class.
 | `lib/Developer/Dashboard/Guide/*.pod`, 14 of 15 | Access, Collectors, Docker, Embedding, EnvFiles, Errors, FAQ, Features, Namespacing, Pages, Prompt, Runtime, Skills, WebSocket | Generated, discovered from the directory; a guide with no placement in the script dies by name |
 | `bin/d2` POD | CLI-Reference | Generated |
 | `lib/Developer/Dashboard/CLI/Help.pm` | CLI-Commands | Generated from the help catalogue itself, switchboard forms checked against `bin/d2`; public commands only |
-| `lib/**/*.pm` module POD | API-Reference | Indexed, not copied: every module, its NAME abstract, MetaCPAN and source links. The POD beside the code stays the API reference |
+| `lib/**/*.pm` module POD | API-Reference | Indexed, not copied: every module, its NAME abstract, and a repository source link (the main module links to Manual); no per-module MetaCPAN link is emitted, the page prose only notes that MetaCPAN can lag. The POD beside the code stays the API reference |
 | `docs/wiki/*.md` templates | Setup, All-Functionality, Dictionary, Architecture, Perl-Modules, Upgrading-and-Diagnostics, Configuration-Reference, Environment-Variables, File-Layout, Formats, HTTP-API, Prompt-Modes, Platform-Differences, What-Makes-It-Different, GoRoutine-in-Perl, WebSocket-on-GoRoutine, Native-C-and-XS, Operator-Reference | Authored, discovered from the directory, footer carries each template's own verified-at commit. Technical material with no repository POD yet; the POD should absorb it over time |
 | `docs/readme-header.md` | Home | Generated, plus the documentation map the script builds |
 | `SECURITY.md` | Security | Generated, the one security source |

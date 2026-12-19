@@ -129,21 +129,21 @@ my ($alert) = $html =~ /<p class="editor-guide-alert">(.*?)<\/p>/s;
 $alert = defined $alert ? _text($alert) : '';
 $alert =~ s/^\s+|\s+$//g;
 is( $alert,
-    'HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list on the left.',
+    'HEAD is easy to miss. The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list.',
     'the guidance alert reads in user voice, in the after design words' );
 
 # The alert's guidance fact still holds against the built page:
 # HEAD is named in the section list, and Tab never creates it.
 my ($rail) = $html =~ /(<nav class="editor-rail".*?<\/nav>)/s;
 ok( defined $rail && $rail =~ /editor-rail-name">\s*HEAD\s*</,
-    'the fact holds: HEAD is named in the section list on the left' );
+    'the fact holds: HEAD is named in the section list' );
 my ($tab_list) = $html =~ /<ol class="editor-guide-tab">(.*?)<\/ol>/s;
 ok( defined $tab_list && $tab_list !~ /HEAD/,
     'the fact holds: the Tab sequence never creates a HEAD block' );
 
 # The Tab paragraph rewrite, in the after mock's words: its
 # guidance kept, its comparison gone (judged above).
-ok( $text =~ /\QEach section that is not on this page yet carries its own purpose line in the list on the left, so you can see what it is for before you add it.\E/,
+ok( $text =~ /\QEach section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one.\E/,
     'the Tab paragraph keeps its guidance in user voice, in the after design words' );
 # Issue 510: the pass 12 sentence claimed a purpose line for
 # every section, present sections included, and present

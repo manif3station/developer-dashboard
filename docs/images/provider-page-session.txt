@@ -1,0 +1,7 @@
+Issue 555 pictures finish, Linux, branch code at 3c9b0476b (master
+413db3b91 code), isolated demo home only, no personal data. Times,
+process ids and demo paths are volatile. GET /app/system-status from the really served
+demo home (200), screenshotted in headless Chromium. This is the
+served fixture the earlier direct-App attempt lacked: the provider
+page itself, not the missing-page editor. Chrome username, address
+and date-time are volatile.

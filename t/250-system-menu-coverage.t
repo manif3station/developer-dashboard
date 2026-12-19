@@ -104,7 +104,7 @@ my $state = { running => 0, events => [] };
         $state->{running} = 0;
         return '';
     };
-    local *Developer::Dashboard::System::Menu::_stop = sub { $state->{stopped}++; $state->{running} = 0 };
+    local *Developer::Dashboard::System::Menu::_stop = sub { $state->{stopped}++; $state->{running} = 0; return 1 };
 
     my $callback_count = 0;
     my $run_menu = bless { id => 'event-menu' }, 'Developer::Dashboard::System::Menu';
@@ -190,6 +190,7 @@ my $state = { running => 0, events => [] };
         local *Developer::Dashboard::System::Menu::_stop = sub {
             $state->{event_stop_count}++;
             $state->{running} = 0;
+            return 1;
         };
         is( $event_stop_menu->run([]), $event_stop_menu,
             'stop from the active event loop returns its menu object' );
@@ -227,7 +228,7 @@ my $state = { running => 0, events => [] };
         'remove without an active helper returns the menu object' );
     is( scalar @commands, 0, 'remove does not send a command when the helper is stopped' );
     is( $idle_menu->stop, $idle_menu, 'stop without an active helper returns the menu object' );
-    is( $stop_count, 0, 'stop does not signal a stopped helper' );
+    is( $stop_count, 1, 'stop reaches the native stop even idle, pending collection included' );
 
     my $idle_run = bless { id => 'idle-run' }, 'Developer::Dashboard::System::Menu';
     local *Developer::Dashboard::System::Menu::_start = sub {};
@@ -284,6 +285,7 @@ my $state = { running => 0, events => [] };
                 open my $fh, '>', $ARGV[0] or die "Unable to write shutdown marker: $!";
                 print {$fh} "stopped\n";
                 close $fh or die "Unable to close shutdown marker: $!";
+                return 1;
             };
             Developer::Dashboard::System::Menu::menu()->run([
                 { name => 'exit', icon => 'x', click => sub { exit 0 } },
@@ -316,6 +318,7 @@ my $state = { running => 0, events => [] };
                 open my $fh, '>', $ARGV[0] or die "Unable to write shutdown marker: $!";
                 print {$fh} "stopped\n";
                 close $fh or die "Unable to close shutdown marker: $!";
+                return 1;
             };
             Developer::Dashboard::System::Menu::menu()->run([
                 { name => 'exit', icon => 'x', click => sub { exit 0 } },
@@ -327,8 +330,8 @@ my $state = { running => 0, events => [] };
     );
     is( wait_process($already_stopped_pid), 0,
         'helper process exits normally when its native helper has already stopped' );
-    ok( !-e $already_stopped_marker,
-        'END does not stop the native helper a second time after it has stopped' );
+    ok( -e $already_stopped_marker,
+        'issue 521: END reaches the native stop even when no helper reads running, so a pending collection is not stranded' );
 }
 
 my $non_singleton = Developer::Dashboard::System::Menu::menu();
@@ -451,6 +454,20 @@ my $dispatch_rt = {
         'plain-text click update errors are reported visibly' );
 }
 
+# Issue 521: an unconfirmed native stop is reported by
+# behaviour, not source spelling.
+{
+    no warnings 'redefine';
+    my $menu = bless { id => 'pending-menu' }, 'Developer::Dashboard::System::Menu';
+    local *Developer::Dashboard::System::Menu::_stop = sub { return 0 };
+    my $ok = eval { $menu->stop; 1 };
+    ok( !$ok && $@ =~ /unconfirmed/,
+        'issue 521: public stop dies when the native stop is unconfirmed' );
+    local *Developer::Dashboard::System::Menu::_stop = sub { return 1 };
+    is( $menu->stop, $menu,
+        'issue 521: public stop returns the menu when confirmed' );
+}
+
 done_testing;
 
 END {
@@ -462,7 +479,7 @@ END {
     *Developer::Dashboard::System::Menu::_read_events = sub {
         return JSON::XS->new->canonical->encode({ event => 'click', name => 'exit-at-end' }) . "\n";
     };
-    *Developer::Dashboard::System::Menu::_stop = sub {};
+    *Developer::Dashboard::System::Menu::_stop = sub { return 1 };
     Developer::Dashboard::System::Menu::menu()->run([
         { name => 'exit-at-end', icon => 'x', click => sub { exit 0 } },
     ]);

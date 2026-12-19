@@ -10,6 +10,7 @@ use lib 'lib';
 
 use Developer::Dashboard::RuntimeManager;
 use Developer::Dashboard::CollectorRunner;
+use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::GoRoutine ();
 
 {
@@ -37,20 +38,132 @@ use Developer::Dashboard::GoRoutine ();
 }
 
 {
-    my $runner = bless {}, 'Developer::Dashboard::CollectorRunner';
-    my %active = ( 424242 => 1 );
+    # Issue 479: the forced escalation at the evidence seams only -
+    # the identity gate runs for real. CIM argv verifies the worker
+    # for this loop and carries its creation ticks, so the token
+    # captured before TERM is exact at KILL. Name and loop pid are
+    # not scope, and the real Windows argv cannot carry --runtime
+    # (collector-worker-foreground accepts --name and --loop-pid
+    # only), so scope here is the channel the product itself uses
+    # on Windows: the spawn token the loop captured, carried in
+    # the active set, ticks exact against the CIM holder, judged
+    # by _worker_scope_proven against a real runtime of this
+    # fixture's own - a pathless runner proved nobody, and a bare
+    # 1 in the set is no token, which is how this block once red
+    # its signal assertions while its success ones passed on a
+    # holder dropped as unproven. No identity refuses the bare
+    # set named and kept; an unverified holder and a tokenless
+    # worker-shaped one take no signal; the token-proven holder
+    # that dies on KILL is success and cleared; the same holder
+    # standing through TERM and KILL returns 0, kept and named.
+    my $home = tempdir( 'dd-t23-XXXXXX', CLEANUP => 1, TMPDIR => 1 );
+    local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT} =
+      File::Spec->catdir( $home, 'state-root' );
+    my $runner = bless {
+        paths => Developer::Dashboard::PathRegistry->new(
+            home => $home,
+            cwd  => $home,
+        ),
+      },
+      'Developer::Dashboard::CollectorRunner';
+    my $name   = 'zombie.forced.worker';
+    my $live   = 1;
+    my $dies   = 1;
+    my $argv   = "perl _dashboard-core collector-worker-foreground --name $name --loop-pid $$";
+    my @terminated;
     no warnings 'redefine';
-    local *Developer::Dashboard::CollectorRunner::_pid_is_running = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::is_windows          = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::_pid_is_running     = sub { return $live };
     local *Developer::Dashboard::CollectorRunner::_reap_child_process = sub { return 1 };
+    local *Developer::Dashboard::CollectorRunner::sleep               = sub { return 0 };
+    local *Developer::Dashboard::CollectorRunner::_taskkill_command   = sub { return ( $^X, '-e', 'exit 0', '--' ) };
+    local *Developer::Dashboard::CollectorRunner::_worker_process_identity = sub { return ( $argv, 1000, '111' ) };
+
+    # The Windows environ is not readable and no tree listing
+    # takes the verified worker alone, never a tree on trust -
+    # both seams staged, so no real process table is ever read
+    # for the synthetic pid.
+    local *Developer::Dashboard::CollectorRunner::_read_process_env_marker = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows = sub { return undef };
+    local *Developer::Dashboard::GoRoutine::terminate_process = sub {
+        my ( $pid, $signal ) = @_;
+        push @terminated, [ $pid, $signal ];
+        $live = 0 if $dies && $signal eq 'KILL';
+        return 1;
+    };
+    my $identity = { name => $name, loop_pid => $$, recorded_at => 2000 };
+
+    # The spawn token the loop captured for this worker: the
+    # CIM creation ticks and epoch the holder above still
+    # carries, so _tokens_exact binds this generation and no
+    # other. A fresh copy per set, so one cell cannot lend
+    # another its proof by reference.
+    my $spawn_token = sub { return { ticks => '111', started => '1000' } };
+
+    my %bare = ( 424242 => 1 );
+    my @warnings;
+    my $returned;
+    {
+        local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+        $returned = $runner->_terminate_loop_workers( \%bare );
+    }
+    is( $returned, 0, '_terminate_loop_workers refuses a bare pid set with no loop identity' );
+    is_deeply( \%bare, { 424242 => 1 }, '_terminate_loop_workers keeps the set it refused without an identity' );
+    like( join( '', @warnings ), qr/no loop identity to prove them: pid 424242/,
+        '_terminate_loop_workers names the pid it left alone without an identity' );
+    is_deeply( \@terminated, [], '_terminate_loop_workers signals nobody without an identity' );
+
+    $argv = 'perl unrelated-program --name zombie.forced.worker';
+    my %bystander = ( 424242 => 1 );
+    ok( $runner->_terminate_loop_workers( \%bystander, $identity ),
+        '_terminate_loop_workers meets its purpose when the recorded holder is an unverified bystander' );
+    is_deeply( \@terminated, [], '_terminate_loop_workers signals no unverified bystander' );
+
+    # The exact worker argv with no spawn token recorded for
+    # this pid is a neighbour runtime's worker as far as
+    # anyone can prove, so nobody is signalled on its number.
+    # This is the cell the token-proven positive below must
+    # not be confused with.
+    $argv = "perl _dashboard-core collector-worker-foreground --name $name --loop-pid $$";
+    my %tokenless = ( 424242 => 1 );
+    $runner->_terminate_loop_workers( \%tokenless, $identity );
+    is_deeply( \@terminated, [],
+        '_terminate_loop_workers signals no tokenless Windows worker, however exact its argv' );
+
+    my %active = ( 424242 => $spawn_token->() );
     ok(
-        $runner->_terminate_loop_workers( \%active ),
-        '_terminate_loop_workers still succeeds when it has to execute the forced-kill branch for a stubborn worker pid',
+        $runner->_terminate_loop_workers( \%active, $identity ),
+        '_terminate_loop_workers still succeeds when it has to execute the forced-kill branch for a stubborn verified worker pid',
     );
     is_deeply(
         \%active,
         {},
         '_terminate_loop_workers clears the active worker set after the forced-kill branch runs',
     );
+    is_deeply( \@terminated, [ [ 424242, 'TERM' ], [ 424242, 'KILL' ] ],
+        '_terminate_loop_workers TERMs then KILLs the verified token-exact holder' );
+
+    ( $live, $dies ) = ( 1, 0 );
+    my %standing = ( 424242 => $spawn_token->() );
+    @warnings   = ();
+    @terminated = ();
+    {
+        local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+        $returned = $runner->_terminate_loop_workers( \%standing, $identity );
+    }
+    is( $returned, 0, '_terminate_loop_workers never calls a worker standing through TERM and KILL a success' );
+    is_deeply( \%standing, { 424242 => $spawn_token->() },
+        '_terminate_loop_workers keeps a standing worker in the active set, spawn token and all' );
+
+    # After TERM and KILL, never the withheld-as-unproven
+    # wording: a holder nobody proved must not be able to
+    # pass this cell, and the signals below say both really
+    # went to the token-exact holder.
+    like( join( '', @warnings ),
+        qr/worker pid 424242 still standing after TERM and KILL; kept in the active set/,
+        '_terminate_loop_workers names the standing worker it kept' );
+    is_deeply( \@terminated, [ [ 424242, 'TERM' ], [ 424242, 'KILL' ] ],
+        '_terminate_loop_workers really sent the TERM and KILL the standing worker stood through' );
 }
 
 {

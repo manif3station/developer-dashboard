@@ -28,7 +28,7 @@ extra requirement is listed under "DD-only gates" below.
 
 | DD step | Board column | Why it is separate |
 |---|---|---|
-| **100% CVE FREE** | `vulnerability-scan` | `Local::DeclaredChainAudit`, the declared-chain audit in its t/lib module form, against the declared runtime closure — that gate's subject **is** the product, so it is the one to trust on a shared machine. `script/cpan-audit-project` audits an *isolated* root only (CI builds one at `local/lib/perl5`) and refuses anything else with exit 3, so never point it at `$HOME/perl5/lib/perl5`. The one exception is an isolated root that lives outside the checkout: `DD_CPAN_AUDIT_ALLOW_EXTERNAL_ROOT=1` is the explicit opt-in that confirms it is genuinely isolated, and without it the refusal stands. Plus the `SECURITY_CHECKS.md` three-tier protocol. A bare host-tree `cpan-audit` is **not** a blocker — judge the product, not the host interpreter (DD-499) |
+| **100% CVE FREE** | `vulnerability-scan` | `Local::DeclaredChainAudit`, the declared-chain audit in its t/lib module form, against the declared runtime closure — that gate's subject **is** the product, so it is the one to trust on a shared machine. `script/cpan-audit-project` audits an *isolated* root only (CI builds one at `local/lib/perl5`) and refuses anything else with exit 3, so never point it at `$HOME/perl5/lib/perl5`. The one exception is an isolated root that lives outside the checkout: `DD_CPAN_AUDIT_ALLOW_EXTERNAL_ROOT=1` is the explicit opt-in that confirms it is genuinely isolated, and without it the refusal stands. Plus the `SECURITY_CHECKS.md` four-section protocol. A bare host-tree `cpan-audit` is **not** a blocker — judge the product, not the host interpreter (DD-499) |
 | **Operator-file containment** | `git-gate` | No operator/rule file may enter the tarball; `dist.ini` `exclude_filename`/`exclude_match` is the only real protection (`.gitignore` does not protect the tarball) |
 
 ## The two-stage publish
@@ -38,8 +38,10 @@ Tira collapses publishing into G13; DD splits it across two levels, and the spli
 - **Ticket level → `git-gate`.** Commit title `DD-NNN: summary + details`, pushed via
   `~/bin/git-push-mf`. **No version bump on a ticket commit.**
 - **Epic level → version gate.** Only once *every* ticket in the epic is done: bump
-  `lib/**` `$VERSION` + `dist.ini` + main POD + `t/15`, commit, tag `vX.XX`, push. The tag
-  fires the signed GitHub Release.
+  `lib/**` `$VERSION` + `dist.ini` + main POD + `t/15`, commit, tag `vX.XX`, push. No workflow
+  stands in this tree (`.github/` holds only a Dockerfile), so the tag alone
+  fires no signed GitHub Release here; any signed-release process is
+  undefined in the checkout until one is built and documented.
 - **Operator-repo cards satisfy the git gate at COMMIT, not at push.** Most tickets
   land in this checkout, which has a remote, so "commit, tag and push" means what it
   says. A minority land in the operator repository at `~/dd-tg` — the round wrappers,

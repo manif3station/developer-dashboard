@@ -122,19 +122,32 @@ you override it
 
 In SSL mode, the public frontend starts C<web-ssl-backend-foreground> with
 GoRoutine's shell-free OS-process API. Accepted client sockets are handled by
-GoRoutine routines using the 0.12 shared filehandle support; shutdown stops
-and waits for the backend process and drains client routine errors explicitly.
+GoRoutine routines using the 0.12 shared filehandle support; shutdown ends
+the backend inside a bound and drains client routine errors explicitly. On
+POSIX that teardown is TERM, five seconds of grace, then KILL where anything
+still stands, then up to five more seconds confirming death - never an
+unbounded wait. The process group is signalled only where it is verified to
+be the backend's own, the backend leading it and the caller outside it, so
+the workers come down with their master; a backend sharing any other group
+is signalled by pid alone. Identity is judged again before KILL, so a leader
+recycled inside the grace is a stranger and takes none. A survivor at the
+confirm bound - one in uninterruptible sleep, say - is warned by id,
+C<SSL backend N still standing after KILL and the confirm bound; it may hold
+its port until the kernel releases it>, and the stop returns rather than
+claiming a clean shutdown beside it. On Windows there is nothing to escalate:
+termination is native over the Job Object tree.
 If a client or listener socket close fails, the frontend retains the first
 close error, joins its workers, stops the managed backend, and then reports the
 saved error so cleanup is not abandoned at the first failed close.
 
 =item *
 
-On Windows, saved-Ajax C<stdout> and C<stderr> pipes are drained by one Perl
-reader thread per pipe because C<IO::Select> cannot reliably report anonymous
-pipe readiness there. Chunks and read errors pass through a bounded event
-queue; interrupted reads are retried, and a disconnected writer or fatal stream
-error terminates the child and joins both readers before returning.
+On Windows, saved-Ajax C<stdout> and C<stderr> pipes are drained in the main
+thread with a C<PeekNamedPipe> readiness loop on the pipes' real Win32
+handles, because C<IO::Select> cannot report anonymous pipe readiness
+there. There are no reader threads: an earlier design created and destroyed
+a pair per stream call and raced at teardown, so it was removed, and this
+page used to describe it as current.
 
 =item *
 
@@ -164,14 +177,31 @@ final 100 lines and then follows new output.
 
 =item *
 
-C<d2 serve workers N> saves the default worker count and starts
-the web service immediately when it is currently stopped. The count is
-passed to the server only on POSIX, where the Starman handler uses it; on
-Windows the Standalone server takes no worker option, so the saved count
-does not change how that listener serves. C<--host HOST> and
-C<--port PORT> can steer that auto-start path, and both
-C<d2 serve --workers N> and C<d2 restart --workers N> can still
-override the worker count for one run
+C<d2 serve workers N> saves the default worker count. Where the dashboard
+is stopped it also starts it, and that start is a defect, not a convenience:
+the host and port default to C<0.0.0.0> and C<7890> in the command itself,
+so the saved host and the saved port are ignored and the
+dashboard comes up on every interface. C<--host> and
+C<--port> change only the address and the port of that start: the command
+passes no SSL flag, so the background child reloads saved SSL - HTTPS
+where saved SSL stands on, plain HTTP otherwise. The stream listener is not handed that host
+either - it binds the saved host, so a remote browser can load the page
+and still not reach its streams. Do not use it to start anything; start
+with C<d2 serve> and set workers while running, where nothing is started.
+While running it only saves the count: it does not resize or restart the
+listener, so the running service keeps its current worker count until a
+later start reads the saved one. The count is passed
+to the server only on POSIX, where the Starman handler uses it; on Windows
+the Standalone server takes no worker option, so the saved count does not
+change how that listener serves. It is not inert even there: a background
+start compares the requested count with the running service's, with no
+platform exception, and where the running state carries a count that
+differs the service is not reused as satisfying the request and a fresh
+background start is attempted instead. Nor is C<--workers> a one-run
+override:
+every C<d2 serve> saves host, port, workers, SSL, editor and indicators, so
+a wide bind or a worker count given once stands for later restarts until
+changed
 
 =item *
 
@@ -239,7 +269,10 @@ stood two seconds past it, so a generation first seen near the bound may
 receive the TERM and still stand when the watch returns - and can itself
 end after 20 consecutive clear polls; where it
 did not, one clear poll ends the watch.
-At the other end, every worker a saved Ajax handler spawned is on record, and
+At the other end, a saved Ajax worker is on record where the best-effort
+record could be written - not every worker: where the start token cannot
+be read, or the write fails inside its eval, no record stands and no
+recorded ending can find that worker - and
 a recorded worker is verified before anything is signalled to it - and
 verified again at every later step of the ending, so a process that merely
 inherited a recycled pid is never touched, at the first signal or at any
@@ -333,14 +366,19 @@ registered collector names
 
 managed collector loops also run under a watchdog supervisor; if a loop dies
 unexpectedly after startup, the watchdog restarts it automatically, records
-the restart attempt in collector status/logs, and after too many crashes
-inside the watchdog window marks the collector C<attention_required> so the
-operator sees an explicit problem instead of infinite silent restart churn
+the restart attempt in collector status/logs. C<attention_required> is one
+of three things, not simply too many crashes: the job lookup itself died,
+stopping a stalled loop failed, or the restart budget inside the watchdog
+window ran out, a budget counting stalled-but-alive recycles as well as
+deaths. Read C<watchdog_last_error> for which, rather than diagnosing a
+crash loop from the mark alone
 
 =item *
 
 C<d2 log> and C<d2 logs> print the combined dashboard web log
-plus collector logs
+plus collector logs. C<d2 log all> is that same default scope
+spelled out: C<all> adds nothing and narrows nothing, and the
+same C<-t>, C<-f>, C<--tail> and C<-n> flags apply
 
 =item *
 
@@ -384,7 +422,17 @@ name still terminate managed web and collector processes correctly
 
 =item *
 
-web shutdown and duplicate detection do not trust pid files alone; they validate managed processes by environment marker or process title and use a C<pkill>-style scan fallback when needed
+web shutdown signals a process only on proven identity, never on a
+pattern, a process title, a port or a command shape - those only find
+candidates. Identity is this runtime's own marker with the kind word for
+the role being stopped, a record this runtime wrote (pid plus start ticks
+or creation time, in this runtime and home scope, rechecked exact against
+the live process), a child the caller just spawned with its token captured
+at spawn, or bound descent in the live tree from such a proven process.
+Another runtime's readable marker refuses outright. A record with no start
+token is discovery, not identity, and a pid file number alone proves
+nothing: pids are recycled. Identity is rechecked at the signal itself,
+and only the same generation takes the KILL after the grace
 
 =item *
 
@@ -394,6 +442,54 @@ startup interval before a newly forked supervisor adopts its process title, so
 a concurrent start does not fork a second loop.
 
 =back
+
+=head2 Named, not killed
+
+A stop ends its own serve only. No sweep signals on shape, so a neighbouring
+runtime's serve, an unrecorded or tokenless process, a titled-only or legacy
+starter, a stranger holding a pid file number and a foreigner on the recorded
+port are reported by name and left standing, for example:
+
+  d2 stop: pid 12345 on port 7890 is unproven (no own marker, no validated record); left standing
+
+The residual, stated plainly: a foreground serve started on an unrecorded,
+unconfigured port is indistinguishable from a neighbour's, so a stop leaves
+it standing rather than guess - stop that one where you started it. An own
+survivor reported beats a neighbour killed.
+
+The return is truthful with it. Where a proven generation stands through
+TERM and KILL, an unproven listener still holds the recorded port, or a pid
+dropped unproven at the TERM is still standing, the process is warned by
+name, the record is retained rather than cleaned away - it holds the identity
+a later stop needs - and the stop returns no stopped pid over it. An unknown
+token over a live holder counts as standing; only a positively changed token
+releases the record.
+
+Kind matters as well as runtime. The root marker alone proves no kind: serve,
+collector loop, ajax worker, collector worker and collector supervisor each
+carry their own word, a collector worker is never proven as the loop its
+record names, and two specific kind words at once stand as a conflict,
+unproven. The serve word is ambient, since a serve's children inherit it
+beside their own specific word, and the specific word is the role.
+
+Start tokens by platform: Linux raw procfs start ticks; Windows CreationDate
+UTC ticks, carried as a string so JSON never rounds them; macOS has no
+procfs, so the token is the ps creation epoch in whole seconds. The stated
+weakness: on macOS a pid recycled inside the same second can validate.
+
+The same rule reaches collector command sessions on POSIX. A session number
+alone is not identity: numbers are reissued. On a clean ending the launcher's
+private pidfile must carry the exact one-run proof generated before the spawn
+and deleted from the environment before the command ran, and a live process
+holding that number at the read refuses the session whole; on terminate the
+session is bound only while the root stands as this process's own unreaped
+child leading its own session, never the caller's. The caller's own session,
+or a number nobody proved, signals nobody, and standing members are an
+unproven teardown, never clean success. Where the launcher cannot start its
+own session it dies by name and the command never runs. Named limits: a
+session emptied, reissued and leaderless again inside one file read after the
+reap would read as ours - pid reissue needs a full wrap - and a command that
+starts its own new session escapes the session teardown.
 
 The serve switches are negatable, and the positive forms are how a
 saved mode is turned back. C<d2 serve --endit> is C<--editor> under its
@@ -442,25 +538,30 @@ F<./.developer-dashboard/cli/update/run> exists in the current project it is
 used first; otherwise the home runtime fallback is used. C<d2 update>
 runs that command after any sorted hook files from F<update/> or F<update.d>.
 
-Re-running C<d2 init> keeps an existing
-F<~/.developer-dashboard/config/config.json> intact. If the file is missing,
-init creates it as C<{}>. The command refreshes dashboard-managed helpers in
-F<~/.developer-dashboard/cli/dd/> and preserves user-owned saved pages.
+Re-running C<d2 init> keeps an existing home-layer
+F<config/config.json> intact - the home layer being
+F<~/.developer-dashboard/> where it exists or nothing does yet, and
+F<~/.d2/> where only that name stands, so a long-name path is wrong on a
+short-name machine. If the file is missing, init creates it as C<{}>. The
+command refreshes dashboard-managed helpers in the home layer's
+F<cli/dd/> and preserves user-owned saved pages.
 
 When C<d2 init> refreshes a dashboard-managed helper, it compares the
 existing content against the shipped content by
 MD5 inside Perl first. If the content already matches, init skips the copy
 instead of rewriting the file unnecessarily.
 
-When bookmark C<HTML:> or shared C<nav/*.tt> fragments hit a Template Toolkit
-syntax error, render mode now shows a visible C<runtime-error> block instead
+When bookmark C<HTML:> or shared C<nav/*.tt> fragments hit any Template
+Toolkit failure - syntax, a missing include, a method or eval that died
+inside the template, the error text Template Toolkit's own - render mode
+shows a visible C<runtime-error> block instead
 of leaking the raw C<[% ... %]> source into the browser or
 C<d2 page render> output.
 
 Home helper staging is non-destructive too. C<d2 init> may add or
-update dashboard-managed built-in helpers only under
-F<~/.developer-dashboard/cli/dd/>. User commands and hook directories stay in
-F<~/.developer-dashboard/cli/> and in child-layer
+update dashboard-managed built-in helpers only under the home layer's
+F<cli/dd/>. User commands and hook directories stay in the home layer's
+F<cli/> and in child-layer
 F<./.developer-dashboard/cli/> roots, and init must not overwrite or delete
 those user-space files while refreshing the home-only dd namespace.
 
@@ -493,6 +594,14 @@ are not embedded directly in the command script. Installed copies resolve
 those helper assets from the distribution share directory, so C<d2 init>
 works after a C<cpanm> install and not just from a source checkout.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/provider-page.png" alt="The built-in system-status provider page as served in the browser: the generated overview note and the runtime paths, home, runtime, dashboards, config and cli, under the indicator chrome." /></p>
+
+=end html
+
+The system-status provider page, generated when asked for and served like any saved page.
+
 Those helper-backed built-ins
 also rewrite their live process title to C<developer-dashboard ...>, so
 process listings stay aligned with the public command names instead of
@@ -518,7 +627,7 @@ a single command.
 
 =begin html
 
-<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/serve.png" alt="A terminal session: d2 serve with the editor integrations off reports the running app as a status document listing the housekeeper, demo.clock and demo.disk collectors with their process ids, host 0.0.0.0, port 7890 and one worker." /></p>
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/serve.png" alt="A terminal session: d2 serve reports the running app as a status document listing the housekeeper, demo.clock and demo.disk collectors with their process ids, host 127.0.0.1, port 7890 and one worker." /></p>
 
 =end html
 
@@ -526,11 +635,35 @@ C<d2 serve> reports the running app: its process, its port, and the collectors i
 
 =begin html
 
-<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/doctor.png" alt="A terminal session: d2 doctor prints its audit as a document with ok true, an issue count of zero, and one entry per runtime root it checked." /></p>
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/no-editor.png" alt="A saved Reading List page served with the editor off: the page content and indicator chrome stand, with no Share, Play or View Source chrome and no edit links." /></p>
+
+=end html
+
+The same saved page under C<d2 serve --no-editor>: read-only, the editor chrome gone.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/doctor.png" alt="A terminal session: d2 doctor prints its audit as a document with ok 1 - the field is numeric, 1 where the audit is clean and 0 where issues or hook failures stand - an issue count of zero, and one entry per runtime root it checked." /></p>
 
 =end html
 
 C<d2 doctor> audits the runtime and reports every root it checked; this run is clean.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/doctor-fix.png" alt="A terminal session: d2 doctor finds two permission drifts, config.json at 0644 against 0600 and the dashboards directory at 0755 against 0700, then d2 doctor --fix reports fix_applied and both issues fixed at their expected modes." /></p>
+
+=end html
+
+Doctor with issues standing, and --fix repairing them; the issues are picked out with C<d2 jq> on the command line.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/housekeeper-dry-run.png" alt="A terminal session: d2 housekeeper --dry-run on a clean rig reports dry_run true, ok, nothing removed, and what it scanned, one state root and no stale temp files, logs or sessions." /></p>
+
+=end html
+
+A housekeeper dry run on a clean rig: what was scanned, nothing cleared.
 
 =begin html
 

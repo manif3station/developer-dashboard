@@ -210,6 +210,14 @@ detail window that keeps the newest progress lines under the active task in
 blue and leaves failure detail lines visible in red when a manifest step stops
 with an error.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/skills-install-board.png" alt="The interactive skills install task board: fetch and layout marked OK, the Makefile dependencies task active, and the blue detail window under it keeping the newest make lines, building assets, compiling templates and bundling static files." /></p>
+
+=end html
+
+The install task board mid-run, with the rolling detail window under the active Makefile task.
+
 Installed dotted skill commands such as C<d2 demo-skill.foo> now hand
 control to the real skill command after hook processing instead of wrapping
 the main command in an extra capture layer. That keeps interactive prompting
@@ -667,7 +675,7 @@ C</ajax/E<lt>repo-nameE<gt>/E<lt>sub-skillE<gt>/...>. Optional
 C<config/routes.json> metadata can also publish canonical custom ajax
 paths such as C</v1/status>, but the smart
 C</ajax/E<lt>repo-nameE<gt>/...> resolver stays the parent route and custom
-paths are fallback-only after smart route lookup misses
+paths are reached only where no dispatcher pattern matches at all, a handler 404 never falling through
 
 =item *
 
@@ -689,7 +697,7 @@ C</css/.../E<lt>sub-skillE<gt>/...>, and C</others/.../E<lt>sub-skillE<gt>/...>.
 Optional C<config/routes.json> metadata can also publish canonical custom
 C</js>, C</css>, and C</others> paths for those same assets, but the smart
 C</js/...>, C</css/...>, and C</others/...> routes still stay the parent
-resolvers and custom paths remain fallback-only after the smart lookup misses
+resolvers and custom paths are reached only where no dispatcher pattern matches at all
 
 =item *
 
