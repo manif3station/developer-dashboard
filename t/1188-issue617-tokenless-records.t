@@ -121,12 +121,28 @@ use warnings;
 # crash reds, never greens. Guard naming is captured from
 # warnings AND stderr, since the channel is unruled.
 #
-# Unruled, for Ryan: what 'set aside safely' means on disk
+# Ryan ruling, 19 Dec 2026: option A, the hold seam as
+# pinned WITH safeguards. (1) Arming it warns loudly, and
+# the warning states the effective bound, in the shape
+# 'bound <seconds>', so cap and invalid handling are
+# observable without a suite waiting 600 seconds.
+# (2) DD_TEST_MODE must be truthy: =0 and empty never arm
+# it, merely standing is not enough. (3) A bound override
+# is capped at the 600 second default. (4) An invalid
+# bound is ignored in favour of the default, never an
+# instant proceed and never a death. A starter whose own
+# token cannot be read proceeds with no record and a loud
+# warning, the helper minting its own; a token-read
+# failure never stops the dashboard. Limit, honest: no
+# seam can fail a real starter's token read, so proceed
+# and no-record are pinned at the web writer with the
+# token seam undef, and the loud half on the real road is
+# contract here, judged at the implementation head by
+# reading, not claimed staged.
+# Still unruled: what 'set aside safely' means on disk
 # (these pins require only named, not signalled, and the
-# road completes), the naming channel (a warning is
-# accepted here), whether a starter whose token cannot be
-# read may run at all, and which port a workers starter
-# record names when it starts on the defaults.
+# road completes), the naming channel, and which port a
+# workers starter record names on the defaults.
 
 use Cwd qw(getcwd);
 use File::Path qw(make_path);
@@ -204,12 +220,12 @@ sub _write_raw {
 # override; without one the contract default stands, so a
 # release cell cannot be passed by the bound expiring.
 sub _spawn_held_starter {
-    my ( $home, $port, $hold, $bound ) = @_;
+    my ( $home, $port, $hold, $bound, $mode ) = @_;
     my $starter;
     {
         local $ENV{HOME} = $home;
         local $ENV{DEVELOPER_DASHBOARD_LIFETIME_PID} = $$;
-        local $ENV{DD_TEST_MODE} = 1;
+        local $ENV{DD_TEST_MODE} = defined $mode ? $mode : 1;
         local $ENV{DD_TEST_HOLD_SERVE_WORKERS} = $hold;
         local $ENV{DD_TEST_HOLD_SERVE_WORKERS_BOUND} = $bound;
         delete $ENV{DD_TEST_HOLD_SERVE_WORKERS_BOUND} if !defined $bound;
@@ -241,6 +257,20 @@ sub _spawn_held_starter {
     my $held = $content eq "$starter\n"
       && !Developer::Dashboard::GoRoutine::process_exited($starter) ? 1 : 0;
     return ( $starter, $held, $content, $held_at );
+}
+
+# The arming warning, polled briefly: loud means it stands
+# in the starter's own output while it is held, not after.
+sub _hold_output {
+    my ($home) = @_;
+    my $out = '';
+    my $deadline = time() + 10;
+    while ( time() < $deadline ) {
+        $out = _slurp617( "$home/out", "$home/err" );
+        last if $out =~ /hold/i;
+        sleep 0.25;
+    }
+    return $out;
 }
 
 sub _free_port {
@@ -620,6 +650,21 @@ sub _tokenless_pid_standing {
     ok( $werr617 eq '' && !_tokenless_pid_standing( eval { $manager->_collector_supervisor_state } ),
         '617 writer: a failed supervisor self token read leaves no tokenless record' );
 
+    # Ryan ruling: unreadable starter token proceeds, no
+    # record. At the writer, the stageable seat: self pid,
+    # token seam undef, the write must return (never die,
+    # never refuse the dashboard) and publish no pid.
+    unlink $files->web_state;
+    my $proceeded = eval {
+        $manager->_write_web_state( { pid => $$, status => 'starting', port => 1,
+            $manager->_record_identity_fields( $$, 'serve' ) } );
+        1;
+    };
+    ok( $proceeded && $@ eq '' && !_tokenless_pid_standing( eval { $manager->web_state } )
+          && ( eval { $manager->web_state->{pid} } // 0 ) != $$,
+        '617 ruling: a failed starter self token read proceeds with no record, never dies and never tokenless' );
+    unlink $files->web_state;
+
     my $ajax = File::Spec->catfile( $home, 'i617-ajax-failed.record' );
     my %fields = $manager->_record_identity_fields( $innocent, 'ajax' );
     eval {
@@ -665,10 +710,10 @@ sub _tokenless_pid_standing {
             $manager->_run_web_child( $writer, '127.0.0.1', 1,
                 detach => 0, redirect => 0, workers => 1 );
         };
+        $werr617 = $@;    # before is(): Test::More internals clear $@
         CORE::close $writer;
         is( $rc, $mode eq 'error' ? 1 : 0,
             "617 premise: the web child road reached its $mode final" );
-        $werr617 = $@;
         ok( $werr617 eq '' && !_tokenless_pid_standing( eval { $manager->web_state } ),
             "617 writer: the web $mode final never publishes a tokenless pid" );
         unlink $files->web_state;
@@ -706,32 +751,36 @@ sub _complete_record {
     SKIP: {
         skip 'no identity token readable on this leg; positives owed', 4
           if !defined $probe{startticks} && !defined $probe{starttime};
-        $manager->_write_web_state( { pid => $innocent, status => 'running', port => 1, %probe } );
-        ok( _complete_record( $manager->web_state, $innocent, 'serve', \%probe )
+        eval { $manager->_write_web_state( { pid => $innocent, status => 'running', port => 1, %probe } ) };
+        $werr617 = $@;
+        ok( $werr617 eq '' && _complete_record( $manager->web_state, $innocent, 'serve', \%probe )
               && ( $manager->web_state->{port} // 0 ) == 1,
             '617 writer: the web writer publishes a complete token-exact record' );
         unlink $files->web_state;
-        $manager->_write_collector_supervisor_state( {
+        eval { $manager->_write_collector_supervisor_state( {
             pid => $innocent, status => 'running', watched_names => [],
-            $manager->_record_identity_fields( $innocent, 'collector-supervisor' ) } );
-        ok( _complete_record( $manager->_collector_supervisor_state, $innocent, 'collector-supervisor', \%probe ),
+            $manager->_record_identity_fields( $innocent, 'collector-supervisor' ) } ) };
+        $werr617 = $@;
+        ok( $werr617 eq '' && _complete_record( $manager->_collector_supervisor_state, $innocent, 'collector-supervisor', \%probe ),
             '617 writer: the supervisor writer publishes a complete proven record' );
         my $dir = $paths->collector_dir('i617.positive');
         make_path($dir) if !-d $dir;
         my %loop_fields = $runner->_loop_identity_fields($innocent);
-        $runner->_write_loop_state( 'i617.positive',
-            { pid => $innocent, status => 'running', %loop_fields } );
-        ok( _complete_record( $runner->loop_state('i617.positive'), $innocent, 'collector', \%loop_fields ),
+        eval { $runner->_write_loop_state( 'i617.positive',
+            { pid => $innocent, status => 'running', %loop_fields } ) };
+        $werr617 = $@;
+        ok( $werr617 eq '' && _complete_record( $runner->loop_state('i617.positive'), $innocent, 'collector', \%loop_fields ),
             '617 writer: the loop writer publishes a complete proven record' );
         my $ajax = File::Spec->catfile( $home, 'i617-ajax-positive.record' );
         my %f = $manager->_record_identity_fields( $innocent, 'ajax' );
         $f{starttime} //= $f{startticks};
-        $manager->_write_ajax_spawn_record(
-            { file => $ajax, pid => $innocent, pgid => $innocent, stored_pairs => [ [ $innocent, 12345, 678 ] ], %f } );
+        eval { $manager->_write_ajax_spawn_record(
+            { file => $ajax, pid => $innocent, pgid => $innocent, stored_pairs => [ [ $innocent, 12345, 678 ] ], %f } ) };
+        $werr617 = $@;
         my $body = '';
         if ( open my $fh, '<', $ajax ) { local $/; $body = <$fh> // ''; CORE::close $fh }
         my %ajax_rec = $body =~ /^(\w+)=(.*)$/mg;
-        ok( ( $ajax_rec{pid} // 0 ) == $innocent
+        ok( $werr617 eq '' && ( $ajax_rec{pid} // 0 ) == $innocent
               && _token_exact( \%ajax_rec, \%f )
               && ( $ajax_rec{kind} // '' ) eq 'ajax'
               && ( $ajax_rec{runtime} // '' ) eq $paths->state_root
@@ -759,23 +808,25 @@ sub _complete_record {
         skip 'none-token platform; menu record named in header, not passed', 3
           if $mode eq 'none';
         _write_raw( $lock, "spawning $$\n" );
-        my ($status) = $menu->_complete_instance_record( $innocent, $mode );
+        my ($status) = eval { $menu->_complete_instance_record( $innocent, $mode ) };
+        $werr617 = $@; $status //= 'died';
         my $record = '';
         if ( open my $fh, '<', $lock ) { local $/; $record = <$fh> // ''; CORE::close $fh }
-        ok( $status eq 'done' && $record =~ /\A$innocent \S+\n\z/,
+        ok( $werr617 eq '' && $status eq 'done' && $record =~ /\A$innocent \S+\n\z/,
             '617 writer: the menu completion publishes pid with its token' )
           or diag "status=$status record=$record";
         _write_raw( $lock, "spawning $$\n" );
-        my ($failed) = do {
+        my ($failed) = eval { do {
             no warnings 'redefine';
             local *Developer::Dashboard::SystemMenu::Runner::_table_row =
               sub { return { state => 'S', start_token => undef } };
             local *Developer::Dashboard::SystemMenu::Runner::_start_ticks = sub { return undef };
             $menu->_complete_instance_record( $innocent, $mode );
-        };
+        } };
+        $werr617 = $@;
         $record = '';
         if ( open my $fh, '<', $lock ) { local $/; $record = <$fh> // ''; CORE::close $fh }
-        is( $failed, 'error', '617 writer: a failed menu token read is an error, not a record' );
+        ok( $werr617 eq '' && ( $failed // '' ) eq 'error', '617 writer: a failed menu token read is an error, not a record' );
         unlike( $record, qr/\A$innocent\s*\z/,
             '617 writer: no tokenless menu worker record stands' );
     }
@@ -876,7 +927,7 @@ SKIP: {
 # ever. Held content is judged exact in both cells, not
 # only inside the helper.
 SKIP: {
-    skip 'real workers road is POSIX here; Windows owed named', 13
+    skip 'real workers road is POSIX here; Windows owed named', 15
       if $^O eq 'MSWin32';
     my $home6 = tempdir( CLEANUP => 1 );
     my $port6 = _free_port();
@@ -892,6 +943,10 @@ SKIP: {
     my ($m6) = _manager($home6);
     ok( $held6 && _no_helper_standing( $m6, $starter6 ),
         '617 seam: no helper process or record while held, not only no listener - load cannot hide an instant proceed' );
+    my $warn6 = $held6 ? _hold_output($home6) : '';
+    ok( $held6 && $warn6 =~ /hold/i && $warn6 =~ /bound\D{0,20}600\b/i,
+        '617 safeguard: arming the hold warns loudly while held, effective default bound 600 stated' )
+      or diag "starter output: $warn6";
     _write_raw( "$home6/hold.release", "release\n" ) if $held6;
     ok( $held6 && _listens_within( $port6, 120 ),
         '617 seam: the release file frees the starter to a real listener' );
@@ -921,6 +976,10 @@ SKIP: {
       . ( defined $first7 ? sprintf( '%.1f seconds', $first7 - $held_at7 ) : 'never' );
     ok( $held7 && defined $first7 && !-e "$home7/hold.release",
         '617 seam: the bound expires without a release file and the road serves, never waits for ever' );
+    my $warn7 = $held7 ? _hold_output($home7) : '';
+    ok( $held7 && $warn7 =~ /bound\D{0,20}20\b/i,
+        '617 safeguard: a valid override warning states bound 20, the number is effective not hardcoded' )
+      or diag "starter output: $warn7";
     my ($stopped7) = _real_d2_stop($home7);
     ok( $held7 && $stopped7 && !_listener_stands($port7),
         '617 seam: the bound-freed serve stops bounded and is gone' );
@@ -1330,7 +1389,7 @@ SKIP: {
     my $saved = File::Spec->catfile( $ajax_dir, 'i617-real.pl' );
     _write_raw( $saved, "print \"worker=\$\$\\n\"; \$| = 1; sleep 30;\n" );
     chmod 0700, $saved;
-    my ( $worker, $record_body, $proved ) = ( undef, '', 0 );
+    my ( $worker, $record_body, $proved, $stream_err ) = ( undef, '', 0, '' );
     {
         local $ENV{HOME} = $h2;
         local $ENV{PERL5LIB} = join ':', grep { defined && $_ ne '' }
@@ -1361,10 +1420,11 @@ SKIP: {
                 stderr_writer => sub { return 1 },
             );
         };
+        $stream_err = $@;
     }
-    ok( $worker && $record_body ne '',
+    ok( $stream_err eq '' && $worker && $record_body ne '',
         '617 real premise: the real ajax stream spawned a worker and minted its record while it stood' )
-      or diag "worker=" . ( $worker // 'none' ) . " record=$record_body";
+      or diag "stream error=$stream_err worker=" . ( $worker // 'none' ) . " record=$record_body";
     my %rec = $record_body =~ /^(\w+)=(.*)$/mg;
     ok( $worker && ( $rec{pid} // 0 ) == $worker && ( $rec{root} // 0 ) == $worker
           && ( $rec{pgid} // 0 ) > 0 && ( $rec{starttime} // '' ) =~ /\A\d+\z/
@@ -1391,26 +1451,109 @@ SKIP: {
 # or none.
 {
     unlink $files->web_state;
-    $manager->_write_web_state( { pid => $innocent, status => 'running', port => 1 } );
+    eval { $manager->_write_web_state( { pid => $innocent, status => 'running', port => 1 } ) };
+    $werr617 = $@;
     my $v = _gate617( $manager, [$innocent], kind => 'serve' );
-    ok( !$v->{$innocent} && ( $manager->web_state->{pid} // 0 ) != $innocent,
+    ok( $werr617 eq '' && !$v->{$innocent} && ( $manager->web_state->{pid} // 0 ) != $innocent,
         '617 hostile: the web writer mints no proof for a tokenless stranger' )
       or diag 'web state token: ' . ( $manager->web_state->{startticks} // $manager->web_state->{starttime} // 'no-token' );
     unlink $files->web_state;
-    $manager->_write_collector_supervisor_state(
-        { pid => $innocent, status => 'running', watched_names => [] } );
-    ok( ( $manager->_collector_supervisor_state->{pid} // 0 ) != $innocent,
+    eval { $manager->_write_collector_supervisor_state(
+        { pid => $innocent, status => 'running', watched_names => [] } ) };
+    $werr617 = $@;
+    ok( $werr617 eq '' && ( $manager->_collector_supervisor_state->{pid} // 0 ) != $innocent,
         '617 hostile: the supervisor writer mints no proof for a tokenless stranger' );
     my $dir = $paths->collector_dir('i617.mint');
     make_path($dir) if !-d $dir;
-    $runner->_write_loop_state( 'i617.mint', { pid => $innocent, status => 'running' } );
-    ok( ( $runner->loop_state('i617.mint')->{pid} // 0 ) != $innocent,
+    eval { $runner->_write_loop_state( 'i617.mint', { pid => $innocent, status => 'running' } ) };
+    $werr617 = $@;
+    ok( $werr617 eq '' && ( $runner->loop_state('i617.mint')->{pid} // 0 ) != $innocent,
         '617 hostile: the loop writer mints no proof for a tokenless stranger' );
     my $ajax = File::Spec->catfile( $home, 'i617-ajax-mint.record' );
     unlink $ajax;
-    $manager->_write_ajax_spawn_record( { file => $ajax, pid => $innocent } );
-    ok( !-e $ajax,
+    eval { $manager->_write_ajax_spawn_record( { file => $ajax, pid => $innocent } ) };
+    $werr617 = $@;
+    ok( $werr617 eq '' && !-e $ajax,
         '617 hostile: the ajax writer publishes none for a tokenless stranger' );
+}
+
+# Starting and approved-generation writers (June re-attack:
+# writer crash untouched - these had no cell at all). The
+# starting record swallows its own crash by design, best
+# effort beside the serve, so what is judged is the artefact:
+# complete, or none when the token read fails, never
+# tokenless, and the road returns either way. Approved
+# generation: a dying token read mints nothing and never
+# kills the caller.
+{
+    unlink $files->web_state;
+    my $returned = eval { $manager->_write_web_starting_record( '127.0.0.1', 1, 1, 0 ); 1 };
+    $werr617 = $@;
+    my %self_fields = $manager->_record_identity_fields( $$, 'serve' );
+    ok( $returned && $werr617 eq ''
+          && ( !defined $self_fields{startticks} && !defined $self_fields{starttime}
+               || _complete_record( $manager->web_state, $$, 'serve', \%self_fields ) ),
+        '617 writer: the starting record is complete token-exact, road returns' );
+    unlink $files->web_state;
+    my $failed_returned = do {
+        no warnings 'redefine';
+        local *Developer::Dashboard::RuntimeManager::_identity_token = sub { return undef };
+        eval { $manager->_write_web_starting_record( '127.0.0.1', 1, 1, 0 ); 1 };
+    };
+    ok( $failed_returned && !_tokenless_pid_standing( eval { $manager->web_state } )
+          && ( eval { $manager->web_state->{pid} } // 0 ) != $$,
+        '617 writer: a failed token read leaves no starting record and the serve proceeds' );
+    unlink $files->web_state;
+    my ( $fields, $died ) = ( 'unset', '' );
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::RuntimeManager::_identity_token =
+          sub { die "i617 token death\n" };
+        $fields = eval { $manager->_approved_record_identity_fields(
+            $innocent, 'serve', { ticks => 12345 } ) };
+        $died = $@;
+    }
+    ok( $died eq '' && !defined $fields,
+        '617 writer: a dying token read in the approved generation mints nothing and kills nobody' )
+      or diag "died=$died fields=" . ( defined $fields ? 'standing' : 'undef' );
+}
+
+# Ryan safeguards, real road: DD_TEST_MODE truthy only,
+# bound capped, invalid ignored. Cap and invalid are
+# judged by the warning's effective bound beside a real
+# hold - a suite cannot wait 600 seconds, and a warning
+# stating 99999, or no hold at all, reds.
+SKIP: {
+    skip 'real workers road is POSIX here; Windows owed named', 6 if $^O eq 'MSWin32';
+    for my $mode ( '0', '' ) {
+        my $h = tempdir( CLEANUP => 1 ); my $port = _free_port();
+        my ( $starter, $held ) = _spawn_held_starter( $h, $port, "$h/hold", undef, $mode );
+        my $served = _listens_within( $port, 120 );
+        my ($m) = _manager($h);
+        my ($e) = _real_d2_stop($h);
+        ok( !$held && !-e "$h/hold.held" && $served && $e && !_listener_stands($port),
+            "617 safeguard: DD_TEST_MODE='$mode' never arms the hold, the road serves and stops" );
+        _cleanup_instance( $m, $starter );
+    }
+    for my $case ( [ 99999, 'an override past the default is capped at bound 600' ],
+                   [ 'banana', 'an invalid bound is ignored in favour of bound 600' ] ) {
+        my ( $bound, $name ) = @$case;
+        my $h = tempdir( CLEANUP => 1 ); my $port = _free_port();
+        my ( $starter, $held, $content, $held_at )
+          = _spawn_held_starter( $h, $port, "$h/hold", $bound );
+        my $warn = $held ? _hold_output($h) : '';
+        ok( $held && _no_listener_until( $port, $held_at + 5 )
+              && $warn =~ /hold/i && $warn =~ /bound\D{0,20}600\b/i,
+            "617 safeguard: $name, really held, never instant and never dead" )
+          or diag "held=$held output: $warn";
+        _write_raw( "$h/hold.release", "release\n" ) if $held;
+        my ($m) = _manager($h);
+        my $served = $held && _listens_within( $port, 120 );
+        my ($e) = _real_d2_stop($h);
+        ok( $served && $e && !_listener_stands($port),
+            "617 safeguard: $name, and the release still serves and stops bounded" );
+        _cleanup_instance( $m, $starter );
+    }
 }
 
 # kill(0) never proved unsignalled: the innocent recorded
