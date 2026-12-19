@@ -85,6 +85,13 @@ class LivenessDropWS extends CountingWS {
       let env = null;
       try { env = JSON.parse(event.data); } catch (err) { env = null; }
       if (env && env.identity === 'ws:liveness') return;
+      // The frames actually delivered, with their times, so a
+      // scenario can judge the stale clock from the last frame
+      // the library saw rather than from when its call began:
+      // a loaded leg stretches the staging before that frame,
+      // and the silence bound must not be charged for it.
+      LivenessDropWS.delivered.push(
+        { at: Date.now(), text: String(event.data).slice(0, 300) });
       fn(event);
     };
   }
@@ -92,6 +99,7 @@ class LivenessDropWS extends CountingWS {
     return super.onmessage;
   }
 }
+LivenessDropWS.delivered = [];
 
 // A CountingWS that holds one chosen outbound frame back
 // for a set delay, so a scenario can make a server-side
@@ -336,6 +344,147 @@ class CookieWS {
   }
 }
 
+// The raw transport for issue 549's cell-58 discriminator:
+// CookieWS's plain net socket, except close() sends a real
+// masked close frame and waits for the server's reply or the
+// TCP end instead of destroying the socket. The library, the
+// staging and the server are then identical to the built-in
+// cell, and only Node's built-in WebSocket client leaves the
+// road: a fast raw close beside a stalled built-in close names
+// the built-in client, a stalled raw close names the server's
+// reading of that socket. One named difference: this transport
+// does not pong protocol pings (CookieWS skips them), so server
+// liveness counts from the last frame it did receive; the
+// staging is far inside that bound and the close frame itself
+// is a received frame if it is read at all.
+class RawCloseWS extends CookieWS {
+  constructor(target) {
+    super(target);
+    socketCount += 1;
+    currentSocket = this;
+    this._closeSent = false;
+  }
+  close() {
+    if (this._closeSent || this.readyState !== 1) {
+      try { this._sock.destroy(); } catch (err) {}
+      this.readyState = 3;
+      return;
+    }
+    this._closeSent = true;
+    this.readyState = 2;
+    const data = Buffer.from([0x03, 0xe8]);
+    const mask = crypto.randomBytes(4);
+    const masked = Buffer.from(data);
+    for (let i = 0; i < masked.length; i++) masked[i] ^= mask[i % 4];
+    this._sock.write(Buffer.concat(
+      [Buffer.from([0x88, 0x80 | data.length]), mask, masked]));
+  }
+}
+
+// A raw-socket witness for issue 549's Windows close defect
+// (proof 1215: the library socket's close event arrived 28.7
+// seconds after close() on an open socket, with nothing in the
+// log saying whether the serving loop was blocked whole, that
+// one socket was not read, or the client's own close timed
+// out). One fresh raw connection, no library and no built-in
+// WebSocket client in the road: TCP connect, handshake, a
+// refusal text frame, then its own close frame, every step
+// timed against the caller's clock. Read beside the cell's
+// states: every step slow together means the loop was
+// elsewhere; the witness fast while the library close stands
+// unanswered means that socket was not reported or not read,
+// or the built-in client sat on its close; handshake fast but
+// text and close slow means accept ran and reading did not.
+// Bounded whole, and the record says exactly which step never
+// landed instead of failing as a bare timeout.
+function rawProbe549(target, t0, name, boundMs) {
+  return new Promise((resolve) => {
+    const rec = { name, launchedAt: Date.now() - t0 };
+    const u = new URL(target);
+    const identity = 'ws:collector:no-such-probe549-' + name;
+    let buf = Buffer.alloc(0);
+    let handshook = false;
+    let done = false;
+    const sock = net.connect(parseInt(u.port, 10), u.hostname);
+    const finish = (why) => {
+      if (done) return;
+      done = true;
+      rec.ended = why;
+      rec.endedAt = Date.now() - t0;
+      try { sock.destroy(); } catch (err) {}
+      resolve(rec);
+    };
+    setTimeout(() => finish('bound'), boundMs);
+    const sendFrame = (opcode, payload) => {
+      const data = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload), 'utf8');
+      const mask = crypto.randomBytes(4);
+      let head;
+      if (data.length < 126) {
+        head = Buffer.from([0x80 | opcode, 0x80 | data.length]);
+      } else {
+        head = Buffer.alloc(4);
+        head[0] = 0x80 | opcode;
+        head[1] = 0x80 | 126;
+        head.writeUInt16BE(data.length, 2);
+      }
+      const masked = Buffer.from(data);
+      for (let i = 0; i < masked.length; i++) masked[i] ^= mask[i % 4];
+      sock.write(Buffer.concat([head, mask, masked]));
+    };
+    sock.on('connect', () => {
+      rec.tcpAt = Date.now() - t0;
+      sock.write(
+        'GET ' + (u.pathname || '/') + ' HTTP/1.1\r\n' +
+        'Host: ' + u.host + '\r\n' +
+        'Upgrade: websocket\r\n' +
+        'Connection: Upgrade\r\n' +
+        'Sec-WebSocket-Key: ' + crypto.randomBytes(16).toString('base64') + '\r\n' +
+        'Sec-WebSocket-Version: 13\r\n\r\n');
+    });
+    sock.on('data', (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      if (!handshook) {
+        const end = buf.indexOf('\r\n\r\n');
+        if (end < 0) return;
+        rec.status = buf.slice(0, end).toString('latin1').split('\r\n')[0];
+        rec.handshakeAt = Date.now() - t0;
+        buf = buf.slice(end + 4);
+        handshook = true;
+        rec.textSentAt = Date.now() - t0;
+        sendFrame(1, identity);
+      }
+      for (;;) {
+        if (buf.length < 2) return;
+        const opcode = buf[0] & 0x0f;
+        let len = buf[1] & 0x7f;
+        let off = 2;
+        if (len === 126) {
+          if (buf.length < 4) return;
+          len = buf.readUInt16BE(2); off = 4;
+        } else if (len === 127) {
+          if (buf.length < 10) return;
+          len = Number(buf.readBigUInt64BE(2)); off = 10;
+        }
+        if (buf.length < off + len) return;
+        const payload = buf.slice(off, off + len);
+        buf = buf.slice(off + len);
+        if (opcode === 1 && rec.textAt === undefined
+            && payload.toString('utf8').indexOf(identity) >= 0) {
+          rec.textAt = Date.now() - t0;
+          rec.closeSentAt = Date.now() - t0;
+          sendFrame(8, Buffer.from([0x03, 0xe8]));
+        } else if (opcode === 8) {
+          rec.closeReplyAt = Date.now() - t0;
+          finish('close-reply');
+          return;
+        }
+      }
+    });
+    sock.on('error', (err) => { rec.error = String(err && err.message || err); finish('error'); });
+    sock.on('close', () => finish('tcp-close'));
+  });
+}
+
 // A recording fake: captures the URL the library constructs and
 // never opens, for the endpoint shapes (https scheme, default
 // port) no plain server can answer.
@@ -492,6 +641,72 @@ async function rcFollowUp(lib, identity, waitMs, wantTerminal) {
   }
   lib.unsubscribe(identity);
   return { firstStart, sawTerminal, frameCount: frames.length };
+}
+
+// Premise wait for the abandoned-run cells (proof 1261, Windows
+// cells 15/18): a fixed 8.5 second sleep assumed the abandoned
+// run had ended, but the identity frees only at connect + spawn
+// + the sleeper's 6 seconds + the server's 2 second
+// exit-confirm window, so over half a second of staging (routine
+// on Windows) made the follow subscription join the dying run,
+// which replays no start line and delivers only its closing
+// frame. Observe the identity from outside itself instead: the
+// built-in status stream, subscribed BEFORE the cell's library
+// loads (loadLibrary swaps the global transport, and the cell's
+// own reconnect must keep its instrumented client; CookieWS also
+// never takes currentSocket from the socket-close cell). A
+// snapshot counts only whole - the summary, then exactly the
+// live_subscriptions rows it names - so a row absent from a
+// torn snapshot is never read as gone. Seen first, or absence
+// is vacuous; then a later whole snapshot without the row.
+function rcStatusWatcher(identity) {
+  const frames = [];
+  const lib = loadLibrary(CookieWS, HTTP_PAGE);
+  lib.connect({ url });
+  lib.subscribe('ws:cmd@d2.ws.status', recorder(frames));
+  const snapshots = () => {
+    const whole = [];
+    let want = null;
+    let rows = [];
+    for (const f of frames) {
+      const j = f.json;
+      if (!j) continue;
+      if (typeof j.server_uptime_seconds === 'number') {
+        want = j.live_subscriptions;
+        rows = [];
+        if (want === 0) { whole.push(rows); want = null; }
+      } else if (want !== null && typeof j.identity === 'string') {
+        rows.push(j.identity);
+        if (rows.length === want) { whole.push(rows); want = null; rows = []; }
+      }
+    }
+    return whole;
+  };
+  return {
+    async gone(boundMs) {
+      const t0 = Date.now();
+      let seen = false;
+      let gone = false;
+      let count = 0;
+      await waitFor(() => {
+        const whole = snapshots();
+        count = whole.length;
+        // Fresh in snapshot order every poll: a latched seen
+        // re-judged against the snapshots before the producer
+        // stood reads their absence as gone.
+        seen = false;
+        gone = false;
+        for (const rows of whole) {
+          if (rows.indexOf(identity) >= 0) seen = true;
+          else if (seen) gone = true;
+        }
+        return gone;
+      }, boundMs);
+      lib.close();
+      const rec = { seen, gone, snapshots: count, waitedMs: Date.now() - t0, rows: snapshots() };
+      return rec;
+    },
+  };
 }
 
 async function runcmdMain() {
@@ -709,16 +924,16 @@ async function runcmdMain() {
   // fresh start epoch a later ordinary subscription observes
   // once the abandoned run has ended.
   {
-    const lib = freshLib();
     const built = 'ws:cmd:timeout1:runfix.sleeper6';
+    const status = rcStatusWatcher(built);
+    const lib = freshLib();
     const t0 = Date.now();
     const { rec, done } = rcSettle(
       lib.runCommand('runfix.sleeper6', { identity: 'timeout1', timeoutMs: 1500 })
     );
     const settled = await rcAwait(rec, done, 6000);
     const rejectedMs = Date.now() - t0;
-    const remaining = 8500 - (Date.now() - t0);
-    if (remaining > 0) await sleep(remaining);
+    const premise = await status.gone(30000);
     const follow = await rcFollowUp(lib, built, 8000);
     obs({
       check: 'runcmd_timeout',
@@ -729,6 +944,7 @@ async function runcmdMain() {
       windowStartEpoch: Math.floor(t0 / 1000),
       followEpoch: follow.firstStart,
       followSawTerminal: follow.sawTerminal,
+      statusPremise: premise,
     });
     lib.close();
   }
@@ -736,8 +952,9 @@ async function runcmdMain() {
   // Cancellation: aborting the signal mid-run rejects as
   // cancelled and cleans up the same way.
   {
-    const lib = freshLib();
     const built = 'ws:cmd:cancel1:runfix.sleeper7';
+    const status = rcStatusWatcher(built);
+    const lib = freshLib();
     const t0 = Date.now();
     const controller = new AbortController();
     const { rec, done } = rcSettle(
@@ -746,8 +963,7 @@ async function runcmdMain() {
     await sleep(600);
     controller.abort();
     const settled = await rcAwait(rec, done, 6000);
-    const remaining = 8500 - (Date.now() - t0);
-    if (remaining > 0) await sleep(remaining);
+    const premise = await status.gone(30000);
     const follow = await rcFollowUp(lib, built, 8000);
     obs({
       check: 'runcmd_cancel',
@@ -757,6 +973,7 @@ async function runcmdMain() {
       windowStartEpoch: Math.floor(t0 / 1000),
       followEpoch: follow.firstStart,
       followSawTerminal: follow.sawTerminal,
+      statusPremise: premise,
     });
     lib.close();
   }
@@ -819,8 +1036,9 @@ async function runcmdMain() {
   // subscription observes, as the other rejection cells judge
   // it. The socket kill is the driver's own phase 1 pattern.
   {
-    const lib = freshLib();
     const built = 'ws:cmd:close1:runfix.sleeper9';
+    const status = rcStatusWatcher(built);
+    const lib = freshLib();
     const t0 = Date.now();
     const { rec, done } = rcSettle(
       lib.runCommand('runfix.sleeper9', { identity: 'close1' })
@@ -828,8 +1046,7 @@ async function runcmdMain() {
     await sleep(1000);
     if (currentSocket) currentSocket.close();
     const settled = await rcAwait(rec, done, 8000);
-    const remaining = 8500 - (Date.now() - t0);
-    if (remaining > 0) await sleep(remaining);
+    const premise = await status.gone(30000);
     const follow = await rcFollowUp(lib, built, 8000);
     obs({
       check: 'runcmd_socket_close',
@@ -839,6 +1056,7 @@ async function runcmdMain() {
       windowStartEpoch: Math.floor(t0 / 1000),
       followEpoch: follow.firstStart,
       followSawTerminal: follow.sawTerminal,
+      statusPremise: premise,
     });
     lib.close();
   }
@@ -861,23 +1079,42 @@ async function runcmdMain() {
     lib.close();
   }
 
-  // Stale alone does not reject: the library marks the
-  // socket stale after 45 seconds of total frame silence,
-  // and a call whose command stays silent past that mark
-  // and then finishes still resolves - only a close while
-  // pending rejects as connection. The fixture is silent
-  // for 48 seconds. The server's liveness beats would
-  // normally keep resetting the stale clock (that is their
-  // design), so this scenario loads the library over the
-  // transport that swallows the beats: the stale state is
-  // then genuinely entered, and the observation records
-  // that it fired, when, and that the call was still
-  // pending at that moment.
+  // The stale close rejects a pending call (issue 549,
+  // Ryan's ruling 18 Dec 2026: the rejecting contract
+  // stands). The library marks the socket stale after 45
+  // seconds of total frame silence and closes it in the
+  // same tick, never leaving a half-open socket standing,
+  // so a call whose command is still silent at that mark
+  // rejects as connection - the close, not the command's
+  // end, settles it - carrying the output collected before
+  // the silence and nothing the command prints after it.
+  // This cell replaces the pre-549 cell in place: that one
+  // pinned the opposite contract, a silent command
+  // resolving after the stale window, which the stale
+  // close makes false by design. The fixture is silent for
+  // 48 seconds. The server's liveness beats would normally
+  // keep resetting the stale clock (that is their design),
+  // so this scenario loads the library over the transport
+  // that swallows the beats: the stale state is then
+  // genuinely entered. The observation records the states
+  // with their times, the last frame the library saw before
+  // the stale state (the silence is judged from that frame,
+  // not from when the call began, so staging time on a
+  // loaded leg is never charged to the bound), that the
+  // call was still pending when the stale state fired, and
+  // the call's standing after the reconnect and after the
+  // window in which the command's resumed line was due:
+  // the settled call is untouched by either. A replay may
+  // launch a fresh run of the command server-side (the
+  // known 549 follow-up); this cell asserts nothing about
+  // that run, only that the settled call does not move.
   {
+    LivenessDropWS.delivered = [];
     const lib = loadLibrary(LivenessDropWS, HTTP_PAGE);
     lib.connect({ url });
-    const holder = { rec: null, staleAt: null, pendingAtStale: null };
+    const holder = { rec: null, staleAt: null, pendingAtStale: null, states: [] };
     lib.onstate((state) => {
+      holder.states.push({ state, at: Date.now() });
       if (state === 'stale' && holder.staleAt === null) {
         holder.staleAt = Date.now();
         holder.pendingAtStale = holder.rec ? holder.rec.settles === 0 : null;
@@ -887,16 +1124,43 @@ async function runcmdMain() {
     const { rec, done } = rcSettle(lib.runCommand('runfix.slowstale'));
     holder.rec = rec;
     const settled = await rcAwait(rec, done, 75000);
+    const settleAt = settled ? Date.now() : null;
+    const startFrame = LivenessDropWS.delivered.find(
+      (f) => /start \d+/.test(f.text)) || null;
+    const beforeStale = holder.staleAt === null ? []
+      : LivenessDropWS.delivered.filter((f) => f.at <= holder.staleAt);
+    const lastFrame = beforeStale.length
+      ? beforeStale[beforeStale.length - 1] : null;
+    if (settled) {
+      // Stand through the reconnect and past the resumed
+      // line's window: the fixture prints it 48 seconds
+      // after its start line, and the start frame reached
+      // the library no earlier than it was printed, so four
+      // seconds past that mark is past the line itself.
+      await waitFor(
+        () => holder.states.some((s) => s.state === 'reconnected'), 10000);
+      const resumedBy = (startFrame ? startFrame.at : t0) + 52000;
+      const remaining = resumedBy - Date.now();
+      if (remaining > 0) await sleep(remaining);
+    }
     obs({
-      check: 'runcmd_stale_resolves',
+      check: 'runcmd_stale_close_rejects',
       settled,
       settles: rec.settles,
       rejected: rec.rejected,
-      segments: rcSegments(rec.resolved),
-      elapsedMs: Date.now() - t0,
+      resolved: rec.resolved,
+      startDelivered: startFrame !== null,
       sawStale: holder.staleAt !== null,
       staleAfterMs: holder.staleAt === null ? null : holder.staleAt - t0,
       pendingAtStale: holder.pendingAtStale,
+      silenceMs: (lastFrame && holder.staleAt !== null)
+        ? holder.staleAt - lastFrame.at : null,
+      settleAfterSilenceMs: (lastFrame && settleAt !== null)
+        ? settleAt - lastFrame.at : null,
+      settleAfterStaleMs: (holder.staleAt !== null && settleAt !== null)
+        ? settleAt - holder.staleAt : null,
+      elapsedMs: settleAt === null ? null : settleAt - t0,
+      states: holder.states.map((s) => s.state),
     });
     lib.close();
   }
@@ -3017,10 +3281,41 @@ async function runcmdMain() {
     await sleep(400);
     lib.subscribe(A, (f) => { framesA.push(f.raw); });
     const aStood = await stood(s1);
+    // Windows first run (proof 1210): a fixed six seconds
+    // is not a premise. The close and the reconnect are
+    // waited for by name, with their times recorded, so a
+    // slow close handshake or a blocked server loop reads
+    // in the observation instead of as a bare segment miss.
+    const states = [];
+    const t0 = Date.now();
+    lib.onstate((st) => { states.push(st + '@' + (Date.now() - t0)); });
+    const readyBeforeClose = currentSocket ? currentSocket.readyState : null;
     if (currentSocket) currentSocket.close();
     lib.subscribe(B, () => {});
     lib.unsubscribe(B);
-    await sleep(6000);
+    // Raw witnesses beside the close wait (issue 549, proof
+    // 1215): one at the close itself, and a second only if no
+    // close state has landed inside six seconds, so a healthy
+    // leg pays for one refusal and a sick leg says whether the
+    // loop, the socket, or the built-in client held the close.
+    // Unique refusal identities: no producer stands, and the
+    // replay judged below is untouched.
+    const rawRuns = [rawProbe549(url, t0, 'at-close', 40000)];
+    let reconnected = false;
+    { const deadline = Date.now() + 25000;
+      while (Date.now() < deadline) {
+        if (states.some((x) => x.indexOf('reconnected@') === 0)) {
+          reconnected = true; break;
+        }
+        if (rawRuns.length === 1 && Date.now() - t0 >= 6000
+            && !states.some((x) => x.indexOf('close@') === 0)) {
+          rawRuns.push(rawProbe549(url, t0, 'close-unanswered', 40000));
+        }
+        await sleep(150);
+      }
+      reconnected = reconnected
+        || states.some((x) => x.indexOf('reconnected@') === 0); }
+    await sleep(600);
     // The replay is judged by the output itself: a
     // resubscription inside the server's grace rejoins
     // the standing run, which never rewrites its start
@@ -3028,7 +3323,7 @@ async function runcmdMain() {
     const framesBefore = framesA.length;
     try { fs.writeFileSync(r1, ''); } catch (err) {}
     const closingRe = /^Command '.*' finished - stream ended$/;
-    { const deadline = Date.now() + 9000;
+    { const deadline = Date.now() + 20000;
       while (Date.now() < deadline) {
         const fresh = framesA.slice(framesBefore);
         if (fresh.some((x) => x.indexOf('slow end') >= 0)
@@ -3037,8 +3332,88 @@ async function runcmdMain() {
       } }
     const newFrames = framesA.slice(framesBefore);
     const closingSeen = newFrames.some((x) => closingRe.test(x));
+    const rawProbes = await Promise.all(rawRuns);
     obs({ check: 'runcmd_unsent_replacement_withdrawn',
-      bStood, aStood, closingSeen,
+      bStood, aStood, closingSeen, states, reconnected, rawProbes,
+      readyBeforeClose, framesBefore, allFrames: framesA,
+      aSegments: rcSegments(newFrames.filter(
+        (x) => !closingRe.test(x)).join('\n')) });
+    lib.close();
+  }
+
+  // Issue 549 discriminator (proof 1234): the cell above
+  // again, identical staging, over RawCloseWS instead of
+  // Node's built-in client. The raw witness beside the
+  // built-in cell was answered in 97ms while the library
+  // close took 28.8 seconds, which clears the serving loop
+  // and leaves that socket's reading or the built-in client.
+  // This cell is that socket without the built-in client:
+  // fast here names the built-in client, stalled here names
+  // the server. It runs after the built-in cell, so the
+  // server's accumulated history is no smaller.
+  {
+    const lib = loadLibrary(RawCloseWS, HTTP_PAGE);
+    lib.connect({ url });
+    const tmp = process.env.TMPDIR || '/tmp';
+    const s1 = tmp + '/d2-slow7-started-1', r1 = tmp + '/d2-slow7-release-1';
+    const s2 = tmp + '/d2-slow7-started-2', r2 = tmp + '/d2-slow7-release-2';
+    const stood = async (f) => { const d = Date.now() + 10000;
+      while (Date.now() < d) { if (fs.existsSync(f)) return true; await sleep(120); }
+      return fs.existsSync(f); };
+    for (const f of [s1, r1, s2, r2]) { try { fs.unlinkSync(f); } catch (err) {} }
+    const A = 'ws:cmd:rz3r:runfix.slow7?wait1 a';
+    const B = 'ws:cmd:rz3r:runfix.slow7?wait2 b';
+    const framesA = [];
+    lib.subscribe(B, () => {});
+    const bStood = await stood(s2);
+    lib.unsubscribe(B);
+    await sleep(400);
+    lib.subscribe(A, (f) => { framesA.push(f.raw); });
+    const aStood = await stood(s1);
+    // Windows first run (proof 1210): a fixed six seconds
+    // is not a premise. The close and the reconnect are
+    // waited for by name, with their times recorded, so a
+    // slow close handshake or a blocked server loop reads
+    // in the observation instead of as a bare segment miss.
+    const states = [];
+    const t0 = Date.now();
+    lib.onstate((st) => { states.push(st + '@' + (Date.now() - t0)); });
+    const readyBeforeClose = currentSocket ? currentSocket.readyState : null;
+    if (currentSocket) currentSocket.close();
+    lib.subscribe(B, () => {});
+    lib.unsubscribe(B);
+    const rawRuns = [];
+    let reconnected = false;
+    { const deadline = Date.now() + 25000;
+      while (Date.now() < deadline) {
+        if (states.some((x) => x.indexOf('reconnected@') === 0)) {
+          reconnected = true; break;
+        }
+        await sleep(150);
+      }
+      reconnected = reconnected
+        || states.some((x) => x.indexOf('reconnected@') === 0); }
+    await sleep(600);
+    // The replay is judged by the output itself: a
+    // resubscription inside the server's grace rejoins
+    // the standing run, which never rewrites its start
+    // marker, so the marker cannot carry this reading.
+    const framesBefore = framesA.length;
+    try { fs.writeFileSync(r1, ''); } catch (err) {}
+    const closingRe = /^Command '.*' finished - stream ended$/;
+    { const deadline = Date.now() + 20000;
+      while (Date.now() < deadline) {
+        const fresh = framesA.slice(framesBefore);
+        if (fresh.some((x) => x.indexOf('slow end') >= 0)
+          && fresh.some((x) => closingRe.test(x))) break;
+        await sleep(150);
+      } }
+    const newFrames = framesA.slice(framesBefore);
+    const closingSeen = newFrames.some((x) => closingRe.test(x));
+    const rawProbes = await Promise.all(rawRuns);
+    obs({ check: 'runcmd_unsent_replacement_raw549',
+      bStood, aStood, closingSeen, states, reconnected, rawProbes,
+      readyBeforeClose, framesBefore, allFrames: framesA,
       aSegments: rcSegments(newFrames.filter(
         (x) => !closingRe.test(x)).join('\n')) });
     lib.close();
@@ -3077,7 +3452,10 @@ async function runcmdMain() {
       moved = true;
       // Stage while the library has cleared the socket and
       // before its close handler schedules reconnect.
+      const states = [];
+      const t0 = Date.now();
       lib.onstate((state) => {
+        states.push(state + '@' + (Date.now() - t0));
         if (!stageArmed || state !== 'close') return;
         stageArmed = false;
         spySent = [];
@@ -3087,9 +3465,14 @@ async function runcmdMain() {
           { identity: 'rz4' }));
       });
       stageArmed = true;
+      const readyBeforeClose = currentSocket ? currentSocket.readyState : null;
       if (currentSocket) currentSocket.close();
-      const callStaged = !!(await rcWaitFor(() => call, 6000));
-      const settled = callStaged && await rcAwait(call.rec, call.done, 9000);
+      // Proof 1210, Windows: the close notification did not
+      // stage the call inside six seconds, and nothing in
+      // the observation said why. Wait on the premise with
+      // a platform allowance and record every state.
+      const callStaged = !!(await rcWaitFor(() => call, 25000));
+      const settled = callStaged && await rcAwait(call.rec, call.done, 20000);
       const pageRefusals = pageFrames.filter(
         (x) => /^(Subscription|Send) refused:/.test(x)).length;
       const pageRefusalExact = pageFrames.some(
@@ -3100,7 +3483,8 @@ async function runcmdMain() {
       obs({ check: 'runcmd_disconnected_shield_refusal',
         bStood, callStaged, entryLiveAfterResubscribe, settled,
         rejected: call?.rec.rejected, pageRefusals, pageRefusalExact,
-        replaySubscribeSent, replayLeaveSent });
+        replaySubscribeSent, replayLeaveSent, states,
+        readyBeforeClose, pageFrames, spySent });
     } finally {
       stageArmed = false;
       try {
@@ -4034,10 +4418,16 @@ async function runcmdMain() {
     lib.resubscribe('ws:collector:never-held');
     const bAt = b.length;
     lib.resubscribe('ws:collector:flowA');
+    // Proof 1297, Windows: unlike the prime-fed waits above, this
+    // one needs a whole new collector run on each stream (the
+    // standing producer is not fresh, so a resubscribe reprimes
+    // nothing), and ten seconds assumed a cadence a loaded
+    // Windows leg does not keep. The condition is unchanged;
+    // only its bound stops naming the leg's speed.
     await waitFor(
       () => a1.filter((f) => f.raw.indexOf('flowA tick') >= 0).length > a1Ticks
         && b.length > bAt,
-      10000);
+      60000);
     obs({
       check: 'verb_arms',
       openSubscribeTicks: b.filter((f) => f.raw.indexOf('flowB tick') >= 0).length,

@@ -163,7 +163,7 @@ SKIP: {
     close $lfh;
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-bridge-driver.js' );
     my ( $out, $err ) = capture {
-        system( 'timeout', '240', 'node', $driver, "ws://127.0.0.1:$port", $lib_file, $cookie, $dead_port );
+        system( 'timeout', '360', 'node', $driver, "ws://127.0.0.1:$port", $lib_file, $cookie, $dead_port );
     };
     my $JSON = JSON::PP->new;
     for my $line ( split /\n/, $out // '' ) {
