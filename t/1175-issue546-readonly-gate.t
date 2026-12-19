@@ -191,6 +191,45 @@ sub _bytes {
     return $bytes // '';
 }
 
+# Issue 479 composition: a hand-staged listener record
+# is modern in identity even where it is legacy in this
+# ticket's scope. A serve started after 479 and before
+# 546 carries pid, start token, kind, runtime and home
+# and none of the scope fields, and that is exactly the
+# legacy shape the cells below judge: without the token
+# discovery rightly passes the holder over and the
+# standing-record guard refuses over it, so a refusal
+# would speak for 479 and green or red a 546 guard that
+# never spoke. The fields come through the product's
+# own helper, as the composition block at the end stages
+# them; scope absence, emptiness and malformation stand
+# exactly as each cell writes them.
+sub _identity_fields {
+    my ( $manager, $pid ) = @_;
+    return () if !$manager->can('_record_identity_fields');
+    return $manager->_record_identity_fields( $pid, 'serve' );
+}
+
+# The own-runtime serve marker at the established
+# _read_process_env_marker seam, as t/09 stages it: the
+# named pids carry this runtime's root and the serve
+# word beside it, every other holder reads unmarked.
+# For a listener no record names - a discovered serve
+# over stale state, a stop's late generation - the
+# marker is the only proof 479 admits, and a title or a
+# port alone proves nobody any more.
+sub _serve_marker_reader {
+    my ( $root, @pids ) = @_;
+    my %own = map { $_ => 1 } @pids;
+    return sub {
+        my ( undef, $pid, $key ) = @_;
+        return undef if !$own{$pid};
+        return $root if $key eq 'DEVELOPER_DASHBOARD_RUNTIME_ROOT';
+        return '1'   if $key eq 'DEVELOPER_DASHBOARD_WEB_SERVICE';
+        return undef;
+    };
+}
+
 sub _count {
     my ($name) = @_;
     my $path = File::Spec->catfile( $home, $name );
@@ -1840,12 +1879,18 @@ SKIP: {
     my $port = $listener->sockport;
     my %state = ( host => '127.0.0.1', port => $port, workers => 1,
         ssl => 0, status => 'running', pid => $$,
+        _identity_fields( $manager, $$ ),
         config_root => $paths->config_root );
     $manager->_write_web_state( \%state );
     $files->write( 'web_pid', "$$\n" );
-    is( $manager->start_web( host => '127.0.0.1', port => $port,
-            workers => 1, ssl => 0 ),
-        $$, 'start_web control: a satisfying listener is returned, nothing spawned' );
+    my $control = eval {
+        $manager->start_web( host => '127.0.0.1', port => $port,
+            workers => 1, ssl => 0 );
+    };
+    my $control_error = $@ // '';
+    is( $control, $$,
+        'start_web control: a satisfying listener is returned, nothing spawned' )
+      or diag "error=$control_error";
     $state{config_root} = $launch_root;
     $manager->_write_web_state( \%state );
     my $seen = $manager->running_web;
@@ -1957,6 +2002,13 @@ SKIP: {
                 args => "d2 web: 127.0.0.1:$stale_port",
             } );
         };
+        # Issue 479: a title is candidacy, never identity,
+        # so the discovered listener carries this
+        # runtime's own serve marker at the established
+        # seam; no record names it, which is the shape
+        # judged - the stopped state names another pid.
+        local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+          _serve_marker_reader( $paths->state_root, $child );
         my $found = $manager->running_web;
         ok( $accepting && $child != $dead && $found
               && $found->{pid} == $child,
@@ -2023,7 +2075,9 @@ SKIP: {
     );
     $fmanager->_write_web_state( {
         host => '127.0.0.1', port => $port, workers => 1, ssl => 0,
-        status => 'running', pid => $$, config_root => $overlay,
+        status => 'running', pid => $$,
+        _identity_fields( $fmanager, $$ ),
+        config_root => $overlay,
     } );
     $ffiles->write( 'web_pid', "$$\n" );
     my $seen = $fmanager->running_web;
@@ -2220,6 +2274,11 @@ CHILD
     for my $case (@cases) {
         my ( $name, $host, $map, $allowed ) = @{$case};
         $addrs = $map;
+        # Each case is its own start: the allowed case
+        # records a live serve, and the 479 standing
+        # guard rightly refuses the next start over it
+        # before contention is ever judged.
+        $manager->_cleanup_web_files;
         my $started = eval {
             $manager->_start_web_windows_background(
                 host => $host, port => 17923, workers => 1, ssl => 0 );
@@ -2242,6 +2301,7 @@ CHILD
     for my $case (@cases) {
         my ( $name, $host, $map, $allowed ) = @{$case};
         $addrs = $map;
+        $manager->_cleanup_web_files;
         my $started = eval {
             $manager->_start_web_background(
                 host => $host, port => 17923, workers => 1, ssl => 0 );
@@ -2738,12 +2798,19 @@ CHILD
           sub { return 1 };
         local *Developer::Dashboard::RuntimeManager::running_web =
           sub { return undef };
+        # Issue 479: our serve stands on its record's own
+        # token and the late generation on this runtime's
+        # serve marker; the bystander carries neither.
+        # The old trusted-pid and empty-table stubs are
+        # gone: trust is the identity gate's now, and the
+        # gate judges the real table.
+        my %own_identity = _identity_fields( $manager, $own );
         local *Developer::Dashboard::RuntimeManager::web_state = sub {
             return { pid => $own, host => '127.0.0.1', port => 17926,
-                status => 'running' };
+                status => 'running', %own_identity };
         };
-        local *Developer::Dashboard::RuntimeManager::_recorded_web_pid_trusted =
-          sub { return 1 };
+        local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
+          _serve_marker_reader( $paths->state_root, $late );
         local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port =
           sub {
             $polls_after_late++ if $late_gone;
@@ -2765,8 +2832,6 @@ CHILD
         };
         local *Developer::Dashboard::RuntimeManager::_pkill_perl =
           sub { return 1 };
-        local *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
-          sub { return undef };
         local *Developer::Dashboard::RuntimeManager::_ps_processes =
           sub { return () };
         local *Developer::Dashboard::RuntimeManager::_census_recorded_ajax_trees =
@@ -3929,7 +3994,8 @@ JSON
                 config => $fconfig, files => $ffiles, paths => $fpaths ),
         );
         my %state = ( host => '127.0.0.1', port => $port, workers => 1,
-            ssl => 0, status => 'running', pid => $$ );
+            ssl => 0, status => 'running', pid => $$,
+            _identity_fields( $fmanager, $$ ) );
         $state{config_root} = $fpaths->config_root if $case{config_only};
         $fmanager->_write_web_state( \%state );
         $ffiles->write( 'web_pid', "$$\n" );
@@ -6765,7 +6831,8 @@ CHILD
                 config => $fconfig, files => $ffiles, paths => $fpaths ),
         );
         my %state = ( host => '127.0.0.1', port => $port, workers => 1,
-            ssl => 0, status => 'running', pid => $$ );
+            ssl => 0, status => 'running', pid => $$,
+            _identity_fields( $fmanager, $$ ) );
         $state{config_root} = $fpaths->config_root if $case{config_only};
         $fmanager->_write_web_state( \%state );
         $ffiles->write( 'web_pid', "$$\n" );
@@ -7131,6 +7198,7 @@ CHILD
     $fmanager->_write_web_state( {
         host => '0.0.0.0', port => $port, workers => 1, ssl => 0,
         status => 'running', pid => $$,
+        _identity_fields( $fmanager, $$ ),
         config_root  => $fpaths->config_root,
         project_root => $fmanager->_project_identity,
         # A modern record, policy source included, so
@@ -7210,6 +7278,7 @@ CHILD
     $fmanager->_write_web_state( {
         host => '0.0.0.0', port => $port, workers => 1, ssl => 1,
         status => 'running', pid => $$,
+        _identity_fields( $fmanager, $$ ),
         config_root  => $fpaths->config_root,
         project_root => $fmanager->_project_identity,
         editor_policy_files => $fmanager->_editor_policy_files,
@@ -8334,6 +8403,7 @@ CHILD
         );
         my %state = ( host => '127.0.0.1', port => $port, workers => 1,
             ssl => 0, status => 'running', pid => $$,
+            _identity_fields( $fmanager, $$ ),
             config_root  => $fpaths->config_root,
             project_root => $fmanager->_project_identity );
         $state{editor_policy_files} = $case{record} if exists $case{record};
@@ -8562,6 +8632,7 @@ CHILD
               ->web_settings->{no_editor};
             my %state = ( host => '127.0.0.1', port => $port, workers => 1,
                 ssl => 0, status => 'running', pid => $$,
+                _identity_fields( $ctx->{manager}, $$ ),
                 config_root  => $ctx->{paths}->config_root,
                 project_root => $ctx->{manager}->_project_identity );
             $state{editor_policy_files} =
@@ -9097,7 +9168,16 @@ CHILD
               sub { $waits++ if $seen_listeners && !$cleaning; return 0.01 };
             my $stage_state = sub {
                 my ($pid) = @_;
-                $ctx->{manager}->_write_web_state( { %state, pid => $pid } );
+                # Issue 479: the pid rewritten is the spawned
+                # serve's, so its own token stands beside it;
+                # the staging process's token under another
+                # pid is a record that positively disagrees
+                # with the holder, and no gate may prove it.
+                my %staged = ( %state, pid => $pid );
+                delete @staged{qw(startticks starttime)};
+                %staged = ( %staged,
+                    _identity_fields( $ctx->{manager}, $pid ) );
+                $ctx->{manager}->_write_web_state( \%staged );
                 $ctx->{files}->write( 'web_pid', "$pid\n" );
                 $seen_listeners = 0;
                 $waits          = 0;
@@ -9230,13 +9310,27 @@ CHILD
                     my $cell_web_pid = $ctx->{files}->read('web_pid') // '';
                     my $cell_kept = 1;
                     for my $key ( keys %{$cell_standing} ) {
-                        next if $key =~ /\A(?:pid|updated_at|process_name)\z/;
+                        # The token moves with the pid (479):
+                        # keeping the wrapper's beside the
+                        # child's pid would prove nobody. It
+                        # is judged as the child's own below,
+                        # never merely excused here.
+                        next if $key =~ /\A(?:pid|updated_at|process_name|startticks|starttime)\z/;
                         $cell_kept = 0
                           if !exists $cell_after->{$key}
                           || $opaque->( $cell_after->{$key} )
                             ne $opaque->( $cell_standing->{$key} );
                     }
-                    ok( $cell_error eq '' && $cell_ready
+                    my %child_identity =
+                      _identity_fields( $ctx->{manager}, $cr );
+                    my $token_moved =
+                      !%child_identity
+                      || ( defined $child_identity{startticks}
+                        ? ( $cell_after->{startticks} // '' )
+                            eq $child_identity{startticks}
+                        : ( $cell_after->{starttime} // '' )
+                            eq ( $child_identity{starttime} // '' ) );
+                    ok( $cell_error eq '' && $cell_ready && $token_moved
                           && ( $cell_after->{pid} || 0 ) == $cr
                           && $cell_web_pid =~ /\A\Q$cr\E\s*\z/
                           && ( $cell_after->{pid} || 0 ) != $q && $cell_kept,
