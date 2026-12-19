@@ -57,7 +57,14 @@ use Time::HiRes ();
 # WAIT_FAILED error number read after CloseHandle (outside
 # TempSteward, Ryan's word), Windows holders empty by
 # construction (/proc only). A queryable pid 4 leg leaves the
-# ACCESS_DENIED branch to the hostile read and t/1145.
+# ACCESS_DENIED branch to the hostile read and t/1145. A
+# process_exited croak beside running=1 is named unjudged:
+# denied pid 4 makes that croak not-evidence on a natural
+# correct shape, so loudness there cannot be pinned without
+# prescribing the shape (modes are split in the stub anyway).
+# Packaging: ships; Win32::API is a Windows test prereq in
+# Makefile.PL and cpanfile, the XS bundle is the product's
+# own built bundle, no exclusion.
 #
 # Fixtures are the writer scheme e-<md5_hex(path)>-<pid>, own
 # user, direct child of the temp root; the sweep forged twin is
@@ -216,15 +223,13 @@ sub _absent_pid {
 }
 
 sub _torn_record {
-    my ($reg) = @_;
-    # A real partial write stands under the writer's own
-    # name; what is torn is the content, no pid line at all.
-    my $file = _entry_path( $reg, '/torn', 999999 );
+    my ( $reg, $name, $aged ) = @_;
+    $name //= '/torn'; $aged //= 1;
+    my $file = _entry_path( $reg, $name, 999999 );
     open my $fh, '>', $file or die "torn $file: $!";
-    print {$fh} "format=percent-1\npath=/torn\n";
+    print {$fh} "format=percent-1\npath=$name\n";
     close $fh;
-    my $old = time() - 3600;
-    utime $old, $old, $file or die "utime $file: $!";
+    if ($aged) { my $old = time() - 3600; utime $old, $old, $file or die "utime $file: $!"; }
     return $file;
 }
 
@@ -261,11 +266,17 @@ sub spawn {
     return 999999;
 }
 sub process_exited {
-    my $mode = $ENV{DD580_NATIVE} // 'croak';
+    my $mode = $ENV{DD580_EXITED} // $ENV{DD580_NATIVE} // 'croak';
     die "unable to inspect GoRoutine child process (Windows error 6)\n"
       if $mode eq 'croak';
+    return 1 if $mode eq 'exited';
     return 0;
 }
+sub is_spawn_child { return $ENV{DD580_SPAWN_CHILD} ? 1 : 0 }
+sub reap_child { return 0 }
+sub release_child { return 0 }
+sub reap_any_exited { return () }
+sub wait_process { return 0 }
 sub process_running {
     my $mode = $ENV{DD580_NATIVE} // 'croak';
     return 1 if $mode eq 'alive';
@@ -354,6 +365,8 @@ sub _stub_verdict {
     ok( !$alive->(" $$"),       'a pid with leading space is refused' );
     ok( !$alive->(-1),           'a negative pid is refused' );
     ok( !$alive->(4294967296),   'a pid past the DWORD range is refused, never truncated' );
+    ok( !$alive->(4294967295),   '4294967295 refused, never pid -1 after pid_t truncation' );
+    ok( !$alive->(2147483648),   'past INT_MAX refused, the bound the XS itself carries' );
     ok( !$alive->(0) && !$alive->(undef), 'control: zero and undef stay refused' );
 }
 
@@ -647,8 +660,8 @@ CHILD
         # leg: denied or queryable, it must read alive. No
         # skip, no conditional - a denied-is-dead fix fails
         # here wherever the leg denies the query. The probe
-        # carries the watch's own mask, QUERY_LIMITED (0x1000)
-        # plus SYNCHRONIZE (0x00100000), so the diag names the
+        # carries the watch's own mask, SYNCHRONIZE (0x00100000)
+        # only, as the XS opens it, so the diag names the
         # road the watch itself took: ACCESS_DENIED (5) where
         # the leg denies it, queryable where it does not, and
         # a queryable leg leaves the denied branch to the
@@ -743,12 +756,37 @@ PROBE
     ok( $done && $out !~ /ALIVE|DEAD/ && $err =~ /unable|watch/i,
         'WAIT_FAILED for an absent pid propagates loud, kill 0 never answers dead for it' );
     ( $done, $out, $err ) = _stub_verdict( 'native-undef', 'native', 'undef', $$ );
-    ok( $done && $out !~ /ALIVE|DEAD/,
-        'a native call answering nothing is no verdict, never a kill 0 fallback' );
+    ok( $done && $out !~ /ALIVE|DEAD/ && $err =~ /native|watch|unable/i,
+        'a native call answering nothing refuses loud, no verdict, never a kill 0 fallback' );
     ( $done, $out ) = _stub_verdict( 'native-alive', 'native', 'alive', 999998 );
     is( $out, "ALIVE\n", 'control: the native alive answer stands over an absent pid' );
     ( $done, $out ) = _stub_verdict( 'native-dead', 'native', 'dead', $$ );
     is( $out, "DEAD\n", 'control: the native dead answer stands over a living pid' );
+}
+
+# WAIT_FAILED in the steward whole, every leg: croak propagates,
+# bounded loud exit, directory standing. A steward catching it
+# and polling for ever, or exiting silent, reds.
+{
+    my $stage = File::Spec->catdir( $root, 'croak-steward' );
+    my $reg = File::Spec->catdir( $stage, 'dd-harness-temp-registry' );
+    my $dir = File::Spec->catdir( $stage, 'owned-dir' );
+    make_path($reg); make_path($dir);
+    _write_entry_at( _entry_path( $reg, $dir, $$ ), $dir, $$ );
+    my $log = File::Spec->catfile( $root, 'croak-steward.log' );
+    my $child = _spawn_tracked(
+        [ $^X, '-I' . _stub_lib('native'), @child_inc,
+          '-MDeveloper::Dashboard::Platform::TempSteward', '-e',
+          'local $^O = q{MSWin32}; Developer::Dashboard::Platform::TempSteward::steward_main()' ],
+        { env => { %ENV, TMPDIR=>$stage, TMP=>$stage, TEMP=>$stage, DD580_NATIVE=>'croak',
+                   DD_PRODUCT_STEWARD_CHILD=>1, DD_PRODUCT_STEWARD_OWNER_PID=>$$,
+                   DD_PRODUCT_STEWARD_OWNER_STARTTIME=>'' },
+          stdin=>File::Spec->devnull(), stdout=>$log, stderr=>$log } );
+    ok( _wait_until( _finished($child), 10 ),
+        'a WAIT_FAILED steward exits inside a bound, never polls for ever' );
+    like( _slurp($log), qr/unable|native|watch/i, 'and loudly' );
+    ok( -d $dir, 'and releases nothing without a verdict' );
+    _stop($child);
 }
 
 # Blind and WAIT_FAILED registration still prune what needs no
@@ -778,6 +816,8 @@ for my $case ( [ 'blind', 'blind' ], [ 'croak', 'native' ] ) {
     my $standing_record =
       _write_entry_at( _entry_path( $reg, $standing, 999998 ), $standing, 999998 );
     my $torn_record = _torn_record($reg);
+    my $err_log = File::Spec->catfile( $reg, 'steward-999998.err' );
+    open my $efh, '>', $err_log or die $!; print {$efh} "x\n"; close $efh;
 
     my $script = File::Spec->catfile( $root, "$name-register.pl" );
     open my $sfh, '>', $script or die "script: $!";
@@ -821,6 +861,7 @@ CHILD
     } _record_files($reg);
     is( scalar @fresh_records, 1, "$name: the fresh registration is recorded" );
     ok( -d $fresh, "$name: and its directory stands" );
+    ok( -e $err_log, "$name: the steward error log stands, no verdict no guess, caller unbroken" );
 }
 
 # EPERM is existence, not identity (547), deterministically.
@@ -990,13 +1031,16 @@ CHILD
             _entry_path( $reg, $forged_dir, $dead + 1 ), $forged_dir, $dead,
             $dead_start );
         my $torn_record = _torn_record($reg);
+        my $fresh_torn = _torn_record( $reg, '/fresh-torn', 0 );
         my $err_log = File::Spec->catfile( $reg, "steward-$err_pid.err" );
         open my $efh, '>', $err_log or die $!;
         print {$efh} "dead\n";
         close $efh;
+        my $live_err = File::Spec->catfile( $reg, "steward-$$.err" );
+        open my $lfh, '>', $live_err or die $!; print {$lfh} "live\n"; close $lfh;
 
-        is( scalar _record_files($reg), 5,
-            "premise: five records stand under $label, counted by directory reading" );
+        is( scalar _record_files($reg), 6,
+            "premise: six records stand under $label, counted by directory reading" );
         my $tag = $name =~ s/\W+/-/gr;
         my $child = _spawn_tracked(
             [   $^X, @child_inc,
@@ -1020,6 +1064,8 @@ CHILD
             "control: under $label the living owner directory and record stand" );
         ok( -d $forged_dir && -e $forged_record,
             "under $label a forged entry name is refused whole, directory and record standing" );
+        ok( -e $live_err, "control: under $label a live steward error log stands" );
+        ok( -e $fresh_torn, "control: under $label a fresh torn record stands, age gate kept" );
     }
 
     # The END entry drop under a space, the scan the sweep
@@ -1033,6 +1079,9 @@ CHILD
     my $reg   = File::Spec->catdir( $stage, 'dd-harness-temp-registry' );
     my $own   = File::Spec->catdir( $stage, 'own-dir' );
     make_path($own);
+    my $foreign = File::Spec->catdir( $stage, 'foreign-dir' );
+    make_path($foreign); make_path($reg);
+    my $foreign_record = _write_entry_at( _entry_path( $reg, $foreign, $$ ), $foreign, $$ );
     my $script = File::Spec->catfile( $root, 'end-space.pl' );
     open my $sfh, '>', $script or die "script: $!";
     print {$sfh} <<'CHILD';
@@ -1067,8 +1116,10 @@ CHILD
     _stop($child);
     like( _slurp($out_file), qr/\bstood=1\b/,
         'END premise: its entry truly stood before the normal exit' );
-    is( scalar _record_files($reg), 0,
-        'under a space root the normal exit drops its own entry, nothing left behind' );
+    is( scalar _record_files($reg), 1,
+        'under a space root the normal exit drops its own entry only' );
+    ok( -d $foreign && -e $foreign_record,
+        'control: a living foreign entry and directory stand through the END drop' );
     ok( -d $own, 'control: the directory itself is the caller cleanup, not the END drop' );
     _stop($dead);    # collect the held Windows owner at last
     $close_handle->Call($dead_handle) if $dead_handle && $close_handle;
