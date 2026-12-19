@@ -171,8 +171,18 @@ no C<slot> set, a send waits until a receiver takes the value hand to hand,
 so receive the results before calling C<wait_all> on an unbuffered channel,
 or set a C<slot> first. What a channel carries is decided by the value's
 kind, and each kind has its limits, set out in full in the module POD.
-C<wait_all()> waits until no finite routine is still running; repeating
-routines are services, not tasks, and are not waited for.
+C<wait_all()> in the main interpreter waits until every finite routine
+there started before the call, and any a routine or callback starts
+there during the wait itself, has finished; repeating routines are
+services, not tasks, and are not waited for, and a routine currently
+running - the callback calling it - is not waited for either. Inside a
+plain C<go> worker interpreter it returns at once and waits for
+nothing, so a routine that must wait for its own set uses a channel or
+a C<waitgroup>. One hang limit stands: a plain routine a timer callback
+starts during the wait can hang it if that routine blocks on a later
+main-thread timer, because the next pass joins the routine before the
+timer can fire. The module POD's C<wait_all> section is the full
+account.
 
 For example:
 
