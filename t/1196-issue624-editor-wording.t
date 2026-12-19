@@ -465,7 +465,7 @@ JS
     my $pod = slurp( File::Spec->catfile(
         $ROOT, 'lib', 'Developer', 'Dashboard', 'Guide', 'Pages.pod' ) );
     ( my $flat = $pod ) =~ s/\s+/ /g;
-    ok( index( $flat, 'pressing Tab seeds the next section in the sequence' ) >= 0,
+    ok( index( $flat, 'Pressing Tab seeds the next section in the sequence' ) >= 0,
         'Guide Pages.pod: the Tab sequence sentence stands to be judged' );
     ok( index( $flat,
             'in the sequence TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1, CODE2, then CODE3 upward, and Tab never creates a HEAD block' ) >= 0,
