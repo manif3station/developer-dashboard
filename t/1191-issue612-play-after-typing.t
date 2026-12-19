@@ -12446,6 +12446,65 @@ CHILD627
             . substr( $response->[2] // '', 0, 160 ) : "died: $error";
     }
 
+    # The 651 seam, judged at composition: a form ordering
+    # refusal is a refusal like every other, so it answers the
+    # refused editor standing - 409, words announced, the stale
+    # typed text whole and marked unsaved - never a plain page
+    # over the only copy. And the editor it re-serves must not
+    # quietly adopt the moved disk's ordering: posting that
+    # refused form back whole is refused again, or the refusal
+    # itself hands the stale tab the key to win with, which the
+    # past-a-refusal cells above forbid on the script road.
+    {
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction627->( 'ordrefused627', 'standing-627' ) ) );
+        my ( $action, $fields ) = $served_form627->('ordrefused627');
+        my ($moved) = $request627->(
+            path => '/app/ordrefused627/edit', method => 'POST',
+            body => 'mode=edit&instruction='
+              . uri_escape( $instruction627->( 'ordrefused627', 'moved-627' ) ) );
+        my $stood = $moved && $moved->[0] < 400
+          && $holds627->( 'ordrefused627', 'moved-627', 'standing-627' );
+        my ( $response, $error ) =
+          $post_form627->( $action, $fields, $instruction627->( 'ordrefused627', 'stale-627' ) );
+        ok( $stood && $response && $response->[0] == 409
+              && ( $response->[1] // '' ) =~ m{text/html}
+              && $response->[2] =~ /id="instruction-form"/
+              && $response->[2] =~ /role="alert">\s*\S[^<]*</
+              && $plain627->( $response->[2] )
+              && $response->[2] =~ /stale-627/
+              && $response->[2] =~ /ddLoadedInstruction = null;\s*<\/script>/
+              && $response->[2] !~ /[?&]token=/
+              && $holds627->( 'ordrefused627', 'moved-627', 'stale-627' ),
+            '627 refused editor: a stale form save is refused 409 into the editor standing, the conflict announced in plain words, the stale text whole and marked unsaved and no token served, never a plain page over the only copy' )
+          or diag $response ? "stood $stood answered $response->[0] $response->[1]: "
+            . substr( $response->[2] // '', 0, 200 ) : "died: $error";
+        my $html = $response ? $response->[2] : '';
+        my ( $attrs, $form_html ) =
+          $html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+        my ($again) = ( $attrs // '' ) =~ /\baction="([^"]*)"/;
+        $again //= ''; $again =~ s/&amp;/&/g;
+        my @again_fields;
+        while ( ( $form_html // '' ) =~ /<input([^>]*)>/g ) {
+            my $input = $1;
+            my ($name)  = $input =~ /\bname="([^"]*)"/;
+            my ($value) = $input =~ /\bvalue="([^"]*)"/;
+            next if !defined $name || $name eq '' || $name eq 'instruction';
+            $value //= '';
+            $value =~ s/&quot;/"/g; $value =~ s/&#39;/'/g;
+            $value =~ s/&lt;/</g;   $value =~ s/&gt;/>/g; $value =~ s/&amp;/&/g;
+            push @again_fields, [ $name, $name eq 'mode' ? 'edit' : $value ];
+        }
+        my ( $second, $serr ) = $again eq '' ? ( undef, 'no refused form' )
+          : $post_form627->( $again, \@again_fields,
+                $instruction627->( 'ordrefused627', 'stale-627' ) );
+        ok( $second && $second->[0] == 409
+              && $holds627->( 'ordrefused627', 'moved-627', 'stale-627' ),
+            '627 refused editor: posting the refused form back whole is refused 409 again with the moved text standing, the refusal never adopting the moved ordering and handing the stale tab the key to win with' )
+          or diag $second ? "answered $second->[0]: "
+            . substr( $second->[2] // '', 0, 160 ) : "died: $serr";
+    }
+
     # Duplicate delivery and simultaneous writers, ruled by
     # Ryan 19 Dec 2026: a duplicate of an accepted carrier is
     # idempotent and answered ok, and under simultaneous
