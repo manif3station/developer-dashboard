@@ -191,10 +191,12 @@ my $empty_flag = File::Spec->catfile( $home, 'issue548-empty-payload' );
 my $empty_calls = File::Spec->catfile( $home, 'issue548-empty-calls' );
 my $throw_flag = File::Spec->catfile( $home, 'issue548-throw-payload' );
 my $throw_calls = File::Spec->catfile( $home, 'issue548-throw-calls' );
+my $all_calls = File::Spec->catfile( $home, 'issue548-all-builder-calls' );
 my $real_builder = \&Developer::Dashboard::Web::App::_page_status_payload;
 {
     no warnings 'redefine';
     *Developer::Dashboard::Web::App::_page_status_payload = sub {
+        if ( open my $afh, '>>', $all_calls ) { print $afh "x\n"; close $afh; }
         if ( -e $throw_flag ) {
             if ( open my $cfh, '>>', $throw_calls ) { print $cfh "x\n"; close $cfh; }
             die "issue548 flagged builder throw\n";
@@ -245,6 +247,7 @@ my $JSON = JSON::PP->new->allow_nonref;
 # collectors read integer time(), which cannot express the
 # sub-second windows the race staging needs, so readiness is
 # judged here and whole frames are read through the probe.
+my %socket_ended;
 sub recv_frames {
     my ( $sock, $seconds ) = @_;
     my @frames;
@@ -253,7 +256,11 @@ sub recv_frames {
     while ( Time::HiRes::time() < $end ) {
         last if !$sel->can_read( $end - Time::HiRes::time() );
         my ( $opcode, $payload ) = Local::WebSocketProbe::ws_recv_frame( $sock, 2 );
-        last if !defined $opcode || $opcode == 8;
+        if ( !defined $opcode || $opcode == 8 ) {
+            $socket_ended{ fileno($sock) // '?' } =
+              defined $opcode ? 'close opcode 8' : 'readable but no whole frame (EOF or partial)';
+            last;
+        }
         push @frames, $payload if $opcode == 1;
     }
     return @frames;
@@ -344,6 +351,13 @@ sub picture_rows {
 sub empty_call_count {
     return 0 if !-e $empty_calls;
     open my $fh, '<', $empty_calls or return 0;
+    local $/;
+    my $text = <$fh>;
+    return scalar( () = ( $text // '' ) =~ /x/g );
+}
+sub all_call_count {
+    return 0 if !-e $all_calls;
+    open my $fh, '<', $all_calls or return 0;
     local $/;
     my $text = <$fh>;
     return scalar( () = ( $text // '' ) =~ /x/g );
@@ -451,12 +465,26 @@ SKIP: {
     ok( $a_clean, 'premise: tab A held no frame for the moved row before B subscribed' );
     ok( $clean_at_snapshot && $same_second,
         'premise: tab A still clean when B snapshot landed, flip and snapshot in one tick second' );
+    # Diagnostic for proof 1339 (Windows, zero frames in 6s):
+    # builder-call delta separates a stalled or empty-guarded
+    # tick from a broadcast A never got, the ended mark names a
+    # dropped client, and B frames over the same wait say
+    # whether anything was broadcast at all. Judgement and the
+    # 6 second patience are unchanged; only the diag grows.
+    my $builder_before = all_call_count();
     my @converged = $staged
       ? wait_frames( $a, 6, sub { carries_alpha( $ICON{$target}, @_ ) } )
       : ();
+    my $builder_delta = all_call_count() - $builder_before;
     ok( carries_alpha( $ICON{$target}, @converged ),
         'tab A converges to the moved row without reload' )
-      or diag 'frames A saw: ' . join( ' | ', @converged );
+      or diag join( ' | ',
+        'frames A saw: ' . join( ' | ', @converged ),
+        "builder calls over wait: $builder_delta",
+        'A socket: ' . ( $socket_ended{ fileno($a) // '?' } // 'silence, still open as far as read' ),
+        'attempts: ' . join( ' | ', @race_attempt_log ),
+        'frames B queued over wait: '
+          . join( ' | ', $staged ? recv_frames( $staged, 0.5 ) : () ) );
     close $staged if $staged;
 
     # B. The empty payload arm. Tabs hold real rows; the builder
