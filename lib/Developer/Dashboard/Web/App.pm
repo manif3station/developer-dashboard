@@ -181,7 +181,7 @@ sub _browser_source_value {
 # source scheme's default (http 80, https 443), never any port, and an absent
 # Host port is that same default, because a browser omits a port only when it
 # is the default for the scheme it used. Scheme is not judged past its
-# default port, so the SSL front-proxy shape — an https page, the serving port
+# default port, so the SSL front-proxy shape - an https page, the serving port
 # in Host, TLS bytes forwarded unmodified - stands. No Host at all keeps the
 # alias answer: a browser request always carries Host, and a client that can
 # omit Host can omit Origin too, which is the accepted headerless shape, not
@@ -3457,15 +3457,23 @@ function ddAckContentTypeStands(response) {
   // order is no single type), and no header at all is no name.
   // Parameters are judged as parameters, token or quoted, so a
   // comma smuggled past the semicolon is refused with the rest.
+  // Whitespace is HTTP optional whitespace, space and tab alone,
+  // never the JS space class (a no-break space or vertical tab is
+  // no whitespace here), and a quoted parameter carries RFC 9110
+  // qdtext and quoted-pair alone, so a control or DEL, bare or
+  // laundered by a backslash, is refused with the rest.
   let type;
   try {
     type = response.headers && response.headers.get('content-type');
   } catch (e) { return false; }
   if (typeof type !== 'string') return false;
   const token = "[!#$%&'*+\\-.^_`|~0-9A-Za-z]+";
-  const parameter = '\\s*;\\s*' + token + '\\s*=\\s*(?:' + token
-    + '|"(?:[^"\\\\]|\\\\.)*")';
-  return new RegExp('^\\s*application/json(?:' + parameter + ')*\\s*$', 'i')
+  const ows = '[ \\u0009]*';
+  const qdtext = '[\\u0009 \\u0021\\u0023-\\u005b\\u005d-\\u007e\\u0080-\\u00ff]';
+  const quotedPair = '\\\\[\\u0009 \\u0021-\\u007e\\u0080-\\u00ff]';
+  const parameter = ows + ';' + ows + token + ows + '=' + ows + '(?:' + token
+    + '|"(?:' + qdtext + '|' + quotedPair + ')*")';
+  return new RegExp('^' + ows + 'application/json(?:' + parameter + ')*' + ows + '$', 'i')
     .test(type);
 }
 function ddFetchAutosave(force) {
