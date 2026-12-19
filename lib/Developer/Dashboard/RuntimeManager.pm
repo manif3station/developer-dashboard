@@ -822,7 +822,7 @@ sub _name_unproven_identity_records {
         next if $proven;
         my $word = ( _valid_start_token( $rec->{startticks} )
               || _valid_start_token( $rec->{starttime} ) )
-          ? 'unproven mismatched legacy' : 'tokenless legacy unproven';
+          ? 'unproven copied or mismatched legacy' : 'tokenless legacy unproven';
         warn "d2: $word $kind record naming pid $pid is left standing, "
           . "never signalled and never adopted\n";
     }
@@ -908,10 +908,18 @@ sub _refuse_start_over_standing_record {
     {
         if ( ( _valid_start_token( $state->{startticks} )
                 || _valid_start_token( $state->{starttime} ) )
+            && ( !defined $state->{kind} || $state->{kind} eq 'serve' )
+            && $self->_record_in_scope($state)
             && !_positive_token_mismatch( $state,
                 scalar eval { $self->_identity_token($pid) } ) )
         {
-            # Unreadable is not mismatched, and incomparable
+            # Agreement alone is not this runtime's serve:
+            # a record naming another kind or another
+            # runtime/home proves nobody however exact its
+            # token, and retaining it deadlocks every start,
+            # so only an in-scope serve (or kindless) record
+            # is retained below; the copied one is named and
+            # passed. Unreadable is not mismatched, and incomparable
             # is not mismatched either: a token-carrying
             # holder passes only on a positive mismatch on a
             # comparable token. No evidence either way - the
