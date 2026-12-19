@@ -99,6 +99,26 @@ sub _sync_best_effort {
     return;
 }
 
+my %WINDOWS_UNREAD_NAMED;
+
+# _name_windows_unread($check, $reason)
+# Issue 628, Hugo L1: a Windows safety check whose answer is
+# unread is named, never passed in silence. Once per check per
+# process, so a missing module does not warn once per ancestor
+# of every save; the save itself is not refused on an unread
+# answer, where a transient failure or a race would brick it.
+# Input: check name, failure text. Output: none.
+sub _name_windows_unread {
+    my ( $check, $reason ) = @_;
+    return if $WINDOWS_UNREAD_NAMED{$check}++;
+    $reason = defined $reason ? "$reason" : '';
+    $reason =~ s/\s+/ /g;
+    $reason =~ s/\A\s+|\s+\z//g;
+    warn "Windows $check check unread and unavailable: could not read it"
+      . ( length $reason ? " ($reason)" : '' ) . "\n";
+    return;
+}
+
 # _windows_link_count($file)
 # Number of names a Windows file holds, from the handle itself:
 # Perl's stat nlink is not that answer on every Windows build.
@@ -122,6 +142,11 @@ sub _windows_link_count {
         die if !$ok;
         unpack( 'V', substr( $info, 40, 4 ) );
     };
+    my $reason = $@;
+    if ( !defined $count || $count < 1 ) {
+        _name_windows_unread( 'link count', $reason );
+        return undef;
+    }
     return $count;
 }
 
@@ -137,7 +162,13 @@ sub _windows_reparse {
         my $text = utf8::is_utf8($path) ? $path : ( eval { decode( 'UTF-8', $path, FB_CROAK | LEAVE_SRC ) } // $path );
         $api->Call( encode( 'UTF-16LE', $text ) . "\0\0" );
     };
-    return defined $attrs && $attrs != 0xFFFFFFFF && ( $attrs & 0x400 ) ? 1 : 0;
+    my $reason = $@;
+    if ( !defined $attrs || $attrs == 0xFFFFFFFF ) {
+        _name_windows_unread( 'reparse attributes',
+            length( $reason // '' ) ? $reason : 'GetFileAttributesW failed' );
+        return 0;
+    }
+    return ( $attrs & 0x400 ) ? 1 : 0;
 }
 
 # _sweep_staging_orphans($root)
