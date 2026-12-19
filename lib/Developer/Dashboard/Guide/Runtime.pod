@@ -122,8 +122,20 @@ you override it
 
 In SSL mode, the public frontend starts C<web-ssl-backend-foreground> with
 GoRoutine's shell-free OS-process API. Accepted client sockets are handled by
-GoRoutine routines using the 0.12 shared filehandle support; shutdown stops
-and waits for the backend process and drains client routine errors explicitly.
+GoRoutine routines using the 0.12 shared filehandle support; shutdown ends
+the backend inside a bound and drains client routine errors explicitly. On
+POSIX that teardown is TERM, five seconds of grace, then KILL where anything
+still stands, then up to five more seconds confirming death - never an
+unbounded wait. The process group is signalled only where it is verified to
+be the backend's own, the backend leading it and the caller outside it, so
+the workers come down with their master; a backend sharing any other group
+is signalled by pid alone. Identity is judged again before KILL, so a leader
+recycled inside the grace is a stranger and takes none. A survivor at the
+confirm bound - one in uninterruptible sleep, say - is warned by id,
+C<SSL backend N still standing after KILL and the confirm bound; it may hold
+its port until the kernel releases it>, and the stop returns rather than
+claiming a clean shutdown beside it. On Windows there is nothing to escalate:
+termination is native over the Job Object tree.
 If a client or listener socket close fails, the frontend retains the first
 close error, joins its workers, stops the managed backend, and then reports the
 saved error so cleanup is not abandoned at the first failed close.
