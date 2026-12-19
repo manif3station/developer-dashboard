@@ -1347,8 +1347,17 @@ my ($code1_forbidden_post, $type1_forbidden_post, $body1_forbidden_post) = @{ $a
     headers     => { host => '127.0.0.1' },
 ) };
 is($code1_forbidden_post, 403, 'posted transient instruction route is denied by default');
-like($type1_forbidden_post, qr/text\/plain/, 'posted transient instruction denial returns plain text');
+# Issue 651: the ticket requires no edit stranded on a refusal
+# page and a direct refusal keeping the editable text, so a form
+# post with no BOOKMARK is refused into the editor standing at
+# the 403 it earned, never the plain line this cell once spelled.
+# The autosave and query-string machine roads stay plain, pinned
+# in t/1191.
+like($type1_forbidden_post, qr/text\/html/, 'posted transient instruction denial returns the editor, not a plain refusal page');
 like($body1_forbidden_post, qr/Transient token URLs are disabled/, 'posted transient instruction denial explains the policy');
+like($body1_forbidden_post, qr/role="alert"/, 'posted transient instruction denial announces the refusal in words');
+like($body1_forbidden_post, qr/id="instruction-form"/, 'posted transient instruction denial keeps the editor form standing');
+like($body1_forbidden_post, qr/posted body/, 'posted transient instruction denial keeps the typed text editable in place');
 
 my ($code1_forbidden_token, undef, $body1_forbidden_token) = @{ $app->handle(
     path        => '/',
