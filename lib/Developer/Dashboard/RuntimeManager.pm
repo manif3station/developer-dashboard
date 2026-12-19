@@ -1608,6 +1608,14 @@ sub _recycled_ajax_child_standing {
     return 'the tokens cannot be compared'
       if !defined $worker || $worker !~ /\A\d+\z/
       || !defined $stranger || $stranger !~ /\A\d+\z/;
+
+    # Issue 618: a holder older than the worker cannot be
+    # the pid's next generation, and the child interval
+    # between them is empty by construction. Tokens that
+    # cannot both be true of one pid are unknown, never
+    # proven gone.
+    return 'the holder token is older than the worker token, so who stands is unknown'
+      if !_process_started_not_before( $stranger, $worker );
     for my $row (@$rows) {
         next if $row->{pid} == $pid || !defined $row->{ppid} || $row->{ppid} != $pid;
         my $child = defined $row->{ticks} && $row->{ticks} =~ /\A\d+\z/
@@ -1616,6 +1624,40 @@ sub _recycled_ajax_child_standing {
           if !defined $child || $child !~ /\A\d+\z/;
         next if !_process_started_not_before( $child, $worker );
         next if _process_started_not_before( $child, $stranger );
+        return "child pid $row->{pid} of the dead worker is still standing";
+    }
+    return undef;
+}
+
+# _dead_ajax_child_standing($rec, $pid)
+# Issue 618: the dead form of the judgement above. Windows
+# never reparents, so a worker already dead - at the first
+# pass, or ended on the TERM inside the grace - can leave
+# a live child still naming its pid, and liveness alone
+# consuming the record would discard the only record of
+# that orphan clean. A claimant started not before the
+# worker stands; one older was never its child; a claimant
+# with no readable token, or a record with no token to
+# compare one against, is unknown. A listing that hung or
+# failed dies by name in the scan itself inside a stop, so
+# no listing here is a road that answered nobody, and no
+# claimant stands on it.
+# Input: record, pid. Output: reason string, or undef.
+sub _dead_ajax_child_standing {
+    my ( $self, $rec, $pid ) = @_;
+    my $rows = $self->_identity_rows;
+    return undef if !defined $rows;
+    my $worker = defined $rec->{startticks} ? "$rec->{startticks}"
+      : defined $rec->{starttime} ? "$rec->{starttime}" : undef;
+    for my $row (@$rows) {
+        next if $row->{pid} == $pid || !defined $row->{ppid} || $row->{ppid} != $pid;
+        return "child pid $row->{pid} stands and the record carries no token to judge it against"
+          if !defined $worker || $worker !~ /\A\d+\z/;
+        my $child = defined $row->{ticks} && $row->{ticks} =~ /\A\d+\z/
+          ? "$row->{ticks}" : $row->{started};
+        return "child pid $row->{pid} carries no readable token"
+          if !defined $child || $child !~ /\A\d+\z/;
+        next if !_process_started_not_before( $child, $worker );
         return "child pid $row->{pid} of the dead worker is still standing";
     }
     return undef;
@@ -3890,7 +3932,13 @@ sub _read_ajax_spawn_records {
         close $fh;
         next if !defined $rec{pid} || $rec{pid} !~ /^\d+\z/;
         next if !defined $rec{starttime} || $rec{starttime} !~ /^\d+\z/;
-        $rec{pgid} = $rec{pid} if !defined $rec{pgid} || $rec{pgid} !~ /^\d+\z/;
+        # Issue 618: a group of 0 or 1 is corrupt, never a
+        # worker's group - left standing it skipped every
+        # group probe and a dead leader was consumed clean
+        # over its orphan group. The spawn's own shape is
+        # the pid, as for a field that does not parse.
+        $rec{pgid} = $rec{pid}
+          if !defined $rec{pgid} || $rec{pgid} !~ /^\d+\z/ || $rec{pgid} <= 1;
         delete $rec{startticks}
           if defined $rec{startticks} && $rec{startticks} !~ /^\d+\z/;
         $rec{file}         = $path;
@@ -4569,7 +4617,21 @@ sub _terminate_recorded_ajax_trees {
         my @unproven;
         for my $rec (@records) {
             my $pid = $rec->{pid};
-            next if !$self->_pid_is_running($pid);
+            if ( !$self->_pid_is_running($pid) ) {
+
+                # Issue 618: dead is not childless on
+                # Windows. A live child still naming the
+                # recorded pid keeps the record and the stop
+                # unclean, nobody signalled; the escape form
+                # keeps its ruled bounded shape.
+                if ( !$self->{_ajax_escape_cashout}
+                    && ( my $why = $self->_dead_ajax_child_standing( $rec, $pid ) ) )
+                {
+                    warn "d2 stop: recorded ajax pid $pid dead but $why; record left standing\n";
+                    push @unproven, $rec;
+                }
+                next;
+            }
             if ( !$self->_record_proves_pid( $rec, $pid, undef, 'ajax' ) ) {
 
                 # Issue 618: a readable different token is
@@ -4614,6 +4676,7 @@ sub _terminate_recorded_ajax_trees {
             _charged_sleep 0.1;
         }
         my %proven_gone;
+        my %unclean;
         for my $rec (@live) {
             my $pid = $rec->{pid};
             if ( $self->_pid_is_running($pid) ) {
@@ -4637,6 +4700,13 @@ sub _terminate_recorded_ajax_trees {
                     # naming it (issue 618), where the
                     # record stands and the stop is unclean.
                     if ( my $why = $self->_recycled_ajax_child_standing( $rec, $pid ) ) {
+
+                        # Issue 618: latched. The stranger
+                        # exiting just after the listing that
+                        # named the child must not unname it:
+                        # the verdict the stop's own evidence
+                        # made stands, the record with it.
+                        $unclean{ $rec->{file} } = 1;
                         warn "d2 stop: recorded ajax pid $pid recycled but $why; record left standing\n";
                     }
                     else {
@@ -4645,10 +4715,27 @@ sub _terminate_recorded_ajax_trees {
                     }
                 }
                 else {
+                    $unclean{ $rec->{file} } = 1;
                     warn "d2 stop: recorded ajax pid $pid changed generation during the grace; left standing\n";
                 }
             }
-            unlink $rec->{file} if !$self->_pid_is_running($pid);
+            if ( !$unclean{ $rec->{file} }
+                && !$proven_gone{ $rec->{file} }
+                && !$self->_pid_is_running($pid) )
+            {
+
+                # Issue 618: never unconditional. A proven
+                # worker ending on the TERM or the KILL can
+                # leave its child standing, and the record
+                # is consumed only where no claimant does.
+                if ( my $why = $self->_dead_ajax_child_standing( $rec, $pid ) ) {
+                    $unclean{ $rec->{file} } = 1;
+                    warn "d2 stop: recorded ajax pid $pid dead but $why; record left standing\n";
+                }
+                else {
+                    unlink $rec->{file};
+                }
+            }
         }
         # Issue 618: the verdict in the open. The one-line
         # form parsed the ternary into grep's list, so a
@@ -4656,7 +4743,7 @@ sub _terminate_recorded_ajax_trees {
         my @survivors = grep {
             !$proven_gone{ $_->{file} } && $self->_pid_is_running( $_->{pid} )
         } @live;
-        return ( @survivors || @unproven ) ? 0 : 1;
+        return ( @survivors || @unproven || %unclean ) ? 0 : 1;
     }
     my @records = $self->_read_ajax_spawn_records;
     return 1 if !@records;
@@ -4700,6 +4787,8 @@ sub _terminate_recorded_ajax_trees {
             # child is left alive, never group-signalled on
             # membership alone.
             my $pgid = $rec->{pgid};
+            $pgid = $rec->{pid}
+              if !defined $pgid || $pgid !~ /\A\d+\z/ || $pgid <= 1;
             my $group_standing =
                  defined $pgid && $pgid =~ /\A\d+\z/ && $pgid > 1
               && ( kill( 0, -$pgid ) || $!{EPERM} ) ? 1 : 0;
@@ -9274,6 +9363,20 @@ sub _listener_pids_for_port {
     my @pids;
     my $has_stdout = defined $stdout && $stdout ne '';
     if ( $exit_code == 0 && $has_stdout ) {
+
+        # Issue 618: a LISTEN row with no pid= is a listener
+        # the scan itself proved standing, its owner unknown
+        # (another user's socket, ss without the rights to
+        # name it). Inside a stop that refuses, as the proc
+        # inode does; the fallback roads giving nobody never
+        # launder it, and a query keeps degrading.
+        if ( defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE
+            && grep { /\bLISTEN\b/ && !/pid=\d+/ } split /\n/, $stdout )
+        {
+            die "d2 stop: ss listener scan for port $port found a "
+              . "listener standing with its owner unknown, refusing "
+              . "to report the stop clean\n";
+        }
         my %seen;
         @pids = grep { !$seen{$_}++ } ( $stdout =~ /pid=(\d+)/g );
         @pids = $self->_listener_pids_with_proc_holders( \@pids, $port ) if @pids;
@@ -9706,11 +9809,26 @@ sub _listener_pids_for_port_via_proc {
     my %inode = map { $_ => 1 } $self->_listener_socket_inodes_for_port($port);
     return () if !%inode;
     if ($required) {
-        for my $inode ( sort { $a <=> $b } keys %inode ) {
-            next if $self->_process_pids_for_socket_inodes( { $inode => 1 } );
+        my @unattributed = grep {
+            !$self->_process_pids_for_socket_inodes( { $_ => 1 } )
+        } sort { $a <=> $b } keys %inode;
+        if (@unattributed) {
+
+            # Issue 618: re-read before refusing. A listener
+            # closing during the fd scan itself - the
+            # ordinary stop race - leaves an inode the table
+            # no longer names, and dying over it makes an
+            # ordinary stop unclean for a listener already
+            # gone. An inode still standing unattributed in
+            # the fresh table refuses exactly as before.
+            my %still = map { $_ => 1 }
+              $self->_listener_socket_inodes_for_port($port);
             die "d2 stop: listener scan for port $port found a listening "
               . "socket no process attributes; a listener is standing, "
-              . "its owner unknown, refusing to report the stop clean\n";
+              . "its owner unknown, refusing to report the stop clean\n"
+              if grep { $still{$_} } @unattributed;
+            %inode = %still;
+            return () if !%inode;
         }
     }
     return $self->_process_pids_for_socket_inodes( \%inode );
