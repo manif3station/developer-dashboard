@@ -1576,10 +1576,21 @@ sub _close_worker_family {
 
         # The worker can end inside the table read itself -
         # stopped, so only an outside KILL ends it, but
-        # that KILL empties the chain exactly the same.
-        # Judged again before the round counts, so no
-        # quiet round is ever taken over a corpse.
-        return ( \@family, 'unclosed' ) if $self->_member_gone($pid);
+        # that KILL empties the chain exactly the same, and
+        # its number can stand reissued, children and all,
+        # before the read returns: _member_gone passes a
+        # live replacement, and each replacement token
+        # proves who a child is, never whose it is. The
+        # whole root proof therefore runs again after the
+        # read - proven STOP, confirmation, still standing
+        # - before anybody the table named is admitted or
+        # signalled, and a root lost inside the read
+        # discards the round whole, unclosed, with only
+        # members an earlier proven round named.
+        return ( \@family, 'unclosed' )
+          if !$self->_signal_worker( $pid, 'STOP' )
+          || !$self->_stop_confirmed($pid)
+          || $self->_member_gone($pid);
 
         # The laundering guard, with its verdict kept. A pid
         # the snapshot named under another token has moved:
@@ -1749,6 +1760,26 @@ sub _close_named_family {
         return ( \@family, 'unclosed' ) if !@held;
         my $found = $self->_named_descendants( [ map { $_->{pid} } @held ] );
         return ( \@family, 'unclosed' ) if !defined $found;
+
+        # A held root can end inside the table read and its
+        # number stand reissued, children and all, before
+        # the read returns: proving it before the read says
+        # nothing about the table's chain, and a replacement
+        # token proves who a child is, never whose it is.
+        # Every held root is therefore proven again after
+        # the read, by its token at a STOP send, confirmed
+        # and still standing, before anybody the table named
+        # is admitted or signalled; one root lost inside the
+        # read discards the round whole - conservative where
+        # siblings stood, because the table cannot say which
+        # chains it read before the loss - unclosed, with
+        # only members an earlier proven round named.
+        for my $member (@held) {
+            return ( \@family, 'unclosed' )
+              if !$self->_signal_member( $member, 'STOP' )
+              || !$self->_stop_confirmed( $member->{pid} )
+              || $self->_member_gone( $member->{pid} );
+        }
         my @new = grep { !$seen{ $_->{pid} }++ } @{$found};
         if ( !@new ) {
             return ( \@family, $state->() ) if ++$quiet >= 2;
