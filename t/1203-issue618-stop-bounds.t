@@ -77,6 +77,12 @@ if ($win) {
         'if "%FAKE618_MODE%"=="fail" echo ERROR: access denied 1>&2',
         'if "%FAKE618_MODE%"=="fail" exit /b 1',
         'if "%FAKE618_MODE%"=="nomatch" exit /b 1',
+        'if "%FAKE618_MODE%"=="psgone" echo ps: 444444: No such process 1>&2',
+        'if "%FAKE618_MODE%"=="psgone" exit /b 1',
+        'if "%FAKE618_MODE%"=="psgone2" echo ps: 444444: pid too large 1>&2',
+        'if "%FAKE618_MODE%"=="psgone2" exit /b 1',
+        'if "%FAKE618_MODE%"=="pseperm" echo ps: Operation not permitted 1>&2',
+        'if "%FAKE618_MODE%"=="pseperm" exit /b 1',
         'if "%FAKE618_MODE%"=="sspidless" if "%~n0"=="ss" echo LISTEN 0 5 127.0.0.1:61987 0.0.0.0:*',
         'if "%FAKE618_MODE%"=="netnomatch" if "%~n0"=="netstat" exit /b 1',
         'if "%FAKE618_MODE%"=="neterr" if "%~n0"=="netstat" echo netstat: access denied 1>&2',
@@ -113,6 +119,9 @@ case "$FAKE618_MODE" in
   emit) printf '%s\n' "$FAKE618_EMIT" ;;
   sigdie) printf 'partial618\n'; kill -TERM $$ ;;
   nomatch) exit 1 ;;
+  psgone) echo "ps: 444444: No such process" >&2; exit 1 ;;
+  psgone2) echo "ps: 444444: pid too large" >&2; exit 1 ;;
+  pseperm) echo "ps: Operation not permitted" >&2; exit 1 ;;
   netlink) case "${0##*/}" in ss) echo "Cannot open netlink socket: No such file or directory" >&2; exit 255 ;; esac ;;
   ssgone) case "${0##*/}" in ss) echo "Can't exec \"ss\": No such file or directory" >&2; exit 127 ;; esac ;;
   lsofgone) case "${0##*/}" in lsof) echo "Can't exec \"lsof\": No such file or directory" >&2; exit 127 ;; esac ;;
@@ -1239,6 +1248,28 @@ my $result = eval {
         sprintf '%s/%d/%d',
           $died ? 'die' : !defined $v ? 'undef' : $v,
           $rt->{websocket_server} ? 1 : 0, $wg{w618} }
+    elsif ( $cell =~ /\Apspid(creation|coltitle|rttitle)\z/ ) {
+        # The three real per-pid ps readers, procfs absent as
+        # on macOS, nothing else staged: creation time and
+        # both titles. The pid is 444444, the saved pid whose
+        # creation read killed Jenkins 1281's macOS stop.
+        my $reader = $1;
+        *Developer::Dashboard::CollectorRunner::is_windows = sub { 0 };
+        *Developer::Dashboard::CollectorRunner::_read_proc_file = sub { undef };
+        *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
+        *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 0 };
+        my $v = eval {
+            $reader eq 'creation'
+              ? $cr->_process_creation_epoch_posix(444444)
+              : $reader eq 'coltitle'
+              ? $cr->_read_process_title(444444)
+              : $rt->_read_process_title(444444)
+        };
+        my $died = $@; push @warnings, $died if $died;
+        $died ? 'die'
+          : !defined $v || $v eq '' ? 'undef'
+          : $reader eq 'creation' ? ( $v =~ /\A\d+(?:\.\d+)?\z/ ? 'epoch' : 'bad' )
+          : $v }
     else { die "unknown cell $cell" }
 };
 my $err = $@ || '';
@@ -2789,6 +2820,68 @@ for my $case ( [ 'colkill', 'structured' ], [ 'colkillplain', 'plain' ] ) {
     is( $s->{result}, '0/1/1',
         'wedged websocket, spent deadline: unclean at once, no fresh private timeout, companion retained' )
       or diag "finished=$s->{finished} text=$s->{text}";
+}
+
+# Jenkins 1281, macOS: a dead recorded pid killed an
+# ordinary stop. _process_creation_epoch_posix falls to
+# ps -o lstart= -p <pid> where procfs is absent, and the
+# refusal exempted exit 1 only when silent - but macOS ps
+# writes stderr for a dead or out-of-range pid, so the
+# saved pid 444444 died "who stands is unknown" and the
+# fallback never terminated the listener (t/09, death after
+# test 383; t/09 stays the whole-stop pin on the Mac leg).
+# The gone shape is the shape, not the wording: a per-pid
+# ps exiting 1 with empty stdout has answered that nobody
+# stands under that number, whatever line it writes to
+# stderr, so two different stderr wordings are pinned and a
+# fix regexing one vendor sentence reds on the other. What
+# must still refuse is a ps that could not look: access
+# denied, and its POSIX spelling operation not permitted,
+# exit 1 empty too, and reading those as gone would clean
+# a stop over a holder nobody was allowed to see. All three
+# per-pid ps readers take the same shape - creation time
+# and both titles share the refusal, and a dead pid meets
+# whichever the stop asks first - inside a stop, deadline
+# standing far away, so no clock check passes. Controls
+# first: a ps that answers is still read, epoch and title,
+# so answering undef to every per-pid ps cannot pass.
+for my $case (
+    [ 'pspidcreation', 'collector creation time',
+      'Sat Dec 19 03:00:00 2026', 'epoch' ],
+    [ 'pspidcoltitle', 'collector title', 'title618', 'title618' ],
+    [ 'pspidrttitle',  'runtime title',   'title618', 'title618' ],
+  )
+{
+    my ( $cell, $name, $emit, $want ) = @{$case};
+    my $c = _run( $cell, FAKE618_MODE => 'emit',
+        FAKE618_DEADLINE => 30, FAKE618_EMIT => $emit );
+    is( $c->{result}, $want,
+        "per-pid ps control, $name: a ps that answers is still read" )
+      or diag "text=$c->{text}";
+    my $g = _run( $cell, FAKE618_MODE => 'psgone', FAKE618_DEADLINE => 30 );
+    is( $g->{result}, 'undef',
+        "dead pid, $name: ps exit 1, empty stdout, stderr is gone, never a refusal that kills the stop" )
+      or diag "text=$g->{text}";
+    like( $g->{invoked}, qr/-p 444444/,
+        "dead pid, $name premise: the per-pid ps really ran on the saved pid" );
+    my $a = _run( $cell, FAKE618_MODE => 'fail', FAKE618_DEADLINE => 30 );
+    ok( $a->{finished} && ( $a->{result} || '' ) eq 'die'
+          && $a->{text} =~ /unknown|refus|scan failed/i,
+        "access denied, $name: a ps that could not look refuses by name, never gone" )
+      or diag "finished=$a->{finished} text=$a->{text}";
+}
+{
+    my $g = _run( 'pspidcreation', FAKE618_MODE => 'psgone2',
+        FAKE618_DEADLINE => 30 );
+    is( $g->{result}, 'undef',
+        'dead pid, other wording: the shape is gone, not one vendor sentence' )
+      or diag "text=$g->{text}";
+    my $e = _run( 'pspidcreation', FAKE618_MODE => 'pseperm',
+        FAKE618_DEADLINE => 30 );
+    ok( $e->{finished} && ( $e->{result} || '' ) eq 'die'
+          && $e->{text} =~ /unknown|refus|scan failed/i,
+        'operation not permitted: the POSIX spelling of access denied refuses too' )
+      or diag "finished=$e->{finished} text=$e->{text}";
 }
 
 done_testing();
