@@ -260,10 +260,17 @@ case "$FAKE618_MODE" in
   notoken) printf '618001\t1\t\n' ;;
   netnomatch) case "$0" in *netstat*) exit 1 ;; esac ;;
   neterr) case "$0" in *netstat*) echo "netstat: access denied" >&2; exit 1 ;; esac ;;
-  treehang|treeok|treeerr|treerecycled)
+  treehang|treeok|treeerr|treerecycled|treedirect)
     case "$*" in
       *"/PID"*) ;;
-      *"-Filter"*) printf 'collector-worker-foreground --name x618 --loop-pid 618000 --runtime key618\t123456\n' ;;
+      *"-Filter"*)
+        # treedirect: the listing below agrees with the
+        # captured generation whole, so the road reaches
+        # the leaf proof; only this direct identity read
+        # refuses, the right worker argv and scope under
+        # another generation's ticks.
+        d=123456; if [ "$FAKE618_MODE" = treedirect ]; then d=999999; fi
+        printf 'collector-worker-foreground --name x618 --loop-pid 618000 --runtime key618\t%s\n' "$d" ;;
       *) if [ "$FAKE618_MODE" = treehang ]; then exec sleep 20; fi
          if [ "$FAKE618_MODE" = treeerr ]; then echo "CIM: access denied" >&2; exit 1; fi
          if [ "$FAKE618_MODE" = treerecycled ]; then
@@ -3601,12 +3608,35 @@ for my $case (
 # gated roads, judging a recorded pid from a file, may never
 # carry /T.
 SKIP: {
-    skip 'Ruth B argv and real-gate fake: batch cannot discriminate the script', 24
+    skip 'Ruth B argv and real-gate fake: batch cannot discriminate the script', 29
       if $win;
-    my $taskkill_argv = sub {
+    # Every logged line judged, never only the canonical
+    # shape (Ruth re-check, item 5): the old extractor kept
+    # /PID first lines alone, so /F /PID <stranger>,
+    # /IM perl.exe /F or a kill hidden in a PowerShell
+    # script greened as nobody signalled. A line leaves
+    # the judged list only as a pure CIM read - the
+    # product's -NoLogo -NoProfile -Command shape reading
+    # Win32_Process or a listener table, with no signal,
+    # spawn or removal verb anywhere in its script. Every
+    # other line, impure scripts and unparseable lines
+    # included, stands in the list by its whole argv, so
+    # an exact comparison reds on it whatever its spelling.
+    my $nonread_argv = sub {
         my ($r) = @_;
-        [ map { /^PID=\d+ (\/PID .*?)\s*$/ ? $1 : () }
-              split /\n/, $r->{invoked} ] };
+        my @judged;
+        for my $line ( split /\n/, $r->{invoked} ) {
+            next if $line !~ /\S/;
+            my ($argv) = $line =~ /\APID=\d+ (.*?)\s*\z/;
+            if ( !defined $argv ) { push @judged, $line; next }
+            next
+              if $argv
+              =~ /\A-NoLogo -NoProfile -Command .*\b(?:Get-CimInstance Win32_Process|Get-NetTCPConnection)\b/
+              && $argv !~
+              /Stop-Process|Start-Process|taskkill|Terminate|Remove-|Invoke-Expression|\.Kill\s*\(|\/IM\b|\/PID\b|\b(?:kill|iex|spps|wmic|pskill)\b|&/i;
+            push @judged, $argv;
+        }
+        \@judged };
     my $state = File::Spec->catfile( $tmp, 'state618' );
     my $gate_run = sub {
         my ( $shape, $mode ) = @_;
@@ -3616,14 +3646,30 @@ SKIP: {
 
     # Exact argv at the plain leaves first.
     my $s = _run( 'send', FAKE618_MODE => 'ok' );
-    is_deeply( $taskkill_argv->($s), ['/PID 618001 /F'],
+    is_deeply( $nonread_argv->($s), ['/PID 618001 /F'],
         'exact argv, send KILL: /PID 618001 /F alone, no /T, no /IM, no extra pid' )
       or diag _evidence($s);
     my $e = _run( 'exact', FAKE618_MODE => 'ok' );
-    is_deeply( $taskkill_argv->($e),
+    is_deeply( $nonread_argv->($e),
         [ map { "/PID $_ /F" } 618001 .. 618008 ],
         'exact argv, exact road: one /PID <pid> /F call per pid, eight calls, nothing wider' )
       or diag _evidence($e);
+
+    # The CommandRunner TASKKILL leaf itself (Ruth item 5):
+    # its bare taskkill resolves to the fake first on the
+    # driver's PATH, as its hung and control cells above
+    # already prove, so its argv is stageable and judged
+    # here, never named away. The proof gate stands stubbed
+    # in this driver, as at the plain leaves above; what is
+    # judged is the leaf's own spelling, one exact pid
+    # forced and nothing wider, in any argument order.
+    my $k = _run( 'command', FAKE618_MODE => 'ok' );
+    is( $k->{result}, 1,
+        'exact argv, CommandRunner leaf premise: the send reported' )
+      or diag _evidence($k);
+    is_deeply( $nonread_argv->($k), ['/PID 618001 /F'],
+        'exact argv, CommandRunner leaf: /PID 618001 /F alone, no /T, no /IM, no extra pid' )
+      or diag _evidence($k);
 
     # The real gate, control: token exact at TERM and again at
     # KILL, so refusing everyone cannot pass. TERM carries no
@@ -3632,7 +3678,7 @@ SKIP: {
     is( $c->{result}, '1/0',
         'real gate control: proven worker stopped clean, record consumed' )
       or diag _evidence($c);
-    is_deeply( $taskkill_argv->($c),
+    is_deeply( $nonread_argv->($c),
         [ '/PID 618001', '/PID 618001 /F' ],
         'real gate control argv: TERM unforced, then /PID 618001 /F alone' )
       or diag _evidence($c);
@@ -3648,7 +3694,7 @@ SKIP: {
     is( $r->{result}, '1/0',
         'real gate recycled: proven gone, record consumed, never a survivor' )
       or diag _evidence($r);
-    is_deeply( $taskkill_argv->($r), ['/PID 618001'],
+    is_deeply( $nonread_argv->($r), ['/PID 618001'],
         'real gate recycled: the stranger unsignalled, no KILL call at all' )
       or diag _evidence($r);
     ok( ( () = $r->{invoked} =~ /-Filter/g ) >= 2,
@@ -3664,7 +3710,7 @@ SKIP: {
         is( $u->{result}, '0/1',
             "real gate, $name: unclean, record left standing" )
           or diag _evidence($u);
-        is_deeply( $taskkill_argv->($u), [],
+        is_deeply( $nonread_argv->($u), [],
             "real gate, $name: nobody signalled" )
           or diag _evidence($u);
     }
@@ -3676,7 +3722,7 @@ SKIP: {
     is( $l->{result}, '1/0',
         'real gate legacy: kindless, scopeless, token exact, stopped clean' )
       or diag _evidence($l);
-    is_deeply( $taskkill_argv->($l),
+    is_deeply( $nonread_argv->($l),
         [ '/PID 618001', '/PID 618001 /F' ],
         'real gate legacy argv: exact pid only, never a tree' )
       or diag _evidence($l);
@@ -3691,7 +3737,7 @@ SKIP: {
     is( $t->{result}, '0/-/618002',
         'real-proof leaf control: proven descendant sent, root clean' )
       or diag _evidence($t);
-    is_deeply( $taskkill_argv->($t),
+    is_deeply( $nonread_argv->($t),
         [ '/PID 618002 /F', '/PID 618001 /F' ],
         'real-proof leaf argv: descendant then root, /PID <pid> /F each, no /T' )
       or diag _evidence($t);
@@ -3700,9 +3746,33 @@ SKIP: {
     like( $x->{result} || '', qr/\A1\//,
         'real-proof leaf recycled: root refused over a listing naming another generation' )
       or diag _evidence($x);
-    is_deeply( $taskkill_argv->($x), [],
+    is_deeply( $nonread_argv->($x), [],
         'real-proof leaf recycled: stranger and its child unsignalled' )
       or diag _evidence($x);
+
+    # The leaf proof's own negative (Ruth re-check, item 3):
+    # treerecycled above early-returns at the listing
+    # generation, before _signal_proof_holds ever runs, so
+    # a proof mutated to always hold greened both cells.
+    # Here the listing agrees whole - root in the captured
+    # generation, descendant bound under it - and only the
+    # direct CIM identity refuses: this loop's worker argv
+    # and scope under another generation's ticks, so the
+    # token exactness inside the real proof is the one
+    # thing sparing root and child. A proof that always
+    # holds taskkills both and reds on verdict and argv.
+    my $d = _run( 'coltree', FAKE618_MODE => 'treedirect',
+        FAKE618_DEADLINE => 30 );
+    ok( ( grep { /Win32_Process/ && !/-Filter/ } split /\n/, $d->{invoked} )
+          && ( grep { /-Filter/ } split /\n/, $d->{invoked} ),
+        'real-proof leaf direct premise: the agreeing listing and the direct identity read both really ran' )
+      or diag _evidence($d);
+    is( $d->{result}, '1/-/-',
+        'real-proof leaf direct: root refused at the leaf proof, no descendant proven or sent' )
+      or diag _evidence($d);
+    is_deeply( $nonread_argv->($d), [],
+        'real-proof leaf direct: nobody signalled, root or child, in any spelling' )
+      or diag _evidence($d);
 
     # Every logged pid dead, not the first of one road: a hung
     # send, a hung table scan and a hung collector leaf. The
@@ -3748,74 +3818,130 @@ for my $case (
       or diag "finished=$r->{finished} text=$r->{text}";
 }
 
-# The real Windows shape, MSWin32 only: the System32 taskkill
-# and PowerShell the product spawns, in the exact shapes it
-# emits, over this test's own sleeper and then over nobody.
-# A fake can never judge that real taskkill accepts /PID <pid>
-# /F, that the CIM -Filter script parses and answers the tab
-# row the readers split, or that the nobody shapes are the
-# ones the product reads (CIM exit 0 empty; taskkill nonzero
-# naming not found). Safe: the only pid ever forced is the
-# sleeper spawned here, and the nobody call runs only after
-# CIM has just answered that pid absent.
+# The real Windows roads, MSWin32 only, the product's own
+# (Ruth re-check, item 4). The cell this replaces copied the
+# CIM script and spawned System32 paths it built itself, so
+# a typo in the product script or a resolver answering
+# nothing greened it whole: the product resolvers,
+# _windows_process_tree_rows and _send_signal never ran
+# unstubbed. Here nothing is stubbed and nothing copied.
+# The resolvers must answer real files outside the fake bin
+# (the fake rides only the drivers' local PATH, never this
+# process's); the full listing and the one-pid -Filter
+# listing must each name this test's own sleeper, in one
+# generation; a real listing naming that sleeper under a
+# captured generation that is not its own must refuse the
+# tree whole, by the listing warning itself, so an identity
+# refusal over a listing that never answered cannot stand
+# in for it; and _send_signal KILL ends the sleeper. Safe
+# by construction: the only pid ever sent anything is the
+# sleeper spawned here, sent only while it stands this
+# process's own unreaped child, whose number cannot have
+# been reissued, and cleanup kills that same unreaped child
+# alone. Named bound, not staged: the taskkill not-found
+# leaf shape. Sending to a reaped pid to hear it could land
+# on a stranger the number was reissued to, so no real cell
+# may ask; the gone judgement below is the product filtered
+# listing naming nobody in the sleeper's generation.
+# A second named bound: no stop deadline stands here, so
+# each product command rides the production per-command
+# bound alone; a cold PowerShell slower than that bound
+# reds by name rather than being given a wider test clock.
 SKIP: {
-    skip 'real Windows taskkill/PowerShell shape: MSWin32 only', 5 if !$win;
-    my $root = $ENV{SystemRoot} || 'C:\\Windows';
-    my $taskkill = File::Spec->catfile( $root, 'System32', 'taskkill.exe' );
-    my $powershell = File::Spec->catfile( $root, 'System32',
-        'WindowsPowerShell', 'v1.0', 'powershell.exe' );
-    ok( -f $taskkill && -f $powershell,
-        'real Windows premise: System32 taskkill and PowerShell stand' );
-    my $real = sub {
-        my (@argv) = @_;
-        my $file = File::Spec->catfile( $tmp, 'real618.log' );
-        open my $nullfh, '<', File::Spec->devnull or die $!;
-        open my $logfh, '>', $file or die $!;
-        my $dup = '>&' . fileno($logfh);
-        my $pid = open3( '<&' . fileno($nullfh), $dup, $dup, @argv );
-        close $nullfh;
-        my $until = time() + 30;
-        my $done = 0;
+    skip 'real Windows product roads: MSWin32 only', 8 if !$win;
+    require Developer::Dashboard::RuntimeManager;
+    require Developer::Dashboard::CollectorRunner;
+    my $rt618 = bless {}, 'Developer::Dashboard::RuntimeManager';
+    my $norm618 = sub {
+        my ($path) = @_;
+        $path = defined $path ? lc $path : '';
+        $path =~ s{\\}{/}g;
+        $path };
+    my $ps618 =
+      Developer::Dashboard::RuntimeManager::_powershell_command();
+    my $tk618 = Developer::Dashboard::RuntimeManager::_taskkill_command();
+    ok( length $ps618 && -f $ps618 && length $tk618 && -f $tk618
+          && index( $norm618->($ps618), $norm618->($fakebin) ) < 0
+          && index( $norm618->($tk618), $norm618->($fakebin) ) < 0,
+        'real Windows resolvers: PowerShell and taskkill are real files, never the fake' )
+      or diag "powershell=[$ps618] taskkill=[$tk618] fakebin=[$fakebin]";
+    # 120 seconds, not the helper's 20: cold PowerShell
+    # listings must never find the sleeper already ended.
+    my ( $child, $cin, $cout, $cerr );
+    my $spawned = eval {
+        $child = open3( $cin, $cout, $cerr, $^X, '-e', 'sleep 120' );
+        close $cin;
+        1 };
+    my $spawn_err = $@ || '';
+    my $row618 = sub {
+        my ($rows) = @_;
+        return undef if ref $rows ne 'ARRAY' || !$child;
+        my ($row) = grep { $_->{pid} == $child } @{$rows};
+        $row };
+    my $full = $spawned ? eval { $rt618->_windows_process_tree_rows } : undef;
+    my $full_err = $@ || '';
+    my $mine = $row618->($full);
+    ok( $mine && $mine->{ppid} =~ /\A\d+\z/
+          && $mine->{started} =~ /\A\d+\z/,
+        'real Windows listing: the product full CIM listing names the own sleeper, ppid and ticks' )
+      or diag "spawn_err=[$spawn_err] err=[$full_err] child="
+      . ( $child || 'undef' ) . ' rows='
+      . ( ref $full eq 'ARRAY' ? scalar @{$full} : 'undef' );
+    my $started = $mine ? $mine->{started} : '';
+    my $one = $spawned
+      ? eval { $rt618->_windows_process_tree_rows($child) } : undef;
+    my $one_err = $@ || '';
+    my $only = $row618->($one);
+    ok( ref $one eq 'ARRAY' && @{$one} == 1 && $only
+          && $started =~ /\A\d+\z/ && $only->{started} eq $started,
+        'real Windows listing: the product -Filter listing answers the sleeper alone, same generation' )
+      or diag "err=[$one_err] started=[$started] rows="
+      . ( ref $one eq 'ARRAY' ? scalar @{$one} : 'undef' );
+    # One digit longer than the real ticks is a generation
+    # the sleeper cannot stand in, whatever the clock does.
+    my @warned;
+    my $verdict = $spawned ? eval {
+        local $SIG{__WARN__} = sub { push @warned, @_ };
+        my $cr618 = bless {}, 'Developer::Dashboard::CollectorRunner';
+        $cr618->_taskkill_verified_worker( $child,
+            { ticks => ( $started =~ /\A\d+\z/ ? $started . '9' : '618999999' ) },
+            { name => 'x618', loop_pid => $$ } ) } : undef;
+    my $verdict_err = $@ || '';
+    ok( ref $verdict eq 'HASH' && $verdict->{root_refused}
+          && ref $verdict->{proven} eq 'ARRAY' && ref $verdict->{proven} eq 'ARRAY' && !@{ $verdict->{proven} }
+          && ( grep { /tree listing names it in another generation/ } @warned ),
+        'real Windows generation refusal: a real listing in another generation refuses the tree whole' )
+      or diag "err=[$verdict_err] warned=[@warned]";
+    my $standing = $spawned && waitpid( $child, WNOHANG ) == 0;
+    ok( $standing,
+        'real Windows generation refusal: the sleeper still stands, nobody signalled' );
+    my $sent = $standing
+      ? eval { $rt618->_send_signal( 'KILL', $child ) } : 0;
+    my $sent_err = $@ || '';
+    is( $sent, 1,
+        'real Windows send: the product _send_signal KILL ends the own sleeper' )
+      or diag "err=[$sent_err]";
+    my $reaped = 0;
+    if ($spawned) {
+        my $until = time() + 10;
         while ( time() < $until ) {
-            my $w = waitpid( $pid, WNOHANG );
-            if ( $w == $pid || $w == -1 ) { $done = 1; last }
+            my $w = waitpid( $child, WNOHANG );
+            if ( $w == $child || $w == -1 ) { $reaped = 1; last }
             sleep 0.05;
         }
-        my $status = $done ? $? : -1;
-        if ( !$done ) { kill 9, $pid; waitpid( $pid, 0 ) }
-        close $logfh;
-        open my $fh, '<', $file or die $!; local $/;
-        my $text = <$fh> || ''; close $fh;
-        ( $status, $text );
-    };
-    my $cim = sub {
-        my ($pid) = @_;
-        $real->( $powershell, '-NoLogo', '-NoProfile', '-Command',
-            q{$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process }
-              . "-Filter 'ProcessId = $pid' "
-              . q{| ForEach-Object { $t = ''; if ($null -ne $_.CreationDate) { $t = $_.CreationDate.ToUniversalTime().Ticks.ToString() }; [Console]::Out.WriteLine($_.ProcessId.ToString() + [char]9 + $_.ParentProcessId.ToString() + [char]9 + $t) }} );
-    };
-    # 120 seconds, not the helper's 20: a cold PowerShell
-    # must never find the sleeper already ended on its own.
-    my $child = open3( my $cin, my $cout, my $cerr, $^X, '-e', 'sleep 120' );
-    close $cin;
-    my ( $st, $row ) = $cim->($child);
-    ok( $st == 0 && $row =~ /^\Q$child\E\t\d+\t\d+\s*$/m,
-        'real PowerShell: the product CIM -Filter script answers pid, ppid, ticks' )
-      or diag "status=$st row=[$row]";
-    my ( $kst, $ktext ) = $real->( $taskkill, '/PID', $child, '/F' );
-    is( $kst, 0, 'real taskkill: /PID <own sleeper> /F accepted, exit 0' )
-      or diag "status=$kst text=[$ktext]";
-    my $until = time() + 10;
-    sleep 0.05 while waitpid( $child, WNOHANG ) == 0 && time() < $until;
-    my ( $nst, $nobody ) = $cim->($child);
-    ok( $nst == 0 && $nobody !~ /\S/,
-        'real PowerShell nobody-shape: exit 0, no row, the sleeper truly gone' )
-      or diag "status=$nst text=[$nobody]";
-    my ( $gst, $gtext ) = $real->( $taskkill, '/PID', $child, '/F' );
-    ok( $gst != 0 && $gtext =~ /not found/i,
-        'real taskkill nobody-shape: nonzero, not found named, as the product reads it' )
-      or diag "status=$gst text=[$gtext]";
+        # Cleanup, the same unreaped child alone: a failed
+        # send must never leak the sleeper into the leg.
+        if ( !$reaped ) { kill 9, $child; waitpid( $child, 0 ) }
+    }
+    ok( $reaped, 'real Windows send: the sleeper reaped inside ten seconds' );
+    my $gone = $spawned
+      ? eval { $rt618->_windows_process_tree_rows($child) } : 'unspawned';
+    my $gone_err = $@ || '';
+    my $holder = $row618->($gone);
+    ok( $spawned && !$gone_err
+          && ( !$holder || $holder->{started} ne $started ),
+        'real Windows nobody: the product -Filter listing names nobody in the sleeper generation' )
+      or diag "err=[$gone_err] started=[$started]";
 }
 
 done_testing();
@@ -3851,7 +3977,16 @@ on any change to the signal leaves or process-table readers.
 =head1 WHAT USES IT
 
 The 618 pair, the cross-pair pin attacker, and proof legs.
-Windows decides the taskkill cells for real; a skip is not a pass.
+On MSWin32 the product's own resolvers, CIM listings (full
+and one-pid), real-listing generation refusal and
+_send_signal KILL of this test's own sleeper run for real,
+nothing stubbed and no script copied. That is the whole of
+the real Windows claim: exact gated argv and the identity
+roads are fake-staged on POSIX and skip by name on Windows,
+where a batch fake cannot discriminate the script, and the
+taskkill not-found leaf is never staged real, since sending
+to a reaped pid could land on whoever the number was
+reissued to. A skip is not a pass.
 
 =head1 EXAMPLES
 
