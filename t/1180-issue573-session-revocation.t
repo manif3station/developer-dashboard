@@ -9246,14 +9246,24 @@ SEAM
 # minted there (cell 82), but verify_user itself answers an
 # authenticated user for an account removed, rotated or
 # revoked in the derivation window - the one check every
-# future caller would trust. An invalid or missing epoch must
-# not authenticate: no user back, a revoked session in that
+# future caller would trust. In that raced window an invalid
+# or missing epoch must not authenticate: no user back, a revoked session in that
 # state staying refused, and a repairable epoch-less account
-# still logging in live. Elif's pin attack, 19 Dec 2026, made
-# the contract as wide as its words: the unraced seat too, a
-# backfill storage refuses with the record standing exact, is
-# no user either - a re-read-only fix greens every raced cell
-# and still hands that record back. The login answer is pinned
+# still logging in live. Elif's re-attack, 19 Dec 2026, bounded
+# the other seat: Ryan's 401 ruling covers the raced or gone
+# account only. Unraced, with the record standing exact and
+# storage refusing the backfill, no user back would turn a
+# correct password into the generic invalid-username-or-
+# password words, hiding a storage fault behind the password
+# and deleting the deliberate named refusal the login route
+# already makes. That seat is therefore judged at HTTP, never
+# by demanding verify_user answer nobody: the standing named
+# 500 exact, so it names no account and no record state, no
+# cookie, no session minted, the record exact, and the same
+# account logging in live once storage stands again. A wrong
+# password never reaches the write, so the 500 reaches nobody
+# but the correct-credential holder. The raced login answer
+# is pinned
 # exact, never any non-302: no user is the ordinary refused
 # login, 401 and the invalid-username-or-password words, no
 # cookie - never a 500 naming epoch storage for an account
@@ -9396,20 +9406,55 @@ SEAM
       or diag( "login $login_code, cookie [$login_cookie], crash [$login_crash], body ["
           . substr( $login_body, 0, 200 ) . ']' );
 
-    # The unraced seat: nothing moves in any window, the record
+    # The unraced seat, judged at HTTP (Elif's re-attack,
+    # 19 Dec 2026): nothing moves in any window, the record
     # stands exact, and storage refuses the backfill write
     # itself. The refusal stands at the one write seat every
     # account record goes through, counted, so a fix that
     # reroutes the write reds here by name rather than passing
     # unattempted; every other destination takes the real
-    # write. No user back is the whole contract - the password
-    # was right, so the guard below proves it by logging the
-    # same account in live the moment storage stands again.
+    # write. Ryan's generic 401 is bounded to the raced or
+    # gone account above: here the password is right and the
+    # account stands, so the deliberate named 500 must survive
+    # the raced fix - exact words, naming no account, path or
+    # record state, no cookie, no session file minted or moved
+    # in any visible root, the record exact. verify_user is
+    # deliberately not demanded nobody here, because its sole
+    # product caller is this login route and nobody is the
+    # generic 401. A wrong password under the same refusal
+    # never reaches the write and draws that generic 401, so
+    # the 500 tells nobody but the correct-credential holder
+    # anything. The guard below then proves the password was
+    # right by logging the same account in live the moment
+    # storage stands again.
     $set_epoch->( 'q_stuck', undef );
     ok( !exists $record_of->('q_stuck')->{session_epoch},
         'premise: q_stuck really stands with no epoch key, unraced' );
     my $stuck_bytes = $bytes_of->('q_stuck');
-    my ( $stuck_attempts, $stuck_user, $stuck_crash, @stuck_warnings ) = (0);
+    my $sessions_snapshot = sub {
+        my @rows;
+        for my $root ( $rt->{paths}->sessions_roots ) {
+            next if !-d $root;
+            opendir my $dh, $root or die "read sessions root $root: $!";
+            my @names = sort grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+            closedir $dh;
+            for my $name (@names) {
+                my $file = File::Spec->catfile( $root, $name );
+                next if !-f $file;
+                open my $fh, '<:raw', $file or die "read session $file: $!";
+                my $bytes = do { local $/; scalar <$fh> };
+                close $fh;
+                push @rows, join "\0", $root, $name, defined $bytes ? $bytes : '';
+            }
+        }
+        return join "\0\0", @rows;
+    };
+    my $sessions_before = $sessions_snapshot->();
+    my $stuck_attempts  = 0;
+    my ( $stuck_http, $stuck_body, $stuck_set_cookie, $stuck_crash ) = ( 0, '', '', '' );
+    my ( $wrong_http, $wrong_body, $wrong_set_cookie, $wrong_crash ) = ( 0, '', '', '' );
+    my ( $attempts_after_stuck, $sessions_after_stuck, $sessions_after_wrong,
+        @stuck_warnings ) = (0);
     {
         my $real_write = \&Developer::Dashboard::PathRegistry::atomic_write_secure;
         no warnings 'redefine';
@@ -9422,23 +9467,54 @@ SEAM
             return $real_write->( $self, $tmp, $dest, @rest );
         };
         local $SIG{__WARN__} = sub { push @stuck_warnings, $_[0] };
+        my $post_login = sub {
+            my ($given) = @_;
+            my ( $code, $body, $headers ) = request( $rt,
+                path => '/login', method => 'POST',
+                body => 'username=q_stuck&password=' . $given );
+            return ( $code, $body, $headers->{'Set-Cookie'} // '' );
+        };
         my $lived = eval {
-            $stuck_user = $rt->{auth}->verify_user(
-                username => 'q_stuck', password => $pass{q_stuck} );
+            ( $stuck_http, $stuck_body, $stuck_set_cookie )
+              = $post_login->( $pass{q_stuck} );
             1;
         };
-        $stuck_crash = $lived ? '' : ( $@ || 'died' );
+        $stuck_crash         = $lived ? '' : ( $@ || 'died' );
+        $attempts_after_stuck = $stuck_attempts;
+        $sessions_after_stuck = $sessions_snapshot->();
+        $lived = eval {
+            ( $wrong_http, $wrong_body, $wrong_set_cookie )
+              = $post_login->('q_stuck-wrong-12345');
+            1;
+        };
+        $wrong_crash          = $lived ? '' : ( $@ || 'died' );
+        $sessions_after_wrong = $sessions_snapshot->();
     }
-    ok( $stuck_attempts >= 1 && !$stuck_user && $stuck_crash eq ''
+    ok( $sessions_before ne '' && $attempts_after_stuck >= 1 && $stuck_http == 500
+          && $stuck_body eq "Login refused: unable to store the session epoch for this account\n"
+          && $stuck_set_cookie eq '' && $stuck_crash eq ''
+          && $sessions_after_stuck eq $sessions_before
           && $bytes_of->('q_stuck') eq $stuck_bytes,
-        '(84) an unraced backfill storage refuses authenticates nobody - the write really attempted, no user back, the record standing exact' )
-      or diag( "attempts $stuck_attempts, user "
-          . ( $stuck_user ? ( $stuck_user->{username} // 'unnamed' ) : 'none' )
-          . ", crash [$stuck_crash], warnings [@stuck_warnings]" );
+        '(84) an unraced backfill storage refuses draws the standing named 500 exact at HTTP - write really attempted, no account or record state named, no cookie, no session minted or moved, record standing exact, never the generic password words' )
+      or diag( "attempts $attempts_after_stuck, login $stuck_http, "
+          . "set-cookie [$stuck_set_cookie], crash [$stuck_crash], "
+          . 'sessions moved ' . ( $sessions_after_stuck eq $sessions_before ? 'no' : 'yes' )
+          . ", body [" . substr( $stuck_body, 0, 200 ) . "], warnings [@stuck_warnings]" );
+    ok( $wrong_http == 401 && $wrong_body =~ /Invalid username or password\./
+          && $wrong_body !~ /session epoch|q_stuck\.json/
+          && $wrong_set_cookie eq '' && $wrong_crash eq ''
+          && $stuck_attempts == $attempts_after_stuck
+          && $sessions_after_wrong eq $sessions_before
+          && $bytes_of->('q_stuck') eq $stuck_bytes,
+        '(84) guard: a wrong password under the same storage refusal never reaches the write - generic 401, no epoch or record state, no cookie or session, so the named 500 reaches the correct-credential holder alone' )
+      or diag( "wrong login $wrong_http, attempts $stuck_attempts against "
+          . "$attempts_after_stuck, set-cookie [$wrong_set_cookie], "
+          . "crash [$wrong_crash], body [" . substr( $wrong_body, 0, 200 ) . ']' );
     my ( $stuck_code, $stuck_cookie ) = login( $rt, 'q_stuck', $pass{q_stuck} );
     ok( $stuck_code == 302 && ordinary( $rt, $stuck_cookie ) == 200
-          && defined $record_of->('q_stuck')->{session_epoch},
-        '(84) guard: storage standing again, the same account and password backfill and log in live - the refusal above was the write, never the record' )
+          && defined $record_of->('q_stuck')->{session_epoch}
+          && $sessions_snapshot->() ne $sessions_before,
+        '(84) guard: storage standing again, the same account and password backfill and log in live, the session snapshot really moving - the refusal above was the write, never the record, and its no-session judgement was load-bearing' )
       or diag("stuck login then $stuck_code");
 
     $set_epoch->( 'q_calm', undef );
