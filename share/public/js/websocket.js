@@ -160,8 +160,12 @@
 // effects unasked. A short-form entry standing at the stale
 // close ends there, its handlers kept; only a fresh page
 // declaration - in the window or after the reconnect -
-// sends it again. Named attach and collector replay, and a
-// normal drop, are untouched.
+// sends it again. A server liveness eviction, close code
+// 4001 with reason d2-liveness, ends it the same way: the
+// code is what distinguishes it from an ordinary drop. The
+// read-only ws:cmd@d2.ws.status alone replays either way.
+// Named attach and collector replay, and a normal drop, are
+// untouched.
 (function (global) {
   'use strict';
 
@@ -1374,9 +1378,16 @@
           // declared after the stale mark, while this socket
           // stood closing, is that fresh declaration already:
           // it stays live, stood nowhere, and travels in the
-          // replay's second pass. A normal drop retires
-          // nothing here.
-          if (ws._d2StaleClose && identity.indexOf('ws:cmd@') === 0) {
+          // replay's second pass. A server liveness
+          // eviction (close 4001, marked on the socket
+          // before this path) ends the same entries: the
+          // silence is the same, only the side that named
+          // it differs. The read-only status stream is the
+          // one exception, exact identity only. A normal
+          // drop retires nothing here.
+          if ((ws._d2StaleClose || ws._d2LivenessEviction)
+              && identity.indexOf('ws:cmd@') === 0
+              && identity !== 'ws:cmd@d2.ws.status') {
             if (subscriptions[identity].declaredAfterStale) {
               subscriptions[identity].declaredAfterStale = false;
               subscriptions[identity].stoodAtClose = false;
@@ -1503,7 +1514,13 @@
         completeClose();
       }, CLOSE_WATCHDOG_MS);
     };
-    ws.onclose = function () {
+    ws.onclose = function (event) {
+      // The server's liveness eviction carries its own
+      // application code (issue 549); marked before the
+      // close path, so the snapshot ends short-form
+      // entries standing at it. Any other code, 1006
+      // included, is an ordinary drop.
+      if (event && event.code === 4001) ws._d2LivenessEviction = true;
       cancelCloseWatchdog();
       completeClose();
     };
@@ -1516,6 +1533,22 @@
       // whose close event never lands stands for ever.
       ws._d2ArmCloseWatchdog();
     };
+  }
+
+  // Setting the page's handlers apart never empties what
+  // an earlier leave saved (issue 549): a second
+  // unsubscribe, or a reviving helper's cleanup, finds no
+  // page handlers active, and overwriting the saved list
+  // with that empty one lost the ownership the page's
+  // resubscribe must restore. The saved list only grows
+  // here; resubscribe is what clears it.
+  function retainPageHandlers(sub) {
+    if (!sub.retainedPageHandlers) sub.retainedPageHandlers = [];
+    (sub.pageHandlers || []).forEach(function (handler) {
+      if (sub.retainedPageHandlers.indexOf(handler) < 0) {
+        sub.retainedPageHandlers.push(handler);
+      }
+    });
   }
 
   var D2WS = {
@@ -1588,7 +1621,7 @@
       // reviving the identity must not read the stale
       // handler as interest standing and keep its leave.
       if (!sub.live) {
-        sub.retainedPageHandlers = (sub.pageHandlers || []).slice();
+        retainPageHandlers(sub);
         sub.pageHandlers = [];
         return;
       }
@@ -1608,7 +1641,7 @@
       // and must restore their ownership, or the next
       // helper timeout leaves a subscription the page is
       // listening to.
-      sub.retainedPageHandlers = (sub.pageHandlers || []).slice();
+      retainPageHandlers(sub);
       sub.pageHandlers = [];
       sub.serverEnded = false;
       sub.staleUnsubRefusal = false;
@@ -2419,6 +2452,13 @@
           var timeoutMs = Number(options.timeoutMs);
           if (isFinite(timeoutMs) && timeoutMs >= 0) {
             timer = global.setTimeout(function () {
+              // A timeout expiring after the stale mark,
+              // inside the watchdog window, must not
+              // replace the documented outcome (issue
+              // 549): the stale close, delivered or
+              // watchdog-completed, settles the call as
+              // connection carrying what it collected.
+              if (socket && socket._d2StaleClose) return;
               fail('timeout', 'D2WS.runCommand: no closing line within ' + timeoutMs + ' ms');
             }, timeoutMs);
           }

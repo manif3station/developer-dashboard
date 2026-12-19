@@ -1881,6 +1881,16 @@ sub _tick_liveness {
         next if $client->{phase} ne 'open';
         my $received = $client->{last_received_at};
         if ( $bound > 0 && defined $received && $now - $received >= $bound ) {
+            # The eviction is distinguishable on the wire
+            # (issue 549): a plain socket close reads to the
+            # page as an ordinary network drop, and its
+            # replay would restart short-form commands that
+            # finished during the silence. Application code
+            # 4001 with reason d2-liveness goes out before
+            # the drop, on the 1007 pattern, and the client
+            # ends those entries on that code alone.
+            _queue_frame( $client, 8, pack( 'n', 4001 ) . 'd2-liveness' );
+            _flush_client( $state, $client );
             _drop_client( $cfg, $state, $client );
             next;
         }
