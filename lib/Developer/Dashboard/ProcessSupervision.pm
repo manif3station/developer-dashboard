@@ -541,7 +541,7 @@ sub _charged_sleep {
     return $sleep ? $sleep->($seconds) : sleep $seconds;
 }
 
-# _refuse_unknown_stop_scan($exit_code, $what, $nomatch_stderr)
+# _refuse_unknown_stop_scan($exit_code, $what, $nomatch_stderr, $absent_falls_through)
 # Ryan's rulings, issue 618: unknown refuses, and an
 # ordinary nonzero scan inside a stop is unknown too. A
 # scan ended at its bound answers 124, one killed by a
@@ -558,14 +558,20 @@ sub _charged_sleep {
 # The third argument is passed only where the tool itself
 # tells a legitimate nobody apart by silence: lsof and
 # netstat no match, and a per-pid ps or CIM read of a gone
-# pid, exit nonzero empty. There an empty nonzero stays
-# nobody and only the error shape - nonzero with stderr -
-# refuses; the bound's 124 and a signal death refuse
-# either way, since neither is a no-match answer. An
-# error that exits nonzero silent on those roads is
-# byte-identical to no match and cannot be told apart.
+# pid. That nobody is exit 1 silent, exactly - never any
+# silent nonzero. A fork or spawn failure in the bounded
+# road answers 127 silent, and a scan that never ran must
+# refuse, not read as the no match it never looked for;
+# the bound's 124, a signal death and nonzero with stderr
+# refuse likewise. The fourth argument stands only where
+# another road beside this scan can answer (lsof beside
+# proc, netstat beside PowerShell): there the bounded
+# road's own 127 Can't exec shape is the tool absent, not
+# unknown, and the caller falls through to that road.
+# Silent 127 never takes it, and no other scan does - a
+# missing identity read has no second road to answer it.
 sub _refuse_unknown_stop_scan {
-    my ( $exit_code, $what, $nomatch_stderr ) = @_;
+    my ( $exit_code, $what, $nomatch_stderr, $absent_falls_through ) = @_;
     return 0 if !defined $STOP_DEADLINE;
     return 0 if !defined $exit_code || $exit_code == 0;
     if ( $exit_code == 124 ) {
@@ -574,8 +580,13 @@ sub _refuse_unknown_stop_scan {
           . "the stop clean\n";
     }
     return 0
+      if $absent_falls_through
+      && $exit_code == 127
+      && defined $nomatch_stderr
+      && $nomatch_stderr =~ /Can't exec/;
+    return 0
       if @_ > 2
-      && $exit_code <= 128
+      && $exit_code == 1
       && !( defined $nomatch_stderr && $nomatch_stderr =~ /\S/ );
     die "d2 stop: $what scan failed with exit code $exit_code; "
       . "who stands is unknown, refusing to report the stop clean\n";
