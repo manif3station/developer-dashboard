@@ -349,6 +349,29 @@ for my $case (
     $check_render->( 'the same internal bookmark by POST, the body over bookmark and incoming alike',
         $p, $pe, 'T657=2/one657=TEND657',
         { b => 'book', shared => 'body', extra => '2' } );
+
+    # The one face with a re-encode round trip: the forward
+    # rebuilds the merged hash through _build_query and the
+    # target reparses it, so Chinese and cafe standing in the
+    # bookmark target itself, a Chinese key included, and in
+    # the incoming request alike must survive that trip as
+    # exact codepoints, the token beside them stripped.
+    my $zh_file = $store->page_file('bookzh657');
+    open my $zfh, '>', $zh_file or die "write $zh_file: $!";
+    print {$zfh} '/app/saved657?b=' . uri_escape_utf8($zh)
+      . '&' . uri_escape_utf8($zh) . '=' . uri_escape_utf8($cafe)
+      . '&shared=' . uri_escape_utf8($cafe) . '&extra=9';
+    close $zfh or die "close $zh_file: $!";
+
+    my ( $z, $ze ) = $request->(
+        path  => '/app/bookzh657',
+        query => 'q=' . uri_escape_utf8($zh)
+          . '&c=' . uri_escape_utf8($cafe)
+          . '&shared=' . uri_escape_utf8($zh)
+          . '&token=tok657&mode=render' );
+    $check_render->( 'an internal bookmark with Chinese and cafe in its own target, a Chinese key included, and in the incoming request, through the re-encode round trip',
+        $z, $ze, 'T657=9/one657=TEND657',
+        { b => $zh, $zh => $cafe, shared => $zh, extra => '9', q => $zh, c => $cafe } );
 }
 
 # The editor Play POST is a render, and the instruction it
@@ -361,6 +384,24 @@ for my $case (
         body   => 'mode=render&extra=2&dd_autosave_token=as657&instruction='
           . uri_escape( $instruction_for->('saved657') ) );
     $check_render->( 'the editor Play POST rendering the typed saved page',
+        $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
+}
+
+# The real Play: the button posts the typed instruction to the
+# page's own /app/<id> route carrying dd_play=1 in the query,
+# never the /edit route above. The marker routes it to the
+# editor save and render (dispatch_request, App.pm), and the
+# marker itself, the instruction it carried and every other
+# stripped key beside them must stand out of params().
+{
+    my ( $r, $e ) = $request->(
+        path   => '/app/saved657',
+        method => 'POST',
+        query  => 'dd_play=1&q=one&token=tok657&atoken=at657',
+        body   => 'mode=render&extra=2&dd_render=x657&dd_autosave=x657'
+          . '&dd_autosave_token=as657&dd_ack_nonces=n657&instruction='
+          . uri_escape( $instruction_for->('saved657') ) );
+    $check_render->( 'the real Play, dd_play=1 posted to the page route itself with the typed instruction',
         $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
 }
 
@@ -523,8 +564,9 @@ $seed_ajax->( File::Spec->catfile( $skill_dir, 'ajax', 'h657.pl' ),       $dump_
         path   => '/ajax/skill657/h657.pl',
         method => 'POST',
         query  => 'q=one&atoken=at657&mode=render&dd_autosave_token=as657',
-        body   => 'b=body&instruction=HUGE657&dd_ack_nonces=n657' );
-    $check_ajax->( 'the skill-local Ajax child',
+        body   => 'b=body&instruction=HUGE657&dd_ack_nonces=n657'
+          . '&dd_render=x657&dd_play=x657&dd_autosave=x657' );
+    $check_ajax->( 'the skill-local Ajax child, every stripped key its route can carry',
         $r, $e, { q => 'one', b => 'body' } );
 }
 
@@ -542,6 +584,7 @@ $seed_ajax->( File::Spec->catfile( $skill_dir, 'ajax', 'h657.pl' ),       $dump_
     my ( $r, $e ) = $request->(
         path  => '/ajax/env657.pl',
         query => 'q=one&atoken=at657&mode=render&instruction=HUGE657'
+          . '&dd_render=x657&dd_play=x657&dd_autosave=x657'
           . '&dd_autosave_token=as657&dd_ack_nonces=n657' );
     my $body = $r ? $r->[1] : '';
     my ($inside) = $body =~ /E657\[(.*?)\]END657/s;
@@ -550,9 +593,10 @@ $seed_ajax->( File::Spec->catfile( $skill_dir, 'ajax', 'h657.pl' ),       $dump_
         '657 premise: the saved Ajax child carries the ordinary pair in QUERY_STRING and the params environment alike' )
       or diag $r ? "answered $r->[0]: " . substr( $body, 0, 300 ) : "died: $e";
     my @leaked = grep { index( $inside, $_ ) >= 0 }
-      qw(as657 at657 HUGE657 n657 dd_autosave_token dd_ack_nonces atoken instruction);
+      qw(as657 at657 HUGE657 n657 x657 dd_render dd_play dd_autosave= dd_autosave_token dd_ack_nonces atoken instruction),
+      '"dd_autosave"';
     ok( $inside ne '' && !@leaked && $inside !~ /\bmode\b/,
-        '657 params: no autosave token, atoken, mode, instruction or nonce in the saved Ajax environment carriers, never a clean accessor over a dirty process' )
+        '657 params: no editor marker, autosave token, atoken, mode, instruction or nonce in the saved Ajax environment carriers, never a clean accessor over a dirty process' )
       or diag 'leaked ' . join( ',', @leaked ) . '; carriers ' . substr( $inside, 0, 300 );
 }
 
@@ -665,6 +709,52 @@ __END__
 
 t/1220-issue657-params-plumbing.t - CODE params() exact on
 every face, one shared strip list
+
+=head1 PURPOSE
+
+Pin issue 657: CODE params() answers the ordinary request exact
+on every face - saved, provider, skill, root, bookmark, editor
+Play and Ajax - with one shared strip list (token, atoken, mode,
+instruction and the five dd_ editor markers), the template state
+unchanged beside it, and the unruled keys named, never guessed.
+
+=head1 WHY IT EXISTS
+
+Saved and provider CODE was blind to its own request while skill,
+root and Ajax leaked tokens and the whole instruction, so the
+same query answered a different params() face by face. One file
+judging every face joined is what stops a fix cleaning the face
+in front of it and leaving the child process, the environment
+carriers or the bookmark re-encode dirty.
+
+=head1 WHEN TO USE
+
+Run it when changing request parsing, the strip list, render or
+Ajax dispatch, bookmark forwarding, the editor Play route, or
+how a child handler is handed its params, and in the proof set
+for any of those.
+
+=head1 HOW TO USE
+
+Run it whole with prove against the built tree; it needs no
+network, no socket and no fixture beyond its own temp home,
+which it seeds with saved, skill, bookmark, provider and Ajax
+pages before driving the real application handle for every
+cell. A premise red means the staging broke before any verdict
+can be read; a params red names the face and prints the hash
+seen, so read the diag before touching the strip list, and
+never widen an expected hash to match a leak.
+
+=head1 WHAT USES IT
+
+The issue 657 implementation and its hostile read, the release
+proof set beside the editor Play and Ajax suites, and anyone
+ruling the keys named unpinned below.
+
+=head1 EXAMPLES
+
+    prove -Iblib/lib -Iblib/arch -Ilib t/1220-issue657-params-plumbing.t
+    prove -Iblib/lib -Iblib/arch -Ilib -v t/1220-issue657-params-plumbing.t
 
 =head1 DESCRIPTION
 
