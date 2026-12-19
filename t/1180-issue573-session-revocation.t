@@ -9818,6 +9818,81 @@ SEAM
     }
 }
 
+# =====================================================================
+# (86) Hostile pin gap 1, 19 Dec 2026: storage refusal or lock
+# death beside an incident. A refused backfill write must not
+# skip the final whole-record judgement: an account removed or
+# rotated inside the write, or removed in the derivation when
+# the lock dies before any stale re-read, authenticates nobody.
+# Mutation-proven gap: skipping the final judgement for an
+# invalid epoch reds these cells while (84) stays green. The
+# unraced lock-death guard keeps the named 500 seat.
+# (87) Hostile pin gap 2: the mapped-IP table. IPv4-mapped
+# loopback is loopback in every spelling; mapped LAN, compatible
+# and NAT64 forms, zone ids, leading zeros and junk fail closed;
+# trust tier elevates nothing and rebinding stays held.
+# =====================================================================
+{
+    my $home = tempdir( CLEANUP => 1 );
+    my $rt   = build_runtime($home);
+    my @names = qw(g_wgone g_wrot g_lock g_lockcalm);
+    $rt->{auth}->add_user( username => $_, password => "$_-pass-12345", role => 'helper' ) for @names;
+    my $file_of = sub { File::Spec->catfile( $rt->{paths}->users_root, "$_[0].json" ) };
+    my $record_of = sub {
+        open my $fh, '<:raw', $file_of->( $_[0] ) or die "read $_[0]: $!";
+        my $r = $JSON->decode( do { local $/; scalar <$fh> } ); close $fh; $r;
+    };
+    for my $n (@names) { my $r=$record_of->($n); delete $r->{session_epoch}; wfile($file_of->($n),$JSON->encode($r)); }
+    ok( ( grep { !exists $record_of->($_)->{session_epoch} } @names ) == 4,
+        'premise: four epoch-less accounts standing' );
+    my $verify = sub { my $n=shift; my $u; my $lived=eval { $u=$rt->{auth}->verify_user(username=>$n,password=>"$n-pass-12345"); 1 }; [ $u, $lived?'':($@||'died') ] };
+    my $refusing = sub {
+        my ( $name, $incident ) = @_; my $attempts=0; my $answer;
+        my $real = \&Developer::Dashboard::PathRegistry::atomic_write_secure;
+        { no warnings 'redefine';
+          local *Developer::Dashboard::PathRegistry::atomic_write_secure = sub {
+            my ($self,$tmp,$dest,@rest)=@_;
+            if ( defined $dest && $dest =~ m{[/\\]\Q$name\E\.json\z} ) { $attempts++; $incident->(); die "storage refused $name\n"; }
+            return $real->($self,$tmp,$dest,@rest); };
+          local $SIG{__WARN__}=sub{};
+          $answer = $verify->($name); }
+        return ( $answer, $attempts );
+    };
+    my ( $wg, $wg_n ) = $refusing->( 'g_wgone', sub { CORE::unlink($file_of->('g_wgone')) or die $! } );
+    ok( $wg_n==1 && !lstat($file_of->('g_wgone')) && !$wg->[0] && $wg->[1] eq '',
+        '(86) write refusal plus removal inside the write: no user, no crash, write really attempted' )
+      or diag("attempts $wg_n crash [$wg->[1]] user ".($wg->[0]?'yes':'none'));
+    my ( $wr, $wr_n ) = $refusing->( 'g_wrot', sub { my $r=$record_of->('g_wrot'); $r->{password_hash}='0'x64; $r->{session_epoch}='e'x32; wfile($file_of->('g_wrot'),$JSON->encode($r)); } );
+    ok( $wr_n==1 && $record_of->('g_wrot')->{session_epoch} eq 'e'x32 && !$wr->[0] && $wr->[1] eq '',
+        '(86) write refusal plus rotation inside the write: no user, rotated record standing' );
+    {
+        no warnings 'redefine';
+        local *Developer::Dashboard::Auth::_account_lock = sub { die "lock refused\n" };
+        local $SIG{__WARN__}=sub{};
+        my $real = \&Developer::Dashboard::Auth::_pbkdf2_hmac_sha256_hex; my $fired=0; my $answer;
+        { local *Developer::Dashboard::Auth::_pbkdf2_hmac_sha256_hex = sub { my $d=$real->(@_); if(!$fired++){ CORE::unlink($file_of->('g_lock')) or die $! } $d };
+          $answer = $verify->('g_lock'); }
+        ok( $fired && !lstat($file_of->('g_lock')) && !$answer->[0] && $answer->[1] eq '',
+            '(86) lock death plus raced removal: final judgement gives no user' );
+        my $calm = $verify->('g_lockcalm');
+        ok( $calm->[0] && !defined $calm->[0]{session_epoch} && $calm->[1] eq '',
+            '(86) guard: lock death unraced keeps the epoch-less record for the named 500 seat' );
+    }
+    my %ip = ( '127.0.0.1'=>1,'127.255.0.9'=>1,'127.0.0.999'=>0,'0127.0.0.1'=>0,'127.000.0.1'=>0,
+        '0.0.0.0'=>0,'192.168.1.5'=>0,'::1'=>1,'0:0:0:0:0:0:0:1'=>1,'::'=>0,
+        '::ffff:127.0.0.1'=>1,'::FFFF:7f00:0001'=>1,'::ffff:192.168.1.5'=>0,'::ffff:127.0.0.999'=>0,
+        '::127.0.0.1'=>0,'fe80::1'=>0,'::1%lo'=>0,'localhost'=>0,''=>0,' 127.0.0.1 '=>1,
+        '::ffff:0:127.0.0.1'=>0,'64:ff9b::127.0.0.1'=>0 );
+    my @wrong = grep { ($rt->{auth}->ip_is_loopback($_)?1:0) != $ip{$_} } sort keys %ip;
+    ok( !@wrong && !$rt->{auth}->ip_is_loopback(undef),
+        '(87) mapped-IP table whole: mapped loopback loopback, mapped LAN and every lookalike fail closed, undef not loopback' )
+      or diag('wrong: '.join(', ',@wrong));
+    ok( $rt->{auth}->trust_tier(remote_addr=>'::ffff:192.168.1.5',host=>'127.0.0.1') eq 'helper'
+          && $rt->{auth}->trust_tier(remote_addr=>'::ffff:127.0.0.1',host=>'evil.example') eq 'helper',
+        '(87) mapped LAN with loopback Host elevates nothing, mapped loopback with foreign Host stays helper - rebinding held' );
+    chdir_to($REPO);
+}
+
 done_testing();
 
 __END__
