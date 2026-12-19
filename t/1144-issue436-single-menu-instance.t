@@ -1422,6 +1422,10 @@ for my $shape (
         last if process_exited($pub_worker_a);
         select undef, undef, undef, 0.25;
     }
+    # A worker that published and exited between the read
+    # and the exit check above must be judged on the record
+    # it left, not the stale read before it.
+    $pub_record_a = $read_pub_lock->($pub_lock_a);
     my $pub_worker_token = _standing_token($pub_worker_a);
     diag "publish record=[$pub_record_a] worker=$pub_worker_a token=["
       . ( defined $pub_worker_token ? $pub_worker_token : 'undef' ) . ']'
@@ -4837,7 +4841,11 @@ K479ZOMBIE
             my $file = File::Spec->catfile( $dir, 'root-pid' );
             spawn( [ '/bin/sh', '-c', '/bin/sleep 120 & echo $! > "$1"',
                      'rt-sh', $file ], {} );
-            _wait_for_file( $file, 10 );
+            # Content, never existence: the shell redirect
+            # creates the file empty before echo writes, so
+            # an existence poll under load stages no root
+            # (239 red, 19 Dec delta run, no diag to prove it).
+            _wait_for_pid_file( $file, 10 );
             my ($pid) = _slurp($file) =~ /([0-9]+)/;
             return $pid;
         };
@@ -5024,7 +5032,13 @@ K479ZOMBIE
             ok( $root && $child && defined $token
                   && !@{ $rt_admitted->(
                         $snapshot ? $snapshot->{family} : [], $child ) },
-                'issue 479: a snapshot moved inside its read hands back no replacement' );
+                'issue 479: a snapshot moved inside its read hands back no replacement' )
+              or diag 'root=' . ( $root // 'undef' )
+                . ' child=' . ( $child // 'undef' )
+                . ' token=' . ( defined $token ? 'set' : 'undef' )
+                . ' family=['
+                . join( ',', map { $_->{pid} } @{ $snapshot ? $snapshot->{family} || [] : [] } )
+                . ']';
             ok( process_running($child) && $rt_state->($child) ne 'T',
                 'issue 479: the snapshot replacement is left running, unsignalled' );
             $rt_end->( $child, $root );
