@@ -9204,6 +9204,25 @@ CHILD
             for my $branch (@branches) {
                 my ($name) = @{$branch};
                 $windows = $branch->[1];
+                # Ryan ruling, 19 Dec 2026, proof 1337
+                # macOS 926/927: own-child descent stands
+                # nowhere in 546, and macOS has no identity
+                # listing by 479 design, so descent proof
+                # cannot exist there. No skip and no ps
+                # listing in 546: where no listing exists
+                # the descendant cells assert the safe
+                # outcome by name, where one exists they
+                # stay hard exactly as before. The
+                # not-ready arm burns the whole stability
+                # budget - three polls at the stubbed
+                # interval here, 300 polls at 0.1 seconds
+                # plus each poll's work in production -
+                # which is the availability price of a
+                # wrapper shape production does not
+                # produce, never a safety waiver. macOS
+                # descent is 620/619 ground.
+                my $has_listing =
+                  defined eval { $ctx->{manager}->_identity_rows };
                 # Every contending shape the start paths
                 # refuse, at readiness: sole, beside the own
                 # child in either enumeration order, wildcard,
@@ -9347,14 +9366,36 @@ CHILD
                             eq $child_identity{startticks}
                         : ( $cell_after->{starttime} // '' )
                             eq ( $child_identity{starttime} // '' ) );
-                    ok( $cell_error eq '' && $cell_ready && $token_moved
-                          && ( $cell_after->{pid} || 0 ) == $cr
-                          && $cell_web_pid =~ /\A\Q$cr\E\s*\z/
-                          && ( $cell_after->{pid} || 0 ) != $q && $cell_kept,
-                        "readiness $name, $cell_name: ready on the own child, both records naming it, the state intact" )
-                      or diag 'ready=' . ( $cell_ready ? 1 : 0 ) . ' pid='
-                      . ( $cell_after->{pid} // 'none' )
-                      . " web_pid=$cell_web_pid r=$cr q=$q kept=$cell_kept error=$cell_error";
+                    if ($has_listing) {
+                        ok( $cell_error eq '' && $cell_ready && $token_moved
+                              && ( $cell_after->{pid} || 0 ) == $cr
+                              && $cell_web_pid =~ /\A\Q$cr\E\s*\z/
+                              && ( $cell_after->{pid} || 0 ) != $q && $cell_kept,
+                            "readiness $name, $cell_name: ready on the own child, both records naming it, the state intact" )
+                          or diag 'ready=' . ( $cell_ready ? 1 : 0 ) . ' pid='
+                          . ( $cell_after->{pid} // 'none' )
+                          . " web_pid=$cell_web_pid r=$cr q=$q kept=$cell_kept error=$cell_error";
+                    }
+                    else {
+                        # State intact whole here, pid and
+                        # token included: nothing was proven,
+                        # so nothing may be minted or moved.
+                        my %standing_whole = %{$cell_standing};
+                        my %after_whole    = %{$cell_after};
+                        delete $standing_whole{updated_at};
+                        delete $after_whole{updated_at};
+                        my $state_exact =
+                          $opaque->( \%after_whole ) eq $opaque->( \%standing_whole );
+                        ok( $cell_error eq '' && !$cell_ready && $state_exact
+                              && ( $cell_after->{pid} || 0 ) == $cp
+                              && ( $cell_after->{pid} || 0 ) != $cr
+                              && ( $cell_after->{pid} || 0 ) != $q
+                              && $cell_web_pid =~ /\A\Q$cp\E\s*\z/,
+                            "readiness $name, $cell_name: no identity listing, the unproven child never reads ready, no record naming it or the foreign pid, the state intact" )
+                          or diag 'ready=' . ( $cell_ready ? 1 : 0 ) . ' pid='
+                          . ( $cell_after->{pid} // 'none' )
+                          . " web_pid=$cell_web_pid p=$cp r=$cr q=$q exact=$state_exact error=$cell_error";
+                    }
                     $reap_family->( $cr, $cp );
                 }
                 # The family root in production. Start roots at
