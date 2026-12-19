@@ -18,9 +18,11 @@ delete @ENV{qw(DEVELOPER_DASHBOARD_BOOKMARKS DEVELOPER_DASHBOARD_RUNTIME_LAYERS 
 # carrying a byte CP1252 does not define is refused and named.
 # Disk preservation is absolute: content bytes never change.
 # Scope here is saved pages under the dashboards roots, nested
-# files included. Named residuals, not pinned: a legacy-encoded
-# directory component, static trees fenced by the outside-root cell; static
-# serving consistency and residual ticket are Ryan paper on 660, and
+# files included. AC2 static consistency is pinned here: a legacy
+# asset under dashboards/public serves byte-identical before and
+# after --fix and is never renamed or forked (static roots stand
+# inside the dashboards root, so a careless rescue walk could).
+# Named residual, not pinned: a legacy-encoded directory component, and
 # a UTF-8 save before rescue forking a twin (that forked state is
 # exactly the collision cell). POSIX byte names only: Windows and
 # macOS Unicode filesystems cannot stage these names, so the file
@@ -90,8 +92,13 @@ sub flat {
 }
 sub issue_for {
     my ( $report, $stem ) = @_;
-    my @all = qw(caf quote nest coll bad nfd660 long660 trail660);
-    my ($hit) = grep { my $f=flat($_); $f =~ /\Q$stem\E/ && !grep { $_ ne $stem && $f =~ /\Q$_\E/ } @all } legacy_issues($report);
+    my @all = qw(caf quote nest coll bad nfd660 long660 trail660 u81660 u8d660 u8f660 u90660 u9d660);
+    # Anchored filename shape, never a bare substring: "bad encoding"
+    # prose and a tempdir embedding a stem must not false-red a
+    # correct report. A name stem stands after a non-alphanumeric
+    # and is followed by its legacy byte, escape or -660, not space.
+    my $re = sub { my ($x)=@_; return qr/(?<![A-Za-z0-9])\Q$x\E(?![A-Za-z0-9 ])/ };
+    my ($hit) = grep { my $f=flat($_); $f =~ $re->($stem) && !grep { $_ ne $stem && $f =~ $re->($_) } @all } legacy_issues($report);
     return $hit;
 }
 
@@ -131,6 +138,18 @@ my $trail_name = "trail660\xe9 "; seed($trail_name, page_text('Trail660'));
 # non-page fence: legacy name outside dashboards root, and meta file inside
 open my $ofh, '>:raw', "$home/out\xe9-660" or die $!; print {$ofh} "x"; close $ofh;
 seed('meta.codes', "codes660\n");
+# Real fences inside the root: a marked staging home PageStore
+# prunes, and (AC2) a legacy static asset under public/, which is
+# a dashboards-root child and already serves.
+make_path("$root/.dd-staging-660");
+open my $mfh, '>', "$root/.dd-staging-660/.dd-staging-home" or die $!; print {$mfh} "staging\n"; close $mfh;
+seed(".dd-staging-660/stg\xe9-660", page_text('Stg660'));
+my $static_name = "stat\xe9-660.txt";
+my $static_bytes = "static660 \xe9 bytes\n";
+seed("public/others/$static_name", $static_bytes);
+require Developer::Dashboard::Web::App;
+my $app = bless { pages => $store }, 'Developer::Dashboard::Web::App';
+my $served_before = $app->static_file_response( type => 'others', file => $static_name );
 my $link_name = "link\xe9-660";
 my $linked = symlink "$root/ascii-660", "$root/$link_name";
 
@@ -143,6 +162,8 @@ my @listed_before = $store->list_saved_pages;
 ok( !( grep { /660/ && /caf/ } @listed_before ),
     'premise: legacy page invisible in listing before rescue' );
 is_deeply( disk_names(), $before, 'listing renames nothing - rescue is doctor explicit only' );
+ok( $served_before->[0] == 200 && $served_before->[2] eq $static_bytes,
+    'premise AC2: legacy static asset already serves 200 with exact bytes before rescue' );
 
 # Audit names, repairs nothing.
 my $audit = $doctor->run( fix => 0 );
@@ -205,11 +226,26 @@ my $loaded = eval { $store->load_saved_page( decode( 'UTF-8', $cafe_utf8 ) ) };
 ok( $loaded && $loaded->as_hash->{title} eq 'Cafe660', 'rescued page opens whole' ) or diag $@;
 
 ok( (grep { $_ eq $nfd_legacy } @$after) && (grep { $_ eq $nfd_twin } @$after), 'NFD twin is a collision after NFC: both stand, no fork' );
-ok( issue_for($fix,'nfd660'), 'NFD collision named for that file alone' );
+my $nfd_i = issue_for($fix,'nfd660');
+ok( $nfd_i && flat($nfd_i) =~ /colli|twin|exists|standing|normal/i, 'NFD collision named with its reason, that file alone' );
+ok( !(grep { $_ eq encode('UTF-8',"nfd660\x{e9}") } @$after), 'NFC fork target absent - copy-and-keep reds' );
+is( slurp("$root/$nfd_legacy"), page_text('NfdLegacy660'), 'NFD legacy content untouched' );
+is( slurp("$root/$nfd_twin"), page_text('NfdTwin660'), 'NFD twin content untouched' );
 ok( (grep { $_ eq $long_name } @$after), 'unrenameable too-long name stands untouched, fix did not die' );
-ok( issue_for($fix,'long660'), 'too-long refusal named' );
+my $long_i = issue_for($fix,'long660');
+ok( $long_i && flat($long_i) =~ /too long|nametoolong|length|255|exceed/i, 'too-long refusal named with its reason' );
 ok( (grep { $_ eq $trail_name } @$after), 'invalid target (trailing space) refused, not rescued unopenable' );
-ok( issue_for($fix,'trail660'), 'invalid target named' );
+my $trail_i = issue_for($fix,'trail660');
+ok( $trail_i && flat($trail_i) =~ /invalid|not a valid|trailing|whitespace|space/i, 'invalid target named with its reason' );
+ok( !(grep { $_ eq encode('UTF-8',"trail660\x{e9} ") || $_ eq encode('UTF-8',"trail660\x{e9}") } @$after),
+    'neither trailing-space nor trimmed UTF-8 target forked' );
+ok( -e "$root/.dd-staging-660/stg\xe9-660" && !-e "$root/.dd-staging-660/".encode('UTF-8',"stg\x{e9}-660"),
+    'marked staging home pruned whole: legacy page inside never rescued' );
+my $served_after = $app->static_file_response( type => 'others', file => $static_name );
+ok( $served_after->[0] == 200 && $served_after->[2] eq $static_bytes,
+    'AC2: legacy static asset serves identical after --fix' );
+ok( -e "$root/public/others/$static_name" && !-e "$root/public/others/".encode('UTF-8',"stat\x{e9}-660.txt"),
+    'AC2: static asset never renamed or forked by page rescue' );
 ok( -e "$home/out\xe9-660", 'legacy name outside dashboards root never renamed' );
 is( slurp("$root/meta.codes"), "codes660\n", 'meta file untouched' );
 is( (stat "$root/$cafe_utf8")[2] & 0777, 0600, 'rescued mode preserved 0600' );
@@ -234,6 +270,8 @@ ok( !issue_for( $second, 'caf' ),   'rescued Latin-1 page not re-reported' );
 ok( !issue_for( $second, 'quote' ), 'rescued CP1252 page not re-reported' );
 ok( issue_for( $second, 'coll' ), 'standing collision still named, never silently dropped' );
 ok( issue_for( $second, 'bad' ),  'standing undefined name still named' );
+ok( issue_for($second,'nfd660') && issue_for($second,'long660') && issue_for($second,'trail660'),
+    'second fix re-names NFD, too-long and invalid refusals, none silently dropped' );
 
 # Narrow re-attack cells: layered root, every undefined CP1252 byte,
 # valid-UTF-8 mojibake untouched, opening before rescue renames nothing.
@@ -254,7 +292,7 @@ ok( issue_for( $second, 'bad' ),  'standing undefined name still named' );
   ok(!grep({!-e "$lroot/".sprintf("u%02x660",$_).chr($_)} @undef), 'all five undefined CP1252 bytes refused untouched');
   ok(-e "$lroot/$moji", 'valid UTF-8 mojibake name correctly untouched');
   my @li=legacy_issues($r);
-  ok(!grep({ my $stem=sprintf('u%02x660',$_); !grep { flat($_) =~ /\Q$stem\E/ } @li } @undef), 'each undefined layered refusal named by its own stem');
+  ok(!grep({ !issue_for($r, sprintf('u%02x660',$_)) } @undef), 'each undefined layered refusal its own issue, aggregate cannot green');
 }
 
 done_testing();
