@@ -1359,6 +1359,18 @@ sub root_response {
         }
         $page->{meta}{source_kind} = $source_kind;
         my $mode = $params->{mode} || $body_params->{mode} || 'edit';
+        # Issue 651: the blank editor is the rename fault one
+        # route earlier. A page that had no id at all, named by
+        # its BOOKMARK and saved whole, lands where it was
+        # written on the same terms as a page_edit rename, never
+        # rendering the new page at the root it was typed into.
+        # Before any preparation, so CODE runs once on the GET
+        # that lands. A transient page, a Save and the token
+        # road below answer exactly as they did.
+        if ( $mode eq 'render' && $source_kind eq 'saved' ) {
+            my $redirect = $self->_saved_render_redirect_response( $page->id );
+            return $redirect if $redirect;
+        }
         $page = $self->_page_with_runtime_state(
             $page,
             query_params => $params,
@@ -1986,10 +1998,8 @@ sub page_edit_post_response {
             && $self->_normalized_saved_page_id( $page->id // '' )
               ne $self->_normalized_saved_page_id( $args{id} // '' ) )
         {
-            my $destination = $self->_saved_page_href( $page->id );
-            return [ 303, 'text/plain; charset=utf-8', "Redirecting\n",
-                { Location => $destination . '?dd_render=1' } ]
-              if $destination ne '';
+            my $redirect = $self->_saved_render_redirect_response( $page->id );
+            return $redirect if $redirect;
         }
         my $request_path = $args{path} ? $args{path} : '/app/' . $args{id} . '/edit';
         $request_path = '/app/' . $args{id} if $mode eq 'render' && $source_kind eq 'skill';
@@ -6237,6 +6247,25 @@ sub _saved_page_href {
     my $normalized = $self->_normalized_saved_page_id($id);
     return '' if $normalized eq '';
     return '/app/' . join '/', map { uri_escape( _utf8_bytes($_) ) } split m{/+}, $normalized;
+}
+
+# _saved_render_redirect_response($id)
+# Issue 651: the one direct Play landing, shared by the page_edit
+# rename and the blank editor at the root. The destination is the
+# ack's own - the stored id normalised by the server and
+# percent-encoded segment by segment under /app/, so no typed id
+# can name another origin - with the render marker the blur road
+# navigates with, so a nested id ending in an editor shape still
+# renders. 303, so the landing is a GET whatever posted.
+# Input: stored saved page id.
+# Output: 303 response array reference, or undef when the id
+# names no destination.
+sub _saved_render_redirect_response {
+    my ( $self, $id ) = @_;
+    my $destination = $self->_saved_page_href($id);
+    return if $destination eq '';
+    return [ 303, 'text/plain; charset=utf-8', "Redirecting\n",
+        { Location => $destination . '?dd_render=1' } ];
 }
 
 # _top_chrome_html($page, $urls)
