@@ -1389,7 +1389,14 @@ ok( -f File::Spec->catfile( $paths->dashboards_root, 'allowed-under-default' ), 
     };
     ok( $handled, 'authorized traversal bookmark POST is handled without an uncaught exception' );
     is( $response ? $response->[0] : undef, 400, 'authorized traversal bookmark POST returns HTTP 400' );
-    like( $response ? $response->[1] : '', qr{text/plain}, 'authorized traversal bookmark POST returns plain text' );
+    # Issue 651: a refused form save answers the editor standing,
+    # not a plain line over the only copy of the typed text. The
+    # whole contract, never the content type alone: HTML, the
+    # instruction form, the refusal announced, the text whole.
+    like( $response ? $response->[1] : '', qr{text/html}, 'authorized traversal bookmark POST returns the editor as HTML' );
+    like( $response ? $response->[2] : '', qr/id="instruction-form"/, 'authorized traversal bookmark POST keeps the instruction form standing' );
+    like( $response ? $response->[2] : '', qr/role="alert"/, 'authorized traversal bookmark POST announces the refusal' );
+    like( $response ? $response->[2] : '', qr/must not save/, 'authorized traversal bookmark POST keeps the typed text whole' );
     like( $response ? $response->[2] : '', qr/Invalid page id/, 'authorized traversal bookmark POST explains the invalid page id' );
     ok( !-e $outside_file, 'authorized traversal bookmark POST creates no file outside dashboards_root' );
 }
@@ -1406,7 +1413,10 @@ ok( -f File::Spec->catfile( $paths->dashboards_root, 'allowed-under-default' ), 
         headers     => { host => '127.0.0.1' },
     ) };
     is( $edit_code, 400, 'a traversal bookmark id in an edit POST body returns HTTP 400' );
-    like( $edit_type, qr{text/plain}, 'the edit POST traversal rejection is plain text' );
+    like( $edit_type, qr{text/html}, 'the edit POST traversal rejection returns the editor as HTML' );
+    like( $edit_body, qr/id="instruction-form"/, 'the edit POST traversal rejection keeps the instruction form standing' );
+    like( $edit_body, qr/role="alert"/, 'the edit POST traversal rejection announces the refusal' );
+    like( $edit_body, qr/must not save/, 'the edit POST traversal rejection keeps the typed text whole' );
     like( $edit_body, qr/Invalid page id/, 'the edit POST traversal rejection explains the invalid page id' );
     ok( !-e File::Spec->catfile( dirname( $paths->dashboards_root ), 'edit-escaped' ),
         'the edit POST traversal writes nothing outside dashboards_root' );
