@@ -2034,15 +2034,16 @@ SKIP: {
         ok( !@left, 'watcher spawn failure: no watch directory left' )
           or diag "left: @left";
     }
-    # A token mismatch names nobody, at the stop too. The
-    # watcher's pid recycled after Starman reaped it is an
-    # innocent process standing at that pid: staged for real
-    # by stopping the watcher (so it cannot act), killing the
-    # monitor, and noting that same pid with a token that is
-    # not its own. The stop must never fall back to the bare
-    # original pid - a stopped innocent would take TERM, then
-    # KILL for its T state - and must still end its own
-    # orphan worker and clear the record.
+    # Identity decides, not the raw note (Ryan, 19 Dec 2026).
+    # This cell once called the STOPped watcher a recycled
+    # innocent, but it is our own watcher: the token captured
+    # at spawn proves it stands, only its note is corrupted.
+    # Leaving it standing behind a success was the dishonest
+    # verdict class. The stop must end the proven watcher
+    # (TERM, then KILL for its T state), still end its own
+    # orphan worker and clear the record. A real stranger is
+    # different: moved identity, pinned unsignalled in the
+    # moved and mismatched-noted cells below.
     {
         my $dir = tempdir( CLEANUP => 1 );
         my $tmp = tempdir( CLEANUP => 1 );
@@ -2080,12 +2081,13 @@ SKIP: {
         ok( $staged,
             'token mismatch premise: watcher stood, monitor '
               . 'killed, its pid noted with a foreign token' );
-        ok( $watcher
-              && Developer::Dashboard::GoRoutine::process_running($watcher)
-              && ( ( eval { Developer::Dashboard::GoRoutine::process_row($watcher) }
-                    || {} )->{state} || '' ) =~ /\AT/,
-            'token mismatch: the process at the recycled pid '
-              . 'is never signalled, no bare-pid fallback' );
+        ok( $watcher && _gone_inside( 10, $watcher ),
+            'token mismatch: identity decides, the proven own '
+              . 'watcher is ended despite its corrupted note, '
+              . 'never left standing behind a success' )
+          or diag "watcher=", $watcher // 'undef', ' state=',
+          ( ( eval { Developer::Dashboard::GoRoutine::process_row($watcher) }
+              || {} )->{state} || 'none' );
         ok( _gone_inside( 10, grep { $_ != $$ } _entries($entries) )
               && _record_clear($lock),
             'token mismatch: the own orphan is ended and no '
@@ -4289,7 +4291,7 @@ WAIT
 # read beside it still opens a pipe blocking. Each road runs
 # in its own child so a hang reds inside a bound.
 SKIP: {
-    skip 'hang orphan cells need POSIX', 38 if $^O eq 'MSWin32';
+    skip 'hang orphan cells need POSIX', 39 if $^O eq 'MSWin32';
     require POSIX;
     my $script_text = <<'HANG';
 use strict; use warnings;
@@ -4493,6 +4495,12 @@ HANG
                 "hang verdict $mode: stopping file retained while it stands, no restoration" )
               or diag "standing=$standing returned=[$returned] stopping=$stopping";
 
+            if ( $mode eq 'original-mismatched-noted' ) {
+                ok( $pids[1] && kill( 0, $pids[1] )
+                      && ( ( eval { Developer::Dashboard::GoRoutine::process_row( $pids[1] ) } || {} )->{state} || '' ) !~ /\AZ/,
+                    'hang verdict original-mismatched-noted: the stranger at the mismatched note is never signalled' )
+                  or diag "stranger=$pids[1] returned=[$returned]";
+            }
             if ( $mode eq 'verdict2-worker' ) {
                 ok( !$standing || -e File::Spec->catfile( $dir, 'worker' ),
                     'hang verdict verdict2-worker: worker ended, or its note retained for retry' )
