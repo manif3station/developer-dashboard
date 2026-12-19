@@ -5,12 +5,13 @@ use warnings;
 
 our $VERSION = '6.59';
 
+use Encode qw(encode);
 use Exporter 'import';
 use IO::Compress::Gzip qw(gzip $GzipError);
 use IO::Uncompress::Gunzip qw(gunzip $GunzipError);
 use MIME::Base64 qw(encode_base64 decode_base64);
 
-our @EXPORT_OK = qw(encode_payload decode_payload);
+our @EXPORT_OK = qw(encode_payload decode_payload strip_editor_markers separate_editor_markers);
 
 # encode_payload($text)
 # Compresses and base64-encodes a text payload.
@@ -19,6 +20,11 @@ our @EXPORT_OK = qw(encode_payload decode_payload);
 sub encode_payload {
     my ($text) = @_;
     return if !defined $text;
+    # Gzip takes bytes. Text the request boundary decoded is
+    # characters, and a wide character died in the gzip while a
+    # cafe went in as a lone Latin-1 byte; flagged text is UTF-8
+    # bytes exactly once here, a byte string stands untouched.
+    $text = encode( 'UTF-8', $text ) if utf8::is_utf8($text);
 
     gzip \$text => \my $zipped
       or die "gzip failed: $GzipError";
@@ -41,6 +47,69 @@ sub decode_payload {
     return if !$ok;
 
     return $text;
+}
+
+# strip_editor_markers($query)
+# Issue 612: drops the editor's own markers from a raw query and
+# nothing else. A semicolon is only a pair separator beside a
+# marker: an ordinary semicolon value with no marker in its pair
+# forwards byte for byte, never split into two parameters, while
+# a marker joined by semicolon in either order is dropped and the
+# ordinary parameter stands as its own pair. Names are judged
+# decoded, so a percent-encoded spelling leaks no more than the
+# plain one.
+# Input: raw query string. Output: query without editor markers.
+sub strip_editor_markers { return _editor_marker_query( $_[0], 0 ); }
+
+# separate_editor_markers($query)
+# The same judgement with the markers kept: a marker joined by
+# semicolon stands as its own pair, so the one request parser
+# reads it and the ordinary pair beside it whole - query, POST
+# body and runtime state alike, never face by face. Downstream
+# deletes the markers where they must not leave.
+sub separate_editor_markers { return _editor_marker_query( $_[0], 1 ); }
+
+sub _editor_marker_query {
+    my ( $query, $keep_markers ) = @_;
+    return '' if !defined $query;
+    my $is_marker = sub {
+        my $name = ( split /=/, $_[0], 2 )[0] // '';
+        $name =~ s/\+/ /g;
+        $name =~ s/%([0-9A-Fa-f]{2})/chr hex $1/ge;
+        return $name =~ /\A(?:dd_render|dd_play|dd_autosave|dd_autosave_token|dd_ack_nonces)\z/;
+    };
+    my @parts;
+    my $stripped = 0;
+    for my $part ( split /&/, $query, -1 ) {
+        my @segments = split /;/, $part, -1;
+        if ( !grep { $is_marker->($_) } @segments ) { push @parts, $part; next; }
+        $stripped = 1;
+        # The kept segments go back as pairs the parser reads as
+        # pairs: a segment carrying '=' starts a pair, one
+        # without continues the value before it, and the pairs
+        # join with '&'. Rejoining with ';' folded the pair after
+        # a marker into the value before it, because nothing
+        # downstream splits a semicolon.
+        my @kept;
+        my @markers;
+        for my $segment (@segments) {
+            # An empty segment is the user's too: filter=a;;b is
+            # one value, and the empty piece continues it exactly
+            # as any segment without '=' does.
+            # The marker is dropped alone, no break left behind:
+            # a segment without '=' after it still continues the
+            # value before it, so filter=a;marker;;b stands whole
+            # as a;;b with no spurious parameter beside it.
+            if ( $is_marker->($segment) ) { push @markers, $segment; next; }
+            if ( @kept && index( $segment, '=' ) < 0 ) {
+                $kept[-1] .= ';' . $segment;
+            }
+            else { push @kept, $segment; }
+        }
+        push @kept, @markers if $keep_markers;
+        push @parts, join '&', @kept if @kept;
+    }
+    return $stripped ? join( '&', grep { $_ ne '' } @parts ) : $query;
 }
 
 1;
