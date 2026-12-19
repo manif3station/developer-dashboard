@@ -1,0 +1,1381 @@
+use strict;
+use warnings;
+
+# Issue 617 (479 follow-up): the serve workers starter is
+# tokenless pre-helper, and tokenless record writers can
+# deadlock a start/stop road. Pins first stacked on the
+# 479 head 79ef3224e (18 Dec 2026), re-verified whole at
+# merged master b2eb8ee0 (19 Dec 2026, 479 PR 582 and 372
+# in): 141 tests, 67 designed reds, every control and
+# standing premise green (45, 46, 50, 52 are the held
+# premises, red by design while no seam stands). Merged
+# 479 already closed, so not re-pinned as faults: the
+# proven gate and strangers never signalled, token-exact
+# standing and stopped controls, the serve starting
+# record, gate-approved generation fields
+# (_approved_record_identity_fields, complete or undef),
+# listener adoption (failed token read mints nothing),
+# real supervisor, loop and ajax records token-exact, and
+# the menu record. What remains red is this ticket whole:
+# workers starter pre-helper, the base writers, legacy
+# deadlock and naming. Proven identity stands in full: only recorded
+# pid plus ticks/creation plus own scope, rechecked before
+# signals; tokenless, legacy or ambiguous processes are
+# named, never killed. Nothing here re-widens a sweep:
+# 479's shape refusal of 'serve workers' in the late watch
+# and sweep (t/09) is not asked to move - the starter must
+# prove itself by a record or marker its own road mints,
+# and only when it actually starts the web service.
+#
+# Writer census at 79ef3224e, every identity-record writer:
+# 1. Web state, _write_web_state. Identity continuity keeps
+#    a same-pid token, but a first write whose
+#    _record_identity_fields token read failed, and the
+#    error/stopped final writes in _run_web_child when no
+#    tokened record stands, publish pid with no token.
+# 2. Supervisor state, _write_collector_supervisor_state.
+#    Self-writes stamp a token; a spawner write for another
+#    pid with a failed token read publishes pid tokenless.
+# 3. Collector loop, _write_loop_state. Same shape: self
+#    stamps, another pid tokenless stands.
+# 4. Ajax rewrite, _write_ajax_spawn_record: prints
+#    starttime unconditionally, empty when the record has
+#    none. The initial ajax writer in PageRuntime already
+#    writes none without a token - the shape to copy.
+# 5. System menu instance record, SystemMenu::Runner
+#    (missed in the first census, cross-pair attack). On a
+#    token platform the claim and completion already refuse
+#    a tokenless record, pinned below so 617 cannot regress
+#    it. None mode (Windows) writes pid only by 436's
+#    design, the menu unsupported there: named for Ryan,
+#    not silently claimed complete-or-none.
+# 6. Bare pidfiles (web, supervisor, collector .pid) carry
+#    a number only. 479 made them discovery, never proof;
+#    they are not identity records and are not pinned here,
+#    but no road may treat one as a standing generation.
+# _record_identity_fields and _loop_identity_fields are the
+# common root: a failed token read returns kind and scope
+# with no token, and every caller publishes it anyway.
+#
+# The deadlock, by code and staged below:
+# _refuse_start_over_standing_record judges the recorded
+# pid's liveness alone - no token, no status. A tokenless
+# or stopped record whose pid is live (recycled, or a
+# stranger) refuses every start for ever, while a stop
+# correctly refuses to signal the unproven holder. Start
+# blocked, stop cannot clear it: that is the deadlock.
+#
+# AC1 premise, corrected (cross-pair attack): the first
+# cell SIGSTOPped the core 0.5 seconds after its cmdline
+# appeared on an occupied port. That cmdline stands at exec,
+# before the core loads, saves config, checks running_web or
+# reaches serve_all, and nothing checked the helper absent -
+# so it could hold a process that had started nothing, and
+# would stay red under a correct fix minting the record
+# anywhere in the workers branch. Premise wrong, retired.
+# The cell now demands the hold seam explicitly. Contract
+# for the implementer: in the serve workers road, service
+# not running, after minting the complete starter record
+# and before serve_all spawns any helper, when DD_TEST_MODE
+# stands and DD_TEST_HOLD_SERVE_WORKERS names a path, write
+# "<path>.held" carrying exactly the starter pid and one
+# newline, nothing else, and wait until "<path>.release"
+# stands or the bound expires, then proceed with the serve
+# either way. The bound is 600 seconds unless
+# DD_TEST_HOLD_SERVE_WORKERS_BOUND names a positive number
+# of seconds in test mode; an unbounded wait, a release
+# road nobody reads, and a bound that dies instead of
+# serving are all faults, each pinned below. Test-mode
+# only: the hold variable alone must be ignored (pinned),
+# though an operator setting both variables in production
+# can still hold a start bounded - DD_TEST_MODE is an
+# environment switch, not a security boundary, and the
+# earlier no-production-hold claim was an overclaim. The
+# exact 600 second default is not judged (a suite cannot
+# wait it); what is judged is that the hold sustains
+# through every cell and still stands at the pre-stop
+# re-premise, so a 15 second hold cannot green. Timing
+# floors alone are backwards under load - a slow startup
+# hides an instant proceed - so helper absence (no
+# descendant, no record) is the discriminator beside
+# every floor. A double-forked unrecorded helper escapes
+# that check; no such road stands in serve_all today and
+# it would be unprovable by 479's gate, named. No helper while held means more
+# than no listener: no descendant of the starter in the
+# native table and no own identity record naming another
+# live pid, since a helper can stand unlistening, and a
+# detached one still names the starter as parent while it
+# lives or stands in its own record.
+# Until seam and record land the cell is red by design: the
+# starter serves and exits, no held file, and every
+# stoppable cell requires the held premise so an exited
+# starter cannot pass vacuously.
+#
+# Unruled, for Ryan: what 'set aside safely' means on disk
+# (these pins require only named, not signalled, and the
+# road completes), the naming channel (a warning is
+# accepted here), whether a starter whose token cannot be
+# read may run at all, and which port a workers starter
+# record names when it starts on the defaults.
+
+use Cwd qw(getcwd);
+use File::Path qw(make_path);
+use File::Spec;
+use File::Temp qw(tempdir);
+use IO::Socket::INET;
+use Test::More;
+use Time::HiRes qw(sleep time);
+
+use lib 'lib';
+use Developer::Dashboard::Collector;
+use Developer::Dashboard::CollectorRunner;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::GoRoutine ();
+use Developer::Dashboard::JSON qw(json_encode);
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::RuntimeManager;
+use Developer::Dashboard::SystemMenu::Runner;
+
+my $repo = getcwd();
+my @own;
+END { kill 9, grep { $_ && $_ != $$ } @own }
+
+sub _manager {
+    my ($home) = @_;
+    my $paths  = Developer::Dashboard::PathRegistry->new( home => $home );
+    my $files  = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    my $config = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+    my $store  = Developer::Dashboard::Collector->new( paths => $paths );
+    my $runner = Developer::Dashboard::CollectorRunner->new(
+        collectors => $store, files => $files, paths => $paths );
+    my $manager = Developer::Dashboard::RuntimeManager->new(
+        app_builder => sub { die "no app in this file\n" },
+        config => $config, files => $files, paths => $paths, runner => $runner,
+    );
+    return ( $manager, $paths, $files, $config, $runner );
+}
+
+our $signal_file;
+my @strangers;
+my $sleeper_count = 0;
+sub _sleeper {
+    # kill(0) proves alive, never unsignalled (Ruth): the
+    # innocent records every trappable signal it receives.
+    my $ready = $signal_file . '.ready.' . ++$sleeper_count;
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, '-e', q{
+            my $f = $ARGV[0];
+            for my $s (qw(TERM INT HUP USR1 USR2 PIPE)) {
+                $SIG{$s} = sub { open my $h, '>>', $f; print {$h} "$s\n"; close $h };
+            }
+            open my $r, '>', $ARGV[1]; close $r;
+            while (1) { sleep 1 }
+          }, $signal_file, $ready ], {} );
+    push @own, $pid;
+    push @strangers, $pid;
+    my $d = time() + 10;
+    sleep 0.05 while time() < $d && !-e $ready;
+    return $pid;
+}
+
+sub _write_raw {
+    my ( $file, $data ) = @_;
+    my ($dir) = $file =~ /\A(.*)[\/\\][^\/\\]+\z/;
+    make_path($dir) if $dir && !-d $dir;
+    open my $fh, '>:raw', $file or die "$file: $!";
+    print {$fh} ref $data ? json_encode($data) : $data;
+    CORE::close $fh;
+}
+
+# One real serve-workers starter in an isolated home, hold
+# seam armed. A bound, when given, rides the test-mode
+# override; without one the contract default stands, so a
+# release cell cannot be passed by the bound expiring.
+sub _spawn_held_starter {
+    my ( $home, $port, $hold, $bound ) = @_;
+    my $starter;
+    {
+        local $ENV{HOME} = $home;
+        local $ENV{DEVELOPER_DASHBOARD_LIFETIME_PID} = $$;
+        local $ENV{DD_TEST_MODE} = 1;
+        local $ENV{DD_TEST_HOLD_SERVE_WORKERS} = $hold;
+        local $ENV{DD_TEST_HOLD_SERVE_WORKERS_BOUND} = $bound;
+        delete $ENV{DD_TEST_HOLD_SERVE_WORKERS_BOUND} if !defined $bound;
+        local $ENV{PERL5LIB} = join ':',
+          grep { defined && $_ ne '' }
+          ( File::Spec->catdir( $repo, 'blib', 'arch' ),
+            File::Spec->catdir( $repo, 'blib', 'lib' ), $ENV{PERL5LIB} );
+        $starter = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, "-I$repo/lib", "$repo/bin/d2", 'serve', 'workers', '2',
+              '--host', '127.0.0.1', '--port', $port ],
+            { stdout => "$home/out", stderr => "$home/err" } );
+    }
+    push @own, $starter;
+    my $deadline = time() + 90;
+    sleep 0.1 while time() < $deadline && !-e "$hold.held"
+      && !Developer::Dashboard::GoRoutine::process_exited($starter);
+    # The file can stand a breath before its one line is
+    # flushed; wait briefly for a newline-ended read so a
+    # correct seam is never faulted for the race, while
+    # wrong content still stands to be judged exact.
+    my $content = '';
+    my $flush = time() + 5;
+    while (1) {
+        if ( open my $fh, '<', "$hold.held" ) { local $/; $content = <$fh> // ''; CORE::close $fh }
+        last if $content =~ /\n\z/ || time() >= $flush || !-e "$hold.held";
+        sleep 0.05;
+    }
+    my $held_at = time();
+    my $held = $content eq "$starter\n"
+      && !Developer::Dashboard::GoRoutine::process_exited($starter) ? 1 : 0;
+    return ( $starter, $held, $content, $held_at );
+}
+
+sub _free_port {
+    my $probe = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1, Proto => 'tcp' )
+      or die "cannot find a port: $!";
+    my $port = $probe->sockport;
+    CORE::close $probe;
+    return $port;
+}
+
+sub _listens_within {
+    my ( $port, $seconds ) = @_;
+    my $deadline = time() + $seconds;
+    while ( time() < $deadline ) {
+        my $sock = IO::Socket::INET->new(
+            PeerAddr => '127.0.0.1', PeerPort => $port, Proto => 'tcp', Timeout => 2 );
+        if ($sock) { CORE::close $sock; return 1 }
+        sleep 0.25;
+    }
+    return 0;
+}
+
+# Timing floors (cross-pair attack: a seam that writes the
+# held file and proceeds at once passed both exit cells,
+# and a single no-listener probe a breath after the held
+# file proves nothing, since a serve takes seconds to
+# listen). Load only stretches these windows, never
+# shrinks them: no listener may stand at any poll inside
+# a floor window, and the bound cell judges when the
+# first listener actually stood.
+sub _listener_stands {
+    my ($port) = @_;
+    my $sock = IO::Socket::INET->new(
+        PeerAddr => '127.0.0.1', PeerPort => $port, Proto => 'tcp', Timeout => 2 );
+    CORE::close $sock if $sock;
+    return $sock ? 1 : 0;
+}
+
+sub _no_listener_until {
+    my ( $port, $until ) = @_;
+    while ( time() < $until ) {
+        return 0 if _listener_stands($port);
+        sleep 0.25;
+    }
+    return _listener_stands($port) ? 0 : 1;
+}
+
+sub _first_listener_within {
+    my ( $port, $seconds ) = @_;
+    my $deadline = time() + $seconds;
+    while ( time() < $deadline ) {
+        return time() if _listener_stands($port);
+        sleep 0.25;
+    }
+    return undef;
+}
+
+sub _no_helper_standing {
+    my ( $manager, $starter ) = @_;
+    my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
+    return 0 if !$table || $table->{table_absent};
+    my @rows = @{ $table->{rows} || [] };
+    my ($own) = grep { $_->{pid} == $starter } @rows;
+    return 0 if !$own;
+    my @desc = @{ Developer::Dashboard::GoRoutine::descendants_of( \@rows, $starter ) || [] };
+    my @records = eval { $manager->_identity_records };
+    return 0 if $@;    # a failed records read is not no records
+    my @other = grep { $_->{pid} && $_->{pid} =~ /\A\d+\z/
+        && $_->{pid} != $starter && kill( 0, $_->{pid} ) } @records;
+    return ( !@desc && !@other ) ? 1 : 0;
+}
+
+sub _cleanup_instance {
+    my ( $manager, $starter ) = @_;
+    my @records = eval { $manager->_identity_records };
+    my %stranger = map { $_ => 1 } @strangers;
+    kill 'KILL', grep { $_ && $_ != $$ && !$stranger{$_} } $starter, map { $_->{pid} } @records;
+}
+
+# Real d2 stop in one isolated home, bounded. Returns
+# (exited, output) so a caller can judge naming as well as
+# completion; the stop child is always reaped by KILL here.
+my $stop_count = 0;
+sub _real_d2_stop {
+    my ($stop_home) = @_;
+    my $tag = ++$stop_count;    # a home driven twice never reads the first stop's output
+    my %env = (
+        HOME => $stop_home,
+        DEVELOPER_DASHBOARD_LIFETIME_PID => $$,
+        PERL5LIB => join( ':',
+            grep { defined && $_ ne '' }
+            ( File::Spec->catdir( $repo, 'blib', 'arch' ),
+              File::Spec->catdir( $repo, 'blib', 'lib' ), $ENV{PERL5LIB} ) ),
+    );
+    my $stop;
+    {
+        local @ENV{ keys %env } = values %env;
+        local $ENV{DD_TEST_MODE}; delete $ENV{DD_TEST_MODE};
+        local $ENV{DD_TEST_HOLD_SERVE_WORKERS}; delete $ENV{DD_TEST_HOLD_SERVE_WORKERS};
+        $stop = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, "-I$repo/lib", "$repo/bin/d2", 'stop', '-o', 'json' ],
+            { stdout => "$stop_home/stop-out-$tag", stderr => "$stop_home/stop-err-$tag" } );
+    }
+    push @own, $stop;
+    my $deadline = time() + 120;
+    sleep 0.25 while time() < $deadline
+      && !Developer::Dashboard::GoRoutine::process_exited($stop);
+    my $exited = Developer::Dashboard::GoRoutine::process_exited($stop) ? 1 : 0;
+    kill 'KILL', $stop;
+    my $output = '';
+    for my $file ( "$stop_home/stop-out-$tag", "$stop_home/stop-err-$tag" ) {
+        if ( open my $fh, '<', $file ) { local $/; $output .= <$fh> // ''; CORE::close $fh }
+    }
+    return ( $exited, $output );
+}
+
+sub _slurp617 {
+    my $out = '';
+    for my $f (@_) { if ( open my $fh, '<', $f ) { local $/; $out .= <$fh> // ''; CORE::close $fh } }
+    return $out;
+}
+
+# One real foreground serve in an isolated home. Returns
+# (pid, served); output stands in out-<tag>/err-<tag> so a
+# sequence never reads an earlier run's naming.
+sub _real_foreground_serve {
+    my ( $h, $port, $tag ) = @_;
+    my $serve;
+    {
+        local $ENV{HOME} = $h;
+        local $ENV{DEVELOPER_DASHBOARD_LIFETIME_PID} = $$;
+        local $ENV{DD_TEST_MODE}; delete $ENV{DD_TEST_MODE};
+        local $ENV{DD_TEST_HOLD_SERVE_WORKERS}; delete $ENV{DD_TEST_HOLD_SERVE_WORKERS};
+        local $ENV{PERL5LIB} = join ':', grep { defined && $_ ne '' }
+          ( File::Spec->catdir( $repo, 'blib', 'arch' ),
+            File::Spec->catdir( $repo, 'blib', 'lib' ), $ENV{PERL5LIB} );
+        $serve = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, "-I$repo/lib", "$repo/bin/d2", 'serve', '--foreground',
+              '--host', '127.0.0.1', '--port', $port ],
+            { stdout => "$h/out-$tag", stderr => "$h/err-$tag" } );
+    }
+    push @own, $serve;
+    my $deadline = time() + 90;
+    my $served = 0;
+    while ( time() < $deadline ) {
+        if ( _listener_stands($port) ) { $served = 1; last }
+        last if Developer::Dashboard::GoRoutine::process_exited($serve);
+        sleep 0.25;
+    }
+    return ( $serve, $served );
+}
+
+
+my $home = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home;
+local $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
+delete $ENV{DEVELOPER_DASHBOARD_STATE_ROOT};
+my ( $manager, $paths, $files, $config, $runner ) = _manager($home);
+$signal_file = "$home/i617-signals";
+my $innocent = _sleeper();
+ok( kill( 0, $innocent ), 'premise: the innocent sleeper stands' );
+
+# AC3: tokenless legacy never deadlocks, never signalled.
+for my $case (
+    [ 'tokenless running', { pid => $innocent, port => 1, status => 'running' } ],
+    [ 'stopped, pid recycled', { pid => $innocent, port => 1, status => 'stopped' } ],
+    [ 'pid only', { pid => $innocent } ],
+  )
+{
+    my ( $name, $record ) = @$case;
+    _write_raw( $files->web_state, $record );
+    my @warnings;
+    my $started = time();
+    my $ok = eval {
+        local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+        $manager->_refuse_start_over_standing_record;
+        1;
+    };
+    my $error = $@;
+    ok( $ok, "617 legacy: a $name web record naming a live stranger does not refuse the start" )
+      or diag "error: $error";
+    ok( time() - $started < 30, "617 legacy: the $name judgement is bounded" );
+    like( join( '', @warnings ), qr/(?:tokenless|legacy|unproven|no (?:start )?token)[^\n]*\b$innocent\b|\b$innocent\b[^\n]*(?:tokenless|legacy|unproven)/i,
+        "617 legacy: the $name record is named, not silently dropped" );
+    ok( kill( 0, $innocent ), "617 legacy: the stranger is never signalled ($name)" );
+}
+
+# Control: a proven standing record still refuses, so
+# refusing nothing cannot pass.
+{
+    my %identity = $manager->_record_identity_fields( $innocent, 'serve' );
+    SKIP: {
+        skip 'no identity token readable on this leg; control owed', 2
+          if !defined $identity{startticks} && !defined $identity{starttime};
+        _write_raw( $files->web_state,
+            { pid => $innocent, port => 1, status => 'running', %identity } );
+        my $ok = eval { $manager->_refuse_start_over_standing_record; 1 };
+        ok( !$ok && $@ =~ /retained|standing/i,
+            '617 control: a token-exact standing record still refuses a second serve' );
+        ok( kill( 0, $innocent ), '617 control: refusal signals nobody' );
+    }
+    unlink $files->web_state;
+}
+
+# Ruth attack: token-exact but stopped. Status is a claim,
+# the token is proof: a proven holder still standing must
+# retain its record, or a fix that ignores every stopped
+# record spawns a second serve beside its own generation.
+{
+    my %identity = $manager->_record_identity_fields( $innocent, 'serve' );
+    SKIP: {
+        skip 'no identity token readable on this leg; tokened stopped owed', 2
+          if !defined $identity{startticks} && !defined $identity{starttime};
+        _write_raw( $files->web_state,
+            { pid => $innocent, port => 1, status => 'stopped', %identity } );
+        my $ok = eval { $manager->_refuse_start_over_standing_record; 1 };
+        ok( !$ok && $@ =~ /retained|standing/i,
+            '617 control: a token-exact stopped record over a live proven holder still refuses' );
+        ok( kill( 0, $innocent ), '617 control: the stopped refusal signals nobody' );
+    }
+    unlink $files->web_state;
+}
+
+# Cross-pair attack: a token standing but mismatched is the
+# recycled generation itself, not proof. Liveness alone
+# refuses over it exactly as over a tokenless record.
+{
+    my %identity = $manager->_record_identity_fields( $innocent, 'serve' );
+    SKIP: {
+        skip 'no identity token readable on this leg; mismatch owed', 3
+          if !defined $identity{startticks} && !defined $identity{starttime};
+        $identity{startticks} += 999_999 if defined $identity{startticks};
+        $identity{starttime}  += 999_999 if defined $identity{starttime};
+        _write_raw( $files->web_state,
+            { pid => $innocent, port => 1, status => 'running', %identity } );
+        my @warnings;
+        my $ok = eval {
+            local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+            $manager->_refuse_start_over_standing_record;
+            1;
+        };
+        ok( $ok, '617 legacy: a mismatched-token record naming a live stranger does not refuse the start' )
+          or diag "error: $@";
+        like( join( '', @warnings ), qr/(?:tokenless|legacy|unproven|stale|mismatch|does not match|recycled)[^\n]*\b$innocent\b|\b$innocent\b[^\n]*(?:unproven|stale|mismatch|recycled)/i,
+            '617 legacy: the mismatched record is named' );
+        ok( kill( 0, $innocent ), '617 legacy: the mismatched stranger is never signalled' );
+    }
+    unlink $files->web_state;
+}
+
+
+# AC2: each writer seat. A writer handed a pid with no
+# token and no tokened record standing must publish a
+# complete proven record or none - never pid tokenless.
+# Reading the live token itself is a complete record and
+# passes; so is refusing the pid.
+sub _tokenless_pid_standing {
+    my ($record) = @_;
+    return 0 if ref $record ne 'HASH' || !$record->{pid};
+    return ( !defined $record->{startticks} && !defined $record->{starttime} ) ? 1 : 0;
+}
+
+{
+    eval { $manager->_write_web_state( { pid => $innocent, status => 'running', port => 1 } ) };
+    ok( !_tokenless_pid_standing( eval { $manager->web_state } ),
+        '617 writer: the web state writer never publishes a tokenless pid' );
+    unlink $files->web_state;
+
+    eval {
+        $manager->_write_collector_supervisor_state(
+            { pid => $innocent, status => 'running', watched_names => [] } );
+    };
+    ok( !_tokenless_pid_standing( eval { $manager->_collector_supervisor_state } ),
+        '617 writer: the supervisor writer never publishes a tokenless pid' );
+
+    my $loop_dir = $paths->collector_dir('i617.collector');
+    make_path($loop_dir) if !-d $loop_dir;
+    eval { $runner->_write_loop_state( 'i617.collector', { pid => $innocent, status => 'running' } ) };
+    ok( !_tokenless_pid_standing( eval { $runner->loop_state('i617.collector') } ),
+        '617 writer: the collector loop writer never publishes a tokenless pid' );
+
+    my $ajax = File::Spec->catfile( $home, 'i617-ajax.record' );
+    my $wrote = eval {
+        $manager->_write_ajax_spawn_record(
+            { file => $ajax, pid => $innocent, pgid => $innocent } );
+    };
+    my $body = '';
+    if ( open my $fh, '<', $ajax ) { local $/; $body = <$fh> // ''; CORE::close $fh }
+    ok( $body eq '' || $body =~ /^start(?:time|ticks)=\d+/m,
+        '617 writer: the ajax rewrite never publishes a record with an empty token' )
+      or diag "ajax record: $body";
+}
+
+# A token read that fails is the common root, at EVERY
+# writer (cross-pair attack: web alone was pinned). The
+# token seams return undef, so no writer can legitimately
+# read the live token; complete-or-none then means none.
+{
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::_identity_token = sub { return undef };
+    local *Developer::Dashboard::CollectorRunner::_loop_start_token = sub { return undef };
+    unlink $files->web_state;
+    eval {
+        $manager->_write_web_state( {
+            pid => $innocent, status => 'running', port => 1,
+            $manager->_record_identity_fields( $innocent, 'serve' ),
+        } );
+    };
+    ok( !_tokenless_pid_standing( eval { $manager->web_state } ),
+        '617 writer: a failed token read leaves no tokenless web record' );
+    unlink $files->web_state;
+
+    eval {
+        $manager->_write_collector_supervisor_state( {
+            pid => $innocent, status => 'running', watched_names => [],
+            $manager->_record_identity_fields( $innocent, 'collector-supervisor' ),
+        } );
+    };
+    ok( !_tokenless_pid_standing( eval { $manager->_collector_supervisor_state } ),
+        '617 writer: a failed token read leaves no tokenless supervisor record' );
+
+    my $dir = $paths->collector_dir('i617.failed');
+    make_path($dir) if !-d $dir;
+    eval {
+        $runner->_write_loop_state( 'i617.failed',
+            { pid => $innocent, status => 'running', $runner->_loop_identity_fields($innocent) } );
+    };
+    ok( !_tokenless_pid_standing( eval { $runner->loop_state('i617.failed') } ),
+        '617 writer: a failed token read leaves no tokenless loop record' );
+
+    # Self-stamp shape: a loop writing its own state whose
+    # token read fails must not publish itself tokenless.
+    my $self_dir = $paths->collector_dir('i617.self');
+    make_path($self_dir) if !-d $self_dir;
+    eval { $runner->_write_loop_state( 'i617.self', { pid => $$, status => 'running' } ) };
+    ok( !_tokenless_pid_standing( eval { $runner->loop_state('i617.self') } ),
+        '617 writer: a failed self token read leaves no tokenless loop record' );
+
+    # Ruth attack: supervisor self-stamp. Its own token read
+    # fails, so it must not publish itself tokenless either.
+    eval {
+        $manager->_write_collector_supervisor_state(
+            { pid => $$, status => 'running', watched_names => [] } );
+    };
+    ok( !_tokenless_pid_standing( eval { $manager->_collector_supervisor_state } ),
+        '617 writer: a failed supervisor self token read leaves no tokenless record' );
+
+    my $ajax = File::Spec->catfile( $home, 'i617-ajax-failed.record' );
+    my %fields = $manager->_record_identity_fields( $innocent, 'ajax' );
+    eval {
+        $manager->_write_ajax_spawn_record(
+            { file => $ajax, pid => $innocent, pgid => $innocent, %fields } );
+    };
+    my $body = '';
+    if ( open my $fh, '<', $ajax ) { local $/; $body = <$fh> // ''; CORE::close $fh }
+    ok( $body eq '' || $body =~ /^start(?:time|ticks)=\d+/m,
+        '617 writer: a failed token read leaves no tokenless ajax record' )
+      or diag "ajax record: $body";
+}
+
+# Ruth attack: the web final writers themselves, not only
+# _write_web_state handed a pid. The real _run_web_child
+# road with a fake daemon; the standing record is removed
+# while it serves, so identity continuity has no token to
+# keep, then it errors and, separately, stops. Neither
+# final may publish this pid tokenless.
+{
+    package I617Daemon;
+    sub sockhost { '127.0.0.1' }
+    sub sockport { 1 }
+    package I617Server;
+    sub start_daemon { bless {}, 'I617Daemon' }
+    sub serve_daemon {
+        my ($self) = @_;
+        unlink $self->{state};
+        die "i617 serve error\n" if $self->{mode} eq 'error';
+        return 1;
+    }
+    package main;
+    for my $mode (qw(error stopped)) {
+        unlink $files->web_state;
+        my $state = $files->web_state;
+        local $manager->{app_builder} = sub {
+            bless { mode => $mode, state => $state }, 'I617Server';
+        };
+        open my $writer, '>', File::Spec->catfile( $home, "i617-pipe-$mode" )
+          or die "pipe file: $!";
+        my $rc = eval {
+            $manager->_run_web_child( $writer, '127.0.0.1', 1,
+                detach => 0, redirect => 0, workers => 1 );
+        };
+        CORE::close $writer;
+        is( $rc, $mode eq 'error' ? 1 : 0,
+            "617 premise: the web child road reached its $mode final" );
+        ok( !_tokenless_pid_standing( eval { $manager->web_state } ),
+            "617 writer: the web $mode final never publishes a tokenless pid" );
+        unlink $files->web_state;
+    }
+}
+
+# Positive controls (cross-pair attack): complete-or-none
+# must not be met by writing nothing ever. With a readable
+# token every writer publishes pid, token, kind and scope.
+# Ruth attack: a token merely defined is not proof. At
+# least one token field must stand, and every token field
+# standing must equal the live process token exact.
+sub _token_exact {
+    my ( $record, $expected ) = @_;
+    my $seen = 0;
+    for my $key (qw(startticks starttime)) {
+        next if !defined $record->{$key};
+        return 0 if !defined $expected->{$key}
+          || "$record->{$key}" ne "$expected->{$key}";
+        $seen++;
+    }
+    return $seen ? 1 : 0;
+}
+sub _complete_record {
+    my ( $record, $pid, $kind, $expected ) = @_;
+    return 0 if ref $record ne 'HASH';
+    return ( ( $record->{pid} // 0 ) == $pid
+          && _token_exact( $record, $expected )
+          && ( $record->{kind} // '' ) eq $kind
+          && ( $record->{runtime} // '' ) eq $paths->state_root
+          && ( $record->{home} // '' ) eq $paths->home ) ? 1 : 0;
+}
+{
+    my %probe = $manager->_record_identity_fields( $innocent, 'serve' );
+    SKIP: {
+        skip 'no identity token readable on this leg; positives owed', 4
+          if !defined $probe{startticks} && !defined $probe{starttime};
+        $manager->_write_web_state( { pid => $innocent, status => 'running', port => 1, %probe } );
+        ok( _complete_record( $manager->web_state, $innocent, 'serve', \%probe )
+              && ( $manager->web_state->{port} // 0 ) == 1,
+            '617 writer: the web writer publishes a complete token-exact record' );
+        unlink $files->web_state;
+        $manager->_write_collector_supervisor_state( {
+            pid => $innocent, status => 'running', watched_names => [],
+            $manager->_record_identity_fields( $innocent, 'collector-supervisor' ) } );
+        ok( _complete_record( $manager->_collector_supervisor_state, $innocent, 'collector-supervisor', \%probe ),
+            '617 writer: the supervisor writer publishes a complete proven record' );
+        my $dir = $paths->collector_dir('i617.positive');
+        make_path($dir) if !-d $dir;
+        my %loop_fields = $runner->_loop_identity_fields($innocent);
+        $runner->_write_loop_state( 'i617.positive',
+            { pid => $innocent, status => 'running', %loop_fields } );
+        ok( _complete_record( $runner->loop_state('i617.positive'), $innocent, 'collector', \%loop_fields ),
+            '617 writer: the loop writer publishes a complete proven record' );
+        my $ajax = File::Spec->catfile( $home, 'i617-ajax-positive.record' );
+        my %f = $manager->_record_identity_fields( $innocent, 'ajax' );
+        $f{starttime} //= $f{startticks};
+        $manager->_write_ajax_spawn_record(
+            { file => $ajax, pid => $innocent, pgid => $innocent, stored_pairs => [ [ $innocent, 12345, 678 ] ], %f } );
+        my $body = '';
+        if ( open my $fh, '<', $ajax ) { local $/; $body = <$fh> // ''; CORE::close $fh }
+        my %ajax_rec = $body =~ /^(\w+)=(.*)$/mg;
+        ok( ( $ajax_rec{pid} // 0 ) == $innocent
+              && _token_exact( \%ajax_rec, \%f )
+              && ( $ajax_rec{kind} // '' ) eq 'ajax'
+              && ( $ajax_rec{runtime} // '' ) eq $paths->state_root
+              && ( $ajax_rec{home} // '' ) eq $paths->home
+              && ( $ajax_rec{pgid} // 0 ) == $innocent
+              && $body =~ /^pair=$innocent:12345:678$/m
+              && !( grep { !/\A\w+=[^\n]*\S[^\n]*\z/ } grep { /\S/ } split( /\n/, $body ) ),
+            '617 writer: the ajax writer publishes a complete token-exact record' )
+          or diag "ajax record: $body";
+    }
+}
+
+# System menu writer, token platform: completion lands the
+# token, and a failed token read completes nothing.
+{
+    package I617Store;
+    sub list_indicators { return () }
+    package main;
+    my $lock = File::Spec->catfile( $home, 'i617-menu.lock' );
+    local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+    my $menu = Developer::Dashboard::SystemMenu::Runner->new(
+        config => {}, store => bless( {}, 'I617Store' ), platform => 'linux' );
+    my $mode = $menu->_token_mode;
+    SKIP: {
+        skip 'none-token platform; menu record named in header, not passed', 3
+          if $mode eq 'none';
+        _write_raw( $lock, "spawning $$\n" );
+        my ($status) = $menu->_complete_instance_record( $innocent, $mode );
+        my $record = '';
+        if ( open my $fh, '<', $lock ) { local $/; $record = <$fh> // ''; CORE::close $fh }
+        ok( $status eq 'done' && $record =~ /\A$innocent \S+\n\z/,
+            '617 writer: the menu completion publishes pid with its token' )
+          or diag "status=$status record=$record";
+        _write_raw( $lock, "spawning $$\n" );
+        my ($failed) = do {
+            no warnings 'redefine';
+            local *Developer::Dashboard::SystemMenu::Runner::_table_row =
+              sub { return { state => 'S', start_token => undef } };
+            local *Developer::Dashboard::SystemMenu::Runner::_start_ticks = sub { return undef };
+            $menu->_complete_instance_record( $innocent, $mode );
+        };
+        $record = '';
+        if ( open my $fh, '<', $lock ) { local $/; $record = <$fh> // ''; CORE::close $fh }
+        is( $failed, 'error', '617 writer: a failed menu token read is an error, not a record' );
+        unlike( $record, qr/\A$innocent\s*\z/,
+            '617 writer: no tokenless menu worker record stands' );
+    }
+}
+
+# AC1: the real workers starter, held by the demanded seam
+# after its record, before any helper.
+SKIP: {
+    skip 'real workers road is POSIX here; Windows owed named', 14
+      if $^O eq 'MSWin32';
+    my $port  = _free_port();
+    my $home2 = tempdir( CLEANUP => 1 );
+    my $hold  = "$home2/hold";
+    my ( $starter, $held, $held_pid, $held_at ) = _spawn_held_starter( $home2, $port, $hold, undef );
+    ok( $held,
+        '617 AC1: the hold seam holds the real workers starter after its record, before the helper' )
+      or diag "held file: $held_pid starter=$starter exited="
+      . ( Developer::Dashboard::GoRoutine::process_exited($starter) ? 1 : 0 );
+    is( $held_pid, "$starter\n",
+        '617 AC1: the held file carries exactly the starter pid and one newline, nothing else' );
+    ok( $held && _no_listener_until( $port, $held_at + 10 )
+          && !Developer::Dashboard::GoRoutine::process_exited($starter),
+        '617 AC1: the hold sustains a full 10 seconds, no listener at any poll and the starter still standing, never an instant proceed' );
+    my $listener = IO::Socket::INET->new(
+        PeerAddr => '127.0.0.1', PeerPort => $port, Proto => 'tcp', Timeout => 2 );
+    ok( $held && !$listener,
+        '617 premise: no helper stands on the port while the starter is held' );
+    CORE::close $listener if $listener;
+    my ($m2) = _manager($home2);
+    {
+        my $table = eval { Developer::Dashboard::GoRoutine::process_table() } || {};
+        my @rows  = @{ $table->{rows} || [] };
+        my ($own_row) = grep { $_->{pid} == $starter } @rows;
+        my @descendants = $own_row
+          ? @{ Developer::Dashboard::GoRoutine::descendants_of( \@rows, $starter ) || [] }
+          : ('no starter row');
+        my @recorded = grep {
+            $_->{pid} && $_->{pid} =~ /\A\d+\z/ && $_->{pid} != $starter
+              && kill( 0, $_->{pid} )
+        } eval { $m2->_identity_records };
+        ok( $held && !$table->{table_absent} && $own_row && !@descendants && !@recorded,
+            '617 premise: no helper process stands while held, no descendant and no own record naming another live pid' )
+          or diag "descendants=@descendants recorded="
+          . join( ',', map { $_->{pid} } @recorded )
+          . " table_absent=" . ( $table->{table_absent} ? 1 : 0 );
+    }
+    my $verdict = eval { $m2->_identity_gate( [ $starter, $innocent ], kind => 'serve' ) } || {};
+    ok( $held && $verdict->{$starter},
+        '617 AC1: the workers starter that starts the web service is provable pre-helper by its own instance' );
+    ok( !$verdict->{$innocent},
+        '617 AC1: an innocent beside it proves nobody' );
+    my $home3 = tempdir( CLEANUP => 1 );
+    my ($m3) = _manager($home3);
+    my $foreign = eval { $m3->_identity_gate( [$starter], kind => 'serve' ) } || {};
+    ok( !$foreign->{$starter},
+        '617 AC1: a neighbour instance cannot prove this starter' );
+    # Provable is not stoppable. The starter waits in the seam
+    # with default signal handling, so an own stop needs no
+    # escalation beyond its normal road; every cell below
+    # requires the held premise.
+    ok( $held && !Developer::Dashboard::GoRoutine::process_exited($starter)
+          && !_listener_stands($port) && _no_helper_standing( $m2, $starter ),
+        '617 AC1 pre-stop re-premise: still held, no listener and no helper, immediately before the neighbour stop - a 15 second hold cannot green' );
+    my ($neighbour_exited) = _real_d2_stop($home3);
+    ok( $held && $neighbour_exited
+          && !Developer::Dashboard::GoRoutine::process_exited($starter),
+        '617 AC1: the neighbour real stop leaves this starter standing' );
+    ok( $held && !Developer::Dashboard::GoRoutine::process_exited($starter)
+          && !_listener_stands($port) && _no_helper_standing( $m2, $starter ),
+        '617 AC1 pre-stop re-premise: still held with no helper immediately before the own stop' );
+    my ($own_exited) = _real_d2_stop($home2);
+    ok( $held && $own_exited, '617 AC1: the own instance real stop completes bounded' );
+    my $gone_deadline = time() + 30;
+    sleep 0.25 while time() < $gone_deadline
+      && !Developer::Dashboard::GoRoutine::process_exited($starter);
+    ok( $held && Developer::Dashboard::GoRoutine::process_exited($starter),
+        '617 AC1: the workers starter is stoppable by its own instance pre-helper' );
+    ok( kill( 0, $innocent ), '617 AC1: the own stop signals no innocent' );
+    _cleanup_instance( $m2, $starter );
+}
+
+# The seam itself, both exits (cross-pair attack: a bound
+# named in a comment and a release file nobody reads would
+# have passed the cell above; then, a seam that writes the
+# held file and proceeds at once passed both exits, since
+# the release was written immediately and the bound cell
+# judged only that a listener eventually stood). Now each
+# exit carries a timing floor load cannot shrink. Release:
+# the default bound, a full 12 seconds with no listener at
+# any poll and the starter standing before the release
+# file exists, so only the release can free it. Bound: 20
+# seconds counted from the held file, no release ever, and
+# the first listener judged by when it stood, at least 17
+# seconds after the held file (the 3 seconds allow the
+# timer its start beside the write, never an instant or
+# token wait) and inside a generous deadline, so expiry
+# proceeds to a real serve, never dies and never waits for
+# ever. Held content is judged exact in both cells, not
+# only inside the helper.
+SKIP: {
+    skip 'real workers road is POSIX here; Windows owed named', 13
+      if $^O eq 'MSWin32';
+    my $home6 = tempdir( CLEANUP => 1 );
+    my $port6 = _free_port();
+    my ( $starter6, $held6, $content6, $held_at6 )
+      = _spawn_held_starter( $home6, $port6, "$home6/hold", undef );
+    ok( $held6, '617 seam: held exactly before the release file' );
+    is( $content6, "$starter6\n",
+        '617 seam: the release cell held file carries exactly the starter pid and one newline' );
+    ok( $held6 && _no_listener_until( $port6, $held_at6 + 12 )
+          && !Developer::Dashboard::GoRoutine::process_exited($starter6)
+          && !-e "$home6/hold.release",
+        '617 seam: held a full 12 seconds with no listener and no release file, never an instant proceed' );
+    my ($m6) = _manager($home6);
+    ok( $held6 && _no_helper_standing( $m6, $starter6 ),
+        '617 seam: no helper process or record while held, not only no listener - load cannot hide an instant proceed' );
+    _write_raw( "$home6/hold.release", "release\n" ) if $held6;
+    ok( $held6 && _listens_within( $port6, 120 ),
+        '617 seam: the release file frees the starter to a real listener' );
+    ok( $held6 && ( eval { $m6->web_state->{port} } // 0 ) == $port6,
+        '617 seam: the listener is this instance by its own record, not a stranger on a bare TCP number' );
+    my ($stopped6) = _real_d2_stop($home6);
+    ok( $held6 && $stopped6 && !_listener_stands($port6),
+        '617 seam: the released serve stops bounded and is gone, not only the stop exited' );
+    _cleanup_instance( $m6, $starter6 );
+
+    my $home7 = tempdir( CLEANUP => 1 );
+    my $port7 = _free_port();
+    my ( $starter7, $held7, $content7, $held_at7 )
+      = _spawn_held_starter( $home7, $port7, "$home7/hold", 20 );
+    ok( $held7 && !-e "$home7/hold.release",
+        '617 seam: held exactly, no release file standing' );
+    is( $content7, "$starter7\n",
+        '617 seam: the bound cell held file carries exactly the starter pid and one newline' );
+    my ($m7) = _manager($home7);
+    ok( $held7 && _no_listener_until( $port7, $held_at7 + 10 )
+          && _no_helper_standing( $m7, $starter7 ),
+        '617 seam: no helper process or record half way through the bound, not only no listener - a slow instant proceed cannot hide under load' );
+    my $first7 = $held7 ? _first_listener_within( $port7, 180 ) : undef;
+    ok( $held7 && defined $first7 && $first7 - $held_at7 >= 17,
+        '617 seam: no listener before the bound floor, the 20 second hold is really waited' )
+      or diag 'first listener after held: '
+      . ( defined $first7 ? sprintf( '%.1f seconds', $first7 - $held_at7 ) : 'never' );
+    ok( $held7 && defined $first7 && !-e "$home7/hold.release",
+        '617 seam: the bound expires without a release file and the road serves, never waits for ever' );
+    my ($stopped7) = _real_d2_stop($home7);
+    ok( $held7 && $stopped7 && !_listener_stands($port7),
+        '617 seam: the bound-freed serve stops bounded and is gone' );
+    _cleanup_instance( $m7, $starter7 );
+}
+
+# Ruth attack: a real stop over legacy alone. The serve
+# road below stops a serve it started; a user whose only
+# standing thing is a tokenless record naming a stranger
+# must get a bounded stop that names the legacy and
+# signals nobody, never a deadlock or silent success.
+SKIP: {
+    skip 'real stop road is POSIX here; Windows owed named', 3 if $^O eq 'MSWin32';
+    my $home5 = tempdir( CLEANUP => 1 );
+    my ( undef, undef, $files5 ) = _manager($home5);
+    _write_raw( $files5->web_state, { pid => $innocent, port => 1, status => 'running' } );
+    my ( $exited, $output ) = _real_d2_stop($home5);
+    ok( $exited, '617 road: the real stop over a tokenless legacy record completes bounded' );
+    like( $output, qr/(?:tokenless|legacy|unproven|no (?:start )?token)[^\n]*\b$innocent\b|\b$innocent\b[^\n]*(?:tokenless|legacy|unproven)/i,
+        '617 road: the real stop names the legacy record' )
+      or diag "stop output: $output";
+    ok( kill( 0, $innocent ), '617 road: the legacy stop signals no stranger' );
+}
+
+# Real roads (cross-pair attack: the private guard alone
+# cannot prove a user start or stop). Brought to the new
+# homes standard (repeat attack): the old cell judged a
+# bare TCP listener, never the own record, never naming,
+# never the listener gone, and drove its home once, so a
+# stranger on the number, a silent clobber, a helper left
+# listening, or a record the next start refuses all passed.
+# Now: own record and pid, naming by pid, listener gone,
+# then the same home driven again.
+SKIP: {
+    skip 'real serve road is POSIX here; Windows owed named', 7 if $^O eq 'MSWin32';
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, undef, $ff ) = _manager($h);
+    my $port = _free_port();
+    _write_raw( $ff->web_state, { pid => $innocent, port => $port, status => 'running' } );
+    my ( $serve, $served ) = _real_foreground_serve( $h, $port, 'web-first' );
+    ok( $served && ( eval { $m->web_state->{port} } // 0 ) == $port
+          && ( eval { $m->web_state->{pid} } // 0 ) != $innocent,
+        '617 road: the real serve starts over a tokenless web record under its own record and pid' )
+      or diag "serve output: " . _slurp617( "$h/out-web-first", "$h/err-web-first" );
+    my ( $exited, $stop_out ) = _real_d2_stop($h);
+    my $gone = time() + 30;
+    sleep 0.25 while time() < $gone
+      && !Developer::Dashboard::GoRoutine::process_exited($serve);
+    ok( $served && $exited && Developer::Dashboard::GoRoutine::process_exited($serve)
+          && !_listener_stands($port),
+        '617 road: the stop ends the own serve and the listener is gone, not only the stop exited' );
+    my $all = _slurp617( "$h/out-web-first", "$h/err-web-first" ) . $stop_out;
+    like( $all, qr/(?:tokenless|legacy|unproven)[^\n]*\b$innocent\b|\b$innocent\b[^\n]*(?:tokenless|legacy|unproven)/i,
+        '617 road: the tokenless web legacy is named by its pid in the sequence, never silently clobbered' )
+      or diag "sequence output: $all";
+    ok( kill( 0, $innocent ), '617 road: the stranger stands through start and stop' );
+    kill 'KILL', $serve;
+    my $port2 = _free_port();
+    my ( $serve2, $served2 ) = _real_foreground_serve( $h, $port2, 'web-second' );
+    ok( $served && $served2 && ( eval { $m->web_state->{port} } // 0 ) == $port2
+          && ( eval { $m->web_state->{pid} } // 0 ) != $innocent,
+        '617 road: the same home driven again serves, no deadlock left behind the first fix' )
+      or diag "second serve output: " . _slurp617( "$h/out-web-second", "$h/err-web-second" );
+    my ($exited2) = _real_d2_stop($h);
+    $gone = time() + 30;
+    sleep 0.25 while time() < $gone
+      && !Developer::Dashboard::GoRoutine::process_exited($serve2);
+    ok( $served2 && $exited2 && Developer::Dashboard::GoRoutine::process_exited($serve2)
+          && !_listener_stands($port2),
+        '617 road: the second serve stops bounded and is gone' );
+    ok( kill( 0, $innocent ), '617 road: the stranger stands through the whole home' );
+    kill 'KILL', $serve2;
+    _cleanup_instance( $m, $serve2 );
+}
+
+# Ruth repeat: legacy kinds each with their OWN stranger.
+# One shared pid let a stop naming one kind green all three,
+# and a tokenless ajax record is skipped by its reader
+# (starttime required), so "proves nobody" was vacuous and
+# the stop never saw it to name. Each kind must be named by
+# its own pid on a line carrying the word.
+SKIP: {
+    skip 'real stop road is POSIX here; Windows owed named', 15 if $^O eq 'MSWin32';
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, $pp, $ff, undef, $rr ) = _manager($h);
+    my %stranger = map { $_ => _sleeper() } qw(collector-supervisor collector ajax);
+    _write_raw( $m->_collector_supervisor_statefile,
+        { pid => $stranger{'collector-supervisor'}, status => 'running', watched_names => [] } );
+    my $ld = $pp->collector_dir('i617.legacy'); make_path($ld) if !-d $ld;
+    _write_raw( File::Spec->catfile( $ld, 'loop.json' ),
+        { pid => $stranger{collector}, status => 'running', name => 'i617.legacy' } );
+    my $ad = $ff->ajax_spawn_records_dir; make_path($ad) if !-d $ad;
+    my $ajax_file = File::Spec->catfile( $ad, "$stranger{ajax}.record" );
+    _write_raw( $ajax_file, "pid=$stranger{ajax}\npgid=$stranger{ajax}\nstarttime=\n" );
+    ok( -f $ajax_file && 3 == scalar keys %{{ map { $_ => 1 } values %stranger }},
+        '617 legacy premise: three distinct strangers, ajax record standing' );
+    for my $kind ( sort keys %stranger ) {
+        my $v = eval { $m->_identity_gate( [ $stranger{$kind} ], kind => $kind ) } || {};
+        ok( !$v->{ $stranger{$kind} }, "617 legacy: a tokenless $kind record proves nobody" );
+    }
+    my ( $exited, $output ) = _real_d2_stop($h);
+    ok( $exited, '617 legacy: the real stop over supervisor, loop and ajax legacy completes bounded' );
+    for my $kind ( sort keys %stranger ) {
+        my $pid = $stranger{$kind};
+        like( $output, qr/(?:tokenless|legacy|unproven)[^\n]*\b$pid\b|\b$pid\b[^\n]*(?:tokenless|legacy|unproven)/i,
+            "617 legacy: the stop names the $kind legacy by its own pid" )
+          or diag "stop output: $output";
+    }
+    ok( 3 == scalar( grep { kill 0, $_ } values %stranger ),
+        '617 legacy: every stranger stands after the stop' );
+
+    # Mismatched, in its own home so no legacy naming can
+    # satisfy it; token premise asserted, naming needs the
+    # word and pid on one line, never a bare pid in JSON.
+    my $h2 = tempdir( CLEANUP => 1 );
+    my ( $m2, undef, $ff2 ) = _manager($h2);
+    my %id = $m2->_record_identity_fields( $innocent, 'serve' );
+    ok( defined $id{startticks} || defined $id{starttime},
+        '617 mismatched premise: a real token was read to mismatch' );
+    $id{startticks} += 999_999 if defined $id{startticks};
+    $id{starttime}  += 999_999 if defined $id{starttime};
+    _write_raw( $ff2->web_state, { pid => $innocent, port => 1, status => 'stopped', %id } );
+    # Lines 990-1000 fault (Ruth): the guard ran first in the
+    # SAME home, its warnings discarded, so a correct fix that
+    # sets the record aside in the guard left the real stop
+    # nothing to name - red under a correct fix, and the guard
+    # could pass for an unreadable record. Premise first: the
+    # product reads the record back and its gate proves nobody.
+    # Then two untouched homes: guard in one, real stop in the
+    # other, neither consuming the other's record.
+    ok( ( eval { $m2->web_state->{pid} } // 0 ) == $innocent
+          && !( eval { $m2->_identity_gate( [$innocent], kind => 'serve' ) } || {} )->{$innocent},
+        '617 mismatched premise: the product reads the record and it proves nobody' );
+    my @w;
+    my $ok = eval { local $SIG{__WARN__} = sub { push @w, $_[0] };
+        $m2->_refuse_start_over_standing_record; 1 };
+    my $guard_err = $@;
+    ok( $ok, '617 legacy: a mismatched stopped record does not refuse the start' )
+      or diag "guard died: $guard_err warnings: @w";
+    my $h3 = tempdir( CLEANUP => 1 );
+    my ( $m3, undef, $ff3 ) = _manager($h3);
+    my %id3 = $m3->_record_identity_fields( $innocent, 'serve' );
+    $id3{startticks} += 999_999 if defined $id3{startticks};
+    $id3{starttime}  += 999_999 if defined $id3{starttime};
+    _write_raw( $ff3->web_state, { pid => $innocent, port => 1, status => 'stopped', %id3 } );
+    ok( ( eval { $m3->web_state->{pid} } // 0 ) == $innocent,
+        '617 mismatched premise: the stop home record stands untouched by the guard' );
+    my ( $e2, $o2 ) = _real_d2_stop($h3);
+    ok( $e2 && $o2 =~ /(?:mismatch|unproven|stale|recycled|does not match)[^\n]*\b$innocent\b|\b$innocent\b[^\n]*(?:mismatch|unproven|stale|recycled)/i,
+        '617 legacy: the real stop over a mismatched record names it as unproven, pid on the line' )
+      or diag "stop output: $o2";
+    ok( kill( 0, $innocent ), '617 legacy: the mismatched stranger stands' );
+}
+
+# Legacy STARTS, each kind alone (not duplicated by the
+# combined real road below: alone plus a second drive here,
+# own token-exact records there; the collector legacy is
+# housekeeper, the loop a serve actually spawns, never an
+# invented name no road reads) (Ruth repeat: the kinds had
+# a stop road only; a fix refusing a start over a supervisor,
+# loop or ajax legacy, or silently adopting its stranger,
+# passed). Each kind gets its own home and stranger: the real
+# serve must serve by its own record, the stranger must prove
+# nobody after the start as before it, the sequence must name
+# the legacy by its own pid (start or stop - silently
+# clobbering it names nothing), and the stop must end the own
+# serve. Mismatched sequence: not guard and stop in isolation
+# but the user sequence whole - start over a mismatched
+# stopped record, stop the own serve, then start AGAIN in the
+# same home, so a fix that clears the first deadlock and
+# leaves a record the next start refuses cannot pass.
+SKIP: {
+    skip 'real serve road is POSIX here; Windows owed named', 29 if $^O eq 'MSWin32';
+    for my $kind (qw(collector-supervisor collector ajax)) {
+        my $h = tempdir( CLEANUP => 1 );
+        my ( $m, $pp, $ff ) = _manager($h);
+        my $stranger = _sleeper();
+        if ( $kind eq 'collector-supervisor' ) {
+            _write_raw( $m->_collector_supervisor_statefile,
+                { pid => $stranger, status => 'running', watched_names => [] } );
+        }
+        elsif ( $kind eq 'collector' ) {
+            my $ld = $pp->collector_dir('housekeeper'); make_path($ld) if !-d $ld;
+            _write_raw( File::Spec->catfile( $ld, 'loop.json' ),
+                { pid => $stranger, status => 'running', name => 'housekeeper' } );
+        }
+        else {
+            my $ad = $ff->ajax_spawn_records_dir; make_path($ad) if !-d $ad;
+            _write_raw( File::Spec->catfile( $ad, "$stranger.record" ),
+                "pid=$stranger\npgid=$stranger\nstarttime=\n" );
+        }
+        my $port = _free_port();
+        my ( $serve, $served ) = _real_foreground_serve( $h, $port, 'legacy' );
+        ok( $served && ( eval { $m->web_state->{port} } // 0 ) == $port
+              && ( eval { $m->web_state->{pid} } // 0 ) != $stranger,
+            "617 legacy start: the real serve starts over a tokenless $kind legacy, by its own record and pid" )
+          or diag "serve output: " . _slurp617( "$h/out-legacy", "$h/err-legacy" );
+        my $v = eval { $m->_identity_gate( [$stranger], kind => $kind ) } || {};
+        ok( $served && !$v->{$stranger} && kill( 0, $stranger ),
+            "617 legacy start: the $kind stranger is not adopted and stands" );
+        my ( $exited, $stop_out ) = _real_d2_stop($h);
+        my $gone = time() + 30;
+        sleep 0.25 while time() < $gone
+          && !Developer::Dashboard::GoRoutine::process_exited($serve);
+        ok( $served && $exited
+              && Developer::Dashboard::GoRoutine::process_exited($serve)
+              && !_listener_stands($port),
+            "617 legacy start: the stop ends the own serve started over the $kind legacy" );
+        my $all = _slurp617( "$h/out-legacy", "$h/err-legacy" ) . $stop_out;
+        like( $all, qr/(?:tokenless|legacy|unproven)[^\n]*\b$stranger\b|\b$stranger\b[^\n]*(?:tokenless|legacy|unproven)/i,
+            "617 legacy start: the $kind legacy is named by its own pid in the sequence, never silently clobbered" )
+          or diag "sequence output: $all";
+        ok( kill( 0, $stranger ), "617 legacy start: the $kind stranger stands through start and stop" );
+        kill 'KILL', $serve;
+        # Each home driven again: a fix that names the legacy
+        # once and leaves a record, or its own final, that the
+        # next start refuses or adopts cannot pass on one drive.
+        my $port2 = _free_port();
+        my ( $serve2, $served2 ) = _real_foreground_serve( $h, $port2, 'legacy-second' );
+        my $v2 = eval { $m->_identity_gate( [$stranger], kind => $kind ) } || {};
+        ok( $served && $served2 && ( eval { $m->web_state->{port} } // 0 ) == $port2
+              && ( eval { $m->web_state->{pid} } // 0 ) != $stranger && !$v2->{$stranger},
+            "617 legacy start: the $kind home driven again serves under its own pid, stranger still nobody" )
+          or diag "second serve output: " . _slurp617( "$h/out-legacy-second", "$h/err-legacy-second" );
+        my ($exited2) = _real_d2_stop($h);
+        $gone = time() + 30;
+        sleep 0.25 while time() < $gone
+          && !Developer::Dashboard::GoRoutine::process_exited($serve2);
+        ok( $served2 && $exited2
+              && Developer::Dashboard::GoRoutine::process_exited($serve2)
+              && !_listener_stands($port2) && kill( 0, $stranger ),
+            "617 legacy start: the second $kind serve stops gone and the stranger stands" );
+        kill 'KILL', $serve2;
+        _cleanup_instance( $m, $serve2 );
+    }
+
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, undef, $ff ) = _manager($h);
+    my %id = $m->_record_identity_fields( $innocent, 'serve' );
+    ok( defined $id{startticks} || defined $id{starttime},
+        '617 mismatched sequence premise: a real token was read to mismatch' );
+    $id{startticks} += 999_999 if defined $id{startticks};
+    $id{starttime}  += 999_999 if defined $id{starttime};
+    my $port = _free_port();
+    _write_raw( $ff->web_state,
+        { pid => $innocent, port => $port, status => 'stopped', %id } );
+    my ( $serve, $served ) = _real_foreground_serve( $h, $port, 'first' );
+    ok( $served && ( eval { $m->web_state->{port} } // 0 ) == $port
+          && ( eval { $m->web_state->{pid} } // 0 ) != $innocent,
+        '617 mismatched sequence: the real serve starts over the mismatched record under its own pid' )
+      or diag "serve output: " . _slurp617( "$h/out-first", "$h/err-first" );
+    my ( $exited, $stop_out ) = _real_d2_stop($h);
+    my $gone = time() + 30;
+    sleep 0.25 while time() < $gone
+      && !Developer::Dashboard::GoRoutine::process_exited($serve);
+    ok( $served && $exited && Developer::Dashboard::GoRoutine::process_exited($serve)
+          && !_listener_stands($port),
+        '617 mismatched sequence: the stop ends the own serve, not the stranger' );
+    my $all = _slurp617( "$h/out-first", "$h/err-first" ) . $stop_out;
+    like( $all, qr/(?:mismatch|unproven|stale|recycled|does not match)[^\n]*\b$innocent\b|\b$innocent\b[^\n]*(?:mismatch|unproven|stale|recycled)/i,
+        '617 mismatched sequence: the mismatched record is named by pid in the sequence' )
+      or diag "sequence output: $all";
+    ok( kill( 0, $innocent ), '617 mismatched sequence: the stranger stands after the first stop' );
+    kill 'KILL', $serve;
+
+    my $port2 = _free_port();
+    my ( $serve2, $served2 ) = _real_foreground_serve( $h, $port2, 'second' );
+    ok( $served && $served2 && ( eval { $m->web_state->{port} } // 0 ) == $port2,
+        '617 mismatched sequence: a second real serve starts in the same home, no deadlock left behind' )
+      or diag "second serve output: " . _slurp617( "$h/out-second", "$h/err-second" );
+    my ($exited2) = _real_d2_stop($h);
+    $gone = time() + 30;
+    sleep 0.25 while time() < $gone
+      && !Developer::Dashboard::GoRoutine::process_exited($serve2);
+    ok( $served2 && $exited2 && Developer::Dashboard::GoRoutine::process_exited($serve2)
+          && !_listener_stands($port2),
+        '617 mismatched sequence: the second serve stops bounded and is gone' );
+    ok( kill( 0, $innocent ), '617 mismatched sequence: the stranger stands through the whole sequence' );
+    kill 'KILL', $serve2;
+    _cleanup_instance( $m, $serve2 );
+}
+
+
+# The hold variable alone, without DD_TEST_MODE, is ignored.
+SKIP: {
+    skip 'real workers road is POSIX here; Windows owed named', 2 if $^O eq 'MSWin32';
+    my $h = tempdir( CLEANUP => 1 ); my $port = _free_port();
+    my $starter;
+    {
+        local $ENV{HOME} = $h; local $ENV{DEVELOPER_DASHBOARD_LIFETIME_PID} = $$;
+        local $ENV{DD_TEST_MODE}; delete $ENV{DD_TEST_MODE};
+        local $ENV{DD_TEST_HOLD_SERVE_WORKERS} = "$h/hold";
+        local $ENV{PERL5LIB} = join ':', grep { defined && $_ ne '' }
+          ( File::Spec->catdir( $repo, 'blib', 'arch' ),
+            File::Spec->catdir( $repo, 'blib', 'lib' ), $ENV{PERL5LIB} );
+        $starter = Developer::Dashboard::GoRoutine::spawn(
+            [ $^X, "-I$repo/lib", "$repo/bin/d2", 'serve', 'workers', '2',
+              '--host', '127.0.0.1', '--port', $port ],
+            { stdout => "$h/out", stderr => "$h/err" } );
+    }
+    push @own, $starter;
+    ok( _listens_within( $port, 120 ) && !-e "$h/hold.held",
+        '617 seam: without DD_TEST_MODE the hold variable is ignored and the road serves' );
+    my ($m) = _manager($h);
+    my ($e) = _real_d2_stop($h);
+    ok( $e && !_listener_stands($port), '617 seam: that serve stops and is gone' );
+    _cleanup_instance( $m, $starter );
+}
+
+# Real supervisor, collector and ajax roads (Ryan, 18 Dec:
+# no exclusion). Writer cells handed a pid cannot prove the
+# records a real serve mints, and the ajax initial writer
+# was never driven at all - only its rewrite. A real serve
+# stands a supervisor and at least the housekeeper loop;
+# both records must be token-exact for their live pids,
+# kind and own scope, and provable by the own gate. The
+# ajax road is the product stream itself: a saved file
+# spawned for real beside a tokenless legacy record, its
+# record read while the worker stands.
+SKIP: {
+    skip 'real serve and ajax roads are POSIX here; Windows owed named', 12
+      if $^O eq 'MSWin32';
+    my $h = tempdir( CLEANUP => 1 );
+    my ( $m, $pp, $ff, undef, $rr ) = _manager($h);
+    # Legacy planted in the real road, not a clean home
+    # (Ruth repeat): a tokenless supervisor record and a
+    # tokenless housekeeper loop record, distinct strangers,
+    # standing before the serve. A serve that adopts the
+    # stranger as its supervisor, never spawns the loop
+    # because a live pid stands in its record, or silently
+    # clobbers either, cannot pass a clean-home cell.
+    my $sup_stranger  = _sleeper();
+    my $loop_stranger = _sleeper();
+    _write_raw( $m->_collector_supervisor_statefile,
+        { pid => $sup_stranger, status => 'running', watched_names => [] } );
+    my $hk = $pp->collector_dir('housekeeper'); make_path($hk) if !-d $hk;
+    _write_raw( File::Spec->catfile( $hk, 'loop.json' ),
+        { pid => $loop_stranger, status => 'running', name => 'housekeeper' } );
+    my $port = _free_port();
+    my ( $serve, $served ) = _real_foreground_serve( $h, $port, 'real-records' );
+    my ( $sup, $loop, $loop_name );
+    my $deadline = time() + 60;
+    while ( time() < $deadline ) {
+        $sup = eval { $m->_collector_supervisor_state };
+        my $base = File::Spec->catdir( $pp->state_root, 'collectors' );
+        if ( opendir my $dh, $base ) {
+            for my $name ( grep { !/\A\./ } readdir $dh ) {
+                my $state = eval { $rr->loop_state($name) };
+                if ( $name eq 'housekeeper' && $state && $state->{pid} && $state->{pid} != $loop_stranger && kill( 0, $state->{pid} ) ) {
+                    ( $loop, $loop_name ) = ( $state, $name );
+                }
+            }
+            closedir $dh;
+        }
+        last if $sup && $sup->{pid} && $sup->{pid} != $sup_stranger && kill( 0, $sup->{pid} ) && $loop;
+        sleep 0.25;
+    }
+    ok( $served && $sup && $sup->{pid} && kill( 0, $sup->{pid} ) && $loop,
+        '617 real: a real serve over planted legacy stands its OWN live supervisor and housekeeper loop, never the strangers' )
+      or diag "supervisor=" . ( $sup ? $sup->{pid} // 'none' : 'none' )
+      . " loop=" . ( $loop_name // 'none' );
+    my %sup_token = $sup && $sup->{pid}
+      ? $m->_record_identity_fields( $sup->{pid}, 'collector-supervisor' ) : ();
+    ok( $sup && _token_exact( $sup, \%sup_token )
+          && ( $sup->{kind} // '' ) eq 'collector-supervisor'
+          && ( $sup->{runtime} // '' ) eq $pp->state_root
+          && ( $sup->{home} // '' ) eq $pp->home,
+        '617 real: the supervisor record a real serve mints is token-exact, kind and own scope' )
+      or diag 'supervisor record: ' . json_encode( $sup || {} );
+    my %loop_token = $loop ? $rr->_loop_identity_fields( $loop->{pid} ) : ();
+    ok( $loop && _token_exact( $loop, \%loop_token )
+          && ( $loop->{kind} // '' ) eq 'collector'
+          && ( $loop->{runtime} // '' ) eq $pp->state_root
+          && ( $loop->{home} // '' ) eq $pp->home,
+        '617 real: the collector loop record a real serve mints is token-exact, kind and own scope' )
+      or diag 'loop record: ' . json_encode( $loop || {} );
+    my $gate_sup = $sup && $sup->{pid}
+      ? eval { $m->_identity_gate( [ $sup->{pid} ], kind => 'collector-supervisor' ) } || {} : {};
+    my $gate_loop = $loop
+      ? eval { $m->_identity_gate( [ $loop->{pid} ], kind => 'collector' ) } || {} : {};
+    ok( $sup && $loop && $gate_sup->{ $sup->{pid} } && $gate_loop->{ $loop->{pid} },
+        '617 real: both real records prove their processes to the own gate' );
+    my ( $exited, $stop_out ) = _real_d2_stop($h);
+    ok( $exited && !_listener_stands($port), '617 real: that serve stops and is gone' );
+    my $seq = _slurp617( "$h/out-real-records", "$h/err-real-records" ) . $stop_out;
+    like( $seq, qr/(?:tokenless|legacy|unproven)[^\n]*\b$sup_stranger\b|\b$sup_stranger\b[^\n]*(?:tokenless|legacy|unproven)/i,
+        '617 real: the planted supervisor legacy is named by its own pid, never silently clobbered' )
+      or diag "sequence output: $seq";
+    like( $seq, qr/(?:tokenless|legacy|unproven)[^\n]*\b$loop_stranger\b|\b$loop_stranger\b[^\n]*(?:tokenless|legacy|unproven)/i,
+        '617 real: the planted housekeeper legacy is named by its own pid' )
+      or diag "sequence output: $seq";
+    ok( kill( 0, $sup_stranger ) && kill( 0, $loop_stranger ),
+        '617 real: both planted strangers stand through the real serve and stop' );
+    _cleanup_instance( $m, $serve );
+
+    # Real ajax: the product stream spawns a saved file; a
+    # tokenless legacy naming a stranger stands beside it.
+    require Developer::Dashboard::PageRuntime;
+    my $h2 = tempdir( CLEANUP => 1 );
+    my ( $m2, $pp2, $ff2 ) = _manager($h2);
+    my $stranger = _sleeper();
+    my $ad = $ff2->ajax_spawn_records_dir; make_path($ad) if !-d $ad;
+    _write_raw( File::Spec->catfile( $ad, "$stranger.record" ),
+        "pid=$stranger\npgid=$stranger\nstarttime=\n" );
+    my $ajax_dir = File::Spec->catdir( $pp2->dashboards_root, 'ajax' );
+    make_path($ajax_dir);
+    my $saved = File::Spec->catfile( $ajax_dir, 'i617-real.pl' );
+    _write_raw( $saved, "print \"worker=\$\$\\n\"; \$| = 1; sleep 30;\n" );
+    chmod 0700, $saved;
+    my ( $worker, $record_body, $proved ) = ( undef, '', 0 );
+    {
+        local $ENV{HOME} = $h2;
+        local $ENV{PERL5LIB} = join ':', grep { defined && $_ ne '' }
+          ( File::Spec->catdir( $repo, 'blib', 'arch' ),
+            File::Spec->catdir( $repo, 'blib', 'lib' ), $ENV{PERL5LIB} );
+        my $runtime = Developer::Dashboard::PageRuntime->new( paths => $pp2 );
+        eval {
+            $runtime->stream_saved_ajax_file(
+                path => $saved, page => 'i617', type => 'text',
+                params => { file => 'i617-real.pl', page => 'i617', type => 'text' },
+                stdout_writer => sub {
+                    my ($chunk) = @_;
+                    if ( defined $chunk && $chunk =~ /worker=(\d+)/ && !$worker ) {
+                        $worker = $1 + 0;
+                        push @own, $worker;
+                        my $d = time() + 10;
+                        while ( time() < $d && $record_body eq '' ) {
+                            for my $f ( glob File::Spec->catfile( $ad, "$worker*.record" ) ) {
+                                $record_body = _slurp617($f);
+                            }
+                            sleep 0.1 if $record_body eq '';
+                        }
+                        my $v = eval { $m2->_identity_gate( [$worker], kind => 'ajax' ) } || {};
+                        $proved = $v->{$worker} ? 1 : 0;
+                    }
+                    return $worker ? 0 : 1;    # disconnect once judged
+                },
+                stderr_writer => sub { return 1 },
+            );
+        };
+    }
+    ok( $worker && $record_body ne '',
+        '617 real premise: the real ajax stream spawned a worker and minted its record while it stood' )
+      or diag "worker=" . ( $worker // 'none' ) . " record=$record_body";
+    my %rec = $record_body =~ /^(\w+)=(.*)$/mg;
+    ok( $worker && ( $rec{pid} // 0 ) == $worker && ( $rec{root} // 0 ) == $worker
+          && ( $rec{pgid} // 0 ) > 0 && ( $rec{starttime} // '' ) =~ /\A\d+\z/
+          && ( $rec{kind} // '' ) eq 'ajax'
+          && ( $rec{runtime} // '' ) eq $pp2->state_root
+          && ( $rec{home} // '' ) eq $pp2->home,
+        '617 real: the ajax record is complete, token standing, kind and own scope, never tokenless' )
+      or diag "ajax record: $record_body";
+    ok( $proved, '617 real: the ajax worker was provable by the own gate while it stood' );
+    my $v2 = eval { $m2->_identity_gate( [$stranger], kind => 'ajax' ) } || {};
+    ok( !$v2->{$stranger} && kill( 0, $stranger ),
+        '617 real: the tokenless ajax legacy beside it was neither adopted nor signalled' );
+    kill 'KILL', $worker if $worker;
+}
+
+# Writer token-minting (hostile): a writer handed a live pid
+# with no token must not mint proof for it. 479's rule stands
+# in the code itself - never mints proof for a pid no record
+# named, self-knowledge never a guess about another pid. A
+# caller whose token read failed, whose child died and whose
+# pid recycled, would otherwise publish a stranger as proven
+# own, and the stop would signal it. Self pid is the one
+# legitimate mint; every other tokenless live pid is dropped
+# or none.
+{
+    unlink $files->web_state;
+    $manager->_write_web_state( { pid => $innocent, status => 'running', port => 1 } );
+    my $v = eval { $manager->_identity_gate( [$innocent], kind => 'serve' ) } || {};
+    ok( !$v->{$innocent} && ( $manager->web_state->{pid} // 0 ) != $innocent,
+        '617 hostile: the web writer mints no proof for a tokenless stranger' )
+      or diag 'web state: ' . join( ',', map { "$_=$manager->{x}" } () ) . ( $manager->web_state->{startticks} // $manager->web_state->{starttime} // 'no-token' );
+    unlink $files->web_state;
+    $manager->_write_collector_supervisor_state(
+        { pid => $innocent, status => 'running', watched_names => [] } );
+    ok( ( $manager->_collector_supervisor_state->{pid} // 0 ) != $innocent,
+        '617 hostile: the supervisor writer mints no proof for a tokenless stranger' );
+    my $dir = $paths->collector_dir('i617.mint');
+    make_path($dir) if !-d $dir;
+    $runner->_write_loop_state( 'i617.mint', { pid => $innocent, status => 'running' } );
+    ok( ( $runner->loop_state('i617.mint')->{pid} // 0 ) != $innocent,
+        '617 hostile: the loop writer mints no proof for a tokenless stranger' );
+    my $ajax = File::Spec->catfile( $home, 'i617-ajax-mint.record' );
+    unlink $ajax;
+    $manager->_write_ajax_spawn_record( { file => $ajax, pid => $innocent } );
+    ok( !-e $ajax,
+        '617 hostile: the ajax writer publishes none for a tokenless stranger' );
+}
+
+# kill(0) never proved unsignalled: the innocent recorded
+# every trappable signal through the whole file.
+{
+    my $signals = '';
+    if ( open my $fh, '<', $signal_file ) { local $/; $signals = <$fh> // ''; CORE::close $fh }
+    is( $signals, '', '617: no stranger received a trappable signal in any cell' );
+}
+
+
+done_testing();
