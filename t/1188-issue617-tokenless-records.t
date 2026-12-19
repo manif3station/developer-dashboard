@@ -1923,6 +1923,38 @@ SKIP: {
     unlink $ajax;
 }
 
+# Re-hostile two. A comparable token that agrees is not a
+# mismatch, but agreement alone is not this runtime's serve:
+# a copied record naming another kind, or another runtime,
+# proves nobody however exact its token, and no stop may
+# signal or clear it. Retaining it refuses every start until
+# that process dies - the 617 deadlock again, in token-exact
+# clothes. Only an in-scope serve record (or one naming no
+# kind) with no positive mismatch is retained; a record
+# positively not own serve is named and the start proceeds.
+for my $shape (qw(kind runtime)) {
+    my $h617 = tempdir( CLEANUP => 1 );
+    my ( $manager, undef, $files ) = _manager($h617);
+    my %identity = $manager->_record_identity_fields( $innocent, 'serve' );
+    SKIP: {
+        skip "no identity token readable on this leg; $shape owed", 2
+          if !defined $identity{startticks} && !defined $identity{starttime};
+        if ( $shape eq 'kind' ) { $identity{kind} = 'supervisor' }
+        else { $identity{runtime} = $h617 . '-another-runtime' }
+        _write_raw( $files->web_state,
+            { pid => $innocent, port => 1, status => 'running', %identity } );
+        my $proven = eval { $manager->_proven_own_pid( $innocent, kind => 'serve' ) };
+        ok( !$proven, "617 re-hostile premise: a token-exact $shape record proves nobody" );
+        my ( $ok, $error, $named ) = _captured617(
+            sub { $manager->_refuse_start_over_standing_record } );
+        ok( $ok && $named =~ /unproven|legacy|mismatch|copied|another/i
+              && $named =~ /\b$innocent\b/ && kill( 0, $innocent ),
+            "617 re-hostile: a token-exact $shape record is named and never deadlocks the start" )
+          or diag "ok=" . ( $ok // 'undef' ) . " error=$error named=$named";
+    }
+    unlink $files->web_state;
+}
+
 # kill(0) never proved unsignalled: the innocent recorded
 # every trappable signal through the whole file.
 {
