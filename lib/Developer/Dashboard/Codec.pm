@@ -141,6 +141,30 @@ Compress and base64-encode a text payload.
 
 Decode and inflate a token back to text.
 
+=head2 strip_editor_markers
+
+Exported on request. Takes a raw query string and returns it with the
+editor's own marker parameters dropped and nothing else changed in
+intent: an ordinary pair beside a marker stands as its own pair, a
+semicolon inside an ordinary value is value text rather than a pair
+separator where no marker shares the pair, and a query carrying no
+marker at all comes back byte for byte. Parameter names are judged
+decoded, so a percent-encoded spelling of a marker is dropped exactly
+as the plain one is. An undefined query returns an empty string. The
+web and skill dispatch code call it where a query is saved or
+redirected, so the markers are not carried into those URLs.
+
+=head2 separate_editor_markers
+
+Exported on request. The same judgement as C<strip_editor_markers>
+with the markers kept instead of dropped: a marker joined to an
+ordinary pair by a semicolon stands as its own pair, joined with an
+ampersand, so the one request parser reads the marker and the ordinary
+pair beside it whole rather than folding one into the other's value.
+A query carrying no marker comes back byte for byte, and an undefined
+query returns an empty string. Downstream code deletes the markers
+where they must not leave.
+
 =for comment FULL-POD-DOC START
 
 =head1 PURPOSE

@@ -3696,7 +3696,15 @@ sub _termination_standing {
         $targets{$_} = $set->{$_} for keys %{$set};
     }
     return 0 if !%targets;
-    my ( $table, undef ) = _table_snapshot();
+    my ( $table, undef, $absent ) = _table_snapshot();
+
+    # Issue 619: an absent table holds no target because it
+    # holds nobody, never because the targets are gone. A
+    # recorded set no table can judge stands unjudged, so
+    # no record is freed and no teardown reads clean over
+    # it; a termination with no recorded set keeps the
+    # ruled absent-table degradation.
+    return 1 if $absent;
     for my $pid ( keys %targets ) {
         my $row = $table->{$pid} or next;
 
@@ -3755,13 +3763,15 @@ sub _termination_completion_step {
     my ( $producer, $targets ) = @_;
     $targets = $producer->{termination_targets} if !defined $targets;
     $targets = {} if !defined $targets;
+    my $table_lost = 0;
     if ( $producer->{pid} ) {
         if ( process_exited( $producer->{pid} ) ) {
             _collect_ended_producer($producer);
             $producer->{pid} = undef;
         }
         else {
-            my ( $table, $rows ) = _table_snapshot();
+            my ( $table, $rows, $absent ) = _table_snapshot();
+            $table_lost = $absent ? 1 : 0;
             my $fresh = _proven_descendants( $producer, $table, $rows );
             $targets->{$_} = $fresh->{$_} for keys %{ $fresh || {} };
             _forget_unproven_leader($producer)
@@ -3770,7 +3780,7 @@ sub _termination_completion_step {
     }
     _signal_targets( $targets, 'KILL' );
     $producer->{termination_targets} = $targets;
-    return;
+    return $table_lost;
 }
 
 # _terminate_with_escalation(@producers)
@@ -3822,7 +3832,10 @@ sub _terminate_with_escalation {
         select( undef, undef, undef, 0.05 );
         $waited += 0.05;
     }
-    _termination_completion_step( $producers[$_], $targets[$_] )
+    my $table_lost = 0;
+    $table_lost =
+      _termination_completion_step( $producers[$_], $targets[$_] )
+      || $table_lost
       for 0 .. $#producers;
 
     # Issue 479: the KILL is looked for, bounded, as the TERM
@@ -3839,10 +3852,20 @@ sub _terminate_with_escalation {
         select( undef, undef, undef, 0.05 );
         $waited += 0.05;
     }
-    # An absent table stays the ruled degradation (issue
-    # 325, warned once above): no descendant was ever listed
-    # standing, so none is a survivor this verdict can name.
+    # An absent table from the first read stays the ruled
+    # degradation (issue 325, warned once above). Issue 619:
+    # a table this escalation read and then lost - at the
+    # completion census, or by the final judgement - judged
+    # no descendant born inside the interval, so it is a
+    # failure stop() carries, never a clean teardown over a
+    # family never rejudged whole.
+    my ( undef, undef, $final_absent ) = _table_snapshot();
+    $table_lost = 1 if !$absent && $final_absent;
     my @failures;
+    push @failures,
+      'the process table was lost mid-termination, so the producers'
+      . ' families were not judged whole'
+      if $table_lost && !$absent;
     if ( _termination_standing( \@producers, \@targets ) ) {
         push @failures,
           'producers or their recorded descendants still standing '
@@ -3967,8 +3990,10 @@ C<port> is the bound port, or undef before C<start>. C<producer_count> counts th
 standing producers, or, given a subscription string, answers C<1> when a
 producer runs for that identity and C<0> otherwise, reading the newest registry
 snapshot the serving routine published. C<stop>
-cancels the serving context, waits for the routine through the waitgroup and
-closes the listener, so the port refuses connections once it returns.
+cancels the serving context, waits for the routine through the waitgroup,
+judges the teardown failures the routine reported and closes the listener,
+dying by name where a stop was not proven rather than returning success
+over it.
 
 The bounds are constants rather than settings, because a subscriber must not be
 able to raise them. C<MAX_CLIENTS> caps the open clients, C<MAX_HANDSHAKE_BYTES>
@@ -4017,9 +4042,17 @@ the cancellation, and a setup that never returns keeps its waitgroup count.
   $server->stop;
 
 Cancels the running generation, waits for the serving routine to finish,
-closes the listener and forgets the producers. Returns 1, a server that is
-not running included, so stop is safe to call twice. The bound port stays
-readable through port until the next start.
+and closes the listener. The routine is the only witness to whether its
+producers stopped, so its teardown failures travel back over the
+generation's own internal stop channel, C<chan_stop> in the serving
+configuration: per generation, never a setting and never named by a
+caller, a try-send so the routine never blocks its ending on a caller who
+may not be stopping it. With no failure standing there and the listener
+closed, the producers are forgotten and stop returns 1. With one, stop
+dies naming what was not proven stopped, the record is retained, and a
+second stop repeats that verdict instead of reading not-running as
+stopped; a server that never ran, or stopped cleanly, returns 1. The
+bound port stays readable through port until the next start.
 
 =head2 port
 
@@ -4109,12 +4142,18 @@ reading is strict: a client frame with any RSV bit set, or without
 the mask bit, is a protocol error and closes the connection.
 
 Because a WebSocket is not same-origin-bound, the handshake also
-performs the web layer's own trust checks on every bind: the Host
+performs its own trust checks on every bind: a Host that stands
 must be a trusted local alias through Auth's semantics, and a
 cross-site Origin (or Referer, its legacy fallback) is refused -
-both as a named 403 refusal. Requests carrying neither header are
-non-browser clients and pass the source check, mirroring the web
-layer.
+both as a named 403 refusal. These handshake checks judge the
+alias name only, unlike the web layer's cross-site check: a
+numeric port is stripped before the name is compared and no
+effective-port comparison is made, so a trusted local name on
+another port passes the source check here where the web layer
+would refuse it, and an absent or empty Host passes the Host
+check. A source authority equal to the Host header whole also
+counts. Requests carrying neither Origin nor Referer are
+non-browser clients and pass the source check.
 
 The listener bounds what an unauthenticated caller can make it
 hold: the handshake head is capped at 16 KB, a reassembled
