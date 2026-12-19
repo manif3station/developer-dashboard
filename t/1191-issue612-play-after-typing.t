@@ -12858,7 +12858,7 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
     # navigation to the render destination that renders whole
     # when followed, and the disk byte for byte after replay.
     SKIP: {
-        skip 'node is not available on this machine, the 625 clean Play cells cannot run and their skip is not a pass', 8
+        skip 'node is not available on this machine, the 625 clean Play cells cannot run and their skip is not a pass', 9
           if !command_in_path('node');
         my $decoded625 = sub {
             my ($value) = @_;
@@ -13045,12 +13045,30 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                 'clean_play_unknown', { loaded_instruction => $content, real_blocks => 1 },
                 path => '/', query => 'instruction=' . uri_escape_utf8($content) );
             my $answered = $replay625->($f);
-            ok( $stood && @{ $f->{submits} || [] } == 1 && $answered && $answered->[0] < 500
-                  && index( $text625->( $answered->[2] ), 'trans-play-625' ) >= 0
+            # Issue 651 trued this cell's meaning, 19 Dec 2026: the
+            # named page that submit saves no longer renders at the
+            # root it was posted to - the root road answers the one
+            # 303 landing where the page was written. The 625 pin
+            # stands whole (exactly one render submit, no bare GET
+            # navigation) and the marker is read where the browser
+            # reads it, after that exact landing and no other: a
+            # 200 in place, another status or another destination
+            # is red here, never forgiven by following anything.
+            my $location = $answered ? ( $answered->[3]{Location} // '' ) : '';
+            my ($landed) = $location eq '/app/transplay625?dd_render=1'
+              ? $request625->( path => '/app/transplay625', query => 'dd_render=1' )
+              : (undef);
+            ok( $stood && @{ $f->{submits} || [] } == 1 && !@{ $f->{navigations} || [] }
+                  && $answered && $answered->[0] == 303
+                  && $location eq '/app/transplay625?dd_render=1'
+                  && $landed && $landed->[0] == 200
+                  && index( $text625->( $landed->[2] ), 'trans-play-625' ) >= 0
+                  && index( $disk625->('transplay625') // '', 'trans-play-625' ) >= 0
                   && ( $f->{submits}[0]{mode} // '' ) eq 'render'
                   && !@{ $f->{errors} || [] },
-                '625 clean control: an untouched transient editor keeps today submit in render mode, no disk page standing behind a bare GET' )
-              or diag "$err; " . $summary625->($f);
+                '625 clean control: an untouched transient editor keeps today submit in render mode, no disk page standing behind a bare GET, and the named page it saves lands by the 651 303 exact where it was written, rendering whole there' )
+              or diag "$err; answered " . ( $answered ? "$answered->[0] $location" : 'nothing' )
+                . '; ' . $summary625->($f);
         }
         {
             my ( $f, $err, $stood ) = $capture625->(
@@ -13084,6 +13102,51 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                   && $answered && $answered->[0] < 500 && $after eq $content && !@{ $f->{errors} || [] },
                 '625 clean control: an untouched read-only skill page keeps today render submit and its file stands byte for byte, the refused-save face never turned into a bare GET' )
               or diag "$err; " . $summary625->($f);
+        }
+        {
+            # The 625/651 seam itself, 19 Dec 2026: a refused form
+            # save answers the editor standing on the saved route,
+            # the one editor that could carry the clean signal by
+            # kind alone. It must carry neither signal - the disk
+            # behind it is the old page, not the typed text, and
+            # the text stands unsaved, never loaded - so Play
+            # nobody touched since the refusal posts the standing
+            # text whole and meets the refusal again, never a bare
+            # GET rendering the old page over the only copy.
+            $stand625->( 'seam625', $instr625->( 'seam625', 'seam-old-625' ) );
+            $stand625->( 'seamdir625/child625', $instr625->( 'seamdir625/child625', 'seam-child-625' ) );
+            my $typed = $instr625->( 'seamdir625', 'refused-seam-625' );
+            my %refusal = (
+                path => '/app/seam625/edit', method => 'POST',
+                body => 'mode=render&instruction=' . uri_escape_utf8($typed) );
+            my ($refused) = $request625->(%refusal);
+            my $refused_html = $refused ? $text625->( $refused->[2] ) : '';
+            my ( $f, $err, $stood ) = $capture625->(
+                'clean_play_unknown', { loaded_instruction => $typed, real_blocks => 1 },
+                %refusal );
+            my $answered = $replay625->($f);
+            ok( $refused && $refused->[0] == 400
+                  && $refused_html =~ /id="instruction-form"/
+                  && ( $refused_html =~ /<textarea([^>]*\bid="instruction-source"[^>]*)>/
+                    && $1 !~ /data-dd-saved-page/ )
+                  && $refused_html =~ /ddLoadedInstruction = null;\s*<\/script>/
+                  && $stood && @{ $f->{submits} || [] } == 1
+                  && !@{ $f->{navigations} || [] }
+                  && ( $f->{submits}[0]{mode} // '' ) eq 'render'
+                  && $answered && $answered->[0] == 400
+                  && index( $text625->( $answered->[2] ), 'refused-seam-625' ) >= 0
+                  && index( $disk625->('seam625') // '', 'seam-old-625' ) >= 0
+                  && index( $disk625->('seamdir625/child625') // '', 'seam-child-625' ) >= 0
+                  && !@{ $f->{errors} || [] },
+                '625/651 seam: Play over a refused saved editor nobody touched since posts the standing text whole and meets the editor standing again, no saved-page signal, nothing loaded, never a bare GET of the old page over the refusal' )
+              or diag "$err; refused " . ( $refused ? $refused->[0] : 'nothing' )
+                . ' answered ' . ( $answered ? $answered->[0] : 'nothing' )
+                . ' mode ' . ( $f->{submits}[0]{mode} // 'none' )
+                . ' stood ' . ( $stood ? 1 : 0 )
+                . ' marker ' . ( $answered && index( $text625->( $answered->[2] ), 'refused-seam-625' ) >= 0 ? 1 : 0 )
+                . ' old ' . ( index( $disk625->('seam625') // '', 'seam-old-625' ) >= 0 ? 1 : 0 )
+                . ' child ' . ( index( $disk625->('seamdir625/child625') // '', 'seam-child-625' ) >= 0 ? 1 : 0 )
+                . '; ' . $summary625->($f);
         }
     }
 }
