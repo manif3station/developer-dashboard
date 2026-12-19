@@ -258,6 +258,37 @@ sub _transient_url_forbidden_response {
     ];
 }
 
+# _transient_code_token_response()
+# Issue 546 AC: caller-supplied token code is not configured
+# rendering, so it is refused by name in every mode, with no
+# environment opt-in exception.
+sub _transient_code_token_response {
+    return [
+        403,
+        'text/plain; charset=utf-8',
+        "Transient CODE token refused: caller-supplied token code never executes. Save the page as a bookmark file.\n",
+    ];
+}
+
+# _transient_page_or_response($token)
+# Loads a transient page token only when it decodes to a page
+# carrying no CODE section. An undecodable token (junk, or a
+# re-encoded spelling the parser hands on still escaped) is a
+# clean 400, never a death; a CODE section is the named 403
+# before anything prepares or runs. Returns ($page, undef) or
+# (undef, $response).
+sub _transient_page_or_response {
+    my ( $self, $token ) = @_;
+    return ( undef, [ 400, 'text/plain; charset=utf-8', "Invalid transient token\n" ] )
+      if !defined $token || $token eq '';
+    my $page = eval { $self->{pages}->load_transient_page($token) };
+    return ( undef, [ 400, 'text/plain; charset=utf-8', "Invalid transient token\n" ] )
+      if $@ || !$page;
+    return ( undef, _transient_code_token_response() )
+      if @{ $page->{meta}{codes} || [] };
+    return ( $page, undef );
+}
+
 # _editor_disabled()
 # Reports whether the web service is running in read-only no-editor mode.
 # Input: none.
@@ -1236,7 +1267,8 @@ sub root_response {
         # it in every mode before anything loads or runs.
         return _no_editor_response() if $self->_editor_disabled;
         return _transient_url_forbidden_response() if !_transient_url_tokens_allowed();
-        my $page = $self->{pages}->load_transient_page($token);
+        my ( $page, $refusal ) = $self->_transient_page_or_response($token);
+        return $refusal if $refusal;
         $page->{meta}{raw_instruction} = $page->canonical_instruction;
         my $mode = $params->{mode} || $body_params->{mode} || 'edit';
         $page = $self->_page_with_runtime_state(
@@ -1680,7 +1712,8 @@ sub transient_action_response {
     my $token = exists $params->{token} ? $params->{token} : ( $body_params->{token} || '' );
     return _transient_url_forbidden_response() if $token ne '' && !_transient_url_tokens_allowed();
     my $id   = exists $params->{id} ? $params->{id} : ( $body_params->{id} || '' );
-    my $page = $self->{pages}->load_transient_page($token);
+    my ( $page, $refusal ) = $self->_transient_page_or_response($token);
+    return $refusal if $refusal;
     $page = $self->_page_with_runtime_state(
         $page,
         query_params => $params,
@@ -4503,8 +4536,11 @@ sub _legacy_ajax_response {
     my $code;
     my $saved_path = '';
     if ( my $token = $params->{token} ) {
-        $code = eval { decode_payload($token) };
-        return [ 400, 'text/plain; charset=utf-8', "$@" ] if $@;
+        # Issue 546 AC: the legacy ajax token payload is code
+        # by construction, never a page, so the transport is
+        # refused by name in every mode at build, before any
+        # decode or stream - harmless payloads included.
+        return _transient_code_token_response();
     }
     elsif ( ( $args{saved_ajax_path} || '' ) ne '' ) {
         $saved_path = $args{saved_ajax_path};
