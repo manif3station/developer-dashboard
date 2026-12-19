@@ -6319,6 +6319,14 @@ my $M7_SD_ARGS = {
     cache_literal_nav        => 1,
     validated_route_segments => [ 'nav', 'file.tt' ],
 };
+# Issue 623: drop cells need the fixture unsettled. Its mtime
+# is set a day ahead before each, so the real unsettled
+# predicate (mtime + 2 > time) holds however long execution
+# pauses between the touch, the prime and the judged load -
+# touching to now left a one to two second window load could
+# settle inside the cell. The predicate's own timestamp
+# behaviour is judged separately above.
+my $m7_sd_touch = sub { my $t = time() + 86400; utime( $t, $t, $M7_SD_FILE ) or die "utime $M7_SD_FILE: $!" };
 {
     my $m7_sd_disp = Developer::Dashboard::SkillDispatcher->new( paths => $M7_PATHS );
     my $m7_sd_page1 = $m7_sd_disp->_load_skill_page(%$M7_SD_ARGS);
@@ -6344,6 +6352,7 @@ my $M7_SD_ARGS = {
     }
 }
 {
+    $m7_sd_touch->();
     $Local::M7SkillDispatcherReadDie::M7_READ_COUNT = 0;
     my $m7_sd_disp = Local::M7SkillDispatcherReadDie->new( paths => $M7_PATHS );
     my $m7_sd_page1 = $m7_sd_disp->_load_skill_page(%$M7_SD_ARGS);
@@ -6357,6 +6366,7 @@ my $M7_SD_ARGS = {
     is( $m7_sd_page2->{meta}{raw_instruction}, "M7 literal nav fragment\n", 'section 9: the dropped page reloads from disk' );
 }
 {
+    $m7_sd_touch->();
     my $m7_sd_disp = Developer::Dashboard::SkillDispatcher->new( paths => $M7_PATHS );
     my ( $m7_sd_file, undef, $m7_sd_stat ) = $m7_sd_disp->_page_location(
         'm7skill', 'nav/file.tt',
@@ -6384,6 +6394,7 @@ my $M7_SD_ARGS = {
     is( $m7_sd_page2->{meta}{raw_instruction}, "M7 literal nav fragment\n", 'section 9: the differing disk reloads from disk' );
 }
 {
+    $m7_sd_touch->();
     my $m7_sd_disp = Developer::Dashboard::SkillDispatcher->new( paths => $M7_PATHS );
     my ( $m7_sd_file, undef, $m7_sd_stat ) = $m7_sd_disp->_page_location(
         'm7skill', 'nav/file.tt',
