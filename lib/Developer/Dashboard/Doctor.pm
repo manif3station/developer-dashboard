@@ -663,16 +663,25 @@ sub _legacy_walk {
 # Output: issue hash reference, or undef when the name is not legacy.
 sub _legacy_page_issue {
     my ( $self, $dir, $name, $rel, $siblings, $fix ) = @_;
-    return undef if defined _utf8_text($name);
+    my ($prefix) = $rel =~ m{\A(.*)/[^/]+\z};
+    my $legacy_dir = defined $prefix && !defined _utf8_text($prefix);
+    # An ASCII page under a legacy directory is just as invisible
+    # as a legacy filename; it must be named, never silent.
+    return undef if !$legacy_dir && defined _utf8_text($name);
     my $issue = {
         kind    => 'legacy-page-name',
         path    => _reportable_path("$dir/$name"),
         page    => _escaped_bytes($rel),
         fixed   => 0,
     };
-    my ($prefix) = $rel =~ m{\A(.*)/[^/]+\z};
-    if ( defined $prefix && !defined _utf8_text($prefix) ) {
+    if ($legacy_dir) {
         $issue->{problem} = 'legacy-encoded directory component; refused, file untouched';
+        return $issue;
+    }
+    if ( index( $rel, '\\' ) >= 0 ) {
+        # Listing reads a backslash as a separator, so a rescued
+        # spelling would still be unlisted: refuse, never claim fixed.
+        $issue->{problem} = 'name carries a backslash listing reads as a separator; refused, file untouched';
         return $issue;
     }
     my $text = eval { decode( 'cp1252', $name, FB_CROAK | LEAVE_SRC ) };
