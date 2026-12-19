@@ -365,7 +365,7 @@ for my $evil (
 use strict;
 use warnings;
 $| = 1;
-my ($home) = @ARGV;
+my ( $home, $port ) = @ARGV;
 $ENV{HOME} = $home;
 open STDERR, '>', "$home/wire-server-655.log" or die $!;
 use Developer::Dashboard::Auth;
@@ -387,29 +387,46 @@ my $app   = Developer::Dashboard::Web::App->new(
     sessions => Developer::Dashboard::SessionStore->new( paths => $paths ),
 );
 Developer::Dashboard::Web::Server->new(
-    app => $app, paths => $paths, host => '127.0.0.1', port => 0, workers => 1,
+    app => $app, paths => $paths, host => '127.0.0.1', port => $port, workers => 1,
 )->run;
 CHILD
     close $sfh;
 
-    my $err = gensym;
-    my $pid = open3( my $in, my $out, $err, $^X,
-        "-I$Bin/../lib", "-I$Bin/../blib/lib", "-I$Bin/../blib/arch",
-        $script, $home );
-    close $in;
-
-    my $port;
-    {
-        my $sel      = IO::Select->new($out);
-        my $buf      = '';
+    # Proof 1323 fixture fault: the port was read from the child's
+    # stdout pipe with IO::Select, and Windows select works on
+    # sockets only, never pipes, so a healthy server was never
+    # found there. The parent probes a free port, hands it to the
+    # child, and polls the socket itself. A child that dies before
+    # listening (the probed port taken in the gap) is retried on a
+    # fresh port, bounded.
+    my ( $pid, $port );
+    for my $attempt ( 1 .. 3 ) {
+        my $probe = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => 0, Proto => 'tcp', Listen => 1,
+        ) or last;
+        my $candidate = $probe->sockport;
+        close $probe;
+        my $err = gensym;
+        $pid = open3( my $in, my $out, $err, $^X,
+            "-I$Bin/../lib", "-I$Bin/../blib/lib", "-I$Bin/../blib/arch",
+            $script, $home, $candidate );
+        close $in;
         my $deadline = time + 90;
-        while ( time < $deadline && !$port ) {
-            next if !$sel->can_read(5);
-            my $n = sysread( $out, my $chunk, 4096 );
-            last if !$n;
-            $buf .= $chunk;
-            ($port) = $buf =~ m{listening on http://127\.0\.0\.1:(\d+)/};
+        while ( time < $deadline ) {
+            last if waitpid( $pid, 1 ) == $pid;
+            if ( my $sock = IO::Socket::INET->new(
+                PeerAddr => '127.0.0.1', PeerPort => $candidate,
+                Proto => 'tcp', Timeout => 2 ) ) {
+                close $sock;
+                $port = $candidate;
+                last;
+            }
+            sleep 1;
         }
+        last if $port;
+        kill 'KILL', $pid;
+        waitpid( $pid, 0 );
+        $pid = undef;
     }
 
     my $wire = sub {
@@ -458,16 +475,17 @@ CHILD
 
     SKIP: {
         if ( !$port ) {
-            fail('wire: the real server starts and names its port');
+            fail('wire: the real server starts and listens on the probed port');
+            diag 'wire child alive: ' . ( $pid ? 'yes' : 'no' );
             if ( open my $lfh, '<', "$home/wire-server-655.log" ) {
                 local $/;
                 diag 'wire server log: ' . substr( <$lfh> // '', 0, 800 );
             }
             skip 'no wire server, cells unjudged', 7;
         }
-        pass('wire: the real server starts and names its port');
+        pass('wire: the real server starts and listens on the probed port');
 
-        # Readiness: the listening line can precede the worker.
+        # Readiness: a listening socket can precede the worker.
         my $ready = 0;
         for ( 1 .. 30 ) {
             my ($status) = $wire->( 'GET', '/app/index' );
@@ -523,6 +541,7 @@ CHILD
     }
 
     # Own child only, bounded.
+    if ($pid) {
     kill 'TERM', $pid;
     my $deadline = time + 20;
     my $reaped   = 0;
@@ -531,6 +550,7 @@ CHILD
         sleep 1;
     }
     if ( !$reaped ) { kill 'KILL', $pid; waitpid( $pid, 0 ) }
+    }
 }
 
 # --- Hostile: the skill nav twin -----------------------------------
