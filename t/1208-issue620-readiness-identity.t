@@ -56,6 +56,19 @@ use warnings;
 #    seat 1c, judged from the stop side. The host stands in
 #    the record, the configuration and the wait's arguments
 #    alike, so no one signature for threading it is dictated.
+# 5. The mixed-address seat (Hugo's low on the fixed head):
+#    readiness proves a pid and connects to the judged host
+#    as two separate facts, never binding them. An own proven
+#    listener bound only to 127.0.0.1 beside a foreign
+#    acceptor on the judged 127.0.0.2 reads ready on the
+#    stranger's answer and rides the adoption road, though
+#    the address read already says the proven pid is bound
+#    elsewhere. A proven pid whose read address is another
+#    specific address is not the listener the connect
+#    reached; its own address and a wildcard still are.
+#    Where the address cannot be read at all the standing
+#    port-only judgement is not re-pinned here: this seat
+#    is the address proven another specific one.
 #
 # 579 boundary, narrowed when Windows was ruled into 620:
 # the Windows start and readiness host and bare-TCP seats
@@ -183,14 +196,14 @@ $foreign++ while kill 0, $foreign;
 # the release waits alone probe a standing listener over a
 # hundred times, so a narrow backlog would start refusing
 # the probe and judge the fixture, never the product.
-# Input: address string. Output: socket or undef.
+# Input: address string and an optional port. Output: socket or undef.
 sub _listen {
-    my ($addr) = @_;
+    my ( $addr, $port ) = @_;
     return undef if $addr =~ /:/ && !$have_socket_ip;
     my $class = $addr =~ /:/ ? 'IO::Socket::IP' : 'IO::Socket::INET';
     return $class->new(
         LocalAddr => $addr,
-        LocalPort => 0,
+        LocalPort => $port || 0,
         Listen    => 512,
         Proto     => 'tcp',
         ReuseAddr => 0,
@@ -715,6 +728,105 @@ SKIP: {
     }
 }
 
+
+# Seat 5: the proven pid bound to the judged address, not
+# merely proven somewhere while a stranger answers the host
+# judged. Discovery names both listeners and the address
+# read says where each is bound, the sockets are real on
+# both addresses at one port, and the record and the
+# configuration name the specific address alike. The
+# adoption road is counted, not judged inside: whether a
+# vouched-only listener may mint is 479 ground, what 620
+# owns is that this listener never reaches adoption at all.
+# Input shape as _ready, with the bound addresses the cell
+# gives. Output: readiness boolean and adoption attempts.
+sub _ready_bound {
+    my ( $road, $listeners, $addrs, $port, $host ) = @_;
+    my $adoptions = 0;
+    my ($answer) = _with_staged(
+        {
+            windows     => $road->{windows},
+            config_host => $host,
+            listeners   => $listeners,
+            addrs       => $addrs,
+        },
+        sub {
+            no warnings 'redefine';
+            local *Developer::Dashboard::RuntimeManager::running_web = sub {
+                return { pid => $staged, port => $port, host => $host, status => 'running' };
+            };
+            local *Developer::Dashboard::RuntimeManager::_adopt_ready_listener = sub {
+                $adoptions++;
+                return;
+            };
+            return $manager->_web_runtime_ready( $staged, $port ) ? 1 : 0;
+        },
+    );
+    return ( $answer, $adoptions );
+}
+
+SKIP: {
+    skip "this box will not bind $other, so the mixed-address readiness seat is judged on the Linux and Windows legs", 12
+      if !$other_bindable;
+
+    for my $road (@roads) {
+        my $name = $road->{name};
+        my ( $loop, $specific, $port );
+        for ( 1 .. 10 ) {
+            $loop = _listen('127.0.0.1') or die "cannot bind 127.0.0.1: $!";
+            $port = $loop->sockport;
+            $specific = _listen( $other, $port );
+            last if $specific;
+            close $loop;
+            $loop = undef;
+        }
+        die "no one port stood on both addresses\n" if !$specific;
+        ok( _accepts( '127.0.0.1', $port ) && _accepts( $other, $port ),
+            "premise ($name readiness): real listeners answer 127.0.0.1 and $other at one port" );
+
+        # The fault: the own proven pid is the 127.0.0.1
+        # listener, the judged $other answer is a foreign
+        # pid discovery also names and the gate refuses.
+        my ( $ready, $adoptions ) = _ready_bound(
+            $road, [ $staged, $foreign ],
+            { $staged => ['127.0.0.1'], $foreign => [$other] },
+            $port, $other,
+        );
+        is( $ready, 0,
+            "620 ($name readiness): an own proven listener bound only to 127.0.0.1 never reads ready on a foreign $other answer" );
+        is( $adoptions, 0,
+            "620 ($name readiness): and it never reaches the adoption road on the stranger's answer" );
+
+        # The same world with the bindings exchanged: a
+        # foreign neighbour on another address must not
+        # refuse the own serve, or refusing every mixed
+        # port would pass the cell above.
+        my ($own_ready) = _ready_bound(
+            $road, [ $staged, $foreign ],
+            { $staged => [$other], $foreign => ['127.0.0.1'] },
+            $port, $other,
+        );
+        is( $own_ready, 1,
+            "control ($name readiness): the own proven listener on $other still reads ready beside a foreign 127.0.0.1 neighbour" );
+        close $loop;
+        close $specific;
+
+        # A wildcard bound address is the judged address
+        # too: an exact-equality fix reds here.
+        my $wild = _listen('0.0.0.0') or die "cannot bind 0.0.0.0: $!";
+        my $wild_port = $wild->sockport;
+        ok( _accepts( $other, $wild_port ),
+            "premise ($name readiness): the wildcard listener answers $other" );
+        my ($wild_ready) = _ready_bound(
+            $road, [$staged], { $staged => ['0.0.0.0'] },
+            $wild_port, $other,
+        );
+        is( $wild_ready, 1,
+            "control ($name readiness): an own proven wildcard listener reads ready on $other" );
+        close $wild;
+    }
+}
+
 SKIP: {
     skip $v6_skip, 4
       if !$v6_bindable;
@@ -878,11 +990,11 @@ __END__
 
 =head1 NAME
 
-t/1205-issue620-readiness-identity.t - readiness proves the own instance on its configured host
+t/1208-issue620-readiness-identity.t - readiness proves the own instance on its configured host
 
 =head1 SYNOPSIS
 
-prove -Ilib -Iblib/lib -Iblib/arch t/1205-issue620-readiness-identity.t
+prove -Ilib -Iblib/lib -Iblib/arch t/1208-issue620-readiness-identity.t
 
 =head1 DESCRIPTION
 
@@ -893,7 +1005,8 @@ from the start side and the release side alike, loopback,
 wildcard, localhost, LOCALHOST, empty-host and ::1 cells, bare
 TCP readiness where discovery proved nobody, a proven listener
 that stopped accepting, a proven record answered only on the
-wrong address, and the restart caller failing loud and bounded
+wrong address, an own proven listener bound to another specific
+address beside a foreign acceptor on the judged one, and the restart caller failing loud and bounded
 behind readiness - the POSIX and Windows starts and both
 readiness branches alike, the record written judged whole on
 every start. Real sockets throughout
