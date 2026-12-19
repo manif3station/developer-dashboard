@@ -618,21 +618,35 @@ sub _nfc_id_spelling {
 # no leg dies at the operating system or is stripped by Win32 into
 # a standing page. Refused in any component, slash or backslash
 # separated: CON, PRN, AUX, NUL, COM0 to COM9, LPT0 to LPT9,
-# CONIN$ and CONOUT$, any case, bare or under any extension; a
+# COM and LPT with superscript one to three (U+00B9, U+00B2,
+# U+00B3, which Win32 reserves beside the ASCII digits), CONIN$
+# and CONOUT$, any case, bare or under any extension; a
 # component closing in a dot or a space, which Win32 strips; and
 # the characters no Windows name can hold, the alternate data
 # stream colon among them. Judged on the literal id only, never a
 # percent-decoded spelling: %43ON and a%2F are legal literal names
 # stored whole under the t/1191 contract, and legal punctuation
-# past this list stands as it always did.
+# past this list stands as it always did. A superscript past three,
+# or one with more name behind it, is no reserved name and stands.
 # Input: relative page id bytes.
 # Output: true, or dies with Invalid page id.
 sub _refuse_unholdable_page_id {
     my ($id) = @_;
-    die 'Invalid page id' if $id =~ /[<>:\"|?*]/;
+
+    # The id stands as UTF-8 bytes here, so an ASCII pattern alone
+    # never sees a superscript. Judge a decoded copy where the
+    # bytes are UTF-8 at all; ASCII takes no decode, and bytes
+    # that are no UTF-8 stand for the validation around this call
+    # to refuse in its own words.
+    my $judged = $id;
+    if ( !utf8::is_utf8($judged) && $judged =~ /[^\x00-\x7f]/ ) {
+        my $text = eval { decode( 'UTF-8', $judged, FB_CROAK | LEAVE_SRC ) };
+        $judged = $text if defined $text;
+    }
+    die 'Invalid page id' if $judged =~ /[<>:\"|?*]/;
     die 'Invalid page id'
-      if $id =~ m{(?:\A|[\\/])(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9]|CONIN\$|CONOUT\$)(?:\.|[\\/]|\z)}i;
-    die 'Invalid page id' if $id =~ m{[. ](?:[\\/]|\z)};
+      if $judged =~ m{(?:\A|[\\/])(?:CON|PRN|AUX|NUL|(?:COM|LPT)(?:[0-9]|[\x{00B9}\x{00B2}\x{00B3}])|CONIN\$|CONOUT\$)(?:\.|[\\/]|\z)}i;
+    die 'Invalid page id' if $judged =~ m{[. ](?:[\\/]|\z)};
     return 1;
 }
 
