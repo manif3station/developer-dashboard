@@ -5,10 +5,15 @@ use Encode qw(decode encode);
 use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
+use FindBin qw($Bin);
+use JSON::PP ();
 use Test::More;
 use Unicode::Normalize qw(NFC NFD);
+use URI::Escape qw(uri_escape_utf8);
 
-use lib 'lib';
+use lib "$Bin/../lib";
+use lib "$Bin/../blib/lib";
+use lib "$Bin/../blib/arch";
 
 use Developer::Dashboard::PageDocument;
 use Developer::Dashboard::PageStore;
@@ -16,23 +21,90 @@ use Developer::Dashboard::PathRegistry;
 
 # Issue 661, Michael's ruling of 19 Dec 2026: NFC everywhere, and
 # reserved names refused everywhere, a standing POSIX CON
-# invalidated honestly. These are the rig cells of AC1 as pins:
-# the same shapes run on every leg, each shape its own assertion
-# with the disk result in the diag, so a proof run IS the evidence
-# table per shape per leg, and no leg is judged by another leg's
-# filesystem. A skip is named where a leg cannot even stage the
-# fixture (a standing CON on Windows); it is never a pass.
+# invalidated honestly. Revised after June's cross-pair attack.
+# Number: t/1211 is this file's alone (660 renumbered to 1213;
+# 1210=633/655, 1212=626, 1213=628/660, 1214=630).
+#
+# Three kinds of cell, never blurred:
+# GATING (the ruling, plus safety overwrites): NFC one page on
+# POSIX legs - disk, listing, loaded document id, wire ack id and
+# play_url href; reserved names refused in words on every leg, in
+# any component, load included; illegal, ADS and stripped shapes
+# that today overwrite a standing page or die at the operating
+# system; no data loss for standing NFD and CON files; the POSIX
+# 255/256 byte boundary; the real app handler answering 400.
+# EVIDENCE-ONLY (diagged, never gated, no mechanism prejudged):
+# Windows Unicode, codepage and length - Perl readdir bytes are
+# not wide-API truth, ANSI mojibake can round-trip, a correct
+# wide fix may not spell disk as UTF-8 bytes, and a 100-CJK
+# mandate would silently order an unruled Unicode filename
+# rewrite; APFS case folding on macOS likewise. AC3 splitting of
+# what that evidence becomes is Ryan's, not this file's.
+# RULING-OWED (named, not prescribed): what a standing NFD page
+# or standing CON is offered as - rescue, migrate, quarantine or
+# leave - and what saving the NFC spelling over a standing NFD
+# file does. Only no data loss is gated: the bytes stand whole,
+# never deleted or vanished silently. Percent-literal is settled
+# the other way: the t/1191 contract wins, %43ON is a legal
+# literal name and a control here, never decoded into CON.
+#
+# AC1 table: every shape diags one "661 table" line - result or
+# status, disk names, ack or returned id - so one proof run is
+# the table per shape per leg. A named skip is never a pass.
+# Wire bound: the real Web::App handle() road the neighbours use
+# (t/1191), loopback, autosave ack and routes whole; not TCP,
+# Dancer2 or a remote authenticated session.
+
+delete @ENV{ grep { /^DEVELOPER_DASHBOARD_/ } keys %ENV };
+my $base = tempdir( CLEANUP => 1 );
+chdir $base or die "chdir $base: $!";
 
 my $is_windows = $^O eq 'MSWin32';
 diag "661 rig leg: $^O";
 
 sub new_store {
-    local $ENV{HOME} = tempdir( CLEANUP => 1 );
-    delete @ENV{qw(DEVELOPER_DASHBOARD_BOOKMARKS DEVELOPER_DASHBOARD_CONFIGS DEVELOPER_DASHBOARD_CHECKERS)};
-    my $paths = Developer::Dashboard::PathRegistry->new;
+    my $home = tempdir( CLEANUP => 1 );
+    $ENV{HOME} = $home;
+    chdir $home or die "chdir $home: $!";
+    my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
     my $store = Developer::Dashboard::PageStore->new( paths => $paths );
     make_path( $paths->dashboards_root );
     return ( $store, $paths );
+}
+
+# One printable spelling for the table: bytes, non-ASCII escaped,
+# long names cut with their length named.
+sub show {
+    my ($s) = @_;
+    return '-' if !defined $s;
+    $s = encode( 'UTF-8', $s ) if utf8::is_utf8($s);
+    my $len = length $s;
+    $s = substr( $s, 0, 60 ) . "...($len bytes)" if $len > 70;
+    $s =~ s/([^\x20-\x7e])/sprintf '\\x%02x', ord $1/ge;
+    return $s;
+}
+
+sub tree_names {
+    my ( $root, $prefix ) = @_;
+    $prefix //= '';
+    opendir my $dh, $root or return ();
+    my @out;
+    for my $name ( sort grep { $_ ne '.' && $_ ne '..' } readdir $dh ) {
+        my $rel = $prefix eq '' ? $name : "$prefix/$name";
+        push @out, $rel;
+        my $path = File::Spec->catdir( $root, $name );
+        push @out, tree_names( $path, $rel ) if -d $path;
+    }
+    closedir $dh;
+    return @out;
+}
+
+sub table_row {
+    my ( $label, $result, $paths, $returned ) = @_;
+    diag '661 table | ' . show($label)
+      . ' | ' . show($result)
+      . ' | disk=[' . join( ',', map { show($_) } tree_names( $paths->dashboards_root ) ) . ']'
+      . ' | ack/returned=' . show($returned);
 }
 
 sub try_save {
@@ -58,100 +130,146 @@ sub body_of {
     return $page ? ( $page->as_hash->{layout}{body} // '' ) : '<none>';
 }
 
-sub disk_names {
-    my ($root) = @_;
-    opendir my $dh, $root or return ();
-    my @names = sort grep { $_ ne '.' && $_ ne '..' } readdir $dh;
-    closedir $dh;
-    return @names;
+sub id_bytes {
+    my ($id) = @_;
+    return '<none>' if !defined $id;
+    return utf8::is_utf8($id) ? encode( 'UTF-8', $id ) : $id;
 }
 
 # A refusal is the product's own words, never an operating system
-# death carrying a path, and nothing may stand on disk for it.
+# death carrying a path, and the whole tree - folders included,
+# not root names only - stands exactly as it stood.
 sub refused_cleanly {
     my ( $store, $paths, $id, $label ) = @_;
-    my @before = disk_names( $paths->dashboards_root );
+    my @before = tree_names( $paths->dashboards_root );
     my ( $file, $err ) = try_save( $store, $id, "marker-$label" );
-    my @after = disk_names( $paths->dashboards_root );
-    my $ok = ok( !$file && $err =~ /Invalid page (?:id|path)/ && "@before" eq "@after",
-        "661 $label: refused in words on this leg, nothing created" );
-    diag "661 $label: file=" . ( $file // '-' ) . " err=$err disk=[@after]" if !$ok;
-    return $ok;
+    my @after = tree_names( $paths->dashboards_root );
+    table_row( $label, $file ? 'saved' : "refused: $err", $paths, $file ? $id : undef );
+    return ok( !$file && $err =~ /Invalid page (?:id|path)/
+          && join( "\0", @before ) eq join( "\0", @after ),
+        "661 $label: refused in words on this leg, whole tree unchanged" );
 }
 
 # --- Premises: the two spellings really are two byte strings ---
-my $nfc_text = decode( 'UTF-8', "caf\xc3\xa9661" );          # cafe + U+00E9
-my $nfd_text = NFD($nfc_text);
+my $nfc_text  = decode( 'UTF-8', "caf\xc3\xa9661" );    # cafe + U+00E9
+my $nfd_text  = NFD($nfc_text);
 my $nfc_bytes = encode( 'UTF-8', $nfc_text );
 my $nfd_bytes = encode( 'UTF-8', $nfd_text );
 isnt( $nfc_bytes, $nfd_bytes, '661 premise: NFC and NFD spellings differ in bytes' );
 is( NFC($nfd_text), $nfc_text, '661 premise: NFC of the NFD spelling is the NFC spelling' );
 
-# --- NFC everywhere: one page, however it is spelled ---
-{
+# --- Windows Unicode/length/codepage: evidence only, see header ---
+if ($is_windows) {
+    my ( $store, $paths ) = new_store();
+    my $cjk    = decode( 'UTF-8', "\xe4\xb8\xad\xe6\x96\x87661" );
+    my $cjk100 = decode( 'UTF-8', "\xe4\xb8\xad" ) x 100;
+    my $long   = NFD( decode( 'UTF-8', "\xc3\xa9" ) ) x 90;
+    for my $case (
+        [ 'windows-evidence NFD cafe',   $nfd_text ],
+        [ 'windows-evidence NFC cafe',   $nfc_text ],
+        [ 'windows-evidence Chinese',    $cjk ],
+        [ 'windows-evidence 100 CJK',    $cjk100 ],
+        [ 'windows-evidence long NFD',   $long ],
+        [ 'windows-evidence 255 ASCII',  'a' x 255 ],
+        [ 'windows-evidence 256 ASCII',  'a' x 256 ],
+      )
+    {
+        my ( $file, $err ) = try_save( $store, $case->[1], 'evidence-661' );
+        my ( $page, $lerr ) = try_load( $store, $case->[1] );
+        table_row( $case->[0],
+            ( $file ? 'saved' : "refused: $err" )
+              . '; load=' . ( $page ? body_of($page) : $lerr )
+              . '; listing=[' . join( ',', map { show($_) } $store->list_saved_pages ) . ']',
+            $paths, $page ? $page->id : undef );
+    }
+  SKIP: {
+        skip 'Windows Unicode/codepage/length is evidence-only above; scope unruled, AC3 split is Ryan\'s', 1;
+    }
+}
+
+# --- NFC everywhere, POSIX gating: one page, however spelled ---
+if ( !$is_windows ) {
     my ( $store, $paths ) = new_store();
     my ( $file, $err ) = try_save( $store, $nfd_text, 'nfd-first-661' );
+    table_row( 'NFC save NFD spelling', $file ? 'saved' : "refused: $err", $paths, $file ? $nfd_text : undef );
     ok( $file, '661 NFC: a page saved under the NFD spelling is accepted' ) or diag $err;
-    my @disk = disk_names( $paths->dashboards_root );
-    is_deeply( \@disk, [$nfc_bytes],
-        '661 NFC: the one name on disk is the NFC bytes, not the spelling that arrived' )
-      or diag 'disk hex: ' . join ' ', map { unpack 'H*', $_ } @disk;
+    is_deeply( [ tree_names( $paths->dashboards_root ) ], [$nfc_bytes],
+        '661 NFC: the one name on disk is the NFC bytes, not the spelling that arrived' );
 
     my ($by_nfc) = try_load( $store, $nfc_text );
     my ($by_nfd) = try_load( $store, $nfd_text );
     is( body_of($by_nfc), 'nfd-first-661', '661 NFC: the NFC spelling opens the NFD-saved page' );
     is( body_of($by_nfd), 'nfd-first-661', '661 NFC: the NFD spelling opens the same page' );
+    is( id_bytes( $by_nfd ? $by_nfd->id : undef ), $nfc_bytes,
+        '661 NFC: the loaded document id is NFC, not the spelling asked for or typed' );
 
     my ( $file2, $err2 ) = try_save( $store, $nfc_text, 'nfc-second-661' );
+    table_row( 'NFC save NFC spelling', $file2 ? 'saved' : "refused: $err2", $paths, $nfc_text );
     ok( $file2, '661 NFC: saving the NFC spelling is accepted' ) or diag $err2;
-    is_deeply( [ disk_names( $paths->dashboards_root ) ], [$nfc_bytes],
+    is_deeply( [ tree_names( $paths->dashboards_root ) ], [$nfc_bytes],
         '661 NFC: two spellings never fork into two files' );
     my ($again) = try_load( $store, $nfd_text );
     is( body_of($again), 'nfc-second-661',
         '661 NFC: the NFD spelling reads the newer save, not a stale twin' );
-
-    my @listed = $store->list_saved_pages;
-    is_deeply( \@listed, [$nfc_bytes], '661 NFC: the listing spells the id NFC, once' );
+    is_deeply( [ $store->list_saved_pages ], [$nfc_bytes],
+        '661 NFC: the listing spells the id NFC, once' );
 
     # The form boundary: unflagged UTF-8 bytes, NFD, same page.
     my ( $file3, $err3 ) = try_save( $store, $nfd_bytes, 'bytes-third-661' );
+    table_row( 'NFC save NFD form bytes', $file3 ? 'saved' : "refused: $err3", $paths, $nfd_bytes );
     ok( $file3, '661 NFC: NFD as form bytes is accepted' ) or diag $err3;
     my ($by_bytes) = try_load( $store, $nfc_text );
     is( body_of($by_bytes), 'bytes-third-661',
         '661 NFC: bytes and text boundaries name the one page' );
-    is_deeply( [ disk_names( $paths->dashboards_root ) ], [$nfc_bytes],
+    is_deeply( [ tree_names( $paths->dashboards_root ) ], [$nfc_bytes],
         '661 NFC: still one file after the bytes save' );
 
     # Nested: folder and leaf both canonical.
-    my $dir_nfc = decode( 'UTF-8', "dossier\xc3\xa9661" );
+    my $dir_nfc    = decode( 'UTF-8', "dossier\xc3\xa9661" );
     my $nested_nfd = NFD($dir_nfc) . '/' . $nfd_text;
     my ( $nfile, $nerr ) = try_save( $store, $nested_nfd, 'nested-661' );
+    table_row( 'NFC nested NFD', $nfile ? 'saved' : "refused: $nerr", $paths, $nested_nfd );
     ok( $nfile, '661 NFC: a nested NFD id is accepted' ) or diag $nerr;
     my ($nested) = try_load( $store, $dir_nfc . '/' . $nfc_text );
     is( body_of($nested), 'nested-661', '661 NFC: the nested NFC spelling opens it' );
-    ok( -d File::Spec->catdir( $paths->dashboards_root, encode( 'UTF-8', $dir_nfc ) ),
-        '661 NFC: the folder on disk carries the NFC bytes' );
-    ok( !scalar( grep { $_ eq encode( 'UTF-8', NFD($dir_nfc) ) } disk_names( $paths->dashboards_root ) ),
-        '661 NFC: no NFD folder was created beside it' );
-    ok( !scalar( grep { $_ eq $nfd_bytes } disk_names( $paths->dashboards_root ) ),
-        '661 NFC: the NFD bytes stand nowhere in the root' );
+    is( id_bytes( $nested ? $nested->id : undef ),
+        encode( 'UTF-8', $dir_nfc ) . '/' . $nfc_bytes,
+        '661 NFC: the nested loaded document id is NFC in both components' );
+    my $dir_nfd_bytes = encode( 'UTF-8', NFD($dir_nfc) );
+    ok( !scalar( grep { index( $_, $dir_nfd_bytes ) == 0 || $_ eq $nfd_bytes }
+            tree_names( $paths->dashboards_root ) ),
+        '661 NFC: no NFD folder or leaf stands anywhere in the tree' );
+
+    # APFS case folding: evidence only, unruled what two case
+    # spellings should mean; the leg that folds says what it does.
+    if ( $^O eq 'darwin' ) {
+        my ( $cstore, $cpaths ) = new_store();
+        try_save( $cstore, 'Case661', 'upper-661' );
+        my ( $cf, $ce ) = try_save( $cstore, 'case661', 'lower-661' );
+        my ($cp) = try_load( $cstore, 'Case661' );
+        table_row( 'apfs-evidence Case661 then case661',
+            ( $cf ? 'saved' : "refused: $ce" ) . '; Case661 reads ' . body_of($cp),
+            $cpaths, 'case661' );
+    }
 }
 
-# --- Reserved names refused everywhere ---
+# --- Reserved names refused everywhere, every leg ---
 {
     my ( $store, $paths ) = new_store();
     for my $id (
-        'CON', 'PRN', 'AUX', 'NUL', 'COM1', 'COM9', 'LPT1', 'LPT9',
-        'con', 'Con.txt', 'COM1.tt', 'nul.json', 'folder661/CON',
-        'COM2/page661', 'nav/CON.tt', '%43ON', 'lpt3',
+        'CON', 'PRN', 'AUX', 'NUL', 'COM0', 'COM1', 'COM9', 'LPT0', 'LPT1', 'LPT9',
+        'CONIN$', 'CONOUT$', 'con', 'Con.txt', 'CON..txt', 'CON:ads', 'COM1.tt',
+        'nul.json', 'folder661/CON', 'folder661\\CON', 'COM2/page661', 'nav/CON.tt', 'lpt3',
       )
     {
         refused_cleanly( $store, $paths, $id, "reserved $id" );
     }
-    my ( $page, $err ) = try_load( $store, 'CON' );
-    ok( !$page && $err =~ /Invalid page (?:id|path)/,
-        '661 reserved: loading CON is the same refusal, not a not-found' )
-      or diag "err=$err";
+    for my $id ( 'CON', 'PRN', 'LPT0', 'Con.txt', 'folder661/CON', 'a?b661', 'ab:ads661', 'page661 ' ) {
+        my ( $page, $err ) = try_load( $store, $id );
+        table_row( "load refusal $id", $page ? 'loaded' : "refused: $err", $paths, undef );
+        ok( !$page && $err =~ /Invalid page (?:id|path)/,
+            "661 load: $id is the same refusal, not a not-found" );
+    }
 }
 
 # --- Illegal and stripped shapes: refusal, and no overwrite ---
@@ -161,18 +279,20 @@ is( NFC($nfd_text), $nfc_text, '661 premise: NFC of the NFD spelling is the NFC 
     ok( $file, '661 overwrite premise: the standing page saved' ) or diag $err;
 
     for my $case (
-        [ 'page661 ',  'trailing space' ],
-        [ 'page661.',  'trailing dot' ],
-        [ 'page661..', 'trailing dots' ],
-        [ 'a661 /b661', 'component trailing space' ],
-        [ 'a661./b661', 'component trailing dot' ],
-        [ 'ab:ads661', 'alternate data stream' ],
-        [ 'a<b661', 'less-than' ],
-        [ 'a>b661', 'greater-than' ],
-        [ 'a"b661', 'quote' ],
-        [ 'a|b661', 'pipe' ],
-        [ 'a?b661', 'question mark' ],
-        [ 'a*b661', 'star' ],
+        [ ' page661',    'leading space' ],
+        [ "page661\t",   'trailing tab' ],
+        [ 'page661 ',    'trailing space' ],
+        [ 'page661.',    'trailing dot' ],
+        [ 'page661..',   'trailing dots' ],
+        [ 'a661 /b661',  'component trailing space' ],
+        [ 'a661./b661',  'component trailing dot' ],
+        [ 'ab:ads661',   'alternate data stream' ],
+        [ 'a<b661',      'less-than' ],
+        [ 'a>b661',      'greater-than' ],
+        [ 'a"b661',      'quote' ],
+        [ 'a|b661',      'pipe' ],
+        [ 'a?b661',      'question mark' ],
+        [ 'a*b661',      'star' ],
       )
     {
         refused_cleanly( $store, $paths, $case->[0], $case->[1] );
@@ -182,129 +302,220 @@ is( NFC($nfd_text), $nfc_text, '661 premise: NFC of the NFD spelling is the NFC 
         '661 safety: no stripped or illegal spelling overwrote the standing page' );
 }
 
-# --- Controls: ordinary names near the line still work ---
+# --- Controls: near the line, legal punctuation, percent literal ---
 {
     my ( $store, $paths ) = new_store();
-    for my $id ( 'console661', 'COM10661', 'aux2661', 'con-fig661',
-        'my page661', 'a.b661', 'a%20b661', 'nav/ordinary661.tt' )
+    for my $id (
+        'console661', 'COM10661', 'aux2661', 'con-fig661', 'my page661',
+        'a.b661', 'a%20b661', 'nav/ordinary661.tt',
+        # The t/1191 percent-literal contract: stored whole, never
+        # decoded into CON, a control or a slash.
+        '%43ON', 'a%0A661', 'a%2F661',
+        # Legal punctuation: a refuse-all-punctuation fix reds here,
+        # not only in t/1191.
+        'a#b661', 'a$b661', "a'b661", 'a(b)661', 'a+b661', 'a,b661',
+        'a;b661', 'a=b661', 'a@b661', 'a[b]661', 'a^b661', 'a`b661',
+        'a{b}661', 'a~b661', 'a!b661', 'a&b661',
+      )
     {
         my ( $file, $err ) = try_save( $store, $id, "control-$id" );
         my ($page) = $file ? try_load( $store, $id ) : (undef);
-        ok( $file && body_of($page) eq "control-$id",
-            "661 control: $id saves and opens again" ) or diag $err;
+        table_row( "control $id", $file ? 'saved' : "refused: $err", $paths, $id );
+        ok( $file && body_of($page) eq "control-$id"
+              && scalar( grep { $_ eq $id } tree_names( $paths->dashboards_root ) ),
+            "661 control: $id saves whole under its own name and opens again" ) or diag $err;
     }
-    # Chinese round trip on every leg: the codepage cell. Whatever
-    # the leg's ANSI codepage, the acked page must open again whole
-    # and list under its own UTF-8 bytes, never mojibake or '?'.
-    my $cjk = decode( 'UTF-8', "\xe4\xb8\xad\xe6\x96\x87661" );
-    my ( $file, $err ) = try_save( $store, $cjk, 'cjk-661' );
-    ok( $file, '661 codepage: a Chinese id is accepted on this leg' ) or diag $err;
-    my ($page) = try_load( $store, $cjk );
-    is( body_of($page), 'cjk-661', '661 codepage: and opens again whole' );
-    ok( scalar( grep { $_ eq encode( 'UTF-8', $cjk ) } $store->list_saved_pages ),
-        '661 codepage: the listing carries its exact UTF-8 bytes' );
-}
-
-# --- Standing files: invalidated honestly, listing never lies ---
-{
-    my ( $store, $paths ) = new_store();
-    my $instruction = Developer::Dashboard::PageDocument->new(
-        id => 'x661', title => 'T661', layout => { body => 'standing-661' } )
-      ->canonical_instruction;
-    my $con_file = File::Spec->catfile( $paths->dashboards_root, 'CON' );
-    my $staged = eval {
-        open my $fh, '>:raw', $con_file or die $!;
-        print {$fh} encode( 'UTF-8', $instruction ) or die $!;
-        close $fh or die $!;
-        -f $con_file;
-    };
-  SKIP: {
-        skip 'this leg cannot stage a standing CON at all; the POSIX legs decide it', 2
-          if !$staged;
-        my ( $page, $err ) = try_load( $store, 'CON' );
-        ok( !$page && $err =~ /Invalid page (?:id|path)/,
-            '661 standing: a POSIX CON is refused in words, not served' ) or diag $err;
-        ok( !scalar( grep { $_ eq 'CON' } $store->list_saved_pages ),
-            '661 standing: and never offered in the listing' );
-    }
-
-    # A standing NFD file, written behind the product's back:
-    # whatever the fix chooses (reach it as NFC, migrate it, or
-    # leave it unlisted), every id the listing offers must open.
-    my $nfd_file = File::Spec->catfile( $paths->dashboards_root, $nfd_bytes );
-    my $nfd_staged = eval {
-        open my $fh, '>:raw', $nfd_file or die $!;
-        print {$fh} encode( 'UTF-8', $instruction ) or die $!;
-        close $fh or die $!;
-        1;
-    };
-  SKIP: {
-        skip 'this leg cannot stage a standing NFD name', 1 if !$nfd_staged;
-        my @broken;
-        for my $id ( $store->list_saved_pages ) {
-            my ($page) = try_load( $store, $id );
-            push @broken, unpack( 'H*', $id ) if !$page;
-        }
-        is_deeply( \@broken, [],
-            '661 standing: every listed id opens, the standing NFD file included in the judgement' );
+    if ( !$is_windows ) {
+        my $cjk = decode( 'UTF-8', "\xe4\xb8\xad\xe6\x96\x87661" );
+        my ( $file, $err ) = try_save( $store, $cjk, 'cjk-661' );
+        my ($page) = try_load( $store, $cjk );
+        table_row( 'Chinese id POSIX', $file ? 'saved' : "refused: $err", $paths, $page ? $page->id : undef );
+        ok( $file && body_of($page) eq 'cjk-661',
+            '661 control: a Chinese id saves and opens again whole on a byte leg' ) or diag $err;
+        ok( scalar( grep { $_ eq encode( 'UTF-8', $cjk ) } $store->list_saved_pages ),
+            '661 control: the listing carries its exact UTF-8 bytes' );
     }
 }
 
-# --- Length: judged after NFC, bytes on POSIX, characters on Windows ---
-{
+# --- Standing files: no data loss only; disposition ruling-owed ---
+if ( !$is_windows ) {
     my ( $store, $paths ) = new_store();
-    # 90 x (e + combining acute): 270 UTF-8 bytes NFD, 180 NFC.
-    my $long_nfd = NFD( decode( 'UTF-8', "\xc3\xa9" ) ) x 90;
-    is( length( encode( 'UTF-8', $long_nfd ) ), 270, '661 length premise: 270 bytes NFD' );
+    my ( $cfile, $cerr ) = try_save( $store, 'control661', 'control-661' );
+    ok( $cfile, '661 standing premise: the control page saved' ) or diag $cerr;
+    my $content = encode( 'UTF-8',
+        Developer::Dashboard::PageDocument->new(
+            id => 'x661', title => 'T661', layout => { body => 'standing-661' } )
+          ->canonical_instruction );
+    my $stage = sub {
+        my ($name) = @_;
+        my $path = File::Spec->catfile( $paths->dashboards_root, $name );
+        open my $fh, '>:raw', $path or die $!;
+        print {$fh} $content or die $!;
+        close $fh or die $!;
+        return $path;
+    };
+    my $slurp = sub {
+        my ($path) = @_;
+        open my $fh, '<:raw', $path or return undef;
+        local $/;
+        my $got = <$fh>;
+        close $fh;
+        return $got // '';
+    };
+
+    # Standing CON: invalidated honestly, never deleted. Listing
+    # and load attempts and a refused save leave the bytes whole.
+    my $con_path = $stage->('CON');
+    is( $slurp->($con_path), $content, '661 standing premise: CON staged byte-exact' );
+    my @listed = $store->list_saved_pages;
+    my ( undef, $lerr ) = try_load( $store, 'CON' );
+    my ( $sfile, $serr ) = try_save( $store, 'CON', 'overwrite-661' );
+    table_row( 'standing CON after listing/load/save attempts',
+        "listed=[" . join( ',', map { show($_) } @listed ) . "] load: $lerr save: "
+          . ( $sfile ? 'saved' : $serr ),
+        $paths, undef );
+    ok( !$sfile && $serr =~ /Invalid page (?:id|path)/,
+        '661 standing: saving over a standing CON is refused in words' );
+    ok( -f $con_path && ( $slurp->($con_path) // '' ) eq $content,
+        '661 standing: the CON file still exists, content byte-intact, never vanished silently' );
+
+    # Standing NFD: rescue, migrate or leave is ruling-owed, so
+    # the gate is the bytes whole at the NFD or the NFC path after
+    # listing, both loads and an ordinary save - and the control
+    # proving the store itself still works beside it.
+    my $nfd_path = $stage->($nfd_bytes);
+    is( $slurp->($nfd_path), $content, '661 standing premise: NFD file staged byte-exact' );
+    my @listed2 = $store->list_saved_pages;
+    my ( $p_nfc, $e_nfc ) = try_load( $store, $nfc_text );
+    my ( $p_nfd, $e_nfd ) = try_load( $store, $nfd_text );
+    try_save( $store, 'other661', 'other-661' );
+    table_row( 'standing NFD after listing/load/save attempts',
+        "listed=[" . join( ',', map { show($_) } @listed2 ) . '] load NFC: '
+          . ( $p_nfc ? body_of($p_nfc) : $e_nfc ) . ' load NFD: '
+          . ( $p_nfd ? body_of($p_nfd) : $e_nfd ),
+        $paths, undef );
+    my $nfc_path = File::Spec->catfile( $paths->dashboards_root, $nfc_bytes );
+    ok( ( ( $slurp->($nfd_path) // '' ) eq $content )
+          || ( ( $slurp->($nfc_path) // '' ) eq $content ),
+        '661 standing: the NFD page bytes stand whole at the NFD or NFC path, never deleted or corrupted' );
+    my ($control) = try_load( $store, 'control661' );
+    ok( body_of($control) eq 'control-661'
+          && scalar( grep { $_ eq 'control661' } $store->list_saved_pages ),
+        '661 standing control: the ordinary page still lists and opens beside both standing files' );
+}
+
+# --- Length, POSIX gating: after NFC, the 255/256 byte boundary ---
+if ( !$is_windows ) {
+    my ( $store, $paths ) = new_store();
+    my $e_nfc    = decode( 'UTF-8', "\xc3\xa9" );
+    my $long_nfd = NFD($e_nfc) x 90;    # 270 bytes NFD, 180 NFC
+    is( length( encode( 'UTF-8', $long_nfd ) ),      270, '661 length premise: 270 bytes NFD' );
     is( length( encode( 'UTF-8', NFC($long_nfd) ) ), 180, '661 length premise: 180 bytes NFC' );
     my ( $file, $err ) = try_save( $store, $long_nfd, 'long-661' );
-    ok( $file, '661 length: a name legal in NFC is not refused for its NFD bytes' )
-      or diag $err;
+    table_row( 'length 270 NFD / 180 NFC', $file ? 'saved' : "refused: $err", $paths, NFC($long_nfd) );
+    ok( $file, '661 length: a name legal in NFC is not refused for its NFD bytes' ) or diag $err;
 
-    # 100 CJK characters: 300 bytes. A Windows component holds 255
-    # characters, a POSIX one 255 bytes, so the legs answer
-    # differently and each answer is judged, never skipped.
-    my $cjk100 = decode( 'UTF-8', "\xe4\xb8\xad" ) x 100;
-    my ( $cfile, $cerr ) = try_save( $store, $cjk100, 'cjk100-661' );
-    if ($is_windows) {
-        ok( $cfile, '661 length: 100 characters save on Windows, not refused as 300 bytes' )
-          or diag $cerr;
-    }
-    else {
-        ok( !$cfile && $cerr =~ /Invalid page (?:id|path)/,
-            '661 length: 300 bytes refused in words on a byte leg' ) or diag $cerr;
-    }
+    my $at    = 'a' . ( $e_nfc x 127 );    # 255 UTF-8 bytes
+    my $over  = $e_nfc x 128;              # 256 UTF-8 bytes
+    is( length( encode( 'UTF-8', $at ) ),   255, '661 length premise: boundary name is 255 bytes' );
+    is( length( encode( 'UTF-8', $over ) ), 256, '661 length premise: over name is 256 bytes' );
+    my ( $afile, $aerr ) = try_save( $store, $at, 'at255-661' );
+    table_row( 'length 255 bytes', $afile ? 'saved' : "refused: $aerr", $paths, $at );
+    ok( $afile, '661 length: 255 bytes saves on a byte leg' ) or diag $aerr;
+    my ($apage) = try_load( $store, $at );
+    is( body_of($apage), 'at255-661', '661 length: the 255-byte page opens again' );
+    ok( scalar( grep { $_ eq encode( 'UTF-8', $at ) } $store->list_saved_pages ),
+        '661 length: and lists under its whole name' );
+    refused_cleanly( $store, $paths, $over, 'length 256 bytes' );
+    refused_cleanly( $store, $paths, decode( 'UTF-8', "\xe4\xb8\xad" ) x 100,
+        'length 100 CJK, 300 bytes on a byte leg' );
 }
 
-# --- The web boundary answers 400, not a death or a 404 ---
+# --- The real handler: status, ack id and href, not a private seam ---
 {
     my ( $store, $paths ) = new_store();
     require Developer::Dashboard::Auth;
+    require Developer::Dashboard::Config;
     require Developer::Dashboard::FileRegistry;
-    require Developer::Dashboard::IndicatorStore;
-    require Developer::Dashboard::PageRuntime;
-    require Developer::Dashboard::Prompt;
     require Developer::Dashboard::SessionStore;
     require Developer::Dashboard::Web::App;
     my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
-    my $ind   = Developer::Dashboard::IndicatorStore->new( paths => $paths );
     my $app   = Developer::Dashboard::Web::App->new(
         auth     => Developer::Dashboard::Auth->new( files => $files, paths => $paths ),
-        config   => do { require Developer::Dashboard::Config;
-                         Developer::Dashboard::Config->new( files => $files, paths => $paths ) },
+        config   => Developer::Dashboard::Config->new( files => $files, paths => $paths ),
         pages    => $store,
-        prompt   => Developer::Dashboard::Prompt->new( paths => $paths, indicators => $ind ),
-        runtime  => Developer::Dashboard::PageRuntime->new( paths => $paths ),
         sessions => Developer::Dashboard::SessionStore->new( paths => $paths ),
     );
-    my $bad = $app->_invalid_saved_page_id_response('CON');
-    ok( $bad && $bad->[0] == 400, '661 wire seam: CON is a 400 at the app boundary' );
-    my $bad2 = $app->_invalid_saved_page_id_response('a?b661');
-    ok( $bad2 && $bad2->[0] == 400, '661 wire seam: an illegal character is a 400 too' );
-    ok( !$app->_invalid_saved_page_id_response('ordinary661'),
-        '661 wire seam control: an ordinary id passes the boundary' );
-    ok( !$app->_invalid_saved_page_id_response($nfd_bytes),
-        '661 wire seam: an NFD id is canonicalised, not refused' );
+    my $drain = sub {
+        my ($body) = @_;
+        return $body // '' if ref($body) ne 'HASH' || ref( $body->{stream} ) ne 'CODE';
+        my $out = '';
+        $body->{stream}->( sub { $out .= $_[0] if defined $_[0] } );
+        return $out;
+    };
+    my $request = sub {
+        my (%args) = @_;
+        my $r = eval {
+            $app->handle( remote_addr => '127.0.0.1',
+                headers => { host => '127.0.0.1' }, %args );
+        };
+        return $r ? [ $r->[0], $drain->( $r->[2] ) ] : [ 500, "died: $@" ];
+    };
+    my $sep = ':' . ( '-' x 80 ) . ':';
+    my $autosave = sub {
+        my ( $id, $marker ) = @_;
+        my $instruction = "TITLE: T661\n$sep\nBOOKMARK: $id\n$sep\nHTML: <p>$marker</p>\n";
+        return $request->(
+            path   => '/',
+            method => 'POST',
+            body   => 'mode=edit&dd_autosave=1&instruction=' . uri_escape_utf8($instruction),
+        );
+    };
+    my $ack_of = sub {
+        my ($r) = @_;
+        my $body = utf8::is_utf8( $r->[1] ) ? encode( 'UTF-8', $r->[1] ) : $r->[1];
+        return eval { JSON::PP->new->utf8(1)->decode($body) };
+    };
+
+    my $get_con = $request->( path => '/app/CON' );
+    table_row( 'wire GET /app/CON', "status $get_con->[0]", $paths, undef );
+    is( $get_con->[0], 400, '661 wire: GET /app/CON is a 400 at the real handler, not an editor' );
+
+    for my $case ( [ 'CON', 'wire-con-661' ], [ 'a?b661', 'wire-q-661' ] ) {
+        my $r = $autosave->(@$case);
+        table_row( "wire autosave $case->[0]", "status $r->[0] " . substr( $r->[1], 0, 60 ), $paths, undef );
+        ok( $r->[0] == 400 && $r->[1] =~ /Invalid page/,
+            "661 wire: autosaving $case->[0] answers 400 in words, nothing acked" );
+    }
+    is_deeply( [ tree_names( $paths->dashboards_root ) ], [],
+        '661 wire: no refused wire shape reached the disk' );
+
+    my $ok_r = $autosave->( 'ordinary661', 'wire-ordinary-661' );
+    my $ok_ack = $ack_of->($ok_r);
+    table_row( 'wire autosave ordinary661', "status $ok_r->[0]", $paths, $ok_ack ? $ok_ack->{id} : undef );
+    ok( $ok_r->[0] == 200 && $ok_ack && ( $ok_ack->{id} // '' ) eq 'ordinary661'
+          && ( $ok_ack->{play_url} // '' ) eq '/app/ordinary661',
+        '661 wire control: an ordinary autosave acks 200 with its id and href' )
+      or diag show( $ok_r->[1] );
+
+    if ( !$is_windows ) {
+        my $r   = $autosave->( $nfd_text, 'wire-nfc-661' );
+        my $ack = $ack_of->($r);
+        table_row( 'wire autosave NFD BOOKMARK', "status $r->[0]", $paths,
+            $ack ? ( $ack->{id} // '' ) . ' ' . ( $ack->{play_url} // '' ) : undef );
+        is( $r->[0], 200, '661 wire: an NFD BOOKMARK autosave is accepted' );
+        is( $ack ? $ack->{id} : undef, $nfc_text,
+            '661 wire: the ack id is NFC, never the NFD spelling typed' );
+        is( $ack ? $ack->{play_url} : undef, '/app/caf%C3%A9661',
+            '661 wire: the ack href percent-encodes the NFC bytes' );
+        ok( scalar( grep { $_ eq $nfc_bytes } tree_names( $paths->dashboards_root ) )
+              && !scalar( grep { $_ eq $nfd_bytes } tree_names( $paths->dashboards_root ) ),
+            '661 wire: the wire save stands on disk NFC only' );
+        my $get = $request->( path => '/app/' . $nfc_text );
+        table_row( 'wire GET NFC route', "status $get->[0]", $paths, $nfc_text );
+        ok( $get->[0] == 200 && $get->[1] =~ /wire-nfc-661/,
+            '661 wire: the NFC route serves the page the NFD BOOKMARK saved' );
+    }
 }
 
 done_testing();
@@ -319,62 +530,74 @@ t/1211-issue661-filename-nfc-reserved.t - NFC everywhere, reserved and illegal n
 
 Pin issue 661 under Michael's ruling of 19 Dec 2026 (NFC
 everywhere, reserved names refused everywhere, a standing POSIX
-CON invalidated honestly), as rig cells: the identical shapes run
-on Linux, macOS and Windows, each shape its own assertion with
-the disk result diagged on failure, so one proof run is the AC1
-evidence table per shape per leg. NFC and NFD spellings, text and
-form bytes, nested included, name one page and never fork;
-CON/PRN/AUX/NUL/COMn/LPTn in any case, with an extension, in any
-component, percent-spelled, and the nav fast path, are refused in
-words with nothing created; trailing dot and space, ADS colons
-and the illegal characters likewise, with a standing page proven
-unoverwritten; near-line controls and a Chinese id work on every
-leg; standing CON and NFD files never make the listing lie;
-length is judged after NFC, bytes on POSIX and characters on
-Windows; the app boundary answers 400.
+CON invalidated honestly), revised after June's cross-pair
+attack. t/1211 is this file's alone (660 renumbered to 1213).
+Every shape diags one AC1 table line - result or status, disk
+names, ack or returned id - so one proof run is the table per
+shape per leg. Gating: on POSIX legs one NFC page however spelled
+(text, form bytes, nested), judged on disk, in the listing, in
+the loaded document id, and at the real Web::App handler in the
+autosave ack id, its play_url href and the NFC route; reserved
+names on every leg - CON/PRN/AUX/NUL/COM0-9/LPT0-9/CONIN$/CONOUT$,
+any case, extensions, double dots, ADS, any component, backslash
+and the nav fast path - refused in words with the whole tree
+unchanged, load refusals sampled beyond CON; illegal and stripped
+shapes (leading space, trailing tab, space and dots, ADS colon,
+the illegal characters) with a standing page proven unoverwritten;
+near-line, legal-punctuation and percent-literal controls
+(%43ON, a%0A, a%2F stored whole per t/1191); standing NFD and CON
+files losing no data; the POSIX 255/256 byte boundary with load
+and listing; wire 400s. Evidence-only, diagged and never gated:
+Windows Unicode, codepage and length, and APFS case folding.
+Ruling-owed, named and not prescribed: the disposition of a
+standing NFD or CON page and a same-id NFC save over standing
+NFD; AC3 splitting is Ryan's from this evidence.
 
 =head1 WHY IT EXISTS
 
 No normalisation stood anywhere: NFC and NFD forked on Linux, a
 trailing space was trimmed into an overwrite of the standing page
 under a lying ack (proven on master 98da9183f), CON, a?b, ab:ads
-and nav/CON.tt all saved, and on Windows the same shapes die at
-the operating system or are stripped by Win32 into another page.
-The investigation (629 item L) left every shape unproven on the
-rigs; this file is the rig judgement, not a guess from one leg.
+and nav/CON.tt all saved, the ack echoed the NFD spelling typed,
+and on Windows the same shapes die at the operating system or are
+stripped by Win32 into another page. The first pin round gated
+Windows exact bytes from Perl readdir alone, refused %43ON
+against the percent-literal contract, and left standing NFD
+vacuous; June's attack named all three and this round closes them
+without prejudging a Windows Unicode mechanism.
 
 =head1 WHEN TO USE
 
 When changing page id validation, normalisation, the dashboards
-listing, or the app boundary that turns an invalid id into a 400.
+listing, the autosave ack or href, or the app boundary that turns
+an invalid id into a 400.
 
 =head1 HOW TO USE
 
 prove -Ilib t/1211-issue661-filename-nfc-reserved.t
 
-On every leg. A named skip means that leg cannot stage the
-fixture (a standing CON on Windows); it is never a pass, and the
-legs that can stage it decide it.
+On every leg, in a built tree. A named skip is never a pass:
+Windows Unicode stands as diagged evidence until its scope is
+ruled.
 
 =head1 WHAT USES IT
 
-The issue 661 TDD cycle. Bounds, named: the bookmark PageStore is
-the filename seam judged here; skill, ajax and collector names
-have their own seats in the 629 splits and are not silently
-claimed. A standing NFD file is judged for listing truth, not for
-one prescribed rescue mechanism. macOS case folding in
-containment and a full authenticated wire save are not in this
-file; the app 400 seam is. AC2 (rulings recorded) stands in the
-ticket and handbook; AC3 fix splitting is Ryan's from this
-evidence.
+The issue 661 TDD cycle. Bounds, named: the bookmark PageStore
+and its wire road are the filename seam judged here; skill, ajax
+and collector names have their own seats in the 629 splits. The
+wire is Web::App handle() on loopback, the neighbours' road, not
+TCP, Dancer2 or a remote authenticated session. APFS case folding
+and Windows wide-API truth are evidence lines, not gates. AC2
+(rulings recorded) stands in the ticket and handbook.
 
 =head1 EXAMPLES
 
 Saving cafe spelled NFD, then NFC, then NFD form bytes leaves one
-NFC-named file reading the newest marker under either spelling.
-CON, Con.txt, folder/CON, %43ON and nav/CON.tt each answer
-Invalid page id with the root unchanged. page661 with a trailing
-space or dot is refused and page661 still reads its original
-body. console, COM10, my page and a Chinese id save and open.
+NFC-named file, NFC in listing, document id, ack and href. CON,
+Con.txt, CON..txt, folder/CON, folder backslash CON and nav/CON.tt
+each answer Invalid page id with the tree unchanged, while %43ON
+saves whole. page661 with a leading space or trailing tab is
+refused and page661 still reads its original body. 255 bytes
+saves, opens and lists; 256 is refused in words.
 
 =cut
