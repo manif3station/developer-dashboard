@@ -30,23 +30,26 @@
 # ids already hold: 255 bytes saves, 256 refused in words, 85
 # three-byte characters save and 86 are refused, all probed.
 #
-# Deliberately not pinned, each wanting a ruling first (the full
-# list stands in the POD): fsync against a written durability
-# ruling, a 0444 bookmark overwritten whole, a writable file in
-# a read-only directory no rename can save, a hardlinked bookmark
-# whose other name the rename leaves stale, the unchecked chown
+# Ryan's rulings, 19 Dec 2026, pinned below: fsync best effort
+# (the staging file synced before the rename and a directory
+# synced after it, judged at the syscall seam on Linux, and a
+# sync answering EIO never fails the save); the orphan sweep at
+# startup over staging older than 24 hours; a read-only page
+# refused, and a hardlinked page refused, both in words with the
+# standing content whole. Still unpinned: the unchecked chown
 # no suite user can stage honestly, what a non-EXDEV sibling
 # failure may mask, and the move of the t/1191 storage cells.
 #
-# The one assumption the orphan cells state plainly: the sweep is
-# owed on ordinary store use, not only at a daemon start this
-# file cannot drive. Each cell ages a real terminated writer's
-# staging by thirty days - mtimes, and any epoch the name carries
-# - then lists and saves through a fresh store before judging.
-# Any age bound a ruling could name for typed content is inside
-# thirty days; a startup-only sweep would want these cells
-# re-aimed, not deleted. A live writer's staging, held at the
-# rename moment, must stand untouched by the same use.
+# Startup, stated plainly: a fresh process whose first act is to
+# build the store and list it, the pass any daemon start must run
+# through. A sweep hooked only into a serve banner this file
+# cannot drive would want the cells re-aimed at that road, not
+# deleted. Orphans are aged 25 hours, just past the ruled bound,
+# with a one-hour orphan and a live writer as the controls in
+# the opposite direction. Read-only means the page's own mode
+# (0444, judged by mode bits so root is refused too); a writable
+# file in a read-only directory already refuses and stands as a
+# guard.
 #
 # Outcome only throughout: no staging spelling, marker name or
 # sweep mechanism is named. Orphans are derived from real writers
@@ -128,12 +131,12 @@ sub _carrier_count {
     return $count;
 }
 
-# Thirty days on every clock a sweep could judge by: the mtimes of
+# A named age on every clock a sweep could judge by: the mtimes of
 # the staging tree whole, and any epoch-sized run of digits its
 # directory name carries, aged without spelling the name.
 sub _age_staging {
-    my ($staging) = @_;
-    my $old = time - 30 * 24 * 60 * 60;
+    my ( $staging, $hours ) = @_;
+    my $old = time - ( $hours // 25 ) * 60 * 60;
     my $dir = dirname($staging);
     my $base = basename($dir);
     if ( $base =~ s/\d{9,11}/$old/ ) {
@@ -218,6 +221,11 @@ $HOOK = sub {
     }
     return undef;
 };
+if ( $mode eq 'startup' ) {
+    my @listed = $store->list_saved_pages;
+    print "STARTED @listed\n";
+    exit 0;
+}
 umask 0777 if $mode eq 'discover';
 $store->save_page(
     Developer::Dashboard::PageDocument->from_instruction(
@@ -244,7 +252,7 @@ sub _layout {
 }
 
 SKIP: {
-    skip 'the POSIX writer cells run on POSIX; Windows stands below, judged on its real leg', 27
+    skip 'the POSIX writer cells run on POSIX; Windows stands below, judged on its real leg', 35
       if $WINDOWS;
 
     # The sibling orphan: typed content no sweep ever claims.
@@ -256,7 +264,7 @@ SKIP: {
         open my $ufh, '>', File::Spec->catfile( $unmarked, 'notes' ) or die $!;
         print {$ufh} 'not staging, never ours to sweep';
         close $ufh;
-        my $old = time - 30 * 24 * 60 * 60;
+        my $old = time - 25 * 60 * 60;
         utime $old, $old, File::Spec->catfile( $unmarked, 'notes' );
         utime $old, $old, $unmarked;
         utime $old, $old, File::Spec->catfile( $root, 'kept628' );
@@ -271,15 +279,12 @@ SKIP: {
           or diag "exit=$exit staging=$staging $out $kept_err";
 
         $staging = _age_staging($staging);
-        ok( -f $staging, 'setup: that staging stands aged thirty days, still carrying the typed page' );
+        ok( -f $staging, 'setup: that staging stands aged 25 hours, past the ruled bound, still carrying the typed page' );
 
-        my $store = _store_at($root);
-        local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $root;
-        my @listed = $store->list_saved_pages;
-        my ( $later_ok, $later_err ) = _save( $root, 'later628', 'later-628' );
-        ok( $later_ok && !-e $staging && _carrier_count( $base, 'typed-orphan-628' ) == 0,
-            '628 orphans: a thirty-day-old terminated staging does not survive ordinary store use, typed content is retained nowhere' )
-          or diag "staging=$staging listed=@listed $later_err";
+        my ( $sout, $sexit ) = _run_child( $root, 'startup', $report, 'unused628', 'unused-628', '' );
+        ok( $sexit == 0 && !-e $staging && _carrier_count( $base, 'typed-orphan-628' ) == 0,
+            '628 orphans: a 25-hour-old terminated staging does not survive startup, typed content is retained nowhere' )
+          or diag "staging=$staging exit=$sexit $sout";
         ok( -f File::Spec->catfile( $unmarked, 'notes' ),
             '628 orphans control: an equally old unmarked directory beside the root is nobody to sweep' );
         like( _slurp( File::Spec->catfile( $root, 'kept628' ) ), qr/kept-628/,
@@ -301,16 +306,115 @@ SKIP: {
             'setup: under a read-only parent the terminated writer left its typed page staged in the fallback home' )
           or diag "exit=$exit staging=$staging $out";
         $staging = _age_staging($staging) if $staging ne '';
-        my $store = _store_at($root);
-        local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $root;
-        my @listed = $store->list_saved_pages;
-        my ( $later_ok, $later_err ) = _save( $root, 'later628', 'later-628' );
-        my $gone = $later_ok && $staging ne '' && !-e $staging
+        my ( $sout, $sexit ) = _run_child( $root, 'startup', $report, 'unused628', 'unused-628', '' );
+        my $gone = $sexit == 0 && $staging ne '' && !-e $staging
           && _carrier_count( $base, 'typed-fallback-628' ) == 0;
         chmod 0755, $base;
         ok( $gone,
-            '628 orphans: the fallback home is swept too, a thirty-day-old staging inside the tree retains no typed content' )
-          or diag "staging=$staging listed=@listed $later_err";
+            '628 orphans: the fallback home is swept at startup too, a 25-hour-old staging inside the tree retains no typed content' )
+          or diag "staging=$staging exit=$sexit $sout";
+    }
+
+
+    # Inside the bound: a one-hour orphan is not startup's to claim.
+    {
+        my ( $base, $root ) = _layout();
+        my $report = File::Spec->catfile( $child_dir, 'young628' );
+        my ( $out, $exit ) = _run_child( $root, 'orphan', $report, 'young628', 'typed-young-628', '' );
+        my $staging = _slurp($report);
+        $staging = _age_staging( $staging, 1 ) if $staging ne '';
+        ok( $exit == 0 && $staging ne '' && -f $staging,
+            'setup: a terminated staging stands aged one hour, inside the ruled bound' )
+          or diag "exit=$exit staging=$staging $out";
+        my ( $sout, $sexit ) = _run_child( $root, 'startup', $report, 'unused628', 'unused-628', '' );
+        ok( $sexit == 0 && -f $staging && index( _slurp($staging), 'typed-young-628' ) >= 0,
+            '628 orphans control: startup leaves a one-hour staging whole, only past 24 hours is swept' )
+          or diag "staging=$staging exit=$sexit $sout";
+    }
+
+    # Read-only and hardlinked pages, refused in words (Ryan,
+    # 19 Dec 2026). Mode bits, not -w, so root is refused too.
+    {
+        my ( $base, $root ) = _layout();
+        _save( $root, 'ro628', 'standing-ro-628' );
+        my $file = File::Spec->catfile( $root, 'ro628' );
+        chmod 0444, $file;
+        my ( $ok, $err ) = _save( $root, 'ro628', 'typed-ro-628' );
+        chmod 0644, $file;
+        ok( !$ok && $err =~ /\S/
+              && index( _slurp($file), 'standing-ro-628' ) >= 0
+              && _carrier_count( $base, 'typed-ro-628' ) == 0,
+            '628 read-only: a 0444 page is refused in words, standing content whole, typed copy retained nowhere' )
+          or diag "ok=" . ( $ok // 'undef' ) . " $err";
+    }
+    SKIP: {
+        skip 'a read-only directory cannot be stood as root', 1 if $ROOT;
+        my ( $base, $root ) = _layout();
+        _save( $root, 'rodir628', 'standing-rodir-628' );
+        chmod 0555, $root;
+        my ( $ok, $err ) = _save( $root, 'rodir628', 'typed-rodir-628' );
+        my $standing = _slurp( File::Spec->catfile( $root, 'rodir628' ) );
+        chmod 0755, $root;
+        ok( !$ok && $err =~ /\S/ && index( $standing, 'standing-rodir-628' ) >= 0,
+            '628 read-only guard: a writable page in a read-only directory refuses in words, never acknowledged' )
+          or diag "ok=" . ( $ok // 'undef' ) . " $err";
+    }
+    {
+        my ( $base, $root ) = _layout();
+        _save( $root, 'hard628', 'standing-hard-628' );
+        my $file  = File::Spec->catfile( $root, 'hard628' );
+        my $other = File::Spec->catfile( $base, 'hard628-other-name' );
+        SKIP: {
+            skip 'this filesystem will not hardlink the page', 1 if !link $file, $other;
+            my ( $ok, $err ) = _save( $root, 'hard628', 'typed-hard-628' );
+            ok( !$ok && $err =~ /\S/
+                  && index( _slurp($file),  'standing-hard-628' ) >= 0
+                  && index( _slurp($other), 'standing-hard-628' ) >= 0
+                  && _carrier_count( $base, 'typed-hard-628' ) == 0,
+                '628 hardlink: a page with another name is refused in words, both names standing whole, none left stale' )
+              or diag "ok=" . ( $ok // 'undef' ) . " $err";
+        }
+    }
+
+    # Fsync best effort, at the syscall seam: no suite hands over
+    # a power loss, but Linux strace reads the syncs themselves,
+    # whatever spelling the code chooses, and can answer one EIO.
+    SKIP: {
+        my ($strace) = grep { -x $_ } map { File::Spec->catfile( $_, 'strace' ) } File::Spec->path;
+        skip 'fsync is judged at the syscall seam on a Linux leg with strace, never passed here', 3
+          if $^O ne 'linux' || !$strace;
+        my ( $base, $root ) = _layout();
+        my $trace  = File::Spec->catfile( $child_dir, 'fsync628.trace' );
+        my $report = File::Spec->catfile( $child_dir, 'fsync628' );
+        my ( $out, $err, $exit ) = capture {
+            system( $strace, '-e', 'trace=fsync,fdatasync,rename,renameat,renameat2',
+                '-o', $trace, $^X, "-I$Bin/../lib", "-I$Bin/../blib/lib",
+                "-I$Bin/../blib/arch", $child_path, $root, 'plain', $report,
+                'sync628', 'typed-sync-628', '' );
+        };
+        my @lines = split /\n/, _slurp($trace);
+        my ($rename_at) = grep { $lines[$_] =~ /\brename\w*\(.*sync628/ } 0 .. $#lines;
+        ok( $exit == 0 && defined $rename_at
+              && index( _slurp( File::Spec->catfile( $root, 'sync628' ) ), 'typed-sync-628' ) >= 0,
+            'setup: the traced save landed whole through its rename' )
+          or diag "exit=$exit $out $err trace=@lines";
+        my $before = defined $rename_at && grep { /\bf(?:data)?sync\(/ } @lines[ 0 .. $rename_at - 1 ];
+        my $after  = defined $rename_at && $rename_at < $#lines
+          && grep { /\bf(?:data)?sync\(/ } @lines[ $rename_at + 1 .. $#lines ];
+        ok( $before && $after,
+            '628 fsync: the staging file is synced before the rename and a directory after it' )
+          or diag "before=" . ( $before // 0 ) . " after=" . ( $after // 0 ) . " trace=@lines";
+        my ( $iout, $ierr, $iexit ) = capture {
+            system( $strace, '-e', 'trace=fsync,fdatasync',
+                '--inject=fsync:error=EIO', '--inject=fdatasync:error=EIO',
+                '-o', "$trace.injected", $^X, "-I$Bin/../lib", "-I$Bin/../blib/lib",
+                "-I$Bin/../blib/arch", $child_path, $root, 'plain', $report,
+                'sync628', 'typed-sync-eio-628', '' );
+        };
+        ok( $iexit == 0
+              && index( _slurp( File::Spec->catfile( $root, 'sync628' ) ), 'typed-sync-eio-628' ) >= 0,
+            '628 fsync control: best effort - every sync answering EIO still lands the save whole' )
+          or diag "exit=$iexit $iout $ierr";
     }
 
     # The live writer: the sweep the cells above demand must never
@@ -336,8 +440,9 @@ SKIP: {
         local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $root;
         my @listed = $store->list_saved_pages;
         my ( $other_ok, $other_err ) = _save( $root, 'other628', 'other-628' );
-        ok( $other_ok && -f $staging && index( _slurp($staging), 'typed-live-628' ) >= 0,
-            '628 orphans control: ordinary store use beside a live writer leaves its staging untouched whole' )
+        my ( undef, $startup_exit ) = _run_child( $root, 'startup', $report, 'unused628', 'unused-628', '' );
+        ok( $other_ok && $startup_exit == 0 && -f $staging && index( _slurp($staging), 'typed-live-628' ) >= 0,
+            '628 orphans control: store use and a startup beside a live writer leave its staging untouched whole' )
           or diag "staging=$staging listed=@listed $other_err";
         open my $gfh, '>', $go or die $!;
         print {$gfh} "go\n";
@@ -550,29 +655,27 @@ only by the chown behind the chmod; the marker is created
 unchecked, so umask 0777 leaves discovery nothing it can read;
 and legacy migration deletes a page whose id names its own .json
 source. EXDEV fallback and the 255-byte component bound already
-hold and stand here as guards. The orphan cells state their one
-assumption: the sweep is owed on ordinary store use, a list and
-a save through a fresh store, over a staging aged thirty days on
-every clock it carries; a live writer held at the rename is the
+hold and stand here as guards. Ryan ruled 19 Dec 2026: the sweep at
+startup past 24 hours, fsync best effort, read-only and
+hardlinked pages refused. The orphan cells state their one
+assumption: startup is a fresh process
+building and listing the store, over a staging aged 25 hours on
+every clock it carries, a one-hour orphan beside it kept; a live writer held at the rename is the
 control in the opposite direction.
 
-Residuals, deliberately unpinned, each wanting a ruling or its
-own staging before a cell: durability whole - no fsync of the
-staging file or either directory stands in the writer, so a 200
-can lose the page on power loss, and whether that is answered by
-fsync or by a written durability contract is Ryan's ruling, not
-a pin, no suite machine handing over a power loss either; a 0444
-bookmark overwritten whole, the rename needing only its
-directory, probed; a writable file in a read-only directory,
-which the direct write saved and no rename can, probed refusing;
-a hardlinked bookmark, whose other name the rename leaves stale,
-probed; the unchecked chown behind a group mode, which no suite
+Fsync is judged at the Linux syscall seam, sync before the
+rename and after it, EIO injected for best effort; no power loss
+is claimed, and legs without strace skip by name. A 0444 page and
+a hardlinked page are refused in words; a writable file in a
+read-only directory already refused and stands as a guard.
+
+Residuals, deliberately unpinned: the unchecked chown behind a group mode, which no suite
 user can stage honestly - a file owned by the writer under a
 foreign group wants a second account, and as root the chown
 simply lands; what a non-EXDEV sibling failure may mask, the
 fallback today retrying any failure and reading the EXDEV flag
-never; the sweep's own age bound, trigger and ownership check
-past the thirty days and ordinary use pinned here; a junction in
+never; the sweep's ownership check past the ruled 24 hours and
+startup pinned here; a junction in
 the staging path; and the t/1191 storage cells, some forty by the
 inventory's old numbers and shifted since, whose move whole to
 their own test is a split to rule and do on its own, never a
@@ -612,8 +715,8 @@ atomicity, a neighbour, not this writer.
 
 =head1 EXAMPLES
 
-A writer terminated at the rename, its staging aged thirty days,
-then a list and a save: on master the typed page still stands
+A writer terminated at the rename, its staging aged 25 hours,
+then a startup: on master the typed page still stands
 staged whole and the cell reds; swept, with the live writer
 beside it untouched, it greens. A 0666 bookmark saved again: on
 master world-writable stands on the new page; bounded, with 0644
