@@ -824,6 +824,9 @@ sub prepare_serve_workers_start {
         my $bound = $ENV{DD_TEST_HOLD_SERVE_WORKERS_BOUND};
         $bound = defined $bound && $bound =~ /\A\d+(?:\.\d+)?\z/ && $bound > 0
           ? $bound + 0 : 600;
+        $bound = 600 if $bound > 600;
+        warn sprintf "d2: test hold armed for serve workers starter pid $$, "
+          . "bound %g seconds; the serve proceeds on release or expiry\n", $bound;
         my $until = time() + $bound;
         sleep 0.05 while time() < $until && !-e "$hold.release";
     }
