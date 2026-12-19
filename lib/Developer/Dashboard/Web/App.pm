@@ -2119,6 +2119,7 @@ sub _edit_html {
     }
     .editor-block-label {
       display: flex;
+      gap: 12px;
       justify-content: space-between;
       align-items: baseline;
       color: #1c2733;
@@ -2135,6 +2136,7 @@ sub _edit_html {
     .editor-block-state {
       color: #5a6d82;
       font-size: 13px;
+      text-align: right;
     }
     .editor-block-missing {
       border: 1px dashed #2273c2;
@@ -2265,6 +2267,12 @@ sub _edit_html {
     .editor-rail-entry.active {
       background: #2273c2;
       color: #fff;
+    }
+    .editor-rail-add {
+      cursor: pointer;
+    }
+    .editor-rail-add .editor-rail-name {
+      text-decoration: underline;
     }
     .editor-rail-name {
       font-size: 14px;
@@ -3028,9 +3036,9 @@ my @EDITOR_SECTION_ORDER = qw(TITLE ICON HEAD BOOKMARK NOTE STASH HTML CODE1);
 # The centre placeholder text for a missing addable section, in
 # the mock's words (issue 350).
 my %EDITOR_ADDABLE_PROSE = (
-    HEAD  => 'Add a HEAD block here for the browser title and meta information. Most first pages can leave it empty.',
+    HEAD  => 'Add a HEAD block here for the browser title and meta information. Most pages can leave it empty.',
     HTML  => 'Add an HTML block here and write what visitors will see. Start with a heading and a short paragraph - this is the main content of the page.',
-    CODE1 => 'Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained on the right.',
+    CODE1 => 'Add code blocks only if this page needs them. Pressing Tab seeds the next block in sequence, as explained under How Tab works.',
 );
 
 # The block-head state span for a missing addable section, in the
@@ -3104,13 +3112,13 @@ sub _editor_rail_state_line {
     }
     return 'An icon for the page.'
       if $name eq 'ICON';
-    return 'Browser and search settings - add it here, Tab never creates it'
+    return 'Browser and search settings - click to add it, Tab never creates it'
       if $name eq 'HEAD';
     return 'A saved link that appears on the page.'
       if $name eq 'BOOKMARK';
     return 'A note kept with the page.'
       if $name eq 'NOTE';
-    return 'Not on this page yet - the visible page content'
+    return 'The visible page content.'
       if $name eq 'HTML';
     return 'First code block, then CODE2, CODE3, CODE4 upward'
       if $name eq 'CODE1';
@@ -3119,6 +3127,75 @@ sub _editor_rail_state_line {
     return 'Data the page keeps for its code to read.'
       if $name eq 'STASH';
     return 'Not on this page yet';
+}
+
+# _editor_canonical_states($states)
+# One entry per CODE number: CODE03 and CODE3 are the same block,
+# the canonical label stands, and a present spelling beats an
+# empty or missing one.
+# Input: section states hash reference.
+# Output: new hash reference.
+sub _editor_canonical_states {
+    my ($states) = @_;
+    my %out;
+    my %rank = ( missing => 0, 'present and empty' => 1, present => 2 );
+    for my $name ( keys %$states ) {
+        my $key = $name;
+        if ( $name =~ /\ACODE(\d+)\z/ ) {
+            # CODE9999 is the named maximum (Ryan, 18 Dec 2026):
+            # zero and anything above it is not listed, however
+            # spelled. String work only, so twenty digits can
+            # never become scientific notation.
+            ( my $digits = $1 ) =~ s/\A0+//;
+            next if $digits eq '' || length($digits) > 4;
+            $key = "CODE$digits";
+        }
+        if ( !exists $out{$key}
+            || ( $rank{ $states->{$name} } // 0 ) > ( $rank{ $out{$key} } // 0 ) )
+        {
+            $out{$key} = $states->{$name};
+        }
+    }
+    return \%out;
+}
+
+# _editor_code_gaps($states)
+# The CODE gaps below the highest present number (issue 598):
+# CODE1 excluded, the total missing deciding the bound, never
+# one run. Ten or fewer list individually; beyond ten each
+# contiguous run collapses to one range, a singleton single.
+# Input: section states hash reference.
+# Output: highest number, total gaps, and the runs as
+# [first, last] pairs.
+sub _editor_code_gaps {
+    my ($states) = @_;
+    # Arithmetic over the present numbers, never a walk of the
+    # span: one huge CODE number must not hold the render.
+    my @present = sort { $a <=> $b }
+      grep { $_ >= 2 }
+      map { /\ACODE(\d+)\z/ && ( $states->{$_} || 'missing' ) ne 'missing' ? $1 + 0 : () }
+      keys %$states;
+    my $highest = @present ? $present[-1] : ( $states->{CODE1} ? 1 : 0 );
+    my @runs;
+    my $total = 0;
+    my $next  = 2;
+    for my $n (@present) {
+        if ( $n > $next ) {
+            push @runs, [ $next, $n - 1 ];
+            $total += $n - $next;
+        }
+        $next = $n + 1;
+    }
+    return ( $highest, $total, \@runs, \@present );
+}
+
+# _editor_gap_label($run)
+# One gap run's name: CODE2 single, CODE2-CODE98 a range.
+# Input: [first, last] pair.
+# Output: label string.
+sub _editor_gap_label {
+    my ($run) = @_;
+    return $run->[0] == $run->[1] ? "CODE$run->[0]" : "CODE$run->[0]-CODE$run->[1]";
 }
 
 # _editor_rail_html($states, $first, $bodies)
@@ -3132,13 +3209,28 @@ sub _editor_rail_state_line {
 # Output: HTML string.
 sub _editor_rail_html {
     my ( $states, $first, $bodies ) = @_;
+    $states = _editor_canonical_states($states);
     my @names = @EDITOR_SECTION_ORDER;
-    my $highest = 0;
-    for my $name ( keys %$states ) {
-        if ( $name =~ /\ACODE(\d+)\z/ && $1 > $highest ) { $highest = $1; }
-    }
-    for my $n ( 2 .. $highest ) {
-        push @names, "CODE$n" if $states->{"CODE$n"};
+    my %gap_purpose;
+    my ( $highest, $gap_total, $gap_runs, $code_present ) = _editor_code_gaps($states);
+    my @code_items = sort { $a->[0] <=> $b->[0] }
+      ( ( map { [ $_, 'present' ] } @$code_present ), ( map { [ $_->[0], 'run', $_ ] } @$gap_runs ) );
+    for my $item (@code_items) {
+        if ( $item->[1] eq 'present' ) { push @names, "CODE$item->[0]"; next; }
+        my $run = $item->[2];
+        if ( $gap_total <= 10 ) {
+            for my $n ( $run->[0] .. $run->[1] ) {
+                push @names, "CODE$n";
+                $gap_purpose{"CODE$n"} = 'A code block, in number order.';
+            }
+        }
+        else {
+            my $label = _editor_gap_label($run);
+            push @names, $label;
+            my $count = $run->[1] - $run->[0] + 1;
+            $gap_purpose{$label} =
+              $count == 1 ? 'A code block, in number order.' : "$count code blocks, in number order.";
+        }
     }
     my @entries;
     for my $name (@names) {
@@ -3146,6 +3238,8 @@ sub _editor_rail_html {
         my $entry_class = 'editor-rail-entry';
         $entry_class .= ' active'
           if defined $first && $name eq $first;
+        $entry_class .= ' editor-rail-add'
+          if $name eq 'HEAD' && $state eq 'missing';
         my $chip_class = 'editor-rail-state';
         my $inner =
             '<span class="editor-rail-name">'
@@ -3153,7 +3247,7 @@ sub _editor_rail_html {
           . '</span> <span class="' . $chip_class . '">'
           . _editor_rail_tag( $name, $state )
           . '</span><span class="editor-rail-purpose">'
-          . _editor_rail_state_line( $name, $state, $bodies->{$name} )
+          . ( $gap_purpose{$name} || _editor_rail_state_line( $name, $state, $bodies->{$name} ) )
           . '</span>';
         my $attrs = '';
         if ( $name eq 'HEAD' && $state eq 'missing' ) {
@@ -3233,6 +3327,7 @@ sub _editor_topbar_html {
 # Output: HTML string.
 sub _editor_intro_html {
     my ($states) = @_;
+    $states = _editor_canonical_states($states);
     my @others = grep { $_ ne 'TITLE' && $_ ne 'STASH' } @EDITOR_SECTION_ORDER;
     my $blank =
          ( $states->{TITLE} || '' ) eq 'present'
@@ -3242,12 +3337,12 @@ sub _editor_intro_html {
     if ($blank) {
         $text =
             '<h1>Start your first page - here is what you actually have</h1>'
-          . '<p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. HEAD, HTML and CODE1 are shown below in place, so you can add them in order. ICON, BOOKMARK and NOTE are in the list on the left.</p>';
+          . '<p>On a fresh install the blank editor contains only two blocks: a TITLE block and an empty STASH block. There is no HEAD, HTML or CODE1 block yet. HEAD, HTML and CODE1 are shown below in place, so you can add them in order. ICON, BOOKMARK and NOTE are in the section list.</p>';
     }
     else {
         $text =
             '<h1>Editing this page</h1>'
-          . '<p>This page already holds its own blocks. They stand below in the order they are emitted, and the rail on the left carries the state of every section on the page.</p>';
+          . '<p>This page already holds its own blocks. They stand below in the order they are emitted, and the section list carries the state of every section up to CODE9999, on the page or not.</p>';
     }
     return '<section class="editor-intro">' . $text . '</section>';
 }
@@ -3265,16 +3360,19 @@ sub _editor_intro_html {
 # Output: HTML string.
 sub _editor_guide_html {
     my ($states) = @_;
+    $states = _editor_canonical_states($states);
     my @listed = @EDITOR_SECTION_ORDER;
-    my $highest = 0;
-    for my $name ( keys %$states ) {
-        if ( $name =~ /\ACODE(\d+)\z/ && $1 > $highest ) { $highest = $1; }
-    }
-    for my $n ( 2 .. $highest ) {
-        push @listed, "CODE$n" if $states->{"CODE$n"};
-    }
+    my ( $highest, $gap_total, $gap_runs, $code_present ) = _editor_code_gaps($states);
+    push @listed, map { "CODE$_" } @$code_present;
     my @present = grep { ( $states->{$_} || 'missing' ) ne 'missing' } @listed;
     my @missing = grep { ( $states->{$_} || 'missing' ) eq 'missing' } @listed;
+    if ( $gap_total && $gap_total <= 10 ) {
+        push @missing, map { "CODE$_" } map { $_->[0] .. $_->[1] } @$gap_runs;
+    }
+    elsif ($gap_total) {
+        push @missing,
+          "$gap_total code blocks (" . join( ', ', map { _editor_gap_label($_) } @$gap_runs ) . ')';
+    }
     my $count   = scalar @present;
     my $list_for = sub {
         my (@items) = @_;
@@ -3283,6 +3381,9 @@ sub _editor_guide_html {
         return $items[0] . ' and ' . $items[1] if @items == 2;
         return join( ', ', @items[ 0 .. $#items - 1 ] ) . ' and ' . $items[-1];
     };
+    # A collapsed gap item stands for many sections; the verb
+    # agrees with the sections, never the item count.
+    my $missing_sections = @missing + ( $gap_total > 10 ? $gap_total - 1 : 0 );
     my $list = $list_for->(@present);
     my @others = grep { $_ ne 'TITLE' && $_ ne 'STASH' } @EDITOR_SECTION_ORDER;
     my $blank =
@@ -3297,7 +3398,9 @@ sub _editor_guide_html {
           . $count
           . ( $count == 1 ? ' block present' : ' blocks present' )
           . ( $count ? " ($list)" : '' )
-          . ( @missing ? ', the rest are not created yet.' : ' - every section is on this page.' );
+          . ( @missing
+              ? '. ' . $list_for->(@missing) . ( $missing_sections == 1 ? ' is not created yet.' : ' are not created yet.' )
+              : ' - every section is on this page.' );
     }
     else {
         $heading  = 'This page';
@@ -3307,13 +3410,13 @@ sub _editor_guide_html {
           . ( $count == 1 ? ' block present' : ' blocks present' )
           . ( $count ? " ($list)" : '' )
           . ( @missing
-              ? '. ' . $list_for->(@missing) . ( @missing == 1 ? ' is not created yet.' : ' are not created yet.' )
+              ? '. ' . $list_for->(@missing) . ( $missing_sections == 1 ? ' is not created yet.' : ' are not created yet.' )
               : ' - every section is on this page.' );
     }
     my $alert = '';
     if ( ( $states->{HEAD} || 'missing' ) eq 'missing' ) {
         $alert =
-            '<p class="editor-guide-alert"><strong>HEAD is easy to miss.</strong> The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list on the left.</p>';
+            '<p class="editor-guide-alert"><strong>HEAD is easy to miss.</strong> The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list.</p>';
     }
     return
         '<aside class="editor-guide"><h2>' . $heading . '</h2>'
@@ -3322,7 +3425,7 @@ sub _editor_guide_html {
       . '<h3>How Tab works</h3>'
       . '<p>Tab seeds the next block in this sequence:</p>'
       . '<ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2</li></ol>'
-      . '<p>Each section that is not on this page yet carries its own purpose line in the list on the left, so you can see what it is for before you add it.</p>'
+      . '<p>Each section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one.</p>'
       . '</aside>';
 }
 
@@ -3337,6 +3440,7 @@ sub _editor_guide_html {
 # Output: HTML string, empty when nothing is addable.
 sub _editor_addables_html {
     my ($states) = @_;
+    $states = _editor_canonical_states($states);
     my @blocks;
     for my $name (qw(HEAD HTML CODE1)) {
         next if ( $states->{$name} || 'missing' ) ne 'missing';
@@ -4628,7 +4732,10 @@ sub _legacy_ajax_allowed {
 # ajax_singleton_stop_response(%args)
 # Terminates one saved-Ajax singleton worker on explicit browser page-lifecycle cleanup.
 # Input: normalized request params containing one singleton name.
-# Output: response array reference with a no-content status.
+# Output: response array reference - no-content only when
+# the stop verdict is clean, an error status while a
+# survivor stands (issue 479: never a clean 204 over a
+# worker that did not stop).
 # Trust note (DD-626, Q-028): any caller who passes the normal auth gate -
 # helper, admin, or API tier alike - may stop ANY singleton by name, including
 # one a different user started. Singleton names are page-defined identifiers,
@@ -4640,7 +4747,9 @@ sub ajax_singleton_stop_response {
     my ( $self, %args ) = @_;
     my ($params) = $self->_request_params(%args);
     my $singleton = $self->{runtime}->_normalize_saved_ajax_singleton( $params->{singleton} );
-    $self->{runtime}->_kill_saved_ajax_singleton($singleton) if $singleton ne '';
+    return [ 500, 'text/plain; charset=utf-8', "Singleton worker did not stop\n" ]
+      if $singleton ne ''
+      && !$self->{runtime}->_kill_saved_ajax_singleton($singleton);
     return [ 204, 'text/plain; charset=utf-8', '' ];
 }
 
@@ -5555,8 +5664,9 @@ reference containing status, content type, body, and optional response headers.
 
 Loads a saved C</app/E<lt>idE<gt>> bookmark. Structured bookmark documents
 render normally; raw local route bookmarks are forwarded internally with
-bookmark and request parameters merged, including legacy
-C<E<lt>nameE<gt>.selected.pos> array selection. Raw HTTP(S) URL bookmarks
+bookmark and request parameters merged. The legacy
+C<E<lt>nameE<gt>.selected.pos> array selection is dead in the shipped
+stack, because the query parser only ever produces strings. Raw HTTP(S) URL bookmarks
 return a C<302> redirect with the request query appended. Unsupported URL
 schemes and malformed targets are rejected.
 
@@ -5610,6 +5720,187 @@ Supports: JS, CSS, JSON, XML, HTML, SVG, PNG, JPEG, GIF, WebP, ICO, and others.
 
 =for comment FULL-POD-DOC START
 
+=head2 The route methods
+
+C<handle> is the door, and the methods below are the rooms. A route adapter
+that owns its own routing calls them directly, which is why they are public, and
+why the two a login cannot protect carry their own cross-site check. Each takes
+named arguments drawn from the normalised request - C<path>, C<query>,
+C<method>, C<headers>, C<body> and C<remote_addr>, plus the route's own captured
+values where it has them - and each returns one response array reference of
+status code, content type, body and an optional headers hash reference. None of
+them writes to a socket. The examples below share one normalised request
+and read the response the same way:
+
+  my %request = (
+      path => '/', query => '', method => 'GET', body => '',
+      headers => { host => '127.0.0.1' }, remote_addr => '127.0.0.1',
+  );
+  my ( $status, $type, $body, $headers ) = @{ $app->status_response(%request) };
+
+=head2 authorize_request, dispatch_request
+
+C<authorize_request> authenticates one browser request and seeds the per-request
+context. The cross-site rejection sits before tier classification, so one
+mechanism covers the loopback-admin shortcut, helper sessions and the machine
+API tier alike, including for an adapter that calls this method directly. It
+returns undef when the request is authorised, and otherwise the response to send
+instead: the cross-site refusal, the API refusal, the helper-access-disabled
+answer, or the login challenge. C<dispatch_request> routes one already
+authorised request to the method below that owns its path, custom skill routes
+last, and answers a plain 404 when nothing owns it. A saved-page id that fails
+containment is refused before any C</app> route runs.
+
+  my $refusal = $app->authorize_request(%request);
+  return $refusal if $refusal;          # undef means authorised
+  my $response = $app->dispatch_request(%request);
+
+=head2 login_response, logout_response, authorized_login_redirect_response
+
+C<login_response> executes the helper login submission. The adapter calls it
+without authorisation, since a login cannot require a session, so the cross-site
+rejection runs here directly: a foreign page must not be able to log a victim
+into an attacker-chosen helper account. C<logout_response> carries the same
+guard, its route being reachable by a plain GET, and it does more than expire
+the session: when the session's role is helper and it names a user, that helper
+account is removed before the session is deleted, so the same account is not
+there to log in again. C<authorized_login_redirect_response> answers a request
+that reaches C</login> already authorised, with nothing left to log in to, by
+redirecting it to the dashboard home route rather than dead-ending the
+loopback-admin tier on a 404. Its arguments are unused; the target is fixed.
+
+  my $login  = $app->login_response(
+      %request, method => 'POST', body => $form_body );
+  my $logout = $app->logout_response(%request);
+  my $home   = $app->authorized_login_redirect_response(%request);  # 302
+
+=head2 root_response, apps_redirect_response, status_response
+
+C<root_response> is the C</> route: a saved index redirect, the blank editor, a
+transient instruction, or a page saved from the root, with the editor-disabled
+and transient-token refusals applied where they belong.
+C<apps_redirect_response> is the C</apps> compatibility redirect to
+C</app/index>. C<status_response> is C</system/status>, the collector and page
+status payload as JSON, reusing the cached body when the payload is unchanged.
+
+  my $root   = $app->root_response(%request);
+  my $apps   = $app->apps_redirect_response(%request);   # 302 to /app/index
+  my $status = $app->status_response(%request);          # JSON body
+
+=head2 legacy_ajax_response, legacy_ajax_file_response, skill_ajax_file_response, prefixed_ajax_file_response
+
+The ajax routes, all of them behind the same allowance check, which refuses a
+request the transient rules do not permit rather than running it.
+C<legacy_ajax_response> is C</ajax> itself, driven by the query and body
+parameters. C<legacy_ajax_file_response> takes an C<ajax_file> name and runs that
+saved ajax file. C<skill_ajax_file_response> takes a C<skill_name> and an
+C<ajax_file> and runs the layered skill-local file with the child environment
+those layers provide, answering 400 for an empty skill name.
+C<prefixed_ajax_file_response> takes an C<ajax_path> and decides between them,
+preferring the longest matching skill prefix and falling back to the nested
+saved file when no skill-local handler exists. Running a handler runs a child
+process; that is the side effect these four exist for.
+
+  my $ajax    = $app->legacy_ajax_response(%request);
+  my $saved   = $app->legacy_ajax_file_response(
+      %request, ajax_file => 'status.pl' );
+  my $skill   = $app->skill_ajax_file_response(
+      %request, skill_name => 'foo', ajax_file => 'status.pl' );
+  my $prefixed = $app->prefixed_ajax_file_response(
+      %request, ajax_path => 'foo/status.pl' );
+
+=head2 jquery_js_response, websocket_js_response, marked_js_response, tiff_js_response, favicon_response, loading_image_response
+
+The assets the dashboard serves itself. C<jquery_js_response> and
+C<websocket_js_response> read the bundled jQuery and the D2WS browser WebSocket
+bridge from the distribution and die if the file cannot be read, since a missing
+bundled asset is a broken install and not a 404. C<marked_js_response> and
+C<tiff_js_response> are shims, not the libraries: each defines the global a saved
+page may reach for, C<marked> with a C<parse> that returns its input unchanged and
+C<Tiff> as an empty constructor, so an older page does not fail on a missing
+script. Neither renders Markdown or decodes an image. C<favicon_response>
+prefers a layered F<others/favicon.ico> override over the bundled icon.
+C<loading_image_response> answers C</loading.webp> with a 200, an image content
+type and an empty body.
+
+  my $jquery    = $app->jquery_js_response(%request);
+  my $websocket = $app->websocket_js_response(%request);
+  my $marked    = $app->marked_js_response(%request);   # shim, not Markdown
+  my $tiff      = $app->tiff_js_response(%request);     # shim, no decoding
+  my $favicon   = $app->favicon_response(%request);
+  my $loading   = $app->loading_image_response(%request);  # 200, empty body
+
+=head2 static_file_response, prefixed_static_file_response, skill_static_file_response
+
+C<static_file_response> takes an asset C<type> and C<file> and serves that asset
+from the dashboard public tree, the two bundled scripts routed to their own
+methods above. C<prefixed_static_file_response> takes the type and the requested
+path and prefers the longest matching skill prefix, falling back to the nested
+public asset. C<skill_static_file_response> takes a C<skill_name>, a C<type> and
+a C<file> and serves the layered skill public asset, 400 for an empty skill name.
+Every one of them passes the resolved path through the containment check before
+opening it, so a symlink or a parent component cannot walk out of the public
+tree.
+
+  my $asset    = $app->static_file_response(
+      %request, type => 'css', file => 'app.css' );
+  my $prefixed = $app->prefixed_static_file_response(
+      %request, type => 'css', file => 'foo/app.css' );
+  my $skill    = $app->skill_static_file_response(
+      %request, skill_name => 'foo', type => 'css', file => 'app.css' );
+
+=head2 skill_route_response, transient_action_response
+
+C<skill_route_response> takes a C<skill_name> and a C<route> and executes a route
+an installed skill provides under its own namespace, answering 400 when either
+is empty. C<transient_action_response> is the POST C</action> route for encoded
+and token-backed actions; a token-backed action is refused outright when
+transient URL tokens are not allowed, rather than being decoded first.
+
+  my $route  = $app->skill_route_response(
+      %request, skill_name => 'foo', route => 'report' );
+  my $action = $app->transient_action_response(
+      %request, method => 'POST', body => $encoded_action );
+
+=head2 page_source_response, page_edit_response, page_edit_post_response, page_action_response
+
+The saved-page routes, each taking the page C<id>. The first three answer the
+editor-disabled response when the editor is off. C<page_source_response> returns
+the page's raw instruction as plain text, or 404. C<page_edit_response> returns
+the editor page, or the missing-page answer. C<page_edit_post_response> takes a
+submitted instruction when one was sent, saves it and renders the result, and
+otherwise falls back to the editor itself - the one route here that writes a
+saved page. The exception is an existing page whose source kind is skill: the
+submitted instruction is prepared and rendered, in render mode against the
+page's own app path, but never saved, so a successful response there is no
+confirmation that the edit was persisted. C<page_action_response> also takes
+an C<action_id>, loads the page with its runtime state, prepares it, and runs that named action with
+the query and body parameters merged.
+
+  my $source = $app->page_source_response( %request, id => 'welcome' );
+  my $editor = $app->page_edit_response( %request, id => 'welcome' );
+  my $saved  = $app->page_edit_post_response(
+      %request, id => 'welcome', method => 'POST', body => $form_body );
+  my $ran    = $app->page_action_response(
+      %request, id => 'welcome', action_id => 'refresh' );
+
+=head2 ajax_singleton_stop_response
+
+Terminates one saved-ajax singleton worker, named by the C<singleton> request
+parameter, on explicit browser page-lifecycle cleanup. It answers 204 with no
+body only on a clean stop verdict - no worker standing, an empty name, or the
+worker proven stopped - and 500 as plain text, C<Singleton worker did not
+stop>, while a survivor stands or the stop could not be proven clean. A clean
+204 is never answered over a worker that did not stop. The trust choice is deliberate: any
+caller who passes the normal auth gate, helper, admin or API tier alike, may stop
+any singleton by name, including one a different user started. Singleton names
+are page-defined identifiers, not per-user secrets, and within this tool's
+local-first, small-trusted-circle model that cross-user interference between
+authenticated helpers is accepted rather than tracked.
+
+  my $stopped = $app->ajax_singleton_stop_response(
+      %request, query => 'singleton=watcher' );   # 204 clean, 500 survivor
+
 =head1 PURPOSE
 
 This module is the main route backend for the browser application. It handles login and logout, saved and transient page render/source/edit routes, status endpoints, saved Ajax endpoints, and the auth checks that decide whether a request is local admin, helper user, API-authorized machine caller, or unauthorized outsider.
@@ -5640,6 +5931,13 @@ C<handle()> continue to use fresh configuration reads.
 =head1 WHAT USES IT
 
 It is used by C<Developer::Dashboard::Web::DancerApp>, by C<app.psgi>, by the CLI web server wrapper, and by the broad web/browser regression suite that covers routes, auth, Ajax, and workspace behavior.
+
+=head2 DESTROY
+
+Closes the web app's optional saved-nav filesystem watcher during teardown.
+With no watcher, or a watcher with no C<close>, it does nothing. A failed
+close is emitted as a visible warning naming the backend error, or
+C<unknown close failure> when there is none. Returns nothing.
 
 =head1 EXAMPLES
 

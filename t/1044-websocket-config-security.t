@@ -4,7 +4,9 @@ use warnings;
 use Config ();
 use File::Spec;
 use FindBin qw($Bin);
+use IO::Socket::INET ();
 use Test::More;
+use Time::HiRes ();
 
 use lib File::Spec->catdir( $Bin, 'lib' );
 use Local::WebSocketProbe;
@@ -69,15 +71,57 @@ my $CHOSEN_PORT;
 }
 
 # AC2, the default: with no port set anywhere, the server binds 7531.
+# 7531 is box-wide, and the Mac proof box is shared: another test
+# or a standing serve may hold it when this block runs. A foreign
+# listener is never killed or adopted here. The block waits a
+# bounded thirty seconds for the port to come free, skips by name
+# when a foreign listener still holds it, and judges every other
+# start failure as the failure it is - the old shape skipped on
+# any failed start, so a real fault and a busy neighbour read the
+# same.
 {
     Local::WebSocketProbe::set_web_config( $config, { websocket_port => undef } );
-    my $fresh = Developer::Dashboard::Config->for_paths($paths);
-    my $server = $LOADED ? Developer::Dashboard::WebSocket->new( paths => $paths ) : undef;
-    my $started = $server && eval { $server->start; 1 };
+    my $host = $config->web_settings->{host} // '127.0.0.1';
+    my ( $server, $started, $start_error, $occupied );
+    my $deadline = Time::HiRes::time() + 30;
+    while ( $LOADED && $Config::Config{useithreads} ) {
+        my $probe = IO::Socket::INET->new(
+            LocalAddr => $host,
+            LocalPort => 7531,
+            Listen    => 1,
+            Proto     => 'tcp',
+            ReuseAddr => 1,
+        );
+        if ($probe) {
+            close $probe;
+            $occupied = 0;
+            $server = Developer::Dashboard::WebSocket->new( paths => $paths );
+            $started = eval { $server->start; 1 };
+            $start_error = $started ? '' : ( $@ // 'unknown start failure' );
+            last if $started;
+            # A neighbour can take the port between the probe and
+            # the bind; that one error re-enters the wait, and no
+            # other failure does.
+            last if $start_error !~ /Unable to bind the websocket listener on \Q$host\E:7531:/;
+            $occupied = $start_error;
+            $occupied =~ s/\s+/ /g;
+        }
+        else {
+            $occupied = "bind probe on $host:7531 refused: $!";
+        }
+        last if Time::HiRes::time() >= $deadline;
+        Time::HiRes::sleep(0.25);
+    }
     SKIP: {
-        skip 'server did not start for the default-port check', 2 if !$started;
-        is( $server->port, 7531, 'with no port set the server binds 7531' );
-        my ( $sock, $status ) = Local::WebSocketProbe::ws_handshake(7531);
+        skip 'this perl is built without interpreter threads', 2
+          if !$Config::Config{useithreads};
+        skip "a foreign listener holds $host:7531 on this shared box ($occupied)", 2
+          if $occupied;
+        is( $started && $server ? $server->port : undef, 7531,
+            'with no port set the server binds 7531' )
+          or diag "default-port start failed with the port free: $start_error";
+        my ( $sock, $status ) =
+          $started ? Local::WebSocketProbe::ws_handshake(7531) : ( undef, undef );
         ok( $sock && $status && $status =~ /101/, 'the listener answers on 7531' );
         close $sock if $sock;
     }
@@ -187,9 +231,11 @@ reason.
 
   prove -lv t/1044-websocket-config-security.t
 
-The default-port block binds the real 7531 briefly; on a machine where a
-live dashboard already holds it, that block's start fails and its two
-assertions report the bind failure rather than passing vacuously.
+The default-port block binds the real 7531 briefly. On a shared machine
+where another test or a live dashboard holds it, the block waits a bounded
+thirty seconds and then skips by name, never killing or adopting the
+foreign listener; a start failure with the port free is judged as a
+failure, never skipped.
 
 =head1 WHAT USES IT
 

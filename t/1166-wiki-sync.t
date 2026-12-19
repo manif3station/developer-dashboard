@@ -18,7 +18,8 @@ use warnings;
 # So the real script runs here, against the real tree, into a
 # temporary directory seeded with a stale page, and the pages
 # are judged: every discovered guide present and the excluded
-# one absent, no CI or test-seam names anywhere, honest
+# one absent, CI names on the operator page alone and no
+# test-seam, internal-address or credential name anywhere, honest
 # footers with the authored verified-at hash frozen exactly as
 # its template wrote it, every wiki link and raw master file
 # resolving, the stale page gone and the clone's own files
@@ -656,19 +657,44 @@ is_deeply(
     [],
     'every discovered guide but the excluded one has a page'
 );
-ok( !$page{Maintainer}, 'the maintainer guide has no wiki page' );
-like( _slurp($script), qr/Maintainer => 'internal/,
-    'the exclusion stands in the script with its reason' );
+ok( !$page{Maintainer},
+    'the maintainer guide is not generated as a wiki page verbatim' );
+like( _slurp($script),
+    qr/Maintainer => 'linked and tree-checked on Operator-Reference/,
+    'the script names where its material stands, with its reason' );
 
-# User and technical documentation only: no CI names, no test
-# seams, and the CLI page exhibits neither internal dispatch
-# nor the dead forms a reader would copy.
+# Operator reference included, narrowly (17 Dec 2026, reversing
+# the same day's CI exclusion for that one page). CI names are
+# operator facts, not secrets, so they may stand on
+# Operator-Reference and nowhere else: every other page stays
+# user and technical documentation, which is what the old pin
+# protected. What the pin also protected stays banned on every
+# page, the operator page included: test seams and the test-only
+# environment names a suite sets, internal carrier-grade and
+# tailnet addresses, and credential variable or key material
+# names. Narrowing by page, never by dropping a class.
+ok( $page{'Operator-Reference'},
+    'premise: the operator reference page exists' );
+like( $body{'Operator-Reference'} // '', qr/Jenkins/,
+    'premise: it carries the operator material it exists for' );
+like( $body{'Operator-Reference'} // '',
+    qr{lib/Developer/Dashboard/Guide/Maintainer\.pod},
+    'and links the maintainer guide it tree-checks' );
 my @leaks;
 for my $name ( sort keys %body ) {
+    if ( $name ne 'Operator-Reference' ) {
+        push @leaks, "$name: $1"
+          while $body{$name} =~ /(Jenkins|DD_INSTALL_JENKINS\w*)/gi;
+    }
     push @leaks, "$name: $1"
-      while $body{$name} =~ /(Jenkins|DD_INSTALL_JENKINS\w*|test seams?)/gi;
+      while $body{$name} =~ /(test[ ]seams?|DD_TEST_\w+
+        |\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+\b
+        |[\w-]+\.ts\.net\b|PAUSE_(?:USER|PASS)\b
+        |\b(?:GH|GITHUB)_TOKEN\b|BEGIN[ ][A-Z ]*PRIVATE[ ]KEY)/gix;
 }
-is_deeply( \@leaks, [], 'no CI or test-seam name stands on any page' );
+is_deeply( \@leaks, [],
+    'CI names stand on the operator page alone, and no test-seam, '
+      . 'internal-address or credential name stands anywhere' );
 my $cli = $body{'CLI-Commands'} // '';
 ok( length $cli, 'premise: the CLI commands page exists' );
 for my $dead ( 'd2 skills update', 'd2 source --files', '## Internal names',
@@ -1017,8 +1043,9 @@ t/1166-wiki-sync.t - pins the wiki sync against silent omission, internal leaks 
 
 Pin that the wiki sync script discovers its guides and
 templates instead of listing them by hand, dies by name on an
-unplaced guide or a dirty tree, publishes user and technical
-documentation only, stamps generated pages with their source
+unplaced guide or a dirty tree, keeps CI names on the operator
+reference page alone and test-seam, internal-address and
+credential names off every page, stamps generated pages with their source
 and commit while leaving authored pages at the verified-at
 hash their template wrote, gives the sidebar no footer at
 all, guards its output directory against the source tree and

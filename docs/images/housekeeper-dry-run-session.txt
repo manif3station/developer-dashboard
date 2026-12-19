@@ -1,0 +1,22 @@
+$ d2 housekeeper --dry-run
+{
+   "dry_run" : 1,
+   "happened_at" : "2026-12-17T18:03:30Z",
+   "min_age_seconds" : 3600,
+   "ok" : 1,
+   "removed" : [],
+   "removed_count" : 0,
+   "scanned" : {
+      "ajax_temp_files" : 0,
+      "collector_logs" : 0,
+      "expired_sessions" : 0,
+      "result_temp_files" : 0,
+      "state_roots" : 1
+   }
+}
+
+Issue 555 pictures finish, Linux, branch code at 3c9b0476b (master
+413db3b91 code), isolated demo home only, no personal data. Times,
+process ids and demo paths are volatile. The clean
+/tmp/d2-doctor home with TMPDIR inside it, so the scan sees only that
+rig's state root and no unrelated machine state.

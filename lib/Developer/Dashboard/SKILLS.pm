@@ -268,16 +268,66 @@ segments must always belong to a skill.
 
 Optional C<config/routes.json> metadata can also publish canonical custom
 paths for skill-local C<dashboards/> pages, C<dashboards/ajax/*> handlers, and
-C<dashboards/public/*> assets. The schema is a JSON object whose keys are the
+C<dashboards/public/*> assets. The flat schema is a JSON object whose keys are the
 public custom paths and whose values are either one smart local route string
-such as C</ajax/status> or an object with C<to> plus an optional C<type>. When
+such as C</ajax/status> or an object with C<to> plus an optional C<type>; a
+typed schema with aliases also stands, below, and one file must not mix
+them. When
 this metadata exists, skill pages emit the declared canonical custom Ajax path
 instead of the default C</ajax/E<lt>repo-nameE<gt>/...> url. The smart
 longest-prefix C</app/...>, C</ajax/...>, C</js/...>, C</css/...>, and
-C</others/...> routes still stay the parent resolvers, custom paths are
-fallback-only after smart route lookup misses, and a total miss still returns
-the normal C<404>. Ajax custom routes default to C<json> unless an explicit
-C<type> such as C<html>, C<text>, or a raw mime type string is supplied.
+C</others/...> routes still stay the parent resolvers.
+
+A custom path is reached only where no dispatcher pattern matches at
+all, which is stricter than fallback after a miss: a missing smart-route
+target, an exact route and C<POST /action> return their handler result,
+404 included, and never fall through, so a declared custom path under a
+matching pattern is silently dead and C</> is unreachable as one. Two
+schemas stand and one file must not mix them: the flat public-path schema
+above, and a typed C<{version: 1, kind: {target: {path, aliases, type}}}>
+schema with aliases. An invalid or mixed file, an unknown typed
+top-level key, an unknown field in a flat object entry, a duplicate
+target within one flat file, or a duplicate path or alias among the
+entries kept for one skill and kind dies rather than being skipped.
+Duplicate-target rejection stops at that one flat manifest: where two
+layers of the same skill declare the same target for one kind, the
+first layer in lookup order wins and the later entry is silently
+skipped before its paths are checked, so only the winning definition
+is available and no error is raised. An extra field inside a typed entry is not checked at all: it
+is silently ignored, so a misspelt C<tyep> does not fail and simply
+leaves the configured type unset. Precedence is runtime before
+skills, then skill name,
+then kind order app, ajax, js, css, others; across skills the first match
+wins. A flat skill Ajax entry defaults to C<json> and a typed one has no
+such default; flat refuses C<type> for app, js and css, typed for app only,
+and a typed js or css type is applied to a served skill asset. A configured
+skill type also applies to the direct smart path, not only the alias. A
+missing skill Ajax file under a custom route keeps the configured type on
+the saved fallback, where a missing static asset drops it. A runtime route
+is re-dispatched and that escapes the declared kind, as-built behaviour to
+know and not a design to build on: an app target ending C</edit> or
+C</source>, a POST C<x/action/y>, an ajax C<singleton/stop> and a js
+C<jquery.js> dispatch as those routes, and a skill app target of
+C<bookmarks> returns the JSON bookmark list.
+
+A flat skill-owned Ajax custom route defaults to C<json> unless an
+explicit C<type> is supplied, any scalar the Ajax type map accepts or a raw
+mime type, and a request that carries its own C<type> parameter
+does not get the configured one. That request-level override is Ajax only:
+a static asset never reads a request C<type>. This flat schema refuses
+C<type> for app, js and css targets, so beside Ajax only an C</others/>
+target may declare one, and a served skill C<others> asset uses that
+configured type even where the request carries C<?type=...>, or the kind and
+extension type where none stands. That configured type belongs to a
+served skill asset only: where the skill asset is missing and a runtime
+asset of the same name answers instead, the configured type is dropped
+and the response type is inferred from the runtime asset's kind and
+extension. A runtime-level C<routes.json> route is
+different: it is re-dispatched to its smart path without the configured
+type, so its Ajax alias to a normal saved handler answers C<text/plain>
+unless the request itself sets C<type>, while its static alias still ignores
+a request C<type> and the smart path's own skill metadata, where it lands on
+a skill asset, or its kind and extension decides.
 
 =over 4
 

@@ -1788,6 +1788,94 @@ __END__
 
 Developer::Dashboard::SystemMenu - project indicators into an operating-system menu
 
+=head1 SYNOPSIS
+
+  my $items = Developer::Dashboard::SystemMenu->items_for_platform(
+      config     => $config,
+      indicators => \@indicator_states,
+      platform   => 'macos',
+  );
+  my $wire = Developer::Dashboard::SystemMenu->wire_items($items);
+
+=head1 DESCRIPTION
+
+Pure projection, no native framework loaded and no process started: configuration
+and indicator state in, menu data out, so the selection rules are testable on any
+machine. C<items_for_platform> takes a config hash, an indicator-state array and a
+platform name and returns the ordered entries; for C<macos>, the supported
+platform, that is either an empty array or exactly one C<D2> summary item listing
+the collectors that opted in through their own indicator hash. C<wire_items>
+translates projected items into the helper's wire form, each listed collector a
+live entry carrying its text and a click rather than greyed text.
+C<refresh_summary> recomputes a summary item against the listed collectors' live
+records, so the counts and the title move without rebuilding the menu. The runner
+that puts any of this on a screen is L<Developer::Dashboard::SystemMenu::Runner>.
+
+=head1 METHODS
+
+=head2 wire_items
+
+  my $wire = Developer::Dashboard::SystemMenu->wire_items( \@items );
+
+Class method taking an array reference of menu items, dying when given
+anything else, and returning in-process menu definitions, callbacks and all:
+a summary entry's C<click> is a code reference, so this is not plain data
+and not what crosses to the worker. The runner serialises
+C<items_for_platform> output as JSON for the worker instead; callbacks
+never cross that boundary.
+A summary item - one carrying counts and a menu - becomes its name, its title
+as the icon, and one entry per menu member with name, icon text, click, hint
+and detail payloads captured from the collector records. Any other item
+travels untouched.
+
+=head2 refresh_summary
+
+  my $summary = Developer::Dashboard::SystemMenu->refresh_summary(
+      $summary, \@sources, \@records, \%config );
+
+Rebuilds the D2 summary item for one refresh cycle and returns it fresh:
+name, bucket counts, the title those counts make, and the menu entries. The
+summary hash reference with its menu array, and the source records array,
+are required in shape and die when mistyped; indicator records and config
+are optional and likewise checked when given. With the current config,
+membership itself is re-projected, so a collector added, removed, toggled or
+user-stopped lands on this cycle, a timer window pausing a member before its
+run state derives. Without it, the standing entries keep their membership
+and take their derived status, and their icon and label from the records
+where a record names them. Records with no usable name are ignored.
+
+=head2 items_for_platform
+
+  my $items = Developer::Dashboard::SystemMenu->items_for_platform(
+      config => \%config, indicators => \@states, platform => $platform );
+
+Class method returning the menu items one platform should stand, as an array
+reference. Config must be a hash reference, indicators an array reference of
+states and platform a non-empty string. On macos the answer is the
+collectors' own summary, the per-collector macmenu opt-in being the sole
+route in, and an empty array when none opted in. On windows and ubuntu the
+top-level indicators configuration governs: entries enabled for that
+platform and present in the states become name and icon items, in
+configuration order. No indicators configuration returns an empty array, and
+so does any other platform - but only after the configuration has been
+validated: on every non-macos platform, an unsupported one included, each
+configured entry is checked first, its name, duplicates and every known
+selector (C<macos>, C<windows> and C<ubuntu>, not only the platform asked
+for), so a malformed selector dies even where the answer would have been
+empty, and a windows or ubuntu call can die over another platform's selector.
+The indicator states are checked only once the platform is known to be
+windows or ubuntu. The validation is otherwise the platform's own.
+On windows and ubuntu a malformed configuration or state dies naming it
+rather than standing half a menu, but the two duplicates differ. A duplicate
+configuration name is rejected outright. A duplicate state name is not
+rejected at all: each state is still checked as it is read - entry shape, a
+non-empty name, an icon that is a defined scalar - then the later state
+replaces the earlier one under that name, so the last icon given is the one
+shown. Macos is narrower: a mistyped collector, name, indicator hash or
+C<macmenu> selector still dies, but a duplicate record name is skipped after
+its first entry, and an opted-in collector with no configured or recorded
+icon stands with an empty one.
+
 =head1 PURPOSE
 
 This module is the configuration and presentation boundary between the
@@ -1866,7 +1954,23 @@ into the native helper's wire form: a summary item becomes the root D2 item
 carrying the face and non-zero bucket title above, with one live entry per
 listed collector whose text is the status glyph, the icon and the real
 label in full - the extended prompt's composition, not the default compact
-C<d2 ps1> line's - beside that entry's click, hint and detail.
+C<d2 ps1> line's - beside that entry's click, hint and detail. On the
+live menu the click runs that collector once where a persisted job
+stands for it: the handler re-reads the job store and returns
+before any run where no job stands (or the job under that name is
+another collector's), so a listed collector that has never run and
+that no loop has persisted a job for - a manual collector before
+its first run is the plain case - does nothing when clicked, rather
+than running from configuration. A scheduled loop persists its job
+when it starts, and a run persists its own, so in ordinary
+use the gap is the never-run collector, not the scheduled one. The hint rides the
+entry as its tooltip, and Option-clicking opens the full detail
+window while running nothing; no submenu stands on a collector
+entry, because a submenu would swallow the click. That tooltip
+and Option-click behaviour belongs to the collector entries
+inside the root item's menu, which is where the helper shows a
+tooltip and checks Option: the D2 menu-bar item itself carries
+neither payload, and clicking it only lists the collectors.
 
 The unsupported C<windows> and C<ubuntu> selectors still stand in the code,
 and their shape is this: the method returns an ordered array reference
