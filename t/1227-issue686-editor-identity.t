@@ -4,7 +4,7 @@
 # shipped. Ada after mock: design/issue686-after-mock
 # 9eb221d3, picture on the issue. Eyeball 99 percent desktop
 # and phone is Ada's gate, not claimed here. Test number 1227
-# provisional, Ryan assigns. No coverage gate.
+# assigned by Ryan. No coverage gate.
 use strict;
 use warnings;
 use Config ();
@@ -157,11 +157,21 @@ my $LOGOUT = 'id="logout-url"';
         local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 0;
         my ( $code, $b ) = admin( path => '/', method => 'POST',
             body => 'mode=edit&instruction=' . uri_escape($tr) );
-        ok( $code == 200 && topbar($b) ne ''
+        # Issue 651: a refused unnamed transient stands in the
+        # editor at the 403 it earned, typed whole. Identity is
+        # still judged on that editor, so this reds unpatched
+        # for the duplicate user span, never for the status.
+        ok( $code == 403 && topbar($b) ne ''
+              && count( $b, 'class="dd-top-chrome"' ) == 1
               && count( $b, 'class="editor-workspace"' ) == 1
+              && $b =~ /TRANS686/
               && count( $b, $USER ) == 1
+              && count( topbar($b), $USER ) == 1
               && count( $b, 'id="share-url"' ) == 0,
-            'transient denied: 200 editor, user once, no token share' );
+            'transient denied: 403 editor typed whole, user once, no token share' )
+          or diag "code=$code user=" . count( $b, $USER )
+            . ' chrome=' . count( $b, 'class="dd-top-chrome"' )
+            . ' share=' . count( $b, 'id="share-url"' );
     }
 }
 
