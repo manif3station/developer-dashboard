@@ -3214,11 +3214,59 @@ H10CHILD
     my $m1_dir = tempdir( CLEANUP => 1 );
     my $m1 = _new_runner($m1_dir);
     my $m1_pid = eval { $m1->start };
-    ok( $m1_pid && _read_lock() =~ /\A[0-9]+\n\z/,
+    my $m1_record_before = _read_lock();
+    ok( $m1_pid && $m1_record_before =~ /\A[0-9]+\n\z/,
         'the tokenless start leaves its completed pid-only record standing (M1 fixture)' );
     my $m1_stopped = eval { $m1->stop } if $m1_pid;
-    ok( $m1_stopped && _read_lock() eq '',
-        'stop clears the record it left on a none-token platform (AC2)' );
+    my $m1_stop_error = $@;
+    my $m1_record_after = _read_lock();
+
+    # The failure names its mechanism (proof 1274, and
+    # the same cell red once before it): the stop
+    # verdict, the record on both sides, the worker's
+    # standing, and the generation the start snapshot
+    # carries against the generation the standing
+    # record reads now. Measured on the Muse VM leg's
+    # btrfs on 19 Dec 2026, the red shape is a clean
+    # stop (verdict true, worker reaped, no unconfirmed
+    # teardown) whose record stands because only the
+    # generation's ctime field moved: a stat taken
+    # within about a millisecond of the publish rename
+    # can still read the pre-rename ctime, the mtime
+    # itself, and the rename's ctime settles after it -
+    # same device, inode and mtime, ctime later by
+    # about a millisecond at most, no writer in
+    # between. The snapshot in start stands exactly
+    # that close to the fallback publish. The assertion is not
+    # weakened for it: a record this stop left standing
+    # is the defect, whichever field moved.
+    my $m1_snapshot = $m1->{_instance_record};
+    my $m1_row = $m1_pid
+      ? eval { Developer::Dashboard::GoRoutine::process_row($m1_pid) }
+      : undef;
+    ok( $m1_stopped && $m1_record_after eq '',
+        'stop clears the record it left on a none-token platform (AC2)' )
+      or diag(
+        'M1 stop verdict: ' . ( defined $m1_stopped ? $m1_stopped : 'undef' )
+        . ', stop error: ' . ( $m1_stop_error || 'none' )
+        . ', worker pid: ' . ( $m1_pid || 'none' )
+        . ', worker running: '
+        . ( $m1_pid && process_running($m1_pid) ? 'yes' : 'no' )
+        . ', worker row state: '
+        . ( $m1_row ? ( $m1_row->{state} // 'unknown' ) : 'no row' )
+        . ', unconfirmed teardown: '
+        . ( $m1->{_unconfirmed_teardown} ? 'yes' : 'no' )
+        . ', record before stop: ['
+        . ( $m1_record_before =~ s/\n/\\n/gr ) . ']'
+        . ', record after stop: ['
+        . ( $m1_record_after =~ s/\n/\\n/gr ) . ']'
+        . ', snapshot record: '
+        . ( $m1_snapshot
+            ? join( ',', map { defined $_ ? $_ : 'undef' } @{$m1_snapshot} )
+            : 'none' )
+        . ', standing generation now: '
+        . ( eval { $m1->_record_generation($d_lock) } // 'undef' )
+        . ' (generation fields: device:inode:mtime:ctime)' );
     _write_lock('');
 }
 

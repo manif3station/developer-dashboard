@@ -1226,54 +1226,101 @@ sub _fixture_owned_token {
     return undef;
 }
 
+# Notes a standing master's whole descendant set, each
+# under its own start token, while the ancestry that
+# proves them this run's still stands. A serve's workers
+# inherit both listeners from the master, and once the
+# master is gone they are reparented away: a worker never
+# noted in its own right is then unrecognizable to the
+# port clearing below, however plainly this run spawned
+# it (build 1274, Muse VM leg: the fg-int master 64600
+# closed at 01:16:22 and holders 64611 and 64613, born
+# with it and gone within seconds, stood unrecognized
+# because the foreground cells noted the master alone).
+# Input: master pid. Output: the descendant pids noted.
+sub _note_serve_descendants {
+    my ($master) = @_;
+    return () if !$master;
+    my @pids = sort { $a <=> $b } keys %{ _descendants_of($master) };
+    _note_pid($_) for @pids;
+    return @pids;
+}
+
 sub _clear_port_holders {
-    my ( $p1, $p2 ) = @_;
-    my %seen;
-    my @pids = grep { !$seen{$_}++ } ( _listener_pids($p1), _listener_pids($p2) );
-    return 1 if !@pids;
+    my ( $p1, $p2, $bound ) = @_;
+    $bound = 20 if !defined $bound;
     # Only fixture-owned holders are signalled - a pid
     # this run noted, or a descendant of one, in either
     # case with the proving generation still standing
     # under its saved start token (CodeRabbit finding
     # 4910254195, and the PR 582 review above). An
-    # unrecognized holder is left standing and named; the
-    # calling cell's premises then fail on the held port,
-    # which is the honest outcome, rather than a foreign
-    # process being killed by a test's housekeeping. One
-    # classification pass, so a holder is never judged own
-    # in one list and foreign in the other.
-    my ( @own, @foreign );
-    for my $pid (@pids) {
-        my $token = _fixture_owned_token($pid);
-        if ( defined $token ) { push @own, [ $pid, $token ] }
-        else                  { push @foreign, $pid }
-    }
-    diag( 'clearing leftover port holders before the port cell: '
-          . join( ' ', map { $_->[0] } @own ) )
-      if @own;
-    diag("leaving unrecognized port holders standing: @foreign") if @foreign;
-    return 0 if @foreign;
-    # Each holder's own generation is revalidated
-    # immediately before its signal, pid by pid: a holder
-    # that ended and whose number was recycled since the
-    # classification, or whose token can no longer be
-    # read, takes no KILL. It is left standing and the
-    # listener wait below judges the port as it stands, so
-    # a holder that simply ended clears honestly and a
-    # replacement still holding the port fails the premise.
-    my @unproven;
-    for my $pair (@own) {
-        if ( _alive( $pair->[0], $pair->[1] ) ) { kill 'KILL', $pair->[0] }
-        else                                    { push @unproven, $pair->[0] }
-    }
-    diag("leaving port holders standing whose generation no longer verifies: @unproven")
-      if @unproven;
-    my $deadline = time() + 10;
-    while ( time() < $deadline ) {
-        return 1 if !_listener_pids($p1) && !_listener_pids($p2);
+    # unrecognized holder is never signalled. It is,
+    # though, waited out inside one bound before it
+    # convicts the calling cell's premise: a serve's own
+    # ending is not synchronous with its ports, since
+    # Net::Server's close_children sends each worker a
+    # TERM, reaps once without waiting, and the master
+    # exits - so workers that were told to end, and do
+    # end, can hold both inherited listeners for seconds
+    # past the master on a loaded box, reparented and, if
+    # a respawn was never noted, unrecognizable (build
+    # 1274 above: the next serve bound the same two ports
+    # seconds later). One snapshot taken inside that gap
+    # failed a staging premise at once, with no wait at
+    # all. The wait masks nothing a cell judges: the
+    # cells that end a serve judge their recorded workers
+    # and trees dead in their own right first, and a
+    # holder still standing at the bound - wedged worker
+    # or true foreigner alike - is left standing, named
+    # with its parent and title, and the premise fails on
+    # the held port, which is the honest outcome, rather
+    # than a foreign process being killed by a test's
+    # housekeeping. Every poll classifies the holders as
+    # they stand then, in one pass, so a holder is never
+    # judged own in one list and foreign in the other, a
+    # recycled number is judged as its new generation,
+    # and a holder that simply ended clears honestly.
+    my $deadline = Time::HiRes::time() + $bound;
+    my %named;
+    while (1) {
+        my %seen;
+        my @pids = grep { !$seen{$_}++ }
+          ( _listener_pids($p1), _listener_pids($p2) );
+        return 1 if !@pids;
+        my ( @own, @foreign );
+        for my $pid (@pids) {
+            my $token = _fixture_owned_token($pid);
+            if ( defined $token ) { push @own, [ $pid, $token ] }
+            else                  { push @foreign, $pid }
+        }
+        # Each own holder's generation is revalidated
+        # immediately before its signal, pid by pid: a
+        # holder that ended and whose number was recycled
+        # since the classification, or whose token can no
+        # longer be read, takes no KILL, and the next poll
+        # judges the port as it stands.
+        for my $pair (@own) {
+            next if !_alive( $pair->[0], $pair->[1] );
+            diag( 'clearing leftover port holder before the port cell: '
+                  . $pair->[0] )
+              if !$named{ $pair->[0] }++;
+            kill 'KILL', $pair->[0];
+        }
+        if ( Time::HiRes::time() >= $deadline ) {
+            for my $pid (@foreign) {
+                my $cmd = _cmdline_of($pid);
+                $cmd =~ s/\s+\z//;
+                diag( "leaving unrecognized port holder standing past the ${bound}s self-exit wait: "
+                      . "pid $pid ppid " . ( _ppid_of($pid) // q{?} )
+                      . " title [$cmd]" );
+            }
+            diag( 'fixture-owned port holders still standing past the wait: '
+                  . join( ' ', map { $_->[0] } @own ) )
+              if @own && !@foreign;
+            return 0;
+        }
         Time::HiRes::sleep(0.25);
     }
-    return !_listener_pids($p1) && !_listener_pids($p2);
 }
 
 sub _ppid_of {
@@ -1836,6 +1883,13 @@ sub _start_serve {
             $deadline );
         if ( defined $master ) {
             _note_pid($master);
+            # The workers too, while the master stands to
+            # prove them: they inherit both listeners and
+            # outlive the master by seconds on its own
+            # ending, reparented, so a worker noted only
+            # through its master is unrecognizable exactly
+            # when the next cell's port clearing meets it.
+            _note_serve_descendants($master);
         }
         else {
             # Identification failed: the serve is stopped
@@ -2643,12 +2697,25 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
         _judge_alive( "fg-$tag: the Ajax tree stands before the signal", $pairs );
         _judge_alive( "fg-$tag: the producer family stands before the signal", $wfam );
         my $master_pair = _pair( $master, "fg-$tag:master" );
+        # The worker set as it stands at the signal, late
+        # respawns included, each under its own token.
+        # The master exits without waiting for them
+        # (close_children TERMs and reaps once), so their
+        # ending is judged in its own right below rather
+        # than left for the next cell's port clearing to
+        # meet unrecognized, as build 1274 met it.
+        _note_serve_descendants($master);
+        my @worker_pairs = map { _pair( $_, "fg-$tag:worker:$_" ) }
+          grep { _cmdline_of($_) =~ /^starman worker/ } _children_of($master);
+        ok( @worker_pairs >= 1, "fg-$tag: the serve workers stand before the signal (premise)" );
         kill $sig, $master;
         _judge_dead( "a direct $sig ends the foreground serve", [$master_pair], 10 );
         _judge_dead( "a direct $sig terminates the Ajax tree through the serve's own teardown",
             $pairs, 10 );
         _judge_dead( "a direct $sig terminates the producer family through the serve's own teardown",
             $wfam, 10 );
+        _judge_dead( "a direct $sig terminates the serve workers, not only the master",
+            \@worker_pairs, 30 );
         _kill_pairs($pairs);
         _kill_pairs($wfam);
         _stop_quietly($home) if _http_status($port);
