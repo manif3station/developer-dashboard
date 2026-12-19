@@ -1271,8 +1271,15 @@ sub _m7_tokened_rows {
     my $plain = _m7_spawn_sleep();
     my @matches = $M7_MANAGER->_managed_ajax_processes(
         [ { pid => $plain, uid => $<, args => 'd2 ajax: singleton' } ] );
-    is( scalar(@matches), $M7_MANAGER->_procfs_available ? 0 : 1,
-        'ajax processes: a process with no marker is skipped where procfs reads it' );
+    # Issue 479 (Jenkins 1291, Windows test 98: got 0, expected
+    # 1): a title is not identity on any platform. The prefix row
+    # must still pass _proven_own_pid (own marker, a validated
+    # record, or bound descent), and this plain child carries
+    # none of them, so it is skipped with procfs and without it
+    # alike - the old procfs-only expectation was the pre-479
+    # title-as-identity contract, true on Linux by accident.
+    is( scalar(@matches), 0,
+        'ajax processes: a process with no marker is skipped on every platform - a title is not identity' );
     _m7_kill_child($plain);
 
     my $root = $M7_MANAGER->{paths}->state_root;
@@ -1377,6 +1384,13 @@ sub _m7_tokened_rows {
     {
         no warnings qw(redefine);
         local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 1 };
+        # The fabricated pids must meet no real listing: on real
+        # Windows _identity_rows falls through to the PowerShell
+        # tree, where a standing pid 1008 (or a tokened 1001)
+        # would judge these rows against a stranger's generation
+        # instead of the staged no-listing shape. An empty listing
+        # is the listing this cell always assumed.
+        local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { [] };
         local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub {
             my ( $self, $pid, $key ) = @_;
             return $marker{"$pid:$key"};
@@ -2014,8 +2028,20 @@ sub _m7_tokened_rows {
     my $dir     = tempdir( CLEANUP => 1 );
     my $fakebin = File::Spec->catdir( $dir, 'fakebin' );
     mkdir $fakebin or die "Unable to mkdir $fakebin: $!";
-    _make_executable( File::Spec->catfile( $fakebin, 'taskkill' ),
-        "#!/bin/sh\nexit 1\n" );
+    # By real OS, as _kill_exact_pids above (R188): an
+    # extensionless sh script wins command_in_path on real
+    # Windows too, but CreateProcess cannot run it, so the
+    # bounded road answered its 127 spawn failure and the
+    # survivor cells passed on a command that never ran. The
+    # .bat is the no-op taskkill itself, exiting 1.
+    if ( $^O eq 'MSWin32' ) {
+        _make_executable( File::Spec->catfile( $fakebin, 'taskkill.bat' ),
+            "\@echo off\r\nexit /b 1\r\n" );
+    }
+    else {
+        _make_executable( File::Spec->catfile( $fakebin, 'taskkill' ),
+            "#!/bin/sh\nexit 1\n" );
+    }
     local $ENV{PATH} = join $Config{path_sep}, $fakebin, $ENV{PATH};
     local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
     my $victim = _m7_spawn_sleep();
@@ -3078,6 +3104,31 @@ sub _m7_restore_handles {
 sub _m7_fake_taskkill_dir {
     my ($mode) = @_;
     my $dir = tempdir( CLEANUP => 1 );
+    if ( $^O eq 'MSWin32' ) {
+        # By real OS, as _kill_exact_pids (R188): the sh script
+        # below wins command_in_path on real Windows and then
+        # cannot run, so _signal_proven read the bounded road's
+        # 127 as a refused root and withheld the native TERM and
+        # KILL behind it. The .bat ends its /PID argument through
+        # the real System32 taskkill, on the same call the sh
+        # script kills on, and exits 0 either way, as it does.
+        my $bat = File::Spec->catfile( $dir, 'taskkill.bat' );
+        open my $bfh, '>', $bat or die "Unable to write $bat: $!";
+        print {$bfh} "\@echo off\r\n";
+        if ( $mode eq 'second' ) {
+            print {$bfh} "set /a c=0\r\n";
+            print {$bfh} 'if exist "%~dp0count" set /p c=<"%~dp0count"' . "\r\n";
+            print {$bfh} "set /a c+=1\r\n";
+            print {$bfh} '>"%~dp0count" echo %c%' . "\r\n";
+            print {$bfh} 'if %c% GEQ 2 %SystemRoot%\System32\taskkill.exe /PID %2 /F >nul 2>&1' . "\r\n";
+        }
+        else {
+            print {$bfh} '%SystemRoot%\System32\taskkill.exe /PID %2 /F >nul 2>&1' . "\r\n";
+        }
+        print {$bfh} "exit /b 0\r\n";
+        close $bfh or die "Unable to close $bat: $!";
+        return $dir;
+    }
     my $script = File::Spec->catfile( $dir, 'taskkill' );
     open my $fh, '>', $script or die "Unable to write $script: $!";
     print {$fh} "#!/bin/sh\n";
@@ -3284,6 +3335,16 @@ sub _m7_fake_powershell_dir {
             'terminate_loop_workers: the withheld worker is named' );
         no warnings qw(redefine);
         local *Developer::Dashboard::CollectorRunner::_worker_process_identity = $m7_cim;
+        # The tree listing is the other system fact, and it must
+        # agree with the staged CIM: on real Windows the unstubbed
+        # PowerShell listing names the victim in its real
+        # generation, never the staged 638... ticks, so
+        # _taskkill_verified_worker rightly refused the root whole
+        # and the worker stood through TERM and KILL alike. No
+        # listing is the shape the simulated Unix legs always ran
+        # (no powershell resolves there): the verified worker
+        # alone, never a tree on trust.
+        local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows = sub { undef };
         $runner->_terminate_loop_workers(
             { $victim => { ticks => '638000000000000001', started => "$m7_created" } },
             $m7_identity );
@@ -3304,6 +3365,7 @@ sub _m7_fake_powershell_dir {
         local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
         no warnings qw(redefine);
         local *Developer::Dashboard::CollectorRunner::_worker_process_identity = $m7_cim;
+        local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows = sub { undef };
         is( $runner->_terminate_loop_workers( { $stubborn => $m7_token }, $m7_identity ), 1,
             'terminate_loop_workers: a TERM-ignoring worker stops at the escalation kill' );
     }

@@ -69,41 +69,92 @@ sub _write {
 }
 
 if ($win) {
+    # The .bat is a launcher only (Jenkins 1291 audit): batch
+    # has no own pid to log, so every qr/PID=/ premise and the
+    # abandoned-child cell red on staging alone, and its echo
+    # shapes had already drifted from the shell fake (ss
+    # listener without users:(...), Cant exec without the
+    # quotes the product shape carries, %* and emit values at
+    # the mercy of cmd). One Perl fake behind the .bat, the
+    # t/1015 shape, answers the identical bytes, exit codes
+    # and PID=$$ log as the shell fake for every mode that
+    # runs unskipped on Windows; the argv-discriminating
+    # tree/win/stateful modes stay skipped by name below, as
+    # a PowerShell script through cmd is still not argv this
+    # staging can judge. Named shape, not hidden: this is
+    # cmd plus one child, where taskkill.exe is one exe and
+    # PowerShell may spawn its own - so a bounded road that
+    # ends only the root it spawned still leaks the child
+    # here, and the abandoned-child cell names that leak
+    # rather than the staging pretending it away. No single
+    # path seam can stage a truer exe: a copied perl.exe
+    # parses /PID as its script and -eo as its own switches.
+    _write( File::Spec->catfile( $fakebin, 'fake618.pl' ), <<'FAKEPL' );
+use strict;
+use warnings;
+binmode STDOUT;
+binmode STDERR;
+my $name = shift @ARGV;
+$name = '' if !defined $name;
+if ( my $path = $ENV{FAKE618_LOG} ) {
+    if ( open my $fh, '>>', $path ) {
+        binmode $fh;
+        print {$fh} "PID=$$ @ARGV\n";
+        close $fh;
+    }
+}
+my $mode = $ENV{FAKE618_MODE} || '';
+if ( $mode eq 'hang' ) { sleep 20; exit 0 }
+if ( $mode eq 'slow' ) { sleep 1;  exit 0 }
+if ( $mode eq 'fail' ) { print STDERR "ERROR: access denied\n"; exit 1 }
+if ( $mode eq 'rows' ) { print "618001\t1\t123456\n"; exit 0 }
+if ( $mode eq 'listener' ) {
+    print qq{LISTEN 0 5 127.0.0.1:61987 users:(("x618",pid=618001,fd=3))\n};
+    exit 0;
+}
+if ( $mode eq 'pids' ) { print "618001\n"; exit 0 }
+if ( $mode eq 'emit' ) { print( ( $ENV{FAKE618_EMIT} // '' ), "\n" ); exit 0 }
+if ( $mode eq 'nomatch' ) { exit 1 }
+if ( $mode eq 'psgone' ) {
+    print STDERR "ps: 444444: No such process\n"; exit 1;
+}
+if ( $mode eq 'psgone2' ) {
+    print STDERR "ps: 444444: pid too large\n"; exit 1;
+}
+if ( $mode eq 'pseperm' ) {
+    print STDERR "ps: Operation not permitted\n"; exit 1;
+}
+if ( $mode eq 'netlink' && $name eq 'ss' ) {
+    print STDERR "Cannot open netlink socket: No such file or directory\n";
+    exit 255;
+}
+if ( $mode eq 'ssgone' && $name eq 'ss' ) {
+    print STDERR qq{Can't exec "ss": No such file or directory\n};
+    exit 127;
+}
+if ( $mode eq 'lsofgone' && $name eq 'lsof' ) {
+    print STDERR qq{Can't exec "lsof": No such file or directory\n};
+    exit 127;
+}
+exit 127 if $mode eq 'lsof127' && $name eq 'lsof';
+exit 127 if $mode eq 'net127'  && $name eq 'netstat';
+if ( $mode eq 'lsofholder1' ) { print "p618001\n"; exit 1 }
+if ( $mode eq 'sspidless' && $name eq 'ss' ) {
+    print "LISTEN 0 5 127.0.0.1:61987 0.0.0.0:*\n"; exit 0;
+}
+if ( $mode eq 'recycled' ) { print "618001\t1\t999999\n"; exit 0 }
+if ( $mode eq 'notoken' )  { print "618001\t1\t\n";     exit 0 }
+exit 1 if $mode eq 'netnomatch' && $name eq 'netstat';
+if ( $mode eq 'neterr' && $name eq 'netstat' ) {
+    print STDERR "netstat: access denied\n"; exit 1;
+}
+exit 0;
+FAKEPL
+    my $perl = File::Spec->rel2abs($^X);
     _write( $fake, join "\r\n",
         '@echo off',
-        'echo %* >> "%FAKE618_LOG%"',
-        'if "%FAKE618_MODE%"=="hang" ping -n 21 127.0.0.1 >nul',
-        'if "%FAKE618_MODE%"=="slow" ping -n 2 127.0.0.1 >nul',
-        'if "%FAKE618_MODE%"=="fail" echo ERROR: access denied 1>&2',
-        'if "%FAKE618_MODE%"=="fail" exit /b 1',
-        'if "%FAKE618_MODE%"=="nomatch" exit /b 1',
-        'if "%FAKE618_MODE%"=="psgone" echo ps: 444444: No such process 1>&2',
-        'if "%FAKE618_MODE%"=="psgone" exit /b 1',
-        'if "%FAKE618_MODE%"=="psgone2" echo ps: 444444: pid too large 1>&2',
-        'if "%FAKE618_MODE%"=="psgone2" exit /b 1',
-        'if "%FAKE618_MODE%"=="pseperm" echo ps: Operation not permitted 1>&2',
-        'if "%FAKE618_MODE%"=="pseperm" exit /b 1',
-        'if "%FAKE618_MODE%"=="sspidless" if "%~n0"=="ss" echo LISTEN 0 5 127.0.0.1:61987 0.0.0.0:*',
-        'if "%FAKE618_MODE%"=="netnomatch" if "%~n0"=="netstat" exit /b 1',
-        'if "%FAKE618_MODE%"=="neterr" if "%~n0"=="netstat" echo netstat: access denied 1>&2',
-        'if "%FAKE618_MODE%"=="neterr" if "%~n0"=="netstat" exit /b 1',
-        "if \"%FAKE618_MODE%\"==\"rows\" echo 618001\t1\t123456",
-        'if "%FAKE618_MODE%"=="listener" echo LISTEN 0 5 127.0.0.1:61987 pid=618001',
-        'if "%FAKE618_MODE%"=="pids" echo 618001',
-        'if "%FAKE618_MODE%"=="emit" echo %FAKE618_EMIT%',
-        'if "%FAKE618_MODE%"=="netlink" if "%~n0"=="ss" echo Cannot open netlink socket: No such file or directory 1>&2',
-        'if "%FAKE618_MODE%"=="netlink" if "%~n0"=="ss" exit /b 255',
-        'if "%FAKE618_MODE%"=="ssgone" if "%~n0"=="ss" echo Can\'t exec ss: No such file or directory 1>&2',
-        'if "%FAKE618_MODE%"=="ssgone" if "%~n0"=="ss" exit /b 127',
-        'if "%FAKE618_MODE%"=="lsofgone" if "%~n0"=="lsof" echo Can\'t exec lsof: No such file or directory 1>&2',
-        'if "%FAKE618_MODE%"=="lsofgone" if "%~n0"=="lsof" exit /b 127',
-        'if "%FAKE618_MODE%"=="lsof127" if "%~n0"=="lsof" exit /b 127',
-        'if "%FAKE618_MODE%"=="net127" if "%~n0"=="netstat" exit /b 127',
-        'if "%FAKE618_MODE%"=="lsofholder1" echo p618001',
-        'if "%FAKE618_MODE%"=="lsofholder1" exit /b 1',
-        "if \"%FAKE618_MODE%\"==\"recycled\" echo 618001\t1\t999999",
-        "if \"%FAKE618_MODE%\"==\"notoken\" echo 618001\t1\t",
-        'exit /b 0', '' );
+        qq{"$perl" "%~dp0fake618.pl" %~n0 %*},
+        '@exit /b %ERRORLEVEL%', '' );
 }
 else {
     _write( $fake, <<'SH' );
@@ -1453,6 +1504,14 @@ sub _evidence {
       $fake, $r->{marks} || '', $r->{stdio} || '', $r->{text}, $r->{invoked};
 }
 
+# The bound is not widened for Jenkins 1291 (Windows, hung
+# send inside 4.27): 2 deadline + 0.25 grace is the road's
+# own stated shape, and 4.27 is that plus its whole 2 second
+# reap wait, meaning the kill or the reap never landed - a
+# product fault this cell exists to name, where < 5 would
+# pass a child never reaped at all. < 4 still leaves 1.75
+# seconds over the stated grace and discriminates the 20
+# second hang by five times over.
 sub _bounded {
     my ( $r, $name ) = @_;
     ok( $r->{finished} && defined $r->{inside} && $r->{inside} < 4,
