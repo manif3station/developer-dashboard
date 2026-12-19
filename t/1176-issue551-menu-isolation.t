@@ -4005,6 +4005,55 @@ LOOP
     }
 }
 
+# Orphan pipe: a pipe where a state file should stand must
+# never block orphan cleanup for ever, and an unreadable
+# living orphan is a refusal, never a silent ended.
+SKIP: {
+    skip 'orphan pipe cells need POSIX', 5 if $^O eq 'MSWin32';
+    require POSIX;
+    my $sleeper=sub { Developer::Dashboard::GoRoutine::spawn([ $^X,'-e','sleep 60' ],{}) };
+    {   my $dir=tempdir(CLEANUP=>1); my $pid=$sleeper->();
+        my $file=File::Spec->catfile($dir,'worker');
+        my $items=File::Spec->catfile($dir,'items.json');
+        _write($items,"[]\n"); _write("$file.items","$items\n");
+        _write($file,"$pid a-token\n");
+        ok( $pid && kill(0,$pid) && -e $items,
+            'orphan unreadable premise: living noted worker and items' );
+        my ($ret,$err);
+        {   no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_row=sub { die "row unreadable\n" };
+            $ret=eval { _runner([ $^X,'-e','1' ])->_end_own_orphan($file) }; $err=$@;
+        }
+        ok( !$err && defined $ret && !$ret && kill(0,$pid) && -e $items,
+            'orphan unreadable: refusal returned, worker unsignalled, items retained, never silent ended' )
+          or diag "ret=", $ret//'undef', " err=[$err] items=", -e $items?'kept':'unlinked';
+        kill 'KILL',$pid;
+    }
+    {   my $dir=tempdir(CLEANUP=>1);
+        my $file=File::Spec->catfile($dir,'worker');
+        my $made=POSIX::mkfifo($file,0600);
+        ok( $made && -p $file, 'orphan pipe premise: fifo at the worker note' );
+        my @inc=map { "-I$_" } grep { !ref && length } @INC;
+        my $child=Developer::Dashboard::GoRoutine::spawn(
+          [ $^X,@inc,'-MDeveloper::Dashboard::SystemMenu::Runner','-e',
+            'my $r=bless {},q{Developer::Dashboard::SystemMenu::Runner};'
+            .'$r->_end_own_orphan($ARGV[0]); print qq{returned\n}', $file ],{});
+        my $ended=_gone_inside(8,$child);
+        kill 'KILL',$child if !$ended;
+        ok( $ended, 'orphan pipe: cleanup bounded, a pipe never blocks it for ever' )
+          or diag "child $child still blocked on the fifo after 8s";
+    }
+    {   my $dir=tempdir(CLEANUP=>1); my $pid=$sleeper->();
+        my $file=File::Spec->catfile($dir,'worker');
+        Developer::Dashboard::SystemMenu::Runner::_note_pid($file,$pid);
+        my $err; eval { _runner([ $^X,'-e','1' ])->_end_own_orphan($file); 1 } or $err=$@;
+        ok( !$err && _all_gone($pid),
+            'orphan pipe positive: regular noted orphan still ended' )
+          or diag "err=", $err//'';
+        kill 'KILL',$pid;
+    }
+}
+
 done_testing();
 
 __END__
