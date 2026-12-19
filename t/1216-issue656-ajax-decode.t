@@ -942,7 +942,7 @@ for my $case (
 # honestly is judged below: an invalid value neither crashes nor
 # times a clean handler out at once.
 #
-# Injected scale: idle 7000, total 20000, singleton idle 7000, with room for child start-up on a loaded leg.
+# Injected scale: idle 15000, total 40000, singleton idle 15000. Widened 19 Dec: at 7000 a clean child under load (load 5.5-11) spent the whole idle starting Perl and correctly got 504 in two hostile runs; shipped default 300000 has no such edge, pins must not flake on proof legs.
 # The legit slow-printing cell is the one that proves silent and
 # slow differ; it is a control today and a total-only fix at the
 # idle value must fail it. The slow-drip cell also demands the
@@ -950,9 +950,9 @@ for my $case (
 # fails there too.
 # -------------------------------------------------------------------
 {
-    local $ENV{DEVELOPER_DASHBOARD_AJAX_IDLE_TIMEOUT_MS}           = 7000;
-    local $ENV{DEVELOPER_DASHBOARD_AJAX_TIMEOUT_MS}                = 20000;
-    local $ENV{DEVELOPER_DASHBOARD_AJAX_SINGLETON_IDLE_TIMEOUT_MS} = 7000;
+    local $ENV{DEVELOPER_DASHBOARD_AJAX_IDLE_TIMEOUT_MS}           = 15000;
+    local $ENV{DEVELOPER_DASHBOARD_AJAX_TIMEOUT_MS}                = 40000;
+    local $ENV{DEVELOPER_DASHBOARD_AJAX_SINGLETON_IDLE_TIMEOUT_MS} = 15000;
     require Time::HiRes;
     my $timed = sub {
         my ($code) = @_;
@@ -973,27 +973,26 @@ for my $case (
       or diag "answered $status elapsed=$elapsed " . _short($body);
 
     _write( "$ajax/hung656.pl",
-        "sleep 25;\n" . $finish->('hungfinished') . q{print qq{HUNGEND656\n};} . "\n" );
+        "sleep 70;\n" . $finish->('hungfinished') . q{print qq{HUNGEND656\n};} . "\n" );
     ( $elapsed, $status, $body ) = $timed->( sub { _admin('/ajax/hung656.pl') } );
     diag "656 silent ordinary handler: answered $status elapsed=$elapsed finished="
       . _count('hungfinished');
-    ok( $status == 504 && $elapsed < 18 && length($body) < 4096 && _leaks($body) eq '',
+    ok( $status == 504 && $elapsed < 36 && length($body) < 4096 && _leaks($body) eq '',
         '656 safety: a silent ordinary handler dies at the injected idle limit with a small 504 and no absolute path, never run to its own end' )
       or diag "answered $status elapsed=$elapsed bytes=" . length($body);
     ok( _count('hungfinished') == 0,
         '656 safety: the silent child is stopped through the terminate road, its finished counter unmoved, the worker freed' );
 
     # The cell a total-only fix must fail: output every two seconds
-    # inside the seven second idle, finishing at about ten seconds,
-    # past the idle and under the twenty second total.
+    # inside the fifteen second idle, finishing past it and under the forty second total.
     _write( "$ajax/legit656.pl",
-        q{$| = 1; for my $n656 (1 .. 5) { print qq{LEGITTICK656 $n656\n}; sleep 2; } print qq{LEGITEND656\n};}
+        q{$| = 1; for my $n656 (1 .. 9) { print qq{LEGITTICK656 $n656\n}; sleep 2; } print qq{LEGITEND656\n};}
           . "\n" );
     ( $elapsed, $status, $body ) = $timed->( sub { _admin('/ajax/legit656.pl') } );
     diag "656 legit slow-printing handler: answered $status elapsed=$elapsed";
-    ok( $status == 200 && $elapsed > 8
+    ok( $status == 200 && $elapsed > 16
           && index( $body, 'LEGITTICK656 1' ) >= 0
-          && index( $body, 'LEGITTICK656 5' ) >= 0
+          && index( $body, 'LEGITTICK656 9' ) >= 0
           && index( $body, 'LEGITEND656' ) >= 0,
         '656: a legit slow-printing ordinary handler, output inside the idle and finishing past the idle under the total, answers 200 whole; silent and slow differ and a total-only fix at the idle value fails here' )
       or diag "answered $status elapsed=$elapsed " . _short($body);
@@ -1002,21 +1001,21 @@ for my $case (
     # end, stderr every two seconds, so only a stderr reset keeps
     # this handler alive past the idle.
     _write( "$ajax/errtick656.pl",
-        q{for my $n656 (1 .. 5) { print STDERR qq{ERRTICK656 $n656\n}; sleep 2; } print qq{ERREND656\n};}
+        q{for my $n656 (1 .. 9) { print STDERR qq{ERRTICK656 $n656\n}; sleep 2; } print qq{ERREND656\n};}
           . "\n" );
     ( $elapsed, $status, $body ) = $timed->( sub { _admin('/ajax/errtick656.pl') } );
     diag "656 stderr-only handler: answered $status elapsed=$elapsed";
-    ok( $status == 200 && $elapsed > 8 && index( $body, 'ERREND656' ) >= 0,
+    ok( $status == 200 && $elapsed > 16 && index( $body, 'ERREND656' ) >= 0,
         '656: stderr-only activity resets the ordinary idle, a handler talking only on stderr past the idle and under the total answers 200 whole' )
       or diag "answered $status elapsed=$elapsed " . _short($body);
 
     _write( "$ajax/slow656.pl",
-        q{$| = 1; print qq{SLOWPARTIAL656\n}; for (1 .. 32) { sleep 1; print qq{.\n}; }} . "\n"
+        q{$| = 1; print qq{SLOWPARTIAL656\n}; for (1 .. 70) { sleep 1; print qq{.\n}; }} . "\n"
           . $finish->('slowfinished') );
     ( $elapsed, $status, $body ) = $timed->( sub { _admin('/ajax/slow656.pl') } );
     diag "656 slow-drip ordinary handler: answered $status elapsed=$elapsed finished="
       . _count('slowfinished');
-    ok( $status == 504 && $elapsed > 12 && $elapsed < 28
+    ok( $status == 504 && $elapsed > 25 && $elapsed < 58
           && index( $body, 'SLOWPARTIAL656' ) < 0 && length($body) < 4096
           && _leaks($body) eq '' && _count('slowfinished') == 0,
         '656 safety: a slow-drip ordinary handler lives past the idle on its output and dies at the injected total ceiling, 504, partial output dropped, child stopped, no absolute path' )
@@ -1039,42 +1038,42 @@ for my $case (
         );
         diag "656 gone-client printing handler: elapsed=$gone committed="
           . ( $committed // '-' ) . " finished=" . _count('slowfinished');
-        ok( ref($stream) eq 'CODE' && $gone < 28 && _count('slowfinished') == 0
+        ok( ref($stream) eq 'CODE' && $gone < 58 && _count('slowfinished') == 0
               && defined $committed && $committed == 504,
             '656 safety: a printing handler whose client is already gone is bounded by the total ceiling and commits 504, never run to its own end unread' );
     }
 
     _write( "$ajax/singactive656.pl",
-        q{$| = 1; for my $n656 (1 .. 12) { print qq{TICK656 $n656\n}; sleep 2; } print qq{SINGEND656\n};}
+        q{$| = 1; for my $n656 (1 .. 23) { print qq{TICK656 $n656\n}; sleep 2; } print qq{SINGEND656\n};}
           . "\n" );
     ( $elapsed, $status, $body ) =
       $timed->( sub { _admin('/ajax/singactive656.pl?singleton=SINGACTIVE656') } );
     diag "656 active singleton: answered $status elapsed=$elapsed";
     ok( $status == 200 && index( $body, 'TICK656 1' ) >= 0
-          && index( $body, 'SINGEND656' ) >= 0 && $elapsed > 20,
+          && index( $body, 'SINGEND656' ) >= 0 && $elapsed > 40,
         '656 control: an active singleton streams whole past the ordinary total ceiling, the singleton limit is idle only, never total' )
       or diag "answered $status elapsed=$elapsed " . _short($body);
 
     _write( "$ajax/singsilent656.pl",
-        "sleep 25;\n" . $finish->('singsilentfinished') . q{print qq{SINGSILENTEND656\n};} . "\n" );
+        "sleep 70;\n" . $finish->('singsilentfinished') . q{print qq{SINGSILENTEND656\n};} . "\n" );
     ( $elapsed, $status, $body ) =
       $timed->( sub { _admin('/ajax/singsilent656.pl?singleton=SINGSILENT656') } );
     diag "656 silent singleton: answered $status elapsed=$elapsed finished="
       . _count('singsilentfinished');
-    ok( $status == 504 && $elapsed < 18 && _count('singsilentfinished') == 0
+    ok( $status == 504 && $elapsed < 36 && _count('singsilentfinished') == 0
           && _leaks($body) eq '',
         '656 safety: a singleton silent before its first byte past its idle limit is terminated with a 504, worker and child freed, not held without limit' )
       or diag "answered $status elapsed=$elapsed " . _short($body);
 
     _write( "$ajax/singstall656.pl",
-        q{$| = 1; print qq{SINGFIRST656\n}; sleep 25;} . "\n"
+        q{$| = 1; print qq{SINGFIRST656\n}; sleep 70;} . "\n"
           . $finish->('singstallfinished') . q{print qq{SINGSTALLEND656\n};} . "\n" );
     ( $elapsed, $status, $body ) =
       $timed->( sub { _admin('/ajax/singstall656.pl?singleton=SINGSTALL656') } );
     diag "656 stalled singleton: answered $status elapsed=$elapsed finished="
       . _count('singstallfinished');
     ok( $status == 200 && index( $body, 'SINGFIRST656' ) >= 0
-          && index( $body, 'SINGSTALLEND656' ) < 0 && $elapsed < 18
+          && index( $body, 'SINGSTALLEND656' ) < 0 && $elapsed < 36
           && _count('singstallfinished') == 0,
         '656 safety: singleton silence after the 200 is committed ends the stream at the idle and frees worker and child, the committed status neither taken back nor faked' )
       or diag "answered $status elapsed=$elapsed " . _short($body);
@@ -1140,9 +1139,9 @@ for my $case (
         diag "656 token deadline road: sound token answered $probe_status";
 
         my ( $telapsed, $tstatus, $tbody ) = $timed->(
-            sub { _admin( $token->(q{sleep 25; print "TOKENHUNGEND656\n";}) ) } );
+            sub { _admin( $token->(q{sleep 70; print "TOKENHUNGEND656\n";}) ) } );
         diag "656 silent token: answered $tstatus elapsed=$telapsed";
-        ok( $tstatus >= 400 && $telapsed < 18 && _leaks($tbody) eq ''
+        ok( $tstatus >= 400 && $telapsed < 30 && _leaks($tbody) eq ''
               && index( $tbody, 'TOKENHUNGEND656' ) < 0,
             '656 safety: silent in-process token code meets the ordinary idle limit, or the transport refusal, never a 200 after its own end' )
           or diag "answered $tstatus elapsed=$telapsed " . _short($tbody);
@@ -1153,12 +1152,12 @@ for my $case (
             ( $telapsed, $tstatus, $tbody ) = $timed->(
                 sub {
                     _admin( $token->(
-                        q{$| = 1; for (1 .. 5) { print "TOKENTICK656 $_\n"; sleep 2; } print "TOKENLEGITEND656\n";}
+                        q{$| = 1; for (1 .. 9) { print "TOKENTICK656 $_\n"; sleep 2; } print "TOKENLEGITEND656\n";}
                     ) );
                 }
             );
             diag "656 printing token: answered $tstatus elapsed=$telapsed";
-            ok( $tstatus == 200 && $telapsed > 8
+            ok( $tstatus == 200 && $telapsed > 16
                   && index( $tbody, 'TOKENLEGITEND656' ) >= 0,
                 '656: printing token code re-arms the idle on output and finishes past the idle under the total, 200 whole, the token limit is idle and not a short total' )
               or diag "answered $tstatus elapsed=$telapsed " . _short($tbody);
