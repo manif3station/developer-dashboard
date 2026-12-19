@@ -108,13 +108,24 @@ function makeTransport(behaviours) {
   return { ScriptedWS, stats };
 }
 
+// Phases share one process and one global transport slot,
+// so the standing instance is explicitly closed before the
+// next loads (issue 549): its reconnect timer and five
+// second close watchdog would otherwise fire inside a
+// later phase and construct through that phase's transport,
+// polluting its construction counts. An explicit close
+// cancels the reconnect and invalidates the watchdog
+// session; every phase has already reported by then.
+let standingLib = null;
 function loadLibrary(transport) {
+  if (standingLib) { try { standingLib.close(); } catch (err) {} }
   globalThis.window = globalThis;
   globalThis.location = HTTP_PAGE;
   globalThis.WebSocket = transport;
   delete globalThis.D2WS;
   (0, eval)(source);
-  return globalThis.D2WS;
+  standingLib = globalThis.D2WS;
+  return standingLib;
 }
 
 function watch(lib, command, options) {

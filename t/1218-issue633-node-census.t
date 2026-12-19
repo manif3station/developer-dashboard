@@ -29,7 +29,11 @@ use warnings;
 #   (66 cells, its own 90 second driver bound, DD_REQUIRE_NODE
 #   bail already standing), hand-rolled _find_node moved to the
 #   shared direct resolver - Win32 path() prepends '.' and an
-#   extensionless node was tried before node.exe). t/35 also needs npm and t/1124
+#   extensionless node was tried before node.exe. t/1225 landed
+#   with 687 by the 51f24a72 recompose: node alone, shared direct
+#   resolver imported unshadowed, DD_REQUIRE_NODE bail standing,
+#   16 click cells skip without node; t/1208 (620) resolves no
+#   node - inode and Timeout are not a binary). t/35 also needs npm and t/1124
 #   jsdom; under the node-only ruling they are named exclusions,
 #   never counted as judged by a node leg. t/1124 already fails
 #   loud unstaged; t/35 skips whole.
@@ -81,6 +85,7 @@ my %REGISTER = (
     '1191-issue612-play-after-typing.t'         => 'node',
     '1196-issue624-editor-wording.t'           => 'node',
     '1221-issue631-client-robustness.t'         => 'node',
+    '1225-issue687-icon-rail-add.t'             => 'node',
     '19-skill-system.t'                         => 'node',
     '35-js-fast-check.t'                        => 'excluded:npm',
 );

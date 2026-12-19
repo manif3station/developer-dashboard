@@ -26,9 +26,9 @@ use utf8;
 # fresh-identity subscriptions, and on the failing side of a
 # concurrent pair (identity isolation).
 
-use Capture::Tiny qw(capture);
 use File::Path qw(make_path);
 use File::Spec;
+use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use Test::More;
 use Config ();
@@ -37,26 +37,77 @@ use lib File::Spec->catdir( $Bin, 'lib' );
 use Local::WebSocketProbe;
 
 use Developer::Dashboard::JSON qw(json_decode);
-use Developer::Dashboard::Platform qw(command_in_path_direct);
 
-# Issue 633: the shared resolver carries the Windows candidates;
-# a hand-rolled search for a file named exactly 'node' skipped
-# every cell here on a provisioned Windows x64 leg.
-my $NODE = command_in_path_direct('node');
+my $NODE = _find_node();
 my $DRIVER = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-longform-driver.js' );
 my $LIB_JS = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
+
+sub _find_node {
+    # The platform's own executable name alone (CodeRabbit,
+    # PR 566): node.exe natively on Windows, where an
+    # extensionless probe skipped this file while node stood
+    # on the PATH, and the native node everywhere else, where
+    # a node.exe on the PATH is a foreign binary no launch
+    # here can run. A candidate must be a regular executable
+    # file: a directory named node is executable to -x and
+    # is no interpreter.
+    my $name = $^O eq 'MSWin32' ? 'node.exe' : 'node';
+    for my $dir ( File::Spec->path ) {
+        next if !defined $dir || $dir eq '';
+        next if $dir eq '.' || File::Spec->canonpath($dir) eq '.';
+        my $candidate = File::Spec->catfile( $dir, $name );
+        return $candidate if -f $candidate && -x $candidate;
+    }
+    return undef;
+}
+
+subtest 'node is found by its platform name' => sub {
+    my $bindir = tempdir( CLEANUP => 1 );
+    my $stage = sub {
+        my ($name) = @_;
+        my $file = File::Spec->catfile( $bindir, $name );
+        open my $fh, '>', $file or die "cannot stage $name: $!";
+        print {$fh} "staged\n";
+        close $fh;
+        chmod 0755, $file;
+        return $file;
+    };
+    my $exe = $stage->('node.exe');
+    if ( $^O eq 'MSWin32' ) {
+        make_path( File::Spec->catdir( $bindir, 'node' ) );
+        my $found = do { local $ENV{PATH} = $bindir; _find_node() };
+        is( $found, $exe,
+            'a PATH carrying only node.exe, and a directory named node, yields the executable' );
+    }
+    else {
+        my $foreign = do { local $ENV{PATH} = $bindir; _find_node() };
+        is( $foreign, undef,
+            'a PATH carrying only node.exe yields no node off Windows' );
+        my $native = $stage->('node');
+        my $found = do { local $ENV{PATH} = $bindir; _find_node() };
+        is( $found, $native, 'the native node beside it is the one found' );
+        my $dironly = tempdir( CLEANUP => 1 );
+        make_path( File::Spec->catdir( $dironly, 'node' ) );
+        my $none = do { local $ENV{PATH} = $dironly; _find_node() };
+        is( $none, undef, 'a directory named node is no interpreter' );
+    }
+};
 
 # One driver run: subscribes the given identities in one page and
 # returns the decoded map of identity to received payloads.
 sub _run_driver {
     my ( $port, $wait_ms, @identities ) = @_;
-    # Issue 633: list spawn, no shell. Single-quote joining and
-    # 2>/dev/null are POSIX shell spelling; cmd.exe would hand
-    # node the quotes and a path that does not exist, so seeing
-    # node.exe alone would have turned a skip into a false red.
-    my ( $out, undef, undef ) = capture {
-        system( $NODE, $DRIVER, $LIB_JS, $port, $wait_ms, @identities );
-    };
+    # List form, no shell: the probe now finds node.exe on
+    # Windows, where POSIX single quoting and /dev/null
+    # would break the launch the probe just enabled.
+    my $out;
+    if ( open my $nfh, '-|', $NODE, $DRIVER, $LIB_JS, $port, $wait_ms, @identities ) {
+        local $/;
+        $out = <$nfh>;
+        # A driver that prints the map and then exits nonzero
+        # is a failed driver (CodeRabbit, PR 566).
+        if ( !close $nfh ) { diag "ws longform driver exited badly: status $?"; return undef }
+    }
     return undef if !defined $out || $out !~ /\{/;
     my $decoded = eval { json_decode($out) };
     return $decoded && ref $decoded eq 'HASH' ? $decoded : undef;

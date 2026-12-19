@@ -106,6 +106,29 @@ sub _poll_exited {
 }
 
 
+# _i620_accepting_stub($port, \@hosts, $when)
+# Issue 620: an accepting-probe stub judged on host and port
+# alike, never on argument order. The port is the one
+# bare-number argument, whichever side of it a host stands;
+# no host argument is the master probe asking 127.0.0.1. A
+# probe asking another host or another port is refused, so
+# a host-blind fix reds in the cells that use it, and $when,
+# where given, stages when the listener accepts.
+# Input: port, accepted host strings, optional coderef.
+# Output: coderef for _port_accepting_connections.
+sub _i620_accepting_stub {
+    my ( $wanted_port, $hosts, $when ) = @_;
+    return sub {
+        my @args = grep { defined $_ && !ref $_ } @_[ 1 .. $#_ ];
+        my ($port) = grep { /^\d+$/ } @args;
+        my ($host) = grep { !/^\d+$/ } @args;
+        $host = '127.0.0.1' if !defined $host;
+        return 0 if !defined $port || $port != $wanted_port;
+        return 0 if !grep { $_ eq $host } @{$hosts};
+        return $when ? ( $when->() ? 1 : 0 ) : 1;
+    };
+}
+
 # _isolate_realtime_port($config)
 # Gives this file's home its own realtime port, picked free
 # at the moment of the call. Unconfigured, every real serve
@@ -608,10 +631,10 @@ my $web_port;
         $listener_calls++;
         return $listener_calls >= 2 ? (7301) : ();
     };
-    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub {
-        my ( undef, $port ) = @_;
-        return $port == 7921 && $listener_calls >= 2 ? 1 : 0;
-    };
+    # Issue 620: judged on host and port, never argument
+    # order; the wildcard may be asked as itself or loopback.
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+      _i620_accepting_stub( 7921, [ '0.0.0.0', '127.0.0.1' ], sub { $listener_calls >= 2 } );
     # Issue 479: the listener is proven, not merely found on
     # the number - bound descent from the spawn, whose token
     # the start captures at spawn. The unmarked stranger on
@@ -3142,11 +3165,18 @@ END {
     local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::running_web = sub {
         return {
+            host => '127.0.0.1',
             pid  => 8807,
             port => 7919,
         };
     };
-    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 0 };
+    # Issue 620: readiness is the gate plus the host-correct
+    # connect, so the proven listener here accepts on its
+    # recorded host and port; the bare answer in the polls
+    # before discovery names it must still count for nothing,
+    # which the poll count below judges.
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+      _i620_accepting_stub( 7919, ['127.0.0.1'] );
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub {
         my ( undef, $port ) = @_;
         return () if $port != 7919;
@@ -3194,6 +3224,10 @@ END {
         $polls++;
         return $polls < 2 ? () : (9912);
     };
+    # Issue 620: the proven listener accepts on its recorded
+    # host and port; no real probe to a bare number decides it.
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+      _i620_accepting_stub( 7927, ['127.0.0.1'], sub { $polls >= 2 } );
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { return 1 };
     # Issue 479 hostile four: the listener here is this
     # runtime's own, proven by its marker - an unmarked
@@ -3261,22 +3295,28 @@ END {
     local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::running_web = sub {
         return {
+            host => '127.0.0.1',
             pid  => 8809,
             port => 7921,
         };
     };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
-    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub {
-        my ( undef, $port ) = @_;
-        return 0 if $port != 7921;
-        $polls++;
-        return $polls >= 2 ? 1 : 0;
-    };
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+      _i620_accepting_stub( 7921, ['127.0.0.1'], sub { ++$polls >= 2 } );
+    # Issue 620, Windows ruled in: this cell once pinned the
+    # bare TCP fallback itself, and then kept the Windows
+    # shape standing for issue 579. A connect answering where
+    # discovery proved no listener is a stranger as easily as
+    # a lagging table on either road, so neither branch takes
+    # it; 579 keeps netstat address filtering, unproven PID
+    # adoption and generation handoff, none of them this cell.
+    # The probe still answers from the second poll on, so a
+    # branch that asks it and believes it reds here; how often
+    # a correct branch asks, if at all, is not pinned.
     ok(
-        $manager->_web_runtime_ready( 8809, 7921 ),
-        '_web_runtime_ready falls back to a local TCP probe when listener pid discovery has not populated yet',
+        !$manager->_web_runtime_ready( 8809, 7921 ),
+        'issue 620: _web_runtime_ready never falls back to a bare TCP probe where discovery proved no listener, Windows branch included',
     );
-    is( $polls, 4, '_web_runtime_ready only keeps the short confirmation window once the local TCP probe succeeds' );
 }
 
 {
@@ -3285,14 +3325,17 @@ END {
     local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::running_web = sub {
         $polls++;
-        return $polls <= 3 ? { pid => 8810, port => 7923 } : undef;
+        return $polls <= 3 ? { host => '127.0.0.1', pid => 8810, port => 7923 } : undef;
     };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub {
         my ( undef, $port ) = @_;
         return () if $port != 7923;
         return $polls >= 2 && $polls <= 3 ? (8810) : ();
     };
-    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 0 };
+    # Issue 620: it accepts while it stands, so the failure
+    # below is its disappearance, never a missing connect.
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+      _i620_accepting_stub( 7923, ['127.0.0.1'], sub { $polls >= 2 && $polls <= 3 } );
     ok(
         !$manager->_web_runtime_ready( 8810, 7923 ),
         '_web_runtime_ready fails when the replacement web pid only stays up briefly after first appearing ready',
@@ -3305,14 +3348,15 @@ END {
     local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::running_web = sub {
         $polls++;
-        return { pid => 8811, port => 7924 };
+        return { host => '127.0.0.1', pid => 8811, port => 7924 };
     };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub {
         my ( undef, $port ) = @_;
         return () if $port != 7924;
         return $polls <= 2 ? (8811) : ();
     };
-    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+      _i620_accepting_stub( 7924, ['127.0.0.1'], sub { $polls <= 2 } );
     ok(
         !$manager->_web_runtime_ready( 8811, 7924 ),
         '_web_runtime_ready fails when the replacement listener disappears while the managed web pid still exists',
@@ -3321,7 +3365,7 @@ END {
 
 {
     my @adopted;
-    my $running = { pid => 77, port => 7991 };
+    my $running = { host => '127.0.0.1', pid => 77, port => 7991 };
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::_runtime_stability_polls = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_runtime_confirmation_polls = sub { return 1 };
@@ -3329,6 +3373,8 @@ END {
     local *Developer::Dashboard::RuntimeManager::running_web = sub { return $running };
     local *Developer::Dashboard::RuntimeManager::_web_runtime_matches_pid = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (9911) };
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+      _i620_accepting_stub( 7991, ['127.0.0.1'] );
     # Issue 479 hostile four: the listener here is this
     # runtime's own, proven by its marker - an unmarked
     # stranger in the same shape is refused in the F-A cells.
@@ -3354,7 +3400,7 @@ END {
 
 {
     my @adopted;
-    my $running = { pid => 88, port => 7992 };
+    my $running = { host => '127.0.0.1', pid => 88, port => 7992 };
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::_runtime_stability_polls = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_runtime_confirmation_polls = sub { return 1 };
@@ -3362,6 +3408,8 @@ END {
     local *Developer::Dashboard::RuntimeManager::running_web = sub { return $running };
     local *Developer::Dashboard::RuntimeManager::_web_runtime_matches_pid = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return (9912) };
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+      _i620_accepting_stub( 7992, ['127.0.0.1'] );
     # Issue 479 hostile four: the listener here is this
     # runtime's own, proven by its marker - an unmarked
     # stranger in the same shape is refused in the F-A cells.
@@ -3427,6 +3475,7 @@ END {
     local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::running_web = sub {
         return {
+            host => '127.0.0.1',
             pid  => 9909,
             port => 7925,
         };
@@ -3443,10 +3492,8 @@ END {
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker =
       _staged_marker_reader( { 9909 => $paths->state_root } );
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return _fake_proc_tree_rows(9909) };
-    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub {
-        my ( undef, $port ) = @_;
-        return $port == 7925 ? 1 : 0;
-    };
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+      _i620_accepting_stub( 7925, ['127.0.0.1'] );
     ok(
         $manager->_web_runtime_ready( 8809, 7925 ),
         '_web_runtime_ready accepts the Windows listener shape, proven by this runtime marker, when the runtime port is live even after the active listener pid differs from the startup pid',
@@ -3459,6 +3506,7 @@ END {
     local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::running_web = sub {
         return {
+            host => '127.0.0.1',
             pid  => 5568,
             port => 7926,
         };
@@ -3467,6 +3515,10 @@ END {
         my ( undef, $port ) = @_;
         return $port == 7926 ? (5568) : ();
     };
+    # Issue 620: the proven listener accepts on its recorded
+    # host and port, never a real probe to whatever holds 7926.
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+      _i620_accepting_stub( 7926, ['127.0.0.1'] );
     ok(
         $manager->_web_runtime_ready( -1944, 7926 ),
         '_web_runtime_ready normalizes Windows pseudo-fork startup pids before checking the live listener port',
@@ -5428,7 +5480,12 @@ SCRIPT
         $polls++;
         return $polls == 1 ? (8080) : ();
     };
-    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 0 };
+    # Issue 620: the listener accepts while it stands, so the
+    # confirmation count starts and its disappearance is what
+    # the sleep count below judges; no record stands, so the
+    # host asked is loopback.
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+      _i620_accepting_stub( 7890, ['127.0.0.1'], sub { $polls <= 1 } );
     local *Developer::Dashboard::RuntimeManager::_runtime_stability_polls = sub { return 2 };
     local *Developer::Dashboard::RuntimeManager::_runtime_confirmation_polls = sub { return 2 };
     local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval = sub { return 0.01 };
@@ -5485,13 +5542,14 @@ SCRIPT
     my $sleep_calls = 0;
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::running_web = sub {
-        return { pid => 77, port => 7892 };
+        return { host => '127.0.0.1', pid => 77, port => 7892 };
     };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub {
         my ( undef, $port ) = @_;
         return $port == 7892 ? (77) : ();
     };
-    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+      _i620_accepting_stub( 7892, ['127.0.0.1'] );
     local *Developer::Dashboard::RuntimeManager::_runtime_stability_polls = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_runtime_confirmation_polls = sub { return 1 };
     local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval = sub { return 0.01 };
@@ -7247,6 +7305,10 @@ SKIP: {
     local *Developer::Dashboard::RuntimeManager::_same_pid_namespace = sub { 1 };
     local *Developer::Dashboard::RuntimeManager::_configured_web_host = sub { return '127.0.0.1' };
     local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { return 7911 };
+    # Issue 620: the listeners here accept on the recorded
+    # host and port, so adoption is judged on identity alone.
+    local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+      _i620_accepting_stub( 7911, ['127.0.0.1'] );
     local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @rows };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $tree };
     local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows = sub { return $tree };
