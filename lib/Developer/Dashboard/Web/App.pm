@@ -5873,6 +5873,21 @@ sub _ajax_error_bytes {
     return $text;
 }
 
+# _ajax_deadline_ms($name, $default)
+# Issue 656, Ryan ruling 19 Dec 2026: one env-tunable ajax
+# deadline. Non-numeric, zero or negative falls to the shipped
+# default; zero is never no-limit and there is no off switch -
+# an operator who needs longer sets a larger number.
+# Input: env name, shipped default in milliseconds.
+# Output: positive milliseconds.
+sub _ajax_deadline_ms {
+    my ( $name, $default ) = @_;
+    my $value = $ENV{$name};
+    return $default if !defined $value || $value !~ /\A\s*\+?([0-9]+(?:\.[0-9]*)?)\s*\z/;
+    my $ms = $1 + 0;
+    return $ms > 0 ? $ms : $default;
+}
+
 # _run_ajax_stream(%args)
 # Runs one ajax handler, saved file or token code, against a
 # response whose status is not decided until it has to be.
@@ -5896,7 +5911,11 @@ sub _ajax_error_bytes {
 # Output: none; the response is written through the callbacks.
 sub _run_ajax_stream {
     my ( $self, %args ) = @_;
-    my $writer = $args{writer};
+    # Q defect, PR674: a direct drain with no writer, or a
+    # non-CODE one, is a clean no-op drain - the verdict still
+    # commits through begin, the bytes are discarded, never a
+    # raw death carrying this module's path.
+    my $writer = ref( $args{writer} ) eq 'CODE' ? $args{writer} : sub {1};
     my $begin  = ref( $args{begin} ) eq 'CODE' ? $args{begin} : sub {1};
     my $committed = 0;
     my $commit    = sub {
@@ -5933,6 +5952,33 @@ sub _run_ajax_stream {
       && defined $args{params}{singleton}
       && $args{params}{singleton} ne '';
     my @buffered;
+
+    # Issue 656, Ryan ruling 19 Dec 2026: silence is the hang
+    # signal and output is liveness. Ordinary gets an idle limit
+    # (no stdout AND no stderr chunk, either resets it) and a
+    # total ceiling whatever it prints, which also bounds the
+    # slow drip under the byte ceiling and the gone client the
+    # buffered writer cannot see. A singleton, the genuine
+    # long-streaming opt-in, gets idle only and no total. Token
+    # code takes the ordinary limits. No 30 second total: no
+    # such abort stands on this road and a long dashboard action
+    # has no per-handler field to say it is long.
+    my $idle_ms = $streaming
+      ? _ajax_deadline_ms( 'DEVELOPER_DASHBOARD_AJAX_SINGLETON_IDLE_TIMEOUT_MS', 300_000 )
+      : _ajax_deadline_ms( 'DEVELOPER_DASHBOARD_AJAX_IDLE_TIMEOUT_MS', 300_000 );
+    my $total_ms = $streaming
+      ? undef
+      : _ajax_deadline_ms( 'DEVELOPER_DASHBOARD_AJAX_TIMEOUT_MS', 1_800_000 );
+    my $timed_out_finish = sub {
+
+        # Silence after a committed 200 (a singleton) ends the
+        # stream; the status is neither taken back nor faked,
+        # and no failure body is appended to live output.
+        return if $committed;
+        $commit->(504);
+        $writer->("Ajax handler timed out\n");
+        return;
+    };
 
     # Issue 656, Hugo medium: buffering whole needs a hard
     # ceiling, or a large or input-amplifiable ordinary handler
@@ -6001,13 +6047,17 @@ sub _run_ajax_stream {
                 skill_layers  => $args{skill_layers},
                 stdout_writer => $stdout_writer,
                 stderr_writer => $stderr_writer,
+                idle_timeout_ms  => $idle_ms,
+                total_timeout_ms => $total_ms,
             );
         };
         my $error = $@;
         return $finish->( 1, $error || "Ajax handler failed\n" ) if !$result;
+
         # The ceiling stops the child through the same road, but
         # that client stands and is owed the failure.
         return $finish->( 1, '' ) if $over_ceiling;
+        return $timed_out_finish->() if $result->{timed_out};
 
         # The client went away mid-stream and the worker was
         # stopped for it: nobody stands to read a failure body,
@@ -6027,7 +6077,13 @@ sub _run_ajax_stream {
             runtime_context => { params => $args{params} },
             stdout_writer   => $stdout_writer,
             stderr_writer   => $stderr_writer,
-            return_writer   => sub {
+
+            # The deadline arrives as an argument, never a
+            # global: stream_code_block also runs page CODE,
+            # which this ticket does not time.
+            idle_timeout_ms  => $idle_ms,
+            total_timeout_ms => $total_ms,
+            return_writer    => sub {
 
                 # Returned values are output under the same
                 # ceiling, judged as they arrive so the holding
@@ -6047,6 +6103,7 @@ sub _run_ajax_stream {
     };
     my $error = $@;
     return $finish->( 1, $error || "Ajax handler failed\n" ) if !$result;
+    return $timed_out_finish->() if $result->{timed_out};
     $error = $result->{error} || '';
     # Returned values are output, so they are judged with the
     # verdict known: flushed on a clean run, and after output

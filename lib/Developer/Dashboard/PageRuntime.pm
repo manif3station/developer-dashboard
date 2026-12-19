@@ -677,6 +677,40 @@ sub stream_code_block {
         source       => $args{source} || '',
     };
 
+    # Issue 656: an optional deadline, passed as an argument
+    # and never a global, because this sub also runs page CODE,
+    # which no ticket times. Idle is re-armed on any stdout or
+    # stderr output and capped by the total ceiling. Windows
+    # Perl has no usable alarm for this, so the limit stands
+    # only where alarm exists; issue 546 refuses the token
+    # transport in every mode besides.
+    my $idle_ms  = $args{idle_timeout_ms};
+    my $total_ms = $args{total_timeout_ms};
+    my $timed    = !is_windows()
+      && ( ( $idle_ms  || 0 ) > 0 || ( $total_ms || 0 ) > 0 );
+    my $timed_out = 0;
+    my $started   = Time::HiRes::time();
+    my $arm       = sub {
+        return if !$timed || $timed_out;
+        my @limits;
+        push @limits, $idle_ms / 1000 if ( $idle_ms || 0 ) > 0;
+        push @limits, $total_ms / 1000 - ( Time::HiRes::time() - $started )
+          if ( $total_ms || 0 ) > 0;
+        my ($next) = sort { $a <=> $b } @limits;
+        Time::HiRes::alarm( $next > 0.001 ? $next : 0.001 );
+        return;
+    };
+    if ($timed) {
+        my $note = sub {
+            my ($writer) = @_;
+            return sub {
+                $arm->() if defined $_[0] && $_[0] ne '';
+                return $writer->(@_);
+            };
+        };
+        $stdout_writer = $note->($stdout_writer);
+        $stderr_writer = $note->($stderr_writer);
+    }
     tie *STDOUT, 'Developer::Dashboard::PageRuntime::StreamHandle', writer => $stdout_writer;
     tie *STDERR, 'Developer::Dashboard::PageRuntime::StreamHandle', writer => $stderr_writer;
     local $| = 1;
@@ -686,15 +720,29 @@ sub stream_code_block {
     {
         local %ENV = ( %ENV, %{$skill_env} );
         local @INC = ( $self->_code_inc_roots( $args{page} ), @INC );
+        local $SIG{ALRM} = $SIG{ALRM};
+        if ($timed) {
+            $SIG{ALRM} = sub {
+                $timed_out = 1;
+
+                # Re-arm short before dying: code that catches
+                # the sentinel in its own eval and hangs again
+                # meets it again, never a freed limit.
+                Time::HiRes::alarm(0.1);
+                die "__DD_AJAX_DEADLINE__\n";
+            };
+            $arm->();
+        }
         @returns = $package->__run_code($wrapped_code);
+        Time::HiRes::alarm(0) if $timed;
     }
     untie *STDOUT;
     untie *STDERR;
 
     my @errors = $package->__errors();
-    my $error = join '', @errors;
+    my $error = $timed_out ? '' : join '', @errors;
 
-    if ( ref( $args{return_writer} ) eq 'CODE' ) {
+    if ( !$timed_out && ref( $args{return_writer} ) eq 'CODE' ) {
         for my $value (@returns) {
             next if ref($value) ne 'HASH' && ref($value) ne 'ARRAY';
             my $text = $self->_runtime_value_text($value);
@@ -706,9 +754,10 @@ sub stream_code_block {
     $self->_destroy_sandpit($sandpit) if $destroy_sandpit;
 
     return {
-        returns => \@returns,
-        merge   => $state,
-        error   => $error,
+        returns   => \@returns,
+        merge     => $state,
+        error     => $error,
+        timed_out => $timed_out ? 1 : 0,
     };
 }
 
@@ -765,6 +814,39 @@ sub stream_saved_ajax_file {
         singleton     => $singleton,
     );
 
+    # Issue 656, Ryan ruling 19 Dec 2026: the caller names an
+    # idle limit and, for an ordinary handler, a total ceiling.
+    # Any stdout or stderr chunk is liveness and resets the
+    # idle; the total bounds a slow drip and a gone client.
+    # Either limit stops the child through the existing
+    # terminate road below, on both loops. No limits passed
+    # keeps the standing behaviour for a direct caller.
+    my $idle_ms  = $args{idle_timeout_ms};
+    my $total_ms = $args{total_timeout_ms};
+    my $started  = Time::HiRes::time();
+    my $last_chunk = $started;
+    if ( ( $idle_ms || 0 ) > 0 || ( $total_ms || 0 ) > 0 ) {
+        my $note = sub {
+            my ($writer) = @_;
+            return sub {
+                $last_chunk = Time::HiRes::time()
+                  if defined $_[0] && $_[0] ne '';
+                return $writer->(@_);
+            };
+        };
+        $stdout_writer = $note->($stdout_writer);
+        $stderr_writer = $note->($stderr_writer);
+    }
+    my $deadline_expired = sub {
+        my $now = Time::HiRes::time();
+        return 1
+          if ( $total_ms || 0 ) > 0 && $now - $started >= $total_ms / 1000;
+        return 1
+          if ( $idle_ms || 0 ) > 0 && $now - $last_chunk >= $idle_ms / 1000;
+        return 0;
+    };
+    my $has_deadline = ( $idle_ms || 0 ) > 0 || ( $total_ms || 0 ) > 0;
+    my $timed_out    = 0;
     my $select = is_windows() ? undef : IO::Select->new( $stdout, $stderr );
     my $stream_error = '';
     my $disconnected = 0;
@@ -778,11 +860,13 @@ sub stream_saved_ajax_file {
                 path          => $path,
                 stdout        => $stdout,
                 stderr        => $stderr,
-                stdout_writer => $stdout_writer,
-                stderr_writer => $stderr_writer,
+                stdout_writer    => $stdout_writer,
+                stderr_writer    => $stderr_writer,
+                deadline_expired => $has_deadline ? $deadline_expired : undef,
             );
             $stream_error = $result->{error} // '';
             $disconnected = $result->{disconnected} ? 1 : 0;
+            $timed_out    = $result->{timed_out}    ? 1 : 0;
             $saved_status = $result->{saved_status};
             $terminated_status = $result->{terminated_status};
             $terminated_by_streamer = $result->{terminated} ? 1 : 0;
@@ -790,9 +874,18 @@ sub stream_saved_ajax_file {
         }
         else {
             while (1) {
+                if ( $has_deadline && $deadline_expired->() ) {
+                    $timed_out = 1;
+                    last;
+                }
                 my @ready = $select->can_read(0.25);
                 if ( !@ready ) {
-                    last if !$select->count;
+
+                    # A child that closed both pipes and hangs
+                    # is still bounded: with a deadline the
+                    # loop polls its exit instead of falling
+                    # into the blocking waitpid below.
+                    last if !$select->count && !$has_deadline;
                     my ( $child_exited, $status ) = $self->_saved_ajax_child_exited($pid);
                     if ($child_exited) {
                         $saved_status = $status;
@@ -809,6 +902,7 @@ sub stream_saved_ajax_file {
                         }
                         last;
                     }
+                    Time::HiRes::sleep(0.05) if !$select->count;
                     next;
                 }
                 for my $fh (@ready) {
@@ -835,7 +929,7 @@ sub stream_saved_ajax_file {
     $self->_close_saved_ajax_streams( $select, $stdout, $stderr );
     my $fatal_error = '';
     my $stop_failed = 0;
-    if ($disconnected) {
+    if ( $disconnected || $timed_out ) {
         $stop_failed = 1
           if !$terminated_by_streamer
           && !$self->_terminate_saved_ajax_process( $pid, $process_group,
@@ -872,8 +966,9 @@ sub stream_saved_ajax_file {
     die $fatal_error if $fatal_error ne '';
     return {
         disconnected => $disconnected ? 1 : 0,
-        exit_code => $status >> 8,
-        status    => $status,
+        timed_out    => $timed_out    ? 1 : 0,
+        exit_code    => $status >> 8,
+        status       => $status,
     };
 }
 
@@ -967,11 +1062,17 @@ sub _stream_saved_ajax_windows {
     # closed handle in the loop to spin on.
     my @live = ( $stdout, $stderr );
 
-    my ( $saved_status, $terminated_status, $disconnected, $terminated );
+    my ( $saved_status, $terminated_status, $disconnected, $terminated, $timed_out );
+    my $deadline_expired =
+      ref( $args{deadline_expired} ) eq 'CODE' ? $args{deadline_expired} : undef;
     my $stream_error = '';
     my $fatal_error;
     eval {
         STREAM: while (1) {
+            if ( $deadline_expired && $deadline_expired->() ) {
+                $timed_out = 1;
+                last STREAM;
+            }
             my ( @ready, @broken );
             for my $fh (@live) {
                 my $avail = $self->_saved_ajax_windows_pipe_available( $peek, $fh );
@@ -1016,7 +1117,20 @@ sub _stream_saved_ajax_windows {
             # not stick can never leave a closed handle in the loop to spin
             # on without ever checking child exit or sleeping.
             @live = grep { defined fileno($_) } @live;
-            last STREAM if !@live;
+            if ( !@live ) {
+
+                # Both pipes closed and the child hanging is
+                # bounded too, as on POSIX: poll the exit
+                # under the deadline, never a blocking wait.
+                last STREAM if !$deadline_expired;
+                my ( $child_exited, $status ) = $self->_saved_ajax_child_exited($pid);
+                if ($child_exited) {
+                    $saved_status = $status if !defined $saved_status;
+                    last STREAM;
+                }
+                Time::HiRes::sleep(0.05);
+                next STREAM;
+            }
             next STREAM if @broken || @ready;
             my ( $child_exited, $status ) = $self->_saved_ajax_child_exited($pid);
             if ($child_exited) {
@@ -1043,7 +1157,7 @@ sub _stream_saved_ajax_windows {
     } or do {
         $fatal_error = $@;
     };
-    if ( $disconnected || $stream_error ne '' ) {
+    if ( $disconnected || $timed_out || $stream_error ne '' ) {
         # Issue 479: terminated is the stop's own verdict,
         # never a constant - a false one leaves the caller
         # free to stop the survivor itself.
@@ -1064,6 +1178,7 @@ sub _stream_saved_ajax_windows {
 
     return {
         disconnected      => $disconnected ? 1 : 0,
+        timed_out         => $timed_out    ? 1 : 0,
         error             => $stream_error,
         saved_status      => $saved_status,
         terminated_status => $terminated_status,
