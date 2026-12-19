@@ -1736,8 +1736,8 @@ sub _frame_bytes {
 # Output: nothing.
 sub _queue_frame {
     my ( $client, $opcode, $payload ) = @_;
-    # Nothing is routed behind a draining eviction close
-    # (issue 549): the 4001 frame ends the stream.
+    # Nothing is routed behind a draining loud close
+    # (issue 549): the 4001 or 4002 frame ends the stream.
     return if ( $client->{phase} // '' ) eq 'draining';
     return if $client->{overflow};
     $client->{out} .= _frame_bytes( $opcode, $payload );
@@ -1808,24 +1808,68 @@ sub _queue_subscription_refusal {
     return;
 }
 
+# _begin_draining_close($state, $client, $code, $reason, $bound, $now)
+# The one loud bounded close (issue 549), shared by the liveness
+# eviction (4001) and the output overflow (4002) so the two can
+# never drift apart. A plain socket close reads to the page as an
+# ordinary network drop, and its replay would restart short-form
+# commands that finished meanwhile, so the application code is
+# what ends those entries. The frame drains, it is not discarded:
+# the client can stand here with a backlog pending, the kernel
+# may end mid-frame, and one flush then a drop would lose the
+# close with the backlog and read as 1006 - close bytes behind a
+# blindly truncated frame would parse as its payload. So the
+# logical slot and the subscriptions are reclaimed at once (the
+# cap counts open clients, producers take their idle stamp),
+# nothing further is routed either way, and the transport stands
+# draining its whole-frame backlog until the close frame is out
+# or one bound passes. The close is appended directly, past the
+# overflow latch, and the deadline bounds the drain. A bound that
+# is not positive (liveness disabled) takes the production 45
+# seconds: disabling liveness must not silence the overflow
+# close, and the drain stays bounded either way.
+# Input: serving state, client record, close code and reason,
+#        drain bound in seconds, and the current HiRes time.
+# Output: nothing.
+sub _begin_draining_close {
+    my ( $state, $client, $code, $reason, $bound, $now ) = @_;
+    $bound = 45 if !defined $bound || $bound <= 0;
+    $client->{out} .= _frame_bytes( 8, pack( 'n', $code ) . $reason );
+    $client->{overflow}       = 0;
+    $client->{phase}          = 'draining';
+    $client->{drain_deadline} = $now + $bound;
+    $client->{in}             = '';
+    _leave_subscriptions( $state, $client );
+    return;
+}
+
 # _flush_client($state, $client)
 # Writes as much of the client's out-buffer as the socket takes.
-# Two failures drop the client whole instead of retrying it for
-# ever: the overflow latch (the client's queued output passed the
+# The overflow latch (the client's queued output passed the
 # out-buffer bound, so its stream is already being discarded at
 # queue time and the connection can never deliver it whole - the
 # kernel may still accept the backlog into its own buffers, so the
-# latch, not a write error, is the reliable signal), and a write
-# that fails with a real error (a dead socket). A would-block
-# failure under the bound is transient and the buffer is kept for
-# the next slice, so a live but slow client is untouched.
+# latch, not a write error, is the reliable signal) ends the
+# connection loudly, never silently (issue 549): close 4002
+# d2-overflow drains behind the buffered whole frames inside one
+# liveness bound, the slot and subscriptions reclaimed the slice
+# the latch is met. A write that fails with a real error (a dead
+# socket) still drops the client whole. A would-block failure
+# under the bound is transient and the buffer is kept for the
+# next slice, so a live but slow client is untouched.
 # Input: serving state and client record.
 # Output: nothing.
 sub _flush_client {
     my ( $state, $client ) = @_;
     if ( $client->{overflow} ) {
-        _drop_client( $state->{cfg} || {}, $state, $client );
-        return;
+        # Only a client still standing can drain; one already
+        # dropped has no transport left to be loud on.
+        return if !$state->{clients}{ $client->{fd} };
+        _begin_draining_close(
+            $state, $client, 4002, 'd2-overflow',
+            ( $state->{cfg} || {} )->{liveness_seconds},
+            Time::HiRes::time() );
+        # Fall through: this slice already tries the drain.
     }
     if ( !length $client->{out} ) {
         _drop_client( $state->{cfg} || {}, $state, $client )
@@ -1842,7 +1886,7 @@ sub _flush_client {
     substr( $client->{out}, 0, $written ) = '';
     # The drain is done the moment the close frame is out
     # (issue 549): the transport closes behind it, so a
-    # resumed reader ends on 4001, never a plain drop.
+    # resumed reader ends on the loud code, never a plain drop.
     _drop_client( $state->{cfg} || {}, $state, $client )
       if ( $client->{phase} // '' ) eq 'draining' && !length $client->{out};
     return;
@@ -1899,7 +1943,7 @@ sub _tick_liveness {
         if ( $client->{phase} eq 'draining' ) {
             # The drain deadline (issue 549): a peer that never
             # reads loses the transport inside one liveness
-            # bound of its eviction. The flush slices carry
+            # bound of its close. The flush slices carry
             # the bytes meanwhile.
             _drop_client( $cfg, $state, $client )
               if defined $client->{drain_deadline}
@@ -1910,30 +1954,13 @@ sub _tick_liveness {
         my $received = $client->{last_received_at};
         if ( $bound > 0 && defined $received && $now - $received >= $bound ) {
             # The eviction is distinguishable on the wire
-            # (issue 549): a plain socket close reads to the
-            # page as an ordinary network drop, and its
-            # replay would restart short-form commands that
-            # finished during the silence. Application code
-            # 4001 with reason d2-liveness, and the client
-            # ends those entries on that code alone. The frame
-            # drains, it is not discarded: a trickling client
-            # can stand here with a backlog pending, and one
-            # flush then a drop would lose the 4001 with the
-            # backlog and read as 1006. So the logical slot
-            # and the subscriptions are reclaimed at once (the
-            # cap counts open clients, producers take their
-            # idle stamp), nothing further is routed either
-            # way, and the transport stands draining until
-            # the close frame is out or one bound passes. The
-            # close is appended directly, past the overflow
-            # latch: the buffered stream is whole frames to
-            # the cap, and the deadline bounds the drain.
-            $client->{out} .= _frame_bytes( 8, pack( 'n', 4001 ) . 'd2-liveness' );
-            $client->{overflow}       = 0;
-            $client->{phase}          = 'draining';
-            $client->{drain_deadline} = $now + $bound;
-            $client->{in}             = '';
-            _leave_subscriptions( $state, $client );
+            # (issue 549): application code 4001 with reason
+            # d2-liveness, through the shared draining close -
+            # a trickling client can stand here with a backlog
+            # pending, and the close must drain behind it, not
+            # be lost with it.
+            _begin_draining_close( $state, $client, 4001,
+                'd2-liveness', $bound, $now );
             _flush_client( $state, $client );
             next;
         }

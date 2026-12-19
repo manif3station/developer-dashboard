@@ -161,8 +161,10 @@
 // close ends there, its handlers kept; only a fresh page
 // declaration - in the window or after the reconnect -
 // sends it again. A server liveness eviction, close code
-// 4001 with reason d2-liveness, ends it the same way: the
-// code is what distinguishes it from an ordinary drop. The
+// 4001 with reason d2-liveness, ends it the same way, and so
+// does a server output overflow, 4002 d2-overflow, where the
+// stream was discarded rather than silent: the code is what
+// distinguishes either from an ordinary drop. The
 // read-only ws:cmd@d2.ws.status alone replays either way.
 // Named attach and collector replay, and a normal drop, are
 // untouched.
@@ -1379,13 +1381,14 @@
           // stood closing, is that fresh declaration already:
           // it stays live, stood nowhere, and travels in the
           // replay's second pass. A server liveness
-          // eviction (close 4001, marked on the socket
-          // before this path) ends the same entries: the
-          // silence is the same, only the side that named
-          // it differs. The read-only status stream is the
+          // eviction (close 4001) or output overflow (4002),
+          // marked on the socket before this path, ends the
+          // same entries: what the page missed is the same,
+          // only the cause the server named differs. The
+          // read-only status stream is the
           // one exception, exact identity only. A normal
           // drop retires nothing here.
-          if ((ws._d2StaleClose || ws._d2LivenessEviction)
+          if ((ws._d2StaleClose || ws._d2LoudClose)
               && identity.indexOf('ws:cmd@') === 0
               && identity !== 'ws:cmd@d2.ws.status') {
             if (subscriptions[identity].declaredAfterStale) {
@@ -1515,12 +1518,15 @@
       }, CLOSE_WATCHDOG_MS);
     };
     ws.onclose = function (event) {
-      // The server's liveness eviction carries its own
-      // application code (issue 549); marked before the
-      // close path, so the snapshot ends short-form
-      // entries standing at it. Any other code, 1006
+      // The server's loud closes carry their own
+      // application codes (issue 549): 4001 liveness
+      // eviction and 4002 output overflow. Marked before
+      // the close path, so the snapshot ends short-form
+      // entries standing at either. Any other code, 1006
       // included, is an ordinary drop.
-      if (event && event.code === 4001) ws._d2LivenessEviction = true;
+      if (event && (event.code === 4001 || event.code === 4002)) {
+        ws._d2LoudClose = true;
+      }
       cancelCloseWatchdog();
       completeClose();
     };
