@@ -1303,6 +1303,12 @@ sub root_response {
         $page->{meta}{raw_instruction} = $instruction;
         my $page_id = $page->id // '';
         if ( $page_id eq '' && !_transient_url_tokens_allowed() ) {
+            # Issue 672: the autosave post alone is structured, so
+            # the editor can name the cause. The refusal and its
+            # 403 stand exactly; every other transient road keeps
+            # the plain words.
+            return $self->_autosave_ack_response( 403, undef, 'no BOOKMARK to save' )
+              if ( $body_params->{dd_autosave} // '' ) eq '1';
             return _transient_url_forbidden_response();
         }
         my $source_kind = 'transient';
@@ -3557,6 +3563,14 @@ function ddFetchAutosave(force) {
           && (response.status === 401 || response.status === 407);
         failure.ddRefused = !response.redirected && !failure.ddUnauthenticated
           && response.status >= 400 && response.status < 500;
+        // Issue 672: the missing BOOKMARK is named only when the
+        // server named it - the structured JSON error, exact,
+        // under its own content type. Never a status alone (a
+        // skill 409 and a conflict 409 ride this path), never
+        // client state, never the words as plain text.
+        failure.ddNoBookmark = failure.ddRefused
+          && ddAckContentTypeStands(response)
+          && !!ack && ack.error === 'no BOOKMARK to save';
         throw failure;
       }
       // An ack never answers a doubted submit, however many
@@ -3615,7 +3629,9 @@ function ddFetchAutosave(force) {
         ddSubmittedInstruction = null; ddSubmittedMode = null;
       }
     }
-    window.alert('Save failed: the edit could not be saved.');
+    window.alert(error && error.ddNoBookmark
+      ? 'Save failed: this page has no BOOKMARK yet. Add a BOOKMARK first - it names the page and where it is saved - then save again. The edit is still here.'
+      : 'Save failed: the edit could not be saved.');
     return false;
   }).then(function(saved) {
     if (timeout !== null) window.clearTimeout(timeout);
@@ -4221,7 +4237,7 @@ HTML
         CHROME_HTML => $self->_editor_root_chrome_html($page, $urls),
         RAIL_HTML   => _editor_rail_html($section_states, $first_section, $section_bodies),
         INTRO_HTML  => _editor_intro_html($section_states),
-        GUIDE_HTML  => _editor_guide_html($section_states),
+        GUIDE_HTML  => _editor_guide_html( $section_states, $page->{meta}{source_kind} || '', $page->id // '' ),
         ADDABLES_HTML => _editor_addables_html($section_states),
         SOURCE      => $source,
         SOURCE_JSON => _json_for_inline_script($raw_source),
@@ -4602,10 +4618,12 @@ sub _editor_intro_html {
 # blocks - then the HEAD alert before How Tab works, and the
 # Tab sequence as an ordered list with its closing paragraph.
 # The HEAD alert stands only while HEAD is missing.
-# Input: section states hash reference.
+# Input: section states hash reference, source kind, page id.
 # Output: HTML string.
 sub _editor_guide_html {
-    my ($states) = @_;
+    my ( $states, $source_kind, $page_id ) = @_;
+    $source_kind = '' if !defined $source_kind;
+    $page_id     = '' if !defined $page_id;
     $states = _editor_canonical_states($states);
     my @listed = @EDITOR_SECTION_ORDER;
     my ( $highest, $gap_total, $gap_runs, $code_present ) = _editor_code_gaps($states);
@@ -4664,6 +4682,18 @@ sub _editor_guide_html {
         $alert =
             '<p class="editor-guide-alert"><strong>HEAD is easy to miss.</strong> The Tab key never creates a HEAD block. If your page needs a browser title or meta tags, add HEAD from the section list.</p>';
     }
+    # Issue 672: saving taught the way saving judges it, never by
+    # block presence alone. A skill page is read only; a saved or
+    # named page saves whatever its BOOKMARK says, because the
+    # route fills an empty id; a transient page saves only with an
+    # id, and the parser has already trimmed an empty or whitespace
+    # BOOKMARK to none. BOOKMARK 0 is an id: judged by length.
+    my $saving =
+        $source_kind eq 'skill'
+      ? 'This is a skill page. Skill pages are read only, so edits here are not saved.'
+      : ( $source_kind eq 'saved' || $page_id ne '' )
+      ? 'Edits save automatically when you move out of the editor, and Save page saves straight away.'
+      : 'This page cannot save yet. Add a BOOKMARK first - it names the page and where it is saved. After that, edits save automatically when you move out of the editor, and Save page saves straight away.';
     return
         '<aside class="editor-guide"><h2>' . $heading . '</h2>'
       . '<p class="editor-guide-check">' . $starting . '</p>'
@@ -4672,6 +4702,8 @@ sub _editor_guide_html {
       . '<p>Tab seeds the next block in this sequence:</p>'
       . '<ol class="editor-guide-tab"><li>TITLE</li><li>BOOKMARK</li><li>NOTE</li><li>STASH</li><li>HTML</li><li>CODE1</li><li>CODE2, then CODE3 upward</li></ol>'
       . '<p>Each section that is not on this page yet carries a purpose line in the section list; long runs of code blocks share one.</p>'
+      . '<h3>How saving works</h3>'
+      . '<p>' . $saving . '</p>'
       . '</aside>';
 }
 
