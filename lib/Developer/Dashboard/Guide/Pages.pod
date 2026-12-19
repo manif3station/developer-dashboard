@@ -223,14 +223,22 @@ the same edit twice as a blur save and then a render. Both Play
 buttons are named "Open the rendered page", in title and aria-label.
 
 An autosave is a fetch, and only a structured server
-acknowledgement counts as saved: C<saved> exactly 1, a non-empty
+acknowledgement counts as saved, and only under its own name: the
+C<Content-Type> media type must be C<application/json> whole,
+case-insensitive, with well-formed parameters such as a charset
+allowed - never a longer name it is only a prefix of, never a
+comma-joined duplicated header, and no header at all is no name.
+Inside it, C<saved> exactly 1, a non-empty
 string C<id> naming the page as stored, and a C<play_url> the
 browser judges same-origin under C</app/> before believing it. A
 login page, a redirect, a stale editor page or a malformed
 destination is not a save. An explicit 4xx refusal means nothing
 was stored and the edit stands owed; a network failure, a timeout
-(the fetch is aborted at 30 seconds where the browser supports it)
-or a server error leaves the disk unknown, never assumed saved.
+(the fetch is aborted at 30 seconds where the browser supports it),
+a server error, or a 2xx under the wrong media type leaves the disk
+unknown, never assumed saved - that 2xx may have stored the edit
+whole, so it is an invalid acknowledgement, not a refusal, nothing
+is marked saved, and the same text blurred again asks again.
 Failure is shown in an alert, an expired session (401 or 407) in
 its own words with the edit still in the editor. Navigation waits
 for the acknowledgement it depends on, latest intent wins between

@@ -4142,12 +4142,18 @@ reading is strict: a client frame with any RSV bit set, or without
 the mask bit, is a protocol error and closes the connection.
 
 Because a WebSocket is not same-origin-bound, the handshake also
-performs the web layer's own trust checks on every bind: the Host
+performs its own trust checks on every bind: a Host that stands
 must be a trusted local alias through Auth's semantics, and a
 cross-site Origin (or Referer, its legacy fallback) is refused -
-both as a named 403 refusal. Requests carrying neither header are
-non-browser clients and pass the source check, mirroring the web
-layer.
+both as a named 403 refusal. These handshake checks judge the
+alias name only, unlike the web layer's cross-site check: a
+numeric port is stripped before the name is compared and no
+effective-port comparison is made, so a trusted local name on
+another port passes the source check here where the web layer
+would refuse it, and an absent or empty Host passes the Host
+check. A source authority equal to the Host header whole also
+counts. Requests carrying neither Origin nor Referer are
+non-browser clients and pass the source check.
 
 The listener bounds what an unauthenticated caller can make it
 hold: the handshake head is capped at 16 KB, a reassembled
