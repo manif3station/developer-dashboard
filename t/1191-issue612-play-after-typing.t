@@ -3048,6 +3048,63 @@ async function scenario(name) {
     }
     await settle(); await advance(1000);
   }
+  else if (name === 'harness634_confirm') {
+    // Issue 634 probe: the harness itself is under test, not the
+    // product. A handler of the shape a Cancel flow has - ask,
+    // and act only on yes - is registered here, because the
+    // served script calls confirm nowhere today and a cell
+    // waiting for it to would prove nothing. The spec controls
+    // the answers (confirm_answers, consumed in order, true
+    // where none stands); the probe records what was asked, what
+    // came back and whether the flow went, so always-true,
+    // always-false and answer-ignoring stubs all red.
+    out.probe634 = { asked: [], answers: [], went: 0, bare: null, bareError: '' };
+    save.addEventListener('click', () => {
+      out.probe634.asked.push('discard-634');
+      const answer = window.confirm('discard-634');
+      out.probe634.answers.push(answer ? 1 : 0);
+      if (answer) { out.probe634.went++; form.submit(); }
+    });
+    dispatch(save, 'click', {});
+    out.probe634.submitsAfterFirst = out.submits.length;
+    dispatch(save, 'click', {});
+    out.probe634.submitsAfterSecond = out.submits.length;
+    // Bare confirm() in the page, as the served script would
+    // spell it: a window-only stub leaves that a ReferenceError
+    // in the vm, which is a harness fault, not a product one.
+    try { out.probe634.bare = vm.runInContext("confirm('bare-634') ? 1 : 0", ctx); }
+    catch (e) { out.probe634.bareError = String(e); }
+    await settle();
+  }
+  else if (name === 'harness634_focus') {
+    // Issue 634 probe: focus()/blur() event order produced by
+    // the model, not hand-dispatched by the cell. Listeners on
+    // both fields and on the form; every event recorded with
+    // its target, relatedTarget and the activeElement standing
+    // while it fired. Bubbling is ruled out of 634, so the form
+    // listeners are the control: they must hear nothing, and a
+    // future bubbling ticket changes that cell deliberately,
+    // never silently.
+    editor.id = 'probe-editor-634';
+    const idOf = el => el == null ? null : (el.id || (el === document.body ? 'body' : ''));
+    out.probe634 = { events: [], formEvents: [], marks: {} };
+    for (const el of [editor, save])
+      for (const type of ['blur', 'focusout', 'focus', 'focusin'])
+        el.addEventListener(type, ev => out.probe634.events.push(
+          { type, target: idOf(ev.target), related: idOf(ev.relatedTarget),
+            active: idOf(document.activeElement) }));
+    for (const type of ['blur', 'focusout', 'focus', 'focusin'])
+      form.addEventListener(type, ev => out.probe634.formEvents.push(type));
+    const mark = label => { out.probe634.marks[label] =
+      { events: out.probe634.events.length, active: idOf(document.activeElement) }; };
+    mark('start');
+    editor.focus(); mark('editorFocused');
+    save.focus(); mark('saveFocused');
+    save.focus(); mark('saveRefocused');
+    editor.blur(); mark('unfocusedBlurred');
+    save.blur(); mark('saveBlurred');
+    await settle();
+  }
   return out;
 }
 (async () => {
