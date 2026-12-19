@@ -153,9 +153,12 @@ sub _require_failures {
               "node major $major is not the pinned LTS major $ENV{DD_NODE_MAJOR}";
         }
         # It must execute JavaScript, not merely print a version.
-        my $ran = _capture( 'node', '-e', 'process.stdout.write("dd633-"+(6*7))' );
+        # No quotes or spaces in the eval: Windows Perl list spawn
+        # strips embedded double quotes (proof 1363, ReferenceError
+        # on a good node), so the marker is arithmetic alone.
+        my $ran = _capture( 'node', '-e', 'process.stdout.write(String(63300+6*7))' );
         push @fail, 'node names a version but does not run JavaScript'
-          if !defined $ran || $ran ne 'dd633-42';
+          if !defined $ran || $ran ne '63342';
     }
     my $timeout = command_in_path('timeout');
     if ( !$timeout ) {
@@ -166,10 +169,10 @@ sub _require_failures {
         # GNU timeout runs the command; Windows timeout.exe sleeps
         # and refuses these arguments. Presence proves nothing.
         my $ran = _capture( 'timeout', '10', 'node', '-e',
-            'process.stdout.write("dd633-timeout")' );
+            'process.stdout.write(String(63399))' );
         push @fail,
           "timeout at $timeout does not run a command (not GNU timeout)"
-          if !defined $ran || $ran ne 'dd633-timeout';
+          if !defined $ran || $ran ne '63399';
     }
     return @fail;
 }
@@ -439,7 +442,7 @@ SKIP: {
         'an unnamed pinned major is refused' );
     my $good_node = "#!/bin/sh\n"
       . "if [ \"\$1\" = --version ]; then echo v24.1.0; exit 0; fi\n"
-      . "case \"\$2\" in *dd633-timeout*) printf dd633-timeout;; *) printf dd633-42;; esac\n";
+      . "case \"\$2\" in *63399*) printf 63399;; *) printf 63342;; esac\n";
     my $good_timeout = "#!/bin/sh\nshift; exec \"\$@\"\n";
     like(
         $probe->( files => { node => $good_node, timeout => "#!/bin/sh\nexit 1\n" } ),
