@@ -4606,6 +4606,177 @@ SKIP: {
     waitpid( $pid, 0 );
 }
 
+# Hugo L1 at 394b88541: _stop_watcher clears the instance
+# record on bare pid alone, no token, no arbiter, in the
+# orphan closure (three callers) and again at the end. If the
+# own worker ends, a successor takes over inside the stop
+# window and its worker receives the recycled pid, the
+# standing record is the successor's, different token yet
+# pid-equal, and this stop unlinks it: the singleton claim
+# drops and a duplicate menu is admitted. A recycle cannot be
+# staged on demand, so the successor is staged directly: a
+# live process at the noted pid, the note carrying the dead
+# worker's token, the record carrying the successor's real
+# token. Every clear road is driven: no watcher, watcher dead
+# at the stop, the verdict timeout, the spawning marker in
+# the closure, and the final clear alone (a spawning record
+# the closure does not match, which the final pid-only clear
+# still unlinks). The outcome pinned is the same under either
+# ruled fix, token-matched clear under the arbiter or leaving
+# the record for the next contender: a successor record
+# survives whole, a tokenless or moved note clears nothing,
+# the singleton still yields to the successor, and an own
+# dead record never latches the next contender.
+SKIP: {
+    skip 'successor record cells need POSIX', 15 if $^O eq 'MSWin32';
+    my $sleeper = sub {
+        my ($code) = @_;
+        open my $pipe, '-|', '/bin/sh', '-c', '"$0" -e "$1" >/dev/null 2>&1 & echo $!',
+          $^X, $code or return undef;
+        my $pid = <$pipe>; chomp $pid; close $pipe; return $pid;
+    };
+    my $put = sub { open my $fh, '>', $_[0] or die $!; print {$fh} $_[1]; close $fh };
+    my $token_of = sub {
+        my $r = eval { Developer::Dashboard::GoRoutine::process_row( $_[0] ) };
+        return $r ? $r->{start_token} : undef;
+    };
+    # One staged stop in its own lock seam: successor live at
+    # the noted worker pid, record proven in its name.
+    my $stage = sub {
+        my $dir  = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        # The stop removes its own watch directory; the lock
+        # stands beside it, never inside it.
+        my $watch_dir = File::Spec->catdir( $dir, 'watch' );
+        mkdir $watch_dir or die $!;
+        my $w = { dir => $watch_dir, monitor => undef,
+            map { $_ => File::Spec->catfile( $watch_dir, $_ ) }
+              qw(state verdict worker watcher shutdown) };
+        $w->{stopping_file} = File::Spec->catfile( $watch_dir, 'stopping' );
+        my $succ = $sleeper->('sleep 300');
+        return ( $dir, $lock, $w, $succ, $token_of->($succ) );
+    };
+    my $stop_in = sub {
+        my ( $lock, $w ) = @_;
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        return eval { _runner( [ $^X, '-e', '1' ] )->_stop_watcher($w) };
+    };
+
+    {    # no watcher, moved worker note, plus the singleton
+        my ( $dir, $lock, $w, $succ, $tok ) = $stage->();
+        $put->( $w->{worker}, "$succ dead-worker-token\n" );
+        $put->( $lock, "$succ $tok\n" );
+        ok( $tok && $tok ne 'dead-worker-token' && kill( 0, $succ ),
+            'successor premise: live successor at the noted pid, record token its own' );
+        $stop_in->( $lock, $w );
+        is( _slurp($lock), "$succ $tok\n",
+            'successor record: a moved note clears nothing, no watcher road' );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ($claim) = eval { _runner( [ $^X, '-e', '1' ] )->_take_instance_lock };
+        ok( !$claim,
+            'singleton: the next contender yields to the successor, no duplicate menu' )
+          or diag "record=[", _slurp($lock), "] succ=$succ";
+        close $claim if $claim;
+        kill 'KILL', $succ;
+    }
+    {    # watcher dead at the stop
+        my ( $dir, $lock, $w, $succ, $tok ) = $stage->();
+        my $watcher = $sleeper->('sleep 300');
+        Developer::Dashboard::SystemMenu::Runner::_note_pid( $w->{watcher}, $watcher );
+        $put->( $w->{worker}, "$succ dead-worker-token\n" );
+        $put->( $w->{shutdown}, "0\n" );
+        $put->( $lock, "$succ $tok\n" );
+        ok( $tok && $token_of->($watcher),
+            'successor premise: proven watcher standing over a successor record' );
+        $stop_in->( $lock, $w );
+        is( _slurp($lock), "$succ $tok\n",
+            'successor record: watcher dead at the stop clears no successor' );
+        kill 'KILL', $succ, $watcher;
+    }
+    {    # verdict timeout: TERM-ignoring watcher, clock driven
+        my ( $dir, $lock, $w, $succ, $tok ) = $stage->();
+        my $ready = File::Spec->catfile( $dir, 'ready' );
+        my $watcher = $sleeper->(
+            "\$SIG{TERM}='IGNORE'; open my \$h,'>','$ready'; print {\$h} 1; close \$h; sleep 300" );
+        for ( 1 .. 200 ) { last if -e $ready; select undef, undef, undef, 0.05 }
+        Developer::Dashboard::SystemMenu::Runner::_note_pid( $w->{watcher}, $watcher );
+        $put->( $w->{worker}, "$succ dead-worker-token\n" );
+        $put->( $lock, "$succ $tok\n" );
+        ok( -e $ready && $tok,
+            'successor premise: TERM-ignoring watcher armed, successor record standing' );
+        # The verdict loop is forty real seconds; its clock is
+        # driven so the timeout road itself is judged, not the
+        # wait. Sleep stays real and short.
+        my $clock = Time::HiRes::time();
+        no warnings qw(redefine prototype);
+        local *Time::HiRes::time = sub { $clock += 5 };
+        $stop_in->( $lock, $w );
+        is( _slurp($lock), "$succ $tok\n",
+            'successor record: the timeout road clears no successor' );
+        kill 'KILL', $succ, $watcher;
+    }
+    {    # final clear alone: spawning record the closure skips
+        my ( $dir, $lock, $w, $succ, $tok ) = $stage->();
+        $put->( $w->{worker}, "$succ dead-worker-token\n" );
+        $put->( $lock, "spawning $succ $tok\n" );
+        ok( $tok && kill( 0, $succ ),
+            'successor premise: live successor spawner at the noted pid' );
+        $stop_in->( $lock, $w );
+        is( _slurp($lock), "spawning $succ $tok\n",
+            'successor record: the final clear unlinks no successor marker' );
+        kill 'KILL', $succ;
+    }
+    {    # spawning marker matched in the closure on raw pid
+        my ( $dir, $lock, $w, $succ, $tok ) = $stage->();
+        my $dead = $sleeper->('sleep 300');
+        kill 'KILL', $dead; _gone_inside( 10, $dead );
+        $w->{pid} = $succ; $w->{pid_token} = 'dead-watcher-token';
+        $put->( $w->{worker}, "$dead dead-worker-token\n" );
+        $put->( $lock, "spawning $succ $tok\n" );
+        ok( $tok && $tok ne 'dead-watcher-token',
+            'successor premise: spawner pid recycled, marker token its own' );
+        $stop_in->( $lock, $w );
+        is( _slurp($lock), "spawning $succ $tok\n",
+            'successor record: a raw watcher pid clears no spawning marker' );
+        kill 'KILL', $succ;
+    }
+    {    # tokenless worker note
+        my ( $dir, $lock, $w, $succ, $tok ) = $stage->();
+        $put->( $w->{worker}, "$succ\n" );
+        $put->( $lock, "$succ $tok\n" );
+        ok( $tok && kill( 0, $succ ),
+            'successor premise: tokenless note beside a proven successor record' );
+        $stop_in->( $lock, $w );
+        is( _slurp($lock), "$succ $tok\n",
+            'successor record: a tokenless note clears nothing' );
+        kill 'KILL', $succ;
+    }
+    {    # own dead record never latches the next contender
+        my $dir  = tempdir( CLEANUP => 1 );
+        my $lock = File::Spec->catfile( $dir, 'menu.lock' );
+        my $watch_dir = File::Spec->catdir( $dir, 'watch' );
+        mkdir $watch_dir or die $!;
+        my $w = { dir => $watch_dir, monitor => undef,
+            map { $_ => File::Spec->catfile( $watch_dir, $_ ) }
+              qw(state verdict worker watcher shutdown) };
+        $w->{stopping_file} = File::Spec->catfile( $watch_dir, 'stopping' );
+        my $dead = $sleeper->('sleep 300');
+        my $tok  = $token_of->($dead);
+        kill 'KILL', $dead;
+        ok( $tok && _gone_inside( 10, $dead ),
+            'own premise: own worker dead, its token captured' );
+        $put->( $w->{worker}, "$dead $tok\n" );
+        $put->( $lock, "$dead $tok\n" );
+        $stop_in->( $lock, $w );
+        local $ENV{DEVELOPER_DASHBOARD_SYSTEM_MENU_LOCK} = $lock;
+        my ($claim) = eval { _runner( [ $^X, '-e', '1' ] )->_take_instance_lock };
+        ok( $claim,
+            'own record: cleared or judged dead, the next contender is never latched' )
+          or diag "record=[", _slurp($lock), "] dead=$dead err=$@";
+        close $claim if $claim;
+    }
+}
+
 done_testing();
 
 __END__
