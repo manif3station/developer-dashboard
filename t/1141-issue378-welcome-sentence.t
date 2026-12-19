@@ -13,6 +13,21 @@
 # conformance specification carries the paragraph, so its two
 # forms are pinned to the same words here and updated in the
 # same change.
+#
+# Issue 526 (design pass 16) corrects the closing the same
+# way. As built it reads "The missing sections are shown
+# below in place, so you can add them in order." - but the
+# centre stages placeholders for HEAD, HTML and CODE1 only,
+# and ICON, BOOKMARK and NOTE are missing too and stand in
+# the rail only. The ruled closing names what is below and
+# what is in the list: "HEAD, HTML and CODE1 are shown below
+# in place, so you can add them in order. ICON, BOOKMARK and
+# NOTE are in the list on the left." The structural premises
+# below judge the words against the page they describe, so
+# the sentence can never pass on a page that has stopped
+# staging it truly. The specification's issue 375 history
+# notes keep the old closing, so absence is judged on the
+# served page and the current entries only.
 
 use strict;
 use warnings;
@@ -96,17 +111,55 @@ is( $status, 200, 'the blank editor serves at the root route' );
 
 my $new_sentence = 'There is no HEAD, HTML or CODE1 block yet.';
 my $old_sentence = 'There is no HTML, HEAD or CODE block yet.';
+my $closing =
+    'HEAD, HTML and CODE1 are shown below in place, so you can '
+  . 'add them in order. ICON, BOOKMARK and NOTE are in the section list.';
+my $old_closing =
+  'The missing sections are shown below in place, so you can add them in order.';
 my $paragraph_text =
     'On a fresh install the blank editor contains only two blocks: '
   . 'a TITLE block and an empty STASH block. '
-  . $new_sentence
-  . ' The missing sections are shown below in place, so you can add them in order.';
+  . $new_sentence . ' '
+  . $closing;
+
+# Issue 526 premises, judged before the words: the centre
+# placeholders and the rail as the blank page actually stages
+# them. The placeholder list is exact and in order, and the
+# rail parse is complete before any state is read from it, so
+# neither premise can pass on a partial read.
+my @placeholders =
+  $html =~ /editor-block-missing" data-section="([A-Z0-9]+)"/g;
+is_deeply( \@placeholders, [qw(HEAD HTML CODE1)],
+    'premise: the centre placeholders are exactly HEAD, HTML and CODE1, in order' );
+
+my @rail_pairs = $html =~
+  /editor-rail-name">([A-Z0-9]+)<\/span> <span class="editor-rail-state">([^<]+)<\/span>/g;
+my ( @rail_names, %rail_state );
+while (@rail_pairs) {
+    my ( $name, $state ) = splice( @rail_pairs, 0, 2 );
+    push @rail_names, $name;
+    $rail_state{$name} = $state;
+}
+is_deeply(
+    \@rail_names,
+    [qw(TITLE ICON HEAD BOOKMARK NOTE STASH HTML CODE1)],
+    'premise: the rail parse reads every section, in page order'
+);
+is_deeply(
+    [ @rail_state{qw(ICON BOOKMARK NOTE)} ],
+    [ ('missing') x 3 ],
+    'premise: ICON, BOOKMARK and NOTE stand missing in the rail'
+);
+ok( !( grep { my $n = $_; grep { $_ eq $n } qw(ICON BOOKMARK NOTE) } @placeholders ),
+    'premise: none of ICON, BOOKMARK or NOTE holds a centre placeholder' );
 
 # The parse guard: the welcome paragraph is read whole before
 # any sentence in it is judged, so the pins below can never
 # pass on a partial read.
 my ($paragraph) = $html =~ /<p>(On a fresh install.*?)<\/p>/s;
-ok( defined $paragraph && $paragraph =~ /add them in order\.\z/,
+ok( defined $paragraph
+      && index( $paragraph, 'an empty STASH block.' ) >= 0
+      && $paragraph =~ /\.\z/,
     'the parse reads the welcome paragraph complete' );
 
 is( $paragraph, $paragraph_text,
@@ -117,6 +170,9 @@ ok( defined $paragraph && index( $paragraph, $new_sentence ) >= 0,
 
 ok( index( $html, $old_sentence ) < 0,
     'the old sentence stands nowhere on the page' );
+
+ok( index( $html, $old_closing ) < 0,
+    'the overclaiming closing stands nowhere on the page' );
 
 # The specification: both forms carry the paragraph, and both
 # are pinned to the same words.
@@ -145,6 +201,23 @@ ok( index( $md_text, $new_sentence ) >= 0,
 ok( index( $md_text, $old_sentence ) < 0,
     'the specification MD carries the old sentence nowhere' );
 
+# Issue 526 in the specification: the current welcome entry
+# carries the ruled closing and not the overclaim, judged on
+# that entry alone - the issue 375 history notes in both
+# forms keep the old closing as history, and these pins hold
+# them there.
+my ($md_current) = grep { /introduction card/ } split /\n/, $md_text;
+ok( defined $md_current && index( $md_current, $closing ) >= 0,
+    'the specification MD current welcome entry carries the ruled closing' );
+ok( defined $md_current && index( $md_current, $old_closing ) < 0,
+    'the specification MD current welcome entry carries no overclaim' );
+my ($md_history) = grep { /Update, issue 375/ } split /\n/, $md_text;
+ok( defined $md_history && index( $md_history, $old_closing ) >= 0,
+    'the specification MD issue 375 history note stays' );
+my ($json_history) = grep { /issue_375_update/ } split /\n/, $json_text;
+ok( defined $json_history && index( $json_history, $old_closing ) >= 0,
+    'the specification JSON issue 375 history note stays' );
+
 done_testing();
 
 __END__
@@ -158,7 +231,10 @@ t/1141-issue378-welcome-sentence.t - the welcome card names the missing sections
 Pin issue 378's one change: the welcome card's middle sentence
 names the missing sections in emit order under their true
 names - HEAD, HTML and CODE1 - and the conformance
-specification carries the same words in both its forms.
+specification carries the same words in both its forms. Issue
+526 adds the closing: HEAD, HTML and CODE1 shown below in
+place, ICON, BOOKMARK and NOTE in the list on the left, judged
+against the placeholders and rail the blank page stages.
 
 =head1 WHY IT EXISTS
 

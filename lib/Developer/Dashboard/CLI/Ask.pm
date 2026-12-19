@@ -1050,15 +1050,19 @@ conversation transcript is stored.
 
 Call C<run_ask(args =E<gt> \@ARGV)> from the staged helper. The parser accepts a
 single backend flag (C<--claude>, the default, or C<--codex>, C<--copilot>,
-C<--gemini>), an optional C<--model>, repeatable C<--file> attachments, C<--new>
-to start a fresh conversation, and C<--no-memory> to skip the transcript for one
-turn. The chosen backend becomes sticky for the workspace. The claude backend
-prefers the Anthropic API when a key resolves from C<ANTHROPIC_API_KEY> or the
-C<claude> config domain, and otherwise falls back to the local C<claude> CLI. The
-transcript is stored under the runtime state root keyed by C<WORKSPACE_REF> (or
-the active project root) and secured to owner-only permissions. On the
-direct-API path, a question the model cannot answer from the prompt alone
-triggers the C<tool_use> loop automatically -- there is no separate flag to
+C<--gemini>, C<--nova>), an optional C<--model>, repeatable C<--file>
+attachments, C<--new> to start a fresh conversation, and C<--no-memory> to skip
+the transcript for one turn; C<--docs> prints the curated onboarding context
+and C<--help> the usage text, each returning before any backend work. The chosen
+backend becomes sticky for the workspace. The claude backend prefers the
+Anthropic API when a key resolves from C<ANTHROPIC_API_KEY> or the C<claude>
+config domain, and otherwise falls back to the local C<claude> CLI. The nova
+backend calls the Amazon Nova REST endpoint directly, requires
+C<NOVA_API_KEY>, and rejects image attachments, though text files still inline.
+The transcript is stored under the runtime state root keyed by
+C<WORKSPACE_REF> (or the active project root) and secured to owner-only
+permissions. On the claude direct-API path, a question the model cannot
+answer from the prompt alone triggers the C<tool_use> loop automatically -- there is no separate flag to
 opt in, and a plain question that needs no repo search is unaffected.
 
 =head1 WHAT USES IT
@@ -1331,13 +1335,13 @@ Renders C<PS1> output from cached indicator state in compact or extended
 mode, with optional color and stale-state marking, so prompt redraws stay
 cheap and do not rerun expensive health checks.
 
-=item C<dashboard>
+=item C<d2>
 
 Canonical command-line entrypoint for runtime, page, collector, prompt, and
-user CLI extension operations. It is the only public executable the
-distribution installs into the global PATH, so generic helper names stay
-inside the dashboard runtime instead of leaking into the wider shell
-ecosystem.
+user CLI extension operations. C<bin/d2> is the only public executable the
+distribution installs (it is the sole C<EXE_FILES> entry; there is no
+C<dashboard> executable), so generic helper names stay inside the dashboard
+runtime instead of leaking into the wider shell ecosystem.
 
 =item C<d2 of> / C<d2 open-file>
 
@@ -1720,24 +1724,21 @@ clobbering user files there
 
 =item *
 
-dashboard-managed helper and starter-page refreshes are MD5-aware inside
-Perl, so C<d2 init> skips rewriting a dashboard-managed helper or shipped
-starter page when the existing file already matches the shipped content
-digest
+dashboard-managed helper refreshes are MD5-aware inside
+Perl, so C<d2 init> skips rewriting a dashboard-managed helper when the
+existing file already matches the shipped content digest
 
 =item *
 
-starter-page refreshes are safe across upgrades too: C<d2 init> records the
-md5 of the last dashboard-managed shipped starter-page copy under the
-active runtime config tree, refreshes only pages that still match that
-recorded or bridged historical managed digest, and preserves diverged
-user-edited saved pages instead of flattening them back to the shipped
-bookmark
+C<d2 init> seeds no saved pages: C<system-status> and C<project-context>
+are built-in provider pages C<Developer::Dashboard::PageResolver> generates
+when they are asked for, not shipped bookmark files, so init has no starter
+copy to record or refresh and never flattens a user-edited saved page back
+to one
 
 =item *
 
-C<d2 init> seeds the current dashboard-managed starter pages as normal
-editable saved bookmarks, but rerunning it preserves an existing
+rerunning C<d2 init> preserves an existing
 C<~/.developer-dashboard/config/config.json> instead of overwriting user
 config; if the file is missing, init creates it as C<{}> without inventing
 an example collector
@@ -1745,8 +1746,8 @@ an example collector
 =item *
 
 the public C<dashboard> entrypoint stays thin for all built-in commands:
-the shipped starter bookmark source plus helper script source live under
-C<share/seeded-pages/> and C<share/private-cli/>, dedicated helper bodies
+no C<share/seeded-pages/> tree ships, and the helper script source lives
+under C<share/private-cli/>, dedicated helper bodies
 cover C<jq>/C<yq>/C<of>/C<open-file>/C<ticket>/C<path>/C<paths>/C<ps1>,
 and the remaining built-ins stage thin wrappers into the shared private
 C<_dashboard-core> runtime so those bodies do not bloat the command script;

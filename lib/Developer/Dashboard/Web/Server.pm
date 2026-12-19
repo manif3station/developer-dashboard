@@ -1995,7 +1995,7 @@ and runs it under Starman through Plack::Runner.
 
 Construct and run the local PSGI web server with optional SSL/HTTPS support.
 
-When C<ssl => 1> is passed to new(), generates or refreshes self-signed certificates in C<~/.developer-dashboard/certs/> with SAN coverage for C<localhost>, C<127.0.0.1>, C<::1>, the concrete non-wildcard bind host, and any configured extra aliases/IPs. It launches the internal HTTPS Starman backend as an argv-based GoRoutine-managed helper process, waits for a successful loopback TLS handshake before opening the public listener, and runs accepted client handlers as cancellable GoRoutine routines sharing their socket and minimal server state. Shutdown cancels and joins handlers, terminates and waits for the backend, and reports handler or lifecycle errors. The public frontend redirects plain HTTP requests to the equivalent C<https://...> URL and proxies TLS traffic to the internal backend. The listening_url() method returns https:// when SSL is enabled.
+When C<< ssl => 1 >> is passed to new(), generates or refreshes self-signed certificates in C<~/.developer-dashboard/certs/> with SAN coverage for C<localhost>, C<127.0.0.1>, C<::1>, the concrete non-wildcard bind host, and any configured extra aliases/IPs. It launches the internal HTTPS Starman backend as an argv-based GoRoutine-managed helper process, waits for a successful loopback TLS handshake before opening the public listener, and runs accepted client handlers as cancellable GoRoutine routines sharing their socket and minimal server state. Shutdown cancels and joins handlers, terminates and waits for the backend, and reports handler or lifecycle errors. The public frontend redirects plain HTTP requests to the equivalent C<https://...> URL and proxies TLS traffic to the internal backend. The listening_url() method returns https:// when SSL is enabled.
 
 =head1 SSL SUPPORT
 
@@ -2029,7 +2029,7 @@ socket release, and the public listener so each close error can be preserved
 while shutdown finishes. The input is an open socket or filehandle reference;
 the output is true on success or false when Perl reports a close error.
 
-Pass C<ssl => 1> to the new() constructor to enable HTTPS:
+Pass C<< ssl => 1 >> to the new() constructor to enable HTTPS:
 
   my $server = Developer::Dashboard::Web::Server->new(
       app => $app,

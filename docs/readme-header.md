@@ -23,7 +23,7 @@ Developer Dashboard brings the everyday tools of local development into one plac
 | Run scheduled checks in the prompt and browser | [Working With Collectors](https://metacpan.org/pod/Developer::Dashboard::Guide::Collectors) |
 | Manage containers | [Docker Compose](https://metacpan.org/pod/Developer::Dashboard::Guide::Docker) |
 | Add reusable commands and integrations | [Skills System](https://metacpan.org/pod/Developer::Dashboard::Guide::Skills) |
-| Contribute | [Maintainer Guide](https://metacpan.org/pod/Developer::Dashboard::Guide::Maintainer) |
+| Contribute | [Maintainer Guide](lib/Developer/Dashboard/Guide/Maintainer.pod) |
 
 ## Quick start
 
@@ -33,11 +33,11 @@ Bootstrap a blank Alpine, Debian, Ubuntu, Fedora or macOS machine with the strea
 curl https://raw.githubusercontent.com/manif3station/developer-dashboard/refs/heads/master/install.sh | sh
 ```
 
-On Windows PowerShell, streamed, or from a checkout:
+On Windows PowerShell the streamed form is the primary route. Running the script from a checkout also works, but by default it does not install that checkout: unless `DD_INSTALL_CPAN_TARGET` names another target, `install.ps1` clones the current GitHub `master` head into a temporary checkout and installs that, streamed or from a checkout alike. Set `DD_INSTALL_CPAN_TARGET` to a tree first to install that tree.
 
 ```powershell
 irm https://raw.githubusercontent.com/manif3station/developer-dashboard/refs/heads/master/install.ps1 | iex
-powershell -ExecutionPolicy Bypass -File .\install.ps1   # from a checkout
+powershell -ExecutionPolicy Bypass -File .\install.ps1   # from a checkout; still clones master by default
 ```
 
 ```sh
@@ -61,20 +61,24 @@ d2 serve      # starts the web interface
 ## Repository map
 
 ```
-bin/         d2 CLI entry points
-lib/         Developer::Dashboard modules
-script/      helpers, including the README sync script
-share/       browser assets served by the web interface
-t/           test suite (prove -j 10, with a coverage gate)
-docs/        design notes and the README header
-examples/    example pages, collectors and skills
+bin/         the d2 command line entry point and the README sync script
+lib/         Developer::Dashboard modules, including the guides under Guide/
+script/      maintainer helpers, such as the diagram and audit scripts
+share/       private CLI helpers and browser assets
+xlib/        the XS and C sources for the native bundle
+native/      native system menu helpers
+t/           test suite, with a coverage gate
+docs/        the README header, authored wiki templates (wiki/), coverage
+             denominators, with their methods (coverage/), the gate map,
+             images and assets
+app.psgi     PSGI entry point for the web stack
 install.sh   Unix and macOS bootstrap
 install.ps1  Windows bootstrap
 ```
 
 ## Contributing
 
-See the [Maintainer Guide](https://metacpan.org/pod/Developer::Dashboard::Guide::Maintainer) for local development, testing and coverage. Open a pull request as a draft while work is in progress, and mark it ready only when it is done and verified.
+See the [Maintainer Guide](lib/Developer/Dashboard/Guide/Maintainer.pod) for local development, testing and coverage. Open a pull request as a draft while work is in progress, and mark it ready only when it is done and verified.
 
 ## Licence
 
