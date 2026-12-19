@@ -75,7 +75,7 @@ sub _marker_reader {
 }
 
 SKIP: {
-    skip 'issue 619 OWED without procfs (macOS): tree cells need procfs rows and env markers macOS cannot read - skipped, not passed', 15 if $^O ne 'linux';
+    skip 'issue 619 OWED without procfs (macOS): tree cells need procfs rows and env markers macOS cannot read - skipped, not passed', 18 if $^O ne 'linux';
     # The stop_web POSIX road over the t/09 seams. The tree
     # and the live set are read live, so a cell can birth a
     # child inside the TERM burst exactly as a master
@@ -301,6 +301,43 @@ SKIP: {
         'issue 619 serve-side control: companion present and trees clean still ends clean' );
     delete $manager->{websocket_server};
 
+    # Hostile read: an unproven family candidate. A
+    # tokenless member of the stopped master's group (env
+    # cleared, exec'd helper) is censused, the gate refuses
+    # it, and the escalation ladder's own contract says
+    # unproven pids are named by the caller. Silent and
+    # finished, record cleaned away, is neither: descent
+    # and group are discovery, and what discovery found
+    # standing must be named and retained, never signalled.
+    my $TOKENLESS = 613_904;
+    $stage->();
+    $tree = [ $master_row,
+        { pid => $TOKENLESS, ppid => $MASTER, pgid => $MASTER,
+          state => 'S', ticks => 555, started => 3000 }, @controls ];
+    $live{$TOKENLESS} = 1;
+    $on_signal = sub { my ( $signal, @pids ) = @_; delete $live{$MASTER} if $hits->( $MASTER, @pids ) };
+    ( $returned, $error ) = $stop->();
+    ok( $live{$TOKENLESS} && $honest->( $TOKENLESS, $returned, $error ),
+        'issue 619 hostile: a tokenless family member left standing is named, not finished, record retained' )
+      or diag "returned=" . ( $returned // 'undef' ) . " cleanups=$cleanups warnings=@warnings error=$error";
+    ok( !$signalled->($TOKENLESS),
+        'issue 619 hostile control: the tokenless member was never signalled on group membership' );
+
+    # Hostile control: token change between TERM and KILL.
+    # The proven child dies and its pid is reissued inside
+    # the grace; the KILL must not land on the stranger.
+    $stage->( child => 1 );
+    my $reissued = { %$child_row };
+    $tree = [ $master_row, $reissued, @controls ];
+    $on_signal = sub {
+        my ( $signal, @pids ) = @_;
+        delete $live{$MASTER} if $hits->( $MASTER, @pids ) && $signal eq 'TERM';
+        $reissued->{ticks} = 999 if $signal eq 'TERM' && grep { $_ == $CHILD } @pids;
+    };
+    ( $returned, $error ) = $stop->();
+    ok( !grep( { $_->[0] eq 'KILL' && grep { $_ == $CHILD } @{$_}[ 1 .. $#{$_} ] } @signals ),
+        'issue 619 hostile control: a pid reissued inside the grace takes no KILL meant for the dead child' );
+
     # Control: everything proven dies, trees cash out clean,
     # stop returns its pid and cleanup does run.
     $stage->();
@@ -357,14 +394,14 @@ SKIP: {
     # Judged at the real start road, cleanup counted, spawn
     # a sentinel: warn-and-destroy cannot pass, because the
     # cleanup on the next line is exactly what is counted.
-    my ( $state, @listeners, @signals, $cleanups );
+    my ( $state, @listeners, @signals, $cleanups, $listed );
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
     local *Developer::Dashboard::RuntimeManager::web_state = sub { return $state };
     local *Developer::Dashboard::RuntimeManager::_collector_supervisor_state = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records = sub { return () };
-    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return undef };
-    local *Developer::Dashboard::RuntimeManager::_identity_rows = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $listed };
+    local *Developer::Dashboard::RuntimeManager::_identity_rows = sub { return $listed };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_identity_token = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running =
@@ -373,6 +410,8 @@ SKIP: {
       sub { return $_[1] == 7911 ? @listeners : () };
     local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { $cleanups++; 1 };
     local *Developer::Dashboard::RuntimeManager::_background_web_command = sub { die "REACHED_SPAWN\n" };
+    local *Developer::Dashboard::RuntimeManager::_windows_background_web_command = sub { die "REACHED_SPAWN\n" };
+    local *Developer::Dashboard::RuntimeManager::_close_inherited_fds = sub { die "REACHED_SPAWN\n" };
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub { push @signals, [@_]; return 0 };
     $state = { pid => $MASTER, kind => 'serve', port => 7911,
         startticks => '111', status => 'running' };
@@ -402,6 +441,143 @@ SKIP: {
     $error = $start->(7911);
     ok( $error =~ /REACHED_SPAWN/,
         'issue 619 master-dead control: a dead master with a free port still starts clean' );
+    # Hostile read: listed is not judged. On Windows the
+    # CIM listing always names the holder and no marker can
+    # be read there; on Linux an env-cleared or unreadable
+    # worker is listed the same way. The gate refuses it,
+    # which says unprovable, not stranger - a stranger and
+    # this runtime's orphan are indistinguishable here, the
+    # same port cannot be bound either way, and cleaning
+    # the record away first is the exact loss Ryan's ruling
+    # refuses. Background, foreground and Windows roads.
+    $listed = [ { pid => $CHILD, ppid => 1, pgid => $CHILD,
+        state => 'S', ticks => 222, started => 2000 } ];
+    @listeners = ($CHILD);
+    $error = $start->(7911);
+    ok( $error =~ /\b$CHILD\b/ && $error =~ /7911/ && !$cleanups,
+        'issue 619 hostile: a listed but unprovable holder refuses the same-port start, record retained' )
+      or diag "error=$error cleanups=$cleanups";
+    $cleanups = 0;
+    $error = eval { $manager->start_web( foreground => 1, host => '127.0.0.1', port => 7911, workers => 1 ); 1 } ? '' : $@;
+    ok( $error =~ /\b$CHILD\b/ && !$cleanups,
+        'issue 619 hostile: the foreground road refuses over the same listed holder' )
+      or diag "error=$error cleanups=$cleanups";
+    $cleanups = 0;
+    $error = eval { $manager->_start_web_windows_background( host => '127.0.0.1', port => 7911, workers => 1 ); 1 } ? '' : $@;
+    ok( $error =~ /\b$CHILD\b/ && !$cleanups,
+        'issue 619 hostile: the Windows road refuses over the same listed holder' )
+      or diag "error=$error cleanups=$cleanups";
+    $error = $start->(7912);
+    ok( $error =~ /REACHED_SPAWN/,
+        'issue 619 hostile control: a listed holder on the old port still blocks no different port' );
+    ok( !@signals,
+        'issue 619 hostile control: the listed unprovable holder was never signalled' );
+}
+
+{
+    # Hostile read, Windows shape by seam (the real leg is
+    # still owed above): a live recorded ajax pid no token
+    # proves is warned, then dropped from the verdict, so
+    # the cash-out reads clean and the stop finishes over
+    # it. Named-but-finished is the shape 619 exists to end.
+    my ( @records, @signals, %running );
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records = sub { return @records };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { $running{ $_[1] } ? 1 : 0 };
+    local *Developer::Dashboard::RuntimeManager::_send_signal = sub { push @signals, [@_]; return 0 };
+    my $file = File::Spec->catfile( $home, 'ajax-windows.json' );
+    open my $fh, '>', $file or die $!; print {$fh} "{}\n"; close $fh;
+    @records = ( { pid => $CHILD, pgid => $CHILD, file => $file } );
+    %running = ( $CHILD => 1 );
+    my @warnings;
+    my $verdict;
+    my $error = eval {
+        local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+        $verdict = $manager->_terminate_recorded_ajax_trees; 1;
+    } ? '' : $@;
+    ok( ( ( defined $verdict && !$verdict ) || $error =~ /\b$CHILD\b/ )
+          && -e $file && !@signals,
+        'issue 619 hostile: a live unproven Windows ajax record is standing, retained and unsignalled, never clean' )
+      or diag "verdict=" . ( $verdict // 'undef' ) . " warnings=@warnings";
+    %running = ();
+    ok( $manager->_terminate_recorded_ajax_trees,
+        'issue 619 hostile control: a dead Windows record is still clean' );
+}
+
+{
+    # Hostile read: a listing that fails mid-escalation.
+    # The worker is dead, its retained descendant stands,
+    # and the table then cannot be read - in the wait, or
+    # at the re-read after it. Judging the worker pid alone,
+    # or returning clean on the failed re-read, finishes a
+    # stop over a descendant the census had already found.
+    # The admit-failed and after-grace re-reads are the same
+    # twins and must take the same verdict.
+    my ( @records, %running, $calls, $vanish_at );
+    my $DESCENDANT = 613_905;
+    my $rows = [ { pid => $DESCENDANT, ppid => 1, pgid => $CHILD,
+        state => 'S', ticks => 555, started => 3000 } ];
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
+    local *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records = sub { return @records };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
+      sub { return ++$calls >= $vanish_at ? undef : $rows };
+    local *Developer::Dashboard::RuntimeManager::_identity_rows = sub { return $rows };
+    local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { $running{ $_[1] } ? 1 : 0 };
+    local *Developer::Dashboard::RuntimeManager::_write_ajax_spawn_record = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_gated_kill = sub { return 0 };
+    local *Developer::Dashboard::RuntimeManager::_admit_ajax_records_published_since = sub { return ( [], undef, 0 ) };
+    local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval = sub { 5 };
+    local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
+    my $file = File::Spec->catfile( $home, 'ajax-vanish.json' );
+    my $stage_vanish = sub {
+        my ($at) = @_;
+        open my $fh, '>', $file or die $!; print {$fh} "{}\n"; close $fh;
+        @records = ( { pid => $CHILD, pgid => $CHILD, startticks => '222',
+            starttime => '2000', file => $file,
+            stored_pairs => [ [ $DESCENDANT, '3000', 555 ] ] } );
+        $calls = 0; $vanish_at = $at;
+        return $manager->_terminate_recorded_ajax_trees;
+    };
+    %running = ( $DESCENDANT => 1 );
+    my $verdict = $stage_vanish->(2);
+    ok( defined $verdict && !$verdict && -e $file,
+        'issue 619 hostile: listing lost in the wait over a standing descendant is not finished' )
+      or diag "verdict=" . ( $verdict // 'undef' );
+    $verdict = $stage_vanish->(3);
+    ok( defined $verdict && !$verdict && -e $file,
+        'issue 619 hostile: listing lost at the re-read after the wait is not finished either' )
+      or diag "verdict=" . ( $verdict // 'undef' );
+    # No dead control here on purpose: returning standing
+    # whenever the listing is lost over a last-known member
+    # is an honest fix too, and the next cash-out that can
+    # list judges it whole.
+}
+
+{
+    # Hostile read: the staging abort without procfs takes
+    # the child alone and says nothing, while workers the
+    # child already forked may stand on the ports - the
+    # census-bound expiry on Linux warns in exactly this
+    # shape. Reach it or name it loud; silence is neither.
+    my @terminated;
+    no warnings 'redefine';
+    local *Developer::Dashboard::RuntimeManager::_procfs_available = sub { 0 };
+    local *Developer::Dashboard::RuntimeManager::_gated_terminate =
+      sub { push @terminated, $_[2]; return 1 };
+    local *Developer::Dashboard::GoRoutine::wait_process = sub { return 0 };
+    my @warnings;
+    {
+        local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+        $manager->_terminate_spawned_web_child($MASTER);
+    }
+    ok( grep( { /incomplete|family|worker/i } @warnings ),
+        'issue 619 hostile: a no-procfs staging abort names its incomplete family reach' )
+      or diag "warnings=@warnings";
+    ok( @terminated == 1 && $terminated[0] == $MASTER,
+        'issue 619 hostile control: the abort still ends the child itself, nobody else on suspicion' );
 }
 done_testing();
 
