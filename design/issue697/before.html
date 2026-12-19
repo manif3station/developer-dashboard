@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Workspace Page</title>
+
+  <style>
+    :root {
+      --bg: #f7f4ec;
+      --panel: #fffdf7;
+      --ink: #1f2a2e;
+      --muted: #6a767b;
+      --line: #d9d3c7;
+      --accent: #0b7a75;
+    }
+    body {
+      margin: 0;
+      font-family: Georgia, "Times New Roman", serif;
+      background: linear-gradient(180deg, #f2efe6 0%, #f7f4ec 100%);
+      color: var(--ink);
+    }
+    main {
+      max-width: 880px;
+      margin: 32px auto;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      box-shadow: 0 12px 40px rgba(0,0,0,0.08);
+      padding: 28px;
+    }
+    .body {
+      line-height: 1.6;
+      padding: 0 0 24px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 20px;
+    }
+    th, td {
+      text-align: left;
+      border-bottom: 1px solid var(--line);
+      padding: 10px 8px;
+      vertical-align: top;
+    }
+    th {
+      width: 30%;
+      color: var(--muted);
+    }
+    ul {
+      padding-left: 20px;
+    }
+    .pill {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #dff3ef;
+      color: var(--accent);
+      font-size: 0.9rem;
+    }
+    .runtime-error {
+      color: #b00020;
+      white-space: pre-wrap;
+    }
+    .dashboard-nav-items {
+      margin: 0 0 24px;
+      padding: 14px 18px;
+      border: 1px solid var(--line);
+      background: var(--panel, #f3eee2);
+      color: var(--text, var(--ink));
+      border-radius: 14px;
+    }
+    .dashboard-nav-items ul {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 18px;
+      align-items: center;
+    }
+    .dashboard-nav-items li {
+      margin: 0;
+      padding: 0;
+    }
+    .dashboard-nav-items li + li {
+      margin-top: 0;
+      padding-top: 0;
+      border-top: 0;
+    }
+    .dashboard-nav-items a {
+      color: var(--text, var(--ink));
+      text-decoration-color: var(--accent, currentColor);
+    }
+    .dashboard-nav-items a:hover {
+      color: var(--accent, var(--text, var(--ink)));
+    }
+  </style>
+
+</head>
+<body>
+<script>
+function set_chain_value(obj, path, value) {
+  let keys = (path || '').split('.');
+  let current = obj;
+  for (let i = 0; i < keys.length - 1; i++) {
+    if (!current[keys[i]]) current[keys[i]] = {};
+    current = current[keys[i]];
+  }
+  current[keys[keys.length - 1]] = value;
+}
+function dashboard_ajax_singleton_cleanup(name) {
+  if (!name) return;
+  if (!window.__dashboardAjaxSingletons) window.__dashboardAjaxSingletons = {};
+  if (window.__dashboardAjaxSingletons[name]) return;
+  window.__dashboardAjaxSingletons[name] = true;
+  window.addEventListener('pagehide', function() {
+    let url = '/ajax/singleton/stop?singleton=' + encodeURIComponent(name);
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon(url, '');
+      return;
+    }
+    if (window.fetch) {
+      fetch(url, { method: 'POST', keepalive: true, credentials: 'same-origin' }).catch(function () {});
+    }
+  });
+}
+function dashboard_target_nodes(target) {
+  if (!target) return [];
+  if (typeof target === 'string') return Array.prototype.slice.call(document.querySelectorAll(target));
+  if (target instanceof Element) return [target];
+  if (target.length && typeof target !== 'string') return Array.prototype.slice.call(target);
+  return [];
+}
+function dashboard_render_value(value, options, formatter) {
+  let rendered = value;
+  if (options && options.type === 'json' && typeof value === 'string' && value !== '') {
+    try {
+      rendered = JSON.parse(value);
+    } catch (error) {
+      rendered = null;
+    }
+  }
+  if (typeof formatter === 'function') return formatter(rendered);
+  if (rendered === null || typeof rendered === 'undefined') return '';
+  if (typeof rendered === 'object') return JSON.stringify(rendered);
+  return String(rendered);
+}
+function dashboard_write_target(target, value, options, formatter) {
+  let nodes = dashboard_target_nodes(target);
+  let rendered = dashboard_render_value(value, options || {}, formatter);
+  nodes.forEach(function(node) {
+    if (options && options.type === 'html') {
+      node.innerHTML = rendered;
+      return;
+    }
+    if (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA') {
+      node.value = rendered;
+      return;
+    }
+    node.textContent = rendered;
+  });
+  return rendered;
+}
+function fetch_value(url, target, options, formatter) {
+  if (!url || !window.fetch) return Promise.resolve('');
+  let settings = Object.assign({ credentials: 'same-origin' }, (options && options.fetch) || {});
+  return window.fetch(url, settings).then(function(response) {
+    if (!response.ok) throw new Error('Request failed with status ' + response.status);
+    if (options && options.type === 'json') return response.text();
+    return response.text();
+  }).then(function(value) {
+    return dashboard_write_target(target, value, options || {}, formatter);
+  });
+}
+function dashboard_stream_settings(options) {
+  let fetchOptions = (options && options.fetch) || {};
+  let method = fetchOptions.method || options.method || 'GET';
+  let body = typeof fetchOptions.body !== 'undefined' ? fetchOptions.body : (typeof options.body !== 'undefined' ? options.body : null);
+  let headers = fetchOptions.headers || options.headers || {};
+  let credentials = fetchOptions.credentials || options.credentials || 'same-origin';
+  return {
+    method: method,
+    body: body,
+    headers: headers,
+    credentials: credentials
+  };
+}
+function stream_data(url, target, options, formatter) {
+  if (!url) return Promise.resolve('');
+  if (!window.XMLHttpRequest) return fetch_value(url, target, options, formatter);
+  let settings = dashboard_stream_settings(options || {});
+  return new Promise(function(resolve, reject) {
+    let xhr = new XMLHttpRequest();
+    xhr.open(settings.method, url, true);
+    xhr.withCredentials = settings.credentials !== 'omit';
+    Object.keys(settings.headers || {}).forEach(function(name) {
+      xhr.setRequestHeader(name, settings.headers[name]);
+    });
+    xhr.onprogress = function () {
+      dashboard_write_target(target, xhr.responseText, options || {}, formatter);
+    };
+    xhr.onload = function () {
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(new Error('Request failed with status ' + xhr.status));
+        return;
+      }
+      resolve(dashboard_write_target(target, xhr.responseText, options || {}, formatter));
+    };
+    xhr.onerror = function () {
+      reject(new Error('Stream request failed'));
+    };
+    xhr.send(settings.body);
+  });
+}
+function stream_value(url, target, options, formatter) {
+  return stream_data(url, target, options, formatter);
+}
+var ready_status = {};
+function ready(options) {
+  let doit = options.doit || function() {};
+  let is_ok = options.is_ok || function() { return true; };
+  let next = options.next || function() {};
+  let fail = options.fail;
+  let retries = 0;
+  let max_retry = options.num_of_retry;
+  let interval = (options.retry_interval || 1) * 1000;
+  doit();
+  let handle = setInterval(function() {
+    if (is_ok()) {
+      clearInterval(handle);
+      return next();
+    }
+    retries++;
+    if (max_retry && retries >= max_retry) {
+      clearInterval(handle);
+      if (fail) fail();
+    }
+  }, interval);
+}
+if (!window.configs) window.configs = {};
+</script>
+
+<main>
+  <div class="dd-top-chrome" style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:16px;align-items:flex-start;margin-bottom:16px;padding-bottom:12px;border-bottom:1px solid #ddd3c2">
+  <div style="min-width:0">
+    <div><a href="/app/workspacepage/edit" id="share-url">Right Click Copy &amp; Share or Bookmark This Page</a></div>
+    <div style="margin-top:6px"><a href="/app/workspacepage/edit" id="view-source-url">View Source</a></div>
+  </div>
+  <div style="text-align:right;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0;font-family:Georgia,'Times New Roman',serif,'Segoe UI Emoji','Noto Color Emoji','Segoe UI Symbol'"><span class="user-name-and-icon">&#128129;&#127996; root</span> <span id="status-server">&#128187; <a href="http://198.19.0.2">198.19.0.2</a></span> &#128467; <span id="status-datetime">2026-12-19 17:55:36</span><br><span id="status-on-top"></span></div>
+</div>
+<script src="/js/websocket.js"></script>
+<script>
+(function() {
+  var topRows = [];
+  function escapeTopText(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+  function escapeTopStatus(value) {
+    // Collector data is text, never markup (issue 544). The
+    // one restoration is the product's own icon shape: an
+    // anchored numeric character reference, decimal or
+    // lowercase-x hex, semicolon required. A character
+    // reference parses as a character, so even a hostile
+    // one cannot become an element or a handler.
+    return escapeTopText(value)
+      .replace(/&amp;(#(?:[0-9]+|x[0-9a-fA-F]+);)/g, '&$1');
+  }
+  function escapeTopAlias(value) {
+    // An alias that is nothing but numeric references, every
+    // one naming a real character, renders as those
+    // characters - the product's whale alias. Anything else
+    // is text, escaped whole.
+    var text = String(value == null ? '' : value);
+    if (/^(?:&#(?:[0-9]+|x[0-9a-fA-F]+);)+$/.test(text)) {
+      var refs = text.match(/&#(?:x([0-9a-fA-F]+)|([0-9]+));/g) || [];
+      var real = refs.every(function(ref) {
+        var m = ref.match(/&#(?:x([0-9a-fA-F]+)|([0-9]+));/);
+        var cp = m[1] ? parseInt(m[1], 16) : parseInt(m[2], 10);
+        return cp >= 1 && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF);
+      });
+      if (real) return text;
+    }
+    return escapeTopText(text);
+  }
+  function renderTopStatus(items) {
+    return (items || []).map(function(row) {
+      // The id carries the name percent-encoded outside a
+      // plain name's own characters: no quote, space or
+      // equals from data can stand inside the tag at all.
+      var prog = String(row.prog == null ? '' : row.prog)
+        .replace(/[^A-Za-z0-9_.-]/g, function(c) {
+          var h = c.charCodeAt(0).toString(16).toUpperCase();
+          return '%' + (h.length < 2 ? '0' + h : h);
+        });
+      return '<span id="status-' + prog + '">' + escapeTopStatus(row.status) + escapeTopAlias(row.alias) + '</span> ';
+    }).join('');
+  }
+  function paintTopStatus() {
+    var top = document.getElementById('status-on-top');
+    if (top) top.innerHTML = renderTopStatus(topRows);
+  }
+  function updateTopStatus(payload) {
+    if (!payload || !payload.array) return;
+    topRows = payload.array;
+    paintTopStatus();
+  }
+  function applyStatusRow(row) {
+    if (!row || !row.prog) return;
+    for (var i = 0; i < topRows.length; i++) {
+      if (topRows[i].prog === row.prog) { topRows[i] = row; paintTopStatus(); return; }
+    }
+    topRows.push(row);
+    paintTopStatus();
+  }
+  D2WS.connect({ port: 7531 });
+  D2WS.subscribe('ws:collectors', function(frame) {
+    var payload = frame && frame.json;
+    if (!payload) return;
+    if (payload.array) updateTopStatus(payload);
+    else applyStatusRow(payload);
+  });
+  function pad(value) {
+    return String(value).padStart(2, '0');
+  }
+  function updateDateTime() {
+    var node = document.getElementById('status-datetime');
+    if (!node) return;
+    var now = new Date();
+    node.textContent = now.getFullYear() + '-' +
+      pad(now.getMonth() + 1) + '-' +
+      pad(now.getDate()) + ' ' +
+      pad(now.getHours()) + ':' +
+      pad(now.getMinutes()) + ':' +
+      pad(now.getSeconds());
+  }
+  updateDateTime();
+  setInterval(updateDateTime, 1000);
+})();
+</script>
+
+
+  
+  <p>A note body</p>
+  <section class="body"><h1>Workspace Page</h1><p>Body content a visitor reads.</p></section>
+  
+  1
+  
+</main>
+</body>
+</html>
