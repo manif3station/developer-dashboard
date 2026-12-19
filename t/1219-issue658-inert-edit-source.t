@@ -219,6 +219,38 @@
 # the single mode=edit cell green whole, every control and
 # handler marker green.
 #
+# 651 seam round (master a93b6612b0f8, Ryan ruling 19 Dec
+# 2026, pins before composition). 651 merged direct Play 303
+# landings and the refused editor standing in the three mode
+# seats this branch also rewrote. A: the judged mode, never a
+# raw read, governs both redirects and the skill edit, so
+# identical duplicates, an array raw, and a query and body
+# that agree land and stand exactly as a single mode. B: root
+# saved Play trued in place, 303 exact Location, counter +0
+# on the POST, the landing GET +1 exactly once. C: Ryan ruled
+# 651 wins an explicit skill edit, the editor standing typed
+# whole at 409 with the read-only words, counter +0 and the
+# disk unchanged, the no-mode edit default merged 651 answers
+# the same way beside it; 658 no-leak stands for the autosave
+# plain 409 and every 400. D: rename Play 303 then +1, marked
+# and unmarked, duplicates and agreement, contradicted,
+# unknown and differing duplicates 400 first with nothing
+# saved, a rename Save in place inert, the old page whole.
+# Red record, run whole at 28b5c1a33ec9 plus these pins, 651
+# code absent on the branch, perl 5.40.5, prove -b after make:
+# plan 894, 868 green, 26 red, every red a seam cell and all
+# 828 standing tests green in their trued shapes beside them.
+# The 26: seven direct Play POSTs (root single, body and query
+# identical duplicates and agreement; rename marked, duplicates
+# and agreement) each rendering in place at 200 and executing
+# where 303 and +0 pin, three reds each; and five skill edit
+# shapes answering the plain 409 where the editor standing
+# typed whole pins. Controls green in the same run: every
+# landing GET rendering once, every disk byte for byte, the
+# autosave plain no-leak 409s, the rename 400s storing nothing,
+# and the rename Save. These reds are the composition's to
+# clear, never a claim the branch alone is faulty.
+#
 # Named limits and unpinned faces, by the ACs-govern ruling,
 # not widened silently. A ruling is owed if any of these is
 # wanted in scope:
@@ -299,7 +331,7 @@ use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 # An exact plan, never done_testing: a dropped loop or a
 # shrunk matrix reds as a count, it does not shrink silently.
-use Test::More tests => 828;
+use Test::More tests => 894;
 use URI::Escape qw(uri_escape);
 
 use lib "$Bin/../lib";
@@ -577,6 +609,25 @@ my %shape = (
     },
 );
 
+# Seam shapes (651 composition, Ryan ruling 19 Dec 2026). A
+# direct Play redirect is exact: plain Redirecting, the one
+# expected Location in the marker seat, and none of the page
+# in body or headers, so a render in place, a wrong landing
+# or a leaking redirect each red. The skill editor standing
+# is the editor shape whole beside the read-only words: the
+# user's own typed text back to the user, no computed marker.
+$shape{redirect} = sub {
+    my ( $r, $tag, $marker ) = @_;
+    return $r->[1] =~ m{text/plain}
+      && $r->[2] eq "Redirecting\n"
+      && ( $r->[3]{Location} // '' ) eq $marker
+      && _no_leak($r);
+};
+$shape{readonly_editor} = sub {
+    my ($r) = @_;
+    return $r->[2] =~ /read only/i && $shape{editor}->(@_);
+};
+
 # One cell: status, shape and delta, always all three, so no
 # inert cell can pass on a refusal and no refusal can pass on
 # a crash. $want is the per-letter delta for A, B and T (0
@@ -649,6 +700,28 @@ sub _stray_cell {
     return $r;
 }
 
+# One direct Play landing, two cells whole: the POST is a 303
+# to the exact destination with the counter +0, before any
+# preparation, and the GET it names renders with each surface
+# exactly once. The landing follows the Location the POST
+# actually answered where it is a landing at all; a POST that
+# rendered in place has already red above, and the expected
+# landing is then read so the GET cell still judges the page.
+sub _redirect_and_landing {
+    my ( $ctx, %args ) = @_;
+    my $r = _cell( $ctx, tag => $args{tag}, want => 0, status => 303,
+        shape => 'redirect', marker => $args{location},
+        label => $args{label}, request => $args{request} );
+    my $location = $r->[3]{Location} // '';
+    $location = $args{location}
+      if $location !~ m{\A/app/[^?]+\?dd_render=1\z};
+    my ( $path, $query ) = split /\?/, $location, 2;
+    return _cell( $ctx, tag => $args{tag}, want => 1, status => 200,
+        shape => 'render',
+        label => "$args{label}, the landing GET",
+        request => { path => $path, method => 'GET', query => $query } );
+}
+
 # Disk byte for byte, never a substring (Amara's cheap ground):
 # the standing canonical form of the one typed instruction,
 # rebuilt here from the fixture itself with the empty STASH
@@ -658,7 +731,7 @@ sub _stray_cell {
 sub _disk_like {
     my ( $ctx, $id, $needle, $label ) = @_;
     my ($version) = $needle =~ /version658-(\w+)/;
-    my %tag_for = ( pin658 => 'saved', root658 => 'root' );
+    my %tag_for = ( pin658 => 'saved', root658 => 'root', rename658 => 'saved' );
     my $expected = _instruction( $ctx, tag => $tag_for{$id}, id => $id, version => $version );
     $expected =~ s/(BOOKMARK: \Q$id\E\n)/$1$sep\nSTASH: \n/;
     my $disk = eval { $ctx->{store}->read_saved_entry($id) } // '';
@@ -803,10 +876,18 @@ sub _read_file {
 {
     my $root = sub { _instruction( $main, tag => 'root', id => 'root658', version => $_[0] ) };
 
-    _cell( $main, tag => 'root', want => 1, status => 200, shape => 'render',
-        label => '658 premise root: instruction POST mode=render',
+    # 651 merged (seam B): a saved root Play no longer renders
+    # at the root it was typed into. It saves, answers 303 to
+    # the page with the counter +0, and CODE runs exactly once
+    # on the landing GET, which is the premise this fixture
+    # really executes.
+    _redirect_and_landing( $main, tag => 'root',
+        location => '/app/root658?dd_render=1',
+        label => '658 premise root: instruction POST mode=render, saved Play redirects',
         request => { path => '/', method => 'POST',
             body => _form( mode => 'render', instruction => $root->('base') ) } );
+    _disk_like( $main, 'root658', 'version658-base',
+        '658 premise root: the redirected Play stored the typed instruction whole before the landing' );
 
     for my $case (
         [ 'mode=edit',      'editor', 'vedit',    { mode => 'edit' } ],
@@ -938,10 +1019,18 @@ my $skill_text;
     # autosave are refused before anything is prepared today,
     # and the fix must keep them refused and inert, never
     # stored and never executed on the way to the refusal.
-    _cell( $main, tag => 'skill', want => 0, status => 409, shape => 'readonly',
-        label => '658 control skill: editor POST mode=edit is the read-only 409',
+    # Ryan ruling (seam C, 19 Dec 2026): 651 wins an explicit
+    # skill edit. The 409 answers the editor standing with the
+    # typed text whole, a version the disk never held, the
+    # read-only words and the counter +0; the disk is judged
+    # byte for byte below. 658 no-leak stands for the autosave
+    # plain 409 beside it and for every 400 in this file.
+    _cell( $main, tag => 'skill', want => 0, status => 409, shape => 'readonly_editor',
+        version => 'vskill409',
+        label => '658 control skill: editor POST mode=edit is the editor standing at the read-only 409',
         request => { path => '/app/skill658/page658/edit', method => 'POST',
-            body => _form( mode => 'edit', instruction => $skill_text ) } );
+            body => _form( mode => 'edit',
+                instruction => _instruction( $main, tag => 'skill', id => 'skill658/page658', version => 'vskill409' ) ) } );
     _cell( $main, tag => 'skill', want => 0, status => 409, shape => 'readonly',
         label => '658 control skill: blur autosave is the read-only 409',
         request => { path => '/app/skill658/page658/edit', method => 'POST',
@@ -1438,8 +1527,9 @@ my $skill_text;
         label => '658 dd_play skill: marked POST mode=render executes the typed page exactly once',
         request => { path => '/app/skill658/page658', method => 'POST', query => 'dd_play=1',
             body => _form( mode => 'render', instruction => $typed ) } );
-    _cell( $main, tag => 'skill', want => 0, status => 409, shape => 'readonly',
-        label => '658 dd_play skill: marked POST mode=edit is the read-only 409, never 400',
+    _cell( $main, tag => 'skill', want => 0, status => 409, shape => 'readonly_editor',
+        version => 'vplaydiff',
+        label => '658 dd_play skill: marked POST mode=edit is the editor standing at the read-only 409, never 400 or a plain line',
         request => { path => '/app/skill658/page658', method => 'POST', query => 'dd_play=1',
             body => _form( mode => 'edit', instruction => $different ) } );
     _cell( $main, tag => 'skill', want => 0, status => 409, shape => 'readonly',
@@ -1562,8 +1652,13 @@ my $skill_text;
               . uri_escape( _instruction( $main, tag => 'root', id => 'root658', version => 'vdup' ) ) } );
     _disk_like( $main, 'root658', 'version658-vdefault',
         '658 duplicate root: the refused duplicates stored nothing, the standing page byte for byte' );
-    _cell( $main, tag => 'root', want => 1, status => 200, shape => 'render',
-        label => '658 duplicate root: instruction POST mode=render twice renders the standing page once',
+    # Seam A beside B: identical duplicates are an array to a
+    # raw params read, so a redirect judged on raw mode silently
+    # never fires and renders in place. The judged mode is
+    # render, and the landing stands exactly as a single mode.
+    _redirect_and_landing( $main, tag => 'root',
+        location => '/app/root658?dd_render=1',
+        label => '658 duplicate root: instruction POST mode=render twice redirects on the judged mode',
         request => { path => '/', method => 'POST',
             body => 'mode=render&mode=render&instruction='
               . uri_escape( _instruction( $main, tag => 'root', id => 'root658', version => 'vdefault' ) ) } );
@@ -1977,6 +2072,120 @@ CHILD
     _cell( $main, tag => 'skill', want => 0, status => 200, shape => 'source',
         label => '658 final skill: mode=source with the editor back on shows source',
         request => { path => '/app/skill658/page658', method => 'GET', query => 'mode=source' } );
+}
+
+# ----------------------------------------------------------------
+# 651 composition seam (master a93b6612b0f8, Ryan ruling
+# 19 Dec 2026). 651 merged direct Play landings and the refused
+# editor standing while this branch judged the mode first; the
+# three seats both rewrote are pinned here and in the trued
+# cells above, test-only before any composition. A: no raw mode
+# survives - identical duplicates and a query and body that
+# agree read the judged mode, never an array or whichever string
+# a raw read reaches first. B: root saved Play is 303 with the
+# counter +0 and the landing GET +1, trued in place above. C:
+# 651 wins an explicit skill edit, editor standing typed whole
+# at 409, counter +0, disk unchanged, read-only words; 658
+# no-leak stands for the autosave plain 409 and every 400,
+# differing and contradicted skill modes already pinned above.
+# D: the rename mode faces 658 never staged. The editor is back
+# on, pin658 stands at vplay, root658 at vdefault and the skill
+# file whole, each fixture already executed on real renders, so
+# no cell here can green on a page that never worked.
+# ----------------------------------------------------------------
+{
+    my $root_text = _instruction( $main, tag => 'root', id => 'root658', version => 'vdefault' );
+    _redirect_and_landing( $main, tag => 'root',
+        location => '/app/root658?dd_render=1',
+        label => '658 seam A root: query mode=render twice beside the instruction redirects on the judged mode',
+        request => { path => '/', method => 'POST', query => 'mode=render&mode=render',
+            body => _form( instruction => $root_text ) } );
+    _redirect_and_landing( $main, tag => 'root',
+        location => '/app/root658?dd_render=1',
+        label => '658 seam A root: query and body agreeing mode=render redirects, never a raw-string render in place',
+        request => { path => '/', method => 'POST', query => 'mode=render',
+            body => _form( mode => 'render', instruction => $root_text ) } );
+
+    # C, the skill shapes the raw edit read would miss. An array
+    # of identical edits is edit; a query and body that agree on
+    # edit is edit; no mode is the standing edit default, which
+    # merged 651 also answers standing. Each typed version is
+    # one the disk never held, so the disk page re-shown in place
+    # of the typed text reds. An autosave carrying edit stays the
+    # plain no-leak 409: the machine refusal wins its own face.
+    for my $case (
+        [ 'identical duplicates mode=edit twice', 'vskilldup', undef,
+          sub { 'mode=edit&mode=edit&instruction=' . uri_escape( $_[0] ) } ],
+        [ 'query and body agreeing mode=edit', 'vskillagree', 'mode=edit',
+          sub { _form( mode => 'edit', instruction => $_[0] ) } ],
+        [ 'no mode at all, the edit default', 'vskilldefault', undef,
+          sub { _form( instruction => $_[0] ) } ],
+      )
+    {
+        my ( $name, $version, $query, $body ) = @{$case};
+        _cell( $main, tag => 'skill', want => 0, status => 409, shape => 'readonly_editor',
+            version => $version,
+            label => "658 seam C skill: editor POST $name is the editor standing typed whole at 409",
+            request => { path => '/app/skill658/page658/edit', method => 'POST',
+                ( defined $query ? ( query => $query ) : () ),
+                body => $body->( _instruction( $main, tag => 'skill', id => 'skill658/page658', version => $version ) ) } );
+    }
+    _cell( $main, tag => 'skill', want => 0, status => 409, shape => 'readonly',
+        label => '658 seam C skill: an autosave carrying mode=edit is still the plain no-leak 409, no editor handed to a machine',
+        request => { path => '/app/skill658/page658/edit', method => 'POST',
+            body => _form( dd_autosave => 1, mode => 'edit',
+                instruction => _instruction( $main, tag => 'skill', id => 'skill658/page658', version => 'vskillauto' ) ) } );
+    is( _read_file($skill_file), $skill_text,
+        '658 seam C skill: the skill file is byte for byte unchanged after every editor-standing 409 and the autosave' );
+
+    # D, rename. A direct Play rename saves under the typed
+    # BOOKMARK and lands there, the old page standing whole; the
+    # marked dd_play POST is the real Play, the unmarked editor
+    # beside it. A contradicted, unknown or differing-duplicate
+    # rename is 400 Invalid mode first, nothing saved under
+    # either id and nothing executed. A rename Save is no
+    # redirect: the editor answers in place, inert.
+    my $rename = sub { _instruction( $main, tag => 'saved', id => 'rename658', version => $_[0] ) };
+    _redirect_and_landing( $main, tag => 'saved',
+        location => '/app/rename658?dd_render=1',
+        label => '658 seam D rename: marked dd_play Play renaming pin658 lands where it was written',
+        request => { path => '/app/pin658', method => 'POST', query => 'dd_play=1',
+            body => _form( mode => 'render', instruction => $rename->('vrename') ) } );
+    _disk_like( $main, 'rename658', 'version658-vrename',
+        '658 seam D rename: the renamed page on disk is the typed instruction whole' );
+    _redirect_and_landing( $main, tag => 'saved',
+        location => '/app/rename658?dd_render=1',
+        label => '658 seam D rename: editor POST mode=render twice redirects on the judged mode, an array never renders at the old URL',
+        request => { path => '/app/pin658/edit', method => 'POST',
+            body => 'mode=render&mode=render&instruction=' . uri_escape( $rename->('vrenamedup') ) } );
+    _redirect_and_landing( $main, tag => 'saved',
+        location => '/app/rename658?dd_render=1',
+        label => '658 seam D rename: marked Play, query and body agreeing mode=render, lands at the new id',
+        request => { path => '/app/pin658', method => 'POST', query => 'dd_play=1&mode=render',
+            body => _form( mode => 'render', instruction => $rename->('vrenameagree') ) } );
+    _cell( $main, tag => 'saved', want => 0, status => 400, shape => 'invalid_mode',
+        label => '658 seam D rename: contradicted, query mode=edit over body mode=render, 400 first and nothing saved',
+        request => { path => '/app/pin658/edit', method => 'POST', query => 'mode=edit',
+            body => _form( mode => 'render', instruction => $rename->('vrenamebad') ) } );
+    _cell( $main, tag => 'saved', want => 0, status => 400, shape => 'invalid_mode',
+        label => '658 seam D rename: an unknown mode, 400 first and nothing saved',
+        request => { path => '/app/pin658/edit', method => 'POST',
+            body => _form( mode => 'bogus658', instruction => $rename->('vrenamebogus') ) } );
+    _cell( $main, tag => 'saved', want => 0, status => 400, shape => 'invalid_mode',
+        label => '658 seam D rename: differing duplicates mode=edit and mode=render, 400 first, last-wins reds',
+        request => { path => '/app/pin658/edit', method => 'POST',
+            body => 'mode=edit&mode=render&instruction=' . uri_escape( $rename->('vrenamediff') ) } );
+    _disk_like( $main, 'rename658', 'version658-vrenameagree',
+        '658 seam D rename: every refused rename stored nothing, the standing renamed page byte for byte' );
+    _cell( $main, tag => 'saved', want => 0, status => 200, shape => 'editor',
+        version => 'vrenamesave',
+        label => '658 seam D rename: a rename Save mode=edit answers the editor in place, no redirect and nothing executed',
+        request => { path => '/app/pin658/edit', method => 'POST',
+            body => _form( mode => 'edit', instruction => $rename->('vrenamesave') ) } );
+    _disk_like( $main, 'rename658', 'version658-vrenamesave',
+        '658 seam D rename: the Save stored the typed instruction under the new id whole' );
+    _disk_like( $main, 'pin658', 'version658-vplay',
+        '658 seam D rename: the old page stands byte for byte after every rename, refusal and Save' );
 }
 
 # ----------------------------------------------------------------
