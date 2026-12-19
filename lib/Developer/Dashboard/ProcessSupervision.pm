@@ -623,8 +623,9 @@ sub _rethrow_unknown_stop_scan {
 # road bounds commands, it judges no pid.
 # The spawn is by the real platform, never a simulated one
 # (Config, not $^O, which a caller can localise):
-# fork and exec on POSIX, in the child's own session so the
-# bound can end what the command itself spawned, and the
+# GoRoutine's native spawn on POSIX (t/246: no direct Perl
+# fork), in the child's own process group so the bound can
+# end what the command itself spawned, and the
 # asynchronous system() form on Windows, where no signal
 # interrupts a synchronous wait.
 # Input: command argv list, never a shell string.
@@ -632,6 +633,32 @@ sub _rethrow_unknown_stop_scan {
 # same, so "$? >> 8" beside the call reads the exit code.
 sub _bounded_system {
     my (@argv) = @_;
+
+    # The run itself is guarded: its waits and spawns never
+    # leak an incidental status into the caller (t/159). The
+    # one status published is the command's own verdict,
+    # set here deliberately because this road stands in
+    # place of a list-form system() and its callers read
+    # the exit code beside the call, exactly as they read
+    # system()'s. Unknown or incidental is never published.
+    my $status;
+    {
+        local $?;
+        $status = _bounded_system_run(@argv);
+    }
+    $? = $status;
+    return $status;
+}
+
+# _bounded_system_run(@argv)
+# The guarded run behind _bounded_system: every wait and
+# spawn status stays local, and the command's raw verdict
+# is answered as a value alone.
+# Input: command argv list, never a shell string.
+# Output: raw status as system() answers it.
+sub _bounded_system_run {
+    my (@argv) = @_;
+    local $?;
     my $per = $EXTERNAL_COMMAND_SECONDS;
     $per = 15 if !defined $per || $per !~ /\A\d+(?:\.\d+)?\z/ || $per <= 0;
     my $now   = time();
@@ -658,18 +685,47 @@ sub _bounded_system {
         }
     }
     else {
-        $pid = fork();
-        if ( !defined $pid ) {
-            $? = 127 << 8;
-            return $?;
-        }
-        if ( $pid == 0 ) {
-            POSIX::setsid();
-            $SIG{$_} = 'DEFAULT' for qw(TERM INT HUP ALRM CHLD PIPE);
-            if ( !exec { $argv[0] } @argv ) {
-                print {*STDERR} "Can't exec \"$argv[0]\": $!\n";
+        require Developer::Dashboard::GoRoutine;
+        $pid = eval {
+            Developer::Dashboard::GoRoutine::spawn(
+                \@argv, { process_group => 1 } );
+        };
+        if ( !$pid ) {
+
+            # A shebang-less shim, as execvp always answered
+            # it: ENOEXEC alone retries through /bin/sh, the
+            # script resolved through PATH where a bare name
+            # found it. Every other failure is the absent
+            # shape below, never a shell over a missing tool.
+            my $error = $@ || '';
+            if ( $error =~ /unable to spawn GoRoutine child process: /
+                && index( $error, POSIX::strerror( POSIX::ENOEXEC() ) ) >= 0 )
+            {
+                my ( $program, @rest ) = @argv;
+                if ( $program !~ m{/} ) {
+                    for my $dir ( split /:/, $ENV{PATH} // '' ) {
+                        my $cand = File::Spec->catfile(
+                            $dir eq '' ? '.' : $dir, $program );
+                        if ( -f $cand && -x $cand ) { $program = $cand; last }
+                    }
+                }
+                $pid = eval {
+                    Developer::Dashboard::GoRoutine::spawn(
+                        [ '/bin/sh', $program, @rest ],
+                        { process_group => 1 } );
+                };
+                $error = $@ || '' if !$pid;
             }
-            POSIX::_exit(127);
+            if ( !$pid ) {
+                $error =~ s/\Aunable to spawn GoRoutine child process: //;
+                $error =~ s/ at \S+ line \d+\.?\s*\z//;
+                $error =~ s/\s+\z//;
+                print {*STDERR} "Can't exec \"$argv[0]\": "
+                  . ( $error ne '' ? $error : 'No such file or directory' )
+                  . "\n";
+                $? = 127 << 8;
+                return $?;
+            }
         }
     }
     my $nohang = $Config{osname} eq 'MSWin32' ? 1 : POSIX::WNOHANG();
@@ -699,7 +755,7 @@ sub _bounded_system {
     }
 
     # At the bound the command is ended, not abandoned: TERM
-    # to its whole session on POSIX (its own, made at the
+    # to its whole group on POSIX (its own, made at the
     # spawn, so nothing outside the command can match), a
     # short grace, then KILL, and the child reaped either
     # way. The grace is bounded too, so the road answers
