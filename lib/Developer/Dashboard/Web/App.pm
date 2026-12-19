@@ -6160,9 +6160,48 @@ sub _top_chrome_html {
 <script>
 (function() {
   var topRows = [];
+  function escapeTopText(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+  function escapeTopStatus(value) {
+    // Collector data is text, never markup (issue 544). The
+    // one restoration is the product's own icon shape: an
+    // anchored numeric character reference, decimal or
+    // lowercase-x hex, semicolon required. A character
+    // reference parses as a character, so even a hostile
+    // one cannot become an element or a handler.
+    return escapeTopText(value)
+      .replace(/&amp;(#(?:[0-9]+|x[0-9a-fA-F]+);)/g, '&$1');
+  }
+  function escapeTopAlias(value) {
+    // An alias that is nothing but numeric references, every
+    // one naming a real character, renders as those
+    // characters - the product's whale alias. Anything else
+    // is text, escaped whole.
+    var text = String(value == null ? '' : value);
+    if (/^(?:&#(?:[0-9]+|x[0-9a-fA-F]+);)+$/.test(text)) {
+      var refs = text.match(/&#(?:x([0-9a-fA-F]+)|([0-9]+));/g) || [];
+      var real = refs.every(function(ref) {
+        var m = ref.match(/&#(?:x([0-9a-fA-F]+)|([0-9]+));/);
+        var cp = m[1] ? parseInt(m[1], 16) : parseInt(m[2], 10);
+        return cp >= 1 && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF);
+      });
+      if (real) return text;
+    }
+    return escapeTopText(text);
+  }
   function renderTopStatus(items) {
     return (items || []).map(function(row) {
-      return '<span id="status-' + row.prog + '">' + row.status + row.alias + '</span> ';
+      // The id carries the name percent-encoded outside a
+      // plain name's own characters: no quote, space or
+      // equals from data can stand inside the tag at all.
+      var prog = String(row.prog == null ? '' : row.prog)
+        .replace(/[^A-Za-z0-9_.-]/g, function(c) {
+          var h = c.charCodeAt(0).toString(16).toUpperCase();
+          return '%' + (h.length < 2 ? '0' + h : h);
+        });
+      return '<span id="status-' + prog + '">' + escapeTopStatus(row.status) + escapeTopAlias(row.alias) + '</span> ';
     }).join('');
   }
   function paintTopStatus() {
@@ -6447,6 +6486,46 @@ sub _ip_pairs_from_ifconfig {
     return @pairs;
 }
 
+# _escape_top_status($text)
+# Escapes one collector status for the page chrome (issue 544):
+# collector data is text, never markup, with the one restoration
+# being the product's own icon shape - an anchored numeric
+# character reference, decimal or lowercase-x hex, semicolon
+# required. A character reference parses as a character, so even
+# a hostile one cannot become an element or a handler. The header
+# script's escapeTopStatus is the twin of this rule.
+# Input: raw status text, possibly undefined.
+# Output: escaped status string.
+sub _escape_top_status {
+    my ($text) = @_;
+    my $escaped = _escape_html($text);
+    $escaped =~ s/&amp;(#(?:[0-9]+|x[0-9a-fA-F]+);)/&$1/g;
+    return $escaped;
+}
+
+# _escape_top_alias($text)
+# An alias that is nothing but numeric character references,
+# every one naming a real character (1 to 0x10FFFF, surrogates
+# refused), renders as those characters - the product's whale
+# alias. Anything else is text, escaped whole. Twin of the
+# header script's escapeTopAlias.
+# Input: raw alias text, possibly undefined.
+# Output: escaped alias string.
+sub _escape_top_alias {
+    my ($text) = @_;
+    $text = '' if !defined $text;
+    if ( $text =~ /\A(?:&#(?:[0-9]+|x[0-9a-fA-F]+);)+\z/ ) {
+        my @cps;
+        while ( $text =~ /&#(?:x([0-9a-fA-F]+)|([0-9]+));/g ) {
+            push @cps, defined $1 ? hex($1) : $2;
+        }
+        return $text
+          if @cps
+          && !grep { $_ < 1 || $_ > 0x10FFFF || ( $_ >= 0xD800 && $_ <= 0xDFFF ) } @cps;
+    }
+    return _escape_html($text);
+}
+
 # _prompt_summary()
 # Renders the older page-header indicator summary for page chrome without
 # copying the payload array or building a second intermediate list. Reuses the
@@ -6461,7 +6540,9 @@ sub _prompt_summary {
     my $payload = $self->_page_status_payload( \$unchanged, defined $cached_summary ? 1 : 0 );
     return $cached_summary if $unchanged && defined $cached_summary;
 
-    my $summary = join ' ', map { $_->{status} . $_->{alias} } @{ $payload->{array} || [] };
+    my $summary = join ' ',
+      map { _escape_top_status( $_->{status} ) . _escape_top_alias( $_->{alias} ) }
+      @{ $payload->{array} || [] };
     $self->{_prompt_summary_cache} = $summary;
     return $summary;
 }
