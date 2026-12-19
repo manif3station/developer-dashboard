@@ -1241,7 +1241,7 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'the table shims are Perl scripts on PATH, so the forced legs judge the Windows tables, never a real MSWin32 leg', 8
+    skip 'the table shims are Perl scripts on PATH, so the forced legs judge the Windows tables, never a real MSWin32 leg', 12
       if $^O eq 'MSWin32';
 
     my $socket = _listen('127.0.0.1') or die "cannot bind 127.0.0.1: $!";
@@ -1277,10 +1277,36 @@ SKIP: {
             rows => _rows( [ $staged, '127.0.0.1' ] ) } );
     is( $ps_single, 1,
         'control (PowerShell single): the ordinary single own serve reads ready, ConvertTo-Json answering a bare object for one listener, never an array unasked' );
+    # The refusal is what proves the bare object was parsed
+    # at all: array-only JSON parsing leaves the sole
+    # listener address unread, unread keeps port-only, and
+    # the own-address control above greens either way.
+    my ($ps_single_bad) = _table_ready(
+        { %base, nobody => 1, powershell => $powershell_table,
+            rows => _rows( [ $staged, '127.0.0.2' ] ) } );
+    is( $ps_single_bad, 0,
+        '620 (PowerShell single): a sole proven listener the bare object binds to 127.0.0.2 never reads ready on a foreign 127.0.0.1 answer, an unparsed bare object is never port-only' );
+    # Joined on each distinct Windows parser, judged row in
+    # either order: a hash-overwrite parser, first-wins or
+    # last-wins, reds one control on its own road.
+    my ($ps_joined_first) = _table_ready(
+        { %base, nobody => 1, powershell => $powershell_table,
+            rows => _rows( [ $staged, '127.0.0.1' ], [ $staged, '127.0.0.2' ], [ $foreign, '127.0.0.3' ] ) } );
+    is( $ps_joined_first, 1,
+        'control (PowerShell joined): an own pid holding the judged address and another, judged row first, reads ready through the fallback, no last row wins' );
+    my ($ps_joined_last) = _table_ready(
+        { %base, nobody => 1, powershell => $powershell_table,
+            rows => _rows( [ $staged, '127.0.0.2' ], [ $staged, '127.0.0.1' ], [ $foreign, '127.0.0.3' ] ) } );
+    is( $ps_joined_last, 1,
+        'control (PowerShell joined): and with the judged row last, row order never decides, no first row wins' );
     my ($net_joined) = _table_ready( { %base,
         rows => _rows( [ $staged, '127.0.0.1' ], [ $staged, '127.0.0.2' ], [ $foreign, '127.0.0.3' ] ) } );
     is( $net_joined, 1,
         'control (netstat joined): an own pid holding the judged address and another reads ready, no last row wins' );
+    my ($net_joined_last) = _table_ready( { %base,
+        rows => _rows( [ $staged, '127.0.0.2' ], [ $staged, '127.0.0.1' ], [ $foreign, '127.0.0.3' ] ) } );
+    is( $net_joined_last, 1,
+        'control (netstat joined): and with the judged row last, row order never decides, no first row wins' );
     close $socket;
 }
 
@@ -1383,9 +1409,9 @@ SKIP: {
 }
 
 SKIP: {
-    skip 'the table shims and proc fd links are POSIX staging, so the forced legs judge the IPv6 tables, never a real MSWin32 leg', 19
+    skip 'the table shims and proc fd links are POSIX staging, so the forced legs judge the IPv6 tables, never a real MSWin32 leg', 20
       if $^O eq 'MSWin32';
-    skip $v6_skip, 19
+    skip $v6_skip, 20
       if !$v6_bindable;
 
     my ( $socket, $v4_socket, $port );
@@ -1483,6 +1509,13 @@ SKIP: {
         { %lsof, host => $expanded, rows => _rows( [ $staged, '[::1]' ] ) } );
     is( $exp_own, 1,
         'control (IPv6 spellings): the expanded host reads ready on its own ::1 listener, no string equality' );
+    # The refusal is what proves the bracketed host compared
+    # at all: an incomparable host keeps port-only and the
+    # own-listener control below greens either way.
+    my ($bracket_bad) = _table_ready(
+        { %lsof, host => '[::1]', rows => _rows( [ $staged, '[::2]' ], [ $foreign, '[::1]' ] ) } );
+    is( $bracket_bad, 0,
+        '620 (IPv6 spellings): a bracketed configured [::1] is still bound by the table, a proven ::2 listener never reads ready on a foreign ::1 answer for its spelling' );
     my ($bracket) = _table_ready(
         { %lsof, host => '[::1]', rows => _rows( [ $staged, '[::1]' ] ) } );
     is( $bracket, 1,
