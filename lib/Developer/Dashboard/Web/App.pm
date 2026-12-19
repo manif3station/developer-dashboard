@@ -2483,6 +2483,16 @@ sub _edit_html {
       margin-bottom: 12px;
       line-height: 1.5;
     }
+    .editor-navigation-notice {
+      margin: 0 0 12px;
+      padding: 10px 12px;
+      border: 1px solid currentColor;
+      border-radius: 8px;
+      line-height: 1.5;
+    }
+    .editor-navigation-notice:empty {
+      display: none;
+    }
     .editor-guide ol {
       padding-left: 18px;
       margin: 6px 0;
@@ -3228,10 +3238,7 @@ function ddShowNavigationNotice(words) {
   if (!ddNavigationNotice) {
     ddNavigationNotice = document.createElement('p');
     ddNavigationNotice.setAttribute('role', 'status');
-    ddNavigationNotice.style.margin = '0 0 12px';
-    ddNavigationNotice.style.padding = '10px 12px';
-    ddNavigationNotice.style.border = '1px solid currentColor';
-    ddNavigationNotice.style.borderRadius = '8px';
+    ddNavigationNotice.className = 'editor-navigation-notice';
     ddForm.insertBefore(ddNavigationNotice, ddForm.firstChild || null);
   }
   ddNavigationNotice.textContent = words;
