@@ -152,7 +152,16 @@
 // and the subscriptions replay. A close event inside the
 // bound is untouched, a late one publishes and arms nothing,
 // and an explicit D2WS.close() is never completed this way:
-// the page that closed the library stays closed.
+// the page that closed the library stays closed. One form is
+// never replayed after a stale close (issue 549): the short
+// form has no attach, so re-sending it is an ordinary
+// subscription, and where its run finished during the
+// silence that starts a fresh run and repeats its side
+// effects unasked. A short-form entry standing at the stale
+// close ends there, its handlers kept; only a fresh page
+// declaration - in the window or after the reconnect -
+// sends it again. Named attach and collector replay, and a
+// normal drop, are untouched.
 (function (global) {
   'use strict';
 
@@ -377,7 +386,13 @@
 
   function noteFrame() {
     lastFrameAt = Date.now();
-    if (stale) {
+    // Only a socket standing open recovers (issue 549): a
+    // frame already in flight landing on a socket closing
+    // under the watchdog may still reach its handler, but
+    // it publishes no open - that connection is ending, and
+    // open would tell the page it recovered, with no close
+    // or reconnect state until the watchdog completes it.
+    if (stale && socket && socket.readyState === 1) {
       stale = false;
       fireState('open');
     }
@@ -407,6 +422,11 @@
       // leaves no socket standing here.
       if (socket && socket.readyState === 1) {
         var closing = socket;
+        // Named before the close, so the close path - the
+        // event's, synchronous here, or the watchdog's -
+        // knows this was the stale close and ends the
+        // short-form entries standing at it (issue 549).
+        closing._d2StaleClose = true;
         try { closing.close(); } catch (err) {}
         // The close event may already have run, in which
         // case the arming is a no-op; if the transport
@@ -1333,6 +1353,30 @@
             = !!subscriptions[identity].live
               && !!(subscriptions[identity].transmitted
                 || subscriptions[identity].rejoined);
+          // The stale close ends a short-form entry standing
+          // at it (issue 549): it has no attach, so replaying
+          // it would be an ordinary subscription starting a
+          // fresh run, side effects and all, where the old
+          // one finished during the silence. Not-live is the
+          // whole mechanism - the replay skips it, and a
+          // fresh page declaration, in the window or after
+          // the reconnect, takes the ordinary new-declaration
+          // path and sends it again. An entry the page itself
+          // declared after the stale mark, while this socket
+          // stood closing, is that fresh declaration already:
+          // it stays live, stood nowhere, and travels in the
+          // replay's second pass. A normal drop retires
+          // nothing here.
+          if (ws._d2StaleClose && identity.indexOf('ws:cmd@') === 0) {
+            if (subscriptions[identity].declaredAfterStale) {
+              subscriptions[identity].declaredAfterStale = false;
+              subscriptions[identity].stoodAtClose = false;
+            }
+            else if (subscriptions[identity].stoodAtClose) {
+              subscriptions[identity].live = false;
+              subscriptions[identity].stoodAtClose = false;
+            }
+          }
         }
         // The transmitted mark is scoped to the connection
         // that earned it, like the two marks above: it
@@ -1466,6 +1510,14 @@
         if (!sub.pageHandlers) sub.pageHandlers = [];
         if (sub.pageHandlers.indexOf(handler) < 0) sub.pageHandlers.push(handler);
       }
+      // A page declaration of a short form while the stale
+      // socket stands closing is fresh, not the entry that
+      // stood at the stale close (issue 549); the close path
+      // reads the mark and leaves it live for the successor.
+      if (!callSubscribing && socket && socket._d2StaleClose
+          && identity.indexOf('ws:cmd@') === 0) {
+        sub.declaredAfterStale = true;
+      }
       if (!sub.live) {
         sub.live = true;
         sub.serverEnded = false;
@@ -1513,7 +1565,11 @@
       // ends the page's interest (issue 549): a helper
       // reviving the identity must not read the stale
       // handler as interest standing and keep its leave.
-      if (!sub.live) { sub.pageHandlers = []; return; }
+      if (!sub.live) {
+        sub.retainedPageHandlers = (sub.pageHandlers || []).slice();
+        sub.pageHandlers = [];
+        return;
+      }
       sub.live = false;
       // The leave ends the page's interest in the entry as
       // it ends the subscription: a later one-shot call
@@ -1521,7 +1577,16 @@
       // handler as interest still standing (issue 549).
       // A call's own cleanup reaches here only where no
       // page handler stood, so nothing of the page's is
-      // cleared by it.
+      // cleared by it. The handlers themselves stay
+      // registered, and which of them were the page's is
+      // remembered apart (issue 549): it counts as no
+      // interest standing - a helper reviving the identity
+      // still leaves it - but the page's own resubscribe
+      // revives the subscription for those same handlers,
+      // and must restore their ownership, or the next
+      // helper timeout leaves a subscription the page is
+      // listening to.
+      sub.retainedPageHandlers = (sub.pageHandlers || []).slice();
       sub.pageHandlers = [];
       sub.serverEnded = false;
       sub.staleUnsubRefusal = false;
@@ -1604,6 +1669,25 @@
           if (!socket || socket.readyState !== 1) openSocket();
           return;
         }
+      }
+      // The page's own resubscribe restores the ownership
+      // its unsubscribe set apart (issue 549), for the
+      // handlers still registered; a short form re-declared
+      // while the stale socket stands closing is a fresh
+      // declaration on the subscribe path's terms.
+      if (sub.retainedPageHandlers) {
+        if (!sub.pageHandlers) sub.pageHandlers = [];
+        sub.retainedPageHandlers.forEach(function (handler) {
+          if (sub.handlers.indexOf(handler) >= 0
+              && sub.pageHandlers.indexOf(handler) < 0) {
+            sub.pageHandlers.push(handler);
+          }
+        });
+        sub.retainedPageHandlers = [];
+      }
+      if (socket && socket._d2StaleClose
+          && identity.indexOf('ws:cmd@') === 0) {
+        sub.declaredAfterStale = true;
       }
       var wasLive = sub.live;
       var displaced = !!sub.displaced;

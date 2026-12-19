@@ -317,7 +317,19 @@ sub _drain_registry {
             { default => 1 },
         );
         last if $which < 0;
-        $self->{producer_map} = $snapshot if ref $snapshot eq 'HASH';
+        if ( ref $snapshot eq 'HASH' ) {
+
+            # The snapshot crosses from the serving routine
+            # as UTF-8 bytes (issue 549, named at the publish
+            # boundary), while identities here are character
+            # strings: decode the keys once, so producer_count
+            # finds a non-ASCII collector under the identity
+            # its subscriber used.
+            $self->{producer_map} = {
+                map { Encode::decode( 'UTF-8', $_, Encode::FB_DEFAULT() ) => 1 }
+                  keys %{$snapshot}
+            };
+        }
     }
     return;
 }
@@ -2739,12 +2751,18 @@ sub _subreaper_prefix {
 # Output: array reference of lines (no trailing newlines).
 sub _recent_block {
     my ($producer) = @_;
-    my @lines = _log_recent_lines($producer);
+
+    # The already-settled compare is on the raw bytes, never
+    # the decoded lines (issue 549): two runs differing only
+    # in invalid bytes decode to the same U+FFFD line, and
+    # comparing decoded suppressed the newer run. Decoding
+    # happens once, on the lines actually delivered.
+    my @lines = _log_recent_lines_raw($producer);
     my ( $content, $signature ) = _read_collector_content($producer);
     if ( defined $content ) {
         $producer->{last_content} = $content;
         $producer->{last_stat}    = $signature;
-        my @current = _content_lines($content);
+        my @current = _content_lines_raw($content);
         if (@current) {
             my $already = @lines >= @current
               && join( "\n", @lines[ -@current .. -1 ] ) eq join( "\n", @current );
@@ -2752,10 +2770,10 @@ sub _recent_block {
         }
     }
     splice( @lines, 0, @lines - RECENT_LINES ) if @lines > RECENT_LINES;
-    return \@lines;
+    return [ map { _decode_file_text($_) } @lines ];
 }
 
-# _log_recent_lines($producer)
+# _log_recent_lines_raw($producer)
 # Extracts the stdout lines of the collector log's most recent
 # entries: the log is append-only, one formatted entry per run
 # (Collector's append_log_entry), so its tail is the collector's
@@ -2763,7 +2781,7 @@ sub _recent_block {
 # backwards until RECENT_LINES lines are gathered.
 # Input: producer record.
 # Output: list of lines (no trailing newlines), oldest first.
-sub _log_recent_lines {
+sub _log_recent_lines_raw {
     my ($producer) = @_;
     my $file = $producer->{log_file};
     return if !defined $file || !-f $file;
@@ -2806,7 +2824,7 @@ sub _log_recent_lines {
     }
     my @lines = map { @{$_} } @blocks;
     splice( @lines, 0, @lines - RECENT_LINES ) if @lines > RECENT_LINES;
-    return map { _decode_file_text($_) } @lines;
+    return @lines;
 }
 
 # _read_collector_content($producer)
@@ -2839,11 +2857,21 @@ sub _read_collector_content {
 # Output: list of lines.
 sub _content_lines {
     my ($content) = @_;
+    return map { _decode_file_text($_) } _content_lines_raw($content);
+}
+
+# _content_lines_raw($content)
+# The same split on the raw bytes, for a compare that must tell
+# runs differing only in invalid bytes apart (issue 549).
+# Input: content byte string.
+# Output: list of byte lines (no trailing newlines).
+sub _content_lines_raw {
+    my ($content) = @_;
     return if !defined $content || $content eq '';
     my @lines = split /\n/, $content, -1;
     pop @lines if @lines && $lines[-1] eq '';
     for (@lines) { s/\r\z// }
-    return map { _decode_file_text($_) } @lines;
+    return @lines;
 }
 
 # _poll_collector($producer)
@@ -3767,7 +3795,12 @@ sub _close_producer_files {
 # Output: true when the snapshot was accepted, false when dropped.
 sub _publish_registry {
     my ( $cfg, $state ) = @_;
-    my $snapshot = { map { $_ => 1 } keys %{ $state->{producers} } };
+    # Identities are character strings here and the channel
+    # carries bytes, so the keys are encoded as UTF-8 once at
+    # this boundary (issue 549); _drain_registry decodes them.
+    # _spawn_bytes leaves an unflagged key as it stands, so no
+    # byte identity is ever encoded twice.
+    my $snapshot = { map { _spawn_bytes($_) => 1 } keys %{ $state->{producers} } };
     my $which = choose( { send => [ $cfg->{chan_registry}, $snapshot ] }, { default => 1 } );
     return $which == 0;
 }
