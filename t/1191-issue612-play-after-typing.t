@@ -11483,10 +11483,10 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
 # stands in these cells (only block loading is removed, the
 # editor stub loaded with the seed byte for byte), so a base the
 # page reads off its own loaded text is the real one, never an
-# empty harness artefact. What these cells do not rule stands in
-# the POD: a carrier with no ordering at all (a direct post, the
-# CLI), the words of a conflict, and who wins a merge nobody
-# here attempts.
+# empty harness artefact. Ryan's later rulings of 19 Dec 2026
+# stand below the controls: no ordering refused in plain words,
+# a standing rename target, and a restart. What is still not
+# ruled stands in the POD, the direct-post tension with it.
 {
     my $sep627 = ':' . ( '-' x 80 ) . ':';
     my $instruction627 = sub {
@@ -11495,8 +11495,9 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
     };
     my $request627 = sub {
         my (%args) = @_;
+        my $which = delete $args{_app627} || $app;
         my $response = eval {
-            my $r = $app->handle(
+            my $r = $which->handle(
                 remote_addr => '127.0.0.1',
                 headers     => { host => '127.0.0.1' },
                 %args,
@@ -11512,8 +11513,24 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
         return $disk =~ /\Q$want\E/ && $disk !~ /\Q$not\E/;
     };
 
+    # Ryan, 19 Dec 2026: conflict words plain, words a user
+    # understands, never a code alone and never the standing
+    # generic "the edit could not be saved" either, which says
+    # nothing about why. No exact string: at least three words,
+    # one of them naming the thing that happened - the page
+    # changed, a newer version stands, ordering is missing, or
+    # the way out is to reload.
+    my $plain627 = sub {
+        my ($text) = @_;
+        $text //= '';
+        $text =~ s/<[^>]*>/ /g;
+        my @words = $text =~ /[A-Za-z]{2,}/g;
+        return @words >= 3
+          && $text =~ /conflict|changed|updated|modified|newer|older|stale|another|someone|elsewhere|out of date|revision|ordering|sequence|version|reload|reopen/i;
+    };
+
     SKIP: {
-        skip 'node is not available on this machine', 13 if !command_in_path('node');
+        skip 'node is not available on this machine', 18 if !command_in_path('node');
 
         my $decoded627 = sub {
             my ($value) = @_;
@@ -11527,8 +11544,9 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
         # be served before either saves: a stale tab is stale in
         # its script, its inputs and its loaded text alike.
         my $load627 = sub {
-            my ( $id, $path627 ) = @_;
-            my ($edit) = $request627->( path => $path627 // "/app/$id/edit" );
+            my ( $id, $path627, $which ) = @_;
+            my ($edit) = $request627->( path => $path627 // "/app/$id/edit",
+                ( $which ? ( _app627 => $which ) : () ) );
             my $html = $edit ? $edit->[2] : '';
             my ($page_script) = grep { /ddPlayButton/ } ( $html =~ /<script>(.*?)<\/script>/gs );
             $page_script //= '';
@@ -11581,12 +11599,14 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
             return ( $record->{instruction} // '' ) =~ /\Q$marker\E/
               || ( $record->{body} // '' ) =~ /\Q$marker\E/;
         };
+        # Shown, and shown plain: an alert or a line on the page
+        # that passes $plain627. Any alert at all no longer
+        # counts, because the generic save-failed alert would
+        # satisfy it while telling the user nothing.
         my $visible627 = sub {
             my ($f) = @_;
-            return 1 if @{ $f->{alerts} || [] };
-            return 1 if grep { /conflict|changed|moved|stale|newer|not saved|failed|reload|someone|another/i }
-              @{ $f->{texts} || [] };
-            return 0;
+            return grep { $plain627->($_) }
+              ( @{ $f->{alerts} || [] }, @{ $f->{texts} || [] } );
         };
         my $summary627 = sub {
             my ( $f, $id ) = @_;
@@ -11833,14 +11853,281 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                 '627 control: text typed back byte for byte over a current base saves whole, ordering judged by what a save follows, never by whether its content was seen before' )
               or diag "$err; " . $summary627->( $f, 'ordrevert627' );
         }
+
+        # Rename where the target already stands, ruled by Ryan
+        # 19 Dec 2026: a conflict refused loud, both pages
+        # standing. The guide today says an instruction whose
+        # BOOKMARK differs saves that other id, which over a
+        # standing target is exactly the silent overwrite this
+        # ticket ends; a rename to an absent name is the race
+        # cell above and the standing rename cells, untouched.
+        {
+            $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                $instruction627->( 'ordtarget627', 'target-627' ) ) );
+            my $tab = $seed627->('ordroute627');
+            my $stood = $holds627->( 'ordtarget627', 'target-627', 'typed-627' );
+            my ( $f, $err ) = $run627->( $tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordtarget627', 'typed-627' ) } );
+            my @tried = grep { $carries627->( $_, 'typed-627' ) } $carriers627->($f);
+            ok( $stood && @tried && !@{ $f->{errors} || [] }
+                  && $holds627->( 'ordtarget627', 'target-627', 'typed-627' )
+                  && $holds627->( 'ordroute627', 'seed-627', 'typed-627' )
+                  && $visible627->($f),
+                '627 rename target: a BOOKMARK typed over a page already standing is refused loud in plain words with both pages standing whole, never the other id saved over in silence' )
+              or diag "$err; target stood $stood; " . $summary627->( $f, 'ordtarget627' )
+              . '; alerts [' . join( '; ', @{ $f->{alerts} || [] } ) . ']';
+        }
+
+        # Restart, ruled by Ryan 19 Dec 2026: no silent loss
+        # across one. The stale tab and the save that moved the
+        # disk belong to the app that served them; the stale
+        # carrier is then answered by fresh objects whole over
+        # the same home - paths, files, store, config, auth and
+        # sessions all new, so ordering held only in any one
+        # object's memory is gone exactly as a restart leaves
+        # it. A refusal naming a reload passes the plain words
+        # as honestly as one naming the conflict.
+        my $restarted627;
+        {
+            my $first_tab = $seed627->('ordrestart627');
+            my $stale_tab = $load627->('ordrestart627');
+            $run627->( $first_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordrestart627', 'first-627' ) } );
+            my $stood = $holds627->( 'ordrestart627', 'first-627', 'seed-627' );
+            my $paths2 = Developer::Dashboard::PathRegistry->new( home => $home );
+            my $files2 = Developer::Dashboard::FileRegistry->new( paths => $paths2 );
+            $restarted627 = Developer::Dashboard::Web::App->new(
+                auth     => Developer::Dashboard::Auth->new( files => $files2, paths => $paths2 ),
+                config   => Developer::Dashboard::Config->new( files => $files2, paths => $paths2 ),
+                pages    => Developer::Dashboard::PageStore->new( paths => $paths2 ),
+                sessions => Developer::Dashboard::SessionStore->new( paths => $paths2 ),
+            );
+            $bridge_app = $restarted627;
+            my ( $f, $err ) = $run627->( $stale_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordrestart627', 'stale-627' ) } );
+            $bridge_app = undef;
+            my @tried = grep { $carries627->( $_, 'stale-627' ) } $carriers627->($f);
+            ok( $stood && @tried && !@{ $f->{errors} || [] }
+                  && $holds627->( 'ordrestart627', 'first-627', 'stale-627' )
+                  && $visible627->($f),
+                '627 restart: a tab stale before the restart, saving to fresh objects whole over the same home, is refused in plain words with the acked text standing, ordering never held in memory alone' )
+              or diag "$err; first stood $stood; " . $summary627->( $f, 'ordrestart627' )
+              . '; alerts [' . join( '; ', @{ $f->{alerts} || [] } ) . ']';
+        }
+        {
+            my $tab = $load627->( 'ordrestart627', undef, $restarted627 );
+            $bridge_app = $restarted627;
+            my ( $f, $err ) = $run627->( $tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordrestart627', 'after-627' ) } );
+            $bridge_app = undef;
+            ok( !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
+                  && $holds627->( 'ordrestart627', 'after-627', 'stale-627' ),
+                '627 control: a tab served by the restarted app itself saves over the standing text whole with no alert, the restart refusal never a brick on the ordinary road' )
+              or diag "$err; " . $summary627->( $f, 'ordrestart627' );
+        }
+
+        # Cross-process, ruled by Ryan 19 Dec 2026: the sequence
+        # stands in a file on disk, not in memory only. Judged by
+        # outcome, no file spelling pinned: the stale carrier is
+        # the real page's captured Play submit, every field whole,
+        # delivered to a second perl process building its own app
+        # over the same home after this process acked the newer
+        # save. Memory in this process can tell it nothing, so
+        # only what stands on disk can refuse it. Simultaneous
+        # writers and the lock between them are not staged here,
+        # named in the POD.
+        my $in_child627 = sub {
+            my ($submit) = @_;
+            my $dir = tempdir( CLEANUP => 1 );
+            my $child = File::Spec->catfile( $dir, 'second627.pl' );
+            open my $cfh, '>', $child or die "write $child: $!";
+            print {$cfh} <<'CHILD627';
+use strict;
+use warnings;
+use JSON::PP ();
+use MIME::Base64 qw(decode_base64 encode_base64);
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::Web::App;
+my ( $home, $request_path ) = @ARGV;
+$ENV{HOME} = $home;
+delete @ENV{qw(DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS DEVELOPER_DASHBOARD_SSL_PROXIED
+  DEVELOPER_DASHBOARD_BOOKMARKS DEVELOPER_DASHBOARD_RUNTIME_LAYERS)};
+chdir $home or die "chdir $home: $!";
+open my $rfh, '<', $request_path or die "read $request_path: $!";
+local $/;
+my $ask = JSON::PP->new->decode( <$rfh> );
+close $rfh;
+my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $app = Developer::Dashboard::Web::App->new(
+    auth     => Developer::Dashboard::Auth->new( files => $files, paths => $paths ),
+    config   => Developer::Dashboard::Config->new( files => $files, paths => $paths ),
+    pages    => Developer::Dashboard::PageStore->new( paths => $paths ),
+    sessions => Developer::Dashboard::SessionStore->new( paths => $paths ),
+);
+my $r = $app->handle(
+    path => $ask->{path},
+    ( defined $ask->{query} ? ( query => $ask->{query} ) : () ),
+    method => 'POST', body => decode_base64( $ask->{body_b64} ),
+    remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' },
+);
+my $body = $r->[2];
+if ( ref($body) eq 'HASH' && ref( $body->{stream} ) eq 'CODE' ) {
+    my $out = '';
+    $body->{stream}->( sub { $out .= $_[0] if defined $_[0] } );
+    $body = $out;
+}
+print JSON::PP->new->encode(
+    { status => $r->[0] + 0, body_b64 => encode_base64( $body // '', '' ) } );
+CHILD627
+            close $cfh or die "close $child: $!";
+            my $destination = $submit->{action} // '';
+            $destination =~ s{\Ahttps?://[^/]+}{};
+            my ( $path, $query ) = split /\?/, $destination, 2;
+            my $request_path = File::Spec->catfile( $dir, 'request627.json' );
+            open my $jfh, '>', $request_path or die "write $request_path: $!";
+            print {$jfh} JSON::PP->new->encode( {
+                path => $path, ( defined $query ? ( query => $query ) : () ),
+                body_b64 => encode_base64(
+                    join( '&', map { uri_escape($_) . '=' . uri_escape( $submit->{fields}{$_} // '' ) }
+                          sort keys %{ $submit->{fields} || {} } ), '' ),
+            } );
+            close $jfh or die "close $request_path: $!";
+            my ( $out, $err, $exit ) = capture {
+                system( $^X, "-I$Bin/../lib", "-I$Bin/../blib/lib", "-I$Bin/../blib/arch",
+                    $child, $home, $request_path );
+            };
+            my $answer = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
+            return $answer
+              ? ( $answer->{status}, decode_base64( $answer->{body_b64} // '' ), '' )
+              : ( 0, '', "child exit $exit: $err" );
+        };
+        {
+            my $play_tab  = $seed627->('ordprocess627');
+            my $other_tab = $load627->('ordprocess627');
+            my ( $played, $perr ) = $run627->( $play_tab, 'ord627_tab_play',
+                { instruction_a => $instruction627->( 'ordprocess627', 'stale-627' ) } );
+            my ($submit) = @{ $played->{submits} || [] };
+            $run627->( $other_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordprocess627', 'newer-627' ) } );
+            my $stood = $holds627->( 'ordprocess627', 'newer-627', 'seed-627' );
+            my ( $status, $body, $cerr ) = $submit ? $in_child627->($submit) : ( 0, '', 'no submit' );
+            ok( $submit && $carries627->( $submit, 'stale-627' ) && $stood
+                  && $status >= 400 && $status < 500 && $plain627->($body)
+                  && $holds627->( 'ordprocess627', 'newer-627', 'stale-627' ),
+                '627 cross-process: a stale submit delivered whole to a second process over the same home is refused 4xx in plain words with the acked text standing, the sequence on disk and never in one memory' )
+              or diag "$perr $cerr; newer stood $stood child answered $status: "
+              . substr( $body, 0, 160 )
+              . '; disk ' . ( $disk627->('ordprocess627') =~ /stale-627/ ? 'stale' : 'newer' );
+        }
+        {
+            my $tab = $load627->('ordprocess627');
+            my ( $played, $perr ) = $run627->( $tab, 'ord627_tab_play',
+                { instruction_a => $instruction627->( 'ordprocess627', 'fresh-627' ) } );
+            my ($submit) = @{ $played->{submits} || [] };
+            my ( $status, $body, $cerr ) = $submit ? $in_child627->($submit) : ( 0, '', 'no submit' );
+            ok( $submit && $status && $status < 400
+                  && $holds627->( 'ordprocess627', 'fresh-627', 'stale-627' ),
+                '627 control: a tab served after the standing save, its submit delivered to the second process, saves whole there, the disk sequence read across processes and never a brick' )
+              or diag "$perr $cerr; child answered $status: " . substr( $body, 0, 160 );
+        }
+    }
+
+    # No ordering at all, ruled by Ryan 19 Dec 2026: refused,
+    # named in plain words, never silently winning. Three doors
+    # save a standing page today with nothing but an instruction
+    # - the autosave shape, the ordinary edit post and the root
+    # post the blank editor uses - so all three are staged, each
+    # over text already standing, which is the loss the ruling
+    # names. There is no CLI page-save command to stage: the
+    # only CLI save_page caller is seeded-page sync, which
+    # preserves a user edit by manifest hash and is no carrier.
+    # A direct create of an absent page is not pinned either
+    # way, named in the POD. The tension stands in the POD too:
+    # standing suites post instructions exactly like this and
+    # expect the save, so the ruling as staged needs Ryan's word
+    # on their migration, never a quiet weakening here.
+    for my $case (
+        [ 'orddirectauto627', '/app/orddirectauto627/edit', 'mode=edit&dd_autosave=1&',
+          'an autosave-shaped post' ],
+        [ 'orddirectedit627', '/app/orddirectedit627/edit', 'mode=edit&',
+          'an ordinary edit post' ],
+        [ 'orddirectroot627', '/', 'mode=edit&dd_autosave=1&',
+          'a root post naming the standing page' ],
+      )
+    {
+        my ( $id, $path, $prefix, $label ) = @$case;
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction627->( $id, 'standing-627' ) ) );
+        my ( $response, $error ) = $request627->(
+            path => $path, method => 'POST',
+            body => $prefix . 'instruction='
+              . uri_escape( $instruction627->( $id, 'direct-627' ) ) );
+        ok( $response && $response->[0] >= 400 && $response->[0] < 500
+              && $plain627->( $response->[2] )
+              && $holds627->( $id, 'standing-627', 'direct-627' ),
+            "627 no ordering: $label carrying no ordering at all over standing text is refused 4xx in plain words with the standing text whole, never silently winning for having no base to judge" )
+          or diag $response
+          ? "answered $response->[0]: " . substr( $response->[2] // '', 0, 160 )
+            . '; disk ' . ( $disk627->($id) =~ /direct-627/ ? 'direct' : 'standing' )
+          : "died: $error";
+    }
+    {
+        # The ordered road beside the refusals, no script at all:
+        # the editor as served, every field its form carries
+        # posted back whole with a newer instruction. Whatever
+        # ordering the server wants from a form must be on the
+        # form it served, or the no-script Save is bricked by the
+        # refusal above.
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction627->( 'ordform627', 'standing-627' ) ) );
+        my ($edit) = $request627->( path => '/app/ordform627/edit' );
+        my $html = $edit ? $edit->[2] : '';
+        my ( $attrs, $form_html ) =
+          $html =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+        my ($action) = ( $attrs // '' ) =~ /\baction="([^"]*)"/;
+        $action //= '';
+        $action =~ s/&amp;/&/g;
+        my @fields;
+        while ( ( $form_html // '' ) =~ /<input([^>]*)>/g ) {
+            my $input = $1;
+            my ($name)  = $input =~ /\bname="([^"]*)"/;
+            my ($value) = $input =~ /\bvalue="([^"]*)"/;
+            next if !defined $name || $name eq '' || $name eq 'instruction';
+            $value //= '';
+            $value =~ s/&quot;/"/g; $value =~ s/&#39;/'/g;
+            $value =~ s/&lt;/</g;   $value =~ s/&gt;/>/g; $value =~ s/&amp;/&/g;
+            push @fields, [ $name, $name eq 'mode' ? 'edit' : $value ];
+        }
+        push @fields, [ instruction => $instruction627->( 'ordform627', 'form-627' ) ];
+        my ( $path, $query ) = split /\?/, $action, 2;
+        my ( $response, $error ) = $action ne '' ? $request627->(
+            path => $path, ( defined $query ? ( query => $query ) : () ),
+            method => 'POST',
+            body => join '&', map { uri_escape( $_->[0] ) . '=' . uri_escape( $_->[1] ) } @fields,
+        ) : ( undef, 'no form served' );
+        ok( $response && $response->[0] < 400
+              && $holds627->( 'ordform627', 'form-627', 'standing-627' ),
+            '627 control: the served editor form posted back whole, every field it carried, saves over the standing text with no script, the ordered road working beside the no-ordering refusal' )
+          or diag $response ? "answered $response->[0] fields ["
+            . join( ',', map { $_->[0] } @fields ) . ']' : "died: $error";
     }
 
     # The ack contract documented, judged where the guide stands
     # today: it may not go on claiming last to land wins with no
     # conflict shown once the cells above hold, and the stale
     # refusal must be in words somewhere in the same page. No
-    # field spelling is pinned.
+    # field spelling is pinned. TODO by Ryan's ruling of 19 Dec
+    # 2026: the guide is Tim's after the implementation lands,
+    # so this cell never gates Victor, and nothing is deleted -
+    # it fails as TODO until Tim's words stand.
     {
+        local $TODO = 'Tim docs after implementation, Ryan ruling 19 Dec 2026: the 627 guide words are Tim to write once the ordering lands, and this cell does not gate Victor';
         my $guide = File::Spec->catfile( $Bin, '..', 'lib', 'Developer',
             'Dashboard', 'Guide', 'Pages.pod' );
         my $text = '';
@@ -13105,8 +13392,8 @@ the fix, and no standing cell moved.
 The sequence ruling RESIDUALS named, taken up as issue 627 with
 the concrete cell off CodeRabbit on PR 613: autosave A pending, a
 newer B closed over it without waiting, A committing after B and
-the next load showing A. Twelve cells at the end of this file,
-eleven of them node, in this harness because the carriers must be
+the next load showing A. Twenty-three cells at the end of this
+file, eighteen of them node, in this harness because the carriers must be
 the real page's own wire bytes: a second copy of a driver this
 size would drift, and a server-only file would have to spell the
 ordering field it claims not to pin.
@@ -13134,20 +13421,61 @@ over a current base. The guide cell pins the contract in words
 and no field spelling.
 
 On master 3cfe43537 every race cell reds with both carriers
-answered 200 and the older or stale text on disk, the four
-controls green. Ryan ruled 19 Dec 2026: sequence, not last to
+answered 200 and the older or stale text on disk, the controls
+green. Ryan ruled 19 Dec 2026: sequence, not last to
 land; a conflict refused loud, the standing page told; and a
 page created in two tabs at once refused the same way, pinned
-beside a true-create control. Rulings still Ryan's, named and
-not pinned here:
-a carrier carrying no ordering at all, a direct post or the CLI,
-and whether it wins, is refused or is taken as current; what a
-rename's base is, the route page or the target, where the target
-already stands with its own history; the exact words and status
-of a conflict, and any merge or keep-mine road past the refusal,
-which no cell here attempts; and ordering across a server
-restart, which a revision held only in memory would lose and
-these cells, one app object whole, do not stage.
+beside a true-create control.
+
+His later rulings the same day, applied whole. A carrier with
+no ordering at all is refused and named in plain words, staged
+at all three doors that save a standing page on an instruction
+alone today - the autosave shape, the ordinary edit post and
+the root post - each over text already standing, beside a
+no-script control posting the served form back with every field
+it carried, so whatever ordering a form must carry must be on
+the form served. There is no CLI page-save command: the only
+CLI save_page caller is seeded-page sync, preserving a user
+edit by manifest hash, no carrier, not pinned. A rename whose
+target already stands is a conflict refused loud with both
+pages standing. Conflict words are plain wherever a page stands
+to be told or a post is answered: at least three words, one
+naming the change, the version, the missing ordering or the
+reload, no exact string, and the standing generic save-failed
+alert no longer passes; closed-page carriers stay judged by the
+disk alone, nobody standing to read them. Ordering holds across
+a restart, fresh objects whole over the same home answering the
+stale tab, beside a control served by the restarted app itself.
+The docs cell stands TODO: the guide is Tim's after the
+implementation, never a gate on Victor, nothing deleted.
+Cross-process, his sequence-file ruling the same day: the
+sequence stands in a file on disk, judged here by outcome with
+no file spelling pinned - the real page's captured stale submit
+delivered whole to a second perl process over the same home,
+refused 4xx in plain words, beside a fresh submit that process
+saves whole. That subsumes memory-only ordering; the restart
+cells stand beside it because a standing page being told plain
+is theirs to judge. Simultaneous writers, two processes inside
+one save at once and the lock between them, are not staged: the
+cells are sequential across processes, so a sequence file read
+and written without a lock would pass here and still race live.
+
+The tension, named and not weakened around. The direct post is
+a standing road in the suites if not in the guide: t/03, t/08,
+t/101, t/105, t/1106, t/126, t/16, t/20 and this file's own 612
+direct autosave cells post an instruction with no ordering and
+expect the save, and the guide says a BOOKMARK differing from
+the address saves that other id, which the rename-target cell
+now refuses where the target stands. The ruling as staged and
+those cells cannot all go green untouched; their migration -
+carrying the ordering a served editor gives them, or Ryan
+scoping the ruling - is Ryan's word before or beside the
+implementation, and the developer changing no tests makes it a
+gate question, not a quiet fix. Not pinned either way: a direct
+create of an absent page with no ordering, which overwrites
+nothing; the exact status of a conflict beyond the 4xx the
+direct doors pin; and any merge or keep-mine road past the
+refusal, which no cell here attempts.
 
 =head1 RESIDUALS
 
