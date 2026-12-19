@@ -404,6 +404,19 @@ Configured collector indicators
 are seeded immediately, so prompt and page status strips
 show them before the first collector run.
 
+Collector-controlled strip data is text, never markup, in both the
+server first paint and the live repaint. The status restores only
+anchored numeric character references - decimal, or hex with a
+lowercase C<x>, the semicolon required - so the product's own icons
+render while a reference can never become an element or a handler;
+everything else is escaped. An alias that is nothing but numeric
+references, every one naming a real character (1 to 0x10FFFF,
+surrogates refused), renders as those characters; mixed, named,
+markup, surrogate, out-of-range or zero shapes stay escaped whole.
+The live row's id carries the name percent-encoded outside a plain
+name's own characters, so no quote, space or equals from data can
+stand inside the tag.
+
 Fourteen status words have an exact icon mapping: C<yes>, C<running>,
 C<secure>, C<ok> and C<clean> in the healthy family, and
 C<wrong>, C<stopped>, C<paused>, C<insecure>, C<reloading>,
