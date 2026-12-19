@@ -19,7 +19,9 @@ use warnings;
 #
 # What the census measured at master 98da9183f, and why presence is
 # not enough:
-# - 16 files resolve a node binary. t/35 also needs npm and t/1124
+# - 17 files resolve a node binary (t/1196 landed with 624 after
+#   the first census, hand-rolled detector and all; recompose
+#   registers it and moves it, with t/1140, to the direct resolver). t/35 also needs npm and t/1124
 #   jsdom; under the node-only ruling they are named exclusions,
 #   never counted as judged by a node leg. t/1124 already fails
 #   loud unstaged; t/35 skips whole.
@@ -67,6 +69,7 @@ my %REGISTER = (
     '1140-issue376-empty-block-state-line.t'    => 'node',
     '1152-websocket-error-armed-settlement.t'   => 'node+timeout',
     '1191-issue612-play-after-typing.t'         => 'node',
+    '1196-issue624-editor-wording.t'           => 'node',
     '19-skill-system.t'                         => 'node',
     '35-js-fast-check.t'                        => 'excluded:npm',
 );

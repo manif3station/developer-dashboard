@@ -34,7 +34,7 @@ page claims more than the code keeps.
 | Form | Needs ithreads Perl? | What actually runs |
 | --- | --- | --- |
 | Plain `go sub { ... }` and `go name(args)`, including the sleeping example below | **Yes** | The C engine clones the calling interpreter (`perl_clone`, compiled only under `USE_ITHREADS`) and runs the Perl callback on a native thread. Without ithreads `go()` dies synchronously, inside the module, saying it could not start an engine thread and that this Perl may have been built without interpreter threads; the same message covers other engine-thread start failures. There is no automatic threadless Perl-callback fallback |
-| `context(after => ...)` | **Yes** | Its watcher is another parallel Perl callback on the engine, with its own die if the watcher cannot start |
+| `context(after => ...)` | **Yes** | Its watcher is another parallel Perl callback on the engine, with its own die if the watcher cannot start. It may be started inside a plain routine too: the watcher is itself a plain routine standing on named channels, with no triggered routine and no cloned record, and a stop that succeeds - the stop function returning 1 - wins over a later cancel. It retries sending the stop for up to 15 seconds and returns 0 if the context is done first or the watcher has still not taken it by then, and a stop that returned 0 for the timeout prevents nothing: a later cancel can still run the code. Cancelling a context from a routine is likewise allowed and effective |
 | Triggered `after`, `every`, `readable`, `writable` and `pid` forms, and `repeat => 1` alone (due at the next pump) | No, in source | C only waits on timers and IO readiness and samples pids; the Perl routine table, pump and dispatch are Perl. Nothing fires unless the main interpreter pumps. The complete list of pumping places is a direct `pump` call, `wait_all`, a blocking channel send or receive on the main interpreter, a blocking `choose` with no default on the main interpreter, `waitgroup(wait)` on the main interpreter, a database-proxy call on the main interpreter waiting for its owner, and the exit drain - so a main program asleep in ordinary `sleep` fires no timer. Callbacks run **synchronously on the main interpreter**, not in parallel: an ordinary sleep, blocking read or CPU stretch stalls the others, while the pumping waits just named pump re-entrantly (bounded at 100 nested pump calls). A pid is polled, never waited on directly, but it does bound the wait: while a pid trigger stands, the C wait runs in slices of at most 25 milliseconds and resamples the pids after each, so while that C wait is running an exit is seen within 50 milliseconds however far away the next timer stands, and a handled signal does not restart or extend the wait's own end. The 50 milliseconds is C wait time only: it excludes time on the Perl side, so a blocking callback, a `%SIG` handler when Perl runs it, or ordinary code between pumps delays the next sample by however long it takes - a main program asleep in ordinary `sleep` still samples nothing |
 | `spawn(\@argv, \%options)` | No, in source | A separate operating system process natively (`posix_spawnp` on Unix, ANSI `CreateProcessA` on Windows). Genuinely parallel because it is another process, not a routine inside this one |
 
@@ -42,18 +42,44 @@ Two edges of that table. An unknown or misspelled option is never
 checked or refused. On its own - when no recognised trigger and no
 true `repeat` remains - the call is silently a plain `go`, and dies
 without ithreads. Beside a recognised trigger or a true `repeat`,
-the unknown option is simply ignored and the triggered form stands. And register triggered callbacks on the main interpreter
-only. Registering one inside a plain `go` worker is **unsupported and
-unsafe**, not a harmless no-op: the callback itself is never
-dispatched, but registration writes process-global C trigger lists
-that carry no lock and assume one thread, racing the main
-interpreter's wait, and the cloned routine-id counter can collide
-with the main interpreter's ids, so a main record can be dispatched
-early at the worker's deadline. There is no built-in registration service
+the unknown option is simply ignored and the triggered form stands.
+Recognised options are judged as first read: `repeat`, `after`,
+`every`, `readable`, `writable` and `pid` are each read from the
+caller's hash exactly once, at the top of the call, and
+classification, the worker refusal below, IO validation and
+registration all read that one snapshot; unknown keys are never
+read at all. A hash that changes its answers between reads - a
+tied hash, say - can therefore neither classify one way and
+register another, strand a pending record with no trigger, nor
+move a timer deadline after the verdict. And triggered callbacks belong to the main interpreter
+alone. A triggered call inside a plain `go` worker is **refused**:
+it dies catchably, naming the worker restriction, before any id,
+record or C registration - and before IO validation, so even a bad
+descriptor there dies naming the worker. The refusal covers exactly
+the shapes that would take the triggered road: a true `repeat`, or
+any defined `after`, `every`, `readable`, `writable` or `pid`,
+combined forms included. An empty hash, a false `repeat` and
+undefined trigger keys stay plain, so plain `go` inside a routine,
+channels, waitgroups and context cancellation are unaffected. The
+reason is the shape of the machinery: a worker's routine table and
+id counter are clone-time copies, while the C trigger lists are
+process-global and unlocked, so a worker registration could stand
+under an id main mints again and fire main's different routine in
+silence. Handle `kill` and `timeout` are main-interpreter controls
+for the same reason: called inside a plain routine they throw,
+naming the restriction, rather than cancelling main's trigger
+through a cloned record or silently doing nothing. Handle reads
+inside a routine are bounded by the clone: a handle whose record
+stood when the routine started reads that record as it stood then,
+never main's later state, while a handle main created after the
+routine started, sent in over a channel, has no record in the
+routine's table at all, so `status` and the other reads throw
+`invalid go routine handle` there rather than returning a
+snapshot. There is no built-in registration service
 to ask over a channel - a main interpreter standing in `wait_all`
 is pumping, not receiving requests - so arrange registration on the
 main interpreter before the work starts, or design that receiving
-loop yourself. That too is a defect for a ticket, not behaviour to use.
+loop yourself.
 The threadless paths above are read from source; no threadless run
 is shown on this page.
 So the honest claim is narrower and still worth making: the engine
@@ -134,9 +160,9 @@ share memory by communicating. Between plain routines there are no
 shared Perl variables; a main-registered triggered callback is not
 copied anywhere - the main interpreter's routine table retains its
 code reference and it runs on that interpreter, seeing its variables
-and closures as they stand when it fires. One registered inside a
-plain `go` worker is the unsupported, unsafe case named above: it
-sits in the worker clone's table and is never dispatched. Shared
+and closures as they stand when it fires. There is no other kind:
+a triggered call inside a plain `go` worker is refused before any
+registration, as above. Shared
 things do stand, named: the C channel,
 waitgroup and context registries (context values themselves cross by
 value), a handle sent on a channel as the same open stream, and a
@@ -222,10 +248,10 @@ meaning.
 calling interpreter: the ones started before the call, and any a
 routine or callback starts there during the wait itself, since the
 wait re-reads what is outstanding after every pass. Repeating
-routines are services, not tasks, and are not waited for. Three
-limits stand on that. A triggered routine a worker interpreter
-registers sits in that interpreter's table, not the caller's, so the
-caller's wait never sees it. Inside a worker interpreter
+routines are services, not tasks, and are not waited for. Two
+limits stand on that. A worker interpreter cannot register a
+triggered routine at all - triggered `go` there is refused - so no
+triggered routine stands outside the caller's table; but inside a worker interpreter
 `wait_all()` returns at once and waits for nothing. And a plain
 routine a timer callback starts during the wait can hang the wait
 if it blocks on a later main-thread timer: the next pass joins the
@@ -233,7 +259,9 @@ routine before that timer can fire, so the main thread waits on a
 thread that is waiting on the main thread. None of those cases is a full
 wait, and none is named here as one. Call it - do not rely on
 exit. At normal process exit an
-`END` block cancels repeating routines and drains pending triggered
+`END` block on the main interpreter - a worker's returns at once,
+since its cloned table must not cancel main's services through the
+process-global triggers - cancels repeating routines and drains pending triggered
 routines against a 30 second deadline - checked only between pump
 calls, not between callbacks, so one pump call can dispatch every
 ready and due callback, and any that become due while it runs, well
@@ -441,7 +469,15 @@ Cancellation is cooperative, exactly as in Go: a routine watches its
 context and stops itself, and a routine that never looks is never
 forced. Context deadlines are closed by the engine itself, from its
 own sweeper thread, whether or not any Perl code is pumping an event
-loop at the time.
+loop at the time. Contexts are not triggers, and the worker refusal
+above does not touch them: `context(after => ...)` may be started
+inside a plain routine, its watcher a plain routine on named
+channels with no cloned record, a successful stop - the stop
+function returning 1, within its 15 seconds of retries - winning
+over a later cancel while a stop that returned 0 because the
+watcher never took it prevents nothing, and cancelling a context from
+a routine is allowed and effective, since context state lives by
+name in the locked registry.
 
 ## Timers, sockets and processes
 
@@ -449,6 +485,12 @@ A `go` with triggers is a service routine. It keeps a main-thread
 dispatch, driven by a Perl pump over a C wait that waits on timers and IO
 readiness and samples pids, and it returns a handle with `status`, `is_running`,
 `age`, `error`, `kill`, `cancel_requested`, `is_killed` and `timeout`.
+Registration is main-interpreter only, refused inside a plain routine
+as above, and so are `kill` and `timeout`: inside a routine they
+throw naming the worker restriction. Reads there see only the
+clone: a record that stood when the routine started, as it stood
+then, and `invalid go routine handle` for a handle main created
+afterwards and sent in.
 
 | Trigger | Fires |
 | --- | --- |
@@ -664,10 +706,11 @@ Proud and true means naming the edges.
   read or sleep prevents the other triggered callbacks from running
   until it returns. Keep triggered callbacks short, and hand blocking
   work to a plain routine or to `spawn`. Register them on the main
-  interpreter only: registration inside a plain `go` worker is
-  unsupported and unsafe, for the unlocked process-global lists and
-  colliding ids named in the table above, and no built-in channel
-  service registers one for you.
+  interpreter only: a triggered call inside a plain `go` worker dies
+  catchably before any registration, for the unlocked process-global
+  lists and colliding ids named above, handle `kill` and `timeout`
+  throw there too, and no built-in channel service registers one
+  for you. `context(after)` is the allowed in-routine watcher.
 - **Cancellation is cooperative.** A routine that never looks at its
   context is never forced, a running routine cannot be interrupted
   safely from outside, and an opaque XS or C call that never returns
@@ -691,8 +734,8 @@ Proud and true means naming the edges.
   sends is packed to bytes at the send and rebuilt at the receiver, so
   the receiver changing its copy changes nothing in the original -
   a sent handle and a database proxy keep the live exceptions above.
-  A worker-registered triggered callback is never dispatched at all,
-  as above.
+  No worker-registered triggered callback stands at all: the call
+  is refused before registration, as above.
 - **There is no whole-program deadlock detector.** Two routines each
   waiting on a channel only the other can feed will wait, as they would
   in most languages. The drain at exit is no rescue either: its
