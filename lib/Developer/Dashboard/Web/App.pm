@@ -3111,8 +3111,11 @@ function ddAddSection(name) {
   // data-section (placeholders only), so identity is read from
   // the block text itself. Exact name only: CODE1 never blocks
   // CODE2, and a second ICON or HEAD click adds nothing.
+  // Identity is trimmed the way ddComposeInstruction trims: a
+  // leading blank line or spaces in front of ICON or HEAD still
+  // composes as that section, so the click must add nothing.
   if (blocks.some(function(block) {
-    return ddDirectiveName(ddBlockText(block).split('\n')[0] || '') === name;
+    return ddDirectiveName(ddTrimSectionText(ddBlockText(block)).split('\n')[0] || '') === name;
   })) return;
   const newBlock = ddCreateEditorBlock(name + ':', blocks.length);
   ddInsertBlockInOrder(newBlock, name);
