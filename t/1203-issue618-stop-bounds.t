@@ -212,6 +212,8 @@ my $real_ajax =
   \&Developer::Dashboard::RuntimeManager::_terminate_recorded_ajax_trees;
 my $real_proc_rows =
   \&Developer::Dashboard::RuntimeManager::_proc_tree_rows;
+my $real_companion =
+  \&Developer::Dashboard::RuntimeManager::_stop_websocket_companion;
 my $proof = $ENV{FAKE618_PROOF} ? 1 : 0;
 *Developer::Dashboard::CollectorRunner::_signal_proof_holds = sub { $proof };
 *Developer::Dashboard::CommandRunner::_signal_proof_holds = sub { $proof };
@@ -1015,6 +1017,195 @@ my $result = eval {
         $shape =~ /\Ainode(?:pid|replacedpid)\z/
           ? scalar $rt->_listener_pids_for_port(61987)
           : ( $rt->_wait_for_port_release(61987) ? 1 : 0 ) }
+    elsif ( $cell =~ /\Acolkill(clean|plain)?\z/ ) {
+        # The real stop_collectors loop over two real
+        # stop_loop calls. Only the surroundings are staged,
+        # as in collectorloop: alpha618 stands through its
+        # TERM and its KILL, so stop_loop itself dies "did
+        # not stop after TERM and KILL" (CollectorRunner),
+        # and beta618, second in the list, ends on its TERM.
+        # Signals are witnessed to the log file as they are
+        # sent, so an attempt is evidence even where the
+        # call then dies. The confirmation after a clean
+        # stop is the real one over a dead pid.
+        my $shape = $1 || '';
+        my %pids = ( alpha618 => 618001, beta618 => 618002 );
+        my %live = ( 618001 => 1, 618002 => 1 );
+        my @sent;
+        my $witness = sub {
+            push @sent, $_[0];
+            open my $lf, '>>', $ENV{FAKE618_LOG} or die $!;
+            print {$lf} "$_[0]\n"; close $lf;
+        };
+        *Developer::Dashboard::CollectorRunner::is_windows = sub { 0 };
+        *Developer::Dashboard::CollectorRunner::_pid_is_running =
+          sub { $live{ $_[1] } ? 1 : 0 };
+        *Developer::Dashboard::CollectorRunner::_signal_proven = sub {
+            my ( undef, $signal, $pid ) = @_;
+            $witness->("signal $signal $pid");
+            $live{$pid} = 0
+              if $shape eq 'clean' || $pid == 618002;
+            1 };
+        *Developer::Dashboard::CollectorRunner::_loop_start_token =
+          sub { { ticks => 123 } };
+        *Developer::Dashboard::CollectorRunner::_generation_at_kill =
+          sub { 'exact' };
+        *Developer::Dashboard::CollectorRunner::_reap_child_process =
+          sub { 0 };
+        *Developer::Dashboard::CollectorRunner::_pidfile =
+          sub { "/nonexistent618/$_[1].pid" };
+        *Developer::Dashboard::CollectorRunner::_statefile =
+          sub { "/nonexistent618/$_[1].json" };
+        *Developer::Dashboard::CollectorRunner::_find_running_loop =
+          sub { $pids{ $_[1] } };
+        *Developer::Dashboard::CollectorRunner::_state_active_worker_pids =
+          sub { () };
+        *Developer::Dashboard::CollectorRunner::_same_pid_namespace =
+          sub { 1 };
+        *Developer::Dashboard::CollectorRunner::_is_managed_loop =
+          sub { 1 };
+        *Developer::Dashboard::CollectorRunner::_census_group_members =
+          sub { undef };
+        *Developer::Dashboard::CollectorRunner::_kill_proven_group_members =
+          sub { () };
+        *Developer::Dashboard::CollectorRunner::_terminate_loop_workers =
+          sub { 1 };
+        *Developer::Dashboard::CollectorRunner::_state_recorded_at =
+          sub { undef };
+        *Developer::Dashboard::CollectorRunner::_cleanup_loop_files =
+          sub { 1 };
+        $cr->{paths}      = bless {}, 'Fake618Store';
+        $cr->{collectors} = bless { marked => 0 }, 'Fake618Store';
+        $rt->{runner}     = $cr;
+        *Developer::Dashboard::RuntimeManager::_progress_emit = sub { 1 };
+        *Developer::Dashboard::RuntimeManager::_collector_stop_targets =
+          sub { ( { name => 'alpha618', pid => 618001 },
+                  { name => 'beta618',  pid => 618002 } ) };
+        *Developer::Dashboard::RuntimeManager::_stop_collector_supervisor =
+          sub { 1 };
+        *Developer::Dashboard::RuntimeManager::_pid_is_running =
+          sub { $live{ $_[1] } ? 1 : 0 };
+        *Developer::Dashboard::RuntimeManager::_runtime_marker_judgement =
+          sub { undef };
+        *Developer::Dashboard::RuntimeManager::_collector_pid_proven =
+          sub { 0 };
+        *Developer::Dashboard::RuntimeManager::_same_pid_namespace =
+          sub { 1 };
+        my @ret;
+        my $ok = eval {
+            @ret = $shape eq 'plain' ? $rt->stop_collectors
+              : $rt->stop_collectors( structured => 1 );
+            1 };
+        my $died = $ok ? '' : ( $@ || 'unknown' );
+        push @warnings, $died if $died;
+        # Judged by claim, not by shape: a survivor omitted
+        # from the stopped answer with a warning naming it,
+        # and a structured entry whose status is not stopped,
+        # are both truthful; its name among the stopped, or
+        # a stopped status, never is.
+        my ( $alpha_claimed, $beta_stopped, $alpha_entry ) = ( 0, 0, 0 );
+        for my $entry (@ret) {
+            if ( ref $entry eq 'HASH' ) {
+                my $stopped = ( $entry->{status} // '' ) eq 'stopped';
+                $alpha_claimed = 1
+                  if ( $entry->{name} // '' ) eq 'alpha618' && $stopped;
+                $alpha_entry = 1
+                  if ( $entry->{name} // '' ) eq 'alpha618' && !$stopped;
+                $beta_stopped = 1
+                  if ( $entry->{name} // '' ) eq 'beta618' && $stopped;
+            }
+            elsif ( defined $entry ) {
+                $alpha_claimed = 1 if $entry eq 'alpha618';
+                $beta_stopped  = 1 if $entry eq 'beta618';
+            }
+        }
+        my $alpha_named = $alpha_entry
+          || grep { /alpha618/ && $_ ne $died } @warnings;
+        sprintf '%s/%d/%d/%d/%d/%d/%d',
+          $died ? 'die' : 'ok',
+          ( grep { $_ eq 'signal TERM 618002' } @sent ) ? 1 : 0,
+          $alpha_claimed, $beta_stopped, $alpha_named ? 1 : 0,
+          $live{618001} ? 1 : 0, $live{618002} ? 0 : 1 }
+    elsif ( $cell =~ /\Awswedged(clean)?\z/ ) {
+        # The real WebSocket stop() inside the real
+        # _stop_websocket_companion and stop_web, over a
+        # serving routine that never returns: its waitgroup
+        # count stands at one and the cancellation drains
+        # nothing (the control's routine leaves on the
+        # cancellation, as a healthy one does). The seam is
+        # the counter, not the companion and not the wait's
+        # innards: the XS bundle stands in blib, not this
+        # driver, so GoRoutine is doubled with its own
+        # counter semantics whole - add and done move and
+        # answer the count (an add of nought reads it, as in
+        # the product), wait blocks while the count stands,
+        # in short sleeps a signal can interrupt, as the
+        # product's main-interpreter wait loop pumps. So a
+        # bound in WebSocket or RuntimeManager passes by
+        # polling the count to the shared deadline, or by
+        # interrupting the wait at it; only a bound hidden
+        # inside GoRoutine::waitgroup itself is invisible
+        # here, and that choice restages this cell rather
+        # than passing it vacuously. Nothing else about the
+        # mechanism is prescribed beyond $STOP_DEADLINE.
+        my $clean = $1 ? 1 : 0;
+        my %wg = ( w618 => 1 );
+        my $witness = sub {
+            open my $lf, '>>', $ENV{FAKE618_LOG} or die $!;
+            print {$lf} "$_[0]\n"; close $lf;
+        };
+        no strict 'refs';
+        my $pkg = 'Developer::Dashboard::GoRoutine';
+        *{ $pkg . '::go' } = sub (&) { 1 };
+        *{ $pkg . '::channel' } = sub { 1 };
+        *{ $pkg . '::choose' }  = sub { -1 };
+        *{ $pkg . '::spawn' }   = sub { 1 };
+        *{ $pkg . '::process_exited' }    = sub { 0 };
+        *{ $pkg . '::terminate_process' } = sub { 1 };
+        *{ $pkg . '::wait_process' }      = sub { 1 };
+        *{ $pkg . '::write_stdin' }       = sub { 1 };
+        *{ $pkg . '::close_stdin' }       = sub { 1 };
+        *{ $pkg . '::context' } = sub {
+            my ( $verb, $name ) = @_;
+            if ( $verb eq 'cancel' ) {
+                $witness->("cancel $name count=$wg{w618}");
+                $wg{w618} = 0 if $clean;
+            }
+            1 };
+        *{ $pkg . '::waitgroup' } = sub {
+            my ( $verb, $name, $n ) = @_;
+            $wg{$name} = 0 if !defined $wg{$name};
+            if ( $verb eq 'add' ) {
+                $wg{$name} += defined $n ? $n : 1;
+                return $wg{$name};
+            }
+            return --$wg{$name} if $verb eq 'done';
+            if ( $verb eq 'wait' ) {
+                $witness->("wait $name count=$wg{$name}");
+                select undef, undef, undef, 0.005 while $wg{$name} > 0;
+                return;
+            }
+            die "waitgroup() unknown verb '$verb'";
+        };
+        @{ $pkg . '::EXPORT_OK' } = qw(go channel choose context
+          waitgroup spawn process_exited terminate_process
+          wait_process write_stdin close_stdin);
+        *{ $pkg . '::import' } = \&Exporter::import;
+        use strict 'refs';
+        $INC{'Developer/Dashboard/GoRoutine.pm'} = 1;
+        require Developer::Dashboard::WebSocket;
+        $setup_web->();
+        *Developer::Dashboard::RuntimeManager::_stop_websocket_companion =
+          $real_companion;
+        $rt->{websocket_server} = bless {
+            running => 1, ctx_run => 'c618', wg => 'w618',
+            chan_stop => undef, listener => undef,
+            producer_map => {} }, 'Developer::Dashboard::WebSocket';
+        my $v = eval { $rt->stop_web };
+        my $died = $@; push @warnings, $died if $died;
+        sprintf '%s/%d/%d',
+          $died ? 'die' : !defined $v ? 'undef' : $v,
+          $rt->{websocket_server} ? 1 : 0, $wg{w618} }
     else { die "unknown cell $cell" }
 };
 my $err = $@ || '';
@@ -2416,6 +2607,101 @@ SKIP: {
           && $r->{text} =~ /unknown|unproven|standing|not proven|refus|listing|left|group|corrupt|pgid/i,
         'ajax pgid third: the refusal names ajax and why' )
       or diag "text=$r->{text}";
+}
+
+# A collector standing through TERM and KILL is a verdict,
+# not a fatality. stop_loop dies naming it, and the
+# stop_collectors loop re-died inside its targets, so every
+# collector after the survivor was never even attempted and
+# no verdict of any kind came back - a fleet held hostage by
+# its first stubborn member, on both the structured road the
+# command layer reads and the plain road stop_all reads.
+# Alpha stands through a real TERM and a real KILL, witnessed
+# as they are sent, and stands still at the end, asserted in
+# the result; beta second must be attempted and stopped, the
+# call must not die, and alpha must be named unclean and
+# never claimed stopped, by omission with a warning or by a
+# status that is not stopped. The deadline stands far away,
+# so no spent budget excuses skipping beta. Control first:
+# both ending on their TERM stops both clean, so refusing or
+# failing every collector cannot pass.
+{
+    my $c = _run( 'colkillclean', FAKE618_MODE => 'ok',
+        FAKE618_DEADLINE => 30 );
+    is( $c->{result}, 'ok/1/1/1/0/0/1',
+        'collector control: both end on TERM, both stopped clean, neither standing' )
+      or diag "text=$c->{text}";
+    like( $c->{invoked}, qr/signal TERM 618001.*signal TERM 618002/s,
+        'collector control premise: both really signalled, alpha first' );
+}
+for my $case ( [ 'colkill', 'structured' ], [ 'colkillplain', 'plain' ] ) {
+    my ( $cell, $road ) = @{$case};
+    my $r = _run( $cell, FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30 );
+    like( $r->{invoked}, qr/signal TERM 618001\nsignal KILL 618001/,
+        "failed collector KILL, $road premise: alpha really took TERM then KILL" )
+      or diag "invoked=$r->{invoked}";
+    like( $r->{result} || '', qr/\A(?:ok|die)\/\d\/\d\/\d\/\d\/1\/\d\z/,
+        "failed collector KILL, $road premise: alpha still standing at the end" )
+      or diag "text=$r->{text}";
+    is( $r->{result}, 'ok/1/0/1/1/1/1',
+        "failed collector KILL, $road: not fatal, beta attempted and stopped, alpha named unclean and never claimed stopped" )
+      or diag "finished=$r->{finished} text=$r->{text} invoked=$r->{invoked}";
+    like( $r->{invoked}, qr/signal TERM 618002/,
+        "failed collector KILL, $road: the remaining collector really attempted after the survivor" );
+    ok( $r->{text} =~ /alpha618/
+          && $r->{text} =~ /did not stop|standing|failed|not proven|left/i,
+        "failed collector KILL, $road: the verdict names the survivor and why" )
+      or diag "text=$r->{text}";
+}
+
+# The in-process WebSocket wait is charged to the shared
+# deadline like everything else. The companion teardown was
+# an eval and nothing more, and WebSocket::stop waits on its
+# waitgroup with no deadline at all, so a serving routine
+# that never returns hangs stop_web forever, ceiling or no
+# ceiling - the one wait in the stop no bound reached. The
+# driver stages that routine at its counter (see the cell):
+# the real WebSocket stop, the real companion call and the
+# real stop_web, the count standing at one through the
+# cancellation. It must answer inside the scaled deadline
+# plus grace, unclean and named, the companion retained for
+# the next stop and the count still standing - never clean
+# over a routine nobody proved ended, and never a leg hung,
+# the parent timeout reding the cell alone. A spent deadline
+# answers promptly too, so a fresh private timeout beside
+# $STOP_DEADLINE cannot pass. Control first: a routine that
+# leaves on the cancellation stops fast and clean, companion
+# released, so refusing every companion cannot pass.
+{
+    my $c = _run( 'wswedgedclean', FAKE618_MODE => 'ok',
+        FAKE618_DEADLINE => 30 );
+    like( $c->{invoked}, qr/cancel c618 count=1/,
+        'websocket control premise: a live routine stood on the count at the cancellation' )
+      or diag "invoked=$c->{invoked} text=$c->{text}";
+    is( $c->{result}, 'undef/0/0',
+        'websocket control: routine leaves on cancel, stop_web clean, companion released' )
+      or diag "text=$c->{text}";
+    ok( $c->{finished} && defined $c->{inside} && $c->{inside} < 2,
+        'websocket control: normal companion fast' );
+    my $r = _run( 'wswedged', FAKE618_MODE => 'ok',
+        FAKE618_DEADLINE => 2 );
+    like( $r->{invoked}, qr/cancel c618 count=1/,
+        'wedged websocket premise: the routine was cancelled with its count standing' )
+      or diag "invoked=$r->{invoked}";
+    _bounded( $r, 'wedged websocket waitgroup' );
+    is( $r->{result}, '0/1/1',
+        'wedged websocket: stop_web unclean, never clean success, companion retained, count still standing' )
+      or diag "finished=$r->{finished} text=$r->{text}";
+    ok( $r->{text} =~ /websocket|companion/i
+          && $r->{text} =~ /deadline|timed|timeout|ceiling|bound|did not|standing|wedged|still running|never/i,
+        'wedged websocket: the verdict names the companion and the bound it met' )
+      or diag "text=$r->{text}";
+    my $s = _run( 'wswedged', FAKE618_MODE => 'ok',
+        FAKE618_DEADLINE => -1 );
+    _prompt( $s, 'wedged websocket, spent deadline' );
+    is( $s->{result}, '0/1/1',
+        'wedged websocket, spent deadline: unclean at once, no fresh private timeout, companion retained' )
+      or diag "finished=$s->{finished} text=$s->{text}";
 }
 
 done_testing();
