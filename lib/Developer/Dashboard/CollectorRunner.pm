@@ -2488,7 +2488,7 @@ sub _process_creation_epoch_posix {
     # Issue 618: a creation time the bound ended is
     # unknown, never the failed creation bound that reads
     # a live recorded worker as a bystander.
-    _refuse_unknown_stop_scan( $exit_code, 'collector process creation time', $stderr );
+    _refuse_unknown_stop_scan( $exit_code, 'collector process creation time', $stderr, 0, $lstart );
     return if defined $exit_code && $exit_code != 0;
     return if !defined $lstart;
     $lstart =~ s/\s+/ /g;
@@ -3461,7 +3461,7 @@ sub _read_process_title {
         _bounded_system 'ps', '-o', 'args=', '-p', $pid;
         return $? >> 8;
     };
-    _refuse_unknown_stop_scan( $exit_code, 'collector process title', $stderr );
+    _refuse_unknown_stop_scan( $exit_code, 'collector process title', $stderr, 0, $title );
     return if defined $exit_code && $exit_code != 0;
     $title =~ s/\s+$// if defined $title;
     return $title;

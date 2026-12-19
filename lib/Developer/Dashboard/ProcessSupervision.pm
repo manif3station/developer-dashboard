@@ -541,7 +541,7 @@ sub _charged_sleep {
     return $sleep ? $sleep->($seconds) : sleep $seconds;
 }
 
-# _refuse_unknown_stop_scan($exit_code, $what, $nomatch_stderr, $absent_falls_through)
+# _refuse_unknown_stop_scan($exit_code, $what, $nomatch_stderr, $absent_falls_through, $per_pid_stdout)
 # Ryan's rulings, issue 618: unknown refuses, and an
 # ordinary nonzero scan inside a stop is unknown too. A
 # scan ended at its bound answers 124, one killed by a
@@ -570,8 +570,24 @@ sub _charged_sleep {
 # unknown, and the caller falls through to that road.
 # Silent 127 never takes it, and no other scan does - a
 # missing identity read has no second road to answer it.
+# The fifth argument stands only on a per-pid ps read, and
+# carries that read's stdout. There the gone shape is the
+# shape, not a vendor sentence: macOS ps writes stderr for
+# a dead or out-of-range pid (Jenkins 1281, saved pid
+# 444444 killed an ordinary stop), so exit 1 with empty
+# stdout has answered that nobody stands under that
+# number, whatever line stderr carries. The one exception
+# is a ps that could not look - denied, not permitted, a
+# permission or privilege failure - which refuses by name,
+# because reading it as gone would clean a stop over a
+# holder nobody was allowed to see. A holder on stdout,
+# any other exit, the bound and a signal death keep the
+# judgements above; whole-table and listener scans never
+# pass it, so their nonzero shapes are untouched.
 sub _refuse_unknown_stop_scan {
-    my ( $exit_code, $what, $nomatch_stderr, $absent_falls_through ) = @_;
+    my ( $exit_code, $what, $nomatch_stderr, $absent_falls_through,
+        $per_pid_stdout )
+      = @_;
     return 0 if !defined $STOP_DEADLINE;
     return 0 if !defined $exit_code || $exit_code == 0;
     if ( $exit_code == 124 ) {
@@ -584,6 +600,13 @@ sub _refuse_unknown_stop_scan {
       && $exit_code == 127
       && defined $nomatch_stderr
       && $nomatch_stderr =~ /Can't exec/;
+    return 0
+      if @_ > 4
+      && $exit_code == 1
+      && !( defined $per_pid_stdout && $per_pid_stdout =~ /\S/ )
+      && !( defined $nomatch_stderr
+        && $nomatch_stderr
+        =~ /denied|not permitted|permission|privilege|EPERM|EACCES/i );
     return 0
       if @_ > 2
       && $exit_code == 1

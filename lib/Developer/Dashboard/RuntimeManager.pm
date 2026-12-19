@@ -8310,7 +8310,7 @@ sub _windows_process_tree_rows {
     local $?;
     my $powershell = _powershell_command;
     return if !length $powershell;
-    my ( $stdout, undef, $exit_code ) = capture {
+    my ( $stdout, $stderr, $exit_code ) = capture {
         _bounded_system(
             $powershell,
             '-NoLogo',
@@ -12496,14 +12496,14 @@ sub _read_process_title {
         return;
     }
 
-    my ( $stdout, undef, $exit_code ) = capture {
+    my ( $stdout, $stderr, $exit_code ) = capture {
         _bounded_system 'ps', '-o', 'args=', '-p', $pid;
         return $? >> 8;
     };
     # Issue 618: unknown refuses at the per-pid title scan
     # too, as in the collector runner: no answer is never
     # the negative answer that leaves a live holder clean.
-    _refuse_unknown_stop_scan( $exit_code, 'process title' );
+    _refuse_unknown_stop_scan( $exit_code, 'process title', $stderr, 0, $stdout );
     return if $exit_code != 0;
     $stdout =~ s/\s+$// if defined $stdout;
     return $stdout;
