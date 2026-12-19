@@ -836,6 +836,12 @@ SKIP: {
     # shape: taskkill /F denied, _send_signal dies) is
     # caught into the not-finished verdict, serve and
     # descendant alike - a die is not the contract.
+    # Ryan shape ruling: caught means the CALLER catches
+    # the leaf die (the seam below stubs _send_signal
+    # dying, so a leaf returning 0 alone reds it).
+    # Elapsed deadline is NOT judged here (sleep is
+    # stubbed); that bound is owed to issue 618. What is
+    # judged is a bounded signal count.
     # Live DACL limit, named: no DACL staging exists in
     # the suite and none is proven bystander-safe on the
     # Windows leg from here, so refusal is judged at this
@@ -936,8 +942,9 @@ SKIP: {
     my ( $returned, $error, $warnings ) = $stop695->();
     ok( !$error && $returned && $returned == $MASTER && $cleanups
           && !$live{$CHILD} && !$live{$GRANDCHILD}
-          && $sent695->($CHILD) && $sent695->($GRANDCHILD),
-        'issue 695: a cooperating proven Windows family captured before the serve ends is ended bounded and the stop finishes clean' )
+          && $sent695->($CHILD) && $sent695->($GRANDCHILD)
+          && !$live{$MASTER} && @signals <= 12,
+        'issue 695: a cooperating proven Windows family captured before the serve ends is ended with a bounded signal count and the stop finishes clean (elapsed deadline owed to 618)' )
       or diag "returned=" . ( $returned // 'undef' ) . " cleanups=$cleanups error=$error warnings=@$warnings signals="
       . join( ',', map { join ':', @$_ } @signals );
     ok( $live{$BYSTANDER} && !$sent695->($BYSTANDER),
@@ -955,11 +962,11 @@ SKIP: {
     };
     ( $returned, $error, $warnings ) = $stop695->();
     ok( !$error && defined $returned && !$returned && !$cleanups
-          && $live{$CHILD}
+          && $live{$CHILD} && !$live{$MASTER}
           && $sent695->( $CHILD, 'TERM' ) && $sent695->( $CHILD, 'KILL' )
           && grep( { /\b$CHILD\b/ } @$warnings )
           && !$sent695->($BYSTANDER),
-        'issue 695: a proven descendant refusing TERM and a denied KILL is caught, named, retained, not finished - never a die, never clean' )
+        'issue 695: a proven descendant refusing TERM and a denied KILL is caught by the caller, named, retained, not finished, and the serve still ends - never a die, never clean' )
       or diag "returned=" . ( $returned // 'undef' ) . " cleanups=$cleanups error=$error warnings=@$warnings signals="
       . join( ',', map { join ':', @$_ } @signals );
 
@@ -976,9 +983,11 @@ SKIP: {
     };
     ( $returned, $error, $warnings ) = $stop695->();
     ok( $sent695->( $CHILD, 'TERM' ) && !$sent695->( $CHILD, 'KILL' )
-          && $live{$CHILD} && !$sent695->($BYSTANDER),
-        'issue 695 control: a descendant pid reissued inside the grace takes no KILL on the captured proof' )
-      or diag "error=$error signals=" . join( ',', map { join ':', @$_ } @signals );
+          && $live{$CHILD} && !$live{$MASTER} && !$sent695->($BYSTANDER)
+          && !$error && defined $returned && !$returned && !$cleanups
+          && grep( { /\b$CHILD\b/ } @$warnings ),
+        'issue 695 control: a descendant pid reissued inside the grace takes no KILL on the captured proof, is named, and the stop is not finished with the record retained' )
+      or diag "returned=" . ( $returned // 'undef' ) . " cleanups=$cleanups error=$error warnings=@$warnings signals=" . join( ',', map { join ':', @$_ } @signals );
 
     # Not proven before the KILL either: a child older
     # than the serve it names is no bound descent.
@@ -1038,10 +1047,18 @@ SKIP: {
           && grep( { /\b$serve_pid\b/ } @$warnings ),
         'issue 695 Q2: a proven serve refusing taskkill /F returns not finished, named and retained, never a die' )
       or diag "returned=" . ( $returned // 'undef' ) . " cleanups=$cleanups error=$error warnings=@$warnings";
+    my $tk_before = length $tk;
     ( $returned, $error, $warnings ) = $stop695->();
-    ok( !$error && defined $returned && !$returned && !$cleanups,
-        'issue 695 Q2: a second stop over the refusing serve repeats the verdict honestly' )
-      or diag "returned=" . ( $returned // 'undef' ) . " error=$error";
+    my $tk_after = do {
+        open my $f, '<', $tk_log or return '';
+        local $/; <$f>;
+    } // '';
+    my $tk_fresh = substr( $tk_after, $tk_before );
+    ok( !$error && defined $returned && !$returned && !$cleanups
+          && grep( { /\b$serve_pid\b/ } @$warnings )
+          && $tk_fresh =~ m{/PID \Q$serve_pid\E\b[^\n]*/F},
+        'issue 695 Q2: a second stop over the refusing serve makes a fresh forced taskkill attempt, names the serve, and repeats the verdict honestly' )
+      or diag "returned=" . ( $returned // 'undef' ) . " error=$error warnings=@$warnings fresh_taskkill=$tk_fresh";
     if ( $^O eq 'MSWin32' ) { system( 'taskkill', '/PID', $serve_pid, '/F' ) }
     else { kill 'KILL', $serve_pid; waitpid $serve_pid, 0 }
 }
@@ -1063,9 +1080,13 @@ if ( $^O eq 'MSWin32' ) {
     # available before the serve KILL is captured there,
     # so the live shape judged whole is a plain descendant
     # proven by descent at entry, outliving its serve on
-    # its own, ENDED by the stop bounded and clean,
-    # bystander untouched; one that ends with its serve
-    # stops clean too. Refusal (DACL-denied /F) has no
+    # its own, ENDED by the stop and clean (elapsed
+    # deadline owed to issue 618, not judged here),
+    # bystander untouched. The cooperating control is
+    # SAME-SHAPE, named: its kill 0 parent poll may see
+    # a held Windows handle as live, so self-end versus
+    # the family ladder is not discriminated live; it
+    # judges only clean plus record consumed again. Refusal (DACL-denied /F) has no
     # staging proven bystander-safe on this leg and is
     # judged at the seam above in the leaf die shape,
     # never claimed judged live. Children end on their
@@ -1178,13 +1199,21 @@ FIXTURE
 
     for my $kind (qw(plain cooperating)) {
         my ( $m, $serve, $child, $port, $stop, $token ) = $stage->($kind);
-        my $rows = $m->_identity_rows || [];
-        my ($row) = grep { $child && $_->{pid} == $child } @$rows;
-        my $premise = $serve && $child && $token && $row
-          && $row->{ppid} == $serve
-          && kill( 0, $child )
-          && $m->_proven_own_pid( $serve, kind => 'serve' )
-          && $m->_proven_own_pid( $child, kind => 'serve' );
+        # CIM may lag a just-born child: wait bounded for
+        # the row to stand, so a slow listing is never a
+        # product red.
+        my ( $row, $premise );
+        for ( 1 .. 60 ) {
+            my $rows = $m->_identity_rows || [];
+            ($row) = grep { $child && $_->{pid} == $child } @$rows;
+            $premise = $serve && $child && $token && $row
+              && $row->{ppid} == $serve
+              && kill( 0, $child )
+              && $m->_proven_own_pid( $serve, kind => 'serve' )
+              && $m->_proven_own_pid( $child, kind => 'serve' );
+            last if $premise;
+            select undef, undef, undef, 0.25;
+        }
         ok( $premise,
             "issue 695 live Windows $kind premise: real CIM names the descendant under the recorded serve and descent proves it before the stop" )
           or diag "serve=$serve child=" . ( $child // 'none' )
@@ -1204,7 +1233,7 @@ FIXTURE
         else {
             ok( $ok && defined $verdict && $verdict == $serve
                   && !( $child && kill 0, $child ),
-                'issue 695 live Windows control: a descendant that ends with its serve stops clean with the serve pid' )
+                'issue 695 live Windows same-shape control: a serve-polling descendant (self-end or ladder, not discriminated) stops clean with the serve pid' )
               or diag "verdict=" . ( $verdict // 'undef' ) . " error=$error warnings=@$warnings";
             ok( !eval { $m->web_state },
                 'issue 695 live Windows control: the clean stop consumes the record' );
