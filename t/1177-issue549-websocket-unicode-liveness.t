@@ -411,6 +411,112 @@ SKIP: {
     ok( !$at->{clients}{549}, 'controlled tick: at the bound the client is dropped' );
 }
 
+SKIP: {
+    # The eviction close frame drains, it is not discarded
+    # (CodeRabbit Major, PR 566). A trickling client is not
+    # stale: application frames keep arriving and restamp its
+    # clock, the ping rides behind the same backlog and is
+    # never reached, so no pong stands and the server evicts
+    # with bytes still pending under the out cap. One flush
+    # then an unconditional drop discards the 4001 frame with
+    # the backlog; the page sees 1006, an ordinary drop, and
+    # replays standing short-form commands, restarting one
+    # that finished during the silence - exactly what Ryan
+    # ruled eviction must never do. Contract pinned: the
+    # logical slot and subscriptions are reclaimed at
+    # eviction, no further application frame is routed to
+    # that transport, the pending bytes and the 4001 frame
+    # drain on the existing serving slices (_flush_pending
+    # and _tick_liveness, driven here), and a peer that never
+    # reads loses the transport inside a drain deadline no
+    # longer than the liveness bound itself.
+    require IO::Socket::INET;
+    require Socket;
+    my $clock = Time::HiRes::time();
+    local *Time::HiRes::time = sub { $clock };
+    my $pair = sub {
+        my $listen = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => 0,
+            Listen => 1, ReuseAddr => 1 ) or return;
+        my $peer = IO::Socket::INET->new(
+            PeerAddr => '127.0.0.1', PeerPort => $listen->sockport ) or return;
+        my $sock = $listen->accept or return;
+        close $listen;
+        for my $h ( $sock, $peer ) { binmode $h; $h->blocking(0) }
+        setsockopt( $sock, Socket::SOL_SOCKET(), Socket::SO_SNDBUF(), 4096 );
+        setsockopt( $peer, Socket::SOL_SOCKET(), Socket::SO_RCVBUF(), 4096 );
+        # Fill the kernel until it refuses, premise not hope.
+        my $full = 0;
+        for ( 1 .. 400 ) {
+            my $w = syswrite( $sock, 'K' x 8192 );
+            if ( !defined $w ) { $full = 1; last }
+        }
+        return $full ? ( $sock, $peer ) : ();
+    };
+    my ( $sock, $peer ) = $pair->();
+    skip 'platform will not stage a full kernel buffer', 5 if !$sock;
+    my $stage = sub {
+        my ($s) = @_;
+        my $fd = fileno $s;
+        my $client = { fd => $fd, phase => 'open', sock => $s,
+            subs => { 'ws:cmd@fix549.drain' => 1 },
+            out => 'PENDING549' . ( 'P' x 4000 ), liveness_seq => 0,
+            last_received_at => $clock - 6, last_sent_at => time() };
+        my $state = { clients => { $fd => $client },
+            producers => { 'ws:cmd@fix549.drain' =>
+                { subscribers => { $fd => $client } } } };
+        return ( $state, $client );
+    };
+    my $slices = sub {
+        my ($state) = @_;
+        Developer::Dashboard::WebSocket::_flush_pending($state);
+        Developer::Dashboard::WebSocket::_tick_liveness(
+            { liveness_seconds => 6 }, $state );
+    };
+    my ( $state, $client ) = $stage->($sock);
+    ok( length $client->{out} > 0 && !$client->{overflow},
+        'drain premise: kernel full, application bytes pending under the cap' );
+    $slices->($state);
+    ok( !( grep { ( $_->{phase} // '' ) eq 'open' } values %{ $state->{clients} } )
+          && !keys %{ $state->{producers}{'ws:cmd@fix549.drain'}{subscribers} },
+        'eviction reclaims the slot and subscriptions at once, drain or not' );
+    Developer::Dashboard::WebSocket::_queue_text( $client, 'AFTER-EVICTION549' );
+    my ( $got, $eof ) = ( '', 0 );
+    for ( 1 .. 250 ) {
+        $slices->($state);
+        my $n = sysread( $peer, my $chunk, 65536 );
+        if ( defined $n ) { $n ? ( $got .= $chunk ) : ( $eof = 1 ) }
+        last if $eof;
+        Time::HiRes::sleep(0.02);
+    }
+    my $close_frame = Developer::Dashboard::WebSocket::_frame_bytes(
+        8, pack( 'n', 4001 ) . 'd2-liveness' );
+    ok( index( $got, 'PENDING549' ) >= 0
+          && substr( $got, -length $close_frame ) eq $close_frame,
+        'a resumed reader drains the backlog and ends on 4001, never 1006' )
+      or diag 'bytes ' . length($got) . ' eof ' . $eof
+        . ' tail ' . unpack( 'H*', substr( $got, -24 ) );
+    ok( index( $got, 'AFTER-EVICTION549' ) < 0,
+        'no application frame is routed to the closing transport' );
+    close $peer;
+
+    my ( $sock2, $peer2 ) = $pair->();
+    skip 'second full buffer would not stage', 1 if !$sock2;
+    my ( $state2, $client2 ) = $stage->($sock2);
+    $slices->($state2);
+    $clock += 7;
+    $slices->($state2) for 1 .. 3;
+    my $closed = 0;
+    for ( 1 .. 100 ) {
+        my $n = sysread( $peer2, my $chunk, 65536 );
+        if ( defined $n && $n == 0 ) { $closed = 1; last }
+        Time::HiRes::sleep(0.02) if !defined $n;
+    }
+    ok( $closed,
+        'a peer that never reads loses the transport inside the drain deadline' );
+    close $peer2;
+}
+
 {
     # The recent block's already-settled compare is on the
     # raw bytes, never the decoded lines (CodeRabbit,
