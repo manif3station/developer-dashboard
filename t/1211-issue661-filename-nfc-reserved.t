@@ -264,6 +264,36 @@ if ( !$is_windows ) {
     {
         refused_cleanly( $store, $paths, $id, "reserved $id" );
     }
+    # Win32 also reserves COM/LPT with superscript one to three
+    # (U+00B9, U+00B2, U+00B3); an ASCII-only regex misses them,
+    # so the ruling "reserved everywhere" gates them too. Refused
+    # before disk, so this gates on Windows as well; only the
+    # legal near-miss controls below are POSIX, where a Unicode
+    # save is already gating.
+    my $sup1 = decode( 'UTF-8', "\xc2\xb9" );
+    my $sup2 = decode( 'UTF-8', "\xc2\xb2" );
+    my $sup3 = decode( 'UTF-8', "\xc2\xb3" );
+    for my $case (
+        [ "COM$sup1",          'reserved COM superscript one' ],
+        [ "COM$sup2.txt",      'reserved COM superscript two with extension' ],
+        [ "LPT$sup3",          'reserved LPT superscript three' ],
+        [ "com$sup1",          'reserved lower-case COM superscript one' ],
+        [ "folder661/LPT$sup2", 'reserved superscript in a folder' ],
+      )
+    {
+        refused_cleanly( $store, $paths, $case->[0], $case->[1] );
+    }
+    if ( !$is_windows ) {
+        my $sup4 = decode( 'UTF-8', "\xe2\x81\xb4" );    # U+2074, not reserved
+        for my $id ( "COM${sup1}x661", "COM$sup4" . '661' ) {
+            my ( $file, $err ) = try_save( $store, $id, 'sup-control-661' );
+            my ($page) = $file ? try_load( $store, $id ) : (undef);
+            table_row( 'superscript control', $file ? 'saved' : "refused: $err", $paths, $id );
+            ok( $file && body_of($page) eq 'sup-control-661',
+                '661 control: a superscript name Win32 does not reserve still saves and opens' )
+              or diag $err;
+        }
+    }
     for my $id ( 'CON', 'PRN', 'LPT0', 'Con.txt', 'folder661/CON', 'a?b661', 'ab:ads661', 'page661 ' ) {
         my ( $page, $err ) = try_load( $store, $id );
         table_row( "load refusal $id", $page ? 'loaded' : "refused: $err", $paths, undef );
@@ -374,6 +404,11 @@ if ( !$is_windows ) {
         "listed=[" . join( ',', map { show($_) } @listed ) . "] load: $lerr save: "
           . ( $sfile ? 'saved' : $serr ),
         $paths, undef );
+    ok( !scalar( grep { /\ACON(?:\.|\/|\z)/i } @listed )
+          && scalar( grep { $_ eq 'control661' } @listed ),
+        '661 standing: the listing never offers the standing CON, and still lists the control beside it' );
+    ok( $lerr =~ /Invalid page (?:id|path)/,
+        '661 standing: loading the standing CON is the ruled refusal, not a page or a not-found' );
     ok( !$sfile && $serr =~ /Invalid page (?:id|path)/,
         '661 standing: saving over a standing CON is refused in words' );
     ok( -f $con_path && ( $slurp->($con_path) // '' ) eq $content,
@@ -515,6 +550,10 @@ if ( !$is_windows ) {
         table_row( 'wire GET NFC route', "status $get->[0]", $paths, $nfc_text );
         ok( $get->[0] == 200 && $get->[1] =~ /wire-nfc-661/,
             '661 wire: the NFC route serves the page the NFD BOOKMARK saved' );
+        my $get_nfd = $request->( path => '/app/' . $nfd_text );
+        table_row( 'wire GET NFD route', "status $get_nfd->[0]", $paths, $nfd_text );
+        ok( $get_nfd->[0] == 200 && $get_nfd->[1] =~ /wire-nfc-661/,
+            '661 wire: the NFD route serves the same page, never a 404 or 400 for the spelling' );
     }
 }
 
