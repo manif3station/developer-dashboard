@@ -13016,9 +13016,19 @@ document or window. Cells that need a form focusout dispatch it
 on the form by hand. Bubbling was ruled out of 634 because true
 bubbling double-fires those hand-dispatched cells across the
 file, and a cell audit has to come first; it is a separate named
-decision, not silent scope. A green cell does not prove a handler
+decision, not silent scope. addEventListener(type, fn) takes
+no options anywhere - element,
+document and window alike - so capture, once and passive are
+silently ignored if the page passes them: a once listener fires
+every dispatch, a capture listener hears the target like any
+other. dispatch() also catches every listener and inline-handler
+exception into out.errors and carries on with the next listener,
+so a throwing handler is a recorded string here, never the
+browser's uncaught error. A green cell does not prove a handler
 moved from a field to the form or the document still hears the
-event, nor the order ancestors would hear it in.
+event, nor the order ancestors would hear it in, nor once or
+passive behaviour, nor what a listener exception does to the
+page in a browser.
 
 =item stopPropagation is a no-op
 
@@ -13038,7 +13048,14 @@ nothing for a refocus or an unfocused blur, body active after a
 blur and never an event target. body.focus() itself is not
 modelled and does nothing; disabled or hidden elements take
 focus here as readily as live ones, and focus a cell assigns by
-hand to activeElement fires nothing. A green cell does not prove
+hand to activeElement fires nothing. Reentrant focus is not
+modelled as a browser does it: focus() dispatches the old
+element's blur and focusout before activeElement moves, so a
+blur listener calling focus() again re-enters against the old
+activeElement - a refocus of the blurring element is a no-op, a
+third element can be focused and then overwritten by the outer
+call - and no guard queues or coalesces any of it. A green cell
+does not prove
 a browser would focus that element at all, nor focus ring,
 scrolling into view, or the selection a real focus leaves.
 
@@ -13057,9 +13074,23 @@ at all during unload.
 
 =item No layout, rendering or painting
 
-Elements are stubs: no boxes, no CSS, no visibility, no hit
-testing, contains() partly hand-wired, querySelectorAll by class
-token and id alone, innerHTML stripped by regex. A green cell
+Elements are stubs: no boxes, no CSS, no hit testing,
+contains() partly hand-wired, innerHTML stripped by regex.
+Visibility is hand-set state only, not a lifecycle:
+document.visibilityState and document.hidden are plain fields a
+cell assigns before dispatching visibilitychange itself, so no
+real tab switch, occlusion, minimising, freeze or discard ever
+produces them, and nothing throttles timers or pauses work
+because a cell set hidden. Selectors are narrow and uneven:
+an element's querySelectorAll walks its children by one class
+token plus an optional data-section value and nothing else - no
+tag, id, other attribute, combinator or pseudo-class, an
+unmatched shape answering empty - with hand-wired overrides on
+the form and stub blocks; document.querySelectorAll always
+answers an empty list, and document.querySelector answers an id
+selector alone, null for anything else. A script that finds its
+fields by a document-wide class query finds none here. A green
+cell
 does not prove anything is visible, clickable where it stands,
 not covered, not off screen, or that a selector the stub answers
 is the selector a browser would answer the same way.
@@ -13126,7 +13157,12 @@ own status and body out; nothing here spells an acknowledgement
 or decides saved. Held, dropped and spoofed answers are labelled
 fault injections where a cell stages them. What this does not
 prove is the browser around the carrier, which is every item
-above.
+above. One failure is swallowed even here: an accepted beacon's
+bridge request carries an empty rejection handler, so if the
+loopback bridge itself fails the beacon has already answered
+true, its record simply never gains an answer status, and only a
+cell asserting the disk or the answer would notice; a green cell
+that asserts neither does not prove that beacon arrived.
 
 =back
 
