@@ -466,6 +466,31 @@ make_path($skill_dir);
         $r, $e, 'T657=2/one657=TEND657', { extra => '2', q => $zh, c => $cafe } );
 }
 
+# Ryan id ruling: user query/body id is ordinary input and stays;
+# the app routing/page id, never sent, must not leak. Distinguishable:
+# _request_params parses query/body alone, routing id stands apart.
+{
+    my ( $r, $e ) = $request->( path => '/app/saved657', query => 'q=one&extra=2&id=user657' );
+    $check_render->( 'a saved page with a user-supplied query id different from its page id',
+        $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2', id => 'user657' } );
+}
+{
+    my ( $r, $e ) = $request->( path => '/app/saved657', method => 'POST',
+        query => 'extra=2&id=query657', body => 'id=body657' );
+    $check_render->( 'a saved page with user id in query and body, the body over the query',
+        $r, $e, 'T657=2/one657=TEND657', { extra => '2', id => 'body657' } );
+}
+{
+    my ( $r, $e ) = $request->( path => '/app/saved657', query => 'q=one&extra=2' );
+    $check_render->( 'a saved page with no user id, its routing page id never injected',
+        $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
+}
+{
+    my ( $r, $e ) = $request->( path => '/app/skill657', query => 'q=one&extra=2&id=user657' );
+    $check_render->( 'a skill page with a user id different from its routing id',
+        $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2', id => 'user657' } );
+}
+
 # --- Root: instruction and transient token ------------------------
 
 {
@@ -779,13 +804,6 @@ ran, the template state exact beside the dump.
 
 =over
 
-=item The id key
-
-_page_with_runtime_state strips id from the template state
-beside token, atoken, mode and instruction, but the ticket's
-strip list does not name it and a query id on a saved page is
-ordinary-looking input. No cell sends one, so either ruling
-passes this file; Ryan to rule before a pin guesses.
 
 =item Ajax routing keys
 
