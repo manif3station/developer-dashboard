@@ -122,8 +122,20 @@ you override it
 
 In SSL mode, the public frontend starts C<web-ssl-backend-foreground> with
 GoRoutine's shell-free OS-process API. Accepted client sockets are handled by
-GoRoutine routines using the 0.12 shared filehandle support; shutdown stops
-and waits for the backend process and drains client routine errors explicitly.
+GoRoutine routines using the 0.12 shared filehandle support; shutdown ends
+the backend inside a bound and drains client routine errors explicitly. On
+POSIX that teardown is TERM, five seconds of grace, then KILL where anything
+still stands, then up to five more seconds confirming death - never an
+unbounded wait. The process group is signalled only where it is verified to
+be the backend's own, the backend leading it and the caller outside it, so
+the workers come down with their master; a backend sharing any other group
+is signalled by pid alone. Identity is judged again before KILL, so a leader
+recycled inside the grace is a stranger and takes none. A survivor at the
+confirm bound - one in uninterruptible sleep, say - is warned by id,
+C<SSL backend N still standing after KILL and the confirm bound; it may hold
+its port until the kernel releases it>, and the stop returns rather than
+claiming a clean shutdown beside it. On Windows there is nothing to escalate:
+termination is native over the Job Object tree.
 If a client or listener socket close fails, the frontend retains the first
 close error, joins its workers, stops the managed backend, and then reports the
 saved error so cleanup is not abandoned at the first failed close.
@@ -364,7 +376,9 @@ crash loop from the mark alone
 =item *
 
 C<d2 log> and C<d2 logs> print the combined dashboard web log
-plus collector logs
+plus collector logs. C<d2 log all> is that same default scope
+spelled out: C<all> adds nothing and narrows nothing, and the
+same C<-t>, C<-f>, C<--tail> and C<-n> flags apply
 
 =item *
 
@@ -408,7 +422,17 @@ name still terminate managed web and collector processes correctly
 
 =item *
 
-web shutdown and duplicate detection do not trust pid files alone; they validate managed processes by environment marker or process title and use a C<pkill>-style scan fallback when needed
+web shutdown signals a process only on proven identity, never on a
+pattern, a process title, a port or a command shape - those only find
+candidates. Identity is this runtime's own marker with the kind word for
+the role being stopped, a record this runtime wrote (pid plus start ticks
+or creation time, in this runtime and home scope, rechecked exact against
+the live process), a child the caller just spawned with its token captured
+at spawn, or bound descent in the live tree from such a proven process.
+Another runtime's readable marker refuses outright. A record with no start
+token is discovery, not identity, and a pid file number alone proves
+nothing: pids are recycled. Identity is rechecked at the signal itself,
+and only the same generation takes the KILL after the grace
 
 =item *
 
@@ -418,6 +442,54 @@ startup interval before a newly forked supervisor adopts its process title, so
 a concurrent start does not fork a second loop.
 
 =back
+
+=head2 Named, not killed
+
+A stop ends its own serve only. No sweep signals on shape, so a neighbouring
+runtime's serve, an unrecorded or tokenless process, a titled-only or legacy
+starter, a stranger holding a pid file number and a foreigner on the recorded
+port are reported by name and left standing, for example:
+
+  d2 stop: pid 12345 on port 7890 is unproven (no own marker, no validated record); left standing
+
+The residual, stated plainly: a foreground serve started on an unrecorded,
+unconfigured port is indistinguishable from a neighbour's, so a stop leaves
+it standing rather than guess - stop that one where you started it. An own
+survivor reported beats a neighbour killed.
+
+The return is truthful with it. Where a proven generation stands through
+TERM and KILL, an unproven listener still holds the recorded port, or a pid
+dropped unproven at the TERM is still standing, the process is warned by
+name, the record is retained rather than cleaned away - it holds the identity
+a later stop needs - and the stop returns no stopped pid over it. An unknown
+token over a live holder counts as standing; only a positively changed token
+releases the record.
+
+Kind matters as well as runtime. The root marker alone proves no kind: serve,
+collector loop, ajax worker, collector worker and collector supervisor each
+carry their own word, a collector worker is never proven as the loop its
+record names, and two specific kind words at once stand as a conflict,
+unproven. The serve word is ambient, since a serve's children inherit it
+beside their own specific word, and the specific word is the role.
+
+Start tokens by platform: Linux raw procfs start ticks; Windows CreationDate
+UTC ticks, carried as a string so JSON never rounds them; macOS has no
+procfs, so the token is the ps creation epoch in whole seconds. The stated
+weakness: on macOS a pid recycled inside the same second can validate.
+
+The same rule reaches collector command sessions on POSIX. A session number
+alone is not identity: numbers are reissued. On a clean ending the launcher's
+private pidfile must carry the exact one-run proof generated before the spawn
+and deleted from the environment before the command ran, and a live process
+holding that number at the read refuses the session whole; on terminate the
+session is bound only while the root stands as this process's own unreaped
+child leading its own session, never the caller's. The caller's own session,
+or a number nobody proved, signals nobody, and standing members are an
+unproven teardown, never clean success. Where the launcher cannot start its
+own session it dies by name and the command never runs. Named limits: a
+session emptied, reissued and leaderless again inside one file read after the
+reap would read as ours - pid reissue needs a full wrap - and a command that
+starts its own new session escapes the session teardown.
 
 The serve switches are negatable, and the positive forms are how a
 saved mode is turned back. C<d2 serve --endit> is C<--editor> under its

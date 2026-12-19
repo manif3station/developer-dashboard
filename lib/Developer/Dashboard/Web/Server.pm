@@ -6,7 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Capture::Tiny qw(capture);
-use Errno qw(EAGAIN EINTR EWOULDBLOCK);
+use Errno qw(EAGAIN EINTR ENOENT EWOULDBLOCK);
 use File::Basename qw(dirname);
 use File::Spec;
 use File::Temp qw(tempfile);
@@ -26,6 +26,7 @@ use Developer::Dashboard::Web::Server::Daemon;
 
 our $SSL_BACKEND_PID;
 our %SSL_BACKEND_REAPED;
+our %SSL_BACKEND_IDENTITY;
 our $SSL_SHUTDOWN_REQUESTED;
 our %SSL_PREVIOUS_SIGNAL;
 
@@ -322,6 +323,7 @@ sub _serve_ssl_frontend {
         $backend_command,
         { process_group => 1 },
     );
+    _record_ssl_backend_identity($backend_pid);
     _start_ssl_backend_watchdog($backend_pid);
 
     my $previous_term = $SIG{TERM};
@@ -929,6 +931,20 @@ sub _proxy_streams {
     }
 }
 
+# _ssl_monotonic_now()
+# A monotonic reading for teardown bounds (issue 527): a
+# wall clock stepped backwards must never stretch a grace
+# or a confirm, and one stepped forwards must never cut
+# them short. Log timestamps stay wall; bounds never do.
+# Where no monotonic clock stands, the high-resolution wall
+# is the honest fallback.
+# Input: none.
+# Output: seconds, fractional.
+sub _ssl_monotonic_now {
+    my $now = eval { Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) };
+    return defined $now ? $now : Time::HiRes::time();
+}
+
 # _stop_ssl_backend($pid, $reaped_children)
 # Terminates the internal SSL backend process used by the public SSL frontend.
 # Input: backend pid integer and optional hash reference of already reaped
@@ -938,11 +954,259 @@ sub _stop_ssl_backend {
     my ( $pid, $reaped_children ) = @_;
     return 1 if !$pid;
     return 1 if $SSL_BACKEND_REAPED{$pid};
-    return 1 if ref($reaped_children) eq 'HASH' && $reaped_children->{$pid};
-    Developer::Dashboard::GoRoutine::terminate_process( $pid, 'TERM' )
-      if Developer::Dashboard::GoRoutine::process_running($pid);
-    Developer::Dashboard::GoRoutine::wait_process($pid);
-    $SSL_BACKEND_REAPED{$pid} = 1;
+    # The caller's reaped set says our backend is gone, so a
+    # live process at that id is a recycled stranger, never the
+    # backend, and is never signalled. Only a leaderless group
+    # standing at the id is still owed the teardown.
+    return 1
+      if ref($reaped_children) eq 'HASH'
+      && $reaped_children->{$pid}
+      && ( is_windows()
+        || Developer::Dashboard::GoRoutine::process_running($pid)
+        || !_ssl_backend_group($pid) );
+    return 1 if !is_windows() && _ssl_backend_stranger($pid);
+    if ( is_windows() ) {
+
+        # Windows unchanged: TERM is native termination over the
+        # Job Object tree, so there is nothing to escalate.
+        Developer::Dashboard::GoRoutine::terminate_process( $pid, 'TERM' )
+          if Developer::Dashboard::GoRoutine::process_running($pid);
+        Developer::Dashboard::GoRoutine::wait_process($pid);
+    }
+    my $done = 1;
+    if ( !is_windows()
+        && ( Developer::Dashboard::GoRoutine::process_running($pid) || _ssl_backend_group($pid) ) )
+    {
+        $done = _escalate_ssl_backend($pid);
+    }
+    elsif ( !is_windows() ) {
+        Developer::Dashboard::GoRoutine::wait_process($pid);
+    }
+
+    # A survivor at the confirm bound is never marked reaped
+    # (issue 527): final cleanup after a signal handler must
+    # truly retry once the kernel releases it, stranger
+    # re-judged first at the top of that call. A still-wedged
+    # backend pays the bounded grace and confirm per call.
+    $SSL_BACKEND_REAPED{$pid} = 1 if $done;
+    return 1;
+}
+
+# _ssl_backend_start_ticks($pid)
+# One process's start token, in the same token space as
+# SystemMenu::Runner::_start_ticks: the procfs start ticks
+# where procfs stands, the native layer's per-pid start token
+# where it does not (macOS), undef when unreadable - an
+# undecided lookup, never decided by a value from another
+# space.
+# Input: process id integer.
+# Output: the start token, or undef.
+sub _ssl_backend_start_ticks {
+    my ($pid) = @_;
+    return undef if !defined $pid || $pid !~ /\A[0-9]+\z/;
+    require Developer::Dashboard::CollectorRunner;
+    my $ticks = Developer::Dashboard::CollectorRunner->_process_start_ticks_posix($pid);
+    return $ticks if defined $ticks;
+    return undef if -d $Developer::Dashboard::CollectorRunner::PROCFS_ROOT;
+    my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+    return $row ? $row->{start_token} : undef;
+}
+
+# _record_ssl_backend_identity($pid)
+# Records the backend's start ticks at spawn or watchdog
+# start, first record standing: a later road never overwrites
+# the identity an earlier one took from the standing backend.
+# Input: backend pid integer.
+# Output: true value.
+sub _record_ssl_backend_identity {
+    my ($pid) = @_;
+    return 1 if is_windows() || exists $SSL_BACKEND_IDENTITY{$pid};
+    my $ticks = _ssl_backend_start_ticks($pid);
+    $SSL_BACKEND_IDENTITY{$pid} = $ticks if defined $ticks && length $ticks;
+    return 1;
+}
+
+# _ssl_backend_stranger($pid)
+# True only on a proven identity mismatch: ticks on record, a
+# live process at the id, and its live token read and
+# different. No record or an unreadable token is no identity
+# verdict, and a leaderless group has no leader left to judge,
+# so the verified-group rules stand alone there.
+# Input: backend pid integer.
+# Output: boolean.
+sub _ssl_backend_stranger {
+    my ($pid) = @_;
+    my $record = $SSL_BACKEND_IDENTITY{$pid};
+    return 0 if !defined $record || !length $record;
+    return 0 if !Developer::Dashboard::GoRoutine::process_running($pid);
+    my $live = _ssl_backend_start_ticks($pid);
+    return defined $live && length $live && $live ne $record ? 1 : 0;
+}
+
+# _ssl_backend_exited($pid)
+# Exited, zombie included: signal 0 and a non-parent waitid
+# both answer for a zombie, but it holds no port, runs no
+# code and takes no signal, so it counts exited on every
+# teardown road. The native row names the state on both
+# POSIX platforms.
+# Input: process id integer.
+# Output: boolean.
+sub _ssl_backend_exited {
+    my ($pid) = @_;
+    return 1 if Developer::Dashboard::GoRoutine::process_exited($pid);
+    if ( $^O eq 'linux' && open my $fh, '<', "/proc/$pid/stat" ) {
+        local $/;
+        my $stat = <$fh>;
+        close $fh;
+        return 0 if !defined $stat;
+        my $close = rindex $stat, ')';
+        return $close >= 0 && ( split ' ', substr $stat, $close + 2 )[0] eq 'Z' ? 1 : 0;
+    }
+    my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+    return $row && ( $row->{state} // '' ) eq 'Z' ? 1 : 0;
+}
+
+# _ssl_backend_group_running($group)
+# True while a running member stands in the group, zombies
+# excluded: signal 0 answers for a group of zombies alone,
+# and a zombie takes no signal and holds nothing, so it must
+# not burn the grace or the kill wait. The table names the
+# states; membership is each row's own process group. No
+# table is no verdict, and signal 0 stands alone there.
+# Input: process group id integer.
+# Output: boolean.
+sub _ssl_backend_group_running {
+    my ($group) = @_;
+    return 0 if !$group || !kill 0, -$group;
+    if ( $^O eq 'linux' && -d '/proc' ) {
+
+        # Procfs read here, after the last closing bracket of
+        # the name: a plain census skips a row it cannot parse,
+        # and a worker named with a newline is one, but the
+        # group is not stopped while it stands.
+        # The directory is closed before any stat is
+        # opened: with one descriptor free, a held
+        # directory fails every stat EMFILE and an empty
+        # census would read the group absent. An
+        # incomplete census - a non-ENOENT failure or an
+        # unparseable row while signal 0 answers - is
+        # inconclusive, never absent; ENOENT races stay
+        # ordinary.
+        opendir my $dh, '/proc' or return 1;
+        my @ids = readdir $dh;
+        closedir $dh;
+        my $incomplete = 0;
+        for my $id (@ids) {
+            next if $id !~ /\A[0-9]+\z/;
+            my $fh;
+            if ( !open $fh, '<', "/proc/$id/stat" ) {
+                $incomplete = 1 if $! != ENOENT;
+                next;
+            }
+            local $/;
+            my $stat = <$fh>;
+            close $fh;
+            my $close = defined $stat ? rindex $stat, ')' : -1;
+            my @f = $close >= 0 ? split ' ', substr $stat, $close + 2 : ();
+            if ( @f < 3 ) { $incomplete = 1; next }
+            return 1 if $f[0] ne 'Z' && $f[2] == $group;
+        }
+        return $incomplete ? 1 : 0;
+    }
+    my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
+    return 1 if !$table || $table->{table_absent};
+    for my $row ( @{ $table->{rows} || [] } ) {
+        next if ( $row->{state} // '' ) eq 'Z';
+        return 1 if getpgrp( $row->{pid} ) == $group;
+    }
+    return 0;
+}
+
+# _ssl_backend_group($pid)
+# The backend's own process group, verified, or 0. Verified is
+# the caller standing outside it and either the backend leading
+# it, or the backend gone while the group it led still stands -
+# a group with no leader at its id can only be that group's
+# remnants, and a reaped master does not end the teardown its
+# workers are still owed. A backend sharing any other group,
+# the caller's included, verifies nothing.
+# Input: backend pid integer.
+# Output: process group id integer, or 0.
+sub _ssl_backend_group {
+    my ($pid) = @_;
+    return 0 if getpgrp(0) == $pid;
+    return $pid if getpgrp($pid) == $pid;
+    return $pid
+      if !Developer::Dashboard::GoRoutine::process_running($pid) && kill 0, -$pid;
+    return 0;
+}
+
+# _escalate_ssl_backend($pid)
+# POSIX teardown with a bound (issue 527): TERM, a five second
+# grace in which a graceful backend finishes itself, then KILL,
+# then the reap. The process group is signalled only when it is
+# verified to be the backend's own - the backend leads it and
+# the caller stands outside it - so the Starman workers come
+# down with their master, while a backend sharing the caller's
+# group is signalled by pid alone and the caller stands. A
+# child that exits inside the grace is reaped the moment it is
+# seen exited, so its zombie never reads as a live group and a
+# normal child burns no grace; workers still standing in the
+# verified group keep the grace running and take the KILL.
+# Input: backend pid integer, live or gone with its group standing.
+# Output: true when down and reaped, false for a survivor
+# or a stranger, who is never marked reaped.
+sub _escalate_ssl_backend {
+    my ($pid) = @_;
+    my $group  = _ssl_backend_group($pid);
+    my $signal = sub {
+        my ($name) = @_;
+        if ($group) { kill $name, -$group }
+        else { Developer::Dashboard::GoRoutine::terminate_process( $pid, $name ) }
+    };
+    $signal->('TERM');
+    my $deadline = _ssl_monotonic_now() + 5;
+    my $reaped   = 0;
+    while (1) {
+        if ( !$reaped && _ssl_backend_exited($pid) ) {
+            Developer::Dashboard::GoRoutine::wait_process($pid);
+            $reaped = 1;
+        }
+        last if $reaped && !_ssl_backend_group_running($group);
+        last if _ssl_monotonic_now() >= $deadline;
+        select undef, undef, undef, 0.05;
+    }
+    # Identity again before KILL: a leader recycled inside
+    # the grace is a stranger by now and takes none, and no
+    # wait stands on a process that is not ours.
+    return 0 if _ssl_backend_stranger($pid);
+    if ( !$reaped || _ssl_backend_group_running($group) ) {
+        $signal->('KILL');
+
+        # Confirm death inside the watchdog's kill bound, never
+        # assume it at the signal and never wait unbounded: a
+        # backend in uninterruptible sleep takes the KILL and
+        # stands anyway, and a blocking wait on it hangs the
+        # stop forever. Only what is seen exited is reaped. A
+        # survivor at the bound is warned loudly by id and the
+        # call returns - never silent success beside one.
+        my $confirm = _ssl_monotonic_now() + 5;
+        while (1) {
+            if ( !$reaped && _ssl_backend_exited($pid) ) {
+                Developer::Dashboard::GoRoutine::wait_process($pid);
+                $reaped = 1;
+            }
+            last if $reaped && !_ssl_backend_group_running($group);
+            last if _ssl_monotonic_now() >= $confirm;
+            select undef, undef, undef, 0.05;
+        }
+        warn "SSL backend $pid"
+          . ( $group ? " (group $group)" : '' )
+          . " still standing after KILL and the confirm bound; "
+          . "it may hold its port until the kernel releases it\n"
+          if !$reaped || _ssl_backend_group_running($group);
+        return 0 if !$reaped || _ssl_backend_group_running($group);
+    }
     return 1;
 }
 
@@ -967,11 +1231,18 @@ sub _stop_ssl_backend {
 sub _start_ssl_backend_watchdog {
     my ($backend_pid) = @_;
     return 0 if !defined $backend_pid || $backend_pid !~ /^\d+$/ || $backend_pid < 1;
+    _record_ssl_backend_identity($backend_pid);
     my $watcher_program = <<'WATCHER_PERL';
 use strict;
 use warnings;
 use Developer::Dashboard::GoRoutine ();
-my ( $frontend_pid, $backend_pid ) = @ARGV;
+use Time::HiRes ();
+my $monotonic = sub {
+    my $now = eval { Time::HiRes::clock_gettime( Time::HiRes::CLOCK_MONOTONIC() ) };
+    return defined $now ? $now : Time::HiRes::time();
+};
+my ( $frontend_pid, $backend_pid, $recorded_ticks ) = @ARGV;
+$recorded_ticks = '' if !defined $recorded_ticks;
 my $log = $ENV{DEVELOPER_DASHBOARD_SSL_WATCHDOG_LOG} // '';
 my $_watchdog_log = sub {
     my ($line) = @_;
@@ -983,16 +1254,163 @@ my $_watchdog_log = sub {
 };
 $_watchdog_log->( "watcher started frontend=$frontend_pid backend=$backend_pid " . time() );
 while (1) {
-    if ( !Developer::Dashboard::GoRoutine::process_running($frontend_pid) ) {
+
+    # A frontend its parent never reaps stands as a zombie, and
+    # signal 0 still answers for it; this watcher is the
+    # frontend's own child, so being reparented is the proof
+    # the frontend has gone whatever its parent does.
+    if ( !Developer::Dashboard::GoRoutine::process_running($frontend_pid)
+        || ( $^O ne 'MSWin32' && getppid() != $frontend_pid ) )
+    {
         $_watchdog_log->("watcher: frontend gone, killing backend=$backend_pid " . time());
-        eval { Developer::Dashboard::GoRoutine::terminate_process($backend_pid); };
-        for ( 1 .. 40 ) {
-            last if !Developer::Dashboard::GoRoutine::process_running($backend_pid);
-            select undef, undef, undef, 0.25;
+
+        # Identity first, standing alone: ticks on record and
+        # a live leader whose token differs is a recycled
+        # stranger, never signalled on this road either.
+        my $backend_exited = sub {
+            return 1 if Developer::Dashboard::GoRoutine::process_exited($backend_pid);
+            if ( $^O eq 'linux' && open my $fh, '<', "/proc/$backend_pid/stat" ) {
+                local $/;
+                my $stat = <$fh>;
+                close $fh;
+                return 0 if !defined $stat;
+                my $close = rindex $stat, ')';
+                return $close >= 0 && ( split ' ', substr $stat, $close + 2 )[0] eq 'Z' ? 1 : 0;
+            }
+            my $row = eval { Developer::Dashboard::GoRoutine::process_row($backend_pid) };
+            return $row && ( $row->{state} // '' ) eq 'Z' ? 1 : 0;
+        };
+        my $group_running = sub {
+            my ($group) = @_;
+            return 0 if !$group || !kill 0, -$group;
+            if ( $^O eq 'linux' && -d '/proc' ) {
+
+                # Procfs read here, after the last closing bracket of
+                # the name: a plain census skips a row it cannot parse,
+                # and a worker named with a newline is one, but the
+                # group is not stopped while it stands.
+                # The directory is closed before any stat is
+                # opened: with one descriptor free, a held
+                # directory fails every stat EMFILE and an empty
+                # census would read the group absent. An
+                # incomplete census - a non-ENOENT failure or an
+                # unparseable row while signal 0 answers - is
+                # inconclusive, never absent; ENOENT races stay
+                # ordinary.
+                opendir my $dh, '/proc' or return 1;
+                my @ids = readdir $dh;
+                closedir $dh;
+                my $incomplete = 0;
+                for my $id (@ids) {
+                    next if $id !~ /\A[0-9]+\z/;
+                    my $fh;
+                    if ( !open $fh, '<', "/proc/$id/stat" ) {
+                        $incomplete = 1 if !$!{ENOENT};
+                        next;
+                    }
+                    local $/;
+                    my $stat = <$fh>;
+                    close $fh;
+                    my $close = defined $stat ? rindex $stat, ')' : -1;
+                    my @f = $close >= 0 ? split ' ', substr $stat, $close + 2 : ();
+                    if ( @f < 3 ) { $incomplete = 1; next }
+                    return 1 if $f[0] ne 'Z' && $f[2] == $group;
+                }
+                return $incomplete ? 1 : 0;
+            }
+            my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
+            return 1 if !$table || $table->{table_absent};
+            for my $row ( @{ $table->{rows} || [] } ) {
+                next if ( $row->{state} // '' ) eq 'Z';
+                return 1 if getpgrp( $row->{pid} ) == $group;
+            }
+            return 0;
+        };
+        my $stranger = 0;
+        my $check_stranger = sub {
+            $stranger = 0;
+            if ( $^O ne 'MSWin32' && length $recorded_ticks
+                && Developer::Dashboard::GoRoutine::process_running($backend_pid) )
+            {
+                my $live;
+                if ( open my $fh, '<', "/proc/$backend_pid/stat" ) {
+                    my $stat = <$fh>;
+                    close $fh;
+                    my $rp = defined $stat ? rindex( $stat, ')' ) : -1;
+                    if ( $rp >= 0 ) {
+                        my @fields = split /\s+/, substr( $stat, $rp + 2 );
+                        $live = $fields[19];
+                    }
+                }
+                elsif ( !-d '/proc' ) {
+                    my $row = eval { Developer::Dashboard::GoRoutine::process_row($backend_pid) };
+                    $live = $row ? $row->{start_token} : undef;
+                }
+                $stranger = 1 if defined $live && length $live && $live ne $recorded_ticks;
+            }
+            return $stranger;
+        };
+        $check_stranger->();
+
+        # The same bounded escalation as _escalate_ssl_backend,
+        # standing alone because this watcher loads no server:
+        # TERM, five seconds of grace, then KILL. The group is
+        # signalled only when verified as the backend's own, so
+        # its workers come down with it and no other group is
+        # ever touched. Windows keeps native termination.
+        if ($stranger) {
+            $_watchdog_log->("watcher: backend id recycled, signalling nothing " . time());
+        }
+        elsif ( $^O eq 'MSWin32' ) {
+            eval { Developer::Dashboard::GoRoutine::terminate_process($backend_pid); };
+            for ( 1 .. 40 ) {
+                last if !Developer::Dashboard::GoRoutine::process_running($backend_pid);
+                select undef, undef, undef, 0.25;
+            }
+        }
+        elsif ( Developer::Dashboard::GoRoutine::process_running($backend_pid)
+            || ( getpgrp(0) != $backend_pid && kill 0, -$backend_pid ) )
+        {
+            my $group = getpgrp(0) != $backend_pid
+              && ( getpgrp($backend_pid) == $backend_pid
+                || ( !Developer::Dashboard::GoRoutine::process_running($backend_pid)
+                    && kill 0, -$backend_pid ) )
+              ? $backend_pid : 0;
+            my $signal = sub {
+                my ($name) = @_;
+                if ($group) { kill $name, -$group }
+                else { eval { Developer::Dashboard::GoRoutine::terminate_process( $backend_pid, $name ) } }
+            };
+            $signal->('TERM');
+            my $deadline = $monotonic->() + 5;
+            while (1) {
+                last if $backend_exited->()
+                  && !$group_running->($group);
+                last if $monotonic->() >= $deadline;
+                select undef, undef, undef, 0.05;
+            }
+            if ( !$check_stranger->()
+                && ( !$backend_exited->()
+                    || $group_running->($group) ) )
+            {
+                $signal->('KILL');
+
+                # The exiting line tells the truth: wait,
+                # bounded, for the kill to land before it is
+                # written.
+                my $landed = $monotonic->() + 5;
+                while ( $monotonic->() < $landed ) {
+                    last if $backend_exited->()
+                      && !$group_running->($group);
+                    select undef, undef, undef, 0.05;
+                }
+            }
         }
         $_watchdog_log->(
             "watcher exiting backend_alive="
-              . ( Developer::Dashboard::GoRoutine::process_running($backend_pid) ? 1 : 0 )
+              . ( $^O eq 'MSWin32'
+                  ? ( Developer::Dashboard::GoRoutine::process_running($backend_pid) ? 1 : 0 )
+                  : ( $backend_exited->() ? 0 : 1 ) )
               . " " . time()
         );
         exit 0;
@@ -1002,7 +1420,8 @@ while (1) {
 WATCHER_PERL
     my @library_args = map { ( '-I', $_ ) } grep { defined && -d $_ } @INC;
     return Developer::Dashboard::GoRoutine::spawn(
-        [ $^X, @library_args, '-e', $watcher_program, $$, $backend_pid ],
+        [ $^X, @library_args, '-e', $watcher_program, $$, $backend_pid,
+          $SSL_BACKEND_IDENTITY{$backend_pid} // '' ],
         {},
     );
 }

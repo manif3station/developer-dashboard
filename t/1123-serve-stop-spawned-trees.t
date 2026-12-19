@@ -425,46 +425,6 @@ if ( _env('DD1123_CHILD') eq 'ajaxthrow' ) {
     exit 0;
 }
 
-if ( _env('DD1123_CHILD') eq 'recyclehelper' ) {
-    # The recycled-pid cell's table hand: waits out
-    # its delay, then copies the prepared payload's
-    # per-pid stat files over the staged process-table
-    # root the cash-out is reading, so the table the
-    # later passes read is the recycled world.
-    my $from  = _env('DD1123_SWAP_FROM');
-    my $to    = _env('DD1123_SWAP_TO');
-    my $donef = _env('DD1123_SWAP_DONE');
-    my $delay = _env('DD1123_DELAY') || 2;
-    select undef, undef, undef, $delay;
-    if ( opendir my $dh, $from ) {
-        for my $entry ( readdir $dh ) {
-            next if $entry !~ /^\d+\z/;
-            my $sfile = File::Spec->catfile( $from, $entry, 'stat' );
-            my $ddir  = File::Spec->catdir( $to, $entry );
-            make_path($ddir);
-            if ( open my $sf, '<', $sfile ) {
-                my $text = do { local $/; <$sf> };
-                close $sf;
-                if ( open my $df, '>', File::Spec->catfile( $ddir, 'stat' ) ) {
-                    print {$df} $text;
-                    close $df;
-                }
-                # The done marker (CodeRabbit finding
-                # 4915495254): the copying is complete
-                # when this stands, and the cells judge
-                # the cash-out outlasted it, so a later
-                # listing provably consumed the swap.
-            }
-        }
-        closedir $dh;
-    }
-    if ( $donef && open my $mf, '>', $donef ) {
-        print {$mf} "done\n";
-        close $mf;
-    }
-    exit 0;
-}
-
 if ( _env('DD1123_CHILD') eq 'watchpair' ) {
     # The wait-loop admission cell's death clock:
     # waits for the start file the parent writes at
@@ -842,10 +802,20 @@ END {
 # the END cleanup signals only identities that still
 # verify: a fixture process that exited and whose pid was
 # recycled is never signalled in its replacement's place.
+# A caller holding a token captured in the same process
+# table read that proved the pid this run's passes it as
+# the second argument, and it is recorded as given, never
+# refreshed: a fresh read after the census names whoever
+# holds the number then, so a descendant that exited and
+# whose pid was recycled in the gap would be noted under
+# its replacement's generation and KILLed in END (issue
+# 479). An explicit undef is a tokenless census row and
+# notes nobody, rather than falling back to that fresh
+# read.
 sub _note_pid {
     my ($pid) = @_;
     return $pid if !$pid;
-    my $token = _start_token($pid);
+    my $token = @_ > 1 ? $_[1] : _start_token($pid);
     push @known_pairs, [ $pid, $token ] if defined $token;
     return $pid;
 }
@@ -1064,11 +1034,22 @@ sub _run_form {
 }
 
 sub _http_status {
-    my ($port) = @_;
+    my ( $port, $cap_deadline ) = @_;
+    return 0 if $cap_deadline && Time::HiRes::time() >= $cap_deadline;
     require IO::Socket::INET;
     require IO::Select;
+    # The connect stands inside the caller's deadline too:
+    # a probe begun a breath before it must not spend its
+    # whole connect timeout past it.
+    my $timeout = 3;
+    if ($cap_deadline) {
+        my $remain = $cap_deadline - Time::HiRes::time();
+        return 0 if $remain <= 0;
+        $timeout = $remain if $remain < $timeout;
+    }
     my $sock = IO::Socket::INET->new(
-        PeerHost => '127.0.0.1', PeerPort => $port, Proto => 'tcp', Timeout => 3 );
+        PeerHost => '127.0.0.1', PeerPort => $port, Proto => 'tcp',
+        Timeout  => $timeout );
     return 0 if !$sock;
     $sock->autoflush(1);
     print {$sock} "GET / HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n";
@@ -1077,10 +1058,15 @@ sub _http_status {
     # that accepts and stays silent must not block the
     # readiness polls past the bound their callers set.
     my $sel      = IO::Select->new($sock);
-    my $deadline = time() + 3;
+    # Ten seconds (issue 479): under the cover pool a live
+    # serve can take seconds to answer, and a short deadline
+    # reads it as dead every poll. The clocks above the read,
+    # not the read, bound the wait.
+    my $deadline = Time::HiRes::time() + 10;
+    $deadline = $cap_deadline if $cap_deadline && $cap_deadline < $deadline;
     my $line     = q{};
     while ( $line !~ /\n/ ) {
-        my $remain = $deadline - time();
+        my $remain = $deadline - Time::HiRes::time();
         last if $remain <= 0;
         last if !$sel->can_read($remain);
         my $buf;
@@ -1118,7 +1104,15 @@ sub _masters {
     return \%found;
 }
 
-sub _children_of {
+# One parent's children as pid and start-token pairs, the
+# token taken from the same /proc stat read that proved
+# the parentage (field 22, index 19 past the comm, as
+# _start_token reads it): the census and the generation
+# it proved can then never be separated by an exit and a
+# pid reuse between two reads (issue 479). A row whose
+# token does not read as digits carries undef; callers
+# that note or signal refuse it.
+sub _children_census_of {
     my ($ppid) = @_;
     my @kids;
     for my $dir ( glob('/proc/[0-9]*') ) {
@@ -1129,9 +1123,18 @@ sub _children_of {
         my $rp = rindex( $stat, ')' );
         next if $rp < 0;
         my @f = split ' ', substr( $stat, $rp + 2 );
-        push @kids, $1 if $f[1] == $ppid && $dir =~ m{/(\d+)$};
+        if ( $f[1] == $ppid && $dir =~ m{/(\d+)$} ) {
+            my $kid = $1;
+            my $token = defined $f[19] && $f[19] =~ /\A\d+\z/ ? $f[19] : undef;
+            push @kids, [ $kid, $token ];
+        }
     }
     return @kids;
+}
+
+sub _children_of {
+    my ($ppid) = @_;
+    return map { $_->[0] } _children_census_of($ppid);
 }
 
 # The pids holding a listening socket on a port, read from
@@ -1206,42 +1209,148 @@ sub _await_port_timewait_clear {
     }
 }
 
-sub _fixture_owned {
+# Issue 479, PR 582 review: ownership is a generation,
+# never a number. This helper used to discard the start
+# tokens @known_pairs was saved with and accept a bare pid
+# or numeric ancestry match, so a fixture pid recycled to
+# an unrelated port holder - or an unrelated holder whose
+# ancestry passed through a recycled fixture number - was
+# classified as this run's and sent KILL. Every noted pair
+# carries a token by construction (_note_pid and _pair
+# record a pid only where its token was read, from the same
+# /proc stat field _start_token reads now), so requiring
+# the proving root to still stand under a saved token costs
+# no legitimate cleanup: a live fixture root, and a live
+# descendant of one, match exactly as before. A noted
+# number standing under another generation proves nothing
+# and the walk carries on above it, since the kernel's ppid
+# chain is genuine ancestry and a token-exact root higher
+# up is still proof. No readable holder token, or no
+# token-exact root inside the bound, is unproven.
+# Input: holder pid. Output: the holder's own start token
+# where ownership is proven, undef otherwise, so the caller
+# can revalidate that exact generation before it signals.
+sub _fixture_owned_token {
     my ($pid) = @_;
-    my %known = map { ( $_->[0] => 1 ) } @known_pairs;
+    my $holder_token = _start_token($pid);
+    return undef if !defined $holder_token;
+    my %known;
+    push @{ $known{ $_->[0] } }, $_->[1]
+      for grep { defined $_->[1] } @known_pairs;
     my $cur = $pid;
     for ( 1 .. 8 ) {
-        return 1 if $known{$cur};
+        if ( $known{$cur} ) {
+            my $cur_token = $cur == $pid ? $holder_token : _start_token($cur);
+            return $holder_token
+              if defined $cur_token
+              && ( grep { $_ eq $cur_token } @{ $known{$cur} } )
+              && _alive( $cur, $cur_token );
+        }
         my $parent = _ppid_of($cur);
-        return 0 if !$parent || $parent == $cur;
+        return undef if !$parent || $parent == $cur;
         $cur = $parent;
     }
-    return 0;
+    return undef;
+}
+
+# Notes a standing master's whole descendant set, each
+# under its own start token, while the ancestry that
+# proves them this run's still stands. A serve's workers
+# inherit both listeners from the master, and once the
+# master is gone they are reparented away: a worker never
+# noted in its own right is then unrecognizable to the
+# port clearing below, however plainly this run spawned
+# it (build 1274, Muse VM leg: the fg-int master 64600
+# closed at 01:16:22 and holders 64611 and 64613, born
+# with it and gone within seconds, stood unrecognized
+# because the foreground cells noted the master alone).
+# Input: master pid. Output: the descendant pids noted.
+sub _note_serve_descendants {
+    my ($master) = @_;
+    return () if !$master;
+    my $desc = _descendants_of($master);
+    my @pids = sort { $a <=> $b } keys %$desc;
+    # The census token itself, never a refreshed read:
+    # see _note_pid.
+    _note_pid( $_, $desc->{$_} ) for @pids;
+    return @pids;
 }
 
 sub _clear_port_holders {
-    my ( $p1, $p2 ) = @_;
-    my @pids = ( _listener_pids($p1), _listener_pids($p2) );
-    return 1 if !@pids;
+    my ( $p1, $p2, $bound ) = @_;
+    $bound = 20 if !defined $bound;
     # Only fixture-owned holders are signalled - a pid
-    # this run noted, or a descendant of one (CodeRabbit
-    # finding 4910254195). An unrecognized holder is left
-    # standing and named; the calling cell's premises
-    # then fail on the held port, which is the honest
-    # outcome, rather than a foreign process being killed
-    # by a test's housekeeping.
-    my @own     = grep { _fixture_owned($_) } @pids;
-    my @foreign = grep { !_fixture_owned($_) } @pids;
-    diag("clearing leftover port holders before the port cell: @own") if @own;
-    diag("leaving unrecognized port holders standing: @foreign") if @foreign;
-    return 0 if @foreign;
-    kill 'KILL', @own;
-    my $deadline = time() + 10;
-    while ( time() < $deadline ) {
-        return 1 if !_listener_pids($p1) && !_listener_pids($p2);
+    # this run noted, or a descendant of one, in either
+    # case with the proving generation still standing
+    # under its saved start token (CodeRabbit finding
+    # 4910254195, and the PR 582 review above). An
+    # unrecognized holder is never signalled. It is,
+    # though, waited out inside one bound before it
+    # convicts the calling cell's premise: a serve's own
+    # ending is not synchronous with its ports, since
+    # Net::Server's close_children sends each worker a
+    # TERM, reaps once without waiting, and the master
+    # exits - so workers that were told to end, and do
+    # end, can hold both inherited listeners for seconds
+    # past the master on a loaded box, reparented and, if
+    # a respawn was never noted, unrecognizable (build
+    # 1274 above: the next serve bound the same two ports
+    # seconds later). One snapshot taken inside that gap
+    # failed a staging premise at once, with no wait at
+    # all. The wait masks nothing a cell judges: the
+    # cells that end a serve judge their recorded workers
+    # and trees dead in their own right first, and a
+    # holder still standing at the bound - wedged worker
+    # or true foreigner alike - is left standing, named
+    # with its parent and title, and the premise fails on
+    # the held port, which is the honest outcome, rather
+    # than a foreign process being killed by a test's
+    # housekeeping. Every poll classifies the holders as
+    # they stand then, in one pass, so a holder is never
+    # judged own in one list and foreign in the other, a
+    # recycled number is judged as its new generation,
+    # and a holder that simply ended clears honestly.
+    my $deadline = Time::HiRes::time() + $bound;
+    my %named;
+    while (1) {
+        my %seen;
+        my @pids = grep { !$seen{$_}++ }
+          ( _listener_pids($p1), _listener_pids($p2) );
+        return 1 if !@pids;
+        my ( @own, @foreign );
+        for my $pid (@pids) {
+            my $token = _fixture_owned_token($pid);
+            if ( defined $token ) { push @own, [ $pid, $token ] }
+            else                  { push @foreign, $pid }
+        }
+        # Each own holder's generation is revalidated
+        # immediately before its signal, pid by pid: a
+        # holder that ended and whose number was recycled
+        # since the classification, or whose token can no
+        # longer be read, takes no KILL, and the next poll
+        # judges the port as it stands.
+        for my $pair (@own) {
+            next if !_alive( $pair->[0], $pair->[1] );
+            diag( 'clearing leftover port holder before the port cell: '
+                  . $pair->[0] )
+              if !$named{ $pair->[0] }++;
+            kill 'KILL', $pair->[0];
+        }
+        if ( Time::HiRes::time() >= $deadline ) {
+            for my $pid (@foreign) {
+                my $cmd = _cmdline_of($pid);
+                $cmd =~ s/\s+\z//;
+                diag( "leaving unrecognized port holder standing past the ${bound}s self-exit wait: "
+                      . "pid $pid ppid " . ( _ppid_of($pid) // q{?} )
+                      . " title [$cmd]" );
+            }
+            diag( 'fixture-owned port holders still standing past the wait: '
+                  . join( ' ', map { $_->[0] } @own ) )
+              if @own && !@foreign;
+            return 0;
+        }
         Time::HiRes::sleep(0.25);
     }
-    return !_listener_pids($p1) && !_listener_pids($p2);
 }
 
 sub _ppid_of {
@@ -1290,14 +1399,496 @@ sub _collectors {
     return @found;
 }
 
+# Issue 479: the staging's readiness is judged against the
+# startup's observed progress, not the wall clock. Under the
+# cover pool's instrumented concurrency a serve's startup is
+# starved, not stopped: its processes keep burning CPU, its
+# log grows, its listener and its state record arrive, all of
+# it stretched past the fixed bounds the staging used to poll
+# against (the old fixed 120-second HTTP bound, the 30-second
+# identification window; the ticket's numbered bounds now
+# stand at 40 seconds with a 120-second cap for HTTP, so
+# the maximum never shrinks below the flat bound replaced,
+# and 30 seconds with a 90-second cap for identification,
+# both phases inside the one shared 180-second serve
+# deadline _start_serve sets), while a launch that is truly
+# dead shows none of it. The fingerprint below is that
+# progress, sampled from the serve's own signals only: the
+# serve log's size and mtime, the home's web state record
+# (pid, port and the record file's size and mtime), and the
+# own staging tree - its pid set, the listeners among it,
+# and its CPU ticks. A master new anywhere on the box and a
+# foreign listener on the port are neighbours, never this
+# staging's progress: pattern, novelty and port are
+# candidacy, not identity. The
+# waits in _start_serve fail only when a whole bound passes
+# with no change in the fingerprint - the bounds keep their
+# numbers, but they measure time without progress now, so a
+# starved startup is given exactly the time its own progress
+# earns and a dead one fails inside the original bound.
+sub _cpu_ticks {
+    my ($pid) = @_;
+    open my $fh, '<', "/proc/$pid/stat" or return 0;
+    my $stat = do { local $/; <$fh> };
+    close $fh;
+    return 0 if !$stat;
+    my $rp = rindex( $stat, ')' );
+    return 0 if $rp < 0;
+    my @f = split ' ', substr( $stat, $rp + 2 );
+    my $ticks = 0;
+    $ticks += $_ for grep { defined } @f[ 11, 12, 13, 14 ];
+    return $ticks;
+}
+
+# The own staging tree, the only processes whose activity
+# or liveness may speak for this launch. Two ties, the ones
+# _identified_master already accepts: descent from the CLI
+# this staging spawned (the CLI itself and its descendants,
+# recursively), and the detached master this home's own
+# state record corroborates - the record names its pid on
+# this port, that pid was not a master standing before the
+# launch, and it either holds the port or stands among the
+# masters new since the launch - with that
+# master's descendants. Nothing is adopted by ascending:
+# a detached master's parent can be init, whose tree is the
+# whole box. A neighbour master, however new, and a foreign
+# listener, however busy, meet neither tie and never enter.
+# Without a home and port the tree is the CLI's descent
+# alone. One /proc table per sample serves the tree, the
+# states and the children, so the readings agree.
+sub _staging_tree {
+    my ( $cli, $before, $home, $port ) = @_;
+    my ( %table, %children );
+    for my $dir ( glob('/proc/[0-9]*') ) {
+        my ($pid) = $dir =~ m{/(\d+)$};
+        next if !$pid;
+        open my $fh, '<', "$dir/stat" or next;
+        my $stat = do { local $/; <$fh> };
+        close $fh;
+        next if !$stat;
+        my $rp = rindex( $stat, ')' );
+        next if $rp < 0;
+        my @f = split ' ', substr( $stat, $rp + 2 );
+        next if @f < 2;
+        $table{$pid} = { state => $f[0], ppid => $f[1] };
+        push @{ $children{ $f[1] } }, $pid;
+    }
+    my @roots     = $cli ? ($cli) : ();
+    my @listeners = defined $port ? _listener_pids($port) : ();
+    if ( $home && defined $port ) {
+        my $state = _web_state($home);
+        if (   $state && $state->{pid} && $state->{port}
+            && $state->{port} == $port && $table{ $state->{pid} } )
+        {
+            my $spid = $state->{pid};
+            my $tied = !( $before || {} )->{$spid}
+              && grep { $_ == $spid } @listeners;
+            if ( !$tied ) {
+                my $masters = _masters();
+                $tied = $masters->{$spid} && !( $before || {} )->{$spid};
+            }
+            push @roots, $spid if $tied;
+        }
+    }
+    my %tree;
+    my @queue = @roots;
+    while (@queue) {
+        my $pid = shift @queue;
+        next if !$pid || $tree{$pid} || !$table{$pid};
+        $tree{$pid} = 1;
+        push @queue, @{ $children{$pid} || [] };
+    }
+    return {
+        tree      => \%tree,
+        table     => \%table,
+        children  => \%children,
+        listeners => [ grep { $tree{$_} } @listeners ],
+    };
+}
+
+sub _staging_fingerprint {
+    my ( $home, $log, $port, $cli, $before ) = @_;
+    my @parts;
+    my @lst = stat $log;
+    push @parts, 'log=' . ( @lst ? "$lst[7]:$lst[9]" : 'none' );
+    my $state = _web_state($home);
+    push @parts,
+      'state='
+      . ( $state && $state->{pid}
+          ? $state->{pid} . ':' . ( defined $state->{port} ? $state->{port} : 'unset' )
+          : 'none' );
+    my $paths = eval { Developer::Dashboard::PathRegistry->new( home => $home ) };
+    if ($paths) {
+        my $file = File::Spec->catfile( $paths->state_root, 'web.json' );
+        my @sst = stat $file;
+        push @parts, 'sfile=' . ( @sst ? "$sst[7]:$sst[9]" : 'none' );
+    }
+    # Own tree only: a neighbour master arriving, burning
+    # ticks or binding this port moves no part of this
+    # fingerprint, so somebody else's serve can neither
+    # reset the activity clock nor hold a dead staging to
+    # its cap.
+    my $own = _staging_tree( $cli, $before, $home, $port );
+    push @parts, 'listen=' . join( ',', @{ $own->{listeners} } );
+    my @pids = sort { $a <=> $b } keys %{ $own->{tree} };
+    push @parts, 'own=' . join( ',', @pids );
+    my $ticks = 0;
+    $ticks += _cpu_ticks($_) for @pids;
+    push @parts, "ticks=$ticks";
+    return join( '|', @parts );
+}
+
+# Issue 479, second design round: the liveness ground.
+# Activity alone cannot tell a dead staging from one parked
+# in its startup's own wait - alive, holding its descriptors,
+# no log growth, no record, no ticks - and cover build 42
+# convicted the companion-start staging in exactly that
+# phase. The liveness arm therefore samples the own staged
+# tree from /proc, recomputed at each sample: the CLI and
+# its descendants, and the detached master this home's
+# state record corroborates on this port with its
+# descendants (_staging_tree, never a neighbour master or
+# a foreign listener), because a parked parent is only
+# explained by
+# the descendant it waits on. A member is explained-alive
+# when it is runnable or in uninterruptible sleep, or when
+# it sleeps in a wait the staging itself explains. A zombie
+# explains nothing, and neither does a stopped process or a
+# tree whose members are all gone. A process that vanishes
+# mid-scan counts as no liveness for that process, never a
+# die. This file skips whole off Linux, so the arm never runs
+# where there is no /proc.
+sub _staging_liveness {
+    my ( $cli, $before, $home, $port ) = @_;
+    my $own      = _staging_tree( $cli, $before, $home, $port );
+    my %tree     = %{ $own->{tree} };
+    my %table    = %{ $own->{table} };
+    my %children = %{ $own->{children} };
+    for my $pid ( keys %tree ) {
+        my $state = $table{$pid}{state};
+        return 1 if $state eq 'R' || $state eq 'D';
+        next if $state ne 'S';
+        my $wchan = q{};
+        if ( open my $fh, '<', "/proc/$pid/wchan" ) {
+            $wchan = do { local $/; <$fh> } || q{};
+            close $fh;
+            $wchan =~ s/\s+\z//;
+        }
+        # A kernel that withholds the wait channel does not
+        # make a sleeping member dead: the cap, not this arm,
+        # is what bounds a park whose shape cannot be read.
+        return 1 if $wchan eq q{} || $wchan eq '0' || $wchan eq '-';
+        if ( $wchan =~ /do_wait|kernel_wait|wait_task/ ) {
+            # Waiting on a child explains the parent only
+            # while that child stands in the staged tree.
+            return 1 if grep { $tree{$_} && $table{$_}{state} ne 'Z' && $table{$_}{state} ne 'T' } @{ $children{$pid} || [] };
+            next;
+        }
+        # The staging's own sleeping shapes: its sleeps and
+        # retries (a nanosleep, and the poll a select-sleep
+        # parks in - the wait channel cannot tell that poll
+        # from a listener's, which is the honesty limit the
+        # cap exists for), a futex or condition wait inside a
+        # threaded member, a poll, select or epoll on the
+        # listener and the pipes and sockets the startup
+        # drives, the blocking reads and writes on those same
+        # descriptors, an accept, and a file lock. A pause or
+        # a signal wait is none of these and explains nothing.
+        return 1
+          if $wchan =~ /nanosleep|hrtimer|futex|poll|select|epoll|accept|locks_|flock|file_lock|pipe_|skb_|sock_|tcp_|unix_|inet_/;
+    }
+    return 0;
+}
+
+# The one two-clock judgement both staging phases call, so
+# the pins that drive it cover what both phases run and no
+# second copy can drift. Each phase supplies its own
+# readiness test and its own bound; this helper owns the
+# clocks. The activity clock keeps the first round's
+# judgement: a whole bound with no change in the staging
+# fingerprint and no explained liveness convicts, so a dead
+# launch still fails inside the original bound. The cap
+# clock bounds what liveness alone may hold: three times
+# the bound in total, never reset by activity or liveness,
+# so a wedged-but-alive staging is closed at the cap and
+# the wait is never open-ended. Neither clock convicts on a
+# stale reading: when either closes, readiness is rechecked
+# first, and a serve that answers at the recheck is ready
+# whatever the scan that crossed the clock saw. A caller may
+# also hand the wait a hard deadline shared with the phases
+# around it (_start_serve's one 180 seconds for HTTP plus
+# identification): the cap is then whichever closes first,
+# no poll, sleep or conviction recheck is given time past
+# the hard deadline, and a later phase gets only the
+# remainder. That ceiling is hard, not a time a reading may
+# be begun by: an HTTP probe is clamped to the deadline it
+# is handed, but nothing clamps a process-table scan, so a
+# scan begun inside the budget can return well past it
+# naming a master. Acceptance therefore rechecks the clock
+# every reading returned under - a result returning past
+# the hard deadline is convicted, however true, and no
+# poll or conviction recheck is even begun at or after it.
+# Inside the ceiling nothing is shrunk: own progress still
+# holds the wait to its cap, and a cap closing before the
+# ceiling still earns its recheck inside the remainder.
+# Without a hard deadline the wait keeps its own clocks
+# alone, the recheck a fresh probe under its own bound, so
+# readiness answering exactly at the cap is still seen.
+# Returns the
+# readiness test's true value, or undef when a clock closes
+# over a staging that still does not answer.
+sub _await_staging {
+    my ( $home, $log, $port, $cli, $before, $bound, $sample_every,
+        $ready_test, $hard_deadline ) = @_;
+    my $started     = Time::HiRes::time();
+    my $cap_seconds = 3 * $bound;
+    my $cap_deadline = $started + $cap_seconds;
+    if ( defined $hard_deadline && $hard_deadline < $cap_deadline ) {
+        $cap_deadline = $hard_deadline;
+        $cap_seconds  = $hard_deadline - $started;
+        $cap_seconds  = 0 if $cap_seconds < 0;
+    }
+    return undef if defined $hard_deadline && $started >= $hard_deadline;
+    # The one road every poll and every conviction recheck
+    # below asks through, so no arm can accept a reading
+    # another arm would convict. At the ceiling itself the
+    # budget is spent, so nothing new is begun; a reading
+    # returning exactly on it spent no more than the budget
+    # and stands, one returning past it does not. With no
+    # hard deadline this is the readiness test unchanged.
+    my $ask = sub {
+        my ($deadline) = @_;
+        return undef
+          if defined $hard_deadline && Time::HiRes::time() >= $hard_deadline;
+        my $ready = $ready_test->($deadline);
+        return undef
+          if defined $hard_deadline && Time::HiRes::time() > $hard_deadline;
+        return $ready;
+    };
+    my $last        = _staging_fingerprint( $home, $log, $port, $cli, $before );
+    my $quiet_since = $started;
+    my $last_beat   = $started;
+    my $poll        = 0;
+    while (1) {
+        my $ready = $ask->($cap_deadline);
+        return $ready if $ready;
+        if ( Time::HiRes::time() >= $cap_deadline ) {
+            # The conviction recheck never carries the cap
+            # deadline: the HTTP road refuses unread at or
+            # after the cap, so the expired deadline would
+            # refuse the very serve this recheck promises to
+            # ask. One fresh probe instead, clamped to the
+            # shared hard deadline when the caller set one -
+            # inside the budget, never past it - and under
+            # its own ten-second bound when none stands.
+            $ready = $ask->($hard_deadline);
+            return $ready if $ready;
+            return undef;
+        }
+        # No sleep crosses the cap either: the poll interval
+        # is clamped to what the clocks have left, so a wait
+        # whose remainder is not a whole interval still ends
+        # on its deadline, not an interval past it.
+        my $sleep  = 0.5;
+        my $remain = $cap_deadline - Time::HiRes::time();
+        $sleep = $remain if $remain < $sleep;
+        Time::HiRes::sleep($sleep) if $sleep > 0;
+        $poll++;
+        # A heartbeat at least once per bound, never rarer than
+        # sixty seconds (issue 479, visiting hostile read),
+        # checked on EVERY poll, never only on fingerprint
+        # samples: a silent listener holds a status read up to
+        # ten seconds, so a fourth-poll check first spoke near
+        # 42 seconds against a 30-second bound. The interval
+        # is half the owed cadence, so one slow probe cannot
+        # push a beat past the bound or the sixty seconds.
+        my $beat_now = Time::HiRes::time();
+        if ( $beat_now - $last_beat >= ( $bound < 60 ? $bound : 60 ) / 2 ) {
+            $last_beat = $beat_now;
+            diag( sprintf
+                  'issue 479 staging heartbeat: port %d waiting %.0fs of a %ds bound, cap %.0fs',
+                $port, $beat_now - $started, $bound, $cap_seconds );
+        }
+        next if $poll % $sample_every;
+        my $fp  = _staging_fingerprint( $home, $log, $port, $cli, $before );
+        my $now = Time::HiRes::time();
+        # Dead is dead (issue 479, visiting hostile read):
+        # the CLI exited and nothing stands on its port, so
+        # no neighbour master's liveness may hold the wait to
+        # the cap. A background CLI exits only on its staging
+        # verdict, and a foreground CLI is the serve itself,
+        # so an exited CLI over a clear port has nothing
+        # still starting. Readiness is rechecked first.
+        if ( process_exited($cli) && !_listener_pids($port) ) {
+            $ready = $ask->($hard_deadline);
+            return $ready if $ready;
+            return undef;
+        }
+        if ( $fp ne $last ) {
+            $last        = $fp;
+            $quiet_since = $now;
+        }
+        my $cap_closed      = $now >= $cap_deadline;
+        my $activity_closed = $now - $quiet_since >= $bound;
+        next if !$cap_closed && !$activity_closed;
+        next if !$cap_closed
+          && _staging_liveness( $cli, $before, $home, $port );
+        $ready = $ask->($hard_deadline);
+        return $ready if $ready;
+        return undef;
+    }
+}
+
+# The HTTP readiness wait for a serve this staging launched:
+# _http_status is polled as _await_http polls it, under the
+# shared two-clock judgement, the fingerprint sampled every
+# fourth poll. Returns 1 when the serve answers, 0 when a
+# clock closes over a staging that still does not.
+sub _await_serve_ready {
+    my ( $home, $log, $port, $cli, $before, $bound, $hard_deadline ) = @_;
+    my $ready = _await_staging(
+        $home, $log, $port, $cli, $before, $bound, 4,
+        sub { _http_status( $port, $_[0] ) ? 1 : undef }, $hard_deadline );
+    return $ready ? 1 : 0;
+}
+
+# One settle reading for a serve start racing a stop, the
+# ready arms the default-port loop and the issue 479 pins
+# both call. Left when a new master holds the web port, or
+# the CLI has exited with a listener
+# surviving on either port - the CLI's exit settles the
+# attempt only when nothing of the start survives on
+# either port (CodeRabbit finding 4915493076): a worker
+# can outlive its master on the web port, and a survivor
+# on the realtime port is a leftover of the start all the
+# same. Clean when the CLI has exited and both ports
+# clear: a neighbour master off both ports is box-wide
+# noise and never blocks clean (issue 479, visiting
+# hostile read). Unsettled otherwise - a CLI standing
+# has settled nothing yet.
+sub _serve_settle_state {
+    my ( $web_port, $ws_port, $before, $cli ) = @_;
+    my $after = _masters();
+    my @new = grep { !$before->{$_} } keys %$after;
+    my %held = map { ( $_ => 1 ) } _listener_pids($web_port);
+    return 'left' if grep { $held{$_} } @new;
+    if ( process_exited($cli) ) {
+        %held = map { ( $_ => 1 ) } _listener_pids($web_port);
+        my %held_ws = map { ( $_ => 1 ) } _listener_pids($ws_port);
+        return ( %held || %held_ws ) ? 'left' : 'clean';
+    }
+    return 'unsettled';
+}
+
+# One identification reading: the master this launch can be
+# tied to at this moment, or undef while the process-table
+# scan and the serve's own state record are still settling.
+# The tie rules are the window's own and unchanged by issue
+# 479; only the clock that judges the window is shared.
+sub _identified_master {
+    my ( $home, $port, $cli, $before ) = @_;
+    my $after = _masters();
+    my @new = grep { !$before->{$_} } keys %$after;
+    my %held = map { ( $_ => 1 ) } _listener_pids($port);
+    my @own = grep { $held{$_} } @new;
+    # The candidate must also be tied to this launch
+    # (CodeRabbit finding 4909684058's round, 4910254163):
+    # the CLI process itself (the foreground form), its child
+    # while it stands, or the master this home's own state
+    # record corroborates - the record is written by the
+    # serve this CLI launched, into the home only that serve
+    # uses, and survives the detached serve's reparenting. A
+    # foreign master that binds the port inside the window
+    # meets none of the three.
+    my $state0 = _web_state($home);
+    my @tied = grep {
+        my $cand = $_;
+        $cand == $cli
+          || ( _ppid_of($cand) || 0 ) == $cli
+          || ( $state0 && $state0->{pid} && $state0->{port}
+            && $state0->{port} == $port
+            && $state0->{pid} == $cand )
+    } @own;
+    return $tied[0] if @tied == 1;
+    # The serve's own record: the pid the fixture home's web
+    # state names IS the serve's master - the state writer
+    # records the master pid itself - and the state is this
+    # home's, keyed to its own runtime, with its port the
+    # port this serve was started on. Accept the recorded
+    # pid itself when it stands among the new masters or
+    # holds this port; its parent is not the master, and
+    # after the CLI exits that parent can be the init
+    # process (CodeRabbit finding 4911214255).
+    my $state = _web_state($home);
+    if ( $state && $state->{pid} && $state->{port} && $state->{port} == $port ) {
+        my $spid = $state->{pid};
+        return $spid if grep { $_ == $spid } @new;
+        return $spid if $held{$spid} && _alive( $spid, _start_token($spid) );
+    }
+    return undef;
+}
+
+# Issue 479, cover 47: a staging failure names the death.
+# Two foreground serves died before listening and the
+# console held nothing but the red cell, in every cover to
+# date: the serve log and the CLI exit were never read. The
+# tail and the exit go to the console through this one
+# helper, so the next death is evidence, not a guess.
+sub _diag_staging_failure {
+    my ( $log, $cli, $tag ) = @_;
+    my $exit = 'still standing';
+    if ( $cli && process_exited($cli) ) {
+        my $status = eval { wait_process($cli) };
+        $exit = defined $status ? "exit status $status" : 'exit status unreaped';
+    }
+    my @lines = split /\n/, _slurp($log);
+    @lines = @lines > 20 ? @lines[ -20 .. -1 ] : @lines;
+    diag( "serve $tag staging failure: CLI $exit; log tail: "
+          . ( @lines ? join( ' | ', @lines ) : '(empty log)' ) );
+    return 1;
+}
+
+# Issue 479, cover 48: a separate home gets its own
+# realtime port. Unconfigured, every companion bound the
+# box-wide default 7531 and collided across the cover pool
+# - t/05's real serves included. Explicit registry, never
+# the singleton, and the port is returned for the caller.
+{ my %assigned;
+  sub _unique_free_port {
+    for ( 1 .. 100 ) { my $p = Local::WebSocketProbe::free_port(); return $p if !$assigned{$p}++; }
+    die 'no unassigned free port';
+  } }
+sub _configure_home_ws {
+    my ($home) = @_;
+    require Developer::Dashboard::Config;
+    require Developer::Dashboard::PathRegistry;
+    my $paths  = Developer::Dashboard::PathRegistry->new( home => $home );
+    my $config = Developer::Dashboard::Config->for_paths($paths);
+    my $port   = _unique_free_port();
+    Local::WebSocketProbe::set_web_config( $config, { websocket_port => $port } );
+    return $port;
+}
+
 sub _start_serve {
     my ( $home, $port, $workers, $tag, %opts ) = @_;
-    my $before = _masters();
+    # One shared serve deadline, set before anything is
+    # scanned or spawned: 180 seconds at most for the HTTP
+    # staging and the identification together. The HTTP wait
+    # keeps its 120-second cap inside it - never shrunk to
+    # meet the sum - its conviction recheck is clamped to
+    # the deadline, and identification gets only the
+    # remainder, so two phases each honouring their own
+    # clocks can no longer spend about 210 between them.
+    # Cleanup after a failed identification stands outside
+    # this budget; the deadline bounds the staging waits.
+    my $deadline = Time::HiRes::time() + 180;
+    my $before   = _masters();
     my $log = File::Spec->catfile( $home, 'wscratch', "serve-$tag.log" );
     my @args = ( 'serve', '--host', '127.0.0.1', '--port', $port, '--workers', $workers );
     push @args, '--foreground' if $opts{foreground};
     my $cli = _spawn_cli( $home, $log, @args );
-    my $ready = _await_http( $port, 120 );
+    my $ready =
+      _await_serve_ready( $home, $log, $port, $cli, $before, 40, $deadline );
     my $master;
     if ($ready) {
         # Identification polls briefly: the process-table
@@ -1306,60 +1897,29 @@ sub _start_serve {
         # readiness by seconds under load. Another master
         # starting anywhere on the box inside the window
         # must not be adopted as this serve's, and descent
-        # from the CLI process cannot settle it - a
-        # detached serve is reparented away from its CLI
-        # before identification runs.
-        my $deadline = time() + 30;
-        while ( !defined $master && time() < $deadline ) {
-            my $after = _masters();
-            my @new = grep { !$before->{$_} } keys %$after;
-            my %held = map { ( $_ => 1 ) } _listener_pids($port);
-            my @own = grep { $held{$_} } @new;
-            # The candidate must also be tied to this
-            # launch (CodeRabbit finding 4909684058's
-            # round, 4910254163): the CLI process itself
-            # (the foreground form), its child while it
-            # stands, or the master this home's own state
-            # record corroborates - the record is written
-            # by the serve this CLI launched, into the
-            # home only that serve uses, and survives the
-            # detached serve's reparenting. A foreign
-            # master that binds the port inside the window
-            # meets none of the three.
-            my $state0 = _web_state($home);
-            my @tied = grep {
-                my $cand = $_;
-                $cand == $cli
-                  || ( _ppid_of($cand) || 0 ) == $cli
-                  || ( $state0 && $state0->{pid} && $state0->{port}
-                    && $state0->{port} == $port
-                    && $state0->{pid} == $cand )
-            } @own;
-            if ( @tied == 1 ) { $master = $tied[0]; last; }
-            # The serve's own record: the pid the fixture
-            # home's web state names IS the serve's master
-            # - the state writer records the master pid
-            # itself - and the state is this home's, keyed
-            # to its own runtime, with its port the port
-            # this serve was started on. Accept the
-            # recorded pid itself when it stands among the
-            # new masters or holds this port; its parent is
-            # not the master, and after the CLI exits that
-            # parent can be the init process (CodeRabbit
-            # finding 4911214255).
-            my $state = _web_state($home);
-            if ( $state && $state->{pid} && $state->{port} && $state->{port} == $port ) {
-                my $spid = $state->{pid};
-                if ( grep { $_ == $spid } @new ) { $master = $spid; last; }
-                if ( $held{$spid} && _alive( $spid, _start_token($spid) ) ) {
-                    $master = $spid;
-                    last;
-                }
-            }
-            Time::HiRes::sleep(0.5);
-        }
+        # from the CLI process cannot settle it - a detached
+        # serve is reparented away from its CLI before
+        # identification runs. Issue 479: the window is
+        # judged by the same two clocks as the HTTP wait, the
+        # one shared judgement both phases call - 30 seconds
+        # with no activity and no explained liveness, or 90
+        # seconds in total, and never past the remainder of
+        # the one 180-second serve deadline - sampled every
+        # iteration, with the tie rechecked before either
+        # clock convicts.
+        $master = _await_staging(
+            $home, $log, $port, $cli, $before, 30, 1,
+            sub { _identified_master( $home, $port, $cli, $before ) },
+            $deadline );
         if ( defined $master ) {
             _note_pid($master);
+            # The workers too, while the master stands to
+            # prove them: they inherit both listeners and
+            # outlive the master by seconds on its own
+            # ending, reparented, so a worker noted only
+            # through its master is unrecognizable exactly
+            # when the next cell's port clearing meets it.
+            _note_serve_descendants($master);
         }
         else {
             # Identification failed: the serve is stopped
@@ -1367,11 +1927,12 @@ sub _start_serve {
             # left standing to answer the next section's
             # readiness on the shared port, and the staging
             # is reported not ready.
-            diag("serve $tag: master identification unverifiable inside 30 seconds");
+            diag("serve $tag: master identification unverifiable inside the two-clock staging judgement");
             _run_form( $home, "$tag-ident-stop", 'stop' );
             $ready = 0;
         }
     }
+    _diag_staging_failure( $log, $cli, $tag ) if !$ready;
     return ( $ready, $master, $cli );
 }
 
@@ -1397,14 +1958,67 @@ sub _web_state {
     return ( $state && ref $state eq 'HASH' ) ? $state : undef;
 }
 
+# _record_own_serve($home, $pid, $port)
+# Issue 479: the record a real serve's spawner writes for
+# its own generation - pid, endpoint, kind, runtime/home
+# scope and the live start token read now - plus its
+# pidfile. A fixture standing under a title alone is a
+# neighbour until this proof stands beside it.
+# Input: fixture home, live pid, port. Output: true when a
+# token could be read and recorded.
+sub _record_own_serve {
+    my ( $home, $pid, $port ) = @_;
+    require Developer::Dashboard::PathRegistry;
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::RuntimeManager;
+    my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+    my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+    make_path( $paths->state_root );
+    my $rm = bless { paths => $paths, files => $files },
+      'Developer::Dashboard::RuntimeManager';
+    my %identity = $rm->_record_identity_fields( $pid, 'serve' );
+    return 0 if !defined $identity{startticks} && !defined $identity{starttime};
+    $files->write( 'web_pid', "$pid\n" );
+    $rm->_write_web_state( {
+        pid => $pid + 0, port => $port + 0, host => '127.0.0.1',
+        status => 'running', %identity } );
+    return 1;
+}
+
+# A root's descendants as pid to start token, each token
+# captured in the census read that proved its parentage,
+# never a bare pid a caller re-reads a generation for
+# afterwards (issue 479: that gap noted a recycled pid
+# under its replacement's token, and END then KILLed the
+# replacement). The walk carries generations, not
+# numbers: a parent is expanded only where the token the
+# census bound for it still stands before its children
+# scan and again after it, since the scan is many table
+# reads and a parent that exited and was recycled inside
+# it would otherwise lend the replacement's children to
+# this tree. The root's token is read as the census
+# opens and held to the same before-and-after rule. A
+# tokenless row, a root already gone, and a scan whose
+# parent generation did not stand through it admit
+# nobody - a leftover is visible, a stranger killed is
+# gone. Input: root pid. Output: pid-to-token hash
+# reference.
 sub _descendants_of {
     my ($root) = @_;
+    my $root_token = $root ? _start_token($root) : undef;
+    return {} if !defined $root_token;
     my %seen;
-    my @queue = ($root);
+    my @queue = ( [ $root, $root_token ] );
     while (@queue) {
-        my $p = shift @queue;
-        for my $kid ( _children_of($p) ) {
-            next if $seen{$kid}++;
+        my ( $p, $token ) = @{ shift @queue };
+        my $before = _start_token($p);
+        next if !defined $before || $before ne $token;
+        my @kids = _children_census_of($p);
+        my $after = _start_token($p);
+        next if !defined $after || $after ne $token;
+        for my $kid (@kids) {
+            next if !defined $kid->[1] || exists $seen{ $kid->[0] };
+            $seen{ $kid->[0] } = $kid->[1];
             push @queue, $kid;
         }
     }
@@ -1797,8 +2411,8 @@ my $home = Local::WebSocketProbe::make_home();
 local $ENV{HOME} = $home;
 _write_fixtures($home);
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
-my $port   = Local::WebSocketProbe::free_port();
-my $wsport = Local::WebSocketProbe::free_port();
+my $port   = _unique_free_port();
+my $wsport = _unique_free_port();
 Local::WebSocketProbe::set_web_config( $config, { websocket_port => $wsport } );
 
 sub _descendants {
@@ -1859,9 +2473,10 @@ sub _await_frame1 {
 # with the harness steward against its creator's life, so a
 # home made by a short-lived child would be released when
 # that child exits, before the parent ever serves from it.
-my $by_port = Local::WebSocketProbe::free_port();
+my $by_port = _unique_free_port();
 my $by_home = Local::WebSocketProbe::make_home();
 _write_fixtures($by_home);
+    _configure_home_ws($by_home);
 # The bystander home is deliberately NOT configured in
 # this process: the paths registry is a per-process
 # singleton bound to the first home it reads, so a second
@@ -2138,12 +2753,25 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
         _judge_alive( "fg-$tag: the Ajax tree stands before the signal", $pairs );
         _judge_alive( "fg-$tag: the producer family stands before the signal", $wfam );
         my $master_pair = _pair( $master, "fg-$tag:master" );
+        # The worker set as it stands at the signal, late
+        # respawns included, each under its own token.
+        # The master exits without waiting for them
+        # (close_children TERMs and reaps once), so their
+        # ending is judged in its own right below rather
+        # than left for the next cell's port clearing to
+        # meet unrecognized, as build 1274 met it.
+        _note_serve_descendants($master);
+        my @worker_pairs = map { _pair( $_, "fg-$tag:worker:$_" ) }
+          grep { _cmdline_of($_) =~ /^starman worker/ } _children_of($master);
+        ok( @worker_pairs >= 1, "fg-$tag: the serve workers stand before the signal (premise)" );
         kill $sig, $master;
         _judge_dead( "a direct $sig ends the foreground serve", [$master_pair], 10 );
         _judge_dead( "a direct $sig terminates the Ajax tree through the serve's own teardown",
             $pairs, 10 );
         _judge_dead( "a direct $sig terminates the producer family through the serve's own teardown",
             $wfam, 10 );
+        _judge_dead( "a direct $sig terminates the serve workers, not only the master",
+            \@worker_pairs, 30 );
         _kill_pairs($pairs);
         _kill_pairs($wfam);
         _stop_quietly($home) if _http_status($port);
@@ -2157,7 +2785,14 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
 # the teardown on the very path that exists for a wedged
 # teardown would defeat it.
 {
-    my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'fg-second', foreground => 1 );
+    # The 439 precondition (issue 479, cover 47): the shared
+    # port carries the previous cell's teardown, and a
+    # foreground bind has no address-in-use retry.
+    my $pre = _clear_port_holders( $port, $wsport )
+      && _await_port_timewait_clear($port)
+      && _await_port_timewait_clear($wsport);
+    diag('fg-second: the shared-port precondition did not settle') if !$pre;
+    my ( $ready, $master, $cli ) = $pre ? _start_serve( $home, $port, 4, 'fg-second', foreground => 1 ) : ( 0, undef, undef );
     ok( $ready && $master, 'second signal: the foreground serve staged' );
     if ( $ready && $master ) {
         # The staged tree is a stubborn one, whose root
@@ -2337,13 +2972,13 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
             # then the master takes a KILL and no stop
             # path runs on the record.
             my $desc = _descendants_of($master);
-            my @desc_pairs = map { [ $_, _start_token($_), 'xgen:desc' ] } keys %$desc;
+            my @desc_pairs = map { [ $_, $desc->{$_}, 'xgen:desc' ] } keys %$desc;
             kill 'KILL', $master if _alive( $master, _start_token($master) );
             _kill_pairs( \@desc_pairs );
             _await_exit( $cli, 10 );
             ok( defined $record_file && -f $record_file,
                 'cross-generation: the stale record survives the first serve ending unnoticed' );
-            my $port2 = Local::WebSocketProbe::free_port();
+            my $port2 = _unique_free_port();
             my ( $ready2, $master2, $cli2 ) = _start_serve( $home, $port2, 4, 'xgen2' );
             ok( $ready2, 'cross-generation: the second serve staged' );
             if ($ready2) {
@@ -2389,7 +3024,8 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
 {
     my $tk_home = Local::WebSocketProbe::make_home();
     _write_fixtures($tk_home);
-    my $tk_port = Local::WebSocketProbe::free_port();
+    _configure_home_ws($tk_home);
+    my $tk_port = _unique_free_port();
     my $empty   = File::Spec->catdir( $tk_home, 'wscratch', 'empty-procfs' );
     make_path($empty);
     my $log = File::Spec->catfile( $tk_home, 'wscratch', 'ajaxstaged.log' );
@@ -2540,7 +3176,8 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
 {
     my $es_home = Local::WebSocketProbe::make_home();
     _write_fixtures($es_home);
-    my $es_port = Local::WebSocketProbe::free_port();
+    _configure_home_ws($es_home);
+    my $es_port = _unique_free_port();
     my ( $ready, $master, $cli ) = _start_serve( $es_home, $es_port, 2, 'escslow' );
     ok( $ready, 'escapee plus slow exit: the serve staged' );
     if ($ready) {
@@ -2606,7 +3243,12 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
         Listen => 5, ReuseAddr => 0 );
     ok( $ear, 'companion-start failure: the companion port is occupied before the serve starts' );
     if ($ear) {
-        my ( $ready, $master, $cli ) = _start_serve( $home, $port, 4, 'compfail', foreground => 1 );
+        # Web port only: the companion port is occupied on
+        # purpose, by this cell's own ear.
+        my $pre = _clear_port_holders( $port, $port )
+          && _await_port_timewait_clear($port);
+        diag('compfail: the web-port precondition did not settle') if !$pre;
+        my ( $ready, $master, $cli ) = $pre ? _start_serve( $home, $port, 4, 'compfail', foreground => 1 ) : ( 0, undef, undef );
         ok( $ready && $master, 'companion-start failure: the foreground serve staged' );
         if ( $ready && $master ) {
             my ( $dpid, $pairs ) = _drive_ajax( $home, $port, 'tree.pl', q{}, 'tree', 3 );
@@ -2641,7 +3283,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
 {
     my $fm_home = Local::WebSocketProbe::make_home();
     _write_fixtures($fm_home);
-    my $fm_port = Local::WebSocketProbe::free_port();
+    my $fm_port = _unique_free_port();
     my $count_file = File::Spec->catfile( $fm_home, 'wscratch', 'fakemaster-count.txt' );
     my $ready_file = File::Spec->catfile( $fm_home, 'wscratch', 'fakemaster-ready.txt' );
     my $fm_log     = File::Spec->catfile( $fm_home, 'wscratch', 'fakemaster.log' );
@@ -2668,6 +3310,17 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
             File::Spec->catfile( $fm_paths->state_root, 'web.json' ),
             Developer::Dashboard::JSON::json_encode(
                 { pid => $fm_pid + 0, port => $fm_port + 0, host => '127.0.0.1' } ) );
+        # Issue 479: title, listener and a tokenless record
+        # prove nobody - that stop signals nothing. The same
+        # master under its token-exact record is the control
+        # the one-TERM judgement needs.
+        _run_form( $fm_home, 'dupterm-unproven', 'stop' );
+        my $unproven_deliveries = 0;
+        if ( open my $ucf, '<', $count_file ) { $unproven_deliveries++ while <$ucf>; close $ucf; }
+        ok( $unproven_deliveries == 0 && !process_exited($fm_pid),
+            'duplicate TERM: the unproven titled listener under a tokenless record is never signalled' );
+        ok( _record_own_serve( $fm_home, $fm_pid, $fm_port ),
+            'duplicate TERM premise: the master token record stands' );
         _run_form( $fm_home, 'dupterm-stop', 'stop' );
         my $deliveries = 0;
         if ( open my $cf, '<', $count_file ) { $deliveries++ while <$cf>; close $cf; }
@@ -2694,6 +3347,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
 {
     my $zn_home = Local::WebSocketProbe::make_home();
     _write_fixtures($zn_home);
+    _configure_home_ws($zn_home);
     my $zn_empty = File::Spec->catdir( $zn_home, 'wscratch', 'empty-procfs' );
     make_path($zn_empty);
     my $zn_log = File::Spec->catfile( $zn_home, 'wscratch', 'ajaxstaged-zn.log' );
@@ -2718,7 +3372,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     kill 'KILL', $driver;
     _await_exit( $driver, 15 );
     _judge_alive( 'zone token: the staged tree survives its spawner', $pairs );
-    my $zn_port = Local::WebSocketProbe::free_port();
+    my $zn_port = _unique_free_port();
     my ( $ready, $master, $cli ) = _start_serve( $zn_home, $zn_port, 2, 'zone' );
     ok( $ready, 'zone token: the cash-out serve staged' );
     if ($ready) {
@@ -2959,8 +3613,17 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     my $uepoch = int( Developer::Dashboard::CollectorRunner->_process_creation_epoch_posix($upid) );
     my $recfile = File::Spec->catfile( $dir, "$upid.record" );
     if ( open my $rf, '>', $recfile ) {
-        my $bogus = $uepoch + 100000;
-        print {$rf} "pid=$upid\npgid=$upid\nstarttime=$bogus\nroot=$upid\nsingleton=\npair=$rpid:$repoch\n";
+        # Issue 479: the recorded worker is the EARLIER
+        # generation of the pid, standing before its own
+        # retained child - a tree holds nobody older than
+        # its worker, so a record stamped after the child
+        # names no tree the child could belong to. The
+        # record carries its runtime, home and ajax kind,
+        # as the spawner wrote it.
+        my $earlier = $repoch - 100000;
+        print {$rf} "pid=$upid\npgid=$upid\nstarttime=$earlier\nroot=$upid\nsingleton=\n"
+          . 'runtime=' . $paths->state_root . "\n"
+          . 'home=' . $paths->home . "\nkind=ajax\npair=$rpid:$repoch\n";
         close $rf;
     }
     my $rm = bless { files => $files }, 'Developer::Dashboard::RuntimeManager';
@@ -3057,7 +3720,8 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
 {
     my $nl_home = Local::WebSocketProbe::make_home();
     _write_fixtures($nl_home);
-    my $nl_port = Local::WebSocketProbe::free_port();
+    _configure_home_ws($nl_home);
+    my $nl_port = _unique_free_port();
     my ( $ready, $master, $cli ) = _start_serve( $nl_home, $nl_port, 2, 'escnl' );
     ok( $ready, 'newline census: the serve staged' );
     if ($ready) {
@@ -3072,6 +3736,151 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
         _kill_pairs($pairs);
         _stop_quietly($nl_home) if _http_status($nl_port);
     }
+}
+
+# The recycled cells' table hand, as a rendezvous
+# rather than a timed helper process. The first shape
+# spawned a helper that slept two seconds and then
+# rewrote the staged root, and judged the cash-out
+# outlasted its done marker by a second; on a loaded
+# Muse VM (proof 1270) the helper was starved past
+# the whole cash-out - the swap landed at the
+# cash-out's own closing second - so the evidence
+# premise went red on scheduling luck, and even green
+# it only inferred consumption from two whole-second
+# clocks. This probe, on the record-reread probe's
+# precedent below, holds no clock at all: the real
+# cash-out runs whole, its real listing read and its
+# real signal send are wrapped and otherwise
+# untouched, and the swap is keyed to the cash-out's
+# own steps. A TERM the cash-out actually sends to
+# the recorded tree arms the swap; the very next
+# listing the cash-out takes first rewrites the
+# staged root synchronously, in this process, and
+# only then reads it - so that listing cannot return
+# the old table, and every later pass (the wait
+# loop's re-walks, the KILL step's own listing, the
+# settle) reads the recycled world. The wrapper also
+# records what each listing in fact carried: the
+# recorded worker under its own token with no
+# presented child before the swap, and after it the
+# worker's pid under the unrelated process's token
+# with the child presented as its descendant. The
+# evidence the cells judge is those records, never a
+# time: a cash-out that sends the tree no TERM, or
+# takes no listing after it, or is handed a listing
+# the swap did not reach, leaves the evidence red -
+# the premise stays load-bearing, it is only no
+# longer a race. The cash-out does list again by its
+# own shape (the wait loop while anything stands,
+# and the KILL step's listing unconditionally), so
+# the rendezvous is achievable without the cell
+# driving any pass itself.
+package D2RecycledTableProbe;
+use parent 'Developer::Dashboard::RuntimeManager';
+
+sub _gated_kill {
+    my ( $self, $sig, $proof, @pids ) = @_;
+    my $sent = $self->SUPER::_gated_kill( $sig, $proof, @pids );
+    my $swap = $self->{_probe_swap};
+    if ( $swap
+        && $sig eq 'TERM'
+        && $sent
+        && !defined $self->{_probe_term_after_listings}
+        && grep { $_ == $swap->{worker} || $_ == $swap->{descendant} } @pids )
+    {
+        $self->{_probe_term_after_listings} = $self->{_probe_listings} || 0;
+    }
+    return $sent;
+}
+
+sub _probe_rewrite_table {
+    my ($self) = @_;
+    my $swap = $self->{_probe_swap} or return 0;
+    opendir my $dh, $swap->{from} or return 0;
+    my @entries = grep {/^\d+\z/} readdir $dh;
+    closedir $dh;
+    return 0 if !@entries;
+    for my $entry (@entries) {
+        my $sfile = File::Spec->catfile( $swap->{from}, $entry, 'stat' );
+        open my $sf, '<', $sfile or return 0;
+        my $text = do { local $/; <$sf> };
+        close $sf;
+        return 0 if !defined $text || $text eq q{};
+        my $ddir = File::Spec->catdir( $swap->{to}, $entry );
+        File::Path::make_path($ddir);
+        open my $df, '>', File::Spec->catfile( $ddir, 'stat' ) or return 0;
+        print {$df} $text;
+        close $df or return 0;
+    }
+    return 1;
+}
+
+sub _proc_tree_rows {
+    my $self = shift;
+    $self->{_probe_listings} = ( $self->{_probe_listings} || 0 ) + 1;
+    if ( defined $self->{_probe_term_after_listings}
+        && !defined $self->{_probe_swapped_at}
+        && $self->_probe_rewrite_table )
+    {
+        $self->{_probe_swapped_at} = $self->{_probe_listings};
+    }
+    my $rows = $self->SUPER::_proc_tree_rows;
+    my $swap = $self->{_probe_swap};
+    if ( $swap && $rows ) {
+        my %by_pid = map { $_->{pid} => $_ } @$rows;
+        my $worker = $by_pid{ $swap->{worker} };
+        my $child  = $by_pid{ $swap->{child} };
+        if ( !defined $self->{_probe_swapped_at} ) {
+            $self->{_probe_pre_swap} = 1
+              if $worker
+              && defined $worker->{ticks}
+              && $worker->{ticks} == $swap->{worker_ticks}
+              && !$child;
+        }
+        elsif ( $worker
+            && defined $worker->{ticks}
+            && $worker->{ticks} == $swap->{recycled_ticks}
+            && $child
+            && $child->{ppid} == $swap->{worker}
+            && defined $child->{ticks}
+            && $child->{ticks} == $swap->{child_ticks} )
+        {
+            $self->{_probe_consumed} = ( $self->{_probe_consumed} || 0 ) + 1;
+            $self->{_probe_first_consumed} = $self->{_probe_listings}
+              if !defined $self->{_probe_first_consumed};
+        }
+    }
+    return $rows;
+}
+
+package main;
+
+# Whether a recycled cell's rendezvous in fact ran:
+# a pre-swap listing carrying the recorded worker,
+# the cash-out's own TERM to that tree, and the first
+# listing after that TERM - not some later one, so
+# no pass after the TERM judged the old table -
+# carrying the recycled pid and its presented child.
+# Returns the verdict and, for the diagnostic, the
+# probe's records in one line.
+sub _recycled_swap_evidence {
+    my ($rm) = @_;
+    my $term  = $rm->{_probe_term_after_listings};
+    my $first = $rm->{_probe_first_consumed};
+    my $ok    = ( $rm->{_probe_pre_swap}
+          && defined $term
+          && defined $first
+          && $first == $term + 1 ) ? 1 : 0;
+    my $line = join( ', ',
+        'listings=' . ( $rm->{_probe_listings} || 0 ),
+        'pre-swap=' . ( $rm->{_probe_pre_swap} ? 'yes' : 'no' ),
+        'term-after-listing=' . ( defined $term ? $term : 'never' ),
+        'swapped-at='
+          . ( defined $rm->{_probe_swapped_at} ? $rm->{_probe_swapped_at} : 'never' ),
+        'first-consumed=' . ( defined $first ? $first : 'never' ),
+        'consumed=' . ( $rm->{_probe_consumed} || 0 ) );
+    return ( $ok, $line );
 }
 
 # The recycled-pid cell, ahead of the fix for the
@@ -3091,8 +3900,9 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
 # failed-listing cell's precedent: a recorded tree
 # staged under the real root, the cash-out driven
 # under a staged root that first copies the real
-# table for the recorded pids, and a helper that
-# rewrites the staged root inside the signal window
+# table for the recorded pids, and the rendezvous
+# probe above, which rewrites the staged root at
+# the first listing after the cash-out's own TERM
 # so the worker's pid stands there under an
 # unrelated process's own start token, with that
 # process's child presented as the recycled pid's
@@ -3169,30 +3979,28 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
         $cstat = substr( $cstat, 0, $rp + 2 ) . join( ' ', @f ) . "\n";
         _write( File::Spec->catfile( $cdir, 'stat' ), $cstat );
     }
-    my $swap_log  = File::Spec->catfile( $rc_home, 'wscratch', 'recyclehelper.log' );
-    my $swap_done = File::Spec->catfile( $rc_home, 'wscratch', 'recycle-swap.done' );
-    unlink $swap_done;
-    my $helper = _spawn_self( $rc_home, $swap_log,
-        DD1123_CHILD     => 'recyclehelper',
-        DD1123_SWAP_FROM => $payload,
-        DD1123_SWAP_TO   => $sroot,
-        DD1123_SWAP_DONE => $swap_done,
-        DD1123_DELAY     => 2 );
     require Developer::Dashboard::FileRegistry;
     require Developer::Dashboard::RuntimeManager;
     my $rc_files = Developer::Dashboard::FileRegistry->new( paths => $rc_paths );
-    my $rc_rm = bless { files => $rc_files }, 'Developer::Dashboard::RuntimeManager';
-    my $cash_start = time();
+    my $rc_rm = bless { files => $rc_files, _probe_swap => {
+            from           => $payload,
+            to             => $sroot,
+            worker         => $w_pair->[0],
+            descendant     => $d_pair->[0],
+            child          => $c_pid,
+            worker_ticks   => $w_pair->[1],
+            recycled_ticks => $u_pair->[1],
+            child_ticks    => $c_pair->[1],
+        } },
+      'D2RecycledTableProbe';
     {
         local $Developer::Dashboard::RuntimeManager::PROCFS_ROOT = $sroot;
         $rc_rm->_terminate_recorded_ajax_trees;
     }
-    my $cash_end = time();
-    _await_exit( $helper, 15 );
-    ok( -e $swap_done && ( $cash_end - ( stat $swap_done )[9] ) >= 1,
+    my ( $swap_seen, $swap_line ) = _recycled_swap_evidence($rc_rm);
+    ok( $swap_seen,
         'recycled pid: a later listing consumed the swapped table before the judgements (evidence)' )
-      or diag( 'swap done at ' . ( -e $swap_done ? ( stat $swap_done )[9] : 'never' )
-          . ", cash-out ran $cash_start to $cash_end" );
+      or diag("swap rendezvous: $swap_line");
     _judge_alive( 'recycled pid: the child presented under the recycled pid is not signalled',
         [$c_pair], 5 );
     _judge_alive( 'recycled pid: the unrelated process is not signalled',
@@ -3288,15 +4096,6 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
         $cstat = substr( $cstat, 0, $rp + 2 ) . join( ' ', @f ) . "\n";
         _write( File::Spec->catfile( $cdir, 'stat' ), $cstat );
     }
-    my $swap_log  = File::Spec->catfile( $rc_home, 'wscratch', 'recyclehelper7.log' );
-    my $swap_done = File::Spec->catfile( $rc_home, 'wscratch', 'recycle7-swap.done' );
-    unlink $swap_done;
-    my $helper = _spawn_self( $rc_home, $swap_log,
-        DD1123_CHILD     => 'recyclehelper',
-        DD1123_SWAP_FROM => $payload,
-        DD1123_SWAP_TO   => $sroot,
-        DD1123_SWAP_DONE => $swap_done,
-        DD1123_DELAY     => 2 );
     my $watch_out = File::Spec->catfile( $rc_home, 'wscratch', 'watchpair.out' );
     my $watch_start = File::Spec->catfile( $rc_home, 'wscratch', 'watchpair.start' );
     my $watch_log = File::Spec->catfile( $rc_home, 'wscratch', 'watchpair.log' );
@@ -3310,19 +4109,26 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
     require Developer::Dashboard::RuntimeManager;
     require Time::HiRes;
     my $rc_files = Developer::Dashboard::FileRegistry->new( paths => $rc_paths );
-    my $rc_rm = bless { files => $rc_files }, 'Developer::Dashboard::RuntimeManager';
+    my $rc_rm = bless { files => $rc_files, _probe_swap => {
+            from           => $payload,
+            to             => $sroot,
+            worker         => $w_pair->[0],
+            descendant     => $d_pair->[0],
+            child          => $c_pid,
+            worker_ticks   => $w_pair->[1],
+            recycled_ticks => $u_pair->[1],
+            child_ticks    => $c_pair->[1],
+        } },
+      'D2RecycledTableProbe';
     _write( $watch_start, sprintf( "%.3f\n", Time::HiRes::time() ) );
-    my $cash_start = time();
     {
         local $Developer::Dashboard::RuntimeManager::PROCFS_ROOT = $sroot;
         $rc_rm->_terminate_recorded_ajax_trees;
     }
-    my $cash_end = time();
-    _await_exit( $helper, 15 );
-    ok( -e $swap_done && ( $cash_end - ( stat $swap_done )[9] ) >= 1,
+    my ( $swap_seen, $swap_line ) = _recycled_swap_evidence($rc_rm);
+    ok( $swap_seen,
         'wait-loop admission: a later listing consumed the swapped table before the judgements (evidence)' )
-      or diag( 'swap done at ' . ( -e $swap_done ? ( stat $swap_done )[9] : 'never' )
-          . ", cash-out ran $cash_start to $cash_end" );
+      or diag("swap rendezvous: $swap_line");
     _await_exit( $watcher, 30 );
     my %death;
     if ( open my $wf, '<', $watch_out ) {
@@ -3944,6 +4750,1435 @@ package main;
     }
 }
 
+# Issue 479: the first-serve staging under manufactured
+# pool concurrency. Six cover builds died on this file's
+# staging cells with no figure printed: in the cover pool
+# the serve's startup is starved against _start_serve's
+# fixed readiness bounds by the pool's own instrumented
+# concurrency, while every cell passes alone, instrumented
+# or not - the bound failure was reproduced in staging
+# with test 352's cell as the casualty, its 120-second
+# HTTP readiness bound exhausted and the identification
+# window never reached. This cell manufactures the pool's
+# shape itself: instrumented load children that burn CPU
+# and churn the module stack for the staging's duration,
+# then a serve staged through the same helper in the
+# file's most load-sensitive form - two workers, detached,
+# the form of the token, escapee, zone and census
+# casualties - on this file's own home and ports, where
+# the reproduced casualty staged, after the same port
+# clearing every shared-port cell performs, judging only
+# that it staged.
+# The load's cover directories are made before the
+# spawns (Devel::Cover dies at BEGIN on a missing -dir),
+# every load pid is noted at spawn as this file notes
+# every spawn, and a liveness premise judges the load
+# standing before the staging is attempted - standing
+# judged by process_exited, not kill 0, since an
+# unreaped dead child answers kill 0 as a zombie - so
+# the load stood at launch. Standing at launch is not
+# saturation and this cell does not claim it: six children
+# on an unknown core count cannot be said to reproduce the
+# cover pool, the churn grandchildren and the serve itself
+# are uninstrumented (_child_env carries no PERL5OPT and
+# _spawn_cli adds no cover - faithful to the pool, where
+# the serve is uninstrumented for the same reason), and no
+# load average is judged. What is claimed is measured
+# below: the six instrumented children stood at launch,
+# still stood after the staging, and the spinners' CPU
+# ticks moved during it - a serve staged beside load proven
+# burning for its duration, no more. The load is
+# reaped before the cell ends, whatever the verdict, and
+# a serve left unstaged is stopped through its own form,
+# as the identification-failure path does.
+{
+    my $pc_home = $home;
+    my $pc_port = $port;
+    _clear_port_holders( $port, $wsport );
+    my $load_script =
+      File::Spec->catfile( $pc_home, 'wscratch', 'pool479-load.pl' );
+    if ( open my $lfh, '>', $load_script ) {
+        print {$lfh} <<'LOAD' or die "Unable to write load script: $!";
+use strict;
+use warnings;
+my ( $mode, $lib, $marker ) = @ARGV;
+my $mark = sub { if ( open my $m, '>', $marker ) { print {$m} "working\n"; close $m; } };
+if ( $mode eq 'spin' ) {
+    my $x = 0;
+    $x += sin($_) for 1 .. 200; $mark->();
+    while (1) { $x += sin($_) for 1 .. 200; }
+}
+while (1) {
+    my $rc = system( $^X, "-I$lib", '-MDeveloper::Dashboard::Platform', '-e', 'exit 0' );
+    $mark->() if $rc == 0;
+}
+LOAD
+        close $lfh or die "Unable to close load script: $!";
+    }
+    my $lib = File::Spec->catdir( $REPO, 'lib' );
+    my @cover_dirs;
+    for my $n ( 1 .. 4 ) {
+        push @cover_dirs,
+          File::Spec->catdir( $pc_home, 'wscratch', "cover$n" );
+    }
+    for my $n ( 1 .. 2 ) {
+        push @cover_dirs,
+          File::Spec->catdir( $pc_home, 'wscratch', "churn$n" );
+    }
+    make_path(@cover_dirs);
+    my @load;
+    for my $n ( 1 .. 4 ) {
+        my $log =
+          File::Spec->catfile( $pc_home, 'wscratch', "pool479-spin$n.log" );
+        my $pid = spawn(
+            [ $PERL, "-MDevel::Cover=-silent,1,-dir," . $cover_dirs[ $n - 1 ],
+              $load_script, 'spin', $lib, $log . '.working' ],
+            { env => _child_env($pc_home), stdout => $log, stderr => $log,
+              process_group => 1 } );
+        _note_pid($pid);
+        push @load, $pid;
+    }
+    for my $n ( 1 .. 2 ) {
+        my $log =
+          File::Spec->catfile( $pc_home, 'wscratch', "pool479-churn$n.log" );
+        my $pid = spawn(
+            [ $PERL, "-MDevel::Cover=-silent,1,-dir," . $cover_dirs[ 4 + $n - 1 ],
+              $load_script, 'churn', $lib, $log . '.working' ],
+            { env => _child_env($pc_home), stdout => $log, stderr => $log,
+              process_group => 1 } );
+        _note_pid($pid);
+        push @load, $pid;
+    }
+    my $load_deadline = time() + 60;
+    while ( time() < $load_deadline ) {
+        my @working = glob( File::Spec->catfile( $pc_home, 'wscratch', 'pool479-*.working' ) );
+        last if @working >= @load;
+        Time::HiRes::sleep(0.25);
+    }
+    my @working = glob( File::Spec->catfile( $pc_home, 'wscratch', 'pool479-*.working' ) );
+    my $load_alive = @working >= @load ? grep { !process_exited($_) } @load : 0;
+    ok( $load_alive == @load,
+        'issue 479: the manufactured load stands for the staging' );
+    # The spinners are the first four; their ticks are their
+    # own (the churn parents' ticks arrive only as children
+    # are reaped). No saturation fraction is asserted - a
+    # fixed share of an unknown core count, inside a pool
+    # already competing for it, would be unpassable on a
+    # wide box and a flake on a narrow one. Ticks moving at
+    # all, with every child still standing after, is what
+    # separates load burning during the staging from markers
+    # left by children that then stopped.
+    my %pool_ticks0 = map { $_ => _cpu_ticks($_) } @load[ 0 .. 3 ];
+    my $pool_t0     = Time::HiRes::time();
+    my ( $ready, $master, $cli ) =
+      _start_serve( $pc_home, $pc_port, 2, 'pool479' );
+    my $pool_elapsed = Time::HiRes::time() - $pool_t0;
+    my $pool_ticks   = 0;
+    $pool_ticks += _cpu_ticks($_) - $pool_ticks0{$_} for @load[ 0 .. 3 ];
+    my $pool_standing = grep { !process_exited($_) } @load;
+    diag( sprintf
+          'issue 479 pool: staging %.1fs, spinner ticks +%d, load standing %d of %d',
+        $pool_elapsed, $pool_ticks, $pool_standing, scalar @load );
+    ok( $pool_standing == @load,
+        'issue 479 pool: every load child still stood after the staging, not only at its launch' );
+    ok( $pool_ticks > 0,
+        'issue 479 pool: the instrumented spinners burned CPU during the staging (saturation and cover-pool equivalence are not claimed)' );
+    ok( $ready,
+        'issue 479: the serve staged beside six instrumented load children proven burning for its duration' );
+    kill 9, @load;
+    wait_process($_) for @load;
+    if ($ready) {
+        _stop_quietly($pc_home);
+    }
+    else {
+        _run_form( $pc_home, 'pool479-stop', 'stop' );
+    }
+    _clear_port_holders( $port, $wsport );
+}
+
+# Issue 479, second design round: the liveness ground.
+# The first round's fingerprint reads activity only, and
+# cover build 42 convicted the compfail staging anyway:
+# the companion port occupied, the foreground serve
+# parked pre-bind in its startup's own wait - alive,
+# holding its descriptors, no log growth, no record, no
+# ticks - so a whole no-progress window closed over a
+# live staging. The second design gives the waits a
+# liveness arm beside the activity arm: the whole staged
+# tree sampled from /proc, a member explained-alive when
+# runnable, in uninterruptible sleep, or parked in a wait
+# the staging itself explains (a child of the tree, a
+# poll or select holding the listener or the lock, a
+# futex, a nanosleep); a zombie explains nothing. Two
+# clocks judge the wait: the activity clock, a whole
+# bound with no activity and no explained liveness, and
+# the cap clock, three times the bound in total whatever
+# the liveness, never reset. These cells manufacture the
+# three trees the contract names and drive the HTTP
+# readiness wait itself at a small bound, so the phases
+# are of known length: a quiet-but-alive tree parked in
+# a nanosleep longer than twice the bound, then binding
+# and answering; a genuinely dead tree, its CLI an
+# unreaped zombie; and a wedged-but-alive tree that parks
+# and never binds, which the cap must close. The park is
+# gated on the tree's own marker, written as it parks,
+# so the quiet phase inside the wait is the manufactured
+# length, not the child's startup.
+# The activity arm counts masters new anywhere on the
+# box and their ticks, so a neighbour suite's serve can
+# reset the activity clock inside these cells: a watcher
+# records every master new since the attempt's launch,
+# and the clock judgements are made only on an attempt
+# the watcher saw clean, retried as the default-port
+# cell retries its race. The readiness outcomes are
+# judged on every attempt; a judgement no attempt could
+# make cleanly is skipped with its reason, never passed
+# in silence. The cap cell needs no clean box: the cap
+# never resets, whatever the neighbours burn.
+{
+    my $lv_home = Local::WebSocketProbe::make_home();
+    make_path( File::Spec->catdir( $lv_home, 'wscratch' ) );
+    my $tree_script =
+      File::Spec->catfile( $lv_home, 'wscratch', 'liveness479-tree.pl' );
+    _write( $tree_script, <<'TREE' );
+use strict;
+use warnings;
+use IO::Socket::INET;
+use Time::HiRes ();
+my ( $mode, $port, $seconds, $marker, $gate ) = @ARGV;
+$SIG{PIPE} = 'IGNORE';
+exit 0 if $mode eq 'dead';
+my $mark = sub {
+    if ( open my $mfh, '>', $marker ) {
+        print {$mfh} "standing\n";
+        close $mfh;
+    }
+};
+my $bind = sub {
+    my $srv = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1',
+        LocalPort => $port,
+        Listen    => 5,
+        Proto     => 'tcp',
+        ReuseAddr => 1,
+    ) or exit 1;
+    return $srv;
+};
+my $serve = sub {
+    my ($srv) = @_;
+    while ( my $c = $srv->accept ) {
+        my $buf;
+        sysread( $c, $buf, 4096 );
+        print {$c}
+          "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        close $c;
+    }
+};
+if ( $mode eq 'master' || $mode eq 'listen' ) {
+    $0 = 'starman master 479-settle-pin' if $mode eq 'master';
+    my $srv = $bind->();
+    $mark->();
+    $serve->($srv);
+    exit 0;
+}
+if ( $mode eq 'master-park' ) {
+    $0 = 'starman master 479-settle-pin';
+    $mark->();
+    Time::HiRes::sleep($seconds);
+    exit 0;
+}
+$mark->();
+if ($gate) { Time::HiRes::sleep(0.05) while !-e $gate; }
+if ( $mode =~ /\Acycle/ ) {
+    my $until = Time::HiRes::time() + $seconds;
+    my $x     = 0;
+    while ( Time::HiRes::time() < $until ) {
+        Time::HiRes::sleep(0.3);
+        $x += sin($_) for 1 .. 20000;
+    }
+    exit 0 if $mode eq 'cycle-exit';
+    $0 = 'starman master 479-settle-pin';
+}
+else {
+    Time::HiRes::sleep($seconds);
+    exit 0 if $mode eq 'wedge';
+}
+$serve->( $bind->() );
+TREE
+    my $watch_script =
+      File::Spec->catfile( $lv_home, 'wscratch', 'liveness479-watch.pl' );
+    _write( $watch_script, <<'WATCH' );
+use strict;
+use warnings;
+use Time::HiRes ();
+my ( $record, $marker, $before ) = @ARGV;
+my %before = map { $_ => 1 } grep { length } split /,/, ( $before // q{} );
+my %seen;
+my $first = 1;
+while (1) {
+    for my $dir ( glob('/proc/[0-9]*') ) {
+        open my $fh, '<', "$dir/cmdline" or next;
+        my $cmd = <$fh>;
+        close $fh;
+        next if !$cmd;
+        $cmd =~ s/\0/ /g;
+        next if $cmd !~ /^starman master/;
+        my ($pid) = $dir =~ m{/(\d+)$};
+        next if !$pid || $before{$pid} || $seen{$pid}++;
+        if ( open my $rfh, '>>', $record ) {
+            print {$rfh} "$pid\n";
+            close $rfh;
+        }
+    }
+    if ($first) {
+        $first = 0;
+        if ( open my $mfh, '>', $marker ) {
+            print {$mfh} "watching\n";
+            close $mfh;
+        }
+    }
+    Time::HiRes::sleep(0.5);
+}
+WATCH
+    my $bound = 10;
+    my $await_marker = sub {
+        my ($file) = @_;
+        my $deadline = time() + 30;
+        while ( time() < $deadline ) {
+            return 1 if -e $file;
+            Time::HiRes::sleep(0.1);
+        }
+        return -e $file ? 1 : 0;
+    };
+    my $run_attempt = sub {
+        my ( $mode, $seconds, $tag ) = @_;
+        my $lv_port = _unique_free_port();
+        my $before  = _masters();
+        my $record =
+          File::Spec->catfile( $lv_home, 'wscratch', "liveness479-$tag.foreign" );
+        my $watch_marker =
+          File::Spec->catfile( $lv_home, 'wscratch', "liveness479-$tag.watching" );
+        my $watch_log =
+          File::Spec->catfile( $lv_home, 'wscratch', "liveness479-$tag-watch.log" );
+        my $watcher = spawn(
+            [ $PERL, $watch_script, $record, $watch_marker,
+              join( ',', sort keys %$before ) ],
+            { env => _child_env($lv_home), stdout => $watch_log,
+              stderr => $watch_log, process_group => 1 } );
+        _note_pid($watcher);
+        my $premises = $await_marker->($watch_marker);
+        my $log =
+          File::Spec->catfile( $lv_home, 'wscratch', "liveness479-$tag.log" );
+        my $marker =
+          File::Spec->catfile( $lv_home, 'wscratch', "liveness479-$tag.parked" );
+        my $gate = $marker . '.gate';
+        my $cli = spawn(
+            [ $PERL, $tree_script, $mode, $lv_port, $seconds, $marker, $gate ],
+            { env => _child_env($lv_home), stdout => $log, stderr => $log,
+              process_group => 1 } );
+        _note_pid($cli);
+        my $zombie = 0;
+        if ( $mode eq 'dead' ) {
+            $premises = 0 if !_await_exit( $cli, 30 );
+            if ( open my $sfh, '<', "/proc/$cli/stat" ) {
+                my $stat = do { local $/; <$sfh> };
+                close $sfh;
+                my $rp = defined $stat ? rindex( $stat, ')' ) : -1;
+                if ( $rp >= 0 ) {
+                    my @f = split ' ', substr( $stat, $rp + 2 );
+                    $zombie = 1 if @f && $f[0] eq 'Z';
+                }
+            }
+        }
+        else {
+            $premises = 0 if !$await_marker->($marker);
+            $premises = 0 if process_exited($cli);
+        }
+        $premises = 0 if _http_status($lv_port);
+        my $t0      = Time::HiRes::time();
+        _write( $gate, "go\n" );
+        my $ready   = _await_serve_ready( $lv_home, $log, $lv_port, $cli,
+            $before, $bound );
+        my $elapsed = Time::HiRes::time() - $t0;
+        kill 'KILL', $watcher;
+        eval { wait_process($watcher) };
+        my $clean = _slurp($record) !~ /\S/ ? 1 : 0;
+        kill 'KILL', $cli;
+        eval { wait_process($cli) };
+        diag( sprintf
+              'issue 479 liveness: %s ready=%d elapsed=%.1fs clean=%d',
+            $tag, $ready, $elapsed, $clean );
+        return {
+            ready    => $ready,
+            elapsed  => $elapsed,
+            clean    => $clean,
+            premises => $premises,
+            zombie   => $zombie,
+        };
+    };
+
+    # Quiet but alive: parked in a nanosleep of 24 seconds
+    # against a bound of 10, then binding and answering,
+    # inside the 30-second cap. Activity alone convicts it
+    # at the bound; explained liveness holds the wait.
+    my ( $quiet, $quiet_ready, $quiet_premises ) = ( undef, 1, 1 );
+    for my $try ( 1 .. 3 ) {
+        $quiet = $run_attempt->( 'quiet', 24, "quiet$try" );
+        $quiet_ready    = 0 if !$quiet->{ready};
+        $quiet_premises = 0 if !$quiet->{premises};
+        last if $quiet->{clean};
+    }
+    ok( $quiet_premises,
+        'issue 479 liveness: the quiet tree parked standing on a silent port in every attempt' );
+    ok( $quiet_ready,
+        'issue 479 liveness: a quiet-but-alive staging reached readiness in every attempt' );
+    SKIP: {
+        skip 'no attempt ran on a box clean of neighbour masters', 1
+          if !$quiet->{clean};
+        ok( $quiet->{elapsed} > 2 * $bound,
+            'issue 479 liveness: on a clean box the quiet phase outlasted twice the activity bound, so liveness alone held the wait' );
+    }
+
+    # Genuinely dead: the CLI an unreaped zombie, nothing
+    # bound. A zombie explains nothing, so the activity
+    # clock convicts inside the original bound - the dead
+    # control the cap must never become the judge of.
+    my ( $dead, $dead_ready, $dead_premises ) = ( undef, 0, 1 );
+    for my $try ( 1 .. 3 ) {
+        $dead = $run_attempt->( 'dead', 0, "dead$try" );
+        $dead_ready    = 1 if $dead->{ready};
+        $dead_premises = 0 if !$dead->{premises} || !$dead->{zombie};
+        last if $dead->{clean};
+    }
+    ok( $dead_premises,
+        'issue 479 liveness: the dead tree stood as a zombie on a silent port in every attempt' );
+    ok( !$dead_ready,
+        'issue 479 liveness: a genuinely dead staging never reported ready' );
+    SKIP: {
+        skip 'no attempt ran on a box clean of neighbour masters', 1
+          if !$dead->{clean};
+        ok( $dead->{elapsed} < 2 * $bound,
+            q{issue 479 liveness: the dead staging was convicted well before the cap} );
+    }
+
+    # Wedged but alive: parked in the same explained shape
+    # and never binding. Liveness holds the wait past the
+    # activity bound and the cap closes it at three times
+    # the bound, so the arm is never an open-ended wait.
+    my $wedge = $run_attempt->( 'wedge', 300, 'wedge1' );
+    ok( $wedge->{premises},
+        'issue 479 liveness: the wedged tree parked standing on a silent port' );
+    ok( !$wedge->{ready},
+        'issue 479 liveness: a wedged-but-alive staging never reported ready' );
+    ok( $wedge->{elapsed} >= 3 * $bound - 2,
+        'issue 479 liveness: explained liveness held the wedged staging past the activity bound to the cap' );
+    ok( $wedge->{elapsed} < 3 * $bound + $bound,
+        'issue 479 liveness: the cap closed the wedged staging, so the wait is never open-ended' );
+
+    # The default-port settle, judged by its evidence test:
+    # under load the plain serve's startup in the stop's
+    # race is neither one long park nor CPU-bound burning -
+    # it cycles nanosleep retries and child waits, runnable
+    # between them, ticks moving, explained-alive at
+    # essentially every sample and never parked longer than
+    # a second, while its wall time stretches past the
+    # settle loop's flat 20 seconds, unsettled 64 to 67
+    # seconds after the stop's exit in the manufacture,
+    # right at the kernel's TIME_WAIT. Same misread in kind:
+    # a flat bound against a live, progressing staging. The
+    # ruling removes the mechanism and shares the judgement:
+    # each attempt clears the holders, waits out TIME_WAIT
+    # on both ports with the returns checked, snapshots the
+    # masters only after those waits, and judges the settle
+    # by the shared two clocks at a bound of 20 sampled
+    # every iteration, the numbers written as literals at
+    # the call site so these pins can judge them. The ready
+    # arms are one named helper the loop and these pins both
+    # call, _serve_settle_state($web_port, $ws_port,
+    # $before_masters, $cli_pid), returning left when a new
+    # master holds the web port or the CLI has exited with
+    # no new masters and a listener surviving on either
+    # port, clean when the CLI has exited with no new
+    # masters and both ports clear, and unsettled otherwise.
+    # Neighbour honesty: new masters are box-wide, so a
+    # reading a neighbour suite's master could have moved
+    # is judged only on an attempt seen clean of foreign
+    # masters, retried, and skipped with its reason when no
+    # attempt stands clean.
+    my $spawn_tree = sub {
+        my ( $mode, $tree_port, $seconds, $tag ) = @_;
+        my $log =
+          File::Spec->catfile( $lv_home, 'wscratch', "liveness479-$tag.log" );
+        my $marker =
+          File::Spec->catfile( $lv_home, 'wscratch', "liveness479-$tag.parked" );
+        my $pid = spawn(
+            [ $PERL, $tree_script, $mode, $tree_port, $seconds, $marker ],
+            { env => _child_env($lv_home), stdout => $log, stderr => $log,
+              process_group => 1 } );
+        _note_pid($pid);
+        my $standing = $mode eq 'dead'
+          ? _await_exit( $pid, 30 )
+          : $await_marker->($marker);
+        return ( $pid, $standing );
+    };
+    my $run_arm = sub {
+        my ( $tag, $make ) = @_;
+        my $result;
+        for my $try ( 1 .. 3 ) {
+            my $web    = _unique_free_port();
+            my $ws     = _unique_free_port();
+            my $before = _masters();
+            my $made   = $make->( $web, $ws, "$tag$try" );
+            my $state  = eval {
+                _serve_settle_state( $web, $ws, $before, $made->{cli} );
+            };
+            my $after = _masters();
+            my %known = map { $_ => 1 } @{ $made->{masters} };
+            my @foreign =
+              grep { !$before->{$_} && !$known{$_} } keys %$after;
+            $result = {
+                state    => $state,
+                premises => $made->{premises},
+                clean    => @foreign ? 0 : 1,
+            };
+            kill 'KILL', $_ for @{ $made->{children} };
+            eval { wait_process($_) } for @{ $made->{children} };
+            last if $result->{clean};
+        }
+        return $result;
+    };
+    my @arms = (
+        [ 'masterweb', 'left',
+          'a new master holding the web port is left standing',
+          sub {
+              my ( $web, $ws, $tag ) = @_;
+              my ( $cli, $p1 ) = $spawn_tree->( 'wedge', $web, 300, "$tag-cli" );
+              my ( $m,   $p2 ) = $spawn_tree->( 'master', $web, 0, "$tag-m" );
+              return { cli => $cli, children => [ $cli, $m ],
+                  masters => [$m],
+                  premises => ( $p1 && $p2 && _listener_pids($web) ) ? 1 : 0 };
+          } ],
+        [ 'exitws', 'left',
+          'a survivor on the realtime port after the CLI exit is left standing',
+          sub {
+              my ( $web, $ws, $tag ) = @_;
+              my ( $cli, $p1 ) = $spawn_tree->( 'dead', $web, 0, "$tag-cli" );
+              my ( $l,   $p2 ) = $spawn_tree->( 'listen', $ws, 0, "$tag-l" );
+              return { cli => $cli, children => [ $cli, $l ],
+                  masters => [],
+                  premises => ( $p1 && $p2 && _listener_pids($ws) ) ? 1 : 0 };
+          } ],
+        [ 'exitweb', 'left',
+          'a survivor on the web port after the CLI exit is left standing',
+          sub {
+              my ( $web, $ws, $tag ) = @_;
+              my ( $cli, $p1 ) = $spawn_tree->( 'dead', $web, 0, "$tag-cli" );
+              my ( $l,   $p2 ) = $spawn_tree->( 'listen', $web, 0, "$tag-l" );
+              return { cli => $cli, children => [ $cli, $l ],
+                  masters => [],
+                  premises => ( $p1 && $p2 && _listener_pids($web) ) ? 1 : 0 };
+          } ],
+        [ 'exitclear', 'clean',
+          'the CLI exited with no new masters and both ports clear is clean',
+          sub {
+              my ( $web, $ws, $tag ) = @_;
+              my ( $cli, $p1 ) = $spawn_tree->( 'dead', $web, 0, "$tag-cli" );
+              return { cli => $cli, children => [$cli],
+                  masters => [],
+                  premises => ( $p1 && !_listener_pids($web)
+                      && !_listener_pids($ws) ) ? 1 : 0 };
+          } ],
+        [ 'standing', 'unsettled',
+          'the CLI standing with nothing bound is unsettled',
+          sub {
+              my ( $web, $ws, $tag ) = @_;
+              my ( $cli, $p1 ) = $spawn_tree->( 'wedge', $web, 300, "$tag-cli" );
+              return { cli => $cli, children => [$cli],
+                  masters => [],
+                  premises => ( $p1 && !process_exited($cli) ) ? 1 : 0 };
+          } ],
+        [ q{exitmaster}, q{clean},
+          q{a neighbour master off both ports never blocks clean},
+          sub {
+              my ( $web, $ws, $tag ) = @_;
+              my ( $cli, $p1 ) = $spawn_tree->( 'dead', $web, 0, "$tag-cli" );
+              my ( $m, $p2 ) =
+                $spawn_tree->( 'master-park', $web, 300, "$tag-m" );
+              return { cli => $cli, children => [ $cli, $m ],
+                  masters => [$m],
+                  premises => ( $p1 && $p2 ) ? 1 : 0 };
+          } ],
+        [ 'foreign', 'unsettled',
+          'a foreign listener on the web port with the CLI standing is unsettled, never left',
+          sub {
+              my ( $web, $ws, $tag ) = @_;
+              my ( $cli, $p1 ) = $spawn_tree->( 'wedge', $web, 300, "$tag-cli" );
+              my ( $l,   $p2 ) = $spawn_tree->( 'listen', $web, 0, "$tag-l" );
+              return { cli => $cli, children => [ $cli, $l ],
+                  masters => [],
+                  premises => ( $p1 && $p2 && _listener_pids($web) ) ? 1 : 0 };
+          } ],
+    );
+    for my $arm (@arms) {
+        my ( $tag, $want, $name, $make ) = @$arm;
+        my $got = $run_arm->( $tag, $make );
+        ok( $got->{premises}, "issue 479 settle arms: the $tag tree stood as manufactured" );
+        SKIP: {
+            skip 'no attempt ran clean of neighbour masters', 1
+              if !$got->{clean};
+            ok( defined $got->{state} && $got->{state} eq $want,
+                "issue 479 settle arms: $name" );
+        }
+    }
+
+    # The cycling trees through the shared judgement and
+    # the real helper: a retry-cycling startup held past
+    # the bound to its bind and to its exit, and a wedged
+    # settle closed at the cap, so the loop's judgement is
+    # never a flat clock and never open-ended.
+    my $run_settle = sub {
+        my ( $mode, $seconds, $tag, $watched ) = @_;
+        my $result;
+        for my $try ( 1 .. 3 ) {
+            my $web    = _unique_free_port();
+            my $ws     = _unique_free_port();
+            my $before = _masters();
+            my ( $watcher, $record );
+            if ($watched) {
+                $record = File::Spec->catfile( $lv_home, 'wscratch',
+                    "liveness479-$tag$try.foreign" );
+                my $watch_marker = File::Spec->catfile( $lv_home, 'wscratch',
+                    "liveness479-$tag$try.watching" );
+                my $watch_log = File::Spec->catfile( $lv_home, 'wscratch',
+                    "liveness479-$tag$try-watch.log" );
+                $watcher = spawn(
+                    [ $PERL, $watch_script, $record, $watch_marker,
+                      join( ',', sort keys %$before ) ],
+                    { env => _child_env($lv_home), stdout => $watch_log,
+                      stderr => $watch_log, process_group => 1 } );
+                _note_pid($watcher);
+                $await_marker->($watch_marker);
+            }
+            my ( $cli, $premises ) =
+              $spawn_tree->( $mode, $web, $seconds, "$tag$try" );
+            $premises = 0 if _listener_pids($web);
+            my $log = File::Spec->catfile( $lv_home, 'wscratch',
+                "liveness479-$tag$try.log" );
+            my $t0      = Time::HiRes::time();
+            my $settled = eval {
+                _await_staging(
+                    $lv_home, $log, $web, $cli, $before, $bound, 1,
+                    sub {
+                        my $s =
+                          _serve_settle_state( $web, $ws, $before, $cli );
+                        return $s eq 'unsettled' ? undef : $s;
+                    } );
+            };
+            my $elapsed = Time::HiRes::time() - $t0;
+            my $clean = 1;
+            if ($watcher) {
+                kill 'KILL', $watcher;
+                eval { wait_process($watcher) };
+                $clean = _slurp($record) !~ /\S/ ? 1 : 0;
+            }
+            kill 'KILL', $cli;
+            eval { wait_process($cli) };
+            diag( sprintf 'issue 479 settle: %s settled=%s elapsed=%.1fs clean=%d',
+                "$tag$try", $settled // 'undef', $elapsed, $clean );
+            $result = {
+                settled  => $settled,
+                elapsed  => $elapsed,
+                premises => $premises,
+                clean    => $clean,
+            };
+            last if $clean;
+        }
+        return $result;
+    };
+    my $cycle = $run_settle->( 'cycle', 24, 'cycle', 0 );
+    ok( $cycle->{premises},
+        'issue 479 settle: the cycling tree stood on an unbound port' );
+    ok( defined $cycle->{settled} && $cycle->{settled} eq 'left',
+        'issue 479 settle: a retry-cycling staging was held to its bind and judged left' );
+    ok( $cycle->{elapsed} > 2 * $bound,
+        'issue 479 settle: the cycling phase outlasted twice the bound a flat clock would have convicted at' );
+    my $cycle_exit = $run_settle->( 'cycle-exit', 14, 'cycleexit', 1 );
+    ok( $cycle_exit->{premises},
+        'issue 479 settle: the cycling-then-exiting tree stood on an unbound port' );
+    SKIP: {
+        skip 'no attempt ran clean of neighbour masters', 2
+          if !$cycle_exit->{clean};
+        ok( defined $cycle_exit->{settled}
+              && $cycle_exit->{settled} eq 'clean',
+            'issue 479 settle: a retry-cycling staging that exits was judged clean on its exit' );
+        ok( $cycle_exit->{elapsed} > $bound,
+            'issue 479 settle: the exit landed past the bound a flat clock would have convicted at' );
+    }
+    my $wedge_settle = $run_settle->( 'wedge', 300, 'wedgesettle', 0 );
+    ok( $wedge_settle->{premises},
+        'issue 479 settle: the wedged tree stood on an unbound port' );
+    ok( !defined $wedge_settle->{settled}
+          && $wedge_settle->{elapsed} >= 3 * $bound - 2,
+        'issue 479 settle: explained liveness held the wedged settle past the bound to the cap' );
+    ok( $wedge_settle->{elapsed} < 3 * $bound + $bound,
+        'issue 479 settle: the cap closed the wedged settle, so the loop judgement is never open-ended' );
+
+
+    # Issue 479, visiting hostile read: box-wide masters
+    # held dead staging to the 3x cap in silence, and a
+    # silent peer ate three seconds a status read. A dead
+    # staging - CLI exited, nothing of its own on its
+    # port - is convicted promptly whatever neighbours
+    # stand; a long wait diags a heartbeat at least once
+    # per bound, so silence never kills it without a
+    # verdict; a slow answer still reads ready.
+    {
+        my $web    = _unique_free_port();
+        my $before = _masters();
+        my ( $n, $p1 ) = $spawn_tree->( 'master-park', $web, 300, 'dead479-n' );
+        my ( $cli, $p2 ) = $spawn_tree->( 'dead', $web, 0, 'dead479-cli' );
+        my $log = File::Spec->catfile( $lv_home, 'wscratch', 'dead479.log' );
+        my $t0  = Time::HiRes::time();
+        my $got = _await_staging( $lv_home, $log, $web, $cli, $before,
+            10, 1, sub { undef } );
+        my $elapsed = Time::HiRes::time() - $t0;
+        diag( sprintf 'issue 479 dead: elapsed=%.1fs', $elapsed );
+        ok( $p1 && $p2, 'issue 479 dead: the neighbour stood and the CLI exited' );
+        ok( !defined $got && $elapsed < 6,
+            'issue 479 dead: a dead staging is convicted promptly, not at the cap' );
+        kill 'KILL', $n;
+        eval { wait_process($n) };
+    }
+    {
+        my $web    = _unique_free_port();
+        my $before = _masters();
+        my ( $cli, $p1 ) = $spawn_tree->( 'wedge', $web, 300, 'beat479-cli' );
+        my $log = File::Spec->catfile( $lv_home, 'wscratch', 'beat479.log' );
+        my @beats;
+        {
+            no warnings 'redefine';
+            local *main::diag = sub { push @beats, $_[0] };
+            _await_staging( $lv_home, $log, $web, $cli, $before,
+                4, 1, sub { undef } );
+        }
+        ok( $p1 && @beats >= 2,
+            'issue 479 heartbeat: a long wait diags its standing at least once per bound' );
+        kill 'KILL', $cli;
+        eval { wait_process($cli) };
+    }
+    {
+        # A slow serve is not a silent peer: under the cover
+        # pool an answer can take seconds, and a one-second
+        # status deadline reads a live serve as dead every
+        # poll. The read stands to ten seconds; the clocks
+        # above it, not the read, bound the wait.
+        my $slow_script =
+          File::Spec->catfile( $lv_home, 'wscratch', 'slow479.pl' );
+        _write( $slow_script, <<'SLOW' );
+use strict;
+use warnings;
+use IO::Socket::INET;
+use Time::HiRes ();
+my ( $port, $marker ) = @ARGV;
+my $srv = IO::Socket::INET->new(
+    LocalAddr => '127.0.0.1', LocalPort => $port,
+    Listen => 5, Proto => 'tcp', ReuseAddr => 1 ) or exit 1;
+if ( open my $mfh, '>', $marker ) { print {$mfh} "standing\n"; close $mfh; }
+while ( my $c = $srv->accept ) {
+    my $buf;
+    sysread( $c, $buf, 4096 );
+    Time::HiRes::sleep(4);
+    print {$c} "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    close $c;
+}
+SLOW
+        my $web    = _unique_free_port();
+        my $marker = File::Spec->catfile( $lv_home, 'wscratch', 'slow479.parked' );
+        my $log    = File::Spec->catfile( $lv_home, 'wscratch', 'slow479.log' );
+        my $pid    = spawn( [ $PERL, $slow_script, $web, $marker ],
+            { env => _child_env($lv_home), stdout => $log, stderr => $log } );
+        _note_pid($pid);
+        my $stood   = $await_marker->($marker);
+        my $t0      = Time::HiRes::time();
+        my $status  = _http_status($web);
+        my $elapsed = Time::HiRes::time() - $t0;
+        ok( $stood && $status && $elapsed >= 3.5,
+            'issue 479 status: a serve answering in four seconds reads ready' );
+        kill 'KILL', $pid;
+        eval { wait_process($pid) };
+    }
+
+    {
+        require IO::Socket::INET;
+        my $srv = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => 0,
+            Listen => 5, Proto => 'tcp' );
+        my $t0      = Time::HiRes::time();
+        my $status  = $srv ? _http_status( $srv->sockport ) : undef;
+        my $elapsed = Time::HiRes::time() - $t0;
+        ok( defined $status && !$status && $elapsed < 12,
+            'issue 479 status: a silent peer still returns bounded' );
+        close $srv if $srv;
+    }
+
+
+    # Issue 479, cover 47: two foreground serves died and
+    # the console never said why - the log tail and exit
+    # status were unrecorded in every cover to date. The
+    # staging failure diags both through one named helper,
+    # and the shared-port foreground cells take the same
+    # precondition the 439 cells do: holders cleared and
+    # TIME_WAIT waited out on the web port before the start.
+    {
+        my $log = File::Spec->catfile( $lv_home, 'wscratch', 'death479.log' );
+        _write( $log, "starting\nAddress already in use death479\n" );
+        my $cli = spawn( [ $PERL, '-e', 'exit 7' ],
+            { env => _child_env($lv_home), stdout => $log, stderr => $log } );
+        _note_pid($cli);
+        _await_exit( $cli, 30 );
+        my @diags;
+        my $ran = eval {
+            no warnings 'redefine';
+            local *main::diag = sub { push @diags, $_[0] };
+            _diag_staging_failure( $log, $cli, 'death479' );
+            1;
+        };
+        my $text = join q{ }, @diags;
+        ok( $ran && $text =~ /death479/ && $text =~ /Address already in use/,
+            'issue 479 death: the staging failure diags the serve log tail' );
+        ok( $text =~ /CLI exit status 7/,
+            'issue 479 death: the staging failure diags the CLI exit' );
+        my $src = _slurp(__FILE__);
+        my ($helper) = $src =~ /(sub _start_serve \{.*?^\})/ms;
+        ok( defined $helper && $helper =~ /_diag_staging_failure\(/,
+            'issue 479 death: _start_serve diags its failure through the named helper' );
+        for my $tag ( 'fg-' . 'second', 'comp' . 'fail' ) {
+            my ($block) = $src =~ /((?:(?!_start_serve).){0,1200}_start_serve\([^)]*'\Q$tag\E')/s;
+            $block = q{} if !defined $block;
+            ok( $block =~ /_clear_port_holders\(/ && $block =~ /_await_port_timewait_clear\(\s*\$port\b/,
+                "issue 479 death: $tag clears holders and waits TIME_WAIT on the web port first" );
+        }
+    }
+
+
+    # Issue 479, cover 48: separate homes were never
+    # configured, so every companion bound the box-wide
+    # default 7531 and collided across the cover pool.
+    # _configure_home_ws gives each home its own free port
+    # through an explicit registry, never the singleton.
+    {
+        require Developer::Dashboard::Config;
+        require Developer::Dashboard::PathRegistry;
+        my @homes = map { Local::WebSocketProbe::make_home() } 1 .. 2;
+        my @ports = map { eval { _configure_home_ws($_) } } @homes;
+        ok( $ports[0] && $ports[1] && $ports[0] != $ports[1]
+              && $ports[0] != 7531 && $ports[1] != 7531,
+            'issue 479 ws: separate homes get different ports, neither the default' );
+        my @read = map {
+            my $paths = Developer::Dashboard::PathRegistry->new( home => $_ );
+            Developer::Dashboard::Config->for_paths($paths)->web_settings->{websocket_port};
+        } @homes;
+        ok( $ports[0] && $read[0] == $ports[0] && $read[1] == $ports[1],
+            'issue 479 ws: each home config carries its own port read back' );
+        my $src = _slurp(__FILE__);
+        for my $home (qw(by_home tk_home es_home zn_home nl_home)) {
+            ok( $src =~ /_configure_home_ws\(\s*\$$home\s*\)/,
+                "issue 479 ws: $home is configured before its serve" );
+        }
+    }
+
+
+    # Issue 479, cover 49: a stop swept box-wide - every
+    # titled web and every legacy starter, any home, any
+    # port - and four fresh serves died 143 inside seconds.
+    # A stop ends its own serve only: another home's titled
+    # web and starter stand, its own titled web ends.
+    {
+        my $b_home = Local::WebSocketProbe::make_home();
+        make_path( File::Spec->catdir( $b_home, 'wscratch' ) );
+        _configure_home_ws($b_home);
+        my $a_port = _unique_free_port();
+        my $b_port = _unique_free_port();
+        {
+            my $paths = Developer::Dashboard::PathRegistry->new( home => $b_home );
+            Local::WebSocketProbe::set_web_config(
+                Developer::Dashboard::Config->for_paths($paths),
+                { port => $b_port } );
+        }
+        my $log = File::Spec->catfile( $b_home, 'wscratch', 'sweep479.log' );
+        my $titled = sub {
+            my ($p) = @_;
+            my $pid = spawn(
+                [ $PERL, '-e', "\$0 = 'd2 web: 127.0.0.1:$p'; sleep 120" ],
+                { env => _child_env($b_home), stdout => $log, stderr => $log } );
+            _note_pid($pid);
+            return $pid;
+        };
+        my $core = File::Spec->catfile( $b_home, 'wscratch', '_dashboard-core' );
+        _write( $core, "sleep 120;\n" );
+        my $a_titled  = $titled->($a_port);
+        my $b_titled  = $titled->($b_port);
+        my $a_starter = spawn(
+            [ $PERL, $core, 'serve', '--host', '127.0.0.1', '--port', $a_port ],
+            { env => _child_env($b_home), stdout => $log, stderr => $log } );
+        _note_pid($a_starter);
+        my $title_deadline = time() + 30;
+        my $titled_ok = 0;
+        while ( time() < $title_deadline ) {
+            $titled_ok = _cmdline_of($a_titled) =~ /d2 web: 127\.0\.0\.1:$a_port/
+              && _cmdline_of($b_titled) =~ /d2 web: 127\.0\.0\.1:$b_port/ ? 1 : 0;
+            last if $titled_ok;
+            Time::HiRes::sleep(0.1);
+        }
+        ok( $titled_ok && !process_exited($a_titled) && !process_exited($a_starter)
+              && !process_exited($b_titled),
+            'issue 479 sweep: both homes shapes stand before the stop (premise)' );
+        # Issue 479: own is proven, not titled - the own
+        # web stands under the token record its spawner
+        # would write; the other home's shapes carry no
+        # proof in this runtime at all.
+        ok( _record_own_serve( $b_home, $b_titled, $b_port ),
+            'issue 479 sweep premise: the own web token record stands' );
+        _run_form( $b_home, 'sweep479-stop', 'stop', 'web' );
+        Time::HiRes::sleep(1);
+        ok( !process_exited($a_titled),
+            'issue 479 sweep: another home titled web survives a stop' );
+        ok( !process_exited($a_starter),
+            'issue 479 sweep: another home starter survives a stop' );
+        ok( process_exited($b_titled),
+            'issue 479 sweep: the own token-proven titled web still ends' );
+        kill 'KILL', $_ for $a_titled, $a_starter, $b_titled;
+        eval { wait_process($_) } for $a_titled, $a_starter, $b_titled;
+    }
+
+    # The loop's own construction, judged from this file:
+    # the mechanism removed before each attempt, both ports,
+    # returns checked, the snapshot after the waits, the
+    # shared judgement at its literals, the named helper,
+    # and the evidenced guard on the unsettled conviction.
+    # A wiring that omits a wait, drops a port, reorders
+    # the snapshot, ignores a return, keeps a flat clock or
+    # convicts the unevidenced reds here, whatever the
+    # manufactured trees do.
+    {
+        my $src = _slurp(__FILE__);
+        # The anchors are built by concatenation so this
+        # cell's own text can never be the block it judges.
+        my $open  = '# Issue 384, third CodeRabbit round, finding 49112141' . '59:';
+        my $close = '# Issue 384, third CodeRabbit round, finding 49112141' . '93:';
+        my ($block) = $src =~ /(\Q$open\E.*?)(?=\Q$close\E)/s;
+        $block = q{} if !defined $block;
+        ok( $block =~ /_clear_port_holders\(\s*\$port,\s*\$wsport\s*\)/,
+            'issue 479 settle loop: the holders are cleared on both ports' );
+        ok( $block =~ /_await_port_timewait_clear\(\s*\$port\b/,
+            'issue 479 settle loop: TIME_WAIT is waited out on the web port' );
+        ok( $block =~ /_await_port_timewait_clear\(\s*\$wsport\b/,
+            'issue 479 settle loop: TIME_WAIT is waited out on the realtime port' );
+        ok( $block !~ /^\s*_await_port_timewait_clear\([^)]*\);\s*$/m,
+            'issue 479 settle loop: no TIME_WAIT return is ignored' );
+        my $clear_at    = index( $block, '_clear_port_holders' );
+        my $web_wait_at = $block =~ /_await_port_timewait_clear\(\s*\$port\b/
+          ? $-[0] : -1;
+        my $ws_wait_at = $block =~ /_await_port_timewait_clear\(\s*\$wsport\b/
+          ? $-[0] : -1;
+        my $snapshot_at = $block =~ /=\s*_masters\(\)/ ? $-[0] : -1;
+        my $stop_at     = $block =~ /_spawn_cli\([^)]*'stop'/ ? $-[0] : -1;
+        ok( $clear_at >= 0 && $web_wait_at > $clear_at
+              && $ws_wait_at > $clear_at
+              && $snapshot_at > $web_wait_at
+              && $snapshot_at > $ws_wait_at
+              && $stop_at > $snapshot_at,
+            'issue 479 settle loop: holders cleared, both waits, then the snapshot, then the stop' );
+        ok( $block =~ /_await_staging\([^;]*?\b20\s*,\s*1\s*,/s,
+            'issue 479 settle loop: the settle takes the shared judgement at a bound of 20 sampled every iteration' );
+        ok( $block !~ /time\(\)\s*\+\s*20\b/,
+            'issue 479 settle loop: no flat 20-second deadline stands' );
+        ok( $block =~ /_serve_settle_state\(/,
+            'issue 479 settle loop: the ready arms are the named helper' );
+        ok( $block =~ /evidenced_attempt[^;]*settled|settled[^;]*evidenced_attempt/s,
+            'issue 479 settle loop: the unsettled conviction is guarded by the attempt evidence' );
+    }
+
+    # Issue 479, hostile read, the arms judged alone. The
+    # manufactured trees above are held by explained
+    # liveness in every cell, so the headline progress arm
+    # could be deleted whole - the fingerprint reset and
+    # all - and every cell would still pass; the dead tree
+    # is convicted by the exited-CLI fast path and never
+    # reaches the liveness judgement at all; the recheck
+    # the cap promises is refused by the HTTP road itself,
+    # which returns not-ready at or after the cap deadline
+    # without asking the serve; and the maximum the two
+    # clocks allow is shorter than the flat bound they
+    # replaced. These cells drive the shared judgement
+    # through its own seams at a bound of one or two
+    # seconds - the fingerprint, the liveness arm and the
+    # box-wide master scan stood at known values, so no
+    # neighbour suite can hold or convict a cell and none
+    # of them needs a clean box - with a guard in every
+    # readiness test that turns a wait with no cap into a
+    # red cell inside seconds, never a hang: a real cap
+    # ends the wait within two readiness calls of closing,
+    # so only a wait still polling well past every cap
+    # these bounds allow can trip it.
+    {
+        my $log = File::Spec->catfile( $lv_home, 'wscratch', 'arms479.log' );
+        my $web = _unique_free_port();
+
+        # Progress alone, and progress for ever. The
+        # fingerprint moves at every sample and the
+        # liveness arm explains nothing, so the activity
+        # clock is the only thing that can hold the first
+        # wait and the cap is the only thing that can end
+        # the second.
+        my $progress_run = sub {
+            my ($ready_after) = @_;
+            my ( $samples, $over ) = ( 0, 0 );
+            my $t0 = Time::HiRes::time();
+            my $got;
+            {
+                no warnings 'redefine';
+                local *main::_staging_fingerprint =
+                  sub { 'progress-' . ++$samples };
+                local *main::_staging_liveness = sub { 0 };
+                local *main::process_exited    = sub { 0 };
+                local *main::diag              = sub { };
+                $got = _await_staging(
+                    $lv_home, $log, $web, $$, {}, 1, 1,
+                    sub {
+                        my $elapsed = Time::HiRes::time() - $t0;
+                        return 'ready'
+                          if defined $ready_after
+                          && $elapsed >= $ready_after;
+                        return 'guard' if $elapsed > 12 && ++$over > 3;
+                        return undef;
+                    } );
+            }
+            return ( $got, Time::HiRes::time() - $t0, $samples );
+        };
+        my ( $held, $held_seconds, $held_samples ) =
+          $progress_run->(2.2);
+        ok( $held_samples >= 2,
+            'issue 479 progress: the fingerprint moved at every sample while liveness explained nothing (premise)' );
+        ok( defined $held && $held eq 'ready' && $held_seconds > 2,
+            'issue 479 progress: progress alone holds the wait past twice the activity bound to readiness' );
+        my ( $forever, $forever_seconds, $forever_samples ) =
+          $progress_run->(undef);
+        ok( $forever_samples >= 2 && !defined $forever,
+            'issue 479 progress: a staging progressing for ever and never binding is still convicted, never held open-ended' );
+        ok( $forever_seconds >= 2.5,
+            'issue 479 progress: the cap, not the activity clock, closed the progressing staging' );
+
+        # Readiness exactly at the cap, through the HTTP
+        # road itself. A real listener answers not-ready
+        # until the cap the wait's own heartbeat names,
+        # then answers 200: the recheck the judgement
+        # promises when a clock closes must ask the serve
+        # and see it. A request landing just before the
+        # cap is answered only after it, past the deadline
+        # that request carries, so no pre-cap poll can be
+        # the one that reads ready. The cap is learned
+        # from the heartbeat, never assumed, so the cell
+        # stands whatever multiple the cap is ruled to.
+        my $cap_script =
+          File::Spec->catfile( $lv_home, 'wscratch', 'cap479.pl' );
+        _write( $cap_script, <<'CAP479' );
+use strict;
+use warnings;
+use IO::Socket::INET;
+use Time::HiRes ();
+my ( $port, $marker, $flip_file ) = @ARGV;
+$SIG{PIPE} = 'IGNORE';
+my $srv = IO::Socket::INET->new(
+    LocalAddr => '127.0.0.1', LocalPort => $port,
+    Listen => 5, Proto => 'tcp', ReuseAddr => 1 ) or exit 1;
+if ( open my $mfh, '>', $marker ) { print {$mfh} "standing\n"; close $mfh; }
+while ( my $c = $srv->accept ) {
+    my $buf;
+    sysread( $c, $buf, 4096 );
+    my $flip;
+    if ( open my $ffh, '<', $flip_file ) {
+        $flip = <$ffh>;
+        close $ffh;
+    }
+    my $ready = 0;
+    if ( defined $flip && $flip =~ /([\d.]+)/ ) {
+        my $at  = $1;
+        my $now = Time::HiRes::time();
+        if ( $now >= $at - 0.45 ) {
+            Time::HiRes::sleep( $at + 0.05 - $now ) if $now < $at + 0.05;
+            $ready = 1;
+        }
+    }
+    print {$c} $ready
+      ? "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+      : "HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    close $c;
+}
+CAP479
+        my $cap_web    = _unique_free_port();
+        my $cap_marker = File::Spec->catfile( $lv_home, 'wscratch', 'cap479.parked' );
+        my $cap_flip   = File::Spec->catfile( $lv_home, 'wscratch', 'cap479.flip' );
+        my $cap_pid    = spawn(
+            [ $PERL, $cap_script, $cap_web, $cap_marker, $cap_flip ],
+            { env => _child_env($lv_home), stdout => $log, stderr => $log } );
+        _note_pid($cap_pid);
+        my $cap_stood = $await_marker->($cap_marker);
+        my $cap_silent = $cap_stood && !_http_status($cap_web);
+        my ( $cap_started, $cap_seconds, $cap_samples );
+        $cap_samples = 0;
+        my $cap_t0 = Time::HiRes::time();
+        my $cap_ready;
+        {
+            no warnings 'redefine';
+            local *main::_staging_fingerprint = sub {
+                $cap_started = Time::HiRes::time() if !defined $cap_started;
+                return 'progress-' . ++$cap_samples;
+            };
+            local *main::_staging_liveness = sub { 0 };
+            local *main::process_exited    = sub { 0 };
+            local *main::diag              = sub {
+                if ( !defined $cap_seconds && $_[0] =~ /cap (\d+)s/ ) {
+                    $cap_seconds = $1;
+                    _write( $cap_flip,
+                        sprintf "%.6f\n", $cap_started + $cap_seconds );
+                }
+            };
+            $cap_ready = _await_serve_ready( $lv_home, $log, $cap_web,
+                $$, {}, 1 );
+        }
+        my $cap_elapsed = Time::HiRes::time() - $cap_t0;
+        kill 'KILL', $cap_pid;
+        eval { wait_process($cap_pid) };
+        ok( $cap_silent,
+            'issue 479 cap recheck: the listener stood answering not-ready before the cap (premise)' );
+        SKIP: {
+            skip 'the wait named no cap in its heartbeat, so the flip could not be timed to it',
+              2
+              if !defined $cap_seconds;
+            ok( $cap_ready,
+                'issue 479 cap recheck: a serve answering exactly at the cap is seen by the recheck, never refused unread' );
+            ok( $cap_elapsed >= $cap_seconds - 0.2,
+                'issue 479 cap recheck: readiness landed at the cap, not on a pre-cap poll' );
+        }
+
+        # A zombie through the liveness judgement itself.
+        # The CLI is a real unreaped zombie and a listener
+        # stands on its port, so the exited-CLI fast path
+        # cannot fire; the fingerprint stands constant and
+        # the master scan empty, so the tree under
+        # judgement is the zombie alone. A zombie explains
+        # nothing: the arm reads it dead and the activity
+        # clock convicts well before the cap a live park
+        # would be held to.
+        my $z_web = _unique_free_port();
+        my ( $z_cli, $z_p1 ) = $spawn_tree->( 'dead', $z_web, 0, 'zombie479-cli' );
+        my ( $z_l, $z_p2 ) = $spawn_tree->( 'listen', $z_web, 0, 'zombie479-l' );
+        my $z_state = q{};
+        if ( open my $sfh, '<', "/proc/$z_cli/stat" ) {
+            my $stat = do { local $/; <$sfh> };
+            close $sfh;
+            my $rp = defined $stat ? rindex( $stat, ')' ) : -1;
+            if ( $rp >= 0 ) {
+                my @f = split ' ', substr( $stat, $rp + 2 );
+                $z_state = @f ? $f[0] : q{};
+            }
+        }
+        my $z_premise = $z_p1 && $z_p2 && $z_state eq 'Z'
+          && process_exited($z_cli) && _listener_pids($z_web);
+        my ( $z_live, $z_got, $z_over );
+        $z_over = 0;
+        my $z_t0 = Time::HiRes::time();
+        {
+            no warnings 'redefine';
+            local *main::_staging_fingerprint = sub { 'constant' };
+            local *main::_masters             = sub { {} };
+            local *main::diag                 = sub { };
+            $z_live = _staging_liveness( $z_cli, {} );
+            $z_got  = _await_staging(
+                $lv_home, $log, $z_web, $z_cli, {}, 2, 1,
+                sub {
+                    my $elapsed = Time::HiRes::time() - $z_t0;
+                    return 'guard' if $elapsed > 12 && ++$z_over > 3;
+                    return undef;
+                } );
+        }
+        my $z_elapsed = Time::HiRes::time() - $z_t0;
+        kill 'KILL', $z_l;
+        eval { wait_process($z_l) };
+        eval { wait_process($z_cli) };
+        ok( $z_premise,
+            'issue 479 zombie: the CLI stood a zombie with a listener on its port, past the fast path (premise)' );
+        ok( !$z_live,
+            'issue 479 zombie: a zombie tree explains no liveness' );
+        ok( !defined $z_got && $z_elapsed < 5,
+            'issue 479 zombie: the activity clock convicted the zombie staging well before the cap' );
+
+        # The maximum, measured through the roads
+        # themselves and never read from their text: the
+        # bound _start_serve hands the HTTP wait is
+        # captured at its seam, and the deadline that
+        # wait hands its readiness test at that bound is
+        # captured the same way, so the whole wait returns
+        # at once and no constant is assumed. The two
+        # clocks replaced a flat 120 seconds; a staging
+        # still progressing at 100 seconds passed before
+        # them, so their maximum must never be shorter.
+        # The start is read at the first fingerprint, a
+        # breath after the wait's own, hence the half
+        # second of tolerance and no more.
+        my $http_bound;
+        {
+            no warnings 'redefine';
+            local *main::_masters   = sub { {} };
+            local *main::_spawn_cli = sub { $$ };
+            local *main::_note_pid  = sub { };
+            local *main::_await_serve_ready =
+              sub { $http_bound = $_[5]; return 1 };
+            local *main::_await_staging = sub { $$ };
+            _start_serve( $lv_home, $web, 1, 'max479' );
+        }
+        my ( $max_started, $max_deadline );
+        if ($http_bound) {
+            no warnings 'redefine';
+            local *main::_staging_fingerprint = sub {
+                $max_started = Time::HiRes::time() if !defined $max_started;
+                return 'constant';
+            };
+            local *main::_http_status =
+              sub { $max_deadline = $_[1]; return 1 };
+            _await_serve_ready( $lv_home, $log, $web, $$, {}, $http_bound );
+        }
+        my $maximum =
+          defined $max_deadline && defined $max_started
+          ? $max_deadline - $max_started
+          : undef;
+        diag( sprintf 'issue 479 maximum: bound=%s maximum=%s',
+            $http_bound // 'uncaptured',
+            defined $maximum ? sprintf( '%.1fs', $maximum ) : 'uncaptured' );
+        ok( $http_bound && defined $maximum,
+            'issue 479 maximum: the HTTP bound and its deadline were captured at their seams (premise)' );
+        ok( defined $maximum && $maximum >= 119.5,
+            'issue 479 maximum: the staging maximum is at least the flat 120 seconds the clocks replaced, never a shrunk cap' );
+
+
+        # Issue 479, Ryan ruling 18 Dec 2026: one shared
+        # serve deadline, 180 seconds at most for HTTP
+        # staging plus identification together. The phases
+        # judged alone above cannot see the sum: a 120-second
+        # HTTP cap and a 90-second identification cap, each
+        # honouring its own clocks, spend about 210 between
+        # them. _start_serve is driven whole on a fake clock
+        # - Time::HiRes::time and ::sleep are called fully
+        # qualified by the judgement, so the globs are the
+        # seam, and a fix that reads a different clock from
+        # the judgement it bounds has no seam here. Only the
+        # spawn and the probes are stood at known values,
+        # never the clocks' logic; liveness holds to every
+        # cap, the shape that spends the most. Honesty limit:
+        # the fake clock charges sleeps and, in the silent
+        # run, status probes at their ten-second bound
+        # clamped to any deadline they are handed - /proc
+        # scans are free here, so this proves the clocks
+        # share one budget, not 180 seconds of wall under
+        # load. Cleanup after a failed identification is
+        # stood instant: whether it stands inside the 180
+        # is not ruled, and no identification residue is
+        # pinned either - only the hard upper bound, and
+        # that a late HTTP readiness is still attempted
+        # rather than the bound met by shrinking the HTTP cap
+        # the maximum cell above holds at 119.5.
+        my $budget_run = sub {
+            my ( $http_at, $ident_at, $charge_probe, $ident_cost ) = @_;
+            my $now         = 1_000_000;
+            my $t0          = $now;
+            my $ident_calls = 0;
+            my @result;
+            {
+                no warnings 'redefine';
+                local *Time::HiRes::time  = sub { $now };
+                local *Time::HiRes::sleep = sub { $now += $_[0] // 0 };
+                local *main::_masters             = sub { {} };
+                local *main::_spawn_cli           = sub { $$ };
+                local *main::_note_pid            = sub { };
+                local *main::_staging_fingerprint = sub { 'constant' };
+                local *main::_staging_liveness    = sub { 1 };
+                local *main::process_exited       = sub { 0 };
+                local *main::_http_status         = sub {
+                    my ( $port, $deadline ) = @_;
+                    return 1 if $now - $t0 > 400;    # guard: red, never hang
+                    if ($charge_probe) {
+                        my $cost = defined $deadline
+                          ? ( $deadline - $now < 10 ? $deadline - $now : 10 )
+                          : 10;
+                        $now += $cost if $cost > 0;
+                    }
+                    return defined $http_at && $now - $t0 >= $http_at ? 1 : 0;
+                };
+                local *main::_identified_master = sub {
+                    $ident_calls++;
+                    $now += $ident_cost if $ident_cost;
+                    return $$ if $now - $t0 > 400;    # guard: red, never hang
+                    return defined $ident_at && $now - $t0 >= $ident_at
+                      ? $$ : undef;
+                };
+                local *main::_run_form             = sub { 1 };
+                local *main::_diag_staging_failure = sub { 1 };
+                local *main::diag                  = sub { };
+                @result = _start_serve( $lv_home, $web, 1, 'budget479' );
+            }
+            return ( \@result, $now - $t0, $ident_calls );
+        };
+        my ( $late, $late_s, $late_ident ) = $budget_run->( 119, undef );
+        diag("issue 479 budget: HTTP at 119s, unidentified, spent ${late_s}s");
+        ok( $late_ident > 0,
+            'issue 479 budget premise: a serve answering at 119s still reached identification, so the bound is not met by shrinking the HTTP cap' );
+        ok( !$late->[0],
+            'issue 479 budget premise: an unidentified serve is not ready' );
+        cmp_ok( $late_s, '<=', 180,
+            'issue 479 budget: HTTP at 119s plus identification never exceeds one shared 180s serve deadline' );
+        my ( $silent, $silent_s ) = $budget_run->( undef, undef, 1 );
+        diag("issue 479 budget: silent peer, probes charged, spent ${silent_s}s");
+        ok( !$silent->[0],
+            'issue 479 budget premise: a silent peer never stages' );
+        cmp_ok( $silent_s, '<=', 180,
+            'issue 479 budget: charged status probes and the conviction recheck stand inside the shared 180s, never past it' );
+        my ( $early, $early_s ) = $budget_run->( 5, 10 );
+        ok( $early->[0] && $early->[1] == $$,
+            'issue 479 budget control: a serve ready and identified early still stages' );
+        # A scan is not free: one identification reading that
+        # itself crosses the shared 180s and only then names a
+        # master was not identification inside the budget,
+        # however true its answer. The charged-probe run above
+        # clamps HTTP probes to their deadline; nothing clamps
+        # a process-table scan, so acceptance must recheck the
+        # clock the scan returned under.
+        my ( $scan_late, $scan_late_s ) = $budget_run->( 119, 0, undef, 70 );
+        diag("issue 479 budget: identification scan crossing 180s, spent ${scan_late_s}s");
+        ok( $scan_late_s > 180 && !$scan_late->[0],
+            'issue 479 budget: an identification scan returning past the shared 180s is not accepted' );
+        my ( $scan_ok, $scan_ok_s ) = $budget_run->( 5, 0, undef, 70 );
+        ok( $scan_ok_s <= 180 && $scan_ok->[0] && $scan_ok->[1] == $$,
+            'issue 479 budget control: the same slow identification scan inside the 180s still stages' );
+
+        # Issue 479, same ruling: neighbours are never this
+        # staging's progress or liveness. The fingerprint
+        # below the judgement counts every master new
+        # anywhere on the box, their ticks and their
+        # children's, and any listener on the port; the
+        # liveness arm queues the CLI plus every new master.
+        # A dead staging beside a busy neighbour is held to
+        # its caps by somebody else's serve. Real trees, one
+        # neighbour at a time so each red names its shape.
+        # The liveness calls carry the home and the port:
+        # at the old two-argument signature the only
+        # neighbour-safe tree is the CLI and its descendants,
+        # which loses the detached, reparented master the
+        # last control stages - tying that master needs this
+        # home's state record and the port, as
+        # _identified_master already ties it. Perl ignores
+        # the extra arguments today, so the cells red cleanly
+        # rather than dying on a missing seam. After the fix
+        # box noise is excluded by construction, so no clean
+        # box is needed; before it, a foreign master can only
+        # deepen a red. The dead CLI is an unreaped zombie,
+        # so its ticks stand still.
+        {
+            my $nbr_web    = _unique_free_port();
+            my $nbr_before = _masters();
+            my ( $nbr_cli, $nbr_p_cli ) =
+              $spawn_tree->( 'dead', $nbr_web, 0, 'nbr479-cli' );
+            my $nbr_log =
+              File::Spec->catfile( $lv_home, 'wscratch', 'nbr479.log' );
+            my $nbr_fp0 = _staging_fingerprint( $lv_home, $nbr_log,
+                $nbr_web, $nbr_cli, $nbr_before );
+            my ( $nbr, $nbr_p ) =
+              $spawn_tree->( 'master-park', $nbr_web, 300, 'nbr479-n' );
+            ok( $nbr_p_cli && $nbr_p && _masters()->{$nbr},
+                'issue 479 neighbours premise: the CLI exited and the neighbour master stands in the master scan' );
+            is( _staging_fingerprint( $lv_home, $nbr_log, $nbr_web,
+                    $nbr_cli, $nbr_before ),
+                $nbr_fp0,
+                'issue 479 neighbours: a new master anywhere on the box, and its ticks, are not this staging progress' );
+            ok( !_staging_liveness( $nbr_cli, $nbr_before, $lv_home, $nbr_web ),
+                'issue 479 neighbours: a neighbour master explains no liveness for a dead staging' );
+            kill 'KILL', $nbr;
+            eval { wait_process($nbr) };
+
+            my $nbr_fp1 = _staging_fingerprint( $lv_home, $nbr_log,
+                $nbr_web, $nbr_cli, $nbr_before );
+            my ( $nbr_lst, $nbr_p_lst ) =
+              $spawn_tree->( 'listen', $nbr_web, 300, 'nbr479-l' );
+            ok( $nbr_p_lst && _listener_pids($nbr_web),
+                'issue 479 neighbours premise: the foreign listener holds the port' );
+            is( _staging_fingerprint( $lv_home, $nbr_log, $nbr_web,
+                    $nbr_cli, $nbr_before ),
+                $nbr_fp1,
+                'issue 479 neighbours: a foreign listener on the port is not progress' );
+            ok( !_staging_liveness( $nbr_cli, $nbr_before, $lv_home, $nbr_web ),
+                'issue 479 neighbours: a foreign listener explains no liveness' );
+
+            # Controls, without which a constant fingerprint
+            # and a liveness arm that explains nothing pass
+            # every cell above: the own parked CLI, the own
+            # log growing, and the own detached master - CLI
+            # dead, master holding the port, this home's state
+            # record naming its pid and port.
+            my ( $nbr_own, $nbr_p_own ) =
+              $spawn_tree->( 'wedge', $nbr_web, 300, 'nbr479-own' );
+            ok( $nbr_p_own
+                  && _staging_liveness( $nbr_own, $nbr_before, $lv_home, $nbr_web ),
+                'issue 479 neighbours control: the own parked CLI explains liveness' );
+            my $nbr_fp2 = _staging_fingerprint( $lv_home, $nbr_log,
+                $nbr_web, $nbr_cli, $nbr_before );
+            _write( $nbr_log, "own progress\n" );
+            isnt( _staging_fingerprint( $lv_home, $nbr_log, $nbr_web,
+                    $nbr_cli, $nbr_before ),
+                $nbr_fp2,
+                'issue 479 neighbours control: the own log growing is progress' );
+            kill 'KILL', $nbr_lst;
+            eval { wait_process($nbr_lst) };
+            my ( $nbr_det, $nbr_p_det ) =
+              $spawn_tree->( 'master', $nbr_web, 300, 'nbr479-det' );
+            require Developer::Dashboard::PathRegistry;
+            require Developer::Dashboard::JSON;
+            my $nbr_paths =
+              Developer::Dashboard::PathRegistry->new( home => $lv_home );
+            make_path( $nbr_paths->state_root );
+            my $nbr_state =
+              File::Spec->catfile( $nbr_paths->state_root, 'web.json' );
+            _write(
+                $nbr_state,
+                Developer::Dashboard::JSON::json_encode(
+                    {   pid    => $nbr_det + 0,
+                        port   => $nbr_web + 0,
+                        host   => '127.0.0.1',
+                        status => 'running'
+                    } ) );
+            ok( $nbr_p_det && _listener_pids($nbr_web)
+                  && _staging_liveness( $nbr_cli, $nbr_before, $lv_home, $nbr_web ),
+                'issue 479 neighbours control: the own detached master, corroborated by this home state record, explains liveness with the CLI dead' );
+            unlink $nbr_state;
+            kill 'KILL', $_ for $nbr_own, $nbr_det;
+            eval { wait_process($_) } for $nbr_own, $nbr_det, $nbr_cli;
+        }
+
+        # Two limits, recorded rather than staged in
+        # disguise. A worker binding after the issue 515
+        # gate and inside the teardown cannot be a premise
+        # here: a correct teardown may freeze the family
+        # before any post-gate worker binds, and waiting
+        # for the bind first puts the worker inside the
+        # census, the very shape the cell must not judge -
+        # that evidence needs a product seam in the
+        # teardown, not a longer race. The ownership
+        # marker end to end needs a real serve staged and
+        # stopped whole, which no small bound can promise
+        # under the cover pool; it belongs with the real
+        # serve cells, not these seam cells.
+    }
+}
+
 # Issue 384, cell four: the stop inside the staging window.
 # A stop fired while the serve is still staging - its first
 # generation's master standing, its staging not yet complete
@@ -3951,8 +6186,14 @@ package main;
 # serve's restart loop stages a second generation behind
 # the stop that survives holding both ports. The pin fires
 # the stop inside the window, judged as a premise on the
-# window's own markers (a new master standing, the serve's
-# state not yet naming this port as staged), and judges the
+# window's own markers. Issue 479 moved the window: a
+# foreground serve now records itself, pid and start token,
+# before it serves, so state names the port seconds before
+# any starman master stands - master-without-state can no
+# longer happen, and the old premise red on every leg while
+# outcomes stayed green. The staging window today is the
+# record standing with no new master yet (probed: state at
+# 7.7s, master and accept at 10.4s), and the cell judges the
 # settled outcome: whichever generations the stop and the
 # loop between them produced, no process of this serve is
 # left standing on either port.
@@ -3963,16 +6204,16 @@ package main;
     my $cli = _spawn_cli( $home, $log, 'serve', '--host', '127.0.0.1',
         '--port', $port, '--workers', 4, '--foreground' );
     my $in_window = 0;
-    my $window_deadline = time() + 20;
+    my $window_deadline = time() + 60;
     while ( time() < $window_deadline ) {
         my $after = _masters();
         my @new = grep { !$before->{$_} } keys %$after;
         my $state = _web_state($home);
         my $staged = $state && $state->{pid} && $state->{port}
           && $state->{port} == $port;
-        if ( @new && !$staged ) { $in_window = 1; last; }
-        last if $staged;
-        Time::HiRes::sleep(0.05);
+        if ( $staged && !@new ) { $in_window = 1; last; }
+        last if @new;
+        Time::HiRes::sleep(0.02);
     }
     ok( $in_window,
         'staging window: the stop is fired while the first generation is still staging' );
@@ -4012,7 +6253,7 @@ package main;
 # of the staged child must still be detected, by the
 # fallback the platform offers.
 {
-    my $eport = Local::WebSocketProbe::free_port();
+    my $eport = _unique_free_port();
     my $elog  = File::Spec->catfile( $home, 'wscratch', 'noprocs-ear.log' );
     my $eready = File::Spec->catfile( $home, 'wscratch', 'noprocs-ear.ready' );
     my $epid  = _spawn_self( $home, $elog,
@@ -4265,13 +6506,51 @@ package main;
     my @sleepers;
     my %matched;
     my $titled = 1;
+    # The plain serve is a real script named d2, never a
+    # $0 rewrite: assigning $0 overwrites the argv and
+    # environ area, destroying the runtime-root marker the
+    # tokenless judgement reads (test 440). A real tokenless
+    # starter is pre-title, so its marker stands intact;
+    # the fixture must stand the same way.
+    my $plain_d2 = File::Spec->catfile( $home, 'wscratch', 'd2' );
+    _write( $plain_d2, "sleep 120;\n" );
+    # Issue 479: every own starter is a real script with a
+    # real argv, as the plain serve already was - a $0
+    # rewrite destroys the runtime-root marker, so a titled
+    # space/equals fixture was an unproven neighbour and
+    # rightly refused. Only the editor negative keeps the
+    # rewrite, having no proof to lose.
+    my %starter_argv = (
+        'd2 serve'              => [ $PERL, $plain_d2, 'serve' ],
+        "d2 serve --port=$port" => [ $PERL, $plain_d2, 'serve', "--port=$port" ],
+        "d2 serve --port $port" => [ $PERL, $plain_d2, 'serve', '--port', $port ],
+    );
+    # Issue 479, the kind gate: the runtime root names the
+    # runtime, never the kind, so an own starter carries the
+    # serve word beside it, as the launcher sets both before
+    # exec - and no other kind's word, so the fixture is one
+    # kind only.
+    my %serve_env = %ENV;
+    delete @serve_env{qw(
+        DEVELOPER_DASHBOARD_AJAX_FILE DEVELOPER_DASHBOARD_LOOP_NAME
+        DEVELOPER_DASHBOARD_WORKER_RUNTIME
+        DEVELOPER_DASHBOARD_COLLECTOR_SUPERVISOR )};
+    $serve_env{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = $paths->state_root;
+    $serve_env{DEVELOPER_DASHBOARD_WEB_SERVICE}  = 1;
     for my $title (
         'vim d2 serve', "d2 serve --port=$port",
         "d2 serve --port $port", 'd2 serve' )
     {
+        # Issue 479: own starters carry the runtime-root
+        # marker and the serve word in their initial environ,
+        # as the launcher marks a real serve before exec. The
+        # editor negative is handed the same environ: its $0
+        # rewrite destroys the area either way, and what it
+        # judges is the command line's anchoring.
         my $spid = Developer::Dashboard::GoRoutine::spawn(
-            [ $PERL, '-e', '$0 = $ARGV[0]; sleep 120;', $title ],
-            { process_group => 1 } );
+            $starter_argv{$title}
+              || [ $PERL, '-e', '$0 = $ARGV[0]; sleep 120;', $title ],
+            { process_group => 1, env => \%serve_env } );
         push @sleepers, _pair( $spid, "matcher:$title" );
         # Each fixture must publish its command line
         # before it is judged (CodeRabbit finding
@@ -4290,7 +6569,12 @@ package main;
             # leaves behind.
             my $cmd = _cmdline_of($spid);
             $cmd =~ s/\s+$//;
-            if ( $cmd eq $title ) {
+            # The plain serve carries its real command line
+            # from exec, perl and script path included, so
+            # its readiness is that whole line, not a title.
+            my $want = $starter_argv{$title}
+              ? join( q{ }, @{ $starter_argv{$title} } ) : $title;
+            if ( $cmd eq $want ) {
                 $seen_title = 1;
                 last;
             }
@@ -4318,16 +6602,17 @@ package main;
     # ports is a starter for the second, not the first.
     my $other = $port + 7;
     my $rtitle = "d2 serve --port $other --port $port";
+    my @rargv = ( $PERL, $plain_d2, 'serve', '--port', $other, '--port', $port );
     my $rpid = Developer::Dashboard::GoRoutine::spawn(
-        [ $PERL, '-e', '$0 = $ARGV[0]; sleep 120;', $rtitle ],
-        { process_group => 1 } );
+        \@rargv,
+        { process_group => 1, env => \%serve_env } );
     push @sleepers, _pair( $rpid, 'matcher:repeated' );
     my $rdl = time() + 5;
     my $rseen = 0;
     while ( time() < $rdl ) {
         my $cmd = _cmdline_of($rpid);
         $cmd =~ s/\s+$//;
-        if ( $cmd eq $rtitle ) {
+        if ( $cmd eq join( q{ }, @rargv ) ) {
             $rseen = 1;
             last;
         }
@@ -4343,6 +6628,27 @@ package main;
       $mm->_web_start_processes_for_port($other);
     ok( !( grep { $_ == $rpid } @found_first ),
         'starter matcher: a repeated port option is not a starter for its first value' );
+    # Issue 479: the same real shape with no root and no
+    # record is a neighbour, claimed by no port. It keeps
+    # the serve word, so it is refused for naming no
+    # runtime, never for a missing kind word.
+    my %unmarked_env = %serve_env;
+    delete $unmarked_env{DEVELOPER_DASHBOARD_RUNTIME_ROOT};
+    my $upid = Developer::Dashboard::GoRoutine::spawn(
+        [ $PERL, $plain_d2, 'serve', '--port', $port ],
+        { process_group => 1, env => \%unmarked_env } );
+    push @sleepers, _pair( $upid, 'matcher:unmarked' );
+    {
+        my $udl = time() + 5;
+        while ( time() < $udl ) {
+            last if _cmdline_of($upid) =~ /serve --port $port/;
+            Time::HiRes::sleep(0.1);
+        }
+    }
+    my @found_unmarked = map { $_->{pid} }
+      $mm->_web_start_processes_for_port($port);
+    ok( !( grep { $_ == $upid } @found_unmarked ) && !process_exited($upid),
+        'starter matcher: an unmarked starter on this port is never claimed and never signalled' );
     _kill_pairs( \@sleepers );
 
     # The companion bind record (finding 4912894275):
@@ -4869,19 +7175,28 @@ require Developer::Dashboard::GoRoutine;
 Developer::Dashboard::GoRoutine->import('spawn');
 my $until = Time::HiRes::time() + 60;
 if ( $mode eq 'spawner' ) {
-    while ( Time::HiRes::time() < $until ) {
-        eval { spawn( [ $^X, $0, 'worker', $port ], {} ) };
-        Time::HiRes::sleep(0.002);
+    for ( 1 .. 5 ) {
+        eval { spawn( [ $^X, $0, q{worker}, $port ], {} ) };
+        Time::HiRes::sleep(0.01);
     }
+    # The rest fork only when the parent releases the gate
+    # at teardown, so the family is never static by census.
+    my $gate = $marker . '.gate';
+    Time::HiRes::sleep(0.02) while !-e $gate;
+    for ( 1 .. 25 ) {
+        eval { spawn( [ $^X, $0, q{worker}, $port ], {} ) };
+        Time::HiRes::sleep(0.02);
+    }
+    Time::HiRes::sleep(60);
     POSIX::_exit(0);
 }
 if ( open my $mfh, '>', $marker ) { print {$mfh} "bound\n"; close $mfh; }
-spawn( [ $^X, $0, 'spawner', $port ], {} ) for 1 .. 8;
+spawn( [ $^X, $0, 'spawner', $port, $marker ], {} ) for 1 .. 8;
 Time::HiRes::sleep(60);
 POSIX::_exit(0);
 MASTER
     # A foreign listener standing through every attempt.
-    my $f_port  = Local::WebSocketProbe::free_port();
+    my $f_port  = _unique_free_port();
     my $f_count = File::Spec->catfile( $o_home, 'wscratch', 'orphan515-count.txt' );
     my $f_ready = File::Spec->catfile( $o_home, 'wscratch', 'orphan515-ready.txt' );
     my $f_log   = File::Spec->catfile( $o_home, 'wscratch', 'orphan515-ear.log' );
@@ -4895,7 +7210,7 @@ MASTER
     my $rm = bless {}, 'Developer::Dashboard::RuntimeManager';
     my ( $orphaned, $premises, $slowest ) = ( 0, 0, 0 );
     for my $try ( 1 .. 6 ) {
-        my $o_port = Local::WebSocketProbe::free_port();
+        my $o_port = _unique_free_port();
         my $marker =
           File::Spec->catfile( $o_home, 'wscratch', "orphan515-$try.bound" );
         my $log =
@@ -4919,6 +7234,7 @@ MASTER
         }
         $premises++ if @before >= 10;
         my $t0 = Time::HiRes::time();
+        _write( $marker . '.gate', "go\n" );
         $rm->_terminate_spawned_web_child($master);
         my $elapsed = Time::HiRes::time() - $t0;
         $slowest = $elapsed if $elapsed > $slowest;
@@ -5215,13 +7531,33 @@ MASTER
     my $cli_done = _await_exit( $cli, 120 );
     ok( $cli_done, 'background staging window: the start process settled' );
     _kill_pairs( [ _pair( $cli, 'bgwindow:cli' ) ] ) if !$cli_done;
-    my $settle_deadline = time() + 60;
+    # Issue 479 proof 1225, ARM64: the first clear poll is
+    # not settled. This cell read clear whole, and within
+    # seconds a master and its four workers held both ports
+    # - the staging helper, titled before it bound the web
+    # port and so invisible to a watch that presents only
+    # starters and web listeners once its starter is gone -
+    # and the red landed on the next cell's doomed bind.
+    # Clear must stand continuous before it is believed,
+    # so a late generation reds here, where it belongs.
+    my $settle_deadline = time() + 120;
+    my $clear_since;
     while ( time() < $settle_deadline ) {
         my $after = _masters();
         my @new = grep { !$before->{$_} } keys %$after;
-        last if !_listener_pids($port) && !_listener_pids($wsport) && !@new;
+        if ( !_listener_pids($port) && !_listener_pids($wsport) && !@new ) {
+            $clear_since = time() if !defined $clear_since;
+            last if time() - $clear_since >= 20;
+        }
+        else {
+            $clear_since = undef;
+        }
         Time::HiRes::sleep(0.5);
     }
+    my @holders = ( _listener_pids($port), _listener_pids($wsport) );
+    diag( 'background staging window holders: '
+          . join( '; ', map { "$_ " . _cmdline_of($_) } @holders ) )
+      if @holders;
     ok( !_listener_pids($port),
         'background staging window: no generation of the stopped start holds the web port' );
     ok( !_listener_pids($wsport),
@@ -5276,7 +7612,18 @@ MASTER
     my $stood = 0;
     for ( 1 .. 100 ) {
         if ( -e $fready && 2 == grep { -e $_ } glob("$fready.kid-*") ) { $stood = 1; last; }
+        # A family that exited - its bind refused by holders
+        # an earlier cell left standing, proof 1225 - will
+        # never stand; say so at once, with the holders.
+        last if process_exited($fam);
         Time::HiRes::sleep(0.2);
+    }
+    if ( !$stood ) {
+        my @holders = ( _listener_pids($port), _listener_pids($wsport) );
+        diag( 'foreign family did not stand: exited='
+              . ( process_exited($fam) ? 1 : 0 )
+              . ' holders: '
+              . join( '; ', map { "$_ " . _cmdline_of($_) } @holders ) );
     }
     ok( $stood, 'foreign family: the family stands' );
     ok( _listener_pids($port) && _listener_pids($wsport),
@@ -5357,6 +7704,25 @@ MASTER
     my $evidenced = 0;
     for my $try ( 1 .. 6 ) {
         _clear_port_holders( $port, $wsport );
+        # Issue 479: the mechanism removed before the
+        # attempt measures the race. The previous attempt's
+        # cleanup leaves TIME_WAIT on the reused ports, and
+        # a start whose bind waits out the kernel's timer
+        # stood unsettled 64 to 67 seconds after the stop's
+        # exit in the manufacture - the kernel's clock, not
+        # the stop's window. Both ports are waited out, the
+        # web port the serve binds and the realtime port its
+        # companion binds, the returns checked: an attempt
+        # whose ports never cleared is not run, because it
+        # would judge the timer again. The masters are
+        # snapshotted only after the waits, so nothing that
+        # arrived during them is read as this start's.
+        my $web_clear = _await_port_timewait_clear($port);
+        my $ws_clear  = _await_port_timewait_clear($wsport);
+        if ( !$web_clear || !$ws_clear ) {
+            diag "default-port start window: attempt $try not run, TIME_WAIT never cleared";
+            next;
+        }
         my $before = _masters();
         my ( $sdone, $sstatus ) = ( 0, undef );
         my $stoplog = File::Spec->catfile( $home, 'wscratch', "defstop$try.log" );
@@ -5388,32 +7754,28 @@ MASTER
           && defined $sstatus && $sstatus == 0;
         $evidenced++ if $evidenced_attempt;
         # The start must settle within the bound and be
-        # judged on its listeners before any cleanup
-        # runs (CodeRabbit finding 4912607892): a start
-        # still pending at the bound is a failed
-        # attempt, not a clear port.
-        my $deadline = time() + 20;
-        my $settled  = 0;
-        while ( time() < $deadline ) {
-            my $after = _masters();
-            my @new = grep { !$before->{$_} } keys %$after;
-            my %held = map { ( $_ => 1 ) } _listener_pids($port);
-            if ( grep { $held{$_} } @new ) { $left = 1; $settled = 1; last; }
-            if ( process_exited($servecli) && !@new ) {
-                # The CLI's exit settles the attempt only
-                # when nothing of the start survives on
-                # either port (CodeRabbit finding
-                # 4915493076): a worker can outlive its
-                # master on the web port, and a survivor
-                # on the realtime port is a leftover of
-                # the start all the same.
-                my %held_ws = map { ( $_ => 1 ) } _listener_pids($wsport);
-                $left = 1 if %held || %held_ws;
-                $settled = 1;
-                last;
-            }
-            Time::HiRes::sleep(0.25);
-        }
+        # judged on its listeners before any cleanup runs
+        # (CodeRabbit finding 4912607892): a start still
+        # pending at the bound is a failed attempt, not a
+        # clear port. Issue 479: the bound is the shared
+        # two-clock judgement, not a flat clock - under load
+        # this startup cycles nanosleep retries and child
+        # waits, explained-alive and progressing while its
+        # wall time stretches past a flat bound, the same
+        # misread in kind as the staging waits. Twenty
+        # seconds with no activity and no explained liveness
+        # convicts, sixty in total closes a wedged settle,
+        # and the settle state is rechecked before either
+        # clock convicts.
+        my $settled_state = _await_staging(
+            $home, $servelog, $port, $servecli, $before, 20, 1,
+            sub {
+                my $state =
+                  _serve_settle_state( $port, $wsport, $before, $servecli );
+                return $state eq 'unsettled' ? undef : $state;
+            } );
+        my $settled = defined $settled_state ? 1 : 0;
+        $left = 1 if defined $settled_state && $settled_state eq 'left';
         if ( $evidenced_attempt && !$settled ) {
             diag "default-port start window: attempt $try did not settle within its bound";
             $left = 1;
