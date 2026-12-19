@@ -45,8 +45,10 @@
 #
 # Wire honesty: the real Web::App handle road in a temp home,
 # PATH_INFO percent-decoded-once bytes where a href is followed,
-# loopback. No TCP, no browser, no Dancer2 response encode is
-# claimed. Non-ASCII in this file is escapes, keyboard
+# loopback, plus PSGI cells through DancerApp build_psgi_app and
+# Local::PSGITest so the Dancer2 response conversion is judged
+# where an AC claims the wire (CodeRabbit, PR 703). No TCP and
+# no browser are claimed. Non-ASCII in this file is escapes, keyboard
 # characters only.
 #
 # Windows: the AC1/AC4 filename cells are a named skip, never a
@@ -64,6 +66,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
+use HTTP::Request::Common qw(GET);
 use JSON::PP ();
 use Test::More;
 use URI::Escape qw(uri_unescape);
@@ -71,6 +74,7 @@ use URI::Escape qw(uri_unescape);
 use lib "$Bin/../lib";
 use lib "$Bin/../blib/lib";
 use lib "$Bin/../blib/arch";
+use lib "$Bin/lib";
 
 use Developer::Dashboard::ActionRunner;
 use Developer::Dashboard::Auth;
@@ -82,6 +86,8 @@ use Developer::Dashboard::PageStore;
 use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::SessionStore;
 use Developer::Dashboard::Web::App;
+use Developer::Dashboard::Web::DancerApp;
+use Local::PSGITest;
 
 delete @ENV{ grep { /^DEVELOPER_DASHBOARD_/ } keys %ENV };
 my $home = tempdir( CLEANUP => 1 );
@@ -546,6 +552,57 @@ sub tree_names {
         '659 AC3a: the cafe instruction as flagged text and as its UTF-8 bytes meet at one trusted id, the digest encoding it exactly once' )
       or diag 'trusted ' . show( $cafe_pair[0] && $cafe_pair[0]{trusted_id} )
       . ' against ' . show( $cafe_pair[1] && $cafe_pair[1]{trusted_id} );
+}
+
+# --- The wire: Dancer2 conversion, not handle() alone --------------
+# handle() green proves nothing about the bytes a browser gets:
+# DancerApp hands the body and headers to Dancer2, whose response
+# encode could re-encode a flagged id or rewrite a Location and
+# mojibake would ride green. These cells drive build_psgi_app
+# through Local::PSGITest and judge the PSGI bytes.
+{
+    my $psgi = Developer::Dashboard::Web::DancerApp->build_psgi_app( app => $app );
+
+    SKIP: {
+        skip '659 wire non-ASCII filename cell: Perl readdir bytes on Windows are not wide-API truth (issue 661); this skip is not a pass', 4
+          if $is_windows;
+        my $res = Local::PSGITest::request( $psgi, GET 'http://127.0.0.1/app/plain659' );
+        is( $res->code, 200,
+            '659 wire premise: the page carrying the non-ASCII nav answers 200 through the PSGI app' );
+        my $bytes = $res->content // '';
+        my $text = eval { decode( 'UTF-8', $bytes, FB_CROAK | LEAVE_SRC ) };
+        ok( defined $text && count_of( $text, "NAVLIT659 $zh" ) == 1
+              && count_of( $text, "NAVDYN659 $cafe" ) == 1,
+            '659 wire premise: the PSGI body is whole UTF-8, both nav body markers exact once, so only the ids are in question' )
+          or diag 'body not whole UTF-8 or markers moved: ' . show( substr( $bytes, 0, 200 ) );
+        my @ids = defined $text
+          ? map { dom_attr($_) } ( $text =~ /data-nav-id="([^"]*)"/g ) : ();
+        ok( ( grep { $_ eq "nav/$zh-lit659.tt" } @ids ) == 1
+              && ( grep { $_ eq "nav/$cafe-dyn659.tt" } @ids ) == 1,
+            '659 AC1 wire: the Chinese and cafe data-nav-id values are exact once in the PSGI bytes a browser receives, the Dancer2 encode included' )
+          or diag 'served [' . join( ' | ', map { show($_) } @ids ) . ']';
+        # The mojibake spelling itself: the UTF-8 bytes read as
+        # Latin-1 characters. Its absence is what a double
+        # encode at the Dancer2 seam would break.
+        my $mojibake = join '', map { chr } unpack 'C*', encode( 'UTF-8', $zh );
+        ok( defined $text && count_of( $text, $mojibake ) == 0,
+            '659 AC1 wire: no Latin-1 mojibake of the Chinese id stands anywhere in the PSGI body' );
+    }
+
+    for my $case (
+        [ 'http://127.0.0.1/app/ext2659?extra=11',
+            'https://example.com/page?a=1&extra=11#section',
+            'extra=11 beside a saved query and fragment' ],
+        [ 'http://127.0.0.1/app/ext9659?extra=%E4%B8%AD%26x',
+            'https://example.com/page?a=1&extra=%E4%B8%AD%26x#section',
+            'a raw escaped pair, escapes as data, through the Dancer2 query road' ],
+      )
+    {
+        my $res = Local::PSGITest::request( $psgi, GET $case->[0] );
+        is( $res->code == 302 ? $res->header('Location') : 'status ' . $res->code,
+            $case->[1],
+            "659 AC2 wire: $case->[2] redirects 302 with the Location header whole and exact in the PSGI response" );
+    }
 }
 
 done_testing();
