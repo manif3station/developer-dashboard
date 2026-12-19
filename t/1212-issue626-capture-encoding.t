@@ -34,7 +34,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More tests => 43;
+use Test::More tests => 48;
 use URI::Escape qw(uri_escape uri_escape_utf8);
 
 use lib "$Bin/../lib";
@@ -542,6 +542,65 @@ for my $case (
       . unpack( 'H*', substr( $bytes, 0, 140 ) ) . '; ' . substr( $error // '', 0, 160 );
 }
 
+# Q round, PR691 19 Dec 2026: the discipline regex
+# /\AWide character in \w+ at / also swallows a user warn
+# spelling that shape. Standing cells 24/25 only PRINT those
+# words, never warn them, so they never judged this. Q's own
+# suggested regex (at .+ line \d+) still swallows the first
+# and third shapes below, because Perl appends " at FILE
+# line N." to a warn without a newline and .+ eats the
+# user's own words: probed, not adopted. Honest contract:
+# Perl's own line is disciplined, a user warning stands
+# exact. Named limit, not pinned either way: a user warn
+# forging Perl's exact format at its own actual location
+# (file, line, period, newline) is indistinguishable from
+# Perl's own line in a text handler.
+for my $case (
+    [ 'user warn naming its own function', 'qwarn626',
+        q{warn 'Wide character in ' . 'my_function at work 626';},
+        'Wide character in my_function at work 626' ],
+    [ 'user warn print at line 5, newline ended', 'qwarnb626',
+        q{warn 'Wide character in ' . "print at line 5\n";},
+        'Wide character in print at line 5' ],
+    [ 'user warn print at line 5, location appended by Perl', 'qwarnc626',
+        q{warn 'Wide character in ' . 'print at line 5 626';},
+        'Wide character in print at line 5 626' ],
+  )
+{
+    my ( $label, $id, $warn, $phrase ) = @$case;
+    my ( $response, $body ) = $code_page->( $id,
+        q{CODE0: print 'Q' . '626=' . "\x{4e2d}\x{6587}" . '=END626'; } . $warn );
+    ok( $response && $response->[0] == 200
+          && index( $body, "Q626=$zh=END626" ) >= 0
+          && $count->( $body, $phrase ) == 1
+          && $count->( $body, 'Wide character in' ) == 1,
+        "626 code: $label stands exact once, Perl's own Wide line still disciplined" )
+      or diag 'answered ' . ( $response ? $response->[0] : 'none' )
+      . '; phrase ' . $count->( $body, $phrase )
+      . '; wide lines ' . $count->( $body, 'Wide character in' );
+}
+for my $case (
+    [ 'transient user warn naming its own function',
+        sub { $token_req->( q{print 'TQ626=' . ( params()->{q} // '' ) . '=END626'; warn 'Wide character in ' . "my_function at work 626\n";},
+            'q=' . uri_escape_utf8($zh) ) }, "TQ626=$zh=END626" ],
+    [ 'saved user warn naming its own function',
+        sub { $saved->( 'qwarn626.pl',
+            q{print 'SQ626=' . ( params()->{q} // '' ) . '=END626'; warn 'Wide character in ' . "my_function at work 626\n";},
+            'q=' . uri_escape_utf8($zh) ) }, "SQ626=$zh=END626" ],
+  )
+{
+    my ( $label, $run, $want ) = @$case;
+    my ( $status, $bytes, $error, $ctype, $meta ) = $run->();
+    ok( $meta && $meta->{streamed} && $meta->{chunks} >= 1
+          && defined $status && $status == 200 && ( $error // '' ) eq ''
+          && $count->( $bytes, encode( 'UTF-8', $want ) ) == 1
+          && $count->( $bytes, 'Wide character in my_function at work 626' ) == 1
+          && $count->( $bytes, 'Wide character in' ) == 1,
+        "626 ajax: $label stands exact once beside Chinese" )
+      or diag 'answered ' . ( $status // 'none' ) . '; hex '
+      . unpack( 'H*', substr( $bytes, 0, 160 ) ) . '; ' . substr( $error // '', 0, 160 );
+}
+
 done_testing();
 
 =head1 RUN RECORD
@@ -554,6 +613,11 @@ including raw bytes, invalid beside valid, user Wide phrase,
 gating die cell 26 and chunk-boundary controls 35-37, 39-41.
 Borrowed XS blib locally; proof rig builds its own and judges
 all legs. No implementation release until re-attack PASS.
+
+Q round 19 Dec 2026 at 6b26768c3: plan 48, cells 1-43 as
+passed (27 failing TODO), new cells 44-48 red exactly: the
+user warn vanished on CODE, transient and saved faces while
+the Chinese stood, exit 5.
 
 =head1 RESIDUALS
 
