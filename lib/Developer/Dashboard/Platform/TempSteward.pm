@@ -5,6 +5,7 @@ use warnings;
 
 our $VERSION = '6.59';
 
+use Errno qw(EPERM);
 use File::Path qw(remove_tree);
 use File::Spec;
 use Time::HiRes ();
@@ -133,11 +134,26 @@ sub _read_entry {
     return ( $entry{path} && $entry{pid} ) ? \%entry : undef;
 }
 
-sub _entries {
+# Issue 580: registry scans read the directory, never glob.
+# Core glob splits its pattern on whitespace and reads
+# metacharacters in it, so a temp root containing a space (or
+# brackets) made every glob scan - entries, aged prune, dead
+# steward logs, the END drop - see nothing at all, on exactly
+# the boxes whose temp path carries one. The pattern judges
+# the bare name only; order is readdir order, which no caller
+# depends on (every loop is per-file independent).
+sub _registry_files {
+    my ($pattern) = @_;
     my $root = registry_root();
-    return () if !-d $root;
+    opendir my $dh, $root or return ();
+    my @names = grep { /$pattern/ } readdir $dh;
+    closedir $dh;
+    return map { File::Spec->catfile( $root, $_ ) } @names;
+}
+
+sub _entries {
     my @entries;
-    for my $file ( glob( File::Spec->catfile( $root, 'e-*' ) ) ) {
+    for my $file ( _registry_files(qr/\Ae-/) ) {
         my $entry = _read_entry($file);
         push @entries, [ $file, $entry ] if $entry;
     }
@@ -160,9 +176,58 @@ sub _starttime {
     return $fields[19];
 }
 
+# Issue 580: the native layer probe, cached. Load is split
+# from call on purpose: one eval around both (master's shape)
+# read a WAIT_FAILED croak from the sighted call as an absent
+# layer and fell back to bare kill(0), the circular wait this
+# ticket exists to close. The probe answers sighted or blind
+# with the failure reason kept; the call itself then stands
+# outside any eval, so its croak propagates.
+my $NATIVE_WATCH;          # 1 sighted, else the failure reason
+my $NATIVE_WATCH_WARNED;
+
+sub _native_watch {
+    return $NATIVE_WATCH if defined $NATIVE_WATCH;
+    my $loaded = eval { require Developer::Dashboard::GoRoutine; 1 };
+    if ( !$loaded ) {
+        my $reason = $@ // 'unknown failure';
+        $reason =~ s/\s+\z//;
+        return $NATIVE_WATCH = $reason eq '' ? 'unknown failure' : $reason;
+    }
+    return $NATIVE_WATCH = 1;
+}
+
+sub _native_sighted {
+    my $watch = _native_watch();
+    return $watch eq '1' ? 1 : 0;
+}
+
+# A sweep that can get no verdict says so once, not once per
+# entry per registration: the directories stand unmonitored
+# or unjudged, and that is worth one loud line, never a flood
+# and never silence.
+sub _warn_no_verdict_once {
+    my ($reason) = @_;
+    return if $NATIVE_WATCH_WARNED;
+    $NATIVE_WATCH_WARNED = 1;
+    $reason //= 'no verdict';
+    $reason =~ s/\s+\z//;
+    warn "TempSteward native watch gave no verdict, nothing released on a guess: $reason\n";
+    return;
+}
+
 sub _owner_alive {
     my ( $pid, $starttime ) = @_;
-    return 0 if !$pid;
+
+    # Issue 580: this sub is the choke point, so the pid is
+    # judged here whatever a caller already checked. A
+    # non-numeric pid numifies (abc to the process group, a
+    # tail to this process), and one past INT_MAX - the bound
+    # the XS itself carries - truncates in a pid_t or DWORD
+    # cast, 4294967295 to pid -1. Refused is a returned 0,
+    # never a death inside kill and never a guessed process.
+    return 0
+      if !defined $pid || $pid !~ /\A\d+\z/ || $pid < 1 || $pid > 2147483647;
 
     # Issue 479, proof 1239: bare kill(0) on Windows answers
     # yes for an exited process whose object lingers while a
@@ -170,23 +235,80 @@ sub _owner_alive {
     # under a parent still holding that handle watched a dead
     # owner for ever. The native check asks the process
     # object's signalled state instead; access denied still
-    # reads alive there, and only an unreadable native layer
-    # falls back to kill(0).
+    # reads alive there. Issue 580 closes the rest of that
+    # road: an unavailable native layer refuses loudly rather
+    # than falling back to kill(0), a WAIT_FAILED croak from
+    # the sighted call propagates, a call answering nothing
+    # refuses too, and kill(0) is never the authority.
     if ( $^O eq 'MSWin32' ) {
-        my $running = eval {
-            require Developer::Dashboard::GoRoutine;
-            Developer::Dashboard::GoRoutine::process_running($pid);
+        die "TempSteward native watch unavailable, no liveness verdict guessed: "
+          . _native_watch() . "\n"
+          if !_native_sighted();
+        my $running = Developer::Dashboard::GoRoutine::process_running($pid);
+        die "TempSteward native watch answered nothing for pid $pid, "
+          . "no liveness verdict guessed\n"
+          if !defined $running;
+        return 0 if !$running;
+
+        # The spawn-registry hole: process_running answers 1
+        # for a child this process spawned and has not waited
+        # on, exited or not (the POSIX zombie shape), so a
+        # sweep in a parent that spawned the dead owner would
+        # read it alive for ever. The signalled state is the
+        # second question. Its croak beside running=1 is not
+        # evidence - a denied pid 4 croaks there exactly - so
+        # only a plain exited answer ends the life, and denied
+        # stays alive.
+        my $exited = eval {
+            Developer::Dashboard::GoRoutine::process_exited($pid);
         };
-        return 0 if defined $running && !$running;
-        return 0 if !defined $running && !kill( 0, $pid );
+        return 0 if $exited;
     }
     elsif ( !kill( 0, $pid ) ) {
-        return 0;
+
+        # Issue 580: EPERM is existence, not identity, and
+        # never a death. $! is judged immediately, nothing
+        # between the kill and the read; a denied owner falls
+        # through to the start-time comparison below, so a
+        # denied recycled pid is still refused where /proc can
+        # be read, and the alive fallback stands where it
+        # cannot. No exited question here: a denied pid is not
+        # this process's child to wait on.
+        return 0 if $! != EPERM;
+    }
+    else {
+        # A POSIX zombie answers kill(0) until waited on, the
+        # same spawned-unwaited hole as the Windows registry.
+        # Where the native layer stands, its non-reaping
+        # exited answer ends that life; where it does not, the
+        # standing POSIX evidence is the whole answer, as it
+        # was before the native layer was asked at all.
+        if (_native_sighted()) {
+            my $exited = eval {
+                Developer::Dashboard::GoRoutine::process_exited($pid);
+            };
+            return 0 if $exited;
+        }
     }
     return 1 if !defined $starttime;
     my $now = _starttime($pid);
-    return 1 if !defined $now;    # cannot read /proc: kill 0 is the evidence
+    return 1 if !defined $now;    # cannot read /proc: the watch is the evidence
     return $now eq $starttime ? 1 : 0;
+}
+
+# One liveness verdict for a sweep, or no verdict at all.
+# Register never breaks its caller: a blind native layer or a
+# WAIT_FAILED croak is no verdict for that entry - the
+# directory and its record stand, nothing is guessed - while
+# _owner_alive itself and the steward keep the loud refusal.
+sub _sweep_verdict {
+    my ( $pid, $starttime ) = @_;
+    my $alive = eval { _owner_alive( $pid, $starttime ) };
+    if ( my $reason = $@ ) {
+        _warn_no_verdict_once($reason);
+        return undef;
+    }
+    return $alive;
 }
 
 sub _holders {
@@ -323,7 +445,7 @@ sub _sweep {
     # age as the harness steward's sweep is: a registration still
     # being written is momentarily partial, and its file is never
     # a minute old, so a live write is never taken.
-    for my $file ( glob( File::Spec->catfile( registry_root(), 'e-*' ) ) ) {
+    for my $file ( _registry_files(qr/\Ae-/) ) {
         next if _read_entry($file);
         my $mtime = ( stat $file )[9];
         unlink $file if defined $mtime && time() - $mtime > 60;
@@ -334,7 +456,8 @@ sub _sweep {
             unlink $file;
             next;
         }
-        next if _owner_alive( $entry->{pid}, $entry->{starttime} );
+        my $alive = _sweep_verdict( $entry->{pid}, $entry->{starttime} );
+        next if !defined $alive || $alive;
         # Issue 381, as the harness steward's sweep: a
         # registration releases only its own suite's dead-owner
         # leftovers; another suite's scoped entry is left
@@ -346,11 +469,18 @@ sub _sweep {
         next if defined $entry->{scope} && ( !defined $scope || $entry->{scope} ne $scope );
         _release( $file, $entry );
     }
-    # Steward error logs of dead stewards are dropped with them.
-    for my $err ( glob( File::Spec->catfile( registry_root(), 'steward-*.err' ) ) ) {
-        if ( $err =~ /steward-(\d+)\.err\z/ && !kill( 0, $1 ) ) {
-            unlink $err;
-        }
+    # Steward error logs of dead owners are dropped with them
+    # (the name carries the owner's pid, as _ensure_steward
+    # writes it), judged by the same watch, never bare
+    # kill(0): a handle standing on the dead owner kept its
+    # log for ever (issue 580). No start time stands for a
+    # log, so a recycled pid keeps a stale log standing -
+    # bounded litter, never a wrong release. No verdict, no
+    # guess: the log stands.
+    for my $err ( _registry_files(qr/\Asteward-.*\.err\z/) ) {
+        next if $err !~ /steward-(\d+)\.err\z/;
+        my $alive = _sweep_verdict( $1, undef );
+        unlink $err if defined $alive && !$alive;
     }
     return;
 }
@@ -367,7 +497,7 @@ END {
     # here; the steward covers those.
     my $root = registry_root();
     if ( -d $root ) {
-        for my $file ( glob( File::Spec->catfile( $root, 'e-*' ) ) ) {
+        for my $file ( _registry_files(qr/\Ae-/) ) {
             my $entry = _read_entry($file);
             next if !$entry || $entry->{pid} != $$;
             my $mine = _starttime($$);
@@ -415,7 +545,17 @@ sub _ensure_steward {
     $lib_dir =~ s{/Developer/Dashboard/Platform/TempSteward\.pm\z}{};
     $lib_dir = File::Spec->rel2abs($lib_dir);
     my $err = File::Spec->catfile( registry_root(), "steward-$$.err" );
-    require Developer::Dashboard::GoRoutine;
+
+    # Issue 580: a blind box starts no steward. The require
+    # here stood unguarded, so an unavailable native layer
+    # died inside the caller's registration; the directory is
+    # recorded, one loud line names it unmonitored, and the
+    # caller's own work stands. No steward can be spawned
+    # through a module that will not load in any case.
+    if ( !_native_sighted() ) {
+        _warn_no_verdict_once( _native_watch() );
+        return;
+    }
     my $starttime = _starttime($$) // '';
     # The started flag is set only after a successful spawn: a
     # spawn that fails or throws leaves the flag unset, so the
@@ -508,7 +648,16 @@ makes: it records one temporary directory in the shared registry with the callin
 process's pid, its start time and its suite scope, sweeps its own suite's
 dead-owner entries still standing, and starts that process's one steward. A
 directory that is not there is ignored, and a spawn failure never breaks the
-caller's own work. Normal-exit cleanup is unchanged - the ordinary temporary
+caller's own work. Owner liveness is judged by exit state through the native
+watch, never by process-object existence: an exited owner with a handle still
+standing, or spawned and unwaited, reads dead, access denied reads alive
+without dropping start-time identity, and a non-numeric or oversized pid is
+refused. Where the native layer is unavailable on Windows the watch refuses
+loudly and guesses neither life nor death - registration records the
+directory, prunes only what needs no verdict, starts no steward and never
+breaks its caller, and a steward without the layer exits loudly releasing
+nothing. Registry scans read the directory, so a temp root containing a space
+is seen by every scan. Normal-exit cleanup is unchanged - the ordinary temporary
 directory removal still happens first, and the steward's later release of the
 same path is a no-op - so registration changes nothing on the normal path and
 everything on the abnormal one.
