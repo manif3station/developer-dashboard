@@ -338,11 +338,13 @@ failure and the maximum.
 
 ### The standard wiring
 
-A trimmed shape from the shipped entry points. The staged CLI core
-builds more; `app.psgi` builds a web-facing subset and, as written,
-passes no config to `Web::App` and no paths to `Web::Server`, so
-skill extensions cannot load through it. Do not copy `app.psgi` as a
-complete wiring.
+A trimmed shape from the shipped entry points. The private CLI
+core, staged where managed, shipped where not, or loud naming the
+helper where no shipped asset stands, an unmanaged staged file
+never its own asset, builds more; `app.psgi` builds a web-facing
+subset and, as written, passes no config to `Web::App` and no paths
+to `Web::Server`, so skill extensions cannot load through it. Do not
+copy `app.psgi` as a complete wiring.
 
 ```perl
 use Developer::Dashboard::PathRegistry;
@@ -543,7 +545,7 @@ deprecation policy. This page will not invent one.
 | Author-facing surfaces inside the product | `Runtime::Result` for hook and custom command code; `File`, `Folder`, `DataHelper` and `Zipper` for bookmark code; a skill `lib/Dashboard.pm` and its Dancer2 hooks. These are real surfaces, and an earlier form of this table wrongly excluded them. |
 | Ordinary SYNOPSIS, no stability mark | Most services and stores, `WriteSequence` included. |
 | Direct use narrowed by its own POD | `WebSocket` (tests and tools, fixture home), `SystemMenu::Runner`, `System::Menu`, `Ps1`. |
-| Private or internal | `InternalCLI`; `ProcessSupervision`, whose POD says no public API; `StreamDrain`; the helpers whose source is `share/private-cli/`, staged under the runtime `cli/dd/` - 40 of its 41 files, `source` never staged and not a working command; `CLI::*`, which are command implementations and also helpers and catalogues, not command modules only; `Web::DancerApp`, which is not mere transport wiring - it owns the route table, skill extension loading and the auth bypass list - with `Web::StarmanHandler` and `Web::StarmanServer`. |
+| Private or internal | `InternalCLI`; `ProcessSupervision`, whose POD says no public API; `StreamDrain`; the helpers whose source is `share/private-cli/` - its managed 40 of 41 files staged under the runtime `cli/dd/` where managed, shipped where not, or loud naming the helper where no shipped asset stands, an unmanaged staged file never its own asset, `source` never staged and not a working command; `CLI::*`, which are command implementations and also helpers and catalogues, not command modules only; `Web::DancerApp`, which is not mere transport wiring - it owns the route table, skill extension loading and the auth bypass list - with `Web::StarmanHandler` and `Web::StarmanServer`. |
 | Dead, documented here as dead | `UpdateManager` (no production caller; the real upgrade is `CLI::Upgrade`), `CLI::SeededPages` (no live caller, and its `page_for_id` always dies), the `Prompt` renderer, `File` in production, and `PageResolver`'s required-but-unused actions dependency. |
 
 Practical reading: the `d2()` handle, `env->include`, GoRoutine and

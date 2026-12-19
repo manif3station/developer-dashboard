@@ -1122,6 +1122,7 @@ sub _serve_loop {
             _guard( 'flush', sub { _flush_client( $state, $client ) } );
         }
         _guard( 'flush pending', sub { _flush_pending($state) } );
+        _guard( 'session sweep', sub { _sweep_session_bound( $cfg, $state ) } );
         _guard( 'producer tick', sub { _tick_producers( $cfg, $state, $collectors ) } );
         _guard( 'idle reap',     sub { _reap_idle( $cfg, $state ) } );
         _guard( 'handshake reap', sub { _reap_handshakes( $cfg, $state ) } );
@@ -1278,7 +1279,8 @@ sub _read_client {
 # is not same-origin-bound: the Host must be a trusted local alias
 # through Auth's semantics, and a cross-site Origin (or Referer,
 # its legacy fallback) is refused - both with a named 403 refusal,
-# never a silent drop. Requests carrying neither Origin nor Referer
+# flushed once before the close, so a peer not reading may never
+# see it. Requests carrying neither Origin nor Referer
 # are non-browser clients and pass the source check, mirroring the
 # web layer. The session cookie is remembered for the subscription
 # gate. A client that takes the open count past MAX_CLIENTS is
@@ -1341,8 +1343,8 @@ sub _answer_handshake {
 
 # _refuse_handshake($state, $client, $cause)
 # Answers a handshake with a named 403 refusal and closes the
-# connection: the refusal always names its cause, never a silent
-# drop.
+# connection: the refusal names its cause and is flushed once
+# before the close, so a peer not reading may never see it.
 # Input: serving state, the client record, and the cause text.
 # Output: nothing.
 sub _refuse_handshake {
@@ -1590,7 +1592,8 @@ sub _queue_text {
 # client routes on the identity alone. Issue 389: the envelope
 # also carries a structural kind, set at every emission site -
 # "output" for a producer's own output, "refusal" (with a
-# refusal_kind of "subscription" or "send") for a refusal, and
+# refusal_kind of "subscription", "send" or "session_revoked")
+# for a refusal, and
 # "closing" for the frame that ends a run - so a client tells
 # protocol signals from output by the field, never by the
 # payload text. Extra fields arrive as key/value pairs and are
@@ -1703,6 +1706,79 @@ sub _tick_liveness {
     return;
 }
 
+# _client_session_stands($state, $client)
+# Rejudges one session-bound connection through the one path (issue 573):
+# the cookie record must still stand unexpired and remote-matched, and the
+# account as it stands now must hold its epoch (Auth::session_stands), so
+# rotation, removal, logout, an explicit revoke, expiry and a corrupt
+# record all land the same way.
+# Input: serving state and client record.
+# Output: boolean.
+sub _client_session_stands {
+    my ( $state, $client ) = @_;
+    my $session = $state->{sessions}->from_cookie( $client->{cookie},
+        remote_addr => $client->{peer} );
+    return 0 if !$session;
+    return $state->{auth}->session_stands($session) ? 1 : 0;
+}
+
+# _drop_revoked_client($cfg, $state, $client)
+# Ends one session-bound connection whose login no longer stands, named in
+# the vocabulary the wire already has (issue 573): one refusal envelope with
+# refusal_kind "session_revoked" under an identity the connection held.
+# The envelope is best effort and the drop is not: one non-blocking flush
+# behind any backlog, so on overflow it may never queue or write and the
+# client may see only the close. Where it arrives the bridge, which has no
+# session_revoked branch, takes the ordinary subscription-refusal road.
+# Then the standing drop, which removes it from every producer - no command
+# output is queued after the envelope in the stream.
+# Input: configuration, serving state, client record.
+# Output: nothing.
+sub _drop_revoked_client {
+    my ( $cfg, $state, $client ) = @_;
+    my ($held) = sort keys %{ $client->{subs} };
+    my $identity = $held // $client->{session_bound_identity};
+    if ( defined $held && $state->{producers}{$held} ) {
+        $identity = _envelope_form( $state->{producers}{$held} );
+    }
+    if ( defined $identity && $identity ne '' ) {
+        _queue_envelope( $client, $identity,
+            'Session revoked: the helper login is no longer valid - this connection is closed',
+            kind => 'refusal', refusal_kind => 'session_revoked' );
+        _flush_client( $state, $client );
+    }
+    _drop_client( $cfg, $state, $client );
+    return;
+}
+
+# _sweep_session_bound($cfg, $state)
+# The bounded revocation sweep (issue 573), about once a second inside the
+# serving loop and before the producer tick, so a connection admitted once
+# keeps neither output nor send past rotation, removal, logout, revoke or
+# expiry, well inside the pinned 10-second bound. Session-bound clients
+# only: a loopback-exempt or ungated connection is never swept, and the
+# judgement is per client, so another user, and a second session of the
+# same user, stream on untouched.
+# Input: configuration and serving state.
+# Output: nothing.
+sub _sweep_session_bound {
+    my ( $cfg, $state ) = @_;
+    my $now = Time::HiRes::time();
+    return if $now - ( $state->{session_sweep_at} // 0 ) < 1;
+    $state->{session_sweep_at} = $now;
+    # A snapshot list, never the hash itself: dropping a client deletes
+    # its entry, and mutating a hash while iterating it can skip or
+    # revisit entries - a revoked connection left standing by the sweep
+    # that exists to end it.
+    my @clients = values %{ $state->{clients} };
+    for my $client (@clients) {
+        next if !$client->{session_bound};
+        next if _client_session_stands( $state, $client );
+        _drop_revoked_client( $cfg, $state, $client );
+    }
+    return;
+}
+
 # _drop_client($cfg, $state, $client)
 # Removes one client everywhere: from every producer it subscribed
 # to (stamping the idle clock on any producer it leaves empty) and
@@ -1771,7 +1847,15 @@ sub _route_subscription {
     # connection the gate refused holds nothing to send to).
     # _handle_send holds the whole contract.
     if ( defined $raw && $raw =~ /\Asend (.+)\z/s ) {
-        _handle_send( $cfg, $state, $client, $1 );
+        my $rest = $1;
+        # Issue 573: a session-bound connection is rechecked synchronously
+        # before a send, so input after a revocation is refused at once and
+        # never waits for the sweep to reach the command.
+        if ( $client->{session_bound} && !_client_session_stands( $state, $client ) ) {
+            _drop_revoked_client( $cfg, $state, $client );
+            return;
+        }
+        _handle_send( $cfg, $state, $client, $rest );
         return;
     }
     # The unsubscribe verb (item 84, Ryan's ruling (b)): a text
@@ -1883,12 +1967,18 @@ sub _route_subscription {
                 $client->{cookie},
                 remote_addr => $client->{peer},
             );
-            if ( !$session ) {
+            # Issue 573: the account as it stands now must hold the epoch
+            # copied into the session at issue, judged by the one shared
+            # Auth check; admission keeps the standing named refusal exactly,
+            # so a revoked session is never told apart from no session.
+            if ( !$session || !$state->{auth}->session_stands($session) ) {
                 _queue_subscription_refusal( $client, $raw,
                     'Subscription refused: the helper login is required before this subscription is accepted' );
                 _flush_client( $state, $client );
                 return;
             }
+            $client->{session_bound}          = 1;
+            $client->{session_bound_identity} = $raw;
         }
     }
     my $identity = $parsed->{identity};
@@ -4130,21 +4220,49 @@ websocket_port (7531 when unset), read through the same accessors as
 the other web settings. The bind follows the web host setting:
 127.0.0.1 by default. The helper login (the web's own session,
 presented as the dashboard_session cookie) is required before a
-command subscription from a non-loopback peer is accepted, on every
-bind, and before any subscription from a non-loopback peer under a
+command subscription or an attach from a non-loopback peer is
+accepted, on every bind, and before any subscription from a non-loopback peer under a
 0.0.0.0 bind; a subscription of any kind from a loopback peer is
 accepted with no session on either bind (the exemption follows the
 peer, decided once at accept time through Auth's IP loopback
-semantics), and a non-command subscription on a loopback bind runs
+semantics), and a collector or status subscription on a loopback bind runs
 without it.
 
+Issue 573: the session is judged against the account as it stands
+now, not only at admission, where a revoked session keeps the
+standing named refusal exactly and is never told apart from no
+session. A connection the gate admitted is session-bound: a sweep
+about once a second, and a synchronous recheck before every send,
+end it when the login no longer stands - password rotation, account
+removal, logout of that session, an explicit revoke or expiry, a
+corrupt record, or a session, account or layer that cannot be
+judged, reading as no session with no deeper copy served,
+landing the same way - well inside the pinned
+10-second bound, with one refusal envelope of refusal_kind
+C<session_revoked> under an identity it held, or the subscription
+that bound it where it held none, its payload C<Session revoked: the
+helper login is no longer valid - this connection is closed>, then
+the standing drop. The envelope is best effort - one non-blocking
+flush behind any backlog, so on overflow it may never queue or
+write and the client may see only the close, which still lands
+inside the bound - and the bridge has no C<session_revoked>
+branch: it tests C<refusal_kind> only for C<send>, so an envelope
+that arrives takes the ordinary subscription-refusal road, that
+subscription not live unless the stale-unsubscribe shield consumes
+it, with no redirect, and the reconnect replays what still stands
+live into the gate. Loopback-exempt and ungated connections are never
+swept, and other users stream on untouched.
+
 Subscriptions arrive as one text frame after the handshake.
-Refusals are named, never silent: a malformed subscription, an
-unknown collector, arguments on a collector subscription, an
-unknown command and a security refusal each answer with a text
-frame naming the cause, and so does a frame that is neither a
-subscription nor one of the two verbs, with the connection
-staying open. One producer runs per identity; a second
+Refusals are named where the socket can carry them: a malformed
+subscription, an unknown collector, arguments on a collector
+subscription, an unknown command and a security refusal each answer
+with a text frame naming the cause, and so does a frame that is neither
+a subscription nor one of the two verbs, with the connection staying
+open. Delivery is best effort, though: every envelope queues behind
+standing output, so a backed-up or non-reading client may never see it,
+and one queued behind a backlog that then overflows is discarded with
+the connection. One producer runs per identity; a second
 subscriber joins the live stream. An identity with no listener for
 longer than the idle window is terminated and freed: for a
 collector stream the tail stops and the collector itself is never
@@ -4171,7 +4289,7 @@ verb, a text frame of the form C<send E<lt>identityE<gt>
 E<lt>payloadE<gt>>, resolved against the identities the
 connection holds, longest match wins. The payload is written as
 bytes to the running command's own stdin; only command
-subscriptions take input. The refusals are named, with the
+subscriptions take input. The refusals of the send itself are named, with the
 connection staying open: an identity not held; an identity that
 takes no input (collector streams, the status streams and the
 internal producers); a command that has already ended, kept
@@ -4179,7 +4297,11 @@ distinct from not held while the connection lives; and a full
 input queue. Input is buffered per producer up to 64 KiB and a
 payload larger than the bound is refused whole. Sending input
 works the same on Windows as on the other platforms: the same
-per-command queue, the same bound and the same refusals.
+per-command queue, the same bound and the same refusals. A
+session-bound connection whose login no longer stands is judged
+before any of them and ended as above, the C<session_revoked>
+envelope best effort and the close certain, so no input after a
+revocation reaches a command.
 
 The all-collectors identity, ws:collectors, takes no arguments
 and is a status stream, not a log: its one shared producer answers
@@ -4291,6 +4413,12 @@ sending input to a command inherits that gate, because a connection can
 send only to a subscription it holds; collector
 subscriptions and the all-collectors status subscription are
 gated on that check for a non-loopback peer under a non-loopback
-bind. The security shape is the web's shape, not a new one.
+bind. Admission is not the last judgement: a connection the gate
+admitted is session-bound, swept about once a second and rechecked
+before every send, and ended inside 10 seconds of the login being
+cut or expiring, the named C<session_revoked> refusal best effort
+where the socket can carry it and the close certain, so a stolen
+or stale session keeps neither output nor input. The security shape
+is the web's shape, not a new one.
 
 =cut

@@ -2033,7 +2033,9 @@ sub _default_worker_command {
     my $running_helper = $ENV{DEVELOPER_DASHBOARD_RUNNING_HELPER};
     die 'Missing private Dashboard helper for system menu process'
       if !defined $running_helper || $running_helper eq '';
-    my $helper = File::Spec->catfile( dirname($running_helper), '_dashboard-core' );
+    require Developer::Dashboard::InternalCLI;
+    my $helper = Developer::Dashboard::InternalCLI::_running_helper_core_path(
+        'system-menu-foreground', $running_helper );
     return [ $^X, $helper, 'system-menu-foreground' ];
 }
 
@@ -2205,6 +2207,11 @@ private C<system-menu-foreground> helper with that file as the worker's stdin
 and, as the final arguments of the worker command, the items file's path and
 then the serving process's pid, so the worker can end itself - and remove the
 items file, as a clean stop does - when the service dies without a clean stop.
+The worker core beside whatever C<DEVELOPER_DASHBOARD_RUNNING_HELPER>
+names is judged through the one shared judge (issue 573): a standing
+core stands only where staging judges it managed, otherwise the shipped
+core or a loud refusal, an inherited variable earning an unmarked file
+nothing.
 C<stop> terminates the worker, waits for it to exit, and removes the items
 file.
 

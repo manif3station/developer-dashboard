@@ -58,7 +58,7 @@ shims, `/(js|css|others)/<tail>`, `/app/<id>/source`, `/app/<id>/edit` and
 `/app/<id>` (an action-shaped tail included, as a page), and gets the
 framework 404 for `/`, `/login`, every `/ajax` shape, `/skill/...`,
 `/action` and custom paths. Current defect, not a contract: `HEAD /logout`
-deletes the session and helper account exactly as GET does, and a HEAD page
+ends the presented session, never the account, exactly as GET does, and a HEAD page
 render runs its CODE; do not use HEAD as a safe probe here.
 
 PUT, DELETE, PATCH, OPTIONS and QUERY have no built-in routes and get the
@@ -151,7 +151,13 @@ Machine callers: a registered exact `/ajax`, `/ajax/...` or
 never registrable, because only `/ajax` paths are checked. The API check runs
 only where the tier is not admin and no valid session stands, so loopback
 admin and a helper session never see its 403; an empty-body cross-site 403
-can answer first. Missing or wrong credentials on a registered route, for a
+can answer first. A standing helper session is judged
+first, against the account as it stands now, and the key headers
+are then not read; a session cut by rotation, removal,
+`d2 auth revoke-sessions` or expiry, or whose record, account or
+layer storage cannot judge, is no session here, no deeper copy is
+served in its place, and the request falls through to the API key
+check unchanged. Missing or wrong credentials on a registered route, for a
 non-admin caller with no session, return 403 with a JSON forbidden body,
 pretty-printed, not a byte-exact string to match on. See [Access](Access).
 
@@ -181,8 +187,8 @@ above apart.
 | GET, POST, HEAD | `/js/<tail>`, `/css/<tail>`, `/others/<tail>` | One branch. An existing skill asset under the longest skill prefix beats the runtime tree; otherwise runtime public roots, then dashboards public roots, then the home root. Any `..` in the name, `a..b` included, is 400. A double-encoded jQuery or websocket name lands here, not on the exact branch above, which compares the path as it stands; this branch unescapes the tail and the bundled handler is then chosen for it, so the bundled handlers are reachable by both spellings and neither branch is dead. |
 | GET, HEAD | `/favicon.ico` | Outside the authorisation and cross-site gates. A `others/favicon.ico` in the runtime, dashboards or home roots overrides the bundled icon; an unreadable override falls back to the bundled one. |
 | GET | `/login` | The dispatcher branch, GET only as served, the direct declaration below taking every POST. Authorised, a 302 to `/`. Unauthenticated, the 401 login form, an empty 401 where helper access is disabled, or 403 for a foreign browser context. |
-| POST | `/login` | The helper login submission, cross-site checks first. POST validates the submitted credentials whatever session stands: bad or empty credentials answer 401, success sets the session cookie and 302s to the sanitised `redirect_to`. |
-| GET, HEAD | `/logout` | Deletes that one session and, for a helper account, the account record, expires the cookie, and 302s to `/` for loopback admin or `/login` otherwise. Deletion results are not checked, so the redirect does not confirm both records are gone. A cross-site or same-site fetch label is refused unless the browser source names this dashboard or a trusted alias; Origin wins over Referer where both stand. There is no separate Origin check on a request carrying no fetch metadata. HEAD does the same work: a current defect, above. |
+| POST | `/login` | The helper login submission, cross-site checks first. POST validates the submitted credentials whatever session stands, strict: an unjudgeable layer or governing record fails closed, never a fall-through to a deeper old password, a legacy account whose epoch write fails is a named 500, and any login whose governing record changed, vanished or can no longer be judged during the derivation - a modern record taking no login write included, judged whole, apart from the username written inside it - the name the record was read from is its identity, so a hand-edited inner name mints no session for another helper and none born dead - against the effective record at the end - is refused, never a redirect carrying a session bound to the old epoch; an incident landing after that final judgement cuts the new session on its first request. Otherwise bad or empty credentials answer 401; success sets the session cookie and 302s to the sanitised `redirect_to`. |
+| GET, HEAD | `/logout` | Deletes only the one session presented and keeps the account - the user's other sessions stand until expiry, `d2 auth revoke-sessions` or the account moving (rotation, removal or username reuse), see [Access](Access) - expires the cookie, and 302s to `/` for loopback admin or `/login` otherwise. A deletion storage refuses is a named 500 failure, never the clean redirect beside a live session. The cross-site checks run first: a cross-site or same-site fetch label is refused unless the browser source names this dashboard or a trusted alias; Origin wins over Referer where both stand. There is no separate Origin check on a request carrying no fetch metadata. The `SameSite=Strict` session cookie blocks cross-site cookie attachment in browsers that support it, but a same-site request from a browser that omits `Sec-Fetch-Site` stands outside that protection, so this is not an unqualified guarantee that no foreign-origin request can log a helper out. HEAD does the same work, ending the presented session and never the account: a current defect, above. |
 | GET, POST, HEAD | `/marked.min.js` | A shim, not marked: `window.marked` only where none stands, `parse` returning its input, or an empty string for a falsy input. |
 | GET, POST, HEAD | `/tiff.min.js` | A shim: `window.Tiff` only where none stands, a function that does nothing. |
 | GET, POST, HEAD | `/loading.webp` | 200, `image/webp`, empty body. Not a spinner image. |
@@ -307,9 +313,16 @@ The handshake accepts any path, answers 101, 400 for a missing key or
 upgrade, and 403 for an untrusted Host or a foreign browser source.
 Origin wins over Referer where both stand, so a foreign Referer beside a
 same-site Origin refuses nothing; Referer is read only where no Origin
-stands. The
-cookie is captured at the handshake and checked per subscription, not
-re-checked for send or unsubscribe. Current as-built limit, flagged for
+stands. The cookie is captured at the handshake. It is checked at
+every gated subscription from a non-exempt peer, which binds the
+connection to that login; a session-bound connection is then rechecked
+about once a second by the sweep and again synchronously before every
+send, so input after a revocation never reaches the command and the
+connection ends when the login no longer stands. Unsubscribe alone is
+never rechecked: leaving creates nothing and stays possible on an
+expired session, though the sweep may close a session-bound connection
+first. A loopback-exempt or ungated connection is never swept. Current
+as-built limit, flagged for
 ruling: collector kinds are session-gated only on an exact `0.0.0.0` bind, so
 a specific non-loopback bind leaves them ungated, while the command kind
 and, separately named in the gate, the attach kind are gated on every

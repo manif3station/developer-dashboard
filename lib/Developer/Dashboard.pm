@@ -714,8 +714,8 @@ resolve the exact configured or scoped file target directly.
 The hashed C<state_root>, C<collectors_root>, C<indicators_root>, and
 C<sessions_root> paths live under the shared temp state tree, not inside the
 layered runtime config tree. If a reboot or temp cleanup removes one of those
-hashed state roots, the path registry recreates them automatically the next
-time dashboard code resolves them.
+hashed state roots, the path registry recreates them on a write
+resolution; a read-only resolution names them and ensures nothing.
 
 Its F<runtime.json> metadata is rewritten
 only when missing, stale, or not owner-only; an unchanged owner-owned regular
@@ -725,11 +725,14 @@ For each path-registry instance, the account name used in the state-root path
 is reused while the relevant environment values stay unchanged; changes to
 those values are detected and resolved again.
 
-Use C<d2 which E<lt>targetE<gt>> to inspect what C<d2> would
-execute before you run it. The command prints one
+Use C<d2 which E<lt>targetE<gt>> to inspect the file C<d2> resolves before you run it, the built-in caveat below standing. The command prints one
 C<COMMAND /full/path> line for the resolved file and then one
 C<HOOK /full/path> line for each participating hook in runtime execution
-order.
+order. For a custom or skill command that file runs; for a
+canonical built-in C<which> names the staged helper path judged no
+further, so beside an unmarked or non-regular name or an unstageable
+home, where dispatch runs shipped code or dies loud, it is not proof
+that file runs.
 
 That works for built-in helpers such as C<jq>, layered custom commands
 such as C<layered-tool>, single-level skill commands such as
@@ -759,7 +762,13 @@ Audit runtime permissions:
 The doctor command also checks staged helper drift under the home runtime's
 F<cli/dd/> (the long or short home name, as above) and repairs
 dashboard-managed helper content with C<--fix> when the installed helper
-assets are current. It also repairs dashboard-managed shell bootstrap lines
+assets are current; a non-empty unmarked file at a helper name is reported
+stale and a fifo or directory missing, each preserved unfixed, clearing
+the name yours, while an empty unmarked file and a dangling or looped name
+are restaged over. Where no shipped asset stands for a helper, the doctor
+dies whole naming it - no report for that helper or any later one, and root
+repairs C<--fix> already applied stand applied and unreported. It also
+repairs dashboard-managed shell bootstrap lines
 previously appended after the non-interactive C<return> guard in
 F<~/.bashrc>, with no operating system, distribution or shell check: any host
 carrying that file, that guard and those lines after it gets the finding,
@@ -830,8 +839,27 @@ Remove a helper login user:
 
   d2 auth remove-user helper
 
-Helper sessions show a Logout link in the page chrome. Logging out removes both
-the helper session and that helper account. Helper page views also show the
+List the standing helper sessions, or revoke them with the password unchanged:
+
+  d2 auth list-sessions
+  d2 auth revoke-sessions <username>
+  d2 auth revoke-sessions --all
+
+Helper sessions show a Logout link in the page chrome. Logging out ends only
+the session presented and keeps the account; rotation, removal, username reuse and a successful explicit revoke cut issued sessions on their next request, a
+a live WebSocket connection the session gate admitted included - loopback-exempt and never-gated connections are not swept, and the refusal envelope is best effort where the socket can carry it. Account output carries username and role
+only, no salt, hash or session epoch ever printed. Auth output carries a
+session id only as its first 8 characters; the housekeeper names a
+non-regular or dangling session name whole only where no deeper copy
+stands or cannot be judged, so no live id is printed. An unknown user, an extra argument and a
+listing that would be incomplete are all loud non-zero errors. A
+layer or copy storage cannot judge is loud on the auth and session roads, with C<--all> the one auth exception: --all alone is best effort, discovery included: a faulty config overlay is excluded, never followed, and named in the loud non-zero failure while the healthy base accounts are still cut, and an unjudgeable C<.git> outside the home ends the tolerant climb - no project, the home layer alone, never an outer project, the dropped accounts unnamed: reachable copies are then attempted, an untakeable home-end account lock a collected loud failure beside which each reachable copy is attempted under its own layer lock, a skipped copy named, never a false cut, nothing in the failures certified cut, accounts behind an unjudgeable layer uncut until storage recovers and it runs again; a named revoke, login and the session check stay strict, and no revoke is ever certified over a copy storage could not judge. One .accounts.lock at the home-end visible root normally serialises add, rotation, removal, named revoke and the login writes in the same chain, readers never taking it, so a mid-rotation check can see the effective copy new and a deeper one old transiently; where that lock open is refused, or the home auth directory never stood and cannot be made - a read-only home - and every copy can be judged with none standing in the refused layer, add, rotation and removal degrade to each standing layer's own lock held together, a layered or unjudgeable account still failing loud whole and a named revoke and the login writes strict as always, degraded writers serialised against each other and the bulk fallback but not against a holder of the home lock itself; chains whose last root differs are not serialised, and the bulk per-copy fallback is not serialised against a standing home lock elsewhere. while an unrelated command such as C<d2 encode>
+still answers. Revocation, password rotation and removal act over every copy in the
+visible chain only - the layers this process discovered; another chain,
+under a different home, layer set or installation this process cannot
+see, keeps its old password and its old sessions standing until the
+command is run in that chain itself. And
+C<d2 auth revoke> is accepted at the command seat alone, no help action or completion candidate. Helper page views also show the
 helper username in the top-right chrome instead of the local system account.
 Exact-loopback admin requests do not show a Logout link.
 

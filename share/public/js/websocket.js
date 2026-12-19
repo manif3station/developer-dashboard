@@ -89,12 +89,19 @@
 // identity enters or leaves it, so a page may subscribe with
 // either spelling and hear the stream. A refusal travels in an envelope naming the
 // identity it answers and carrying kind "refusal" with a
-// refusal_kind of "subscription" or "send" (issue 389): it is
+// refusal_kind of "subscription", "send" or "session_revoked"
+// (issues 389 and 573): it is
 // delivered to that subscription's handlers (with the envelope
 // itself as the frame's json, so the caller can see which
 // identity was refused); a subscription refusal marks the
 // subscription not-live, so a reconnect does not re-send it,
-// while a send refusal leaves the subscription live. One
+// while a send refusal leaves the subscription live. There is
+// no session_revoked branch here: refusal_kind is tested only
+// for "send", so that envelope, where the server's best-effort
+// flush delivers it at all - the close may be all the page
+// sees - takes the ordinary subscription-refusal road below,
+// shield included, with no redirect; the reconnect replays
+// what still stands live into the gate. One
 // exception: a resubscribe first unsubscribes the previous
 // subscription, and when the server no longer holds it (the
 // ended case) the refusal that answers that unsubscribe is
@@ -503,9 +510,10 @@
     if (typeof payload === 'string') {
       // Issue 389: classification is on the envelope kind field
       // only, never on the payload text. A refusal is delivered
-      // with the envelope as the frame's json; only a
-      // subscription refusal marks the subscription not live -
-      // a send refusal leaves it live. A closing frame is
+      // with the envelope as the frame's json; every non-send
+      // refusal, session_revoked included, marks the subscription
+      // not live, the stale-unsubscribe shield apart - a send
+      // refusal leaves it live. A closing frame is
       // delivered the same way, so a consumer settles on the
       // field. Output is delivered untouched, whatever its text.
       if (env.kind === 'refusal') {

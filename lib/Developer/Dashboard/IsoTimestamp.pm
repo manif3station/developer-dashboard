@@ -16,7 +16,13 @@ our @EXPORT_OK = qw(_iso8601_to_epoch);
 # Input: timestamp string (or undef); on_error => 'die' or 'zero'
 #        (required, no default) naming what to do on unparseable input.
 # Output: UTC epoch integer, or dies (on_error=>'die') / returns 0
-#         (on_error=>'zero') when $text does not match the expected shape.
+#         (on_error=>'zero') when $text does not match the expected shape
+#         or names no real moment: a shape-valid but out-of-range
+#         field - a month of thirteen, a day the month has not got,
+#         an absurd offset, a year Time::Local would read as another
+#         century - is unparseable input under the same contract
+#         (issue 573), never a croak out of a fail-closed caller and
+#         never a moment the words did not name.
 sub _iso8601_to_epoch {
     my ( $text, %args ) = @_;
     my $on_error = $args{on_error};
@@ -30,20 +36,32 @@ sub _iso8601_to_epoch {
         ? $text =~ /\A(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(Z|[+-]\d{4}|[+-]\d{2}:\d{2})\z/
         : ();
 
-    if ( !defined $zone ) {
+    my $unsupported = sub {
         return 0 if $on_error eq 'zero';
         my $shown = defined $text ? $text : '(undef)';
         die "Unsupported ISO-8601 timestamp $shown\n";
-    }
+    };
+    return $unsupported->() if !defined $zone;
+    # A year under a thousand is not the year it names to
+    # Time::Local, which reads it from 1900 or 2000 (issue 573):
+    # an expiry in the year 999 stood live into the twenty-ninth
+    # century. No timestamp this product writes stands there.
+    return $unsupported->() if $year < 1000;
 
     my $offset_seconds = 0;
     if ( $zone ne 'Z' ) {
         my ( $sign, $offset_hour, $offset_minute ) = $zone =~ /\A([+-])(\d{2}):?(\d{2})\z/;
+        return $unsupported->() if $offset_hour > 23 || $offset_minute > 59;
         $offset_seconds = ( $offset_hour * 3600 ) + ( $offset_minute * 60 );
         $offset_seconds *= -1 if $sign eq '-';
     }
 
-    return timegm( $second, $minute, $hour, $day, $month - 1, $year ) - $offset_seconds;
+    # timegm croaks over every out-of-range field, the day a month
+    # has not got included; that croak is unparseable input here,
+    # judged by the caller's stated contract and no other.
+    my $epoch = eval { timegm( $second, $minute, $hour, $day, $month - 1, $year ) };
+    return $unsupported->() if !defined $epoch;
+    return $epoch - $offset_seconds;
 }
 
 1;
@@ -91,10 +109,13 @@ colon-separated offsets) and dies on anything else, because a malformed
 timestamp in its own self-generated collector log format indicates real
 corruption that should be loud. C<SessionStore.pm> needed only the C<Z>
 form and silently returned C<0> on anything else - not a bug, but DD-764's
-deliberate, documented fail-closed session-expiry behavior: a missing or
-malformed C<expires_at> must be treated as already-expired, never as
-"never expires". Both call sites relying on that C<0> (the cookie-based
-expiry check and the housekeeper's stale-session cleanup sweep) depend on
+deliberate, documented fail-closed session-expiry behavior: a missing, malformed or
+out-of-range C<expires_at> - a month of thirteen, a day the month has
+not got, an absurd offset, a year Time::Local would read as another
+century (issue 573) - must be treated as already-expired, never as
+"never expires". Every seat relying on that C<0> - C<SessionStore> has
+four: the cookie-based expiry check, the session listing, the logout
+fallback and the housekeeper's stale-session cleanup sweep - depends on
 it exactly as written.
 
 This is the same "explicit parameter, not a collapsed default" shape as
@@ -126,9 +147,10 @@ defaulting - a caller must state which contract it needs.
 
 C<Developer::Dashboard::Collector> (C<< on_error => 'die' >>, via its
 C<_entry_timestamp_epoch> instance-method wrapper);
-C<Developer::Dashboard::SessionStore> (C<< on_error => 'zero' >>, at its
-C<from_cookie> expiry check and its housekeeping cleanup sweep) - the 2
-call sites the DD-904 extraction migrated.
+C<Developer::Dashboard::SessionStore> (C<< on_error => 'zero' >>, at four
+seats: its C<from_cookie> expiry check, its session listing, its logout
+fallback and its housekeeping cleanup sweep), of which the DD-904
+extraction migrated the C<from_cookie> check and the sweep.
 
 =head1 EXAMPLES
 

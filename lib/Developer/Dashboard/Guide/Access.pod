@@ -141,62 +141,268 @@ The helper login page is the whole of what an outsider sees once a helper
 user exists: a username, a password, and no page names.
 
 Rotating a helper password is C<d2 auth add-user> again under the same
-username: the account record is rewritten in place with a fresh salt and
-hash, so the old password stops working at once. There is no separate
-change-password command.
+username: every standing copy in the visible chain is attempted in place with a fresh salt and hash, a copy storage cannot judge or will not rewrite named in a loud non-zero failure and standing as it stood; beside an unjudgeable home layer add fails closed whole, and no copy is created where none stood - rotating
+a home-only account from a project makes no project shadow, so a
+home-only removal afterwards reaches everything in that chain, while a genuinely new
+account still lands in the write root. On success the old password stops working at
+once in every context of the discovered chain only; another chain, under a
+different home, layer set or installation this process cannot see, keeps
+its old password and its old sessions standing until the command is run in
+that chain itself. A copy in the discovered chain storage cannot judge or
+will not rewrite is
+named in a loud non-zero failure, never certified rotated, and that copy
+stands as it stood until storage recovers. There is no separate change-password command.
 
-B<Session revocation limit - read this before sharing a dashboard.>
-Neither rotation nor C<d2 auth remove-user> revokes a session already
-issued. Removal deletes the account record, so it blocks new password
-logins, but session checks read the session record, its expiry and the
-remote address it was issued to, not the account record. An unexpired
-session can therefore keep working after its account is rotated or
-removed, for the rest of its lifetime - twelve hours from issue. On
-ordinary routes that lasts while at least one helper account exists, and
-removing the last helper closes those routes, but it is not a revocation:
-the session record survives, so adding a helper again before it expires
-can make it usable again. An exact saved Ajax path registered for machine
-API access is not even closed that far: a valid session is accepted there
-with no helper-account check at all, so an unexpired session, from the
-address it was issued to, can still invoke a registered handler after the
-last helper has been removed, with no API key presented. What that reaches
-depends on the handler installed. Logging out through the Logout link,
-C</logout>, asks storage to delete only the one session presented and the
-account record named by that session; any other session for the same
-username stays valid, and the deletion results are not checked, so the
-redirect that follows does not confirm that either record is gone where
-storage refused a removal. There is no in-product command that lists
-sessions or revokes them all, and no supported procedure here for deleting
-session records by hand, so do not present account removal as cutting a
-helper off. Where access must stop at once, stop the web service - that
-also ends its WebSocket companion connections - and keep it stopped or
-unreachable until the issued sessions have expired. Taking the dashboard
-off the network is not equivalent where the isolation leaves a connection
-intact: a WebSocket session is checked where a gated subscription is
-admitted and not rechecked for output delivery, or for a send frame naming
-a subscription the connection already holds, so restoring reachability to
-a connection that survived can restore both with no new session check,
-even after the session has expired.
+B<Session revocation.> A session is judged against the account as it
+stands now, every time it is presented for access - logout alone
+excepted, so a revoked or legacy session can still end its own record: the account must still exist and
+still hold the unpredictable epoch copied into the session when it was
+issued. A successful rotation, C<d2 auth remove-user> or reuse of a username therefore cuts every session issued against the old
+record in the discovered chain on its next request, on the ordinary routes, on a registered
+machine Ajax route (where a refused session falls through to the API key
+check, unchanged) and at WebSocket admission, layered roots included.
+Adding a helper again never resurrects a cut session, the last-helper case
+included, and a session record from before epochs existed fails closed, so
+everyone logs in again at upgrade; a legacy account mints its epoch on that
+login, and the login is refused with a named C<500> if the write fails. That
+login write re-reads the record first: a rotation, revocation or removal
+landing during the derivation refuses the stale write, and the raced
+login holds no live session; a legacy password upgrade refused
+stale the same way refuses the login whole, never a success
+carrying a session bound to the old epoch and born dead, while a
+storage failure beside the record still standing readable is warned and
+the proven login stands. A modern record already carrying its
+epoch takes no login write, so every login that would mint a
+session is judged once more at the end, whole and exact apart
+from the username written inside it, against
+the effective record as it stands then: changed, vanished, a
+nearer copy appearing, or storage that can no longer judge it all
+refuse the login, never a born-dead success. That final re-read
+is lockless, as every reader is, and it is the judgement point -
+an incident landing after it cuts the new session on its first
+request, exactly as one landing just after the redirect would.
+The name an account record was read from is its identity, and the
+username written inside it carries none: a hand-edited record
+naming another helper, or none, logs in as its own name on its own
+password, mints no session for the other helper and none born
+dead, and lists under its own name. No read repairs the file; it
+stands as edited until a write already replacing the record - a
+legacy rehash, an epoch backfill, a rotation - writes its own
+name, revocation preserving it but for the epoch and its
+C<updated_at> stamp. Writing the
+users directory already means writing the hash, epoch and role,
+so this grants a file writer nothing new, and the password is
+still verified against that record's own hash; copying another
+helper's modern record under a new name therefore makes that
+password log in under the new name, as any file writer could
+arrange directly.
+The write-seat re-read stands inside the one
+account lock the account writers in the same chain normally take, so
+no writer holding that lock lands between it and the rename; the
+bulk per-copy fallback below, and a degraded add, rotation or
+removal under layer locks of its own, are not serialised against
+it, and neither is a chain whose last root differs. A live
+WebSocket connection the gate admitted is session-bound: a sweep about once
+a second, and a recheck before every send, end it when the login
+no longer stands, named by a best-effort C<session_revoked>
+refusal where the socket can carry it - the client may see only
+the close - rotation,
+removal, logout of that session, an explicit revoke or expiry - while
+loopback-exempt connections are never swept and other users stream on.
 
-The same limit makes reusing a username unsafe while older sessions may
-still stand. A session is not bound to the particular account record it
-was issued against, so an older session for that username logging out
-after a replacement account is issued deletes the replacement record.
-Reissuing again restores password login but still invalidates nothing.
-Expiry is checked where a logout request is validated and not again before
-the deletion runs, so a request already past validation is not rechecked:
-timing a reuse to the expiry moment does not by itself prove that no such
-request is still in flight. Issue a replacement under a new username. Where
-the old name must be reused, reuse it only once every session issued under
-it has expired and a confirmed stop of the web service has ended any
-request validated under it, before the service is started again.
+C<d2 auth revoke-sessions E<lt>usernameE<gt>> (C<d2 auth revoke> accepted
+at the command seat alone: it is no help-catalogue action and no
+completion candidate, and its help forms - C<d2 help auth revoke>,
+C<d2 auth revoke --help> and the like - are errors, not help) cuts every session of one helper with the password unchanged and
+the account kept, for a stolen session; C<--all> is best effort
+then loud, and exactly this: discovery tries strict first, and where
+strict dies over a layer storage cannot judge, the reachable roots
+from the tolerant scan are used beside that failure in words. A
+faulty config overlay - a symbolic link, uninspectable, or another
+user's - is judged on its own beside the base roots, excluded
+where its validator refuses, never followed, and named in the loud
+non-zero failure, while the healthy base accounts are still cut;
+the exact bulk command defers the shared core's startup config
+loads, as the housekeeper does, because its chain reads no config
+content - said honestly, C<--all> beside an unparseable
+C<config.json> may therefore succeed where every account is cut
+clean, while a named revoke, an extra argument and every other
+shared-core command still die loud at startup over it. A C<.git>
+outside the home that storage cannot judge ends the tolerant
+climb: no project at all, the home layer alone, never an outer
+project adopted in its place, so a broken marker loses the
+project whole for the tolerant commands too, the dropped accounts
+unnamed. Every
+account name those roots enumerate is attempted over those roots
+alone, one account at a time under the account lock - and where the
+home-end lock itself cannot be taken, for any reason the lock can
+fail (the directory cannot be made, the lock file cannot be opened -
+a directory at its name, a full disk - or the lock itself is
+refused, the home auth directory healthy or not), that failure is collected and each
+reachable copy is attempted under a lock in its own layer, a copy
+whose own lock will not stand skipped and named, never a false cut -
+a corrupt or
+unwritable account neither stopping the rest nor swallowed. The
+command exits non-zero naming the discovery failure, any account or
+copy it reached and could not cut, any standing users root it could not open,
+and any failed enumeration - accounts in a project layer the
+tolerant walk dropped over an unjudgeable C<.git> are not named,
+because nothing enumerated them - so accounts behind an unjudgeable
+layer, in a root that would not open, or past a failed enumeration
+stand uncut until storage recovers and it runs again, never
+certified cut. An absent root is quiet, and no other seat discovers
+best effort: a named revoke, login and the session check stay
+strict and fail closed. The first login after
+upgrade writes the account's own layer, so it grants nothing a home-only
+revoke or removal cannot reach. A revoke bumps every visible
+layered copy of the account in place, so one run in a project layer cuts
+the inherited session in a home-rooted context too, and no copy is created
+where none stood. Revocation, password rotation and removal act over every copy in the
+visible chain only - the layers this process discovered; another chain,
+under a different home, layer set or installation this process cannot
+see, keeps its old password and its old sessions standing until the
+command is run in that chain itself. One account lock at the
+home-end root normally serialises the account writers in the same
+chain that take it, so successful rotations fully under that lock
+do not interleave their per-copy renames. Where that lock open
+is refused, or the home auth directory never stood and its
+creation is refused the same way - a read-only or unwritable
+home end, EACCES, EPERM or EROFS - and every copy can be judged
+with none standing in the refused layer, an add, rotation or
+removal degrades, loudly, a warning naming the home-end seat
+that could not be taken, never a silent fallback, to
+each standing layer's own account lock, held together and the
+copies judged again inside, so a project-only account can still
+be rotated or removed and no shadow is created; a layered
+account, an unjudgeable copy, a flock failure or any other errno
+fails loud whole before anything is changed, and a named revoke,
+the bulk seat and the login writes take no degraded seat - a login
+backfill beside a refused home lock still fails strict, warned.
+That is not a promise that a layered account can never split
+between passwords: the bulk per-copy fallback and a degraded
+writer can land beside a home-lock writer - degraded writers
+serialise against each other and against the bulk fallback, which
+holds the same layer lock, but not against a holder of the home
+lock itself, another user the home end still admits or a
+permissions change mid-write - and a partial failure or a crash
+between renames can leave copies split, loud where the command
+lives to report it. Readers never take the lock, and chains whose
+last root differs are not serialised against each other. Removing a user unlinks the lowest-precedence copy first, in reverse lookup order, and stops
+at the first refusal, so a failed removal never resurrects an older record,
+its password or the sessions a rotation cut. An unknown username is an error,
+never silent success, and so is a mistyped auth action. Cannot-tell is
+never absent: an account copy or a users root storage cannot judge - an
+unsearchable ancestor, a dead mount - fails a session check closed, never
+lets a login fall through to a deeper old password, and makes a revoke, a
+removal and C<--all> exit non-zero in words rather than certifying a copy
+they never saw; only a record that is confirmed absent is skipped, and a
+failed directory enumeration is never an empty root. A record whose epoch is not a valid string is repaired at login where the guarded backfill lands; where that backfill fails or the record went stale under it, the login is refused with a named C<500>, never a redirect carrying a session born dead; a legacy password upgrade refused stale is the plain refused login above. C<d2 auth list-sessions> lists the standing sessions
+by username, expiry and the first 8 characters of the session id and no
+more, and a standing sessions root it cannot open or read is a loud
+failure, never a clean empty list, and a corrupt record is loud likewise;
+C<list-users> is the same over a corrupt governing account or a standing
+root it cannot open; a mismatched or missing username inside a
+record is not that corruption, the filename governs above. An absent root is quiet in both. Discovery for the
+account and session roots is strict, the C<--all> reachable-roots
+fallback above the one exception, and only there: a layer, or the
+C<.git> a project outside the home is found through, that storage cannot
+judge or whose name stands dangling is loud for auth, never a shadow in
+the discovered chain a command certifies over unseen, while no unrelated command is bricked at
+startup by the home alone, on an intact install - C<d2 encode> beside a looped or dangling layer, the home
+layer included, or a home name standing as a regular file usable as
+no layer, answers as it did when healthy, the shipped helper running
+through the interpreter where no helper can be staged and a shipped
+asset stands; where no shipped asset stands the command dies loud
+naming the helper instead, an unmanaged staged file never that
+asset. A non-core
+built-in such as C<d2 jq> included and never a project command of the
+same name in its place, while auth beside that same home still fails
+closed and loud. A dangling account or session name
+is not an absent record in either store, and neither is a record under
+a dangling intermediate - the users or sessions directory, or any
+ancestor above them: absence is judged up the chain to the first name
+that stands, so login never falls through one to a deeper old password
+and the deeper session is never served. The housekeeper expiry sweep
+resurrects nothing either: an expired governing copy with another copy
+standing or unjudgeable beneath it is left standing, still governing,
+rather than unlinked ahead of a live deeper one or reached into an
+inherited store, and a sole expired session is collected as before.
+Beside a layer storage cannot judge the housekeeper loses no report:
+the cleanup that can be done is done and named, the session sweep
+touches no session, the fault stands in the report in words with
+C<ok> false, and C<d2 housekeeper> exits non-zero over it; every stage
+is guarded the same way, removals recorded as they happen, so a refused
+temp unlink or a rotation fault loses no report either. The same at the
+real command beside a merged config nobody can load: the shared core
+defers its startup config loads for C<d2 housekeeper> and the exact
+bulk revoke alone, the guarded
+load names the config fault at C<ok> false, the cleanup that needs no
+config is done and named, and every other shared-core command still
+dies loud at startup over that config, the collector run of the
+housekeeper included; help, version, a dedicated helper such as
+C<d2 jq> and a custom command never load it. A fifo or other
+non-regular session name hangs
+no sweep: judged before any open, left standing and named in the report
+only where no copy stands or cannot be judged in any deeper root
+either - a fifo shadowing a live deeper session is an unnamed fault,
+the whole bearer token nowhere in the report or the collector log -
+the expired sessions beside it collected, C<ok> false. A refused
+expired-session unlink is never silent success either: a fault in
+words at C<ok> false, the record standing, its whole id nowhere, and a
+corrupt or unreadable regular session record is the same unnamed fault,
+standing, the expired sessions beside it collected. A rotation nobody
+can honour loses no whole run, whatever its shape - an unsupported key,
+an invalid value for a supported key, or no hash at all: that job's log
+alone is not rotated, the fault named at C<ok> false, the cleanup that
+needs no rotation done and named. An aged
+state root nobody can attribute - no runtime metadata, a corrupt or
+unreadable record, one recording no runtime root, or one recording no
+absolute runtime root - a bare name, blank space, a number or a relative
+path, never judged against the collector directory - is held whole,
+sessions standing, never deleted unconditionally, and named in the
+report under C<held> with its reason, as is a root whose recorded
+layer storage cannot judge; stale is a layer confirmed absent, or a standing name judged
+perfectly well as no directory, and nothing else. On
+Windows fully absolute is judged by spelling alone, a drive with a
+separator or a UNC pair, so a root-relative or drive-relative recorded
+root is held, never judged against the collector drive.
+An indeterminate nearer session copy is never served from
+the deeper one, an unknown removal is an error, and every auth action
+refuses an extra argument loudly before acting, the listings included.
+The session recheck resolves its roots
+read-only, ensuring no directory: a whole session id is the bearer token itself and appears in no auth
+output.
 
-C<d2 auth list-users> takes no arguments and prints the stored helper
-records as JSON, sorted by username, so it is how you see who has a
-helper login at all. The records print as stored - username and role,
-but the salt and the password hash with them - so treat that output as
-credential material: read it on the machine, and do not paste it into
-a ticket, a chat or a log.
+Logging out through the Logout link, C</logout>, deletes only the one
+session presented and keeps the account; the user's other sessions stand
+until expiry, revoke or the account moving - rotation, removal or
+username reuse - and a revoked or legacy session can still end its
+own record; a record that stands but cannot be read is deleted by the
+presented id, so it cannot work again once storage recovers, and one
+readable only on a second look after a transient first read is ended
+the same way, never a clean redirect beside a live session. A session
+deletion unlinks the lowest-precedence copy first and stops at the first refusal,
+so an expired nearer copy is never removed ahead of a live deeper one a
+refusal then resurrects; a deletion storage refuses is answered with a
+named C<500> failure, never the clean redirect beside a live session. A
+live record bound to an address other than the one presented, none
+presented included, stands, so another address cannot end a live
+session by presenting its cookie; an expired record is ended either
+way, and a deletion storage refuses there is the same named C<500>,
+never a clean redirect swallowing the error. The presented id
+governs everywhere, never the id written inside a record, so a
+record naming another session deletes no victim and never logs
+out clean beside itself still live; and an expiry naming no real
+moment - malformed, a month of thirteen, a day the month has not
+got - is dead on the request, at logout, in the sweep and in the
+listing alike, never an unhandled death and never the healthy
+records with it.
+
+C<d2 auth list-users> takes no arguments and prints the helper logins as
+JSON, sorted by username, so it is how you see who has a helper login at
+all. Account output carries username and role only, from C<add-user> and
+C<list-users> alike: no salt, no password hash and no session epoch is
+ever printed, by any auth command.
 
 The two cross-site checks above sit at one choke point that runs before trust
 tier classification, because the loopback-admin tier authorises on the remote

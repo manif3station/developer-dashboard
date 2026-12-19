@@ -142,12 +142,45 @@ my $runner     = Developer::Dashboard::CollectorRunner->new(
     paths      => $paths,
 );
 my $config     = Developer::Dashboard::Config->new( files => $files, paths => $paths );
-$files->register_named_files( $config->file_aliases );
+# Issue 573: the housekeeper command loads no merged config at
+# startup, and neither does the exact bulk revoke. These two
+# alias loads are the whole startup config read, and unguarded
+# they died d2 housekeeper whole beside one unparseable
+# config.json - no report, no cleanup - before the housekeeper
+# branch, so the guarded load inside the housekeeper, the one
+# that names the fault in the report at ok false and still does
+# every cleanup that needs no config, never ran at the seat the
+# operator has. The housekeeper needs neither alias set: it is
+# built from the paths alone and loads the config itself, judged,
+# for the collector-log stage only. The same startup read died
+# the incident command whole beside a faulty config overlay,
+# cutting nobody at all before any auth seat was reached, so the
+# exact bulk command - auth revoke-sessions or revoke, --all
+# alone, no extra argument - defers it too: its chain is the
+# paths and the auth store and reads no config content, the
+# overlay judged in discovery instead, excluded where its
+# validator refuses and named in the loud non-zero failure. Said
+# honestly, that also means --all beside an unparseable
+# config.json may now succeed where every account is cut clean,
+# because no config content stands anywhere in its chain. These
+# seats alone are deferred - config loading is tolerant nowhere
+# else, and a named revoke, an extra argument and every other
+# command still die loud at startup over a config nobody can
+# load, exactly as they did.
+my $housekeeper_command = $cmd eq 'housekeeper' ? 1 : 0;
+my $bulk_revoke_command = (
+    $cmd eq 'auth'
+      && @ARGV == 2
+      && ( $ARGV[0] eq 'revoke-sessions' || $ARGV[0] eq 'revoke' )
+      && $ARGV[1] eq '--all'
+) ? 1 : 0;
+my $defer_startup_config = $housekeeper_command || $bulk_revoke_command;
+$files->register_named_files( $config->file_aliases ) if !$defer_startup_config;
 my $pages      = Developer::Dashboard::PageStore->new( paths => $paths );
 my $page_runtime = Developer::Dashboard::PageRuntime->new(
     files   => $files,
     paths   => $paths,
-    aliases => $config->path_aliases,
+    aliases => $defer_startup_config ? {} : $config->path_aliases,
 );
 my $auth = Developer::Dashboard::Auth->new(
     files => $files,
@@ -962,32 +995,103 @@ elsif ( $cmd eq 'housekeeper' ) {
     Getopt::Long::Configure(qw(pass_through no_getopt_compat no_auto_abbrev));
     GetOptionsFromArray( \@ARGV, 'dry-run!' => \$dry_run );
     Getopt::Long::Configure(qw(no_pass_through getopt_compat auto_abbrev));
-    print json_encode( $housekeeper->run( dry_run => $dry_run ) );
-    exit 0;
+    # Issue 573: the report always stands, removals and any fault named
+    # in it alike, and a fault in it is a non-zero exit - never silent
+    # success over a layer storage could not judge.
+    my $report = $housekeeper->run( dry_run => $dry_run );
+    print json_encode($report);
+    exit( $report->{ok} ? 0 : 1 );
 }
 elsif ( $cmd eq 'auth' ) {
     my $action = shift @ARGV || '';
+    # Issue 573: one allowlist projection where account records become
+    # output - username and role only - so no stored field, the salt, the
+    # password hash or the session epoch above all, can leak by being stored,
+    # in any auth command or mode.
+    my $public_user = sub {
+        my ($user) = @_;
+        return { username => $user->{username}, role => $user->{role} };
+    };
     if ( $action eq 'add-user' ) {
         my ( $username, $password ) = @ARGV;
         die "Usage: d2 auth add-user <username> <password>\n" if !$username || !$password;
+        # Issue 573: the grammar certifies no typo, every action, and
+        # the refusal comes before any action - never an unquoted spaced
+        # password silently its first word, one user removed and one
+        # ignored, or a clean list under an argument nobody read.
+        die "Usage: d2 auth add-user <username> <password> (exactly two arguments, no extra arguments)\n"
+          if @ARGV > 2;
         print json_encode(
-            $auth->add_user(
-                username => $username,
-                password => $password,
+            $public_user->(
+                $auth->add_user(
+                    username => $username,
+                    password => $password,
+                )
             )
         );
         exit 0;
     }
     elsif ( $action eq 'list-users' ) {
-        print json_encode( [ $auth->list_users ] );
+        die "Usage: d2 auth list-users (no arguments)\n" if @ARGV;
+        print json_encode( [ map { $public_user->($_) } $auth->list_users ] );
         exit 0;
     }
     elsif ( $action eq 'remove-user' ) {
         my $username = shift @ARGV || die "Usage: d2 auth remove-user <username>\n";
+        die "Usage: d2 auth remove-user <username> (exactly one username, no extra arguments)\n"
+          if @ARGV;
         $auth->remove_user($username);
         print json_encode( { removed => $username } );
         exit 0;
     }
+    elsif ( $action eq 'list-sessions' ) {
+        die "Usage: d2 auth list-sessions (no arguments)\n" if @ARGV;
+        # The standing sessions, judged by the shared check, each as username,
+        # expiry and the first 8 characters of the session id and no more: a
+        # whole session id is the bearer token itself and never appears in any
+        # auth output.
+        print json_encode(
+            [
+                map {
+                    +{
+                        username          => $_->{username},
+                        expires_at        => $_->{expires_at},
+                        session_id_prefix => substr( $_->{session_id} // '', 0, 8 ),
+                    }
+                }
+                grep { $auth->session_stands($_) } $sessions->list_records
+            ]
+        );
+        exit 0;
+    }
+    elsif ( $action eq 'revoke-sessions' || $action eq 'revoke' ) {
+        # d2 auth revoke <user>|--all (revoke-sessions the same command):
+        # an epoch bump, password unchanged, account kept. An unknown user
+        # dies in words; --all cuts every session that can be cut and still
+        # exits non-zero naming any account it could not.
+        my $target = shift @ARGV
+          || die "Usage: d2 auth revoke-sessions <username>|--all\n";
+        # Issue 573: an extra argument certifies nothing - never one user
+        # cut at exit 0 under a --all the operator also typed.
+        die "Usage: d2 auth revoke-sessions <username>|--all (exactly one target, no extra arguments)\n"
+          if @ARGV;
+        if ( $target eq '--all' ) {
+            my @failures = $auth->revoke_all_sessions;
+            die "Unable to revoke every session; reachable sessions were attempted, and nothing in the failures is certified cut. Failures: "
+              . join( '; ', @failures ) . "\n"
+              if @failures;
+            print json_encode( { revoked_sessions => 'all' } );
+        }
+        else {
+            $auth->revoke_sessions($target);
+            print json_encode( { revoked_sessions => $target } );
+        }
+        exit 0;
+    }
+    # Issue 573: a mistyped auth action - the singular revoke-session a
+    # hurried operator types in an incident - is a non-zero error in
+    # words, never silent success beside the session it was meant to cut.
+    die "Unknown auth action '$action'. Usage: d2 auth <add-user|list-users|remove-user|list-sessions|revoke-sessions> [arguments]\n";
 }
 elsif ( $cmd eq 'api' ) {
     require Developer::Dashboard::CLI::API;
@@ -2660,7 +2764,7 @@ __END__
 
 =head1 NAME
 
-_dashboard-core - internal staged built-in command runtime for Developer Dashboard
+_dashboard-core - internal private built-in command runtime, staged where managed, shipped where not, or loud naming the helper where no shipped asset stands, an unmanaged staged file never its own asset for Developer Dashboard
 
 =head1 SYNOPSIS
 
@@ -2671,13 +2775,40 @@ _dashboard-core - internal staged built-in command runtime for Developer Dashboa
 This internal helper runs the heavier built-in Developer Dashboard commands
 after the public C<d2> entrypoint has already handled hook execution and
 switchboard dispatch. It is staged under F<~/.developer-dashboard/cli/dd/> as
-F<_dashboard-core> and is not meant to be called by users directly. It also
+F<_dashboard-core> where that name is managed, and run shipped through
+the interpreter where it is not; it is not meant to be called by users directly. It also
 generates the shared shell bootstrap snippets that expose C<cdr>,
 C<dd_cdr>, C<which_dir>, prompt wiring, and tab-completion handlers (including
 completion for the real C<d2> command) across bash, zsh, POSIX sh, and
 PowerShell. While it is running, it rewrites
 its process title to the public-facing C<developer-dashboard ...> form so
-process listings do not leak the staged helper path.
+process listings do not leak the staged helper path, with two exemptions:
+C<serve> and C<restart> keep their exec command line and environment at
+that entry, because assigning the title would destroy the runtime-root
+marker the launcher set and the stop judgements read. For every other
+command the title is the whole remaining command line, not the command
+name alone: C<developer-dashboard>, the command and every argument still
+standing, joined with spaces. Current as-built limit, flagged for ruling
+and not a promise: a secret passed as an argument therefore stands in
+that process title while the core runs, so C<d2 auth add-user
+E<lt>usernameE<gt> E<lt>passwordE<gt>> carries the password in the
+process listing. Startup loads the
+merged config for its file and path aliases, for every command but
+C<housekeeper> and the exact bulk revoke: the housekeeper needs
+neither alias set and loads the config
+itself, guarded, so C<d2 housekeeper> beside a config nobody can load
+still answers with its report, the fault named at C<ok> false and the
+cleanup that needs no config done, and the bulk revoke's chain reads
+no config content at all, so a faulty overlay is excluded and named
+in its loud discovery failure while the healthy base accounts are
+still cut, and C<--all> beside an unparseable C<config.json> may
+succeed where every account is cut clean, while every other shared-core command
+dies loud at startup over the same config, the collector run of the
+housekeeper included; help, version, a dedicated helper such as C<d2 jq>
+and a custom command never load this core's config at all. Layer
+discovery here is tolerant - a name storage cannot judge is
+skipped, never absent - except the auth seat and the
+housekeeper session stage, which judge strict and loud, C<auth revoke-sessions --all> the one exception inside auth: best-effort discovery, reachable copies attempted, each under its own layer lock beside an untakeable home-end account lock, nothing in the failures certified cut.
 
 __END__
 
@@ -2691,7 +2822,7 @@ _dashboard-core - contains the shared private built-in command runtime that the 
 
 =head1 PURPOSE
 
-This private staged runtime owns the heavier built-in command implementations after C<bin/d2> has already done hook execution and helper dispatch. It is also where the generated shell bootstrap snippets come from, including C<cdr>, C<which_dir>, and prompt wiring across bash, zsh, POSIX sh, and PowerShell. Detached internal foreground helpers such as the web listener and collector watchdog also re-enter through this file when the runtime needs a background-managed process without bloating the public entrypoint. While it runs, it normalizes the live process title to C<developer-dashboard ...> so operators see the public command name in C<ps> output instead of the staged helper path under F<~/.developer-dashboard/cli/dd/>.
+This private runtime, staged where managed, shipped where not, or loud naming the helper where no shipped asset stands, an unmanaged staged file never its own asset, owns the heavier built-in command implementations after C<bin/d2> has already done hook execution and helper dispatch. It is also where the generated shell bootstrap snippets come from, including C<cdr>, C<which_dir>, and prompt wiring across bash, zsh, POSIX sh, and PowerShell. Detached internal foreground helpers such as the web listener and collector watchdog also re-enter through this file when the runtime needs a background-managed process without bloating the public entrypoint. While it runs, it normalizes the live process title to C<developer-dashboard ...> so operators see the public command name in C<ps> output instead of the staged helper path under F<~/.developer-dashboard/cli/dd/>, with two exemptions: C<serve> and C<restart> keep their exec command line and environment at that entry. For every other command the title is the whole remaining command line, not the command name alone: C<developer-dashboard>, the command and every argument still standing, joined with spaces. Current as-built limit, flagged for ruling and not a promise: a secret passed as an argument therefore stands in that process title while the core runs, so C<d2 auth add-user E<lt>usernameE<gt> E<lt>passwordE<gt>> carries the password in the process listing.
 
 =head1 WHY IT EXISTS
 
@@ -2703,7 +2834,7 @@ Use this file when changing built-in command dispatch after helper staging, shel
 
 =head1 HOW TO USE
 
-Users do not call this file directly. C<d2 init> or on-demand staging writes wrappers under F<~/.developer-dashboard/cli/dd/>, and those wrappers invoke C<_dashboard-core> with the built-in command name they represent.
+Users do not call this file directly. C<d2 init> or on-demand staging writes managed wrappers under F<~/.developer-dashboard/cli/dd/> where the home can take them, and those wrappers invoke C<_dashboard-core> with the built-in command name they represent; where a name is unmarked, non-regular or unstageable, dispatch runs the shipped core through the interpreter or dies loud instead.
 
 For Docker service overlays, the staged C<docker> helper dispatches
 C<d2 docker development enable E<lt>serviceE<gt>> and
@@ -2736,7 +2867,7 @@ candidates, including targets after global C<d2 help>.
 
 =head1 WHAT USES IT
 
-It is used by every staged dashboard-managed helper under F<~/.developer-dashboard/cli/dd/>, by shell bootstrap generation, and by tests that verify the private-helper runtime contract.
+It is used by the dashboard-managed helpers, staged under F<~/.developer-dashboard/cli/dd/> where managed and shipped where not, by shell bootstrap generation, and by tests that verify the private-helper runtime contract.
 
 =head1 EXAMPLES
 

@@ -47,8 +47,10 @@ Your runtime survives it. Re-running `d2 init` keeps an existing
 `config/config.json` in the home layer intact - `~/.developer-dashboard/`,
 or `~/.d2/` where only that name stands - preserves user-owned
 saved pages, and refreshes only dashboard-managed helpers under that layer's
-`cli/dd/` - comparing content first and skipping files
-that already match. User commands and hook directories in its
+`cli/dd/` - comparing content first, skipping files
+that already match, and restoring the executable bit, off Windows,
+where a managed helper has been stripped of it. User commands and hook
+directories in its
 `cli/` and child layers are never overwritten or
 deleted by init. When helper staging reruns during an upgrade, dashboard-owned
 older flat helper files are removed so the command and shell bootstrap
@@ -484,7 +486,12 @@ It checks that directories are owner-only, that files are readable only by
 the owner unless they are meant to stay owner-executable, and that staged
 dashboard-managed helpers under the home layer's `cli/dd/` (the long or
 short home name, as above) still match
-the currently shipped helper assets.
+the currently shipped helper assets. The audit is tolerant and two-way
+only where a shipped asset stands, no shipped asset at all dying naming
+the helper, an unmanaged staged file never compared against itself: a
+root or helper storage cannot judge reads as not
+existing or helpers missing, never evidence it is absent; the
+auth and session roads judge strict for themselves.
 
 `--fix` repairs what the audit found: it applies the expected 0700 and 0600
 policy where needed, restages drifted helpers through the managed helper path
@@ -494,7 +501,12 @@ shell bootstrap lines previously appended after the non-interactive
 or shell check on that repair: any host carrying a `~/.bashrc` with that
 guard and those lines after it gets the finding, Debian-family or not.
 The comment in the code names Debian-family bash as where it was met; the
-code does not test for it.
+code does not test for it. It repairs managed
+content only: a non-empty unmarked file at a helper name is reported stale
+and a fifo or directory missing, each preserved unfixed - clearing the name
+is yours - while an empty unmarked file and a dangling or looped name are
+restaged over. Where no shipped asset stands, the run dies whole naming the
+helper, root repairs already applied standing applied and unreported.
 
 Two more checks ride in the same report. Where an SSL certificate stands,
 the doctor reports it expired as a failure, near expiry inside
@@ -525,9 +537,49 @@ The built-in collector can be run by hand. One run clears stale hashed state
 roots and dashboard temp files past their minimum age, rotates collector log
 transcripts by their configured lines or window, and sweeps expired helper
 sessions, and it reports what it scanned and what it removed. `--dry-run`
-reports exactly what a real run would scan, remove and rotate, and changes
-nothing - read that first where the state tree holds something you are unsure
-about. The web log is not rotated by it, or by anything else in the product:
+reports what a real run would scan, hold, remove and rotate, and removes
+and rotates nothing itself, though it still ensures the state base and
+roots and `runtime.json`, the sessions root and the log lock; refusals
+are only met on a real run, so the preview is a judgement, not a
+promise - read that first where the state tree holds something you are unsure
+about. An aged state root nobody can attribute - no runtime metadata, a
+corrupt or unreadable record, one recording no runtime root, or one recording
+no absolute runtime root - a bare name, blank space, a number or a relative
+path, never judged against the collector directory - is never
+deleted unconditionally: it is held whole and named in the report under
+`held`, path and reason, as is a root whose recorded layer storage cannot
+judge. On Windows a root-relative or drive-relative recorded root is held
+too, never judged against the collector drive. No stage loses the report:
+a fault in any one leaves the removals done named, the fault named in
+`faults` under its stage - `config`, `state-roots`, `temp-files`,
+`collector-logs` or `expired-sessions` - `ok` false, and the later stages
+still run. A merged config nobody can load, one unparseable `config.json` or
+an unsupported collector mode, is that `config` fault: no collector log is
+rotated, and the cleanup that needs no config is done and named as usual,
+at the real `d2 housekeeper` command included - the shared core defers its
+startup config loads for that command and the exact bulk revoke alone,
+and every other shared-core
+command still dies loud at startup over such a config, the collector run
+of the housekeeper included, while help, version, a dedicated helper
+such as `d2 jq` and a custom command never load it; a rotation nobody can honour
+loses no whole run, whatever its shape - an unsupported key, an invalid
+value for a supported key, or no hash at all: that job's log alone is
+not rotated, the fault named at `ok` false, the cleanup that needs no
+rotation done and named.
+A fifo or other non-regular session name hangs no sweep: judged
+before any open, left standing and named in the report only where no
+copy stands or cannot be judged in any deeper root either, so a fifo
+shadowing a live deeper session prints the whole bearer token nowhere,
+the expired sessions beside it collected, `ok`
+false. A refused expired-session unlink is a fault in words at `ok`
+false too, the record standing, its whole id nowhere, and a corrupt or
+unreadable regular session record is the same unnamed fault, standing,
+the expired sessions beside it collected. A sweep
+that cannot judge a layer touches no session at all. An expired session with
+another copy standing in a deeper root, or one storage cannot judge, is left
+governing and uncounted, so cleanup resurrects nothing. Stale is a layer
+confirmed absent, or a standing name judged perfectly well as no directory,
+and nothing else, so judging an orphan the report names is yours. The web log is not rotated by it, or by anything else in the product:
 collector transcripts have a retention policy, the web log simply grows, and
 trimming it is yours.
 
@@ -544,7 +596,7 @@ trimming it is yours.
 | `d2 collector output <name>`, `d2 collector inspect <name>`, `d2 collector job <name>` | The latest output record, combined collector diagnostics, and the job definition. |
 | `d2 indicator list` | Indicator state as the prompt and page strip read it. |
 | `d2 config show` | The effective configuration. |
-| `d2 housekeeper --dry-run` | What a cleanup would scan, remove and rotate, changing nothing. |
+| `d2 housekeeper --dry-run` | What a cleanup would scan, hold, remove and rotate, removing and rotating nothing. |
 | `d2 skills list`, `d2 skills usage <repo-name>` | Installed skills, enabled or disabled, with command, page, docker, collector and indicator counts; `-o json` for the structured form. |
 | `GET` or `POST /system/status` | The status payload behind the page chrome, as JSON. See [HTTP and API Routes](HTTP-API). |
 | `ws:cmd@d2.ws.status` | The stream server on itself: uptime, live subscriptions and receivers, and one row per identity with owner, activity, producer state, pid, CPU and memory, refreshed every 2 seconds. See [WebSocket](WebSocket). |

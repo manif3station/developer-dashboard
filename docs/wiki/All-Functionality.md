@@ -69,15 +69,16 @@ repository; no single summed feature number is claimed.
 | Local admin | Loopback origin with a loopback host, or a listed alias, needs no password | [Access](Access) |
 | Helper logins | Explicit accounts for shared or forwarded access; login keeps the requested path and query | [Access](Access) |
 | Outsider default | On an authorised route, `401` with an empty body and no login form until a helper user exists; not every path - the favicon, logout, a login POST, cross-site, machine API, framework 404 and 405 and the SSL redirect can each answer otherwise, with the qualifications in HTTP-API | [Access](Access) |
-| Helper sessions | File-backed, bound to the remote address, expiring; logout ends that one session and deletes the named account record; removal revokes no issued session | [Access](Access) |
+| Helper sessions | File-backed, bound to the remote address, expiring, and judged against the account every request; logout ends that one session and keeps the account; a successful rotation, removal and reuse cut issued sessions in the visible chain, live WebSocket included | [Access](Access) |
+| Session revocation | `d2 auth revoke-sessions <username>` or `--all` (revoke at the command seat alone, no help or completion), password unchanged, unknown user an error, `--all` alone is best effort, discovery included: a faulty config overlay is excluded, never followed, and named in the loud non-zero failure while the healthy base accounts are still cut, and an unjudgeable `.git` outside the home ends the tolerant climb - no project, the home layer alone, never an outer project, the dropped accounts unnamed: reachable copies are then attempted, an untakeable home-end account lock a collected loud failure beside which each reachable copy is attempted under its own layer lock, a skipped copy named, never a false cut, nothing in the failures certified cut, accounts behind an unjudgeable layer uncut until storage recovers and it runs again; a named revoke, login and the session check stay strict; `d2 auth list-sessions` shows username, expiry and an 8-character id prefix only; a listing that would be incomplete is a loud failure, and extra arguments die before acting; revocation, password rotation and removal act over every copy in the visible chain only, another chain this process cannot see keeping its old password and its old sessions standing until the command is run there itself | [Access](Access) |
 | Password storage | PBKDF2-HMAC-SHA256, 210,000 iterations, native OpenSSL where available, same format either way | [Features](Features) |
 | Cross-site checks | Origin or Referer on state-changing requests, and `Sec-Fetch-Site` on every method the check reaches, before trust tiers - not one choke point over everything: the SSL redirect, the framework 404 and 405 and the served GET favicon precede or bypass it | [Access](Access) |
 | HTTPS | `serve --ssl` with a generated self-signed certificate, SAN profile from host and config, HTTP redirected, older certs rotated; POSIX backend teardown bounded - TERM, five seconds grace, KILL, five seconds confirming, verified group only, survivor warned by id | [Features](Features) |
 | API keys | `d2 api` list, add and remove groups; raw secret hashed, exact routes, child-layer tombstones, `-o json` | [Access](Access) |
-| Machine auth | `X-DD-API-Key` and `X-DD-API-Secret` on registered Ajax routes; wrong credentials get `403` JSON | [Namespacing](Namespacing) |
+| Machine auth | `X-DD-API-Key` and `X-DD-API-Secret` on registered Ajax routes; a refused or revoked helper session falls through to the API key check unchanged; wrong credentials get `403` JSON | [Namespacing](Namespacing) |
 | Transient URL policy | Token and atoken browser execution `403` unless `DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS` is on | [Namespacing](Namespacing) |
-| Logout | `/logout` deletes the helper session and account, expires the cookie, and redirects by tier, cross-site checks first | [HTTP-API](HTTP-API) |
-| Password rotation | `d2 auth add-user` again under the same username rewrites the record with a fresh salt; an issued session is not ended by it | [Access](Access) |
+| Logout | `/logout` deletes the presented session only and keeps the account, a refused deletion a named `500` failure, expires the cookie, and redirects by tier, cross-site checks first | [HTTP-API](HTTP-API) |
+| Password rotation | `d2 auth add-user` again under the same username rewrites every layered copy that stands in place, creating no shadow copy, with a fresh salt, and revokes its issued sessions; an unjudgeable copy or layer is named loud, never skipped into success | [Access](Access) |
 | Doctor | Audits runtime permissions, helper drift, shell bootstrap placement, certificate expiry and doctor hook results; `--fix` repairs managed content and bashrc bootstrap lines | [Upgrading-and-Diagnostics](Upgrading-and-Diagnostics) |
 | Security policy | Reporting, coordinated disclosure and supported releases | [Security](Security) |
 
@@ -94,7 +95,7 @@ repository; no single summed feature number is claimed.
 | Collector commands | `list`, `status`, `log`, `run`, `start`, `stop`, `restart`, by name or fleet | [Collectors](Collectors) |
 | Collector `job`, `output`, `inspect`, `write-result` | Job definition, latest output, combined diagnostics, and storing a result read from standard input | [CLI-Reference](CLI-Reference) |
 | Logs and rotation | Transcripts per collector, explicit no-log message, rotation by lines or retention window on entry boundaries | [Collectors](Collectors) |
-| Housekeeper | Always-present collector clearing stale state roots and temp files and rotating logs; overridable | [Collectors](Collectors) |
+| Housekeeper | Always-present collector clearing stale state roots and temp files, rotating logs and sweeping expired sessions; what cannot be judged held and named; overridable | [Collectors](Collectors) |
 | Watchdog | Restarts a loop that dies unexpectedly, records it, marks `attention_required` for one of three causes - the job lookup died, stopping a stalled loop failed, or the restart budget ran out, stalled-but-alive recycles included; read `watchdog_last_error` for which | [Runtime](Runtime) |
 | Indicators | Short status records from exit codes, seeded before the first run, inherited across layers, stale ones removed | [Collectors](Collectors) |
 | Indicator status words | 14 words have an exact icon mapping, `none` unmapped like any other unknown word, and the set is not closed: any word is carried, case-insensitively, an unknown one falling back to the icon supplied on the record or to nothing, and `yes`, `secure`, `wrong`, `insecure`, `reloading` and `down` are produced by nothing, settable only | [Collectors](Collectors) |
@@ -114,7 +115,7 @@ repository; no single summed feature number is claimed.
 
 | Feature | What it does | Page |
 | --- | --- | --- |
-| Thin switchboard | `d2` runs the gate and hooks, stages helpers, resolves deepest to home, execs | [CLI-Reference](CLI-Reference) |
+| Thin switchboard | `d2` runs the gate and hooks, stages helpers; a canonical built-in terminal at its exact path, only an unclaimed name layered custom or skill, then execs | [CLI-Reference](CLI-Reference) |
 | Main gate | Layer `hooks/` before any command is resolved; `[[STOP]]` refuses the invocation | [CLI-Reference](CLI-Reference) |
 | Per-command hooks | Sorted, layered, `RESULT` and `LAST_RESULT`, `RESULT_FILE` when large, `[[STOP]]` ends the chain only | [Namespacing](Namespacing) |
 | Help catalogue | `--help`, `-h`, trailing `help`, `d2 help <command> [action]`; `d2 help` with no target prints the overview. Help forms are the documented ones; a command not named here may still have its own help | [Namespacing](Namespacing) |
@@ -126,7 +127,7 @@ repository; no single summed feature number is claimed.
 | File aliases | `files`, `file list`, `resolve`, `add`, `del`, parallel to paths | [Manual](Manual) |
 | `path locate`, `file locate`, `path project-root` | As `d2 help path` and `d2 help file` describe them, with project-root named in the layer portability account | [CLI-Reference](CLI-Reference) |
 | `cdr` and `which_dir` | Alias jump, then AND-matched regex narrowing; one match moves, several list | [Manual](Manual) |
-| `d2 which` | The resolved command file and every hook in execution order; `--edit` opens it | [Manual](Manual) |
+| `d2 which` | The resolved file and every hook in execution order - a custom or skill file that runs, a built-in's staged path judged no further and no proof it runs; `--edit` opens it | [Manual](Manual) |
 | Open file | `d2 of` and `open-file`: paths, `file:line`, aliases, Perl modules, Java classes, regex and content search, numbered chooser | [Namespacing](Namespacing) |
 | Java source lookup | Live sources, then local archives and caches, then a fetched Maven source jar, cached | [Namespacing](Namespacing) |
 | Data queries | `jq`, `yq`, `tomq`, `propq`, `iniq`, `csvq`, `xmlq`: dotted path or a Perl expression over `$d` | [Namespacing](Namespacing) |
@@ -136,7 +137,7 @@ repository; no single summed feature number is claimed.
 | `d2 encode` and `decode` | Encode input as a dashboard payload token, and decode one | [CLI-Reference](CLI-Reference) |
 | `d2 cpan` | Optional Perl modules into the runtime-local tree, recorded in its cpanfile, `DBI` added for `DBD::*` | [Runtime](Runtime) |
 | `d2 ask` | One turn against Claude, Codex, Copilot, Gemini or Nova, per-workspace transcript, file and image attachments, read-only project tools on the direct Claude path, `--docs` onboarding with no backend contacted | [Features](Features) |
-| `d2 housekeeper [--dry-run]` | Stale state and temp files cleared, collector transcripts rotated, expired sessions swept; `--dry-run` reports and changes nothing | [Upgrading-and-Diagnostics](Upgrading-and-Diagnostics) |
+| `d2 housekeeper [--dry-run]` | Stale state and temp files cleared, collector transcripts rotated, expired sessions swept; `--dry-run` removes and rotates nothing, held items and faults named, but it still ensures the state base and roots and `runtime.json`, the sessions root and the log lock, refusals are only met on a real run, and the preview is a judgement, not a promise | [Upgrading-and-Diagnostics](Upgrading-and-Diagnostics) |
 | `d2 update` | Your own update command, project first, after sorted hooks | [Runtime](Runtime) |
 
 ## Configuration and layers

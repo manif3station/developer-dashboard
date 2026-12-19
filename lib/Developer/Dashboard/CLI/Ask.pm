@@ -241,12 +241,15 @@ ENTRYPOINTS AND COMMAND RESOLUTION
   arbitrarily deep (`d2 nest.level1.level2.here`).
 - `d2 which <command>` prints the resolved file(s) actually backing
   any command - built-in, layered custom, or dotted skill - plus which
-  per-layer hook files participate. Use this before guessing where a
-  command's logic lives.
-- Built-in command BODIES are not in a single binary: they are staged
-  lazily as working copies under `~/.developer-dashboard/cli/dd/` from a
-  shared source tree, resolved through the same layered lookup as
-  everything else.
+  per-layer hook files participate. A custom or skill file runs; a
+  canonical built-in's staged path is judged no further and is not proof
+  it runs where dispatch runs shipped code or dies loud. Use this before
+  guessing where a command's logic lives.
+- Built-in command BODIES are not in a single binary: a canonical
+  built-in is terminal at its exact path, staged lazily under
+  `~/.developer-dashboard/cli/dd/` where managed, shipped through the
+  interpreter or loud where not, never a shadow or sibling; only an
+  unclaimed name resolves layered custom or skill.
 
 DD-OOP-LAYERS (the core architectural idea)
 - Every `.developer-dashboard/` directory from `~` down through the
@@ -259,6 +262,9 @@ DD-OOP-LAYERS (the core architectural idea)
 - This is why `.env` and docker-compose config are never a single flat
   file to look for: they are resolved by walking the layer chain from the
   current directory upward.
+- Existing means judged: a layer name storage cannot judge is skipped by
+  tolerant ordinary discovery, not absent and no proof of absence; the
+  auth and session roots are strict and loud over the same name.
 
 WHERE A DISPOSABLE HELPER SCRIPT BELONGS
 - If you need to write throwaway code to answer a request (e.g. "find
@@ -274,7 +280,7 @@ SKILLS
   (`d2 <skill>.<cmd>`) is how you invoke into one.
 
 FINDING MORE
-- `d2 which <name>` - resolve any command to its real file(s).
+- `d2 which <name>` - resolve a command to its file(s), a built-in's staged path no proof it runs.
 - `d2 source --files` - list every file DD installed under
   `~/perl5/{lib,bin}`, to grep/read directly.
 - `d2 ask "<question>"` (without --docs) - ask an AI backend a
@@ -1584,8 +1590,18 @@ after 12 hours
 =item *
 
 helper page views show a Logout link in the top chrome, display the helper
-username in the top-right user marker, and logging out removes both the
-helper session and that helper account
+username in the top-right user marker, and logging out ends only the
+session presented and keeps the account, while a session is judged
+against the account as it stands now on every access, so rotation,
+removal, username reuse and C<d2 auth revoke-sessions> (one user or
+C<--all>, password unchanged) cut issued sessions on their next request,
+a refused Ajax session falling through to a valid API key and a live
+WebSocket connection ended, named by a best-effort
+C<session_revoked> envelope where the socket can carry it, the
+close itself certain. Revocation, password rotation and removal act
+over every copy in the visible chain only; another chain this process
+cannot see keeps its old password and its old sessions standing until
+the command is run in that chain itself
 
 =item *
 
@@ -1697,7 +1713,9 @@ under C<DD-OOP-LAYERS>, the deepest discovered layer stays the write target
 and first lookup hit, while bookmarks, shared C<nav/*.tt>, config,
 collectors, indicators, auth/session stores, runtime C<local/lib/perl5>,
 static assets, and custom CLI hooks are all inherited across the full layer
-chain instead of only one project-or-home split
+chain instead of only one project-or-home split; a layer name storage
+cannot judge is skipped by tolerant ordinary discovery, never absent,
+while the auth and session roots judge strict and loud, C<revoke-sessions --all> alone discovering best effort and attempting reachable copies, nothing in its failures certified cut
 
 =item *
 

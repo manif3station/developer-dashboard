@@ -83,7 +83,10 @@ When C<dashboard ...> runs, it loads every participating plain-directory env
 file and runtime-layer env file from parent to child before command hooks,
 custom commands, or built-in helpers execute. This is one interleaved pass,
 not a pass over all plain directories followed by a pass over all runtime
-directories.
+directories. Participating means judged: a layer name storage
+cannot judge is skipped by this tolerant ordinary discovery,
+and that silence is no proof the layer is absent; the auth and
+session roads refuse loud over the same name instead.
 
 For each directory from the selected root toward the current directory, the
 pass loads its plain C<.env> and C<.env.pl> files, then the C<.env> and

@@ -33,11 +33,11 @@ public C<d2> entrypoint can stay a thin switchboard.
 
 =head1 PURPOSE
 
-This staged helper exposes helper-user administration commands such as C<d2 auth add-user>, C<list-users>, and C<remove-user>. It gives the CLI a focused auth-management entrypoint without putting user-management code in C<bin/d2>.
+This staged helper exposes helper-user administration commands such as C<d2 auth add-user>, C<list-users>, C<remove-user>, C<list-sessions> and C<revoke-sessions> (C<revoke> at the command seat alone, no help action or completion). Account output carries username and role only, a session id only ever as its first 8 characters, and every action refuses an extra argument loudly before acting. C<--all> alone is best effort, discovery included: a faulty config overlay is excluded, never followed, and named in the loud non-zero failure while the healthy base accounts are still cut, and an unjudgeable C<.git> outside the home ends the tolerant climb - no project, the home layer alone, never an outer project, the dropped accounts unnamed: reachable copies are then attempted, an untakeable home-end account lock a collected loud failure beside which each reachable copy is attempted under its own layer lock, a skipped copy named, never a false cut, nothing in the failures certified cut, accounts behind an unjudgeable layer uncut until storage recovers and it runs again; a named revoke, login and the session check stay strict. One .accounts.lock at the home-end visible root normally serialises add, rotation, removal, named revoke and the login writes in the same chain, readers never taking it, so a mid-rotation check can see the effective copy new and a deeper one old transiently; where that lock open is refused, or the home auth directory never stood and cannot be made - a read-only home - and every copy can be judged with none standing in the refused layer, add, rotation and removal degrade to each standing layer's own lock held together, a layered or unjudgeable account still failing loud whole and a named revoke and the login writes strict as always, degraded writers serialised against each other and the bulk fallback but not against a holder of the home lock itself; chains whose last root differs are not serialised, and the bulk per-copy fallback is not serialised against a standing home lock elsewhere. It gives the CLI a focused auth-management entrypoint without putting user-management code in C<bin/d2>.
 
 =head1 WHY IT EXISTS
 
-It exists because helper login management is part of the product surface, but the public switchboard should only dispatch to a staged helper, not own password and user-storage behavior itself.
+It exists because helper login management is part of the product surface, but the public switchboard should only dispatch to a private helper, staged where managed, shipped where not, or loud naming the helper where no shipped asset stands, an unmanaged staged file never its own asset, not own password and user-storage behavior itself.
 
 =head1 WHEN TO USE
 
@@ -45,7 +45,7 @@ Use this file when changing the CLI auth command surface or when fixing how help
 
 =head1 HOW TO USE
 
-Users run C<d2 auth ...>. The staged helper forwards the subcommand and arguments into the private built-in runtime, which loads the auth module and updates the runtime user store.
+Users run C<d2 auth ...>. The staged helper forwards the subcommand and arguments into the private built-in runtime, which loads the auth module and reads or updates the runtime user and session stores.
 
 =head1 WHAT USES IT
 
@@ -55,9 +55,11 @@ It is used by administrators creating or removing helper users, by integration s
 
 Example 1:
 
-  d2 auth helper login
+  d2 auth list-users
 
-Run the public built-in command path that stages or re-enters this helper.
+List the helper logins by username and role only, through the public
+built-in command path that stages or re-enters this helper. An unknown
+or mistyped action is a loud non-zero error, never silent success.
 
 Example 2:
 

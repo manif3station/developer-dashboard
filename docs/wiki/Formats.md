@@ -329,7 +329,10 @@ before the first run; before real output a collector appears as missing.
 
 One collector is always present: the built-in `housekeeper`, every 900
 seconds, Perl `code` rather than a shell command, clearing stale runtime
-state and temp files and rotating transcripts. Defining your own
+state and temp files, rotating transcripts and sweeping expired helper
+sessions, and reporting what it scanned and removed, with `held` naming
+every aged root it could not attribute or judge and `faults` naming any
+stage that faulted, `ok` false. Defining your own
 `housekeeper` overrides it and inherits the built-in `code` and `cwd`, so
 changing only `interval` or adding `indicator` metadata is enough. Run it on
 demand with `d2 housekeeper`.

@@ -35,9 +35,14 @@ public C<d2> entrypoint can stay a thin switchboard.
 
 This staged helper exposes the built-in temp-state cleanup command. It gives
 the public runtime one stable way to run the shared temp housekeeper logic.
-C<--dry-run> reports exactly what a real run would scan, remove, and rotate
-without touching anything on disk, so an operator can preview the effect
-before trusting it on an unfamiliar host.
+What cannot be judged or attributed is held and named and stage
+faults are named at C<ok> false; a held item is never previewed
+as a removal.
+C<--dry-run> reports what a real run judges it would scan, hold, remove
+and rotate, removing and rotating nothing; it still ensures the state
+base and roots and F<runtime.json>, the sessions root and the log lock,
+refusals are only met on a real run, and the preview is a judgement,
+not a promise.
 
 =head1 WHY IT EXISTS
 
@@ -94,9 +99,10 @@ Example 5:
 
   d2 housekeeper --dry-run
 
-Preview exactly what a real run would scan, remove, and rotate - state
-roots, temp files, collector logs, and expired sessions - without touching
-any of it, before trusting the cleanup on an unfamiliar host.
+Preview the judgement - state roots, temp files, collector logs and
+expired sessions, held and faulted items named - removing and rotating
+nothing, though the ensures above still run and a real run alone meets
+any refusal.
 
 
 =for comment FULL-POD-DOC END

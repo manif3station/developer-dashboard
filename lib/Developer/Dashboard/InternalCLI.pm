@@ -87,7 +87,13 @@ sub helper_content {
     $name = $name eq '_dashboard-core' ? $name : canonical_helper_name($name);
     die "Unsupported helper command '$name'" if $name eq '';
     my $path = _helper_asset_path($name);
-    open my $fh, '<:raw', $path or die "Unable to read $path: $!";
+    # Issue 573: no shipped asset - an unmanaged staged helper
+    # standing where the fallback would be included - dies naming
+    # the helper an operator has to fix, never an empty path, and
+    # the operator body is never handed back as the asset.
+    die "Unable to run the built-in helper '$name': no shipped $name asset stands\n"
+      if !defined $path || $path eq '' || !-f $path;
+    open my $fh, '<:raw', $path or die "Unable to read the shipped $name asset $path: $!";
     my $content = do { local $/; <$fh> };
     close $fh or die "Unable to close $path: $!";
     return $content;
@@ -141,11 +147,12 @@ sub ensure_dashboard_core {
     $paths->ensure_dir( _helper_parent_root($paths) );
     $paths->ensure_dir( _helper_install_root($paths) );
     my $core_target = dashboard_core_path( paths => $paths );
-    if ( !_managed_helper_file_current( $core_target, '_dashboard-core' ) ) {
-        if ( _stage_managed_helper( paths => $paths, name => '_dashboard-core', target => $core_target ) ) {
-            $paths->secure_file_permissions( $core_target, executable => 1 );
-            push @written, $core_target;
-        }
+    if ( _managed_helper_file_current( $core_target, '_dashboard-core' ) ) {
+        _repair_managed_helper_executable( $paths, $core_target );
+    }
+    elsif ( _stage_managed_helper( paths => $paths, name => '_dashboard-core', target => $core_target ) ) {
+        $paths->secure_file_permissions( $core_target, executable => 1 );
+        push @written, $core_target;
     }
     return \@written;
 }
@@ -168,11 +175,12 @@ sub ensure_helper {
 
     if ( _helper_uses_dashboard_core($name) ) {
         my $core_target = dashboard_core_path( paths => $paths );
-        if ( !_managed_helper_file_current( $core_target, '_dashboard-core' ) ) {
-            if ( _stage_managed_helper( paths => $paths, name => '_dashboard-core', target => $core_target ) ) {
-                $paths->secure_file_permissions( $core_target, executable => 1 );
-                push @written, $core_target;
-            }
+        if ( _managed_helper_file_current( $core_target, '_dashboard-core' ) ) {
+            _repair_managed_helper_executable( $paths, $core_target );
+        }
+        elsif ( _stage_managed_helper( paths => $paths, name => '_dashboard-core', target => $core_target ) ) {
+            $paths->secure_file_permissions( $core_target, executable => 1 );
+            push @written, $core_target;
         }
     }
 
@@ -188,11 +196,12 @@ sub ensure_helper {
         close $existing_fh or die "Unable to close $target: $!";
         $keep_existing = 1 if _is_dashboard_managed_helper( $existing, $name );
     }
-    if ( !$keep_existing && !_managed_helper_file_current( $target, $name ) ) {
-        if ( _stage_managed_helper( paths => $paths, name => $name, target => $target ) ) {
-            $paths->secure_file_permissions( $target, executable => 1 );
-            push @written, $target;
-        }
+    if ( !$keep_existing && _managed_helper_file_current( $target, $name ) ) {
+        _repair_managed_helper_executable( $paths, $target );
+    }
+    elsif ( !$keep_existing && _stage_managed_helper( paths => $paths, name => $name, target => $target ) ) {
+        $paths->secure_file_permissions( $target, executable => 1 );
+        push @written, $target;
     }
 
     _remove_retired_managed_helper(
@@ -202,6 +211,26 @@ sub ensure_helper {
     _remove_legacy_managed_flat_helpers( paths => $paths );
 
     return \@written;
+}
+
+# _repair_managed_helper_executable($paths, $target)
+# Restores the executable bit of one dashboard-managed helper already
+# proven managed and current by its caller (issue 573). Current by
+# content was the whole staging test, so a helper stripped of its bit
+# was repaired by nobody, refused by the switchboard runnable test,
+# and a project shadow ran in the built-in's place on a healthy home.
+# Only a managed file reaches here - a user-owned target is never
+# chmodded - and only off Windows, which runs a shebang without a bit
+# and where securing is an icacls read, never a hot-path cost.
+# Input: path registry and managed helper target path.
+# Output: boolean true when a repair was attempted.
+sub _repair_managed_helper_executable {
+    my ( $paths, $target ) = @_;
+    return 0 if !defined $target || !-f $target || -x $target;
+    require Developer::Dashboard::Platform;
+    return 0 if Developer::Dashboard::Platform::is_windows();
+    $paths->secure_file_permissions( $target, executable => 1 );
+    return 1;
 }
 
 # _stage_managed_helper(%args)
@@ -214,6 +243,14 @@ sub _stage_managed_helper {
     my (%args) = @_;
     my $target = $args{target} || die 'Missing helper target';
     my $name   = $args{name}   || die 'Missing helper name';
+    # Issue 573: a standing unmanaged or non-regular target is
+    # preserved before any asset content is read, so dispatch - not
+    # helper_content - delivers the verdict where no shipped asset
+    # stands, and an operator body is never read as the asset.
+    if ( -e $target ) {
+        return 0 if !-f $target;
+        return 0 if ( -s $target ) != 0 && !_staged_helper_is_managed( $target, $name );
+    }
     my $content = _managed_helper_content($name);
 
     if ( -e $target ) {
@@ -227,7 +264,10 @@ sub _stage_managed_helper {
         close $existing_fh or die "Unable to close $target: $!";
         return 0 if !_is_dashboard_managed_helper( $existing, $name );
         require Developer::Dashboard::SeedSync;
-        return 0 if Developer::Dashboard::SeedSync::same_content_md5( $existing, $content );
+        if ( Developer::Dashboard::SeedSync::same_content_md5( $existing, $content ) ) {
+            _repair_managed_helper_executable( $args{paths}, $target );
+            return 0;
+        }
         return 0 if _should_defer_windows_helper_refresh( $name, $target );
     }
 
@@ -592,11 +632,95 @@ sub _managed_helper_file_current {
     return $content =~ /^\Q@{[ _managed_helper_version_marker() ]}\E\r?$/m ? 1 : 0;
 }
 
+# _staged_helper_is_managed($path, $name)
+# Judges whether one staged helper file is dashboard-managed at all
+# (issue 573): the ownership marker, or a recognised pre-marker
+# managed shape, exactly the judgement staging itself makes before
+# it may touch a target. A regular file test alone was no judgement:
+# staging preserves a user-owned unmarked file at the core name,
+# quite rightly, and a switchboard that then execed it let an
+# operator file nobody staged answer d2 auth itself. This reads
+# only; it never restages, chmods or otherwise touches the file.
+# Input: helper file path string and helper name string.
+# Output: boolean true when the file stands and is managed.
+sub _staged_helper_is_managed {
+    my ( $path, $name ) = @_;
+    return 0 if !defined $path || $path eq '' || !-f $path;
+    open my $fh, '<:raw', $path or die "Unable to read $path: $!";
+    my $content = do { local $/; <$fh> };
+    close $fh or die "Unable to close $path: $!";
+    return _is_dashboard_managed_helper( $content, $name ) ? 1 : 0;
+}
+
+# _core_file_mentions_command($path, $command)
+# Whether one regular core file mentions one internal command in its
+# text, the same advertisement judgement the supervision resolver
+# makes. Input: file path and command name. Output: boolean.
+sub _core_file_mentions_command {
+    my ( $path, $command ) = @_;
+    return 0 if !defined $path || $path eq '' || !-f $path;
+    return 0 if !defined $command || $command eq '';
+    open my $fh, '<:raw', $path or return 0;
+    local $/;
+    my $content = <$fh>;
+    close $fh or return 0;
+    return defined $content && $content =~ /\Q$command\E/ ? 1 : 0;
+}
+
+# _running_helper_core_path($command, $running_helper)
+# Issue 573: the one judge for the core beside whatever
+# DEVELOPER_DASHBOARD_RUNNING_HELPER names. An inherited environment
+# variable is input, never proof of provenance: the core sets it only
+# where nobody set it first and the staged wrapper exports it to
+# every child, so a builder taking the _dashboard-core beside it
+# unjudged spawned an unmarked operator file as the SSL backend and
+# the menu worker, a fifo there hanging it. Exactly as at the
+# supervision resolver, a standing core stands only where staging
+# judges it managed and it advertises the command; an unmanaged
+# standing name resolves to the shipped core, or dies loud naming
+# the core where no shipped core advertises the command, the
+# operator file untouched. An absent name keeps the standing
+# beside-the-wrapper path: there is no file there for a spawn to
+# run. Input: internal command and the variable's value, already
+# judged present by the caller in its own words.
+# Output: the core path string.
+sub _running_helper_core_path {
+    my ( $command, $running_helper ) = @_;
+    my $core = File::Spec->catfile( dirname($running_helper), '_dashboard-core' );
+    return $core if !lstat $core;
+    my $managed = _staged_helper_is_managed( $core, '_dashboard-core' );
+    return $core if $managed && _core_file_mentions_command( $core, $command );
+    my $shipped = eval { _helper_asset_path('_dashboard-core') };
+    $shipped = '' if !defined $shipped;
+    return $shipped
+      if File::Spec->canonpath($shipped) ne File::Spec->canonpath($core)
+      && _core_file_mentions_command( $shipped, $command );
+    die "Unable to run the internal command '" . ( $command || '' )
+      . "': the core $core beside the running helper is no managed core file and the shipped core is not there\n"
+      if !$managed && defined $command && $command ne '';
+    return $core;
+}
+
 # _helper_asset_path($name)
 # Resolves one private helper asset path from the repo share tree during
 # development or from the installed distribution share dir after install.
 # Input: canonical helper command name.
 # Output: absolute helper asset file path string.
+# _home_asset_stands_managed($root, $name)
+# Issue 573: the staged home roots are asset candidates only so a
+# checkout can bootstrap from copies dashboard itself staged. A
+# regular file test alone handed the unmanaged staged helper back
+# as its own shipped asset where no shipped asset stood, and the
+# switchboard execed operator code through the interpreter. Repo
+# and installed share roots stay trusted and unjudged.
+# Input: candidate root and helper name. Output: boolean.
+sub _home_asset_stands_managed {
+    my ( $root, $name ) = @_;
+    my %home = map { File::Spec->canonpath($_) => 1 } _home_private_cli_root_candidates();
+    return 1 if !$home{ File::Spec->canonpath($root) };
+    return _staged_helper_is_managed( File::Spec->catfile( $root, $name ), $name );
+}
+
 sub _helper_asset_path {
     my ($name) = @_;
     my $repo_path = File::Spec->catfile( _repo_private_cli_root(), $name );
@@ -610,16 +734,22 @@ sub _helper_asset_path {
         for my $root ( _shared_private_cli_root_candidates() ) {
             next if !defined $root || $root eq '';
             my $candidate = File::Spec->catfile( $root, $name );
-            return $candidate if -f $candidate;
+            return $candidate if -f $candidate && _home_asset_stands_managed( $root, $name );
         }
     }
     my @roots = _shared_private_cli_root_candidates();
     for my $root (@roots) {
         next if !defined $root || $root eq '';
         my $candidate = File::Spec->catfile( $root, $name );
-        return $candidate if -f $candidate;
+        return $candidate if -f $candidate && _home_asset_stands_managed( $root, $name );
     }
-    return File::Spec->catfile( _shared_private_cli_root(), $name );
+    my $shared_root = _shared_private_cli_root();
+    return File::Spec->catfile( $shared_root, $name ) if !defined $shared_root;
+    my $fallback = File::Spec->catfile( $shared_root, $name );
+    # A standing unmanaged home file is no asset (issue 573): empty
+    # makes every caller fail closed and die loud naming the helper.
+    return '' if -f $fallback && !_home_asset_stands_managed( $shared_root, $name );
+    return $fallback;
 }
 
 # _repo_private_cli_root()
@@ -837,7 +967,17 @@ global system commands.
 
 =head2 helper_names, helper_aliases, canonical_helper_name, helper_content, helper_path, ensure_helpers
 
-Build and seed the built-in private helper command files.
+Build and seed the built-in private helper command files. Staging is content
+and bit together: a dashboard-managed helper already current by content but
+stripped of its executable bit has the bit restored, off Windows, where a
+shebang needs one. Only a file proven managed reaches that repair - a
+user-owned target is never chmodded, and a non-file storage can stat - a fifo, a directory - is preserved,
+never copied over; what the switchboard then does with it, shipped core or a
+loud refusal, is C<bin/d2>'s seat. A non-empty user-owned unmarked regular file at the
+staged helper or core name is preserved the same way and never restaged
+over: managed is judged by the ownership marker or a recognised pre-marker
+managed shape, the judgement staging itself makes, and an unmarked helper
+or core never answers as the built-in - the shipped code runs through the interpreter instead, or the command dies loud naming the helper where no shipped asset stands, an unmanaged helper never its own shipped asset, home candidates counting only where managed, the non-empty operator file byte for byte as it stood. The exceptions, named: an empty unmarked file at a managed target, and a dangling or looped name, are restaged over - empty and unresolvable names carry no operator body staging preserves.
 
 =for comment FULL-POD-DOC START
 
@@ -888,7 +1028,7 @@ until a share root is actually asked for.
 
 =head1 PURPOSE
 
-This module owns the dashboard-managed private helper assets. It decides which built-in command names exist, stages the corresponding helper files under F<~/.developer-dashboard/cli/dd/>, and resolves the helper paths that the public C<d2> entrypoint should C<exec> into.
+This module owns the dashboard-managed private helper assets. It decides which built-in command names exist, stages the corresponding helper files under F<~/.developer-dashboard/cli/dd/>, and names the exact staged helper paths; dispatch itself runs a canonical built-in terminal - managed, shipped through the interpreter, or loud - and only an unclaimed name layered.
 
 =head1 WHY IT EXISTS
 
@@ -900,7 +1040,7 @@ Use this file when adding, renaming, or removing built-in helper commands, when 
 
 =head1 HOW TO USE
 
-Call C<ensure_helpers> with the active paths object to stage or refresh managed helpers, use C<canonical_helper_name> to normalize helper aliases, and use C<helper_path> when the switchboard needs the final staged executable path.
+Call C<ensure_helpers> with the active paths object to stage or refresh managed helpers, use C<canonical_helper_name> to normalize helper aliases, and use C<helper_path> when the switchboard needs the exact staged path it then judges, no shadow or sibling in its place.
 
 =head1 WHAT USES IT
 
