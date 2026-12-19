@@ -245,11 +245,30 @@ for my $case (@cases) {
     _login_round_trip( @{$case} );
 }
 
-SKIP: {
-    skip 'a question mark is not a Windows filename; the a?b login cell is owed on POSIX and this skip is not a pass', 6
-      if $^O eq 'MSWin32';
-    _save( 'a?b', 'QUERY-MARK-655' );
-    _login_round_trip( 'a?b', 'QUERY-MARK-655', 'question-mark id' );
+# Issue 661 retired the question-mark login cell: ? is refused
+# in a page id on every platform, in words, so no such page can
+# stand to log in to. The refusal is judged where the round
+# trip stood, same count, no leg skipped.
+{
+    my $saved = eval { _save( 'a?b', 'QUERY-MARK-655' ); 1 };
+    my $save_error = $@;
+    ok( !$saved && $save_error =~ /Invalid page id/,
+        'question-mark id: retired by 661 - saving a?b is refused in words on every leg' )
+      or diag "saved=[$saved] error=[$save_error]";
+    ok( !-e $paths->dashboards_root . '/a?b',
+        'question-mark id: nothing stands on disk under the refused name' );
+    my $loaded = eval { $store->load_saved_page('a?b'); 1 };
+    ok( !$loaded && $@ =~ /Invalid page id/,
+        'question-mark id: loading it is the same refusal, not not-found' );
+    ok( !grep( { $_ eq 'a?b' } map { ref $_ eq 'HASH' ? ( $_->{id} // '' ) : $_ } $store->list_saved_pages ),
+        'question-mark id: the listing never offers it' );
+    my ($r) = _request( path => '/app/a?b' );
+    ok( $r->[0] ne '200' || ( $r->[2] // '' ) !~ /QUERY-MARK-655/,
+        'question-mark id: no route serves a page under it' )
+      or diag "status $r->[0]";
+    my ($home_r) = _request( path => '/app/index' );
+    ok( $home_r->[0] eq '200' && ( $home_r->[2] // '' ) =~ /HOME-MARK-655/,
+        'question-mark id: the ordinary page beside it still renders' );
 }
 
 # --- AC4 controls: plain login, and the sanitiser un-widened -----
@@ -611,9 +630,11 @@ never downs a render, and login returns to the same page
 Pin issue 655: a render beside one invalid-UTF-8 nav filename
 answers its own page and the valid nav, names the entry in the
 log, and leaves the file untouched; and the helper login round
-trip for hash, question-mark, literal percent-NUL, space and
-non-ASCII ids emits valid header ASCII and lands back on the
-same page with the query exact.
+trip for hash, literal percent-NUL, space and non-ASCII ids
+emits valid header ASCII and lands back on the same page with
+the query exact. The question-mark cell was retired by issue
+661, which refuses ? in a page id everywhere; the refusal is
+judged where the round trip stood.
 
 =head1 WHY IT EXISTS
 
