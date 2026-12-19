@@ -88,8 +88,13 @@ do not run before everything in the served stack: the SSL redirect, framework
 
 ## Parameters
 
-`POST /app/<id>` is neither Play nor a save for a stored page: it renders
-it and ignores an `instruction` field. The other shapes stand: a missing
+`POST /app/<id>` without the editor's own Play marker, on the plain
+page shape, is neither Play nor a save for a stored page: it renders it
+and ignores an `instruction` field. The `/source`, `/edit` and
+`/action` POST roads stand before that legacy road and answer as
+themselves. The marked form is the editor save for a saved page, under
+the markers below. The
+other shapes stand: a missing
 single segment is the blank editor, a nested missing page 404, a raw entry
 a 302 or internal forward, and provider and skill pages render. An external
 redirect appends the raw query string where one stands, otherwise the merged
@@ -113,6 +118,44 @@ and `=`. Named parameters are `instruction`, `mode`, `token`, `atoken`,
 `token`, `atoken`, `id`, `mode` and `instruction` are stripped from page
 state, and a saved `/app` render passes an empty runtime-context parameter
 hash, though merged page state still stands.
+
+The editor's own request markers are internal, not a page interface, and
+a page never sees them: they are deleted from page state and from the
+parameters CODE and templates receive, and stripped from bookmark and
+skill forwards and from bookmark redirects, a marker joined by
+semicolon included, so an ordinary pair beside one stands whole. That
+stripping is not every redirect's: the login redirect carries its
+query whole. `dd_play` at `1`, carried in the
+query of the address Play posts to, with an `instruction` in the body,
+names that `POST /app/<id>` the editor save for the full id, judged
+before the source, edit and action shapes, so a nested id ending in one
+of those words still saves, for a saved page; an instruction field
+alone names nothing. A skill page is read only there: in render mode it
+is decorated and rendered with nothing stored, and in edit mode it is
+refused 409.
+`dd_render` at `1` on a GET names the full id to render, judged before
+those shapes; where the tail itself spells edit, source or an action,
+only a page standing under that full id takes the render. With none
+standing, the edit and source tails (the slash is required; a bare edit
+or source word stays on the render road) answer the editor or source
+they spell, while a GET action tail falls to the legacy page road,
+the action matcher itself being POST only.
+`dd_autosave` at `1` in the body, on the root and editor POST roads
+that judge it, asks for the structured autosave acknowledgement rather
+than a page - stored, no BOOKMARK to save, or an instruction missing -
+while a skill page is refused plainly, read only, never acknowledged as
+stored. It is not universal: an unmarked `POST /app/<id>` on the legacy
+road ignores it, and an editor-disabled or invalid-instruction answer
+is not that structured acknowledgement. The acknowledgement is answered
+as `application/json`, and the editor believes it only under that media
+type whole, parameters such as a charset allowed; a 2xx under another
+name is an invalid acknowledgement, not a refusal, and nothing is marked
+saved. `dd_autosave_token` and
+`dd_ack_nonces` are reserved marker names stripped the same way; nothing
+in the program sets either or reads a value from either today, so no
+meaning is claimed for them beyond the reservation. Setting any of the
+five yourself is unsupported: the first three only steer the editor's
+own requests, and none reaches a page.
 
 On `/`, `instruction` in the query does not simply render: the default mode
 is edit, an unnamed transient document is 403 while transient URLs are
@@ -163,7 +206,7 @@ and no editor it is 403, not a blank editor. `token` on `/` is query-only.
 | GET, POST, HEAD | `/apps` | Redirects (302) to `/app/index`. |
 | GET, POST, HEAD | `/app/<id>` | A saved document, a provider page, a raw ajax or URL entry, or a skill index or page (`/app/<skill>`, `/app/<skill>/<page>`, nested sub-skills included); missing single segment blank editor, nested missing 404, missing under no-editor 404. |
 | GET, HEAD | `/app/<id>/edit` | The editor workspace for a saved page, or the underlying skill bookmark. Denied with 403 in read-only mode (`d2 serve --no-editor`). |
-| POST | `/app/<id>/edit` | Saves a saved page. The instruction may stand in the query as well as the body. A skill page does not save: an edit or an autosave beside an instruction is 409 read only with the editor on and 403 under no-editor, and a render executes the typed page once with no write. Play sets `mode=render` and submits this form, so the POST itself saves a saved page before rendering; leaving the form (`focusout`) also submits it in edit mode. Play and Save stand outside the form, so which submit a browser orders first when Play is clicked from inside a block is not claimed here. View Source links to `/edit`, not `/source`. Current defect, not a contract: an instruction whose `BOOKMARK` id differs from the address saves that other id. |
+| POST | `/app/<id>/edit` | Saves a saved page, the instruction taken from the body first and the query only where the body carries none. For a saved page with a valid id, the editor's autosave on this road (`dd_autosave` at `1` in the body, the markers above) is answered with the structured JSON acknowledgement - stored, or an instruction missing - never a page, and only that acknowledgement counts as saved in the browser. Outside that scope the answers are plain and none is that acknowledgement: a skill autosave 409 with the editor on, an invalid page id or path 400 where the save fails, and editor-disabled or invalid-instruction answers as above. A skill page does not save: its autosave and its edit-mode post are refused 409 in words with the editor on, never acknowledged as stored - beside an instruction an invalid mode is 400 first and an accepted mode there under no-editor is 403, the mode ordering above - while a render-mode post with the editor on renders the typed instruction decorated with no write. Play is not this form submitting itself unconditionally: where the standing text is already acknowledged, or an in-flight autosave is then acknowledged, Play only navigates, a GET carrying `dd_render=1` with no instruction posted; the marked `POST /app/<id>` above, saved before it renders for a saved page, is the unsaved, refused or ordinary submit road. And leaving the editor form entirely schedules an autosave a Play or Save press in that window cancels and takes over, so one edit is not posted twice as a blur save and then a render. The state machine, the acknowledgement's shape and its failure words are in [Pages](Pages). View Source links to `/edit`, not `/source`. Known limit, not a contract: for a saved page, an instruction whose `BOOKMARK` id differs from the address saves that other id; a skill page's id is forced to the address and nothing is written. |
 | GET, POST, HEAD | `/app/<id>/source` | The raw bookmark text, saved or skill. Denied in read-only mode. |
 | POST | `/app/<id>/action/<action>` | Runs a named action on a saved or provider page. A skill or missing page dies as a 500, a missing action is 404, a runner refusal 403, and no configured runner 501. |
 | POST | `/action` | Transient action route. `atoken` is query-only and an encoded command action is always refused. A non-empty token is 403 while transient URLs are disabled; current defect: no `atoken` and an empty token skips that deny and dies as a 500. |
@@ -181,8 +224,8 @@ editor shadows the provider.
 | Method | Route | What it does |
 | --- | --- | --- |
 | GET, POST | `/ajax` | The compatibility Ajax route driven by parameters. Transient `?token=` forms are disabled by default. |
-| GET, POST | `/ajax/<tail>` | One dispatcher branch: the longest matching skill prefix where that skill file exists, otherwise the saved handler. Extension precedence is unconditional only for `.pl` (Perl) and `.py` (Python); `.ps1`, `.cmd`, `.bat`, `.sh` and `.bash` go to the platform resolver, which checks a shebang before the extension (on POSIX a Perl shebang runs under Perl, any other shebang as the file itself; on Windows Perl and `sh`/`bash` shebangs are honoured and any other falls through to the extension runner), and with no shebang take their own runners. Every other name, `.js`, `.go` and `.java` included, reaches the resolver only where a shebang stands and is Perl with none, so a shebang-less `.js` handler is Perl, never node; on Windows an unrecognised shebang on `.js`, `.go` or `.java` does fall through to node, Go or Java, a Windows `sh` or `bash` shebang is honoured only in the `#!/usr/bin/env sh` and `#!/bin/sh` forms, bash likewise, and on POSIX a non-Perl shebang executes the file itself, so it needs the executable bit. Output streams, the status is always 200 once streaming starts, and standard input is closed. `REQUEST_METHOD` is `GET` for a saved handler always, whatever method the request used, because a saved handler is given no skill layers and so no skill environment. For a skill handler only, the skill environment overlay is applied after that default and can override it, for example a skill `.env` `REQUEST_METHOD=POST` where the worker inherited no such value. A `singleton` request kills the standing worker of that name before running. Default type `text/plain`, subject to the configured skill type below. A plain GET executes the handler, which is why the cross-site checks cover GET. |
-| GET, POST | `/ajax/singleton/stop?singleton=NAME` | Stops a singleton worker. The name is query-only, an unknown or empty name is still 204, and control characters die as a 500. Workers are found by Perl process title, so a non-Perl worker is not reliably stopped. Current as-built limit, flagged for ruling and not a promise: any authenticated tier can stop any name. |
+| GET, POST | `/ajax/<tail>` | One dispatcher branch: the longest matching skill prefix where that skill file exists, otherwise the saved handler. Extension precedence is unconditional only for `.pl` (Perl) and `.py` (Python); `.ps1`, `.cmd`, `.bat`, `.sh` and `.bash` go to the platform resolver, which checks a shebang before the extension (on POSIX a Perl shebang runs under Perl, any other shebang as the file itself; on Windows Perl and `sh`/`bash` shebangs are honoured and any other falls through to the extension runner), and with no shebang take their own runners. Every other name, `.js`, `.go` and `.java` included, reaches the resolver only where a shebang stands and is Perl with none, so a shebang-less `.js` handler is Perl, never node; on Windows an unrecognised shebang on `.js`, `.go` or `.java` does fall through to node, Go or Java, a Windows `sh` or `bash` shebang is honoured only in the `#!/usr/bin/env sh` and `#!/bin/sh` forms, bash likewise, and on POSIX a non-Perl shebang executes the file itself, so it needs the executable bit. Output streams, the status is always 200 once streaming starts, and standard input is closed. `REQUEST_METHOD` is `GET` for a saved handler always, whatever method the request used, because a saved handler is given no skill layers and so no skill environment. For a skill handler only, the skill environment overlay is applied after that default and can override it, for example a skill `.env` `REQUEST_METHOD=POST` where the worker inherited no such value. On the file or skill road a `singleton` request first runs the same proven-identity stop as the stop route below for that name; where a survivor cannot be proven down it warns and the replacement starts over it, rather than refusing to run. An enabled transient token takes precedence over file and saved path, so a token request carrying `singleton` runs the transient code with no stop at all. Default type `text/plain`, subject to the configured skill type below. A plain GET executes the handler, which is why the cross-site checks cover GET. |
+| GET, POST | `/ajax/singleton/stop?singleton=NAME` | Stops a singleton worker. The name is query-only, an unknown or empty name is still 204, and control characters die as a 500. A process-title or pattern match is candidacy only, and a recorded singleton worker can be a candidate even where its command line carries no title; only a worker proven this runtime's own - its own marker, a validated record, or bound descent from either, the ajax kind judged where it is known - is signalled, its identity rechecked at the TERM and again before any KILL. A cross-runtime or unproven match is named in a warning and left standing, never killed on the title alone, and an unproven match alone does not falsify the stop. The answer carries the verdict: 204 only on a clean stop, and 500 in plain text, `Singleton worker did not stop`, while a proven survivor stands, one withheld or spared at a recheck included - never a clean 204 over a worker that did not stop. Deliberate trust choice, not an oversight: any caller who passes the normal auth gate, helper, admin or API tier alike, can stop any name, singleton names being page-defined identifiers rather than per-user secrets. |
 
 Machine callers: a registered exact `/ajax`, `/ajax/...` or
 `/ajax/singleton/stop` path can be called without a helper login by sending
@@ -221,7 +264,7 @@ above apart.
 | GET, HEAD | `/favicon.ico` | Outside the authorisation and cross-site gates. A `others/favicon.ico` in the runtime, dashboards or home roots overrides the bundled icon; an unreadable override falls back to the bundled one. |
 | GET | `/login` | The dispatcher branch, GET only as served, the direct declaration below taking every POST. Authorised, a 302 to `/`. Unauthenticated, the 401 login form, an empty 401 where helper access is disabled, or 403 for a foreign browser context. |
 | POST | `/login` | The helper login submission, cross-site checks first. POST validates the submitted credentials whatever session stands: bad or empty credentials answer 401, success sets the session cookie and 302s to the sanitised `redirect_to`. |
-| GET, HEAD | `/logout` | Deletes that one session and, for a helper account, the account record, expires the cookie, and 302s to `/` for loopback admin or `/login` otherwise. Deletion results are not checked, so the redirect does not confirm both records are gone. A cross-site or same-site fetch label is refused unless the browser source names this dashboard or a trusted alias; Origin wins over Referer where both stand. There is no separate Origin check on a request carrying no fetch metadata. HEAD does the same work: a current defect, above. |
+| GET, HEAD | `/logout` | Deletes that one session and, for a helper account, the account record, expires the cookie, and 302s to `/` for loopback admin or `/login` otherwise. Deletion results are not checked, so the redirect does not confirm both records are gone. A cross-site or same-site fetch label is refused unless the browser source names this dashboard or a trusted alias on the Host header's effective port where a Host stands (no Host keeps the alias name alone), the port rule in [Access](Access); Origin wins over Referer where both stand. There is no separate Origin check on a request carrying no fetch metadata. HEAD does the same work: a current defect, above. |
 | GET, POST, HEAD | `/marked.min.js` | A shim, not marked: `window.marked` only where none stands, `parse` returning its input, or an empty string for a falsy input. |
 | GET, POST, HEAD | `/tiff.min.js` | A shim: `window.Tiff` only where none stands, a function that does nothing. |
 | GET, POST, HEAD | `/loading.webp` | 200, `image/webp`, empty body. Not a spinner image. |
@@ -343,7 +386,11 @@ route identically.
 | `unsubscribe <identity>` | Leave one stream, silent where held; an identity this connection does not hold is refused by name. |
 
 The handshake accepts any path, answers 101, 400 for a missing key or
-upgrade, and 403 for an untrusted Host or a foreign browser source.
+upgrade, and 403 for an untrusted Host that stands or a foreign browser
+source. Its alias checks are name-only, unlike the web layer's port rule
+in [Access](Access): no effective-port comparison is made, so a trusted
+local name on another port passes here, and an absent or empty Host
+passes the Host check.
 Origin wins over Referer where both stand, so a foreign Referer beside a
 same-site Origin refuses nothing; Referer is read only where no Origin
 stands. The

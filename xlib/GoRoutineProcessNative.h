@@ -407,6 +407,10 @@ static HANDLE dd_windows_redirect(const char *path, DWORD access) {
    stdin handle is the process standard handle when no stdin path was
    given and must not be closed, and a redirect handle is
    INVALID_HANDLE_VALUE when its path was not given or its open failed.
+   Stdout and stderr redirected to the one path are the one handle
+   (see dd_spawn_process), so the error end is closed only when it
+   is a handle of its own: closing the shared handle twice could
+   close whatever another routine was handed the value in between.
    The CreateProcessA failure block already closed all three; the
    earlier croak paths below must do the same, or the already-opened
    handles leak. (Q review 5979186129 on PR #82.) */
@@ -418,8 +422,180 @@ dd_close_spawn_redirects(HANDLE child_in, HANDLE child_out, HANDLE child_err,
         CloseHandle(child_in);
     if (stdout_path && child_out != INVALID_HANDLE_VALUE)
         CloseHandle(child_out);
-    if (stderr_path && child_err != INVALID_HANDLE_VALUE)
+    if (stderr_path && child_err != INVALID_HANDLE_VALUE
+        && child_err != child_out)
         CloseHandle(child_err);
+}
+
+/* Bounded handle inheritance (issue 593). CreateProcess with
+   bInheritHandles TRUE and no handle list duplicates every
+   inheritable handle in the parent into the child, not only the
+   three standard handles named in STARTUPINFO, so a child that
+   outlives its parent - a steward, a collector, a command
+   producer - keeps the parent's stdout pipe open and the reader
+   on the other end never sees end of file (builds 1089, 1093
+   and 1094 printed complete TAP, then hung to the fail-safe).
+   Every spawn therefore carries a STARTUPINFOEX whose
+   PROC_THREAD_ATTRIBUTE_HANDLE_LIST (0x00020002) names exactly
+   the de-duplicated standard handles placed in STARTUPINFO, and
+   nothing else. There is no fallback: a list that cannot be
+   built fails the spawn with the Windows error named, and no
+   plain STARTUPINFO path survives. */
+
+/* Whether a handle is a console end. GetConsoleMode answers
+   only a console, but it asks GENERIC_READ: a console handle
+   held with lesser access, a write-only CONOUT$ installed as
+   a standard handle above all, refuses it with
+   ERROR_ACCESS_DENIED, where NUL, a file and a pipe refuse
+   with ERROR_INVALID_HANDLE. That refusal counts only on a
+   character device, so the file type never judges alone -
+   NUL is FILE_TYPE_CHAR too, and stays what it is. The error
+   is read before GetFileType can set one of its own. */
+static int dd_spawn_is_console(HANDLE handle) {
+    DWORD console_mode = 0;
+    DWORD error;
+    if (GetConsoleMode(handle, &console_mode)) return 1;
+    error = GetLastError();
+    return error == ERROR_ACCESS_DENIED
+        && GetFileType(handle) == FILE_TYPE_CHAR;
+}
+
+/* One standard handle made fit for the handle list, which may
+   only contain inheritable handles. A handle already
+   inheritable is used as it stands. A valid handle that is not
+   inheritable is duplicated into an inheritable copy for this
+   spawn only: the parent's own handle is never mutated with
+   SetHandleInformation, because that is process-global state
+   other routines are spawning from. A missing or unusable
+   standard handle (no console, so GetStdHandle answers NULL or
+   INVALID_HANDLE_VALUE, or the handle will not describe itself)
+   opens NUL inheritable, when allow_nul says the handle came
+   from the parent's own standard handles; a redirect or pipe
+   this spawn opened itself failing to describe itself is a
+   spawn failure instead, never silently replaced with NUL.
+   A parent console handle takes NUL as well, explicitly
+   (issue 593, Ryan's ruling): console handles are not ordinary
+   file or pipe handles and CreateProcess can refuse one named
+   in a handle list, and every child here is created with
+   CREATE_NO_WINDOW, with no console of its own to use one
+   through. GetConsoleMode is the test, never the file type
+   alone: NUL and other devices are FILE_TYPE_CHAR just as a
+   console is, and only a console answers GetConsoleMode.
+   That call asks GENERIC_READ, so a write-only console end -
+   CONOUT$ opened GENERIC_WRITE and installed as a standard
+   handle - refuses it with ERROR_ACCESS_DENIED; that one
+   refusal, on a character device, is a console too. NUL,
+   files and pipes refuse with ERROR_INVALID_HANDLE, so they
+   are never taken for one. Only a
+   parent standard handle is judged this way - allow_nul is
+   what says so - so a redirect or pipe this spawn opened is
+   never filtered.
+   A copy or NUL handle made here is returned in *owned so the
+   caller closes it once the spawn attempt is over; *owned is
+   NULL when the original handle is used. Returns the handle to
+   place in STARTUPINFO, or NULL with *error set. */
+static HANDLE dd_spawn_inheritable_handle(HANDLE original, DWORD access,
+                                          int allow_nul, HANDLE *owned,
+                                          DWORD *error) {
+    DWORD flags = 0;
+    *owned = NULL;
+    if (original != NULL && original != INVALID_HANDLE_VALUE) {
+        if (allow_nul && dd_spawn_is_console(original)) {
+            /* A parent console end: NUL below, never the list. */
+        }
+        else if (GetHandleInformation(original, &flags)) {
+            HANDLE copy = NULL;
+            if (flags & HANDLE_FLAG_INHERIT) return original;
+            if (!DuplicateHandle(GetCurrentProcess(), original,
+                                 GetCurrentProcess(), &copy, 0, TRUE,
+                                 DUPLICATE_SAME_ACCESS)) {
+                *error = GetLastError();
+                return NULL;
+            }
+            *owned = copy;
+            return copy;
+        }
+        else if (!allow_nul) {
+            *error = GetLastError();
+            return NULL;
+        }
+    }
+    else if (!allow_nul) {
+        *error = ERROR_INVALID_HANDLE;
+        return NULL;
+    }
+    {
+        SECURITY_ATTRIBUTES sa;
+        HANDLE nul;
+        sa.nLength = sizeof(sa);
+        sa.lpSecurityDescriptor = NULL;
+        sa.bInheritHandle = TRUE;
+        nul = CreateFileA("NUL", access,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (nul == INVALID_HANDLE_VALUE) {
+            *error = GetLastError();
+            return NULL;
+        }
+        *owned = nul;
+        return nul;
+    }
+}
+
+/* The attribute list carrying one handle list, or NULL with
+   *error set. The sizing call is expected to fail with
+   ERROR_INSUFFICIENT_BUFFER (122) and that one failure is
+   success; any other sizing outcome, an allocation failure, or
+   an initialise or update failure is the spawn's failure, with
+   nothing left allocated. The handles array is the caller's and
+   must stay alive until CreateProcess has returned. The caller
+   releases a list it was given with DeleteProcThreadAttributeList
+   and free, on the success and the failure path alike. */
+static LPPROC_THREAD_ATTRIBUTE_LIST
+dd_spawn_handle_attribute_list(HANDLE *handles, int count, DWORD *error) {
+    SIZE_T size = 0;
+    LPPROC_THREAD_ATTRIBUTE_LIST list;
+    /* Captured in steps, never one compound condition: a sizing
+       call that unexpectedly succeeds sets no last error, so
+       reading one then would name whatever stale code an earlier
+       call left behind. That outcome, and a 122 that sized
+       nothing, name ERROR_INVALID_PARAMETER directly; a real
+       failure names its own code, read before anything else can
+       set one. */
+    if (InitializeProcThreadAttributeList(NULL, 1, 0, &size)) {
+        *error = ERROR_INVALID_PARAMETER;
+        return NULL;
+    }
+    *error = GetLastError();
+    if (*error != ERROR_INSUFFICIENT_BUFFER) {
+        if (*error == ERROR_SUCCESS) *error = ERROR_INVALID_PARAMETER;
+        return NULL;
+    }
+    if (size == 0) {
+        *error = ERROR_INVALID_PARAMETER;
+        return NULL;
+    }
+    list = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(size);
+    if (list == NULL) {
+        *error = ERROR_NOT_ENOUGH_MEMORY;
+        return NULL;
+    }
+    if (!InitializeProcThreadAttributeList(list, 1, 0, &size)) {
+        *error = GetLastError();
+        free(list);
+        return NULL;
+    }
+    if (!UpdateProcThreadAttribute(list, 0,
+                                   PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                   handles,
+                                   (SIZE_T)count * sizeof(HANDLE),
+                                   NULL, NULL)) {
+        *error = GetLastError();
+        DeleteProcThreadAttributeList(list);
+        free(list);
+        return NULL;
+    }
+    return list;
 }
 
 /* The unguessable component of the stdin pipe's name: bytes from
@@ -494,7 +670,7 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
     const char *stdin_path = dd_option_text(aTHX_ options, "stdin");
     int stdin_pipe = dd_option_flag(aTHX_ options, "stdin_pipe");
     int job_object = dd_option_flag(aTHX_ options, "job_object");
-    STARTUPINFOA startup;
+    STARTUPINFOEXA startup;
     PROCESS_INFORMATION process;
     /* As with the stdout/stderr redirects below, the stdin file handle
        must be inheritable or the child cannot read it. */
@@ -598,8 +774,25 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
         : stdin_path ? CreateFileA(stdin_path, GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit_sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL)
         : GetStdHandle(STD_INPUT_HANDLE);
+    /* Stdout and stderr redirected to the one path are the one
+       handle, opened once (issue 593, build 1126). Two opens of
+       the one file carry two file pointers, each seeked to the
+       end below, so the child's streams write over each other
+       at the same offsets - the unbuffered error line first,
+       then the buffered output flushed over it at exit - and
+       only the last writer survives. The one handle is the
+       shape a shell's 2>&1 gives a child: one file pointer, so
+       the streams follow each other, and the handle list's
+       de-duplication then names a genuinely shared handle.
+       POSIX needs no such care, because its redirects open with
+       O_APPEND and every write lands at the end whatever the
+       offsets say. The paths are compared as given; two
+       spellings of one file are still two opens, as they were. */
+    int same_redirect = stdout_path && stderr_path
+        && strcmp(stdout_path, stderr_path) == 0;
     HANDLE child_out = dd_windows_redirect(stdout_path, GENERIC_WRITE);
-    HANDLE child_err = dd_windows_redirect(stderr_path, GENERIC_WRITE);
+    HANDLE child_err = same_redirect ? child_out
+        : dd_windows_redirect(stderr_path, GENERIC_WRITE);
     if (stdin_path && child_in == INVALID_HANDLE_VALUE) {
         DWORD error = GetLastError();
         dd_close_spawn_redirects(child_in, child_out, child_err,
@@ -631,7 +824,8 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
         free(line); free(argv);
         croak("unable to seek GoRoutine child stdout");
     }
-    if (stderr_path && SetFilePointer(child_err, 0, NULL, FILE_END) == INVALID_SET_FILE_POINTER
+    if (stderr_path && !same_redirect
+        && SetFilePointer(child_err, 0, NULL, FILE_END) == INVALID_SET_FILE_POINTER
         && GetLastError() != NO_ERROR) {
         dd_close_spawn_redirects(child_in, child_out, child_err,
             stdin_path, stdout_path, stderr_path);
@@ -639,101 +833,91 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
         free(line); free(argv);
         croak("unable to seek GoRoutine child stderr");
     }
+    /* The bounded handle list (issue 593): exactly the standard
+       handles placed in STARTUPINFO below, de-duplicated by
+       handle value, because the list rejects a value named
+       twice - unredirected stdout and stderr can be the one
+       handle. A redirect or the stdin pipe is this spawn's own
+       handle and must describe itself; an unredirected standard
+       handle may be missing or unusable with no console, and
+       takes NUL or an inheritable copy instead. Any failure
+       here fails the spawn before a child exists, with the
+       Windows error named and every handle this spawn opened
+       closed; there is no inherit-everything path. */
+    HANDLE std_handles[3] = { NULL, NULL, NULL };
+    HANDLE owned_handles[3] = { NULL, NULL, NULL };
+    HANDLE listed_handles[3];
+    int listed_count = 0;
+    DWORD list_error = ERROR_SUCCESS;
+    LPPROC_THREAD_ATTRIBUTE_LIST attributes = NULL;
+    std_handles[0] = dd_spawn_inheritable_handle(
+        child_in, GENERIC_READ, !(stdin_path || stdin_pipe),
+        &owned_handles[0], &list_error);
+    if (std_handles[0] != NULL)
+        std_handles[1] = dd_spawn_inheritable_handle(
+            stdout_path ? child_out : GetStdHandle(STD_OUTPUT_HANDLE),
+            GENERIC_WRITE, !stdout_path, &owned_handles[1], &list_error);
+    if (std_handles[0] != NULL && std_handles[1] != NULL)
+        std_handles[2] = dd_spawn_inheritable_handle(
+            stderr_path ? child_err : GetStdHandle(STD_ERROR_HANDLE),
+            GENERIC_WRITE, !stderr_path, &owned_handles[2], &list_error);
+    if (std_handles[0] != NULL && std_handles[1] != NULL
+        && std_handles[2] != NULL) {
+        int i, j;
+        for (i = 0; i < 3; i++) {
+            int seen = 0;
+            for (j = 0; j < listed_count; j++)
+                if (listed_handles[j] == std_handles[i]) seen = 1;
+            if (!seen) listed_handles[listed_count++] = std_handles[i];
+        }
+        attributes = dd_spawn_handle_attribute_list(listed_handles,
+                                                    listed_count,
+                                                    &list_error);
+    }
+    if (attributes == NULL) {
+        int i;
+        for (i = 0; i < 3; i++)
+            if (owned_handles[i] != NULL) CloseHandle(owned_handles[i]);
+        dd_close_spawn_redirects(child_in, child_out, child_err,
+            stdin_path, stdout_path, stderr_path);
+        if (stdin_pipe) { CloseHandle(pipe_read); CloseHandle(pipe_write); }
+        free(line); free(argv);
+        croak("unable to bound GoRoutine child handle inheritance (Windows error %lu)", (unsigned long)list_error);
+    }
     ZeroMemory(&startup, sizeof(startup));
     ZeroMemory(&process, sizeof(process));
-    startup.dwFlags = STARTF_USESTDHANDLES;
-    /* Issue 479, proof 1239: bInheritHandles alone handed the
-       child every inheritable handle this process held, so a
-       fully redirected long-lived child - a temp steward -
-       still carried the parent's own stdout pipe as an extra
-       unnamed handle, and a harness reading that pipe to end
-       of file never saw it close while the steward stood.
-       The child now inherits exactly the three standard
-       handles it is handed, named in a handle list, and
-       nothing else: no pipe ends, no listener sockets, no
-       saved duplicates. A standard handle this process does
-       not hold in a form a windowless child can use - absent,
-       invalid, or a console - becomes NUL for that slot; a
-       disk or pipe handle stands as itself, made inheritable
-       so the list can carry it. No silent fall back to
-       inheriting everything: a list that cannot be built
-       fails the spawn closed, named. */
-    HANDLE std_given[3];
-    HANDLE std_nul[3] = { NULL, NULL, NULL };
-    HANDLE inherit_list[3];
-    int inherit_count = 0;
-    std_given[0] = child_in;
-    std_given[1] = stdout_path ? child_out : GetStdHandle(STD_OUTPUT_HANDLE);
-    std_given[2] = stderr_path ? child_err : GetStdHandle(STD_ERROR_HANDLE);
-    for (int slot = 0; slot < 3; slot++) {
-        int created = slot == 0 ? (stdin_pipe || stdin_path != NULL)
-            : slot == 1 ? stdout_path != NULL : stderr_path != NULL;
-        HANDLE handle = std_given[slot];
-        if (!created
-            && (handle == NULL || handle == INVALID_HANDLE_VALUE
-                || GetFileType(handle) == FILE_TYPE_CHAR
-                || GetFileType(handle) == FILE_TYPE_UNKNOWN
-                || !SetHandleInformation(handle, HANDLE_FLAG_INHERIT,
-                                         HANDLE_FLAG_INHERIT))) {
-            handle = CreateFileA("NUL",
-                slot == 0 ? GENERIC_READ : GENERIC_WRITE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit_sa,
-                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-            std_nul[slot] = handle;
+    startup.StartupInfo.cb = sizeof(startup);
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = std_handles[0];
+    startup.StartupInfo.hStdOutput = std_handles[1];
+    startup.StartupInfo.hStdError = std_handles[2];
+    startup.lpAttributeList = attributes;
+    {
+        /* EXTENDED_STARTUPINFO_PRESENT (0x00080000) beside the
+           standing flags, so CREATE_NO_WINDOW and the job
+           object's CREATE_SUSPENDED discipline are unchanged.
+           The attribute list and any copy or NUL handle made for
+           this spawn are released as soon as the attempt returns,
+           success or failure: a created child holds its own
+           duplicates by then. */
+        BOOL created = CreateProcessA(
+            NULL, line, NULL, NULL, TRUE,
+            CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT
+                | (job_object ? CREATE_SUSPENDED : 0),
+            NULL, cwd, &startup.StartupInfo, &process);
+        DWORD error = created ? ERROR_SUCCESS : GetLastError();
+        int i;
+        DeleteProcThreadAttributeList(attributes);
+        free(attributes);
+        for (i = 0; i < 3; i++)
+            if (owned_handles[i] != NULL) CloseHandle(owned_handles[i]);
+        if (!created) {
+            dd_close_spawn_redirects(child_in, child_out, child_err,
+                stdin_path, stdout_path, stderr_path);
+            if (stdin_pipe) { CloseHandle(pipe_read); CloseHandle(pipe_write); }
+            free(line); free(argv);
+            croak("unable to create GoRoutine child process (Windows error %lu)", (unsigned long)error);
         }
-        std_given[slot] = handle;
-        int seen = 0;
-        for (int i = 0; i < inherit_count; i++)
-            if (inherit_list[i] == handle) seen = 1;
-        if (!seen && handle != NULL && handle != INVALID_HANDLE_VALUE)
-            inherit_list[inherit_count++] = handle;
-    }
-    startup.hStdInput = std_given[0];
-    startup.hStdOutput = std_given[1];
-    startup.hStdError = std_given[2];
-    STARTUPINFOEXA startup_ex;
-    ZeroMemory(&startup_ex, sizeof(startup_ex));
-    startup_ex.StartupInfo = startup;
-    startup_ex.StartupInfo.cb = sizeof(startup_ex);
-    SIZE_T attributes_size = 0;
-    InitializeProcThreadAttributeList(NULL, 1, 0, &attributes_size);
-    LPPROC_THREAD_ATTRIBUTE_LIST attributes =
-        attributes_size ? (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(attributes_size) : NULL;
-    if (attributes == NULL
-        || !InitializeProcThreadAttributeList(attributes, 1, 0, &attributes_size)
-        || !UpdateProcThreadAttribute(attributes, 0,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit_list,
-                (SIZE_T)inherit_count * sizeof(HANDLE), NULL, NULL)) {
-        DWORD error = GetLastError();
-        if (attributes != NULL) free(attributes);
-        for (int slot = 0; slot < 3; slot++)
-            if (std_nul[slot] != NULL && std_nul[slot] != INVALID_HANDLE_VALUE)
-                CloseHandle(std_nul[slot]);
-        dd_close_spawn_redirects(child_in, child_out, child_err,
-            stdin_path, stdout_path, stderr_path);
-        if (stdin_pipe) { CloseHandle(pipe_read); CloseHandle(pipe_write); }
-        free(line); free(argv);
-        croak("unable to build the GoRoutine child handle list (Windows error %lu)",
-              (unsigned long)error);
-    }
-    startup_ex.lpAttributeList = attributes;
-    BOOL created_process = CreateProcessA(NULL, line, NULL, NULL, TRUE,
-                        CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT
-                            | (job_object ? CREATE_SUSPENDED : 0),
-                        NULL, cwd, &startup_ex.StartupInfo, &process);
-    DWORD create_error = created_process ? ERROR_SUCCESS : GetLastError();
-    DeleteProcThreadAttributeList(attributes);
-    free(attributes);
-    for (int slot = 0; slot < 3; slot++)
-        if (std_nul[slot] != NULL && std_nul[slot] != INVALID_HANDLE_VALUE)
-            CloseHandle(std_nul[slot]);
-    if (!created_process) {
-        DWORD error = create_error;
-        dd_close_spawn_redirects(child_in, child_out, child_err,
-            stdin_path, stdout_path, stderr_path);
-        if (stdin_pipe) { CloseHandle(pipe_read); CloseHandle(pipe_write); }
-        free(line); free(argv);
-        croak("unable to create GoRoutine child process (Windows error %lu)", (unsigned long)error);
     }
     if (job_object) {
         /* The Job Object (issue 313 D2): the process was created
@@ -781,7 +965,7 @@ static UV dd_spawn_process(pTHX_ AV *argv_array, HV *options) {
     CloseHandle(process.hProcess);
     if (stdin_path || stdin_pipe) CloseHandle(child_in);
     if (stdout_path) CloseHandle(child_out);
-    if (stderr_path) CloseHandle(child_err);
+    if (stderr_path && !same_redirect) CloseHandle(child_err);
     if (stdin_pipe) dd_stdin_register((UV)process.dwProcessId, pipe_write);
     free(line); free(argv);
     return (UV)process.dwProcessId;
