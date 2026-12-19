@@ -4,8 +4,12 @@
 > Authored in the repository under docs/wiki. Verified from the code
 > at the verified commit named in the footer of this page: the
 > `Developer::Dashboard::GoRoutine` POD and code, the C and XS engine
-> under `xlib/`, and the source guard that checks the direct Perl
-> `fork()` and `fork;` forms in the library and its tests. Every
+> under `xlib/`. One paragraph is newer than that commit: the source
+> guard paragraph near the end, on the token judge that checks for a
+> direct Perl `fork` in the library and its tests, was verified at
+> commit `59830558c96dc94aa2c64328335ea51a3590b8e3`; the rest of the
+> page was not re-verified there, so the footer commit stands for it.
+> Every
 > program on this page was run live
 > against that code, and the output shown is the output it printed;
 > the two timing lines in it - an elapsed time and a beat count -
@@ -655,7 +659,7 @@ not a line pattern: PPI parses the source where PPI already loads, and
 a named sequential lexer is the fallback where it does not, both
 feeding the same judge, so the guard is never absent and PPI is no new
 dependency. Its output names the one engine that ran and the exact
-number of files scanned, and source PPI cannot complete fails loudly
+number of files scanned, and source that PPI cannot complete fails loudly
 rather than scanning clean. It fails on a direct `fork` in every
 ordinary spelling - parenthesised or bareword, `my $pid = fork or die`
 included, in a condition, arithmetic, a list or a hash value, the
