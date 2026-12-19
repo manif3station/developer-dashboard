@@ -684,7 +684,7 @@ if ( !$is_windows ) {
         }
     }
     SKIP: {
-        skip 'this filesystem cannot hold NFC and NFD page names distinctly byte-exact; owed on a leg that can, not a pass', 5
+        skip 'this filesystem cannot hold NFC and NFD page names distinctly byte-exact; owed on a leg that can, not a pass', 8
           if !$distinct;
         my ( $store, $paths ) = new_store();
         my ( $file, $err ) = try_save( $store, $nfc_text, 'nfc-twin-661' );
@@ -706,38 +706,79 @@ if ( !$is_windows ) {
         is( $raw, $content, '661 twins: the NFD bytes stand whole, never deleted or mutated' );
         ok( scalar( grep { $_ eq $nfd_bytes } tree_names( $paths->dashboards_root ) ),
             '661 twins: the NFD file still stands under its own name' );
-    }
 
+        # Nested too (Iris): a root-only entry skip must red.
+        my ( $nstore, $npaths ) = new_store();
+        my ( $nfile, $nerr ) = try_save( $nstore, "folder661/$nfc_text", 'nested-nfc-661' );
+        ok( $nfile, '661 nested twins premise: the nested NFC page saved' ) or diag $nerr;
+        my $nnfd = File::Spec->catfile( $npaths->dashboards_root, 'folder661', $nfd_bytes );
+        open my $nfh, '>:raw', $nnfd or die $!;
+        print {$nfh} $content; close $nfh;
+        is_deeply( [ $nstore->list_saved_pages ], ["folder661/$nfc_bytes"],
+            '661 nested twins: the listing offers the one nested NFC id, never the NFD twin' );
+        open my $nrfh, '<:raw', $nnfd or die $!;
+        my $nraw = do { local $/; <$nrfh> }; close $nrfh;
+        is( $nraw, $content,
+            '661 nested twins: the nested NFD bytes stand whole under their own name' );
+    }
+}
+
+{
+    # Refusals are before disk, so every leg judges them, Windows
+    # included (Iris); only the interior disk control is POSIX.
+    # Full Perl White_Space census, derived, never a copied list:
+    # an explicit-list fix of the chars sampled first reds here.
+    # Component-edge Unicode space (a<U+2003>/b) is trimmed
+    # nowhere and named a residual, not pinned; FEFF likewise.
     my ( $store, $paths ) = new_store();
     my ( $file, $err ) = try_save( $store, 'page661', 'original-661' );
     ok( $file, '661 Unicode edge premise: the standing page saved' ) or diag $err;
+    my @ws = grep { chr($_) =~ /\p{White_Space}/ } 0 .. 0xFFFF;
+    ok( @ws >= 25 && scalar( grep { $_ == 0x2003 } @ws ),
+        '661 Unicode edge premise: the derived White_Space census is whole' );
+    for my $cp (@ws) {
+        my $ch = chr($cp);
+        refused_cleanly( $store, $paths, "page661$ch", sprintf 'trailing U+%04X', $cp );
+        refused_cleanly( $store, $paths, "${ch}page661", sprintf 'leading U+%04X', $cp );
+    }
+    refused_cleanly( $store, $paths, "/app/\x{2003}page661", 'U+2003 behind a stripped prefix' );
+    refused_cleanly( $store, $paths, "CON\x{2003}", 'reserved stem, Unicode space edge' );
+
+    # The form road is UTF-8 BYTES, not flagged text: a fix that
+    # checks text before encode greens the census above while
+    # these still save (Iris).
     for my $case (
-        [ "page661\x{2003}",  'trailing U+2003' ],
-        [ "\x{2003}page661",  'leading U+2003' ],
-        [ "page661\x{3000}",  'trailing U+3000' ],
-        [ "page661\x{202F}",  'trailing U+202F' ],
-        [ "\x{1680}page661",  'leading U+1680' ],
-        [ "page661\x{2028}",  'trailing U+2028' ],
-        [ "page661\x{00A0}",  'trailing U+00A0' ],
-        [ "/app/\x{2003}page661", 'U+2003 behind a stripped prefix' ],
-        [ "CON\x{2003}",      'reserved stem, Unicode space edge' ],
+        [ "page661\x{2003}",     'byte-string trailing U+2003' ],
+        [ "\x{2003}page661",     'byte-string leading U+2003' ],
+        [ "/app/\x{3000}page661", 'byte-string U+3000 behind a stripped prefix' ],
       )
     {
-        refused_cleanly( $store, $paths, $case->[0], $case->[1] );
+        my $bytes = encode( 'UTF-8', $case->[0] );
+        die 'premise: bytes flagged' if utf8::is_utf8($bytes);
+        refused_cleanly( $store, $paths, $bytes, $case->[1] );
     }
-    my ( undef, $lerr ) = try_load( $store, "page661\x{2003}" );
-    ok( $lerr =~ /Invalid page (?:id|path)/,
-        '661 Unicode edge: loading a trailing U+2003 id is the same refusal' );
+    for my $case (
+        [ "page661\x{2003}", 'text trailing' ],
+        [ encode( 'UTF-8', "page661\x{2003}" ), 'byte-string trailing' ],
+        [ encode( 'UTF-8', "\x{2003}page661" ), 'byte-string leading' ],
+      )
+    {
+        my ( undef, $lerr ) = try_load( $store, $case->[0] );
+        ok( $lerr =~ /Invalid page (?:id|path)/,
+            "661 Unicode edge: loading a $case->[1] U+2003 id is the same refusal" );
+    }
     my ($standing) = try_load( $store, 'page661' );
     is( body_of($standing), 'original-661',
         '661 Unicode edge: no edge spelling overwrote the standing page' );
-    my $interior = "my\x{2003}page661";
-    my ( $ifile, $ierr ) = try_save( $store, $interior, 'interior-661' );
-    my ($ipage) = $ifile ? try_load( $store, $interior ) : (undef);
-    ok( $ifile && body_of($ipage) eq 'interior-661'
-          && scalar( grep { $_ eq encode( 'UTF-8', $interior ) } $store->list_saved_pages ),
-        '661 Unicode edge control: an interior U+2003 saves, lists and opens whole' )
-      or diag $ierr;
+    if ( !$is_windows ) {
+        my $interior = "my\x{2003}page661";
+        my ( $ifile, $ierr ) = try_save( $store, $interior, 'interior-661' );
+        my ($ipage) = $ifile ? try_load( $store, $interior ) : (undef);
+        ok( $ifile && body_of($ipage) eq 'interior-661'
+              && scalar( grep { $_ eq encode( 'UTF-8', $interior ) } $store->list_saved_pages ),
+            '661 Unicode edge control: an interior U+2003 saves, lists and opens whole' )
+          or diag $ierr;
+    }
 }
 
 done_testing();
