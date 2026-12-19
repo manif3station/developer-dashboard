@@ -13,9 +13,17 @@ use warnings;
 # master-dead own workers are reclaimed proven or the
 # limit is loud. Cells are staged by the t/09 seams (fake
 # pids, signal leaf recorded, nothing real signalled), so
-# they judge the POSIX roads on Linux and macOS alike;
-# real Mac and Windows legs are owed, named in the record,
-# and a skip is not a pass.
+# they judge the procfs road only: where procfs is absent
+# (macOS) the tree cells skip BY NAME in the run, never a
+# green fiction, and the real Mac road is owed. Windows is
+# Standalone, not Starman; its discarded ajax verdict and
+# refused descendant are owed in the skip reason below.
+# Bounds named: the escape cash-out is bounded and must
+# exit (TERM sweep only, KILL deferred to next cash-out),
+# and a child born after the final census is outside any
+# stop's reach - the cells judge censuses that can see it.
+# Ryan ruling 19 Dec: master-dead is a loud limit, no
+# worker records smuggled in; start refuses same-port.
 
 use File::Temp qw(tempdir);
 use File::Spec;
@@ -29,7 +37,7 @@ use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::RuntimeManager;
 
 plan skip_all =>
-  'issue 619: POSIX roads staged by seam; real Windows leg owed, not passed'
+  'issue 619 OWED on Windows (Standalone): discarded ajax verdict, refused descendant, master-dead loud limit - skipped, not passed'
   if $^O eq 'MSWin32';
 
 my $home = tempdir( CLEANUP => 1 );
@@ -66,13 +74,14 @@ sub _marker_reader {
     };
 }
 
-{
+SKIP: {
+    skip 'issue 619 OWED without procfs (macOS): tree cells need procfs rows and env markers macOS cannot read - skipped, not passed', 13 if $^O ne 'linux';
     # The stop_web POSIX road over the t/09 seams. The tree
     # and the live set are read live, so a cell can birth a
     # child inside the TERM burst exactly as a master
     # respawning a worker during its own teardown does.
-    my ( $state, @rows, $tree, %live, @signals, @warnings, $on_signal,
-        $ajax_verdict );
+    my ( $state, $tree, %live, @signals, @warnings, $on_signal,
+        $ajax_verdict, $cleanups, $refuse_child );
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
     local *Developer::Dashboard::RuntimeManager::web_state = sub { return $state };
@@ -82,10 +91,14 @@ sub _marker_reader {
     local *Developer::Dashboard::RuntimeManager::_stop_websocket_companion = sub { 1 };
     local *Developer::Dashboard::RuntimeManager::_configured_web_port = sub { 7911 };
     local *Developer::Dashboard::RuntimeManager::_configured_web_host = sub { '127.0.0.1' };
-    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub { return @rows };
-    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $tree };
+    local *Developer::Dashboard::RuntimeManager::_ps_processes = sub {
+        return map { +{ pid => $_->{pid}, uid => $< + 0,
+            args => $_->{pid} == $MASTER ? 'd2 web: 127.0.0.1:7911' : 'perl worker' } }
+          grep { !%live || $live{ $_->{pid} } } @{ $tree || [] };
+    };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [ grep { !%live || $live{ $_->{pid} } } @{ $tree || [] } ] };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = _marker_reader();
-    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { 'd2 web: 127.0.0.1:7911' };
+    local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { $_[1] == $MASTER ? 'd2 web: 127.0.0.1:7911' : 'perl worker' };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live{ $_[1] } ? 1 : 0 };
     local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return () };
     local *Developer::Dashboard::RuntimeManager::_census_recorded_ajax_trees = sub { 1 };
@@ -94,16 +107,15 @@ sub _marker_reader {
       sub { return $ajax_verdict };
     local *Developer::Dashboard::RuntimeManager::_wait_for_port_release = sub { 1 };
     local *Developer::Dashboard::RuntimeManager::_reap_child_processes = sub { 1 };
-    local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { $cleanups++; 1 };
     local *Developer::Dashboard::RuntimeManager::sleep = sub { return 0 };
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
         my ( undef, $signal, @pids ) = @_;
         push @signals, [ $signal, @pids ];
         $on_signal->( $signal, @pids ) if $on_signal;
-        return scalar @pids;
+        return scalar grep { !( $refuse_child && $_ == $CHILD ) } @pids;
     };
     $state = { pid => $MASTER, host => '127.0.0.1', port => 7911, status => 'running' };
-    @rows = ( { pid => $MASTER, uid => $< + 0, args => 'd2 web: 127.0.0.1:7911' } );
     my $master_row = { pid => $MASTER, ppid => 1, pgid => $MASTER, state => 'S', ticks => 111, started => 1000 };
     my $child_row  = { pid => $CHILD, ppid => $MASTER, pgid => $MASTER, state => 'S', ticks => 222, started => 2000 };
     my @controls = (
@@ -113,6 +125,7 @@ sub _marker_reader {
     my $stop = sub {
         @signals  = ();
         @warnings = ();
+        $cleanups = 0;
         my $returned;
         my $error = eval {
             local $SIG{__WARN__} = sub { push @warnings, $_[0] };
@@ -129,6 +142,18 @@ sub _marker_reader {
         my ($pid) = @_;
         return grep { /\b$pid\b/ } @warnings;
     };
+    # A signal to the proven group reaches its members too.
+    my $hits = sub { my ( $pid, @pids ) = @_; return grep { $_ == $pid || $_ == -$MASTER } @pids };
+    # The only honest endings, as a conjunction (Ruth 1):
+    # reached and dead, or named AND not finished AND the
+    # record retained. Named-but-finished, an unrelated
+    # crash, and signalled-once all fail this.
+    my $honest = sub {
+        my ( $pid, $returned, $error ) = @_;
+        return 1 if !$live{$pid};
+        my $not_finished = ( defined $returned && !$returned ) || $error =~ /\b$pid\b/;
+        return ( $named->($pid) || $error =~ /\b$pid\b/ ) && $not_finished && !$cleanups;
+    };
 
     # Premise: the child, when a census can see it, is a
     # proven member - own marker, own scope, younger than
@@ -142,120 +167,156 @@ sub _marker_reader {
           && !$manager->_identity_gate( [$BYSTANDER], kind => 'serve' )->{$BYSTANDER},
         'issue 619 premise: neighbour and bystander are not proven' );
 
+    $tree = [ { %$child_row, ppid => 1 }, @controls ];
+    ok( $manager->_identity_gate( [$CHILD], kind => 'serve' )->{$CHILD},
+        'issue 619 premise: the orphaned child is still proven by its own marker' );
+
     # Late-born: no child at entry; the master forks it
     # inside the TERM burst and dies only at the KILL, so a
-    # re-census at either step can see it standing under a
-    # proven root. Reached, named, or no finished verdict -
-    # the ticket's three honest endings, no design invented.
-    $tree = [ $master_row, @controls ];
-    %live = ( $MASTER => 1, $NEIGHBOUR => 1, $BYSTANDER => 1 );
-    $ajax_verdict = 1;
+    # re-census at either step can see it under a proven root.
+    my $stage = sub {
+        my (%opt) = @_;
+        $tree = $opt{child} ? [ $master_row, $child_row, @controls ] : [ $master_row, @controls ];
+        %live = ( $MASTER => 1, $NEIGHBOUR => 1, $BYSTANDER => 1, $opt{child} ? ( $CHILD => 1 ) : () );
+        $ajax_verdict = $opt{ajax} // 1;
+        $refuse_child = $opt{refuse} ? 1 : 0;
+    };
+    $stage->();
     $on_signal = sub {
         my ( $signal, @pids ) = @_;
-        if ( $signal eq 'TERM' && grep { $_ == $MASTER } @pids ) {
-            $tree = [ $master_row, $child_row, @controls ];
-            $live{$CHILD} = 1;
+        if ( $signal eq 'TERM' && $hits->( $MASTER, @pids ) && !$live{$CHILD} ) {
+            $tree = [ $master_row, $child_row, @controls ]; $live{$CHILD} = 1;
         }
-        delete $live{$MASTER} if $signal eq 'KILL' && grep { $_ == $MASTER } @pids;
-        delete $live{$CHILD}  if grep { $_ == $CHILD } @pids;
+        delete $live{$MASTER} if $signal eq 'KILL' && $hits->( $MASTER, @pids );
+        delete $live{$CHILD}  if $hits->( $CHILD, @pids ) && !( $signal eq 'TERM' && grep { $_ == $MASTER } @pids && !grep { $_ == $CHILD || $_ == -$MASTER } @pids );
     };
     my ( $returned, $error ) = $stop->();
-    ok( $signalled->($CHILD) || $named->($CHILD) || $error
-          || ( defined $returned && !$returned ),
-        'issue 619 late-born: a proven child born during TERM is reached or named, never a finished verdict over it' )
-      or diag "returned=" . ( $returned // 'undef' ) . " signals=@{[map {join q{:}, @$_} @signals]} warnings=@warnings";
+    ok( $honest->( $CHILD, $returned, $error ),
+        'issue 619 late-born: proven child born during TERM is dead, or named and not finished and record retained' )
+      or diag "returned=" . ( $returned // 'undef' ) . " cleanups=$cleanups live_child=" . ( $live{$CHILD} // 0 ) . " warnings=@warnings error=$error";
     ok( !$signalled->($NEIGHBOUR) && !$signalled->($BYSTANDER),
         'issue 619 late-born controls: neighbour and unrecorded bystander take no signal' );
 
-    # Standing from the start: the same proven member in
-    # every census, neither listener nor titled nor ajax.
-    # No finished verdict while a proven member stands.
-    $tree = [ $master_row, $child_row, @controls ];
-    %live = ( $MASTER => 1, $CHILD => 1, $NEIGHBOUR => 1, $BYSTANDER => 1 );
+    # The hard normal shape (Ruth 6): master dies on TERM,
+    # the late child reparents to 1. Descent is gone; its
+    # own marker still proves it in any later census, and
+    # ps rows are live, so a ps re-census fix is not false-red.
+    $stage->();
+    my $orphan = { %$child_row, ppid => 1 };
     $on_signal = sub {
         my ( $signal, @pids ) = @_;
-        delete $live{$MASTER} if grep { $_ == $MASTER } @pids;
-        delete $live{$CHILD}  if grep { $_ == $CHILD } @pids;
+        if ( $signal eq 'TERM' && grep { $_ == $MASTER } @pids ) {
+            $tree = [ $orphan, @controls ]; $live{$CHILD} = 1; delete $live{$MASTER};
+        }
+        delete $live{$CHILD} if grep { $_ == $CHILD } @pids;
     };
     ( $returned, $error ) = $stop->();
-    ok( $signalled->($CHILD) || $named->($CHILD) || $error
-          || ( defined $returned && !$returned ),
-        'issue 619 standing member: a proven non-listener descendant is reached or named, never forgotten finished' );
+    ok( $honest->( $CHILD, $returned, $error ),
+        'issue 619 reparented: late child orphaned to 1 by a TERM death is dead, or named and not finished and retained' )
+      or diag "returned=" . ( $returned // 'undef' ) . " cleanups=$cleanups warnings=@warnings";
+    ok( !$signalled->($NEIGHBOUR) && !$signalled->($BYSTANDER),
+        'issue 619 reparented controls: neighbour and bystander take no signal' );
+
+    # Standing and TERM-ignoring (Ruth 2): signalled once is
+    # not reached. Only KILL fells it; a stop that TERMs and
+    # forgets leaves it live and must not read finished.
+    $stage->( child => 1 );
+    $on_signal = sub {
+        my ( $signal, @pids ) = @_;
+        delete $live{$MASTER} if $hits->( $MASTER, @pids );
+        delete $live{$CHILD}  if $signal eq 'KILL' && $hits->( $CHILD, @pids );
+    };
+    ( $returned, $error ) = $stop->();
+    ok( $honest->( $CHILD, $returned, $error ),
+        'issue 619 standing member: TERM-ignoring proven descendant is KILLed dead, or named and not finished and retained' );
     ok( !$signalled->($NEIGHBOUR) && !$signalled->($BYSTANDER),
         'issue 619 standing controls: neighbour and bystander still take no signal' );
 
-    # Silent descendant, verdict arm: the recorded-tree
-    # cash-out reports a member still standing (its 0), the
-    # serve itself dies cleanly on TERM. Standing must
-    # propagate false; discarding the verdict reports the
-    # stop finished over the descendant it just judged.
-    $tree = [ $master_row, @controls ];
-    %live = ( $MASTER => 1, $NEIGHBOUR => 1, $BYSTANDER => 1 );
-    $ajax_verdict = 0;
+    # Refused descendant (EPERM: the leaf reports no pid
+    # signalled, the child never dies). Named, not finished,
+    # record retained is the only honest ending left.
+    $stage->( child => 1, refuse => 1 );
     $on_signal = sub {
         my ( $signal, @pids ) = @_;
         delete $live{$MASTER} if grep { $_ == $MASTER } @pids;
     };
     ( $returned, $error ) = $stop->();
-    ok( $error || ( defined $returned && !$returned ),
-        'issue 619 silent descendant: a recorded tree left standing is never a finished stop' )
-      or diag "returned=" . ( $returned // 'undef' );
+    ok( $live{$CHILD} && $honest->( $CHILD, $returned, $error ),
+        'issue 619 refused: a descendant no signal could reach is named, not finished, record retained' )
+      or diag "returned=" . ( $returned // 'undef' ) . " cleanups=$cleanups warnings=@warnings";
 
-    # Control: everything proven dies, the trees cash out
-    # clean, the stop still returns its stopped pid - so
-    # refusing or failing everything cannot pass this file.
-    $tree = [ $master_row, @controls ];
-    %live = ( $MASTER => 1, $NEIGHBOUR => 1, $BYSTANDER => 1 );
-    $ajax_verdict = 1;
+    # Silent descendant, verdict arm: recorded-tree cash-out
+    # reports standing (0), serve dies clean. False must
+    # propagate AND the record stay.
+    $stage->( ajax => 0 );
+    $on_signal = sub { my ( $signal, @pids ) = @_; delete $live{$MASTER} if $hits->( $MASTER, @pids ) };
     ( $returned, $error ) = $stop->();
-    ok( !$error && $returned && $returned == $MASTER,
-        'issue 619 control: a clean stop still returns its stopped pid' );
+    ok( ( ( defined $returned && !$returned ) || $error =~ /ajax|standing|record/i ) && !$cleanups,
+        'issue 619 silent descendant: a recorded tree left standing is never a finished stop and keeps its record' )
+      or diag "returned=" . ( $returned // 'undef' ) . " cleanups=$cleanups";
+
+    # Serve-side twin: _stop_companion_before_web_end with no
+    # companion discards the same verdict today. Standing
+    # trees must die loud there too (the close hook already
+    # warns a death by name and claims no stop).
+    $ajax_verdict = 0;
+    my $companion_error = eval { $manager->_stop_companion_before_web_end; 1 } ? '' : $@;
+    ok( $companion_error =~ /ajax|standing|record/i,
+        'issue 619 serve-side: standing recorded trees are loud in the web-end sequence, never discarded' )
+      or diag "error=$companion_error";
+
+    # Control: everything proven dies, trees cash out clean,
+    # stop returns its pid and cleanup does run.
+    $stage->();
+    $on_signal = sub { my ( $signal, @pids ) = @_; delete $live{$MASTER} if $hits->( $MASTER, @pids ) };
+    ( $returned, $error ) = $stop->();
+    ok( !$error && $returned && $returned == $MASTER && $cleanups,
+        'issue 619 control: a clean stop still returns its stopped pid and cleans up' );
 }
 
 {
-    # Silent descendant, listing arm: records stand and no
-    # process listing can be had at all - the macOS shape,
-    # where procfs is absent, and any failed table. Nothing
-    # was judged, so nothing may read finished; the records
-    # stay, unsignalled, for a stop that can judge them.
-    my ( @records, @signals );
+    # Unlisted trees, live premise staged (Ruth 3): records
+    # for a LIVE pid, no listing at all - the macOS shape.
+    # Nothing judged may read finished, the record file
+    # stays; but a DEAD record is clean, or every Mac stop
+    # with a stale record is unfinished for ever.
+    my ( @records, @signals, %running );
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
     local *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records = sub { return @records };
     local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_identity_rows = sub { return undef };
-    local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
-        push @signals, [@_];
-        return 0;
-    };
+    local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { $running{ $_[1] } ? 1 : 0 };
+    local *Developer::Dashboard::RuntimeManager::_send_signal = sub { push @signals, [@_]; return 0 };
+    my $file = File::Spec->catfile( $home, 'ajax.json' );
+    open my $fh, '>', $file or die $!; print {$fh} "{}\n"; close $fh;
     @records = ( { pid => $CHILD, pgid => $CHILD, startticks => '222',
-        starttime => '2000', file => File::Spec->catfile( $home, 'ajax.json' ) } );
+        starttime => '2000', file => $file } );
+    %running = ( $CHILD => 1 );
     my @warnings;
     my $verdict;
     my $error = eval {
         local $SIG{__WARN__} = sub { push @warnings, $_[0] };
-        $verdict = $manager->_terminate_recorded_ajax_trees;
-        1;
+        $verdict = $manager->_terminate_recorded_ajax_trees; 1;
     } ? '' : $@;
-    ok( $error || !$verdict,
-        'issue 619 unlisted trees: records no listing could judge are never finished' )
+    ok( ( $error || !$verdict ) && -e $file,
+        'issue 619 unlisted trees: a live record no listing could judge is never finished and its file is retained' )
       or diag "verdict=" . ( $verdict // 'undef' ) . " warnings=@warnings";
-    ok( !@signals,
-        'issue 619 unlisted control: nothing unjudged was signalled either' );
+    ok( !@signals, 'issue 619 unlisted control: nothing unjudged was signalled either' );
+    %running = ();
+    ok( $manager->_terminate_recorded_ajax_trees,
+        'issue 619 unlisted control: a dead stale record is clean, never unfinished for ever' );
     @records = ();
     ok( $manager->_terminate_recorded_ajax_trees,
         'issue 619 unlisted control: no records at all is still a clean cash-out' );
 }
 
 {
-    # Master-dead: the recorded master is gone and a worker
-    # no record names still holds the recorded port, with no
-    # marker or listing to prove it - the Mac and Windows
-    # Starman shape. It may never be killed unproven, but
-    # the limit must be loud at the start guard, before the
-    # start cleans the record away and the worker becomes
-    # unreclaimable and unnamed for good.
-    my ( $state, @listeners, @signals );
+    # Master-dead, Ryan ruling: loud limit, refuse same-port.
+    # Judged at the real start road, cleanup counted, spawn
+    # a sentinel: warn-and-destroy cannot pass, because the
+    # cleanup on the next line is exactly what is counted.
+    my ( $state, @listeners, @signals, $cleanups );
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
     local *Developer::Dashboard::RuntimeManager::web_state = sub { return $state };
@@ -267,31 +328,40 @@ sub _marker_reader {
     local *Developer::Dashboard::RuntimeManager::_identity_token = sub { return undef };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running =
       sub { return $_[1] == $CHILD ? 1 : 0 };
-    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { return @listeners };
-    local *Developer::Dashboard::RuntimeManager::_send_signal = sub {
-        push @signals, [@_];
-        return 0;
-    };
+    local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port =
+      sub { return $_[1] == 7911 ? @listeners : () };
+    local *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { $cleanups++; 1 };
+    local *Developer::Dashboard::RuntimeManager::_background_web_command = sub { die "REACHED_SPAWN\n" };
+    local *Developer::Dashboard::RuntimeManager::_send_signal = sub { push @signals, [@_]; return 0 };
     $state = { pid => $MASTER, kind => 'serve', port => 7911,
         startticks => '111', status => 'running' };
     @listeners = ($CHILD);
-    my @warnings;
-    my $error = eval {
-        local $SIG{__WARN__} = sub { push @warnings, $_[0] };
-        $manager->_refuse_start_over_standing_record;
-        1;
-    } ? '' : $@;
-    ok( ( $error =~ /\b$CHILD\b/ ) || ( grep { /\b$CHILD\b/ } @warnings ),
-        'issue 619 master-dead: an unprovable worker on the recorded port is named loud at start, never silently cleaned over' )
-      or diag "error=$error warnings=@warnings";
+    my $start = sub {
+        my ($port) = @_; $cleanups = 0;
+        return eval { $manager->_start_web_background( host => '127.0.0.1', port => $port, workers => 1 ); 1 } ? '' : $@;
+    };
+    my $error = $start->(7911);
+    ok( $error =~ /\b$CHILD\b/ && $error =~ /7911/ && !$cleanups,
+        'issue 619 master-dead: same-port start refuses naming pid and port, record never cleaned away' )
+      or diag "error=$error cleanups=$cleanups";
     ok( !@signals,
-        'issue 619 master-dead control: the unproven worker was named, never signalled' );
+        'issue 619 master-dead control: the unproven holder was named, never signalled' );
+    $error = $start->(7912);
+    ok( $error =~ /REACHED_SPAWN/,
+        'issue 619 master-dead control: a different port is not blocked by the old recorded port' )
+      or diag "error=$error";
+    # Foreign control: no record at all, a stranger listener
+    # exists - this runtime retains and refuses nothing.
+    $state = {};
+    $error = $start->(7911);
+    ok( $error =~ /REACHED_SPAWN/,
+        'issue 619 master-dead control: no record, no refusal over a stranger' );
+    $state = { pid => $MASTER, kind => 'serve', port => 7911, startticks => '111', status => 'running' };
     @listeners = ();
-    $error = eval { $manager->_refuse_start_over_standing_record; 1 } ? '' : $@;
-    ok( !$error,
+    $error = $start->(7911);
+    ok( $error =~ /REACHED_SPAWN/,
         'issue 619 master-dead control: a dead master with a free port still starts clean' );
 }
-
 done_testing();
 
 __END__
