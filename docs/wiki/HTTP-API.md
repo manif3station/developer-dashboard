@@ -99,7 +99,8 @@ Body parameters are parsed only for POST on the generic routes. A skill Ajax
 handler that exists parses the body on GET or POST (HEAD never reaches it),
 and a custom route to one keeps that; a direct missing skill file falls to
 the saved path first, so its GET body is dropped. Duplicate keys are
-last-wins. The body is always read as urlencoded `key=value` pairs with no
+last-wins, except `mode`, whose duplicates stand whole for the mode
+judgement below. The body is always read as urlencoded `key=value` pairs with no
 Content-Type check: a JSON body is never decoded as JSON, only split on `&`
 and `=`. Named parameters are `instruction`, `mode`, `token`, `atoken`,
 `id`, `file`, `page`, `type`, `singleton`, `username`, `password` and
@@ -116,15 +117,24 @@ templates never run on the way to an editor or a source view, and a page
 whose CODE hangs still opens for the edit that fixes it. The modes are
 `edit`, `source` and `render` spelled exactly. On an instruction, a token,
 an editor POST carrying an instruction (a blur autosave included) and a
-skill page route, an unknown mode, or a query and body mode that disagree,
-is 400 before anything is saved or executed, and the refusal carries none
-of the page. The named `/edit` and `/source` routes govern whatever mode
-or marker rides beside them, a POST edit with no instruction included.
-A skill page route reads the mode: `mode=source` shows the source and
-`mode=edit` the editor, both inert and both 403 under no-editor, no mode
-renders, and a raw-URL skill bookmark still 302s. A saved `/app/<id>`
-render does not read a mode and renders as it always has; action and Ajax
-execute as designed. A read-only token source is 403 and a read-only token
+skill page route, an unknown mode, a query and body mode that disagree, or
+differing duplicate `mode` keys in one string is 400 `Invalid mode` before
+anything is saved or executed and before no-editor, and the refusal carries
+none of the page; identical duplicates are the one mode they name, and an
+accepted mode under no-editor is 403, the read-only skill 409s being
+editor-enabled only. The named `/edit` and `/source` routes govern whatever
+mode or marker rides beside them, a POST edit with no instruction included.
+A skill page route reads the mode: `mode=source` shows the source inert and
+403 under no-editor, `mode=edit` is no mode a render route accepts and is
+400 `Invalid mode` before preparation, no editor and no Play path handed
+out, the named skill editor and its designed Play, the marked `dd_play`
+POST included, standing untouched; no mode renders, and a raw-URL skill
+bookmark still 302s. An internal bookmark forward carries every mode value
+from the bookmark, the query and the body whole for the destination to
+judge, so a contradicted or unknown mode to a skill page is 400 in either
+order and agreement stands. A saved `/app/<id>` render does not read a mode
+and renders as it always has, direct, marked or forwarded, under no-editor
+too; action and Ajax execute as designed. A read-only token source is 403 and a read-only token
 edit renders. A saved index makes `/` a 302 to `/app/index`; with no index
 and no editor it is 403, not a blank editor. `token` on `/` is query-only.
 
@@ -136,7 +146,7 @@ and no editor it is 403, not a blank editor. `token` on `/` is query-only.
 | GET, POST, HEAD | `/apps` | Redirects (302) to `/app/index`. |
 | GET, POST, HEAD | `/app/<id>` | A saved document, a provider page, a raw ajax or URL entry, or a skill index or page (`/app/<skill>`, `/app/<skill>/<page>`, nested sub-skills included); missing single segment blank editor, nested missing 404, missing under no-editor 404. |
 | GET, HEAD | `/app/<id>/edit` | The editor workspace for a saved page, or the underlying skill bookmark. Denied with 403 in read-only mode (`d2 serve --no-editor`). |
-| POST | `/app/<id>/edit` | Saves a saved page. The instruction may stand in the query as well as the body. A skill page does not save: in the default edit mode it returns editor HTML, decorated, with no write, so edits there are lost. Play sets `mode=render` and submits this form, so the POST itself saves a saved page before rendering; leaving the form (`focusout`) also submits it in edit mode. Play and Save stand outside the form, so which submit a browser orders first when Play is clicked from inside a block is not claimed here. View Source links to `/edit`, not `/source`. Current defect, not a contract: an instruction whose `BOOKMARK` id differs from the address saves that other id. |
+| POST | `/app/<id>/edit` | Saves a saved page. The instruction may stand in the query as well as the body. A skill page does not save: an edit or an autosave beside an instruction is 409 read only with the editor on and 403 under no-editor, and a render executes the typed page once with no write. Play sets `mode=render` and submits this form, so the POST itself saves a saved page before rendering; leaving the form (`focusout`) also submits it in edit mode. Play and Save stand outside the form, so which submit a browser orders first when Play is clicked from inside a block is not claimed here. View Source links to `/edit`, not `/source`. Current defect, not a contract: an instruction whose `BOOKMARK` id differs from the address saves that other id. |
 | GET, POST, HEAD | `/app/<id>/source` | The raw bookmark text, saved or skill. Denied in read-only mode. |
 | POST | `/app/<id>/action/<action>` | Runs a named action on a saved or provider page. A skill or missing page dies as a 500, a missing action is 404, a runner refusal 403, and no configured runner 501. |
 | POST | `/action` | Transient action route. `atoken` is query-only and an encoded command action is always refused. A non-empty token is 403 while transient URLs are disabled; current defect: no `atoken` and an empty token skips that deny and dies as a 500. |

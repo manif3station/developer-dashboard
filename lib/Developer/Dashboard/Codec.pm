@@ -123,10 +123,12 @@ sub _editor_marker_query {
 # they stand in, so a render contradicted by an edit can never
 # be the one that runs; an unknown mode is bad the same way, so
 # it refuses rather than falling through to a face that
-# prepares the page. Duplicate keys inside one string are
-# already last-wins at the one request parser, and an array
-# value from a direct caller is judged by its last element to
-# match.
+# prepares the page. Duplicate mode keys inside one string
+# stand whole at the one request parser, an array value, and
+# differing duplicates are a contradiction exactly as a query
+# and a body mode that disagree; identical duplicates are the
+# one mode they name. Every other duplicate key stands
+# last-wins as it always has.
 # Input: query and body parameter hash references, either
 # possibly missing.
 # Output: the mode or undef, and a boolean bad flag.
@@ -135,10 +137,11 @@ sub page_request_mode {
     for my $params (@_) {
         next if ref($params) ne 'HASH';
         my $mode = $params->{mode};
-        $mode = @{$mode} ? $mode->[-1] : undef if ref($mode) eq 'ARRAY';
-        next if !defined $mode;
-        return ( undef, 1 ) if ref($mode);
-        push @modes, $mode if $mode ne '';
+        for my $value ( ref($mode) eq 'ARRAY' ? @{$mode} : ($mode) ) {
+            next if !defined $value;
+            return ( undef, 1 ) if ref($value);
+            push @modes, $value if $value ne '';
+        }
     }
     return ( undef, 0 ) if !@modes;
     return ( undef, 1 ) if grep { $_ ne $modes[0] } @modes;
@@ -209,9 +212,10 @@ render in disguise. An absent or empty mode names nothing and returns
 undef with the flag clear, leaving the caller its own default. A query and
 a body mode that disagree, in either order, and an unknown mode alike
 return undef with the flag set, so the caller refuses before anything is
-saved or executed. An array value is judged by its last element, matching
-the last-wins duplicate keys of the request parser, and any other
-reference is bad. The web and skill dispatch code share this one
+saved or executed. An array value is the duplicate mode keys of one string
+standing whole: differing duplicates are a contradiction and bad,
+identical duplicates are the one mode they name, and any other reference
+is bad. The web and skill dispatch code share this one
 judgement, so edit and source stay inert and only render prepares a page,
 face by face never.
 

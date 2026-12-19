@@ -1271,12 +1271,15 @@ sub root_response {
         return $self->_autosave_ack_response( 400, undef, 'instruction missing' );
     }
     if ( exists $body_params->{instruction} || exists $params->{instruction} ) {
-        return _no_editor_response() if $self->_editor_disabled;
         # Issue 658: the mode is judged before the instruction
         # is parsed, saved or prepared, autosave included, so a
-        # bad mode stores nothing and runs nothing.
+        # bad mode stores nothing and runs nothing, and before
+        # no-editor too: an invalid, contradicted or differing
+        # duplicate mode is 400 first, the 403 being the answer
+        # to a mode the route accepted.
         my ( $mode, $bad_mode ) = page_request_mode( $params, $body_params );
         return _invalid_mode_response() if $bad_mode;
+        return _no_editor_response() if $self->_editor_disabled;
         $mode ||= 'edit';
         my $instruction = exists $body_params->{instruction} ? $body_params->{instruction} : $params->{instruction};
         my $page = _instruction_page_or_undef($instruction);
@@ -1867,20 +1870,26 @@ sub _autosave_ack_response {
 # Output: response array reference.
 sub page_edit_post_response {
     my ( $self, %args ) = @_;
-    return _no_editor_response() if $self->_editor_disabled;
     my ( $params, $body_params ) = $self->_request_params(%args);
     my $instruction = exists $body_params->{instruction} ? $body_params->{instruction} : $params->{instruction};
+    # Issue 658 ordering, whole: beside an instruction the mode
+    # is judged first, before no-editor, before the page is
+    # loaded, saved, refused read-only or prepared, the
+    # autosave and the marked dd_play save included, so an
+    # invalid, contradicted or differing duplicate mode is 400
+    # and stores and runs nothing. An accepted mode under
+    # no-editor is 403, the read-only skill 409s below being
+    # editor-enabled only. A lone render beside the instruction
+    # is Play and stands; a render contradicted by an edit is
+    # bad whole. No instruction is the named editor itself,
+    # no-editor judging it first as it always has.
+    my ( $mode, $bad_mode ) =
+      defined $instruction ? page_request_mode( $params, $body_params ) : ( undef, 0 );
+    return _invalid_mode_response() if $bad_mode;
+    return _no_editor_response() if $self->_editor_disabled;
     return $self->_autosave_ack_response( 400, undef, 'instruction missing' )
       if ( $body_params->{dd_autosave} // '' ) eq '1' && !defined $instruction;
     if ( defined $instruction ) {
-        # Issue 658: the mode is judged before the page is
-        # loaded, saved, refused read-only or prepared, the
-        # autosave and the marked Play save included, so a bad
-        # or contradicted mode stores nothing and runs nothing.
-        # A lone render beside the instruction is Play and
-        # stands; a render contradicted by an edit is bad whole.
-        my ( $mode, $bad_mode ) = page_request_mode( $params, $body_params );
-        return _invalid_mode_response() if $bad_mode;
         $mode ||= 'edit';
         my $existing_page = $self->_load_editable_named_page( $args{id} );
         my $page = _instruction_page_or_undef($instruction);
@@ -5623,6 +5632,22 @@ sub _legacy_app_response {
     );
     delete @forward_params{qw(dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces)};
     _resolve_legacy_selected_params(\%forward_params);
+    # Issue 658: the merge above lets the body silently win, so
+    # a mode the bookmark, the incoming query or the body
+    # contradicts was gone before any judgement ran. Every mode
+    # value from all three travels whole instead, repeated
+    # pairs in the forwarded query, and the destination judges
+    # them as it judges any duplicates: a skill page refuses a
+    # contradicted or unknown mode 400 before execution in
+    # either order, agreement stands, and a saved render route,
+    # which reads no mode, renders exactly as it always has.
+    # Set after the selected-params resolve, so no companion
+    # field can collapse the evidence back to one value.
+    my @forward_modes =
+      map { ref($_) eq 'ARRAY' ? @{$_} : defined $_ ? ($_) : () }
+      ( $bookmark_params{mode}, $incoming_params{mode}, ( $args{body_params} || {} )->{mode} );
+    if (@forward_modes) { $forward_params{mode} = \@forward_modes }
+    else                { delete $forward_params{mode} }
     my $query = _build_query( \%forward_params );
     return $self->dispatch_request(
         path        => $path,
@@ -5861,10 +5886,17 @@ sub _missing_named_page_response {
 sub _build_query {
     my ($params) = @_;
     return '' if ref($params) ne 'HASH' || !%{$params};
-    return join '&',
-      map {
-          URI::Escape::uri_escape( _utf8_bytes($_) ) . '=' . URI::Escape::uri_escape( _utf8_bytes( defined $params->{$_} ? $params->{$_} : '' ) )
-      } sort keys %{$params};
+    # An array value stands as repeated pairs, never a
+    # stringified reference: duplicate mode keys travel whole
+    # through an internal bookmark forward for the destination
+    # to judge (issue 658).
+    return join '&', map {
+        my $key = $_;
+        map {
+            URI::Escape::uri_escape( _utf8_bytes($key) ) . '='
+              . URI::Escape::uri_escape( _utf8_bytes( defined $_ ? $_ : '' ) )
+          } ref( $params->{$key} ) eq 'ARRAY' ? @{ $params->{$key} } : ( $params->{$key} );
+    } sort keys %{$params};
 }
 
 # _legacy_ajax_response(%args)
@@ -6023,7 +6055,21 @@ sub _parse_query {
         # where they become text, once, so an instruction, its
         # STASH and its title are stored and answered encoded
         # exactly once. Invalid bytes stand untouched.
-        $params{ _utf8_text($name) } = defined $v ? _utf8_text( uri_unescape($v) ) : '';
+        my $key   = _utf8_text($name);
+        my $value = defined $v ? _utf8_text( uri_unescape($v) ) : '';
+        # Issue 658: duplicate mode keys stand whole, an array
+        # in the order they arrived, so differing duplicates
+        # can be judged the contradiction they are instead of
+        # the last one silently winning; identical duplicates
+        # are the one mode they name. Every other duplicate key
+        # stands last-wins as it always has.
+        if ( $key eq 'mode' && exists $params{mode} ) {
+            $params{mode} = [ $params{mode} ] if ref( $params{mode} ) ne 'ARRAY';
+            push @{ $params{mode} }, $value;
+        }
+        else {
+            $params{$key} = $value;
+        }
     }
     return %params;
 }

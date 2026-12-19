@@ -1316,15 +1316,22 @@ sub _skill_page_response {
     # point that converges here alike, the /app fallback, the
     # /skill and bookmarks routes, a custom route and an
     # internal bookmark forward. mode=source shows the source
-    # inertly and mode=edit the editor, never a render with the
-    # mode ignored; the app's own page response keeps source
-    # and edit at 403 under no-editor, so no disclosure face
-    # opens. An unknown or contradicted mode refuses in words
-    # naming no page, before anything is prepared. No mode is
-    # the render this route always was. A raw-URL bookmark
-    # above carries no CODE of its own and stands as it was.
+    # inertly, never a render with the mode ignored, and the
+    # app's own page response keeps source at 403 under
+    # no-editor, so no disclosure face opens. Edit is no mode
+    # this render route accepts, Ryan's strict ruling: an
+    # editor handed out here carries the Play CODE execution
+    # path, and the named editor, its designed Play included,
+    # is the standing way to it. Edit, an unknown mode and a
+    # contradicted mode, differing duplicates included, all
+    # refuse at the one mode contract's 400, in words naming
+    # no page, before anything is prepared and before the
+    # no-editor answer to an accepted mode. No mode is the
+    # render this route always was. A raw-URL bookmark above
+    # carries no CODE of its own and stands as it was.
     my ( $mode, $bad_mode ) = page_request_mode( $args{query_params}, $args{body_params} );
-    return [ 400, 'text/plain; charset=utf-8', "Invalid mode\n" ] if $bad_mode;
+    return [ 400, 'text/plain; charset=utf-8', "Invalid mode\n" ]
+      if $bad_mode || ( $mode // '' ) eq 'edit';
     $mode ||= 'render';
 
     my $app = $args{app};
