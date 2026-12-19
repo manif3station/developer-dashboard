@@ -6,7 +6,10 @@ use File::Temp qw(tempdir);
 use File::Spec;
 use File::Path qw(make_path);
 use Encode qw(encode decode);
-use lib 'lib';
+use FindBin ();
+use lib "$FindBin::Bin/../lib";
+use Unicode::Normalize qw(NFD);
+delete @ENV{qw(DEVELOPER_DASHBOARD_BOOKMARKS DEVELOPER_DASHBOARD_RUNTIME_LAYERS RESULT)};
 
 # Issue 660. Michael ruled rescue (8b); Ryan ruled the shape:
 # doctor explicit rescue only (audit names, --fix renames, listing
@@ -16,8 +19,8 @@ use lib 'lib';
 # Disk preservation is absolute: content bytes never change.
 # Scope here is saved pages under the dashboards roots, nested
 # files included. Named residuals, not pinned: a legacy-encoded
-# directory component, static trees (a Latin-1 static file already
-# serves, and renaming working static assets was not ruled), and
+# directory component, static trees fenced by the outside-root cell; static
+# serving consistency and residual ticket are Ryan paper on 660, and
 # a UTF-8 save before rescue forking a twin (that forked state is
 # exactly the collision cell). POSIX byte names only: Windows and
 # macOS Unicode filesystems cannot stage these names, so the file
@@ -87,7 +90,8 @@ sub flat {
 }
 sub issue_for {
     my ( $report, $stem ) = @_;
-    my ($hit) = grep { flat($_) =~ /\Q$stem\E/ } legacy_issues($report);
+    my @all = qw(caf quote nest coll bad nfd660 long660 trail660);
+    my ($hit) = grep { my $f=flat($_); $f =~ /\Q$stem\E/ && !grep { $_ ne $stem && $f =~ /\Q$_\E/ } @all } legacy_issues($report);
     return $hit;
 }
 
@@ -120,6 +124,13 @@ seed( $coll_utf8,     $content{coll_u} );
 seed( $undef_name,    $content{undef} );
 seed( $valid_utf8,    $content{valid} );
 seed( 'ascii-660',    $content{ascii} );
+my $nfd_legacy = "nfd660\xe9"; my $nfd_twin = encode('UTF-8', NFD("nfd660\x{e9}"));
+seed($nfd_legacy, page_text('NfdLegacy660')); seed($nfd_twin, page_text('NfdTwin660'));
+my $long_name = 'long660' . ("\xe9" x 200); seed($long_name, page_text('Long660'));
+my $trail_name = "trail660\xe9 "; seed($trail_name, page_text('Trail660'));
+# non-page fence: legacy name outside dashboards root, and meta file inside
+open my $ofh, '>:raw', "$home/out\xe9-660" or die $!; print {$ofh} "x"; close $ofh;
+seed('meta.codes', "codes660\n");
 my $link_name = "link\xe9-660";
 my $linked = symlink "$root/ascii-660", "$root/$link_name";
 
@@ -147,10 +158,12 @@ is_deeply( disk_names(), $before, 'audit without --fix renames nothing' );
 # kill the doctor command that is meant to name them.
 my $json_ok = eval {
     require Developer::Dashboard::JSON;
-    Developer::Dashboard::JSON::json_encode($audit);
+    my $enc = Developer::Dashboard::JSON::json_encode($audit);
+    my $dec = Developer::Dashboard::JSON::json_decode($enc);
+    die 'stems lost' if !issue_for($dec,'caf') || !issue_for($dec,'bad');
     1;
 };
-ok( $json_ok, 'doctor report with legacy names encodes as JSON' ) or diag $@;
+ok( $json_ok, 'doctor report JSON round-trips with stems findable (raw bytes would refuse decode)' ) or diag $@;
 
 # Explicit rescue.
 my $fix = $doctor->run( fix => 1 );
@@ -191,6 +204,28 @@ ok( ( grep { $_ eq $cafe_utf8 || $_ eq decode( 'UTF-8', $cafe_utf8 ) } @listed )
 my $loaded = eval { $store->load_saved_page( decode( 'UTF-8', $cafe_utf8 ) ) };
 ok( $loaded && $loaded->as_hash->{title} eq 'Cafe660', 'rescued page opens whole' ) or diag $@;
 
+ok( (grep { $_ eq $nfd_legacy } @$after) && (grep { $_ eq $nfd_twin } @$after), 'NFD twin is a collision after NFC: both stand, no fork' );
+ok( issue_for($fix,'nfd660'), 'NFD collision named for that file alone' );
+ok( (grep { $_ eq $long_name } @$after), 'unrenameable too-long name stands untouched, fix did not die' );
+ok( issue_for($fix,'long660'), 'too-long refusal named' );
+ok( (grep { $_ eq $trail_name } @$after), 'invalid target (trailing space) refused, not rescued unopenable' );
+ok( issue_for($fix,'trail660'), 'invalid target named' );
+ok( -e "$home/out\xe9-660", 'legacy name outside dashboards root never renamed' );
+is( slurp("$root/meta.codes"), "codes660\n", 'meta file untouched' );
+is( (stat "$root/$cafe_utf8")[2] & 0777, 0600, 'rescued mode preserved 0600' );
+for my $pair ([$cp_utf8,'Quote660'],[$nested_utf8,'Nest660']) {
+  my $id = decode('UTF-8',$pair->[0]);
+  my $l = eval { $store->load_saved_page($id) };
+  ok( $l && $l->as_hash->{title} eq $pair->[1], "$pair->[1] opens after rescue" ) or diag $@;
+}
+# BOOKMARKS root scanned (not only doctor known roots)
+{
+  my $bm = tempdir(CLEANUP=>1); local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS}=$bm;
+  open my $h,'>:raw',"$bm/bm\xe9-660" or die $!; print {$h} page_text('Bm660'); close $h;
+  my $p2=Developer::Dashboard::PathRegistry->new(home=>$home);
+  Developer::Dashboard::Doctor->new(paths=>$p2)->run(fix=>1);
+  ok( -e "$bm/".encode('UTF-8',"bm\x{e9}-660"), 'DEVELOPER_DASHBOARD_BOOKMARKS root rescued' );
+}
 # Idempotent: a second fix changes no name and does not re-report
 # the rescued pages as legacy.
 my $second = $doctor->run( fix => 1 );
@@ -206,7 +241,7 @@ __END__
 
 =head1 NAME
 
-t/1211-issue660-legacy-page-rescue.t - doctor explicit rescue of legacy page names
+t/1213-issue660-legacy-page-rescue.t - doctor explicit rescue of legacy page names
 
 =head1 PURPOSE
 
@@ -231,7 +266,7 @@ because their Unicode filesystems cannot stage byte names.
 
 =head1 HOW TO USE
 
-prove -Iblib/lib -Iblib/arch -Ilib t/1211-issue660-legacy-page-rescue.t
+prove -Iblib/lib -Iblib/arch -Ilib t/1213-issue660-legacy-page-rescue.t
 
 =head1 WHAT USES IT
 
