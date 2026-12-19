@@ -1392,24 +1392,26 @@ sub _census_row_still_live_holder {
     return 0
       if !defined $row->{started} || $row->{started} !~ /\A\d+\z/;
 
-    # Windows, the same rule: the listing source read again
-    # at the send, one pid through its CIM -Filter, never a
-    # full enumeration and never a second source's shape
-    # judged against the row. A fresh listing that names the
-    # number in another generation, or does not name it at
-    # all, refuses. Only where no listing can be made does
-    # the filtered per-process CIM identity judge, exact.
+    # Windows: both live roads read the one CIM field, the
+    # CreationDate ticks of the number's holder - the
+    # filtered per-process identity, and the listing source
+    # read again at the send, one pid through its -Filter,
+    # never a full enumeration. Either road reading the
+    # listed ticks exact proves the holder still stands in
+    # the listed generation, since a reissued number carries
+    # its new holder's ticks on every CIM read alike and
+    # matches neither; an absent or unreadable holder
+    # matches neither either. Identity first, so the
+    # ordinary proven descendant pays one filtered read.
+    my ( undef, undef, $ticks ) = $self->_worker_process_identity($pid);
+    return 1 if defined $ticks && "$ticks" eq "$row->{started}";
     my $fresh = eval {
         require Developer::Dashboard::RuntimeManager;
         Developer::Dashboard::RuntimeManager->_windows_process_tree_rows($pid);
     };
-    if ($fresh) {
-        my ($live) = grep { $_->{pid} == $pid } @{$fresh};
-        return $live && ( $live->{started} // '' ) eq "$row->{started}"
-          ? 1 : 0;
-    }
-    my ( undef, undef, $ticks ) = $self->_worker_process_identity($pid);
-    return defined $ticks && "$ticks" eq "$row->{started}" ? 1 : 0;
+    return 0 if !$fresh;
+    my ($live) = grep { $_->{pid} == $pid } @{$fresh};
+    return $live && ( $live->{started} // '' ) eq "$row->{started}" ? 1 : 0;
 }
 
 # _signal_proof_holds($pid, $proof)
