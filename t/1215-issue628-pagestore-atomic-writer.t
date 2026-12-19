@@ -953,10 +953,21 @@ PROBE
 # with $^O stood at MSWin32 and at linux, so runtime-on-Windows
 # and absent-off-Windows are both forced and an unconditional
 # declaration that would break a Linux install reds. dist.ini
-# cannot run here, so its sections are parsed: an MSWin32
-# conditional seat ([OSPrereqs / MSWin32] or [DynamicPrereqs]
-# naming MSWin32) carrying both modules in module form, and
-# neither module unconditional in [Prereqs]. (2) Unread is
+# cannot run here, so its sections are parsed for what this
+# dist can honour (Ryan ruling B, 19 Dec 2026, Peter evidence):
+# the hand Makefile.PL has no [MakeMaker], so [OSPrereqs] and
+# [DynamicPrereqs] are fatal or no-op at release time and must
+# not stand; [AutoPrereqs] must skip both modules, else the lib
+# require lands unconditional in META and Linux is asked for
+# them; neither module in any [Prereqs] section. dynamic_config
+# is deliberately NOT pinned in dist.ini: core Dist::Zilla
+# hard-codes dynamic_config 0 in _build_distmeta, the root has
+# no such attribute and [MetaConfig] only dumps x_Dist_Zilla, so
+# a root or MetaConfig line would be a vacuous green while META
+# still said 0. Setting it honestly needs a MetaProvider plugin
+# (for example non-core [Metadata]) or a local inc plugin, which
+# is Ryan and Peter's call, with the dzil build smoke reading
+# the shipped META back either way. (2) Unread is
 # named, never silent: module absent and API failure, both
 # checks, in a fresh child per case (so a warn-once road is
 # honest), judged as a warning or a refusal naming the check
@@ -1067,17 +1078,25 @@ MAKE
         if ( $line =~ /\A\[([^\]]+)\]/ ) { $current = $1; next }
         $section{$current} .= "$line\n";
     }
-    my $conditional = '';
-    for my $name ( keys %section ) {
-        $conditional .= $section{$name}
-          if $name =~ /OSPrereqs\s*\/\s*MSWin32/
-          || ( $name =~ /DynamicPrereqs/ && $section{$name} =~ /MSWin32/ );
-    }
-    ok( $conditional =~ /Win32::API/ && $conditional =~ /Win32API::File/,
-        '628 declaration: dist.ini carries both Windows modules in an MSWin32 conditional runtime seat, agreeing with cpanfile and Makefile.PL' )
+    ok( exists $section{'AutoPrereqs'} && exists $section{'Prereqs'}
+          && ( $section{'Prereqs'} // '' ) =~ /^Dancer2\s*=/m,
+        '628 declaration premise: dist.ini sections are parsed whole, AutoPrereqs and Prereqs standing with the standing runtime set read back' )
       or diag "sections=[@{[ sort keys %section ]}]";
-    ok( ( $section{'Prereqs'} // '' ) !~ /Win32(?:::API|API::File)/,
-        '628 declaration control: dist.ini declares neither Windows module unconditional in [Prereqs]' );
+    my @skips = ( $section{'AutoPrereqs'} // '' ) =~ /^skip\s*=\s*(.+?)\s*$/mg;
+    my $skipped = sub {
+        my ($module) = @_;
+        return grep { $module =~ /$_/ } @skips;
+    };
+    ok( $skipped->('Win32::API') && $skipped->('Win32API::File')
+          && !$skipped->('Dancer2'),
+        '628 declaration: dist.ini AutoPrereqs skips both Windows modules by patterns that really match them, so the lib require never lands unconditional in META, and no skip swallows the standing runtime set' )
+      or diag "skips=[@skips]";
+    ok( !( grep { /\A\s*(?:OSPrereqs|DynamicPrereqs)\b/ } keys %section ),
+        '628 declaration: dist.ini carries no OSPrereqs or DynamicPrereqs section, which need a MakeMaker-generated Makefile.PL this hand dist does not have and would be fatal or no-op at release time' )
+      or diag "sections=[@{[ sort keys %section ]}]";
+    ok( !( grep { /\A\s*Prereqs\b/ && $section{$_} =~ /Win32(?:::API|API::File)/ }
+          keys %section ),
+        '628 declaration control: dist.ini declares neither Windows module unconditional in any Prereqs section' );
 
     my $fake = File::Spec->catdir( $stage, 'fake' );
     $write->( File::Spec->catfile( $fake, 'Win32', 'API.pm' ), <<'API' );
