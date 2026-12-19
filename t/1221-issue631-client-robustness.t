@@ -139,6 +139,27 @@
 # four handover premises, carrier clearing as the restore leaves
 # it today, the large close at the warning and both its restore
 # faces, every carrier whole at the exact route.
+#
+# Composition seam pin, 19 Dec 2026 (June hostile at b1715df5f,
+# cells 61-68, appended so the standing record above keeps its
+# numbers): ddClosingAckStands claims the acknowledgement
+# required whole exactly as the autosave requires it, but master
+# past this branch's base also requires ddAckContentTypeStands
+# on the autosave (issue 630 - application/json whole, never a
+# prefix, no header is no name) and the closing judge does not.
+# At composition a genuine saved-1 ack body under text/html,
+# with no header, or under application/jsonx would be believed
+# as a closing ack - share released, no unknown words - while
+# 630 ruled that name is never a save. The pin is written
+# pre-compose over b1715df5f and reds there too, for the same
+# reason: this branch's closing judge never reads the name at
+# all, so the words never come. The answer bridged is genuine
+# whole in every face, disk really written, only the presented
+# content type relabelled; the genuine-name control beside them
+# stands silent, so a fix doubting every closing ack reds. The
+# fix owed in the compose is the autosave's own content type
+# judge on the closing seat, or Ryan ruling closing exempt in
+# writing.
 
 use strict;
 use warnings;
@@ -150,7 +171,7 @@ use FindBin qw($Bin);
 use IO::Socket::INET ();
 use JSON::PP ();
 use MIME::Base64 qw(decode_base64 encode_base64);
-use Test::More tests => 60;
+use Test::More tests => 68;
 
 use lib "$Bin/../lib";
 use lib "$Bin/../blib/lib";
@@ -736,15 +757,28 @@ async function scenario(name) {
             'text/plain; charset=utf-8', 'save failed'));
           return;
         }
+        // Composition seam fault injection (631 hostile, 19 Dec
+        // 2026): the genuine bridged answer whole - real ack
+        // body, real status, the disk really written - presented
+        // under a wrong name, no name, or a prefix name. Only
+        // the presented content type differs, so a closing judge
+        // believing the body alone is the one thing that can red;
+        // no ack is spelled by hand here either.
+        const relabel = { ackhtml: 'text/html; charset=utf-8',
+          acknoheader: null, ackjsonx: 'application/jsonx' };
         bridgeRequest(record.method, url, wire.body, wire.contentType).then(a => {
           record.answerStatus = a.status;
           record.redirected = a.redirected ? 1 : 0;
           let ack = null; try { ack = JSON.parse(a.body); } catch (e) {}
           record.ack = ack && typeof ack === 'object'
             ? { saved: ack.saved, id: ack.id, play_url: ack.play_url } : null;
-          record.accepted = a.status === 200 && !a.redirected && ack && ack.saved === 1 ? 1 : 0;
+          record.genuineContentType = a.contentType || null;
+          record.answerContentType = outcome in relabel
+            ? relabel[outcome] : (a.contentType || null);
+          record.accepted = !(outcome in relabel) && a.status === 200
+            && !a.redirected && ack && ack.saved === 1 ? 1 : 0;
           resolve(responseFace(a.status, a.url, a.redirected,
-            a.contentType || null, a.body));
+            record.answerContentType, a.body));
         }, e => { record.accepted = 0; record.outcome = 'bridge-error'; reject(e); });
       };
       const signal = opts && opts.signal;
@@ -1095,7 +1129,9 @@ async function scenario(name) {
   }
   else if (name === 'handover_reject' || name === 'handover_no_ack'
       || name === 'handover_saved_zero' || name === 'handover_wrong_id'
-      || name === 'handover_loaded_probe' || name === 'handover_close_reject') {
+      || name === 'handover_loaded_probe' || name === 'handover_close_reject'
+      || name === 'handover_ack_html' || name === 'handover_ack_no_header'
+      || name === 'handover_ack_jsonx' || name === 'handover_ack_genuine') {
     // Ryan ruling 2, ticket comment 7871379131: handover is
     // provisional, never saved. The beacon is refused, the
     // closing fetch returns a promise without a synchronous
@@ -1112,7 +1148,11 @@ async function scenario(name) {
     beaconPlan = 'false';
     fetchQueue = [name === 'handover_no_ack' ? 'hold_noack'
       : name === 'handover_saved_zero' ? 'hold_savedzero'
-      : name === 'handover_wrong_id' ? 'hold_wrongid' : 'hold_reject'];
+      : name === 'handover_wrong_id' ? 'hold_wrongid'
+      : name === 'handover_ack_html' ? 'hold_ackhtml'
+      : name === 'handover_ack_no_header' ? 'hold_acknoheader'
+      : name === 'handover_ack_jsonx' ? 'hold_ackjsonx'
+      : name === 'handover_ack_genuine' ? 'hold' : 'hold_reject'];
     typeText(big('handover-631', 'x', 40000));
     dispatch(window, 'pagehide', { persisted: true });
     await settle();
@@ -1209,6 +1249,8 @@ async function scenario(name) {
     'carrier_not_handed', 'carrier_handed_control',
     'handover_reject', 'handover_no_ack', 'handover_saved_zero',
     'handover_wrong_id', 'handover_loaded_probe', 'handover_close_reject',
+    'handover_ack_html', 'handover_ack_no_header', 'handover_ack_jsonx',
+    'handover_ack_genuine',
     'large_close_warning', 'large_restore_acked', 'large_restore_owed'];
   const facts = {};
   for (const name of names) facts[name] = await scenario(name);
@@ -1217,8 +1259,8 @@ async function scenario(name) {
 JS
 
 SKIP: {
-    skip 'node is not available on this machine', 58 if !$NODE;
-    skip 'the editor script was not served', 58 if !defined $script;
+    skip 'node is not available on this machine', 66 if !$NODE;
+    skip 'the editor script was not served', 66 if !defined $script;
 
     my ( $out, $err, $exit ) = _run_driver( $driver, $wiring, {
         play_url => $play_url, form_action => $form_action // '', inputs => \@inputs,
@@ -1228,7 +1270,7 @@ SKIP: {
     ok( $f, 'driver: the real served editor script ran every scenario in the vm' )
       or diag "node exit $exit: $err";
     SKIP: {
-        skip 'the driver produced no facts', 57 if !$f;
+        skip 'the driver produced no facts', 65 if !$f;
         # Wire judges only (Maya, 19 Dec 2026): exact method and
         # the exact same-origin editor route the page was served,
         # the whole body - start marker, the full run, end marker,
@@ -1704,6 +1746,71 @@ SKIP: {
         my @errors = map { @{ $f->{$_}{errors} } } keys %$f;
         is( scalar @errors, 0, '631: no scenario throws in the page script, and no timer spins past the advance guard' )
           or diag join "\n", @errors;
+
+        # Composition seam (631 hostile at b1715df5f): the closing
+        # acknowledgement believed only under its own name, exactly
+        # as the composed autosave requires it. Every face bridges
+        # the genuine answer whole - the premise asserts the real
+        # saved ack for this page under the real JSON name before
+        # the relabel, so no synthetic body and no refused write
+        # can stand in for it - and only the presented content
+        # type differs.
+        for my $cell ( [ handover_ack_html => 'text/html; charset=utf-8',
+                'under text/html' ],
+            [ handover_ack_no_header => undef, 'with no content type header at all' ],
+            [ handover_ack_jsonx => 'application/jsonx',
+                'under the prefix name application/jsonx' ] ) {
+            my $v = $f->{ $cell->[0] };
+            my $first = $v->{fetches}[0] // {};
+            ok( $v->{snaps}{closed}{fetches} == 1 && $v->{snaps}{closed}{beacons} == 1
+                  && !$v->{beacons}[0]{accepted} && $editor_post->( $v->{beacons}[0] )
+                  && $whole->( $v->{beacons}[0], 'handover-631', 'x', 40000 )
+                  && $first->{keepalive} && $editor_post->($first)
+                  && $whole->( $first, 'handover-631', 'x', 40000 )
+                  && $v->{snaps}{restored}{alerts} == 0
+                  && ( $first->{answerStatus} // 0 ) == 200 && !$first->{redirected}
+                  && $first->{ack} && ( $first->{ack}{saved} // 0 ) == 1
+                  && ( $first->{ack}{id} // '' ) eq 'pin631'
+                  && ( $first->{genuineContentType} // '' )
+                    =~ m{\A\s*application/json(?:\s*;|\s*\z)}i
+                  && ( defined $cell->[1]
+                    ? ( $first->{answerContentType} // '' ) eq $cell->[1]
+                    : !defined $first->{answerContentType} )
+                  && !$first->{accepted},
+                "631 closing content type premise: the 40KiB closing fetch really was handed over whole with keepalive, unanswered across the restore, and the real app really acked it saved for this page under its JSON name, presented to the page $cell->[2] and nothing else changed" )
+              or diag( $brief->($v) );
+            ok( $told_unknown->( $v->{alerts}, $v->{snaps}{settled}{alerts} )
+                  && $v->{snaps}{resent}{fetches} == 2 && $v->{fetches}[1]{keepalive}
+                  && $editor_post->( $v->{fetches}[1] )
+                  && $whole->( $v->{fetches}[1], 'handover-631', 'x', 40000 )
+                  && $acked->( $v->{fetches}[1] )
+                  && @{ $v->{fetches} } == 2 && @{ $v->{beacons} } == 1,
+                "631 closing content type: a genuine saved ack $cell->[2] is no acknowledgement this page may trust - the user is told the save stands unknown or not confirmed, never saved and never refused, the carrier clears and its share releases, so the same 40KiB text re-sends whole with keepalive and acks, and the close after that ack is silent" )
+              or diag( $brief->($v) );
+        }
+
+        my $hg = $f->{handover_ack_genuine};
+        ok( $hg->{snaps}{closed}{fetches} == 1 && $hg->{snaps}{closed}{beacons} == 1
+              && !$hg->{beacons}[0]{accepted}
+              && $hg->{fetches}[0]{keepalive} && $editor_post->( $hg->{fetches}[0] )
+              && $whole->( $hg->{fetches}[0], 'handover-631', 'x', 40000 )
+              && $hg->{snaps}{restored}{alerts} == 0
+              && $acked->( $hg->{fetches}[0] ) && $hg->{fetches}[0]{accepted}
+              && ( $hg->{fetches}[0]{answerContentType} // '' )
+                eq ( $hg->{fetches}[0]{genuineContentType} // 'none' )
+              && ( $hg->{fetches}[0]{answerContentType} // '' )
+                =~ m{\A\s*application/json(?:\s*;|\s*\z)}i,
+            '631 closing content type control premise: the same 40KiB closing fetch, unanswered across the restore, answered by the real app whole under the genuine JSON name it serves, nothing relabelled' )
+          or diag( $brief->($hg) );
+        ok( $hg->{snaps}{settled}{alerts} == 0
+              && $hg->{snaps}{resent}{fetches} == 2 && $hg->{fetches}[1]{keepalive}
+              && $editor_post->( $hg->{fetches}[1] )
+              && $whole->( $hg->{fetches}[1], 'handover-631', 'x', 40000 )
+              && $acked->( $hg->{fetches}[1] )
+              && @{ $hg->{fetches} } == 2 && @{ $hg->{beacons} } == 1
+              && !@{ $hg->{alerts} },
+            '631 closing content type control: the genuine name is believed - no unknown words at the settle or after, the share releases so the restored page re-carries the doubted text whole with keepalive and acks, and the close after that ack is silent - a fix doubting every closing ack reds here' )
+          or diag( $brief->($hg) );
     }
 }
 
@@ -1755,7 +1862,12 @@ alert or banner, never one exact string; a beacon is saved only
 as the real app acknowledgement bridged whole, never as stub
 quota; cross-origin carriers are never bridged into an ack. No
 token field is served today, and any secret-like value the page
-ever serves is checked by its actual value.
+ever serves is checked by its actual value. The closing
+acknowledgement is believed only under its own JSON name,
+exactly as the composed autosave requires it: the genuine
+bridged ack relabelled text/html, stripped of its header, or
+under a prefix name leaves the disk unknown in words, and the
+genuine name beside them stands silent.
 
 =head1 WHY IT EXISTS
 
