@@ -70,15 +70,22 @@
 # focusout beyond the ruled mouseup and window blur are not
 # pinned either.
 #
-# Rulings still owed, not guessed here: what counts as
-# handover when a closing fetch handed over later rejects (no
-# cell stages it); the proof legs with Node present and
-# DD_REQUIRE_NODE set for zero skips; the ticket scope
-# residuals against this file; Windows Open3 unproven - the
-# driver shape is t/1191's, run here on Linux only.
+# Ryan rulings 19 Dec 2026, ticket comment 7871379131:
+# handover is provisional, never saved - a closing fetch
+# handed over that later rejects, or answers without the
+# saved acknowledgement, while the page stands or is restored
+# clears the carrier, leaves the disk unknown, tells the user,
+# releases the share on settle and the next autosave or close
+# re-sends the whole edit; both faces are pinned below.
+# Rescue-masking and bridge origin stripping are dropped, not
+# residuals; focusout and element blur beyond window blur are
+# out; Pages.pod is Tim's gate before merge. Proof is the
+# normal proof, all legs, DD_REQUIRE_NODE on, zero Node skips;
+# the only standing skip is preview. Windows ARM64 has no
+# Jenkins node and is not claimed.
 #
 # Red record at the corrected pins, product head 0822665ccbad,
-# 44 cells, 1 named skip (preview unreachable), 18 red, two
+# 48 cells, 1 named skip (preview unreachable), 20 red, two
 # whole runs identical: 8 no-Abort race timer absent, no alert
 # at 30s; 9 no second 40KiB fetch after the bound, the flight
 # never settled; 10 same text never retries; 11 newer edit
@@ -91,8 +98,12 @@
 # settles, share stranded; 30 Play mouseup clears nothing; 31
 # Save mouseup the same; 33 window blur clears nothing; 37
 # sendBeacon throw escapes pagehide, no fetch; 39 a carrier
-# recorded though nothing was handed over; 44 that throw in the
-# page script. Every other cell green, controls included: the
+# recorded though nothing was handed over; 43 and 45 the
+# handover faces, a closing fetch rejecting and one answering
+# 200 with no saved acknowledgement on the restored page -
+# no words either time and the 40KiB share still held, so the
+# re-send that acked asked no keepalive (premises 42 and 44
+# green); 48 that throw in the page script. Every other cell green, controls included: the
 # abort settle, the 409, the synchronous throw, both flight
 # releases, both 119,999 holds, the zero-everything guard, the
 # frozen flight held and settled, the held press exact,
@@ -572,7 +583,7 @@ async function scenario(name) {
     }
     if (record.keepalive) keepaliveInFlight += bytes;
     let settled = false;
-    return new Promise((resolveAnswer, rejectAnswer) => {
+    const answer = new Promise((resolveAnswer, rejectAnswer) => {
       const finish = outcome => {
         if (settled) return;
         settled = true;
@@ -587,6 +598,15 @@ async function scenario(name) {
           const error = new TypeError(outcome === 'aborted' ? 'The operation was aborted' : 'Failed to fetch');
           if (outcome === 'aborted') error.name = 'AbortError';
           reject(error); return;
+        }
+        if (outcome === 'noack') {
+          // A 200 carrying no saved acknowledgement: a stale
+          // editor or a proxy page, never a save this page trusts.
+          record.accepted = 0;
+          resolve({ ok: true, status: 200, url: String(url), redirected: false,
+            headers: { get: () => 'text/html; charset=utf-8' },
+            text: () => Promise.resolve('<html><body>editor</body></html>') });
+          return;
         }
         if (outcome === '500' || outcome === '409') {
           record.accepted = 0;
@@ -616,8 +636,14 @@ async function scenario(name) {
           signal.addEventListener('abort', () => finish('aborted'));
       }
       if (planned === 'hold') held.push(() => finish('ok'));
+      else if (planned.startsWith('hold_')) held.push(() => finish(planned.slice(5)));
       else finish(planned);
     });
+    // A browser never kills the page over an unhandled rejection;
+    // Node would kill the driver. This guard answers nothing -
+    // every handler the page attaches still sees the rejection.
+    answer.catch(() => {});
+    return answer;
   };
   const navigator = { sendBeacon(url, data) {
     if (beaconPlan === 'throw') throw new TypeError('sendBeacon threw where it stood');
@@ -921,6 +947,36 @@ async function scenario(name) {
     dispatch(window, 'pagehide', { persisted: false });
     await settle(); await advance(1000);
   }
+  else if (name === 'handover_reject' || name === 'handover_no_ack') {
+    // Ryan ruling 2, ticket comment 7871379131: handover is
+    // provisional, never saved. The beacon is refused, the
+    // closing fetch returns a promise without a synchronous
+    // throw - handed over, 40KiB of quota held - the page is
+    // frozen and restored over it, and only then the promise
+    // rejects, or answers 200 with no saved acknowledgement.
+    // The edit stands disk-unknown, never saved and never
+    // refused, the user gets words, the share releases on
+    // settle, and the next blur re-sends the same text whole
+    // with keepalive: a share still held, a refusal remembered
+    // against the text, or a generation check discarding the
+    // answer across the restore each red. The close after that
+    // ack is silent, no carrier doubt standing beside it.
+    beaconPlan = 'false';
+    fetchQueue = [name === 'handover_reject' ? 'hold_reject' : 'hold_noack'];
+    typeText(big('handover-631', 'x', 40000));
+    dispatch(window, 'pagehide', { persisted: true });
+    await settle();
+    snap('closed');
+    dispatch(window, 'pageshow', { persisted: true });
+    snap('restored');
+    while (held.length) held.shift()();
+    await settle(); await advance(1000);
+    snap('settled');
+    await blur(1000);
+    snap('resent');
+    dispatch(window, 'pagehide', { persisted: false });
+    await settle(); await advance(500);
+  }
   else if (name === 'large_close_warning') {
     // Past the quota whole: warned in words, the save started as
     // an ordinary fetch while the page stands, its 80,000 byte
@@ -949,7 +1005,8 @@ async function scenario(name) {
     'intent_mouseup', 'intent_mouseup_save', 'intent_mouseup_preview',
     'intent_window_blur', 'intent_held_press',
     'intent_pointercancel_control', 'beacon_throw_fetch',
-    'carrier_not_handed', 'carrier_handed_control', 'large_close_warning'];
+    'carrier_not_handed', 'carrier_handed_control',
+    'handover_reject', 'handover_no_ack', 'large_close_warning'];
   const facts = {};
   for (const name of names) facts[name] = await scenario(name);
   process.stdout.write(JSON.stringify(facts));
@@ -957,8 +1014,8 @@ async function scenario(name) {
 JS
 
 SKIP: {
-    skip 'node is not available on this machine', 42 if !$NODE;
-    skip 'the editor script was not served', 42 if !defined $script;
+    skip 'node is not available on this machine', 46 if !$NODE;
+    skip 'the editor script was not served', 46 if !defined $script;
 
     my ( $out, $err, $exit ) = _run_driver( $driver, $wiring, {
         play_url => $play_url, form_action => $form_action // '', inputs => \@inputs,
@@ -967,7 +1024,7 @@ SKIP: {
     ok( $f, 'driver: the real served editor script ran every scenario in the vm' )
       or diag "node exit $exit: $err";
     SKIP: {
-        skip 'the driver produced no facts', 41 if !$f;
+        skip 'the driver produced no facts', 45 if !$f;
         # Wire judges only (Maya, 19 Dec 2026): exact method and
         # the exact same-origin editor route the page was served,
         # the whole body - start marker, the full run, end marker,
@@ -1222,6 +1279,26 @@ SKIP: {
             '631 control: a beacon handed over does stand recorded, so the restored page doubts the disk and the loaded text typed back is carried again' )
           or diag( $brief->($hc) );
 
+        for my $cell ( [ handover_reject => 'rejects' ],
+            [ handover_no_ack => 'answers 200 with no saved acknowledgement' ] ) {
+            my $v = $f->{ $cell->[0] };
+            ok( $v->{snaps}{closed}{fetches} == 1 && $v->{snaps}{closed}{beacons} == 1
+                  && !$v->{beacons}[0]{accepted} && $v->{fetches}[0]{keepalive}
+                  && !$v->{fetches}[0]{accepted} && $editor_post->( $v->{fetches}[0] )
+                  && $whole->( $v->{fetches}[0], 'handover-631', 'x', 40000 )
+                  && $v->{snaps}{restored}{alerts} == 0,
+                "631 handover premise: the beacon really was refused and the 40KiB closing fetch really was handed over whole with keepalive, unanswered across the restore, before it $cell->[1]" )
+              or diag( $brief->($v) );
+            ok( $v->{snaps}{settled}{alerts} == 1 && $clean_alert->( $v->{alerts}[0] )
+                  && $v->{snaps}{resent}{fetches} == 2 && $v->{fetches}[1]{keepalive}
+                  && $editor_post->( $v->{fetches}[1] )
+                  && $whole->( $v->{fetches}[1], 'handover-631', 'x', 40000 )
+                  && $acked->( $v->{fetches}[1] )
+                  && @{ $v->{fetches} } == 2 && @{ $v->{beacons} } == 1,
+                "631 handover provisional: a closing fetch that $cell->[1] on the restored page is told in clean words, its share releases, the disk stands unknown so the same 40KiB text re-sends whole with keepalive and acks, and the close after that ack is silent" )
+              or diag( $brief->($v) );
+        }
+
         my $l = $f->{large_close_warning};
         ok( $l->{closeProbe}{warned} && $l->{closeProbe}{words} ne ''
               && $l->{closeProbe}{words} !~ m{/app/|pin631|token}i,
@@ -1278,9 +1355,13 @@ limits no vm stub stands honestly; the cells judge the page's
 own accounting and carriers, never the stub agreeing with
 itself. Preview intent is unreachable while no
 editor-preview-button is served, and that cell skips by name.
-Rulings owed, not guessed: handover when a closing fetch
-later rejects, the Node and DD_REQUIRE_NODE proof legs, the
-ticket scope residuals, and Windows Open3, unproven here.
+Handover is provisional (Ryan, ticket comment 7871379131):
+a closing fetch handed over that later rejects, or answers
+without the saved acknowledgement, on the restored page is
+told in words, its share releases, the disk stands unknown
+and the same edit re-sends whole. Proof is all legs with
+DD_REQUIRE_NODE on and zero Node skips; Windows ARM64 is not
+claimed.
 
 =head1 WHY IT EXISTS
 
