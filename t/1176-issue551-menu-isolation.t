@@ -4009,7 +4009,7 @@ LOOP
 # never block orphan cleanup for ever, and an unreadable
 # living orphan is a refusal, never a silent ended.
 SKIP: {
-    skip 'orphan pipe cells need POSIX', 9 if $^O eq 'MSWin32';
+    skip 'orphan pipe cells need POSIX', 11 if $^O eq 'MSWin32';
     require POSIX;
     my $sleeper=sub { Developer::Dashboard::GoRoutine::spawn([ $^X,'-e','sleep 60' ],{}) };
     {   my $dir=tempdir(CLEANUP=>1); my $pid=$sleeper->();
@@ -4118,9 +4118,60 @@ MON
         _write($state{stopping_file},"1\n");
         my $ended=_gone_inside(10,$child); kill 'KILL',$child if !$ended;
         @seen=$lines->();
-        ok( !grep({ $_ eq 'spawned' } @seen) && kill(0,$pid),
+        ok( $ended && !grep({ $_ eq 'spawned' } @seen) && kill(0,$pid),
             'orphan monitor: refusal never spawns a duplicate watcher' )
           or diag "record=[@seen] ended=$ended";
+        kill 'KILL',$pid;
+    }
+    {   # Watcher hang (hostile at 118de67): the refusal loop
+        # checks TERM and service death but never the stopping
+        # file. A stop that cannot prove the watcher writes the
+        # file and returns without a TERM, so the watcher spun
+        # in refusal for ever beside the live service.
+        my $dir=tempdir(CLEANUP=>1); my $pid=$sleeper->();
+        my %state=( config=>{collectors=>[]}, platform=>'macos',
+            worker_command=>[ $^X,'-e','1' ], indicators=>[], service=>$$,
+            map { $_=>File::Spec->catfile($dir,$_) } qw(verdict worker watcher shutdown) );
+        $state{stopping_file}=File::Spec->catfile($dir,'stopping');
+        $state{state}=File::Spec->catfile($dir,'state.json');
+        _write($state{state}, JSON::XS->new->utf8->canonical->encode(\%state));
+        _write($state{worker},"$pid a-token\n");
+        my $record=File::Spec->catfile($dir,'record');
+        my $script=_write(File::Spec->catfile($dir,'watch.pl'), <<'WATCH');
+use strict; use warnings;
+my ($state,$record,$worker)=@ARGV;
+require Developer::Dashboard::SystemMenu::Runner;
+my $real=\&Developer::Dashboard::GoRoutine::process_row;
+my $append=sub { open my $h,'>>',$record or die $!; print {$h} $_[0]; close $h };
+no warnings 'redefine';
+*Developer::Dashboard::GoRoutine::process_row=sub {
+    if ($_[0] && $_[0]==$worker) { $append->("lookup\n"); die "unreadable\n" }
+    return $real->(@_);
+};
+*Developer::Dashboard::SystemMenu::Runner::start=
+  sub { $append->("started\n"); return undef };
+Developer::Dashboard::SystemMenu::Runner->watcher_main($state);
+WATCH
+        my @inc=map { "-I$_" } grep { !ref && length } @INC;
+        my $child=Developer::Dashboard::GoRoutine::spawn(
+          [ $^X,@inc,$script,$state{state},$record,$pid ],
+          { stdout=>File::Spec->catfile($dir,'out'), stderr=>File::Spec->catfile($dir,'err') });
+        my $lines=sub { open my $h,'<',$record or return (); map { chomp; $_ } <$h> };
+        my $until=time+30;
+        select undef,undef,undef,0.05
+          while !grep({ $_ eq 'lookup' } $lines->()) && time<$until;
+        my @seen=$lines->();
+        ok( grep({ $_ eq 'lookup' } @seen) && kill(0,$child),
+            'orphan watcher premise: watcher entered the refusal loop' )
+          or diag "record=[@seen] child=$child";
+        _write($state{stopping_file},"1\n");
+        my $ended=_gone_inside(8,$child); kill 'KILL',$child if !$ended;
+        @seen=$lines->();
+        ok( $ended && !grep({ $_ eq 'started' } @seen) && kill(0,$pid) && -e $state{worker},
+            'orphan watcher: stopping file ends refusal bounded, no duplicate, note retained' )
+          or diag "ended=$ended lookups=", scalar(grep { $_ eq 'lookup' } @seen),
+                  " started=", scalar(grep { $_ eq 'started' } @seen),
+                  " worker=", kill(0,$pid)?'standing':'gone';
         kill 'KILL',$pid;
     }
 }
