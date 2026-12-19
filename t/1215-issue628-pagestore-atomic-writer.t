@@ -842,6 +842,103 @@ SKIP: {
     }
 }
 
+# The HANDLE prototype, both pointer sizes on any leg (Q finding,
+# Ryan adjudication 19 Dec 2026). GetFileInformationByHandle takes
+# a HANDLE, which is pointer sized: Q on 64-bit, N on 32-bit. A
+# hard-coded Q makes Win32::API refuse or misread the import on
+# 32-bit Windows, the eval in _windows_link_count swallows it, and
+# the hardlink refusal is silently skipped; a hard-coded N would
+# truncate a 64-bit HANDLE to 32 bits. No 32-bit leg exists, so
+# the seam is driven for real in a child per size: Config ptrsize
+# is stood at the size under judgement before the product loads
+# (the $Config::Config{ptrsize} road SkillDispatcher already
+# takes), and fake Win32 modules first in @INC record exactly what
+# the product imports and calls. The fake answers a link count of
+# two through the buffer, so a road that never calls, or calls
+# with another handle, reds the premise instead of passing empty.
+{
+    my $fake = tempdir( CLEANUP => 1 );
+    make_path( File::Spec->catdir( $fake, 'Win32' ), File::Spec->catdir( $fake, 'Win32API' ) );
+    my $api_path = File::Spec->catfile( $fake, 'Win32', 'API.pm' );
+    open my $afh, '>', $api_path or die "write $api_path: $!";
+    print {$afh} <<'FAKEAPI';
+package Win32::API;
+use strict;
+use warnings;
+sub _record {
+    open my $fh, '>>', $ENV{PIN628_API_REPORT} or die "report: $!";
+    print {$fh} join( "\t", @_ ), "\n";
+    close $fh or die "close report: $!";
+}
+sub new {
+    my ( $class, @args ) = @_;
+    _record( 'new', @args );
+    return bless { args => \@args }, $class;
+}
+sub Call {
+    _record( 'call', $_[1], length $_[2] );
+    substr( $_[2], 40, 4 ) = pack( 'V', 2 );
+    return 1;
+}
+1;
+FAKEAPI
+    close $afh or die "close $api_path: $!";
+    my $file_path = File::Spec->catfile( $fake, 'Win32API', 'File.pm' );
+    open my $ffh, '>', $file_path or die "write $file_path: $!";
+    print {$ffh} <<'FAKEFILE';
+package Win32API::File;
+use strict;
+use warnings;
+sub GetOsFHandle { return 4660 }
+1;
+FAKEFILE
+    close $ffh or die "close $file_path: $!";
+
+    my $probe = File::Spec->catfile( $fake, 'handle628.pl' );
+    open my $pfh, '>', $probe or die "write $probe: $!";
+    print {$pfh} <<'PROBE';
+use strict;
+use warnings;
+my ( $ptrsize, $file ) = @ARGV;
+require Config;
+my %config = %Config::Config;
+untie %Config::Config;
+%Config::Config = %config;
+$Config::Config{ptrsize} = $ptrsize;
+require Developer::Dashboard::PageStore;
+my $count = Developer::Dashboard::PageStore::_windows_link_count($file);
+print 'ptrsize=', $Config::Config{ptrsize}, ' count=', ( $count // 'undef' ), "\n";
+PROBE
+    close $pfh or die "close $probe: $!";
+
+    my $page = File::Spec->catfile( $fake, 'page628' );
+    open my $page_fh, '>', $page or die "write $page: $!";
+    print {$page_fh} 'standing-628';
+    close $page_fh or die "close $page: $!";
+
+    for my $case ( [ 8, 'QP' ], [ 4, 'NP' ] ) {
+        my ( $ptrsize, $wanted ) = @$case;
+        my $report = File::Spec->catfile( $fake, "api628-$ptrsize" );
+        local $ENV{PIN628_API_REPORT} = $report;
+        my ( $out, $err, $exit ) = capture {
+            system( $^X, "-I$fake", "-I$Bin/../lib", "-I$Bin/../blib/lib",
+                "-I$Bin/../blib/arch", $probe, $ptrsize, $page );
+        };
+        my @lines = grep { length } split /\n/, _slurp($report);
+        my @new   = grep { /\Anew\t/ } @lines;
+        my @call  = grep { /\Acall\t/ } @lines;
+        ok( $exit == 0 && $out =~ /ptrsize=$ptrsize count=2\b/
+              && @new == 1 && @call == 1
+              && $new[0] =~ /\Anew\tkernel32\tGetFileInformationByHandle\t/
+              && $call[0] eq "call\t4660\t52",
+            "628 HANDLE premise: at ptrsize $ptrsize the real link-count road imports GetFileInformationByHandle once, calls it with the whole handle and a 52 byte buffer, and reads two links back" )
+          or diag "exit=$exit out=$out err=$err report=[@lines]";
+        my ( undef, undef, undef, $prototype, $returns ) = split /\t/, ( $new[0] // '' );
+        is( "$prototype/$returns", "$wanted/I",
+            "628 HANDLE: at ptrsize $ptrsize the prototype is $wanted returning I, never the other size (Q refuses on 32-bit and the refusal goes silent, N truncates a 64-bit handle)" );
+    }
+}
+
 done_testing();
 
 __END__
