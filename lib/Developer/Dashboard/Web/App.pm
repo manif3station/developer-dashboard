@@ -22,6 +22,7 @@ use bytes ();
 use Developer::Dashboard::PathIdentity qw(current_working_directory);
 
 use Developer::Dashboard::JSON qw(json_encode);
+use Developer::Dashboard::ProcessSupervision qw(_process_exists);
 use Developer::Dashboard::Platform qw(command_in_path is_windows);
 use Developer::Dashboard::TextUtils qw(_trim);
 use Developer::Dashboard::HtmlEscape qw(_escape_html _escape_html_attr);
@@ -1597,15 +1598,70 @@ sub prefixed_ajax_file_response {
     return $self->legacy_ajax_file_response( %args, ajax_file => $ajax_path );
 }
 
+# _realtime_state()
+# Issue 595: realtime up or down, exactly, read fresh on every
+# status request from the record the serve process wrote beside
+# the web state when it started the companion (RuntimeManager's
+# _record_realtime_state; FileRegistry names the path for both
+# sides). This process is a web worker or the SSL backend, never
+# the companion's parent, so the record is the word - with one
+# cheap downgrade: an up naming a companion pid that no longer
+# exists is down, so a companion that died inside the standing
+# serve is not believed up. The existence probe is the shared
+# exact one (kill 0 on POSIX, the verified handle on Windows,
+# no listing spawned). Named residuals: a dead companion not yet
+# reaped by the web master still exists to kill 0 until the
+# master's own reap, and a pid reissued to a stranger inside the
+# same serve reads up - the record carries no start token, and
+# proving one here would cost a process table on every status
+# request. No record, an unreadable one, or a state that is not
+# up is down: realtime is claimed only on the serve's own word.
+# The resolved path is kept per app; the file itself is read
+# every time.
+# Input: none.
+# Output: 'up' or 'down'.
+sub _realtime_state {
+    my ($self) = @_;
+    my $file = $self->{_realtime_state_file};
+    if ( !defined $file ) {
+        my $paths = blessed( $self->{config} ) ? $self->{config}{paths} : undef;
+        $paths = $self->{pages}{paths}
+          if ref($paths) ne 'Developer::Dashboard::PathRegistry'
+          && ref( $self->{pages} ) eq 'Developer::Dashboard::PageStore';
+        return 'down' if ref($paths) ne 'Developer::Dashboard::PathRegistry';
+        require Developer::Dashboard::FileRegistry;
+        $file = $self->{_realtime_state_file} =
+          Developer::Dashboard::FileRegistry->new( paths => $paths )->realtime_state;
+    }
+    open my $fh, '<', $file or return 'down';
+    my $text = do { local $/; <$fh> };
+    close $fh;
+    return 'down' if !defined $text || $text !~ /^state=up$/m;
+    return 'down'
+      if $text =~ /^pid=(\d+)$/m && !$self->_process_exists( $1 + 0 );
+    return 'up';
+}
+
 # status_response(%args)
-# Executes the `/system/status` route.
+# Executes the `/system/status` route: the indicator payload,
+# plus realtime up or down exactly (issue 595). The realtime
+# state stands in this route alone, not in the shared page
+# payload the prompt summary and the streams draw on, and it is
+# read fresh before the body cache is judged: a cached body
+# carrying the other state is never reused, however unchanged
+# the indicators stand, so a companion that died - or a record
+# that moved - shows on the next request, not at the next
+# indicator change.
 # Input: normalized request arguments.
 # Output: response array reference.
 sub status_response {
     my ( $self, %args ) = @_;
-    my $unchanged = 0;
+    my $realtime    = $self->_realtime_state;
     my $cached_body = $self->{_status_body_json_cache};
-    my $payload = $self->_page_status_payload(
+    $cached_body = undef
+      if ( $self->{_status_body_realtime} // '' ) ne $realtime;
+    my $unchanged = 0;
+    my $payload   = $self->_page_status_payload(
         \$unchanged,
         defined $cached_body ? 1 : 0,
     );
@@ -1614,8 +1670,10 @@ sub status_response {
         $body = $cached_body;
     }
     else {
+        $payload->{realtime} = $realtime;
         $body = json_encode($payload);
         $self->{_status_body_json_cache} = $body;
+        $self->{_status_body_realtime}   = $realtime;
     }
     return [ 200, 'application/json; charset=utf-8', $body ];
 }

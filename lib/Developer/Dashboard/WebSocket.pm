@@ -5,6 +5,7 @@ use warnings;
 our $VERSION = '6.59';
 
 use Digest::SHA qw(sha1);
+use Encode ();
 use Errno ();
 use Fcntl qw(O_NONBLOCK O_RDWR O_WRONLY);
 use File::Spec;
@@ -16,8 +17,8 @@ use Time::HiRes ();
 
 use Developer::Dashboard::Config;
 use Developer::Dashboard::EnvLoader;
-use Developer::Dashboard::GoRoutine qw(go channel choose context waitgroup spawn process_exited terminate_process wait_process write_stdin close_stdin);
-use Developer::Dashboard::JSON qw(json_encode json_encode_with_options);
+use Developer::Dashboard::GoRoutine qw(spawn process_exited terminate_process wait_process write_stdin close_stdin read_stdout close_stdout read_own_stdin write_own_stdout);
+use Developer::Dashboard::JSON qw(json_encode json_encode_with_options json_decode);
 use Developer::Dashboard::Platform qw(is_windows);
 use POSIX ();
 
@@ -30,11 +31,12 @@ use constant INPUT_QUEUE_MAX => 65536;
 # Item 80: a WebSocket server built from the ground up. Transport is
 # Perl core sockets only (IO::Socket::INET), with the RFC 6455
 # handshake and framing implemented in this module. Concurrency is the
-# GoRoutine family only: the serving loop runs on one engine routine
-# started by go(), command producers are started with spawn(), fan-out
-# state crosses between the serving routine and the caller's
-# interpreter over named channels, shutdown is a context cancellation
-# drained by a waitgroup, and no other process or thread machinery is
+# GoRoutine family only: the serving loop runs in a companion
+# process started with spawn() (issue 595, so realtime needs no
+# interpreter threads), command producers are started with spawn()
+# beside it, fan-out state crosses between the companion and the
+# caller over the inherited pipe pair, shutdown is a stop frame
+# judged by its verdict, and no other process or thread machinery is
 # touched anywhere in the module.
 
 use constant WS_GUID   => '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -57,8 +59,8 @@ my $NEXT_SERVER_ID = 0;
 #        handshake_seconds (how long a connection may take to
 #        complete its handshake before the server closes it; 30
 #        when omitted, the same production window) and optional
-#        setup_seconds (how long start() waits for the serving
-#        routine's first setup outcome before reporting the start
+#        setup_seconds (how long start() waits for the companion's
+#        first setup outcome before reporting the start
 #        as failed; 5 when omitted).
 # Output: server object.
 sub new {
@@ -81,31 +83,177 @@ sub new {
         handshake_seconds => $handshake + 0,
         setup_seconds => $setup + 0,
         running      => 0,
-        listener     => undef,
         port         => undef,
         host         => undef,
         producer_map => {},
-        chan_registry => "ws:$id:registry",
-        ctx_root      => "ws:$id:ctx",
-        ctx_run       => "ws:$id:run",
-        generation    => 0,
-        wg            => "ws:$id:wg",
+        generation   => 0,
     }, $class;
-    channel( slot => $self->{chan_registry}, 64 );
     return $self;
 }
 
+# ---------------------------------------------------------------------
+# Issue 595: the companion process and its control channel.
+#
+# The serving loop runs in a companion process of its own, the same
+# perl ($^X) on the same library roads, never on a plain go() engine
+# thread: a plain go() callback needs a perl built with interpreter
+# threads, and realtime must not. The companion binds its own
+# listener and reports the real host and port back; the parent holds
+# no copy of the socket. The one road between them is the inherited
+# pipe pair the spawn itself made - the companion's stdin and stdout,
+# its stderr on the dashboard log's stderr file - so no control
+# listener exists for any local caller to connect to, and no token
+# ever stands in argv or the environment. Frames are length-prefixed
+# JSON under a hard bound, every frame carrying the generation and
+# the random spawn token the hello issued; text that may be bytes
+# (paths, identities, errors) travels base64, so a name crosses
+# whole, byte for byte. The message set is small and closed: hello,
+# starting, ready, failed, registry, registry_request, stop and
+# stopped. Registry snapshots coalesce latest-wins and neither side
+# ever blocks on the other; verdicts never coalesce. Config is read
+# once, by the parent, and frozen into the hello: the companion
+# never re-reads web settings for that generation, so two reads
+# cannot disagree mid-edit. There is no automatic restart of a dead
+# companion: its death is loud, realtime is down, and recovery is a
+# stop and a start.
+# ---------------------------------------------------------------------
+
+use constant CONTROL_FRAME_MAX => 16_777_216;
+
+# _bytes_b64($value) and _b64_bytes($value)
+# One byte string to and from the control channel's base64. A value
+# standing as decoded text is encoded UTF-8 first, the bytes the
+# filesystem and the wire would have carried; bytes stand as they
+# arrived. Undef stays undef.
+# Input: a string or undef.
+# Output: base64 text, bytes, or undef.
+sub _bytes_b64 {
+    my ($value) = @_;
+    return undef if !defined $value;
+    $value = Encode::encode( 'UTF-8', $value ) if utf8::is_utf8($value);
+    return encode_base64( $value, '' );
+}
+
+sub _b64_bytes {
+    my ($value) = @_;
+    return undef if !defined $value;
+    return MIME::Base64::decode_base64($value);
+}
+
+# _control_frame_bytes($frame)
+# One control frame on the wire: a four-byte big-endian length, then
+# the frame as JSON. Every string in a frame is ASCII by construction
+# (base64 where bytes may stand), so the JSON is bytes whole.
+# Input: frame hash reference.
+# Output: byte string.
+sub _control_frame_bytes {
+    my ($frame) = @_;
+    my $json = json_encode($frame);
+    die "websocket control frame is past the bound\n"
+      if length $json > CONTROL_FRAME_MAX;
+    return pack( 'N', length $json ) . $json;
+}
+
+# _control_frames_from($buffer_ref)
+# Takes every whole frame standing at the head of a control buffer,
+# leaving any partial frame in it. A length past the bound, or bytes
+# that are not a frame object, die: the channel is the spawn's own
+# pipe pair, so anything else on it is a fault, never something to
+# skip over and resynchronise past.
+# Input: buffer scalar reference.
+# Output: the frames, hash references.
+sub _control_frames_from {
+    my ($buffer) = @_;
+    my @frames;
+    while ( length ${$buffer} >= 4 ) {
+        my $length = unpack 'N', substr( ${$buffer}, 0, 4 );
+        die "websocket control frame length $length is past the bound\n"
+          if $length > CONTROL_FRAME_MAX;
+        last if length ${$buffer} < 4 + $length;
+        my $json = substr( ${$buffer}, 4, $length );
+        substr( ${$buffer}, 0, 4 + $length ) = '';
+        my $frame = eval { json_decode($json) };
+        die "websocket control channel carried a malformed frame\n"
+          if ref $frame ne 'HASH' || !defined $frame->{type};
+        push @frames, $frame;
+    }
+    return @frames;
+}
+
+# _spawn_token()
+# The generation's random spawn token, 128 bits of operating-system
+# randomness as hex. It travels only in control frames: never in
+# argv, where ps reads it, and never in the environment.
+# Input: none.
+# Output: token string.
+sub _spawn_token {
+    require Crypt::URandom;
+    return unpack 'H*', Crypt::URandom::urandom(16);
+}
+
+# _frozen_web_settings($settings)
+# The web settings as the parent read them, in the hello's shape:
+# every scalar by name, the host and the SSL names base64. The
+# companion serves this generation from exactly this and reads no
+# web settings of its own.
+# Input: web settings hash reference.
+# Output: frozen hash reference.
+sub _frozen_web_settings {
+    my ($settings) = @_;
+    return {
+        host_b64              => _bytes_b64( $settings->{host} ),
+        port                  => $settings->{port} + 0,
+        websocket_port        => $settings->{websocket_port} + 0,
+        workers               => $settings->{workers} + 0,
+        ssl                   => $settings->{ssl} ? 1 : 0,
+        no_editor             => $settings->{no_editor} ? 1 : 0,
+        no_indicators         => $settings->{no_indicators} ? 1 : 0,
+        ssl_validity_days     => $settings->{ssl_validity_days} + 0,
+        ssl_subject_alt_names => [
+            map { _bytes_b64($_) } @{ $settings->{ssl_subject_alt_names} || [] }
+        ],
+    };
+}
+
+# _thawed_web_settings($frozen)
+# The hello's frozen web settings back in web_settings' own shape.
+# Input: frozen hash reference.
+# Output: web settings hash reference.
+sub _thawed_web_settings {
+    my ($frozen) = @_;
+    return {
+        host                  => _b64_bytes( $frozen->{host_b64} ),
+        port                  => $frozen->{port} + 0,
+        websocket_port        => $frozen->{websocket_port} + 0,
+        workers               => $frozen->{workers} + 0,
+        ssl                   => $frozen->{ssl} ? 1 : 0,
+        no_editor             => $frozen->{no_editor} ? 1 : 0,
+        no_indicators         => $frozen->{no_indicators} ? 1 : 0,
+        ssl_validity_days     => $frozen->{ssl_validity_days} + 0,
+        ssl_subject_alt_names => [
+            map { _b64_bytes($_) } @{ $frozen->{ssl_subject_alt_names} || [] }
+        ],
+    };
+}
+
 # start()
-# Reads the web settings (host and websocket_port) through Config,
-# binds the listener, starts the serving routine, and waits for
-# the routine's first setup outcome before returning: a start
-# whose serving setup fails - or does not complete within
-# setup_seconds - is a failed start, reported here. From the bind
-# on, start() keeps one lifecycle rule: it returns with the
-# serving routine under way and the listener owned, or it dies
-# with the listener closed and nothing held, so a not-running
-# server never leaves a bound port behind and stop() has nothing
-# to leak.
+# Reads the web settings through Config once, freezes them with the
+# paths and the timing knobs into the hello, spawns the companion
+# process, and blocks to proven readiness: the companion binds the
+# listener itself and reports the real host and port, so readiness
+# is claimed only when the owned companion answers - a foreign
+# holder, a wrong server or a merely bound socket can never green
+# it. Port 0 is allowed and the real port is known from readiness.
+# One lifecycle rule: start() returns with the companion serving,
+# or it dies with the companion ended and reaped and nothing held,
+# so a not-running server never leaves a bound port or an orphaned
+# process behind. A held port dies with the companion's own bind
+# error whole, naming host:port, the holder untouched: never
+# killed, never port-walking, never a silent second server.
+# setup_seconds bounds the serving setup itself, from the moment
+# the companion answers its hello; the interpreter coming up
+# carries its own bound beside it, because a slow box loading the
+# module is not a setup that blocked.
 # Input: none.
 # Output: true value.
 sub start {
@@ -113,171 +261,429 @@ sub start {
     return 1 if $self->{running};
     my $config   = Developer::Dashboard::Config->for_paths( $self->{paths} );
     my $settings = $config->web_settings;
-    my $host     = $settings->{host};
-    my $port     = $settings->{websocket_port};
-    my $listener = IO::Socket::INET->new(
-        LocalAddr => $host,
-        LocalPort => $port,
-        Listen    => 32,
-        Proto     => 'tcp',
-        ReuseAddr => 1,
-    ) or die "Unable to bind the websocket listener on $host:$port: $!\n";
-    $self->{listener} = $listener;
-    $self->{host}     = $host;
-    $self->{port}     = $listener->sockport;
-    my $wg_added = 0;
-    my $launched = 0;
-    my $started  = eval {
-        $self->{producer_map} = {};
-        $self->_drain_registry;
-        # A cancelled context keeps its cancelled state under its name
-        # in the engine, so each start generation gets a fresh run
-        # context name; a restarted server must not inherit the
-        # previous generation's cancellation. The setup outcome
-        # channel is per generation for the same reason.
-        $self->{generation}++;
-        $self->{ctx_run} = "ws:$self->{id}:run:g$self->{generation}";
-        my $chan_setup = "ws:$self->{id}:setup:g$self->{generation}";
-        channel( slot => $chan_setup, 1 );
+    $self->{generation}++;
+    $self->{producer_map}   = {};
+    $self->{stop_error}     = undef;
+    $self->{control_in}     = '';
+    $self->{control_out}    = '';
+    $self->{control_eof}    = 0;
+    $self->{control_fault}  = undef;
+    $self->{down_warned}    = 0;
+    $self->{stopping}       = 0;
+    $self->{registry_reply} = 0;
+    $self->{events}         = {};
+    $self->{spawn_token}    = _spawn_token();
 
-        # Issue 479: the teardown's verdict channel, per
-        # generation as the setup one is. The serving routine
-        # is the only witness to whether its producers
-        # stopped, and the waitgroup says only that the
-        # routine ended - a routine whose loop threw, or whose
-        # KILL left a family standing, ended exactly the same
-        # way, and stop() returned success over both.
-        $self->{chan_stop} = "ws:$self->{id}:stop:g$self->{generation}";
-        $self->{stop_error} = undef;
-        channel( slot => $self->{chan_stop}, 64 );
-        context( background  => $self->{ctx_root} );
-        context( with_cancel => $self->{ctx_run}, parent => $self->{ctx_root} );
-        waitgroup( add => $self->{wg}, 1 );
-        $wg_added = 1;
-        my $cfg = {
-            paths        => $self->{paths},
-            host         => $host,
-            wide_open    => $host eq '0.0.0.0' ? 1 : 0,
-            windows      => is_windows() ? 1 : 0,
-            idle_seconds => $self->{idle_seconds},
-            handshake_seconds => $self->{handshake_seconds},
-            listener_fd  => fileno($listener),
-            chan_registry => $self->{chan_registry},
-            chan_setup    => $chan_setup,
-            chan_stop     => $self->{chan_stop},
-            ctx_run       => $self->{ctx_run},
-            wg            => $self->{wg},
-        };
-        $self->{running} = 1;
-        go sub { _serve($cfg) };
-        $launched = 1;
-        $self->_await_setup($cfg);
+    # The companion's stderr is the dashboard log's own stderr
+    # file, where the web process's warnings already stand: its
+    # stdout is the control channel and carries frames only.
+    my $stderr = File::Spec->rel2abs(
+        File::Spec->catfile( $self->{paths}->logs_root, 'dashboard.log.stderr' ) );
+    $self->{companion_stderr} = $stderr;
+
+    # The same perl on the same library roads: every string road
+    # of this process's @INC, absolutised so the companion reads
+    # the same tree whatever directory it stands in, in order.
+    # No environment is added or changed, and argv carries no
+    # secret, no home and no configuration - all of that rides
+    # the hello frame on the pipe.
+    my @roads;
+    my %seen;
+    for my $road (@INC) {
+        next if !defined $road || ref $road || $road eq '';
+        my $absolute = File::Spec->rel2abs($road);
+        push @roads, $absolute if !$seen{$absolute}++;
+    }
+    my $pid = spawn(
+        [   $^X,
+            ( map { "-I$_" } @roads ),
+            '-MDeveloper::Dashboard::WebSocket',
+            '-e', 'Developer::Dashboard::WebSocket::_run_companion()',
+        ],
+        {   stdin_pipe    => 1,
+            stdout_pipe   => 1,
+            stderr        => $stderr,
+            process_group => 1,
+        }
+    );
+    $self->{companion_pid} = $pid;
+
+    # The owned identity, recorded at the spawn: the pid this
+    # process spawned, its start token where the table shows it,
+    # the generation and the spawn token. Pid alone is never
+    # trusted at a signal (see _signal_companion).
+    $self->{companion_root_token} = _capture_root_token($pid);
+
+    my $started = eval {
+        $self->_send_control(
+            {   type              => 'hello',
+                web_pid           => $$ + 0,
+                idle_seconds      => $self->{idle_seconds} + 0,
+                handshake_seconds => $self->{handshake_seconds} + 0,
+                setup_seconds     => $self->{setup_seconds} + 0,
+                web_settings      => _frozen_web_settings($settings),
+                paths             => $self->{paths}->_companion_snapshot,
+            }
+        );
+        $self->_await_setup($settings);
         1;
     };
     if ( !$started ) {
         my $error = $@ || 'unknown error';
-        # The cleanup half of the lifecycle rule. A launched routine
-        # is told through its generation context to leave without
-        # serving (a routine still inside a blocked setup meets the
-        # cancellation at its first slice check and marks the
-        # waitgroup done itself; one that never returns holds that
-        # count, the known limit). A waitgroup count added for a
-        # routine that never launched is balanced here.
-        if ($launched) {
-            eval { context( cancel => $self->{ctx_run} ) };
-        }
-        elsif ($wg_added) {
-            waitgroup( done => $self->{wg} );
-        }
-        $self->{running} = 0;
-        if ( $self->{listener} ) {
-            # The shutdown matters, not just the close: the
-            # serving routine's interpreter was cloned at go time
-            # and holds a duplicate of this descriptor, so closing
-            # this handle alone leaves the socket bound and
-            # accepting for as long as that routine lives - the
-            # exact state this cleanup exists to prevent.
-            # shutdown acts on the socket itself, for every
-            # descriptor that refers to it.
-            eval { shutdown( $self->{listener}, 2 ) };
-            close $self->{listener};
-            $self->{listener} = undef;
-        }
+        # The cleanup half of the lifecycle rule: a companion
+        # still standing - blocked in its setup past the bound,
+        # say - is ended on its proven identity and reaped here,
+        # so the cancelled generation can never finish setup
+        # late and serve, and nothing is held.
+        $self->_end_companion;
+        $self->{running}      = 0;
         $self->{port}         = undef;
+        $self->{host}         = undef;
         $self->{producer_map} = {};
         die $error;
     }
+    $self->{running} = 1;
     return 1;
 }
 
-# _await_setup($cfg)
-# Waits for the serving routine's first setup outcome on the
-# generation's outcome channel, in a bounded poll. Returns when
-# the outcome is ok; dies carrying the setup error when it is a
-# failure, and dies naming the bound when no outcome arrives
-# within setup_seconds (a setup that blocks must not leave
-# start() waiting on it forever).
-# Input: configuration hash reference from start().
-# Output: true value.
-sub _await_setup {
-    my ( $self, $cfg ) = @_;
-    my $deadline = Time::HiRes::time() + $self->{setup_seconds};
-    while (1) {
-        my $outcome;
-        my $which = choose(
-            { receive => $cfg->{chan_setup}, into => \$outcome },
-            { default => 1 },
-        );
-        if ( $which >= 0 ) {
-            return 1 if ref $outcome eq 'ARRAY' && $outcome->[0] eq 'ok';
-            my $error = ref $outcome eq 'ARRAY' && defined $outcome->[1]
-              ? $outcome->[1]
-              : 'unknown error';
-            $error .= "\n" if $error !~ /\n\z/;
-            die $error;
+# _send_control($frame)
+# Queues one frame for the companion, stamped with this generation
+# and its spawn token, and tries the pipe at once without ever
+# waiting on it: what a full pipe will not take stands queued for
+# the next pump.
+# Input: frame hash reference.
+# Output: nothing.
+sub _send_control {
+    my ( $self, $frame ) = @_;
+    $frame->{generation} = $self->{generation} + 0;
+    $frame->{token}      = $self->{spawn_token};
+    $self->{control_out} .= _control_frame_bytes($frame);
+    $self->_flush_control;
+    return;
+}
+
+# _flush_control()
+# Writes what the companion's stdin pipe will take right now. A
+# full pipe is not a wait and a dead reader is not a signal: the
+# death itself is judged where the channel is read.
+# Input: none.
+# Output: nothing.
+sub _flush_control {
+    my ($self) = @_;
+    my $pid = $self->{companion_pid} or return;
+    while ( length $self->{control_out} ) {
+        my $written = write_stdin( $pid, $self->{control_out} );
+        if ( !defined $written ) {
+            $self->{control_out} = '' if !$!{EAGAIN} && !$!{EWOULDBLOCK};
+            return;
         }
-        die "websocket serving setup did not complete within $self->{setup_seconds} seconds\n"
-          if Time::HiRes::time() >= $deadline;
+        last if $written == 0;
+        substr( $self->{control_out}, 0, $written ) = '';
+    }
+    return;
+}
+
+# _pump_control()
+# Reads whatever the companion has said, whole frames only, and
+# judges each against this generation and its token before it
+# counts for anything: a stale generation, a wrong token, a
+# malformed or unknown frame is a channel fault, loud and final
+# for the generation, never skipped. Registry snapshots land as
+# the newest producer map; the lifecycle frames stand by name for
+# the wait that wants them. End of file while the server runs and
+# nobody is stopping it is the companion's death, named at once:
+# realtime is down and nothing restarts it silently.
+# Input: none.
+# Output: nothing.
+sub _pump_control {
+    my ($self) = @_;
+    my $pid = $self->{companion_pid} or return;
+    $self->_flush_control;
+    return if $self->{control_eof};
+    while (1) {
+        my $bytes = read_stdout($pid);
+        if ( !defined $bytes ) {
+            last if $!{EAGAIN} || $!{EWOULDBLOCK};
+            $self->{control_eof} = 1;
+            last;
+        }
+        if ( $bytes eq '' ) {
+            $self->{control_eof} = 1;
+            last;
+        }
+        $self->{control_in} .= $bytes;
+    }
+    my @frames = eval { _control_frames_from( \$self->{control_in} ) };
+    if ($@) {
+        $self->{control_fault} = $@;
+        $self->{control_eof}   = 1;
+        @frames                = ();
+    }
+    for my $frame (@frames) {
+        if (   ( $frame->{generation} // -1 ) != $self->{generation}
+            || ( $frame->{token} // '' ) ne $self->{spawn_token} )
+        {
+            $self->{control_fault} =
+              "websocket control channel carried a frame for another generation or token\n";
+            $self->{control_eof} = 1;
+            last;
+        }
+        my $type = $frame->{type};
+        if ( $type eq 'registry' ) {
+            $self->{producer_map} =
+              { map { _b64_bytes($_) => 1 } @{ $frame->{identities} || [] } };
+            $self->{registry_reply} = $frame->{request_id}
+              if defined $frame->{request_id}
+              && $frame->{request_id} > $self->{registry_reply};
+        }
+        elsif ( $type =~ /\A(?:starting|ready|failed|stopped)\z/ ) {
+            $self->{events}{$type} = $frame;
+        }
+        else {
+            $self->{control_fault} =
+              "websocket control channel carried an unknown frame type '$type'\n";
+            $self->{control_eof} = 1;
+            last;
+        }
+    }
+    if (   $self->{control_eof}
+        && $self->{running}
+        && !$self->{stopping}
+        && !$self->{down_warned} )
+    {
+        $self->{down_warned} = 1;
+        my $why = $self->{control_fault}
+          || "the websocket companion exited and its control channel closed\n";
+        chomp $why;
+        warn "websocket realtime is down: $why; "
+          . "nothing restarts it, recovery is a stop and a start "
+          . "(companion stderr: $self->{companion_stderr})\n";
+    }
+    return;
+}
+
+# _companion_exited()
+# Whether the companion has exited, without collecting it: the
+# exit status and the reap belong to the ending that judges them.
+# Input: none.
+# Output: boolean.
+sub _companion_exited {
+    my ($self) = @_;
+    my $pid = $self->{companion_pid} or return 1;
+    my $exited = eval { process_exited($pid) };
+    return defined $exited ? ( $exited ? 1 : 0 ) : 1;
+}
+
+# _wait_control($seconds, $done)
+# Pumps the channel in short slices until the caller's judgement
+# stands or the bound runs out. Every wait on the companion is
+# this shape: bounded, and reading while it waits, so a companion
+# owing frames never wedges against a parent that stopped reading.
+# Input: bound in seconds and a code reference.
+# Output: true where the judgement stood inside the bound.
+sub _wait_control {
+    my ( $self, $seconds, $done ) = @_;
+    my $deadline = Time::HiRes::time() + $seconds;
+    while (1) {
+        $self->_pump_control;
+        return 1 if $done->();
+        return 0 if Time::HiRes::time() >= $deadline;
         Time::HiRes::sleep(0.005);
     }
 }
 
+# _await_setup($settings)
+# Waits for the companion to answer its hello, then for its first
+# setup outcome inside setup_seconds. Ready is judged before it
+# counts: the owned pid, the snapshot host, a real port - and the
+# configured port itself where one was configured. A failure dies
+# carrying the companion's error whole, the bind error included; a
+# companion that died or faulted the channel dies naming that; a
+# setup past its bound dies naming the bound, and start() ends the
+# blocked companion behind it.
+# Input: the frozen web settings.
+# Output: true value.
+sub _await_setup {
+    my ( $self, $settings ) = @_;
+    my $up = $self->_wait_control(
+        60,
+        sub {
+            $self->{events}{starting}
+              || $self->{events}{failed}
+              || $self->{control_eof};
+        }
+    );
+    die "websocket companion did not answer its hello within 60 seconds "
+      . "(companion stderr: $self->{companion_stderr})\n"
+      if !$up;
+    my $answered = $self->{events}{failed} || $self->{control_eof}
+      ? 1
+      : $self->_wait_control(
+        $self->{setup_seconds},
+        sub {
+            $self->{events}{ready}
+              || $self->{events}{failed}
+              || $self->{control_eof};
+        }
+      );
+    die "websocket serving setup did not complete within $self->{setup_seconds} seconds\n"
+      if !$answered;
+    if ( my $failed = $self->{events}{failed} ) {
+        my $error = _b64_bytes( $failed->{error_b64} ) // 'unknown error';
+        $error .= "\n" if $error !~ /\n\z/;
+        die $error;
+    }
+    my $ready = $self->{events}{ready};
+    if ( !$ready ) {
+        my $why = $self->{control_fault}
+          || "the websocket companion exited before it was ready\n";
+        chomp $why;
+        die "$why (companion stderr: $self->{companion_stderr})\n";
+    }
+    my $host = _b64_bytes( $ready->{host_b64} ) // '';
+    my $port = $ready->{port};
+    die "websocket companion readiness named another process or address, so it was refused\n"
+      if ( $ready->{pid} // 0 ) != $self->{companion_pid}
+      || $host ne $settings->{host}
+      || !defined $port
+      || $port !~ /\A\d+\z/
+      || $port < 1
+      || $port > 65535
+      || ( $settings->{websocket_port} && $port != $settings->{websocket_port} );
+    $self->{host} = $host;
+    $self->{port} = $port + 0;
+    return 1;
+}
+
+# _signal_companion($signal)
+# Signals the companion by its exact pid, only where its identity
+# is proven at the send, the producer discipline whole (see
+# _signal_producer): the start token captured at the spawn judged
+# by the native validate-and-signal step, or, tokenless, the
+# kernel still holding it as this process's own unreaped child in
+# the same moment. A number reissued to a stranger is never
+# signalled, and no port lookup stands anywhere in this file.
+# Input: signal name.
+# Output: true where the signal was sent.
+sub _signal_companion {
+    my ( $self, $signal ) = @_;
+    return _signal_producer(
+        {   pid        => $self->{companion_pid},
+            root_token => $self->{companion_root_token},
+        },
+        $signal
+    );
+}
+
+# _end_companion()
+# Ends a companion that must not stand - a failed or blocked
+# start's - on its proven identity: TERM, a bounded wait, KILL for
+# whatever has not exited, then the reap and both pipe ends closed.
+# A companion already gone is simply collected.
+# Input: none.
+# Output: nothing.
+sub _end_companion {
+    my ($self) = @_;
+    my $pid = $self->{companion_pid} or return;
+    if ( !$self->_companion_exited ) {
+        $self->_signal_companion('TERM');
+        $self->_wait_control( 1, sub { $self->_companion_exited } );
+    }
+    if ( !$self->_companion_exited ) {
+        $self->_signal_companion('KILL');
+        $self->_wait_control( 3, sub { $self->_companion_exited } );
+    }
+    $self->_reap_companion;
+    return;
+}
+
+# _reap_companion()
+# Collects an exited companion and closes this side's pipe ends,
+# so no zombie and no descriptor stands past the generation. The
+# wait runs only over a companion already proven exited, so it
+# can never hang the caller.
+# Input: none.
+# Output: nothing.
+sub _reap_companion {
+    my ($self) = @_;
+    my $pid = $self->{companion_pid} or return;
+    $self->_pump_control;
+    eval { wait_process($pid) } if $self->_companion_exited;
+    eval { close_stdin($pid) };
+    eval { close_stdout($pid) };
+    $self->{companion_pid}        = undef;
+    $self->{companion_root_token} = undef;
+    return;
+}
+
 # stop()
-# Cancels the serving routine's context, waits for the routine to
-# finish through the waitgroup, and closes the listener, so the
-# websocket port refuses connections once stop() returns.
-# Issue 479: the waitgroup proves the routine ended, never that
-# its producers did, so the teardown's failures ride their own
-# channel (see _report_stop_failure) and are judged here: a
-# family standing through its KILL, a teardown or serving
-# loop that threw - each
-# dies loudly, the producer record retained and the failure kept
-# on the object, so a second stop() repeats the verdict instead
-# of reading not-running as stopped. The listener closes either
-# way: the port is not what the survivors need kept.
+# Asks the companion to stop over the control channel and judges
+# its verdict: the companion is the only witness to whether its
+# producers stopped (issue 479), so its stopped frame carries the
+# teardown failures whole, and an exit without that frame - a
+# crash, a kill, a faulted channel - is a failure by name, never
+# success by silence. The whole stop is bounded inside ten
+# seconds: a companion that will not answer its stop frame is
+# TERMed and then KILLed on its proven identity alone, and that
+# escalation is itself the loud verdict. The companion is reaped
+# on every path, the producer record is retained over a failure,
+# and a second stop() repeats the verdict instead of reading
+# not-running as stopped.
 # Input: none.
 # Output: true value, or dies naming what was not proven stopped.
 sub stop {
     my ($self) = @_;
     die $self->{stop_error} if !$self->{running} && $self->{stop_error};
     return 1 if !$self->{running};
-    context( cancel => $self->{ctx_run} );
-    waitgroup( wait => $self->{wg} );
-    $self->{running} = 0;
+    $self->{stopping} = 1;
+    $self->_pump_control;
     my @failures;
-    while ( $self->{chan_stop} ) {
-        my $failure;
-        my $which = choose(
-            { receive => $self->{chan_stop}, into => \$failure },
-            { default => 1 },
-        );
-        last if $which < 0;
-        push @failures, $failure if defined $failure && $failure ne '';
+    if ( $self->{control_fault} ) {
+        my $fault = $self->{control_fault};
+        chomp $fault;
+        push @failures, "the websocket control channel faulted: $fault";
     }
-    if ( $self->{listener} ) {
-        push @failures, "the websocket listener did not close: $!"
-          if !close $self->{listener};
-        $self->{listener} = undef;
+    if ( !$self->_companion_exited && !$self->{events}{stopped} ) {
+        $self->_send_control( { type => 'stop' } ) if !$self->{control_eof};
+
+        # A channel already closed or faulted will answer no stop
+        # frame, so a process still standing behind it goes to
+        # escalation at once rather than holding the bound.
+        my $answered = $self->{control_eof} ? 0 : $self->_wait_control(
+            6,
+            sub { $self->{events}{stopped} || $self->_companion_exited }
+        );
+        if ( !$answered ) {
+            $self->_signal_companion('TERM');
+            $self->_wait_control( 1, sub { $self->_companion_exited } );
+            if ( !$self->_companion_exited ) {
+                $self->_signal_companion('KILL');
+                $self->_wait_control( 2.5, sub { $self->_companion_exited } );
+            }
+            push @failures,
+              'the websocket companion did not answer its stop frame '
+              . 'and was ended by escalation, so its producers were '
+              . 'not proven stopped';
+        }
+    }
+    if ( !$self->_companion_exited ) {
+
+        # A stopped frame over a process still standing: give the
+        # exit its short moment, then end what stands.
+        $self->_wait_control( 2, sub { $self->_companion_exited } );
+        $self->_end_companion if !$self->_companion_exited;
+    }
+    $self->_reap_companion;
+    $self->{running}  = 0;
+    $self->{stopping} = 0;
+    if ( my $stopped = $self->{events}{stopped} ) {
+        push @failures,
+          map { _b64_bytes($_) } @{ $stopped->{failures} || [] };
+    }
+    elsif ( !@failures ) {
+        push @failures,
+          'the websocket companion exited without a stop verdict, '
+          . 'so realtime is down and its producers were not proven stopped';
     }
     if (@failures) {
         $self->{stop_error} =
@@ -290,38 +696,65 @@ sub stop {
 }
 
 # _report_stop_failure($cfg, $failure)
-# Issue 479: one teardown failure, from the serving routine to
-# the stop() that must judge it, over the generation's stop
-# channel. A try-send: a channel already full of failures has
-# the verdict, and the routine must never block its ending on
-# a caller who may not be stopping it at all (a force-exit or a
-# loop failure under a server nobody has stopped yet; the
-# failure stands in the channel for the stop that comes).
+# Issue 479, in the companion: one teardown or serving failure,
+# kept for the stopped frame stop() must judge. Verdicts never
+# coalesce and never drop to a full pipe - they stand in the
+# configuration whole and ride the one frame that ends the
+# generation, so a loop failure under a server nobody has stopped
+# yet is still the verdict of the stop that comes.
 # Input: configuration and failure text.
 # Output: nothing.
 sub _report_stop_failure {
     my ( $cfg, $failure ) = @_;
-    return if !$cfg->{chan_stop};
     chomp $failure;
-    choose( { send => [ $cfg->{chan_stop}, $failure ] }, { default => 1 } );
+    push @{ $cfg->{stop_failures} }, $failure;
     return;
 }
 
 # port()
 # Input: none.
-# Output: the port the listener is bound to, or undef before start().
+# Output: the port the companion reported bound, or undef before
+# a successful start() and after a failed one.
 sub port {
     my ($self) = @_;
     return $self->{port};
 }
 
+# _request_registry($seconds)
+# Asks the companion for the registry as it stands now and waits,
+# bounded, for that request's own reply. The pull is what makes a
+# count current: a pushed snapshot can stand a slice behind the
+# frames a client already holds, while the companion answers a
+# request from the producers standing when it reads it. Each
+# request carries its own id, so a reply that lands late - past an
+# earlier wait's bound, a wedged companion come back - is read for
+# what it is and can never answer a later request by mistake. A
+# companion that does not answer inside the bound leaves the newest
+# snapshot already held standing: the parent never blocks on a
+# wedged companion, and a dead one was named loud where its channel
+# closed.
+# Input: bound in seconds.
+# Output: nothing.
+sub _request_registry {
+    my ( $self, $seconds ) = @_;
+    $self->_pump_control;
+    return if $self->{control_eof};
+    my $id = ++$self->{registry_request};
+    $self->_send_control( { type => 'registry_request', request_id => $id + 0 } );
+    $self->_wait_control(
+        $seconds,
+        sub { $self->{registry_reply} >= $id || $self->{control_eof} }
+    );
+    return;
+}
+
 # producer_count($identity?)
 # Observability seam: with no argument, the number of live producers;
 # with a subscription string, 1 when a producer runs for that
-# subscription's identity and 0 otherwise. The serving routine
-# publishes a fresh registry snapshot over its channel on every
-# change; this method drains whatever snapshots are waiting and
-# answers from the newest.
+# subscription's identity and 0 otherwise. The count is the newest
+# registry the companion stands behind: a bounded pull for the
+# registry as it is now, over the snapshots it pushes on every
+# change (see _request_registry).
 # Input: optional subscription string.
 # Output: integer count.
 sub producer_count {
@@ -330,43 +763,28 @@ sub producer_count {
         my ( $parsed, undef ) = _parse_subscription($identity);
         return 0 if !$parsed;
         if ( $self->{running} ) {
-            # The registry snapshot travels from the serving
-            # routine on its own thread; give it a brief settle
-            # window, so a subscription routed a moment ago is
-            # counted rather than reported as no producer while
-            # its routing is still in flight.
+
+            # A subscription routed a moment ago may stand a slice
+            # from the companion's registry still; give it a brief
+            # settle window of pulls, so it is counted rather than
+            # reported as no producer while its routing is in
+            # flight. The window is the whole bound, wedged
+            # companion included.
             my $deadline = Time::HiRes::time() + 1;
             while (1) {
-                $self->_drain_registry;
+                my $left = $deadline - Time::HiRes::time();
+                $self->_request_registry( $left > 0 ? $left : 0 );
                 return 1 if $self->{producer_map}{ $parsed->{identity} };
                 return 0 if Time::HiRes::time() >= $deadline;
-                Time::HiRes::sleep(0.005);
+                Time::HiRes::sleep(0.02);
             }
         }
         return $self->{producer_map}{ $parsed->{identity} } ? 1 : 0;
     }
-    $self->_drain_registry if $self->{running};
+    $self->_request_registry(3) if $self->{running};
     return scalar keys %{ $self->{producer_map} };
 }
 
-# _drain_registry()
-# Takes every waiting registry snapshot from the serving routine and
-# keeps the newest as this object's producer map.
-# Input: none.
-# Output: nothing.
-sub _drain_registry {
-    my ($self) = @_;
-    while (1) {
-        my $snapshot;
-        my $which = choose(
-            { receive => $self->{chan_registry}, into => \$snapshot },
-            { default => 1 },
-        );
-        last if $which < 0;
-        $self->{producer_map} = $snapshot if ref $snapshot eq 'HASH';
-    }
-    return;
-}
 
 # _subscription_form($producer)
 # The subscription string a client used for a producer's
@@ -606,7 +1024,7 @@ sub _drain_input {
 
 # _parse_subscription($raw)
 # Parses one subscription string into its identity and parts, or
-# returns the named refusal for it. Pure: used by the serving routine
+# returns the named refusal for it. Pure: used by the companion
 # to route subscriptions and by producer_count() to canonicalise the
 # identity a caller asks about (the cmd short form and the explicit
 # form with the name equal to the command canonicalise identically).
@@ -852,23 +1270,312 @@ sub _dying_holding {
 }
 
 # ---------------------------------------------------------------------
-# The serving routine. Everything below runs on the GoRoutine engine
-# thread start() launches, in that thread's own interpreter: it builds
-# its own Collector, SessionStore and SkillDispatcher against the
-# paths it was handed, and it owns the listener duplicate, every
-# client socket and every producer. The only traffic back to the
-# caller's interpreter is the registry snapshot channel.
+# The serving side. Everything below runs in the companion process
+# start() spawns: it builds its own Collector, SessionStore and
+# SkillDispatcher against the paths the hello handed it, and it owns
+# the listener, every client socket and every producer. The only
+# traffic back to the caller is the control channel.
 # ---------------------------------------------------------------------
 
+# ---------------------------------------------------------------------
+# The companion's half (issue 595). _run_companion is the whole of
+# what the spawned perl runs: close whatever descriptors crossed
+# beyond the pipe pair and stderr, read the hello, serve, and end
+# with the generation's verdict. The control channel is polled
+# between serving slices, never waited on: a parent that stopped
+# reading cannot block fan-out, and a parent that went away - the
+# pipe at end of file, or another process standing where the parent
+# stood - tears the family down whole, escalation and all, inside
+# the same teardown a stop frame runs.
+# ---------------------------------------------------------------------
+
+# _close_inherited_descriptors()
+# POSIX: closes every descriptor past stdin, stdout and stderr.
+# The spawn already inherits exactly those three (issue 593), and
+# this is the companion's own proof of it: no HTTP listener, no
+# harness pipe and no open file of the parent's can stand in the
+# process that serves the streams, whatever road spawned it.
+# Input: none.
+# Output: nothing.
+sub _close_inherited_descriptors {
+    return if is_windows();
+    my @fds;
+    for my $dir ( '/proc/self/fd', '/dev/fd' ) {
+        if ( opendir my $dh, $dir ) {
+            @fds = grep { /\A\d+\z/ && $_ > 2 } readdir $dh;
+            closedir $dh;
+            last if @fds;
+        }
+    }
+    @fds = ( 3 .. 1024 ) if !@fds;
+    POSIX::close($_) for @fds;
+    return;
+}
+
+# _companion_send($cfg, $frame)
+# Queues one verdict or lifecycle frame for the parent, stamped
+# with the generation and token, ahead of any registry snapshot
+# still owed, and tries the pipe at once. Verdicts never coalesce.
+# Input: configuration and frame hash reference.
+# Output: nothing.
+sub _companion_send {
+    my ( $cfg, $frame ) = @_;
+    $frame->{generation} = $cfg->{generation} + 0;
+    $frame->{token}      = $cfg->{token};
+    push @{ $cfg->{control}{queue} }, _control_frame_bytes($frame);
+    _companion_flush($cfg);
+    return;
+}
+
+# _companion_flush($cfg)
+# Writes what the parent's pipe will take right now, and no more:
+# the frame already in flight whole first, then queued verdicts,
+# then the one registry snapshot owed. A full pipe leaves the rest
+# standing for the next slice; a dead reader is the parent gone,
+# judged as end of file.
+# Input: configuration.
+# Output: nothing.
+sub _companion_flush {
+    my ($cfg) = @_;
+    my $control = $cfg->{control};
+    while (1) {
+        if ( !length $control->{out} ) {
+            $control->{out} =
+                @{ $control->{queue} } ? shift @{ $control->{queue} }
+              : defined $control->{registry} ? delete $control->{registry}
+              : '';
+            return if !length $control->{out};
+        }
+        my $written = write_own_stdout( $control->{out} );
+        if ( !defined $written ) {
+            return if $!{EAGAIN} || $!{EWOULDBLOCK};
+            $control->{eof} = 1;
+            return;
+        }
+        return if $written == 0;
+        substr( $control->{out}, 0, $written ) = '';
+    }
+}
+
+# _companion_flush_whole($cfg, $seconds)
+# The ending flush: the verdict frame must reach the parent before
+# the process goes, so this one wait is bounded rather than a
+# slice - and still bounded, because a parent that will not read
+# cannot hold the companion's exit.
+# Input: configuration and bound in seconds.
+# Output: nothing.
+sub _companion_flush_whole {
+    my ( $cfg, $seconds ) = @_;
+    my $control  = $cfg->{control};
+    my $deadline = Time::HiRes::time() + $seconds;
+    while (1) {
+        _companion_flush($cfg);
+        return
+          if $control->{eof}
+          || ( !length $control->{out}
+            && !@{ $control->{queue} }
+            && !defined $control->{registry} );
+        return if Time::HiRes::time() >= $deadline;
+        Time::HiRes::sleep(0.005);
+    }
+}
+
+# _poll_control($cfg, $state?)
+# One nonblocking read of the parent's frames, between serving
+# slices. A stop frame, end of file, a faulted channel or a parent
+# no longer standing as this process's parent each end the
+# generation through the teardown; a registry request is answered
+# from the producers standing now, the newest request only, so
+# requests owed through a wedge coalesce instead of queueing
+# stale answers. Frames for another generation or token, and
+# unknown types, fault the channel loud.
+# Input: configuration and the serving state, where one stands.
+# Output: nothing.
+sub _poll_control {
+    my ( $cfg, $state ) = @_;
+    my $control = $cfg->{control};
+    if ( !$control->{eof} ) {
+        while (1) {
+            my $bytes = read_own_stdin();
+            if ( !defined $bytes ) {
+                last if $!{EAGAIN} || $!{EWOULDBLOCK};
+                $control->{eof} = 1;
+                last;
+            }
+            if ( $bytes eq '' ) {
+                $control->{eof} = 1;
+                last;
+            }
+            $control->{in} .= $bytes;
+        }
+        my @frames = eval { _control_frames_from( \$control->{in} ) };
+        if ($@) {
+            warn "websocket companion: $@";
+            $control->{eof} = 1;
+            @frames         = ();
+        }
+        for my $frame (@frames) {
+            if (   ( $frame->{generation} // -1 ) != $cfg->{generation}
+                || ( $frame->{token} // '' ) ne $cfg->{token} )
+            {
+                warn "websocket companion: a control frame for another "
+                  . "generation or token; the channel is faulted\n";
+                $control->{eof} = 1;
+                last;
+            }
+            if ( $frame->{type} eq 'stop' ) {
+                $control->{stop} = 1;
+            }
+            elsif ( $frame->{type} eq 'registry_request' ) {
+                $control->{registry_request} = $frame->{request_id}
+                  if defined $frame->{request_id}
+                  && $frame->{request_id} > ( $control->{registry_request} || 0 );
+            }
+            else {
+                warn "websocket companion: an unknown control frame type "
+                  . "'$frame->{type}'; the channel is faulted\n";
+                $control->{eof} = 1;
+                last;
+            }
+        }
+    }
+
+    # The parent identity, POSIX: end of file is the deciding road
+    # and this is its witness - a parent killed outright reparents
+    # the companion at once, so another pid standing as the parent
+    # means the web process that spawned this generation is gone,
+    # whatever copy of a pipe end anyone else may hold.
+    $control->{eof} = 1
+      if !$cfg->{windows} && getppid() != $cfg->{web_pid};
+
+    if ( $state && $control->{registry_request} ) {
+        my $id = delete $control->{registry_request};
+        _companion_send(
+            $cfg,
+            {   type       => 'registry',
+                request_id => $id + 0,
+                identities =>
+                  [ map { _bytes_b64($_) } sort keys %{ $state->{producers} } ],
+            }
+        );
+    }
+    _companion_flush($cfg);
+    return;
+}
+
+# _control_ended($cfg)
+# Whether this generation is over: a stop frame, or the parent
+# gone. The serving loop and its supervisor judge the same answer.
+# Input: configuration.
+# Output: boolean.
+sub _control_ended {
+    my ($cfg) = @_;
+    return ( $cfg->{control}{stop} || $cfg->{control}{eof} ) ? 1 : 0;
+}
+
+# _run_companion()
+# The companion process's entry, the one thing its argv names.
+# Reads the hello - the frozen config, the paths, the timing knobs,
+# the generation, the token and the web pid, all of it on the pipe
+# and none of it in argv or the environment - answers that it is
+# up, and serves. Stdout is frames only, so bare prints are sent to
+# stderr where warnings already stand. A first setup failure rides
+# its failed frame and the process exits; every other ending
+# carries the stopped frame with the generation's failures whole,
+# where a parent still stands to read it.
+# Input: none; the hello frame on stdin.
+# Output: never returns; exits the process.
+sub _run_companion {
+    _close_inherited_descriptors();
+    select STDERR;
+    $SIG{PIPE} = 'IGNORE';
+    my $buffer   = '';
+    my $hello;
+    my $deadline = Time::HiRes::time() + 30;
+    while ( !$hello ) {
+        my $bytes = read_own_stdin();
+        if ( defined $bytes ) {
+            exit 1 if $bytes eq '';
+            $buffer .= $bytes;
+            my @frames = eval { _control_frames_from( \$buffer ) };
+            exit 1 if $@;
+            $hello = $frames[0] if @frames;
+            next if $hello;
+        }
+        exit 1 if Time::HiRes::time() >= $deadline;
+        Time::HiRes::sleep(0.005);
+    }
+    exit 1
+      if $hello->{type} ne 'hello'
+      || !defined $hello->{token}
+      || !defined $hello->{generation}
+      || !defined $hello->{web_pid};
+    require Developer::Dashboard::PathRegistry;
+    my $settings = _thawed_web_settings( $hello->{web_settings} );
+    my $cfg      = {
+        paths => Developer::Dashboard::PathRegistry->_from_companion_snapshot(
+            $hello->{paths}
+        ),
+        host              => $settings->{host},
+        port              => $settings->{websocket_port},
+        web_settings      => $settings,
+        wide_open         => $settings->{host} eq '0.0.0.0' ? 1 : 0,
+        windows           => is_windows() ? 1 : 0,
+        idle_seconds      => $hello->{idle_seconds} + 0,
+        handshake_seconds => $hello->{handshake_seconds} + 0,
+        generation        => $hello->{generation} + 0,
+        token             => $hello->{token},
+        web_pid           => $hello->{web_pid} + 0,
+        stop_failures     => [],
+        control           => {
+            in       => $buffer,
+            out      => '',
+            queue    => [],
+            registry => undef,
+            stop     => 0,
+            eof      => 0,
+        },
+    };
+    # The collaborators' modules load before the companion answers,
+    # so setup_seconds bounds the serving setup itself - the seams,
+    # the bind and the state - and never a slow box reading the
+    # module tree off disk. A load that throws is still the first
+    # setup outcome, carried whole on its failed frame.
+    my $loaded = eval { _load_serving_modules(); 1 };
+    my $load_error = $loaded ? undef : ( $@ || 'unknown error' );
+    _companion_send( $cfg, { type => 'starting' } );
+    if ( defined $load_error ) {
+        chomp $load_error;
+        _companion_send( $cfg,
+            { type => 'failed', error_b64 => _bytes_b64($load_error) } );
+        _companion_flush_whole( $cfg, 2 );
+        exit 1;
+    }
+    _serve($cfg);
+    if ( $cfg->{setup_failed} ) {
+        _companion_flush_whole( $cfg, 2 );
+        exit 1;
+    }
+    _companion_send(
+        $cfg,
+        {   type     => 'stopped',
+            failures => [ map { _bytes_b64($_) } @{ $cfg->{stop_failures} } ],
+        }
+    );
+    _companion_flush_whole( $cfg, 2 );
+    exit 0;
+}
+
+
 # _serve($cfg)
-# The go() callback and the serving routine's supervisor. Each
-# attempt runs in two phases: the setup step (which builds the
-# serving state and adopts the listener) and the serving loop
-# over that state, and the phases fail differently. The first
-# attempt's setup outcome is reported to start() on the
-# generation's outcome channel: a setup failure there is a failed
-# start, and the supervisor's work is done. After a successful
-# setup, a loop exit for any reason other than cancellation - a
+# The companion's serving supervisor. Each attempt runs in two
+# phases: the setup step (which binds the listener and builds the
+# serving state) and the serving loop over that state, and the
+# phases fail differently. The first attempt's setup outcome is
+# reported to start() on the control channel: a setup failure
+# there is a failed start, and the supervisor's work is done.
+# After a successful setup, a loop exit for any reason other than
+# the generation ending - a
 # failure that escaped the loop's own slice containment, or the
 # force-exit seam - restarts the loop after a short pause, so
 # serving resumes without a web service restart. A setup failure
@@ -878,57 +1585,64 @@ sub _dying_holding {
 # quarter-second intervals forever, while a transient one gets
 # its three chances. A serving-loop failure is surfaced as a
 # warning naming the error, never swallowed silently. The
-# waitgroup is marked done only when the supervisor leaves, which
-# is what stop() waits on.
-# Input: configuration hash reference from start().
+# supervisor leaves only when the generation is over or serving
+# is down, and the companion's ending carries the verdict.
+# Input: configuration hash reference from the hello.
 # Output: nothing.
 sub _serve {
     my ($cfg) = @_;
-    # This routine's interpreter is cloned before the web server
-    # installs its own child handler, so it holds no SIGCHLD
-    # handler of its own. Perl's signal despatch treats a signal
-    # despatched in an interpreter with no handler set for it as
-    # fatal to the whole process: it reports that no signal
-    # handler is set and exits with the signal number. The
-    # producers are this process's children, so the first
-    # producer death despatched in this interpreter would kill
-    # the serve in the middle of whatever it was doing, the
-    # shutdown teardown included. A no-op handler keeps the
-    # despatch harmless; the producers' exit states are still
-    # collected explicitly by the reaper, never through here.
+    # The producers are this process's children and their exit
+    # states are collected explicitly by the reaper, never through
+    # a signal handler; a no-op handler keeps the despatch harmless
+    # wherever the platform would otherwise make it fatal.
     local $SIG{CHLD} = sub { };
     my $first          = 1;
     my $setup_failures = 0;
     while (1) {
+        _poll_control($cfg);
+        last if _control_ended($cfg) && !$first;
         my $state;
         my $setup_ok = eval { $state = _serve_setup($cfg); 1 };
         if ( !$setup_ok ) {
             my $err = $@ || 'unknown error';
+            if ( my $listener = delete $cfg->{setup_listener} ) {
+                close $listener;
+            }
             chomp $err;
             if ($first) {
-                channel( send => $cfg->{chan_setup}, [ 'failed', $err ] );
+                $cfg->{setup_failed} = 1;
+                _companion_send( $cfg,
+                    { type => 'failed', error_b64 => _bytes_b64($err) } );
                 last;
             }
             $setup_failures++;
             warn "websocket serving loop failed: setup failed (retry $setup_failures of 3): $err\n";
             if ( $setup_failures >= 3 ) {
                 warn "websocket serving: setup failed three times running; serving is down\n";
+                _report_stop_failure( $cfg,
+                    'websocket serving setup failed three times running '
+                      . 'and serving is down' );
                 last;
             }
-            last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
+            last if _control_ended($cfg);
             Time::HiRes::sleep(0.25);
             next;
         }
         $setup_failures = 0;
         if ( !$state ) {
-            # The generation was cancelled during its setup and
-            # never adopted the listener (see _serve_setup):
-            # start() has already reported that start, so leave
-            # without an outcome and without serving.
+            # The generation ended during its setup (see
+            # _serve_setup), so leave without serving.
             last;
         }
         if ($first) {
-            channel( send => $cfg->{chan_setup}, ['ok'] );
+            _companion_send(
+                $cfg,
+                {   type     => 'ready',
+                    pid      => $$ + 0,
+                    host_b64 => _bytes_b64( $cfg->{host} ),
+                    port     => $cfg->{port} + 0,
+                }
+            );
             $first = 0;
         }
         my $finished = eval { _serve_loop( $cfg, $state ); 1 };
@@ -946,10 +1660,10 @@ sub _serve {
                 "the serving loop failed and its producers were "
                   . "not proven stopped: $err" );
         }
-        last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
+        _poll_control($cfg);
+        last if _control_ended($cfg);
         Time::HiRes::sleep(0.25);
     }
-    waitgroup( done => $cfg->{wg} );
     return;
 }
 
@@ -973,21 +1687,49 @@ sub _guard {
     return $ok;
 }
 
+# _load_serving_modules()
+# Every module the serving side builds with, loaded once. The
+# companion loads them before it answers its hello (see
+# _run_companion); the setup calls it again, where it is the
+# cached no-op that keeps the setup honest on its own.
+# Input: none.
+# Output: nothing.
+sub _load_serving_modules {
+    require Developer::Dashboard::Collector;
+    require Developer::Dashboard::SessionStore;
+    require Developer::Dashboard::SkillDispatcher;
+    require Developer::Dashboard::FileRegistry;
+    require Developer::Dashboard::Auth;
+    require Developer::Dashboard::Config;
+
+    # Named in its own right, not left to arrive transitively:
+    # _command_env_overlay localises the EnvAudit inventory in
+    # this process, and a local on a package that was never loaded
+    # here would isolate nothing.
+    require Developer::Dashboard::EnvAudit;
+    require Developer::Dashboard::IndicatorStore;
+    require Developer::Dashboard::Prompt;
+    require Developer::Dashboard::Web::App;
+    require File::Temp;
+    return;
+}
+
 # _serve_setup($cfg)
-# The serving routine's setup phase: builds the collaborators the
-# loop serves with and adopts the listener duplicate. Everything
+# The companion's setup phase: binds the listener on the frozen
+# host and port and builds the collaborators the loop serves with.
+# Everything
 # here runs before a single connection is served, and a failure
 # here is a setup failure - the supervisor and start() treat it
 # apart from a serving failure (see _serve and start()).
 # Input: configuration hash reference.
 # Output: the serving state hash reference, or undef when the
-# generation was cancelled during its setup and must not serve.
+# generation ended during its setup and must not serve.
 sub _serve_setup {
     my ($cfg) = @_;
     require File::Spec;
     # The setup seam (item 103): while this file exists in the
     # sessions root the setup dies here, before the listener is
-    # adopted - the test contract for a setup failure, standing in
+    # bound - the test contract for a setup failure, standing in
     # for the failures a corrupt configuration or a broken install
     # would cause at the same phase, and an operator's brake
     # besides.
@@ -1010,18 +1752,30 @@ sub _serve_setup {
         }
         Time::HiRes::sleep($seconds) if $seconds > 0;
     }
-    require Developer::Dashboard::Collector;
-    require Developer::Dashboard::SessionStore;
-    require Developer::Dashboard::SkillDispatcher;
-    require Developer::Dashboard::FileRegistry;
-    require Developer::Dashboard::Auth;
-    require Developer::Dashboard::Config;
-    # Named in its own right, not left to arrive transitively:
-    # _command_env_overlay localises the EnvAudit inventory in
-    # this interpreter, and a local on a package that was never
-    # loaded here would isolate nothing.
-    require Developer::Dashboard::EnvAudit;
-    require File::Temp;
+    _poll_control($cfg);
+    return undef if _control_ended($cfg);
+
+    # The companion binds, on the frozen snapshot and nothing
+    # re-read: a held port is this bind's own loud error, naming
+    # host:port, the holder untouched. SO_REUSEADDR is judged per
+    # platform, never carried blind: on POSIX it lets a restarted
+    # generation take its port back from a socket the kernel is
+    # still tearing down, while on Windows the same flag can
+    # hijack a standing listener, so it stands off there. Port 0
+    # binds an ephemeral port and the configuration carries the
+    # real one from here, so a loop restart rebinds the port
+    # readiness reported, never a fresh one.
+    my $listener = IO::Socket::INET->new(
+        LocalAddr => $cfg->{host},
+        LocalPort => $cfg->{port},
+        Listen    => 32,
+        Proto     => 'tcp',
+        ReuseAddr => $cfg->{windows} ? 0 : 1,
+    ) or die "Unable to bind the websocket listener on $cfg->{host}:$cfg->{port}: $!\n";
+    $cfg->{setup_listener} = $listener;
+    $cfg->{port}           = $listener->sockport;
+    $listener->blocking(0);
+    _load_serving_modules();
 
     my $paths       = $cfg->{paths};
     my $collectors  = Developer::Dashboard::Collector->new( paths => $paths );
@@ -1031,12 +1785,12 @@ sub _serve_setup {
         paths => $paths,
         files => Developer::Dashboard::FileRegistry->new( paths => $paths ),
     );
-    my $config       = Developer::Dashboard::Config->for_paths($paths);
-    my $web_settings = $config->web_settings;
-    my $sans = $web_settings->{ssl_subject_alt_names} || [];
-    require Developer::Dashboard::IndicatorStore;
-    require Developer::Dashboard::Prompt;
-    require Developer::Dashboard::Web::App;
+    # The Config object serves the status payload's collector
+    # reads only: web settings are the hello's frozen snapshot,
+    # never re-read here, so a config edit landed mid-setup or
+    # mid-serve belongs to the next generation whole.
+    my $config = Developer::Dashboard::Config->for_paths($paths);
+    my $sans   = $cfg->{web_settings}{ssl_subject_alt_names} || [];
     my $indicators = Developer::Dashboard::IndicatorStore->new( paths => $paths );
     my $prompt     = Developer::Dashboard::Prompt->new(
         paths      => $paths,
@@ -1050,17 +1804,13 @@ sub _serve_setup {
         config => $config,
         prompt => $prompt,
     }, 'Developer::Dashboard::Web::App';
-    # A generation cancelled while its setup was still running -
-    # start() has already reported the failure or the timeout,
-    # cancelled this context and closed the listener - must never
-    # adopt: the raw descriptor may have been reused since the
-    # close. The setup returns no state, and the supervisor reads
-    # that as this generation's exit (see _serve).
-    return undef
-      if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
-    my $listener    = IO::Socket::INET->new_from_fd( $cfg->{listener_fd}, 'r+' )
-      or die "Unable to adopt the websocket listener: $!\n";
-    $listener->blocking(0);
+    _poll_control($cfg);
+    if ( _control_ended($cfg) ) {
+        close $listener;
+        delete $cfg->{setup_listener};
+        return undef;
+    }
+    delete $cfg->{setup_listener};
 
     return {
         listener  => $listener,
@@ -1090,8 +1840,8 @@ sub _serve_setup {
 # The event loop over the state _serve_setup built: accepts
 # connections, performs handshakes, parses frames, routes
 # subscriptions, polls producers and reaps idle identities, in
-# short select slices so the run context is serviced between
-# slices.
+# short select slices so the control channel is serviced
+# between slices.
 # Input: configuration hash reference and serving state.
 # Output: nothing.
 sub _serve_loop {
@@ -1102,7 +1852,8 @@ sub _serve_loop {
     my $listener   = $state->{listener};
 
     while (1) {
-        last if Developer::Dashboard::GoRoutine::context( err => $cfg->{ctx_run} );
+        _poll_control( $cfg, $state );
+        last if _control_ended($cfg);
         last if -e $state->{force_exit};
 
         my ( $readers, $writers ) = _select_sets($state);
@@ -1127,10 +1878,9 @@ sub _serve_loop {
         _guard( 'handshake reap', sub { _reap_handshakes( $cfg, $state ) } );
         _guard( 'liveness',      sub { _tick_liveness($state) } );
         if ( $state->{dirty} ) {
-            # The dirty flag clears only on a publish the channel
-            # accepted: a dropped snapshot leaves the registry owed,
-            # and the next pass re-publishes the current state, so
-            # the latest state cannot be lost to a full channel.
+            # The snapshot owed is always the latest one (see
+            # _publish_registry), so the newest state cannot be
+            # lost to a full pipe.
             my $published;
             _guard( 'registry publish', sub { $published = _publish_registry( $cfg, $state ) } );
             $state->{dirty} = 0 if $published;
@@ -1139,8 +1889,8 @@ sub _serve_loop {
 
     # Shutdown: close every client, terminate every command producer
     # with the reaper's escalation (TERM, the one-second interval,
-    # then KILL for whatever has not exited), release the listener
-    # duplicate, and publish the empty registry. A producer whose
+    # then KILL for whatever has not exited), release the listener,
+    # and publish the empty registry. A producer whose
     # leader is already collected still stands in the set while its
     # census or its settled termination set names anyone (issue
     # 479): keying the teardown on the pid alone dropped exactly
@@ -1173,7 +1923,7 @@ sub _serve_loop {
     # Issue 479: an empty registry is a stopped claim. Where
     # the teardown refused, threw or left anyone standing, the
     # record stands as it was and nothing publishes it away;
-    # stop() dies over the channel's verdict beside it.
+    # stop() dies over the stopped frame's verdict beside it.
     if ( !@failures ) {
         $state->{producers} = {};
         $state->{dying}     = [];
@@ -2110,7 +2860,8 @@ sub _tick_status {
 # _status_snapshot_values($cfg, $state)
 # Assembles one status snapshot as its values: the server summary
 # object (its uptime, the live subscription count, the total
-# receivers, and the hosting process's CPU and memory figures),
+# receivers, the companion's CPU and memory figures, and the web
+# and companion pids, each named),
 # then one row per live subscription identity, including the
 # status identity's own row. Figures are measured, never invented;
 # a figure the platform cannot give reads null.
@@ -2123,12 +2874,20 @@ sub _status_snapshot_values {
     $total_receivers += scalar keys %{ $_->{subscribers} }
       for values %{ $state->{producers} };
     my ( $server_cpu, $server_mem ) = _process_figures( $state, $$ );
+    # Issue 595: the summary names which process is which. The
+    # server figures are measured on the companion, the process
+    # serving the streams, and the web pid is the process that
+    # spawned this generation - never one bare pid a reader must
+    # guess at, and never the companion silently reported as the
+    # web process.
     my $summary = {
         server_uptime_seconds => $now - ( $state->{started_at} || $now ),
         live_subscriptions    => scalar keys %{ $state->{producers} },
         total_receivers       => $total_receivers,
         server_cpu_percent    => $server_cpu,
         server_memory_percent => $server_mem,
+        web_pid               => $cfg->{web_pid} + 0,
+        companion_pid         => $$ + 0,
     };
     my @values = ($summary);
     for my $identity ( sort keys %{ $state->{producers} } ) {
@@ -2151,7 +2910,8 @@ sub _status_snapshot {
 # _status_row($cfg, $state, $producer, $now)
 # One identity's status row, in the plan's field set. Internal
 # producers (the collectors stream and the status stream itself)
-# report the hosting web process's pid and figures, as the
+# report the companion process's pid and figures - the process
+# that runs them - as the
 # documentation states; a collector row reads its loop pid from
 # the collector's own records, the same read _collector_running
 # makes.
@@ -3940,22 +4700,28 @@ sub _close_producer_files {
 }
 
 # _publish_registry($cfg, $state)
-# Publishes the current producer identity set to the caller's
-# interpreter over the registry channel (a buffered try-send: the
-# caller's next producer_count drains to the newest snapshot).
-# A try-send the channel cannot accept at that moment is dropped,
-# so delivery is reported back: the serve loop keeps the registry
-# dirty until a publish is accepted and re-publishes the then-
-# current state on the next pass, which is what guarantees the
-# latest registry state is never permanently lost to one dropped
-# publish (issue 332).
+# Publishes the current producer identity set to the parent over
+# the control channel, latest-wins: the snapshot owed is one slot,
+# replaced whole by every newer state, so a parent that stopped
+# reading can neither block fan-out nor lose the latest registry
+# to a full pipe (issue 332, across the process boundary). A frame
+# already in flight finishes whole first; verdicts stand ahead of
+# the slot and never coalesce into it. Identities travel base64,
+# byte for byte.
 # Input: configuration and serving state.
-# Output: true when the snapshot was accepted, false when dropped.
+# Output: true value; the latest state stands owed or sent.
 sub _publish_registry {
     my ( $cfg, $state ) = @_;
-    my $snapshot = { map { $_ => 1 } keys %{ $state->{producers} } };
-    my $which = choose( { send => [ $cfg->{chan_registry}, $snapshot ] }, { default => 1 } );
-    return $which == 0;
+    $cfg->{control}{registry} = _control_frame_bytes(
+        {   type       => 'registry',
+            generation => $cfg->{generation} + 0,
+            token      => $cfg->{token},
+            identities =>
+              [ map { _bytes_b64($_) } sort keys %{ $state->{producers} } ],
+        }
+    );
+    _companion_flush($cfg);
+    return 1;
 }
 
 1;
@@ -3983,17 +4749,21 @@ Developer::Dashboard::WebSocket - the dashboard's WebSocket server (item 80)
 One server object on its own listener. C<new> requires the paths registry and dies
 without it, and takes optional C<idle_seconds>, C<handshake_seconds> and
 C<setup_seconds>, each a non-negative number; nothing listens until C<start>.
-C<start> binds before anything is served and either returns with the serving
-routine under way and the listener owned, or dies with the listener closed and
-nothing held, so a server that is not running never leaves a bound port behind.
-C<port> is the bound port, or undef before C<start>. C<producer_count> counts the
-standing producers, or, given a subscription string, answers C<1> when a
-producer runs for that identity and C<0> otherwise, reading the newest registry
-snapshot the serving routine published. C<stop>
-cancels the serving context, waits for the routine through the waitgroup,
-judges the teardown failures the routine reported and closes the listener,
-dying by name where a stop was not proven rather than returning success
-over it.
+C<start> spawns the companion process that serves the streams - the same
+perl, so realtime does not need interpreter threads - and either returns with
+the companion serving on the listener it bound itself, or dies with the
+companion ended and nothing held, so a server that is not running never
+leaves a bound port or an orphaned process behind. Config is read once,
+by the caller, and frozen into the companion's start; the two talk over
+the inherited pipe pair alone, so no control port exists. C<port> is the
+bound port the companion reported, or undef before C<start>.
+C<producer_count> counts the standing producers, or, given a subscription
+string, answers C<1> when a producer runs for that identity and C<0>
+otherwise, from the newest registry the companion stands behind. C<stop>
+asks the companion to stop, judges the teardown verdict it answers with,
+and reaps it, dying by name where a stop was not proven rather than
+returning success over it. A companion that dies is loud and is never
+restarted silently; recovery is a stop and a start.
 
 The bounds are constants rather than settings, because a subscriber must not be
 able to raise them. C<MAX_CLIENTS> caps the open clients, C<MAX_HANDSHAKE_BYTES>
@@ -4027,32 +4797,34 @@ from the web settings at start, not from here.
 
   $server->start;
 
-Reads the host and websocket port from the web settings, binds the listener,
-launches the serving routine for a fresh generation, and waits for its first
-setup outcome before returning 1. A server already running returns 1 at
-once. A listener that cannot bind dies naming the host and port. A setup that
-fails, or does not answer within setup_seconds, dies with that error after
-cancelling the generation and shutting the listener down, so a failed start
-never leaves a bound port behind. The routine is not joined, though: one
-still inside a blocked setup exits only when setup returns and it observes
-the cancellation, and a setup that never returns keeps its waitgroup count.
+Reads the web settings once, freezes them with the paths and the timing
+knobs, spawns the companion process for a fresh generation, and blocks to
+proven readiness before returning 1: the companion binds the listener
+itself and reports the real host and port, port 0 included, so readiness
+is only ever the owned companion answering. A server already running
+returns 1 at once. A listener that cannot bind dies with the companion's
+own bind error, naming the host and port, the holder untouched. A setup
+that fails, or does not complete within setup_seconds of the companion
+answering, dies with that error after the companion is ended and reaped,
+so a failed start never leaves a bound port or a blocked process behind.
 
 =head2 stop
 
   $server->stop;
 
-Cancels the running generation, waits for the serving routine to finish,
-and closes the listener. The routine is the only witness to whether its
-producers stopped, so its teardown failures travel back over the
-generation's own internal stop channel, C<chan_stop> in the serving
-configuration: per generation, never a setting and never named by a
-caller, a try-send so the routine never blocks its ending on a caller who
-may not be stopping it. With no failure standing there and the listener
-closed, the producers are forgotten and stop returns 1. With one, stop
-dies naming what was not proven stopped, the record is retained, and a
-second stop repeats that verdict instead of reading not-running as
-stopped; a server that never ran, or stopped cleanly, returns 1. The
-bound port stays readable through port until the next start.
+Asks the companion to stop over the control channel and judges its
+verdict, the whole stop bounded inside ten seconds. The companion is the
+only witness to whether its producers stopped, so its stopped frame
+carries the teardown failures whole, and an exit without that frame - a
+crash, a kill, a faulted channel - is a failure by name. A companion that
+will not answer is ended by escalation on its proven identity alone, and
+that escalation is itself the loud verdict. The companion is reaped on
+every path. With no failure standing, the producers are forgotten and
+stop returns 1. With one, stop dies naming what was not proven stopped,
+the record is retained, and a second stop repeats that verdict instead of
+reading not-running as stopped; a server that never ran, or stopped
+cleanly, returns 1. The bound port stays readable through port until the
+next start.
 
 =head2 port
 
@@ -4068,7 +4840,8 @@ first successful start and after a failed one.
   my $live  = $server->producer_count($subscription);
 
 With no argument, returns how many producers are live, from the newest
-registry snapshot the serving routine published. With a subscription string,
+registry the companion stands behind, pulled bounded for the state as it
+is now over the snapshots it pushes. With a subscription string,
 returns 1 when a producer runs for that subscription's identity and 0
 otherwise, an unparseable subscription included; while the server runs it
 allows a brief settle window, so a subscription routed a moment ago is
@@ -4124,13 +4897,13 @@ tools that need a server bound to a fixture home's web settings.
 
 Construction requires the paths registry and dies without it;
 idle_seconds, handshake_seconds and setup_seconds are optional
-and must each be a non-negative number. start binds the listener
-before anything is served, and a bind failure dies there,
-synchronously, rather than leaving a half-started server behind.
-start also waits for the serving routine's first setup outcome:
+and must each be a non-negative number. start spawns the
+companion, which binds the listener itself; a bind failure dies
+there, synchronously, rather than leaving a half-started server
+behind. start also waits for the companion's first setup outcome:
 when the setup the loop serves with cannot be built - or does
 not complete within setup_seconds - start dies carrying that
-failure with the listener closed, so a started server is always
+failure with the companion ended, so a started server is always
 a serving one.
 
 The handshake is the RFC 6455 opening handshake: the accept value

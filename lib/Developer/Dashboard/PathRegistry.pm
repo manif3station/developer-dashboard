@@ -11,6 +11,7 @@ use Errno qw(ENOENT);
 use File::Basename qw(basename dirname);
 use File::Path qw(make_path);
 use File::Spec;
+use MIME::Base64 ();
 use Scalar::Util qw(blessed);
 use Developer::Dashboard::JSON qw(json_encode);
 use Developer::Dashboard::PathIdentity ();
@@ -67,6 +68,91 @@ sub new_from_all_folders {
     require Developer::Dashboard::Folder;
     return $class->new( %{ Developer::Dashboard::Folder->all } );
 }
+
+# _companion_snapshot()
+# Issue 595: this registry in a plain shape the WebSocket
+# companion's hello can carry, and _from_companion_snapshot the
+# same registry back. Paths are absolutised here, in the process
+# whose working directory a relative spelling meant something in,
+# and every string travels base64, so a Unicode home crosses byte
+# for byte and never lands in a mojibake sibling. The named paths
+# keep their raw entries, lazy-create metadata included, never the
+# display collapse named_paths makes. Memoised and scoped state
+# crosses nowhere: the companion resolves its layers from the
+# filesystem as it stands, exactly as a fresh registry here would.
+# Input: none.
+# Output: plain hash reference of ASCII strings and numbers.
+sub _companion_snapshot {
+    my ($self) = @_;
+    my $b64 = sub {
+        my ($value) = @_;
+        return undef if !defined $value;
+        $value = encode( 'UTF-8', $value ) if utf8::is_utf8($value);
+        return MIME::Base64::encode_base64( $value, '' );
+    };
+    my $absolute = sub {
+        my ($path) = @_;
+        return undef if !defined $path || $path eq '';
+        return $b64->( File::Spec->rel2abs($path) );
+    };
+    my @named;
+    for my $name ( sort keys %{ $self->{named_paths} || {} } ) {
+        my $entry = $self->{named_paths}{$name};
+        push @named,
+          ref $entry eq 'HASH'
+          ? { name_b64   => $b64->($name),
+              path_b64   => $absolute->( $entry->{path} ),
+              create     => $entry->{create} ? 1 : 0,
+              mode       => defined $entry->{mode} ? $entry->{mode} + 0 : undef,
+              }
+          : { name_b64 => $b64->($name), plain_b64 => $absolute->($entry) };
+    }
+    return {
+        home_b64        => $absolute->( $self->{home} ),
+        app_name_b64    => $b64->( $self->{app_name} ),
+        cwd_b64         => $absolute->( $self->current_working_directory ),
+        workspace_roots => [ map { $absolute->($_) } @{ $self->{workspace_roots} || [] } ],
+        project_roots   => [ map { $absolute->($_) } @{ $self->{project_roots} || [] } ],
+        named_paths     => \@named,
+    };
+}
+
+# _from_companion_snapshot($snapshot)
+# The registry a _companion_snapshot carried, rebuilt whole.
+# Input: plain hash reference from _companion_snapshot.
+# Output: Developer::Dashboard::PathRegistry object.
+sub _from_companion_snapshot {
+    my ( $class, $snapshot ) = @_;
+    my $bytes = sub {
+        my ($value) = @_;
+        return undef if !defined $value;
+        return MIME::Base64::decode_base64($value);
+    };
+    my %named;
+    for my $entry ( @{ $snapshot->{named_paths} || [] } ) {
+        my $name = $bytes->( $entry->{name_b64} );
+        next if !defined $name || $name eq '';
+        if ( defined $entry->{plain_b64} ) {
+            $named{$name} = $bytes->( $entry->{plain_b64} );
+        }
+        else {
+            $named{$name} = {
+                path   => $bytes->( $entry->{path_b64} ),
+                create => $entry->{create} ? 1 : 0,
+                ( defined $entry->{mode} ? ( mode => $entry->{mode} + 0 ) : () ),
+            };
+        }
+    }
+    return $class->new(
+        home            => $bytes->( $snapshot->{home_b64} ),
+        app_name        => $bytes->( $snapshot->{app_name_b64} ),
+        cwd             => $bytes->( $snapshot->{cwd_b64} ),
+        workspace_roots => [ map { $bytes->($_) } @{ $snapshot->{workspace_roots} || [] } ],
+        project_roots   => [ map { $bytes->($_) } @{ $snapshot->{project_roots} || [] } ],
+        named_paths     => \%named,
+    );
+}
+
 
 # home()
 # Returns the configured home directory.

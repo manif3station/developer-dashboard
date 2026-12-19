@@ -62,14 +62,19 @@ The server's lifecycle follows the web's. Starting the web
 service starts the stream server on its port; stopping the web
 releases the listener; a restart is a stop and a start, so the
 listener is released and rebound with the web's. There is no
-separate start or stop for it. The companion runs as a routine
-inside the web process, not as a child process, and ends when
-the web process exits. Its listener is held by the web's
-pre-forked workers, inherited at fork, and the web ends those
-workers before an immediate exit, so the port is freed with the
-web's own - unless the process listing cannot be read, when the
-cleanup signals nothing and a worker can keep the listener past
-the exit.
+separate start or stop for it. The companion runs as a process
+of its own, the same Perl the web runs, spawned by the web
+process and holding its listener alone: the web holds no copy of
+the socket, and no worker inherits one. The two talk over the
+pipe pair the spawn made, so no control port exists for anyone
+else to connect to. Config is read once, by the web process, and
+frozen into the companion's start, so a config edit landed
+mid-serve belongs to the next start whole. When the web process
+goes away, however it goes, the companion tears its producers
+down and ends; when the companion itself dies, realtime is named
+down in the log, nothing restarts it silently, and recovery is a
+web restart. Because the streams are a process, they do not need
+interpreter threads, whatever the build carries.
 
 Inside that lifecycle, serving looks after itself. An error
 thrown while the server is accepting, reading, writing or
@@ -83,12 +88,12 @@ attempt succeeds.
 
 What is bounded differs at the first start and on a restart,
 and a bind failure is not a setup failure. At the first start
-the listener is bound first, and the setup that follows is
-under a 5 second deadline: a setup that fails, or that does
-not complete within 5 seconds, is a failed start of the stream
-server, the failure is reported as a warning and the listener
-is shut down and closed, so no bound but unserved port is left
-behind. That setup failure is not itself a staging verdict:
+the companion binds the listener itself, and its setup is
+under a 5 second deadline from the moment it answers: a setup
+that fails, or that does not complete within 5 seconds, is a
+failed start of the stream server, the failure is reported as a
+warning and the companion is ended, so no bound but unserved
+port and no orphaned process is left behind. That setup failure is not itself a staging verdict:
 subject only to the port-table verdict below, the web serves
 on with no companion. A failure to bind the stream port at
 all is also a warning inside the web process, but it is recorded for the process staging a
@@ -276,9 +281,7 @@ command's stdin is a per-producer FIFO: where that FIFO cannot
 be set up the producer falls back to the null device. Sends are
 still accepted into the queue, and nothing drains it: the queue
 fills to the 64 KiB bound, and later sends are refused with the
-queue-full message. Streams of any
-kind also need a Perl built with interpreter threads; without
-them the companion does not start and pages serve alone.
+queue-full message.
 
 =head2 Every collector's status
 
@@ -324,7 +327,7 @@ row per live identity:
 
 =over 4
 
-=item * The summary: the server's uptime, how many subscriptions (identities) are live, how many receivers they have between them, and the server process's own CPU and memory.
+=item * The summary: the server's uptime, how many subscriptions (identities) are live, how many receivers they have between them, the companion process's own CPU and memory, and C<web_pid> and C<companion_pid>, each naming which process it means.
 
 =item * C<identity> - the subscription identity the row describes. The status stream lists its own row alongside the others.
 
@@ -352,7 +355,9 @@ row per live identity:
 
 Two honest notes. The internal producers - C<ws:collectors>
 and the status stream itself - have no process of their own:
-their rows carry the hosting web process's pid, CPU and memory.
+they run in the companion, so their rows carry the companion
+pid, CPU and memory, never the web process's; the summary's
+C<web_pid> and C<companion_pid> name both processes distinctly.
 And the status identity is one shared producer under the idle
 rule like any other, so it appears and is freed the same way.
 

@@ -228,13 +228,24 @@ sub start_web {
 # alongside the foreground web service, so the websocket lifecycle
 # follows the web: it starts with the web, on the web settings'
 # websocket port, and its listener is released when the web stops.
-# A companion that cannot start is reported as a warning and never
-# fails the web start itself.
+# A companion that cannot start never fails the web start itself
+# (issue 595, Michael's ruling of 19 Dec 2026, option 2): the web
+# serves and stays usable, realtime is named down loudly in one
+# log line carrying the cause, and the state is recorded beside
+# the web state so /system/status answers realtime down until a
+# stop and a start recover it - nothing retries it inside the
+# standing serve. A held realtime port keeps its own road: the
+# bind failure is recorded for the staging parent below, and the
+# staging fails loud with the holder untouched.
 # Input: none.
 # Output: true when the companion is running, false when it is not.
 sub _start_websocket_companion {
     my ($self) = @_;
-    return 1 if $self->{websocket_server};
+    if ( $self->{websocket_server} ) {
+        $self->_record_realtime_state( 'up',
+            $self->{websocket_server}{companion_pid} );
+        return 1;
+    }
     my $started = eval {
         require Developer::Dashboard::WebSocket;
         my $server = Developer::Dashboard::WebSocket->new( paths => $self->{paths} );
@@ -283,8 +294,66 @@ sub _start_websocket_companion {
             $self->_record_companion_bind_failure($ws_port)
               if defined $ws_port;
         }
-        warn "Dashboard websocket companion did not start: $error\n";
+        $self->_record_realtime_state('down');
+
+        # One line, cause whole: a multiline cause is folded,
+        # never dropped, so the down word and its reason stand
+        # together wherever the log is read.
+        $error =~ s/\s+/ /g;
+        warn "Dashboard realtime is down: the websocket companion did not start ($error); "
+          . "the dashboard web still serves, and recovery is a stop and a start\n";
         return 0;
+    }
+    $self->_record_realtime_state( 'up',
+        $self->{websocket_server}{companion_pid} );
+    return 1;
+}
+
+# _realtime_state_file()
+# The file the companion's up or down state is recorded in for
+# /system/status, beside the web state file.
+# Input: none.
+# Output: file path, or undef when no file registry is held.
+sub _realtime_state_file {
+    my ($self) = @_;
+    my $files = $self->{files} or return undef;
+    my $file  = eval { $files->realtime_state };
+    return defined $file && $file ne '' ? $file : undef;
+}
+
+# _record_realtime_state($state, $pid)
+# Records realtime up or down beside the web state (issue 595),
+# with the companion pid where one stands, so a status read in
+# another process - a web worker, the SSL backend - answers from
+# the serve's own outcome, and can downgrade an up whose
+# companion has since died. Written to a pending path and
+# replaced whole, as the web state itself is, so a reader never
+# meets half a record. Best effort beside the serve, but never
+# silent: a record that cannot be published leaves status
+# answering down, and that is said.
+# Input: 'up' or 'down', and an optional companion pid.
+# Output: true value.
+sub _record_realtime_state {
+    my ( $self, $state, $pid ) = @_;
+    my $file = $self->_realtime_state_file;
+    return 1 if !defined $file;
+    my $recorded = eval {
+        my $tmp = $self->_pending_web_state_file($file);
+        open my $fh, '>', $tmp or die "Unable to write $tmp: $!\n";
+        print {$fh} "state=$state\n";
+        print {$fh} "pid=$pid\n"
+          if defined $pid && $pid =~ /\A\d+\z/ && $pid > 0;
+
+        # CORE::close: plain close is POSIX::close in this file.
+        CORE::close($fh) or die "Unable to close $tmp: $!\n";
+        $self->_replace_state_file( $tmp, $file );
+        1;
+    };
+    if ( !$recorded ) {
+        my $error = $@ || 'unknown error';
+        $error =~ s/\s+/ /g;
+        warn "Dashboard realtime state could not be recorded beside the web state ($error); "
+          . "/system/status answers realtime down until it can\n";
     }
     return 1;
 }
@@ -398,6 +467,13 @@ sub _stop_websocket_companion {
     return 1 if !$server;
     $server->stop;
     delete $self->{websocket_server};
+
+    # Issue 595: a companion proven stopped is realtime down
+    # in the record too, never an up left standing for a status
+    # read to believe. A stop that dies above keeps its record:
+    # the companion may stand, and a dead pid is downgraded at
+    # the read.
+    $self->_record_realtime_state('down');
     return 1;
 }
 
@@ -9040,6 +9116,13 @@ sub _cleanup_web_files {
         unlink $bind_failure if -f $bind_failure;
         unlink "$bind_failure.fallback" if -f "$bind_failure.fallback";
     }
+
+    # Issue 595: the realtime record goes with the serve it
+    # named, the same way: a stale up or down must never be
+    # read as the next serve's outcome, and the next serve
+    # records its own before it serves.
+    my $realtime = $self->_realtime_state_file;
+    unlink $realtime if defined $realtime && -f $realtime;
     for my $name (qw(web_pid web_state)) {
         next if defined $self->{files}->remove($name);
         my $file   = $self->{files}->resolve_file($name);

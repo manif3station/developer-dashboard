@@ -34,6 +34,18 @@ our @EXPORT = qw(
     terminate_process
 );
 
+# The pipe conversation's newer half (issue 595): exportable by
+# name, not exported by default. The default list above is the
+# ruled facade contract, pinned name for name, and a process
+# only wants these where it is one end of a child pipe - the
+# parent reading a stdout_pipe child, or the child itself.
+our @EXPORT_OK = qw(
+    read_stdout
+    close_stdout
+    read_own_stdin
+    write_own_stdout
+);
+
 require Developer::Dashboard::HtmlEscape;
 die "Developer::Dashboard XS bundle is not loaded; GoRoutine requires its native extension\n"
     if !$Developer::Dashboard::HtmlEscape::XS_LOADED;
@@ -129,6 +141,12 @@ sub _spawn_wrapper ($$) {
         && defined $options->{stdin} )
     {
         die "GoRoutine spawn options 'stdin' and 'stdin_pipe' are alternatives; give only one\n";
+    }
+    if (   ref($options) eq 'HASH'
+        && $options->{stdout_pipe}
+        && defined $options->{stdout} )
+    {
+        die "GoRoutine spawn options 'stdout' and 'stdout_pipe' are alternatives; give only one\n";
     }
     if (   $^O eq 'MSWin32'
         && ref($options) eq 'HASH'
@@ -2527,7 +2545,7 @@ the drain, as before.
 
 C<spawn(\@argv, \%options)> starts an independent operating-system process
 through the Dashboard XS bundle. It accepts literal argument strings and
-supports C<cwd>, C<env>, C<stdin>, C<stdin_pipe>, C<stdout>, C<stderr>, and C<process_group>
+supports C<cwd>, C<env>, C<stdin>, C<stdin_pipe>, C<stdout>, C<stdout_pipe>, C<stderr>, and C<process_group>
 options. The returned positive process id identifies the child independently
 of the Perl interpreter. This API is separate from C<go>: a go routine runs a
 Perl callback inside this process, on the engine, while C<spawn> starts a
@@ -2606,6 +2624,17 @@ plain call's routine runs genuinely in parallel with the rest of
 the program; a call with triggers is a service routine, keeps its
 main-thread dispatch, and returns a handle (see L</go triggers and
 call forms> and L</ROUTINE HANDLE METHODS>).
+
+A plain C<go> callback needs a Perl built with interpreter
+threads (ithreads), because it runs on a cloned interpreter of
+its own. On a Perl built without them a plain call dies with
+C<go() could not start an engine thread (this perl may have been
+built without interpreter threads)>. A call with triggers runs
+on the main thread and needs no interpreter threads at all, and
+neither does anything else in this module: channels between
+triggered routines, C<spawn> and the child pipes all work on a
+threadless Perl. Parallel work on such a Perl belongs in a
+spawned process, which is a process of its own either way.
 
 Takes: a code reference, and an optional hash reference of trigger
 options (see L</go triggers and call forms>). The plain form is
@@ -3154,13 +3183,27 @@ child's working directory), C<env> (a hash reference of environment
 overrides), C<stdin>, C<stdout> and C<stderr> (stream redirection),
 C<stdin_pipe> (a true value gives the child a pipe for its stdin
 instead of a C<stdin> path; the two are alternatives and giving
-both is an error), and C<process_group> (a true value puts the
-child in its own process group).
+both is an error), C<stdout_pipe> (the same for its stdout,
+against a C<stdout> path), and C<process_group> (a true value
+puts the child in its own process group).
 
 With C<stdin_pipe>, the parent keeps the pipe's write end, held
 against the child's process id: L</write_stdin> writes to it and
-L</close_stdin> closes it to deliver end of input. The write end
-is never inherited by any child.
+L</close_stdin> closes it to deliver end of input. With
+C<stdout_pipe> the parent keeps that pipe's read end the same
+way: L</read_stdout> reads what the child wrote and
+L</close_stdout> closes the parent's end. The two pipes together
+are a conversation in both directions, and the child's half of
+it is L</read_own_stdin> and L</write_own_stdout>. A kept end is
+never inherited by any child, and the child's own ends arrive
+blocking, so a child that simply reads lines and prints works
+unchanged; C<stderr> is untouched by either pipe, so a child's
+warnings still go wherever they were redirected.
+
+  my $pid = spawn( [ $^X, $helper ],
+      { stdin_pipe => 1, stdout_pipe => 1, stderr => $log } );
+  write_stdin( $pid, "ping\n" );
+  my $bytes = read_stdout($pid);    # undef and $!{EAGAIN} until it answers
 
 Returns: the child's positive process id.
 
@@ -3245,6 +3288,88 @@ written.
 Takes: a process id. Returns: 1 when this call closed an open
 pipe, and 0 when the pid had no open stdin pipe. Throws: nothing;
 calling it twice is safe.
+
+=head2 read_stdout
+
+Exportable by name, not exported by default. Reads from the
+stdout pipe of a child spawned with the C<stdout_pipe> option
+(see L</spawn>), without ever waiting: the call a poll loop
+makes beside its other work.
+
+Takes: a process id. Returns: the bytes standing ready, up to
+65536 of them in one call, so a caller that wants the pipe
+drained loops while bytes keep coming. Returns the empty string
+at end of file, once the child has closed its stdout or exited
+and the pipe is drained, and keeps answering the empty string
+until L</close_stdout>, as a drained filehandle would. Returns
+C<undef> with C<$!{EAGAIN}> when nothing stands ready, and with
+C<$!{EBADF}> when the pid has no open stdout pipe (never spawned
+with C<stdout_pipe>, unknown, or already closed). The bytes are
+bytes: no encoding, no line discipline and no buffering of the
+module's own, so framing a protocol over them is the caller's.
+
+  while ( defined( my $bytes = read_stdout($pid) ) ) {
+      last if $bytes eq q{};    # the child is done talking
+      $buffer .= $bytes;
+  }
+
+=head2 close_stdout
+
+Exportable by name, not exported by default. Closes the
+parent's read end of a child's stdout pipe. Whatever the child
+writes afterwards has nowhere to go: its nonblocking writes
+answer C<$!{EPIPE}> and an ordinary print fails, which is how a
+parent tells a child the conversation is over from its side.
+
+Takes: a process id. Returns: 1 when this call closed an open
+pipe, and 0 when the pid had no open stdout pipe. Throws:
+nothing; calling it twice is safe. Bytes still standing in the
+pipe are discarded, so read to end of file first where they
+matter.
+
+=head2 read_own_stdin
+
+Exportable by name, not exported by default. The child's half
+of a C<stdin_pipe> conversation: this process's own stdin, read
+raw and nonblocking, so a spawned helper can poll its parent
+beside its other work instead of waiting in a read.
+
+Takes: nothing. Returns: the bytes standing ready, up to 65536
+in one call; the empty string at end of input, when the parent
+has closed its end or gone and the pipe is drained; and
+C<undef> with C<$!{EAGAIN}> when nothing stands ready. A stdin
+that is a file or the null device reads the same way, and a
+console answers would-block rather than waiting for a line
+nobody has typed. Do not mix it with Perl's buffered C<STDIN>
+on the one stdin: bytes Perl has already buffered are not in
+the pipe for this call to find, and the first call puts the
+stdin into nonblocking mode for good.
+
+=head2 write_own_stdout
+
+Exportable by name, not exported by default. The child's half
+of a C<stdout_pipe> conversation: this process's own stdout,
+written raw and nonblocking, with L</write_stdin>'s answers.
+
+Takes: a byte string. Returns: the number of bytes written,
+which may be less than the length given on a partial write (the
+caller keeps the rest and retries it when the parent has read).
+Returns C<undef> with C<$!{EAGAIN}> when the pipe is full, and
+with C<$!{EPIPE}> when the parent has closed its end or gone;
+a dead reader is never a signal and never a wait. An empty
+string writes nothing and returns 0. The first call puts the
+stdout into nonblocking mode for good, so buffered prints must
+not be mixed into it afterwards: a print can then move part of
+a line and drop the rest where nobody is told. Warnings are
+unaffected, because they travel on stderr.
+
+  my $left = $line;
+  while ( length $left ) {
+      my $n = write_own_stdout($left);
+      if ( defined $n ) { substr( $left, 0, $n ) = q{} }
+      elsif ( !$!{EAGAIN} ) { last }    # the parent is gone
+      else { select undef, undef, undef, 0.01 }
+  }
 
 =head2 reap_child
 

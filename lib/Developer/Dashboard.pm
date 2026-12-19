@@ -306,10 +306,10 @@ The Unix bootstrap accepts an existing host Perl from C<5.40.5>
 distribution's own C<5.40.0> floor, which is a floor and never a pin. The
 isolated perlbrew fallback is Linux only: on Alpine, Debian, Ubuntu, or
 Fedora, a host Perl below that minimum makes it install
-C<perlbrew --notest install> of that Perl, with no threads flag, so whether
-the WebSocket streams start under it depends on how that Perl was built -
-streams need interpreter threads, and a Perl without them serves pages
-with no streams. On macOS there is no perlbrew fallback, but no Perl need
+C<perlbrew --notest install> of that Perl, with no threads flag, and none is
+needed: the WebSocket streams run in a companion process of their own
+and do not need interpreter threads, whatever the build carries. On macOS there
+is no perlbrew fallback, but no Perl need
 stand first either: the Homebrew packages, C<perl> among them, are
 installed first and that Perl is preferred, so the minimum stops the run
 only where the Homebrew Perl is still below C<5.40.5> or a custom manifest

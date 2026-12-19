@@ -23,14 +23,14 @@ write_stdin(pid, bytes)
            reference count holds the pipe end open, so a
            concurrent close_stdin cannot close the descriptor -
            or let its number be reused - under this write. */
-        dd_stdin_entry *entry = dd_stdin_acquire(pid);
+        dd_pipe_entry *entry = dd_pipe_acquire(pid, DD_PIPE_STDIN);
         if (entry == NULL) {
             SETERRNO(EBADF, EBADF);
             RETVAL = &PL_sv_undef;
         }
 #ifdef _WIN32
         else if (len > 0x7fffffff) {
-            dd_stdin_release(entry);
+            dd_pipe_release(entry);
             SETERRNO(EINVAL, EINVAL);
             RETVAL = &PL_sv_undef;
         }
@@ -38,7 +38,7 @@ write_stdin(pid, bytes)
             HANDLE end = entry->end;
             HANDLE event = CreateEvent(NULL, TRUE, FALSE, NULL);
             if (event == NULL) {
-                dd_stdin_release(entry);
+                dd_pipe_release(entry);
                 SETERRNO(EIO, EIO);
                 RETVAL = &PL_sv_undef;
             }
@@ -90,7 +90,7 @@ write_stdin(pid, bytes)
                 }
                 if (report_eagain) {
                     CloseHandle(event);
-                    dd_stdin_release(entry);
+                    dd_pipe_release(entry);
                     /* A settled count above zero is a
                        successful partial write, the POSIX
                        shape: the caller advances by it and
@@ -115,7 +115,7 @@ write_stdin(pid, bytes)
                     if (ok && !synchronous) ok = GetOverlappedResult(end, &overlapped, &count, TRUE);
                     error = ok ? ERROR_SUCCESS : GetLastError();
                     CloseHandle(event);
-                    dd_stdin_release(entry);
+                    dd_pipe_release(entry);
                     if (ok && count == 0 && len > 0) {
                         /* A completed write that moved nothing
                            is would-block, exactly as the settled
@@ -142,51 +142,12 @@ write_stdin(pid, bytes)
         }
 #else
         else {
-            /* SIGPIPE is blocked for the duration of the write:
-               a dead reader must come back as EPIPE, never as a
-               signal that kills the calling process. A pending
-               SIGPIPE raised by this write is consumed before
-               the mask is restored. */
-            sigset_t block_set, old_set;
-            sigemptyset(&block_set);
-            sigaddset(&block_set, SIGPIPE);
-            pthread_sigmask(SIG_BLOCK, &block_set, &old_set);
-            /* The count handed to write is bounded at
-               SSIZE_MAX, mirroring the Windows branch's
-               bound: past it the call fails EINVAL instead
-               of writing what fits, and this surface's
-               contract is a partial count for a short
-               write, never an error for a long one. */
-            if (len > (STRLEN)SSIZE_MAX) len = (STRLEN)SSIZE_MAX;
-            ssize_t written = write(entry->end, data, (size_t)len);
-            int error = errno;
-            if (written < 0 && error == EPIPE) {
-                /* Drain a SIGPIPE left pending by the failed
-                   write before the mask is restored, or it is
-                   delivered on the restore and kills the caller.
-                   sigtimedwait is not portable - macOS, a
-                   supported platform, has no such call - so the
-                   Linux build keeps the timed drain and the
-                   other POSIX builds take the same consumption
-                   by another route: sigpending names what is
-                   waiting, and sigwait takes a pending SIGPIPE
-                   synchronously. */
-#if defined(__linux__)
-                struct timespec zero;
-                zero.tv_sec = 0;
-                zero.tv_nsec = 0;
-                while (sigtimedwait(&block_set, NULL, &zero) > 0) { }
-#else
-                sigset_t pending;
-                if (sigpending(&pending) == 0
-                    && sigismember(&pending, SIGPIPE) == 1) {
-                    int drained;
-                    sigwait(&block_set, &drained);
-                }
-#endif
-            }
-            pthread_sigmask(SIG_SETMASK, &old_set, NULL);
-            dd_stdin_release(entry);
+            /* The one nonblocking write both directions share:
+               SIGPIPE held off for its duration, a short count
+               for a short write, errno named for the rest. */
+            int error = 0;
+            long written = dd_pipe_write_once(entry->end, data, (size_t)len, &error);
+            dd_pipe_release(entry);
             if (written < 0) {
                 SETERRNO(error, error);
                 RETVAL = &PL_sv_undef;
@@ -202,7 +163,146 @@ int
 close_stdin(pid)
     UV pid
   CODE:
-    RETVAL = dd_stdin_close(pid) ? 1 : 0;
+    RETVAL = dd_pipe_close(pid, DD_PIPE_STDIN) ? 1 : 0;
+  OUTPUT:
+    RETVAL
+
+SV *
+read_stdout(pid)
+    UV pid
+  CODE:
+    {
+        /* The entry is acquired for the whole read, exactly as
+           write_stdin acquires its own: the reference count
+           holds the pipe end open, so a concurrent close_stdout
+           cannot close the descriptor - or let its number be
+           reused - under this read. The answer is the bytes
+           standing ready, up to one pipe capacity, the empty
+           string at end of file once the child has closed its
+           stdout and the pipe is drained, and undef with $!
+           set otherwise: EAGAIN when nothing stands ready, so
+           the call never waits, EBADF when the pid has no open
+           stdout pipe. End of file keeps answering the empty
+           string until close_stdout, as a drained filehandle
+           would. */
+        dd_pipe_entry *entry = dd_pipe_acquire(pid, DD_PIPE_STDOUT);
+        if (entry == NULL) {
+            SETERRNO(EBADF, EBADF);
+            RETVAL = &PL_sv_undef;
+        }
+        else {
+            SV *bytes = newSV(DD_PIPE_READ_CAPACITY + 1);
+            int error = 0;
+            long count = dd_pipe_read_once(entry->end, SvPVX(bytes),
+                                           DD_PIPE_READ_CAPACITY, &error);
+            dd_pipe_release(entry);
+            if (count < 0) {
+                SvREFCNT_dec(bytes);
+                SETERRNO(error, error);
+                RETVAL = &PL_sv_undef;
+            }
+            else {
+                SvCUR_set(bytes, (STRLEN)count);
+                SvPOK_on(bytes);
+                *SvEND(bytes) = '\0';
+                RETVAL = bytes;
+            }
+        }
+    }
+  OUTPUT:
+    RETVAL
+
+int
+close_stdout(pid)
+    UV pid
+  CODE:
+    RETVAL = dd_pipe_close(pid, DD_PIPE_STDOUT) ? 1 : 0;
+  OUTPUT:
+    RETVAL
+
+SV *
+read_own_stdin()
+  CODE:
+    {
+        /* The child's half of a stdin_pipe conversation
+           (issue 595): this process's own stdin, read raw and
+           nonblocking, with the same three answers as
+           read_stdout - the bytes standing ready, the empty
+           string at end of input, undef with $!{EAGAIN} when
+           nothing stands ready. Raw is the point: Perl's
+           buffered STDIN would hold bytes where a poll loop
+           cannot see them, and on Windows a buffered read of a
+           pipe waits. The two must not be mixed on one stdin:
+           bytes Perl has already buffered are not in the pipe
+           for this call to find. */
+        SV *bytes = newSV(DD_PIPE_READ_CAPACITY + 1);
+        int error = 0;
+        long count;
+#ifdef _WIN32
+        HANDLE end = GetStdHandle(STD_INPUT_HANDLE);
+        if (end == NULL || end == INVALID_HANDLE_VALUE) {
+            count = -1;
+            error = EBADF;
+        }
+        else count = dd_pipe_read_once(end, SvPVX(bytes),
+                                       DD_PIPE_READ_CAPACITY, &error);
+#else
+        if (!dd_own_descriptor_nonblocking(STDIN_FILENO, &error)) count = -1;
+        else count = dd_pipe_read_once(STDIN_FILENO, SvPVX(bytes),
+                                       DD_PIPE_READ_CAPACITY, &error);
+#endif
+        if (count < 0) {
+            SvREFCNT_dec(bytes);
+            SETERRNO(error, error);
+            RETVAL = &PL_sv_undef;
+        }
+        else {
+            SvCUR_set(bytes, (STRLEN)count);
+            SvPOK_on(bytes);
+            *SvEND(bytes) = '\0';
+            RETVAL = bytes;
+        }
+    }
+  OUTPUT:
+    RETVAL
+
+SV *
+write_own_stdout(bytes)
+    SV *bytes
+  CODE:
+    {
+        /* The child's half of a stdout_pipe conversation
+           (issue 595): this process's own stdout, written raw
+           and nonblocking, with write_stdin's answers - the
+           count moved, which may be short, undef with
+           $!{EAGAIN} when the pipe is full and $!{EPIPE} when
+           the parent has closed its end or gone, never a
+           signal and never a wait. The first call puts the
+           stdout into nonblocking mode for good, so buffered
+           prints must not be mixed into it afterwards: a print
+           can then move part of a line and drop the rest where
+           nobody is told. */
+        STRLEN len = 0;
+        const char *data = SvPVbyte(bytes, len);
+        int error = 0;
+        long written;
+#ifdef _WIN32
+        HANDLE end = GetStdHandle(STD_OUTPUT_HANDLE);
+        if (end == NULL || end == INVALID_HANDLE_VALUE) {
+            written = -1;
+            error = EBADF;
+        }
+        else written = dd_pipe_write_once(end, data, (size_t)len, &error);
+#else
+        if (!dd_own_descriptor_nonblocking(STDOUT_FILENO, &error)) written = -1;
+        else written = dd_pipe_write_once(STDOUT_FILENO, data, (size_t)len, &error);
+#endif
+        if (written < 0) {
+            SETERRNO(error, error);
+            RETVAL = &PL_sv_undef;
+        }
+        else RETVAL = newSViv((IV)written);
+    }
   OUTPUT:
     RETVAL
 

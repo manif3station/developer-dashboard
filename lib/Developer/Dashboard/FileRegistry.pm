@@ -380,6 +380,21 @@ sub web_state {
     return File::Spec->catfile( $self->paths->state_root, 'web.json' );
 }
 
+# realtime_state()
+# Returns the realtime companion state record path (issue 595),
+# beside the web state file: the serve process that starts the
+# companion records up or down there, with the companion pid
+# where one stands, and the web workers - other processes, the
+# SSL backend included - read it fresh for /system/status. An
+# internal record, not a named file alias, like the Ajax spawn
+# records below.
+# Input: none.
+# Output: file path string.
+sub realtime_state {
+    my ($self) = @_;
+    return $self->web_state . '.realtime-state';
+}
+
 # ajax_spawn_records_dir()
 # Returns the directory holding the saved-Ajax spawn records
 # (issue 343): one small file per saved-Ajax spawn, written by
@@ -437,6 +452,21 @@ C<Developer::Dashboard::PathRegistry>'s named_paths().
 =head2 prompt_log, collector_log, dashboard_log, global_config, dashboard_index, auth_log, web_pid, web_state
 
 Return known runtime file paths.
+
+=head2 realtime_state
+
+  my $file = $files->realtime_state;
+
+Takes no arguments. Returns the path of the realtime companion
+state record (issue 595), beside the web state file: the serve
+process that starts the companion records C<state=up> or
+C<state=down> there, with the companion pid where one stands,
+and the web workers read it fresh so C</system/status> answers
+C<realtime> C<up> or C<down> exactly, downgrading an up whose
+companion pid no longer exists. The record is cleared with the
+web files, so no serve reads another serve's outcome. The method
+returns the path only; it does not create the file, and the
+record is not a named file alias.
 
 =head2 ajax_spawn_records_dir
 
