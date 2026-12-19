@@ -5933,10 +5933,34 @@ sub _run_ajax_stream {
       && defined $args{params}{singleton}
       && $args{params}{singleton} ne '';
     my @buffered;
+
+    # Issue 656, Hugo medium: buffering whole needs a hard
+    # ceiling, or a large or input-amplifiable ordinary handler
+    # grows server memory without bound per concurrent request.
+    # Past 8 MiB the writer answers false, which stops a saved
+    # child at the ceiling on both legs (the streamer's
+    # disconnect road terminates it), and the answer is a small
+    # failure, never the held output. In-process token code
+    # cannot be stopped that way, so its later chunks are
+    # dropped and the same failure answers; memory is bounded
+    # either way. A singleton streams live and holds nothing,
+    # so no ceiling applies there.
+    my $stdout_bytes = 0;
+    my $over_ceiling = 0;
     my $stdout_writer = sub {
         my ($chunk) = @_;
         return 1 if !defined $chunk || $chunk eq '';
-        if ( !$streaming ) { push @buffered, $chunk; return 1 }
+        if ( !$streaming ) {
+            return 0 if $over_ceiling;
+            $stdout_bytes += length _utf8_bytes($chunk);
+            if ( $stdout_bytes > 8_388_608 ) {
+                $over_ceiling = 1;
+                @buffered     = ();
+                return 0;
+            }
+            push @buffered, $chunk;
+            return 1;
+        }
         $commit->(200);
         my $continued = $writer->($chunk);
         return defined $continued ? $continued : 1;
@@ -5946,6 +5970,11 @@ sub _run_ajax_stream {
         my $held = _ajax_error_bytes($stderr);
         $held .= "[stderr truncated]\n" if $stderr_cut;
         $error = _ajax_error_bytes($error);
+        if ( $over_ceiling && !$committed ) {
+            $commit->(500);
+            $writer->("Ajax handler output exceeded the 8 MiB ceiling\n");
+            return;
+        }
         if ( $failed && !$committed ) {
             # Buffered partial output is dropped, never the body
             # of a failure.
@@ -5976,6 +6005,10 @@ sub _run_ajax_stream {
         };
         my $error = $@;
         return $finish->( 1, $error || "Ajax handler failed\n" ) if !$result;
+        # The ceiling stops the child through the same road, but
+        # that client stands and is owed the failure.
+        return $finish->( 1, '' ) if $over_ceiling;
+
         # The client went away mid-stream and the worker was
         # stopped for it: nobody stands to read a failure body,
         # and the status that client saw was already committed.
@@ -5984,7 +6017,8 @@ sub _run_ajax_stream {
     }
 
     my @returned;
-    my $result = eval {
+    my $returned_bytes = 0;
+    my $result         = eval {
         $self->{runtime}->stream_code_block(
             code            => $args{code},
             page            => $args{page},
@@ -5993,7 +6027,22 @@ sub _run_ajax_stream {
             runtime_context => { params => $args{params} },
             stdout_writer   => $stdout_writer,
             stderr_writer   => $stderr_writer,
-            return_writer   => sub { push @returned, $_[0]; return 1 },
+            return_writer   => sub {
+
+                # Returned values are output under the same
+                # ceiling, judged as they arrive so the holding
+                # list itself never grows without bound.
+                return 0 if $over_ceiling;
+                $returned_bytes += length _utf8_bytes( $_[0] );
+                if ( $stdout_bytes + $returned_bytes > 8_388_608 ) {
+                    $over_ceiling = 1;
+                    @buffered     = ();
+                    @returned     = ();
+                    return 0;
+                }
+                push @returned, $_[0];
+                return 1;
+            },
         );
     };
     my $error = $@;

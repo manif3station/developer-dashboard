@@ -2095,12 +2095,13 @@ sub _saved_ajax_env {
     # standing in text warned wide character in setenv on every
     # run and reached the child in whatever spelling that warning
     # left; flagged text is UTF-8 exactly once, bytes untouched.
-    # Windows keeps its own environment handling as it stands.
-    if ( !is_windows() ) {
-        for my $value ( values %env ) {
-            $value = encode( 'UTF-8', $value )
-              if defined $value && utf8::is_utf8($value);
-        }
+    # Windows too (build 1331: eight Wide character in setenv
+    # warnings there): its environment takes bytes like any
+    # other, and UTF-8 bytes are a spelling the child can read
+    # back, where the warned wide text was mangled in passing.
+    for my $value ( values %env ) {
+        $value = encode( 'UTF-8', $value )
+          if defined $value && utf8::is_utf8($value);
     }
     return %env;
 }
