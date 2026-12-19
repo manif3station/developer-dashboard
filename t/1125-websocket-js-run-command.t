@@ -688,7 +688,7 @@ SKIP: {
             'the rejection carries the output before the silence and no resumed line' );
         # Proof 1215, Windows: stale at the full window plus
         # the one-second check, then a close handshake that
-        # took most of the three seconds the next cell allows,
+        # took most of the three seconds the next cell then allowed,
         # lands past 48 without the command ending anything:
         # kind connection and no resumed line above already
         # prove that. The bound that bites is settle-after-
@@ -701,10 +701,17 @@ SKIP: {
         ok( defined $cell->{settleAfterSilenceMs}
               && $cell->{settleAfterSilenceMs} >= 44000,
             'the close settles the call only after the full silence window' );
+        # The watchdog bound plus scheduling (CodeRabbit,
+        # PR 566): a native close anywhere inside the five
+        # seconds is valid, and a close that never lands is
+        # completed at five - the old three second bound
+        # failed both, on a platform timing this fixture
+        # does not force. The fake-transport cells in t/1177
+        # discriminate the five seconds themselves.
         ok( defined $cell->{settleAfterStaleMs}
               && $cell->{settleAfterStaleMs} >= 0
-              && $cell->{settleAfterStaleMs} < 3000,
-            'the call settles on the stale close itself, not a later event' );
+              && $cell->{settleAfterStaleMs} < 7500,
+            'the call settles on the stale close itself, inside the watchdog bound' );
         my $states = $cell->{states} || [];
         my ($stale_i) = grep { $states->[$_] eq 'stale' } 0 .. $#$states;
         my ($close_i) = grep { $states->[$_] eq 'close' } 0 .. $#$states;

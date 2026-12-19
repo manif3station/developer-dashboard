@@ -104,7 +104,9 @@ sub _run_driver {
     if ( open my $nfh, '-|', $NODE, $DRIVER, $LIB_JS, $port, $wait_ms, @identities ) {
         local $/;
         $out = <$nfh>;
-        close $nfh;
+        # A driver that prints the map and then exits nonzero
+        # is a failed driver (CodeRabbit, PR 566).
+        if ( !close $nfh ) { diag "ws longform driver exited badly: status $?"; return undef }
     }
     return undef if !defined $out || $out !~ /\{/;
     my $decoded = eval { json_decode($out) };

@@ -73,6 +73,7 @@ my $COOKIE;
         [ 'SKILL.md', "# wsf\n" ],
         [ File::Spec->catfile( 'cli', 'echo' ),
           "#!$^X\nuse strict;\nuse warnings;\n\$| = 1;\nprint qq(args: ) . join(q( ), \@ARGV) . qq(\\n);\n"
+          . "print qq(argc: ) . scalar(\@ARGV) . qq(\\n);\n"
           . "while (my \$line = <STDIN>) { chomp \$line; print qq(echo: \$line\\n); }\n" ] )
     {
         open my $fh, '>', File::Spec->catfile( $skill_dir, $pair->[0] ) or die $!;
@@ -105,7 +106,7 @@ sub _payloads {
 }
 
 SKIP: {
-    skip 'server did not start', 24 if !$started;
+    skip 'server did not start', 25 if !$started;
 
     my ($sock) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $sock, 'ws:collector:ws.unicode' );
@@ -162,7 +163,13 @@ SKIP: {
     # producer reclaimed, never held for ever.
     my ($dead) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $dead, 'ws:collector:ws.unicode' );
-    Local::WebSocketProbe::ws_collect_text( $dead, 2 );
+    my @dead_envs = _payloads( Local::WebSocketProbe::ws_collect_text( $dead, 2 ) );
+    # Premise (CodeRabbit, PR 566): the subscription really
+    # registered and its producer stands, or the reclaim
+    # below accepts a count that was already zero.
+    ok( ( grep { ( $_->{identity} // '' ) eq 'ws:collector:ws.unicode' } @dead_envs )
+          && $server->producer_count('ws:collector:ws.unicode') == 1,
+        'half-open premise: the subscription answered and its producer stands' );
     my $silence_at = Time::HiRes::time();
     Time::HiRes::sleep(9);
     ok( Local::WebSocketProbe::ws_socket_closed( $dead, 5 ),
@@ -338,7 +345,12 @@ SKIP: {
         encode_utf8("ws:cmd\@wsfixture549.echo?a\x{00A0}b c") );
     my @nbsp_args = map { $_->{payload} // '' }
       _payloads( Local::WebSocketProbe::ws_collect_text( $nbsp, 5 ) );
-    ok( ( grep { $_ eq "args: a\x{00A0}b c" } @nbsp_args ),
+    # The count beside the line (CodeRabbit, PR 566): the
+    # joined args line alone is the same for one argument
+    # and two, so a router that stopped splitting on ASCII
+    # spaces would pass it.
+    ok( ( grep { $_ eq "args: a\x{00A0}b c" } @nbsp_args )
+          && ( grep { $_ eq 'argc: 2' } @nbsp_args ),
         'a nonbreaking space stays inside its argument, ASCII alone splits' )
       or diag 'nbsp: ' . join( ' | ', map { encode_utf8($_) } @nbsp_args );
     close $nbsp;
@@ -377,7 +389,10 @@ SKIP: {
     $tick->( { liveness_seconds => 6 }, $under );
     ok( $under->{clients}{549}, 'controlled tick: under the bound the client stands' );
     close $under_client->{sock};
-    my ($at) = $made->(6.5);
+    # Exactly the bound, on the frozen clock (CodeRabbit,
+    # PR 566): 6.5 also passes a predicate weakened to
+    # strictly greater.
+    my ($at) = $made->(6);
     $tick->( { liveness_seconds => 6 }, $at );
     ok( !$at->{clients}{549}, 'controlled tick: at the bound the client is dropped' );
 }
@@ -424,24 +439,47 @@ Time::HiRes::sleep(8);
 $server->stop if $server && $started;
 
 SKIP: {
-    require Developer::Dashboard::Platform;
-    skip 'node is not available', 31
-      if !Developer::Dashboard::Platform::command_in_path('node');
+    # A regular executable by its platform name, as t/1095
+    # resolves it (CodeRabbit, PR 566): command_in_path
+    # accepts a non-executable file, and a directory named
+    # node is executable to -x and is no interpreter.
+    my $node;
+    {
+        my $name = $^O eq 'MSWin32' ? 'node.exe' : 'node';
+        for my $dir ( File::Spec->path ) {
+            next if !defined $dir || $dir eq '';
+            next if $dir eq '.' || File::Spec->canonpath($dir) eq '.';
+            my $candidate = File::Spec->catfile( $dir, $name );
+            if ( -f $candidate && -x $candidate ) { $node = $candidate; last }
+        }
+    }
+    skip 'node is not available', 36 if !$node;
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-549-driver.js' );
     # The node driver never ships (MANIFEST.SKIP and dist.ini
     # exclude it, as every JavaScript driver), but the Perl
     # cells in this file do: in a tarball the client half is
     # a named skip, never five reds on a missing driver.
-    skip 'ws-549-driver.js is not in this tree (tarball shape)', 31
+    skip 'ws-549-driver.js is not in this tree (tarball shape)', 36
       if !-f $driver;
     my $lib = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
-    my $out = '';
-    if ( open my $nfh, '-|', 'node', $driver, $lib ) {
-        local $/;
-        $out = <$nfh> // '';
-        close $nfh;
-    }
-    my $obs = eval { JSON::PP->new->decode($out) } // {};
+    # One checked launch for every mode (CodeRabbit, PR
+    # 566): a driver that prints a report and then exits
+    # nonzero is a failed driver, never a report.
+    my $run_node = sub {
+        my (@mode) = @_;
+        my $out = '';
+        if ( open my $nfh, '-|', $node, $driver, $lib, @mode ) {
+            local $/;
+            $out = <$nfh> // '';
+            if ( !close $nfh ) {
+                diag 'ws-549 driver ' . ( $mode[0] // 'main' )
+                  . " exited badly: status $?";
+                return {};
+            }
+        }
+        return eval { JSON::PP->new->decode($out) } // {};
+    };
+    my $obs = $run_node->();
     ok( $obs->{staleClosed}, 'client half: a stale socket is closed, never permanent' );
     ok( ( $obs->{sockets} // 0 ) >= 2, 'client half: and the library reconnects' );
     ok( $obs->{replayed}, 'client half: subscriptions replay on the reconnect' );
@@ -530,13 +568,7 @@ SKIP: {
     # stands yet - and proven to bite: an unguarded five
     # second timer injected at the stale close opened a
     # second socket and published reconnecting under it.
-    my $eout = '';
-    if ( open my $efh, '-|', 'node', $driver, $lib, 'explicit-close' ) {
-        local $/;
-        $eout = <$efh> // '';
-        close $efh;
-    }
-    my $x  = ( eval { JSON::PP->new->decode($eout) } // {} )->{explicit} // {};
+    my $x = $run_node->('explicit-close')->{explicit} // {};
     my $xp2 = $x->{premise} // {};
     my $xa  = $xp2->{armed} // {};
     ok( ( $xa->{closeCalls} // 0 ) >= 1 && ( $xa->{readyState} // 0 ) == 2
@@ -547,20 +579,13 @@ SKIP: {
           && ( $x->{output} // '' ) =~ /explicit-partial/
           && ( $x->{afterWatchdog}{sockets} // 0 ) == 1
           && ( $x->{sockets} // 0 ) == 1
+          && join( ',', @{ $xp2->{states} // [] } )
+             eq join( ',', @{ $xa->{states} // [] } )
           && join( ',', @{ $x->{states} // [] } )
-             eq join( ',', @{ $xp2->{states} // [] } ),
+             eq join( ',', @{ $xa->{states} // [] } ),
         'watchdog: an explicit D2WS.close() stays closed - armed watchdog and late close open nothing, publish nothing' )
       or diag 'explicit: ' . JSON::PP->new->canonical->encode($x);
-    my $run_mode = sub {
-        my ($mode) = @_;
-        my $mode_out = '';
-        if ( open my $mfh, '-|', 'node', $driver, $lib, $mode ) {
-            local $/;
-            $mode_out = <$mfh> // '';
-            close $mfh;
-        }
-        return eval { JSON::PP->new->decode($mode_out) } // {};
-    };
+    my $run_mode = $run_node;
     # Late frame on a stale-closing socket (CodeRabbit,
     # PR 566), its own invocation. Red today: noteFrame
     # clears stale and fires open for a socket standing in
@@ -688,6 +713,59 @@ SKIP: {
           && ( grep { $_ eq 'ws:collector:flow549' } @{ $rl->{replay} // [] } ),
         'client half: an explicit close inside the stale window leaks no fresh-declaration mark - the next stale close replays no short form' )
       or diag 'retire replay sent: ' . join( ' | ', @{ $rl->{replay} // [] } );
+    # Retained page handlers (CodeRabbit PR 566 Major,
+    # 19 Dec 2026). Red today, run evidence: both
+    # sequences sent the helper leave once and the frame
+    # after it was discarded - the second unsubscribe and
+    # the reviving helper's cleanup each overwrote the
+    # saved page handlers with an empty list, so the
+    # page's resubscribe restored no ownership.
+    my $rh  = $run_mode->('retained-handlers')->{retained} // {};
+    my $rha = $rh->{premiseA} // {};
+    my $rhb = $rh->{premiseB} // {};
+    ok( ( grep { $_ eq 'a-revived' } @{ $rha->{got} // [] } )
+          && ( grep { $_ eq 'ws:cmd:double549:fix549.echo' }
+               @{ $rha->{resubscribed} // [] } )
+          && ( $rhb->{reviveSettled} // '' ) eq 'rejected:timeout'
+          && ( grep { $_ eq 'unsubscribe ws:cmd:helper549:fix549.echo' }
+               @{ $rhb->{reviveSent} // [] } )
+          && ( grep { $_ eq 'b-revived' } @{ $rhb->{got} // [] } )
+          && ( grep { $_ eq 'ws:cmd:helper549:fix549.echo' }
+               @{ $rhb->{resubscribed} // [] } ),
+        'retained premise: both entries were left with none active, resubscribed, and delivering again' )
+      or diag 'retained: ' . JSON::PP->new->canonical->encode($rh);
+    ok( ( $rh->{settledA} // '' ) eq 'rejected:timeout'
+          && !( $rh->{leavesA} // 1 )
+          && ( grep { $_ eq 'a-after' } @{ $rh->{gotA} // [] } ),
+        'client half: a double unsubscribe keeps the saved page handlers - a later helper timeout sends no leave' )
+      or diag 'retained A: leaves=' . ( $rh->{leavesA} // '?' )
+        . ' got=' . join( ',', @{ $rh->{gotA} // [] } );
+    ok( ( $rh->{settledB} // '' ) eq 'rejected:timeout'
+          && !( $rh->{leavesB} // 1 )
+          && ( grep { $_ eq 'b-after' } @{ $rh->{gotB} // [] } ),
+        'client half: a reviving helper cleanup keeps the saved page handlers - a later helper timeout sends no leave' )
+      or diag 'retained B: leaves=' . ( $rh->{leavesB} // '?' )
+        . ' got=' . join( ',', @{ $rh->{gotB} // [] } );
+    # The connection outcome after the stale mark
+    # (CodeRabbit, PR 566). The header contract: a call
+    # still silent at the stale mark rejects as connection
+    # carrying what it collected. Red today, run evidence:
+    # timeoutMs expiring inside the watchdog window
+    # rejected as timeout, so the close never delivered
+    # the documented outcome.
+    my $st  = $run_mode->('stale-timeout')->{staleTimeout} // {};
+    my $stp = $st->{premise} // {};
+    ok( ( $stp->{control} // '' ) eq 'rejected:timeout'
+          && ( $stp->{pendingBefore} // '' ) eq 'pending'
+          && ( $stp->{closeCalls} // 0 ) >= 1
+          && ( $stp->{readyState} // 0 ) == 2
+          && ( grep { $_ eq 'stale' } @{ $stp->{states} // [] } ),
+        'stale timeout premise: a timeout before the mark stays timeout, the judged call stood pending into a stuck stale close' )
+      or diag 'stale timeout: ' . JSON::PP->new->canonical->encode($st);
+    ok( ( $st->{settled} // '' ) eq 'rejected:connection'
+          && ( $st->{output} // '' ) =~ /stale-partial/,
+        'client half: a timeout expiring after the stale mark never replaces the connection outcome' )
+      or diag 'stale timeout settled: ' . ( $st->{settled} // '?' );
 }
 
 

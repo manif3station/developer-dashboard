@@ -382,6 +382,121 @@ globalThis.WebSocket = FakeWS;
       sockets: FakeWS.all.length, states } }));
     process.exit(0);
   }
+  // Retained page handlers (CodeRabbit PR 566 Major,
+  // 19 Dec 2026), its own invocation. Both leave paths
+  // overwrote retainedPageHandlers with the current page
+  // handlers, so a leave finding none active lost the
+  // saved list. Sequence one: the page unsubscribes
+  // twice, then resubscribes - the second leave must not
+  // empty what the first saved. Sequence two: the page
+  // leaves, a helper revives the entry and its cleanup
+  // leaves the live entry, then the page resubscribes -
+  // the helper's leave must not empty it either. In both,
+  // a later helper timeout must send no leave against a
+  // subscription the page is listening to again.
+  if (process.argv[3] === 'retained-handlers') {
+    globalThis.D2WS.connect({ url: 'ws://127.0.0.1:9/ws' });
+    const only = FakeWS.all[0];
+    only.openNow();
+    async function helperTimeout(name) {
+      let settled = 'pending';
+      globalThis.D2WS.runCommand('fix549.echo',
+        { identity: name, timeoutMs: 100 })
+        .then(() => { settled = 'resolved'; },
+              (e) => { settled = 'rejected:' + (e && e.kind); });
+      await sleep(400);
+      return settled;
+    }
+    const a = 'ws:cmd:double549:fix549.echo';
+    const gotA = [];
+    globalThis.D2WS.subscribe(a, (f) => gotA.push(f.raw));
+    only.frame(a, 'a-before');
+    globalThis.D2WS.unsubscribe(a);
+    globalThis.D2WS.unsubscribe(a);
+    const atResubA = only.sent.length;
+    globalThis.D2WS.resubscribe(a);
+    only.frame(a, 'a-revived');
+    await sleep(50);
+    const premiseA = { got: gotA.slice(),
+      resubscribed: only.sent.slice(atResubA) };
+    const atHelperA = only.sent.length;
+    const settledA = await helperTimeout('double549');
+    const leavesA = only.sent.slice(atHelperA).filter(
+      (m) => m === 'unsubscribe ' + a).length;
+    only.frame(a, 'a-after');
+    const b = 'ws:cmd:helper549:fix549.echo';
+    const gotB = [];
+    globalThis.D2WS.subscribe(b, (f) => gotB.push(f.raw));
+    only.frame(b, 'b-before');
+    globalThis.D2WS.unsubscribe(b);
+    const atReviveB = only.sent.length;
+    const reviveSettled = await helperTimeout('helper549');
+    const reviveSent = only.sent.slice(atReviveB);
+    const atResubB = only.sent.length;
+    globalThis.D2WS.resubscribe(b);
+    only.frame(b, 'b-revived');
+    await sleep(50);
+    const premiseB = { got: gotB.slice(), reviveSettled, reviveSent,
+      resubscribed: only.sent.slice(atResubB) };
+    const atHelperB = only.sent.length;
+    const settledB = await helperTimeout('helper549');
+    const leavesB = only.sent.slice(atHelperB).filter(
+      (m) => m === 'unsubscribe ' + b).length;
+    only.frame(b, 'b-after');
+    await sleep(50);
+    console.log(JSON.stringify({ retained: { premiseA, settledA,
+      leavesA, gotA, premiseB, settledB, leavesB, gotB } }));
+    process.exit(0);
+  }
+  // The connection outcome after the stale mark
+  // (CodeRabbit PR 566, 19 Dec 2026), its own invocation.
+  // The header contract: a call still silent at the stale
+  // mark rejects as connection, carrying what it
+  // collected, the close completed by the five second
+  // watchdog where the event never lands. Here timeoutMs
+  // expires inside that watchdog window, after the mark:
+  // the timer must not replace the documented outcome
+  // with timeout. A control call whose timeout expires
+  // before any stale mark still rejects as timeout.
+  if (process.argv[3] === 'stale-timeout') {
+    const states = [];
+    globalThis.D2WS.onstate((s) => states.push(s));
+    globalThis.D2WS.connect({ url: 'ws://127.0.0.1:9/ws' });
+    const only = FakeWS.all[0];
+    only.openNow();
+    let control = 'pending';
+    globalThis.D2WS.runCommand('fix549.echo',
+      { identity: 'control549', timeoutMs: 100 })
+      .then(() => { control = 'resolved'; },
+            (e) => { control = 'rejected:' + (e && e.kind); });
+    await sleep(300);
+    let settled = 'pending', output = null;
+    globalThis.D2WS.runCommand('fix549.echo',
+      { identity: 'staletimeout549', timeoutMs: 3000 })
+      .then(() => { settled = 'resolved'; },
+            (e) => { settled = 'rejected:' + (e && e.kind);
+                     output = e && e.output; });
+    only.frame('ws:cmd:staletimeout549:fix549.echo', 'stale-partial');
+    only.closeCalls = 0;
+    only.close = function () {
+      this.closeCalls++;
+      if (!this.closedAt) this.closedAt = realNow();
+      this.closed = true; this.readyState = 2;
+    };
+    const pendingBefore = settled;
+    now += 46000;
+    for (let i = 0; i < 30 && !only.closeCalls; i++) { await sleep(100); now += 100; }
+    const premise = { control, pendingBefore,
+      closeCalls: only.closeCalls, readyState: only.readyState,
+      sockets: FakeWS.all.length, states: states.slice() };
+    // Past timeoutMs and the watchdog bound alike.
+    for (let i = 0; i < 100 && settled === 'pending'; i++) {
+      await sleep(100); now += 100;
+    }
+    console.log(JSON.stringify({ staleTimeout: { premise,
+      settled, output, states, sockets: FakeWS.all.length } }));
+    process.exit(0);
+  }
   const states = [];
   globalThis.D2WS.onstate((s) => states.push(s));
   globalThis.D2WS.connect({ url: 'ws://127.0.0.1:9/ws' });
