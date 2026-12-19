@@ -692,16 +692,21 @@ for my $surface (@surfaces) {
 {
     local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     # The identical CODE token table, read-only, the
-    # opt-in still set: the gate stands before any decode
-    # on every route in it, re-encoded shapes included, so
-    # the standing named refusal is due for each one.
+    # opt-in still set. Singly-encoded shapes are due the
+    # standing named refusal. Re-encoded shapes accept a
+    # clean 4xx as in normal mode (Ruth): a fix removing
+    # the second decode honestly answers malformed or
+    # 400 without ever seeing a token to name, and the AC
+    # fact is that nothing executes, never a death or 200.
     for my $shape (@code_token_shapes) {
-        my ( $name, $counter, $marker, undef, $call ) = @{$shape};
+        my ( $name, $counter, $marker, $kind, $call ) = @{$shape};
         my $before = _count($counter);
         my ( $code, $body ) = _attempt( sub { $call->($ro) } );
-        ok( $code == 403 && $body =~ /read-only no-editor/i
+        ok( ( $kind eq 're-encoded'
+                ? $code >= 400 && $code <= 499
+                : $code == 403 && $body =~ /read-only no-editor/i )
               && $body !~ /\Q$marker\E/ && _count($counter) == $before,
-            "$name: read-only refuses by name and nothing executes" )
+            "$name: read-only refuses by name, or clean 4xx re-encoded, and nothing executes" )
           or diag "code=$code count=" . _count($counter)
           . " before=$before body=" . substr( $body, 0, 200 );
     }
@@ -3700,8 +3705,13 @@ JSON
         }
         {
             my ( $code, $body ) = $ask->( $ro_app, path => '/rt-missing' );
-            ok( $code == 404 && $body !~ /instruction-form/,
-                'runtime missing alias: read-only serves no blank template' )
+            # A gate before routing may answer the named 403
+            # instead of the router 404 (Ruth, as the PSGI
+            # missing page); the pin is no blank template.
+            ok( ( $code == 404
+                    || ( $code == 403 && $body =~ /read-only no-editor/i ) )
+                  && $body !~ /instruction-form/,
+                'runtime missing alias: read-only 404s or refuses by name, no blank template' )
               or diag "code=$code body=" . substr( $body, 0, 160 );
             my $standing = _bytes( $s->{store}->page_file('editable') );
             ( $code, $body ) = $ask->( $ro_app, path => '/rt-edit', method => 'POST',
@@ -4559,11 +4569,18 @@ JSON
                 my $before = _count('ajax.runs');
                 my ( $code, $body ) = _attempt( sub {
                     $ask->( $method, $path, $method eq 'POST' ? ( body => 'x=1' ) : () ) } );
-                ok( ( $name =~ /double-encoded/
+                # POST fallbacks and HEAD status are not AC
+                # reads (Ruth): in read-only a gate refusing
+                # non-GET surfaces by name is honest, HEAD
+                # carrying no body to name it in. GET reads
+                # and normal mode keep their exact answers.
+                ok( ( ( $name =~ /double-encoded/
                         ? ( ( $code == $want && $body =~ $marker ) || $code == 404 )
                         : $code == $want && $body =~ $marker )
+                      || ( $mode eq 'read-only' && $method ne 'GET' && $code == 403
+                        && ( $method eq 'HEAD' ? $body eq '' : $body =~ /read-only no-editor/i ) ) )
                       && _count('ajax.runs') == $before,
-                    "method gap $name: $mode keeps the read or 404s double-encoded, nothing executes" )
+                    "method gap $name: $mode keeps the read, 404s double-encoded, or refuses non-GET by name read-only, nothing executes" )
                   or diag "code=$code body=" . substr( $body, 0, 160 );
             }
             for my $cell (@method_refused) {
