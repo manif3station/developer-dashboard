@@ -1779,6 +1779,28 @@ my $result = eval {
             { kind => 'descendant',
               rows => [ { pid => 618001,
                           started => $cell eq 'stampwin' ? '123456' : '0' } ] } ) }
+    elsif ( $cell eq 'stampresolver' ) {
+        # Iris re-attack 956890f5e: stampwin judges the bound,
+        # not the spelling - a bare _bounded_system('powershell')
+        # fix greens it. Clean PATH like census: only resolver
+        # can reach fake; empty over bare decoy, fallback reds.
+        my $resolved = ( $ENV{FAKE618_RESOLVER} || '' ) eq 'empty'
+          ? '' : $fake;
+        *Developer::Dashboard::CommandRunner::_powershell_command =
+          sub { $resolved };
+        *Developer::Dashboard::ProcessSupervision::_powershell_command =
+          sub { $resolved };
+        *Developer::Dashboard::CommandRunner::_taskkill_command =
+          sub { $fake };
+        *Developer::Dashboard::CommandRunner::is_windows = sub { 1 };
+        my $dir = $fake =~ s{/[^/]+\z}{}r;
+        local $ENV{PATH} = $resolved eq '' ? $dir : '/nonexistent618';
+        my $bare = -e "$ENV{PATH}/powershell" ? 1 : 0;
+        my $v = Developer::Dashboard::CommandRunner::_signal_proven(
+            'TASKKILL', 618001,
+            { kind => 'descendant',
+              rows => [ { pid => 618001, started => '123456' } ] } );
+        sprintf '%d/%s', $bare, defined $v ? $v : 'undef' }
     elsif ( $cell eq 'reap618' ) {
         # The real bounded road whole. On Windows its tree
         # ender is the one stub, sending the real kill the
@@ -4342,7 +4364,14 @@ SKIP: {
     ok( $g->{finished} && defined $g->{inside} && $g->{inside} < 2.8,
         'reap -1 grace: answers inside the bound plus grace allowance, not bound plus 2.25' )
       or diag _evidence($g);
-    _no_logged_pid_live( $g, 'reap -1 grace' );
+    # Iris: Windows tree ender stubbed to kill 9 cmd root;
+    # perl fake child may hang logged, leak would red a
+    # correct fix for the stub. POSIX decides leak here.
+    SKIP: {
+        skip 'reap -1 grace leak: stubbed Windows tree end, POSIX decides', 1
+          if $win;
+        _no_logged_pid_live( $g, 'reap -1 grace' );
+    }
 }
 SKIP: {
     skip 'reap -1 reap shape: Windows sends one tree end, no TERM then KILL pair to stage it', 5
@@ -4419,6 +4448,34 @@ SKIP: {
       or diag _evidence($e);
     ok( $e->{finished} && defined $e->{inside} && $e->{inside} < 2,
         'census resolver empty: unknown answers fast, no wait burnt' )
+      or diag _evidence($e);
+}
+
+SKIP: {
+    skip 'stamp resolver: real Windows CreateProcess searches system directories, simulated leg decides spelling', 6
+      if $win;
+    my $r = _run( 'stampresolver', FAKE618_MODE => 'emit',
+        FAKE618_EMIT => '123456', FAKE618_DEADLINE => 4 );
+    like( $r->{result} || '', qr{\A0/},
+        'stamp resolver premise: no bare powershell on PATH' )
+      or diag _evidence($r);
+    is( $r->{result}, '0/1',
+        'stamp resolver: resolved PowerShell exact stamp sends' )
+      or diag _evidence($r);
+    like( $r->{invoked}, qr/Get-CimInstance/,
+        'stamp resolver: resolved fake really ran CIM read' )
+      or diag _evidence($r);
+    my $e = _run( 'stampresolver', FAKE618_MODE => 'emit',
+        FAKE618_EMIT => '123456', FAKE618_DEADLINE => 4,
+        FAKE618_RESOLVER => 'empty' );
+    is( $e->{result}, '1/0',
+        'stamp resolver empty: unknown over bare decoy, nobody signalled' )
+      or diag _evidence($e);
+    is( $e->{invoked}, '',
+        'stamp resolver empty: nothing run over empty resolution' )
+      or diag _evidence($e);
+    ok( $e->{finished} && defined $e->{inside} && $e->{inside} < 2,
+        'stamp resolver empty: unknown answers fast' )
       or diag _evidence($e);
 }
 
