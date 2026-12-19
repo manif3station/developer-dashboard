@@ -345,6 +345,23 @@ sub _mark618 {
 }
 BEGIN { _mark618('boot') }
 use Time::HiRes qw(time);
+# Poll witness (Ruth re-check, item 1): the seam each wait
+# loop judges records every look with its clock, so a
+# check-once, sleep-the-whole-window, refuse fix is seen
+# for what it is - one look - however true its timing and
+# verdict stand. FAKE618_DIES flips that same seam from
+# standing to gone that many seconds into the cell, the
+# dies-mid-wait staging: a loop that really re-checks
+# answers clean just after the death, a loop that slept
+# whole refuses over a pid long gone.
+my $start618;
+my $deadline618;
+my @polls618;
+sub _poll618 { push @polls618, time(); return }
+sub _standing618 {
+    !defined $ENV{FAKE618_DIES} || !defined $start618
+      || time() < $start618 + $ENV{FAKE618_DIES};
+}
 use IPC::Open3 qw(open3);
 _mark618('compiled');
 my ( $cell, $fake ) = @ARGV;
@@ -416,7 +433,10 @@ my $real_pid_running =
 *Developer::Dashboard::RuntimeManager::is_windows = sub { 1 };
 *Developer::Dashboard::RuntimeManager::_taskkill_command = sub { $fake };
 *Developer::Dashboard::RuntimeManager::_powershell_command = sub { $fake };
-*Developer::Dashboard::RuntimeManager::_pid_is_running = sub { 1 };
+*Developer::Dashboard::RuntimeManager::_pid_is_running = sub {
+    _poll618()
+      if $cell =~ /\A(?:teardownwait|supervisorwait|ensurecollector)\z/;
+    _standing618() ? 1 : 0 };
 *Developer::Dashboard::CollectorRunner::_taskkill_command = sub { $fake };
 my $real_col_proof =
   \&Developer::Dashboard::CollectorRunner::_signal_proof_holds;
@@ -557,6 +577,8 @@ my $encode = sub {
       scalar @seen;
 };
 my $t0 = time();
+$start618 = $t0;
+$deadline618 = defined $span ? $t0 + $span : undef;
 $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE = $t0 + $span
   if defined $span;
 _mark618('before-cell');
@@ -731,20 +753,24 @@ my $result = eval {
     elsif ( $cell eq 'latewatch' || $cell eq 'lateclear' ) {
         my $live = $cell eq 'latewatch';
         *Developer::Dashboard::RuntimeManager::_listener_pids_for_port =
-          sub { $live ? (618001) : () };
+          sub { _poll618(); $live && _standing618() ? (618001) : () };
         *Developer::Dashboard::RuntimeManager::_proven_serve_listeners =
-          sub { $live ? (618001) : () };
+          sub { $live && _standing618() ? (618001) : () };
         *Developer::Dashboard::RuntimeManager::_web_start_processes_for_port = sub { () };
         *Developer::Dashboard::RuntimeManager::_proc_tree_rows =
-          sub { [ { pid => 618001, ppid => 1, ticks => 123, state => 'S' } ] };
+          sub { _standing618()
+              ? [ { pid => 618001, ppid => 1, ticks => 123, state => 'S' } ]
+              : [ { pid => 618900, ppid => 1, ticks => 1, state => 'S' } ] };
         *Developer::Dashboard::RuntimeManager::_gated_signal = sub { 1 };
         *Developer::Dashboard::RuntimeManager::_checked_proof = sub { {} };
         *Developer::Dashboard::RuntimeManager::_reap_child_processes = sub { 1 };
         my $r = $rt->_stop_web_late_generations( 61987, [], 1 );
         ( ref $r eq 'HASH' && $r->{618001} ) ? 'standing618001' : 'clean' }
     elsif ( $cell eq 'portwait' || $cell eq 'winprovenwait' ) {
-        *Developer::Dashboard::RuntimeManager::_listener_pids_for_port = sub { (618001) };
-        *Developer::Dashboard::RuntimeManager::_proven_serve_listeners = sub { (618001) };
+        *Developer::Dashboard::RuntimeManager::_listener_pids_for_port =
+          sub { _poll618(); _standing618() ? (618001) : () };
+        *Developer::Dashboard::RuntimeManager::_proven_serve_listeners =
+          sub { _standing618() ? (618001) : () };
         *Developer::Dashboard::RuntimeManager::_web_start_processes_for_port = sub { () };
         my $v = $cell eq 'portwait' ? $rt->_wait_for_port_release(61987)
           : $rt->_wait_for_windows_proven_port_release(61987);
@@ -761,7 +787,9 @@ my $result = eval {
         *Developer::Dashboard::RuntimeManager::_write_ajax_spawn_record = sub { 1 };
         *Developer::Dashboard::RuntimeManager::_signal_ajax_record = sub { 1 };
         *Developer::Dashboard::RuntimeManager::_ajax_record_anything_standing =
-          sub { $cell eq 'ajaxgrace' ? $admitted : 1 };
+          sub { _poll618() if $cell eq 'ajaxposix';
+                $cell eq 'ajaxgrace' ? $admitted
+                  : _standing618() ? 1 : 0 };
         *Developer::Dashboard::RuntimeManager::_admit_ajax_records_published_since = sub {
             return ( [], undef, 0 ) if $cell ne 'ajaxgrace' || $admitted;
             $admitted = 1;
@@ -814,11 +842,19 @@ my $result = eval {
         *Developer::Dashboard::RuntimeManager::_terminate_recorded_ajax_trees = sub { 1 };
         *Developer::Dashboard::RuntimeManager::_generation_state = sub { 'standing' };
         *Developer::Dashboard::RuntimeManager::_cleanup_web_files = sub { 1 };
+        # Counting wrapper, never a double: the real check
+        # still reads this driver live by kill 0 on every
+        # look; only the looks themselves are witnessed.
+        my $real_shutdown =
+          \&Developer::Dashboard::RuntimeManager::_wait_for_windows_web_shutdown;
+        *Developer::Dashboard::RuntimeManager::_wait_for_windows_web_shutdown =
+          sub { _poll618(); $real_shutdown->(@_) };
         my $v = $rt->stop_web; defined $v && $v ? 1 : 0 }
     elsif ( $cell eq 'collectorgroup' || $cell eq 'collectorworkers'
             || $cell eq 'collectorloop' ) {
         *Developer::Dashboard::CollectorRunner::is_windows = sub { 0 };
-        *Developer::Dashboard::CollectorRunner::_pid_is_running = sub { 1 };
+        *Developer::Dashboard::CollectorRunner::_pid_is_running =
+          sub { _poll618(); _standing618() ? 1 : 0 };
         *Developer::Dashboard::CollectorRunner::_signal_proven = sub { 1 };
         *Developer::Dashboard::CollectorRunner::_loop_start_token = sub { { ticks => 123 } };
         *Developer::Dashboard::CollectorRunner::_generation_at_kill = sub { 'exact' };
@@ -851,6 +887,7 @@ my $result = eval {
             *Developer::Dashboard::CollectorRunner::_kill_proven_group_members = $kill_from_census;
             *Developer::Dashboard::CollectorRunner::_terminate_loop_workers = sub { 1 };
             *Developer::Dashboard::CollectorRunner::_state_recorded_at = sub { undef };
+            $cr->{collectors} = bless { marked => 0 }, 'Fake618Store';
             my $v = $cr->stop_loop('x618'); defined $v && $v ? 1 : 0
         } }
     elsif ( $cell =~ /\Aloopscan(win)?\z/ ) {
@@ -1437,7 +1474,9 @@ my $result = eval {
             my ( $verb, $name, $n ) = @_;
             $wg{$name} = 0 if !defined $wg{$name};
             if ( $verb eq 'add' ) {
+                _poll618();
                 $wg{$name} += defined $n ? $n : 1;
+                $wg{$name} = 0 if !_standing618();
                 return $wg{$name};
             }
             return --$wg{$name} if $verb eq 'done';
@@ -1645,6 +1684,12 @@ my $result = eval {
     else { die "unknown cell $cell" }
 };
 my $err = $@ || '';
+if (@polls618) {
+    my @pre = defined $deadline618
+      ? grep { $_ < $deadline618 } @polls618 : @polls618;
+    _mark618( sprintf 'polls618=%d/%.2f/%d', scalar @pre,
+        @pre > 1 ? $pre[-1] - $pre[0] : 0, scalar @polls618 );
+}
 _mark618('after-cell');
 _finish618( $t0, $result, $err, \@warnings );
 PERL
@@ -1669,6 +1714,7 @@ sub _run {
     $ENV{FAKE618_HELPER} = $helper;
     $ENV{PATH} = join( $win ? ';' : ':', $fakebin, $ENV{PATH} || '' );
     delete $ENV{FAKE618_DEADLINE};
+    delete $ENV{FAKE618_DIES};
     $ENV{$_} = $env{$_} for keys %env;
     # Real file handles, dup form only (Jenkins 1287,
     # Windows, the root staging bug): this used to pass a
@@ -3445,9 +3491,10 @@ for my $case (
 # already crosses a live deadline in wswedged above. These
 # cells spawn nothing - the standing work is staged at the
 # poll seams - so the inside timer is the wait itself: at
-# least 1.15 seconds is the poll premise (the loop really
-# slept and polled before the deadline; an entry refusal or a
-# vacuous staging answers at once), and under 2.7 for a 1.5
+# least 1.15 seconds says the wait ran (an entry refusal or a
+# vacuous staging answers at once), never that it polled -
+# that premise is witnessed at the seam itself below - and
+# under 2.7 for a 1.5
 # second deadline reds every natural window here (measured natural
 # windows 3.25 to 11.5 seconds, the shortest collectorgroup)
 # while leaving 1.2 seconds of scheduling slack on a loaded
@@ -3464,11 +3511,43 @@ sub _crosses {
         "$name crossing: cut at the shared deadline, never its whole natural window" )
       or diag _evidence($r);
 }
+# The poll premise, staged not claimed (Ruth re-check,
+# item 1). Timing and verdict alone greened check once,
+# sleep min(remaining, natural) whole, refuse: true bounds
+# over a pid dead 0.2 seconds after its TERM, the full grace
+# waited anyway. The driver now witnesses every look at the
+# seam each loop judges - liveness, listeners, the ajax
+# standing read, the real Windows shutdown check counted
+# through a delegating wrapper, the waitgroup count - with
+# its clock. Before the deadline, never total: a loop whose
+# charged sleeps run out spins its remaining nominal polls
+# at once past the deadline, and those looks prove nothing.
+# At least 4 looks spanning at least 0.8 seconds inside a
+# 1.5 second budget (measured 14 to 17 looks over about 1.4
+# seconds, 0.1 second intervals) reds one look, a spin at
+# entry, and a spin after the sleep, with scheduling slack
+# many times over. ajaxgrace alone is exempt, by design:
+# its fresh-TERM grace is a fixed sleep with no condition
+# to poll, and the settle poll after it is ajaxposix's own
+# loop, witnessed there.
+sub _poll_witness {
+    my ($r) = @_;
+    return $r->{marks} =~ /polls618=(\d+)\/([0-9.]+)\/(\d+)/
+      ? ( $1, $2, $3 ) : ( 0, 0, 0 );
+}
+sub _really_polled {
+    my ( $r, $name ) = @_;
+    my ( $pre, $span ) = _poll_witness($r);
+    ok( $pre >= 4 && $span >= 0.8,
+        "$name poll premise: really re-checked before the deadline ($pre looks over $span seconds), never check once and sleep whole" )
+      or diag _evidence($r);
+}
 for my $cell (qw(teardownwait winshutdown portwait winprovenwait
                  ajaxposix ajaxgrace supervisorwait ensurecollector
                  collectorworkers collectorloop)) {
     my $r = _run( $cell, FAKE618_MODE => 'ok', FAKE618_DEADLINE => 1.5 );
     _crosses( $r, $cell, 1.5 );
+    _really_polled( $r, $cell ) if $cell ne 'ajaxgrace';
     _refuses( $r, "$cell crossing: work remains, verdict not clean" );
 }
 for my $case ( [ 'latewatch', 'standing618001' ],
@@ -3477,10 +3556,68 @@ for my $case ( [ 'latewatch', 'standing618001' ],
     my ( $cell, $standing ) = @{$case};
     my $r = _run( $cell, FAKE618_MODE => 'ok', FAKE618_DEADLINE => 1.5 );
     _crosses( $r, $cell, 1.5 );
+    _really_polled( $r, $cell );
     ok( $r->{finished}
           && ( ( $r->{result} || '' ) eq $standing || _named_die($r) ),
         "$cell crossing: survivor named in the return or a named die, never clean" )
       or diag "text=$r->{text}";
+}
+
+# Dies mid-wait, the behaviour the counters witness: the
+# standing work ends 0.35 seconds into a wait whose deadline
+# stands 30 seconds away, so only re-checking can answer
+# before the natural window (3 to 10 seconds here). Clean,
+# at or after the death - a vacuous gone-at-entry staging
+# answers at once and reds on the floor - and under 1.8,
+# where check-once-sleep-whole refuses at its whole window
+# over work long gone. Every loop shape that can be staged
+# dying takes it, the WebSocket waitgroup included (its
+# count falls at 0.8, stop_web's own road before the
+# companion being the wider staging). Two named counter-only
+# shapes: winshutdown waits on this driver itself by real
+# kill 0, which cannot die mid-wait and still report, and
+# ajaxgrace's fixed grace above. The late watch dies too,
+# judged on its own terms below: its return names every
+# generation it admitted, gone or not, so time decides -
+# the death plus its 2 second quiet window, never the 10
+# second watch whole.
+for my $case (
+    [ 'teardownwait',     1,          0.35 ],
+    [ 'portwait',         1,          0.35 ],
+    [ 'winprovenwait',    1,          0.35 ],
+    [ 'ajaxposix',        1,          0.35 ],
+    [ 'supervisorwait',   1,          0.35 ],
+    [ 'ensurecollector',  1,          0.35 ],
+    [ 'collectorworkers', 1,          0.35 ],
+    [ 'collectorloop',    1,          0.35 ],
+    [ 'collectorgroup',   'clean',    0.35 ],
+    [ 'wswedged',         'undef/0/0', 0.8 ],
+  )
+{
+    my ( $cell, $want, $dies ) = @{$case};
+    my $r = _run( $cell, FAKE618_MODE => 'ok', FAKE618_DEADLINE => 30,
+        FAKE618_DIES => $dies );
+    ok( $r->{finished} && defined $r->{result} && $r->{result} eq $want
+          && defined $r->{inside}
+          && $r->{inside} >= $dies - 0.05 && $r->{inside} < 1.8,
+        "$cell dies mid-wait: clean just after the death at $dies seconds, never the full grace over work gone, never gone at entry" )
+      or diag _evidence($r);
+    my ($looks) = _poll_witness($r);
+    ok( $looks >= 3,
+        "$cell dies mid-wait premise: the seam was really looked at ($looks looks), the death was seen, not assumed" )
+      or diag _evidence($r);
+}
+{
+    my $r = _run( 'latewatch', FAKE618_MODE => 'ok',
+        FAKE618_DEADLINE => 30, FAKE618_DIES => 0.35 );
+    ok( $r->{finished} && defined $r->{inside}
+          && $r->{inside} >= 2 && $r->{inside} < 5,
+        'latewatch dies mid-wait: death plus its quiet window answers, never the 10 second watch whole' )
+      or diag _evidence($r);
+    my ($looks) = _poll_witness($r);
+    ok( $looks >= 10,
+        "latewatch dies mid-wait premise: polled through the death and the quiet window ($looks looks)" )
+      or diag _evidence($r);
 }
 
 # One cumulative slow-success cell, the central acceptance:
@@ -3501,17 +3638,37 @@ for my $case ( [ 'latewatch', 'standing618001' ],
 # to the cut command - that fault is named on its own cells
 # above, and this cell judges charging, which the counts
 # decide either way.
+# Windows is judged on the bounds spawn cannot falsify
+# (Ruth re-check, item 2), never skipped and never by
+# widening POSIX: this is a spawn cell, the fake is cmd
+# plus a perl, and the file's own record is 12 seconds of
+# cold startup on that leg, so the floors above - two
+# starts, a success ended, 3.2 seconds inside, 6.5 over a
+# 4 second deadline plus its 2 second reap burn - red an
+# innocent product for its spawns alone. The ceilings no
+# spawn can move: three 1.5 second sleeps never fit a 4
+# second budget however fast the spawn, so ended at most 2
+# stands exact, the tail never starts, and under 10 seconds
+# still reds a reset-on-success fix whole (eight sleeps
+# alone are 12, before any spawn) while leaving the reap
+# burn and scheduling 4 seconds of slack. What slow spawn
+# costs there is named, not hidden: entry-only charging
+# may end only two on that leg and pass, so POSIX, where
+# spawn is hundredths, decides entry-only; Windows decides
+# reset, tail and ended ceiling for real.
 {
     my $r = _run( 'exact', FAKE618_MODE => 'slow15', FAKE618_DEADLINE => 4 );
     my $invoked = () = $r->{invoked} =~ /^PID=/mg;
-    ok( $invoked >= 2 && $invoked <= 4,
+    ok( $invoked >= ( $win ? 1 : 2 ) && $invoked <= 4,
         "cumulative slow success: only the commands the one budget holds ever start (invoked $invoked of 8)" )
       or diag _evidence($r);
-    ok( defined $r->{result} && $r->{result} =~ /\A[12]\z/,
+    ok( defined $r->{result}
+          && $r->{result} =~ ( $win ? qr/\A[012]\z/ : qr/\A[12]\z/ ),
         'cumulative slow success: ended count honest and short, no success past the deadline, clock never reset' )
       or diag _evidence($r);
     ok( $r->{finished} && defined $r->{inside}
-          && $r->{inside} >= 3.2 && $r->{inside} < 6.5,
+          && ( $win || $r->{inside} >= 3.2 )
+          && $r->{inside} < ( $win ? 10 : 6.5 ),
         'cumulative slow success: the whole sequence answers at the one deadline plus reap, never eight private budgets' )
       or diag _evidence($r);
     unlike( $r->{invoked}, qr/61800[678]/,
@@ -3568,14 +3725,19 @@ for my $case (
     [ 'teardowngone', 1,             { FAKE618_DEADLINE => 30 } ],
     [ 'ajaxnone',     1,             { FAKE618_DEADLINE => 30 } ],
     [ 'colkillclean', 'ok/1/1/1/0/0/1', { FAKE618_DEADLINE => 30 } ],
-    [ 'directweb',    '180/1/1/1/3',   {} ],
-    [ 'directcol',    '180/1/1/1/2',   {} ],
-    [ 'directall',    '180/1/1/1/5',   {} ],
+    # 179 or 180, the direct entries' own judgement above,
+    # word for word: an exact 180 here was a second, stricter
+    # spelling of the same encoded span.
+    [ 'directweb',    qr/\A(?:179|180)\/1\/1\/1\/3\z/, {} ],
+    [ 'directcol',    qr/\A(?:179|180)\/1\/1\/1\/2\z/, {} ],
+    [ 'directall',    qr/\A(?:179|180)\/1\/1\/1\/5\z/, {} ],
   )
 {
     my ( $cell, $want, $env ) = @{$case};
     my $r = _run( $cell, FAKE618_MODE => 'ok', %{$env} );
-    is( $r->{result}, $want, "$cell normal road: clean result stands" )
+    ok( defined $r->{result}
+          && ( ref $want ? $r->{result} =~ $want : $r->{result} eq $want ),
+        "$cell normal road: clean result stands" )
       or diag _evidence($r);
     ok( $r->{finished} && defined $r->{inside} && $r->{inside} < 1.5,
         "$cell normal road: fast, no grace or private sleep taken whole" )
