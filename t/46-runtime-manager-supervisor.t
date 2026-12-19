@@ -516,7 +516,16 @@ ok(
         my ( undef, $command ) = @_;
         return "C:/dd/$command";
     };
+    # Issue 618: capture the supervisor helper spawn alone, as
+    # the Unix twin does. Any other spawn the start reaches (the
+    # post-spawn identity read runs its external command through
+    # _bounded_system and GoRoutine on POSIX) must run for real,
+    # never overwrite the capture or take the fixture pid.
+    my $real_spawn = \&Developer::Dashboard::GoRoutine::spawn;
     local *Developer::Dashboard::GoRoutine::spawn = sub {
+        return $real_spawn->(@_)
+          if !grep { defined $_ && !ref $_ && /collector-supervisor-foreground|_dashboard-core/ }
+              @{ $_[0] };
         ( $spawned_argv, $spawned_options ) = @_;
         return 5566;
     };
@@ -566,7 +575,16 @@ ok(
         my ( undef, $command ) = @_;
         return "/tmp/$command";
     };
+    # Issue 618: capture the supervisor helper spawn alone. The
+    # identity read after the spawn runs ps through _bounded_system,
+    # which spawns through GoRoutine where no procfs stands
+    # (macOS); that spawn must run for real, never overwrite the
+    # helper capture or answer it with the fixture pid.
+    my $real_spawn = \&Developer::Dashboard::GoRoutine::spawn;
     local *Developer::Dashboard::GoRoutine::spawn = sub {
+        return $real_spawn->(@_)
+          if !grep { defined $_ && !ref $_ && /collector-supervisor-foreground|_dashboard-core/ }
+              @{ $_[0] };
         ( $spawned_argv, $spawned_options ) = @_;
         return 6677;
     };
