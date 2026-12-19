@@ -10595,13 +10595,29 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                 my ( $host, $bookmark, $marker, $label ) = @$case;
                 $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
                     $instruction_for->( $host, 'sec-old-612' ) ) );
+                # Issue 661 retired the closing-space control: a
+                # component closing in a space is stripped by Win32
+                # into a standing page, so it is refused in words
+                # on every leg now (t/1211 gates the wire). The
+                # opening-space control below stands whole.
+                if ( $bookmark =~ m{ /} ) {
+                    my $stored = eval {
+                        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                            $instruction_for->( $bookmark, $marker ) ) );
+                        1;
+                    };
+                    my $refusal = $@ // '';
+                    ok( !$stored && $refusal =~ /Invalid page id/
+                          && $disk_of->($host) =~ /sec-old-612/,
+                        "612 gate: retired by 661 - a BOOKMARK of $label is refused in words with the host whole, never stored under a segment Win32 strips" )
+                      or diag "stored=" . ( $stored // 'no' ) . "; refusal $refusal";
+                    next;
+                }
                 my ( $f, $err ) = $capture->( $host, 'gate_ws_blur_twice', {
                     instruction => $instruction_for->( $bookmark, $marker ),
                 } );
                 my @fetches = @{ $f->{fetches} || [] };
                 SKIP: {
-                skip 'Win32 strips a trailing space in a path segment, the closing-space control is POSIX only', 1
-                  if $^O eq 'MSWin32' && $bookmark =~ m{ /};
                 ok( @fetches == 1 && ( $fetches[0]{answerStatus} // 0 ) == 200
                       && !@{ $f->{alerts} || [] } && !@{ $f->{errors} || [] }
                       && !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] }
@@ -10656,24 +10672,22 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                   or diag "$err; ack " . ( $ack612->($f)->{play_url} // 'none' )
                   . '; ' . $facts_of->($f);
             }
-            SKIP: {
-                skip 'the trailing dot segment staging is POSIX only', 1
-                  if $^O eq 'MSWin32';
+            {
+                # Issue 661 retired this control too: a component
+                # closing in dots is stripped by Win32, so x612/ ..
+                # is refused in words on every leg (t/1211).
                 $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
                     $instruction_for->( 'xspacehost612', 'sec-old-612' ) ) );
-                my ( $f, $err ) = $capture->( 'xspacehost612', 'gate_ws_blur_twice', {
-                    instruction => $instruction_for->( 'x612/ ..', 'xspace-m-612' ),
-                } );
-                my @fetches = @{ $f->{fetches} || [] };
-                ok( @fetches == 1 && ( $fetches[0]{answerStatus} // 0 ) == 200
-                      && !@{ $f->{alerts} || [] } && !@{ $f->{errors} || [] }
-                      && !@{ $f->{navigations} || [] } && !@{ $f->{submits} || [] }
-                      && $disk_of->('x612/ ..') =~ /xspace-m-612/
-                      && $renders612->( $ack612->($f)->{play_url}, 'xspace-m-612' )
+                my $stored = eval {
+                    $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+                        $instruction_for->( 'x612/ ..', 'xspace-m-612' ) ) );
+                    1;
+                };
+                my $refusal = $@ // '';
+                ok( !$stored && $refusal =~ /Invalid page id/
                       && $disk_of->('xspacehost612') =~ /sec-old-612/,
-                    '612 gate: the control - a genuine BOOKMARK of x612/ .., a space before dot dot in an interior segment, blurred and blurred again, stands whole believed with no alert, the marker on disk and the ack rendering it, a shape guard at the top never refusing the interior spelling the server stores' )
-                  or diag "$err; ack " . ( $ack612->($f)->{play_url} // 'none' )
-                  . '; ' . $facts_of->($f);
+                    '612 gate: retired by 661 - a genuine BOOKMARK of x612/ .., a segment closing in dots, is refused in words with the host whole, never stored under a spelling Win32 strips' )
+                  or diag "stored=" . ( $stored // 'no' ) . "; refusal $refusal";
             }
         }
     }
@@ -12475,9 +12489,12 @@ red.
 Cells 487-497 and 515-522, probed live at ba23188e8 before pinning;
 the parser cells between them shifted by the client eleven, the
 older numbers above of their day, no standing cell weakened.
-Thirteen red, six controls green: interior spaces x/ y and x /y
-(490-491), the percent-literal a%0Ab612 and interior x612/ ..
-(496-497, the trailing dot POSIX only), NOTE 0 (517) and a NEL-only
+Thirteen red, six controls green of their day: interior spaces x/ y
+and x /y (490-491), the percent-literal a%0Ab612 and interior
+x612/ .. (496-497), NOTE 0 (517) and a NEL-only. Issue 661 later
+retired the closing-space and closing-dots controls in place:
+those shapes are refused in words on every leg now, t/1211 gating
+the ruling, the cells here judging the refusal and the host whole.
 duplicate (519).
 
 Ryan ruled 18 Dec 2026: these thirteen exotic parser and id
