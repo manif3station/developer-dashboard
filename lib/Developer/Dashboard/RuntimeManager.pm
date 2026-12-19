@@ -1581,6 +1581,46 @@ sub _record_pid_recycled {
     return 0;
 }
 
+# _recycled_ajax_child_standing($rec, $pid)
+# Issue 618: Windows never reparents, so a recycled ajax
+# record is not judged on the one-pid filter alone. A child
+# still naming the recorded pid, started not before the
+# worker and before the stranger now holding the pid, is
+# the dead worker's own orphan standing, and consuming the
+# record clean would discard the only record of it. A child
+# started not before the stranger is the stranger's own,
+# and one older than the worker was never its child. A
+# listing that cannot be read, a holder no longer in it, or
+# a claimant with no readable token is unknown, and unknown
+# refuses: the record stands, nobody is signalled.
+# Input: record, pid. Output: reason string, or undef where
+# no orphan or unknown claimant stands.
+sub _recycled_ajax_child_standing {
+    my ( $self, $rec, $pid ) = @_;
+    my $rows = $self->_identity_rows;
+    return 'the process listing could not be read' if !defined $rows;
+    my ($holder) = grep { $_->{pid} == $pid } @$rows;
+    return 'the holder is no longer in the listing' if !$holder;
+    my $worker = defined $rec->{startticks} ? "$rec->{startticks}"
+      : defined $rec->{starttime} ? "$rec->{starttime}" : undef;
+    my $stranger = defined $holder->{ticks} && $holder->{ticks} =~ /\A\d+\z/
+      ? "$holder->{ticks}" : "$holder->{started}";
+    return 'the tokens cannot be compared'
+      if !defined $worker || $worker !~ /\A\d+\z/
+      || !defined $stranger || $stranger !~ /\A\d+\z/;
+    for my $row (@$rows) {
+        next if $row->{pid} == $pid || !defined $row->{ppid} || $row->{ppid} != $pid;
+        my $child = defined $row->{ticks} && $row->{ticks} =~ /\A\d+\z/
+          ? "$row->{ticks}" : $row->{started};
+        return "child pid $row->{pid} carries no readable token"
+          if !defined $child || $child !~ /\A\d+\z/;
+        next if !_process_started_not_before( $child, $worker );
+        next if _process_started_not_before( $child, $stranger );
+        return "child pid $row->{pid} of the dead worker is still standing";
+    }
+    return undef;
+}
+
 # _started_not_before($child_row, $parent_row)
 # Issue 479 F5: whether one listing row started not before
 # another, on the finest token both rows carry (ticks in
@@ -4542,6 +4582,11 @@ sub _terminate_recorded_ajax_trees {
                 if ( !@{ $rec->{stored_pairs} || [] }
                     && $self->_record_pid_recycled( $rec, $pid, undef, 'ajax' ) )
                 {
+                    if ( my $why = $self->_recycled_ajax_child_standing( $rec, $pid ) ) {
+                        warn "d2 stop: recorded ajax pid $pid recycled but $why; record left standing\n";
+                        push @unproven, $rec;
+                        next;
+                    }
                     unlink $rec->{file};
                     next;
                 }
@@ -4587,9 +4632,17 @@ sub _terminate_recorded_ajax_trees {
 
                     # The worker ended in the grace and a
                     # stranger holds the pid now: proven
-                    # gone, consumed, never a survivor.
-                    $proven_gone{ $rec->{file} } = 1;
-                    unlink $rec->{file};
+                    # gone, consumed, never a survivor -
+                    # unless its own child still stands
+                    # naming it (issue 618), where the
+                    # record stands and the stop is unclean.
+                    if ( my $why = $self->_recycled_ajax_child_standing( $rec, $pid ) ) {
+                        warn "d2 stop: recorded ajax pid $pid recycled but $why; record left standing\n";
+                    }
+                    else {
+                        $proven_gone{ $rec->{file} } = 1;
+                        unlink $rec->{file};
+                    }
                 }
                 else {
                     warn "d2 stop: recorded ajax pid $pid changed generation during the grace; left standing\n";
@@ -4637,7 +4690,21 @@ sub _terminate_recorded_ajax_trees {
         # with their records preserved.
         my $unknown = 0;
         for my $rec (@records) {
+            # Issue 618: a dead leader is not a dead group.
+            # A worker that exited leaving a live child in
+            # its group, no retained pairs, must not be
+            # consumed clean over that orphan. The group
+            # probe needs no listing; a group still standing
+            # (EPERM is standing too, never dead) refuses
+            # with the record preserved, and the unproven
+            # child is left alive, never group-signalled on
+            # membership alone.
+            my $pgid = $rec->{pgid};
+            my $group_standing =
+                 defined $pgid && $pgid =~ /\A\d+\z/ && $pgid > 1
+              && ( kill( 0, -$pgid ) || $!{EPERM} ) ? 1 : 0;
             if ( !$self->_pid_is_running( $rec->{pid} )
+                && !$group_standing
                 && !@{ $rec->{stored_pairs} || [] } )
             {
                 unlink $rec->{file};
@@ -9193,9 +9260,12 @@ sub _listener_pids_for_port {
         return ();
     }
     if ( !command_in_path('ss') ) {
+        delete $self->{_listener_lsof_answered};
         my @pids = $self->_listener_pids_for_port_via_lsof($port);
         return @pids if @pids;
-        return $self->_listener_pids_for_port_via_proc($port);
+        return $self->_listener_pids_for_port_via_proc( $port,
+            defined $self->{_listener_lsof_answered}
+              && !$self->{_listener_lsof_answered} ? 1 : 0 );
     }
     my ( $stdout, $stderr, $exit_code ) = capture {
         _bounded_system 'ss', '-ltnp', "( sport = :$port )";
@@ -9237,8 +9307,12 @@ sub _listener_pids_for_port {
               ? 1 : 0;
         }
         if ($ss_missing) {
+            delete $self->{_listener_lsof_answered};
             @pids = $self->_listener_pids_for_port_via_lsof($port);
-            @pids = $self->_listener_pids_for_port_via_proc($port) if !@pids;
+            @pids = $self->_listener_pids_for_port_via_proc( $port,
+                defined $self->{_listener_lsof_answered}
+                  && !$self->{_listener_lsof_answered} ? 1 : 0 )
+              if !@pids;
         }
     }
     return @pids;
@@ -9552,7 +9626,19 @@ sub _listener_pids_for_port_via_lsof {
         return $? >> 8;
     };
     _refuse_unknown_stop_scan( $exit_code, 'lsof listener', $stderr, 1 );
-    return () if $exit_code != 0 || !defined $stdout || $stdout eq '';
+
+    # Issue 618: whether this road answered at all. Exit 0,
+    # and exit 1 silent (no match, or a holder printed all
+    # the same), are answers; the 127 Can't exec absence is
+    # not, and only then must the proc road behind it answer
+    # or refuse. A holder lsof itself printed on exit 1 is
+    # read, never discarded into nobody.
+    my $silent = !( defined $stderr && $stderr =~ /\S/ );
+    $self->{_listener_lsof_answered} =
+      ( $exit_code == 0 || ( $exit_code == 1 && $silent ) ) ? 1 : 0;
+    return ()
+      if !( $exit_code == 0 || ( $exit_code == 1 && $silent ) )
+      || !defined $stdout || $stdout eq '';
     my %seen;
     my @pids;
     for my $line ( split /\n/, $stdout ) {
@@ -9599,9 +9685,34 @@ sub _listener_pids_for_port_via_netstat {
 # Input: TCP port integer.
 # Output: list of process ids.
 sub _listener_pids_for_port_via_proc {
-    my ( $self, $port ) = @_;
+    my ( $self, $port, $road_required ) = @_;
+
+    # Issue 618: where ss and lsof are both absent this is
+    # the only road left, and inside a stop no road answered
+    # is unknown, never a released port. A table standing
+    # empty answered and stays clean; no table at all
+    # refuses, and a listening inode no fd attributes is a
+    # listener proven standing with its owner unknown. The
+    # union and query roads pass no requirement: ss already
+    # answered there, and a query keeps degrading.
+    my $required = $road_required
+      && defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE;
+    if ($required) {
+        my @tables = grep { -r $_ } $self->_listener_socket_table_paths;
+        die "d2 stop: no listener scan road answered for port $port; "
+          . "who stands is unknown, refusing to report the stop clean\n"
+          if !@tables;
+    }
     my %inode = map { $_ => 1 } $self->_listener_socket_inodes_for_port($port);
     return () if !%inode;
+    if ($required) {
+        for my $inode ( sort { $a <=> $b } keys %inode ) {
+            next if $self->_process_pids_for_socket_inodes( { $inode => 1 } );
+            die "d2 stop: listener scan for port $port found a listening "
+              . "socket no process attributes; a listener is standing, "
+              . "its owner unknown, refusing to report the stop clean\n";
+        }
+    }
     return $self->_process_pids_for_socket_inodes( \%inode );
 }
 
