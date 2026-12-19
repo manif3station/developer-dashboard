@@ -38,6 +38,10 @@ use File::Temp qw(tempdir);
 use FindBin qw($Bin);
 use Test::More;
 use URI::Escape qw(uri_escape uri_unescape);
+use IO::Select;
+use IO::Socket::INET;
+use IPC::Open3 qw(open3);
+use Symbol qw(gensym);
 
 use lib "$Bin/../lib";
 use lib "$Bin/../blib/lib";
@@ -189,10 +193,11 @@ my %helper = ( remote => '203.0.113.5', host => 'dashboard-helper.example:17890'
 my $QUERY  = 'x=1%202&y=%2F&z=a%26b';
 
 sub _login_round_trip {
-    my ( $id, $marker, $label ) = @_;
+    my ( $id, $marker, $label, $want_query ) = @_;
+    $want_query = $QUERY if !defined $want_query;
     my ($challenge) = _request(
         path  => '/app/' . encode( 'UTF-8', $id ),
-        query => $QUERY,
+        query => $want_query,
         %helper,
     );
     is( $challenge->[0], 401, "$label: logged out, the page answers the login challenge" );
@@ -218,7 +223,7 @@ sub _login_round_trip {
       or diag "Location was [$location]";
 
     my ( $path, $query ) = _browser_split($location);
-    is( $query, $QUERY, "$label: the query the browser carries back is exact" )
+    is( $query, $want_query, "$label: the query the browser carries back is exact" )
       or diag "Location was [$location]";
 
     my ($cookie) = ( $login->[3]{'Set-Cookie'} // '' ) =~ /\A([^;]+)/;
@@ -226,6 +231,7 @@ sub _login_round_trip {
     ok( $back->[0] eq '200' && ( $back->[2] // '' ) =~ /\Q$marker\E/,
         "$label: following the redirect lands on the same page" )
       or diag "followed [$location] to status $back->[0]: " . substr( $back->[2] // '', 0, 200 );
+    return $location;
 }
 
 my @cases = (
@@ -263,6 +269,268 @@ for my $evil (
         %helper,
     );
     is( $login->[3]{Location}, '/', "control: $evil->[1] still falls back home, never out" );
+}
+
+# --- Pin attack holes: nested, query shapes, encoded evil --------
+# A whole-path encoder turns the separators into %2F; the handle()
+# simulation decodes them straight back, so only the literal
+# Location can judge segment encoding. The ticket says segments.
+{
+    _save( 'sub/a#b', 'NESTED-MARK-655' );
+    my $location = _login_round_trip( 'sub/a#b', 'NESTED-MARK-655', 'nested hash id' );
+    my ($path_part) = split /\?/, $location, 2;
+    ok( $path_part =~ m{\A/app/sub/} && $path_part !~ /%2f/i,
+        'nested hash id: separators stay literal slashes, never %2F' )
+      or diag "Location was [$location]";
+}
+
+# Plus, semicolon and a literal percent in the query are data, not
+# syntax for the redirect to rewrite.
+_login_round_trip( 'index', 'HOME-MARK-655', 'query plus semicolon percent',
+    'a=b+c;d=e%25f&g=%3B&h=100%25' );
+
+# Encoded evil: verbatim %2f, %5c or %09 at the authority seat is
+# one decode away from //evil, a folded backslash, or a stripped
+# control. Judged by outcome, not shape: rejecting home and
+# encoding the percent both pass; emitting it verbatim reds.
+for my $evil (
+    [ '/%2fevil.example/steal',  'an encoded-slash target' ],
+    [ '/%5cevil.example/steal',  'an encoded-backslash target' ],
+    [ '/%09/evil.example/steal', 'an encoded-tab target' ],
+    [ '/%2F%2Fevil.example/',    'a double encoded-slash target' ],
+    [ '/%0a/evil.example/steal', 'an encoded-newline target' ],
+) {
+    my ($login) = _request(
+        path   => '/login',
+        method => 'POST',
+        body   => 'username=helper655&password=helper-pass-123&redirect_to='
+          . uri_escape( $evil->[0] ),
+        %helper,
+    );
+    my $location = $login->[3]{Location} // '';
+    my $decoded  = uri_unescape($location);
+    ok( $location =~ m{\A/} && $decoded !~ m{\A//} && $decoded !~ /\\/ && $decoded !~ /[\x00-\x1f\x7f]/,
+        "encoded evil: $evil->[1] cannot decode into an authority, backslash or control" )
+      or diag "Location was [$location]";
+}
+
+# A control-byte nav filename is valid UTF-8 but no valid page id:
+# the skip must cover any invalid nav entry, not only undecodable.
+{
+    my $nav_dir  = $paths->dashboards_root . '/nav';
+    my $bad_name = "ctl\x01.tt";
+    my $bad_path = "$nav_dir/$bad_name";
+    my $staged   = 0;
+    if ( $^O ne 'MSWin32' && open my $fh, '>', $bad_path ) {
+        print {$fh} "<div>CTL-655</div>\n";
+        close $fh;
+        if ( opendir my $dh, $nav_dir ) {
+            $staged = grep { $_ eq $bad_name } readdir $dh;
+            closedir $dh;
+        }
+    }
+    SKIP: {
+        skip 'this filesystem cannot hold a control-byte nav filename; this skip is not a pass', 2
+          if !$staged;
+        my ($r) = _request( path => '/app/index' );
+        is( $r->[0], 200, 'a control-byte nav file does not take down a render' )
+          or diag "render answered $r->[0]: " . substr( $r->[2] // '', 0, 300 );
+        like( $r->[2], qr/HOME-MARK-655/, 'the page renders beside the control-byte nav file' );
+        unlink $bad_path;
+    }
+}
+
+# --- The wire: real server, real socket, raw header bytes --------
+# The ticket orders the wire where the AC claims it. A child runs
+# the real Web::Server on a probed port; requests are raw HTTP,
+# the Location is read as bytes off the socket and followed the
+# way a browser follows it (fragment never sent).
+{
+    my $nav_dir  = $paths->dashboards_root . '/nav';
+    my $bad_name = "caf\xE9.tt";
+    my $bad_path = "$nav_dir/$bad_name";
+    my $poison   = 0;
+    if ( $^O ne 'MSWin32' && open my $fh, '>', $bad_path ) {
+        print {$fh} "<div>LEGACY-655</div>\n";
+        close $fh;
+        if ( opendir my $dh, $nav_dir ) {
+            $poison = grep { $_ eq $bad_name } readdir $dh;
+            closedir $dh;
+        }
+    }
+
+    my $script = "$home/wire-server-655.pl";
+    open my $sfh, '>', $script or die "wire script: $!";
+    print {$sfh} <<'CHILD';
+use strict;
+use warnings;
+$| = 1;
+my ($home) = @ARGV;
+$ENV{HOME} = $home;
+open STDERR, '>', "$home/wire-server-655.log" or die $!;
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PageRuntime;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::Web::App;
+use Developer::Dashboard::Web::Server;
+my $paths = Developer::Dashboard::PathRegistry->new( home => $home );
+my $files = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $app   = Developer::Dashboard::Web::App->new(
+    auth     => Developer::Dashboard::Auth->new( files => $files, paths => $paths ),
+    config   => Developer::Dashboard::Config->new( files => $files, paths => $paths ),
+    pages    => Developer::Dashboard::PageStore->new( paths => $paths ),
+    runtime  => Developer::Dashboard::PageRuntime->new( paths => $paths ),
+    sessions => Developer::Dashboard::SessionStore->new( paths => $paths ),
+);
+Developer::Dashboard::Web::Server->new(
+    app => $app, paths => $paths, host => '127.0.0.1', port => 0, workers => 1,
+)->run;
+CHILD
+    close $sfh;
+
+    my $err = gensym;
+    my $pid = open3( my $in, my $out, $err, $^X,
+        "-I$Bin/../lib", "-I$Bin/../blib/lib", "-I$Bin/../blib/arch",
+        $script, $home );
+    close $in;
+
+    my $port;
+    {
+        my $sel      = IO::Select->new($out);
+        my $buf      = '';
+        my $deadline = time + 90;
+        while ( time < $deadline && !$port ) {
+            next if !$sel->can_read(5);
+            my $n = sysread( $out, my $chunk, 4096 );
+            last if !$n;
+            $buf .= $chunk;
+            ($port) = $buf =~ m{listening on http://127\.0\.0\.1:(\d+)/};
+        }
+    }
+
+    my $wire = sub {
+        my ( $method, $target, %opt ) = @_;
+        my $sock = IO::Socket::INET->new(
+            PeerAddr => '127.0.0.1', PeerPort => $port, Proto => 'tcp', Timeout => 30,
+        ) or return ( 0, {}, "connect failed: $!" );
+        my $body = $opt{body} // '';
+        my $req  = "$method $target HTTP/1.1\r\nHost: " . ( $opt{host} || '127.0.0.1' )
+          . "\r\nConnection: close\r\n"
+          . ( $opt{cookie} ? "Cookie: $opt{cookie}\r\n" : '' )
+          . ( length $body
+            ? "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: " . length($body) . "\r\n"
+            : '' )
+          . "\r\n$body";
+        print {$sock} $req;
+        my $sel      = IO::Select->new($sock);
+        my $raw      = '';
+        my $deadline = time + 60;
+        while ( time < $deadline ) {
+            last if !$sel->can_read(10);
+            my $n = sysread( $sock, my $chunk, 65536 );
+            last if !$n;
+            $raw .= $chunk;
+        }
+        close $sock;
+        my ( $head, $content ) = split /\r\n\r\n/, $raw, 2;
+        my ($status) = ( $head // '' ) =~ m{\AHTTP/[\d.]+ (\d+)};
+        my %headers;
+        for my $line ( split /\r\n/, $head // '' ) {
+            $headers{ lc $1 } = $2 if $line =~ /\A([^:]+):\s*(.*)\z/;
+        }
+        if ( ( $headers{'transfer-encoding'} // '' ) =~ /chunked/i ) {
+            my $decoded = '';
+            my $rest    = $content // '';
+            while ( $rest =~ s/\A([0-9a-fA-F]+)[^\r\n]*\r\n// ) {
+                my $size = hex $1;
+                last if !$size;
+                $decoded .= substr( $rest, 0, $size );
+                $rest = substr( $rest, $size + 2 );
+            }
+            $content = $decoded;
+        }
+        return ( $status // 0, \%headers, $content // '' );
+    };
+
+    SKIP: {
+        if ( !$port ) {
+            fail('wire: the real server starts and names its port');
+            if ( open my $lfh, '<', "$home/wire-server-655.log" ) {
+                local $/;
+                diag 'wire server log: ' . substr( <$lfh> // '', 0, 800 );
+            }
+            skip 'no wire server, cells unjudged', 7;
+        }
+        pass('wire: the real server starts and names its port');
+
+        # Readiness: the listening line can precede the worker.
+        my $ready = 0;
+        for ( 1 .. 30 ) {
+            my ($status) = $wire->( 'GET', '/app/index' );
+            if ($status) { $ready = $status; last }
+            sleep 2;
+        }
+
+        SKIP: {
+            skip 'this filesystem cannot hold the poison nav file; wire poison owed elsewhere, not a pass', 2
+              if !$poison;
+            my ( $status, undef, $content ) = $wire->( 'GET', '/app/index' );
+            is( $status, 200, 'wire: a Latin-1 nav file does not 500 a real render' )
+              or diag "wire render status $status: " . substr( $content, 0, 300 );
+            ok( $content =~ /HOME-MARK-655/ && $content =~ /GOODNAV-655/,
+                'wire: page and valid nav arrive over the socket' );
+        }
+        unlink $bad_path if $poison;
+
+        my $helper_host = 'dashboard-helper.example:17890';
+        my ( $c_status, undef, $form ) = $wire->(
+            'GET', '/app/sub/a%23b?' . $QUERY, host => $helper_host );
+        is( $c_status, 401, 'wire: logged out nested hash page challenges' )
+          or diag "challenge status $c_status: " . substr( $form, 0, 300 );
+        my ($redirect_to) = $form =~ /name="redirect_to"[^>]*value="([^"]*)"/;
+        $redirect_to //= '';
+        $redirect_to =~ s/&quot;/"/g; $redirect_to =~ s/&lt;/</g;
+        $redirect_to =~ s/&gt;/>/g;   $redirect_to =~ s/&amp;/&/g;
+
+        my ( $l_status, $l_headers ) = $wire->(
+            'POST', '/login', host => $helper_host,
+            body => 'username=helper655&password=helper-pass-123&redirect_to='
+              . uri_escape($redirect_to) );
+        is( $l_status, 302, 'wire: login answers a redirect over the socket' );
+        my $location = $l_headers->{location} // '';
+        my ($wire_path) = split /[?#]/, $location, 2;
+        ok( $location ne '' && $location !~ /[^\x21-\x7e]/ && $wire_path =~ m{\A/app/sub/}
+              && $wire_path !~ /%2f/i,
+            'wire: Location bytes are ASCII with literal separators' )
+          or diag "wire Location was [$location]";
+        my ($wire_query) = $location =~ /\?(.*)\z/s;
+        $wire_query = '' if $location =~ /#/;
+        is( $wire_query // '', $QUERY, 'wire: the query a browser carries back is exact' )
+          or diag "wire Location was [$location]";
+
+        my ($cookie) = ( $l_headers->{'set-cookie'} // '' ) =~ /\A([^;]+)/;
+        my $target = $location;
+        $target =~ s/#.*\z//s;    # a browser never sends the fragment
+        my ( $b_status, undef, $back ) = $wire->(
+            'GET', $target || '/', host => $helper_host, cookie => $cookie );
+        ok( $b_status eq '200' && $back =~ /NESTED-MARK-655/,
+            'wire: following the redirect lands on the nested page itself' )
+          or diag "followed [$location] to $b_status: " . substr( $back, 0, 300 );
+    }
+
+    # Own child only, bounded.
+    kill 'TERM', $pid;
+    my $deadline = time + 20;
+    my $reaped   = 0;
+    while ( time < $deadline ) {
+        if ( waitpid( $pid, 1 ) == $pid ) { $reaped = 1; last }
+        sleep 1;
+    }
+    if ( !$reaped ) { kill 'KILL', $pid; waitpid( $pid, 0 ) }
 }
 
 done_testing;
@@ -305,10 +573,11 @@ prove -Ilib -Iblib/lib -Iblib/arch t/1210-issue655-nav-poison-login-redirect.t
 
 =head1 WHAT USES IT
 
-The issue 655 TDD cycle. The wire itself (a real server handing
-over PATH_INFO and writing the header) is the proof's leg; this
-file drives handle() with the same decoded-once bytes and reads
-the header value the server would write.
+The issue 655 TDD cycle. Handle() cells judge the whole id and
+sanitiser seam; wire cells run the real Web::Server in a child
+and judge raw socket bytes for the poison render and the nested
+login round trip. HTTPS redirect is a named follow-up, not this
+ticket.
 
 =head1 EXAMPLES
 
