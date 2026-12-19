@@ -633,6 +633,18 @@ sub go (&;$) {
     $opts = {} unless defined $opts;
     die "go() options must be a hash reference" unless ref($opts) eq 'HASH';
 
+    # Issue 635: options as first read. Each known key is read from
+    # the caller's hash exactly once, here, and classification, the
+    # worker guard, IO validation and registration all read this
+    # snapshot, so they cannot disagree by construction - not even
+    # for a self-mutating tied hash that would otherwise classify
+    # triggered, vanish at registration and fire a readiness
+    # callback with no data, strand a pending record that hangs the
+    # END drain, or move a timer deadline. Unknown keys were never
+    # read and still are not.
+    $opts = { map { $_ => $opts->{$_} }
+          qw(repeat after every readable writable pid) };
+
     # One classification, judged once: the worker refusal and the
     # plain/triggered fork below read the same verdict, so the two
     # can never drift apart and let a shape through the guard onto
@@ -2609,7 +2621,11 @@ worker trigger could fire main's different routine in silence. The
 refusal stands before any registration, for every trigger form,
 C<repeat> included. Plain C<go> inside a routine, channels,
 waitgroups and context cancellation are unaffected; ask main over a
-channel where a trigger is wanted.
+channel where a trigger is wanted. Options are judged as first
+read: each known key is snapshotted once at the top of the call, and
+classification, validation and registration all read that snapshot,
+so a hash that changes its answers between reads can neither split
+the verdicts nor move a deadline.
 
 Inside a routine, Perl C<exit> is scoped to that routine: it unwinds
 the routine instead of ending the process. C<exit> in the main
