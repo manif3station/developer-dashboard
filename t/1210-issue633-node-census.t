@@ -90,6 +90,9 @@ sub _resolves_node {
       # '60', 'node', ...) with no detector at all must not hide.
       || $code =~ /(?:system|exec)\s*\([^;]*['"]node(?:\.exe)?['"]/
       || $code =~ /open[^;]*'-\|'[^;]*['"]node(?:\.exe)?['"]/
+      || $code =~ /\bopen3\s*\([^;]*['"]node(?:\.exe)?['"]/
+      || $code =~ /\bqx\s*[\(\{\[\<\/\|\!\~\#]\s*(?:timeout\s+\S+\s+)?node(?:\.exe)?\b/
+      || $code =~ /`\s*(?:timeout\s+\S+\s+)?node(?:\.exe)?\b/
       || $code =~ /command -v node\b/
       || $code =~ /DD_REQUIRE_NODE/;
 }
@@ -220,7 +223,7 @@ is_deeply(
     my @helpers;
     my $walk; $walk = sub { my ($d)=@_; opendir my $h,$d or return;
         for my $e (readdir $h) { next if $e =~ /\A\./; my $p=File::Spec->catfile($d,$e);
-            if (-d $p) { $walk->($p) } elsif ($e =~ /\.pm\z/) { push @helpers,$p } } closedir $h };
+            if (-d $p) { $walk->($p) } elsif (-f $p) { push @helpers,$p } } closedir $h };
     $walk->( File::Spec->catdir( $Bin, 'lib' ) );
     is_deeply( [ grep { _resolves_node( _slurp_code($_) ) } @helpers ], [],
         'no t/lib helper resolves node outside the register' );
@@ -251,9 +254,10 @@ for my $file ( sort keys %REGISTER ) {
 for my $file ( sort keys %REGISTER ) {
     next if $REGISTER{$file} =~ /\Aexcluded:/;
     my $code = $code{$file} // '';
+    ( my $bare = $code ) =~ s/#.*$//gm;    # inline comments credit nothing
     my $sees_windows =
-         $code =~ /command_in_path\(\s*['"]node['"]\s*\)/
-      || $code =~ /(?:catfile|candidates?|qw\()[^\n;]*node\.exe/;
+         $bare =~ /command_in_path\(\s*['"]node['"]\s*\)/
+      || $bare =~ /(?:catfile|candidates?|qw\()[^\n;]*node\.exe/;
     ok( $sees_windows,
         "$file can see node.exe on a provisioned Windows x64 leg" );
     unlike( $code, qr/command -v node\b/,
@@ -323,7 +327,7 @@ SKIP: {
         my $pid = open my $fh, '-|', $^X, $self;
         return '(no child)' if !$pid;
         my $out = '';
-        my $done = eval { local $SIG{ALRM}=sub{die "bound\n"}; alarm 60;
+        my $done = eval { local $SIG{ALRM}=sub{die "bound\n"}; alarm 90;  # over 3x20 captures, verdict survives
             $out = do { local $/; <$fh> } // ''; alarm 0; 1 };
         kill 'KILL', $pid if !$done;
         close $fh;
