@@ -75,13 +75,13 @@ sub _marker_reader {
 }
 
 SKIP: {
-    skip 'issue 619 OWED without procfs (macOS): tree cells need procfs rows and env markers macOS cannot read - skipped, not passed', 18 if $^O ne 'linux';
+    skip 'issue 619 OWED without procfs (macOS): tree cells need procfs rows and env markers macOS cannot read - skipped, not passed', 21 if $^O ne 'linux';
     # The stop_web POSIX road over the t/09 seams. The tree
     # and the live set are read live, so a cell can birth a
     # child inside the TERM burst exactly as a master
     # respawning a worker during its own teardown does.
     my ( $state, $tree, %live, @signals, @warnings, $on_signal,
-        $ajax_verdict, $cleanups, $refuse_child );
+        $ajax_verdict, $cleanups, $refuse_child, $listing_lost );
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { 0 };
     local *Developer::Dashboard::RuntimeManager::web_state = sub { return $state };
@@ -96,7 +96,7 @@ SKIP: {
             args => $_->{pid} == $MASTER ? 'd2 web: 127.0.0.1:7911' : 'perl worker' } }
           grep { !%live || $live{ $_->{pid} } } @{ $tree || [] };
     };
-    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return [ grep { !%live || $live{ $_->{pid} } } @{ $tree || [] } ] };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return $listing_lost ? undef : [ grep { !%live || $live{ $_->{pid} } } @{ $tree || [] } ] };
     local *Developer::Dashboard::RuntimeManager::_read_process_env_marker = _marker_reader();
     local *Developer::Dashboard::RuntimeManager::_read_process_title = sub { $_[1] == $MASTER ? 'd2 web: 127.0.0.1:7911' : 'perl worker' };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { return $live{ $_[1] } ? 1 : 0 };
@@ -338,6 +338,60 @@ SKIP: {
     ok( !grep( { $_->[0] eq 'KILL' && grep { $_ == $CHILD } @{$_}[ 1 .. $#{$_} ] } @signals ),
         'issue 619 hostile control: a pid reissued inside the grace takes no KILL meant for the dead child' );
 
+    # Hostile read two: positively foreign is not
+    # unprovable. A neighbour runtime's own marked process
+    # standing in the stopped master's chain and group (a
+    # second runtime launched from a worker) is refused by
+    # the gate on positive evidence, not on missing
+    # evidence. Counting every gate refusal unprovable
+    # leaves this stop unfinished and its record retained
+    # for as long as the neighbour lives - the availability
+    # loss 619 exists to end, inverted. The same judgement
+    # binds the titled drop beside it.
+    $stage->();
+    $tree = [ $master_row,
+        { pid => $NEIGHBOUR, ppid => $MASTER, pgid => $MASTER,
+          state => 'S', ticks => 333, started => 2000 },
+        $controls[1] ];
+    $on_signal = sub { my ( $signal, @pids ) = @_; delete $live{$MASTER} if $hits->( $MASTER, @pids ) };
+    ( $returned, $error ) = $stop->();
+    ok( !$error && $returned && $returned == $MASTER && $cleanups,
+        'issue 619 hostile two: a positively foreign family member blocks no clean stop' )
+      or diag "returned=" . ( $returned // 'undef' ) . " cleanups=$cleanups warnings=@warnings error=$error";
+    ok( $live{$NEIGHBOUR} && !$signalled->($NEIGHBOUR),
+        'issue 619 hostile two control: the foreign member was never signalled either' );
+
+    # Hostile read two: a family listing lost after one that
+    # worked is not the macOS limit. Round one censuses and
+    # ends the proven child; a worker born inside that
+    # TERM stands, and the listing then cannot be read.
+    # The ajax twins return standing for exactly this
+    # shape; the family road warns incomplete and then
+    # finishes clean and cleans the record away, which is
+    # named-but-finished again. No listing from the first
+    # census (macOS) keeps its loud limit; a listing lost
+    # mid-census has judged nothing whole.
+    $stage->( child => 1 );
+    my $late = 613_906;
+    $on_signal = sub {
+        my ( $signal, @pids ) = @_;
+        delete $live{$MASTER} if $hits->( $MASTER, @pids );
+        if ( $signal eq 'TERM' && grep { $_ == $CHILD } @pids ) {
+            delete $live{$CHILD};
+            $tree = [ { pid => $late, ppid => $CHILD, pgid => $MASTER,
+                state => 'S', ticks => 666, started => 4000 }, @controls ];
+            $live{$late} = 1;
+            $listing_lost = 1;
+        }
+    };
+    ( $returned, $error ) = $stop->();
+    $listing_lost = 0;
+    ok( $live{$late}
+          && ( ( defined $returned && !$returned ) || $error =~ /listing|incomplete|family/i )
+          && !$cleanups,
+        'issue 619 hostile two: family listing lost mid-census is not finished, record retained' )
+      or diag "returned=" . ( $returned // 'undef' ) . " cleanups=$cleanups live_late=" . ( $live{$late} // 0 ) . " warnings=@warnings error=$error";
+
     # Control: everything proven dies, trees cash out clean,
     # stop returns its pid and cleanup does run.
     $stage->();
@@ -480,9 +534,11 @@ SKIP: {
     # proves is warned, then dropped from the verdict, so
     # the cash-out reads clean and the stop finishes over
     # it. Named-but-finished is the shape 619 exists to end.
-    my ( @records, @signals, %running );
+    my ( @records, @signals, %running, $win_rows );
     no warnings 'redefine';
     local *Developer::Dashboard::RuntimeManager::is_windows = sub { 1 };
+    local *Developer::Dashboard::RuntimeManager::_proc_tree_rows = sub { return undef };
+    local *Developer::Dashboard::RuntimeManager::_windows_process_tree_rows = sub { return $win_rows };
     local *Developer::Dashboard::RuntimeManager::_read_ajax_spawn_records = sub { return @records };
     local *Developer::Dashboard::RuntimeManager::_pid_is_running = sub { $running{ $_[1] } ? 1 : 0 };
     local *Developer::Dashboard::RuntimeManager::_send_signal = sub { push @signals, [@_]; return 0 };
@@ -503,6 +559,25 @@ SKIP: {
     %running = ();
     ok( $manager->_terminate_recorded_ajax_trees,
         'issue 619 hostile control: a dead Windows record is still clean' );
+    # Hostile read two: positively recycled is not
+    # unproven. The record carries its token, the CIM row
+    # for the live holder carries a different one, so the
+    # worker is gone on positive evidence - POSIX reads
+    # this shape recycled and consumes the record. Windows
+    # pids are reissued fast, and counting the stranger
+    # standing leaves every stop unfinished and the record
+    # retained until that stranger dies. Tokenless above
+    # stays standing; only a positive mismatch releases.
+    open $fh, '>', $file or die $!; print {$fh} "{}\n"; close $fh;
+    @records = ( { pid => $CHILD, pgid => $CHILD, file => $file,
+        startticks => '222', starttime => '2000' } );
+    %running = ( $CHILD => 1 );
+    $win_rows = [ { pid => $CHILD, ppid => 1, state => 'S', started => 9999 } ];
+    @signals = ();
+    $verdict = $manager->_terminate_recorded_ajax_trees;
+    ok( $verdict && !-e $file && !@signals,
+        'issue 619 hostile two: a positively recycled Windows ajax pid is clean, consumed, unsignalled' )
+      or diag "verdict=" . ( $verdict // 'undef' ) . " file=" . ( -e $file ? 1 : 0 );
 }
 
 {
