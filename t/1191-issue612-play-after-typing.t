@@ -11441,7 +11441,7 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
     # built at run time through RegExp is outside this shape cell;
     # the behaviour cells below still judge what it answers.
     ok( defined $script
-          && $script !~ m{/(?:\([^)]*\)|\[[^\]]*\]|\\s)(?:\+|\*|\{1,\})\$/},
+          && $script !~ m{/(?:\([^)]*\)|\[[^\]]*\]|\\s)(?:\+|\*|\{1,\})\??\$/[a-z]*},
         '651 trim: the served editor script carries no unbounded end-anchored whitespace regex, the quadratic trailing scan over a long interior space run, judged by shape and never by a load-flaky clock' )
       or diag 'the served script still spells the quadratic trailing scan';
 
@@ -11530,6 +11530,12 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
         for my $hop ( 1 .. 6 ) {
             my $destination = $current->{destination} // '';
             $destination =~ s{\Ahttps?://[^/]+}{};
+            # As a browser: a fragment is never sent, a raw space in
+            # the path is percent-encoded. A destination built by
+            # concatenating an unencoded id loses everything after
+            # its hash here, exactly as the user would lose it.
+            $destination =~ s/#.*\z//s;
+            $destination =~ s/ /%20/g;
             my ( $path, $query ) = split /\?/, $destination, 2;
             my ( $response, $error ) = $request651->(
                 path => $path,
@@ -11561,7 +11567,7 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
     my @errors651;
 
     SKIP: {
-        skip 'node is not available on this machine', 18 if !command_in_path('node');
+        skip 'node is not available on this machine', 21 if !command_in_path('node');
 
         # One: the refused direct save. dir651 stands as a directory
         # holding a real child page, so the BOOKMARK typed over it
@@ -11600,9 +11606,19 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
           . ( $refuse_destination
               ? "$refuse_url answered " . ( $refuse_response ? "$refuse_response->[0] $refuse_response->[1]: " . substr( $refuse_response->[2], 0, 160 ) : "died: $refuse_land_err" )
               : 'nowhere, editor locked=' . ( $refused->{finalEditorLocked} // '?' ) . ' holding ' . substr( $refused->{finalEditorValue} // '', 0, 160 ) );
+        # Words where the user stands, never the page's own script:
+        # every editor script carries "Save failed: your session
+        # has expired", so judging the whole body greens an editor
+        # landed with no refusal shown at all. Script and style
+        # blocks go, and so do this cell's own markers - the typed
+        # text spells refused itself and must not answer for the
+        # product.
         my $words = $refuse_destination
           ? ( $refuse_response ? $refuse_response->[2] : '' )
           : join ' ', @{ $refused->{alerts} || [] }, @{ $refused->{texts} || [] };
+        $words =~ s{<script\b.*?</script>}{}gsi;
+        $words =~ s{<style\b.*?</style>}{}gsi;
+        $words =~ s/refused-typed-651|refuse-old-651|refuse651//g;
         ok( $words =~ /invalid|refus|not saved|could not|directory|failed/i,
             '651 refusal: the refusal is shown in words where the user stands, never swallowed into silence or a render of nothing stored' )
           or diag 'words standing: ' . substr( $words, 0, 300 );
@@ -11653,6 +11669,31 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
           . ( $rename_response ? "$rename_response->[0] $rename_response->[1]" : "died: $rename_land_err" );
         like( eval { $store->read_saved_entry('team/new') } // '', qr/renamed-new-651/,
             '651 rename: the new bookmark stands on disk whole with the typed content' );
+
+        # The same rename to an id a URL cannot spell raw: a space
+        # and a hash. The ack play_url is already percent-encoded
+        # segment by segment, so an honest fix lands whole; a fix
+        # concatenating '/app/' and the typed id loses the fragment
+        # and everything after it, which the browser-shaped landing
+        # above makes visible instead of forgiving.
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            $instruction651->( 'oldenc651', 'old-enc-651' ) ) );
+        my ( $oldenc_edit, $oldenc_err ) = $request651->( path => '/app/oldenc651/edit' );
+        is( $oldenc_edit && $oldenc_edit->[0], 200, '651 setup: the page to rename to an encoded id serves its editor whole' )
+          or diag $oldenc_err;
+        my ( $enc651, $enc_err ) = $capture651->(
+            $oldenc_edit ? $oldenc_edit->[2] : '', 'capture_play_651',
+            $instruction651->( 'team/my page#1', 'renamed-enc-651' ) );
+        push @errors651, @{ $enc651->{errors} || [] };
+        my ( $enc_response, $enc_url, $enc_land_err ) = $land651->( $destination651->($enc651) );
+        ok( $path651->($enc_url) eq '/app/team/my%20page%231'
+              && $rendered651->( $enc_response, 'renamed-enc-651' )
+              && $enc_response->[2] !~ /old-enc-651/,
+            '651 rename: a direct Play rename to a space and hash id lands its percent-encoded URL rendering the new content, never a fragment-truncated or concatenated address' )
+          or diag "$enc_err; landed $enc_url answered "
+          . ( $enc_response ? "$enc_response->[0] $enc_response->[1]" : "died: $enc_land_err" );
+        like( eval { $store->read_saved_entry('team/my page#1') } // '', qr/renamed-enc-651/,
+            '651 rename: the encoded bookmark stands on disk whole with the typed content' );
 
         # The skill control the ticket names: an unpersisted skill
         # edit renders in memory today, and a fix that checks the
