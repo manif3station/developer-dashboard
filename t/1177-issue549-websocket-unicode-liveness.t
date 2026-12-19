@@ -622,13 +622,29 @@ SKIP: {
     my ( $state, $client ) = $stage->( $sock, $pending );
     my $latched = length $client->{out};
     Developer::Dashboard::WebSocket::_queue_text( $client, 'AFTER-LATCH549' );
+    # Trued for the retained-bytes ceiling (Hugo scan, PR 566,
+    # 19 Dec 2026): this premise once asserted the latch stood
+    # PAST MAX_OUT_BUFFER, which is the defect itself - the
+    # crossing frame was appended whole before the latch was
+    # set, so one frame could retain megabytes past the cap.
+    # The ceiling contract is the latch set with the retained
+    # queue never past the cap (the crossing frame refused
+    # whole, the frames before it kept, so the whole-frame
+    # stream below still parses to its close), and the staging
+    # loop above still terminates: it queues until the latch,
+    # and the frame that would cross is the one that sets it.
+    # The loud close appended later may carry the draining
+    # buffer a close frame past the cap; queue time is what is
+    # judged here.
     ok( $client->{overflow}
-          && $latched > Developer::Dashboard::WebSocket::MAX_OUT_BUFFER()
+          && $latched <= Developer::Dashboard::WebSocket::MAX_OUT_BUFFER()
+          && $latched > Developer::Dashboard::WebSocket::MAX_OUT_BUFFER() / 2
           && length( $client->{out} ) == $latched
           && $client->{phase} eq 'open'
           && keys %{ $state->{producers}{'ws:cmd@fix549.overflow'}{subscribers} },
-        'overflow premise: kernel full, latch set past MAX_OUT_BUFFER, queueing refused, subscription standing' )
-      or diag 'queued ' . $latched . ' overflow ' . ( $client->{overflow} // 0 );
+        'overflow premise: kernel full, latch set at the crossing frame, retained queue never past MAX_OUT_BUFFER, queueing refused, subscription standing' )
+      or diag 'queued ' . $latched . ' overflow ' . ( $client->{overflow} // 0 )
+        . ' cap ' . Developer::Dashboard::WebSocket::MAX_OUT_BUFFER();
     # The frozen clock is set to the real one at the trigger,
     # so a deadline stamped on either clock is judged alike.
     $clock = $real->();
@@ -684,7 +700,10 @@ SKIP: {
     my ( $state2, $client2 ) = $stage->( $sock2, $pending2 );
     my $staged2 = $client2->{overflow}
       && length( $client2->{out} )
-         > Developer::Dashboard::WebSocket::MAX_OUT_BUFFER();
+         <= Developer::Dashboard::WebSocket::MAX_OUT_BUFFER()
+      && length( $client2->{out} )
+         > Developer::Dashboard::WebSocket::MAX_OUT_BUFFER() / 2;
+    my $retained2 = length $client2->{out};
     $clock = $real->();
     $client2->{last_received_at} = $clock;
     $slices->($state2);
@@ -700,8 +719,393 @@ SKIP: {
         Time::HiRes::sleep(0.02) if !defined $n;
     }
     ok( $staged2 && $closed,
-        'an overflowing peer that never reads loses the transport inside the liveness bound' );
+        'an overflowing peer that never reads loses the transport inside the liveness bound' )
+      or diag 'staged ' . ( $staged2 ? 1 : 0 ) . ' retained ' . $retained2
+        . ' closed ' . $closed;
     close $peer2;
+}
+
+{
+    # The transport bounds (Hugo security scan, PR 566,
+    # 19 Dec 2026, exact 5fcfe672e). The open cap counts the
+    # open phase alone, a draining close keeps its whole
+    # backlog for one liveness bound with no draining count
+    # or retained-bytes ceiling, the handshake phase is
+    # uncapped until its reap, _queue_frame appends a whole
+    # frame before setting the overflow latch, a control
+    # frame is judged only by the 4 MiB frame cap and a ping
+    # is echoed whole, and the refusal roads echo a hostile
+    # identity or token unbounded (control characters escape
+    # sixfold in JSON). Repeated cycles therefore pin
+    # transports, file descriptors and memory past every
+    # number the product names. The pins below take their
+    # invariants from the standing constants alone -
+    # MAX_CLIENTS, MAX_OUT_BUFFER, MAX_HANDSHAKE_BYTES,
+    # MAX_FRAME_PAYLOAD and the RFC 6455 control-frame
+    # bound of 125 bytes - and pin no mechanism: a total
+    # transport cap and a per-phase cap both pass the phase
+    # cells (the draining cell arrives by the real accept
+    # and handshake road, so a cap enforced at either gate
+    # or at the draining transition is met where it stands,
+    # and dropping the oldest or refusing the new both
+    # pass), and a refusal may be bounded and named or the
+    # connection may be ended, never echoed unbounded and
+    # never silently swallowed while it stands open.
+    require IO::Socket::INET;
+    require IO::Select;
+    require Socket;
+    {
+        package Local549Auth;
+        sub ip_is_loopback     { 1 }
+        sub host_is_local_alias { 1 }
+        package Local549Collectors;
+        sub read_job { undef }
+    }
+    my $MAX_CLIENTS = Developer::Dashboard::WebSocket::MAX_CLIENTS();
+    my $MAX_OUT     = Developer::Dashboard::WebSocket::MAX_OUT_BUFFER();
+    my $MAX_HEAD    = Developer::Dashboard::WebSocket::MAX_HANDSHAKE_BYTES();
+    my $MAX_FRAME   = Developer::Dashboard::WebSocket::MAX_FRAME_PAYLOAD();
+    my $auth        = bless {}, 'Local549Auth';
+    my $collectors  = bless {}, 'Local549Collectors';
+    my $record = sub {
+        my ( $sock, $phase, %over ) = @_;
+        return { fd => fileno $sock, sock => $sock, phase => $phase,
+            in => '', out => '', subs => {}, ended_subs => {},
+            frag_opcode => undef, frag_data => '', liveness_seq => 0,
+            last_received_at => Time::HiRes::time(),
+            last_sent_at => time(), accepted_at => time(),
+            peer => '127.0.0.1', peer_is_loopback => 1,
+            cookie => undef, %over };
+    };
+    my $devnull = sub {
+        open my $handle, '>', File::Spec->devnull or die $!;
+        binmode $handle;
+        return $handle;
+    };
+    my $count = sub {
+        my ( $state, $phase ) = @_;
+        return scalar grep { ( $_->{phase} // '' ) eq $phase }
+          values %{ $state->{clients} };
+    };
+    # One masked client frame, any length form, built by
+    # string xor so a half-megabyte hostile frame stages at
+    # once.
+    my $masked = sub {
+        my ( $fin, $opcode, $payload ) = @_;
+        my $mask = "\x11\x22\x33\x44";
+        my $len  = length $payload;
+        my $head = chr( ( $fin ? 0x80 : 0 ) | $opcode );
+        if    ( $len < 126 )    { $head .= chr( 0x80 | $len ) }
+        elsif ( $len < 65_536 ) { $head .= chr( 0x80 | 126 ) . pack( 'n', $len ) }
+        else { $head .= chr( 0x80 | 127 ) . pack( 'NN', 0, $len ) }
+        my $pad = substr( $mask x int( ( $len + 3 ) / 4 ), 0, $len );
+        return $head . $mask . ( $payload ^ $pad );
+    };
+    my $pending = sub {
+        my $listen = IO::Socket::INET->new(
+            LocalAddr => '127.0.0.1', LocalPort => 0,
+            Listen => 5, ReuseAddr => 1 ) or return;
+        $listen->blocking(0);
+        my $peer = IO::Socket::INET->new(
+            PeerAddr => '127.0.0.1', PeerPort => $listen->sockport ) or return;
+        binmode $peer;
+        $peer->blocking(0);
+        setsockopt( $peer, Socket::SOL_SOCKET(), Socket::SO_RCVBUF(), 4096 );
+        my $readable = IO::Select->new($listen)->can_read(5) ? 1 : 0;
+        return ( $listen, $peer, $readable );
+    };
+    my $fill = sub {
+        my ($sock) = @_;
+        setsockopt( $sock, Socket::SOL_SOCKET(), Socket::SO_SNDBUF(), 4096 );
+        for ( 1 .. 400 ) {
+            my $w = syswrite( $sock, 'K' x 8192 );
+            return 1 if !defined $w;
+        }
+        return 0;
+    };
+    my $full_pair = sub {
+        my ( $listen, $peer, $readable ) = $pending->();
+        return if !$listen || !$readable;
+        my $sock = $listen->accept or return;
+        close $listen;
+        binmode $sock;
+        $sock->blocking(0);
+        return $fill->($sock) ? ( $sock, $peer ) : ();
+    };
+
+    {
+        # Retained bytes at queue time. The latch is the only
+        # signal _queue_frame can give (it holds no state to
+        # drop a client from), so a frame refused without it
+        # would be a silent discard and the stream would go
+        # on with a hole in it; the frames already queued
+        # stay, because the kernel may end mid-frame and the
+        # loud close behind them must still parse.
+        my $client = $record->( $devnull->(), 'open' );
+        my $huge   = 'X' x $MAX_FRAME;
+        ok( length($huge) == $MAX_FRAME && $MAX_FRAME > $MAX_OUT
+              && !length( $client->{out} ) && !$client->{overflow},
+            'retained premise: one whole frame-cap payload, an empty open queue, no latch' );
+        Developer::Dashboard::WebSocket::_queue_frame( $client, 1, $huge );
+        my $retained = length $client->{out};
+        Developer::Dashboard::WebSocket::_queue_text( $client, 'AFTER-HUGE549' );
+        ok( $client->{overflow} && $retained <= $MAX_OUT
+              && length( $client->{out} ) == $retained,
+            'one oversized frame latches the overflow and retains no more than MAX_OUT_BUFFER, never a silent discard' )
+          or diag 'retained ' . $retained . ' cap ' . $MAX_OUT
+            . ' overflow ' . ( $client->{overflow} // 0 );
+        close $client->{sock};
+
+        my $near = $record->( $devnull->(), 'open' );
+        # Ten bytes of frame head at this length form, so the
+        # queue stands exactly a thousand bytes under the cap:
+        # a ceiling quietly tightened far under MAX_OUT_BUFFER
+        # reds here, not on a live page.
+        Developer::Dashboard::WebSocket::_queue_frame(
+            $near, 1, 'N' x ( $MAX_OUT - 1010 ) );
+        my $before = $near->{out};
+        ok( length($before) == $MAX_OUT - 1000 && !$near->{overflow},
+            'retained premise: a queue a thousand bytes under MAX_OUT_BUFFER stands unlatched' )
+          or diag 'queued ' . length($before)
+            . ' overflow ' . ( $near->{overflow} // 0 );
+        Developer::Dashboard::WebSocket::_queue_text( $near, 'C' x 16000 );
+        my $crossed = length $near->{out};
+        Developer::Dashboard::WebSocket::_queue_text( $near, 'AFTER-CROSS549' );
+        ok( $near->{overflow} && $crossed <= $MAX_OUT
+              && substr( $near->{out}, 0, length $before ) eq $before
+              && length( $near->{out} ) == $crossed,
+            'the crossing frame sets the latch, the retained queue stays inside MAX_OUT_BUFFER and the frames before it are kept whole' )
+          or diag 'retained ' . $crossed . ' cap ' . $MAX_OUT
+            . ' overflow ' . ( $near->{overflow} // 0 );
+        close $near->{sock};
+    }
+
+    {
+        # RFC 6455 control frames: 125 bytes at most, never
+        # fragmented. A lawful ping is answered with its own
+        # payload; anything past the bound or in fragments is
+        # a protocol error that ends the open connection
+        # (dropped whole or closed loudly, as the other
+        # frame-layer errors are), and its payload is never
+        # echoed back as a pong. An oversized close is not
+        # pinned: the close road drops the client today
+        # whatever it carries, so it discriminates nothing.
+        my $drive = sub {
+            my ( $fin, $opcode, $payload ) = @_;
+            my $client = $record->( $devnull->(), 'open' );
+            $client->{in} = $masked->( $fin, $opcode, $payload );
+            my $state = { clients => { $client->{fd} => $client },
+                producers => {}, cfg => { liveness_seconds => 6 } };
+            my $staged = length $client->{in};
+            Developer::Dashboard::WebSocket::_consume_frames(
+                {}, $state, $client, $collectors, undef, undef );
+            return ( $state, $client, $staged );
+        };
+        my $lawful = 'PING549-' . ( 'p' x 117 );
+        my ( $s0, $c0, $staged0 ) = $drive->( 1, 9, $lawful );
+        ok( length($lawful) == 125 && $staged0 > 125
+              && $s0->{clients}{ $c0->{fd} } && $c0->{phase} eq 'open'
+              && $c0->{out} eq Developer::Dashboard::WebSocket::_frame_bytes( 10, $lawful ),
+            'control control: a 125 byte ping is answered with a pong carrying the same payload' )
+          or diag 'out ' . length( $c0->{out} ) . ' phase ' . $c0->{phase};
+        close $c0->{sock};
+        for my $case (
+            [ 'a 126 byte ping, one past the RFC bound', 1, 9, 'PING549-' . ( 'q' x 118 ) ],
+            [ 'a 4096 byte ping',                        1, 9, 'PING549-' . ( 'r' x 4088 ) ],
+            [ 'a fragmented ping',                       0, 9, 'PING549-fragment' ],
+            [ 'a 4096 byte pong',                        1, 10, 'PONG549-' . ( 's' x 4088 ) ] )
+        {
+            my ( $label, $fin, $opcode, $payload ) = @$case;
+            my ( $state, $client, $staged ) = $drive->( $fin, $opcode, $payload );
+            my $standing = $state->{clients}{ $client->{fd} } ? 1 : 0;
+            ok( $staged > length($payload)
+                  && ( !$standing || $client->{phase} ne 'open' )
+                  && index( $client->{out}, $payload ) < 0
+                  && length( $client->{out} ) <= $MAX_HEAD,
+                "protocol error: $label ends the open connection and is never echoed" )
+              or diag 'staged ' . $staged . ' payload ' . length($payload)
+                . ' standing ' . $standing . ' phase ' . $client->{phase}
+                . ' out ' . length( $client->{out} );
+            close $client->{sock};
+        }
+    }
+
+    SKIP: {
+        # Hostile refusal identities. Every road is driven
+        # through the frame boundary with the kernel buffer
+        # full, so a flush can never drain the evidence away
+        # and a bound at any layer - frame, router, refusal
+        # or queue - is met where it stands. The whole answer
+        # to one hostile frame, queued from an empty queue,
+        # fits MAX_HANDSHAKE_BYTES, the bound the server
+        # already sets on a whole request head; it is either
+        # a named refusal or the end of the open connection.
+        # Five hundred thousand control characters escape
+        # sixfold in JSON, so an unbounded echo is megabytes,
+        # and the bare token road echoes them raw at half a
+        # megabyte, inside MAX_OUT_BUFFER - a retained-bytes
+        # ceiling alone cannot pass this block.
+        my $controls = "\x01" x 500_000;
+        my @cases = (
+            [ 'malformed ws:collectors identity', 'ws:collectors' . $controls ],
+            [ 'unknown collector identity',       'ws:collector:' . $controls ],
+            [ 'unsubscribe of an unheld target',  'unsubscribe ws:collector:' . $controls ],
+            [ 'send to an unheld token',          'send ' . $controls ],
+            [ 'bare protocol token',              $controls ],
+        );
+        my @pairs = map { [ $full_pair->() ] } 1 .. 6;
+        skip 'platform will not stage six full kernel buffers', 7
+          if grep { !$_->[0] } @pairs;
+        ok( ( !grep { length( $_->[1] ) < 500_000 } @cases )
+              && $MAX_HEAD < 500_000 && $MAX_HEAD < $MAX_OUT,
+            'refusal premise: five half-megabyte control-character frames, every kernel full, the bound far under the echo' );
+        for my $i ( 0 .. $#cases ) {
+            my ( $label, $message ) = @{ $cases[$i] };
+            my ( $sock, $peer ) = @{ $pairs[$i] };
+            my $client = $record->( $sock, 'open' );
+            $client->{in} = $masked->( 1, 1, $message );
+            my $state = { clients => { $client->{fd} => $client },
+                producers => {}, cfg => { liveness_seconds => 6 } };
+            Developer::Dashboard::WebSocket::_consume_frames(
+                {}, $state, $client, $collectors, undef, undef );
+            my $standing = $state->{clients}{ $client->{fd} } ? 1 : 0;
+            my $named = $client->{out} =~ /refused|Protocol error/ ? 1 : 0;
+            ok( length( $client->{out} ) <= $MAX_HEAD
+                  && ( $named || !$standing || $client->{phase} ne 'open' ),
+                "hostile refusal bounded: $label draws a named refusal inside MAX_HANDSHAKE_BYTES or the end of the connection" )
+              or diag 'message ' . length($message)
+                . ' retained ' . length( $client->{out} )
+                . ' bound ' . $MAX_HEAD . ' named ' . $named
+                . ' standing ' . $standing . ' phase ' . $client->{phase};
+            close $peer;
+            close $sock;
+        }
+        my ( $sock, $peer ) = @{ $pairs[5] };
+        my $client = $record->( $sock, 'open' );
+        $client->{in} = $masked->( 1, 1, 'unsubscribe ws:collector:fix549.short' );
+        my $state = { clients => { $client->{fd} => $client },
+            producers => {}, cfg => { liveness_seconds => 6 } };
+        Developer::Dashboard::WebSocket::_consume_frames(
+            {}, $state, $client, $collectors, undef, undef );
+        my $rest = $client->{out};
+        my $payload = '';
+        if ( length($rest) >= 2 ) {
+            my $len  = unpack( 'C', substr( $rest, 1, 1 ) ) & 0x7F;
+            my $head = 2;
+            if ( $len == 126 ) { $len = unpack( 'n', substr( $rest, 2, 2 ) ); $head = 4 }
+            $payload = substr( $rest, $head, $len );
+        }
+        my $env = eval { $JSON->decode($payload) };
+        ok( $state->{clients}{ $client->{fd} } && $client->{phase} eq 'open'
+              && $env && ( $env->{identity} // '' ) eq 'ws:collector:fix549.short'
+              && index( $env->{payload} // '', 'ws:collector:fix549.short' ) >= 0,
+            'refusal control: a short unheld identity is still refused by its exact name and the connection stands' )
+          or diag 'out ' . length( $client->{out} ) . ' phase ' . $client->{phase}
+            . ' payload ' . $payload;
+        close $peer;
+        close $sock;
+    }
+
+    SKIP: {
+        # The handshake phase. A socket that never speaks is
+        # held until the handshake reap, so an uncapped accept
+        # is an uncapped file-descriptor table whatever the
+        # open cap says. Refusing the new connection and
+        # dropping the oldest stalled one both pass.
+        my ( $l0, $p0, $r0 ) = $pending->();
+        my ( $listen, $peer, $readable ) = $pending->();
+        skip 'platform will not stage a pending connection', 3
+          if !$l0 || !$r0 || !$listen || !$readable;
+        my $empty = { clients => {}, producers => {}, listener => $l0,
+            auth => $auth, sans => [], cfg => { liveness_seconds => 6 } };
+        Developer::Dashboard::WebSocket::_accept_clients( {}, $empty );
+        ok( $count->( $empty, 'handshake' ) == 1,
+            'handshake control: under the cap a pending connection is accepted' )
+          or diag 'handshake ' . $count->( $empty, 'handshake' );
+        close $_->{sock} for values %{ $empty->{clients} };
+        close $l0;
+        close $p0;
+        my $state = { clients => {}, producers => {}, listener => $listen,
+            auth => $auth, sans => [], cfg => { liveness_seconds => 6 } };
+        for my $i ( 1 .. $MAX_CLIENTS ) {
+            my $client = $record->( $devnull->(), 'handshake',
+                accepted_at => time() - $i );
+            $state->{clients}{ $client->{fd} } = $client;
+        }
+        ok( $count->( $state, 'handshake' ) == $MAX_CLIENTS && $readable,
+            'handshake premise: MAX_CLIENTS stalled handshakes standing, one real connection pending' );
+        Developer::Dashboard::WebSocket::_accept_clients( {}, $state );
+        ok( $count->( $state, 'handshake' ) <= $MAX_CLIENTS,
+            'one connection past a full handshake table takes the phase no further than MAX_CLIENTS' )
+          or diag 'handshake ' . $count->( $state, 'handshake' )
+            . ' cap ' . $MAX_CLIENTS;
+        close $_->{sock} for values %{ $state->{clients} };
+        close $listen;
+        close $peer;
+    }
+
+    SKIP: {
+        # The draining phase, arrived at honestly: a full
+        # draining table with bytes pending on every transport
+        # and every deadline far away, then one real connection
+        # through accept and the upgrade, its kernel filled so
+        # its eviction close cannot flush away and leave the
+        # cell vacuous, and the liveness tick that evicts it.
+        # A total cap refuses it at the door or at the upgrade,
+        # a draining cap drops the oldest draining transport
+        # or ends this one without a drain; every shape leaves
+        # no open slot held and the phase inside MAX_CLIENTS.
+        # The total across phases is deliberately not pinned
+        # to MAX_CLIENTS: the slot-reclaim contract lets a
+        # fresh page in while a close drains.
+        my $clock = Time::HiRes::time();
+        local *Time::HiRes::time = sub { $clock };
+        my ( $listen, $peer, $readable ) = $pending->();
+        skip 'platform will not stage a pending connection', 2
+          if !$listen || !$readable;
+        my $state = { clients => {}, producers => {}, listener => $listen,
+            auth => $auth, sans => [], cfg => { liveness_seconds => 6 } };
+        for my $i ( 1 .. $MAX_CLIENTS ) {
+            my $client = $record->( $devnull->(), 'draining',
+                out => 'D' x 4000, accepted_at => time() - $i,
+                drain_deadline => $clock + 1000 + $i );
+            $state->{clients}{ $client->{fd} } = $client;
+        }
+        ok( $count->( $state, 'draining' ) == $MAX_CLIENTS
+              && !( grep { !length $_->{out} } values %{ $state->{clients} } )
+              && $readable,
+            'draining premise: MAX_CLIENTS transports draining with bytes pending, one real connection pending' );
+        Developer::Dashboard::WebSocket::_accept_clients( {}, $state );
+        my ($fresh) = grep { $_->{phase} eq 'handshake' }
+          values %{ $state->{clients} };
+        my $admitted = 0;
+        if ($fresh) {
+            $fresh->{in} = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+              . "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+              . "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+            Developer::Dashboard::WebSocket::_answer_handshake( {}, $state, $fresh );
+            $admitted = ( $state->{clients}{ $fresh->{fd} }
+                  && $fresh->{phase} eq 'open' ) ? 1 : 0;
+        }
+        if ($admitted) {
+            skip 'platform will not stage a full kernel buffer', 1
+              if !$fill->( $fresh->{sock} );
+            $fresh->{out} .= 'PENDING549' . ( 'P' x 4000 );
+            $fresh->{last_received_at} = $clock - 6;
+            Developer::Dashboard::WebSocket::_tick_liveness(
+                { liveness_seconds => 6 }, $state );
+        }
+        ok( $count->( $state, 'draining' ) <= $MAX_CLIENTS
+              && $count->( $state, 'open' ) == 0,
+            'an eviction past a full draining table takes the phase no further than MAX_CLIENTS and holds no open slot' )
+          or diag 'draining ' . $count->( $state, 'draining' )
+            . ' open ' . $count->( $state, 'open' )
+            . ' handshake ' . $count->( $state, 'handshake' )
+            . ' admitted ' . $admitted . ' cap ' . $MAX_CLIENTS;
+        close $_->{sock} for values %{ $state->{clients} };
+        close $listen;
+        close $peer;
+    }
 }
 
 {
