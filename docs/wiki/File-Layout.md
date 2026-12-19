@@ -48,7 +48,7 @@ such as macOS `/var/...` and `/private/var/...` are one location, not two.
 | `config/docker/<service>/development.compose.yml` | Layered after the base only while a `develop.yml` marker exists in any matching folder | [Docker](Docker) |
 | `config/docker/<service>/develop.yml` | The development marker, toggled by `d2 docker development enable` and `disable` | [Docker](Docker) |
 | `config/docker/<service>/disabled.yml` | The disabled marker. Any matching layer carrying it skips the service | [Docker](Docker) |
-| `config/auth/users/<name>.json` | Helper user records in every layer, nearest governing, written by the program | [Access](Access) |
+| `config/auth/users/<name>.json` | Helper user records in every layer, <name> the account identity, nearest governing, written by the program | [Access](Access) |
 | `config/auth/.accounts.lock` | The one account lock, normally at the home-end visible root, serialising add, rotation, removal, named revoke and the login writes, readers never; stable, holding no record. Where the home-end lock cannot be taken, bulk revoke locks each reachable copy in its own layer, and where that lock open is refused, or the home auth directory never stood and cannot be made, with no copy in the refused layer an add, rotation or removal degrades to each standing layer's own lock, a layered account still failing loud whole, so the name can stand in a reachable layer too | [Access](Access) |
 | `config/postman/` | The neutral default Postman collection directory, created when the folder accessor is asked for it | [Namespacing](Namespacing) |
 | `dashboards/` | Saved pages, below. `DEVELOPER_DASHBOARD_BOOKMARKS` can move it | [Pages](Pages) |
