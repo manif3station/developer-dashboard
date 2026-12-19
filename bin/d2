@@ -574,6 +574,41 @@ sub _exec_switchboard_command {
     # source-tree path so packaged helpers and shell bootstraps re-enter the
     # current dashboard tree instead of a stale parent environment.
     $ENV{DEVELOPER_DASHBOARD_ENTRYPOINT} = abs_path($0) || $0;
+    # Issue 479: a serve carries its runtime state root in its
+    # INITIAL environ, set here before exec because a post-exec
+    # write never reaches /proc. A stop claims a tokenless
+    # starter only on this marker, never on the configured
+    # port alone, so a neighbour's starter is never signalled.
+    # The root names the runtime, never the kind, so a road
+    # that actually starts the web service carries the serve
+    # word beside it and no other kind's word: an inherited
+    # ajax, loop, worker or supervisor word would name that
+    # kind, or a conflict, and the real serve would prove
+    # nobody. The serve subcommands that start nothing (logs,
+    # workers, help) and a collector-only restart are not a
+    # serve, so they carry no serve word, inherited or not.
+    if ( $cmd eq 'serve' || $cmd eq 'restart' ) {
+        my $root = eval { _switchboard_paths()->state_root };
+        $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT} = $root
+          if defined $root && $root ne '';
+        my $first = @ARGV ? $ARGV[0] : '';
+        my $starts_web =
+             $first !~ /\A(?:--help|-h)\z/
+          && ( $cmd eq 'serve'
+            ? $first !~ /\A(?:logs|workers)\z/
+            : $first ne 'collector' );
+        if ($starts_web) {
+            delete @ENV{qw(
+              DEVELOPER_DASHBOARD_AJAX_FILE
+              DEVELOPER_DASHBOARD_LOOP_NAME
+              DEVELOPER_DASHBOARD_WORKER_RUNTIME
+              DEVELOPER_DASHBOARD_COLLECTOR_SUPERVISOR )};
+            $ENV{DEVELOPER_DASHBOARD_WEB_SERVICE} = 1;
+        }
+        else {
+            delete $ENV{DEVELOPER_DASHBOARD_WEB_SERVICE};
+        }
+    }
     $ENV{DEVELOPER_DASHBOARD_REPO_LIB} = $dashboard_lib if defined $dashboard_lib && -d $dashboard_lib;
 
     if ( -d $path ) {
