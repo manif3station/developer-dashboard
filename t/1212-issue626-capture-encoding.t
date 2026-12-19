@@ -34,7 +34,7 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More;
+use Test::More tests => 43;
 use URI::Escape qw(uri_escape uri_escape_utf8);
 
 use lib "$Bin/../lib";
@@ -543,6 +543,17 @@ for my $case (
 }
 
 done_testing();
+
+=head1 RUN RECORD
+
+19 Dec 2026, unfixed head 9e8c2e1f1 plus this paper, local
+perlbrew Perl 5.40.5, whole file: plan 43, 18 ok, 24 real reds
+exactly the 626 defects (cells 1-6, 10-18, 21, 22, 31-34, 38,
+42, 43), cell 27 failing TODO, 0 skips, exit 24. Controls green
+including raw bytes, invalid beside valid, user Wide phrase,
+gating die cell 26 and chunk-boundary controls 35-37, 39-41.
+Borrowed XS blib locally; proof rig builds its own and judges
+all legs. No implementation release until re-attack PASS.
 
 =head1 RESIDUALS
 
