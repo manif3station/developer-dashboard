@@ -157,7 +157,7 @@ BEGIN {
     # leg happens to carry goes, then the one this file needs
     # stands by name. Transient tokens are default-deny, and
     # the token loader is one of the faces under pin.
-    delete @ENV{ grep { /\ADEVELOPER_DASHBOARD_/ } keys %ENV };
+    delete @ENV{ grep { /\A(?:DEVELOPER_DASHBOARD_|DD_TEST_)/ } keys %ENV };
     $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
 }
 
@@ -319,6 +319,8 @@ my %shape = (
     refusal => sub {
         my ( $r, $tag ) = @_;
         return index( $r->[2], 'name="instruction"' ) < 0
+          && index( $r->[2], 'CODE1:' ) < 0
+          && index( $r->[2], "body658-$tag" ) < 0
           && index( $r->[2], "ran658-42-$tag" ) < 0
           && index( $r->[2], "tt658-56-$tag" ) < 0;
     },
@@ -458,10 +460,10 @@ sub _read_file {
     }
 
     # Unknown modes refuse. The instruction carried is the one
-    # already standing, so the cell pins the refusal and the
-    # counter, not whether a refusal saves first; the page
+    # different version, so a refusal that saves first reds
+    # on disk; the page
     # standing afterwards is asserted, never assumed.
-    my $standing = _instruction( $main, tag => 'saved', id => 'pin658', version => 'vplaysource' );
+    my $standing = _instruction( $main, tag => 'saved', id => 'pin658', version => 'vbogus' );
     _cell( $main, tag => 'saved', want => 0, status => '4xx', shape => 'refusal',
         label => '658 AC1 saved: editor POST an unknown mode',
         request => {
@@ -849,6 +851,8 @@ CHILD
         [ 'the dd_render navigation', '/app/skill658/page658', 'dd_render=1&mode=source' ],
         [ 'the /skill route', '/skill/skill658/page658', 'mode=source' ],
         [ 'the source route itself', '/app/skill658/page658/source', '' ],
+        [ 'the /skill bookmarks route', '/skill/skill658/bookmarks/page658', 'mode=source' ],
+        [ 'an internal bookmark forward', '/app/fwd658', 'mode=source' ],
       )
     {
         my ( $name, $path, $query ) = @{$case};
@@ -881,6 +885,7 @@ CHILD
         request => { path => '/app/skill658/page658', method => 'GET', query => 'mode=source' } );
 }
 
+chdir $Bin or die "chdir back: $!";
 done_testing();
 
 __END__
