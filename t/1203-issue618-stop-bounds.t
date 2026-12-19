@@ -4270,7 +4270,7 @@ for my $case (
 # bound alone; a cold PowerShell slower than that bound
 # reds by name rather than being given a wider test clock.
 SKIP: {
-    skip 'real Windows product roads: MSWin32 only', 9 if !$win;
+    skip 'real Windows product roads: MSWin32 only', 10 if !$win;
     require Developer::Dashboard::RuntimeManager;
     require Developer::Dashboard::CollectorRunner;
     my $rt618 = bless {}, 'Developer::Dashboard::RuntimeManager';
@@ -4299,9 +4299,39 @@ SKIP: {
     my $ns618 = $ns_code618 ? $ns_code618->() : '';
     $ns618 = '' if !defined $ns618;
     ok( length $ns618 && -f $ns618
+          && $ns618 =~ m{[/\\]netstat(?:\.exe|\.bat)?\z}i
           && index( $norm618->($ns618), $norm618->($fakebin) ) < 0,
-        'real Windows resolvers: netstat is a real file, never the bare name or the fake' )
+        'real Windows resolvers: netstat is a real netstat file by name, never the bare name, the fake, or another tool' )
       or diag "netstat=[$ns618] fakebin=[$fakebin]";
+
+    # Faye attack: the two resolver patterns beside this
+    # one differ exactly where nothing resolves.
+    # _powershell_command answers the empty string, while
+    # _taskkill_command answers the bare name. A
+    # taskkill-pattern copy greens every stubbed cell (the
+    # empty answer is stubbed in there) and the standing
+    # real cell above (System32 stands), yet where netstat
+    # is truly absent it hands the bare name to the bounded
+    # road, whose MSWin32 spawn failure is a silent 127,
+    # so the unknown-scan refusal dies inside a stop
+    # instead of the PowerShell fallthrough. PATH cleaned
+    # to a directory that does not stand and every
+    # system-root spelling pointed at the same absence,
+    # the real resolver must answer the empty string
+    # exact - the PowerShell contract. No resolver at all
+    # answers a named sentinel here, never the empty
+    # string, so the cell cannot green on the seam missing.
+    my $absent618 = File::Spec->catdir( $fakebin, 'no-such-root-618' );
+    my $ns_none618 = do {
+        local $ENV{PATH}       = $absent618;
+        local $ENV{SystemRoot} = $absent618;
+        local $ENV{windir}     = $absent618;
+        local $ENV{WINDIR}     = $absent618;
+        $ns_code618 ? $ns_code618->() : 'NO-RESOLVER-618' };
+    $ns_none618 = 'UNDEF-618' if !defined $ns_none618;
+    ok( !-e $absent618 && $ns_none618 eq '',
+        'real Windows resolvers: netstat truly absent answers the empty string exact, never the bare name' )
+      or diag "netstat-absent=[$ns_none618] absent=[$absent618]";
     # 120 seconds, not the helper's 20: cold PowerShell
     # listings must never find the sleeper already ended.
     my ( $child, $cin, $cout, $cerr );
