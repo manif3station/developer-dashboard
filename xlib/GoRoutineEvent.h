@@ -127,7 +127,13 @@ go_ev_pid_exited(long pid)
     }
     if (result < 0)
         return 0;
-    return info.si_pid != 0 ? 1 : 0;
+    /* si_code, never si_pid alone: Darwin reports CLD_STOPPED
+       even without WSTOPPED, and a stopped child is not exited
+       (issue 551, proof 1330). */
+    return info.si_pid != 0
+        && (info.si_code == CLD_EXITED
+            || info.si_code == CLD_KILLED
+            || info.si_code == CLD_DUMPED) ? 1 : 0;
 #endif
 }
 

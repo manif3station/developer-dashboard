@@ -593,6 +593,28 @@ sub _record_generation {
     return join( ':', $stat[0], $stat[1], $stat[9], $stat[10] );
 }
 
+# _same_record_generation($standing, $snapshot)
+# Whether two generations name the same written record:
+# device, inode and mtime decide, never ctime alone. The
+# ctime can settle after the rename that published the
+# record, so a snapshot read at start may carry the
+# pre-settling ctime of the very record still standing,
+# and demanding it would leave that record past its stop
+# (issue 551, proof 1330). A successor differs where it
+# must: a rename lands a new inode, an in-place rewrite a
+# new mtime. An unreadable or malformed generation on
+# either side fails closed.
+# Input: the standing and snapshot generation strings.
+# Output: true where they name the same record.
+sub _same_record_generation {
+    my ( $standing, $snapshot ) = @_;
+    return 0 if !defined $standing || !defined $snapshot;
+    my @standing = split /:/, $standing;
+    my @snapshot = split /:/, $snapshot;
+    return 0 if @standing < 3 || @snapshot < 3;
+    return join( ':', @standing[ 0 .. 2 ] ) eq join( ':', @snapshot[ 0 .. 2 ] ) ? 1 : 0;
+}
+
 # _read_instance_record($lock_path)
 # Reads the standing record from the lock file: a worker
 # record carries the worker's pid and, when its writer could
@@ -2033,7 +2055,7 @@ sub stop {
                  && $snapshot
                  && ( ( !defined $snapshot->[1] && !defined $record_token
                         && defined $snapshot->[2]
-                        && defined $generation && $generation eq $snapshot->[2] )
+                        && _same_record_generation( $generation, $snapshot->[2] ) )
                       || ( defined $snapshot->[1] && defined $record_token
                            && $record_token eq $snapshot->[1] ) ) )
                || ( $spawning && $record_pid == $$ ) );
