@@ -65,11 +65,15 @@ _write( File::Spec->catfile( $shim, 'PPI', 'Document.pm' ),
     "die 'PPI forced unavailable by t/1206\n';\n" );
 
 # One bounded child, streams in separate files, never a pipe to drain.
+# Children run sequentially; the per-run counter keeps each run's
+# files its own anyway, so no later parallel use can share them.
+my $run_seq = 0;
 sub _run {
     my $bound = ( @_ && $_[0] =~ /\A\d+\z/ ) ? shift @_ : 30;
     my (@argv) = @_;
-    my $out = File::Spec->catfile( $root, 'child-out.txt' );
-    my $err = File::Spec->catfile( $root, 'child-err.txt' );
+    my $seq = ++$run_seq;
+    my $out = File::Spec->catfile( $root, "child-out-$$-$seq.txt" );
+    my $err = File::Spec->catfile( $root, "child-err-$$-$seq.txt" );
     open my $in_fh, '<', File::Spec->devnull or die $!;
     open my $out_fh, '>', $out or die $!;
     open my $err_fh, '>', $err or die $!;
@@ -103,13 +107,21 @@ sub _scan {
     $bound //= 30;
     my $cwd = File::Spec->rel2abs( File::Spec->curdir );
     chdir $dir or die "chdir $dir: $!";
-    my ( $status, $out, $err ) = _run(
-        $bound, $^X,
-        ( $engine eq 'fallback' ? "-I$shim" : () ),
-        File::Spec->catfile( 't', '246-no-direct-perl-' . $F . '.t' )
-    );
+    # The directory is restored whatever the child does: a dying
+    # _run must not leave every later cell in the staged root.
+    my @result;
+    my $ok = eval {
+        @result = _run(
+            $bound, $^X,
+            ( $engine eq 'fallback' ? "-I$shim" : () ),
+            File::Spec->catfile( 't', '246-no-direct-perl-' . $F . '.t' )
+        );
+        1;
+    };
+    my $error = $@;
     chdir $cwd or die "chdir back: $!";
-    return ( $status, $out . $err );
+    die $error if !$ok;
+    return ( $result[0], $result[1] . $result[2] );
 }
 
 sub _verdict {
@@ -364,6 +376,28 @@ TODO: {
         my ($scanned) = $all =~ /scanned\s+(\d+)\s+files/i;
         is( $scanned, $expected, "the real denominator is exact ($engine)" )
           or diag 'scanned=' . ( $scanned // 'unnamed' ) . " expected=$expected";
+    }
+}
+
+# Exact location, Q on PR 648. An ampersand symbol spells the word,
+# so it keeps its real PPI location; a heredoc opener does not spell
+# what its body runs, so a line defaulted from the opener alone
+# reports the body near line 1 however deep it stands. The verdict
+# was right either way; the place named must be the place it stands.
+{
+    my $pad = "# ordinary leading lines\n" x 4;
+    for my $engine ( 'fallback', $ppi_available ? 'ppi' : () ) {
+        my $v = _verdict( $pad . "my \$p = &__F__();\n", $engine );
+        is( $v->{caught}, 5, "an ampersand call is named at its own line ($engine)" )
+          or diag $v->{output};
+        my $h = _verdict(
+            $pad . "my \$s = <<END644;\n" . '${\\__F__()}' . "\nEND644\n",
+            $engine );
+        is( $h->{caught}, 6, "a heredoc interpolation is named at its own line ($engine)" )
+          or diag $h->{output};
+    }
+    if ( !$ppi_available ) {
+        note 'PPI exact-location cells not claimed on this leg';
     }
 }
 
