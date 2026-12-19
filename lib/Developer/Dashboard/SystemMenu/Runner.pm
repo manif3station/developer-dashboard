@@ -1992,7 +1992,10 @@ sub _stop_watcher {
     # to end on the stopping file itself before refusal.
     my $live = sub { $_[0] && process_running( $_[0] ) && !_process_zombie( $_[0] ) };
     my $standing_refused = 0;
-    if ( $pid && $watch->{pid} && $watch->{pid} != $pid && $live->( $watch->{pid} ) ) {
+    my ($noted_raw) = $note_text =~ /\A([0-9]+)/;
+    if ( $watch->{pid} && ( !$pid || $watch->{pid} != $pid )
+        && ( $pid || !$noted_raw || !$live->($noted_raw) )
+        && $live->( $watch->{pid} ) ) {
         my $state = $self->_identity_state( $watch->{pid}, $watch->{pid_token} );
         if ( $state eq 'stands' ) {
             kill 'TERM', $watch->{pid};
@@ -2015,6 +2018,12 @@ sub _stop_watcher {
               while $live->( $watch->{monitor} ) && Time::HiRes::time() < $until;
             $standing_refused = 1 if $live->( $watch->{monitor} );
         }
+    }
+    if ( $pid && $live->($pid) ) {
+        my ($tok) = _watch_state_read( $watch->{watcher} ) =~ /\A[0-9]+ ([^\s]+)/;
+        $tok = $watch->{pid_token} if !$tok && $watch->{pid} && $watch->{pid} == $pid;
+        $standing_refused = 1
+          if $self->_identity_state( $pid, $tok ) ne 'moved';
     }
     # Refusal retains note and state for retry, never success.
     return 0 if $orphan_refused || $standing_refused;
