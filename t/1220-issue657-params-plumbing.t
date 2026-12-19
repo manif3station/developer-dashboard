@@ -1,0 +1,741 @@
+# Issue 657 pins: CODE params() on every face, one strip list.
+#
+# Trace on master 28d7d91a. The saved and provider render is
+# _legacy_app_response in Web/App.pm: _page_with_runtime_state
+# merges the request into the template state whole, then
+# prepare_page is called with runtime_context params => {}, so
+# CODE is blind to GET, POST body and internal-bookmark params
+# while the template echo beside it is correct. Skill
+# (SkillDispatcher _skill_page_response), root instruction,
+# root transient token and the editor Play POST all pass the
+# merged query and body whole; prepare_page in PageRuntime.pm
+# deletes only the dd_ editor markers (dd_render, dd_play,
+# dd_autosave, dd_autosave_token, dd_ack_nonces), so token,
+# atoken, mode and the whole instruction stand in params().
+# _legacy_ajax_response bypasses prepare_page altogether: the
+# streamed token code (stream_code_block) and the saved and
+# skill Ajax children (stream_saved_ajax_file) receive the
+# request hash untouched, autosave token included, and the
+# saved child also carries it in its QUERY_STRING and
+# DEVELOPER_DASHBOARD_AJAX_PARAMS environment.
+#
+# Ryan ruling on the ticket: params() is not raw - one shared
+# strip list on every face. The list pinned here is token,
+# atoken, mode, instruction and the five dd_ editor markers
+# above, the only transient markers the code names (Codec.pm
+# _editor_marker_query, PageRuntime prepare_page). Template
+# state is judged unchanged beside every render, and the
+# semicolon marker cells of t/1191 are re-judged through
+# params() itself.
+#
+# Established parser behaviour, pinned as unchanged, not
+# invented: _parse_query is flat and last-wins within one
+# string, a bare flag and an empty pair both stand as the
+# empty string, and every merge in App.pm and SkillDispatcher
+# puts the POST body over the query. An internal bookmark
+# merges bookmark, then incoming, then body.
+#
+# CODE dumps params() as codepoints in plain ASCII, keys and
+# values alike. Non-ASCII CODE capture is issue 626, not this
+# ticket: a Chinese value printed raw could mangle for 626's
+# reason and hide 657's, while its codepoints cannot.
+#
+# Not pinned, named for a ruling in the POD at the end: the id
+# key, Ajax routing keys, action params, nav fragment params,
+# and edit/source GET (issue 658 makes those inert).
+
+use strict;
+use warnings;
+
+use Config ();
+use Encode qw(decode);
+use File::Basename qw(dirname);
+use File::Path qw(make_path);
+use File::Spec;
+use File::Temp qw(tempdir);
+use FindBin qw($Bin);
+use JSON::PP ();
+use Test::More;
+use URI::Escape qw(uri_escape uri_escape_utf8);
+
+use lib "$Bin/../lib";
+use lib "$Bin/../blib/lib";
+use lib "$Bin/../blib/arch";
+
+use Developer::Dashboard::Auth;
+use Developer::Dashboard::Codec ();
+use Developer::Dashboard::Config;
+use Developer::Dashboard::FileRegistry;
+use Developer::Dashboard::PageDocument;
+use Developer::Dashboard::PageStore;
+use Developer::Dashboard::PathRegistry;
+use Developer::Dashboard::SessionStore;
+use Developer::Dashboard::Web::App;
+
+my $home = tempdir( CLEANUP => 1 );
+local $ENV{HOME} = $home;
+delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+delete local $ENV{DEVELOPER_DASHBOARD_SSL_PROXIED};
+delete local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS};
+delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS};
+# The saved Ajax child is a real process and finds the runtime
+# the way a child does, through PERL5LIB, never this process's
+# @INC alone.
+local $ENV{PERL5LIB} = join $Config::Config{path_sep},
+  grep { defined && length } "$Bin/../lib", "$Bin/../blib/lib",
+  "$Bin/../blib/arch", $ENV{PERL5LIB};
+chdir $home or die "Unable to chdir to $home: $!";
+
+my $paths    = Developer::Dashboard::PathRegistry->new( home => $home );
+my $files    = Developer::Dashboard::FileRegistry->new( paths => $paths );
+my $store    = Developer::Dashboard::PageStore->new( paths => $paths );
+my $config   = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+my $auth     = Developer::Dashboard::Auth->new( files => $files, paths => $paths );
+my $sessions = Developer::Dashboard::SessionStore->new( paths => $paths );
+my $app      = Developer::Dashboard::Web::App->new(
+    auth     => $auth,
+    config   => $config,
+    pages    => $store,
+    sessions => $sessions,
+);
+
+my $sep  = ':' . ( '-' x 80 ) . ':';
+my $zh   = "\x{4e2d}\x{6587}";
+my $cafe = "caf\x{e9}";
+
+# The one dump every CODE block and Ajax handler runs: params()
+# whole, keys and values as dot-joined codepoints, the markers
+# built by concatenation so the page source a render may carry
+# can never be mistaken for the dump itself.
+my $dump_code =
+  q~my $c657 = sub { join '.', map { sprintf '%X', ord } split //, $_[0] }; ~
+  . q~my $p657 = params(); ~
+  . q~print 'P' . '657[' . join( '|', map { $c657->($_) . ':' . $c657->( defined $p657->{$_} ? $p657->{$_} : '' ) } sort keys %$p657 ) . ']EN' . 'D657';~;
+
+my $instruction_for = sub {
+    my ($id) = @_;
+    return "TITLE: T657\n$sep\n"
+      . ( defined $id ? "BOOKMARK: $id\n$sep\n" : '' )
+      . "STASH: alpha => 'one657'\n$sep\n"
+      . "CODE0: $dump_code\n$sep\n"
+      . "HTML: <p>page657-mk</p><p>T657=[% extra %]/[% alpha %]=TEND657</p>\n";
+};
+
+my $request = sub {
+    my (%args) = @_;
+    my $which = delete $args{app} || $app;
+    my $response = eval {
+        my $r = $which->handle(
+            remote_addr => '127.0.0.1',
+            headers     => { host => '127.0.0.1' },
+            %args,
+        );
+        my $body = $r->[2];
+        if ( ref($body) eq 'HASH' && ref( $body->{stream} ) eq 'CODE' ) {
+            my $out = '';
+            $body->{stream}->( sub { $out .= $_[0] if defined $_[0] } );
+            $body = $out;
+        }
+        $body = '' if !defined $body;
+        if ( !utf8::is_utf8($body) ) {
+            my $text = eval { decode( 'UTF-8', $body ) };
+            $body = $text if defined $text;
+        }
+        [ $r->[0], $body ];
+    };
+    return ( $response, $@ );
+};
+
+my $dumped = sub {
+    my ($body) = @_;
+    return undef if !defined $body;
+    my ($inside) = $body =~ /P657\[(.*?)\]END657/s;
+    return undef if !defined $inside;
+    my %params;
+    for my $pair ( grep { length } split /\|/, $inside ) {
+        my ( $key, $value ) = split /:/, $pair, 2;
+        my $text = sub {
+            my ($points) = @_;
+            return '' if !defined $points || $points eq '';
+            return join '', map { chr hex } split /\./, $points;
+        };
+        $params{ $text->($key) } = $text->($value);
+    }
+    return \%params;
+};
+
+my $seen = sub {
+    my ($params) = @_;
+    return 'no dump' if !$params;
+    my $plain = sub {
+        my ($text) = @_;
+        $text = substr( $text, 0, 40 ) . '...' if length($text) > 40;
+        $text =~ s/([^\x20-\x7e])/sprintf '\\x{%X}', ord $1/ge;
+        return $text;
+    };
+    return '{' . join( ', ',
+        map { $plain->($_) . '=' . $plain->( $params->{$_} ) }
+          sort keys %$params ) . '}';
+};
+
+# The hash as one ASCII codepoint string, the dump's own shape,
+# so a Chinese verdict never reaches the TAP handle wide.
+my $canonical = sub {
+    my ($params) = @_;
+    return 'no dump' if !$params;
+    my $points = sub { join '.', map { sprintf '%X', ord } split //, $_[0] };
+    return join '|',
+      map { $points->($_) . ':' . $points->( $params->{$_} ) }
+      sort keys %$params;
+};
+
+# One render, judged in two cells: the premise first (the page
+# stands, CODE ran, the template state beside it exact), so a
+# params verdict can never pass on an empty or broken page,
+# then params() exact - the whole hash, nothing missing,
+# nothing beside it.
+my $check_render = sub {
+    my ( $label, $response, $error, $template, $expected ) = @_;
+    my $body   = $response ? $response->[1] : '';
+    my $params = $dumped->($body);
+    ok( $response && $response->[0] == 200
+          && defined $params
+          && index( $body, 'page657-mk' ) >= 0
+          && ( !defined $template || index( $body, $template ) >= 0 )
+          && index( $body, 'class="runtime-error"' ) < 0,
+        "657 premise: $label answers 200, CODE runs and dumps params(), and the template state stands exact beside it" )
+      or diag $response
+      ? "answered $response->[0]; dump " . $seen->($params)
+      . '; template ' . ( $body =~ /(T657=.*?TEND657)/s ? $1 : 'none' )
+      : "died: $error";
+    is( $canonical->($params), $canonical->($expected),
+        "657 params: $label - params() is the ordinary request exact, no token, mode, instruction or editor marker, no stash, nothing beside it" )
+      or diag 'seen ' . $seen->($params);
+    return;
+};
+
+my @strip_keys =
+  qw(token atoken mode instruction dd_render dd_play dd_autosave dd_autosave_token dd_ack_nonces);
+my %routing_key = map { $_ => 1 } qw(file type page singleton);
+
+# One Ajax call, three cells: the premise, the ordinary pairs
+# exact, then no stripped key and no key nobody sent beyond
+# the routing keys the route itself names. Whether file, type
+# and page belong in a handler's params() is unruled (POD), so
+# they are allowed standing and allowed gone, never guessed.
+my $check_ajax = sub {
+    my ( $label, $response, $error, $ordinary ) = @_;
+    my $body   = $response ? $response->[1] : '';
+    my $params = $dumped->($body);
+    ok( $response && $response->[0] == 200 && defined $params,
+        "657 premise: $label answers 200 and the handler dumps params() whole" )
+      or diag $response ? "answered $response->[0]: " . substr( $body, 0, 200 ) : "died: $error";
+    $params ||= {};
+    is( $canonical->( { map { $_ => $params->{$_} } grep { exists $params->{$_} } keys %$ordinary } ),
+        $canonical->($ordinary),
+        "657 params: $label - every ordinary pair stands exact in params()" )
+      or diag 'seen ' . $seen->($params);
+    my @leaked = grep { exists $params->{$_} } @strip_keys;
+    my %strip_key = map { $_ => 1 } @strip_keys;
+    my @strange =
+      grep { !exists $ordinary->{$_} && !$routing_key{$_} && !$strip_key{$_} }
+      keys %$params;
+    ok( !@leaked && !@strange,
+        "657 params: $label - no token, atoken, mode, instruction or editor marker in params(), and no key nobody sent beyond the route's own" )
+      or diag 'leaked ' . join( ',', @leaked ) . '; strange ' . join( ',', @strange )
+      . '; seen ' . $seen->($params);
+    return $params;
+};
+
+# Every stripped key at once, in spellings that name the key
+# without steering the route: dd_render, dd_play and
+# dd_autosave carry a value that is not 1, because 1 is the
+# editor's own signal and a different request altogether. The
+# semicolon cells below carry the real 1.
+my $strip_query =
+  'token=tok657&atoken=at657&mode=render&instruction=HUGE657'
+  . '&dd_render=x657&dd_play=x657&dd_autosave=x657'
+  . '&dd_autosave_token=as657&dd_ack_nonces=n657';
+
+# --- Saved render -------------------------------------------------
+
+$store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+    $instruction_for->('saved657') ) );
+
+{
+    my ( $r, $e ) = $request->(
+        path  => '/app/saved657',
+        query => "q=one&extra=2&$strip_query" );
+    $check_render->( 'a saved page by GET, ordinary pairs beside every stripped key',
+        $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
+}
+{
+    my ( $r, $e ) = $request->(
+        path   => '/app/saved657',
+        method => 'POST',
+        query  => 'q=query&shared=query&extra=2&token=tok657',
+        body   => 'b=body&shared=body&mode=render&instruction=HUGE657'
+          . '&dd_autosave_token=as657&dd_ack_nonces=n657' );
+    $check_render->( 'a saved page by POST, query and body together, the body over the query where both name one key',
+        $r, $e, 'T657=2/one657=TEND657',
+        { q => 'query', b => 'body', shared => 'body', extra => '2' } );
+}
+{
+    my ( $r, $e ) = $request->( path => '/app/saved657' );
+    $check_render->( 'a saved page with no request pairs at all, the control',
+        $r, $e, 'T657=/one657=TEND657', {} );
+}
+for my $case (
+    [ 'extra=2;dd_autosave_token=as657&q=one',
+        'the ordinary pair first, the autosave token behind a semicolon' ],
+    [ 'dd_render=1;extra=2&q=one',
+        'the real render marker first, the ordinary pair behind a semicolon' ],
+  )
+{
+    my ( $r, $e ) = $request->( path => '/app/saved657', query => $case->[0] );
+    $check_render->( "a saved page, $case->[1], the t/1191 marker cells through params() itself",
+        $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
+}
+{
+    my ( $r, $e ) = $request->(
+        path  => '/app/saved657',
+        query => 'extra=2&filter=size:L;color:red&enc=a+b%20c%26d%3De'
+          . '&q=first&q=second&empty=&flag' );
+    $check_render->( 'a saved page with an ordinary semicolon value, encoded space, ampersand and equals, one key twice, an empty pair and a bare flag',
+        $r, $e, 'T657=2/one657=TEND657',
+        {   extra  => '2',
+            filter => 'size:L;color:red',
+            enc    => 'a b c&d=e',
+            q      => 'second',
+            empty  => '',
+            flag   => '',
+        } );
+}
+{
+    my ( $r, $e ) = $request->(
+        path   => '/app/saved657',
+        method => 'POST',
+        query  => 'extra=2&q=' . uri_escape_utf8($zh)
+          . '&' . uri_escape_utf8($zh) . '=' . uri_escape_utf8($cafe),
+        body => 'c=' . uri_escape_utf8($cafe) . '&face=' . uri_escape_utf8("\x{1f600}") );
+    $check_render->( 'a saved page with Chinese, cafe and astral values and a Chinese key, query and body alike',
+        $r, $e, 'T657=2/one657=TEND657',
+        { extra => '2', q => $zh, $zh => $cafe, c => $cafe, face => "\x{1f600}" } );
+}
+
+# An internal bookmark: the target page is owed the bookmark's
+# own pairs, the incoming request over them, the body over
+# both - the merge _legacy_app_response already builds and the
+# target's CODE never sees today.
+{
+    my $file = $store->page_file('book657');
+    make_path( dirname($file) );
+    open my $fh, '>', $file or die "write $file: $!";
+    print {$fh} '/app/saved657?b=book&shared=bookmark&extra=9';
+    close $fh or die "close $file: $!";
+
+    my ( $r, $e ) = $request->(
+        path  => '/app/book657',
+        query => 'shared=incoming&q=one&token=tok657&mode=render&dd_autosave_token=as657' );
+    $check_render->( 'an internal bookmark by GET, its own pairs standing and the incoming request over them',
+        $r, $e, 'T657=9/one657=TEND657',
+        { b => 'book', shared => 'incoming', extra => '9', q => 'one' } );
+
+    my ( $p, $pe ) = $request->(
+        path   => '/app/book657',
+        method => 'POST',
+        query  => 'shared=incoming',
+        body   => 'shared=body&extra=2&instruction=HUGE657&dd_ack_nonces=n657' );
+    $check_render->( 'the same internal bookmark by POST, the body over bookmark and incoming alike',
+        $p, $pe, 'T657=2/one657=TEND657',
+        { b => 'book', shared => 'body', extra => '2' } );
+}
+
+# The editor Play POST is a render, and the instruction it
+# carries is the huge dump the ticket names.
+{
+    my ( $r, $e ) = $request->(
+        path   => '/app/saved657/edit',
+        method => 'POST',
+        query  => 'q=one&token=tok657',
+        body   => 'mode=render&extra=2&dd_autosave_token=as657&instruction='
+          . uri_escape( $instruction_for->('saved657') ) );
+    $check_render->( 'the editor Play POST rendering the typed saved page',
+        $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
+}
+
+# --- Skill render -------------------------------------------------
+
+my $skill_dir = File::Spec->catdir( $home, '.developer-dashboard', 'skills',
+    'skill657', 'dashboards' );
+make_path($skill_dir);
+{
+    open my $fh, '>', File::Spec->catfile( $skill_dir, 'index' )
+      or die "seed skill page: $!";
+    print {$fh} $instruction_for->('skill657/index');
+    close $fh or die "close skill page: $!";
+}
+{
+    my ( $r, $e ) = $request->(
+        path  => '/app/skill657',
+        query => 'q=one&extra=2' );
+    $check_render->( 'a skill page with ordinary pairs alone, the working control every other face is owed',
+        $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
+}
+{
+    my ( $r, $e ) = $request->(
+        path  => '/app/skill657',
+        query => 'extra=2;dd_autosave_token=as657&q=one' );
+    $check_render->( 'a skill page, the autosave token behind a semicolon, the standing green marker cell',
+        $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
+}
+{
+    my ( $r, $e ) = $request->(
+        path   => '/app/skill657',
+        method => 'POST',
+        query  => 'q=one&shared=query&extra=2&token=tok657&atoken=at657'
+          . '&mode=render&dd_autosave_token=as657',
+        body => 'b=body&shared=body&instruction=HUGE657&dd_ack_nonces=n657'
+          . '&dd_render=x657&dd_play=x657&dd_autosave=x657' );
+    $check_render->( 'a skill page by POST under /app, unchanged minus the stripped keys',
+        $r, $e, 'T657=2/one657=TEND657',
+        { q => 'one', b => 'body', shared => 'body', extra => '2' } );
+}
+{
+    my ( $r, $e ) = $request->(
+        path  => '/skill/skill657/index',
+        query => "q=one&extra=2&$strip_query" );
+    $check_render->( 'the same skill page under its /skill route, every stripped key beside the ordinary pairs',
+        $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
+}
+{
+    my ( $r, $e ) = $request->(
+        path  => '/app/skill657',
+        query => '%74oken=tok657&dd_autosave%5Ftoken=as657&%6Dode=render'
+          . '&q=one&extra=2&filter=size:L;color:red' );
+    $check_render->( 'a skill page with percent-encoded stripped names, judged by the name they decode to',
+        $r, $e, 'T657=2/one657=TEND657',
+        { q => 'one', extra => '2', filter => 'size:L;color:red' } );
+}
+{
+    my ( $r, $e ) = $request->(
+        path  => '/app/skill657',
+        query => 'extra=2&q=' . uri_escape_utf8($zh) . '&c=' . uri_escape_utf8($cafe) );
+    $check_render->( 'a skill page with Chinese and cafe values, exact codepoints',
+        $r, $e, 'T657=2/one657=TEND657', { extra => '2', q => $zh, c => $cafe } );
+}
+
+# --- Root: instruction and transient token ------------------------
+
+{
+    my ( $r, $e ) = $request->(
+        path   => '/',
+        method => 'POST',
+        query  => 'q=one&shared=query&token=tok657&atoken=at657&dd_autosave_token=as657',
+        body   => 'mode=render&b=body&shared=body&extra=2&dd_ack_nonces=n657'
+          . '&dd_render=x657&dd_play=x657&dd_autosave=x657&instruction='
+          . uri_escape( $instruction_for->('root657') ) );
+    $check_render->( 'the root POST carrying the whole instruction, the huge dump itself',
+        $r, $e, 'T657=2/one657=TEND657',
+        { q => 'one', b => 'body', shared => 'body', extra => '2' } );
+}
+{
+    my ( $r, $e ) = $request->(
+        path  => '/',
+        query => 'mode=render&q=one&extra=2&dd_autosave_token=as657&instruction='
+          . uri_escape( $instruction_for->('rootg657') ) );
+    $check_render->( 'a transient page carried as an instruction in the query',
+        $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
+}
+{
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+    my $page  = Developer::Dashboard::PageDocument->from_instruction(
+        $instruction_for->(undef) );
+    my $token = $store->encode_page($page);
+    # No instruction pair here: beside a token it selects the
+    # instruction face above, so this face can never be handed
+    # one to leak.
+    my ( $r, $e ) = $request->(
+        path  => '/',
+        query => 'mode=render&q=one&extra=2&atoken=at657'
+          . '&dd_autosave_token=as657&dd_ack_nonces=n657&token=' . uri_escape($token) );
+    $check_render->( 'the root transient token page, its own token and mode beside the ordinary pairs',
+        $r, $e, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
+}
+
+# --- Ajax: streamed token code, saved child, skill child ---------
+
+my $dashboards_root = dirname( $store->page_file('rootx657') );
+make_path( File::Spec->catdir( $dashboards_root, 'ajax' ) );
+my $seed_ajax = sub {
+    my ( $path, $code ) = @_;
+    make_path( dirname($path) );
+    open my $fh, '>', $path or die "seed $path: $!";
+    print {$fh} $code;
+    close $fh or die "close $path: $!";
+};
+$seed_ajax->( File::Spec->catfile( $dashboards_root, 'ajax', 'h657.pl' ), $dump_code );
+$seed_ajax->( File::Spec->catfile( $skill_dir, 'ajax', 'h657.pl' ),       $dump_code );
+
+{
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+    my $token = Developer::Dashboard::Codec::encode_payload($dump_code);
+    my ( $r, $e ) = $request->(
+        path   => '/ajax',
+        method => 'POST',
+        query  => 'token=' . uri_escape($token)
+          . '&q=one&shared=query&atoken=at657&mode=render'
+          . '&dd_autosave_token=as657&type=text',
+        body => 'b=body&shared=body&instruction=HUGE657&dd_ack_nonces=n657'
+          . '&dd_render=x657&dd_play=x657&dd_autosave=x657' );
+    $check_ajax->( 'the streamed transient Ajax, which bypasses prepare_page whole',
+        $r, $e, { q => 'one', b => 'body', shared => 'body' } );
+
+    my ( $n, $ne ) = $request->(
+        path  => '/ajax',
+        query => 'token=' . uri_escape($token)
+          . '&q=' . uri_escape_utf8($zh) . '&c=' . uri_escape_utf8($cafe) );
+    $check_ajax->( 'the streamed transient Ajax with Chinese and cafe values',
+        $n, $ne, { q => $zh, c => $cafe } );
+}
+{
+    # No token pair here: on this route a token selects the
+    # transient code face above, so a saved handler can never
+    # be handed one to leak. Every other stripped key stands.
+    my ( $r, $e ) = $request->(
+        path   => '/ajax/h657.pl',
+        method => 'POST',
+        query  => 'q=one&shared=query&atoken=at657&mode=render'
+          . '&dd_autosave_token=as657&type=text',
+        body => 'b=body&shared=body&instruction=HUGE657&dd_ack_nonces=n657'
+          . '&dd_render=x657&dd_play=x657&dd_autosave=x657' );
+    $check_ajax->( 'the saved Ajax child, a real process',
+        $r, $e, { q => 'one', b => 'body', shared => 'body' } );
+
+    my ( $n, $ne ) = $request->(
+        path  => '/ajax/h657.pl',
+        query => 'q=' . uri_escape_utf8($zh) . '&c=' . uri_escape_utf8($cafe) );
+    $check_ajax->( 'the saved Ajax child with Chinese and cafe values, the standing control',
+        $n, $ne, { q => $zh, c => $cafe } );
+}
+{
+    my ( $r, $e ) = $request->(
+        path   => '/ajax/skill657/h657.pl',
+        method => 'POST',
+        query  => 'q=one&atoken=at657&mode=render&dd_autosave_token=as657',
+        body   => 'b=body&instruction=HUGE657&dd_ack_nonces=n657' );
+    $check_ajax->( 'the skill-local Ajax child',
+        $r, $e, { q => 'one', b => 'body' } );
+}
+
+# The saved child's other params carriers. A handler is handed
+# the same hash three ways - params(), QUERY_STRING and
+# DEVELOPER_DASHBOARD_AJAX_PARAMS - and a strip that cleans
+# only the accessor leaves the autosave token standing in the
+# environment of every handler process.
+{
+    $seed_ajax->(
+        File::Spec->catfile( $dashboards_root, 'ajax', 'env657.pl' ),
+        q~print 'E' . '657[qs=' . ( $ENV{QUERY_STRING} // '' )~
+          . q~ . '|pj=' . ( $ENV{DEVELOPER_DASHBOARD_AJAX_PARAMS} // '' )~
+          . q~ . ']EN' . 'D657';~ );
+    my ( $r, $e ) = $request->(
+        path  => '/ajax/env657.pl',
+        query => 'q=one&atoken=at657&mode=render&instruction=HUGE657'
+          . '&dd_autosave_token=as657&dd_ack_nonces=n657' );
+    my $body = $r ? $r->[1] : '';
+    my ($inside) = $body =~ /E657\[(.*?)\]END657/s;
+    $inside //= '';
+    ok( $r && $r->[0] == 200 && $inside =~ /q=one/ && $inside =~ /"q"/,
+        '657 premise: the saved Ajax child carries the ordinary pair in QUERY_STRING and the params environment alike' )
+      or diag $r ? "answered $r->[0]: " . substr( $body, 0, 300 ) : "died: $e";
+    my @leaked = grep { index( $inside, $_ ) >= 0 }
+      qw(as657 at657 HUGE657 n657 dd_autosave_token dd_ack_nonces atoken instruction);
+    ok( $inside ne '' && !@leaked && $inside !~ /\bmode\b/,
+        '657 params: no autosave token, atoken, mode, instruction or nonce in the saved Ajax environment carriers, never a clean accessor over a dirty process' )
+      or diag 'leaked ' . join( ',', @leaked ) . '; carriers ' . substr( $inside, 0, 300 );
+}
+
+# A huge instruction spills the saved child's params to a temp
+# file past the inline environment limit; the strip is owed on
+# that carrier too, and the ordinary pair beside it whole.
+{
+    my ( $r, $e ) = $request->(
+        path   => '/ajax/h657.pl',
+        method => 'POST',
+        query  => 'q=one&dd_autosave_token=as657',
+        body   => 'instruction=' . ( 'H' x 200_000 ) );
+    my $params = $r ? $dumped->( $r->[1] ) : undef;
+    ok( $r && $r->[0] == 200 && $params && ( $params->{q} // '' ) eq 'one',
+        '657 premise: the saved Ajax child over a huge instruction still runs and holds the ordinary pair' )
+      or diag $r ? "answered $r->[0]; keys " . join( ',', sort keys %{ $params || {} } ) : "died: $e";
+    my @leaked = grep { $params && exists $params->{$_} } @strip_keys;
+    ok( $params && !@leaked,
+        '657 params: the huge instruction and the autosave token are gone on the spilled params carrier too, never only inline' )
+      or diag 'leaked ' . join( ',', @leaked )
+      . '; keys ' . join( ',', sort keys %{ $params || {} } );
+}
+
+# --- Provider render ----------------------------------------------
+# A config provider page wired as production wires it, the
+# t/1191 shape: resolver, action runner, its own config. Its
+# state alpha stands in the template and never in params().
+
+{
+    require Developer::Dashboard::ActionRunner;
+    require Developer::Dashboard::PageResolver;
+    make_path( $paths->config_root );
+    my $config_file = $paths->config_root . '/config.json';
+    open my $cfh, '>', $config_file or die "provider config: $!";
+    print {$cfh} JSON::PP->new->encode( {
+        providers => [ {
+            id   => 'prov657',
+            page => {
+                id     => 'prov657',
+                title  => 'P657',
+                layout => { body => '<p>page657-mk</p><p>T657=[% extra %]/[% alpha %]=TEND657</p>' },
+                state  => { alpha => 'one657' },
+                meta   => { codes => [ { id => 'CODE0', body => $dump_code } ] },
+            },
+        } ],
+    } );
+    close $cfh or die "close provider config: $!";
+    my $prov_config  = Developer::Dashboard::Config->new( files => $files, paths => $paths );
+    my $prov_actions = Developer::Dashboard::ActionRunner->new( files => $files, paths => $paths );
+    my $prov_app     = Developer::Dashboard::Web::App->new(
+        auth     => $auth,
+        config   => $prov_config,
+        pages    => $store,
+        sessions => $sessions,
+        actions  => $prov_actions,
+        resolver => Developer::Dashboard::PageResolver->new(
+            config  => $prov_config,
+            pages   => $store,
+            paths   => $paths,
+            actions => $prov_actions,
+        ),
+    );
+
+    my ( $r, $e ) = $request->(
+        app    => $prov_app,
+        path   => '/app/prov657',
+        method => 'POST',
+        query  => 'q=' . uri_escape_utf8($zh)
+          . '&shared=query&extra=2&token=tok657&atoken=at657&mode=render',
+        body => 'b=body&shared=body&instruction=HUGE657'
+          . '&dd_autosave_token=as657&dd_ack_nonces=n657'
+          . '&dd_render=x657&dd_play=x657&dd_autosave=x657' );
+    $check_render->( 'a config provider page by POST, Chinese query and body together, the body over the query',
+        $r, $e, 'T657=2/one657=TEND657',
+        { q => $zh, b => 'body', shared => 'body', extra => '2' } );
+
+    my ( $s, $se ) = $request->(
+        app   => $prov_app,
+        path  => '/app/prov657',
+        query => 'dd_render=1;extra=2&q=one' );
+    $check_render->( 'the same provider page, the real render marker first and the ordinary pair behind a semicolon',
+        $s, $se, 'T657=2/one657=TEND657', { q => 'one', extra => '2' } );
+
+    unlink $config_file;
+}
+
+# One face beside another, the same request: whatever the
+# mechanism, a saved page and a skill page handed one query
+# must answer one params() - the inconsistency the ticket is
+# about, judged joined rather than face by face.
+{
+    my $query = 'q=one&extra=2&' . $strip_query;
+    my ($saved) = $request->( path => '/app/saved657', query => $query );
+    my ($skill) = $request->( path => '/app/skill657', query => $query );
+    my $saved_params = $saved ? $dumped->( $saved->[1] ) : undef;
+    my $skill_params = $skill ? $dumped->( $skill->[1] ) : undef;
+    ok( $saved_params && $skill_params && ( $saved_params->{q} // '' ) eq 'one'
+          && join( ',', sort keys %$saved_params ) eq join( ',', sort keys %$skill_params )
+          && !( grep { ( $saved_params->{$_} // '' ) ne ( $skill_params->{$_} // '' ) }
+              keys %$saved_params ),
+        '657 params: one query to a saved page and a skill page answers one params(), never face by face' )
+      or diag 'saved ' . $seen->($saved_params) . '; skill ' . $seen->($skill_params);
+}
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1220-issue657-params-plumbing.t - CODE params() exact on
+every face, one shared strip list
+
+=head1 DESCRIPTION
+
+Issue 657, the third split of the 629 investigation. Saved and
+provider render CODE is blind to GET, POST body and bookmark
+params while the template state beside it is correct
+(_legacy_app_response passes params => {}); skill, root and
+the editor Play POST leak token, atoken, mode and the whole
+instruction; streamed, saved and skill Ajax bypass
+prepare_page and leak the autosave token and every editor
+marker besides, in the saved child's environment too.
+
+Every cell drives the real $app->handle in a temp home, CODE
+or the handler dumping params() as ASCII codepoints so issue
+626's non-ASCII capture can neither pass nor fail a cell here.
+Renders are judged exact, the whole hash; Ajax ordinary pairs
+exact, no stripped key, no key nobody sent beyond the route's
+own. Premises stand as their own cells: the page answers, CODE
+ran, the template state exact beside the dump.
+
+=head1 NOT PINNED, A RULING OWED
+
+=over
+
+=item The id key
+
+_page_with_runtime_state strips id from the template state
+beside token, atoken, mode and instruction, but the ticket's
+strip list does not name it and a query id on a saved page is
+ordinary-looking input. No cell sends one, so either ruling
+passes this file; Ryan to rule before a pin guesses.
+
+=item Ajax routing keys
+
+file, type, page and singleton stand in a handler's params()
+today because the route puts them in the same hash. Allowed
+standing and allowed gone here.
+
+=item Action params
+
+The named and transient action routes hand the merged hash,
+atoken included, to ActionRunner builtins. That is not CODE
+params() and no builtin echoes it whole, so nothing here
+judges it; one shared strip in App.pm would clean it anyway.
+
+=item Nav fragment params
+
+_nav_items_html prepares nav pages with the host page's state,
+stash included, as their params. Unruled and unpinned; a nav
+CODE block is the one render face this file does not judge.
+
+=item Edit and source GET
+
+Issue 658 makes those inert, so pinning CODE execution there
+would pin the fault. The editor Play POST, a true render, is
+pinned.
+
+=item Provider-supplied params
+
+A config provider carries state, pinned out of params() here,
+and no params of its own in the code as it stands. If a
+provider params source exists elsewhere, it is not in
+PageResolver and no cell invents one.
+
+=item The wire
+
+Cells drive $app->handle with the query and body a browser
+sends, percent-encoded, and the saved Ajax child is a real
+process. No socket server stands here; DancerApp parsing of
+the same strings is the standing suites' ground.
+
+=back
+
+=cut
