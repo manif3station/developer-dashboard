@@ -1141,12 +1141,17 @@ sub Call {
         my $text = Encode::decode( 'UTF-16LE', $args[0] );
         $text =~ s/\0+\z//;
         my $extended = $text =~ m{\A\\\\\?\\} ? 1 : 0;
+        ( my $bare = $text ) =~ s{\A\\\\\?\\}{};
+        my $len = length $bare;
         if ( my $log = $ENV{PIN628_LOG} ) {
             open my $fh, '>>:raw', $log or die $!;
-            print {$fh} "extended=$extended\n";
+            print {$fh} "extended=$extended len=$len\n";
             close $fh;
         }
-        return $extended ? 0x10 : 0xFFFFFFFF;
+        # Length-true: only a plain path past 260 answers unread,
+        # so a selective-prefix road (plain short, extended long)
+        # is judged as the real call would judge it.
+        return $len > 260 && !$extended ? 0xFFFFFFFF : 0x10;
     }
     return $ENV{PIN628_ATTRS} // 0x10;
 }
@@ -1327,22 +1332,41 @@ SAVE
             '628 fail closed boundary: link-count unread stays a named warning and the save lands, rename never writes through a hardlink' )
           or diag "a=$got->{attempt1} e=[$got->{error1}] w=[$got->{warnings1}]";
     }
-    {
-        my $base = tempdir( CLEANUP => 1 );
+    SKIP: {
+        # Staging itself can be impossible: a real Windows leg
+        # without long paths will not hold a 325-char ancestor,
+        # and an unguarded make_path (or tempdir cleanup) would
+        # kill the file instead of judging the cell. Guard both,
+        # skip by name there; simulated legs still judge it, and
+        # the skip never counts as a pass.
+        my $base = tempdir( CLEANUP => 0 );
+        my $clear = sub {
+            eval { File::Path::remove_tree( $base, { error => \my $ignored } ) };
+        };
         my $root = File::Spec->catdir( $base, 'root' );
         my @parts = ('d' x 60) x 5;
-        make_path( File::Spec->catdir( $root, @parts ) );
         my $ancestor = File::Spec->catdir( $root, @parts );
+        my $staged = eval { make_path($ancestor); -d $ancestor };
+        if ( !$staged ) {
+            $clear->();
+            skip 'this filesystem will not hold an ancestor past 260 characters, so the long-path cell is judged on the simulated legs, never passed here', 1;
+        }
         my $got = $drive_save->( 'longfail', $root, join( '/', @parts, 'page628' ), 1 );
         my $landed = -e File::Spec->catfile( $ancestor, 'page628' );
-        ok( length($ancestor) > 260
+        my @calls = ( $got->{log} // '' ) =~ /extended=([01]) len=(\d+)/g;
+        my @long;
+        while (@calls) {
+            my ( $extended, $len ) = splice @calls, 0, 2;
+            push @long, $extended if $len > 260;
+        }
+        ok( length($ancestor) > 260 && @long
               && ( ( ( $got->{attempt1} // '' ) eq 'refused'
                      && ( $got->{error1} // '' ) =~ $refusal && !$landed )
                 || ( ( $got->{attempt1} // '' ) eq 'saved' && $landed
-                     && ( $got->{log} // '' ) =~ /extended=1/
-                     && ( $got->{log} // '' ) !~ /extended=0/ ) ),
-            '628 fail closed long path: past 260 a plain-path unread answer refuses in words, or the save lands only because every attributes call carried the extended prefix, never silent on unread' )
+                     && !( grep { !$_ } @long ) ) ),
+            '628 fail closed long path: past 260 a plain-path unread answer refuses in words, or the save lands only because every attributes call past 260 carried the extended prefix, never silent on unread' )
           or diag "len=" . length($ancestor) . " a=$got->{attempt1} e=[$got->{error1}] w=[$got->{warnings1}] log=[$got->{log}] landed=$landed err=$got->{err}";
+        $clear->();
     }
 }
 
