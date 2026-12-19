@@ -1624,6 +1624,15 @@ SKIP: {
     };
 }
 
+# Stop the server before the plan: nothing else does (no DESTROY in
+# WebSocket, and GoRoutine's END drain leaves a running routine
+# behind), so an unstopped serving thread slices into interpreter
+# teardown. Proof 1312 hit exactly that on the VM leg - all 80
+# subtests green, then panic: MUTEX_LOCK (22) in pad.c building a
+# loop closure, no plan, exit 9. A stop() that dies on unproven
+# teardown is a real finding, so it is surfaced, not swallowed.
+$server->stop if $server && $started;
+
 done_testing();
 
 __END__
