@@ -189,9 +189,9 @@ never seeds it, and it can be added from the rail. The
 guidance panel states how block editing works: a block is
 labelled from the directive on its first line, pressing Tab
 seeds the next section in the sequence TITLE, BOOKMARK,
-NOTE, STASH, HTML, CODE1, CODE2, and Tab never creates a
-HEAD block. The panel calls HEAD out as easy to miss: if
-the page needs a browser title or meta tags, it says, add
+NOTE, STASH, HTML, CODE1, CODE2, then CODE3 upward, and Tab
+never creates a HEAD block. The panel calls HEAD out as easy
+to miss: if the page needs a browser title or meta tags, it says, add
 HEAD from the section list. And it notes that each section
 that is not on this page yet carries a purpose line in the
 section list; long runs of code blocks share one.
