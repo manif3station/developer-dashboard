@@ -1,0 +1,350 @@
+use strict;
+use warnings;
+
+# Issue 633: Jenkins legs provision no Node, so every node cell in
+# the suite can skip under a green proof. Rulings (Michael 19 Dec
+# 2026 10:20 GMT, Ryan same pass): Peter provisions test legs only,
+# the installer never installs Node; node only, not npm or jsdom;
+# a pinned current LTS; suite census, not t/1191 alone; Windows
+# x64 included; node on the agent PATH; named legs fail loud
+# without Node. In 6.59 all-broken scope.
+#
+# This file is the in-repo half, census pins only. Peter's jobs
+# stand outside the repo (no Jenkinsfile), so nothing here pretends
+# to provision a leg or name one: a named leg sets DD_REQUIRE_NODE=1
+# and DD_NODE_MAJOR to the pinned LTS major, and this file then
+# refuses every shape in which the node cells could still skip or
+# run unjudged. Without DD_REQUIRE_NODE (CPAN, a laptop) it judges
+# the census only and skips nothing.
+#
+# What the census measured at master 98da9183f, and why presence is
+# not enough:
+# - 16 files resolve a node binary. t/35 also needs npm and t/1124
+#   jsdom; under the node-only ruling they are named exclusions,
+#   never counted as judged by a node leg. t/1124 already fails
+#   loud unstaged; t/35 skips whole.
+# - 7 files also gate on a bare 'timeout'. macOS ships none, and
+#   Windows System32 timeout.exe is a sleep, not GNU timeout: it
+#   satisfies command_in_path and cannot run the driver. So a
+#   required leg must prove its timeout runs a command, or those
+#   cells are unjudged with node standing right there.
+# - t/1095 and t/1125 look for a file named exactly 'node' and
+#   t/1140 asks a POSIX shell 'command -v node': on a provisioned
+#   Windows x64 leg all three still skip. Those cells are red here
+#   until their detectors can see node.exe; that is the work this
+#   ticket owes in-repo, not a pin fault.
+# - Interpreter threads are a separate skip (595 is the product
+#   answer). A node leg on a threadless perl still skips those
+#   cells; this file names that limit and does not claim zero
+#   skips it cannot deliver. Peter's named legs must be threaded
+#   perls for the AC as written, or Ryan names the gap per proof.
+
+use Config ();
+use File::Spec;
+use File::Temp qw(tempdir);
+use FindBin qw($Bin);
+use Test::More;
+
+use lib "$Bin/../lib";
+use Developer::Dashboard::Platform qw(command_in_path);
+
+my $ROOT = File::Spec->catdir( $Bin, '..' );
+
+# The register. Class: node, node+timeout, or excluded:<why>.
+my %REGISTER = (
+    '1059-websocket-js-bridge-behaviour.t'      => 'node+timeout',
+    '1062-websocket-js-send.t'                  => 'node+timeout',
+    '1066-websocket-js-frame-routing.t'         => 'node+timeout',
+    '1069-websocket-js-liveness.t'              => 'node+timeout',
+    '1071-websocket-js-callback-errors.t'       => 'node+timeout',
+    '1080-websocket-js-late-subscriber.t'       => 'node',
+    '1091-header-ws-label-driver.t'             => 'node',
+    '1095-websocket-js-longform-routing.t'      => 'node',
+    '1124-design-conformance-editor-workspace.t' => 'excluded:jsdom',
+    '1125-websocket-js-run-command.t'           => 'node',
+    '1134-websocket-typed-frames.t'             => 'node+timeout',
+    '1140-issue376-empty-block-state-line.t'    => 'node',
+    '1152-websocket-error-armed-settlement.t'   => 'node+timeout',
+    '1191-issue612-play-after-typing.t'         => 'node',
+    '19-skill-system.t'                         => 'node',
+    '35-js-fast-check.t'                        => 'excluded:npm',
+);
+
+sub _slurp_code {
+    my ($path) = @_;
+    open my $fh, '<', $path or die "cannot read $path: $!";
+    my $text = do { local $/; <$fh> };
+    close $fh;
+    $text =~ s/^__END__$.*//ms;    # POD mentions node freely
+    $text =~ s/^\s*#.*$//gm;       # whole-line comments likewise
+    return $text;
+}
+
+sub _resolves_node {
+    my ($code) = @_;
+    return $code =~ /command_in_path\(\s*'node'\s*\)/
+      || $code =~ /_find_command\(\s*'node'\s*\)/
+      || $code =~ /_find_node\(\)/
+      || $code =~ /command -v node\b/
+      || $code =~ /DD_REQUIRE_NODE/;
+}
+
+# The require checks, factored so the anti-cheat children below run
+# exactly this code against a staged PATH, never a copy of it.
+# Returns a list of failure strings; empty means the leg can judge.
+sub _require_failures {
+    my @fail;
+    my $node = command_in_path('node');
+    if ( !$node ) {
+        return ('DD_REQUIRE_NODE is set and no node is on the agent PATH');
+    }
+    my $version = _capture( $node, '--version' );
+    if ( !defined $version || $version !~ /\Av(\d+)\.(\d+)\.(\d+)\s*\z/ ) {
+        push @fail,
+          "node at $node does not run and name a version (got: "
+          . ( defined $version ? $version : 'nothing' ) . ')';
+    }
+    else {
+        my $major = $1;
+        if ( !$ENV{DD_NODE_MAJOR} ) {
+            push @fail,
+              'DD_REQUIRE_NODE without DD_NODE_MAJOR: the pinned LTS major is unnamed, so any node at all would pass';
+        }
+        elsif ( $major != $ENV{DD_NODE_MAJOR} ) {
+            push @fail,
+              "node major $major is not the pinned LTS major $ENV{DD_NODE_MAJOR}";
+        }
+        # It must execute JavaScript, not merely print a version.
+        my $ran = _capture( $node, '-e', 'process.stdout.write("dd633-"+(6*7))' );
+        push @fail, 'node names a version but does not run JavaScript'
+          if !defined $ran || $ran ne 'dd633-42';
+    }
+    my $timeout = command_in_path('timeout');
+    if ( !$timeout ) {
+        push @fail,
+          'no timeout on PATH: the 7 node+timeout files skip whole with node standing there';
+    }
+    else {
+        # GNU timeout runs the command; Windows timeout.exe sleeps
+        # and refuses these arguments. Presence proves nothing.
+        my $ran = _capture( $timeout, '10', $node, '-e',
+            'process.stdout.write("dd633-timeout")' );
+        push @fail,
+          "timeout at $timeout does not run a command (not GNU timeout)"
+          if !defined $ran || $ran ne 'dd633-timeout';
+    }
+    return @fail;
+}
+
+sub _capture {
+    my (@cmd) = @_;
+    my $pid = open my $fh, '-|', @cmd;
+    return undef if !$pid;
+    my $out = do { local $/; <$fh> };
+    close $fh;
+    return undef if $? != 0;
+    $out = '' if !defined $out;
+    $out =~ s/\s+\z//;
+    return $out;
+}
+
+# Child mode for the anti-cheat cells: print the verdict, exit.
+if ( $ENV{DD_633_PROBE_ONLY} ) {
+    my @fail = _require_failures();
+    print "FAIL: $_\n" for @fail;
+    print "OK\n" if !@fail;
+    exit( @fail ? 1 : 0 );
+}
+
+# --- Census: exact, both directions -------------------------------
+opendir my $dh, $Bin or die "cannot list $Bin: $!";
+my @suite = sort grep {/\.t\z/} readdir $dh;
+closedir $dh;
+ok( @suite > 400, 'the census reads the real suite (' . scalar(@suite) . ' files)' );
+
+my %code;
+my @found;
+for my $file (@suite) {
+    next if $file eq '1210-issue633-node-census.t';
+    my $code = _slurp_code( File::Spec->catfile( $Bin, $file ) );
+    $code{$file} = $code;
+    push @found, $file if _resolves_node($code);
+}
+is_deeply(
+    \@found,
+    [ sort keys %REGISTER ],
+    'every file that resolves a node binary is in the register, and no register entry is stale'
+) or diag 'found: ', join( ', ', @found );
+
+for my $file ( sort keys %REGISTER ) {
+    my $class = $REGISTER{$file};
+    my $code  = $code{$file} // '';
+    if ( $class eq 'node+timeout' ) {
+        like( $code, qr/command_in_path\(\s*'timeout'\s*\)/,
+            "$file still gates on timeout, as registered" );
+    }
+    elsif ( $class =~ /\Aexcluded:(\w+)/ ) {
+        my $why = $1;
+        like( $code, qr/\b\Q$why\E\b/i,
+            "$file is excluded for $why and still needs it (node-only ruling)" );
+    }
+    else {
+        unlike( $code, qr/command_in_path\(\s*'timeout'\s*\)/,
+            "$file needs node alone, as registered" );
+    }
+}
+
+# --- Every judged file must be able to see a provisioned node ----
+# command_in_path carries the Windows candidates; a hand-rolled
+# search must name node.exe itself. A POSIX shell question can
+# never see a Windows leg.
+for my $file ( sort keys %REGISTER ) {
+    next if $REGISTER{$file} =~ /\Aexcluded:/;
+    my $code = $code{$file} // '';
+    my $sees_windows =
+         $code =~ /command_in_path\(\s*'node'\s*\)/
+      || $code =~ /node\.exe/;
+    ok( $sees_windows,
+        "$file can see node.exe on a provisioned Windows x64 leg" );
+    unlike( $code, qr/command -v node\b/,
+        "$file does not ask a POSIX shell where node is" );
+}
+
+# The Jenkins routes gain no Node (3A: Peter provisions test legs
+# only). The product installer already installs Node for users on
+# its ordinary routes, and this ticket does not touch that; what is
+# held here is the Jenkins package lists themselves.
+{
+    my $sh = _slurp_code( File::Spec->catfile( $ROOT, 'install.sh' ) );
+    my @lists = $sh =~ /^(JENKINS_\w*(?:PACKAGES|EXTRA)='[^']*')/gm;
+    ok( @lists >= 4, 'the Jenkins package lists are found (' . scalar(@lists) . ')' );
+    unlike( join( "\n", @lists ), qr/\b(?:nodejs|node|npm)\b/i,
+        'no Jenkins package list provisions Node: Peter legs only' );
+}
+
+# --- Anti-cheat: the require checks refuse staged lies -----------
+# Children run this file's own _require_failures against a PATH
+# carrying only what the cell stages. POSIX staging; the checks
+# themselves are platform code and run for real on every leg below.
+SKIP: {
+    skip 'staged PATH children are POSIX-shaped; the real checks run below on every leg', 5
+      if $^O eq 'MSWin32';
+
+    my $self = File::Spec->catfile( $Bin, '1210-issue633-node-census.t' );
+    my $probe = sub {
+        my (%opt) = @_;
+        my $dir = tempdir( CLEANUP => 1 );
+        for my $name ( keys %{ $opt{files} || {} } ) {
+            my $p = File::Spec->catfile( $dir, $name );
+            open my $fh, '>', $p or die "stage $name: $!";
+            print {$fh} $opt{files}{$name};
+            close $fh;
+            chmod 0755, $p;
+        }
+        local $ENV{PATH}              = $dir;
+        local $ENV{DD_633_PROBE_ONLY} = 1;
+        local $ENV{DD_REQUIRE_NODE}   = 1;
+        local $ENV{DD_NODE_MAJOR}     = $opt{major} // 24;
+        delete local $ENV{DD_NODE_MAJOR} if $opt{no_major};
+        my $pid = open my $fh, '-|', $^X, $self;
+        return '(no child)' if !$pid;
+        my $out = do { local $/; <$fh> } // '';
+        close $fh;
+        return $out . ' exit=' . ( $? >> 8 );
+    };
+    my $fake_node = "#!/bin/sh\n"
+      . "if [ \"\$1\" = --version ]; then echo v24.1.0; exit 0; fi\n"
+      . "echo not-javascript; exit 0\n";
+
+    like( $probe->(), qr/no node is on the agent PATH.*exit=[1-9]/s,
+        'a required leg with no node fails loud, never skips' );
+    like( $probe->( files => { node => $fake_node } ),
+        qr/does not run JavaScript.*exit=[1-9]/s,
+        'a node that only prints a version is refused' );
+    like( $probe->( files => { node => $fake_node }, major => 22 ),
+        qr/not the pinned LTS major.*exit=[1-9]/s,
+        'the wrong LTS major is refused' );
+    like( $probe->( files => { node => $fake_node }, no_major => 1 ),
+        qr/pinned LTS major is unnamed.*exit=[1-9]/s,
+        'an unnamed pinned major is refused' );
+    like(
+        $probe->(
+            files => {
+                node    => $fake_node,
+                timeout => "#!/bin/sh\nexit 1\n",
+            }
+        ),
+        qr/does not run a command.*exit=[1-9]/s,
+        'a timeout that cannot run a command is refused'
+    );
+}
+
+# --- The leg itself -----------------------------------------------
+if ( $ENV{DD_REQUIRE_NODE} ) {
+    my @fail = _require_failures();
+    is_deeply( \@fail, [],
+        'this named leg can judge every node and node+timeout file in the register' )
+      or diag join( "\n", @fail );
+    diag 'perl threads: '
+      . ( $Config::Config{useithreads} ? 'yes' : 'NO - threaded cells still skip, gap must be named per proof' );
+    diag 'node: ' . ( command_in_path('node') // 'absent' ) . ' '
+      . ( _capture( command_in_path('node') // 'node', '--version' ) // '?' );
+}
+else {
+    pass('DD_REQUIRE_NODE unset: census judged, no leg claimed');
+}
+
+done_testing();
+
+__END__
+
+=head1 NAME
+
+t/1210-issue633-node-census.t - the suite node census and the named-leg gate
+
+=head1 PURPOSE
+
+Pin issue 633 in-repo: every test file that resolves a node binary
+stands in one exact register, classified node, node+timeout, or
+excluded under the node-only ruling (t/35 npm, t/1124 jsdom);
+every judged file can see node.exe on a provisioned Windows x64
+leg; the Jenkins routes gain no Node; and a leg that sets
+DD_REQUIRE_NODE=1 with DD_NODE_MAJOR fails loud unless node is on
+the agent PATH, runs JavaScript at the pinned LTS major, and its
+timeout actually runs a command.
+
+=head1 WHY IT EXISTS
+
+Neither Jenkins route provisioned Node and DD_REQUIRE_NODE was set
+nowhere, so hundreds of client cells could skip under a green
+proof. Presence checks alone would keep lying: macOS has no GNU
+timeout, Windows timeout.exe cannot run a driver, and three files
+could not see node.exe at all.
+
+=head1 WHEN TO USE
+
+When adding a node driver to any test, changing a node detector,
+provisioning a Jenkins leg, or moving the pinned LTS major.
+
+=head1 HOW TO USE
+
+prove -Ilib t/1210-issue633-node-census.t
+
+On a named leg Peter sets DD_REQUIRE_NODE=1 and DD_NODE_MAJOR to
+the pinned LTS major in the agent environment; this file then
+judges the leg itself.
+
+=head1 WHAT USES IT
+
+The issue 633 TDD cycle. Provisioning, leg naming and proof skip
+reporting are Peter's machinery outside the repo; threaded-perl
+skips stay a named limit until 595.
+
+=head1 EXAMPLES
+
+A new test resolving node without a register entry reds the exact
+census. A required leg with a version-printing fake node, the
+wrong major, no timeout, or Windows timeout.exe fails loud with
+the reason named.
+
+=cut
