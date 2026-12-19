@@ -92,12 +92,13 @@ SKIP: {
 }
 
 # Unsettled byte compare kept, and its premise does not depend
-# on the section clock: after a delay past the two second
-# window, the fixture is touched and re-primed, so a differing
-# disk still drops.
+# on the section clock (AC3): the fixture mtime stands a day
+# ahead, the stale page is primed, and only then does a delay
+# past the two second window fall between the prime and the
+# judged load. Touching to now reds here - the pause settles
+# the stat and the stale page is returned unchecked.
 {
-    Time::HiRes::sleep(2.2);
-    my $now = time();
+    my $now = time() + 86400;
     utime( $now, $now, $file ) or die "utime $file: $!";
     my $disp = Developer::Dashboard::SkillDispatcher->new( paths => $paths );
     my ( $resolved, undef, $stat ) = $disp->_page_location(
@@ -114,6 +115,7 @@ SKIP: {
         meta   => { source_format => 'raw-nav-tt', raw_instruction => 'I623 stale same shape' },
     );
     $disp->_cache_literal_skill_nav_page( $key, $fp, $stale, length('I623 stale same shape') );
+    Time::HiRes::sleep(2.2);
     my $page;
     {
         no warnings qw(redefine prototype once);
