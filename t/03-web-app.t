@@ -2237,8 +2237,8 @@ like($status_rename_body, qr/"prog"\s*:\s*"vpn-renamed"/, 'legacy status endpoin
 
 my $legacy_token = $store->encode_page($legacy_page);
 my ($code5, undef, $body5) = @{ $app->handle(path => '/', query => "mode=render&token=$legacy_token", remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' }) };
-is($code5, 200, 'legacy transient page route ok');
-like($body5, qr/<div>Runtime<\/div>/, 'legacy transient pages execute CODE blocks through the same runtime');
+is($code5, 403, 'legacy transient CODE token refused in every mode (issue 546)');
+like($body5, qr/Transient CODE token refused/, 'legacy transient CODE refusal is named, code never runs');
 
 my ($code5b, undef, $body5b) = @{ $app->handle(path => '/app/legacy-welcome', query => 'name=Michael', remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' }) };
 is($code5b, 200, 'legacy /app route with query params ok');
@@ -2520,9 +2520,9 @@ like(drain_stream_body($body9), qr/"ok"\s*:\s*1/, 'forwarded saved-url override 
     local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     my $manual_ajax_token = uri_escape( encode_payload(q{die "token ajax died\n";}) );
     my ($manual_ajax_error_code, $manual_ajax_error_type, $manual_ajax_error_body) = @{ $app->handle(path => '/ajax', query => "token=$manual_ajax_token&type=text", remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' }) };
-    is($manual_ajax_error_code, 200, 'legacy ajax token runtime errors still return the streaming response shape');
+    is($manual_ajax_error_code, 403, 'legacy ajax token transport refused in every mode (issue 546)');
     like($manual_ajax_error_type, qr/text\/plain/, 'legacy ajax token runtime errors keep the requested content type');
-    like(drain_stream_body($manual_ajax_error_body), qr/token ajax died/, 'legacy ajax token runtime errors stream the runtime error text');
+    like(drain_stream_body($manual_ajax_error_body), qr/Transient CODE token refused/, 'legacy ajax token refusal is named, payload never runs');
 }
 
 my $script_breakout_source = join "\n",

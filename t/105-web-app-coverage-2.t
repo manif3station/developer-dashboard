@@ -1288,12 +1288,12 @@ is( $m->_legacy_ajax_response->[0], 400, 'legacy ajax response with no params (2
     my $ok_token  = Developer::Dashboard::Codec::encode_payload('print "streamed-ok\n";');
     my $err_token = Developer::Dashboard::Codec::encode_payload('die "streamed-boom\n";');
     my $r_ok = $m->_legacy_ajax_response( params => { token => $ok_token } );
-    is( $r_ok->[0], 200, 'legacy ajax code token accepted (2380 true)' );
+    is( $r_ok->[0], 403, 'legacy ajax code token refused in every mode (issue 546)' );
     my $body_ok = drain( $r_ok->[2] );
     ok( defined $body_ok, 'code-block stream drained clean (2433 false)' );
     my $r_err = $m->_legacy_ajax_response( params => { token => $err_token } );
     my $body_err = drain( $r_err->[2] );
-    like( $body_err, qr/streamed-boom/, 'code-block stream writes runtime error (2433 true)' );
+    like( $body_err, qr/Transient CODE token refused/, 'legacy ajax token refusal named, payload never runs (issue 546)' );
     require MIME::Base64;
     my $passthrough_token = MIME::Base64::encode_base64( 'print "passthrough-token\n";', '' );
     my $r_pt = $m->_legacy_ajax_response( params => { token => $passthrough_token } );
