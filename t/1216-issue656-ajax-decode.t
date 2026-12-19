@@ -1435,6 +1435,110 @@ SERVER656
 }
 
 
+# -------------------------------------------------------------------
+# The ALRM re-arm race, Q inline 4990287813, ruled valid narrow by
+# Ryan 19 Dec 2026. The in-process deadline handler re-arms a 0.1
+# second alarm before dying with its sentinel, so code that catches
+# the sentinel and hangs again meets it again. But __run_code catches
+# the sentinel in its own eval and the alarm is only cancelled after
+# that eval returns: if the unwind or the scheduler stalls past 0.1
+# seconds between the catch and the cancellation, the re-armed alarm
+# fires outside any eval, the raw sentinel propagates, and the unties
+# of STDOUT and STDERR are skipped, leaving a worker with tied
+# handles. Deterministic stall shape, probed 19 Dec 2026 five of
+# five: a large lexical array whose deallocation during the eval
+# unwind is one long C-level free, well past 0.1 seconds, with Perl
+# safe signals deferred until the free finishes - exactly the heavy
+# cleanup stall Q named, no signal sabotage by the code, no blocked
+# mask, no handler of its own. The array is built in printing chunks
+# so the injected idle is honestly re-armed while it builds and only
+# the silent sleep after it meets the deadline. Direct
+# stream_code_block, because that is the timed seam itself and it
+# stands either side of issue 546 refusing the token transport; the
+# test stands its own ALRM handler up first so a leaked re-armed
+# alarm can never kill the suite, and repairs any leaked tie after
+# recording it. Controls: an ordinary silent timeout, and code that
+# catches the sentinel in its own eval and hangs again, which the
+# re-arm exists to defeat and any fix must keep defeating.
+SKIP: {
+    skip 'Windows Perl has no alarm, the in-process deadline and its re-arm race cannot be staged on this leg; issue 546 refuses the token transport in every mode', 4
+      if $windows;
+    require Developer::Dashboard::PageRuntime;
+    require Time::HiRes;
+    my $runtime656 = Developer::Dashboard::PageRuntime->new( paths => $paths );
+    my $run_timed656 = sub {
+        my ( $code, $idle_ms ) = @_;
+        my ( $out, $err ) = ( '', '' );
+        my $stray = 0;
+        local $SIG{ALRM} = sub { $stray++ };
+        my $started = Time::HiRes::time();
+        my $result;
+        my $ok = eval {
+            $result = $runtime656->stream_code_block(
+                code             => $code,
+                state            => {},
+                runtime_context  => {},
+                idle_timeout_ms  => $idle_ms,
+                total_timeout_ms => 120000,
+                stdout_writer    => sub { $out .= $_[0] // ''; 1 },
+                stderr_writer    => sub { $err .= $_[0] // ''; 1 },
+            );
+            1;
+        };
+        my $raw = $ok ? '' : ( $@ // 'unknown death' );
+        Time::HiRes::alarm(0);
+        my $tied = ( tied(*STDOUT) || tied(*STDERR) ) ? 1 : 0;
+        untie *STDOUT if tied(*STDOUT);
+        untie *STDERR if tied(*STDERR);
+        return {
+            ok      => $ok ? 1 : 0,
+            raw     => $raw,
+            result  => $result,
+            out     => $out,
+            err     => $err,
+            tied    => $tied,
+            stray   => $stray,
+            elapsed => Time::HiRes::time() - $started,
+        };
+    };
+
+    my $ordinary = $run_timed656->( q{sleep 30; print "ALRMORDEND656\n";}, 500 );
+    diag "656 alrm ordinary: elapsed=$ordinary->{elapsed} raw=$ordinary->{raw}";
+    ok( $ordinary->{ok} && $ordinary->{result}{timed_out} && !$ordinary->{tied}
+          && $ordinary->{elapsed} < 10
+          && index( $ordinary->{out}, 'ALRMORDEND656' ) < 0,
+        '656 control: an ordinary silent in-process timeout answers timed_out with no raw death and the handles untied' )
+      or diag "ok=$ordinary->{ok} tied=$ordinary->{tied} elapsed=$ordinary->{elapsed} raw=$ordinary->{raw}";
+
+    my $catcher = $run_timed656->(
+        q{eval { sleep 30 }; sleep 30; print "ALRMCATCHEND656\n";}, 500 );
+    diag "656 alrm catch-and-hang: elapsed=$catcher->{elapsed} raw=$catcher->{raw}";
+    ok( $catcher->{ok} && $catcher->{result}{timed_out} && !$catcher->{tied}
+          && $catcher->{elapsed} < 10
+          && index( $catcher->{out}, 'ALRMCATCHEND656' ) < 0,
+        '656 control: code that catches the deadline sentinel in its own eval and hangs again is still defeated, timed_out, no raw death, handles untied' )
+      or diag "ok=$catcher->{ok} tied=$catcher->{tied} elapsed=$catcher->{elapsed} raw=$catcher->{raw}";
+
+    my $race = $run_timed656->(
+        q{$| = 1; my @big656;
+          for my $chunk656 ( 1 .. 20 ) {
+              push @big656, map { "x656_" . $chunk656 . "_" . $_ . "_" . ( "y" x 40 ) } 1 .. 100000;
+              print "CHUNK656\n";
+          }
+          print "ALRMREADY656\n"; sleep 30; print "ALRMEND656\n";},
+        5000 );
+    diag "656 alrm race: elapsed=$race->{elapsed} ok=$race->{ok} tied=$race->{tied} raw=$race->{raw}";
+    ok( index( $race->{out}, 'ALRMREADY656' ) >= 0,
+        '656 premise: the large lexical was fully built and the silent sleep was reached, so the deadline met a heavy unwind and not a half-built handler' )
+      or diag 'output=' . _short( $race->{out} );
+    ok( $race->{ok} && $race->{result} && $race->{result}{timed_out}
+          && !$race->{tied} && index( $race->{raw}, '__DD_AJAX_DEADLINE__' ) < 0
+          && index( $race->{out}, 'ALRMEND656' ) < 0,
+        '656 safety: a deadline whose unwind stalls past the re-armed alarm still answers timed_out, never a raw sentinel outside any eval, and STDOUT and STDERR are untied whatever the cleanup cost' )
+      or diag "ok=$race->{ok} tied=$race->{tied} elapsed=$race->{elapsed} raw=$race->{raw}";
+}
+
+
 done_testing();
 
 __END__
