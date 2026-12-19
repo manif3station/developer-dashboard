@@ -1938,7 +1938,7 @@ sub _terminate_loop_workers {
         for ( 1 .. 20 ) {
             last if !grep { $self->_pid_is_running($_) }
               keys %{ $tree_proven{$pid} || {} };
-            sleep 0.1;
+            _charged_sleep 0.1;
         }
         @group_survivors =
           grep { !/\A\d+\z/ || kill 0, $_ } @group_survivors;
