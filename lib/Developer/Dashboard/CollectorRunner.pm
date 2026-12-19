@@ -1314,8 +1314,24 @@ sub _signal_proven {
     return 0 if !$self->_census_row_still_live_holder( $pid, $proof );
     if ( $signal eq 'TASKKILL' ) {
         my @taskkill = ( _taskkill_command(), '/PID', $pid, '/F' );
-        my ( undef, undef, $status ) = capture { system @taskkill };
-        return defined $status && $status == 0 ? 1 : 0;
+        my ( $out, $err, $status ) = capture { system @taskkill };
+        return 1 if defined $status && $status == 0;
+
+        # A proven target that ended between the live-holder
+        # read and the send - the ordinary case where a slow
+        # CIM road outlives a short-lived descendant - answers
+        # taskkill's not-found, which is the stop's goal met,
+        # never a refused survivor kept forever (proof 1278:
+        # a descendant refused on exactly this, no left-alone
+        # warning, worker kept). The same reading
+        # _kill_exact_pids already takes. Every other failure
+        # is named with taskkill's own words, so a survivor
+        # warning never stands unexplained again.
+        my $said = join ' ', grep { defined && /\S/ } $out, $err;
+        return 1 if $said =~ /not found/i;
+        $said =~ s/\s+/ /g;
+        warn "d2 stop: taskkill pid $pid failed: $said\n";
+        return 0;
     }
     if ( is_windows() ) {
 
@@ -1905,6 +1921,14 @@ sub _terminate_loop_workers {
         # standing in the listing that refused it, and
         # this process has no proof of what became of a
         # process it could not prove.
+        # Proven descendants get the same bounded wait the
+        # worker got: taskkill returning is not the process
+        # object gone under slow scheduling.
+        for ( 1 .. 20 ) {
+            last if !grep { $self->_pid_is_running($_) }
+              keys %{ $tree_proven{$pid} || {} };
+            sleep 0.1;
+        }
         @group_survivors =
           grep { !/\A\d+\z/ || kill 0, $_ } @group_survivors;
         my @tree_survivors = (
