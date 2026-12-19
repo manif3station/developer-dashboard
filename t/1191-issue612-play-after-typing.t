@@ -11484,9 +11484,9 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
 # editor stub loaded with the seed byte for byte), so a base the
 # page reads off its own loaded text is the real one, never an
 # empty harness artefact. Ryan's later rulings of 19 Dec 2026
-# stand below the controls: no ordering refused in plain words,
-# a standing rename target, and a restart. What is still not
-# ruled stands in the POD, the direct-post tension with it.
+# stand below the controls: ordering scoped to the served
+# editor carrier only, direct posts the legacy road named
+# residual, a standing rename target, and a restart.
 {
     my $sep627 = ':' . ( '-' x 80 ) . ':';
     my $instruction627 = sub {
@@ -11530,7 +11530,7 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
     };
 
     SKIP: {
-        skip 'node is not available on this machine', 18 if !command_in_path('node');
+        skip 'node is not available on this machine', 19 if !command_in_path('node');
 
         my $decoded627 = sub {
             my ($value) = @_;
@@ -12036,22 +12036,54 @@ CHILD627
                 '627 control: a tab served after the standing save, its submit delivered to the second process, saves whole there, the disk sequence read across processes and never a brick' )
               or diag "$perr $cerr; child answered $status: " . substr( $body, 0, 160 );
         }
+
+        # The legacy road moves the disk too, so it must move
+        # what the editor is judged against. Ryan scoped 627 to
+        # the served editor carrier on 19 Dec 2026 and direct
+        # posts stay legacy below, but a tab served before a
+        # direct post is stale in fact: if a legacy save left
+        # the sequence where it stood, that tab would overwrite
+        # the direct edit in silence and the editor contract
+        # would be a lie on the one road it claims.
+        {
+            my $tab = $seed627->('ordlegacymove627');
+            my ($direct) = $request627->(
+                path => '/app/ordlegacymove627/edit', method => 'POST',
+                body => 'mode=edit&instruction='
+                  . uri_escape( $instruction627->( 'ordlegacymove627', 'direct-627' ) ) );
+            my $stood = $direct && $direct->[0] < 400
+              && $holds627->( 'ordlegacymove627', 'direct-627', 'seed-627' );
+            my ( $f, $err ) = $run627->( $tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordlegacymove627', 'stale-627' ) } );
+            my @tried = grep { $carries627->( $_, 'stale-627' ) } $carriers627->($f);
+            ok( $stood && @tried && !@{ $f->{errors} || [] }
+                  && $holds627->( 'ordlegacymove627', 'direct-627', 'stale-627' )
+                  && $visible627->($f),
+                '627 legacy move: a tab served before a direct legacy post moved the disk is refused in plain words with the direct text standing, a legacy save advancing what the editor is judged against' )
+              or diag "$err; direct stood $stood; " . $summary627->( $f, 'ordlegacymove627' );
+        }
     }
 
-    # No ordering at all, ruled by Ryan 19 Dec 2026: refused,
-    # named in plain words, never silently winning. Three doors
-    # save a standing page today with nothing but an instruction
-    # - the autosave shape, the ordinary edit post and the root
-    # post the blank editor uses - so all three are staged, each
-    # over text already standing, which is the loss the ruling
-    # names. There is no CLI page-save command to stage: the
-    # only CLI save_page caller is seeded-page sync, which
-    # preserves a user edit by manifest hash and is no carrier.
-    # A direct create of an absent page is not pinned either
-    # way, named in the POD. The tension stands in the POD too:
-    # standing suites post instructions exactly like this and
-    # expect the save, so the ruling as staged needs Ryan's word
-    # on their migration, never a quiet weakening here.
+    # No ordering at all, scoped by Ryan 19 Dec 2026: 627
+    # binds the served editor carrier only - the script and
+    # the form the server itself served, carrying whatever
+    # ordering they were given - and a direct post with no
+    # ordering is the legacy road, named residual in the POD,
+    # never refused here. The direct post is a standing road
+    # in the suites (t/03, t/08, t/101, t/105, t/1106, t/126,
+    # t/16, t/20 and this file's own 612 direct autosave
+    # cells) and in any script a user already posts with, so
+    # these are live controls, not TODOs: all three doors
+    # still save whole, and an implementation that refuses
+    # them, or bricks them by demanding a field only a served
+    # editor can know, reds here by name instead of in eight
+    # suites at once. What legacy costs stands in the POD: a
+    # direct carrier can still land last over an editor save,
+    # and an editor carrier stripped of its ordering is
+    # indistinguishable from one. There is no CLI page-save
+    # command to stage: the only CLI save_page caller is
+    # seeded-page sync, which preserves a user edit by
+    # manifest hash and is no carrier.
     for my $case (
         [ 'orddirectauto627', '/app/orddirectauto627/edit', 'mode=edit&dd_autosave=1&',
           'an autosave-shaped post' ],
@@ -12068,10 +12100,9 @@ CHILD627
             path => $path, method => 'POST',
             body => $prefix . 'instruction='
               . uri_escape( $instruction627->( $id, 'direct-627' ) ) );
-        ok( $response && $response->[0] >= 400 && $response->[0] < 500
-              && $plain627->( $response->[2] )
-              && $holds627->( $id, 'standing-627', 'direct-627' ),
-            "627 no ordering: $label carrying no ordering at all over standing text is refused 4xx in plain words with the standing text whole, never silently winning for having no base to judge" )
+        ok( $response && $response->[0] < 400
+              && $holds627->( $id, 'direct-627', 'standing-627' ),
+            "627 legacy control: $label carrying no ordering at all still saves whole over standing text, the direct road legacy by ruling and never bricked by the editor sequence" )
           or diag $response
           ? "answered $response->[0]: " . substr( $response->[2] // '', 0, 160 )
             . '; disk ' . ( $disk627->($id) =~ /direct-627/ ? 'direct' : 'standing' )
@@ -12082,8 +12113,8 @@ CHILD627
         # the editor as served, every field its form carries
         # posted back whole with a newer instruction. Whatever
         # ordering the server wants from a form must be on the
-        # form it served, or the no-script Save is bricked by the
-        # refusal above.
+        # form it served, or the no-script Save falls out of the
+        # editor contract into the legacy road in silence.
         $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
             $instruction627->( 'ordform627', 'standing-627' ) ) );
         my ($edit) = $request627->( path => '/app/ordform627/edit' );
@@ -12113,7 +12144,7 @@ CHILD627
         ) : ( undef, 'no form served' );
         ok( $response && $response->[0] < 400
               && $holds627->( 'ordform627', 'form-627', 'standing-627' ),
-            '627 control: the served editor form posted back whole, every field it carried, saves over the standing text with no script, the ordered road working beside the no-ordering refusal' )
+            '627 control: the served editor form posted back whole, every field it carried, saves over the standing text with no script, the ordered road working beside the legacy road' )
           or diag $response ? "answered $response->[0] fields ["
             . join( ',', map { $_->[0] } @fields ) . ']' : "died: $error";
     }
@@ -13392,8 +13423,8 @@ the fix, and no standing cell moved.
 The sequence ruling RESIDUALS named, taken up as issue 627 with
 the concrete cell off CodeRabbit on PR 613: autosave A pending, a
 newer B closed over it without waiting, A committing after B and
-the next load showing A. Twenty-three cells at the end of this
-file, eighteen of them node, in this harness because the carriers must be
+the next load showing A. Twenty-four cells at the end of this
+file, nineteen of them node, in this harness because the carriers must be
 the real page's own wire bytes: a second copy of a driver this
 size would drift, and a server-only file would have to spell the
 ordering field it claims not to pin.
@@ -13427,55 +13458,67 @@ land; a conflict refused loud, the standing page told; and a
 page created in two tabs at once refused the same way, pinned
 beside a true-create control.
 
-His later rulings the same day, applied whole. A carrier with
-no ordering at all is refused and named in plain words, staged
-at all three doors that save a standing page on an instruction
-alone today - the autosave shape, the ordinary edit post and
-the root post - each over text already standing, beside a
-no-script control posting the served form back with every field
-it carried, so whatever ordering a form must carry must be on
-the form served. There is no CLI page-save command: the only
-CLI save_page caller is seeded-page sync, preserving a user
-edit by manifest hash, no carrier, not pinned. A rename whose
+His later rulings the same day, applied whole, the last of them
+scoping the ticket: 627 binds the served editor carrier only,
+the script and the form the server itself served carrying
+whatever ordering they were given, and a direct post with no
+ordering at all is the legacy road, named residual below, never
+refused here. All three doors that save a standing page on an
+instruction alone today - the autosave shape, the ordinary edit
+post and the root post - stand as live legacy controls saving
+whole, beside a no-script control posting the served form back
+with every field it carried, so whatever ordering a form must
+carry must be on the form served or the no-script Save falls
+into legacy in silence. One editor cell holds the seam: a tab
+served before a direct legacy post moved the disk is refused in
+plain words, so a legacy save must advance what the editor is
+judged against, or the editor contract is a lie on its own road.
+There is no CLI page-save command: the only CLI save_page caller
+is seeded-page sync, preserving a user edit by manifest hash,
+no carrier, not pinned. A rename typed in the editor whose
 target already stands is a conflict refused loud with both
-pages standing. Conflict words are plain wherever a page stands
-to be told or a post is answered: at least three words, one
-naming the change, the version, the missing ordering or the
-reload, no exact string, and the standing generic save-failed
-alert no longer passes; closed-page carriers stay judged by the
-disk alone, nobody standing to read them. Ordering holds across
-a restart, fresh objects whole over the same home answering the
-stale tab, beside a control served by the restarted app itself.
-The docs cell stands TODO: the guide is Tim's after the
-implementation, never a gate on Victor, nothing deleted.
-Cross-process, his sequence-file ruling the same day: the
-sequence stands in a file on disk, judged here by outcome with
-no file spelling pinned - the real page's captured stale submit
-delivered whole to a second perl process over the same home,
-refused 4xx in plain words, beside a fresh submit that process
-saves whole. That subsumes memory-only ordering; the restart
-cells stand beside it because a standing page being told plain
-is theirs to judge. Simultaneous writers, two processes inside
-one save at once and the lock between them, are not staged: the
-cells are sequential across processes, so a sequence file read
-and written without a lock would pass here and still race live.
+pages standing; the guide's BOOKMARK-differing road stands on
+the legacy side, Tim's words to draw that line. Conflict words
+are plain wherever a page stands to be told or a post is
+answered: at least three words, one naming the change, the
+version or the reload, no exact string, and the standing
+generic save-failed alert no longer passes; closed-page
+carriers stay judged by the disk alone, nobody standing to read
+them. Ordering holds across a restart, fresh objects whole
+over the same home answering the stale tab, beside a control
+served by the restarted app itself. The docs cell stands TODO:
+the guide is Tim's after the implementation, never a gate on
+Victor, nothing deleted. Cross-process, his sequence-file
+ruling the same day: the sequence stands in a file on disk,
+judged here by outcome with no file spelling pinned - the real
+page's captured stale submit delivered whole to a second perl
+process over the same home, refused 4xx in plain words, beside
+a fresh submit that process saves whole. That subsumes
+memory-only ordering; the restart cells stand beside it because
+a standing page being told plain is theirs to judge.
+Simultaneous writers, two processes inside one save at once and
+the lock between them, are not staged: the cells are sequential
+across processes, so a sequence file read and written without a
+lock would pass here and still race live.
 
-The tension, named and not weakened around. The direct post is
-a standing road in the suites if not in the guide: t/03, t/08,
+The legacy residual, named and priced. The direct post is a
+standing road in the suites if not in the guide: t/03, t/08,
 t/101, t/105, t/1106, t/126, t/16, t/20 and this file's own 612
 direct autosave cells post an instruction with no ordering and
-expect the save, and the guide says a BOOKMARK differing from
-the address saves that other id, which the rename-target cell
-now refuses where the target stands. The ruling as staged and
-those cells cannot all go green untouched; their migration -
-carrying the ordering a served editor gives them, or Ryan
-scoping the ruling - is Ryan's word before or beside the
-implementation, and the developer changing no tests makes it a
-gate question, not a quiet fix. Not pinned either way: a direct
-create of an absent page with no ordering, which overwrites
-nothing; the exact status of a conflict beyond the 4xx the
-direct doors pin; and any merge or keep-mine road past the
-refusal, which no cell here attempts.
+expect the save, and any script a user already posts with does
+the same, which is what the scoping protects. What it costs,
+plainly: a direct carrier delivered late can still land over a
+newer editor save with nothing to judge it by, two direct
+writers still last-to-land, and an editor carrier stripped of
+its ordering is indistinguishable from a direct one, so the
+sequence is a guard against races, never against a client that
+opts out. Closing that wants its own ticket and a migration of
+those suites and that road together, never a quiet widening of
+627. Not pinned either way: a direct create of an absent page,
+legacy by the same scoping; the exact status of an editor
+conflict beyond the 4xx the cross-process cell pins; and any
+merge or keep-mine road past the refusal, which no cell here
+attempts.
 
 =head1 RESIDUALS
 
