@@ -694,6 +694,46 @@ sub _valid_start_token {
     return defined $value && $value =~ /\A\d+\z/ && $value > 0 ? 1 : 0;
 }
 
+# _positive_token_mismatch($record, $live)
+# Issue 617: the only evidence a token-carrying record no
+# longer names its holder. Ticks decide alone where both
+# sides carry valid ticks, as the gate reads; the epoch is
+# the fallback where both carry it. A side unreadable, or
+# nothing comparable - ticks recorded, only an epoch
+# readable now - is no evidence either way, never a
+# mismatch, and a comparable token that agrees is not one
+# however the gate judged scope or kind.
+# Input: record hash, live token hash or undef.
+# Output: boolean.
+sub _positive_token_mismatch {
+    my ( $record, $live ) = @_;
+    return 0 if ref $record ne 'HASH' || ref $live ne 'HASH';
+    for my $pair ( [qw(startticks ticks)], [qw(starttime started)] ) {
+        my ( $recorded, $standing ) = ( $record->{ $pair->[0] }, $live->{ $pair->[1] } );
+        next if !_valid_start_token($recorded) || !_valid_start_token($standing);
+        return "$recorded" eq "$standing" ? 0 : 1;
+    }
+    return 0;
+}
+
+# _drop_invalid_token_fields($data)
+# Issue 617: invalid token fields are dropped field by
+# field. A bogus ticks beside a valid epoch is not
+# complete: the gate judges ticks first where both sides
+# carry them, so the bogus half makes its own holder
+# unprovable for ever.
+# Input: record hash reference. Output: record, copied
+# only where a field was dropped.
+sub _drop_invalid_token_fields {
+    my ($data) = @_;
+    my @invalid = grep { exists $data->{$_} && !_valid_start_token( $data->{$_} ) }
+      qw(startticks starttime);
+    return $data if !@invalid;
+    $data = { %$data };
+    delete @{$data}{@invalid};
+    return $data;
+}
+
 # _complete_record_or_no_pid($data, $kind)
 # Issue 617: a live pid is published only with its start
 # token. Only self-knowledge may mint that token: a writer
@@ -711,6 +751,7 @@ sub _complete_record_or_no_pid {
     return $data if ref $data ne 'HASH';
     my $pid = $data->{pid};
     return $data if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
+    $data = _drop_invalid_token_fields($data);
     return $data
       if _valid_start_token( $data->{startticks} )
       || _valid_start_token( $data->{starttime} );
@@ -867,15 +908,20 @@ sub _refuse_start_over_standing_record {
     {
         if ( ( _valid_start_token( $state->{startticks} )
                 || _valid_start_token( $state->{starttime} ) )
-            && !eval { $self->_identity_token($pid) } )
+            && !_positive_token_mismatch( $state,
+                scalar eval { $self->_identity_token($pid) } ) )
         {
-            # Unreadable is not mismatched: a token-carrying
-            # holder whose live token cannot be read now is
-            # retained, never legacy by blindness. Only
-            # tokenless or positively judged records pass.
+            # Unreadable is not mismatched, and incomparable
+            # is not mismatched either: a token-carrying
+            # holder passes only on a positive mismatch on a
+            # comparable token. No evidence either way - the
+            # live token gone, or ticks recorded and only an
+            # epoch readable now - is retained, never legacy
+            # by blindness.
             die "Dashboard web service record retained: recorded pid $pid is still "
-              . "standing and its identity is unreadable, so its record is not "
-              . "cleaned away and no second serve is spawned beside it; stop it first\n";
+              . "standing and its identity is unreadable or incomparable, with no "
+              . "positive mismatch, so its record is not cleaned away and no second "
+              . "serve is spawned beside it; stop it first\n";
         }
         # Issue 617: liveness alone refused every start for
         # ever over a tokenless or mismatched record, while
@@ -4087,7 +4133,10 @@ sub _write_ajax_spawn_record {
     # Issue 617: complete or none. Only self-knowledge may
     # mint a token; another pid with none, or a failed self
     # read, publishes nothing, never an empty starttime and
-    # never a stranger as proven own.
+    # never a stranger as proven own. Invalid fields go
+    # first, field by field: bogus ticks beside a valid
+    # epoch would make the record unprovable for ever.
+    $rec = _drop_invalid_token_fields($rec);
     if ( !_valid_start_token( $rec->{starttime} ) ) {
         $rec = { %$rec };
         delete $rec->{starttime};
