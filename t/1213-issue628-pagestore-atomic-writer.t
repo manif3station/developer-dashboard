@@ -36,9 +36,20 @@
 # sync answering EIO never fails the save); the orphan sweep at
 # startup over staging older than 24 hours; a read-only page
 # refused, and a hardlinked page refused, both in words with the
-# standing content whole. Still unpinned: the unchecked chown
-# no suite user can stage honestly, what a non-EXDEV sibling
-# failure may mask, and the move of the t/1191 storage cells.
+# standing content whole. Still unpinned, named residuals for the ticket: the unchecked
+# chown no suite user can stage honestly (a foreign group wants a
+# second account; as root it simply lands); what a non-EXDEV
+# sibling failure may mask, unruled; the move of the t/1191
+# storage cells, its own split pass; sweep ownership, unstageable
+# as one user; an aged live writer (a staging held past 24 hours
+# or backdated while its writer stands at the rename - if the
+# sweep is purely age, that staging goes, so this wants a ruling
+# before a pin, never an unsatisfiable one here); and Windows
+# fsync, FlushFileBuffers untraceable at any seam this suite
+# holds, never faked. The sweep is marker-bound by the product's
+# own stated contract (the marker names a staging home, never its
+# spelling; a page resembling the name carries no marker), so an
+# unmarked or spoofed-marker aged staging shape must stand.
 #
 # Startup, stated plainly: a fresh process whose first act is to
 # build the store and list it, the pass any daemon start must run
@@ -59,6 +70,7 @@ use strict;
 use warnings;
 
 use Capture::Tiny qw(capture);
+use Cwd qw(abs_path);
 use File::Basename qw(basename dirname);
 use File::Find ();
 use File::Path qw(make_path);
@@ -116,7 +128,11 @@ sub _mode {
     return @stat ? $stat[2] & 07777 : undef;
 }
 
-# Every regular file under a tree whose bytes carry a marker.
+# Every regular file under a tree whose bytes carry a marker. A
+# file nobody can read (no owner read bit, or the open itself
+# refusing) counts as a carrier by existence: its bytes cannot
+# be proven free of the typed page, and root reading through a
+# 0000 mode must not make the count leg-dependent.
 sub _carrier_count {
     my ( $tree, $marker ) = @_;
     my $count = 0;
@@ -124,7 +140,13 @@ sub _carrier_count {
         {   no_chdir => 1,
             wanted   => sub {
                 return if !-f $File::Find::name;
-                $count++ if index( _slurp($File::Find::name), $marker ) >= 0;
+                my $mode = _mode($File::Find::name);
+                if ( !$WINDOWS && defined $mode && !( $mode & 0400 ) ) { $count++; return }
+                open my $fh, '<:raw', $File::Find::name or do { $count++; return };
+                local $/;
+                my $text = <$fh> // '';
+                close $fh;
+                $count++ if index( $text, $marker ) >= 0;
             },
         },
         $tree );
@@ -199,6 +221,7 @@ my $tell = sub {
     chmod 0644, $report;
 };
 my $renames = 0;
+my @froms;
 $HOOK = sub {
     my ( $from, $to ) = @_;
     $renames++;
@@ -214,10 +237,10 @@ $HOOK = sub {
     if ( $mode eq 'discover' && $renames == 1 ) {
         $tell->( join "\n", $store->list_saved_pages );
     }
-    if ( $mode eq 'exdev' && $renames == 1 ) {
-        $tell->($from);
-        $! = Errno::EXDEV();
-        return 0;
+    if ( $mode eq 'exdev' ) {
+        push @froms, $from;
+        $tell->( join "\n", @froms );
+        if ( $renames == 1 ) { $! = Errno::EXDEV(); return 0 }
     }
     return undef;
 };
@@ -252,7 +275,7 @@ sub _layout {
 }
 
 SKIP: {
-    skip 'the POSIX writer cells run on POSIX; Windows stands below, judged on its real leg', 35
+    skip 'the POSIX writer cells run on POSIX; Windows stands below, judged on its real leg', 41
       if $WINDOWS;
 
     # The sibling orphan: typed content no sweep ever claims.
@@ -332,6 +355,81 @@ SKIP: {
           or diag "staging=$staging exit=$sexit $sout";
     }
 
+    # Sweep safety, load-bearing: one startup over a genuine aged
+    # orphan beside three aged shapes it must never claim whole.
+    # The marker is whatever file the real writer left beside its
+    # staging, never a spelling this file knows. A symlink staging
+    # points at a victim outside; the link may go or stay, the
+    # target must stand whole. An unmarked staging shape and one
+    # whose marker bytes are somebody else's notes are not ours:
+    # the product contract is marker-bound, never name-bound.
+    {
+        my ( $base, $root ) = _layout();
+        my %staged;
+        for my $kind (qw(genuine symlink unmarked spoofed)) {
+            my $report = File::Spec->catfile( $child_dir, "safety628-$kind" );
+            _run_child( $root, 'orphan', $report, "lost-$kind-628", "typed-$kind-628", '' );
+            $staged{$kind} = _slurp($report);
+        }
+        my $victim = File::Spec->catfile( $base, 'victim628-outside' );
+        open my $vfh, '>', $victim or die $!;
+        print {$vfh} 'victim-628-whole';
+        close $vfh;
+        my $markers = sub {
+            my ($staging) = @_;
+            my $dir = dirname($staging);
+            opendir my $dh, $dir or return;
+            my @files = grep { $_ ne '.' && $_ ne '..' && $_ ne basename($staging) } readdir $dh;
+            closedir $dh;
+            return map { File::Spec->catfile( $dir, $_ ) } @files;
+        };
+        my $premise = 1;
+        $premise = 0 if grep { $_ eq '' || !-f $_ } values %staged;
+        unlink $_ for $markers->( $staged{unmarked} );
+        for my $marker ( $markers->( $staged{spoofed} ) ) {
+            open my $mfh, '>', $marker or die $!;
+            print {$mfh} "somebody elses notes, no staging here\n";
+            close $mfh;
+        }
+        unlink $staged{symlink};
+        $premise = 0 if !symlink $victim, $staged{symlink};
+        $staged{$_} = _age_staging( $staged{$_} ) for qw(genuine unmarked spoofed);
+        # Age the symlink shape by its directory, marker and any
+        # epoch its name carries, never by following the link.
+        {
+            my $old = time - 25 * 60 * 60;
+            my $dir = dirname( $staged{symlink} );
+            my $base_name = basename($dir);
+            if ( $base_name =~ s/\d{9,11}/$old/ ) {
+                my $aged = File::Spec->catdir( dirname($dir), $base_name );
+                if ( rename $dir, $aged ) {
+                    $staged{symlink} = File::Spec->catfile( $aged, basename( $staged{symlink} ) );
+                    $dir = $aged;
+                }
+            }
+            utime $old, $old, $_ for $markers->( $staged{symlink} );
+            system( 'touch', '-h', '-d', "\@$old", $staged{symlink} );
+            utime $old, $old, $dir;
+        }
+        ok( $premise && -l $staged{symlink}
+              && index( _slurp( $staged{genuine} ),  'typed-genuine-628' ) >= 0
+              && index( _slurp( $staged{unmarked} ), 'typed-unmarked-628' ) >= 0
+              && index( _slurp( $staged{spoofed} ),  'typed-spoofed-628' ) >= 0,
+            'setup: one genuine, one symlink, one unmarked and one spoofed-marker staging, all aged 25 hours' )
+          or diag join ' ', map { "$_=$staged{$_}" } sort keys %staged;
+        my ( $sout, $sexit ) = _run_child( $root, 'startup',
+            File::Spec->catfile( $child_dir, 'safety628-startup' ), 'unused628', 'unused-628', '' );
+        ok( $sexit == 0 && !-e $staged{genuine},
+            '628 sweep safety: that same startup does sweep the genuine aged orphan, the spares below are not vacuous' )
+          or diag "exit=$sexit $sout";
+        is( _slurp($victim), 'victim-628-whole',
+            '628 sweep safety: an aged symlink staging is never followed into deleting its outside target' );
+        ok( -f $staged{unmarked} && index( _slurp( $staged{unmarked} ), 'typed-unmarked-628' ) >= 0,
+            '628 sweep safety: an aged staging shape carrying no marker stands whole, the sweep is marker-bound' );
+        ok( -f $staged{spoofed} && index( _slurp( $staged{spoofed} ), 'typed-spoofed-628' ) >= 0,
+            '628 sweep safety: an aged staging shape whose marker bytes are not the writers stands whole' );
+    }
+
     # Read-only and hardlinked pages, refused in words (Ryan,
     # 19 Dec 2026). Mode bits, not -w, so root is refused too.
     {
@@ -341,7 +439,7 @@ SKIP: {
         chmod 0444, $file;
         my ( $ok, $err ) = _save( $root, 'ro628', 'typed-ro-628' );
         chmod 0644, $file;
-        ok( !$ok && $err =~ /\S/
+        ok( !$ok && $err =~ /read.?only|not writable/i
               && index( _slurp($file), 'standing-ro-628' ) >= 0
               && _carrier_count( $base, 'typed-ro-628' ) == 0,
             '628 read-only: a 0444 page is refused in words, standing content whole, typed copy retained nowhere' )
@@ -367,7 +465,7 @@ SKIP: {
         SKIP: {
             skip 'this filesystem will not hardlink the page', 1 if !link $file, $other;
             my ( $ok, $err ) = _save( $root, 'hard628', 'typed-hard-628' );
-            ok( !$ok && $err =~ /\S/
+            ok( !$ok && $err =~ /hard.?link|multiple (?:links|names)|another name|linked/i
                   && index( _slurp($file),  'standing-hard-628' ) >= 0
                   && index( _slurp($other), 'standing-hard-628' ) >= 0
                   && _carrier_count( $base, 'typed-hard-628' ) == 0,
@@ -387,34 +485,61 @@ SKIP: {
         my $trace  = File::Spec->catfile( $child_dir, 'fsync628.trace' );
         my $report = File::Spec->catfile( $child_dir, 'fsync628' );
         my ( $out, $err, $exit ) = capture {
-            system( $strace, '-e', 'trace=fsync,fdatasync,rename,renameat,renameat2',
+            system( $strace, '-e',
+                'trace=fsync,fdatasync,sync,syncfs,rename,renameat,renameat2,open,openat,close',
                 '-o', $trace, $^X, "-I$Bin/../lib", "-I$Bin/../blib/lib",
                 "-I$Bin/../blib/arch", $child_path, $root, 'plain', $report,
                 'sync628', 'typed-sync-628', '' );
         };
+        # Fds tied to paths as the trace runs, so a sync of stdout
+        # or any unrelated file proves nothing: before the rename
+        # the staging file itself, after it the page directory
+        # itself. A global sync() or syncfs in the right order
+        # satisfies best effort either side, stated plainly.
         my @lines = split /\n/, _slurp($trace);
-        my ($rename_at) = grep { $lines[$_] =~ /\brename\w*\(.*sync628/ } 0 .. $#lines;
+        my ( %fd_path, @events );
+        for my $line (@lines) {
+            if ( $line =~ /\bopen(?:at)?\((?:AT_FDCWD, )?"([^"]+)".*\) = (\d+)\s*\z/ ) { $fd_path{$2} = $1 }
+            elsif ( $line =~ /\bclose\((\d+)\)/ ) { delete $fd_path{$1} }
+            elsif ( $line =~ /\brename\w*\((?:AT_FDCWD, )?"([^"]+)", (?:AT_FDCWD, )?"([^"]+)"/ ) {
+                push @events, [ rename => $1, $2 ];
+            }
+            elsif ( $line =~ /\bf(?:data)?sync\((\d+)\)/ ) { push @events, [ sync => $fd_path{$1} // '' ] }
+            elsif ( $line =~ /\bsync(?:fs\(\d+\))?\(\)/ || $line =~ /\bsyncfs\(/ ) { push @events, [ sync => '*' ] }
+        }
+        my ($rename_at) = grep { $events[$_][0] eq 'rename' && $events[$_][2] =~ m{/sync628\z} } 0 .. $#events;
         ok( $exit == 0 && defined $rename_at
               && index( _slurp( File::Spec->catfile( $root, 'sync628' ) ), 'typed-sync-628' ) >= 0,
             'setup: the traced save landed whole through its rename' )
-          or diag "exit=$exit $out $err trace=@lines";
-        my $before = defined $rename_at && grep { /\bf(?:data)?sync\(/ } @lines[ 0 .. $rename_at - 1 ];
-        my $after  = defined $rename_at && $rename_at < $#lines
-          && grep { /\bf(?:data)?sync\(/ } @lines[ $rename_at + 1 .. $#lines ];
+          or diag "exit=$exit $out $err events=" . join( '; ', map { join ' ', @$_ } @events );
+        my ( $before, $after ) = ( 0, 0 );
+        if ( defined $rename_at ) {
+            my ( undef, $from, $to ) = @{ $events[$rename_at] };
+            my %page_dir = map { $_ => 1 } grep { defined }
+              ( dirname($to), $root, abs_path($root) );
+            $before = grep { $_->[0] eq 'sync' && ( $_->[1] eq $from || $_->[1] eq '*' ) }
+              @events[ 0 .. $rename_at - 1 ];
+            $after = $rename_at < $#events && grep {
+                $_->[0] eq 'sync' && ( $page_dir{ $_->[1] } || $_->[1] eq '*' )
+            } @events[ $rename_at + 1 .. $#events ];
+        }
         ok( $before && $after,
-            '628 fsync: the staging file is synced before the rename and a directory after it' )
-          or diag "before=" . ( $before // 0 ) . " after=" . ( $after // 0 ) . " trace=@lines";
+            '628 fsync: the staging file itself is synced before the rename and the page directory itself after it, fds tied to paths' )
+          or diag "before=" . ( $before // 0 ) . " after=" . ( $after // 0 )
+          . " events=" . join( '; ', map { join ' ', @$_ } @events );
         my ( $iout, $ierr, $iexit ) = capture {
-            system( $strace, '-e', 'trace=fsync,fdatasync',
+            system( $strace, '-e', 'trace=fsync,fdatasync,sync,syncfs',
                 '--inject=fsync:error=EIO', '--inject=fdatasync:error=EIO',
+                '--inject=syncfs:error=EIO',
                 '-o', "$trace.injected", $^X, "-I$Bin/../lib", "-I$Bin/../blib/lib",
                 "-I$Bin/../blib/arch", $child_path, $root, 'plain', $report,
                 'sync628', 'typed-sync-eio-628', '' );
         };
-        ok( $iexit == 0
+        my $injected = _slurp("$trace.injected");
+        ok( $iexit == 0 && $injected =~ /\b(?:f(?:data)?sync|syncfs)\b[^\n]*EIO/
               && index( _slurp( File::Spec->catfile( $root, 'sync628' ) ), 'typed-sync-eio-628' ) >= 0,
-            '628 fsync control: best effort - every sync answering EIO still lands the save whole' )
-          or diag "exit=$iexit $iout $ierr";
+            '628 fsync control: best effort - syncs were attempted, answered EIO in the trace, and the save still lands whole' )
+          or diag "exit=$iexit $iout $ierr trace=$injected";
     }
 
     # The live writer: the sweep the cells above demand must never
@@ -464,6 +589,7 @@ SKIP: {
         [ 01755, 'sticky' ],
         [ 0666,  'world-writable' ],
         [ 0777,  'world-writable and executable' ],
+        [ 0602,  'world-writable without world read' ],
         [ 04755, 'setuid, today cleared only by the chown behind the chmod' ],
         [ 02755, 'setgid with group execute, the same accident' ],
       )
@@ -479,7 +605,7 @@ SKIP: {
             my ( $ok, $err ) = _save( $root, 'mode628', 'new-mode-628' );
             my $after = _mode($file);
             ok( $ok && defined $after && !( $after & 07000 ) && !( $after & 0002 )
-                  && ( $after & 0400 )
+                  && ( $after & 0600 ) == 0600
                   && index( _slurp($file), 'new-mode-628' ) >= 0,
                 sprintf '628 modes: %s (%04o) is not carried unbounded onto the new page, the save lands owner readable',
                 $name, $wanted )
@@ -492,14 +618,16 @@ SKIP: {
         my $file = File::Spec->catfile( $root, 'plain628' );
         chmod 0644, $file;
         my ( $ok, $err ) = _save( $root, 'plain628', 'new-plain-628' );
-        ok( $ok && defined _mode($file) && _mode($file) == 0644
+        my $plain = _mode($file);
+        ok( $ok && defined $plain && !( $plain & 07000 ) && !( $plain & 0002 )
+              && ( $plain & 0600 ) == 0600
               && index( _slurp($file), 'new-plain-628' ) >= 0,
-            '628 modes control: an ordinary shared mode, 0644, stands preserved exact across the rename' )
+            '628 modes control: an ordinary shared mode, 0644, lands owner read-write with no special bit and no world write, no exact spelling ruled' )
           or diag $err;
         my ( $new_ok, $new_err ) = _save( $root, 'fresh628', 'fresh-628' );
         my $fresh = _mode( File::Spec->catfile( $root, 'fresh628' ) );
-        ok( $new_ok && defined $fresh && !( $fresh & 07077 ),
-            '628 modes control: a new page stands owner-only, no special, group or world bit' )
+        ok( $new_ok && defined $fresh && ( $fresh & 0600 ) == 0600 && !( $fresh & 07077 ),
+            '628 modes control: a new page stands owner read-write and owner-only, never 0000, no special, group or world bit' )
           or diag $new_err;
     }
 
@@ -508,17 +636,25 @@ SKIP: {
     SKIP: {
         skip 'root reads a 0000 marker and writes through a read-only parent', 2 if $ROOT;
         my ( $base, $root ) = _layout();
+        _save( $root, 'umask628', 'standingpage628' );
         chmod 0555, $base;
         my $report = File::Spec->catfile( $child_dir, 'discover628' );
-        my ( $out, $exit ) = _run_child( $root, 'discover', $report, 'umask628', 'umask-628', '' );
+        unlink $report;
+        my ( $out, $exit ) = _run_child( $root, 'discover', $report, 'umask628', 'typedpage628', '' );
         my $during = -e $report ? _slurp($report) : undef;
+        my $standing = _slurp( File::Spec->catfile( $root, 'umask628' ) );
         chmod 0755, $base;
-        ok( $exit == 0 && defined $during
-              && index( _slurp( File::Spec->catfile( $root, 'umask628' ) ), 'umask-628' ) >= 0,
-            'setup: the umask 0777 writer listed the store at the rename and landed its page' )
+        ok( index( $standing, 'standingpage628' ) >= 0 || index( $standing, 'typedpage628' ) >= 0,
+            'setup: the umask 0777 writer ran over a standing page, landed or refused, the page never half a page' )
           or diag "exit=$exit $out";
-        is( $during // 'no report', '',
-            '628 marker: under umask 0777 discovery at the rename moment lists no staging page, the marker stands readable or the write refuses' );
+        my $landed = $exit == 0 && index( $standing, 'typedpage628' ) >= 0
+          && defined $during && $during eq 'umask628';
+        my $refused = $exit != 0 && $out =~ /\S/
+          && index( $standing, 'standingpage628' ) >= 0
+          && _carrier_count( $base, 'typedpage628' ) == 0;
+        ok( $landed || $refused,
+            '628 marker: under umask 0777 either the save lands with discovery at the rename listing the standing page alone, no staging leak, or it refuses in words with the standing page whole and no typed copy' )
+          or diag "exit=$exit during=" . ( $during // 'none' ) . " $out";
     }
 
     # EXDEV, the labelled injection: already closed by the
@@ -527,11 +663,15 @@ SKIP: {
     {
         my ( $base, $root ) = _layout();
         my $report = File::Spec->catfile( $child_dir, 'exdev628' );
-        my ( $out, $exit ) = _run_child( $root, 'exdev', $report, 'exdev628', 'exdev-628', '' );
-        ok( $exit == 0 && _slurp($report) ne ''
-              && index( _slurp( File::Spec->catfile( $root, 'exdev628' ) ), 'exdev-628' ) >= 0,
-            '628 EXDEV: a sibling rename answering EXDEV still lands the save whole from the page directory' )
-          or diag "exit=$exit $out";
+        my ( $out, $exit ) = _run_child( $root, 'exdev', $report, 'folder628/exdev628', 'exdev-628', '' );
+        my @froms = grep { /\S/ } split /\n/, _slurp($report);
+        my $page_dir = File::Spec->catdir( $root, 'folder628' );
+        my $retry_home = @froms >= 2 ? dirname( dirname( $froms[1] ) ) : '';
+        ok( $exit == 0 && @froms >= 2
+              && ( abs_path($retry_home) // $retry_home ) eq ( abs_path($page_dir) // $page_dir )
+              && index( _slurp( File::Spec->catfile( $page_dir, 'exdev628' ) ), 'exdev-628' ) >= 0,
+            '628 EXDEV: a sibling rename answering EXDEV retries staged in the page directory itself, recorded at the seam, and lands whole' )
+          or diag "exit=$exit froms=@froms $out";
         is( _carrier_count( $base, 'exdev-628' ), 1,
             '628 EXDEV: and no second copy of the typed page stands anywhere after it' );
     }
@@ -559,8 +699,9 @@ SKIP: {
         local $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} = $root;
         my $migrated = eval { _store_at($root)->migrate_legacy_json_pages };
         my $error    = $@ // '';
-        ok( _carrier_count( $base, 'legacy-self-628' ) >= 1,
-            '628 legacy: a legacy id naming its own .json file is never migrated and deleted in one pass, the content stands somewhere whole' )
+        my $loaded = eval { _store_at($root)->load_saved_page('legacy628.json')->canonical_instruction } // '';
+        ok( index( $loaded, 'legacy-self-628' ) >= 0,
+            '628 legacy: a legacy id naming its own .json file migrates to a page the store loads back whole, never deleted and never left unmigrated JSON' )
           or diag "migrated=" . ( $migrated ? scalar @$migrated : 'none' ) . " $error";
     }
 
@@ -592,8 +733,58 @@ SKIP: {
 # distinct and read back, never a silent alias over a standing
 # page and never an acknowledged loss.
 SKIP: {
-    skip 'Windows rename, reserved names, trailing dot and ADS are judged on the real Windows leg', 5
+    skip 'Windows sweep, refusals, rename, reserved names, trailing dot, ADS and junction are judged on the real Windows leg', 9
       if !$WINDOWS;
+
+    # The ruled sweep and refusals on this leg too, never a typed
+    # copy kept for ever behind a POSIX skip. Windows fsync stays
+    # a named residual in the header: FlushFileBuffers has no seam
+    # this suite can trace, and no cell fakes one.
+    {
+        my ( $base, $root ) = _layout();
+        my $report = File::Spec->catfile( $child_dir, 'win-orphan628' );
+        my ( $out, $exit ) = _run_child( $root, 'orphan', $report, 'lost628', 'typed-win-orphan-628', '' );
+        my $staging = _slurp($report);
+        $staging = _age_staging($staging) if $staging ne '' && -f $staging;
+        ok( $exit == 0 && $staging ne '' && -f $staging,
+            'setup: a terminated Windows writer left its typed page staged, aged 25 hours' )
+          or diag "exit=$exit staging=$staging $out";
+        my ( $sout, $sexit ) = _run_child( $root, 'startup', $report, 'unused628', 'unused-628', '' );
+        ok( $sexit == 0 && !-e $staging && _carrier_count( $base, 'typed-win-orphan-628' ) == 0,
+            '628 Windows orphans: a 25-hour-old staging does not survive startup, typed content retained nowhere' )
+          or diag "staging=$staging exit=$sexit $sout";
+    }
+    {
+        my ( $base, $root ) = _layout();
+        _save( $root, 'ro628', 'standing-win-ro-628' );
+        my $file = File::Spec->catfile( $root, 'ro628' );
+        chmod 0444, $file;
+        my ( $ok, $err ) = _save( $root, 'ro628', 'typed-win-ro-628' );
+        chmod 0666, $file;
+        ok( !$ok && $err =~ /read.?only|not writable|permission|access/i
+              && index( _slurp($file), 'standing-win-ro-628' ) >= 0
+              && _carrier_count( $base, 'typed-win-ro-628' ) == 0,
+            '628 Windows read-only: a read-only page is refused naming the reason, standing whole, typed copy nowhere' )
+          or diag "ok=" . ( $ok // 'undef' ) . " $err";
+    }
+    {
+        my ( $base, $root ) = _layout();
+        _save( $root, 'hard628', 'standing-win-hard-628' );
+        my $file  = File::Spec->catfile( $root, 'hard628' );
+        my $other = File::Spec->catfile( $base, 'hard628-other-name' );
+        my ( $mout, $merr, $mexit ) = capture { system( 'cmd', '/c', 'mklink', '/H', $other, $file ) };
+        SKIP: {
+            skip 'mklink /H would not hardlink on this Windows leg, named here', 1
+              if $mexit != 0 || !-f $other;
+            my ( $ok, $err ) = _save( $root, 'hard628', 'typed-win-hard-628' );
+            ok( !$ok && $err =~ /hard.?link|multiple (?:links|names)|another name|linked/i
+                  && index( _slurp($file),  'standing-win-hard-628' ) >= 0
+                  && index( _slurp($other), 'standing-win-hard-628' ) >= 0
+                  && _carrier_count( $base, 'typed-win-hard-628' ) == 0,
+                '628 Windows hardlink: a page with another name is refused naming the reason, both names whole' )
+              or diag "ok=" . ( $ok // 'undef' ) . " $err $mout $merr";
+        }
+    }
 
     {
         my ( $base, $root ) = _layout();
@@ -626,9 +817,22 @@ SKIP: {
             "628 Windows: $name never aliases over the standing page in silence" )
           or diag $err;
     }
-    SKIP: {
-        skip 'a junction in the staging path wants a provisioned Windows fixture, named residual', 1;
-        fail('unreachable');
+    {
+        # A junction standing where a page folder would: attempted
+        # for real, skipped by name only if mklink /J itself fails.
+        my ( $base, $root ) = _layout();
+        my $outside = File::Spec->catdir( $base, 'outside628' );
+        make_path($outside);
+        my $junction = File::Spec->catdir( $root, 'link628' );
+        my ( $mout, $merr, $mexit ) = capture { system( 'cmd', '/c', 'mklink', '/J', $junction, $outside ) };
+        SKIP: {
+            skip 'mklink /J would not make a junction on this Windows leg, named here', 1
+              if $mexit != 0 || !-d $junction;
+            my ( $ok, $err ) = _save( $root, 'link628/page628', 'typed-junction-628' );
+            ok( !$ok && $err =~ /\S/ && _carrier_count( $outside, 'typed-junction-628' ) == 0,
+                '628 Windows junction: a page through a junction out of the tree is refused in words, nothing written outside' )
+              or diag "ok=" . ( $ok // 'undef' ) . " $err $mout $merr";
+        }
     }
 }
 
@@ -638,7 +842,7 @@ __END__
 
 =head1 NAME
 
-t/1209-issue628-pagestore-atomic-writer.t - issue 628, the
+t/1213-issue628-pagestore-atomic-writer.t - issue 628, the
 PageStore atomic writer residuals from 612: staging orphans,
 mode bounds, the unchecked marker, EXDEV, legacy migration,
 long and multibyte paths, and Windows on its real leg.
@@ -663,23 +867,33 @@ building and listing the store, over a staging aged 25 hours on
 every clock it carries, a one-hour orphan beside it kept; a live writer held at the rename is the
 control in the opposite direction.
 
-Fsync is judged at the Linux syscall seam, sync before the
-rename and after it, EIO injected for best effort; no power loss
-is claimed, and legs without strace skip by name. A 0444 page and
+Fsync is judged at the Linux syscall seam with fds tied to paths:
+the staging file itself before the rename, the page directory
+itself after it, a global sync() or syncfs in the right order
+satisfying best effort, and the EIO cell first proving syncs were
+attempted in its trace (a bare sync() answers no error, so a
+sync-only writer wants that cell re-aimed, not passed). No power
+loss is claimed, and legs without strace skip by name. Windows
+judges the sweep, both refusals and a real junction attempt on
+its own leg; FlushFileBuffers has no traceable seam here and
+stays a named residual, never faked. A 0444 page and
 a hardlinked page are refused in words; a writable file in a
 read-only directory already refused and stands as a guard.
 
-Residuals, deliberately unpinned: the unchecked chown behind a group mode, which no suite
-user can stage honestly - a file owned by the writer under a
-foreign group wants a second account, and as root the chown
-simply lands; what a non-EXDEV sibling failure may mask, the
-fallback today retrying any failure and reading the EXDEV flag
-never; the sweep's ownership check past the ruled 24 hours and
-startup pinned here; a junction in
-the staging path; and the t/1191 storage cells, some forty by the
-inventory's old numbers and shifted since, whose move whole to
-their own test is a split to rule and do on its own, never a
-deletion here. The ticket's standing coverage line is stale:
+Residuals, deliberately unpinned and for the ticket to name: the
+unchecked chown behind a group mode, which no suite user can stage
+honestly - a file owned by the writer under a foreign group wants
+a second account, and as root the chown simply lands; what a
+non-EXDEV sibling failure may mask, unruled, the fallback today
+retrying any failure; sweep ownership, unstageable as one user;
+an aged live writer, a staging held or backdated past 24 hours
+while its writer stands at the rename, which wants a ruling first
+if the sweep is purely age; Windows fsync as above; and the t/1191
+storage cells move, an acceptance criterion unmet here by design,
+its own split pass to rule and do, never a deletion here. Sweep
+safety that is pinned: a genuine aged orphan swept in the same
+startup that spares a symlink target, an unmarked shape and a
+spoofed-marker shape, the contract being marker-bound. The ticket's standing coverage line is stale:
 Michael removed the coverage percentage gate on 18 Dec 2026, and
 no cell here judges coverage. Hugo's scan of the writer is the
 ticket's own gate, not a test.
@@ -700,7 +914,7 @@ Windows leg for the rename, reserved, trailing dot and ADS cells.
 
 =head1 HOW TO USE
 
-    prove -lv t/1209-issue628-pagestore-atomic-writer.t
+    prove -lv t/1213-issue628-pagestore-atomic-writer.t
 
 POSIX cells skip on Windows and the Windows cells skip by name
 elsewhere; the read-only parent and marker cells skip as root,
@@ -719,7 +933,7 @@ A writer terminated at the rename, its staging aged 25 hours,
 then a startup: on master the typed page still stands
 staged whole and the cell reds; swept, with the live writer
 beside it untouched, it greens. A 0666 bookmark saved again: on
-master world-writable stands on the new page; bounded, with 0644
-preserved exact beside it, it greens.
+master world-writable stands on the new page; bounded, with an ordinary
+0644 landing owner read-write beside it, it greens.
 
 =cut
