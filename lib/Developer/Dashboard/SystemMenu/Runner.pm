@@ -1532,7 +1532,7 @@ sub _end_own_orphan {
     Time::HiRes::sleep(0.05)
       while process_running($pid) && Time::HiRes::time() < $gone;
     unlink $items if $items;
-    return;
+    return 1;
 }
 
 # _spawn_watcher(\%watch)
@@ -1688,7 +1688,11 @@ sub monitor_main {
             print STDERR
               "system menu watcher " . ( $pid || "gone" ) . " ended under the live service; "
               . "restoring the menu under a new watcher\n";
-            $self->_end_own_orphan( $state->{worker} );
+            if ( !( $self->_end_own_orphan( $state->{worker} ) // 1 ) ) {
+                # Refusal: unreadable worker standing, never a duplicate.
+                Time::HiRes::sleep($backoff);
+                next;
+            }
             unlink $1 if _watch_state_read( $state->{verdict} ) =~ /started\t[0-9]+\t([^\n]+)/;
             unlink $state->{verdict};
             my $new = eval { $self->_spawn_watcher( { state => $state_path } ) };
@@ -1761,7 +1765,12 @@ sub watcher_main {
     # worker first, read from the run's own worker file, never
     # the instance record: a standing record may be another
     # service's menu, this file only ever names our own.
-    $self->_end_own_orphan( $state->{worker} );
+    while ( !( $self->_end_own_orphan( $state->{worker} ) // 1 ) ) {
+        # Refusal: never start a duplicate beside the unreadable worker.
+        _watch_state_write( $state->{verdict}, "none\n" );
+        exit 0 if $stopping || $service_gone->();
+        Time::HiRes::sleep(0.2);
+    }
     unlink $1 if _watch_state_read( $state->{verdict} ) =~ /started\t[0-9]+\t([^\n]+)/;
     _watch_state_write( $state->{worker}, "starting
 " );
@@ -1869,11 +1878,12 @@ sub _stop_watcher {
         $pid = $watch->{pid} if $r && ( $r->{start_token} || '' ) eq $watch->{pid_token};
     }
     return 0 if !$pid && _note_unreadable( $watch->{watcher} );
+    my $orphan_refused = 0;
     if ( !$pid ) {
         # A token mismatch names nobody: never the bare pid.
         my $note4 = _watch_state_read( $watch->{worker} );
-        $self->_end_own_orphan( $watch->{worker} );
-        if ( defined $note4 && $note4 =~ /\A([0-9]+)/ ) {
+        $orphan_refused = !( $self->_end_own_orphan( $watch->{worker} ) // 1 );
+        if ( !$orphan_refused && defined $note4 && $note4 =~ /\A([0-9]+)/ ) {
             my ($record) = $self->_read_instance_record( $self->_instance_lock_path );
             unlink $self->_instance_lock_path if $record && $record == $1;
         }
@@ -1904,22 +1914,22 @@ sub _stop_watcher {
                 # A watcher dead at the stop never leaves its
                 # worker an orphan behind a success verdict.
                 my $note2 = _watch_state_read( $watch->{worker} );
-                $self->_end_own_orphan( $watch->{worker} );
-                if ( defined $note2 && $note2 =~ /\A([0-9]+)/ ) {
+                $orphan_refused = !( $self->_end_own_orphan( $watch->{worker} ) // 1 );
+                if ( !$orphan_refused && defined $note2 && $note2 =~ /\A([0-9]+)/ ) {
                     my ($record) = $self->_read_instance_record( $self->_instance_lock_path );
                     unlink $self->_instance_lock_path
                       if $record && $record == $1;
                 }
                 my $final = _watch_state_read( $watch->{shutdown} );
-                $verdict = ( defined $final && $final =~ /\A([0-9]+)/ ) ? $1 + 0 : 0; last;
+                $verdict = $orphan_refused ? 2 : ( defined $final && $final =~ /\A([0-9]+)/ ) ? $1 + 0 : 0; last;
             }
             Time::HiRes::sleep(0.05);
         }
         if ( !defined $verdict ) {
             kill 'KILL', $pid if $identity_still->();
             my $note3 = _watch_state_read( $watch->{worker} );
-            $self->_end_own_orphan( $watch->{worker} );
-            if ( defined $note3 && $note3 =~ /\A([0-9]+)/ ) {
+            $orphan_refused = !( $self->_end_own_orphan( $watch->{worker} ) // 1 );
+            if ( !$orphan_refused && defined $note3 && $note3 =~ /\A([0-9]+)/ ) {
                 my ($record) = $self->_read_instance_record( $self->_instance_lock_path );
                 unlink $self->_instance_lock_path if $record && $record == $1;
             }
@@ -1939,6 +1949,8 @@ sub _stop_watcher {
         eval { wait_process( $watch->{monitor} ) };
     }
     eval { wait_process( $watch->{pid} ) } if $pid && $watch->{pid} && $watch->{pid} != $pid;
+    # Refusal retains note and state for retry, never success.
+    return 0 if $orphan_refused;
     unlink $watch->{state}, $watch->{verdict}, $watch->{worker},
       $watch->{watcher}, $watch->{stopping_file}, $watch->{shutdown},
       $watch->{worker} . '.family', $watch->{worker} . '.items';
