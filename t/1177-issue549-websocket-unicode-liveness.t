@@ -33,10 +33,14 @@ local $ENV{HOME} = $home;
 my ( $paths, $config ) = Local::WebSocketProbe::paths_and_config($home);
 my $store = Developer::Dashboard::Collector->new( paths => $paths );
 
-my $unicode_line = "pound \x{00A3} tick \x{2713} cjk \x{4E2D}\x{6587} emoji \x{1F600}";
-my $cjk_name     = "ws.\x{4E2D}\x{6587}";
+# AC1 to the letter (Maya, PR 566; Ryan ruling 19 Dec 2026,
+# ACs never amended down to byte-width classes): cafe-acute,
+# tick, green circle, pound, CJK and emoji, byte-exact in the
+# data line AND in the collector name that routes it.
+my $unicode_line = "caf\x{00E9} tick \x{2713} green \x{1F7E2} pound \x{00A3} cjk \x{4E2D}\x{6587} emoji \x{1F600}";
+my $ac1_name     = "ws.caf\x{00E9}\x{2713}\x{1F7E2}\x{00A3}\x{4E2D}\x{6587}\x{1F600}";
 
-for my $name ( 'ws.unicode', $cjk_name ) {
+for my $name ( 'ws.unicode', $ac1_name ) {
     my $bytes_name = encode_utf8($name);
     $store->write_job( $bytes_name,
         { name => $bytes_name, command => 'true', cwd => 'home', interval => 60 } );
@@ -97,6 +101,17 @@ ok( $started, 'server starts' ) or diag $@;
         'the production liveness bound is 45 seconds, ping at a third' );
 }
 
+{
+    # Non-vacuous AC1 premise: every named character really
+    # stands in both the data and the name judged below, so
+    # trimming either string reds here by name, never passes
+    # the roundtrip on a smaller set than the AC names.
+    my @named = ( "caf\x{00E9}", "\x{2713}", "\x{1F7E2}",
+        "\x{00A3}", "\x{4E2D}\x{6587}", "\x{1F600}" );
+    ok( !( grep { index( $unicode_line, $_ ) < 0 || index( $ac1_name, $_ ) < 0 } @named ),
+        'AC1 premise: cafe-acute, tick, green circle, pound, CJK and emoji stand in data and name' );
+}
+
 sub _payloads {
     my (@frames) = @_;
     return map {
@@ -141,9 +156,9 @@ SKIP: {
 
     my ($named) = Local::WebSocketProbe::ws_handshake($port);
     Local::WebSocketProbe::ws_send_text( $named,
-        encode_utf8("ws:collector:$cjk_name") );
+        encode_utf8("ws:collector:$ac1_name") );
     my @named_envs = _payloads( Local::WebSocketProbe::ws_collect_text( $named, 4 ) );
-    ok( ( grep { ( $_->{identity} // '' ) eq "ws:collector:$cjk_name"
+    ok( ( grep { ( $_->{identity} // '' ) eq "ws:collector:$ac1_name"
               && ( $_->{payload} // '' ) eq $unicode_line } @named_envs ),
         'a non-ASCII collector name routes and answers under its own identity' )
       or diag 'identities: ' . join( ' | ', map { encode_utf8( $_->{identity} // '?' ) } @named_envs );
@@ -154,7 +169,7 @@ SKIP: {
     # Red today: the snapshot that crosses from the serving
     # routine keys it by its UTF-8 bytes, and the character
     # identity counts no producer while one stands.
-    is( $server->producer_count("ws:collector:$cjk_name"), 1,
+    is( $server->producer_count("ws:collector:$ac1_name"), 1,
         'producer_count finds a non-ASCII collector under its character identity' );
     close $named;
 
@@ -409,6 +424,60 @@ SKIP: {
     my ($at) = $made->(6);
     $tick->( { liveness_seconds => 6 }, $at );
     ok( !$at->{clients}{549}, 'controlled tick: at the bound the client is dropped' );
+
+    # Ping lower bound (requirement 1: protocol ping AFTER a
+    # third of the bound of nothing received; Maya, PR 566).
+    # The wire cell above only bounds the ping from above, so
+    # a ping-immediately or ping-every-tick mutant passed it.
+    # Same frozen clock, bound 6, beat 2: the socket is a
+    # file, so the exact bytes flushed are the witness. The
+    # sent clock is parked ahead so the ws:liveness envelope
+    # can never confound those bytes on a loaded leg; the
+    # envelope has its own cells.
+    my $ping_cell = sub {
+        my ( $tag, $silence ) = @_;
+        my $path = File::Spec->catfile( $home, "ping549-$tag-$$" );
+        open my $sock, '>', $path or die $!;
+        binmode $sock;
+        my $client = { fd => 549, phase => 'open', sock => $sock,
+            subs => {}, out => '', liveness_seq => 0,
+            last_received_at => $frozen - $silence,
+            last_sent_at => time() + 3600 };
+        return ( { clients => { 549 => $client }, producers => {} },
+            $client, $path );
+    };
+    my $wire = sub {
+        my ($path) = @_;
+        open my $fh, '<', $path or die $!;
+        binmode $fh;
+        local $/;
+        my $bytes = <$fh>;
+        close $fh;
+        return defined $bytes ? $bytes : '';
+    };
+    for my $cell ( [ 'fresh', 0, 'a client that just received a frame' ],
+        [ 'under', 1.9, 'received silence under the beat' ] )
+    {
+        my ( $state, $client, $path ) = $ping_cell->( $cell->[0], $cell->[1] );
+        $tick->( { liveness_seconds => 6 }, $state );
+        ok( $state->{clients}{549} && !defined $client->{last_ping_at}
+              && $client->{out} eq '' && $wire->($path) eq '',
+            "controlled tick: no ping for $cell->[2]" )
+          or diag 'wire: ' . unpack( 'H*', $wire->($path) );
+        close $client->{sock};
+    }
+    my ( $beat_state, $beat_client, $beat_path ) = $ping_cell->( 'beat', 2 );
+    $tick->( { liveness_seconds => 6 }, $beat_state );
+    ok( $beat_state->{clients}{549}
+          && ( $beat_client->{last_ping_at} // 0 ) == $frozen
+          && $wire->($beat_path) eq "\x89\x00",
+        'controlled tick: at the beat exactly one protocol ping, opcode 9, empty payload' )
+      or diag 'wire: ' . unpack( 'H*', $wire->($beat_path) );
+    $tick->( { liveness_seconds => 6 }, $beat_state );
+    ok( $wire->($beat_path) eq "\x89\x00",
+        'controlled tick: an immediate retick pings no second time inside the beat' )
+      or diag 'wire: ' . unpack( 'H*', $wire->($beat_path) );
+    close $beat_client->{sock};
 }
 
 SKIP: {
