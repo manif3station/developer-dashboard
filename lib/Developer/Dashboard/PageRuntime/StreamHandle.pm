@@ -5,40 +5,207 @@ use warnings;
 
 our $VERSION = '6.59';
 
+use Encode qw(encode);
+
+# Issue 626, middle shape: a streamed wire carries bytes, and
+# only the print itself still knows which parts are characters.
+# A flagged part is UTF-8 bytes exactly once - flagged cafe
+# included, which a plain byte handle silently downgrades to one
+# Latin-1 byte - and an unflagged part stands whole, raw UTF-8,
+# an invalid byte and syswrite included. A blanket encoding
+# layer cannot say that: it double-encodes the raw half and
+# refuses syswrite. Each print part is judged alone, so flagged
+# text beside raw bytes in one list spells both exact.
+sub _wire_bytes {
+    my ($part) = @_;
+    return '' if !defined $part;
+    my $text = "$part";
+    return utf8::is_utf8($text) ? encode( 'UTF-8', $text ) : $text;
+}
+
 # TIEHANDLE(%args)
-# Creates a tied handle that forwards printed chunks to a callback.
-# Input: writer code reference.
+# Creates a tied handle that forwards printed chunks to a callback,
+# or, given real and fd, one standing over a real descriptor: the
+# saved Ajax child's own STDOUT or STDERR, duplicated. Print and
+# printf are flag-aware; every other face - syswrite with its
+# offset and refusals, binmode, open, close, seek, the read faces -
+# is the real handle's own answer, never an invented one. A
+# redirection or a close ends the original descriptor too, so a
+# stream is never held open by a descriptor the code let go, and
+# the duplicate is close-on-exec, so a daemon the code spawns
+# holds no stream pipe through it.
+# Input: writer code reference, or real handle plus its fd.
 # Output: tied handle object hash reference.
 sub TIEHANDLE {
     my ( $class, %args ) = @_;
-    return bless { writer => $args{writer} ? $args{writer} : sub { } }, $class;
+    return bless {
+        writer => $args{writer} ? $args{writer} : sub { },
+        real   => $args{real},
+        fd     => $args{fd},
+        own    => $args{real} ? 1 : 0,
+        closed => 0,
+    }, $class;
+}
+
+# _character_layer()
+# True when the code put its own encoding layer on the real handle:
+# that layer spells its own bytes, so parts go to it as they stand.
+sub _character_layer {
+    my ($self) = @_;
+    return grep { /encoding|utf8/ } PerlIO::get_layers( $self->{real} );
+}
+
+# _emit(@parts)
+# Writes print parts flag-aware to the wire or the callback.
+# Output: true when the bytes were taken.
+sub _emit {
+    my ( $self, @parts ) = @_;
+    if ( $self->{real} && $self->_character_layer ) {
+        return print { $self->{real} } @parts;
+    }
+    my $bytes = join( defined $, ? _wire_bytes($,) : '',
+        map { _wire_bytes($_) } @parts );
+    $bytes .= _wire_bytes($\) if defined $\;
+    if ( !$self->{real} ) { $self->{writer}->($bytes); return 1 }
+    return undef if $self->{closed};
+    # A layer the code asked for - :crlf above all - spells its
+    # own bytes, and syswrite would walk straight past it.
+    if ( grep { !/\A(?:unix|perlio|pending)\z/ } PerlIO::get_layers( $self->{real} ) ) {
+        my $printed = print { $self->{real} } $bytes;
+        return $printed;
+    }
+    my $written = syswrite( $self->{real}, $bytes );
+    return defined $written ? 1 : undef;
 }
 
 # PRINT(@parts)
-# Forwards printed output chunks to the configured callback.
+# Forwards printed output chunks to the configured callback or wire.
 # Input: string parts from print.
 # Output: true value.
 sub PRINT {
     my ( $self, @parts ) = @_;
-    $self->{writer}->( join '', map { defined $_ ? $_ : '' } @parts );
-    return 1;
+    return $self->_emit(@parts);
 }
 
 # PRINTF($format, @parts)
-# Formats output and forwards it to the configured callback.
+# Formats output and forwards it to the configured callback or wire.
+# sprintf has already judged its arguments together, so the one
+# result is encoded by its own flag.
 # Input: sprintf format plus values.
 # Output: true value.
 sub PRINTF {
     my ( $self, $format, @parts ) = @_;
-    $self->{writer}->( sprintf( defined $format ? $format : '', @parts ) );
-    return 1;
+    return $self->_emit( sprintf( defined $format ? $format : '', @parts ) );
+}
+
+# WRITE($buffer, $length, $offset)
+# syswrite is the real handle's: its offset, a negative one
+# included, its partial count on a nonblocking pipe, and its
+# refusals for a negative length, an offset past the string or a
+# wide character, all exactly as a real descriptor answers.
+sub WRITE {
+    my ( $self, $buffer, $length, $offset ) = @_;
+    if ( !$self->{real} ) {
+        die "Wide character in syswrite\n"
+          if utf8::is_utf8($buffer) && $buffer =~ /[^\x00-\xff]/;
+        my $bytes = utf8::is_utf8($buffer) ? encode( 'ISO-8859-1', $buffer ) : $buffer;
+        die "Negative length\n" if $length < 0;
+        $offset ||= 0;
+        $offset += length $bytes if $offset < 0;
+        my $chunk = substr( $bytes, $offset, $length );
+        $self->{writer}->($chunk);
+        return length $chunk;
+    }
+    return defined $offset
+      ? syswrite( $self->{real}, $buffer, $length, $offset )
+      : syswrite( $self->{real}, $buffer, $length );
+}
+
+# FILENO()
+# The descriptor the code's handle names: the original standard
+# descriptor while it stands, the new handle's after a redirection.
+sub FILENO {
+    my ($self) = @_;
+    return undef if !$self->{real} || $self->{closed};
+    return $self->{own} ? $self->{fd} : fileno( $self->{real} );
+}
+
+# BINMODE($layer)
+# The real handle's own binmode, layer and all.
+sub BINMODE {
+    my ( $self, $layer ) = @_;
+    return 1 if !$self->{real};
+    return defined $layer ? binmode( $self->{real}, $layer ) : binmode( $self->{real} );
+}
+
+# _let_go_original()
+# Ends the original standard descriptor once the code redirects or
+# closes it, so nothing holds the stream pipe in its name.
+sub _let_go_original {
+    my ($self) = @_;
+    return if !$self->{own};
+    $self->{own} = 0;
+    require POSIX;
+    POSIX::close( $self->{fd} ) if defined $self->{fd};
+    return;
+}
+
+# OPEN(@args)
+# A real open - file, append, dup, pipe list, scalar, encoding
+# layer - answering what open answers, a pipe pid included. The
+# handle stands over the new destination from there.
+sub OPEN {
+    my ( $self, @args ) = @_;
+    return undef if !$self->{real};
+    my $new;
+    # open's own prototype eats a bare array as one scalar, the
+    # count fault 612 pinned; the arguments go in by count.
+    my $result =
+        @args == 1 ? open $new, $args[0]
+      : @args == 2 ? open $new, $args[0], $args[1]
+      :              open $new, $args[0], @args[ 1 .. $#args ];
+    return $result if !$result;
+    $self->_let_go_original;
+    close $self->{real} if !$self->{closed};
+    $self->{real}   = $new;
+    $self->{closed} = 0;
+    return $result;
 }
 
 # CLOSE()
-# Accepts close calls on the tied stream handle.
+# Closes the real destination, a pipe child seeing end of file; a
+# second close kills nothing, a reused descriptor included.
 # Input: none.
 # Output: true value.
-sub CLOSE { return 1 }
+sub CLOSE {
+    my ($self) = @_;
+    return 1 if !$self->{real};
+    return undef if $self->{closed};
+    $self->{closed} = 1;
+    my $result = close $self->{real};
+    $self->_let_go_original;
+    return $result;
+}
+
+# SEEK, TELL, EOF, READ, READLINE, GETC
+# The real handle's own answers, the read faces of a write handle
+# included, never a death naming these internals.
+sub SEEK { no warnings; my ( $self, $pos, $whence ) = @_; return $self->{real} ? seek( $self->{real}, $pos, $whence ) : undef }
+sub TELL { no warnings; my ($self) = @_; return $self->{real} ? tell( $self->{real} ) : -1 }
+sub EOF  { no warnings; my ($self) = @_; return $self->{real} ? eof( $self->{real} ) : 1 }
+sub READ {
+    no warnings;
+    my $self = shift;
+    return 0 if !$self->{real};
+    return read( $self->{real}, $_[0], $_[1], $_[2] || 0 );
+}
+sub READLINE {
+    no warnings;
+    my ($self) = @_;
+    return undef if !$self->{real};
+    return wantarray ? readline( $self->{real} ) : scalar readline( $self->{real} );
+}
+sub GETC { no warnings; my ($self) = @_; return $self->{real} ? getc( $self->{real} ) : undef }
 
 1;
 
@@ -57,11 +224,15 @@ Developer::Dashboard::PageRuntime::StreamHandle - tied output handle for streame
 
 This helper turns C<print> and C<printf> calls inside streamed bookmark CODE
 execution into callback writes so the web server can forward output to the
-browser incrementally.
+browser incrementally. Given a real handle instead, it stands over the saved
+Ajax child's own standard descriptor. Either way printing is flag-aware
+(issue 626): a character part is UTF-8 bytes exactly once, a byte part stands
+whole, each part judged alone; syswrite, binmode, open, close and the read
+faces are the real handle's own answers.
 
 =head1 METHODS
 
-=head2 TIEHANDLE, PRINT, PRINTF, CLOSE
+=head2 TIEHANDLE, PRINT, PRINTF, WRITE, FILENO, BINMODE, OPEN, CLOSE, SEEK, TELL, EOF, READ, READLINE, GETC
 
 Implement the tied-handle contract used by streamed bookmark Ajax execution.
 
