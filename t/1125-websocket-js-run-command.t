@@ -76,11 +76,17 @@ sub _write_cmd {
 }
 
 my $SLEEPER = <<'PERL';
+use File::Spec ();
+use Time::HiRes ();
+sub _701 { if ( open my $l, '>>', File::Spec->catfile( File::Spec->tmpdir, 'd2-701-sleeper.log' ) ) { print $l "$$ $0 $_[0] " . Time::HiRes::time() . "\n"; close $l } }
+_701('spawned');
 print 'start ' . time() . "\n";
 for my $n ( 1 .. 6 ) {
     select( undef, undef, undef, 1.0 );
+    _701("tick$n");
     print "tick $n\n";
 }
+_701('ended');
 PERL
 
 _write_cmd( 'lines', <<'PERL' );
@@ -400,7 +406,10 @@ SKIP: {
 SKIP: {
     skip 'node is not available', 77 if !$NODE || !$started;
 
+    unlink File::Spec->catfile( File::Spec->tmpdir, 'd2-701-sleeper.log' );
     my $obs = _run_driver();
+    diag '701 ' . JSON::PP->new->canonical->encode( { map { $_ => $obs->{$_} } qw(runcmd_timeout runcmd_cancel) } );
+    if ( open my $l, '<', File::Spec->catfile( File::Spec->tmpdir, 'd2-701-sleeper.log' ) ) { diag "701 sleeper $_" while <$l> }
 
     subtest 'the driver ran clean' => sub {
         is( $DRIVER_EXIT, 0, 'the driver exits with status 0' )

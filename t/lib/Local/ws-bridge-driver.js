@@ -473,7 +473,7 @@ async function rcWaitFor(fn, timeoutMs) {
 // the terminal follows the start line by the server's
 // exit-confirm window, so sampling it at first sight of the
 // start line reads it too early.
-async function rcFollowUp(lib, identity, waitMs, wantTerminal) {
+async function rcFollowUp(lib, identity, waitMs, wantTerminal, holdMs) {
   const frames = [];
   lib.subscribe(identity, recorder(frames));
   const firstStart = await rcWaitFor(() => {
@@ -490,8 +490,11 @@ async function rcFollowUp(lib, identity, waitMs, wantTerminal) {
     }, 6000);
     sawTerminal = !!found;
   }
+  if (holdMs) await sleep(holdMs); // 701 diag only
+  sawTerminal = frames.some((f) => f.raw.indexOf('finished -') >= 0);
   lib.unsubscribe(identity);
-  return { firstStart, sawTerminal, frameCount: frames.length };
+  return { firstStart, sawTerminal, frameCount: frames.length,
+           frames: frames.map((f) => ({ raw: f.raw, at: f.at })) };
 }
 
 async function runcmdMain() {
@@ -719,9 +722,12 @@ async function runcmdMain() {
     const rejectedMs = Date.now() - t0;
     const remaining = 8500 - (Date.now() - t0);
     if (remaining > 0) await sleep(remaining);
-    const follow = await rcFollowUp(lib, built, 8000);
+    const followAtMs = Date.now() - t0;
+    const follow = await rcFollowUp(lib, built, 8000, false, 3000);
     obs({
-      check: 'runcmd_timeout',
+      check: 'runcmd_timeout', t0, followAtMs,
+      firstEpoch: rcStartEpoch(rcSegments(rec.rejected && rec.rejected.output)),
+      followFrames: follow.frames,
       settled,
       settles: rec.settles,
       rejected: rec.rejected,
@@ -747,10 +753,14 @@ async function runcmdMain() {
     controller.abort();
     const settled = await rcAwait(rec, done, 6000);
     const remaining = 8500 - (Date.now() - t0);
+    const rejectedMs = Date.now() - t0;
     if (remaining > 0) await sleep(remaining);
-    const follow = await rcFollowUp(lib, built, 8000);
+    const followAtMs = Date.now() - t0;
+    const follow = await rcFollowUp(lib, built, 8000, false, 3000);
     obs({
-      check: 'runcmd_cancel',
+      check: 'runcmd_cancel', t0, rejectedMs, followAtMs,
+      firstEpoch: rcStartEpoch(rcSegments(rec.rejected && rec.rejected.output)),
+      followFrames: follow.frames,
       settled,
       settles: rec.settles,
       rejected: rec.rejected,
