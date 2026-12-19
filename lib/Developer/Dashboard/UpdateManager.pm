@@ -120,20 +120,43 @@ sub _running_collectors {
 }
 
 # _stop_collectors(@names)
-# Stops the named managed collectors.
+# Stops the named managed collectors. Issue 479: every
+# collector is attempted, but a stop that is not proven
+# stopped dies here, before run() reaches an update script
+# - swallowing it ran the update over a standing collector
+# and reported the update done. The runner retains a failed
+# collector's record; the death names it, and any collector
+# this pass did stop and leaves stopped, so nothing about
+# the fleet is left to guess.
 # Input: list of collector name strings.
-# Output: none.
+# Output: none, or dies naming what was not proven stopped.
 sub _stop_collectors {
     my ( $self, @names ) = @_;
+    my ( @failures, @stopped );
     for my $name (@names) {
-        eval { $self->{runner}->stop_loop($name) };
+        my $ok = eval { $self->{runner}->stop_loop($name); 1 };
+        if ($ok) { push @stopped, $name; next; }
+        my $error = $@ || 'unknown error';
+        chomp $error;
+        push @failures, "collector '$name' not proven stopped: $error";
     }
+    return if !@failures;
+    die 'Update not run: ' . join( '; ', @failures )
+      . ( @stopped
+        ? '; left stopped by this pass: ' . join( ', ', @stopped )
+        : '' )
+      . "\n";
 }
 
 # _restart_collectors(@wanted)
 # Restarts configured collectors that were previously running and are still desired.
 # Input: list of collector name strings.
-# Output: none.
+# Output: none, or dies naming every collector that did
+# not restart. Issue 479: the update scripts have run by
+# here, so a swallowed start reported a finished update
+# over collectors left down. Every wanted collector is
+# attempted first; a collector no longer configured is no
+# longer wanted and stays the quiet case it always was.
 sub _restart_collectors {
     my ( $self, @names ) = @_;
     return if !@names;
@@ -141,11 +164,19 @@ sub _restart_collectors {
     my %wanted = map { $_ => 1 } @names;
     my @jobs = @{ $self->{config}->collectors };
 
+    my @failures;
     for my $job (@jobs) {
         next if ref($job) ne 'HASH';
         next if !$wanted{ $job->{name} };
-        eval { $self->{runner}->start_loop($job) };
+        my $ok = eval { $self->{runner}->start_loop($job); 1 };
+        next if $ok;
+        my $error = $@ || 'unknown error';
+        chomp $error;
+        push @failures, "collector '$job->{name}' did not restart: $error";
     }
+    die 'Update scripts ran, but ' . join( '; ', @failures ) . "\n"
+      if @failures;
+    return;
 }
 
 1;

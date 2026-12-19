@@ -69,7 +69,14 @@ my $cmd = shift @ARGV || die "Missing built-in d2 command\n";
 # process rather than a setenv partway through its life.
 Developer::Dashboard::Platform::guard_serve_entry($cmd);
 
-$0 = join q{ }, 'developer-dashboard', $cmd, @ARGV;
+# Issue 479, Ryan's ruling: serve and restart keep their
+# exec command line and environ. Assigning $0 overwrites
+# the argv and environ area, destroying the runtime-root
+# marker the launcher set and the stop judgements read;
+# the raw _dashboard-core serve line is already a shape
+# every matcher accepts.
+$0 = join q{ }, 'developer-dashboard', $cmd, @ARGV
+  if $cmd ne 'serve' && $cmd ne 'restart';
 
 if ( Developer::Dashboard::InternalCLI::canonical_helper_name($cmd) ne '' ) {
     require Developer::Dashboard::CLI::Help;

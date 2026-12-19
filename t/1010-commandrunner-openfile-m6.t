@@ -362,10 +362,22 @@ sub _read_file {
 #
 # Scenario: the pid is a GoRoutine-spawned child that is still alive.
 # Given the platform is Windows, when terminate runs, then the reap
-# loop polls until the child exits and is collected, and terminate
-# returns 1 with the child gone. On Unix the child lives out its
-# 0.3s sleep, so the poll really waits; on real Windows taskkill ends
-# it at once, so no wait is asserted there.
+# loop polls until the child exits and is collected, with the child
+# gone. On Unix the child lives out its 0.3s sleep, so the poll
+# really waits; on real Windows taskkill ends it at once, so no wait
+# is asserted there.
+# Issue 479: the return is the verdict, not a constant, and the
+# Unix staging cannot earn a clean one. Localising the OS name does
+# not conjure the Windows tools: there is no powershell to census
+# the subtree and no taskkill to deliver the signal (probed live,
+# both absent; PATH is emptied below so no leg differs), so the
+# subtree is uncensused and the one signal undelivered, however
+# promptly the child then exits on its own. Uncensused is unknown,
+# never clean, so 0 is the truthful return here and 1 would be the
+# old constant reporting a cleanup nobody performed. Real Windows,
+# tools and all, still owes 1. The positive control after this
+# block proves the same sub returns 1 on this leg where the census
+# and the signal are real, so 0 here is not refuse-everybody.
 {
     local $^O = 'MSWin32';
     local $Developer::Dashboard::Platform::OS_NAME = 'MSWin32';
@@ -374,16 +386,58 @@ sub _read_file {
     ok( defined $pid && $pid > 0, 'a registry-tracked child spawns' );
     is( Developer::Dashboard::GoRoutine::is_spawn_child($pid), 1,
         'the spawned child is registry-tracked' );
+    my $no_tools = tempdir( CLEANUP => 1 );
+    my @warnings;
     my $t0 = Time::HiRes::time();
-    my $rc = Developer::Dashboard::CommandRunner::terminate_command_process($pid);
+    my $rc;
+    {
+        local $SIG{__WARN__} = sub { push @warnings, $_[0] };
+        local $ENV{PATH} = $IS_WINDOWS ? $ENV{PATH} : $no_tools;
+        $rc = Developer::Dashboard::CommandRunner::terminate_command_process($pid);
+    }
     my $dt = Time::HiRes::time() - $t0;
-    is( $rc, 1, 'terminate returns 1 for a registry-tracked child' );
+    if ($IS_WINDOWS) {
+        is( $rc, 1, 'terminate returns 1 for a registry-tracked child' );
+    }
+    else {
+        is( $rc, 0,
+            'terminate returns 0 where no census named the command and no signal was delivered' );
+        like( join( '', @warnings ),
+            qr/no census named the command, 1 signal\(s\) undelivered/,
+            'the unclean verdict names the missing census and the undelivered signal' );
+    }
     ok( !Developer::Dashboard::GoRoutine::process_running($pid),
         'the child is gone after terminate' );
     is( Developer::Dashboard::GoRoutine::is_spawn_child($pid), 0,
         'the reap loop collected the registry entry' );
     if ( !$IS_WINDOWS ) {
         cmp_ok( $dt, '>=', 0.2, 'the reap loop waited for the child to exit' );
+    }
+}
+
+# Positive control for the verdict above (issue 479): on the real
+# platform, census and signal both real, a proven own child that
+# would otherwise live two minutes is ended by terminate itself
+# and the return is 1. The bound is what makes it load-bearing: a
+# terminate that signalled nobody could only see this child gone
+# by waiting out its sleep, and its own polls give up long before.
+{
+    my $pid = Developer::Dashboard::GoRoutine::spawn(
+        [ $^X, '-e', 'select(undef, undef, undef, 120); exit 0' ], {} );
+    ok( defined $pid && $pid > 0, 'a long-lived own child spawns' );
+    select undef, undef, undef, 0.2;
+    ok( Developer::Dashboard::GoRoutine::process_running($pid),
+        'the long-lived child is standing before terminate' );
+    my $t0 = Time::HiRes::time();
+    my $rc = Developer::Dashboard::CommandRunner::terminate_command_process($pid);
+    my $dt = Time::HiRes::time() - $t0;
+    is( $rc, 1, 'terminate returns 1 where the real census and signal end the child' );
+    ok( !Developer::Dashboard::GoRoutine::process_running($pid),
+        'the long-lived child is gone after the real terminate' );
+    cmp_ok( $dt, '<', 30, 'terminate ended the child, it did not live out its sleep' );
+    if ( Developer::Dashboard::GoRoutine::process_running($pid) ) {
+        kill 'KILL', $pid;
+        Developer::Dashboard::GoRoutine::wait_process($pid);
     }
 }
 
