@@ -173,9 +173,9 @@ repository; no single summed feature number is claimed.
 | --- | --- | --- |
 | Stream server | Built-in WebSocket listener, port 7531 by default, lifecycle follows the web. Nothing extra to install, but the Perl must be built with interpreter threads: without them the companion does not start and pages serve with no streams | [WebSocket](WebSocket) |
 | Collector log stream | `ws:collector:<name>`, up to 50 recent lines for the first subscriber only, then follow, resumes when the collector restarts | [WebSocket](WebSocket) |
-| Command stream | Named and short forms, arguments forwarded, replacement under a name, whole output delivered | [WebSocket](WebSocket) |
+| Command stream | Named and short forms, arguments forwarded, replacement under a name, whole output delivered; the closing carries `exit_code` and `signal`, so failure, signal death and an unreadable exit status never report success | [WebSocket](WebSocket) |
 | Command input | `send <identity> <payload>` to a held command's stdin, 64 KiB bounded queue, named refusals for not held, takes no input, ended and a full queue | [WebSocket](WebSocket) |
-| All-collectors status | `ws:collectors` snapshot then pushes on change; the page indicators run on it | [WebSocket](WebSocket) |
+| All-collectors status | `ws:collectors` snapshot then pushes on change; the page indicators run on it, and every tab converges on the tick - missed deltas, transient reverts, empty builder windows and deletions included | [WebSocket](WebSocket) |
 | Server status | `ws:cmd@d2.ws.status`, a snapshot every 2 seconds, one row per live identity | [WebSocket](WebSocket) |
 | Unsubscribe | Leaves one identity in silence; resubscribing re-primes the stream | [WebSocket](WebSocket) |
 | Attach | `ws:attach:<name>:<dotted.command>` joins the standing run, claims no arguments, and never starts or replaces one | [WebSocket](WebSocket) |

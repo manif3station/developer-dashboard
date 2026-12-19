@@ -6584,6 +6584,15 @@ sub _page_status_payload {
             delete $self->{_prompt_summary_cache} if !$sync_unchanged;
         }
         $inventory = $sync->{indicators} if ref($sync) eq 'HASH' && ref($sync->{indicators}) eq 'ARRAY';
+        # Issue 548: no indicator collector configured is a
+        # truly empty collector set, not the standing records
+        # an empty sync returns. Managed collector indicators
+        # left on disk by a deletion of every collector must
+        # not draw again; indicators nobody's collector
+        # manages stand untouched.
+        if ( ref($collectors) eq 'ARRAY' && !@{$collectors} && defined $inventory ) {
+            $inventory = [ grep { ref($_) ne 'HASH' || !$_->{managed_by_collector} } @{$inventory} ];
+        }
         return undef
           if $skip_when_unchanged
           && ref($unchanged_ref) eq 'SCALAR'
