@@ -176,6 +176,85 @@ _save( "nav/$CAFE.tt", 'UTF8NAV-655' );
     }
 }
 
+# --- Issue 661 ruling (Ryan, 19 Dec 2026): standing NFD nav -----
+# Not served under its NFD name, not renamed, migrated or mutated,
+# bytes whole - and not silent: named in the log with its reason,
+# same shape as the 655 invalid nav above. NFC of the same word
+# serves normally; both standing, NFC serves and NFD is whole and
+# named. A filesystem that cannot hold the NFC and NFD spellings
+# as distinct exact names (APFS folding, Windows ANSI Perl) skips
+# by name; that skip is not a pass and the POSIX leg decides.
+{
+    my $nfc_word = decode( 'UTF-8', "th\xC3\xA9661" );          # the-acute 661, NFC
+    my $nfd_name = "the\xCC\x81661.tt";                          # e + U+0301, UTF-8 bytes
+    my $nfc_name = encode( 'UTF-8', "$nfc_word.tt" );
+    my $nav_dir  = $paths->dashboards_root . '/nav';
+    my $content  = "<div>NFDNAV-661</div>\n";
+    my $distinct = 0;
+    if ( $^O ne 'MSWin32' ) {
+        my $probe = tempdir( CLEANUP => 1 );
+        for my $n ( $nfd_name, $nfc_name ) {
+            open my $fh, '>', "$probe/$n" or last;
+            print {$fh} "x\n"; close $fh;
+        }
+        if ( opendir my $dh, $probe ) {
+            my %seen = map { $_ => 1 } readdir $dh; closedir $dh;
+            $distinct = $seen{$nfd_name} && $seen{$nfc_name} ? 1 : 0;
+        }
+    }
+    SKIP: {
+        skip 'this filesystem cannot hold NFC and NFD nav names distinctly byte-exact; owed on a leg that can, not a pass', 16
+          if !$distinct;
+        my $stage_nfd = sub {
+            open my $fh, '>', "$nav_dir/$nfd_name" or die "stage NFD nav: $!";
+            print {$fh} $content; close $fh;
+        };
+        my $slurp = sub { open my $fh, '<', $_[0] or return undef; local $/; <$fh> };
+        my $nfd_log_lines = sub {
+            grep { /661/ && /NFC/i } split /\n/, join '', @{ $_[0] };
+        };
+
+        $stage_nfd->();
+        my ( $r, $w ) = _request( path => '/app/index' );
+        is( $r->[0], 200, '661 NFD nav: the render beside it answers 200, no death or 500' )
+          or diag substr( $r->[2] // '', 0, 300 );
+        like( $r->[2], qr/HOME-MARK-655/, '661 NFD nav: the page itself renders' );
+        like( $r->[2], qr/GOODNAV-655/,   '661 NFD nav: the good nav beside it renders' );
+        unlike( $r->[2], qr/NFDNAV-661/,  '661 NFD nav: not served under its NFD name' );
+        my @lines = $nfd_log_lines->($w);
+        ok( @lines >= 1, '661 NFD nav: named in the log with the NFC reason, never silently swallowed' )
+          or diag 'warnings were: ' . join( '', @{$w} );
+        ok( @lines <= 1, '661 NFD nav: logged once per render discovery at most' )
+          or diag join "\n", @lines;
+        is( $slurp->("$nav_dir/$nfd_name"), $content,
+            '661 NFD nav: bytes whole and unchanged on disk' );
+        ok( !-e "$nav_dir/$nfc_name", '661 NFD nav: not renamed or migrated to the NFC name' );
+        ok( !grep( { /661/ } map { ref $_ eq 'HASH' ? ( $_->{id} // '' ) : $_ } $store->list_saved_pages ),
+            '661 NFD nav: the listing never offers it' );
+
+        unlink "$nav_dir/$nfd_name";
+        _save( "nav/$nfc_word.tt", 'NFCNAV-661' );
+        my ( $c, $cw ) = _request( path => '/app/index' );
+        ok( $c->[0] eq '200' && ( $c->[2] // '' ) =~ /NFCNAV-661/,
+            '661 NFD nav control: the NFC nav of the same word serves normally' )
+          or diag "status $c->[0]";
+        is( scalar $nfd_log_lines->($cw), 0,
+            '661 NFD nav control: a standing NFC nav earns no non-NFC log line' );
+
+        $stage_nfd->();
+        my ( $b, $bw ) = _request( path => '/app/index' );
+        is( $b->[0], 200, '661 both standing: the render answers 200' );
+        like( $b->[2], qr/NFCNAV-661/,  '661 both standing: the NFC nav serves' );
+        unlike( $b->[2], qr/NFDNAV-661/, '661 both standing: the NFD nav is not served beside it' );
+        is( $slurp->("$nav_dir/$nfd_name"), $content,
+            '661 both standing: the NFD bytes stand whole' );
+        ok( scalar $nfd_log_lines->($bw) >= 1,
+            '661 both standing: the NFD entry is still named in the log with its reason' )
+          or diag 'warnings were: ' . join( '', @{$bw} );
+        unlink "$nav_dir/$nfd_name", "$nav_dir/$nfc_name";
+    }
+}
+
 # --- AC2/AC3: the login round trip --------------------------------
 # A browser following a Location: the fragment never leaves the
 # browser, the first question mark opens the query, and the
@@ -263,9 +342,12 @@ for my $case (@cases) {
     ok( !grep( { $_ eq 'a?b' } map { ref $_ eq 'HASH' ? ( $_->{id} // '' ) : $_ } $store->list_saved_pages ),
         'question-mark id: the listing never offers it' );
     my ($r) = _request( path => '/app/a?b' );
-    ok( $r->[0] ne '200' || ( $r->[2] // '' ) !~ /QUERY-MARK-655/,
-        'question-mark id: no route serves a page under it' )
-      or diag "status $r->[0]";
+    is( $r->[0], 400, 'question-mark id: the route answers exactly 400, never a death, 500, 401 or 200' )
+      or diag "status $r->[0]: " . substr( $r->[2] // '', 0, 200 );
+    like( $r->[2] // '', qr/Invalid page id/,
+        'question-mark id: the 400 refuses in words' );
+    unlike( $r->[2] // '', qr/QUERY-MARK-655/,
+        'question-mark id: no page marker is served under it' );
     my ($home_r) = _request( path => '/app/index' );
     ok( $home_r->[0] eq '200' && ( $home_r->[2] // '' ) =~ /HOME-MARK-655/,
         'question-mark id: the ordinary page beside it still renders' );
