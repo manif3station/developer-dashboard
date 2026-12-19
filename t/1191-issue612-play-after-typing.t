@@ -785,10 +785,51 @@ async function scenario(name) {
         }, e => { record.accepted = 0; record.outcome = 'bridge-error'; reject(e); });
         return;
       }
+      // Labelled fault injection, issue 630, the acknowledgement
+      // under another name: the exact bytes are bridged and the
+      // real app stores them whole and answers its own genuine
+      // saved acknowledgement, and only the Content-Type header
+      // is relabelled, as a proxy, a login layer or a crossed
+      // answer relabels one on the wire. Body, status, url and
+      // disk stay genuine byte for byte, so the header is the
+      // one thing these cells judge - no acknowledgement is
+      // spelled here, and a wrong name is never a success path.
+      // The case spelling beside them is the same relabelling
+      // over the same genuine answer: the media type the server
+      // sent, in another case with whitespace before its
+      // parameters, which HTTP says is the same type whole.
+      const ackTypes630 = {
+        ack_type_html: 'text/html; charset=utf-8',
+        ack_type_plain: 'text/plain; charset=utf-8',
+        ack_type_missing: null,
+        ack_type_jsonx: 'application/jsonx; charset=utf-8',
+        ack_type_textjson: 'text/json; charset=utf-8',
+        ack_type_jsonfoo: 'application/json-foo; charset=utf-8',
+        ack_type_commajson: 'application/json, text/html',
+        ack_type_commahtml: 'text/html, application/json',
+        ack_type_case: 'Application/JSON ; charset=utf-8',
+        ack_type_bare: 'application/json' };
+      if (Object.prototype.hasOwnProperty.call(ackTypes630, outcome)) {
+        bridgeRequest(record.method, url, wire.body, wire.contentType).then(a => {
+          record.answerStatus = a.status;
+          record.answerBody = capped(a.body);
+          record.genuineContentType = a.contentType;
+          record.answerContentType = ackTypes630[outcome];
+          record.accepted = a.status >= 200 && a.status < 300 ? 1 : 0;
+          resolve({ ok: a.status >= 200 && a.status < 300, status: a.status,
+            url: a.url || String(url), redirected: !!a.redirected,
+            headers: { get: k => String(k).toLowerCase() === 'content-type'
+              ? ackTypes630[outcome] : null },
+            text: () => Promise.resolve(a.body),
+            json: () => Promise.resolve().then(() => JSON.parse(a.body)) });
+        }, e => { record.accepted = 0; record.outcome = 'bridge-error'; reject(e); });
+        return;
+      }
       if (outcome === 'ok') {
         bridgeRequest(record.method, url, wire.body, wire.contentType).then(a => {
           record.answerStatus = a.status;
           record.answerBody = capped(a.body);
+          record.answerContentType = a.contentType;
           record.accepted = a.status >= 200 && a.status < 300 ? 1 : 0;
           resolve({ ok: a.status >= 200 && a.status < 300, status: a.status,
             url: a.url || String(url), redirected: !!a.redirected,
@@ -1977,6 +2018,43 @@ async function scenario(name) {
     nextFetchOutcome = 'ack_numeric';
     type(); await blurAndWait(3000);
     await pointerPlay();
+  }
+  else if (name.startsWith('ack_type_')) {
+    // Issue 630: one edit blurred, its genuine acknowledgement
+    // relabelled under the name the scenario carries (the
+    // genuine control relabels nothing), what the page showed
+    // and where it went judged at that moment, before any later
+    // press can cover it. Then the one later act the scenario
+    // names: Play, a close, or the same text blurred again with
+    // nothing typed - the blur a proven 4xx refusal suppresses
+    // and an invalid 2xx must never.
+    const outcomes630 = {
+      ack_type_html_then_play: 'ack_type_html',
+      ack_type_plain_then_play: 'ack_type_plain',
+      ack_type_missing_then_play: 'ack_type_missing',
+      ack_type_jsonx_then_play: 'ack_type_jsonx',
+      ack_type_textjson_then_play: 'ack_type_textjson',
+      ack_type_jsonfoo_then_play: 'ack_type_jsonfoo',
+      ack_type_commajson_then_play: 'ack_type_commajson',
+      ack_type_commahtml_then_play: 'ack_type_commahtml',
+      ack_type_missing_then_close: 'ack_type_missing',
+      ack_type_html_blur_again: 'ack_type_html',
+      ack_type_case_then_play: 'ack_type_case',
+      ack_type_bare_then_play: 'ack_type_bare' };
+    if (outcomes630[name]) nextFetchOutcome = outcomes630[name];
+    type(); await blurAndWait(3000);
+    out.wordsAfterAck = out.alerts.slice().concat(out.texts.slice());
+    out.navsAfterAck = out.navigations.length;
+    out.submitsAfterAck = out.submits.length;
+    out.seqAfterAck = carrierSeq;
+    if (name === 'ack_type_missing_then_close') {
+      fireBeforeUnload();
+      closePage(false); await settle();
+    } else if (name === 'ack_type_html_blur_again') {
+      document.activeElement = editor;
+      dispatch(form, 'focusin', { target: editor }); dispatch(editor, 'focus', {});
+      await blurAndWait(3000);
+    } else await pointerPlay();
   }
   else if (name === 'no_edit_blur' || name === 'type_revert_blur') {
     // Focus and blur with no input at all, and typing reverted
@@ -11374,6 +11452,214 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
     }
 }
 
+# Issue 630, the acknowledgement content type, Hugo's ruling
+# relayed by Ryan: the gap RESIDUALS named - ddFetchAutosave
+# parses the answer as JSON whatever the answer calls itself -
+# is fixed, not accepted. The contract, outcome only: a 2xx
+# autosave acknowledgement with a perfectly well-formed saved 1
+# body naming this page is believed only when the Content-Type
+# media type is application/json, case-insensitive, parameters
+# and whitespace allowed. Any other name - text/html, text/plain,
+# no header at all, application/jsonx wearing the right prefix,
+# text/json - is an invalid acknowledgement exactly as a bare
+# flag or a numeric play_url is: the failure is shown, nothing
+# is marked saved, no navigation to its play_url stands, and the
+# edit stays owed for Play or a close to carry. It is never a
+# 4xx refusal either: a refusal stored nothing in words and
+# suppresses the same text blurred again, while a 2xx under the
+# wrong name may have stored the edit whole, so that blur must
+# ask again. No acknowledgement is spelled in the driver: the
+# real app stores the bridged bytes and answers its own genuine
+# body, and only the header is relabelled, so a cell can red on
+# the name alone and nothing else. The genuine header and its
+# case and whitespace spelling stand beside them as controls,
+# believed whole with no second carrier. This block stands last
+# so every cell number the POD above cites stands where it stood.
+{
+    SKIP: {
+        skip 'node is not available on this machine', 22 if !command_in_path('node');
+
+        my $sep630 = ':' . ( '-' x 80 ) . ':';
+        $store->save_page( Developer::Dashboard::PageDocument->from_instruction(
+            "TITLE: Pin612\n$sep630\nBOOKMARK: acktype630\n$sep630\nHTML: <p>old-630</p>\n" ) );
+        my $edit630 = $app->handle(
+            path => '/app/acktype630/edit', remote_addr => '127.0.0.1',
+            headers => { host => '127.0.0.1' } );
+        my $html630 = _drain( $edit630->[2] );
+        my ($script630) = grep { /ddPlayButton/ } ( $html630 =~ /<script>(.*?)<\/script>/gs );
+        $script630 //= $script // '';
+        # The standing main-batch shape: the two block loading
+        # lines out, every handler the page ships kept.
+        $script630 =~ s/^ddSource\.value = .*;$//m;
+        $script630 =~ s/^ddLoadBlocks\(ddSource\.value\);$//m;
+        my ( $form_attrs630, $form_html630 ) =
+          $html630 =~ /<form([^>]*\bid="instruction-form"[^>]*)>(.*?)<\/form>/s;
+        my ($form_action630) = ( $form_attrs630 // '' ) =~ /\baction="([^"]*)"/;
+        my ($play_attrs630)  = $html630 =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
+        my ($play_url630)    = ( $play_attrs630 // '' ) =~ /data-play-url="([^"]*)"/;
+        $play_url630    //= '';
+        $form_action630 //= '';
+        my @inputs630;
+        while ( ( $form_html630 // '' ) =~ /<input([^>]*)>/g ) {
+            my $attrs = $1;
+            my %input = map { $_ => ( ( $attrs =~ /\b$_="([^"]*)"/ )[0] // '' ) } qw(id name value type);
+            push @inputs630, \%input if $input{id} ne 'instruction-mode' && $input{name} ne '';
+        }
+        my ( $out630, $err630, $exit630 ) = _run_driver( $driver, $script630, {
+            scenarios    => [ qw(
+                ack_type_html_then_play ack_type_plain_then_play
+                ack_type_missing_then_play ack_type_jsonx_then_play
+                ack_type_textjson_then_play ack_type_jsonfoo_then_play
+                ack_type_commajson_then_play ack_type_commahtml_then_play
+                ack_type_missing_then_close
+                ack_type_html_blur_again ack_type_genuine_then_play
+                ack_type_case_then_play ack_type_bare_then_play ) ],
+            has_play_url => $play_url630 ne '' ? 1 : 0,
+            play_url     => $play_url630,
+            form_action  => $form_action630,
+            inputs       => \@inputs630,
+        } );
+        my $facts630 = $exit630 == 0 ? eval { JSON::PP->new->decode($out630) } : undef;
+        ok( $facts630 && $facts630->{ack_type_genuine_then_play},
+            '630 ack type: the real served editor script ran the content-type scenarios in the vm' )
+          or diag "node exit $exit630: $err630";
+        $facts630 //= {};
+
+        my $shown630 = sub {
+            my ($f) = @_;
+            return grep { /fail|error|could not/i } @{ $f->{wordsAfterAck} || [] };
+        };
+        # Accepted carriers after the acknowledgement alone: the
+        # bridged autosave itself stored the bytes, so what is
+        # judged is never that first flight, only whether the
+        # page still owes the edit once the answer has landed.
+        my $carried_after630 = sub {
+            my ($f) = @_;
+            return () if !defined $f->{seqAfterAck};
+            return grep {
+                ( $_->{n} // 0 ) > $f->{seqAfterAck}
+                  && ( ( $_->{instruction} // '' ) =~ /typed-marker-612/
+                    || ( $_->{body} // '' ) =~ /typed-marker-612/ )
+            } ( @{ $f->{submits} || [] },
+                grep { $_->{accepted} } @{ $f->{fetches} || [] },
+                grep { $_->{accepted} } @{ $f->{beacons} || [] } );
+        };
+        my $render630 = sub {
+            my ($f) = @_;
+            return 1 if grep { ( $_->{mode} // '' ) eq 'render' } @{ $f->{submits} || [] };
+            return $play_url630 ne ''
+              && grep { /\A\Q$play_url630\E(?:\?|\z)/ } @{ $f->{navigations} || [] };
+        };
+        # The staging every wrong name shares, judged so no cell
+        # can pass or red on a damaged answer: the server's own
+        # 200, its own application/json body naming this page
+        # whole, the one header relabelled and nothing thrown.
+        my $genuine630 = sub {
+            my ( $f, $outcome, $type ) = @_;
+            my $flight = ( $f->{fetches} || [] )->[0] || {};
+            my $ack = eval { JSON::PP->new->decode( $flight->{answerBody} // '' ) } || {};
+            return ( $flight->{outcome} // '' ) eq $outcome
+              && ( $flight->{answerStatus} // 0 ) == 200
+              && ( $flight->{genuineContentType} // '' ) eq 'application/json; charset=utf-8'
+              && ( defined $type
+                    ? ( $flight->{answerContentType} // '' ) eq $type
+                    : !defined $flight->{answerContentType} )
+              && ( $ack->{saved} // 0 ) == 1
+              && ( $ack->{id} // '' ) eq 'acktype630'
+              && ( $ack->{play_url} // '' ) =~ m{\A/app/acktype630(?:\?|\z)}
+              && !@{ $f->{errors} || [] };
+        };
+
+        for my $case (
+            [ 'ack_type_html_then_play', 'ack_type_html',
+                'text/html; charset=utf-8', 'relabelled text/html, a login or editor layer wearing the body' ],
+            [ 'ack_type_plain_then_play', 'ack_type_plain',
+                'text/plain; charset=utf-8', 'relabelled text/plain' ],
+            [ 'ack_type_missing_then_play', 'ack_type_missing',
+                undef, 'with no Content-Type header at all' ],
+            [ 'ack_type_jsonx_then_play', 'ack_type_jsonx',
+                'application/jsonx; charset=utf-8',
+                'relabelled application/jsonx, the right prefix and the wrong type whole' ],
+            [ 'ack_type_textjson_then_play', 'ack_type_textjson',
+                'text/json; charset=utf-8', 'relabelled text/json' ],
+            [ 'ack_type_jsonfoo_then_play', 'ack_type_jsonfoo',
+                'application/json-foo; charset=utf-8',
+                'relabelled application/json-foo, a word-boundary prefix match no media type' ],
+            [ 'ack_type_commajson_then_play', 'ack_type_commajson',
+                'application/json, text/html',
+                'comma-joined application/json first, a duplicated header no single type' ],
+            [ 'ack_type_commahtml_then_play', 'ack_type_commahtml',
+                'text/html, application/json',
+                'comma-joined application/json second, containment no media type' ],
+          )
+        {
+            my ( $name, $outcome, $type, $label ) = @$case;
+            my $f = $facts630->{$name} || {};
+            ok( $genuine630->( $f, $outcome, $type )
+                  && $shown630->($f)
+                  && !( $f->{navsAfterAck} // 1 )
+                  && !( $f->{submitsAfterAck} // 1 ),
+                "630 ack type: the server's own well-formed saved 1 acknowledgement for this page, $label, is a shown failure with no navigation to its play_url and no submit, never JSON parsed whatever the answer calls itself" )
+              or diag( JSON::PP->new->encode($f) );
+            ok( $carried_after630->($f) && $render630->($f),
+                "630 ack type: after that acknowledgement $label the edit stands unsaved and owed, so Play carries it whole again and opens the render, never a bare navigation over a save nobody may trust" )
+              or diag( JSON::PP->new->encode($f) );
+        }
+
+        my $closed630 = $facts630->{ack_type_missing_then_close} || {};
+        ok( $genuine630->( $closed630, 'ack_type_missing', undef )
+              && $shown630->($closed630)
+              && !( $closed630->{navsAfterAck} // 1 )
+              && $carried_after630->($closed630),
+            '630 ack type: closing over the edit whose genuine acknowledgement carried no Content-Type still carries it out on an accepted closing carrier, the shown failure never the last word' )
+          or diag( JSON::PP->new->encode($closed630) );
+
+        my $again630 = $facts630->{ack_type_html_blur_again} || {};
+        ok( $genuine630->( $again630, 'ack_type_html', 'text/html; charset=utf-8' )
+              && $shown630->($again630)
+              && ( grep { ( $_->{outcome} // '' ) eq 'ok' } $carried_after630->($again630) )
+              && !@{ $again630->{submits} || [] },
+            '630 ack type: a wrong name is no 4xx refusal, so the same text blurred again with nothing typed autosaves by fetch again and is answered for real, never suppressed as a text the server refused in words' )
+          or diag( JSON::PP->new->encode($again630) );
+
+        # The controls: believed means believed. No failure shown,
+        # no carrier after the acknowledgement at all - Play over
+        # the acked text is the bare render, never a second save
+        # of an edit the server just confirmed.
+        my $believed630 = sub {
+            my ($f) = @_;
+            return !$shown630->($f)
+              && !@{ $f->{alerts} || [] }
+              && !( $f->{navsAfterAck} // 1 )
+              && defined $f->{seqAfterAck}
+              && !( grep { ( $_->{n} // 0 ) > $f->{seqAfterAck} }
+                    @{ $f->{submits} || [] }, @{ $f->{fetches} || [] },
+                    @{ $f->{beacons} || [] } )
+              && $render630->($f)
+              && !@{ $f->{errors} || [] };
+        };
+        my $genuine_f630 = $facts630->{ack_type_genuine_then_play} || {};
+        my $genuine_flight630 = ( $genuine_f630->{fetches} || [] )->[0] || {};
+        ok( ( $genuine_flight630->{outcome} // '' ) eq 'ok'
+              && ( $genuine_flight630->{answerStatus} // 0 ) == 200
+              && ( $genuine_flight630->{answerContentType} // '' )
+                    eq 'application/json; charset=utf-8'
+              && $believed630->($genuine_f630),
+            '630 ack type control: the genuine application/json; charset=utf-8 acknowledgement is believed whole, no failure shown and no second carrier, Play opening the render bare' )
+          or diag( JSON::PP->new->encode($genuine_f630) );
+        my $case630 = $facts630->{ack_type_case_then_play} || {};
+        ok( $genuine630->( $case630, 'ack_type_case', 'Application/JSON ; charset=utf-8' )
+              && $believed630->($case630),
+            '630 ack type control: the same genuine acknowledgement spelled Application/JSON with whitespace before its parameters is the same media type and believed whole, case and spacing no refusal' )
+          or diag( JSON::PP->new->encode($case630) );
+        my $bare630 = $facts630->{ack_type_bare_then_play} || {};
+        ok( $genuine630->( $bare630, 'ack_type_bare', 'application/json' )
+              && $believed630->($bare630),
+            '630 ack type control: the same genuine acknowledgement as bare application/json, no parameters at all, is believed whole, parameters allowed and never required' )
+          or diag( JSON::PP->new->encode($bare630) );
+    }
+}
+
 done_testing();
 
 __END__
@@ -12347,8 +12633,9 @@ and the refill are out whole. Ack spoofing and binding go to a
 Hugo security ticket Ryan is to raise; no number is guessed
 here, and the acknowledgement content-type gap named in
 RESIDUALS - JSON parsed whatever the answer calls itself -
-belongs to that same ticket. This section is the true gate
-after the ruling; the nonce and refill rounds above are the
+belongs to that same ticket, issue 630, whose content-type
+cells stand in the last block of this file. This section
+is the true gate after the ruling; the nonce and refill rounds above are the
 history of their day. No cell is deleted and no skip count
 moves: the file stands at 489 cells, 27 of them TODO.
 
@@ -12721,8 +13008,14 @@ runs CODE tokenless at loopback. A helper session is a full CODE
 editor, no read-only role between helper and admin here. A closing
 beacon into an expired session is a silent loss nobody is shown,
 the blur alert in 421 being the only warning a close-only edit
-never gets. And the acknowledgement's content type is never
-checked, JSON parsed whatever the answer calls itself.
+never gets. The acknowledgement's content type stood here
+too - JSON parsed whatever the answer calls itself - and is a
+residual no longer: issue 630 pins it in the last block of this
+file, cells 535-550, the genuine saved body believed only as
+application/json, case and parameters allowed, every other
+name and no name at all a shown failure with the edit still
+owed. The counts above are their rounds' numbers, as stated;
+this block adds sixteen cells and moves no standing number.
 
 Machine and harness limits: a vm with DOM stubs and a virtual
 clock, no browser, the page kept standing where a browser would

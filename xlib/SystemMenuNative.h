@@ -107,6 +107,171 @@ static int write_all_win(HANDLE h, const char *buf, size_t len)
     }
     return 1;
 }
+/* Bounded handle inheritance for the menu helper (issue 593),
+   the same rule the GoRoutine engine spawn follows, kept here
+   in this header's own names because the menu XS builds against
+   this header alone. CreateProcess with bInheritHandles TRUE
+   and no handle list duplicates every inheritable handle in the
+   parent into the helper, so a helper that outlives its parent
+   keeps the parent's pipes open and a reader waiting on them
+   never sees end of file. The helper is spawned through a
+   STARTUPINFOEX whose PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+   (0x00020002) names exactly the de-duplicated standard
+   handles in STARTUPINFO. There is no fallback: a list that
+   cannot be built fails the spawn with the Windows error named.
+   The system menu is macOS only as a product ruling, but this
+   Windows helper still builds, and an unbounded spawn left in
+   shipped code is the defect issue 593 exists to remove. */
+
+/* Whether a handle is a console end. GetConsoleMode answers
+   only a console, but it asks GENERIC_READ: a console handle
+   held with lesser access, a write-only CONOUT$ installed as
+   a standard handle above all, refuses it with
+   ERROR_ACCESS_DENIED, where NUL, a file and a pipe refuse
+   with ERROR_INVALID_HANDLE. That refusal counts only on a
+   character device, so the file type never judges alone -
+   NUL is FILE_TYPE_CHAR too, and stays what it is. The error
+   is read before GetFileType can set one of its own. */
+static int menu_is_console(HANDLE handle)
+{
+    DWORD console_mode = 0;
+    DWORD error;
+    if (GetConsoleMode(handle, &console_mode)) return 1;
+    error = GetLastError();
+    return error == ERROR_ACCESS_DENIED
+        && GetFileType(handle) == FILE_TYPE_CHAR;
+}
+
+/* One standard handle made fit for the handle list, which may
+   only contain inheritable handles: already inheritable as it
+   stands, valid but not inheritable duplicated into a copy for
+   this spawn only (the parent's own handle is never mutated,
+   that being process-global state), and a missing or unusable
+   standard handle - no console - replaced with NUL when
+   allow_nul says it came from the parent's standard handles.
+   A pipe this spawn opened itself must describe itself, never
+   silently become NUL. A parent console handle takes NUL
+   explicitly (issue 593, Ryan's ruling): console handles are
+   not ordinary file or pipe handles and CreateProcess can
+   refuse one named in a handle list, and the helper is created
+   with CREATE_NO_WINDOW, with no console of its own to use one
+   through. GetConsoleMode is the test, never the file type
+   alone: NUL and other devices are FILE_TYPE_CHAR just as a
+   console is, and only a console answers GetConsoleMode.
+   That call asks GENERIC_READ, so a write-only console end -
+   CONOUT$ opened GENERIC_WRITE and installed as a standard
+   handle - refuses it with ERROR_ACCESS_DENIED; that one
+   refusal, on a character device, is a console too. NUL,
+   files and pipes refuse with ERROR_INVALID_HANDLE, so they
+   are never taken for one. Only a parent
+   standard handle is judged this way - allow_nul is what says
+   so - so a pipe this spawn opened is never filtered. A copy
+   or NUL handle is returned in *owned for the caller to close after the attempt. Returns
+   the handle for STARTUPINFO, or NULL with *error set. */
+static HANDLE menu_inheritable_handle(HANDLE original, DWORD access,
+                                      int allow_nul, HANDLE *owned,
+                                      DWORD *error)
+{
+    DWORD flags = 0;
+    *owned = NULL;
+    if (original != NULL && original != INVALID_HANDLE_VALUE) {
+        if (allow_nul && menu_is_console(original)) {
+            /* A parent console end: NUL below, never the list. */
+        }
+        else if (GetHandleInformation(original, &flags)) {
+            HANDLE copy = NULL;
+            if (flags & HANDLE_FLAG_INHERIT) return original;
+            if (!DuplicateHandle(GetCurrentProcess(), original,
+                                 GetCurrentProcess(), &copy, 0, TRUE,
+                                 DUPLICATE_SAME_ACCESS)) {
+                *error = GetLastError();
+                return NULL;
+            }
+            *owned = copy;
+            return copy;
+        }
+        else if (!allow_nul) {
+            *error = GetLastError();
+            return NULL;
+        }
+    }
+    else if (!allow_nul) {
+        *error = ERROR_INVALID_HANDLE;
+        return NULL;
+    }
+    {
+        SECURITY_ATTRIBUTES sa;
+        HANDLE nul;
+        sa.nLength = sizeof(sa);
+        sa.lpSecurityDescriptor = NULL;
+        sa.bInheritHandle = TRUE;
+        nul = CreateFileW(L"NUL", access,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (nul == INVALID_HANDLE_VALUE) {
+            *error = GetLastError();
+            return NULL;
+        }
+        *owned = nul;
+        return nul;
+    }
+}
+
+/* The attribute list carrying one handle list, or NULL with
+   *error set. The sizing call is expected to fail with
+   ERROR_INSUFFICIENT_BUFFER (122) and that one failure is
+   success; any other outcome, or an allocation, initialise or
+   update failure, is the spawn's failure with nothing left
+   allocated. The handles array must stay alive until
+   CreateProcess has returned, and a list handed out is released
+   with DeleteProcThreadAttributeList and free on both paths. */
+static LPPROC_THREAD_ATTRIBUTE_LIST
+menu_handle_attribute_list(HANDLE *handles, int count, DWORD *error)
+{
+    SIZE_T size = 0;
+    LPPROC_THREAD_ATTRIBUTE_LIST list;
+    /* Captured in steps, never one compound condition: a sizing
+       call that unexpectedly succeeds sets no last error, so
+       reading one then would name whatever stale code an earlier
+       call left behind. That outcome, and a 122 that sized
+       nothing, name ERROR_INVALID_PARAMETER directly; a real
+       failure names its own code, read before anything else can
+       set one. */
+    if (InitializeProcThreadAttributeList(NULL, 1, 0, &size)) {
+        *error = ERROR_INVALID_PARAMETER;
+        return NULL;
+    }
+    *error = GetLastError();
+    if (*error != ERROR_INSUFFICIENT_BUFFER) {
+        if (*error == ERROR_SUCCESS) *error = ERROR_INVALID_PARAMETER;
+        return NULL;
+    }
+    if (size == 0) {
+        *error = ERROR_INVALID_PARAMETER;
+        return NULL;
+    }
+    list = (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(size);
+    if (list == NULL) {
+        *error = ERROR_NOT_ENOUGH_MEMORY;
+        return NULL;
+    }
+    if (!InitializeProcThreadAttributeList(list, 1, 0, &size)) {
+        *error = GetLastError();
+        free(list);
+        return NULL;
+    }
+    if (!UpdateProcThreadAttribute(list, 0,
+                                   PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                   handles,
+                                   (SIZE_T)count * sizeof(HANDLE),
+                                   NULL, NULL)) {
+        *error = GetLastError();
+        DeleteProcThreadAttributeList(list);
+        free(list);
+        return NULL;
+    }
+    return list;
+}
 #else
 static void close_helper_state_unlocked(void)
 {
