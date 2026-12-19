@@ -113,7 +113,8 @@ helper passwords must be at least 8 characters long
 
 state-changing requests are refused with an empty-bodied C<403> when C<Origin>
 or C<Referer> names anything other than this dashboard or a trusted local
-alias on the C<Host> header's effective port, on every tier
+alias on the C<Host> header's effective port where a C<Host>
+stands (no C<Host> at all keeps the alias name alone, below), on every tier
 
 =item *
 
@@ -227,7 +228,14 @@ port. The scheme is not judged past its default port, so the SSL front-proxy
 shape stands: an C<https> page, the serving port in C<Host>, and TLS bytes
 forwarded unmodified. This port rule is the web layer's cross-site check;
 the loopback-admin trust tier still judges the alias name with the remote
-address, as above.
+address, as above. With no C<Host> at all there is no port to compare
+against, and the check keeps the alias-name answer: a parseable source
+naming a trusted local alias counts on the name alone, its port not
+judged. That is the headerless shape, not a browser one - a browser
+request carries C<Host>, and a client that can omit C<Host> can omit
+C<Origin> too. The WebSocket handshake is name-only even where a
+C<Host> stands, as its own documentation states; the port rule above
+must not be read onto it.
 
 C<Sec-Fetch-Site> is set by the browser and is a forbidden
 header name, so page script can neither forge nor suppress it. Opening the

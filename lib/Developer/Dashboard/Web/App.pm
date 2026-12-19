@@ -6910,6 +6910,9 @@ scheme's default (80 for C<http> and C<ws>, 443 for C<https> and C<wss>),
 never any port, and on the alias road a malformed port, a port outside 1 to
 65535, or an absent port under a scheme with no default here is refused
 rather than guessed. The scheme is not judged past its default port.
+With no C<Host> at all no port comparison is made and a parseable
+source naming a trusted local alias counts on the name alone, the
+headerless shape; a browser request carries C<Host>.
 Anything else, including the opaque
 C<Origin: null>, is refused with an empty 403 on every tier: the
 loopback-admin shortcut, helper sessions, and the machine API tier alike,
