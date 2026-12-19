@@ -3179,6 +3179,31 @@ async function scenario(name) {
       typeText(spec.instruction_a); await blurAndWait(3000); await settle();
       out.seqAfterSave = carrierSeq;
       await blurAndWait(3000); await advance(3000); await settle();
+    } else if (name === 'ord627_hung_own_save') {
+      // The standing hung-navigation shape, judged for ordering:
+      // the older text on its own Save submit, captured whole and
+      // never delivered here, the watchdog unlocking the editor
+      // the page still stands in, a newer edit typed in that same
+      // editor and acked whole by the real app. Only the cell
+      // chooses when the hung submit finally lands, which is the
+      // network's choice, never the page's.
+      typeText(spec.instruction_a); await pressSave();
+      await advance(65000); await settle();
+      out.lockedAfterWatchdog = (editor.disabled || editor.readOnly
+        || source.disabled || source.readOnly) ? 1 : 0;
+      typeText(spec.instruction_b);
+      await blurAndWait(3000); await settle();
+    } else if (name === 'ord627_press_save' || name === 'ord627_press_play') {
+      // One explicit press in the editor as served, its real
+      // script running whole over its real inputs: the text
+      // standing in it when nothing is typed, a correction typed
+      // whole when the cell names one. A form navigation the
+      // press makes is captured in its wire bytes for the cell to
+      // deliver; a fetch is answered by the real app here.
+      if (spec.instruction_a != null) typeText(spec.instruction_a);
+      if (name === 'ord627_press_save') await pressSave();
+      else await pointerPlay();
+      await advance(1000); await settle();
     }
   }
   else if (name === 'capture_play_651') {
@@ -11713,7 +11738,7 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
     };
 
     SKIP: {
-        skip 'node is not available on this machine', 27 if !command_in_path('node');
+        skip 'node is not available on this machine', 35 if !command_in_path('node');
 
         my $decoded627 = sub {
             my ($value) = @_;
@@ -11726,11 +11751,16 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
         # Loading and running are two steps, so two tabs can both
         # be served before either saves: a stale tab is stale in
         # its script, its inputs and its loaded text alike.
-        my $load627 = sub {
-            my ( $id, $path627, $which ) = @_;
-            my ($edit) = $request627->( path => $path627 // "/app/$id/edit",
-                ( $which ? ( _app627 => $which ) : () ) );
-            my $html = $edit ? $edit->[2] : '';
+        # One editor page as the server answered it, however it
+        # was answered - a plain load, or a refusal landing the
+        # user back in the editor - so a refused editor runs its
+        # own served script over its own served inputs exactly as
+        # a loaded one does, nothing re-spelled by the cell. The
+        # standing text is what its blocks hold, the one thing
+        # the removed block loading would have put there.
+        my $tab627 = sub {
+            my ( $html, $standing ) = @_;
+            $html //= '';
             my ($page_script) = grep { /ddPlayButton/ } ( $html =~ /<script>(.*?)<\/script>/gs );
             $page_script //= '';
             $page_script =~ s/^ddLoadBlocks\(ddSource\.value\);$//m;
@@ -11749,7 +11779,14 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
             my @ids = $html =~ /\bid="([^"]+)"/g;
             return { script => $page_script, form_action => $decoded627->($form_action),
                 play_url => $decoded627->($play_url), inputs => \@inputs, page_ids => \@ids,
-                html => $html, loaded => $path627 ? '' : $disk627->($id) };
+                html => $html, loaded => $standing // '' };
+        };
+        my $load627 = sub {
+            my ( $id, $path627, $which ) = @_;
+            my ($edit) = $request627->( path => $path627 // "/app/$id/edit",
+                ( $which ? ( _app627 => $which ) : () ) );
+            return $tab627->( $edit ? $edit->[2] : '',
+                $path627 ? '' : $disk627->($id) );
         };
         my $run627 = sub {
             my ( $tab, $scenario, $extra ) = @_;
@@ -12453,6 +12490,239 @@ CHILD627
                   && $holds627->( 'ordecho627', 'echo-627', 'seed-627' ),
                 '627 normalisation echo: bytes the server normalises, the page blurred again with nothing typed, meet no refusal and no alert, never dirty against its own snapshot' )
               or diag "$err; " . $summary627->( $f, 'ordecho627' );
+        }
+
+        # The refused editor itself, pressed again (hostile read
+        # of f602940e, 19 Dec 2026, both faults). The cells above
+        # post a refused form back with no script, and move the
+        # disk by a direct post, so neither can see what the
+        # editor a refusal lands the user in does when its own
+        # served script runs and the user presses a button in it.
+        # That is the whole of both faults: a refusal must never
+        # hand the text it refused a road over the disk that
+        # refused it, whatever the refusal was for and whoever
+        # moved the disk. Every editor below is the real answer
+        # whole, its script run over its inputs exactly as served,
+        # and no field, stamp or counter is named: the answers to
+        # the press and the disk after them are the outcome.
+        my $conflict_words627 = sub {
+            my ($body) = @_;
+            $body //= '';
+            # The words where the user stands: an editor's own
+            # alert when it carries one, never its script, which
+            # spells changed and version for its own reasons.
+            return $plain627->($1) if $body =~ /role="alert">\s*([^<]*)/;
+            $body =~ s/<script\b.*?<\/script>//gsi;
+            $body =~ s/<style\b.*?<\/style>//gsi;
+            return $plain627->($body);
+        };
+        # Every answer one press met: a fetch or beacon the real
+        # app answered while the page stood, and a form navigation
+        # the press made, delivered in its captured wire bytes.
+        # At least one must stand, or a press that sent nothing
+        # would green an ordering nobody asked.
+        my $press_answers627 = sub {
+            my ( $f, $marker ) = @_;
+            my @answers = map { [ $_->{answerStatus}, $_->{answerBody} // '' ] }
+              grep { $delivered627->($_) } $saves627->( $f, $marker );
+            for my $submit ( grep { $carries627->( $_, $marker ) }
+                @{ $f->{submits} || [] } )
+            {
+                my $answer = $deliver_submit627->($submit);
+                push @answers, $answer ? [ $answer->[0], $answer->[2] // '' ] : [ 0, '' ];
+            }
+            return \@answers;
+        };
+        my $all_conflict627 = sub {
+            my ($answers) = @_;
+            return @$answers && !grep { $_->[0] != 409
+                  || !$conflict_words627->( $_->[1] )
+                  || $_->[1] =~ /"saved"\s*:\s*"?1\b/ } @$answers;
+        };
+        my $answers_line627 = sub {
+            my ($answers) = @_;
+            return 'answers [' . join( ' ', map { $_->[0] } @$answers ) . ']';
+        };
+
+        # Fault one: the editor's own newer save standing. The
+        # older text hangs on its Save submit, the watchdog
+        # unlocks the page, a newer edit in that same editor is
+        # acked whole, and only then the hung submit lands and is
+        # refused into the editor, conflict words and older text
+        # standing. The user, told the page changed, presses Save
+        # or Play in that refused editor anyway: the older text
+        # is refused 409 in plain words on every carrier the
+        # press makes and the newer text stands, never the
+        # refusal re-serving that editor in a shape its own
+        # script can win with.
+        my $stage_own_refused627 = sub {
+            my ($id) = @_;
+            my $tab = $seed627->($id);
+            my ( $f, $err ) = $run627->( $tab, 'ord627_hung_own_save', {
+                instruction_a => $instruction627->( $id, 'older-627' ),
+                instruction_b => $instruction627->( $id, 'newer-627' ),
+            } );
+            my ($hung) = grep { $carries627->( $_, 'older-627' ) }
+              @{ $f->{submits} || [] };
+            my $stood = $hung
+              && ( grep { $acked627->($_) } $saves627->( $f, 'newer-627' ) )
+              && !( $f->{lockedAfterWatchdog} // 1 )
+              && $holds627->( $id, 'newer-627', 'older-627' );
+            my $late = $hung ? $deliver_submit627->($hung) : undef;
+            my $refused = $late && $late->[0] == 409
+              && $late->[2] =~ /id="instruction-form"/
+              && $conflict_words627->( $late->[2] )
+              && $late->[2] =~ /older-627/
+              && $holds627->( $id, 'newer-627', 'older-627' );
+            return ( $stood, $refused, $late, $f, $err );
+        };
+        for my $case (
+            [ 'ordownsave627', 'ord627_press_save',
+              '627 own refused editor: a hung older Save landing after the same editor acked a newer edit is refused into the editor, and Save pressed again in that refused editor, its real served script whole, is refused 409 in plain words with the newer text standing, never the older text winning back over its own newer save' ],
+            [ 'ordownplay627', 'ord627_press_play',
+              '627 own refused editor: Play pressed in that same refused editor is refused 409 in plain words on every carrier it makes with the newer text standing, never the older text rendered as saved over its own newer save' ],
+          )
+        {
+            my ( $id, $scenario, $label ) = @$case;
+            my ( $stood, $refused, $late, $staged, $serr ) =
+              $stage_own_refused627->($id);
+            my $editor = $tab627->( $late ? $late->[2] : '',
+                $instruction627->( $id, 'older-627' ) );
+            my ( $f, $err ) = $run627->( $editor, $scenario, {} );
+            my $answers = $press_answers627->( $f, 'older-627' );
+            ok( $stood && $refused && $all_conflict627->($answers)
+                  && !@{ $f->{errors} || [] }
+                  && $holds627->( $id, 'newer-627', 'older-627' ), $label )
+              or diag "$serr $err; newer stood $stood late refused $refused "
+              . ( $late ? "late $late->[0] " : 'no late submit ' )
+              . $answers_line627->($answers) . '; staged '
+              . $summary627->( $staged, $id ) . '; pressed '
+              . $summary627->( $f, $id );
+        }
+        {
+            # The other-editor control beside it: the disk moved
+            # by another tab, the stale Play refused into the
+            # editor, Save pressed there refused the same way, so
+            # the own-editor cells above judge whose save stands
+            # and never a refused editor nobody can press at all.
+            my $id        = 'ordothref627';
+            my $first_tab = $seed627->($id);
+            my $stale_tab = $load627->($id);
+            $run627->( $first_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( $id, 'newer-627' ) } );
+            my $stood = $holds627->( $id, 'newer-627', 'seed-627' );
+            my ( $played, $perr ) = $run627->( $stale_tab, 'ord627_tab_play',
+                { instruction_a => $instruction627->( $id, 'stale-627' ) } );
+            my ($submit) = grep { $carries627->( $_, 'stale-627' ) }
+              @{ $played->{submits} || [] };
+            my $late = $submit ? $deliver_submit627->($submit) : undef;
+            my $refused = $late && $late->[0] == 409
+              && $late->[2] =~ /id="instruction-form"/
+              && $conflict_words627->( $late->[2] )
+              && $holds627->( $id, 'newer-627', 'stale-627' );
+            my $editor = $tab627->( $late ? $late->[2] : '',
+                $instruction627->( $id, 'stale-627' ) );
+            my ( $f, $err ) = $run627->( $editor, 'ord627_press_save', {} );
+            my $answers = $press_answers627->( $f, 'stale-627' );
+            ok( $stood && $refused && $all_conflict627->($answers)
+                  && !@{ $f->{errors} || [] }
+                  && $holds627->( $id, 'newer-627', 'stale-627' ),
+                '627 control: a stale tab refused into the editor over another tab acked save, Save pressed again there with its real served script whole, is refused 409 in plain words with the acked text standing' )
+              or diag "$perr $err; newer stood $stood late refused $refused "
+              . ( $late ? "late $late->[0] " : 'no late submit ' )
+              . $answers_line627->($answers) . '; '
+              . $summary627->( $f, $id );
+        }
+
+        # Fault two: a refusal that is not about ordering at all.
+        # A stale tab Plays a BOOKMARK no page can stand under, or
+        # text with no sections, over a disk another tab already
+        # moved: the 651 refusal lands the user back in the
+        # editor with their text, as it must, and the user fixes
+        # the one thing named and saves. The stale text under the
+        # correction is still stale, so that save is refused 409
+        # in conflict words with the newer text standing, never a
+        # refusal for one reason quietly handing the stale tab a
+        # fresh standing for every other. Which refusal is
+        # answered first is no outcome here - the invalid text
+        # refused, or the stale text refused before it is read -
+        # only that the editor landed in cannot save over the
+        # move. The unmoved twins keep the refusal honest: the
+        # same correction over a disk nobody moved saves whole.
+        my $stage_invalid_refused627 = sub {
+            my ( $id, $bad, $moved ) = @_;
+            my $first_tab = $seed627->($id);
+            my $tab       = $load627->($id);
+            $run627->( $first_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( $id, 'newer-627' ) } )
+              if $moved;
+            my $stood = $moved
+              ? $holds627->( $id, 'newer-627', 'seed-627' )
+              : $holds627->( $id, 'seed-627', 'stale-627' );
+            my ( $played, $perr ) =
+              $run627->( $tab, 'ord627_tab_play', { instruction_a => $bad } );
+            my ($submit) = grep { $carries627->( $_, 'stale-627' ) }
+              @{ $played->{submits} || [] };
+            my $late = $submit ? $deliver_submit627->($submit) : undef;
+            my $refused = $late
+              && ( $moved ? ( $late->[0] == 400 || $late->[0] == 409 )
+                          : $late->[0] == 400 )
+              && $late->[2] =~ /id="instruction-form"/
+              && $late->[2] =~ /role="alert">\s*\S[^<]*</
+              && $late->[2] =~ /stale-627/
+              && ( $moved ? $holds627->( $id, 'newer-627', 'stale-627' )
+                          : $holds627->( $id, 'seed-627', 'stale-627' ) );
+            return ( $stood, $refused, $late, $played, $perr );
+        };
+        for my $case (
+            [ 'ordbadbm627', $instruction627->( '../escaped', 'stale-627' ),
+              'a BOOKMARK no page can stand under', 'the BOOKMARK fixed' ],
+            [ 'ordnosec627', "stale-627 with no sections at all\n",
+              'text with no sections', 'the sections typed whole' ],
+          )
+        {
+            my ( $stem, $bad, $what, $fixed ) = @$case;
+            for my $moved ( 1, 0 ) {
+                my $id = $moved ? $stem : $stem . 'u';
+                my ( $stood, $refused, $late, $played, $perr ) =
+                  $stage_invalid_refused627->( $id, $bad, $moved );
+                my $editor = $tab627->( $late ? $late->[2] : '', $bad );
+                my ( $f, $err ) = $run627->( $editor, 'ord627_press_save',
+                    { instruction_a => $instruction627->( $id, 'stale-627' ) } );
+                my $answers = $press_answers627->( $f, 'stale-627' );
+                my $outcome = $moved
+                  ? ( $all_conflict627->($answers)
+                      && $holds627->( $id, 'newer-627', 'stale-627' ) )
+                  : ( @$answers && !( grep { $_->[0] >= 400 } @$answers )
+                      && $holds627->( $id, 'stale-627', 'seed-627' ) );
+                ok( $stood && $refused && $outcome
+                      && !@{ $f->{errors} || [] },
+                    $moved
+                    ? "627 invalid refusal over a moved disk: a stale tab refused into the editor for $what, $fixed and Save pressed with its real served script whole, is refused 409 in conflict words with the newer text standing, never the refusal handing the stale tab the key"
+                    : "627 control: the same refusal for $what over a disk nobody moved, $fixed and Save pressed, saves whole with the corrected text standing, the refusal correctable and never a brick" )
+                  or diag "$perr $err; stood $stood refused $refused "
+                  . ( $late ? "late $late->[0] " : 'no late submit ' )
+                  . $answers_line627->($answers) . '; played '
+                  . $summary627->( $played, $id ) . '; pressed '
+                  . $summary627->( $f, $id );
+            }
+        }
+        {
+            my $id        = 'ordfreshref627';
+            my $first_tab = $seed627->($id);
+            $run627->( $first_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( $id, 'newer-627' ) } );
+            my $stood = $holds627->( $id, 'newer-627', 'seed-627' );
+            my ( $f, $err ) = $run627->( $load627->($id), 'ord627_press_save',
+                { instruction_a => $instruction627->( $id, 'fresh-627' ) } );
+            my $answers = $press_answers627->( $f, 'fresh-627' );
+            ok( $stood && @$answers && !( grep { $_->[0] >= 400 } @$answers )
+                  && !@{ $f->{errors} || [] }
+                  && $holds627->( $id, 'fresh-627', 'newer-627' ),
+                '627 control: an editor served fresh after the disk moved, Save pressed in it, saves whole over the standing text, the refused editors above refused for what they follow and never for pressing Save' )
+              or diag "$err; newer stood $stood "
+              . $answers_line627->($answers) . '; '
+              . $summary627->( $f, $id );
         }
     }
 
