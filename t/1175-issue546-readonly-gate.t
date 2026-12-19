@@ -9366,8 +9366,23 @@ CHILD
             return ( $sock, $sock->sockport );
         };
         my $comp_sleeper = sub {
-            return Developer::Dashboard::GoRoutine::spawn(
-                [ $^X, '-e', 'while (1) { sleep 1 }' ], {} );
+            # A sleeper that died on spawn stages a different
+            # shape judged anyway, so life is read back here,
+            # another taken where one was lost; a pid still
+            # not running after that reds the cell's premise
+            # by name, never aborts the suite.
+            my $pid;
+            for ( 1 .. 5 ) {
+                $pid = Developer::Dashboard::GoRoutine::spawn(
+                    [ $^X, '-e', 'while (1) { sleep 1 }' ], {} );
+                for ( 1 .. 20 ) {
+                    return $pid
+                      if $pid
+                      && Developer::Dashboard::GoRoutine::process_running($pid);
+                    Time::HiRes::sleep(0.1);
+                }
+            }
+            return $pid;
         };
         my $comp_reap = sub {
             for my $pid (@_) {
@@ -9418,11 +9433,41 @@ CHILD
               && $comp_same_dir->( $state->{config_root}, $configs )
               && $comp_same_dir->( $state->{project_root}, $proj ) ? 1 : 0;
         };
+        # A modern record is modern in both tickets: where
+        # the 479 identity writer exists its fields stand in
+        # the record through the product's own helper,
+        # triggered on the method as the starting cells
+        # trigger, because composed _write_web_state only
+        # continues identity from a record already standing
+        # and mints none into a fresh home. Without them a
+        # refusal could speak for legacy or unconfirmed
+        # reasons and green a guard that never spoke. A dead
+        # master's identity is captured while it lived and
+        # handed in, as the serve that wrote it captured it.
+        my $comp_identity = sub {
+            my ( $ctx, $pid ) = @_;
+            return {}
+              if !$ctx->{manager}->can('_record_identity_fields');
+            return { $ctx->{manager}->_record_identity_fields( $pid, 'serve' ) };
+        };
+        my $comp_identity_stands = sub {
+            my ( $ctx, $state ) = @_;
+            return 1
+              if !$ctx->{manager}->can('_record_identity_fields');
+            return ref($state) eq 'HASH'
+              && ( $state->{kind} // '' ) eq 'serve'
+              && ( $state->{runtime} // '' ) eq $ctx->{paths}->state_root
+              && ( $state->{home} // '' ) eq $ctx->{paths}->home
+              && ( defined $state->{startticks}
+                || defined $state->{starttime} ) ? 1 : 0;
+        };
         my $comp_modern = sub {
-            my ( $ctx, $port, $pid ) = @_;
+            my ( $ctx, $port, $pid, $identity ) = @_;
+            $identity = $comp_identity->( $ctx, $pid ) if !defined $identity;
             $ctx->{manager}->_write_web_state( {
                 host => '127.0.0.1', port => $port, workers => 1, ssl => 0,
                 status => 'running', pid => $pid,
+                %{$identity},
                 config_root         => $ctx->{paths}->config_root,
                 project_root        => $ctx->{manager}->_project_identity,
                 editor_policy_files => $ctx->{manager}->_editor_policy_files,
@@ -9475,6 +9520,25 @@ CHILD
             local *Developer::Dashboard::RuntimeManager::_stop_companion_before_web_end =
               sub { return 1 };
             return $call->();
+        };
+        # The same-request control beside every refusal:
+        # the identical standing record at workers 1, the
+        # request it was written for, is reused plainly -
+        # its own pid back, nothing spawned. Attribution is
+        # judged by this control, not by words alone: a fix
+        # refusing every start over any record, or refusing
+        # this record as legacy or unconfirmed, reds here
+        # before the refusal cell can green it.
+        my $comp_control = sub {
+            my ( $ctx, $port, $standing_pid, $spawn_pid, $windows ) = @_;
+            my $opt = { listeners => [$standing_pid],
+                spawn_pid => $spawn_pid, spawned => 0, torn_down => 0 };
+            $opt->{windows} = $windows if defined $windows;
+            my $got = $comp_seams->( $opt, sub {
+                return eval { $ctx->{manager}->start_web(
+                    host => '127.0.0.1', port => $port, workers => 1, ssl => 0 ) };
+            } );
+            return ( $got, $@ // '', $opt );
         };
         my $comp_manager = sub {
             my ( $ctx, $builder ) = @_;
@@ -9718,6 +9782,12 @@ CHILD
                 my ( $state_bytes, $pid_bytes ) =
                   $comp_modern->( $ctx, $port, $standing_pid );
                 my $standing = $ctx->{manager}->web_state || {};
+                my $live_before =
+                  Developer::Dashboard::GoRoutine::process_running($standing_pid)
+                  && Developer::Dashboard::GoRoutine::process_running($spawn_pid);
+                my ( $control, $control_error, $control_opt ) =
+                  $comp_control->( $ctx, $port, $standing_pid, $spawn_pid,
+                    $windows );
                 my $opt = { listeners => [$standing_pid], windows => $windows,
                     spawn_pid => $spawn_pid, spawned => 0, torn_down => 0 };
                 my $got = $comp_seams->( $opt, sub {
@@ -9726,13 +9796,21 @@ CHILD
                 } );
                 my $error = $@ // '';
                 ok( $standing_pid && $spawn_pid && $standing_pid != $spawn_pid
+                      && $live_before
                       && defined $state_bytes && length $state_bytes
                       && ( $standing->{pid} // 0 ) == $standing_pid
                       && ( $standing->{workers} // 0 ) == 1
+                      && $comp_identity_stands->( $ctx, $standing )
                       && $comp_full_scope->( $standing, $configs, $proj ),
-                    "workers change $name premise: a live modern own-scope listener at workers 1, the request workers 2 alone" );
+                    "workers change $name premise: a live modern own-scope listener at workers 1, both sleepers read back running, the 479 identity standing where its writer exists, the request workers 2 alone" )
+                  or diag "live=$live_before state=$state_bytes";
+                ok( defined $control && $control == $standing_pid
+                      && $control_opt->{spawned} == 0 && $control_error eq '',
+                    "workers change $name control: the same record at workers 1 is reused plainly, its own pid back and nothing spawned, so the refusal below is the change and never the record" )
+                  or diag 'control=' . ( $control // 'undef' )
+                  . " spawned=$control_opt->{spawned} error=$control_error";
                 ok( !defined $got
-                      && $error =~ /already|standing|retained|held|stop|refus|restart|workers|in use|contention/i,
+                      && $error =~ /retained|still standing|already running|standing listener|stop it first/i,
                     "workers change $name: the change over the live listener refuses loudly, no pid returned" )
                   or diag 'got=' . ( $got // 'undef' ) . " error=$error";
                 ok( ( _bytes( $ctx->{files}->web_state ) // '' ) eq $state_bytes
@@ -9751,6 +9829,16 @@ CHILD
             my $standing_pid = $comp_sleeper->();
             my ( $state_bytes, $pid_bytes ) =
               $comp_modern->( $ctx, $port, $standing_pid );
+            my $standing = $ctx->{manager}->web_state || {};
+            my $live_before =
+              Developer::Dashboard::GoRoutine::process_running($standing_pid);
+            # A foreground serve never reuses, so its
+            # same-request control is the background request
+            # the record was written for, run first: the
+            # record is accepted modern before the foreground
+            # change is refused over it.
+            my ( $control, $control_error, $control_opt ) =
+              $comp_control->( $ctx, $port, $standing_pid, $standing_pid );
             my $built = 0;
             my $manager = $comp_manager->( $ctx,
                 sub { $built++; die "app_builder reached\n" } );
@@ -9760,8 +9848,20 @@ CHILD
                     host => '127.0.0.1', port => $port, workers => 2, ssl => 0 ) };
             } );
             my $error = $@ // '';
+            ok( $live_before && defined $state_bytes && length $state_bytes
+                  && ( $standing->{pid} // 0 ) == $standing_pid
+                  && ( $standing->{workers} // 0 ) == 1
+                  && $comp_identity_stands->( $ctx, $standing )
+                  && $comp_full_scope->( $standing, $configs, $proj ),
+                'workers change foreground premise: a live modern own-scope listener at workers 1, read back running, the 479 identity standing where its writer exists' )
+              or diag "live=$live_before state=$state_bytes";
+            ok( defined $control && $control == $standing_pid
+                  && $control_opt->{spawned} == 0 && $control_error eq '',
+                'workers change foreground control: the same record at workers 1 is reused plainly first, so the foreground refusal is the second serve and never the record' )
+              or diag 'control=' . ( $control // 'undef' )
+              . " spawned=$control_opt->{spawned} error=$control_error";
             ok( !defined $got && $error !~ /app_builder reached/
-                  && $error =~ /already|standing|retained|held|stop|refus|restart|workers|in use|contention/i,
+                  && $error =~ /retained|still standing|already running|standing listener|stop it first/i,
                 'workers change foreground: a foreground serve over the live modern listener refuses by name' )
               or diag 'got=' . ( $got // 'undef' ) . " error=$error";
             ok( ( _bytes( $ctx->{files}->web_state ) // '' ) eq $state_bytes
@@ -9810,14 +9910,19 @@ CHILD
             # pid is read back not running before it is
             # recorded, another taken where it was reissued.
             my $dead_for = sub {
-                my $dead;
+                my ($ctx) = @_;
+                my ( $dead, $identity );
                 for ( 1 .. 20 ) {
-                    $dead = Developer::Dashboard::GoRoutine::spawn(
-                        [ $^X, '-e', 'exit 0' ], {} );
-                    _bounded_wait($dead);
+                    # Identity captured while it lived, as the
+                    # serve that wrote the record captured it:
+                    # a dead master whose record never carried
+                    # a token is a legacy shape, not this one.
+                    $dead     = $comp_sleeper->();
+                    $identity = $comp_identity->( $ctx, $dead );
+                    $comp_reap->($dead);
                     last if !Developer::Dashboard::GoRoutine::process_running($dead);
                 }
-                return $dead;
+                return ( $dead, $identity );
             };
             my $holder_for = sub {
                 my ($fresh) = @_;
@@ -9854,10 +9959,40 @@ CHILD
                 my ( $ctx, $fresh, $configs, $proj ) =
                   $comp_fresh->( read_only => $choice );
                 my ( $holder, $port ) = $holder_for->($fresh);
-                my $dead = $dead_for->();
+              SKIP: {
+                # The holder bound a real socket, but nothing
+                # yet proves the product's own listener lookup
+                # can see it on this leg: where netstat or lsof
+                # is restricted, unfixed and correctly fixed
+                # code can both reach contention and the cell
+                # judges nothing. Premise first, per leg, or a
+                # skip by name.
+                my @seen;
+                for ( 1 .. 10 ) {
+                    @seen = eval {
+                        $ctx->{manager}->_listener_pids_for_port($port) };
+                    last if grep { $_ == $holder } @seen;
+                    Time::HiRes::sleep(0.2);
+                }
+                if ( !grep { $_ == $holder } @seen ) {
+                    $comp_reap->($holder);
+                    skip "dead master CLI $flag: this leg's listener lookup cannot see the holder pid on its own port, so the shape cannot be staged here",
+                      5;
+                }
+                # The live control first: the holder recorded
+                # as the modern master it could have been, the
+                # same request reused plainly, so the refusal
+                # below is the dead master and never the record.
+                $comp_modern->( $ctx, $port, $holder );
+                my ( $control, $control_error, $control_opt ) =
+                  $comp_control->( $ctx, $port, $holder, $holder );
+                my ( $dead, $dead_identity ) = $dead_for->($ctx);
                 my $dead_still = !Developer::Dashboard::GoRoutine::process_running($dead);
+                my $holder_live =
+                  Developer::Dashboard::GoRoutine::process_running($holder);
                 my ( $state_bytes, $pid_bytes ) =
-                  $comp_modern->( $ctx, $port, $dead );
+                  $comp_modern->( $ctx, $port, $dead, $dead_identity );
+                my $standing = $ctx->{manager}->web_state || {};
                 my $before = $ctx_for->( $fresh, $proj )->{config}
                   ->web_settings->{no_editor};
                 my ( $out, $err, $exit ) =
@@ -9865,13 +10000,19 @@ CHILD
                 $exit = defined $exit ? $exit : 0;
                 my $after = $ctx_for->( $fresh, $proj )->{config}
                   ->web_settings->{no_editor};
+                ok( defined $control && $control == $holder
+                      && $control_opt->{spawned} == 0 && $control_error eq '',
+                    "dead master CLI $flag control: the holder recorded live and modern at workers 1 is reused plainly, so the refusal below is the dead master and never the record" )
+                  or diag 'control=' . ( $control // 'undef' )
+                  . " spawned=$control_opt->{spawned} error=$control_error";
                 ok( $before == $choice && $dead != $$ && $dead != $holder
-                      && $dead_still && $holder != $$
-                      && Developer::Dashboard::GoRoutine::process_running($holder)
+                      && $dead_still && $holder != $$ && $holder_live
+                      && ( grep { $_ == $holder } @seen )
+                      && $comp_identity_stands->( $ctx, $standing )
                       && defined $state_bytes,
-                    "dead master CLI $flag premise: $who, a reaped recorded master read back dead, a plain sleeper holding the recorded port unproven" );
+                    "dead master CLI $flag premise: $who, a reaped recorded master read back dead with its live-captured identity standing, a plain sleeper holding the recorded port unproven and named by the product listener lookup" );
                 ok( $exit != 0 && $out !~ /"pid"\s*:/
-                      && "$out$err" =~ /already|standing|retained|held|unconfirm|unprov|not proven|cannot be proven|dead|listener|refus|stop|in use|contention|staging failed/i,
+                      && "$out$err" =~ /retained|still standing|already running|unconfirm|unprov|not proven|cannot be proven|dead|gone|surviv|stop it first/i,
                     "dead master CLI: an explicit $flag over the unproven listener dies loudly, no success JSON" )
                   or diag "exit=$exit out=$out err=$err";
                 ok( $after == $choice,
@@ -9883,6 +10024,7 @@ CHILD
                   or diag 'state after='
                   . ( _bytes( $ctx->{files}->web_state ) // 'gone' );
                 $comp_reap->($holder);
+              }
             }
             {
                 my ( $ctx, $fresh, $configs, $proj ) =
@@ -9890,10 +10032,17 @@ CHILD
                 my ( $sock, $port ) = $comp_socket->();
                 my $standing_pid = $comp_sleeper->();
                 my $spawn_pid    = $comp_sleeper->();
-                my $dead         = $dead_for->();
+                $comp_modern->( $ctx, $port, $standing_pid );
+                my ( $control, $control_error, $control_opt ) =
+                  $comp_control->( $ctx, $port, $standing_pid, $spawn_pid );
+                my ( $dead, $dead_identity ) = $dead_for->($ctx);
                 my $dead_still   = !Developer::Dashboard::GoRoutine::process_running($dead);
+                my $live_before =
+                  Developer::Dashboard::GoRoutine::process_running($standing_pid)
+                  && Developer::Dashboard::GoRoutine::process_running($spawn_pid);
                 my ( $state_bytes, $pid_bytes ) =
-                  $comp_modern->( $ctx, $port, $dead );
+                  $comp_modern->( $ctx, $port, $dead, $dead_identity );
+                my $standing = $ctx->{manager}->web_state || {};
                 my $opt = { listeners => [$standing_pid],
                     spawn_pid => $spawn_pid, spawned => 0, torn_down => 0 };
                 my $got = $comp_seams->( $opt, sub {
@@ -9901,10 +10050,18 @@ CHILD
                         host => '127.0.0.1', port => $port, workers => 1, ssl => 0 ) };
                 } );
                 my $error = $@ // '';
-                ok( $dead_still && $dead != $standing_pid && $dead != $spawn_pid,
-                    'dead master flagless premise: the recorded master read back dead, the listener a live sleeper of its own' );
+                ok( $dead_still && $live_before
+                      && $dead != $standing_pid && $dead != $spawn_pid
+                      && $comp_identity_stands->( $ctx, $standing ),
+                    'dead master flagless premise: the recorded master read back dead with its live-captured identity standing, the listener and the spawn sleeper both read back running' )
+                  or diag "dead_still=$dead_still live=$live_before state=$state_bytes";
+                ok( defined $control && $control == $standing_pid
+                      && $control_opt->{spawned} == 0 && $control_error eq '',
+                    'dead master flagless control: the listener recorded live and modern at workers 1 is reused plainly, so the refusal below is the dead master and never the record' )
+                  or diag 'control=' . ( $control // 'undef' )
+                  . " spawned=$control_opt->{spawned} error=$control_error";
                 ok( !defined $got
-                      && $error =~ /already|standing|retained|held|unconfirm|unprov|not proven|cannot be proven|dead|listener|refus|stop|in use|contention|staging failed/i,
+                      && $error =~ /retained|still standing|already running|unconfirm|unprov|not proven|cannot be proven|dead|gone|surviv|stop it first/i,
                     'dead master flagless: a read-only caller is refused over the unproven listener, never reuse' )
                   or diag 'got=' . ( $got // 'undef' ) . " error=$error";
                 ok( ( _bytes( $ctx->{files}->web_state ) // '' ) eq $state_bytes
@@ -9928,9 +10085,9 @@ CHILD
                   $comp_fresh->( read_only => 1 );
                 my ( $sock, $port ) = $comp_socket->();
                 close $sock;
-                my $dead = $dead_for->();
+                my ( $dead, $dead_identity ) = $dead_for->($ctx);
                 my $dead_still = !Developer::Dashboard::GoRoutine::process_running($dead);
-                $comp_modern->( $ctx, $port, $dead );
+                $comp_modern->( $ctx, $port, $dead, $dead_identity );
                 my $opt = { spawn_pid => $$, spawned => 0, torn_down => 0 };
                 $opt->{listeners} = sub { return $opt->{spawned} ? ($$) : () };
                 my $got = $comp_seams->( $opt, sub {
