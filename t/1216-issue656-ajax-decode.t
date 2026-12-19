@@ -1458,8 +1458,21 @@ SERVER656
 # test stands its own ALRM handler up first so a leaked re-armed
 # alarm can never kill the suite, and repairs any leaked tie after
 # recording it. Controls: an ordinary silent timeout, and code that
-# catches the sentinel in its own eval and hangs again, which the
-# re-arm exists to defeat and any fix must keep defeating.
+# catches the sentinel in its own eval twice and hangs again, which
+# the re-arm exists to defeat and any fix must keep defeating.
+# Ruth cross-pair attack 19 Dec 2026: lengthening the re-arm to 2
+# seconds greened the first shape while leaving the race open past
+# 2 seconds, the stall was unmeasured so a fast leg could green
+# broken code vacuously, and a leaked alarm was unjudged. So the
+# catcher is bound promptly (two catches at a 0.5 second idle end
+# inside 2 seconds; a 2 second re-arm takes about 4.5 and reds),
+# the writer records the ready arrival and the premise asserts the
+# measured unwind stall, return minus ready minus idle, past the
+# catcher-proven re-arm gap with margin on a lexical scaled to
+# stall well above it (48 chunks, probed stall about 0.84 seconds
+# against a gap about 0.10), and every cell asserts no stray alarm
+# fired and no alarm remaining, the harness reading the return of
+# its own cancellation instead of masking a leak.
 SKIP: {
     skip 'Windows Perl has no alarm, the in-process deadline and its re-arm race cannot be staged on this leg; issue 546 refuses the token transport in every mode', 4
       if $windows;
@@ -1470,6 +1483,7 @@ SKIP: {
         my ( $code, $idle_ms ) = @_;
         my ( $out, $err ) = ( '', '' );
         my $stray = 0;
+        my $ready_at;
         local $SIG{ALRM} = sub { $stray++ };
         my $started = Time::HiRes::time();
         my $result;
@@ -1480,13 +1494,19 @@ SKIP: {
                 runtime_context  => {},
                 idle_timeout_ms  => $idle_ms,
                 total_timeout_ms => 120000,
-                stdout_writer    => sub { $out .= $_[0] // ''; 1 },
+                stdout_writer    => sub {
+                    $out .= $_[0] // '';
+                    $ready_at = Time::HiRes::time()
+                      if !defined $ready_at && index( $out, 'ALRMREADY656' ) >= 0;
+                    1;
+                },
                 stderr_writer    => sub { $err .= $_[0] // ''; 1 },
             );
             1;
         };
         my $raw = $ok ? '' : ( $@ // 'unknown death' );
-        Time::HiRes::alarm(0);
+        my $ended = Time::HiRes::time();
+        my $remaining = Time::HiRes::alarm(0) // 0;
         my $tied = ( tied(*STDOUT) || tied(*STDERR) ) ? 1 : 0;
         untie *STDOUT if tied(*STDOUT);
         untie *STDERR if tied(*STDERR);
@@ -1497,45 +1517,54 @@ SKIP: {
             out     => $out,
             err     => $err,
             tied    => $tied,
-            stray   => $stray,
-            elapsed => Time::HiRes::time() - $started,
+            stray     => $stray,
+            remaining => $remaining,
+            ready_at  => $ready_at,
+            ended     => $ended,
+            elapsed   => $ended - $started,
         };
     };
 
     my $ordinary = $run_timed656->( q{sleep 30; print "ALRMORDEND656\n";}, 500 );
     diag "656 alrm ordinary: elapsed=$ordinary->{elapsed} raw=$ordinary->{raw}";
     ok( $ordinary->{ok} && $ordinary->{result}{timed_out} && !$ordinary->{tied}
-          && $ordinary->{elapsed} < 10
+          && $ordinary->{elapsed} < 10 && $ordinary->{stray} == 0
+          && $ordinary->{remaining} == 0
           && index( $ordinary->{out}, 'ALRMORDEND656' ) < 0,
-        '656 control: an ordinary silent in-process timeout answers timed_out with no raw death and the handles untied' )
-      or diag "ok=$ordinary->{ok} tied=$ordinary->{tied} elapsed=$ordinary->{elapsed} raw=$ordinary->{raw}";
+        '656 control: an ordinary silent in-process timeout answers timed_out with no raw death, the handles untied, no stray alarm and no alarm remaining' )
+      or diag "ok=$ordinary->{ok} tied=$ordinary->{tied} elapsed=$ordinary->{elapsed} stray=$ordinary->{stray} remaining=$ordinary->{remaining} raw=$ordinary->{raw}";
 
     my $catcher = $run_timed656->(
-        q{eval { sleep 30 }; sleep 30; print "ALRMCATCHEND656\n";}, 500 );
+        q{eval { sleep 30 }; eval { sleep 30 }; sleep 30; print "ALRMCATCHEND656\n";}, 500 );
+    my $rearm_gap = ( $catcher->{elapsed} - 0.5 ) / 2;
     diag "656 alrm catch-and-hang: elapsed=$catcher->{elapsed} raw=$catcher->{raw}";
     ok( $catcher->{ok} && $catcher->{result}{timed_out} && !$catcher->{tied}
-          && $catcher->{elapsed} < 10
+          && $catcher->{elapsed} < 2 && $catcher->{stray} == 0
+          && $catcher->{remaining} == 0
           && index( $catcher->{out}, 'ALRMCATCHEND656' ) < 0,
-        '656 control: code that catches the deadline sentinel in its own eval and hangs again is still defeated, timed_out, no raw death, handles untied' )
-      or diag "ok=$catcher->{ok} tied=$catcher->{tied} elapsed=$catcher->{elapsed} raw=$catcher->{raw}";
+        '656 control: code that catches the deadline sentinel in its own eval twice and hangs again is defeated promptly, two catches at a half second idle inside 2 seconds so a merely widened re-arm window reds, timed_out, no raw death, handles untied, no stray or remaining alarm' )
+      or diag "ok=$catcher->{ok} tied=$catcher->{tied} elapsed=$catcher->{elapsed} gap=$rearm_gap stray=$catcher->{stray} remaining=$catcher->{remaining} raw=$catcher->{raw}";
 
     my $race = $run_timed656->(
         q{$| = 1; my @big656;
-          for my $chunk656 ( 1 .. 20 ) {
+          for my $chunk656 ( 1 .. 48 ) {
               push @big656, map { "x656_" . $chunk656 . "_" . $_ . "_" . ( "y" x 40 ) } 1 .. 100000;
               print "CHUNK656\n";
           }
           print "ALRMREADY656\n"; sleep 30; print "ALRMEND656\n";},
         5000 );
-    diag "656 alrm race: elapsed=$race->{elapsed} ok=$race->{ok} tied=$race->{tied} raw=$race->{raw}";
-    ok( index( $race->{out}, 'ALRMREADY656' ) >= 0,
-        '656 premise: the large lexical was fully built and the silent sleep was reached, so the deadline met a heavy unwind and not a half-built handler' )
-      or diag 'output=' . _short( $race->{out} );
+    my $stall = defined $race->{ready_at} ? $race->{ended} - $race->{ready_at} - 5 : -1;
+    diag "656 alrm race: elapsed=$race->{elapsed} stall=$stall gap=$rearm_gap ok=$race->{ok} tied=$race->{tied} stray=$race->{stray} remaining=$race->{remaining} raw=$race->{raw}";
+    ok( index( $race->{out}, 'ALRMREADY656' ) >= 0
+          && $stall > $rearm_gap + 0.15 && $stall > 0.25,
+        '656 premise measured: the large lexical was fully built, the silent sleep was reached, and the unwind stall, return minus ready minus idle, stands past the catcher-proven re-arm gap with margin, so no fast leg greens this vacuously' )
+      or diag "stall=$stall gap=$rearm_gap output=" . _short( $race->{out} );
     ok( $race->{ok} && $race->{result} && $race->{result}{timed_out}
-          && !$race->{tied} && index( $race->{raw}, '__DD_AJAX_DEADLINE__' ) < 0
+          && !$race->{tied} && $race->{stray} == 0 && $race->{remaining} == 0
+          && index( $race->{raw}, '__DD_AJAX_DEADLINE__' ) < 0
           && index( $race->{out}, 'ALRMEND656' ) < 0,
-        '656 safety: a deadline whose unwind stalls past the re-armed alarm still answers timed_out, never a raw sentinel outside any eval, and STDOUT and STDERR are untied whatever the cleanup cost' )
-      or diag "ok=$race->{ok} tied=$race->{tied} elapsed=$race->{elapsed} raw=$race->{raw}";
+        '656 safety: a deadline whose unwind stalls past the re-armed alarm still answers timed_out, never a raw sentinel outside any eval, STDOUT and STDERR untied whatever the cleanup cost, and no stray alarm fired and none remains armed into the worker' )
+      or diag "ok=$race->{ok} tied=$race->{tied} elapsed=$race->{elapsed} stray=$race->{stray} remaining=$race->{remaining} raw=$race->{raw}";
 }
 
 
