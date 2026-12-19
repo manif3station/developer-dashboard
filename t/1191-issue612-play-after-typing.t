@@ -12993,13 +12993,163 @@ answer and only form submits are replayed, the navigation
 followed where Play opened one. Both cells stand green after
 the fix, and no standing cell moved.
 
+=head1 HARNESS LIMITS
+
+Issue 634, scope B as Ryan ruled it 19 Dec 2026. The client cells
+run the real served script in a node vm against DOM stubs spelled
+in the driver above. That is a model of a browser, not a browser,
+and this section names every place the model stops, each with what
+a green cell does not prove, so no reader has to rediscover the
+gap as confidence. The strong half stands beside the limits: see
+the bridged live item. t/1224 judges the confirm and focus order
+below and that this section stands; completeness against the
+driver as it changes is the hostile read's judgement, and open
+branches modifying this driver re-verify it at recomposition.
+
+=over 4
+
+=item No bubbling, no capture
+
+dispatch() calls the target's own listeners and its inline
+handler, nothing else: no capture phase, no bubble to form,
+document or window. Cells that need a form focusout dispatch it
+on the form by hand. Bubbling was ruled out of 634 because true
+bubbling double-fires those hand-dispatched cells across the
+file, and a cell audit has to come first; it is a separate named
+decision, not silent scope. A green cell does not prove a handler
+moved from a field to the form or the document still hears the
+event, nor the order ancestors would hear it in.
+
+=item stopPropagation is a no-op
+
+The event object carries stopPropagation() doing nothing, there
+being no propagation to stop, and preventDefault only sets a
+flag the driver itself may read. A green cell does not prove the
+page stopping an event keeps any other handler from running in a
+browser, nor that a default the page prevents stays prevented.
+
+=item Blur and focusout order modelled, body.focus() not
+
+Since 634, focus() and blur() produce the browser order on the
+target alone: blur then focusout on the old element, focus then
+focusin on the new, relatedTarget naming the other element,
+activeElement standing on the new element while focus fires,
+nothing for a refocus or an unfocused blur, body active after a
+blur and never an event target. body.focus() itself is not
+modelled and does nothing; disabled or hidden elements take
+focus here as readily as live ones, and focus a cell assigns by
+hand to activeElement fires nothing. A green cell does not prove
+a browser would focus that element at all, nor focus ring,
+scrolling into view, or the selection a real focus leaves.
+
+=item alert and confirm recorded, confirm cell-controlled
+
+alert() records its words and returns at once. alert blocking
+was ruled out because a vm stub cannot stop the page the way a
+modal dialog stops a browser, and pretending otherwise would
+judge the pretence. Since 634 confirm() is cell-controlled:
+spec confirm_answers, a fresh copy per scenario, consumed in
+order, yes where none stands or the list is spent, bare and
+window alike, so a Cancel flow is provable. A green cell does not prove
+what a user sees, how long a dialog holds the page,
+what timers do behind it, or that a browser lets the page ask
+at all during unload.
+
+=item No layout, rendering or painting
+
+Elements are stubs: no boxes, no CSS, no visibility, no hit
+testing, contains() partly hand-wired, querySelectorAll by class
+token and id alone, innerHTML stripped by regex. A green cell
+does not prove anything is visible, clickable where it stands,
+not covered, not off screen, or that a selector the stub answers
+is the selector a browser would answer the same way.
+
+=item The virtual clock
+
+Timers, intervals, Date, performance and requestAnimationFrame
+(a 16ms timer) read one clock the cell advances by hand. A green
+cell does not prove real timer clamping, background-tab
+throttling, a slow machine missing a bound, clock changes, or
+the order real network answers and timers interleave in; bridge
+answers settle when the cell settles them.
+
+=item The 64KiB keepalive quota, a model
+
+Keepalive fetches in flight and queued beacons share one 65536
+byte account, as the specification words it, a fetch releasing
+its share when it settles. A green cell does not prove a given
+browser accounts headers, encoding or earlier pages the same
+way, nor its exact refusal at the edge.
+
+=item Form submits replayed, not bridged live
+
+A form submit is recorded whole - action, mode, fields - and the
+capture cells replay those bytes to the real app from the Perl
+side. The page itself never navigates. A green cell does not prove
+a browser encoding that form identically, implicit Enter
+submission, submitter buttons and their values, or what the
+user sees while the answer comes back.
+
+=item Navigation, bfcache and beacon timing on unload
+
+Location writes are recorded, the page kept standing where a
+browser would leave; pagehide and beforeunload are dispatched by
+cells, never produced by a real close. A green cell does not prove
+unload order, a back-forward cache restore with stale
+state, a beacon actually leaving a closing browser, or a tab
+killed with no event at all.
+
+=item No default action of any kind
+
+Nothing happens that a listener does not spell: Tab moves no
+focus, Enter submits nothing, a disabled control still takes
+dispatch, typing is a value a cell sets and events it sends, no
+IME, no clipboard, no drag. A green cell does not prove keyboard
+order, disabled behaviour, composition input, or any flow that
+leans on the browser doing its half unasked.
+
+=item The t/03 and t/08 neighbours, cite-only
+
+t/03-web-app.t and t/08-web-update-coverage.t judge served source
+text and attribute order from the Perl side; they are cited here,
+not merged or widened by 634. A green cell there does not prove
+the script runs, and a green cell here does not prove the served
+markup around it; the two halves meet only where a cell reads
+the real page.
+
+=item bridged live: fetch and beacon to the real server
+
+The strong half, named so confidence is placed right. Every fetch
+and every accepted beacon crosses a loopback bridge to the real
+app, exact method, url, body bytes and content type in, the app's
+own status and body out; nothing here spells an acknowledgement
+or decides saved. Held, dropped and spoofed answers are labelled
+fault injections where a cell stages them. What this does not
+prove is the browser around the carrier, which is every item
+above.
+
+=back
+
+The real-browser rig is not ruled in because the ticket words it
+only if Michael rules it in, fetch and beacon are already bridged
+live so the gap is browser behaviour rather than app behaviour,
+and browser-automation tests never ship in the CPAN release.
+Node honesty stands in RESIDUALS: legs without node skip the
+client cells, DD_REQUIRE_NODE=1 bails out whole, a skip is not a
+pass.
+
+Counts, from a run and never from grep: run at ffc4812019117aeb42f0c6359a2589ef41c3461b: 556 cells, 43 TODO, 15 skips, 0 non-TODO reds. Linux with
+node, the whole file; other legs skip differently, POSIX and
+node cells named in RESIDUALS, so these figures judge this run
+and no other.
+
 =head1 RESIDUALS
 
 The tidy list, pointers rather than a second copy of the rounds
 above; test numbers in the older rounds are the numbers of their
-day. The file stands at 522 cells, 40 of them TODO, after the
-next gate above (503 at the hostile gate, 489 at the same-origin
-ruling); no cell was deleted, the node skip count moving with
+day. Standing counts are run-stamped in HARNESS LIMITS above
+(issue 634); the rounds keep their own numbers (503 at the
+hostile gate, 489 at the same-origin ruling); no cell was deleted, the node skip count moving with
 the client cells it covers. The older rounds in their numbers: the headline
 250-255, the stopped navigation 385-392, security 396-425, the
 gate on the session and ack fix 426-432. 226 of that 432 round
@@ -13007,7 +13157,7 @@ were node cells and about 262 skipped on Windows with the POSIX
 cells beside them; those two figures are of their round, not
 recounted here.
 
-TODO, 40, never silently green: the five pre-existing cells Ryan
+TODO cells, counted in HARNESS LIMITS, never silently green: the five pre-existing cells Ryan
 ruled out of 612 on 18 Dec 2026 (non-ASCII editor source, the
 clean Play rewrite, encoded internal bookmarks) and the eleven
 CODE and Ajax capture cells his capture ruling left for its
@@ -13103,11 +13253,9 @@ name and no name at all a shown failure with the edit still
 owed. The counts above are their rounds' numbers, as stated;
 this block adds sixteen cells and moves no standing number.
 
-Machine and harness limits: a vm with DOM stubs and a virtual
-clock, no browser, the page kept standing where a browser would
-navigate; mode-bit cells skip as root; POSIX cells skip on
+Machine limits: mode-bit cells skip as root; POSIX cells skip on
 Windows; no suite machine hands over two filesystems, a junction
-or a power loss.
+or a power loss. Harness limits whole in HARNESS LIMITS above.
 
 Proof honesty, node: 226 of the 432 round needed node, about 262 skipped
 on Windows, and node is provisioned by neither install.sh
