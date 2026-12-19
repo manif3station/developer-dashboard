@@ -9215,6 +9215,29 @@ SEAM
     chdir_to($REPO);
 }
 
+# =====================================================================
+# (83) Recomposition against master b2eb8ee05, 19 Dec 2026.
+# The usage line promises --all, so the catalogue must offer it:
+# master's t/1183 usage-versus-catalogue guard reds any usage
+# option options_for does not return, and completion and the
+# action help Options list read the same catalogue. 573 put
+# --all in the usage and never in %OPTIONS.
+# =====================================================================
+{
+    require Developer::Dashboard::CLI::Help;
+    my @options = Developer::Dashboard::CLI::Help::options_for( 'auth', 'revoke-sessions' );
+    is_deeply( \@options, [qw(--all -h --help)],
+        '(83) options_for auth revoke-sessions offers exactly --all beside the help forms' )
+      or diag( 'options: ' . join q{ }, @options );
+    my $help = Developer::Dashboard::CLI::Help::help_text( 'auth', 'revoke-sessions' );
+    ok( $help =~ /^Options:\n  --all$/m,
+        '(83) the action help lists --all under Options, not only in the usage line' );
+    my @actions = Developer::Dashboard::CLI::Help::actions_for('auth');
+    ok( !( grep { $_ eq 'revoke' } @actions ),
+        '(83) guard: revoke stays command-seat only, never a catalogue action' )
+      or diag( 'actions: ' . join q{ }, @actions );
+}
+
 done_testing();
 
 __END__
