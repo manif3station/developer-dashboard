@@ -35,3 +35,4 @@
 ^package\.json$
 ^package-lock\.json$
 ^t/1170-issue544-top-status-xss\.t$
+^t/1223-issue672-editor-saving-alerts\.t$
