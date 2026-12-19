@@ -899,40 +899,60 @@ for my $case (
 
 
 # -------------------------------------------------------------------
-# Hugo residual medium, PR674 b1617270: the ceiling bounds memory,
-# workers are not bounded. Both saved loops poll while(1), exit only
-# on child exit, EOF, error or writer false; the buffered writer
-# never touches the socket, so a silent or slow ordinary handler
-# pins its worker and child without limit and a gone client is
-# never noticed. Safety gates.
+# Hugo residual medium, PR674 b1617270, as ruled by Ryan 19 Dec
+# 2026 (~/workspace/d2/ryan/records/ruling-656-deadline-2026-12-19.md
+# in the team records): the ceiling bounds memory, workers were
+# not bounded. Both saved loops poll while(1), exit only on child
+# exit, EOF, error or writer false; the buffered writer never
+# touches the socket, so a silent or slow ordinary handler pinned
+# its worker and child without limit and a gone client was never
+# noticed. Safety gates.
 #
-# Mechanism pinned, shipped values NOT invented here: the limits
-# are read from DEVELOPER_DASHBOARD_AJAX_TIMEOUT_MS (ordinary total)
-# and DEVELOPER_DASHBOARD_AJAX_SINGLETON_IDLE_TIMEOUT_MS (singleton
-# idle), the standing DEVELOPER_DASHBOARD_SKILL_INSTALL_TIMEOUT_MS
-# shape, so these cells inject 6000 and no proof leg waits a shipped
-# default. Proposed defaults for Ryan's word, not pinned: ordinary
-# 30000, matching the browser client abort and the ActionRunner and
-# CommandRunner 30_000 defaults standing in the tree; singleton
-# idle 300000, because a singleton is the genuine long-streaming
-# opt-in and a total limit would break its purpose, while silence
-# without limit is the harm. A non-numeric or zero value must fall
-# to the default, never to no limit.
+# The ruled shape, silence is the hang signal and output is
+# liveness, so silent and slow-printing must differ:
+# - Ordinary, two limits. Idle DEVELOPER_DASHBOARD_AJAX_IDLE_TIMEOUT_MS,
+#   shipped 300000, no stdout AND no stderr chunk, either resets
+#   it. Total ceiling DEVELOPER_DASHBOARD_AJAX_TIMEOUT_MS, shipped
+#   1800000, whatever it prints. Either limit terminates through
+#   the existing terminate road, partial output dropped, small
+#   504, no absolute path. A 30 second total was rejected: no such
+#   abort stands on this road and a long dashboard action has no
+#   per-handler field to say it is long.
+# - Singleton, idle only, DEVELOPER_DASHBOARD_AJAX_SINGLETON_IDLE_TIMEOUT_MS,
+#   shipped 300000, NO total: the genuine long-streaming opt-in.
+#   Silent before the first byte answers 504; silence after the
+#   200 is committed ends the stream and frees worker and child,
+#   the status not taken back and not faked.
+# - In-process token: the ordinary idle where alarm exists,
+#   re-armed on output, capped by the total; Windows no-alarm skip
+#   by name, issue 546 refusing that transport. The deadline
+#   arrives at stream_code_block as an argument, never a global,
+#   because that sub also runs page CODE, which this ticket does
+#   not time.
+# - Non-numeric, zero or negative env falls to the shipped
+#   default; zero is never no-limit and there is no off switch.
 #
-# Singleton judged explicitly: active past the ordinary total it
-# streams whole; silent past its idle limit it is terminated. The
-# in-process token road gets the ordinary deadline where alarm
-# exists; Windows Perl has no alarm, named skip below, and issue
-# 546 refuses that transport in every mode when it lands. The
-# deadline belongs to the ajax road alone: stream_code_block also
-# runs page CODE, so it must arrive as an argument, not a global.
-# Gone client: the deadline is independent of the client, and the
-# direct-drain cell stages a writer already false, so a printing
-# handler nobody reads is bounded the same way.
+# Shipped constants and the invalid-equals-default half are NOT
+# staged here: no seam exposes the parsed limit, and at injected
+# scale a default and no-limit are indistinguishable without a
+# five minute proof wait, which no leg pays. Named for hostile
+# read and the Hugo rescan: 300000 idle, 1800000 total, 300000
+# singleton idle, and a parser where non-numeric, zero and
+# negative all land on those defaults. What the wire can judge
+# honestly is judged below: an invalid value neither crashes nor
+# times a clean handler out at once.
+#
+# Injected scale: idle 7000, total 20000, singleton idle 7000, with room for child start-up on a loaded leg.
+# The legit slow-printing cell is the one that proves silent and
+# slow differ; it is a control today and a total-only fix at the
+# idle value must fail it. The slow-drip cell also demands the
+# handler lived past the idle, so an idle that output never resets
+# fails there too.
 # -------------------------------------------------------------------
 {
-    local $ENV{DEVELOPER_DASHBOARD_AJAX_TIMEOUT_MS}                = 6000;
-    local $ENV{DEVELOPER_DASHBOARD_AJAX_SINGLETON_IDLE_TIMEOUT_MS} = 6000;
+    local $ENV{DEVELOPER_DASHBOARD_AJAX_IDLE_TIMEOUT_MS}           = 7000;
+    local $ENV{DEVELOPER_DASHBOARD_AJAX_TIMEOUT_MS}                = 20000;
+    local $ENV{DEVELOPER_DASHBOARD_AJAX_SINGLETON_IDLE_TIMEOUT_MS} = 7000;
     require Time::HiRes;
     my $timed = sub {
         my ($code) = @_;
@@ -948,59 +968,91 @@ for my $case (
 
     _write( "$ajax/quick656.pl", q{print qq{QUICK656\n};} . "\n" );
     my ( $elapsed, $status, $body ) = $timed->( sub { _admin('/ajax/quick656.pl') } );
-    ok( $status == 200 && index( $body, 'QUICK656' ) >= 0,
-        '656 control: a clean handler under the injected deadline answers whole, no data loss from the limit machinery' )
+    ok( $status == 200 && $body eq "QUICK656\n",
+        '656 control: a clean handler under the injected limits answers whole and exact, no data loss from the limit machinery' )
       or diag "answered $status elapsed=$elapsed " . _short($body);
 
     _write( "$ajax/hung656.pl",
         "sleep 25;\n" . $finish->('hungfinished') . q{print qq{HUNGEND656\n};} . "\n" );
     ( $elapsed, $status, $body ) = $timed->( sub { _admin('/ajax/hung656.pl') } );
-    diag "656 hung ordinary handler: answered $status elapsed=$elapsed finished="
+    diag "656 silent ordinary handler: answered $status elapsed=$elapsed finished="
       . _count('hungfinished');
-    ok( $status >= 400 && $elapsed < 17 && length($body) < 4096 && _leaks($body) eq '',
-        '656 safety: a silent ordinary handler is terminated at the wall-clock deadline with a small failure status and no absolute path, never run to its own end' )
+    ok( $status == 504 && $elapsed < 18 && length($body) < 4096 && _leaks($body) eq '',
+        '656 safety: a silent ordinary handler dies at the injected idle limit with a small 504 and no absolute path, never run to its own end' )
       or diag "answered $status elapsed=$elapsed bytes=" . length($body);
     ok( _count('hungfinished') == 0,
-        '656 safety: the hung child is stopped through the terminate road, its finished counter unmoved, the worker freed' );
+        '656 safety: the silent child is stopped through the terminate road, its finished counter unmoved, the worker freed' );
+
+    # The cell a total-only fix must fail: output every two seconds
+    # inside the seven second idle, finishing at about ten seconds,
+    # past the idle and under the twenty second total.
+    _write( "$ajax/legit656.pl",
+        q{$| = 1; for my $n656 (1 .. 5) { print qq{LEGITTICK656 $n656\n}; sleep 2; } print qq{LEGITEND656\n};}
+          . "\n" );
+    ( $elapsed, $status, $body ) = $timed->( sub { _admin('/ajax/legit656.pl') } );
+    diag "656 legit slow-printing handler: answered $status elapsed=$elapsed";
+    ok( $status == 200 && $elapsed > 8
+          && index( $body, 'LEGITTICK656 1' ) >= 0
+          && index( $body, 'LEGITTICK656 5' ) >= 0
+          && index( $body, 'LEGITEND656' ) >= 0,
+        '656: a legit slow-printing ordinary handler, output inside the idle and finishing past the idle under the total, answers 200 whole; silent and slow differ and a total-only fix at the idle value fails here' )
+      or diag "answered $status elapsed=$elapsed " . _short($body);
+
+    # Stderr alone is liveness too: nothing on stdout until the
+    # end, stderr every two seconds, so only a stderr reset keeps
+    # this handler alive past the idle.
+    _write( "$ajax/errtick656.pl",
+        q{for my $n656 (1 .. 5) { print STDERR qq{ERRTICK656 $n656\n}; sleep 2; } print qq{ERREND656\n};}
+          . "\n" );
+    ( $elapsed, $status, $body ) = $timed->( sub { _admin('/ajax/errtick656.pl') } );
+    diag "656 stderr-only handler: answered $status elapsed=$elapsed";
+    ok( $status == 200 && $elapsed > 8 && index( $body, 'ERREND656' ) >= 0,
+        '656: stderr-only activity resets the ordinary idle, a handler talking only on stderr past the idle and under the total answers 200 whole' )
+      or diag "answered $status elapsed=$elapsed " . _short($body);
 
     _write( "$ajax/slow656.pl",
-        q{$| = 1; print qq{SLOWPARTIAL656\n}; for (1 .. 25) { sleep 1; print qq{.\n}; }} . "\n"
+        q{$| = 1; print qq{SLOWPARTIAL656\n}; for (1 .. 32) { sleep 1; print qq{.\n}; }} . "\n"
           . $finish->('slowfinished') );
     ( $elapsed, $status, $body ) = $timed->( sub { _admin('/ajax/slow656.pl') } );
-    diag "656 slow ordinary handler: answered $status elapsed=$elapsed finished="
+    diag "656 slow-drip ordinary handler: answered $status elapsed=$elapsed finished="
       . _count('slowfinished');
-    ok( $status >= 400 && $elapsed < 17 && index( $body, 'SLOWPARTIAL656' ) < 0
-          && _count('slowfinished') == 0,
-        '656 safety: a slow-printing ordinary handler under the ceiling is bounded by the same deadline, partial output dropped, child stopped' )
+    ok( $status == 504 && $elapsed > 12 && $elapsed < 28
+          && index( $body, 'SLOWPARTIAL656' ) < 0 && length($body) < 4096
+          && _leaks($body) eq '' && _count('slowfinished') == 0,
+        '656 safety: a slow-drip ordinary handler lives past the idle on its output and dies at the injected total ceiling, 504, partial output dropped, child stopped, no absolute path' )
       or diag "answered $status elapsed=$elapsed " . _short($body);
 
     # Gone client at the seam: a direct drain whose writer is
     # already false. The buffered road never touches it until the
-    # verdict, so only the deadline can bound this.
+    # verdict, so only the total ceiling can bound this.
     {
         my $response = $app->_legacy_ajax_response(
             params => { file => 'slow656.pl', type => 'text' } );
         my $stream = ref( $response->[2] ) eq 'HASH' ? $response->[2]{stream} : undef;
+        my $committed;
         my ($gone) = $timed->(
             sub {
                 return 0 if ref($stream) ne 'CODE';
-                eval { $stream->( sub {0}, sub {1} ); 1 };
+                eval { $stream->( sub {0}, sub { $committed = $_[0]; 1 } ); 1 };
                 return 1;
             }
         );
-        diag "656 gone-client printing handler: elapsed=$gone finished="
-          . _count('slowfinished');
-        ok( ref($stream) eq 'CODE' && $gone < 17 && _count('slowfinished') == 0,
-            '656 safety: a printing handler whose client is already gone is bounded by the deadline, never run to its own end unread' );
+        diag "656 gone-client printing handler: elapsed=$gone committed="
+          . ( $committed // '-' ) . " finished=" . _count('slowfinished');
+        ok( ref($stream) eq 'CODE' && $gone < 28 && _count('slowfinished') == 0
+              && defined $committed && $committed == 504,
+            '656 safety: a printing handler whose client is already gone is bounded by the total ceiling and commits 504, never run to its own end unread' );
     }
 
     _write( "$ajax/singactive656.pl",
-        q{$| = 1; for my $n656 (1 .. 5) { print qq{TICK656 $n656\n}; sleep 2; } print qq{SINGEND656\n};}
+        q{$| = 1; for my $n656 (1 .. 12) { print qq{TICK656 $n656\n}; sleep 2; } print qq{SINGEND656\n};}
           . "\n" );
     ( $elapsed, $status, $body ) =
       $timed->( sub { _admin('/ajax/singactive656.pl?singleton=SINGACTIVE656') } );
-    ok( $status == 200 && index( $body, 'SINGEND656' ) >= 0 && $elapsed > 6,
-        '656 control: an active singleton streams whole past the ordinary total deadline, the singleton limit is idle, never total' )
+    diag "656 active singleton: answered $status elapsed=$elapsed";
+    ok( $status == 200 && index( $body, 'TICK656 1' ) >= 0
+          && index( $body, 'SINGEND656' ) >= 0 && $elapsed > 20,
+        '656 control: an active singleton streams whole past the ordinary total ceiling, the singleton limit is idle only, never total' )
       or diag "answered $status elapsed=$elapsed " . _short($body);
 
     _write( "$ajax/singsilent656.pl",
@@ -1009,23 +1061,108 @@ for my $case (
       $timed->( sub { _admin('/ajax/singsilent656.pl?singleton=SINGSILENT656') } );
     diag "656 silent singleton: answered $status elapsed=$elapsed finished="
       . _count('singsilentfinished');
-    ok( $status >= 400 && $elapsed < 17 && _count('singsilentfinished') == 0,
-        '656 safety: a singleton silent past its idle limit is terminated with a failure status, worker and child freed, not held without limit' )
+    ok( $status == 504 && $elapsed < 18 && _count('singsilentfinished') == 0
+          && _leaks($body) eq '',
+        '656 safety: a singleton silent before its first byte past its idle limit is terminated with a 504, worker and child freed, not held without limit' )
       or diag "answered $status elapsed=$elapsed " . _short($body);
 
+    _write( "$ajax/singstall656.pl",
+        q{$| = 1; print qq{SINGFIRST656\n}; sleep 25;} . "\n"
+          . $finish->('singstallfinished') . q{print qq{SINGSTALLEND656\n};} . "\n" );
+    ( $elapsed, $status, $body ) =
+      $timed->( sub { _admin('/ajax/singstall656.pl?singleton=SINGSTALL656') } );
+    diag "656 stalled singleton: answered $status elapsed=$elapsed finished="
+      . _count('singstallfinished');
+    ok( $status == 200 && index( $body, 'SINGFIRST656' ) >= 0
+          && index( $body, 'SINGSTALLEND656' ) < 0 && $elapsed < 18
+          && _count('singstallfinished') == 0,
+        '656 safety: singleton silence after the 200 is committed ends the stream at the idle and frees worker and child, the committed status neither taken back nor faked' )
+      or diag "answered $status elapsed=$elapsed " . _short($body);
+
+    # Invalid env on the wire: no crash, no instant timeout. The
+    # default-not-no-limit half is named for hostile read above,
+    # because no seam exposes the parsed limit and no proof leg
+    # waits five minutes to tell a default from no limit.
+    for my $case ( [ 'zero', '0' ], [ 'negative', '-5' ], [ 'non-numeric', 'soon656' ] ) {
+        my ( $label, $value ) = @{$case};
+        local $ENV{DEVELOPER_DASHBOARD_AJAX_IDLE_TIMEOUT_MS}           = $value;
+        local $ENV{DEVELOPER_DASHBOARD_AJAX_TIMEOUT_MS}                = $value;
+        local $ENV{DEVELOPER_DASHBOARD_AJAX_SINGLETON_IDLE_TIMEOUT_MS} = $value;
+        my ( $code, $answer ) = _admin('/ajax/quick656.pl');
+        ok( $code == 200 && $answer eq "QUICK656\n",
+            "656: a $label deadline env value neither crashes nor times a clean handler out at once, it falls to the shipped default and zero is never an off switch" )
+          or diag "answered $code " . _short($answer);
+    }
+
+    # Q defect, PR674: _run_ajax_stream guarded the begin callback
+    # with a CODE check and took the writer unconditionally, so a
+    # direct drain with no writer, or a non-CODE one, died raw with
+    # the module path in the death. Pinned outcome: a clean no-op
+    # drain, the same verdict committed through begin, the bytes
+    # discarded, no death and no path.
+    for my $case (
+        [ 'no writer at all', {}, 'quick656.pl', 200 ],
+        [ 'a non-CODE writer', { writer => [] }, 'quick656.pl', 200 ],
+        [ 'no writer on a dying handler', {}, 'die656.pl', undef ],
+      )
+    {
+        my ( $label, $extra, $file, $want ) = @{$case};
+        my $committed;
+        my $lived = eval {
+            $app->_run_ajax_stream(
+                %{$extra},
+                begin      => sub { $committed = $_[0]; 1 },
+                saved_path => "$ajax/$file",
+                params     => {},
+                type       => 'text',
+            );
+            1;
+        };
+        my $error = $@;
+        ok( $lived && _leaks($error) eq '' && defined $committed
+              && ( defined $want ? $committed == $want : $committed >= 400 ),
+            "656: a direct drain with $label is a clean no-op drain, verdict committed through begin, never a raw death and never an absolute path" )
+          or diag "lived=" . ( $lived ? 1 : 0 ) . " committed=" . ( $committed // '-' )
+          . ' error=' . _short($error);
+    }
+
   SKIP: {
-        skip 'Windows Perl has no alarm, the in-process token deadline cannot be enforced on this leg; issue 546 refuses the token transport in every mode', 1
+        skip 'Windows Perl has no alarm, the in-process token deadline cannot be enforced on this leg; issue 546 refuses the token transport in every mode', 2
           if $windows;
         local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = '1';
         require Developer::Dashboard::Codec;
-        my $url = '/ajax?type=text&token='
-          . uri_escape( Developer::Dashboard::Codec::encode_payload(
-                q{sleep 25; print "TOKENHUNGEND656\n";} ) );
-        my ( $telapsed, $tstatus, $tbody ) = $timed->( sub { _admin($url) } );
-        diag "656 hung token: answered $tstatus elapsed=$telapsed";
-        ok( $tstatus >= 400 && $telapsed < 17 && _leaks($tbody) eq '',
-            '656 safety: hung in-process token code meets the ordinary deadline, or the transport refusal, never a 200 after its own end' )
+        my $token = sub {
+            return '/ajax?type=text&token='
+              . uri_escape( Developer::Dashboard::Codec::encode_payload( $_[0] ) );
+        };
+        my ( $probe_status, $probe_body ) = _admin( $token->(q{print "TOKENQUICK656\n";}) );
+        my $runs = $probe_status == 200 && index( $probe_body, 'TOKENQUICK656' ) >= 0;
+        diag "656 token deadline road: sound token answered $probe_status";
+
+        my ( $telapsed, $tstatus, $tbody ) = $timed->(
+            sub { _admin( $token->(q{sleep 25; print "TOKENHUNGEND656\n";}) ) } );
+        diag "656 silent token: answered $tstatus elapsed=$telapsed";
+        ok( $tstatus >= 400 && $telapsed < 18 && _leaks($tbody) eq ''
+              && index( $tbody, 'TOKENHUNGEND656' ) < 0,
+            '656 safety: silent in-process token code meets the ordinary idle limit, or the transport refusal, never a 200 after its own end' )
           or diag "answered $tstatus elapsed=$telapsed " . _short($tbody);
+
+      SKIP: {
+            skip 'the token transport is refused on this tree, the idle re-arm cell has no running code to judge and a refusal must not pass as a re-arm', 1
+              if !$runs;
+            ( $telapsed, $tstatus, $tbody ) = $timed->(
+                sub {
+                    _admin( $token->(
+                        q{$| = 1; for (1 .. 5) { print "TOKENTICK656 $_\n"; sleep 2; } print "TOKENLEGITEND656\n";}
+                    ) );
+                }
+            );
+            diag "656 printing token: answered $tstatus elapsed=$telapsed";
+            ok( $tstatus == 200 && $telapsed > 8
+                  && index( $tbody, 'TOKENLEGITEND656' ) >= 0,
+                '656: printing token code re-arms the idle on output and finishes past the idle under the total, 200 whole, the token limit is idle and not a short total' )
+              or diag "answered $tstatus elapsed=$telapsed " . _short($tbody);
+        }
     }
 }
 
@@ -1307,6 +1444,6 @@ follow-up, not pinned here. The token cells
 never require token code to run, so they stand either side of issue
 546. Unpinned: stderr on a zero exit, page CODE error bodies, the
 Dancer adapter raw exception 500, and whether a literal percent
-handler name must run rather than be refused cleanly. Hugo's uncapped-buffer medium is pinned at a ceiling below 64 MiB and his residual deadline medium at test-injected limits, ordinary total and singleton idle, shipped defaults proposed in the file for Ryan's word and never pinned; the in-process token deadline skips by name on Windows, which has no alarm, issue 546 refusing that transport when it lands.
+handler name must run rather than be refused cleanly. Hugo's uncapped-buffer medium is pinned at a ceiling below 64 MiB and his residual deadline medium at test-injected limits under Ryan's 19 Dec 2026 ruling, ordinary idle plus total with a legit slow-printing cell a total-only fix must fail, singleton idle only, token idle re-armed, and the Q no-writer drain; the shipped constants (300000 idle, 1800000 total, 300000 singleton idle) and invalid-env-equals-default are named for hostile read and the Hugo rescan, because no seam exposes the parsed limit and no proof leg waits five minutes; the in-process token deadline skips by name on Windows, which has no alarm, issue 546 refusing that transport when it lands.
 
 =cut
