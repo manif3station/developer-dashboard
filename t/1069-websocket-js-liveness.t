@@ -139,10 +139,10 @@ ok( $page !~ /status-ws-state/,
     'dashboard: no part of the page addresses a connection state element (issue 256)' );
 
 SKIP: {
-    skip 'the library was not served, so the driver cannot run', 10 if !$served;
-    skip 'node is not available on this machine', 10 if !command_in_path('node');
-    skip 'timeout is not available on this machine', 10 if !command_in_path('timeout');
-    skip 'this perl is built without interpreter threads', 10 if !$Config::Config{useithreads};
+    skip 'the library was not served, so the driver cannot run', 11 if !$served;
+    skip 'node is not available on this machine', 11 if !command_in_path('node');
+    skip 'timeout is not available on this machine', 11 if !command_in_path('timeout');
+    skip 'this perl is built without interpreter threads', 11 if !$Config::Config{useithreads};
 
     my $dir = tempdir( CLEANUP => 1 );
     _write( File::Spec->catfile( $dir, 'websocket.js' ), $rbody );
@@ -174,6 +174,8 @@ SKIP: {
     ok( defined $pa->{closeSeen} && !$pa->{closeSeen},
         'liveness: the healthy heartbeat-only socket is never closed or reconnected (issue 549)' )
         or diag 'phase A states: ' . join( ',', @{ $pa->{states} || [] } );
+    cmp_ok( $pa->{pingsAnswered} // 0, '>=', 1,
+        'liveness: the server protocol ping really arrived and was ponged (issue 549)' );
     my $pb = $obs{phaseB} || {};
     ok( ( $pb->{staleAt} // -1 ) >= 43 && ( $pb->{staleAt} // 999 ) <= 52,
         'stale: 45 seconds of silence marks the connection stale' );

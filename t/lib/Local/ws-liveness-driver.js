@@ -162,7 +162,18 @@ function loadLibrary(transport) {
   const statesA = [];
   libA.onstate((s) => statesA.push(s));
   libA.connect({ url });
-  await sleep(22000);
+  // Condition-bounded, not a fixed window a slow handshake can
+  // eat: wait for open, stand connected at least 22 seconds,
+  // then wait for the first protocol ping (due at a third of
+  // the 45 second bound) to actually be answered. A broken
+  // pong or a server that never pings reds by name instead of
+  // passing on no-close alone.
+  const aStart = Date.now();
+  while (statesA.indexOf('open') < 0 && Date.now() - aStart < 30000) { await sleep(100); }
+  const aOpen = Date.now();
+  while (Date.now() - aOpen < 22000) { await sleep(200); }
+  while ((!CookieWebSocket.last || CookieWebSocket.last.pingsAnswered < 1)
+         && Date.now() - aOpen < 40000) { await sleep(200); }
   obs('phaseA', { states: statesA, staleSeen: statesA.indexOf('stale') >= 0, openSeen: statesA.indexOf('open') >= 0,
     closeSeen: statesA.some((s) => s === 'close' || s === 'reconnecting' || s === 'reconnected'),
     pingsAnswered: CookieWebSocket.last ? CookieWebSocket.last.pingsAnswered : 0 });
