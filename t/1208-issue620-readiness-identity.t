@@ -1146,8 +1146,14 @@ print "State  Recv-Q Send-Q Local Address:Port  Peer Address:PortProcess\n";
 my $fd = 9;
 for my $row ( map { [ split /\|/, $_, 3 ] } split /;/, ( $ENV{DD620_ROWS} || '' ) ) {
     $fd++;
-    my $peer = $row->[1] =~ /:/ ? '[::]:*' : '0.0.0.0:*';
-    print qq{LISTEN 0      4096       $row->[1]:$port      $peer    users:(("perl",pid=$row->[0],fd=$fd))\n};
+    # Real ss (read on the Linux seat): an IPv4 listener
+    # peers 0.0.0.0:*, the IPv6 wildcard stands as * with
+    # peer *:*, and 0.0.0.0 is spelled whole, never *.
+    # The third field is the quoted comm, perl unless the
+    # cell stages another name there.
+    my $peer = $row->[1] =~ /:/ || $row->[1] eq '*' ? '*:*' : '0.0.0.0:*';
+    my $comm = $row->[2] || 'perl';
+    print qq{LISTEN 0      4096       $row->[1]:$port      $peer    users:(("$comm",pid=$row->[0],fd=$fd))\n};
 }
 SHIM
 
@@ -1190,6 +1196,18 @@ sub _table_ready {
               sub { return @{ $proc->{paths} } };
             local *Developer::Dashboard::RuntimeManager::_process_fd_paths =
               sub { return @{ $proc->{fds} } };
+            if ( $opts->{aton} ) {
+                # The resolver seam the product already takes
+                # for every other name (Socket::inet_aton):
+                # this box hosts file cannot be staged, so a
+                # name resolving elsewhere is staged at the
+                # resolver answer, never at the judgement.
+                # The probe still connects by the real name.
+                require Socket;
+                my $packed = Socket::inet_aton( $opts->{aton} );
+                local *Socket::inet_aton = sub { return $packed };
+                return $manager->_web_runtime_ready( $staged, $opts->{port} ) ? 1 : 0;
+            }
             return $manager->_web_runtime_ready( $staged, $opts->{port} ) ? 1 : 0;
         },
     );
@@ -1522,6 +1540,232 @@ SKIP: {
         'control (IPv6 spellings): a bracketed configured [::1] reads ready on its own listener' );
     close $socket;
     close $v4_socket;
+}
+
+
+# Seat 7 (Hugo PR688, the blocker; Ryan 19 Dec 2026):
+# readiness binds the proven pid to the judged address, the
+# Windows start never did. It takes the listener set
+# unfiltered, gates identity on the spawn anchor, and mints
+# running if the judged host accepts - so an own proven
+# listener bound off the judged address or in the other
+# family, beside a stranger accepting on the judged one,
+# records host judged, status running, on the stranger
+# answer, the record a later stop proves from. POSIX is
+# mostly held by its foreign refusal, but not where the
+# stranger is absent from discovery and the host form
+# (IPv6) keeps every listener contending: the proven set
+# itself must stand on the judged host on either road.
+# Discovery and the bound addresses are the standing seams
+# here (seat 6 judges every real table parser); the socket
+# answering the judged host is real, the probe never stubbed,
+# and a refusal is judged whole - loud, no record, no success.
+
+{
+    my $socket = _listen('127.0.0.1') or die "cannot bind 127.0.0.1: $!";
+    my $port = $socket->sockport;
+    ok( _accepts( '127.0.0.1', $port ),
+        'premise (Windows start): the stranger accepts the judged 127.0.0.1' );
+    my $bad = _start( $roads[1], '127.0.0.1', $port,
+        { listeners => [ $staged, $foreign ],
+          addrs => { $staged => ['127.0.0.2'], $foreign => ['127.0.0.1'] } } );
+    ok( !defined $bad->{pid} && $bad->{error} =~ /Unable to start/,
+        '620 (Windows start): a proven listener bound only to 127.0.0.2 never starts on a foreign 127.0.0.1 answer, and the failure is loud' )
+      or diag( 'pid: ' . ( $bad->{pid} // 'undef' ) . ' error: ' . $bad->{error} );
+    _no_record( $bad,
+        '620 (Windows start): and it mints no web state and no pidfile on the stranger answer' );
+    my $own = _start( $roads[1], '127.0.0.1', $port,
+        { listeners => [ $staged, $foreign ],
+          addrs => { $staged => ['127.0.0.1'], $foreign => ['127.0.0.2'] } } );
+    is( $own->{pid}, $staged,
+        'control (Windows start): the own proven listener on the judged address still starts beside a foreign neighbour' )
+      or diag( 'error: ' . $own->{error} );
+    _record_is( $own, '127.0.0.1', $port,
+        'control (Windows start): and its record names pid, host and port whole' );
+    my $wild = _start( $roads[1], '127.0.0.1', $port,
+        { listeners => [$staged], addrs => { $staged => ['0.0.0.0'] } } );
+    is( $wild->{pid}, $staged,
+        'control (Windows start): an own proven 0.0.0.0 wildcard still starts on 127.0.0.1' )
+      or diag( 'error: ' . $wild->{error} );
+    close $socket;
+}
+
+SKIP: {
+    skip $v6_skip, 9
+      if !$v6_bindable;
+    my $socket = _listen('::1') or die "cannot bind ::1: $!";
+    my $port = $socket->sockport;
+    ok( _accepts( '::1', $port ),
+        'premise (start IPv6): the stranger accepts the judged ::1' );
+    my $bad = _start( $roads[1], '::1', $port,
+        { listeners => [ $staged, $foreign ],
+          addrs => { $staged => ['::2'], $foreign => ['::1'] } } );
+    ok( !defined $bad->{pid} && $bad->{error} =~ /Unable to start/,
+        '620 (Windows start IPv6): a proven ::2 listener never starts on a foreign ::1 answer' )
+      or diag( 'pid: ' . ( $bad->{pid} // 'undef' ) . ' error: ' . $bad->{error} );
+    _no_record( $bad, '620 (Windows start IPv6): and it mints nothing' );
+    my $family = _start( $roads[1], '::1', $port,
+        { listeners => [ $staged, $foreign ],
+          addrs => { $staged => ['127.0.0.1'], $foreign => ['::1'] } } );
+    ok( !defined $family->{pid} && $family->{error} =~ /Unable to start/,
+        '620 (Windows start family): a proven IPv4 listener never starts on a foreign ::1 answer, the misbind road itself' )
+      or diag( 'pid: ' . ( $family->{pid} // 'undef' ) . ' error: ' . $family->{error} );
+    # POSIX consistency: the stranger is absent from
+    # discovery, so no foreign refusal can save it, and an
+    # IPv6 host keeps every listener contending today.
+    my $posix = _start( $roads[0], '::1', $port,
+        { listeners => [$staged], addrs => { $staged => ['::2'] } } );
+    ok( !defined $posix->{pid} && $posix->{error} =~ /Unable to start/,
+        '620 (POSIX start): a proven ::2 listener never starts on an undiscovered ::1 answer, the proven set is judged, not only the foreign one' )
+      or diag( 'pid: ' . ( $posix->{pid} // 'undef' ) . ' error: ' . $posix->{error} );
+    _no_record( $posix, '620 (POSIX start): and it mints nothing either' );
+    my $own = _start( $roads[1], '::1', $port,
+        { listeners => [$staged], addrs => { $staged => ['::1'] } } );
+    is( $own->{pid}, $staged,
+        'control (Windows start IPv6): the own proven ::1 listener still starts' )
+      or diag( 'error: ' . $own->{error} );
+    my $wild = _start( $roads[1], '::1', $port,
+        { listeners => [$staged], addrs => { $staged => ['::'] } } );
+    is( $wild->{pid}, $staged,
+        'control (Windows start IPv6): an own proven :: wildcard still starts on ::1, own family' )
+      or diag( 'error: ' . $wild->{error} );
+    my $posix_own = _start( $roads[0], '::1', $port,
+        { listeners => [$staged], addrs => { $staged => ['::1'] } } );
+    is( $posix_own->{pid}, $staged,
+        'control (POSIX start): the own proven ::1 listener still starts' )
+      or diag( 'error: ' . $posix_own->{error} );
+    close $socket;
+}
+
+SKIP: {
+    require Socket;
+    require Sys::Hostname;
+    my $name   = Sys::Hostname::hostname();
+    my $packed = $name && lc $name ne 'localhost' ? Socket::inet_aton($name) : undef;
+    my $ip     = $packed ? Socket::inet_ntoa($packed) : undef;
+    my $socket = $ip ? _listen($ip) : undef;
+    if ( !$socket || !_accepts( $name, $socket->sockport ) ) {
+        close $socket if $socket;
+        skip 'this box hostname does not resolve to a bindable IPv4 address it answers by name, so the hostname start is judged where it does', 4;
+    }
+    my $port = $socket->sockport;
+    my $else = $ip eq '127.0.0.2' ? '127.0.0.3' : '127.0.0.2';
+    ok( _accepts( $name, $port ),
+        "premise (hostname start): $name resolves to $ip and the stranger answers by that name" );
+    my $bad = _start( $roads[1], $name, $port,
+        { listeners => [ $staged, $foreign ],
+          addrs => { $staged => [$else], $foreign => [$ip] } } );
+    ok( !defined $bad->{pid} && $bad->{error} =~ /Unable to start/,
+        '620 (Windows hostname start): a proven listener off the resolved address never starts on a foreign answer by name' )
+      or diag( 'pid: ' . ( $bad->{pid} // 'undef' ) . ' error: ' . $bad->{error} );
+    _no_record( $bad, '620 (Windows hostname start): and it mints nothing' );
+    my $own = _start( $roads[1], $name, $port,
+        { listeners => [$staged], addrs => { $staged => [$ip] } } );
+    is( $own->{pid}, $staged,
+        'control (Windows hostname start): the own proven listener at the resolved address still starts by name' )
+      or diag( 'error: ' . $own->{error} );
+    close $socket;
+}
+
+# Seat 8 (Hugo PR688 finding 2, same low): the readiness
+# tables can still drop or spoof an address. A partial
+# first table short-circuits the next, so a pid it misses
+# reads genuinely addressless and keeps port-only even
+# where the next table names it - judged on the reachable
+# road, proc attributing the foreign pid only while ss
+# names both (hidepid, unreadable fds, a parser miss);
+# netstat and PowerShell, and ss and lsof, take their
+# candidate set from the first table that answers, so a
+# candidate missing there is never judged at all, and
+# their parse misses are the cells below. ss: an IPv4
+# device suffix discards the address, every pid= in the
+# line is taken whole so a quoted comm can spoof the own
+# pid in discovery and in the address read alike, and *
+# (real ss: the IPv6 wildcard, peer *:*; 0.0.0.0 spelled
+# whole) is mapped to 0.0.0.0 with no family evidence.
+# localhost is hard-coded 127.0.0.1 while the probe
+# resolves the name, judged at the resolver seam the
+# product already takes for other names. Named untestable
+# here, never passed: IPv6 zone ids. A zone stands only on
+# a link-local address (::1%lo is invalid on the Linux
+# seat, read live), no proof leg can promise a fe80
+# listener safely, and the probe must really connect, so
+# fe80::1 on one interface proving another stays Hugo
+# named residual until a leg can stage it honestly.
+
+SKIP: {
+    skip 'the table shims and proc fd links are POSIX staging, so the forced legs judge the parser seats, never a real MSWin32 leg', 11
+      if $^O eq 'MSWin32';
+    my $socket = _listen('127.0.0.1') or die "cannot bind 127.0.0.1: $!";
+    my $port = $socket->sockport;
+    ok( _accepts( '127.0.0.1', $port ),
+        'premise (parsers): the foreign acceptor answers the judged 127.0.0.1' );
+    my %ss = ( windows => 0, port => $port, host => '127.0.0.1', path => $ss_dir );
+    my ($partial) = _table_ready( { %ss,
+        rows => _rows( [ $staged, '127.0.0.2' ], [ $foreign, '127.0.0.1' ] ),
+        proc => _proc_table( $port, [ $foreign, 'tcp', '0100007F' ] ) } );
+    is( $partial, 0,
+        '620 (partial table): proc attributing the foreign pid only never makes the proven pid addressless where ss binds it to 127.0.0.2, tables merge until every candidate is named' );
+    my ($partial_own) = _table_ready( { %ss,
+        rows => _rows( [ $staged, '127.0.0.1' ], [ $foreign, '127.0.0.2' ] ),
+        proc => _proc_table( $port, [ $foreign, 'tcp', '0200007F' ] ) } );
+    is( $partial_own, 1,
+        'control (partial table): the own listener ss names on the judged address still reads ready beside a partial proc' );
+    my ($device) = _table_ready( { %ss,
+        rows => _rows( [ $staged, '127.0.0.2%lo' ], [ $foreign, '127.0.0.1' ] ) } );
+    is( $device, 0,
+        '620 (ss device): 127.0.0.2%lo is 127.0.0.2, a device suffix never discards the address into port-only' );
+    my ($device_own) = _table_ready( { %ss,
+        rows => _rows( [ $staged, '127.0.0.1%lo' ] ) } );
+    is( $device_own, 1,
+        'control (ss device): the own 127.0.0.1%lo listener still reads ready' );
+    my ($spoof) = _table_ready( { %ss,
+        rows => _rows( [ $foreign, '127.0.0.1', "pid=$staged" ] ) } );
+    is( $spoof, 0,
+        '620 (ss comm spoof): a stranger whose quoted comm is pid=own is never discovered as the own listener, users is parsed structurally' );
+    my ($spoof_joined) = _table_ready( { %ss,
+        rows => _rows( [ $staged, '127.0.0.2' ], [ $foreign, '127.0.0.1', "pid=$staged" ] ) } );
+    is( $spoof_joined, 0,
+        '620 (ss comm spoof): and the spoofed comm never attributes the stranger judged address to the own 127.0.0.2 pid in the address read either' );
+    my ($spoof_own) = _table_ready( { %ss,
+        rows => _rows( [ $staged, '127.0.0.1', 'pid=1' ], [ $foreign, '127.0.0.2' ] ) } );
+    is( $spoof_own, 1,
+        'control (ss comm): an own listener with an odd comm still reads ready by its structural pid' );
+    my ($star) = _table_ready( { %ss,
+        rows => _rows( [ $staged, '*' ], [ $foreign, '127.0.0.1' ] ) } );
+    is( $star, 0,
+        '620 (ss star): ss * is the IPv6 wildcard and never proves a foreign 127.0.0.1 answer, never 0.0.0.0 by guess' );
+    my %local = ( windows => 0, port => $port, host => 'localhost', path => $lsof_dir );
+    my ($local_own) = _table_ready(
+        { %local, rows => _rows( [ $staged, '127.0.0.1' ] ) } );
+    is( $local_own, 1,
+        'control (localhost): the ordinary own loopback serve still reads ready by name' );
+    my ($local_moved) = _table_ready(
+        { %local, aton => '127.0.0.2',
+          rows => _rows( [ $staged, '127.0.0.1' ], [ $foreign, '127.0.0.2' ] ) } );
+    is( $local_moved, 0,
+        '620 (localhost resolver): where the resolver gives localhost 127.0.0.2, a proven 127.0.0.1 listener never reads ready on the hard-coded word' );
+    close $socket;
+}
+
+SKIP: {
+    skip 'the table shims are POSIX staging, so the forced legs judge the ss star family, never a real MSWin32 leg', 3
+      if $^O eq 'MSWin32';
+    skip $v6_skip, 3
+      if !$v6_bindable;
+    my $socket = _listen('::1') or die "cannot bind ::1: $!";
+    my $port = $socket->sockport;
+    ok( _accepts( '::1', $port ),
+        'premise (ss star): an acceptor answers the judged ::1' );
+    my %ss = ( windows => 0, port => $port, host => '::1', path => $ss_dir );
+    my ($star) = _table_ready( { %ss, rows => _rows( [ $staged, '*' ] ) } );
+    is( $star, 1,
+        '620 (ss star): an own ss * wildcard reads ready on ::1, its own family' );
+    my ($wild4) = _table_ready( { %ss,
+        rows => _rows( [ $staged, '0.0.0.0' ], [ $foreign, '[::1]' ] ) } );
+    is( $wild4, 0,
+        'control (ss star): a spelled 0.0.0.0 still never proves ::1' );
+    close $socket;
 }
 
 
