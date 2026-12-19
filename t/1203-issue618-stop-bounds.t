@@ -1010,6 +1010,34 @@ my $result = eval {
             $cr->{collectors} = bless { marked => 0 }, 'Fake618Store';
             my $v = $cr->stop_loop('x618'); defined $v && $v ? 1 : 0
         } }
+    elsif ( $cell eq 'wintreewait' ) {
+        # The Windows proven-descendant wait in
+        # _terminate_loop_workers, the one sleep wait the
+        # POSIX collectorworkers cell can never reach: there
+        # tree_proven is empty and the loop lasts at once.
+        # Two workers, each with one proven descendant
+        # standing on every poll, so an uncharged wait is
+        # paid per pid, never once. Only the surroundings
+        # are staged, at the same seams collectorworkers
+        # uses; the tree verdict is answered, one proven
+        # descendant per root, nothing refused.
+        *Developer::Dashboard::CollectorRunner::is_windows = sub { 1 };
+        *Developer::Dashboard::CollectorRunner::_pid_is_running =
+          sub { _poll618(); _standing618() ? 1 : 0 };
+        *Developer::Dashboard::CollectorRunner::_signal_proven = sub { 1 };
+        *Developer::Dashboard::CollectorRunner::_loop_start_token =
+          sub { { ticks => 123 } };
+        *Developer::Dashboard::CollectorRunner::_generation_at_kill = sub { 'exact' };
+        *Developer::Dashboard::CollectorRunner::_reap_child_process = sub { 0 };
+        *Developer::Dashboard::CollectorRunner::_active_worker_tokens = sub { {} };
+        *Developer::Dashboard::CollectorRunner::_worker_pid_is_verified = sub { 1 };
+        *Developer::Dashboard::CollectorRunner::_taskkill_verified_worker =
+          sub { my ( undef, $pid ) = @_;
+                { root_refused => 0, refused => [], proven => [ $pid + 1 ] } };
+        my $v = $cr->_terminate_loop_workers(
+            { 618001 => 1, 618003 => 1 },
+            { name => 'x618', loop_pid => 618000 } );
+        $v ? 1 : 0 }
     elsif ( $cell =~ /\Aloopscan(win)?\z/ ) {
         $setup_scan->( $1 ? 1 : 0 );
         my $dir = $ENV{FAKE618_OUT}; $dir =~ s{[/\\][^/\\]+\z}{};
@@ -3854,6 +3882,40 @@ for my $case (
     ok( $looks >= 10,
         "latewatch dies mid-wait premise: polled through the death and the quiet window ($looks looks)" )
       or diag _evidence($r);
+}
+
+# Q blocking at f4b58d00, verified true at eb7b8a5ccc8:
+# the Windows proven-descendant wait in
+# _terminate_loop_workers slept bare, 20 polls of 0.1 per
+# worker, while both sibling waits in the same sub were
+# charged - so the ceiling was exceeded by up to 2 seconds
+# PER WORKER, not once. The POSIX collectorworkers cells
+# could never judge it, tree_proven standing empty there.
+# Same three shapes as every other sleep wait: spent,
+# crossing a live deadline, and dies mid-wait, so a fix
+# that drops the wait, checks the clock once at entry, or
+# sleeps whole and refuses each reds somewhere. Two
+# workers standing make the bare shape about 4 seconds
+# spent and about 5.5 crossing, many times the slack.
+{
+    my $r = _run( 'wintreewait', FAKE618_MODE => 'ok', FAKE618_DEADLINE => -1 );
+    _prompt( $r, 'wintreewait' );
+    _refuses( $r, 'wintreewait: proven descendants remain, verdict not clean' );
+    my $c = _run( 'wintreewait', FAKE618_MODE => 'ok', FAKE618_DEADLINE => 1.5 );
+    _crosses( $c, 'wintreewait', 1.5 );
+    _really_polled( $c, 'wintreewait' );
+    _refuses( $c, 'wintreewait crossing: proven descendants remain, verdict not clean' );
+    my $d = _run( 'wintreewait', FAKE618_MODE => 'ok',
+        FAKE618_DEADLINE => 30, FAKE618_DIES => 0.35 );
+    ok( $d->{finished} && defined $d->{result} && $d->{result} eq '1'
+          && defined $d->{inside}
+          && $d->{inside} >= 0.30 && $d->{inside} < 1.8,
+        'wintreewait dies mid-wait: clean just after the death, never the full descendant grace over work gone, never gone at entry' )
+      or diag _evidence($d);
+    my ($looks) = _poll_witness($d);
+    ok( $looks >= 3,
+        "wintreewait dies mid-wait premise: the seam was really looked at ($looks looks)" )
+      or diag _evidence($d);
 }
 
 # One cumulative slow-success cell, the central acceptance:
