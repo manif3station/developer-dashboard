@@ -131,15 +131,15 @@ sub _global_save_lock {
     my ( $self, $target ) = @_;
     my $file = File::Spec->canonpath( File::Spec->rel2abs( $target || $self->_global_config_file ) ) . '.lock';
     {
-        my ( $vol, $dir, $name ) = File::Spec->splitpath($file);
+        my ( $dir, $name ) = _dir_and_name($file);
         my $real = -d $dir ? abs_path($dir) : undef;
         $file = File::Spec->catfile( $real, $name ) if $real;
     }
     return $_global_save_locks{$file} if $_global_save_locks{$file};
     for my $held ( keys %_global_save_locks ) {
         next if !$_global_save_locks{$held};
-        my ( undef, $hd, $hn ) = File::Spec->splitpath($held);
-        my ( undef, $fd, $fn ) = File::Spec->splitpath($file);
+        my ( $hd, $hn ) = _dir_and_name($held);
+        my ( $fd, $fn ) = _dir_and_name($file);
         return $_global_save_locks{$held}
           if $hn eq $fn && _same_root_dir( $hd, $fd );
     }
@@ -355,6 +355,21 @@ sub _operator_root_key {
       || getcwd();
     my $abs = File::Spec->canonpath( File::Spec->rel2abs($root) );
     return ( -d $abs && abs_path($abs) ) || $abs;
+}
+
+# _dir_and_name($file)
+# Issue 546: a file's directory, volume carried, and its
+# name. File::Spec splitpath hands the volume back apart,
+# and a bare directory on Windows stands on the current
+# drive, so dropping it read another drive's (or share's)
+# config as this one - in the save lock, the operator
+# directory made before a save, and the same-file test.
+# Input: file path string.
+# Output: directory path and file name.
+sub _dir_and_name {
+    my ($file) = @_;
+    my ( $volume, $dir, $name ) = File::Spec->splitpath($file);
+    return ( File::Spec->catpath( $volume, $dir, '' ), $name );
 }
 
 sub _same_root_dir {
@@ -1481,7 +1496,7 @@ sub save_global_web_settings {
     my ( $op_file, $op_lock, $op );
     my $prepared = eval {
         $op_file = $self->_operator_config_file;
-        my ( undef, $dir ) = File::Spec->splitpath($op_file);
+        my ($dir) = _dir_and_name($op_file);
         make_path($dir) if !-d $dir;
         $op_lock = $self->_global_save_lock($op_file);
         $op = {};
@@ -1519,8 +1534,8 @@ sub save_global_web_settings {
         return $target;
     };
     my $layered_file = $self->_global_config_file;
-    my ( undef, $op_dir, $op_name ) = File::Spec->splitpath($op_file);
-    my ( undef, $lay_dir, $lay_name ) = File::Spec->splitpath($layered_file);
+    my ( $op_dir, $op_name )   = _dir_and_name($op_file);
+    my ( $lay_dir, $lay_name ) = _dir_and_name($layered_file);
     if ( $op_name eq $lay_name && _same_root_dir( $op_dir, $lay_dir ) ) {
         $self->save_global( $stamp->($cfg) );
         return $result;

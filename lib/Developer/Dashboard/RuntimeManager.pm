@@ -978,8 +978,14 @@ sub _same_policy_file {
     my ( $recorded, $current ) = @_;
     return 0 if !defined $recorded || !defined $current;
     return 1 if $recorded eq $current;
-    my ( undef, $dir_a, $name_a ) = File::Spec->splitpath($recorded);
-    my ( undef, $dir_b, $name_b ) = File::Spec->splitpath($current);
+    # Issue 546: the volume is part of the file. Dropping
+    # it read the own policy path under an absent drive
+    # letter (or another share) as the own file, because
+    # the bare directory stands on the current drive.
+    my ( $vol_a, $dir_a, $name_a ) = File::Spec->splitpath($recorded);
+    my ( $vol_b, $dir_b, $name_b ) = File::Spec->splitpath($current);
+    $dir_a = File::Spec->catpath( $vol_a, $dir_a, '' );
+    $dir_b = File::Spec->catpath( $vol_b, $dir_b, '' );
     return 0
       if is_windows()
       ? lc($name_a) ne lc($name_b)
