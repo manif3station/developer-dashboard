@@ -1214,7 +1214,6 @@ sub _shutdown_worker {
     my ( $self, %opts ) = @_;
     my $gone = 1;
     if ( my $pid = $self->{menu_pid} ) {
-        my $proven = sub { $self->_identity_state( $pid, $self->{menu_pid_token} ) eq 'stands' };
         my $identity = $self->_identity_state( $pid, $self->{menu_pid_token} );
         if ( $identity eq 'moved' ) {
             # Our worker is gone and the pid is a stranger's,
@@ -2746,7 +2745,6 @@ sub _stop_watcher {
       $watch->{watcher}, $watch->{stopping_file}, $watch->{shutdown},
       $watch->{worker} . '.family', $watch->{worker} . '.items';
     unlink $self->{items_file} if $self->{items_file};
-    unlink $1 if _watch_state_read( $watch->{verdict} ) =~ /started\t[0-9]+\t([^\n]+)/;
     rmdir $watch->{dir};
     $clear_record->($final_note) if $own_worker;
     return 0 if $pid && ( !defined $verdict || $verdict != 0 );
