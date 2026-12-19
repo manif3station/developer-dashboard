@@ -3,7 +3,7 @@
 # how the duplicate user span and duplicate id="logout-url"
 # shipped. Ada after mock: design/issue686-after-mock
 # 9eb221d3, picture on the issue. Eyeball 99 percent desktop
-# and phone is Ada's gate, not claimed here. Test number 1230
+# and phone is Ada's gate, not claimed here. Test number 1227
 # provisional, Ryan assigns. No coverage gate.
 use strict;
 use warnings;
@@ -84,8 +84,11 @@ my $LOGOUT = 'id="logout-url"';
 {
     my ( $code, $b ) = helper( path => '/', query => '' );
     is( $code, 200, 'helper root editor answers 200' );
-    ok( topbar($b) ne '' && strip($b) ne '',
-        'premise: topbar and dd-top-chrome strip both stand' );
+    ok( topbar($b) ne '' && strip($b) ne ''
+          && count( $b, 'class="editor-workspace"' ) == 1
+          && index( $b, 'class="editor-workspace"' )
+             > index( $b, 'class="dd-top-chrome"' ),
+        'premise: topbar, strip and editor-workspace sentinel stand in order' );
     is( count( $b, $USER ), 1, 'helper root: user span exactly once' );
     ok( count( topbar($b), $USER ) == 1 && topbar($b) =~ /helper686/,
         'helper root: the one user span is the helper, in the topbar' );
@@ -107,12 +110,17 @@ my $LOGOUT = 'id="logout-url"';
 {
     my ( $code, $b ) = admin( path => '/', query => '' );
     is( $code, 200, 'admin root editor answers 200' );
+    ok( topbar($b) ne '' && strip($b) ne ''
+          && count( $b, 'class="editor-workspace"' ) == 1
+          && index( $b, 'class="editor-workspace"' )
+             > index( $b, 'class="dd-top-chrome"' ),
+        'premise: admin topbar, strip and editor-workspace sentinel in order' );
     is( count( $b, $USER ), 1, 'admin root: user span exactly once' );
     ok( count( topbar($b), $USER ) == 1 && topbar($b) =~ /admin686/,
         'admin root: the one user span is the admin, in the topbar' );
     ok( count( $b, $LOGOUT ) == 0 && $b !~ />Logout</,
         'admin root: no Logout anywhere' );
-    ok( count( strip($b), $USER ) == 0
+    ok( count( strip($b), $USER ) == 0 && strip($b) !~ /admin686|Logout/
           && count( strip($b), 'id="status-server"' ) == 1
           && count( strip($b), 'id="status-on-top"' ) == 1,
         'admin root: strip status only' );
@@ -147,10 +155,13 @@ my $LOGOUT = 'id="logout-url"';
     }
     {
         local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 0;
-        my ( undef, $b ) = admin( path => '/', method => 'POST',
+        my ( $code, $b ) = admin( path => '/', method => 'POST',
             body => 'mode=edit&instruction=' . uri_escape($tr) );
-        is( count( $b, 'id="share-url"' ), 0,
-            'transient denied: no token share advertised' );
+        ok( $code == 200 && topbar($b) ne ''
+              && count( $b, 'class="editor-workspace"' ) == 1
+              && count( $b, $USER ) == 1
+              && count( $b, 'id="share-url"' ) == 0,
+            'transient denied: 200 editor, user once, no token share' );
     }
 }
 
@@ -172,6 +183,10 @@ my $LOGOUT = 'id="logout-url"';
     ok( $scode == 200 && count( $sb, 'id="share-url"' ) == 1
           && count( $sb, $LOGOUT ) == 1 && count( $sb, $USER ) == 1,
         'no-indicators save: share stands, identity once' );
+    ok( strip($sb) eq ''
+          || ( count( strip($sb), $USER ) == 0
+               && strip($sb) !~ /helper686|Logout/ ),
+        'no-indicators save: strip, if it stands, carries no identity' );
     $config->save_global_web_settings( no_indicators => 0 );
 }
 
@@ -215,11 +230,48 @@ __END__
 
 =head1 NAME
 
-t/1230-issue686-editor-identity.t - root editor identity counts
+t/1227-issue686-editor-identity.t - root editor identity counts
 
 =head1 PURPOSE
 
 Exactly one user span and one logout id on root editor faces,
 strip machine status only, rendered and named controls whole.
+
+=head1 WHY IT EXISTS
+
+The root editor served the user name twice and two Logout
+links sharing one id, once in the editor topbar and once in
+the chrome strip below it. Presence assertions cannot see a
+duplicate, so every cell here counts occurrences in the
+whole response and in extracted topbar and strip spans.
+
+=head1 WHEN TO USE
+
+Run it when editor chrome, the topbar, the dd-top-chrome
+strip, share links or the indicators switch change, and in
+the proof legs for issue 686.
+
+=head1 HOW TO USE
+
+Run the file directly with the project Perl and a built
+blib on the library path, for example prove -b on this file
+alone. It stages its own temporary home, an admin on
+loopback and a helper session, drives the real web app
+in process, and needs no server, browser or network. Reds
+name the face and the count that broke; a skip is never a
+pass, and the editor-workspace sentinel is asserted before
+any strip span is judged.
+
+=head1 WHAT USES IT
+
+The issue 686 branch proof, the cross-pair pin attack and
+the original tester hostile read. Neighbouring editor and
+chrome suites run beside it in proof.
+
+=head1 EXAMPLES
+
+    prove -b t/1227-issue686-editor-identity.t
+
+    perl -Ilib -Iblib/arch -Iblib/lib t/1227-issue686-editor-identity.t
 
 =cut
