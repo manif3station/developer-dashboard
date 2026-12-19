@@ -353,20 +353,27 @@ for my $case (
       or diag "answered " . ( $response ? $response->[0] : 'none' );
 }
 {
-    # Ryan 19 Dec 2026, ticket 626 comment 7868255822: stdout kept
-    # or discarded on die is outside 626 and unruled; stdout is not
-    # a separate gate beyond Amara's grounds 2-8, so this cell does
-    # not gate 626. TODO-pass must be reported, never silent.
-    local $TODO = 'stdout on die unruled, non-gating for 626 (Ryan 19 Dec 2026)';
+    # Split per Amara's fault and Ryan 19 Dec 2026, ticket 626
+    # comment 7868255822. Gating half, inside grounds 2-8: a real
+    # die beside Chinese still shows its own message and warning
+    # discipline adds no Wide line. Unruled half: stdout kept or
+    # discarded on die is outside 626; stdout is not a separate
+    # gate, so that demand alone is TODO. TODO-pass must be
+    # reported, never silent.
     my ( $response, $body ) = $code_page->( 'die626',
         q{CODE0: print 'D' . '626=' . "\x{4e2d}\x{6587}" . '=END626'; die 'USERDIE626' . chr(10);} );
-    ok( $response && index( $body, "D626=$zh=END626" ) >= 0
-          && index( $body, 'USERDIE626' ) >= 0 && $body !~ /Wide character in/,
-        '626 code: a real die beside Chinese still shows its message' )
+    ok( $response && index( $body, 'USERDIE626' ) >= 0
+          && $body !~ /Wide character in/,
+        '626 code: a real die beside Chinese still shows its message, no Wide line' )
       or diag "answered " . ( $response ? $response->[0] : 'none' )
-      . '; zh ' . ( index( $body, "D626=$zh=END626" ) >= 0 ? 1 : 0 )
       . '; die ' . ( index( $body, 'USERDIE626' ) >= 0 ? 1 : 0 )
       . '; wide ' . ( $body =~ /Wide character in/ ? 1 : 0 );
+    {
+        local $TODO = 'stdout on die unruled, non-gating for 626 (Ryan 19 Dec 2026)';
+        ok( $response && index( $body, "D626=$zh=END626" ) >= 0,
+            '626 code: stdout printed before the die is kept' )
+          or diag 'zh ' . ( index( $body, "D626=$zh=END626" ) >= 0 ? 1 : 0 );
+    }
 }
 my $ajax_ok = sub {
     my ( $label, $run, $want_bytes, $raw ) = @_;
