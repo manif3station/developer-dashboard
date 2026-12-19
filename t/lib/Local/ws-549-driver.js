@@ -175,6 +175,85 @@ globalThis.WebSocket = FakeWS;
         (m) => m === 'unsubscribe ' + identity).length, got } }));
     process.exit(0);
   }
+  // Short-form replay after a stale close (Ryan ruling,
+  // 19 Dec 2026, on CodeRabbit's PR 566 Major): never
+  // replay the short form without a fresh page declaration.
+  // The short form has no attach, so its replay is an
+  // ordinary subscription: where the run finished and was
+  // removed while the page heard only silence, replaying
+  // starts a fresh run and repeats its side effects. A
+  // short-form subscription standing at the stale close -
+  // the ws:cmd@ spelling and the same form spelled long,
+  // name equal to command - must send nothing on the
+  // successor. What the page itself declares is different:
+  // a new short form declared inside the window goes out
+  // on the successor, and re-declaring the stood identity
+  // after the reconnect sends it again, delivering. The
+  // named and collector controls prove the replay itself
+  // ran, so an empty successor cannot pass this.
+  if (process.argv[3] === 'short-replay') {
+    const states = [];
+    globalThis.D2WS.onstate((s) => states.push(s));
+    globalThis.D2WS.connect({ url: 'ws://127.0.0.1:9/ws' });
+    const first = FakeWS.all[0];
+    first.openNow();
+    const short = 'ws:cmd@fix549.echo?side';
+    const longShort = 'ws:cmd:fix549.other:fix549.other';
+    const named = 'ws:cmd:named549:fix549.echo';
+    const got = [], freshGot = [];
+    globalThis.D2WS.subscribe(short, (f) => got.push(f.raw));
+    globalThis.D2WS.subscribe(longShort, () => {});
+    globalThis.D2WS.subscribe(named, () => {});
+    globalThis.D2WS.subscribe('ws:collector:flow549', () => {});
+    first.frame(short, 'before-stale');
+    const premise = { sent: first.sent.slice(), got: got.slice(),
+      states: states.slice() };
+    async function staleCycle(ws, n) {
+      now += 46000;
+      for (let i = 0; i < 40 && !ws.closed; i++) { await sleep(100); now += 100; }
+      const closed = ws.closed;
+      return closed;
+    }
+    async function successor(n) {
+      for (let i = 0; i < 40 && FakeWS.all.length < n; i++) { await sleep(250); now += 250; }
+      const ws = FakeWS.all[n - 1];
+      if (ws) { ws.openNow(); await sleep(400); now += 400; }
+      return ws;
+    }
+    const staleClosed = await staleCycle(first, 2);
+    // Declared by the page inside the window, before the
+    // successor stands: a fresh declaration, not a replay.
+    const windowShort = 'ws:cmd@fix549.fresh';
+    globalThis.D2WS.subscribe(windowShort, (f) => freshGot.push(f.raw));
+    const second = await successor(2);
+    const replay = second ? second.sent.slice() : [];
+    const statesAtReplay = states.slice();
+    // The page re-declares the stood identity itself.
+    let freshSent = [];
+    if (second) {
+      const at = second.sent.length;
+      globalThis.D2WS.subscribe(short, (f) => got.push(f.raw));
+      await sleep(200); now += 200;
+      freshSent = second.sent.slice(at);
+      second.frame(short, 'after-fresh');
+      second.frame(windowShort, 'window-line');
+      await sleep(100); now += 100;
+    }
+    // A second stale close judges the freshly declared
+    // run the same way: standing at that close, it is not
+    // replayed either, so a one-time flag cannot pass.
+    let replay2 = [], staleClosed2 = false;
+    if (second) {
+      staleClosed2 = await staleCycle(second, 3);
+      const third = await successor(3);
+      replay2 = third ? third.sent.slice() : [];
+    }
+    console.log(JSON.stringify({ shortReplay: { premise,
+      staleClosed, replay, statesAtReplay, freshSent,
+      got, freshGot, staleClosed2, replay2,
+      sockets: FakeWS.all.length, states } }));
+    process.exit(0);
+  }
   const states = [];
   globalThis.D2WS.onstate((s) => states.push(s));
   globalThis.D2WS.connect({ url: 'ws://127.0.0.1:9/ws' });

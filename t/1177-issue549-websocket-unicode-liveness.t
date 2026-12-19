@@ -425,14 +425,14 @@ $server->stop if $server && $started;
 
 SKIP: {
     require Developer::Dashboard::Platform;
-    skip 'node is not available', 22
+    skip 'node is not available', 26
       if !Developer::Dashboard::Platform::command_in_path('node');
     my $driver = File::Spec->catfile( $Bin, 'lib', 'Local', 'ws-549-driver.js' );
     # The node driver never ships (MANIFEST.SKIP and dist.ini
     # exclude it, as every JavaScript driver), but the Perl
     # cells in this file do: in a tarball the client half is
     # a named skip, never five reds on a missing driver.
-    skip 'ws-549-driver.js is not in this tree (tarball shape)', 22
+    skip 'ws-549-driver.js is not in this tree (tarball shape)', 26
       if !-f $driver;
     my $lib = File::Spec->catfile( $Bin, '..', 'share', 'public', 'js', 'websocket.js' );
     my $out = '';
@@ -599,6 +599,46 @@ SKIP: {
           && ( grep { $_ eq 'after-timeout' } @{ $revived->{got} // [] } ),
         'client half: a helper timeout leaves a resubscribed page subscription live and delivering' )
       or diag 'revived: ' . JSON::PP->new->canonical->encode($revived);
+    # Short-form replay after a stale close (Ryan ruling,
+    # 19 Dec 2026, CodeRabbit PR 566 Major): never replay
+    # the short form without a fresh page declaration. The
+    # short form has no attach, so replaying it is an
+    # ordinary subscription and starts a fresh run where
+    # the old one finished during the silence, repeating
+    # side effects. Red today, run evidence: the successor
+    # was sent ws:cmd@fix549.echo?side and the long-spelled
+    # short form ws:cmd@fix549.other unasked, and the page
+    # re-declaring the identity afterwards sent nothing,
+    # the entry still held as live. A normal drop is not
+    # judged here; this is the stale close Ryan ruled.
+    my $sr  = $run_mode->('short-replay')->{shortReplay} // {};
+    my $srp = $sr->{premise} // {};
+    ok( ( grep { $_ eq 'ws:cmd@fix549.echo?side' } @{ $srp->{sent} // [] } )
+          && ( grep { $_ eq 'ws:cmd@fix549.other' } @{ $srp->{sent} // [] } )
+          && ( grep { $_ eq 'before-stale' } @{ $srp->{got} // [] } )
+          && $sr->{staleClosed}
+          && ( grep { $_ eq 'stale' } @{ $sr->{statesAtReplay} // [] } )
+          && ( grep { $_ eq 'reconnected' } @{ $sr->{statesAtReplay} // [] } ),
+        'short replay premise: both short spellings stood and delivered, the socket went stale and reconnected' )
+      or diag 'short: ' . JSON::PP->new->canonical->encode($sr);
+    ok( !( grep { $_ eq 'ws:cmd@fix549.echo?side' } @{ $sr->{replay} // [] } )
+          && !( grep { $_ eq 'ws:cmd@fix549.other' } @{ $sr->{replay} // [] } )
+          && ( grep { $_ eq 'ws:attach:named549:fix549.echo' } @{ $sr->{replay} // [] } )
+          && ( grep { $_ eq 'ws:collector:flow549' } @{ $sr->{replay} // [] } ),
+        'client half: a stale close replays no short form standing at it, while the named attach and collector replay' )
+      or diag 'short replay sent: ' . join( ' | ', @{ $sr->{replay} // [] } );
+    ok( ( grep { $_ eq 'ws:cmd@fix549.fresh' } @{ $sr->{replay} // [] } )
+          && ( grep { $_ eq 'window-line' } @{ $sr->{freshGot} // [] } )
+          && ( grep { $_ eq 'ws:cmd@fix549.echo?side' } @{ $sr->{freshSent} // [] } )
+          && ( grep { $_ eq 'after-fresh' } @{ $sr->{got} // [] } ),
+        'client half: a fresh page declaration sends the short form - declared in the window, and re-declared after the reconnect' )
+      or diag 'short fresh: sent=' . join( ' | ', @{ $sr->{freshSent} // [] } )
+        . ' replay=' . join( ' | ', @{ $sr->{replay} // [] } );
+    ok( $sr->{staleClosed2}
+          && !( grep { /\Aws:cmd\@/ } @{ $sr->{replay2} // [] } )
+          && ( grep { $_ eq 'ws:attach:named549:fix549.echo' } @{ $sr->{replay2} // [] } ),
+        'client half: a second stale close replays no short form either, freshly declared ones included' )
+      or diag 'short replay2 sent: ' . join( ' | ', @{ $sr->{replay2} // [] } );
 }
 
 
