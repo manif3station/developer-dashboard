@@ -7,12 +7,19 @@ use warnings;
 # routes and underscore exported names ruled in by Ryan (18 Dec
 # 2026). Floors stand at the count of each face when they are set,
 # not a percentage of it, and a floor passes on growth and fails
-# on shrink, by Ryan's ruling: a scanner that loses even one unit
-# fails instead of passing a twentieth smaller, growth is no red
-# of itself, and a count standing above its floor is diagnosed
-# stale so the floor is raised exactly in that change. Every
-# sub-floor, a parser, a route file and the inventories included,
-# is named in its own test the same way.
+# only on shrink below it, by Ryan's ruling: growth is no red of
+# itself, and a count standing above its floor is diagnosed stale
+# so the floor is raised to that count in that change. Every
+# sub-floor, a parser, a route file, the ps1 table and the
+# inventories included, is named in its own test the same way, and
+# no floor anywhere in this file is an exact count. The decay in
+# that ruling is conscious and named, not papered over (Maya): the
+# stale line is a diagnostic alone, so growth nobody raises the
+# floor for, and a later shrink back to the floor, pass silently,
+# and one unit lost while another lands in the same face offsets
+# inside the floor the same way. A floor holds the count it was set
+# at, never the count the tree grew to; raising it is review's and
+# the pair's job in the change that grows it.
 #
 # The 17 Dec 2026 counted audit found documentation partial and in
 # places false, with no test holding any of the numbers, so 100
@@ -41,14 +48,19 @@ use warnings;
 #      catalogue and in the bin/d2 POD. The catalogue carries the
 #      aliases by delegating to helper_aliases, so no literal stands
 #      there to check; each alias is named in the bin/d2 POD.
-#   3. CLI actions. Dispatch literals: $action/$sub comparisons
-#      under each $cmd section of share/private-cli/_dashboard-core,
-#      the lib dispatchers for api, file, path and skills, and the
+#   3. CLI actions. Dispatch literals: $action/$sub comparisons,
+#      a quoted default around the variable included, under each
+#      $cmd section of share/private-cli/_dashboard-core, the lib
+#      dispatchers for api, file, path and skills, the OpenFile
+#      leading words under of and open-file alike, and the
 #      RuntimeControl scope words (log and logs all, web and
-#      collector, and the restart and stop scopes), each
-#      named as "<command> <action>" in the Help catalogue or the
-#      bin/d2 POD. Internal foreground commands and skills _exec
-#      are excluded by name below.
+#      collector, and the restart and stop scopes), each named in
+#      command context in the Help catalogue or the bin/d2 POD:
+#      d2-led, a usage-led Help field, or leading a code segment,
+#      never the phrase in prose or a heading, where log all errors
+#      discharged log all. Internal foreground commands, skills
+#      _exec, the docker help words and the unreachable restart and
+#      stop collector scopes are excluded by name below.
 #   4. CLI options. Every GetOptionsFromArray specification, and
 #      every specification passed through the CLI::Paths wrapper
 #      _get_options_from_array, in lib
@@ -101,26 +113,32 @@ use warnings;
 # Denominators have floors, so an enumeration that quietly breaks
 # and finds nothing fails instead of passing empty.
 #
-#   7. Routes. Literal $path eq comparisons and the literal Dancer
-#      route table (get/post/any and friends) in every module, an
-#      floor per route file, the path sub-delims ;,!()$[] and
-#      a typed :id[Int] token in the alphabet,
-#      either
-#      quote style or side of eq, each named
-#      as a whole token in code context in the documentation corpus
-#      - backticked, C<...>, fenced, verbatim or a heading or item,
-#      never a bare token in prose, where a filesystem path or an
-#      aside already standing in the corpus would discharge a new
-#      route unfalsifiably (the coverage
-#      lists under docs/coverage are deliberately NOT corpus: a
-#      route added only to a coverage list is not documented). The
-#      root route must stand backticked or in C<...>, a bare slash
-#      being unfalsifiable. A Dancer string route is a literal table
+#   7. Routes. Literal $path, $request_path, $route_path and $uri
+#      eq or ne comparisons, a quoted default around the variable
+#      included, and the literal Dancer route table (get/post/any
+#      and friends) in every module, a floor per route file, the
+#      path sub-delims ;,!()$[] and a typed :id[Int] token in the
+#      alphabet, either quote style, a q literal or side of eq, each
+#      named as a whole token in code context in the documentation
+#      corpus with route context next to the token itself: a capital
+#      method directly before it, a methods-alone table cell before
+#      its cell, or route, endpoint or redirect directly after it
+#      and one of those, WebSocket, URL or HTTP directly before it,
+#      never context anywhere on its line and never a bare token in
+#      prose, where a filesystem path in another route's description
+#      or an aside already standing in the corpus would discharge a
+#      new route unfalsifiably (the coverage lists under
+#      docs/coverage are deliberately NOT corpus: a route added only
+#      to a coverage list is not documented). The root route stands
+#      backticked or in C<...>, or bare only where a method names it
+#      directly or in the cell before it, a separator slash in
+#      HTTP / HTTPS or GET / POST being no route. A Dancer string route is a literal table
 #      entry however it captures, so a :token segment, a splat and a
 #      megasplat are in, any with no method list included; Dancer2
 #      offers no head verb (get answers get and head), so none is
 #      scanned. Regex routes ($path =~ shapes such as
-#      /app/<name>), HTTP methods, query and body parameters,
+#      /app/<name>), HTTP methods as units of their own, a method
+#      here being credit context alone, query and body parameters,
 #      headers, status codes and the WebSocket subscription grammar
 #      are a named limit: their unit lists stand in the coverage
 #      record and no mechanical gate claims them.
@@ -136,13 +154,20 @@ use warnings;
 #      GoRoutine's @EXPORT) carries no literal and is judged where
 #      the literal stands, in the owning module.
 #   9. Documentation images. Every image in docs/images referenced
-#      on a published page, png, svg, jpeg, gif, webp, bmp, avif and
-#      ico, apng and tiff, a relative, img src, subfolder, dotted,
-#      retina, %20-spaced or uppercase-extension reference included
-#      whole, a literal-space reference a named residual, and every such
-#      reference on disk. docs/assets stands outside it, the banner
-#      and the unreferenced logo excluded by name in the pictures
-#      record.
+#      in the published set the face names where it stands, the wiki
+#      templates, guide and module text, bin/d2, README, SECURITY.md
+#      and the README header source, png, svg, jpg, jpeg, gif, webp,
+#      bmp, avif and ico, apng, tif and tiff, a relative, img src,
+#      subfolder, dotted, retina, %20-spaced, queried or
+#      uppercase-extension reference included whole, and every such
+#      reference on disk. Its limits, named: a literal-space
+#      reference, an image outside docs/images or named without an
+#      images path, a picture in a POD comment block or a root .pod
+#      page, and a raw module code comment, the module text standing
+#      whole for its POD pictures, which can reference one. Whether
+#      a screenshot still shows the product is the hostile read's.
+#      docs/assets stands outside it, the banner and the
+#      unreferenced logo excluded by name in the pictures record.
 #
 # Relationship to t/15-release-metadata.t: complementary, not a
 # duplicate. t/15 gates the Help catalogue against the manual, so a
@@ -280,7 +305,7 @@ use warnings;
 # without false-redding the options held by option-alone rows
 # today; the hostile read sees the addition.
 # Ruth round after that (18 Dec 2026), mutation-audited item by
-# item: routes are scanned in every module with an exact floor per
+# item: routes are scanned in every module with a named floor per
 # route file (App alone was the union, so DancerApp could die
 # silently), a route after a closing brace, a comma method list and
 # an optional :id? token count; a scope alternation must be tied to
@@ -401,7 +426,7 @@ use warnings;
 # POD below are trued to the faces as they stand, counts unmoved at
 # subs 658, commands 47, actions 73, options 90, configuration 110,
 # environment 114, routes 15, exports 140 and images 41, so every
-# exact floor stands. Residuals, named and not claimed closed: a
+# floor then stood at its count. Residuals, named and not claimed closed: a
 # generated-script read spelled in a Perl string, $env:NAME above
 # all, which no scan tells from the script the product really writes;
 # a fallback assigned to some other variable, held out by the probe
@@ -514,6 +539,61 @@ use warnings;
 # past the spans walked; an option specification list in a qw, as
 # the named limits above already say; and a wrapper, flag or
 # anchor spelling past the ones named where they stand.
+# Maya cross-pair re-check (19 Dec 2026), her bounded minimum fixed
+# with probes and the scanner rounds stopped there, everything else
+# she named a conscious residual below and not scanned: an action
+# needs command context, never its phrase in prose, which reds
+# collector logs honestly beside the reds already standing, its
+# Help description saying logs is accepted and its usage row naming
+# log alone, every other action checked occurrence by occurrence
+# and standing on a d2-led row, the wrapped C<d2 open-file rg>
+# included; a parenthesis-free final GetOptions specification, a
+# defaulted dispatch or path variable, and an incremental alias
+# with a punctuation target count, a wrapper definition and a die
+# string specifying nothing; an option alone is judged by the
+# anchor its own clause attributes it to, cpanm accepts --x, d2
+# does not, crediting nothing, an attached placeholder or value
+# names its first short letter alone, and route context stands
+# next to the token, never anywhere on its line, a bare separator
+# slash being no root, all ninety options and all fifteen routes
+# standing on their own documentation after it, checked before
+# this landed; the ps1 table takes a floor like every other face,
+# the cell count is held in a cell of its own, and a comment inside
+# %COMMANDS, between its real fields, is probe-held where the old
+# probe stood after the catalogue. The paper is trued with them:
+# the diagnostic-only floor decay at the top, no exact floor
+# anywhere, faces 3, 7 and 9 as they stand, and the q limit in
+# plain words, a q family token counting only in the delimiters
+# the token scanner names where it stands, q- q= q$ and q, a
+# multiline q: and a qq literal assignment outside it, as the
+# rounds above name in kind. Counts unmoved on this base at subs
+# 658, commands 47, actions 73, options 90, configuration 110,
+# environment 121, routes 15, exports 140 and images 41; the honest
+# reds are GoRoutine::import, collector logs, log all, whose row
+# lands in another change and clears on composition with it, and
+# logs all, logs collector and logs web. D2_FONT_DIR stays excluded
+# and stale-checked, Ryan's ruling on publishing maintainer inputs
+# still owed. Conscious residuals, named and not claimed closed, no
+# further spelling round past them: a configuration or environment
+# hash literal in comma pairs or a qw list, and a bless literal; a
+# bare docker -e NAME with no value, judged not cheap safely, a
+# perl -e and an exec list standing in the same sources; putenv and
+# unsetenv; a coderef glob install and a quoted &_name export; a
+# parenthesised route literal; cmp and accessor dispatch,
+# punctuation actions, and a core section opener not at a line
+# start; credit judged per document but format-blind inside it, a
+# markdown shape in POD and a POD shape in markdown alike; an
+# environment or configuration common word in code context; an
+# unclosed fence or comment turning the rest of its own document;
+# offsetting within a floor and the diagnostic-only decay above;
+# help and version hardcoded, the plus two in the command count,
+# never enumerated from the switchboard; environment exclusions
+# global by name, never per file; a non-Git tree with no docs/wiki
+# skipping whole, export damage included; and this file shipping
+# in t/ as a CPAN skip_all where xt/ may be its cleaner home,
+# Ryan's ruling owed. Recomposition against current master, fresh
+# proofs and reviewers at head, and Hugo last are the gates after
+# this, never another scanner round by themselves.
 # dist.ini excludes docs/ from the distribution, so a tarball run
 # skips cleanly, as t/1166 does. Absence alone does not say tarball,
 # though: a Git checkout whose docs/wiki was deleted is damage, not
@@ -1162,7 +1242,8 @@ my %corpus_words   = map { $_ => 1 } $corpus =~ /([A-Za-z_][A-Za-z0-9_]*)/g;
 # Memoised on the whole text, the corpus being asked once per route.
 my %_code_rows_cache;
 
-# Rows of [ segment, line, kind ], parsed line by line so a segment
+# Rows of [ segment, line, kind, offset ], the offset where the
+# segment stands in its line, parsed line by line so a segment
 # keeps the line it stood on: a route needs route context on its
 # own line and an option alone is judged against the tool its line
 # names, neither of which a bare segment union can say. Fences in
@@ -1193,26 +1274,36 @@ sub _code_rows_in {
             my $joined = defined $continued ? "$continued $line" : $line;
             if ( $joined =~ s/\\\s*\z// ) { $continued = $joined; next }
             $continued = undef;
-            push @rows, [ $joined, $joined, 'fence' ];
+            push @rows, [ $joined, $joined, 'fence', 0 ];
             next;
         }
-        push @rows, [ $1, $line, 'heading' ]
-          if $line =~ /\A=(?:head[1-4]|item)\b[ \t]*(.*)\z/
+        push @rows, [ $1, $line, 'item', $-[1] ]
+          if $line =~ /\A=item\b[ \t]*(.*)\z/;
+        push @rows, [ $1, $line, 'heading', $-[1] ]
+          if $line =~ /\A=head[1-4]\b[ \t]*(.*)\z/
           || $line =~ /\A#{1,6} (.*)\z/;
-        push @rows, [ $1, $line, 'verbatim' ] if $line =~ /\A(?: {4,}|\t+)(\S.*)\z/;
-        push @rows, [ $line, $line, 'table' ] if $line =~ /\A\s*\|.*\|/;
-        push @rows, [ $1, $line, 'usage' ]
+        push @rows, [ $1, $line, 'verbatim', $-[1] ]
+          if $line =~ /\A(?: {4,}|\t+)(\S.*)\z/;
+        push @rows, [ $line, $line, 'table', 0 ] if $line =~ /\A\s*\|.*\|/;
+        push @rows, [ $1, $line, 'usage', $-[1] ]
           if $line =~ /\A\s*(?:[-*][ \t]+)?Usage:[ \t]*(.*)\z/;
-        push @rows, [ $1, $line, 'bullet' ]
+        push @rows, [ $1, $line, 'bullet', $-[1] ]
           if $line =~ /\A\s*[-*][ \t]+(--?[A-Za-z].*)\z/;
-        push @rows, [ $_, $line, 'inline' ] for $line =~ /`([^`\n]+)`/g;
-        push @rows, [ $_, $line, 'inline' ] for $line =~ /\*\*([^*]+)\*\*/g;
-        push @rows, [ $_, $line, 'inline' ] for $line =~ /C<([^>\n]*)>/g;
+        # The offset is this span's own, never the first text like it
+        # on the line: attribution below judges where a token really
+        # stands against d2, a foreign tool and a route method.
+        for my $span ( qr/`([^`\n]+)`/, qr/\*\*([^*]+)\*\*/,
+            qr/C<([^>\n]*)>/ )
+        {
+            while ( $line =~ /$span/g ) {
+                push @rows, [ $1, $line, 'inline', $-[1] ];
+            }
+        }
     }
     # A C<< span ends at its paragraph at the latest, so an unclosed
     # one cannot swallow the prose after it into code context. Its
     # own text is its context, it standing across lines.
-    push @rows, [ $_, $_, 'inline' ]
+    push @rows, [ $_, $_, 'inline', 0 ]
       for $text =~ /C<<\s*((?:(?!\n[ \t]*\n).)*?)\s*>>/gs;
     return $_code_rows_cache{$text} = \@rows;
 }
@@ -1241,33 +1332,77 @@ my $foreign_tool =
 # and-list alone (Ruth re-attack, mutation-proved: d2 log piped to
 # grep -f, d2 log or rm --x, a subshell cpanm and d2 wraps cpanm
 # --notest all credited before this), and a foreign tool standing
-# between d2 and the option makes it that tool's option. An option
-# alone on a line naming a foreign tool and no d2, or in CSS text,
-# is that tool's or a CSS variable: --line passed on C<--line> the
-# theme variable before this. A combined short group and an
-# attached value name their letters, -vf and -t50 being how a user
-# writes them.
+# between d2 and the option makes it that tool's option, d2 docker
+# being d2's own command and no foreign tool there. An option alone
+# is judged by the anchor its own clause attributes it to, never by
+# a d2 standing anywhere on the line (Maya: cpanm accepts --x, d2
+# does not, credited --x on the d2 after it), or in CSS text, where
+# it is that tool's or a CSS variable: --line passed on C<--line>
+# the theme variable before this. A combined short group is at most
+# three letters of one case, -vf being how a user writes it; a
+# longer or mixed-case run is an attached value and names its first
+# letter alone, -oFILE, -ojson, -Ilib and -t50 included, where
+# exploding it credited -F, -I, -L and -E out of a placeholder.
+
+# Whether the clause an option token stands in attributes it to a
+# foreign tool: the nearest anchor before it in that clause decides,
+# and with none before it the first anchor after it in the clause
+# does, a table pipe ending the after side so an option row whose
+# description names docker stays d2's row. d2 docker and d2 cpan
+# are d2's own commands, never a foreign anchor.
+sub _foreign_attributed {
+    my ( $line, $start, $end ) = @_;
+    my $anchors = sub {
+        my ($text) = @_;
+        my @found;
+        while ( $text =~ /(\bd2\b)|$foreign_tool/g ) {
+            my ( $own, $at ) = ( $1, $-[0] );
+            my $word = substr $text, $at, $+[0] - $at;
+            next
+              if !$own
+              && $word =~ /\A(?:docker|cpan)\z/
+              && substr( $text, 0, $at ) =~ /\bd2[ \t]+\z/;
+            push @found, $own ? 0 : 1;
+        }
+        return @found;
+    };
+    my $before = substr $line, 0, $start;
+    $before =~ s/.*[.;](?=\s)//s;
+    my @before = $anchors->($before);
+    return $before[-1] if @before;
+    my $after = substr $line, $end;
+    $after =~ s/[|.;].*//s;
+    my @after = $anchors->($after);
+    return @after ? $after[0] : 0;
+}
+
 sub _options_named_in {
     my ($text) = @_;
     my %named;
     for my $row ( @{ _code_rows_in($text) } ) {
-        my ( $segment, $line, $kind ) = @$row;
+        my ( $segment, $line, $kind, $offset ) = @$row;
         while ( $segment =~ /(?<![A-Za-z0-9_-])(--[A-Za-z][A-Za-z0-9_-]*|-[A-Za-z]\d[\w.]*|-[A-Za-z]+|-\?)(?![A-Za-z0-9_-])/g ) {
-            my ( $token, $before ) = ( $1, substr $segment, 0, $-[1] );
+            my ( $token, $at ) = ( $1, $-[1] );
+            my $before = substr $segment, 0, $at;
             my @options =
                 $token =~ /\A(?:--|\-\?\z)/ ? ($token)
-              : $token =~ /\A-([A-Za-z])\d/ ? ("-$1")
-              : map { "-$_" } split //, substr $token, 1;
+              : $token =~ /\A-(?:[a-z]{1,3}|[A-Z]{1,3})\z/
+              ? map { "-$_" } split //, substr $token, 1
+              : ( substr $token, 0, 2 );
             my $operators = $kind eq 'table' ? qr/[^;]/ : qr/[^;|]/;
-            my $d2_led =
-              $before =~ /\bd2\b((?:(?!&&|\|\||\$\()$operators)*)\z/
-              && $1 !~ $foreign_tool;
+            my $d2_led = 0;
+            if ( $before =~ /\bd2\b((?:(?!&&|\|\||\$\()$operators)*)\z/ ) {
+                my $between = $1;
+                $between =~ s/\A[ \t]+docker\b//;
+                $d2_led = $between !~ $foreign_tool;
+            }
             my $alone = $before =~ /\A[\s\[\(\|<]*
                     (?: --?[A-Za-z][A-Za-z0-9_-]* (?:=[^\s,\|\]]*)?
                         (?:[ \t]+(?!--?[A-Za-z])[^\s,\|\]]+)?
                         [\s,\|\/\[\(\]]* )*\z/x
               && $line !~ /\bCSS\b|var\(--/
-              && !( $line =~ $foreign_tool && $line !~ /\bd2\b/ );
+              && !_foreign_attributed( $line, $offset + $at,
+                $offset + $at + length $token );
             $named{$_} = 1
               for grep {1} ( $d2_led || $alone
                 || ( $kind eq 'usage' && $segment !~ $foreign_tool ) )
@@ -1844,14 +1979,22 @@ sub _eq_literals {
         return if defined $double && $double =~ /(?<!\\)[\$\@][\w{]/;
         $found{ $single // $double } = 1;
     };
+    # A defaulted variable is the same dispatch (Maya: (($action
+    # // '') eq "new") enumerated nothing, the ordinary undef guard
+    # a dispatcher writes, and a $path guard is the same route).
+    # Parentheses and a quoted defined-or or or default stand
+    # around the variable in either operand order, nothing wider: a
+    # computed or accessor expression stays a named residual.
+    my $operand =
+      qr/\(?\s*\$(?:$var)\b(?:\s*(?:\/\/|\|\|)\s*(?:'[^']*'|"[^"]*"|q\{\}))?\s*\)?/;
     $take->( $1, $2 )
-      while $text =~ /\$(?:$var)\b\s+(?:eq|ne)\s+(?:'($value)'|"($value)")/g;
+      while $text =~ /$operand\s*\b(?:eq|ne)\b\s*(?:'($value)'|"($value)")/g;
     $take->( $1, $2 )
-      while $text =~ /(?:'($value)'|"($value)")\s+(?:eq|ne)\s+\$(?:$var)\b/g;
+      while $text =~ /(?:'($value)'|"($value)")\s*\b(?:eq|ne)\b\s*$operand/g;
     $found{$1} = 1
-      while $text =~ /\$(?:$var)\b\s+(?:eq|ne)\s+qq?\s*[\{\(\[<~]($value)[\}\)\]>~]/g;
+      while $text =~ /$operand\s*\b(?:eq|ne)\b\s*qq?\s*[\{\(\[<~]($value)[\}\)\]>~]/g;
     $found{$1} = 1
-      while $text =~ /qq?\s*[\{\(\[<~]($value)[\}\)\]>~]\s+(?:eq|ne)\s+\$(?:$var)\b/g;
+      while $text =~ /qq?\s*[\{\(\[<~]($value)[\}\)\]>~]\s*\b(?:eq|ne)\b\s*$operand/g;
     return sort keys %found;
 }
 
@@ -1901,9 +2044,21 @@ sub _helper_aliases_in {
     my ($text) = @_;
     $text = _without_code_shaped_strings( _code_without_comments($text) );
     my ($body) = $text =~ /sub helper_aliases \{(.*?)\n\}/s;
+    $body //= '';
     my %aliases;
-    while ( ( $body // '' ) =~ /(?:'([^\s']+)'|"([^\s"]+)"|([\w-]+))\s*=>\s*(?:'([\w-]+)'|"([\w-]+)"|qq?\s*[\{\(\[<~]([\w-]+)[\}\)\]>~])/g ) {
+    # A target may be punctuation exactly as a key may (Maya: an
+    # alias onto '?' stood in no denominator, the key alphabet
+    # having been widened and the target left word-shaped).
+    while ( $body =~ /(?:'([^\s']+)'|"([^\s"]+)"|([\w-]+))\s*=>\s*(?:'([^\s']+)'|"([^\s"]+)"|qq?\s*[\{\(\[<~]([^\s\}\)\]>~]+)[\}\)\]>~])/g ) {
         $aliases{ $1 // $2 // $3 } = $4 // $5 // $6;
+    }
+    # An alias added after the table is the same alias (Maya:
+    # $a{new} = 'alpha' in helper_aliases resolved a word no
+    # denominator held). A hash or hash-reference write of a quoted
+    # word in this body alone counts, bare or quoted key; a numeric
+    # or computed write is no alias spelling here.
+    while ( $body =~ /\$[A-Za-z_]\w*\s*(?:->\s*)?\{\s*(?:'([^\s']+)'|"([^\s"]+)"|([\w-]+))\s*\}\s*=(?![=>~])\s*(?:'([^\s']+)'|"([^\s"]+)")/g ) {
+        $aliases{ $1 // $2 // $3 } = $4 // $5;
     }
     return \%aliases;
 }
@@ -1934,6 +2089,46 @@ sub _alias_documented {
     my ( $alias, $text ) = @_;
     my $a = quotemeta $alias;
     return ( $text =~ /(?:C<$a>|`$a`)/ || _command_documented( $alias, $text ) ) ? 1 : 0;
+}
+
+# An action is documented in command context alone (Maya, action
+# prose vacuity: the whole phrase anywhere in the Help catalogue or
+# the bin POD discharged it, so a description saying log all errors
+# held log all green with no usage row at all, the alias vacuity
+# reopened for actions). d2-led in either text, whitespace flattened
+# so a POD wrap between d2 and the command still names it; a Help
+# field led by the action in usage shape, never by the action and a
+# plain prose word; or the action leading a code segment in the POD,
+# ticks, C<...>, a fence, verbatim, a Usage row, an item or a table
+# cell, a heading being prose with a larger font. A prose-only
+# mention stays red by design: collector logs, whose Help description
+# says logs is accepted and whose usage row names log alone, is that
+# red today, routed for a usage word and never allowlisted here.
+sub _action_documented {
+    my ( $action, $catalogue, $pod ) = @_;
+    for my $text ( $catalogue, $pod ) {
+        my $flat = $text;
+        $flat =~ s/\s+/ /g;
+        return 1 if _whole_name_in( "d2 $action", $flat );
+    }
+    my $flat_pod = $pod;
+    $flat_pod =~ s/\s+/ /g;
+    return 1 if $flat_pod =~ /(?:C<|`)\Q$action\E(?![\w-])/;
+    for my $line ( split /\n/, $catalogue ) {
+        return 1
+          if $line =~ /\A\Q$action\E(?![\w-])(?:\z|\s+(?:\[|<|-|\||\())/;
+    }
+    for my $row ( @{ _code_rows_in($pod) } ) {
+        my ( $segment, $line, $kind ) = @$row;
+        next if $kind eq 'heading';
+        my @parts = $kind eq 'table' ? split( /\|/, $segment ) : ($segment);
+        for my $part (@parts) {
+            $part =~ s/\A\s+//;
+            $part =~ s/\A(?:C<|`|\*\*)//;
+            return 1 if $part =~ /\A\Q$action\E(?![\w-])/;
+        }
+    }
+    return 0;
 }
 
 {
@@ -2443,7 +2638,7 @@ is_deeply(
 
 {
     my %actions;
-    # A floor per parser, at its count today, not one floor for the
+    # A floor per parser, at its count when set, not one floor for the
     # face: renaming $action in the api dispatcher dropped the face
     # from 61 to 58 and the old floor of 57 still passed (Ruth). A
     # genuine removal lowers its own parser floor in the same change.
@@ -2522,7 +2717,7 @@ is_deeply(
     my @stale = grep { !$actions{$_} } sort keys %excluded;
     is_deeply( \@stale, [], 'CLI actions: no stale exclusion' ) or diag "@stale";
     my @units = grep { !$excluded{$_} } sort keys %actions;
-    my @missing = grep { !_whole_name_in( $_, $help ) && !_whole_name_in( $_, $bin_pod ) } @units;
+    my @missing = grep { !_action_documented( $_, $help, $bin_pod ) } @units;
     _judge( 'CLI actions', scalar @units, \@missing, 73 );
 }
 
@@ -2548,20 +2743,39 @@ sub _getopt_blocks {
     # The parser object and a call with no parentheses are the same
     # specification list (self-attack: $p->getoptions(...) and
     # GetOptions 'x=s' => $x or die stood in no block at all). A
-    # parenthesis-free call runs to its semicolon, tokens stepped
-    # over so a semicolon in a default string ends nothing.
+    # parenthesis-free call runs to its semicolon or to the operator
+    # or modifier after its list, at its own level alone, tokens
+    # stepped over so a semicolon in a default string or a callback
+    # ends nothing and the die string after an or is no specification.
     while ( $text =~ /(?:\b(?:GetOptionsFromArray|_get_options_from_array|GetOptions)|->\s*getoptions(?:fromarray)?)\s*/g ) {
-        my $start = pos($text);
+        my ( $named, $start ) = ( $-[0], pos($text) );
+        # A definition is no call: sub _get_options_from_array and
+        # its body, every string in the subs after it at its own
+        # level included, specified eight phantom options on the
+        # real tree where the depth walk first read past its first
+        # semicolon, probed below.
+        next if substr( $text, 0, $named ) =~ /\bsub\s+\z/;
         my $end;
         if ( substr( $text, $start, 1 ) eq '(' ) {
             $end = _span_end( $text, $start, 1 );
         }
         else {
             $end = $start;
+            my $depth = 0;
             while ( $end < length $text ) {
                 my $token = _token_end( $text, $end );
                 if ( defined $token ) { $end = $token; next }
-                last if substr( $text, $end, 1 ) eq ';';
+                my $char = substr $text, $end, 1;
+                if ( !$depth ) {
+                    last if $char eq ';';
+                    last if substr( $text, $end ) =~ /\A(?:\|\||&&)/;
+                    last
+                      if $end > $start
+                      && substr( $text, $end - 1, 1 ) =~ /\s/
+                      && substr( $text, $end ) =~ /\A(?:or|and|if|unless)\b/;
+                }
+                $depth++ if $char =~ /[\(\{\[]/;
+                $depth-- if $depth && $char =~ /[\)\}\]]/;
                 $end++;
             }
         }
@@ -2572,13 +2786,21 @@ sub _getopt_blocks {
 }
 
 # The option names one source specifies, a "!" boolean owing its
-# --no- spelling too.
+# --no- spelling too. A specification is a specification where the
+# list ends as well as where a comma, a fat comma or a closing
+# parenthesis follows it (Maya: a parenthesis-free final spec,
+# GetOptions \%o, "new=s{1,3}" or die, and the same list ending at
+# its semicolon, enumerated nothing after the last comma). The block
+# above ends before the operator, so list end is the whole widening:
+# an or or if lookahead inside the block took callback strings,
+# return 'ARRAY' if and friends, for specifications, phantoms on
+# the real tree, probed and removed before this landed.
 sub _option_names_in {
     my ($source) = @_;
     my %options;
     for my $block ( _getopt_blocks($source) ) {
         $block =~ s/\bqq?\s*[\{\(\[<~\/!#|]([A-Za-z?][\w|!:+=@%_?-]*)[\}\)\]>~\/!#|]/'$1'/g;
-        while ( $block =~ /(?:'((?:[A-Za-z][A-Za-z0-9_-]*|\?)(?:\|(?:[A-Za-z][A-Za-z0-9_-]*|\?))*)(!|\+|=[siof][\@\%]?(?:\{\d*,?\d*\})?|:(?:\+|[siof][\@\%]?(?:\{\d*,?\d*\})?|-?\d+))?'|"((?:[A-Za-z][A-Za-z0-9_-]*|\?)(?:\|(?:[A-Za-z][A-Za-z0-9_-]*|\?))*)(!|\+|=[siof][\@\%]?(?:\{\d*,?\d*\})?|:(?:\+|[siof][\@\%]?(?:\{\d*,?\d*\})?|-?\d+))?")(?=\s*(?:=>|,|\)))/g ) {
+        while ( $block =~ /(?:'((?:[A-Za-z][A-Za-z0-9_-]*|\?)(?:\|(?:[A-Za-z][A-Za-z0-9_-]*|\?))*)(!|\+|=[siof][\@\%]?(?:\{\d*,?\d*\})?|:(?:\+|[siof][\@\%]?(?:\{\d*,?\d*\})?|-?\d+))?'|"((?:[A-Za-z][A-Za-z0-9_-]*|\?)(?:\|(?:[A-Za-z][A-Za-z0-9_-]*|\?))*)(!|\+|=[siof][\@\%]?(?:\{\d*,?\d*\})?|:(?:\+|[siof][\@\%]?(?:\{\d*,?\d*\})?|-?\d+))?")(?=\s*(?:=>|,|\))|\s*\z)/g ) {
             my ( $names, $kind ) = ( $1 // $3, $2 // $4 // '' );
             for my $name ( split /\|/, $names ) {
                 $options{ length($name) == 1 ? "-$name" : "--$name" } = 1;
@@ -2925,8 +3147,10 @@ is_deeply(
         $options{$_} = 1 for _manual_options_in( $source, 1 );
     }
     my %ps1_options = %{ _ps1_options_in( _slurp( _path('xlib/Ps1Engine.h') ) ) };
-    is( scalar keys %ps1_options, 9,
-        'CLI options: the ps1 option table and its booleans still parse' );
+    # A floor, never an exact count (Maya): Ryan's ruling is growth
+    # passes and shrink fails on every face, and an is(9) here red
+    # the first ps1 option anyone added, documented or not.
+    _floor( 'CLI options ps1', scalar keys %ps1_options, 9 );
     $options{$_} = 1 for keys %ps1_options;
 
     my @units   = sort keys %options;
@@ -4843,34 +5067,66 @@ sub _routes_in {
 # and all, so /status~legacy alone does not name /status either,
 # and a slash goes on being part of the token on both sides, an at
 # sign likewise, so /releases@current alone does not name /releases.
-# The
-# root route must stand backticked or in C<...>.
+# The root route stands backticked or in C<...>, or bare only where a
+# method names it directly or in the method cell before it.
 sub _route_documented {
     my ( $route, $text ) = @_;
-    # Route context on the route's own line (Ruth, union
-    # unfalsifiable, mutation-proved: a backticked /tmp on a Linux
-    # page, a Cleaning /tmp heading, ls /etc in a fence and the
-    # filesystem root all credited before this, code context alone
-    # saying nothing about whose path it was). A method, or the
-    # words route, endpoint, redirect, HTTP, URL or WebSocket, on
-    # that line is what makes a path a route row. Every route held
-    # today has a method table row in HTTP-API, the root included,
-    # checked before this landed, so no real route is excused or
-    # false-redded by it. A URL or a host and port path credits
-    # nothing: URLs are stripped per document and the digit before
-    # the slash breaks the token, both probe-held.
+    # Route context next to the token itself, never anywhere on its
+    # line (Ruth, union unfalsifiable, then Maya: context anywhere
+    # on the line credited a filesystem path in a route row's
+    # description cell, cache in /tmp beside a GET for another route,
+    # a /tmp with routes named later in the line, and a bare slash
+    # in HTTP / HTTPS or files / directories as the root). A token
+    # counts where a capital method stands directly before it, where
+    # the table cell before its cell is methods alone, a route cell
+    # listing several routes included, or where route, endpoint or
+    # redirect stands directly after it and one of those, WebSocket,
+    # URL or HTTP directly before it. Every route held today has a
+    # method table row in HTTP-API, the root included, checked
+    # occurrence by occurrence before this landed, so no real route
+    # is excused or false-redded by it. A URL or a host and port path
+    # credits nothing: URLs are stripped per document and the digit
+    # before the slash breaks the token, both probe-held.
     # Methods in capitals alone (self-attack: the case-blind scan
     # this replaces read "get `/tmp` cleaned", "delete `/etc` now"
     # and "options for `/x`" as route rows, English verbs all).
-    my $context =
-      qr/\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|QUERY)\b|(?i:\b(?:routes?|endpoints?|redirect\w*|HTTP|URLs?|WebSocket)\b)/;
+    my $method = qr/(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|QUERY)/;
     for my $row ( @{ _code_rows_in($text) } ) {
-        my ( $segment, $line ) = @$row;
-        next if $line !~ $context && $segment !~ $context;
-        return 1
-          if $route eq '/'
-          ? $segment =~ m{(?:`/`|C</>|\A/\z|\s/[\s,;:.)\]]|\s/\z)}
-          : $segment =~ /(?<![\w\/.~@*+%&=-])(?<![\w\/][;,!()\$\[\]])\Q$route\E(?![\w\/.~@*+%&=-]|\?(?![A-Za-z_]\w*=)|:[A-Za-z_]|[;,!()\$\[\]][\w\/])/;
+        my ( $segment, $line, $kind, $offset ) = @$row;
+        my @tokens;
+        if ( $route eq '/' ) {
+            push @tokens, [ $-[0], $+[0] ]
+              while $segment =~ m{(?<![\w\/.~@*+%&=-])/(?![\w\/.~@*+%&=-])}g;
+        }
+        else {
+            push @tokens, [ $-[0], $+[0] ]
+              while $segment =~ /(?<![\w\/.~@*+%&=-])(?<![\w\/][;,!()\$\[\]])\Q$route\E(?![\w\/.~@*+%&=-]|\?(?![A-Za-z_]\w*=)|:[A-Za-z_]|[;,!()\$\[\]][\w\/])/g;
+        }
+        for my $token (@tokens) {
+            my ( $start, $end ) = ( $offset + $token->[0], $offset + $token->[1] );
+            my $before = substr $line, 0, $start;
+            my $after  = substr $line, $end;
+            my $ticked = $before =~ /(?:`|C<)\z/ && $after =~ /\A(?:`|>)/;
+            # A slash between methods is a separator, not the root.
+            next if $route eq '/' && $after =~ /\A[ \t]+$method\b/;
+            return 1 if $before =~ /\b$method[ \t]+(?:`|<)?\z/;
+            if ( $line =~ /\A\s*\|/ ) {
+                my @cells = split /\|/, $line, -1;
+                my $cell  = () = $before =~ /\|/g;
+                my $prior = $cell ? $cells[ $cell - 1 ] // '' : '';
+                $prior =~ s/\A\s+|\s+\z//g;
+                return 1
+                  if $prior =~ /\A$method(?:\s*,\s*$method)*\z/
+                  && ( $route ne '/' || $ticked
+                    || ( $cells[$cell] // '' ) =~ /\A\s*\/\s*\z/ );
+            }
+            next if $route eq '/' && !$ticked;
+            return 1
+              if $after =~ /\A[`>)\]]*[ \t]+(?:routes?|endpoints?|redirect\w*)\b/i;
+            return 1
+              if $before =~
+              /\b(?:routes?|endpoints?|redirect\w*|WebSocket|URLs?|HTTP)[ \t]*:?[ \t]+(?:C<|`)?\z/i;
+        }
     }
     return 0;
 }
@@ -5011,7 +5267,7 @@ ok( !_route_documented( '/tmp', 'cache lives in `/tmp` on Linux' )
 
 {
     # Every module, not the two route files alone (Ruth two-file
-    # scope), with an exact floor per route file: App alone was the
+    # scope), with a named floor per route file: App alone was the
     # whole union and DancerApp a subset, so its scanner could die
     # and the union floor still pass.
     my %route_floors = (
@@ -6207,6 +6463,151 @@ sub _image_verdict {
           . 'a.png, and a query, apng and tiff reference counts' );
 }
 
+# ---- Maya bounded minimum probes (19 Dec 2026) ----------------------
+
+{
+    ok( !_action_documented( 'log all', 'Print logs. Please log all errors today.', '' )
+          && !_action_documented( 'log all', "log all errors are printed\n", '' )
+          && !_action_documented( 'collector logs',
+            'Print one or all collector logs; logs is accepted.', '' )
+          && !_action_documented( 'log all', '', "=head2 log all errors\n" )
+          && _action_documented( 'log all', 'd2 log all [-t]', '' )
+          && _action_documented( 'log all', "log all [-t] [--tail N]\n", '' )
+          && _action_documented( 'open-file rg', '', "C<d2\nopen-file rg help> dies\n" )
+          && _action_documented( 'log all', '', 'the C<log all> form' )
+          && _action_documented( 'log all', '', "=item log all\n" )
+          && _action_documented( 'log all', '', '| log all | every log |' )
+          && _action_documented( 'log all', '', "    log all [-t]\n" ),
+        'gate probe: an action in prose, a prose-led Help field or a '
+          . 'heading credits nothing, and a d2-led, wrapped d2-led, '
+          . 'usage-led, C<...>, item, table cell and verbatim action counts' );
+
+    is_deeply(
+        [   sort keys %{
+                _option_names_in(
+                    join "\n",
+                    q{GetOptions \%o, "gate-final=s{1,3}" or die "gate-phantom";},
+                    q{GetOptions \%p, 'gate-first=s', 'gate-semi=s';},
+                    q{GetOptions \%q, 'gate-cb=s' => sub { my $x = 1 or 2; return $x; }, 'gate-after-cb=s' || die 'gate-other-phantom';},
+                    q{GetOptions \%r, 'gate-modifier=s' if $wanted;},
+                    q{sub _get_options_from_array { my $x = 'gate-definition'; return 1; }},
+                )
+            }
+        ],
+        [qw(--gate-after-cb --gate-cb --gate-final --gate-first --gate-modifier --gate-semi)],
+        'gate probe: a parenthesis-free final, semicolon-ended, '
+          . 'callback and modifier specification are enumerated, and '
+          . 'a die string after the list and a wrapper definition are '
+          . 'no specification' );
+
+    is_deeply(
+        [   [ _actions_in(
+                join( "\n",
+                    q{if ( (($action // '') eq "gate-new") ) { }},
+                    q{if ( 'gate-reversed' eq ($action || '') ) { }},
+                    q{if ( ($sub // 'list') eq 'gate-defaulted' ) { }},
+                    q{if ( $action->name eq 'gate-accessor' ) { }},
+                ),
+                [qw(action sub)] ) ],
+            [ _routes_in(q{if ( (($path // '') eq '/gate-guarded') ) { }}) ],
+        ],
+        [ [qw(gate-defaulted gate-new gate-reversed)], ['/gate-guarded'] ],
+        'gate probe: a defaulted dispatch variable in either operand '
+          . 'order and a defaulted path are enumerated, and an '
+          . 'accessor expression is not' );
+
+    is_deeply(
+        _helper_aliases_in(
+            join "\n",
+            'sub helper_aliases {',
+            q{    my %a = ( real => 'alpha', qmark => '?' );},
+            q{    $a{gate-new} = 'alpha';},
+            q{    $a{'?'} = 'help';},
+            q{    $a->{gate-ref} = "beta";},
+            q{    $a{gate-count} = 1;},
+            '    return \%a;',
+            '}',
+            '',
+        ),
+        { real => 'alpha', qmark => '?', 'gate-new' => 'alpha',
+          '?' => 'help', 'gate-ref' => 'beta' },
+        'gate probe: an incremental hash and hash-reference alias and '
+          . 'a punctuation target are enumerated, and a numeric write '
+          . 'is no alias' );
+
+    is_deeply(
+        [   [ sort keys %{ _options_named_in(
+                join "\n",
+                'cpanm accepts `--gate-foreign`, d2 does not.',
+                'The `--gate-after` spelling is a cpanm one, d2 has none.',
+                'd2 does not accept what cpanm calls `--gate-nearest`.',
+            ) } ],
+            [ sort keys %{ _options_named_in(
+                join "\n",
+                'cpanm is installed first. The `--gate-own` spelling follows.',
+                'bare C<d2 docker list> does. C<--gate-docker> is its own.',
+                '```',
+                'd2 docker compose --gate-compose --dry-run',
+                '```',
+                '| `--gate-row` | the docker environment it sets |',
+            ) } ],
+        ],
+        [ [], [qw(--dry-run --gate-compose --gate-docker --gate-own --gate-row)] ],
+        'gate probe: an option attributed to a foreign tool in its own '
+          . 'clause credits nothing whatever d2 stands elsewhere on '
+          . 'the line, and a new sentence, d2 docker, a d2 docker '
+          . 'command line and an option row naming docker count' );
+
+    is_deeply(
+        [ sort keys %{ _options_named_in(
+            "```\nd2 log -oFILE -ojson -Ilib -MJSON -vf -t50 -ePATTERN\n```") } ],
+        [qw(-I -M -e -f -o -t -v)],
+        'gate probe: an attached placeholder or value names its first '
+          . 'letter alone, never the letters of FILE, json, lib or '
+          . 'PATTERN, and a combined short group and -t50 count' );
+
+    ok( !_route_documented( '/tmp', '| GET | `/login` | cache in `/tmp` |' )
+          && !_route_documented( '/tmp', 'cache in `/tmp`; routes are below' )
+          && !_route_documented( '/tmp', 'the route table is below; cache in `/tmp`' )
+          && !_route_documented( '/', "# HTTP / HTTPS\n" )
+          && !_route_documented( '/', '| GET | files / directories |' )
+          && !_route_documented( '/', "# GET / POST\n" )
+          && _route_documented( '/login', '| GET | `/login` | cache in `/tmp` |' )
+          && _route_documented( '/gate-two',
+            '| GET, POST | `/gate-one`, `/gate-two` | both |' )
+          && _route_documented( '/gate-ws', 'the WebSocket `/gate-ws` stream' )
+          && _route_documented( '/', "```\nGET /\n```" )
+          && _route_documented( '/', '| GET | / | the editor |' ),
+        'gate probe: route context anywhere on a line, a description '
+          . 'cell path and a bare separator slash credit nothing, and '
+          . 'a method cell listing several routes, a WebSocket token '
+          . 'and a method-named root count' );
+
+    my $catalogue = _help_catalogue_text(
+        join "\n",
+        q~my %COMMANDS = ( alpha => { usage => 'd2 alpha',~,
+        q~    # usage => 'd2 gate-ghost-usage',~,
+        q~    # description => 'd2 gate-ghost-description',~,
+        q~    description => 'Alpha real.' } );~,
+        q~my %OPTIONS = ();~,
+    );
+    ok( _command_documented( 'alpha', $catalogue )
+          && !_command_documented( 'gate-ghost-usage', $catalogue )
+          && !_command_documented( 'gate-ghost-description', $catalogue )
+          && scalar( keys %{ _ps1_options_in(
+                q{static const char *const names[] = { "jobs", "gate-grown" };} ) } ) == 2,
+        'gate probe: a comment inside %COMMANDS, between its real '
+          . 'fields and not after the catalogue, credits no command, '
+          . 'and a grown ps1 table parses grown for its floor' );
+}
+
+# The cell count itself is held (Maya: done_testing alone passed a
+# deleted probe block without a word). Adding a cell raises this
+# number in the same change; deleting one without lowering it here
+# is the silent loss this names. The skip and missing-input shapes
+# above end before any face and never reach it.
+is( Test::More->builder->current_test, 159,
+    'gate cells: every probe and face cell still stands' );
 
 done_testing();
 
@@ -6241,9 +6642,10 @@ When adding or renaming a public sub, command, action, option,
 configuration key, environment variable, literal route or exported
 name, and when changing a scanner here. A failure names the unit:
 document it, or exclude it by name with a reason where it is truly
-internal. A floor passes on growth and fails on shrink; raise a
-stale floor exactly to the count it diagnoses, and never weaken a
-floor to go green.
+internal. A floor passes on growth and fails only on shrink
+below it; raise a stale floor to the count it diagnoses in the
+same change, the diagnostic alone being the conscious decay the
+header names, and never weaken a floor to go green.
 
 =head1 HOW TO USE
 
@@ -6280,14 +6682,21 @@ exclusion fails too, so the lists cannot rot into an allowlist.
 =head1 EXPECTED STATE
 
 Not green on the base this branch stands on, and this POD does not
-claim it: at 18 Dec 2026 the honest reds are the CLI actions
-"log all", whose documentation row lands in another change and
-clears on composition with it, and "logs all", "logs web" and
-"logs collector", held once the logs word carried its scopes as log
-does and named on no page yet, and
+claim it: at 19 Dec 2026 the honest reds are the CLI actions
+"collector logs", named in Help prose alone once an action needed
+command context, "log all", whose documentation row lands in
+another change and clears on composition with it, and "logs all",
+"logs web" and "logs collector", held once the logs word carried
+its scopes as log does and named in no command context yet, and
 Developer::Dashboard::GoRoutine::import, found by the glob scan in
-the self-attack round and undocumented by name until Tim names it. A red face lists its gaps by name
-for Ryan to route, never a silent allowlist. Scanner probes in the
-file keep each selector honest.
+the self-attack round and undocumented by name until Tim names it.
+Counts on this base: subs 658, commands 47, actions 73, options
+90, configuration 110, environment 121, routes 15, exports 140
+and images 41, every floor at least its count and none exact, a
+diagnostic-only stale line being the conscious decay the header
+names. D2_FONT_DIR stays excluded and stale-checked, Ryan's ruling
+owed. A red face lists its gaps by name for Ryan to route, never a
+silent allowlist. Scanner probes in the file keep each selector
+honest, and the cell count is held too.
 
 =cut
