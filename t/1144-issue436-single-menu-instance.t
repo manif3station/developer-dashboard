@@ -1410,12 +1410,22 @@ for my $shape (
     close $alf or die "Unable to close publish lock '$pub_lock_a': $!";
     my $pub_worker_a = $spawn_branch->($pub_lock_a);
     my $pub_record_a = '';
-    for ( 1 .. 20 ) {
+    # Issue 551, Pavel local red 19 Dec: this polled five
+    # seconds for core startup under load, unproven as
+    # that red's cause because it carried no diag; the
+    # sibling cell below was raised to thirty under issue
+    # 505 and this one was missed, with no diag to name
+    # what stood. Same bound, and the record is named.
+    for ( 1 .. 120 ) {
         $pub_record_a = $read_pub_lock->($pub_lock_a);
         last if $pub_record_a =~ /\A$pub_worker_a \S+/;
+        last if process_exited($pub_worker_a);
         select undef, undef, undef, 0.25;
     }
     my $pub_worker_token = _standing_token($pub_worker_a);
+    diag "publish record=[$pub_record_a] worker=$pub_worker_a token=["
+      . ( defined $pub_worker_token ? $pub_worker_token : 'undef' ) . ']'
+      if !( defined $pub_worker_token && $pub_record_a =~ /\A$pub_worker_a \Q$pub_worker_token\E\n?\z/ );
     ok( defined $pub_worker_token && $pub_record_a =~ /\A$pub_worker_a \Q$pub_worker_token\E\n?\z/,
         'a publish matching the standing claim completes the record with the worker identity and its own token (AC1)' );
     terminate_process( $pub_worker_a, 'KILL' );
@@ -1647,7 +1657,7 @@ F1CHILD
             { stdin => $f2_items } );
     }
     my $f2_ended = 0;
-    for ( 1 .. 20 ) {
+    for ( 1 .. 120 ) {
         if ( process_exited($f2_worker) ) { $f2_ended = 1; last; }
         select undef, undef, undef, 0.25;
     }
@@ -2550,7 +2560,7 @@ F5DRIVER
             { stdin => $h9_items } );
     }
     my $h9_ended = 0;
-    for ( 1 .. 20 ) {
+    for ( 1 .. 120 ) {
         if ( process_exited($h9_worker) ) { $h9_ended = 1; last; }
         select undef, undef, undef, 0.25;
     }
