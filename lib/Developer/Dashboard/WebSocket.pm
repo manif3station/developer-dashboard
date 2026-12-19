@@ -443,7 +443,7 @@ sub _envelope_form {
 # Output: nothing.
 sub _send_refusal {
     my ( $state, $client, $identity, $message ) = @_;
-    _queue_envelope( $client, $identity, $message,
+    _queue_bounded_refusal( $client, $identity, $message,
         kind => 'refusal', refusal_kind => 'send' );
     _flush_client( $state, $client );
     return;
@@ -1307,7 +1307,21 @@ sub _select_ready {
 # Output: nothing.
 sub _accept_clients {
     my ( $cfg, $state ) = @_;
+    # The handshake phase is bounded by MAX_CLIENTS like the
+    # open phase (issue 549 security scan): a socket that never
+    # speaks stands until the reap, so an uncapped accept is an
+    # uncapped descriptor table. Counted before the loop and
+    # carried through it, so a bulk backlog cannot jump the
+    # cap in one call; connections past it are accepted and
+    # closed, never left pending to spin the listener.
+    my $handshaking = grep { ( $_->{phase} // '' ) eq 'handshake' }
+      values %{ $state->{clients} };
     while ( my $sock = $state->{listener}->accept ) {
+        if ( $handshaking >= MAX_CLIENTS ) {
+            close $sock;
+            next;
+        }
+        $handshaking++;
         $sock->blocking(0);
         my $peer = $sock->peerhost;
         my $fd   = fileno $sock;
@@ -1688,6 +1702,11 @@ sub _parse_frame {
         $offset += 8;
     }
     return -1 if $length > MAX_FRAME_PAYLOAD;
+    # RFC 6455 control frames (issue 549 security scan): 125
+    # bytes at most, never fragmented. Judged here at the frame
+    # layer, so an oversized ping is never echoed whole as a
+    # pong and no control payload reaches a queue unbounded.
+    return -1 if $opcode >= 8 && ( !$fin || $length > 125 );
     my $mask = '';
     if ($masked) {
         return if length $buffer < $offset + 4;
@@ -1740,8 +1759,19 @@ sub _queue_frame {
     # (issue 549): the 4001 or 4002 frame ends the stream.
     return if ( $client->{phase} // '' ) eq 'draining';
     return if $client->{overflow};
-    $client->{out} .= _frame_bytes( $opcode, $payload );
-    $client->{overflow} = 1 if length $client->{out} > MAX_OUT_BUFFER;
+    # The retained-bytes ceiling (issue 549 security scan): a
+    # frame that would carry the queue past MAX_OUT_BUFFER is
+    # refused whole and sets the latch, never appended first -
+    # one frame could otherwise retain megabytes past the cap.
+    # The frames before it stay, so the loud 4002 close behind
+    # them still parses, and the latch means the refusal is
+    # never a silent discard with a hole in the stream.
+    my $frame = _frame_bytes( $opcode, $payload );
+    if ( length( $client->{out} ) + length($frame) > MAX_OUT_BUFFER ) {
+        $client->{overflow} = 1;
+        return;
+    }
+    $client->{out} .= $frame;
     return;
 }
 
@@ -1803,8 +1833,40 @@ sub _queue_envelope {
 # Output: nothing.
 sub _queue_subscription_refusal {
     my ( $client, $identity, $message ) = @_;
-    _queue_envelope( $client, $identity, $message,
+    _queue_bounded_refusal( $client, $identity, $message,
         kind => 'refusal', refusal_kind => 'subscription' );
+    return;
+}
+
+# _queue_bounded_refusal($client, $identity, $message, %extra)
+# One refusal envelope, bounded whole (issue 549 security
+# scan). A refusal echoes a client-named identity, and control
+# characters escape sixfold in JSON, so a hostile half-megabyte
+# identity drew a multi-megabyte answer retained on a socket
+# that never reads. An answer inside MAX_HANDSHAKE_BYTES - the
+# bound a whole request head already takes - travels exact, so
+# ordinary identities are refused by their exact name; past it
+# the identity and the message are cut to a named prefix, the
+# refusal still named, never echoed unbounded and never
+# silently swallowed. A cut identity no longer routes to the
+# page entry that named it: that is the price of the bound, and
+# no lawful page names an identity anywhere near it.
+# Input: client record, identity, refusal text, envelope fields.
+# Output: nothing.
+sub _queue_bounded_refusal {
+    my ( $client, $identity, $message, %extra ) = @_;
+    my $text = _envelope( $identity, $message, %extra );
+    if ( length($text) > MAX_HANDSHAKE_BYTES - 10 ) {
+        my $cut = sub {
+            my ($value) = @_;
+            $value = '' if !defined $value;
+            return length($value) > 512
+              ? substr( $value, 0, 512 ) . '...'
+              : $value;
+        };
+        $text = _envelope( $cut->($identity), $cut->($message), %extra );
+    }
+    _queue_text( $client, $text );
     return;
 }
 
@@ -1834,6 +1896,24 @@ sub _queue_subscription_refusal {
 sub _begin_draining_close {
     my ( $state, $client, $code, $reason, $bound, $now ) = @_;
     $bound = 45 if !defined $bound || $bound <= 0;
+    # The draining phase is bounded by MAX_CLIENTS (issue 549
+    # security scan), here at the one transition both loud
+    # closes share, so neither the eviction nor the overflow
+    # road can accumulate transports and retained backlogs past
+    # it by repeated cycles. Past the cap the oldest draining
+    # transport - the earliest deadline, the one that has had
+    # longest to deliver its close - is dropped for the new
+    # one, rather than a total cap that would block legitimate
+    # new clients behind peers that never read.
+    my @draining = grep { ( $_->{phase} // '' ) eq 'draining' }
+      values %{ $state->{clients} };
+    while ( @draining >= MAX_CLIENTS ) {
+        my ($oldest) = sort {
+            ( $a->{drain_deadline} // 0 ) <=> ( $b->{drain_deadline} // 0 )
+        } @draining;
+        _drop_client( $state->{cfg} || {}, $state, $oldest );
+        @draining = grep { $_ != $oldest } @draining;
+    }
     $client->{out} .= _frame_bytes( 8, pack( 'n', $code ) . $reason );
     $client->{overflow}       = 0;
     $client->{phase}          = 'draining';
@@ -1902,8 +1982,13 @@ sub _flush_client {
 # Output: nothing.
 sub _flush_pending {
     my ($state) = @_;
-    for my $client ( values %{ $state->{clients} } ) {
-        _flush_client( $state, $client ) if length $client->{out};
+    # An array snapshot: a flush can begin a draining close
+    # that drops another transport, and a values list holds
+    # aliases a deleted entry would free under the loop.
+    my @clients = values %{ $state->{clients} };
+    for my $client (@clients) {
+        _flush_client( $state, $client )
+          if $state->{clients}{ $client->{fd} } && length $client->{out};
     }
     return;
 }
@@ -1939,7 +2024,9 @@ sub _tick_liveness {
     $bound = 45 if !defined $bound;
     my $beat = $bound / 3;
     my $now  = Time::HiRes::time();
-    for my $client ( values %{ $state->{clients} } ) {
+    my @clients = values %{ $state->{clients} };
+    for my $client (@clients) {
+        next if !$state->{clients}{ $client->{fd} };
         if ( $client->{phase} eq 'draining' ) {
             # The drain deadline (issue 549): a peer that never
             # reads loses the transport inside one liveness
@@ -2148,6 +2235,10 @@ sub _route_subscription {
         # any arguments part it carried.
         if ( $raw !~ /\Aws:/ ) {
             my ($token) = $raw =~ /\A([^ \t\n\f\r\x0B]*)/;
+            # Bounded like every refusal (issue 549): the bare
+            # token is client-named and echoed raw.
+            $token = substr( $token, 0, 512 ) . '...'
+              if defined $token && length($token) > 512;
             _queue_text( $client,
                 "Protocol error: invalid frame - '"
                   . ( defined $token ? $token : '' )
