@@ -262,7 +262,39 @@ sub stop {
     die $self->{stop_error} if !$self->{running} && $self->{stop_error};
     return 1 if !$self->{running};
     context( cancel => $self->{ctx_run} );
-    waitgroup( wait => $self->{wg} );
+    # Issue 618: where a shared stop deadline stands - set
+    # once by the runtime's stop entry, in the one module
+    # every leaf shares, read fully qualified so this module
+    # loads no second deadline of its own - the waitgroup
+    # wait is charged to it like every other stop wait. The
+    # count is polled (an add of nought reads it) and the
+    # engine pumped between looks exactly as the unbounded
+    # wait pumps it, so a routine the main interpreter must
+    # drive still progresses; a count still standing at the
+    # deadline dies by name with the object left running and
+    # retained, so the caller's verdict is unclean and the
+    # next stop judges the same routine again, never a clean
+    # stop over a routine nobody proved ended and never a
+    # stop hung past its ceiling. A deadline already spent
+    # answers at the first look, no fresh private timeout.
+    # With no deadline standing the established wait stands
+    # whole.
+    my $stop_deadline =
+      $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE;
+    if ( defined $stop_deadline ) {
+        while ( waitgroup( add => $self->{wg}, 0 ) > 0 ) {
+            die "websocket serving routine still standing at the "
+              . "shared stop deadline; companion retained, "
+              . "not proven stopped\n"
+              if Time::HiRes::time() >= $stop_deadline;
+            my $pump = Developer::Dashboard::GoRoutine->can('pump');
+            if ($pump) { $pump->(0.005) }
+            else       { Time::HiRes::sleep(0.005) }
+        }
+    }
+    else {
+        waitgroup( wait => $self->{wg} );
+    }
     $self->{running} = 0;
     my @failures;
     while ( $self->{chan_stop} ) {
