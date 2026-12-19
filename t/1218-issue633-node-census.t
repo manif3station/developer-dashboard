@@ -217,6 +217,30 @@ if ( $ENV{DD_633_PROBE_ONLY} ) {
     exit( @fail ? 1 : 0 );
 }
 
+# Windows credit, judged not claimed (Nora, 19 Dec 2026). The
+# NAME command_in_path is not the shared resolver: t/1152 defined
+# its own exact-name twin, saw neither node.exe nor GNU
+# timeout.exe, and skipped 62 cells under a green census. Bare
+# shared-name credit therefore needs the Platform import of that
+# exact symbol and no local sub shadowing it. A qualified
+# Platform call, or a hand-rolled search naming node.exe itself
+# in a candidate road, still sees a provisioned leg for real.
+sub _sees_windows_node {
+    my ($bare) = @_;
+    return 1
+      if $bare =~ /Developer::Dashboard::Platform::command_in_path(?:_direct)?\(\s*['"]node['"]\s*\)/;
+    return 1 if $bare =~ /(?:catfile|candidates?|qw\()[^\n;]*node\.exe/;
+    return 0 if $bare =~ /\bsub\s+command_in_path(?:_direct)?\b/;
+    my ($import) = $bare =~ /use\s+Developer::Dashboard::Platform\b(.*?);/s;
+    return 0 if !defined $import;
+    for my $symbol (qw(command_in_path_direct command_in_path)) {
+        return 1
+          if $import =~ /\b\Q$symbol\E\b/
+          && $bare =~ /(?<![\w:])\Q$symbol\E\(\s*['"]node['"]\s*\)/;
+    }
+    return 0;
+}
+
 # --- Census: exact, both directions -------------------------------
 opendir my $dh, $Bin or die "cannot list $Bin: $!";
 my @suite = sort grep {/\.t\z/} readdir $dh;
@@ -266,16 +290,15 @@ for my $file ( sort keys %REGISTER ) {
 }
 
 # --- Every judged file must be able to see a provisioned node ----
-# command_in_path carries the Windows candidates; a hand-rolled
-# search must name node.exe itself. A POSIX shell question can
-# never see a Windows leg.
+# The shared Platform resolver carries the Windows candidates,
+# imported and unshadowed; a hand-rolled search must name
+# node.exe itself. A local command_in_path twin credits nothing.
+# A POSIX shell question can never see a Windows leg.
 for my $file ( sort keys %REGISTER ) {
     next if $REGISTER{$file} =~ /\Aexcluded:/;
     my $code = $code{$file} // '';
     ( my $bare = $code ) =~ s/#.*$//gm;    # inline comments credit nothing
-    my $sees_windows =
-         $bare =~ /command_in_path(?:_direct)?\(\s*['"]node['"]\s*\)/
-      || $bare =~ /(?:catfile|candidates?|qw\()[^\n;]*node\.exe/;
+    my $sees_windows = _sees_windows_node($bare);
     ok( $sees_windows,
         "$file can see node.exe on a provisioned Windows x64 leg" );
     unlike( $code, qr/command -v node\b/,
@@ -335,6 +358,31 @@ for my $file ( sort keys %REGISTER ) {
         'the t/84 stub shape alone is no driver' );
     ok( _resolves_node( _without_node_stubs( $stub . q{system('node d.js')} ) ),
         'a driver added beside the stub still reds the census' );
+
+    # The t/1152 twin and its neighbours (Nora, 19 Dec 2026): the
+    # shared name alone credits nothing.
+    my $call = q{skip 'no node' if !command_in_path('node');} . "\n";
+    ok( _sees_windows_node(
+            "use Developer::Dashboard::Platform qw(command_in_path);\n" . $call ),
+        'imported shared command_in_path sees node.exe' );
+    ok( _sees_windows_node(
+            "use Developer::Dashboard::Platform qw(command_in_path_direct);\n"
+              . q{my $n = command_in_path_direct('node');} ),
+        'imported shared direct resolver sees node.exe' );
+    ok( !_sees_windows_node(
+            'sub command_in_path { my ($c)=@_; return -x File::Spec->catfile($_,$c) }' . "\n" . $call ),
+        'a local exact-name command_in_path twin credits nothing' );
+    ok( !_sees_windows_node($call),
+        'bare command_in_path with no Platform import credits nothing' );
+    ok( !_sees_windows_node(
+            "use Developer::Dashboard::Platform qw(is_windows);\n" . $call ),
+        'a Platform import without the resolver symbol credits nothing' );
+    ok( !_sees_windows_node(
+            "use Developer::Dashboard::Platform qw(command_in_path);\n"
+              . "sub command_in_path { 0 }\n" . $call ),
+        'a local sub shadowing the import credits nothing' );
+    ok( _sees_windows_node(q{my @candidates = qw(node node.exe);}),
+        'a hand-rolled candidate road naming node.exe still sees Windows' );
 }
 
 # --- Anti-cheat: the require checks refuse staged lies -----------

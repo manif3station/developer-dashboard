@@ -135,6 +135,13 @@ use Test::More;
 use Capture::Tiny qw( capture );
 use JSON::PP ();
 
+use lib File::Spec->catdir( $Bin, '..', 'lib' );
+# Shared resolver only (633): Platform carries the Windows PATHEXT
+# candidates, so node.exe and GNU timeout.exe are seen on a
+# provisioned Windows leg. A local exact-name twin here skipped
+# all 62 cells under a green census (Nora, 19 Dec 2026).
+use Developer::Dashboard::Platform qw(command_in_path);
+
 my $JSON = JSON::PP->new->canonical(1);
 
 sub _write {
@@ -151,15 +158,6 @@ sub _read {
     my $content = <$fh>;
     close $fh;
     return $content;
-}
-
-sub command_in_path {
-    my ($command) = @_;
-    for my $dir ( File::Spec->path ) {
-        my $candidate = File::Spec->catfile( $dir, $command );
-        return 1 if -x $candidate && !-d $candidate;
-    }
-    return 0;
 }
 
 my $root = abs_path( File::Spec->catdir( dirname(__FILE__), '..' ) );
