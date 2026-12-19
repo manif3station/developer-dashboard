@@ -171,13 +171,22 @@ sub _browser_source_value {
 # _request_source_is_same_site(%args)
 # Decides whether one Origin or Referer value names this dashboard itself.
 # The serialized authority (host[:port]) must equal the request's own Host
-# header, or the source host must be a trusted local alias — a numeric
+# header whole, or the source host must be a trusted local alias - a numeric
 # loopback literal, the localhost family, or a configured
-# web.ssl_subject_alt_names entry — mirroring the exact alias semantics the
-# loopback-admin trust check applies to Host. The Host comparison also stays
-# correct behind the SSL front-proxy, because that proxy forwards TLS bytes
-# unmodified and the backend therefore sees the browser's own Host header.
-# An opaque "null" origin (sandboxed frame, data: URL) never matches.
+# web.ssl_subject_alt_names entry - on the Host's effective port (issue 630).
+# The name semantics mirror the loopback-admin trust check, but a name alone
+# is never this dashboard: another service on another localhost port is a
+# foreign origin that happens to share a trusted name, and it must neither
+# autosave CODE nor execute a saved handler. An absent source port is the
+# source scheme's default (http 80, https 443), never any port, and an absent
+# Host port is that same default, because a browser omits a port only when it
+# is the default for the scheme it used. Scheme is not judged past its
+# default port, so the SSL front-proxy shape — an https page, the serving port
+# in Host, TLS bytes forwarded unmodified - stands. No Host at all keeps the
+# alias answer: a browser request always carries Host, and a client that can
+# omit Host can omit Origin too, which is the accepted headerless shape, not
+# this hole. An opaque "null" origin (sandboxed frame, data: URL) never
+# matches.
 # Input: source header value (Origin value or full Referer URL) plus the
 # normalized request headers.
 # Output: boolean true when the source is this dashboard's own origin.
@@ -191,7 +200,7 @@ sub _request_source_is_same_site {
     $request_host =~ s/\s+$//;
     return 1 if $request_host ne '' && lc($authority) eq $request_host;
     my $config_has_web_settings = blessed( $self->{config} ) && $self->{config}->can('web_settings');
-    return 1 if $self->{auth}->host_is_local_alias(
+    return 0 if !$self->{auth}->host_is_local_alias(
         host                 => $authority,
         extra_loopback_hosts => (
             $config_has_web_settings
@@ -199,7 +208,33 @@ sub _request_source_is_same_site {
             : []
         ),
     );
-    return 0;
+    return 1 if $request_host eq '';
+    my ($scheme) = ( $args{source} // '' ) =~ /\A\s*([A-Za-z][A-Za-z0-9+.-]*):\/\//s;
+    my %default_port = ( http => 80, ws => 80, https => 443, wss => 443 );
+    my $default = $default_port{ lc( $scheme // '' ) };
+    my $source_port = _effective_authority_port( $authority, $default );
+    my $host_port   = _effective_authority_port( $request_host, $default );
+    return defined $source_port && defined $host_port && $source_port == $host_port ? 1 : 0;
+}
+
+# _effective_authority_port($authority, $default)
+# Reads the port one authority actually names: the explicit port where one
+# stands, the scheme default where a browser omitted it. A malformed port
+# spelling, a port outside 1 to 65535, or an absent port under a scheme with
+# no default here is no port at all, never a guessed one - a crafted
+# authority must not be laundered into the serving port.
+# Input: host[:port] or [v6][:port] authority, default port or undef.
+# Output: port number, or undef when the authority names none cleanly.
+sub _effective_authority_port {
+    my ( $authority, $default ) = @_;
+    return undef if !defined $authority;
+    my $port;
+    if ( $authority =~ /\A\[[^\]]+\](?::([0-9]+))?\z/ ) { $port = $1 }
+    elsif ( $authority =~ /\A[^:\s]+(?::([0-9]+))?\z/ ) { $port = $1 }
+    else { return undef }
+    return $default if !defined $port;
+    $port += 0;
+    return $port >= 1 && $port <= 65535 ? $port : undef;
 }
 
 # _source_authority($value)
@@ -3402,6 +3437,26 @@ function ddAckDestinationStands(ack) {
     });
   });
 }
+function ddAckContentTypeStands(response) {
+  // Issue 630: the acknowledgement is believed only under its
+  // own name. The media type must be application/json whole,
+  // case-insensitive, parameters and whitespace allowed - never
+  // a prefix (application/jsonx, application/json-foo), never
+  // containment (a comma-joined duplicated header in either
+  // order is no single type), and no header at all is no name.
+  // Parameters are judged as parameters, token or quoted, so a
+  // comma smuggled past the semicolon is refused with the rest.
+  let type;
+  try {
+    type = response.headers && response.headers.get('content-type');
+  } catch (e) { return false; }
+  if (typeof type !== 'string') return false;
+  const token = "[!#$%&'*+\\-.^_`|~0-9A-Za-z]+";
+  const parameter = '\\s*;\\s*' + token + '\\s*=\\s*(?:' + token
+    + '|"(?:[^"\\\\]|\\\\.)*")';
+  return new RegExp('^\\s*application/json(?:' + parameter + ')*\\s*$', 'i')
+    .test(type);
+}
 function ddFetchAutosave(force) {
   if (ddAutosavePromise) {
     // Asked for during a flight: remembered, never discarded.
@@ -3464,7 +3519,12 @@ function ddFetchAutosave(force) {
       // and the edit stays unsaved for Play or close to carry.
       let ack = null;
       try { ack = JSON.parse(text); } catch (e) { ack = null; }
-      if (!response.ok || response.redirected || !ack || ack.saved !== 1
+      // A 2xx under the wrong name is an invalid acknowledgement,
+      // never a 4xx refusal: it may have stored the edit whole,
+      // so the failure below is shown, nothing is marked saved,
+      // and the same text blurred again asks again.
+      if (!response.ok || response.redirected || !ddAckContentTypeStands(response)
+          || !ack || ack.saved !== 1
           || typeof ack.id !== 'string' || ack.id === ''
           || typeof ack.play_url !== 'string' || ack.play_url === ''
           || !ddAckDestinationStands(ack)) {
