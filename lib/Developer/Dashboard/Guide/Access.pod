@@ -190,7 +190,8 @@ password, mints no session for the other helper and none born
 dead, and lists under its own name. No read repairs the file; it
 stands as edited until a write already replacing the record - a
 legacy rehash, an epoch backfill, a rotation - writes its own
-name, revocation preserving it but for the epoch. Writing the
+name, revocation preserving it but for the epoch and its
+C<updated_at> stamp. Writing the
 users directory already means writing the hash, epoch and role,
 so this grants a file writer nothing new, and the password is
 still verified against that record's own hash; copying another

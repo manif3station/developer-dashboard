@@ -460,8 +460,8 @@ sub _account_write_locks {
 # file: it stands as edited until a write already authorised to
 # replace the record (a legacy rehash, an epoch backfill, a
 # rotation) writes the stem; revocation preserves the record but
-# for its epoch. A non-hash record passes through unchanged, so
-# the existing shape checks judge it as they stood. This is an
+# for its epoch and its updated_at stamp. A non-hash record passes
+# through unchanged, so the existing shape checks judge it as they stood. This is an
 # operator hand-edit case: writing the users directory already
 # means writing the hash, epoch and role, and the password is
 # still verified against that record's own hash.
@@ -692,7 +692,9 @@ sub _missing_judgement {
 
 # _valid_session_epoch($epoch)
 # Reports whether one stored epoch can bind a session at all (issue 573):
-# a non-empty plain string. A reference a hand edit or a torn write left
+# a defined, non-empty plain value - a number a hand edit left
+# stands as an epoch like a string. A reference a hand edit or a torn
+# write left
 # in the record is no epoch, so a login over it repairs the record rather
 # than minting a session born dead, and the shared check refuses it.
 # Input: stored epoch value or anything else.
@@ -1470,7 +1472,15 @@ are still accepted, so tightening the scheme never locks out an established
 helper user; when the owner of such a record next logs in successfully, the stretched rehash is attempted under the account lock after a re-read; that upgrade is best effort where storage alone refuses, a storage failure leaving the original standing, warned, to upgrade on a later login; a record changed or vanished in the derivation window refuses that login whole, never a success carrying a session bound to the old epoch, and a fresh login judges the record as it stands. The record is re-read just
 before that write, and before an epoch backfill alike: a rotation,
 revocation or removal landing during the derivation refuses the stale
-write. One account lock in the auth directory of the last visible
+write. A modern record already carrying its epoch takes no login
+write, so every login that would mint a session is judged once more
+at the end, whole and exact apart from the username written inside
+it, against the effective record as it stands then: changed,
+vanished, a nearer copy appearing, or storage that can no longer
+judge it all refuse the login, never a born-dead success. That final
+re-read is lockless, as every reader is, and it is the judgement
+point - an incident landing after it cuts the new session on its
+first request, exactly as one landing just after the redirect would. One account lock in the auth directory of the last visible
 root normally serialises the account writers that take it - add, rotation, removal,
 named revoke and the login writes - with derivations outside it, so
 successful rotations fully under that lock do not interleave their
@@ -1542,8 +1552,12 @@ or a users root storage cannot judge
 fails the shared check closed, never lets a login fall through to a deeper
 old password, and makes a revoke, a removal and C<--all> loud rather than
 certifying a copy a file test skipped; a failed directory enumeration is
-never an empty root, and a non-string epoch is repaired at login rather
-than minting a session born dead. Layer discovery for the account and
+never an empty root, and an epoch that is no epoch at all - missing,
+empty, or a reference a hand edit or a torn write left - is backfilled
+at login, the login refused if that write fails, rather than minting
+a session born dead; a plain number is a standing epoch like any
+other defined non-empty plain value, left as it stands and judged
+like one. Layer discovery for the account and
 session roots is no bypass and bricks nothing else: a layer or project
 C<.git> marker storage cannot judge, or standing dangling, dies loud at
 those roots alone, so an unrelated command still runs beside it, a

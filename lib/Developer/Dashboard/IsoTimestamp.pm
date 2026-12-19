@@ -113,8 +113,9 @@ deliberate, documented fail-closed session-expiry behavior: a missing, malformed
 out-of-range C<expires_at> - a month of thirteen, a day the month has
 not got, an absurd offset, a year Time::Local would read as another
 century (issue 573) - must be treated as already-expired, never as
-"never expires". Both call sites relying on that C<0> (the cookie-based
-expiry check and the housekeeper's stale-session cleanup sweep) depend on
+"never expires". Every seat relying on that C<0> - C<SessionStore> has
+four: the cookie-based expiry check, the session listing, the logout
+fallback and the housekeeper's stale-session cleanup sweep - depends on
 it exactly as written.
 
 This is the same "explicit parameter, not a collapsed default" shape as
@@ -146,9 +147,10 @@ defaulting - a caller must state which contract it needs.
 
 C<Developer::Dashboard::Collector> (C<< on_error => 'die' >>, via its
 C<_entry_timestamp_epoch> instance-method wrapper);
-C<Developer::Dashboard::SessionStore> (C<< on_error => 'zero' >>, at its
-C<from_cookie> expiry check and its housekeeping cleanup sweep) - the 2
-call sites the DD-904 extraction migrated.
+C<Developer::Dashboard::SessionStore> (C<< on_error => 'zero' >>, at four
+seats: its C<from_cookie> expiry check, its session listing, its logout
+fallback and its housekeeping cleanup sweep), of which the DD-904
+extraction migrated the C<from_cookie> check and the sweep.
 
 =head1 EXAMPLES
 
