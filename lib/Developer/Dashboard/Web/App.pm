@@ -3366,7 +3366,21 @@ let ddSubmittedMode = null;
 let ddDoubtedInstruction = null;
 let ddPostedKeepalive = true;
 let ddPostedBytes = 0;
-let ddKeepaliveHeldBytes = 0;
+// Issue 631: the ruled bounds, one constant each. A save fetch
+// unanswered at thirty seconds is given up, by abort where the
+// browser has one and by a race timer where it does not, into
+// the same lost-answer path. Keepalive shares are timestamped
+// holds, never a bare counter: a flight hold releases on settle
+// and never decays, because its bound settles it; a beacon hold
+// answers nothing and decays after 120 seconds, and so does a
+// closing fetch hold once a cache restore shows it was frozen,
+// the one carrier that could otherwise hold its share for the
+// page life. Decay is per hold, judged on every read, so two
+// holds of different ages beside a live flight count exactly.
+const ddAutosaveTimeoutMs = 30000;
+const ddKeepaliveDecayMs = 120000;
+let ddKeepaliveHolds = [];
+let ddClosingSeq = 0;
 let ddLoadedInstruction = null;
 let ddClosingCarrier = false;
 let ddClosingInstruction = null;
@@ -3378,6 +3392,36 @@ let ddNavigationTimer = null;
 let ddNavigationNotice = null;
 let ddNavigationInstruction = null;
 let ddNavigationMode = null;
+function ddHoldKeepalive(bytes, kind) {
+  if (!bytes) return null;
+  const hold = { bytes: bytes, at: Date.now(), kind: kind,
+    decays: kind === 'beacon' };
+  ddKeepaliveHolds.push(hold);
+  return hold;
+}
+function ddReleaseKeepalive(hold) {
+  // Idempotent: a hold already decayed off the list releases
+  // nothing twice when its carrier finally settles.
+  if (!hold) return;
+  const index = ddKeepaliveHolds.indexOf(hold);
+  if (index >= 0) ddKeepaliveHolds.splice(index, 1);
+}
+function ddKeepaliveHeldBytes() {
+  const now = Date.now();
+  ddKeepaliveHolds = ddKeepaliveHolds.filter(function(hold) {
+    return !(hold.decays && now - hold.at >= ddKeepaliveDecayMs);
+  });
+  return ddKeepaliveHolds.reduce(function(total, hold) {
+    return total + hold.bytes;
+  }, 0);
+}
+function ddTellSaveUnknown() {
+  // A lost answer in words that claim neither side: never saved,
+  // because nothing confirmed it, and never refused, because
+  // the server may stand at the posted text whole. No route, id
+  // or typed text rides the words.
+  window.alert('Save failed: no answer came back, so the save was not confirmed and whether the edit was stored is unknown. The edit is still here - Save or Play to try again.');
+}
 function ddLockEditor(locked) {
   // A navigation standing is the page leaving: what is typed
   // into it races a carrier nobody can order - the slow submit
@@ -3701,11 +3745,10 @@ function ddFetchAutosave(force) {
   // warns instead of dropping it (beforeunload below).
   const generation = ddGeneration;
   ddPostedBytes = body.toString().length;
-  ddPostedKeepalive = ddKeepaliveHeldBytes + ddPostedBytes <= 65536;
-  const heldBytes = ddPostedKeepalive ? ddPostedBytes : 0;
-  ddKeepaliveHeldBytes += heldBytes;
+  ddPostedKeepalive = ddKeepaliveHeldBytes() + ddPostedBytes <= 65536;
+  const hold = ddPostedKeepalive ? ddHoldKeepalive(ddPostedBytes, 'flight') : null;
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timeout = controller ? window.setTimeout(function() { controller.abort(); }, 30000) : null;
+  let timeout = null;
   // The editor route always, never wherever a Play submit left
   // the form pointing, and a fetch that throws where it stands
   // is a lost answer exactly as a rejection is.
@@ -3716,9 +3759,30 @@ function ddFetchAutosave(force) {
       signal: controller ? controller.signal : undefined
     });
   } catch (e) { ddFlight = Promise.reject(e); }
-  ddAutosavePromise = ddFlight.then(function(response) {
+  let givenUp = false;
+  let bound = null;
+  if (controller) {
+    timeout = window.setTimeout(function() { controller.abort(); },
+      ddAutosaveTimeoutMs);
+  } else {
+    // No AbortController is no reason for a flight hung for the
+    // page life: a race timer gives it up at the same thirty
+    // seconds into the same lost-answer path, the answer body
+    // hanging included. The request itself cannot be stopped
+    // and may still land server-side, so the disk stands
+    // unknown, never refused, and a flight given up is believed
+    // by nobody when it lands late - it alerts nothing and acks
+    // nothing over a newer edit.
+    bound = new Promise(function(resolve, reject) {
+      timeout = window.setTimeout(function() {
+        givenUp = true;
+        reject(new Error('autosave timed out'));
+      }, ddAutosaveTimeoutMs);
+    });
+  }
+  const judged = ddFlight.then(function(response) {
     return response.text().then(function(text) {
-      if (generation !== ddGeneration) return false;
+      if (givenUp || generation !== ddGeneration) return false;
       // The structured acknowledgement, required whole, with no
       // HTML fallback: saved exactly the number 1, a string id
       // and a string play_url. A stale editor 200, a 204, a
@@ -3780,7 +3844,9 @@ function ddFetchAutosave(force) {
       ddClosingCarrier = false;
       return true;
     });
-  }).catch(function(error) {
+  });
+  ddAutosavePromise = (bound ? Promise.race([judged, bound]) : judged)
+    .catch(function(error) {
     if (generation !== ddGeneration) return false;
     // A lost answer - network, abort, timeout - is not a
     // refusal: the server may stand at the posted text whole.
@@ -3813,11 +3879,19 @@ function ddFetchAutosave(force) {
         ddSubmittedInstruction = null; ddSubmittedMode = null;
       }
     }
-    window.alert('Save failed: the edit could not be saved.');
+    // Only the explicit refusal may say the edit could not be
+    // saved. A timeout, abort, network loss, 5xx or a 2xx with
+    // no acknowledgement confirmed nothing either way.
+    if (error && error.ddRefused)
+      window.alert('Save failed: the edit could not be saved.');
+    else ddTellSaveUnknown();
     return false;
   }).then(function(saved) {
     if (timeout !== null) window.clearTimeout(timeout);
-    ddKeepaliveHeldBytes -= heldBytes;
+    // Released before the generation judge: a flight frozen
+    // through a cache restore is no longer this page's answer,
+    // but its share is still this page's accounting.
+    ddReleaseKeepalive(hold);
     if (generation !== ddGeneration) return false;
     ddAutosavePromise = null;
     ddPostedInstruction = null;
@@ -3948,7 +4022,7 @@ function ddSubmitEditor(mode, action, explicit) {
         // come, so it saves while the page stands either way.
         // The press was Play, so the ack opens the render too.
         ddMode.value = 'edit';
-        if (ddAutosavePromise || ddKeepaliveHeldBytes
+        if (ddAutosavePromise || ddKeepaliveHeldBytes()
             + ddEncodedForm().toString().length > 65536) {
           ddPendingRender = action || '';
           ddFetchAutosave();
@@ -4157,7 +4231,7 @@ window.addEventListener('beforeunload', function(event) {
   // Held bytes include a flight frozen through a bfcache
   // restore: its carrier still holds the browser quota even
   // though this page's generation no longer owns its answer.
-  if (ddKeepaliveHeldBytes
+  if (ddKeepaliveHeldBytes()
       + ddEncodedForm().toString().length <= 65536) return;
   // A warned close the user cancels must strand nothing: the
   // newer edit queues behind the flight and leaves when it
@@ -4167,6 +4241,28 @@ window.addEventListener('beforeunload', function(event) {
   event.preventDefault();
   event.returnValue = 'A large unsaved edit is still saving.';
 });
+function ddClosingAckStands(response, text, instruction) {
+  // The saved acknowledgement, required whole exactly as the
+  // autosave requires it - its JSON content type included, by
+  // the autosave's own judge (issue 630): a genuine ack body
+  // under text/html, with no header, or under a prefix name is
+  // no save here either - and naming this page where the page
+  // names plainly: an ack for another plain page confirms
+  // nothing here. An exotic name is the server parser's alone,
+  // as issue 612 ruled - a client spelling judge over FEFF,
+  // percent or nested names rejected saves the disk stood at
+  // whole, so only a plain expected name is compared.
+  let ack = null;
+  try { ack = JSON.parse(text); } catch (e) { ack = null; }
+  if (!response.ok || response.redirected || !ddAckContentTypeStands(response)
+      || !ack || ack.saved !== 1
+      || typeof ack.id !== 'string' || ack.id === ''
+      || typeof ack.play_url !== 'string' || ack.play_url === ''
+      || !ddAckDestinationStands(ack)) return false;
+  const expected = ddExpectedBookmark(instruction) || ddRouteBookmark();
+  const plain = /^[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*(?:\/[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*)*$/;
+  return !(expected && plain.test(expected) && ack.id !== expected);
+}
 window.addEventListener('pagehide', function() {
   // What is neither saved nor posted is answered for on the way
   // out, whatever timer, press or wait it stood on - inside the
@@ -4184,20 +4280,74 @@ window.addEventListener('pagehide', function() {
   if (ddOwedInstruction() === null) return;
   const body = ddEncodedForm();
   const bytes = body.toString().length;
-  ddClosingCarrier = true;
-  ddClosingInstruction = ddComposeInstruction();
-  if (typeof navigator !== 'undefined' && navigator.sendBeacon
-      && navigator.sendBeacon(ddEditorFormAction, body)) {
+  const instruction = ddComposeInstruction();
+  // Recorded only when handed over, never before a carrier has
+  // taken it: a carrier record standing over an edit nobody
+  // carried invents a doubt, and the restored page re-carries
+  // the loaded text exact for nothing.
+  let beaconed = false;
+  try {
+    beaconed = typeof navigator !== 'undefined' && navigator.sendBeacon
+      && navigator.sendBeacon(ddEditorFormAction, body);
+  } catch (e) { beaconed = false; }
+  // A sendBeacon that throws where it stands - quota, URL or
+  // security in some browsers - falls through to the fetch
+  // below exactly as a refused one does, never out of pagehide
+  // with the closing edit dropped in silence.
+  if (beaconed) {
+    ddClosingCarrier = true;
+    ddClosingInstruction = instruction;
+    ddClosingSeq++;
     // A beacon holds its share of the one cumulative quota and
-    // answers nothing, so the share stands: a restored page
-    // closing over a different large edit must see it, or that
-    // close goes unwarned with both its carriers refused.
-    ddKeepaliveHeldBytes += bytes;
+    // answers nothing, so the share stands, timestamped: a
+    // restored page closing over a different large edit must
+    // see it, or that close goes unwarned with both its carriers
+    // refused, and after 120 seconds the carrier is long since
+    // landed or died, so the hold decays instead of warning a
+    // long-lived page for ever.
+    ddHoldKeepalive(bytes, 'beacon');
     return;
   }
-  const keepalive = ddKeepaliveHeldBytes + bytes <= 65536;
-  if (keepalive) ddKeepaliveHeldBytes += bytes;
-  try { fetch(ddEditorFormAction, { method: 'POST', body: body, keepalive: keepalive }); } catch (e) {}
+  const keepalive = ddKeepaliveHeldBytes() + bytes <= 65536;
+  const hold = keepalive ? ddHoldKeepalive(bytes, 'closing') : null;
+  let flight;
+  try {
+    flight = fetch(ddEditorFormAction,
+      { method: 'POST', body: body, keepalive: keepalive });
+  } catch (e) {
+    // Nothing was handed over: no carrier stands recorded and
+    // no share stands held for a request that never left.
+    ddReleaseKeepalive(hold);
+    return;
+  }
+  ddClosingCarrier = true;
+  ddClosingInstruction = instruction;
+  const seq = ++ddClosingSeq;
+  // Handover is provisional, never saved. This fetch has no
+  // timeout, so its answer may land while the page stands or
+  // after a cache restore revives it, across any generation:
+  // a rejection, or an answer carrying no saved acknowledgement
+  // for this page, clears this carrier, leaves the disk unknown
+  // and tells the user, and the next autosave or close re-sends
+  // the whole edit. The share releases on settle either way. A
+  // saved ack releases the share and the carrier record stands,
+  // so a restore still doubts the carriers nobody answered
+  // beside it: re-carrying an acked text costs one carrier,
+  // believing the ack answered them all costs the edit.
+  Promise.resolve(flight).then(function(response) {
+    return response.text().then(function(text) {
+      return ddClosingAckStands(response, text, instruction);
+    });
+  }).catch(function() { return false; }).then(function(acked) {
+    ddReleaseKeepalive(hold);
+    if (acked) return;
+    if (seq === ddClosingSeq) {
+      ddClosingCarrier = false;
+      ddClosingInstruction = null;
+    }
+    ddForgetServerState();
+    ddTellSaveUnknown();
+  });
 });
 window.addEventListener('pageshow', function(event) {
   // Only a back-forward cache restore revives a page whose
@@ -4230,6 +4380,15 @@ window.addEventListener('pageshow', function(event) {
   ddDoubtedInstruction = null;
   if (ddClosingCarrier) unconfirmed.push(ddClosingInstruction);
   if (unconfirmed.some(function(text) { return text !== known; })) ddForgetServerState();
+  // A closing fetch hold this freeze stood over is the frozen
+  // closing carrier, the one hold beside a beacon that decays:
+  // it has no timeout to settle it, and 120 seconds from the
+  // carrier it is long since landed or died. A flight hold
+  // never decays here - its thirty second bound settles it
+  // across this restore and the settle releases it.
+  ddKeepaliveHolds.forEach(function(hold) {
+    if (hold.kind === 'closing') hold.decays = true;
+  });
   ddClosingCarrier = false;
   ddClosingInstruction = null;
   // The form stands as the editor loaded it, never in the mode
@@ -4335,7 +4494,7 @@ ddEditorActions.forEach(function(button) {
     window.setTimeout(function() { ddAutosaveEditor(); }, 0);
   });
 });
-window.addEventListener('pointerup', function() {
+function ddReleaseActionIntent() {
   if (!ddActionIntent) return;
   // The click that follows a real activation submits at once; a
   // pointer released off the button never clicks, so the deferred
@@ -4349,6 +4508,31 @@ window.addEventListener('pointerup', function() {
     ddActionIntent = false;
     if (ddAutosaveDeferred) ddAutosaveEditor(true);
   }, 500);
+}
+window.addEventListener('pointerup', ddReleaseActionIntent);
+// A mouse with no pointer events sets the same intent on
+// mousedown, so its mouseup must release it the same way,
+// bubbling to the window from wherever it lands, or every later
+// blur defers against a press that ended long ago. A real click
+// still wins: it cancels the release timer whole, and no
+// watchdog stands anywhere, so a press genuinely held never
+// autosaves under itself and beats its own click.
+window.addEventListener('mouseup', ddReleaseActionIntent);
+window.addEventListener('blur', function() {
+  // The window losing focus mid-press - Alt-Tab, an OS gesture,
+  // a drag out - may deliver no pointerup or pointercancel at
+  // all. The press is over either way, so the intent clears and
+  // the deferred autosave runs, kept in the release timer as a
+  // cancel keeps it, so a fresh press can still take it over.
+  if (!ddActionIntent) return;
+  ddActionIntent = false;
+  ddCancelReleaseTimer();
+  if (ddAutosaveDeferred) {
+    ddReleaseTimer = window.setTimeout(function() {
+      ddReleaseTimer = null;
+      ddAutosaveEditor(true);
+    }, 0);
+  }
 });
 window.addEventListener('pointercancel', function() {
   ddActionIntent = false;

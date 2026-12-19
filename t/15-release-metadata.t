@@ -592,6 +592,7 @@ my @operator_local_files = qw(
         t/lib/Local/conformance-render-driver.js
         t/1191-issue612-play-after-typing.t
         t/1178-issue555-documentation-coverage-gate.t
+        t/1221-issue631-client-robustness.t
         t/1170-issue544-top-status-xss.t
         updates/2026-01-01-migrate.pl
         script/coverage-gate
