@@ -2405,10 +2405,23 @@ sub _skill_nav_directory_fingerprint {
     # fingerprint so an add, removal or rename invalidates it even when the
     # directory timestamp does not move. The inventory only lists file ids,
     # so content changes are the file-level fingerprint's job, not this one.
+    # Each name carries the type the scan would judge it by, directory, file
+    # or other, following symlinks exactly as _relative_files does: names
+    # alone cannot see foo.tt the file becoming foo.tt the directory under a
+    # parent mtime restored exactly, and with no ctime held nothing else in
+    # this fingerprint moves, so the cached inventory kept serving the
+    # obsolete path. A child that vanishes between the listing and its type
+    # check reads other, which differs from any standing type and rescans.
     opendir my $dh, $directory or return $identity;
     my @children = sort grep { $_ ne '.' && $_ ne '..' } readdir $dh;
     closedir $dh;
-    return $identity . "\0" . join( "\0", @children );
+    return $identity . "\0" . join(
+        "\0",
+        map {
+            my $path = File::Spec->catfile( $directory, $_ );
+            ( -d $path ? 'd' : -f $path ? 'f' : 'o' ) . ':' . $_
+        } @children
+    );
 }
 
 # _skill_nav_inventory($nav_root)
