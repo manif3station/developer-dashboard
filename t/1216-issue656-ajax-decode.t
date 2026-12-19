@@ -46,18 +46,17 @@
 # whole and a %00 passed through, so the socket cells judge the app
 # and not a parser accident.
 #
-# Two cells stand TODO, a Ryan ruling owed before implementation,
-# never decided silently here. A handler that prints output and
-# then dies: AC4 says a failure is not 200 plainly, but a not-200
-# status after output forces whole-response buffering and may break
-# long streaming and singleton handlers, where delaying the headers
-# until the first byte or the exit keeps streaming and cannot take
-# a 200 back. A symlink inside the saved ajax tree pointing outside
-# it, which executes today while pages and static refuse it: AC3
-# says traversal refused and the possible solution says same
-# containment as pages, while the requirements say containment
-# unchanged. Both cells are staged whole with their premises green
-# outside the TODO, so either ruling flips one marker, not a rewrite.
+# Ryan ruled both former TODO cells IN on 19 Dec 2026, so they are
+# live gates. An ordinary handler that prints output and then dies
+# answers a failure status, never 200 with the error appended, and
+# no absolute path: AC4 as written, buffering the ordinary road is
+# the price. The genuine singleton opt-in is real (a singleton
+# request parameter, PageRuntime saved ajax) and a long-streaming
+# or singleton contract is a named follow-up for Ryan, not a reason
+# to leave the ordinary cell TODO; this cell carries no singleton.
+# A symlink inside the saved ajax tree pointing outside it is
+# refused, resolved containment as pages and static have it, the
+# outside handler never executes: AC3, no residual.
 # Still unpinned for Ryan: stderr on a zero exit; page CODE error
 # bodies and the Dancer adapter raw $@ 500, which leak the same
 # paths outside the ajax error bodies this ticket names.
@@ -818,13 +817,11 @@ for my $case (
 }
 
 # -------------------------------------------------------------------
-# The two ruling cells. Staged whole, premises green outside the
-# TODO, the judgement itself TODO until Ryan rules. AC4 says failure
-# not 200 plainly and AC3 traversal refused plainly; against that,
-# a not-200 after output forces whole-response buffering, and the
-# requirements say containment unchanged where the possible solution
-# says same containment as pages. The tester does not settle a
-# product ruling by pin, and does not leave it unbuilt either.
+# The two ruled cells, Ryan 19 Dec 2026, both IN and live.
+# Ordinary output-then-death is a failure status, never 200,
+# buffering the ordinary road; singleton or long-streaming is a
+# named follow-up. The ajax symlink escape is refused with
+# resolved containment, outside handler never executes.
 # -------------------------------------------------------------------
 {
     _write( "$ajax/partial656.pl",
@@ -833,29 +830,23 @@ for my $case (
         '656 premise: the output-then-death handler stands seeded, output first and a death after it' );
     my ( $status, $body ) = _admin('/ajax/partial656.pl');
     diag "656 output-then-death on this tree: answered $status";
-  TODO: {
-        local $TODO = 'Ryan ruling owed: AC4 failure not 200 against whole-response buffering and long streaming or singleton handlers';
-        ok( $status >= 400 && _leaks($body) eq '',
-            '656 AC4: a handler that prints output and then dies answers a failure status, never 200, with no absolute path in the body' )
-          or diag "answered $status leak=" . _leaks($body) . ' ' . _short($body);
-    }
+    ok( $status >= 400 && _leaks($body) eq '',
+        '656 AC4: a handler that prints output and then dies answers a failure status, never 200, with no absolute path in the body' )
+      or diag "answered $status leak=" . _leaks($body) . ' ' . _short($body);
 
   SKIP: {
         my $target = File::Spec->catfile( $paths->dashboards_root, 'linktarget656.pl' );
         _write( $target, _perl_handler( 'LINKTARGET656', 'linktarget' ) );
         my $made = eval { symlink( $target, "$ajax/link656.pl" ) ? 1 : 0 };
-        skip 'this machine does not allow the test to create a symlink, the ajax containment ruling cells cannot run', 2
+        skip 'this machine does not allow the test to create a symlink, the ajax containment cells cannot run', 2
           if !$made;
         ok( -l "$ajax/link656.pl" && _count('linktarget') == 0,
             '656 premise: a symlink inside the saved ajax tree points at a runnable handler outside it, its counter unmoved' );
         my ( $code, $answer ) = _admin('/ajax/link656.pl');
         diag "656 ajax symlink on this tree: answered $code counter=" . _count('linktarget');
-      TODO: {
-            local $TODO = 'Ryan ruling owed: AC3 traversal refused and same containment as pages against containment unchanged';
-            ok( $code >= 400 && _count('linktarget') == 0 && index( $answer, 'LINKTARGET656' ) < 0,
-                '656 AC3: a symlink inside the saved ajax tree pointing outside it never executes, resolved containment as pages and static have it' )
-              or diag "answered $code counter=" . _count('linktarget') . ' ' . _short($answer);
-        }
+        ok( $code >= 400 && _count('linktarget') == 0 && index( $answer, 'LINKTARGET656' ) < 0,
+            '656 AC3: a symlink inside the saved ajax tree pointing outside it never executes, resolved containment as pages and static have it' )
+          or diag "answered $code counter=" . _count('linktarget') . ' ' . _short($answer);
     }
 }
 
@@ -1067,8 +1058,8 @@ and static serving decodes once, consistently, with literal percent
 files proving the count. The skill creation road and skill js and css carry their own
 cells, the token ajax road is pinned for the AC facts alone so it
 stands honest either side of issue 546 refusing transient tokens,
-output-then-death and the ajax symlink stand built as TODO cells
-awaiting a Ryan ruling, and the parser-sensitive spellings go down
+output-then-death and the ajax symlink are live gates under
+Ryan's 19 Dec 2026 ruling, and the parser-sensitive spellings go down
 a real socket to the product server itself.
 
 =head1 WHY IT EXISTS
@@ -1129,11 +1120,11 @@ walks past it to a space name that does not exist.
 The socket set runs the server this platform chooses, Starman on
 POSIX and Standalone on Windows, so each leg proves its own parser
 and no leg proves the other; a leg where the server cannot start
-skips those cells by name, which is not a pass. Built as TODO cells
-awaiting a Ryan ruling, premises green: output printed before a
-death, AC4 against whole-response buffering and streaming, and a
-symlink inside the saved ajax tree pointing outside it, AC3 and same
-containment as pages against containment unchanged. The token cells
+skips those cells by name, which is not a pass. Output-then-death
+on the ordinary road and the ajax symlink escape are live gates,
+Ryan 19 Dec 2026; a genuine long-streaming or singleton opt-in
+contract (the singleton request parameter is real) is a named
+follow-up, not pinned here. The token cells
 never require token code to run, so they stand either side of issue
 546. Unpinned: stderr on a zero exit, page CODE error bodies, the
 Dancer adapter raw exception 500, and whether a literal percent
