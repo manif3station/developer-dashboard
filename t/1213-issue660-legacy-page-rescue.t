@@ -235,6 +235,28 @@ ok( !issue_for( $second, 'quote' ), 'rescued CP1252 page not re-reported' );
 ok( issue_for( $second, 'coll' ), 'standing collision still named, never silently dropped' );
 ok( issue_for( $second, 'bad' ),  'standing undefined name still named' );
 
+# Narrow re-attack cells: layered root, every undefined CP1252 byte,
+# valid-UTF-8 mojibake untouched, opening before rescue renames nothing.
+{
+  my $layer=tempdir(CLEANUP=>1); my $lroot="$layer/dashboards"; make_path($lroot);
+  local $ENV{DEVELOPER_DASHBOARD_RUNTIME_LAYERS}=$layer;
+  my $seed2=sub{ my($n,$c)=@_; open my $h,'>:raw',"$lroot/$n" or die $!; print {$h} $c; close $h; };
+  $seed2->("lay\xe9-660",page_text('Lay660'));
+  my @undef=(0x81,0x8d,0x8f,0x90,0x9d);
+  $seed2->(sprintf("u%02x660",$_).chr($_),page_text('U660')) for @undef;
+  my $moji=encode('UTF-8',"moj\x{c3}\x{a9}-660"); $seed2->($moji,page_text('Moji660'));
+  my $p3=Developer::Dashboard::PathRegistry->new(home=>$home);
+  my $s3=Developer::Dashboard::PageStore->new(paths=>$p3);
+  eval { $s3->load_saved_page("lay\x{e9}-660") };
+  ok(-e "$lroot/lay\xe9-660", 'opening before rescue renames nothing');
+  my $r=Developer::Dashboard::Doctor->new(paths=>$p3)->run(fix=>1);
+  ok(-e "$lroot/".encode('UTF-8',"lay\x{e9}-660"), 'project/layered dashboards root rescued, not only home');
+  ok(!grep({!-e "$lroot/".sprintf("u%02x660",$_).chr($_)} @undef), 'all five undefined CP1252 bytes refused untouched');
+  ok(-e "$lroot/$moji", 'valid UTF-8 mojibake name correctly untouched');
+  my @li=legacy_issues($r);
+  ok(!grep({ my $stem=sprintf('u%02x660',$_); !grep { flat($_) =~ /\Q$stem\E/ } @li } @undef), 'each undefined layered refusal named by its own stem');
+}
+
 done_testing();
 
 __END__
