@@ -183,6 +183,11 @@ my @caught_a = (
     [ 'bareword as a hash value', q~my $h = { p => __F__ };~ . "\n" ],
     [ 'CORE string eval', q~my $p = CORE::eval "__F__()";~ . "\n" ],
     [ 'string eval in doubled parentheses', q~my $p = eval(("__F__()"));~ . "\n" ],
+    [ 'bareword first in a hash slice', q~my %h; my @v = @h{__F__,other};~ . "\n" ],
+    [ 'bareword later in a hash slice', q~my %h; my @v = @h{other,__F__};~ . "\n" ],
+    [ 'unary plus string eval', q~my $p = eval + "__F__()";~ . "\n" ],
+    [ 'division after a do block', q~my $x = do { 2 } / __F__();~ . "\n" ],
+    [ 'ternary bareword is not a label', q~my $c = 1 ? __F__ : 0;~ . "\n" ],
     [ 'interpolation under an equals delimiter', q~my $s = qq=${\__F__()}=;~ . "\n" ],
 );
 
@@ -212,7 +217,14 @@ my @clean_a = (
     [ 'match under an equals delimiter', q#my $s = 'x'; $s =~ m=__F__()=;# . "\n" ],
     [ 'statement regex after a block', q~if (1) { } /__F__()/;~ . "\n" ],
     [ 'label after a subroutine', q~sub s644 { 1 } __F__: print 1;~ . "\n" ],
-    [ 'first hash slice key', q~my %h; my @v = @h{__F__,other};~ . "\n" ],
+    # A bareword slice is a call, not a key (optree proved 19 Dec
+    # 2026: the slice carries a real call op; only the single
+    # subscript autoquotes). My first pin had this clean: fixture
+    # fault, corrected to caught above, quoted forms clean here.
+    [ 'hash slice qw keys', q~my %h; my @v = @h{qw(__F__ other)};~ . "\n" ],
+    [ 'hash slice quoted keys', q~my %h; my @v = @h{'__F__','other'};~ . "\n" ],
+    [ 'method named eval holding a literal',
+        q~my $o = bless {}, 'X644'; $o->eval("__F__()");~ . "\n" ],
 );
 # Tier A under the forced fallback on every leg, and again under
 # real PPI where PPI exists: neither engine can ship unjudged.
@@ -416,8 +428,7 @@ leg runs it; children are bounded, so the worst case is a named
 timeout, never a hang. Road b itself still needs recording in
 issue 644 by Ryan: the ticket body as read on 19 Dec 2026 has no
 regex fallback in it. Hostile residuals: a format body and a
-shadowed constant are still read as calls by the fallback, and
-unary-plus string eval is missed. Cost is a proof risk, not a
+shadowed constant are still read as calls by the fallback. Cost is a proof risk, not a
 cell here: the fallback over the real corpus took about 14
 seconds against about 0.8 before, t/246 prints nothing until
 the scan ends, and its own POD says PPI over the whole corpus
