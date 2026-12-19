@@ -783,8 +783,11 @@ sub _bounded_system_run {
     # short grace, then KILL, and the child reaped either
     # way. The grace is bounded too, so the road answers
     # inside its bound plus that grace, never a second wait.
-    if ( $Config{osname} eq 'MSWin32' ) { kill 9, $pid }
-    else                    { kill 'TERM', -$pid }
+    my $killer;
+    if ( $Config{osname} eq 'MSWin32' ) {
+        $killer = _windows_end_bounded_tree($pid);
+    }
+    else { kill 'TERM', -$pid }
     my $reaped = 0;
     my $grace  = time() + 0.25;
     while ( time() < $grace ) {
@@ -799,8 +802,50 @@ sub _bounded_system_run {
             sleep 0.005;
         }
     }
+    waitpid( $killer, $nohang ) if $killer;
     $? = 124 << 8;
     return $?;
+}
+
+# _windows_end_bounded_tree($pid)
+# Ends one hung bounded command on Windows, tree and all.
+# Jenkins 1291 proved kill 9 alone never landed the reap
+# (2 bound + 0.25 grace + the whole 2 second reap wait),
+# and a root-only end leaks what the command itself
+# spawned - cmd plus its child, PowerShell plus its own -
+# where POSIX ends the command's own group. The tree here
+# is not a recorded process judged from a file: it is the
+# child this road spawned itself and has not reaped, so
+# its pid cannot have been reused and its descendants are
+# the command's own, exactly the POSIX group. The killer
+# is the real System32 taskkill.exe by absolute path,
+# never _taskkill_command: PATH may hold the very fake or
+# shim whose hang is being ended. Its output goes to NUL,
+# never into a caller's capture of the command's rows.
+# Input: pid of the unreaped bounded child.
+# Output: killer pid to reap, or undef where no taskkill
+# stands and the bare kill fallback was sent.
+sub _windows_end_bounded_tree {
+    my ($pid) = @_;
+    my $root    = $ENV{SystemRoot} || 'C:\\Windows';
+    my $killer  = File::Spec->catfile( $root, 'System32', 'taskkill.exe' );
+    if ( !-f $killer ) { kill 9, $pid; return undef }
+    my $kpid;
+    my ( $saved_out, $saved_err );
+    open $saved_out, '>&', \*STDOUT;
+    open $saved_err, '>&', \*STDERR;
+    if ( $saved_out && $saved_err
+        && open STDOUT, '>', File::Spec->devnull
+        && open STDERR, '>', File::Spec->devnull )
+    {
+        $kpid = system 1, $killer, '/PID', $pid, '/T', '/F';
+    }
+    open STDOUT, '>&', $saved_out if $saved_out;
+    open STDERR, '>&', $saved_err if $saved_err;
+    CORE::close($saved_out) if $saved_out;
+    CORE::close($saved_err) if $saved_err;
+    if ( !defined $kpid || $kpid < 1 ) { kill 9, $pid; return undef }
+    return $kpid;
 }
 
 # Default procfs root; tests may use a private fixture directory so process
