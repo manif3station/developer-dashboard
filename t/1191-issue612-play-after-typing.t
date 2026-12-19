@@ -12103,6 +12103,94 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
         '651 rename: the blank editor direct Play redirects 303 exact to where the page was written, the same GET landing at the root as at the rename' )
       or diag 'answered ' . ( $redir_root651
           ? "$redir_root651->[0] " . ( $redir_root651->[3]{Location} // 'no Location' ) : 'nothing' );
+
+    # Hugo's scan of PR 679 at 85f438b0f83d, Medium and gating:
+    # a refused root editor has no route id, so it stands
+    # transient, and its Play button was served a transient token
+    # URL spelling the whole typed text reversibly encoded, CODE
+    # and STASH included. The second Play then posts the body to
+    # that URL, and the typed page leaves the body for browser
+    # history, server and proxy logs and any later Referer, in
+    # the default tokens-off config above all, where the route
+    # itself refuses such a token; a large page mints a URL a
+    # server may refuse outright. Outcome only: no token anywhere
+    # in a refused editor, no URL in it carrying the typed text,
+    # a Play button standing with a bare destination, and that
+    # destination actually recovering the fixed edit. An empty
+    # destination is no fix, since the topbar drops the button
+    # with it. A normal transient page with tokens allowed keeps
+    # its share token, so a fix that kills tokens whole is red.
+    {
+        my $bare_play651 = sub {
+            my ( $response, $typed ) = @_;
+            return undef if !$response;
+            my $html = $response->[2] // '';
+            my ($play) = $html =~ /data-play-url="([^"]*)"/;
+            $play = $decoded651->($play);
+            my @urls = $html =~ /(?:href|action|data-play-url)="([^"]*)"/g;
+            return $html !~ /token=/
+              && $play =~ m{\A/(?:\?mode=render)?\z}
+              && !( grep { /\Q$typed\E/ || length($_) > 200 } @urls )
+              ? $play : undef;
+        };
+        my $secret651 = 'stash-secret-651-'
+          . join '', map { sprintf '%08x', ( $_ * 2654435761 ) % 4294967296 } 1 .. 500;
+        {
+            delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
+            my @refusals651 = (
+                [ 'sectionless 400', "typed $secret651, no sections at all\n", 400 ],
+                [ 'unnamed 403', "TITLE: Pin651 hugo\n$sep651\nHTML: <p>$secret651</p>\n", 403 ],
+                [ 'invalid BOOKMARK 400', $instruction651->( 'recdir651', $secret651 ), 400 ],
+            );
+            for my $case (@refusals651) {
+                my ($refused) = $post651->( '/', $case->[1], mode => 'render' );
+                my $play = $bare_play651->( $refused, $secret651 );
+                ok( $refused_editor651->( $refused, $secret651, $case->[2], 400 ) && defined $play,
+                    "651 hugo: the default-config $case->[0] refused editor serves no token anywhere and no URL carrying the typed text, its Play button standing on a bare destination, the page never leaving the body for history, logs or a Referer" )
+                  or diag 'answered ' . ( $refused
+                      ? "$refused->[0] tokens=" . scalar( () = $refused->[2] =~ /token=/g )
+                        . ' play=' . substr( ( $refused->[2] =~ /data-play-url="([^"]*)"/ )[0] // 'none', 0, 120 )
+                      : 'nothing' );
+            }
+
+            # Recovery through the destination actually served,
+            # marked as the page script marks it: the fixed edit
+            # posts its body there and lands where it was written.
+            my ($refused) = $post651->( '/',
+                "TITLE: Pin651 hugo\n$sep651\nHTML: <p>hugo-rec-typed-651</p>\n", mode => 'render' );
+            my ($served) = ( $refused ? $refused->[2] : '' ) =~ /data-play-url="([^"]*)"/;
+            $served = $decoded651->($served);
+            my ( $landed, $landed_url, $land_err ) = $land651->( $served eq '' ? undef : {
+                destination => $served . ( $served =~ /\?/ ? '&' : '?' ) . 'dd_play=1',
+                method      => 'POST',
+                contentType => 'application/x-www-form-urlencoded',
+                body        => 'mode=render&instruction='
+                  . uri_escape( $instruction651->( 'hugorec651', 'hugo-recovered-651' ) ),
+            } );
+            ok( $path651->($landed_url) eq '/app/hugorec651'
+                  && $rendered651->( $landed, 'hugo-recovered-651' )
+                  && $landed_url !~ /token=/,
+                '651 hugo: Play from the refused editor still recovers whole through the destination served, landing the fixed page at its bookmark with no token in the address bar' )
+              or diag "landed $landed_url answered " . ( $landed ? $landed->[0] : "died: $land_err" );
+        }
+        {
+            # Tokens allowed changes nothing for a refusal: the
+            # typed text is the user's unsaved copy, not a page
+            # they chose to share.
+            local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+            my ($refused) = $post651->( '/', "typed $secret651, no sections either\n", mode => 'render' );
+            ok( $refused_editor651->( $refused, $secret651, 400 )
+                  && defined $bare_play651->( $refused, $secret651 ),
+                '651 hugo: with transient tokens allowed a refused editor still serves no token and a bare Play, an unsaved refusal never minted into a share URL' )
+              or diag 'answered ' . ( $refused
+                  ? "$refused->[0] tokens=" . scalar( () = $refused->[2] =~ /token=/g ) : 'nothing' );
+            my ($normal) = $post651->( '/',
+                "TITLE: Pin651 hugo\n$sep651\nHTML: <p>hugo-share-651</p>\n", mode => 'render' );
+            ok( $rendered651->( $normal, 'hugo-share-651' ) && $normal->[2] =~ /token=/,
+                '651 control: a normal transient page with tokens allowed renders whole and keeps its share token, only the refused editor losing one' )
+              or diag 'answered ' . ( $normal ? "$normal->[0] $normal->[1]" : 'nothing' );
+        }
+    }
 }
 
 # Issue 630, the acknowledgement content type, Hugo's ruling
