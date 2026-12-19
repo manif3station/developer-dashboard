@@ -4289,7 +4289,7 @@ WAIT
 # read beside it still opens a pipe blocking. Each road runs
 # in its own child so a hang reds inside a bound.
 SKIP: {
-    skip 'hang orphan cells need POSIX', 34 if $^O eq 'MSWin32';
+    skip 'hang orphan cells need POSIX', 38 if $^O eq 'MSWin32';
     require POSIX;
     my $script_text = <<'HANG';
 use strict; use warnings;
@@ -4383,6 +4383,14 @@ if ($mode eq 'moved-stopped') {
   $w->{pid}=$original;
   $w->{pid_token}=Developer::Dashboard::GoRoutine::process_row($original)->{start_token};
   $write->($w->{watcher},"$stranger oldtoken\n");
+} elsif ($mode eq 'original-same-pid-mismatched') {
+  # The note names the original's own pid with a token that
+  # proves nobody, while the captured token proves it stands.
+  # A guard excluding exactly this seat skips a proven watcher.
+  my $original=$sleeper->(); push @pids,$original;
+  $w->{pid}=$original;
+  $w->{pid_token}=Developer::Dashboard::GoRoutine::process_row($original)->{start_token};
+  $write->($w->{watcher},"$original oldtoken\n");
 } elsif ($mode eq 'verdict2-worker') {
   # Watcher ends on TERM writing shutdown 2 (worker
   # unconfirmed) with the proven worker standing. A verdict
@@ -4441,6 +4449,8 @@ HANG
           'hang: noted watcher unreadable after the note, stop bounded' ],
         [ 'original-mismatched-noted',
           'hang: proven original beside a live mismatched note, stop bounded' ],
+        [ 'original-same-pid-mismatched',
+          'hang: proven original under a mismatched note naming its own pid, stop bounded' ],
         [ 'verdict2-worker',
           'hang: watcher verdict 2 with worker standing, stop bounded' ],
         [ 'retry-refusal',
@@ -4471,7 +4481,8 @@ HANG
           _slurp( File::Spec->catfile( $dir, 'err' ) );
         if ( $mode eq 'original-standing' || $mode eq 'monitor-unproven'
             || $mode eq 'original-no-noted' || $mode eq 'main-unreadable'
-            || $mode eq 'original-mismatched-noted' || $mode eq 'verdict2-worker' ) {
+            || $mode eq 'original-mismatched-noted' || $mode eq 'verdict2-worker'
+            || $mode eq 'original-same-pid-mismatched' ) {
             my $standing = @pids && kill( 0, $pids[0] )
               && ( ( eval { Developer::Dashboard::GoRoutine::process_row( $pids[0] ) } || {} )->{state} || '' ) !~ /\AZ/;
             my $stopping = -e File::Spec->catfile( $dir, 'stopping' ) ? 1 : 0;
