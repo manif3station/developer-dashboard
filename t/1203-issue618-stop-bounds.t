@@ -108,6 +108,13 @@ if ( my $path = $ENV{FAKE618_LOG} ) {
 }
 my $mode = $ENV{FAKE618_MODE} || '';
 if ( $mode eq 'hang' ) { sleep 20; exit 0 }
+if ( $mode eq 'nethang' ) { sleep 20; exit 0 }
+if ( $mode eq 'netempty' ) {
+    print $name eq 'netstat'
+      ? "TCP 127.0.0.1:61987 0.0.0.0:0 LISTENING 618001\n"
+      : "618002\n";
+    exit 0;
+}
 if ( $mode eq 'slow' ) { sleep 1;  exit 0 }
 if ( $mode eq 'slow15' ) { select undef, undef, undef, 1.5; exit 0 }
 if ( $mode eq 'fail' ) { print STDERR "ERROR: access denied\n"; exit 1 }
@@ -169,6 +176,12 @@ else {
 echo "PID=$$ $@" >> "$FAKE618_LOG"
 case "$FAKE618_MODE" in
   hang) exec sleep 20 ;;
+  nethang) for q in /bin/sleep /usr/bin/sleep; do
+      if [ -x "$q" ]; then exec "$q" 20; fi; done; exit 127 ;;
+  netempty) case "${0##*/}" in
+      netstat) printf 'TCP 127.0.0.1:61987 0.0.0.0:0 LISTENING 618001\n' ;;
+      *) printf '618002\n' ;;
+    esac ;;
   slow) sleep 1 ;;
   slow15) sleep 1.5 ;;
   fail) echo "ERROR: access denied" >&2; exit 1 ;;
@@ -505,6 +518,41 @@ my $real_pid_running =
 *Developer::Dashboard::RuntimeManager::is_windows = sub { 1 };
 *Developer::Dashboard::RuntimeManager::_taskkill_command = sub { $fake };
 *Developer::Dashboard::RuntimeManager::_powershell_command = sub { $fake };
+# Jenkins 1343, Windows: the netstat leaf handed the bare
+# name 'netstat' to the bounded road, and CreateProcess
+# finds System32 netstat.exe before PATH, so the .bat fake
+# never ran and the hung and error netstat cells answered
+# in 0.03 seconds, unjudged - a real scan of a free port
+# standing where a hung one was staged. The seam is
+# _netstat_command, the _taskkill_command and
+# _powershell_command pattern whole, and nothing beyond
+# that name is prescribed here. Where the product provides
+# it, in either namespace a fix could call it through, it
+# is stubbed to the fake netstat copy standing beside the
+# taskkill fake (netstat.bat on MSWin32, netstat elsewhere,
+# the fakebin copies above), so every netstat cell in this
+# file - the hung census cell, portscanwinall, netcount,
+# the no-match, error and 127 cells - judges the staged
+# fake on a real Windows leg instead of the leg. A
+# namespace that does not provide it is never given it
+# here: creating the seam from the test would hide a
+# missing import behind the stub that masked it.
+my $fake_netstat618 = $fake;
+$fake_netstat618 =~
+  s/taskkill(?:\.bat)?\z/$^O eq 'MSWin32' ? 'netstat.bat' : 'netstat'/e;
+my $netstat_seam_rm618 =
+  Developer::Dashboard::RuntimeManager->can('_netstat_command') ? 1 : 0;
+my $netstat_seam_ps618 =
+  Developer::Dashboard::ProcessSupervision->can('_netstat_command') ? 1 : 0;
+my $stub_netstat618 = sub {
+    my ($value) = @_;
+    *Developer::Dashboard::RuntimeManager::_netstat_command =
+      sub { $value } if $netstat_seam_rm618;
+    *Developer::Dashboard::ProcessSupervision::_netstat_command =
+      sub { $value } if $netstat_seam_ps618;
+    return;
+};
+$stub_netstat618->($fake_netstat618);
 *Developer::Dashboard::RuntimeManager::_pid_is_running = sub {
     _poll618()
       if $cell =~ /\A(?:teardownwait|supervisorwait|ensurecollector)\z/;
@@ -1843,6 +1891,32 @@ my $result = eval {
         !$rows ? "$bare/undef"
           : sprintf '%d/%d/%d/%d/%s', $bare, scalar @{$rows},
             $rows->[0]{pid}, $rows->[0]{ppid}, $rows->[0]{started} }
+    elsif ( $cell eq 'netstatresolver' ) {
+        # Jenkins 1343: the netstat spelling itself, as
+        # censusresolver and stampresolver judge theirs.
+        # Clean PATH names no netstat at all, so on POSIX
+        # only the resolver seam can reach the fake; on a
+        # real Windows leg the bare name still finds System32
+        # through CreateProcess, and there the exact fake
+        # pid and the fake's own invoked log are what tell
+        # the resolved fake from the leg's real scan, never
+        # a free port both would answer nobody for. Empty
+        # rides the opposite staging, a bare netstat decoy
+        # standing on PATH and the whole listener road, so
+        # a fix falling back to the bare name runs the decoy
+        # and reds, and one handing the empty string to the
+        # bounded road refuses over a PowerShell fallback
+        # that could have answered.
+        my $empty = ( $ENV{FAKE618_RESOLVER} || '' ) eq 'empty';
+        $stub_netstat618->('') if $empty;
+        my $dir = $fake_netstat618 =~ s{[/\\][^/\\]+\z}{}r;
+        local $ENV{PATH} = $empty ? $dir : '/nonexistent618';
+        my $bare = ( -e "$ENV{PATH}/netstat"
+              || -e "$ENV{PATH}/netstat.bat" ) ? 1 : 0;
+        my @pids = $empty
+          ? $rt->_listener_pids_for_port(61987)
+          : $rt->_listener_pids_for_port_via_netstat(61987);
+        sprintf '%d/%s', $bare, @pids ? join( ',', @pids ) : 'none' }
     else { die "unknown cell $cell" }
 };
 my $err = $@ || '';
@@ -4196,7 +4270,7 @@ for my $case (
 # bound alone; a cold PowerShell slower than that bound
 # reds by name rather than being given a wider test clock.
 SKIP: {
-    skip 'real Windows product roads: MSWin32 only', 8 if !$win;
+    skip 'real Windows product roads: MSWin32 only', 9 if !$win;
     require Developer::Dashboard::RuntimeManager;
     require Developer::Dashboard::CollectorRunner;
     my $rt618 = bless {}, 'Developer::Dashboard::RuntimeManager';
@@ -4213,6 +4287,21 @@ SKIP: {
           && index( $norm618->($tk618), $norm618->($fakebin) ) < 0,
         'real Windows resolvers: PowerShell and taskkill are real files, never the fake' )
       or diag "powershell=[$ps618] taskkill=[$tk618] fakebin=[$fakebin]";
+    # Jenkins 1343: the stubbed cells judge the caller, never
+    # the resolver itself - a seam answering the bare name
+    # would green every one of them and leave production on
+    # CreateProcess. Here nothing is stubbed, so the real
+    # resolver must answer a real file outside the fake bin,
+    # as PowerShell and taskkill do above.
+    my $ns_code618 =
+         Developer::Dashboard::RuntimeManager->can('_netstat_command')
+      || Developer::Dashboard::ProcessSupervision->can('_netstat_command');
+    my $ns618 = $ns_code618 ? $ns_code618->() : '';
+    $ns618 = '' if !defined $ns618;
+    ok( length $ns618 && -f $ns618
+          && index( $norm618->($ns618), $norm618->($fakebin) ) < 0,
+        'real Windows resolvers: netstat is a real file, never the bare name or the fake' )
+      or diag "netstat=[$ns618] fakebin=[$fakebin]";
     # 120 seconds, not the helper's 20: cold PowerShell
     # listings must never find the sleeper already ended.
     my ( $child, $cin, $cout, $cerr );
@@ -4476,6 +4565,110 @@ SKIP: {
       or diag _evidence($e);
     ok( $e->{finished} && defined $e->{inside} && $e->{inside} < 2,
         'stamp resolver empty: unknown answers fast' )
+      or diag _evidence($e);
+}
+
+# NETSTAT-RESOLVER-618. Jenkins 1343, Windows, t/1203 tests
+# 69-71: the hung netstat cell answered inside 0.03 seconds
+# with RESULT=0 and the fake never ran, because
+# _listener_pids_for_port_via_netstat hands the bare name
+# 'netstat' to the bounded road and CreateProcess finds
+# System32 netstat.exe before PATH, where a .bat fake is
+# invisible to it in any case. So the hung, error, 127 and
+# no-match netstat cells - portscanwinall and netcount later
+# in the file among them - were unjudgeable on the one leg
+# the road exists for: a real scan of a free port answered
+# every staged shape. The seam pinned is _netstat_command
+# alone, the _taskkill_command and _powershell_command
+# pattern, stubbed in the driver's common stubs wherever
+# the product provides it, so those standing cells judge
+# the staged fake once it exists; the leak judgement stands
+# in the hung census cell above and is not re-pinned here.
+# These cells judge the spelling itself, red on POSIX too:
+# PATH cleaned to /nonexistent618 names no netstat, so the
+# bare name cannot run there and only the resolver can
+# reach the fake, where on a real Windows leg the bare name
+# still finds System32 and the exact fake pid beside the
+# fake's own invoked log tells the two apart. That is why
+# this section does not skip Windows as censusresolver and
+# stampresolver do: their nobody shapes could not tell a
+# real PowerShell from the fake, and a LISTENING line
+# naming 618001 on the judged port can. Empty resolution is
+# the tool absent, not unknown: netstat stands beside the
+# PowerShell fallback exactly as lsof stands beside proc,
+# so an empty answer falls through to that fallback and
+# lets it answer, never a refusal invented over a road
+# that could have looked, and never the bare name run
+# behind the resolver's back. Named bound: the controls
+# answer nobody today by the bare name's absence as well as
+# by the fake's own bytes once the seam exists, so they
+# fence an invented listener and a widened parser in the
+# set whole, beside the listener pin that proves the fake
+# ran, and neither is claimed alone.
+# Second named bound: the empty decoy discriminates on
+# POSIX, where a bare fallback runs it; on a real Windows
+# leg CreateProcess reaches System32 before PATH, so there
+# the empty cell judges the fallthrough and the PowerShell
+# answer, and the POSIX leg decides the bare spelling.
+{
+    my $netfake618 = File::Spec->catfile( $fakebin,
+        $win ? 'netstat.bat' : 'netstat' );
+    ok( -f $netfake618,
+        'netstat resolver premise: the fake netstat copy stands beside the taskkill fake' )
+      or diag "fake=[$netfake618]";
+    my $none = _run( 'netstatresolver', FAKE618_MODE => 'ok',
+        FAKE618_DEADLINE => 30 );
+    is( $none->{result}, '0/none',
+        'netstat resolver control: a fast empty scan, exit 0, is still nobody' )
+      or diag _evidence($none);
+    my $est = _run( 'netstatresolver', FAKE618_MODE => 'emit',
+        FAKE618_DEADLINE => 30,
+        FAKE618_EMIT =>
+          'TCP 127.0.0.1:61987 127.0.0.1:61800 ESTABLISHED 618001' );
+    is( $est->{result}, '0/none',
+        'netstat resolver control: an ESTABLISHED row on the judged port is no listener' )
+      or diag _evidence($est);
+    my $r = _run( 'netstatresolver', FAKE618_MODE => 'emit',
+        FAKE618_DEADLINE => 30,
+        FAKE618_EMIT =>
+          'TCP 127.0.0.1:61987 0.0.0.0:0 LISTENING 618001' );
+    like( $r->{result} || '', qr{\A0/},
+        'netstat resolver premise: no bare netstat stands on PATH' )
+      or diag _evidence($r);
+    is( $r->{result}, '0/618001',
+        'netstat resolver: the resolved netstat answers the exact listener pid' )
+      or diag _evidence($r);
+    like( $r->{invoked}, qr/PID=\d+ -ano\b/,
+        'netstat resolver: the resolved fake really ran, -ano in its own log' )
+      or diag _evidence($r);
+    # nethang, not hang: with PATH cleaned the shell fake's
+    # bare sleep cannot run either, so a fake that died at
+    # its own exec would refuse fast and green a hung cell
+    # that never hung. The mode sleeps by absolute path, the
+    # deadline stands far away, and only the per-command
+    # bound's own 124 can refuse here.
+    my $h = _run( 'netstatresolver', FAKE618_MODE => 'nethang',
+        FAKE618_DEADLINE => 30, FAKE618_PERCOMMAND => 1 );
+    ok( $h->{finished} && _named_die($h),
+        'netstat resolver hung: a hung resolved netstat refuses by name, never nobody' )
+      or diag _evidence($h);
+    like( $h->{invoked}, qr/PID=\d+ -ano\b/,
+        'netstat resolver hung premise: the hung fake really ran' )
+      or diag _evidence($h);
+    _bounded( $h, 'netstat resolver hung, per-command bound' );
+    my $e = _run( 'netstatresolver', FAKE618_MODE => 'netempty',
+        FAKE618_DEADLINE => 30, FAKE618_RESOLVER => 'empty' );
+    like( $e->{result} || '', qr{\A1/},
+        'netstat resolver empty premise: a bare netstat decoy stands on PATH' )
+      or diag _evidence($e);
+    is( $e->{result}, '1/618002',
+        'netstat resolver empty: no resolved netstat falls through and PowerShell answers, never the decoy or a refusal' )
+      or diag _evidence($e);
+    like( $e->{invoked}, qr/Get-NetTCPConnection/,
+        'netstat resolver empty: the PowerShell fallback really ran' )
+      or diag _evidence($e);
+    unlike( $e->{invoked}, qr/-ano/,
+        'netstat resolver empty: no netstat was run over an empty resolution' )
       or diag _evidence($e);
 }
 
