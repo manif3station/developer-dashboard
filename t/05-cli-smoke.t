@@ -3844,14 +3844,43 @@ BAIL_OUT("Unable to locate the web state written for port $trust_port_first unde
 my $trust_real_pid = $trust_state->{pid};
 ok( $trust_real_pid && Developer::Dashboard::GoRoutine::process_running($trust_real_pid),
     'the genuine web server is running before the recorded-pid trust seed' );
-ok( Developer::Dashboard::GoRoutine::terminate_process( $trust_real_pid, 'KILL' ),
+# Issue 479: TERM, not KILL, and the port itself is the proof
+# the server is gone. KILL to the recorded master alone left
+# its Starman workers serving the recorded and realtime ports:
+# a worker title carries no own runtime marker (the title
+# write wipes the environ it stood in) and no recorded token
+# names it, so the identity gate rightly leaves that listener
+# unproven and standing, retains the record, and the restart
+# below truthfully refuses a second serve beside it (exit 9,
+# proved live at 4a1d70c256). That survivor is not this
+# check's subject: R445 is a recycled pid over a server that
+# is gone. TERM ends the master with its workers (on Windows
+# terminate_process ends the one serve process either way),
+# the state copy read above is what the bystander is seeded
+# into, and the recorded port refusing connections is what
+# makes "gone" a fact rather than the master's pid alone.
+ok( Developer::Dashboard::GoRoutine::terminate_process( $trust_real_pid, 'TERM' ),
     'the genuine web server is killed out from under its recorded state' );
+my $trust_port_accepting = sub {
+    my $probe = IO::Socket::INET->new(
+        PeerAddr => '127.0.0.1',
+        PeerPort => $trust_port_first,
+        Proto    => 'tcp',
+        Timeout  => 1,
+    );
+    return 0 if !$probe;
+    close $probe;
+    return 1;
+};
 my $trust_deadline = time + 30;
-while ( Developer::Dashboard::GoRoutine::process_running($trust_real_pid) && time < $trust_deadline ) {
+while (
+    ( Developer::Dashboard::GoRoutine::process_running($trust_real_pid) || $trust_port_accepting->() )
+    && time < $trust_deadline )
+{
     sleep 1;
 }
-ok( !Developer::Dashboard::GoRoutine::process_running($trust_real_pid),
-    'the genuine web server is gone while its recorded state survives' );
+ok( !Developer::Dashboard::GoRoutine::process_running($trust_real_pid) && !$trust_port_accepting->(),
+    'the genuine web server is gone, master and recorded port, its recorded state held by this check' );
 my $trust_bystander = Developer::Dashboard::GoRoutine::spawn(
     [ $^X, '-e', 'sleep 600' ],
     {},
@@ -3872,6 +3901,7 @@ my ( $trust_restart_stdout, $trust_restart_stderr, $trust_restart_exit ) = _sh_c
     "cd '$plain_repo' && $perl -I'$repo/lib' '$repo/bin/d2' restart --host 127.0.0.1 --port $trust_port_second",
     { env => \%restart_env },
 );
+diag "recorded-pid trust restart stderr: $trust_restart_stderr" if $trust_restart_exit != 0;
 is( $trust_restart_exit, 0, 'd2 restart still succeeds when the recorded web pid names a bystander process' );
 like( $trust_restart_stdout, qr/Component\s+Target\s+Status/, 'd2 restart prints a table summary when the recorded web pid names a bystander process' );
 like( $trust_restart_stdout, qr/\bweb\b/, 'd2 restart table summary includes the web row when the recorded web pid names a bystander process' );

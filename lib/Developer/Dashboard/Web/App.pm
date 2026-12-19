@@ -3067,7 +3067,7 @@ sub _editor_rail_state_line {
       if $name eq 'BOOKMARK';
     return 'A note kept with the page.'
       if $name eq 'NOTE';
-    return 'Not on this page yet - the visible page content'
+    return 'The visible page content.'
       if $name eq 'HTML';
     return 'First code block, then CODE2, CODE3, CODE4 upward'
       if $name eq 'CODE1';
@@ -4681,7 +4681,10 @@ sub _legacy_ajax_allowed {
 # ajax_singleton_stop_response(%args)
 # Terminates one saved-Ajax singleton worker on explicit browser page-lifecycle cleanup.
 # Input: normalized request params containing one singleton name.
-# Output: response array reference with a no-content status.
+# Output: response array reference - no-content only when
+# the stop verdict is clean, an error status while a
+# survivor stands (issue 479: never a clean 204 over a
+# worker that did not stop).
 # Trust note (DD-626, Q-028): any caller who passes the normal auth gate -
 # helper, admin, or API tier alike - may stop ANY singleton by name, including
 # one a different user started. Singleton names are page-defined identifiers,
@@ -4693,7 +4696,9 @@ sub ajax_singleton_stop_response {
     my ( $self, %args ) = @_;
     my ($params) = $self->_request_params(%args);
     my $singleton = $self->{runtime}->_normalize_saved_ajax_singleton( $params->{singleton} );
-    $self->{runtime}->_kill_saved_ajax_singleton($singleton) if $singleton ne '';
+    return [ 500, 'text/plain; charset=utf-8', "Singleton worker did not stop\n" ]
+      if $singleton ne ''
+      && !$self->{runtime}->_kill_saved_ajax_singleton($singleton);
     return [ 204, 'text/plain; charset=utf-8', '' ];
 }
 
@@ -5828,8 +5833,11 @@ the query and body parameters merged.
 =head2 ajax_singleton_stop_response
 
 Terminates one saved-ajax singleton worker, named by the C<singleton> request
-parameter, on explicit browser page-lifecycle cleanup, and answers 204 with no
-body whether or not a worker was standing. The trust choice is deliberate: any
+parameter, on explicit browser page-lifecycle cleanup. It answers 204 with no
+body only on a clean stop verdict - no worker standing, an empty name, or the
+worker proven stopped - and 500 as plain text, C<Singleton worker did not
+stop>, while a survivor stands or the stop could not be proven clean. A clean
+204 is never answered over a worker that did not stop. The trust choice is deliberate: any
 caller who passes the normal auth gate, helper, admin or API tier alike, may stop
 any singleton by name, including one a different user started. Singleton names
 are page-defined identifiers, not per-user secrets, and within this tool's
@@ -5837,7 +5845,7 @@ local-first, small-trusted-circle model that cross-user interference between
 authenticated helpers is accepted rather than tracked.
 
   my $stopped = $app->ajax_singleton_stop_response(
-      %request, query => 'singleton=watcher' );   # 204, standing or not
+      %request, query => 'singleton=watcher' );   # 204 clean, 500 survivor
 
 =head1 PURPOSE
 

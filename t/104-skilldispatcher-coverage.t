@@ -12,6 +12,14 @@ use Cwd qw(abs_path getcwd);
 
 use lib 'lib';
 
+# Issue 390: Platform compiles before the exec shim stands. Its
+# _serve_reexec uses the indirect exec form, which the parser cannot
+# read once a CORE::GLOBAL::exec override is installed. None of these
+# tests exercises Platform's reexec, and the shim still stands before
+# SkillDispatcher compiles, so every dispatcher exec call it exists to
+# cover still routes through it.
+use Developer::Dashboard::Platform ();
+
 # Intercept the final exec() handoff so exec_command / _exec_replacement can be
 # exercised without actually replacing the running test process. The shim only
 # fakes a failure for argv whose final element matches $FAIL_RE, leaving hook
