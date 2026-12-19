@@ -3566,8 +3566,10 @@ SKIP: {
             'crash: stop over a dying lookup returns bounded, never dies' )
           or diag "err=$err elapsed=", time - $started;
         select undef, undef, undef, 0.3;
-        is( $signals->($sig), '',
-            'crash: and signals nobody unproven' );
+        ok( $signals->($sig) eq '' && kill( 0, $pid ),
+            'crash: and signals nobody unproven, stranger standing' )
+          or diag "signals=[", $signals->($sig), "] pid=$pid err=$err elapsed=",
+            time - $started;
         kill 'KILL', $pid;
     }
 }
@@ -3681,11 +3683,11 @@ SKIP: {
 # legitimate wedged teardown still confirms, and crash cells
 # assert their premises before judging.
 SKIP: {
-    skip 'ruling cells need POSIX', 14 if $^O eq 'MSWin32';
+    skip 'ruling cells need POSIX', 16 if $^O eq 'MSWin32';
     my $spawn = sub { my ($dir)=@_;
         my $ready=File::Spec->catfile($dir,'ready');
         open my $pipe,'-|','/bin/sh','-c','"$0" -e "$1" "$2" & echo $!',$^X,
-          q{open my $h,">",$ARGV[0]; close $h; sleep 300},$ready or return;
+          q{my $s=$ARGV[0].'.signals'; for my $n (qw(TERM INT HUP USR1)) { $SIG{$n}=sub { open my $h,">>",$s; print $h "$n\n"; close $h } } open my $h,">",$ARGV[0]; close $h; sleep 300},$ready or return;
         my $pid=<$pipe>; chomp $pid; close $pipe;
         my $u=time+10; select undef,undef,undef,0.05 while !-e $ready && time<$u;
         return ($pid,$ready) };
@@ -3714,9 +3716,14 @@ SKIP: {
         local *Developer::Dashboard::GoRoutine::process_row = sub { die "unreadable\n" };
         my $r=_runner([$^X,'-e','1']); my $t=time;
         my $stopped=eval { $r->_stop_watcher(\%w) }; my $err=$@;
-        ok( !$err && time-$t < 50, 'crash: bounded, never dies' ) or diag $err;
-        ok( !$stopped, 'unreadable refuses: stop never success over unreadable identity' )
-          or diag "stopped=$stopped";
+        my $sig = -e "$ready.signals" ? do { open my $h,'<',"$ready.signals"; local $/; <$h>//'' } : '';
+        ok( !$err && time-$t < 50, 'crash: bounded, never dies' )
+          or diag "err=$err elapsed=", time-$t, " pid=$pid signals=[$sig]";
+        # Refusal alone passed a stop that died (undef) or
+        # signalled the stranger before refusing.
+        ok( !$err && !$stopped && $sig eq '' && kill(0,$pid),
+            'unreadable refuses: stop never success, stranger unsignalled and standing' )
+          or diag "stopped=", $stopped//'undef', " err=$err signals=[$sig] elapsed=", time-$t;
         kill 'CONT',$pid; kill 'KILL',$pid;
     }
     {   # Behaviour, never source (Sana): the real monitor and
@@ -3733,6 +3740,10 @@ require Developer::Dashboard::SystemMenu::Runner;
 require Time::HiRes;
 my $now = 1000; my $alive = 1; my @seen;
 my $append = sub { open my $h, '>>', $record or die $!; print {$h} $_[0]; close $h };
+# Ended is not clean: a child that crashed after recording
+# its waits passed ended plus exact record. The mains exit,
+# never return, so the exit status is recorded from END.
+END { $append->("exit=$?\n") }
 no warnings 'redefine';
 if ( $mode ne 'unreadable' ) {
     *Time::HiRes::time = sub { $now };
@@ -3754,8 +3765,21 @@ if ( $mode eq 'unreadable' ) {
     Developer::Dashboard::SystemMenu::Runner->monitor_main($state_path);
 }
 elsif ( $mode eq 'monitor-backoff' ) {
-    *Developer::Dashboard::SystemMenu::Runner::_spawn_watcher = sub { return };
+    *Developer::Dashboard::SystemMenu::Runner::_spawn_watcher = sub { $append->("attempt\n"); return };
     Developer::Dashboard::SystemMenu::Runner->monitor_main($state_path);
+}
+elsif ( $mode eq 'unconfirmed-backoff' ) {
+    # Third seat, its own doubling line: worker dead, shutdown
+    # never confirmed, claim held. Stop times are the waits.
+    *Developer::Dashboard::SystemMenu::Runner::start = sub {
+        my ($self) = @_; $self->{menu_pid} = 999999; return 999999;
+    };
+    *Developer::Dashboard::SystemMenu::Runner::stop = sub {
+        return 1 if !$alive;
+        push @seen, $now; $append->("$now\n");
+        $alive = 0 if @seen >= 9; return 0;
+    };
+    Developer::Dashboard::SystemMenu::Runner->watcher_main($state_path);
 }
 else {
     *Developer::Dashboard::SystemMenu::Runner::start = sub {
@@ -3802,7 +3826,7 @@ LOOP
             for my $name (qw(out err)) {
                 my $f = File::Spec->catfile( $dir, $name );
                 my $c = -e $f ? do { open my $h, '<', $f; local $/; <$h> // '' } : '-';
-                $c = substr( $c, 0, 600 );
+                $c = length($c) > 600 ? substr( $c, -600 ) : $c;  # tail: a crash stands at the end
                 $text .= " $name=[$c]";
             }
             return $text;
@@ -3836,7 +3860,8 @@ LOOP
             ok( $polling && $ended
                   && !grep( { $_ eq 'spawned' } @record )
                   && kill( 0, $watcher )
-                  && $note eq "$watcher sometoken\n",
+                  && $note eq "$watcher sometoken\n"
+                  && grep( { $_ eq 'exit=0' } @record ),
                 'unreadable refuses: monitor spawns no duplicate watcher' )
               or diag "polling=$polling ended=$ended watcher=",
                 ( kill( 0, $watcher ) ? 1 : 0 ),
@@ -3848,23 +3873,28 @@ LOOP
             my $state = $state_for->($dir);
             _write( $state->{watcher}, "999999 oldtoken\n" );
             my ( $pid, $record ) = $drive->( 'monitor-backoff', $dir, $state );
-            my $ended = _all_gone($pid);
+            my $ended = _gone_inside( 60, $pid );
             kill 'KILL', $pid if !$ended;
-            ok( $ended, 'backoff premise: monitor loop ended, never hung or leaked' )
-              or diag "record=", join( ',', $lines->($record) ), $child_diag->($dir);
-            is_deeply( [ $lines->($record) ], [ 1, 2, 4, 8, 16, 30, 30, 30 ],
+            my @rec = $lines->($record);
+            ok( $ended && grep( { $_ eq 'exit=0' } @rec )
+                  && grep( { $_ eq 'attempt' } @rec ) == 8,
+                'backoff premise: monitor loop ended clean, 8 restorations attempted' )
+              or diag "record=@rec", $child_diag->($dir);
+            is_deeply( [ grep { /\A[0-9.]+\z/ } @rec ], [ 1, 2, 4, 8, 16, 30, 30, 30 ],
                 'backoff capped: monitor waits double to 30 and stay there' )
-              or diag $child_diag->($dir);
+              or diag "record=@rec", $child_diag->($dir);
         }
         {   # worker restart backoff (the AC seat), start times
             my $dir = tempdir( CLEANUP => 1 );
             my $state = $state_for->($dir);
             my ( $pid, $record ) = $drive->( 'watcher-backoff', $dir, $state );
-            my $ended = _all_gone($pid);
+            my $ended = _gone_inside( 60, $pid );
             kill 'KILL', $pid if !$ended;
-            ok( $ended, 'backoff premise: watcher loop ended, never hung or leaked' )
-              or diag "record=", join( ',', $lines->($record) ), $child_diag->($dir);
-            my @at = $lines->($record);
+            my @rec = $lines->($record);
+            ok( $ended && grep( { $_ eq 'exit=0' } @rec ),
+                'backoff premise: watcher loop ended clean, never hung or crashed' )
+              or diag "record=@rec", $child_diag->($dir);
+            my @at = grep { /\A[0-9.]+\z/ } @rec;
             my @gaps = map { $at[$_] - $at[ $_ - 1 ] } 1 .. $#at;
             my @want = ( 1, 2, 4, 8, 16, 30, 30, 30 );
             # The wait polls in 0.05 steps, so allow one poll
@@ -3874,6 +3904,24 @@ LOOP
                   && !grep( { abs( $gaps[$_] - $want[$_] ) > 0.11 } 0 .. $#want ),
                 'backoff capped: worker restarts double to 30 and stay there' )
               or diag "starts=@at gaps=@gaps", $child_diag->($dir);
+        }
+        {   # unconfirmed shutdown retry, the third doubling seat
+            my $dir = tempdir( CLEANUP => 1 );
+            my $state = $state_for->($dir);
+            my ( $pid, $record ) = $drive->( 'unconfirmed-backoff', $dir, $state );
+            my $ended = _gone_inside( 60, $pid );
+            kill 'KILL', $pid if !$ended;
+            my @rec = $lines->($record);
+            ok( $ended && grep( { $_ eq 'exit=0' } @rec ),
+                'backoff premise: unconfirmed loop ended clean' )
+              or diag "record=@rec", $child_diag->($dir);
+            my @at = grep { /\A[0-9.]+\z/ } @rec;
+            my @gaps = map { $at[$_] - $at[ $_ - 1 ] } 1 .. $#at;
+            my @want = ( 1, 2, 4, 8, 16, 30, 30, 30 );
+            ok( @gaps == @want
+                  && !grep( { abs( $gaps[$_] - $want[$_] ) > 0.11 } 0 .. $#want ),
+                'backoff capped: unconfirmed shutdown retries double to 30' )
+              or diag "stops=@at gaps=@gaps record=@rec", $child_diag->($dir);
         }
     }
     {   # t/1144 root proven at spawn: wedged direct teardown
