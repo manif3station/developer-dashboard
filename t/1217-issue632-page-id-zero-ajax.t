@@ -301,6 +301,53 @@ for my $page (@pages) {
     }
 }
 
+# The opposite control (pin attack): an id-less page is not a
+# saved page. A fix that only asks whether the id is defined, or
+# drops the length test whole, would put '' on the saved road,
+# store its handler and emit a stable URL. Judged in both
+# transient modes: never stored, never the stable URL; where
+# transient URLs stand allowed the token is its honest road.
+# Token execution itself is not demanded here - that policy is
+# another ticket's - only which road the empty id takes.
+{
+    my $runtime = Developer::Dashboard::PageRuntime->new( paths => $paths );
+    my $empty_id = sub {
+        my ( $file, $out ) = @_;
+        my $streamed = '';
+        my $result   = $runtime->stream_code_block(
+            code => $ajax_with_file->( $file, $out, 's632empty' ),
+            page => Developer::Dashboard::PageDocument->new( id => '' ),
+            source          => 'saved',
+            state           => {},
+            runtime_context => {},
+            stdout_writer   => sub { $streamed .= $_[0] if defined $_[0]; return 1 },
+            stderr_writer   => sub { $streamed .= $_[0] if defined $_[0]; return 1 },
+        );
+        my $disk_path =
+          File::Spec->catfile( $paths->runtime_root, 'dashboards', 'ajax', $file );
+        return ( $result, $emitted_url->($streamed), -e $disk_path ? 1 : 0 );
+    };
+
+    my ( $result, $url, $stored ) = $empty_id->( 'h632empty.pl', 'OUT632-empty' );
+    my $answer = $follow->($url);
+    ok( !$stored
+          && $url !~ m{\A/ajax/h632empty\.pl}
+          && ( $url eq ''
+            || ( $url =~ m{\A/ajax\?token=} && index( $answer->[1], 'OUT632-empty' ) < 0 ) ),
+        '632 empty: an id-less page, transient URLs disabled, stores no handler and emits no stable saved URL, never put on the saved road by a defined-only fix' )
+      or diag "error [" . ( $result->{error} // '' )
+      . "]; url [$url]; stored $stored; followed $answer->[0] ["
+      . substr( $answer->[1], 0, 160 ) . ']';
+
+    local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
+    ( $result, $url, $stored ) = $empty_id->( 'h632emptyallowed.pl', 'OUT632-emptyallowed' );
+    ok( ( $result->{error} // '' ) eq ''
+          && !$stored
+          && $url =~ m{\A/ajax\?token=},
+        '632 empty: the same id-less page where transient URLs stand allowed still takes the token road alone, its handler never stored under the file it named' )
+      or diag "error [" . ( $result->{error} // '' ) . "]; url [$url]; stored $stored";
+}
+
 # No file, transient URLs disabled: a named saved page is refused
 # in words on the page. Page 0 owes the same refusal, never a
 # silently minted token the server then answers 403.
@@ -361,7 +408,10 @@ sees its own id in the handler environment, names a standing
 handler with no code, streams a saved code block onto the same
 road, and is refused in words where its Ajax names no file and
 transient URLs stand disabled, while the token road still serves
-it where transient URLs stand allowed. On master 0596095b6 the
+it where transient URLs stand allowed. The opposite control
+stands beside it: an id-less page stores no handler and emits
+no stable saved URL in either transient mode, so a defined-only
+fix cannot pass by putting the empty id on the saved road. On master 0596095b6 the
 page id stood behind truth tests in both PageRuntime code roads
 and in the Zipper saved gate, so page 0 was silently forked onto
 a token URL the server answered 403, its handler never stored.
