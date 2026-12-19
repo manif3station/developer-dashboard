@@ -1043,6 +1043,60 @@ sub _saved_page_error_response {
     return [ 400, 'text/plain; charset=utf-8', "Invalid page id\n" ];
 }
 
+# _refused_save_editor_response(%args)
+# Issue 651: a refused form save answers the editor standing,
+# never a plain 400 replacing it. The typed text is the user's
+# only copy, so it comes back whole and editable with the
+# refusal in words above it, at the same 400 the save earned.
+# Nothing is prepared or executed: a page the server would not
+# store runs no CODE on its way back. The routes stand where the
+# user was, never at the typed id, which may name a directory,
+# a dot segment or nothing a URL can hold. The text is marked
+# unsaved in the served script, or a second Play would believe
+# what loaded and bare-GET the old page over the refusal.
+# Input: page (optional), instruction, words, route id, request.
+# Output: 400 editor HTML response.
+sub _refused_save_editor_response {
+    my ( $self, %args ) = @_;
+    my $page = $args{page} || Developer::Dashboard::PageDocument->new(
+        title       => 'Developer Dashboard',
+        description => '',
+        meta        => { source_kind => 'transient', source_format => 'legacy' },
+    );
+    $page->{meta}{raw_instruction} = $args{instruction};
+    $page->{meta}{editor_notice}   = $args{words};
+    if ( defined $args{route_id} && $args{route_id} ne '' ) {
+        $page->{id} = $args{route_id};
+        $page->{meta}{source_kind} = 'saved';
+        delete @{$page->{meta}}{qw(edit_route render_route source_route form_action)};
+    }
+    else {
+        $page->{id} = undef;
+        $page->{meta}{source_kind} = 'transient';
+    }
+    $page = $self->_page_with_runtime_state(
+        $page,
+        path        => $args{path} || '/',
+        remote_addr => $args{remote_addr},
+        headers     => $args{headers} || {},
+    );
+    return [ 400, 'text/html; charset=utf-8', $self->_edit_html($page) ];
+}
+
+# The refusal words, one spelling wherever a form save meets
+# them. The fixed first clause names no filesystem detail: a
+# directory, a dot segment and a containment escape all answer
+# the same, exactly as the plain 400 did.
+sub _invalid_page_id_words {
+    return 'Invalid page id: this save was refused and nothing was saved. '
+      . 'Your edit stands below - fix the BOOKMARK and try again.';
+}
+
+sub _invalid_instruction_words {
+    return 'Invalid instruction: no sections, nothing was saved. '
+      . 'Your edit stands below.';
+}
+
 # _helper_access_disabled_response()
 # Builds the outsider-access denial used before any helper user exists.
 # Input: none.
@@ -1264,7 +1318,17 @@ sub root_response {
         return _no_editor_response() if $self->_editor_disabled;
         my $instruction = exists $body_params->{instruction} ? $body_params->{instruction} : $params->{instruction};
         my $page = _instruction_page_or_undef($instruction);
-        return _invalid_instruction_response() if !$page;
+        if ( !$page ) {
+            return _invalid_instruction_response()
+              if ( $body_params->{dd_autosave} // '' ) eq '1';
+            return $self->_refused_save_editor_response(
+                instruction => $instruction,
+                words       => _invalid_instruction_words(),
+                path        => $path,
+                remote_addr => $args{remote_addr},
+                headers     => $headers,
+            );
+        }
         $page->{meta}{raw_instruction} = $instruction;
         my $page_id = $page->id // '';
         if ( $page_id eq '' && !_transient_url_tokens_allowed() ) {
@@ -1275,8 +1339,16 @@ sub root_response {
             my $saved = eval { $self->{pages}->save_page($page); 1 };
             if ( !$saved ) {
                 my $invalid = $self->_saved_page_error_response($@);
-                return $invalid if $invalid;
-                die $@;
+                die $@ if !$invalid;
+                return $invalid if ( $body_params->{dd_autosave} // '' ) eq '1';
+                return $self->_refused_save_editor_response(
+                    page        => $page,
+                    instruction => $instruction,
+                    words       => _invalid_page_id_words(),
+                    path        => $path,
+                    remote_addr => $args{remote_addr},
+                    headers     => $headers,
+                );
             }
             $source_kind = 'saved';
         }
@@ -1849,7 +1921,18 @@ sub page_edit_post_response {
     if ( defined $instruction ) {
         my $existing_page = $self->_load_editable_named_page( $args{id} );
         my $page = _instruction_page_or_undef($instruction);
-        return _invalid_instruction_response() if !$page;
+        if ( !$page ) {
+            return _invalid_instruction_response()
+              if ( $body_params->{dd_autosave} // '' ) eq '1';
+            return $self->_refused_save_editor_response(
+                instruction => $instruction,
+                words       => _invalid_instruction_words(),
+                route_id    => $args{id},
+                path        => $args{path},
+                remote_addr => $args{remote_addr},
+                headers     => $args{headers},
+            );
+        }
         $page->{meta}{raw_instruction} = $instruction;
         $page->{id} = $args{id} if !defined $page->{id} || $page->{id} eq '';
         my $source_kind = 'saved';
@@ -1871,13 +1954,43 @@ sub page_edit_post_response {
             my $saved = eval { $self->{pages}->save_page($page); 1 };
             if ( !$saved ) {
                 my $invalid = $self->_saved_page_error_response($@);
-                return $invalid if $invalid;
-                die $@;
+                die $@ if !$invalid;
+                return $invalid if ( $body_params->{dd_autosave} // '' ) eq '1';
+                return $self->_refused_save_editor_response(
+                    page        => $page,
+                    instruction => $instruction,
+                    words       => _invalid_page_id_words(),
+                    route_id    => $args{id},
+                    path        => $args{path},
+                    remote_addr => $args{remote_addr},
+                    headers     => $args{headers},
+                );
             }
         }
         return $self->_autosave_ack_response( 200, $page->id, undef )
           if ( $body_params->{dd_autosave} // '' ) eq '1';
         my $mode = $params->{mode} || $body_params->{mode} || 'edit';
+        # Issue 651: a direct Play rename lands where the page
+        # was written, never rendering the new content at the
+        # old URL. The destination is the ack's own - the stored
+        # id normalised by the server and percent-encoded segment
+        # by segment, so a space or hash id stands whole - with
+        # the render marker the blur road navigates with, so a
+        # nested id ending in an editor shape still renders. The
+        # redirect stands before any preparation, so CODE runs
+        # once, on the GET that lands, never once here and again
+        # there. Only a rename redirects: an ordinary Play, a
+        # skill in-memory render and a Save answer exactly as
+        # they did, parameters and all.
+        if ( $mode eq 'render' && $source_kind eq 'saved'
+            && $self->_normalized_saved_page_id( $page->id // '' )
+              ne $self->_normalized_saved_page_id( $args{id} // '' ) )
+        {
+            my $destination = $self->_saved_page_href( $page->id );
+            return [ 303, 'text/plain; charset=utf-8', "Redirecting\n",
+                { Location => $destination . '?dd_render=1' } ]
+              if $destination ne '';
+        }
         my $request_path = $args{path} ? $args{path} : '/app/' . $args{id} . '/edit';
         $request_path = '/app/' . $args{id} if $mode eq 'render' && $source_kind eq 'skill';
         $page = $self->_page_with_runtime_state(
@@ -2516,6 +2629,7 @@ sub _edit_html {
   __RAIL_HTML__
   <form method="post" action="__FORM_ACTION__" id="instruction-form">
     <input type="hidden" name="mode" id="instruction-mode" value="edit">
+    __NOTICE_HTML__
     __INTRO_HTML__
     <textarea class="instruction-source" id="instruction-source" name="instruction" aria-label="Bookmark source" wrap="off" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off">__SOURCE__</textarea>
     <div class="editor-blocks" id="instruction-blocks">__ADDABLES_HTML__</div>
@@ -2712,7 +2826,17 @@ function ddTrimSectionText(text) {
   // acked correct was rejected here and alerted on every blur,
   // and a NEL edge Perl trims would stand the other way. One
   // trim shape both sides: Perl's White_Space, FEFF no part.
-  return String(text).replace(/^[ \t\r\n]+/, '').replace(/[ \t\r\n]+$/, '');
+  // One pass from each end, never an end-anchored regex: that
+  // shape is retried at every position of a long interior run
+  // that cannot match, so the cost squares with the run the
+  // user typed, and direct Play composes often enough to feel
+  // it. The set is the standing one whole, FEFF no part.
+  const value = String(text);
+  let start = 0;
+  let end = value.length;
+  while (start < end && ' \t\r\n'.indexOf(value[start]) >= 0) start++;
+  while (end > start && ' \t\r\n'.indexOf(value[end - 1]) >= 0) end--;
+  return value.slice(start, end);
 }
 function ddSplitInstruction(text) {
   const source = String(text || '').replace(/\r\n/g, '\n');
@@ -3370,7 +3494,11 @@ function ddAckDestinationStands(ack) {
   // trailing or doubled, is no ack, never laundered by
   // dropping the empty part. Percent spellings the one parser
   // stores whole still stand.
-  if (!/^\/app\/[^?#\\\u0000-\u0020\u007f]+$/.test(ack.play_url)) return false;
+  // Spelled as a prefix and a forbidden set, never an
+  // end-anchored run: the same shape the trim carried, and a
+  // long destination is no place to retry it either.
+  if (ack.play_url.indexOf('/app/') !== 0 || ack.play_url.length <= 5
+    || /[?#\\\u0000-\u0020\u007f]/.test(ack.play_url)) return false;
   // A leading slash is a spelling the parser stores whole
   // (/app/<page>); a trailing or doubled empty segment is not.
   if (ack.id.replace(/^\//, '').split('/').some(function(segment) { return segment === ''; })) return false;
@@ -4131,7 +4259,10 @@ window.addEventListener('resize', function() {
 });
 ddSource.value = __SOURCE_JSON__;
 ddLoadBlocks(ddSource.value);
-ddLoadedInstruction = ddComposeInstruction();
+// A refused save answered this editor with text nothing stored:
+// it stands unsaved, never loaded, or Play would believe it and
+// open the old page bare over the refusal.
+ddLoadedInstruction = __LOADED_INSTRUCTION__;
 </script>
 </body>
 </html>
@@ -4152,6 +4283,11 @@ HTML
         INTRO_HTML  => _editor_intro_html($section_states),
         GUIDE_HTML  => _editor_guide_html($section_states),
         ADDABLES_HTML => _editor_addables_html($section_states),
+        NOTICE_HTML => ( $page->{meta}{editor_notice}
+            ? '<p class="editor-guide-alert" role="alert">'
+              . _escape_html( $page->{meta}{editor_notice} ) . '</p>'
+            : '' ),
+        LOADED_INSTRUCTION => $page->{meta}{editor_notice} ? 'null' : 'ddComposeInstruction()',
         SOURCE      => $source,
         SOURCE_JSON => _json_for_inline_script($raw_source),
         FORM_ACTION => _escape_html_attr($form_action),
