@@ -191,25 +191,29 @@ sub start {
         # The published path judges the worker's life as the
         # fallback path does, and judges it under the
         # validation arbiter: a publisher holds that arbiter
-        # across its rename, so the check can only run once
-        # the publisher has ended or released it - never in
-        # the window between its publish and its exit, where
-        # a worker that published and died inside the grace
-        # would still read as standing. A worker the check
-        # finds ended is not a standing instance: its claim
+        # across its rename, so taking it proves the rename
+        # is finished - not that the publisher has ended.
+        # An exiting publisher can release the arbiter while
+        # still standing in its exit tail, token intact and
+        # not yet waitable, and no instant check tells that
+        # worker from one that published and runs on; it
+        # reads standing here, and its record is judged
+        # dead and taken over by the next contender once
+        # the exit completes. A worker the check finds
+        # ended is not a standing instance: its claim
         # clears and the start reports none standing. A
         # record that no longer names this worker under the
         # arbiter is a successor's, and the start unwinds.
         my $validate_fh;
         if ( !open $validate_fh, '>>', $self->_instance_arbiter_path ) {
             my $error = "$!";
-            $self->_shutdown_worker;
+            $self->_shutdown_worker( rollback => 1 );
             die "Unable to open system menu instance arbiter: $error\n";
         }
         if ( !flock( $validate_fh, LOCK_EX ) ) {
             my $error = "$!";
             close $validate_fh;
-            $self->_shutdown_worker;
+            $self->_shutdown_worker( rollback => 1 );
             die "Unable to take system menu instance arbiter: $error\n";
         }
         my ( $p_pid, $p_token, $p_spawning ) = $self->_read_instance_record($lock_path);
@@ -218,13 +222,13 @@ sub start {
         $alive = 0 if !defined $alive && $names_worker && $self->_spawned_child_exited($pid);
         close $validate_fh;
         if ( !$names_worker ) {
-            my $gone = $self->_shutdown_worker;
+            my $gone = $self->_shutdown_worker( rollback => 1 );
             die "Unable to confirm the system menu worker shutdown on rollback\n" if !$gone;
             $self->_clear_own_claim($pid);
             return;
         }
         if ( defined $alive && !$alive ) {
-            my $gone = $self->_shutdown_worker;
+            my $gone = $self->_shutdown_worker( rollback => 1 );
             die "Unable to confirm the system menu worker shutdown on rollback\n" if !$gone;
             $self->_clear_own_claim($pid);
             return;
@@ -234,13 +238,13 @@ sub start {
         my $validate_fh;
         if ( !open $validate_fh, '>>', $self->_instance_arbiter_path ) {
             my $error = "$!";
-            $self->_shutdown_worker;
+            $self->_shutdown_worker( rollback => 1 );
             die "Unable to open system menu instance arbiter: $error\n";
         }
         if ( !flock( $validate_fh, LOCK_EX ) ) {
             my $error = "$!";
             close $validate_fh;
-            $self->_shutdown_worker;
+            $self->_shutdown_worker( rollback => 1 );
             die "Unable to take system menu instance arbiter: $error\n";
         }
         my ( $status, $error );
@@ -264,18 +268,18 @@ sub start {
         }
         close $validate_fh;
         if ( defined $status && $status eq 'dead' ) {
-            my $gone = $self->_shutdown_worker;
+            my $gone = $self->_shutdown_worker( rollback => 1 );
             die "Unable to confirm the system menu worker shutdown on rollback\n" if !$gone;
             $self->_clear_own_claim($pid);
             return;
         }
         if ( defined $status && $status eq 'superseded' ) {
-            my $gone = $self->_shutdown_worker;
+            my $gone = $self->_shutdown_worker( rollback => 1 );
             die "Unable to confirm the system menu worker shutdown on rollback\n" if !$gone;
             return;
         }
         if ( defined $status && $status eq 'error' ) {
-            my $gone = $self->_shutdown_worker;
+            my $gone = $self->_shutdown_worker( rollback => 1 );
             $self->_clear_own_claim($pid) if $gone;
             die "Unable to record the system menu instance in '$lock_path': $error\n";
         }
@@ -916,6 +920,207 @@ sub _publish_instance_record {
     return 1;
 }
 
+# _worker_token($pid)
+# The worker's start token as this start recorded it (issue
+# 479): the snapshot stop stands behind where it names this
+# pid, else the completed instance record where it still
+# names this pid - the rollback roads run before the snapshot
+# is taken, and the record the worker or the claim completed
+# is the same evidence. A spawning marker names the spawner,
+# never the worker, and a successor's record at another pid
+# lends no token.
+# Input: runner object and the worker pid.
+# Output: the token, or undef.
+sub _worker_token {
+    my ( $self, $pid ) = @_;
+    my $snapshot = $self->{_instance_record};
+    return $snapshot->[1]
+      if $snapshot && $snapshot->[0] == $pid && defined $snapshot->[1];
+    my ( $record_pid, $record_token, $spawning ) =
+      $self->_read_instance_record( $self->_instance_lock_path );
+    return $record_token
+      if !$spawning && $record_pid && $record_pid == $pid;
+    return undef;
+}
+
+# _signal_worker($pid, $signal)
+# Issue 479: the one worker send this runner makes, gated on the
+# worker's identity at the moment of the signal. Existence
+# proved nobody - process_running and process_exited both
+# read whoever holds a reissued number, and this worker
+# stands in the serving process, where another waiter or a
+# SIGCHLD disposition can reap it - so the TERM and the KILL
+# once went to a bare pid on a liveness probe. Now a WNOHANG
+# waitpid answering zero proves the kernel still holds it as
+# this process's own unreaped child, and that child takes
+# the signal; a waitpid that collects it ends the matter,
+# the worker already ended. Where the worker is not this
+# process's child to wait on - a forked serving process
+# stopping a worker its parent spawned - the token this
+# start recorded judges it through the native
+# validate-and-signal step, so a reissued number is refused
+# at the send. No token and no unreaped child signals
+# nobody. On Windows the spawn registry entry gates the
+# native terminate, with its named limit: the native spawn
+# closes its handle and the registry reopens the bare pid,
+# so a number reissued inside that window, or an open that
+# failed and left the entry unpinned, pins nobody - closing
+# that is a native change, not this file's to make.
+# Input: runner object, the worker pid and the signal name.
+# Output: true where the signal was sent, false where
+#         nobody was signalled.
+sub _signal_worker {
+    my ( $self, $pid, $signal ) = @_;
+    return 0 if !defined $pid || $pid !~ /\A\d+\z/ || $pid <= 1 || $pid == $$;
+    return 0 if $signal !~ /\A(?:TERM|KILL|STOP|CONT)\z/;
+    if ( $^O eq 'MSWin32' ) {
+
+        # No STOP on Windows, and no family census owed
+        # there either (issue 521): refused, never mapped
+        # onto a terminate.
+        return 0 if $signal eq 'STOP' || $signal eq 'CONT';
+        return 0 if !Developer::Dashboard::GoRoutine::is_spawn_child($pid);
+        terminate_process( $pid, $signal );
+        return 1;
+    }
+    local $?;
+    require POSIX;
+
+    # A worker standing as this process's own zombie has
+    # already ended and births nothing: the signal is moot,
+    # and collecting it here to learn that would erase the
+    # very record the 521 census and the reap bound judge -
+    # a teardown staged unconfirmable would turn unclosed
+    # forever. Its parentage, and its recorded token where
+    # one stands, prove it; the reap collects it in its turn.
+    my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+    if ( $row && ( $row->{state} // '' ) eq 'Z' && ( $row->{ppid} // 0 ) == $$ ) {
+        my $token = $self->_worker_token($pid);
+        return 1
+          if !defined $token
+          || ( defined $row->{start_token} && $row->{start_token} eq $token );
+        return 0;
+    }
+    my $waited = waitpid( $pid, POSIX::WNOHANG() );
+    if ( $waited == 0 ) {
+        return kill( POSIX::SIGSTOP(), $pid ) ? 1 : 0 if $signal eq 'STOP';
+        return kill( POSIX::SIGCONT(), $pid ) ? 1 : 0 if $signal eq 'CONT';
+        terminate_process( $pid, $signal );
+        return 1;
+    }
+    return 0 if $waited == $pid;
+    my $token = $self->_worker_token($pid);
+    return 0 if !defined $token;
+    my $result = eval {
+        Developer::Dashboard::GoRoutine::validate_and_signal(
+            $pid, $token,
+            $signal eq 'TERM' ? POSIX::SIGTERM()
+            : $signal eq 'STOP' ? POSIX::SIGSTOP()
+            : $signal eq 'CONT' ? POSIX::SIGCONT()
+            :                     POSIX::SIGKILL() );
+    };
+    return $result && $result->{signalled} ? 1 : 0;
+}
+
+# _signal_member($member, $signal)
+# Issues 479 and 521 composed: the one family-member send,
+# gated at the moment of the signal. The census token is
+# re-judged against a fresh per-process read inside this
+# seam, so a member whose token moved, whose identity
+# cannot be read, or who has already ended takes no signal
+# on its bare number - the STOP and the KILL 521 sent on a
+# census read alone now stand behind the same proof at the
+# send. The remaining window is the compare-to-send gap,
+# the fallback window validate_and_signal names for the
+# worker; members stand stopped across the KILL, which is
+# what keeps it narrow. POSIX only: Windows owes no census.
+# Input: runner object, the member hash and the signal name.
+# Output: true where the signal was sent, false where
+#         nobody was signalled.
+sub _signal_member {
+    my ( $self, $member, $signal ) = @_;
+    return 0 if $^O eq 'MSWin32';
+    return 0 if $signal !~ /\A(?:STOP|KILL)\z/;
+    my $pid = $member->{pid};
+    return 0 if !defined $pid || $pid !~ /\A\d+\z/ || $pid <= 1 || $pid == $$;
+    return 0 if $self->_member_identity($member) ne 'stands';
+    if ( $signal eq 'STOP' ) {
+        require POSIX;
+        return kill( POSIX::SIGSTOP(), $pid ) ? 1 : 0;
+    }
+    terminate_process( $pid, 'KILL' );
+    return 1;
+}
+
+# _shutdown_snapshot($pid)
+# Issue 479: the TERM, with the family named first while
+# the worker still stands live to name it. A worker that
+# ends inside or just past the reap grace leaves its
+# children reparented and unnamed, and a census over the
+# zombie closes on the emptied chain beside a live helper
+# - so the proven worker is stopped, its descendants read
+# with their tokens, and only then sent TERM and continued
+# so its handler runs. The snapshot is spent only where
+# the worker has ended by the KILL step, or where a member
+# it named still stands past a clean reap; a live worker
+# earns the fresh close. Where no family stands, the why
+# stands in its place, because the three are not one
+# thing: Windows owes no census at all, a worker already
+# ended at entry named nobody and its children reparented
+# before this stop began, and an unseen family (absent
+# table, a STOP never confirmed) is a live worker nobody
+# could census. The last two confirm nothing on a reap
+# alone. Its named limit, stated plainly and claimed as
+# no proof: a child the worker forks unsupervised during
+# the TERM grace, then dies over, stands in no snapshot;
+# and a grandchild whose root died uncontained cannot be
+# named from parentage alone, its chain already reparented
+# away. Containment at the spend (see _close_named_family)
+# names everything still chained to a member it can stop,
+# and nothing beyond that.
+# Input: runner object and the worker's process id.
+# Output: a hash carrying the snapshot family, or undef
+#         family with its why - windows, ended or unseen -
+#         or false where a live number took no signal.
+sub _shutdown_snapshot {
+    my ( $self, $pid ) = @_;
+    my $family;
+    my $why = $^O eq 'MSWin32' ? 'windows' : 'unseen';
+    if ( $^O ne 'MSWin32' && $self->_member_gone($pid) ) {
+        $why = 'ended';
+    }
+    elsif ( $^O ne 'MSWin32'
+        && $self->_signal_worker( $pid, 'STOP' )
+        && $self->_stop_confirmed($pid) )
+    {
+        if ( $self->_member_gone($pid) ) {
+            $why = 'ended';
+        }
+        else {
+            $family = $self->_worker_descendants($pid);
+            if ( $self->_member_gone($pid) ) {
+
+                # Ended inside the table read itself: the
+                # chain read may already stand emptied, so
+                # the family is no snapshot at all.
+                $family = undef;
+                $why    = 'ended';
+            }
+        }
+    }
+    my $termed = $self->_signal_worker( $pid, 'TERM' );
+    $self->_signal_worker( $pid, 'CONT' ) if $^O ne 'MSWin32';
+
+    # A worker ended at entry takes no TERM where it stands
+    # already collected, and that is this stop's verdict to
+    # carry - unconfirmed, nobody named - never the clean
+    # reap the unsignalled road below would read into it.
+    return { family => undef, why => 'ended' }
+      if !$termed && $why eq 'ended';
+    return 0 if !$termed;
+    return { family => $family, why => $family ? undef : $why };
+}
+
 # _shutdown_worker()
 # Stops the spawned worker and removes its items file,
 # without touching the claim's record or the arbiter: the
@@ -930,24 +1135,208 @@ sub _publish_instance_record {
 # confirmed: an unconfirmed shutdown leaves the pid on the
 # runner, so a later stop retries the same worker - the
 # state it leaves behind, a killed child standing
-# unreaped, is exactly what the retry collects.
-# Input: runner object.
+# unreaped, is exactly what the retry collects. Every send
+# goes through _signal_worker (issue 479): a worker whose
+# identity cannot be proven is never signalled on its bare
+# number, and where that number still reads live the
+# shutdown stands unconfirmed and named, never a clean stop
+# over a stranger left standing or a worker left running.
+# One contract split stands named: a start's rollback is
+# not a standing worker's stop. A worker validation finds
+# already ended inside its publish grace reports none
+# standing and clears its claim, issue 436's dead route,
+# and reading that reap unconfirmed here wedged every such
+# start on a corpse and left its claim standing. The
+# rollback therefore confirms on the worker's collection
+# where no family could be named, with the limit stated:
+# a helper that worker stood and died over inside the
+# grace is unnamed there, exactly as a child forked
+# unsupervised through a TERM grace is. A live rollback
+# worker takes the whole snapshot and containment like any
+# stop, and a standing worker's stop confirms nothing on
+# a reap alone.
+# Input: runner object and rollback for a start's unwind.
 # Output: true when the worker stands confirmed gone -
 #         collected inside the bound, or already gone -
 #         false when its end could not be confirmed.
 sub _shutdown_worker {
-    my ($self) = @_;
+    my ( $self, %opts ) = @_;
     my $gone = 1;
     if ( my $pid = $self->{menu_pid} ) {
-        if ( process_running($pid) ) {
-            terminate_process( $pid, 'TERM' );
-            if ( !$self->_reap_within( $pid, 5 ) ) {
-                terminate_process( $pid, 'KILL' ) if process_running($pid);
-                $gone = $self->_reap_within( $pid, 5 ) ? 1 : 0;
+        if ( $self->{_unconfirmed_teardown}
+            && $self->{_unconfirmed_teardown}{pid} == $pid )
+        {
+            # Issue 521: a teardown that could not close the
+            # family stays unconfirmed on retry where the
+            # worker has ended - its children stand
+            # reparented and unnamed, so a later stop seeing
+            # no worker has seen no family either. Issue 479:
+            # the bare pid this latch used to carry could
+            # judge none of that. It wedged a worker still
+            # live and proven, whose family a fresh stop can
+            # census whole, and it left members an earlier
+            # census had named standing through every retry.
+            # The record now carries the named family and
+            # whether the worker was collected. A collected
+            # worker is never judged by its number again
+            # (Hugo L1: it may stand recycled). A worker
+            # still live is proven by the STOP itself - the
+            # one send that proves and holds it in the same
+            # step - and a proven worker earns the real
+            # shutdown again from the top, snapshot and all;
+            # the snapshot TERMs and continues it, so the
+            # STOP taken here leaves nothing held. A worker
+            # dead or unproven re-judges the named members
+            # by token, KILLs whoever still stands, reaps
+            # what is this runner's to reap, and still
+            # answers unconfirmed: the unnamed stay unnamed.
+            my $record = $self->{_unconfirmed_teardown};
+            if (   !$record->{collected}
+                && !$self->_member_gone($pid)
+                && $self->_signal_worker( $pid, 'STOP' ) )
+            {
+                $self->{_unconfirmed_teardown} = undef;
+                $self->{_unconfirmed_pid}      = undef;
+                return $self->_shutdown_worker;
+            }
+            for my $member ( @{ $record->{family} } ) {
+                $self->_signal_member( $member, 'KILL' )
+                  if $self->_member_identity($member) eq 'stands'
+                  && !$self->_member_gone( $member->{pid} );
+            }
+            $record->{collected} = 1
+              if !$record->{collected} && $self->_reap_within( $pid, 1 );
+            return 0;
+        }
+        if ( $self->{_closed_teardown}
+            && $self->{_closed_teardown}{pid} == $pid )
+        {
+            # Issue 521: the closed family's members stand
+            # recorded, so the retry judges them by name - a
+            # retry that saw only the dead worker would
+            # confirm beside a member still standing.
+            my @pids;
+            my $readable = 1;
+            for my $member ( @{ $self->{_closed_teardown}{family} } ) {
+                my $identity = $self->_member_identity($member);
+                $readable = 0 if $identity eq 'unreadable';
+                next if $identity ne 'stands';
+                push @pids, $member->{pid};
+                $self->_signal_member( $member, 'KILL' )
+                  if !$self->_member_gone( $member->{pid} );
+            }
+            # Hugo L1: a collected worker is done - its pid may
+            # stand recycled by a stranger, so the retry never
+            # signals or re-reaps it.
+            my $reaped = $self->{_closed_teardown}{collected} ? 1 : 0;
+            if ( !$reaped ) {
+                $self->_signal_worker( $pid, 'KILL' );
+                $reaped = $self->_reap_within( $pid, 5 );
+                $self->{_closed_teardown}{collected} = 1 if $reaped;
+            }
+            my $family_gone = $self->_family_gone_within( \@pids, 5 );
+            $gone = ( $readable && $reaped && $family_gone ) ? 1 : 0;
+            $self->{_closed_teardown} = undef if $gone;
+        }
+        elsif ( my $snapshot = $self->_shutdown_snapshot($pid) ) {
+            # _shutdown_snapshot sends the TERM itself, after
+            # naming the family while the worker still stood
+            # live to name it (see there); a false answer
+            # means nobody was signalled.
+
+            # Issue 479 wins the entry: only a worker proven
+            # this runner's own at the TERM send earns the
+            # 521 family census. An unproven live number is
+            # never censused, stopped or killed, and falls
+            # to the unconfirmed road below.
+            my $reaped_in_grace = $self->_reap_within( $pid, 5 );
+            if ( !$reaped_in_grace ) {
+                # Issue 521: close the worker's family before
+                # the KILL - worker stopped, members stopped
+                # as found, census to quiet - while the
+                # children still stand
+                # named as its own. Killing the worker pid
+                # alone orphaned a wedged helper - stopped,
+                # so neither the stop op nor a stdin EOF could
+                # move it - and reported the shutdown gone
+                # beside it. The family dies with the worker,
+                # and the confirmation judges the whole family,
+                # so the claim and items file clear only on a
+                # teardown that left nothing standing.
+                # A worker still live earns the fresh close,
+                # births through the grace and all. A worker
+                # ended inside or just past the reap bound
+                # can name nobody now, so the family named
+                # before the TERM stands in its place - not
+                # declared closed as read, which is what the
+                # snapshot spend used to do beside whatever
+                # those members had forked through the grace,
+                # but contained member by member (see
+                # _close_named_family). Where no snapshot
+                # stood, the close answers unclosed over the
+                # corpse, never closed.
+                my ( $family, $state )
+                  = $self->_member_gone($pid) && $snapshot->{family}
+                  ? $self->_close_named_family( $snapshot->{family} )
+                  : $self->_close_worker_family( $pid, $snapshot->{family} );
+                $gone = $self->_finish_teardown( $pid, $family, $state, 0 );
+            }
+            elsif ( $snapshot->{family} ) {
+
+                # The clean grace: the worker ended on its
+                # TERM, and a member it left standing or
+                # unreadable is not confirmed away by that
+                # reap - a handler that exits without ending
+                # its helper read exactly like a cooperative
+                # one here. The named family takes the same
+                # containment, with members already ended
+                # accepted: ending its own helper is the
+                # cooperative worker's whole contract, and
+                # demanding a corpse stand for its STOP
+                # would unconfirm every clean stop there is.
+                # The worker itself stands collected and is
+                # never signalled by its number again.
+                my @left = grep {
+                    my $identity = $self->_member_identity($_);
+                    $identity eq 'stands' || $identity eq 'unreadable';
+                } @{ $snapshot->{family} };
+                if (@left) {
+                    my ( $family, $state ) = $self->_close_named_family(
+                        $snapshot->{family}, accept_ended => 1 );
+                    $gone = $self->_finish_teardown( $pid, $family, $state, 1 );
+                }
+            }
+            elsif ( ( $snapshot->{why} || '' ) ne 'windows'
+                && !$opts{rollback} )
+            {
+
+                # No family was ever named: the worker had
+                # already ended at entry, its children
+                # reparented before this stop began, or no
+                # census could see it live. Its reap confirms
+                # the worker and nobody else, so the teardown
+                # stands unconfirmed and recorded, never a
+                # clean stop read off a collection. Windows
+                # alone owes no census and confirms as it
+                # always did.
+                $gone = 0;
+                $self->_record_unconfirmed( $pid, [], 1 );
             }
         }
         else {
-            $self->_reap_within( $pid, 1 );
+
+            # Nobody was signalled and the number stands
+            # live and unproven (a worker ended at entry
+            # carries its own verdict above), which confirms
+            # nothing and is said out loud. The reap still
+            # runs: a worker that ended between the snapshot
+            # and here is this runner's to collect, though
+            # its family stays as unnamed as it was.
+            $gone = $self->_reap_within( $pid, 1 ) ? 1 : 0;
+            warn "system menu worker pid $pid could not be proven "
+              . "this runner's own worker, so it was left alone and "
+              . "the shutdown stands unconfirmed\n"
+              if !$gone;
         }
         $self->{menu_pid} = undef if $gone;
     }
@@ -962,6 +1351,502 @@ sub _shutdown_worker {
         $self->{items_file} = undef;
     }
     return $gone;
+}
+
+# _record_unconfirmed($pid, $family, $collected)
+# The unconfirmed teardown on record whole: the worker,
+# the members a census named, and whether the worker
+# stands collected, so a retry can judge each by what it
+# is (see _shutdown_worker). The bare pid field rides
+# along for any reader of the old shape; nothing in this
+# file judges by it any more. What an unconfirmed record
+# means for reuse stands exactly as it stood and is not
+# changed silently here: menu_pid stays set, so this
+# runner's start still dies already active and the claim
+# and items file stay standing. Whether a runner whose
+# worker is collected but whose family was never closed
+# may start again, and what marker such a start would
+# carry, is a ruling owed, not this file's to take.
+# Input: runner object, worker pid, named family and the
+#        collected flag.
+# Output: true.
+sub _record_unconfirmed {
+    my ( $self, $pid, $family, $collected ) = @_;
+    $self->{_unconfirmed_teardown} = {
+        pid       => $pid,
+        family    => $family,
+        collected => $collected ? 1 : 0,
+    };
+    $self->{_unconfirmed_pid} = $pid;
+    return 1;
+}
+
+# _finish_teardown($pid, $family, $state, $collected)
+# The KILL step and the confirmation, one road for the
+# fresh close and the contained snapshot alike: every
+# standing member KILLd by its token, the worker KILLd
+# and reaped where it does not already stand collected -
+# a collected number may stand recycled and is never
+# signalled again - and the whole family judged gone
+# inside the bound. Only the unclosed family may hold
+# members no census named, so only it takes the
+# unconfirmed record; a closed family, and a quiet census
+# whose only fault was an unreadable identity, stand
+# recorded for the retry that judges them by name: a
+# transient read failure must not wedge every later retry.
+# Input: runner object, worker pid, family, its state and
+#        whether the worker stands collected already.
+# Output: true where the teardown stands confirmed gone.
+sub _finish_teardown {
+    my ( $self, $pid, $family, $state, $collected ) = @_;
+    my @pids;
+    my @members;
+    my @standing;
+    for my $member ( @{$family} ) {
+        my $identity = $self->_member_identity($member);
+        $state = 'retained'
+          if $identity eq 'unreadable' && $state eq 'closed';
+        push @members, $member
+          if $identity eq 'stands' || $identity eq 'unreadable';
+        if ( $identity eq 'stands' ) {
+            push @pids,     $member->{pid};
+            push @standing, $member;
+        }
+    }
+    $self->_signal_member( $_, 'KILL' ) for @standing;
+    my $reaped = $collected ? 1 : 0;
+    if ( !$reaped ) {
+        $self->_signal_worker( $pid, 'KILL' );
+        $reaped = $self->_reap_within( $pid, 5 );
+    }
+    my $family_gone = $self->_family_gone_within( \@pids, 5 );
+    my $gone = ( $state eq 'closed' && $reaped && $family_gone ) ? 1 : 0;
+    $self->_record_unconfirmed( $pid, \@members, $reaped )
+      if $state eq 'unclosed';
+    $self->{_closed_teardown}
+      = { pid => $pid, family => \@members, collected => $reaped ? 1 : 0 }
+      if $state ne 'unclosed' && !$gone;
+    return $gone;
+}
+
+# _worker_descendants($pid)
+# Every process standing under the worker in one process
+# table read, children and below, taken before the KILL
+# step while the worker still names them as its own - after
+# it dies they stand reparented and unnamed. This process
+# and the worker itself never stand in the family. A table
+# that cannot be read answers undef, never an empty family:
+# unseen is not gone. Each member carries the start token
+# the census read, so its identity can be judged again
+# before any signal reaches it.
+# Input: runner object and the worker's process id.
+# Output: array reference of member hashes, or undef when
+#         the table stands absent or unreadable.
+sub _worker_descendants {
+    my ( $self, $pid ) = @_;
+    return $self->_named_descendants( [$pid] );
+}
+
+# _named_descendants(\@roots)
+# The census above from several roots in one table read:
+# everything still chained by parentage to any root,
+# children and below. The roots themselves and this
+# process never stand in the answer, and a table that
+# cannot be read answers undef, never nobody.
+# Input: runner object and the root process ids.
+# Output: array reference of member hashes, or undef when
+#         the table stands absent or unreadable.
+sub _named_descendants {
+    my ( $self, $roots ) = @_;
+    my $table = eval { Developer::Dashboard::GoRoutine::process_table() };
+    return undef if !$table || $table->{table_absent};
+    my %children;
+    my %token;
+    for my $row ( @{ $table->{rows} || [] } ) {
+        next if !$row->{pid} || !$row->{ppid} || $row->{pid} == $row->{ppid};
+        push @{ $children{ $row->{ppid} } }, $row->{pid};
+        $token{ $row->{pid} } = $row->{start_token};
+    }
+    my @family;
+    my %seen = ( $$ => 1, map { $_ => 1 } @{$roots} );
+    my @queue = @{$roots};
+    while (@queue) {
+        my $parent = shift @queue;
+        for my $child ( @{ $children{$parent} || [] } ) {
+            next if $seen{$child}++;
+            push @family, { pid => $child, start_token => $token{$child} };
+            push @queue,  $child;
+        }
+    }
+    return \@family;
+}
+
+# _member_identity($member)
+# One censused member judged by its start token against a
+# fresh per-process read, fail-closed. A pid whose token
+# has moved is a recycled pid holding a foreign process,
+# never the worker child, and drops out of the family. An
+# identity that cannot be read - no token in the census, no
+# row, no token in the row - is never signalled either, and
+# leaves the family unclosed: unproven is not the child,
+# and not gone.
+# Input: runner object and the member hash.
+# Output: stands, moved, unreadable or gone - a member that
+#         has exited is ended, not unreadable forever.
+sub _member_identity {
+    my ( $self, $member ) = @_;
+    return 'gone' if !process_running( $member->{pid} );
+    return 'unreadable'
+      if !defined $member->{start_token} || $member->{start_token} eq '';
+    my $row = eval { Developer::Dashboard::GoRoutine::process_row( $member->{pid} ) };
+    return 'unreadable' if !$row || !defined $row->{start_token};
+    return $row->{start_token} eq $member->{start_token} ? 'stands' : 'moved';
+}
+
+# _close_worker_family($pid)
+# The full issue 515 discipline around the census: the
+# worker is stopped first, so it births nothing through
+# the window; every member is stopped as it is found, so a
+# forking child births nothing further either; and the
+# census repeats, bounded, until a round finds nobody new
+# - a fork already in flight when its parent stopped lands
+# in a later round and is stopped there. One census with
+# no STOP let a worker still spawning birth children all
+# through the family KILL that no census ever named. The
+# platform split: on Windows there is no process table by
+# design and the helper stop is already bounded in the XS,
+# so no census is owed and the worker reap confirms as it
+# always did; on POSIX an absent table, or a census that
+# runs out of rounds still finding members, leaves the
+# family unclosed and the teardown unconfirmed - unseen
+# and unclosed are never gone. Issue 479: the census is
+# owed only while the worker itself stands proven and
+# held stopped. The TERM can stand proven and the worker
+# still end inside the reap grace, collected by another
+# waiter, its number reissued children and all before
+# this close runs; a member token then proves who a child
+# is, never whose it is, so walking the bare pid would
+# stop a foreign family for the caller to KILL. A refused
+# or unconfirmed worker STOP, or a worker no longer
+# standing, therefore admits nobody new - unclosed, with
+# only members an earlier proven round already named -
+# and the proof is made again before every census round,
+# so a worker lost mid-census admits nobody further.
+# Input: runner object and the worker's process id.
+# Output: the family array reference and its state - closed,
+#         retained (quiet, an identity unreadable) or
+#         unclosed.
+sub _close_worker_family {
+    my ( $self, $pid, $snapshot ) = @_;
+    # A pid the pre-TERM snapshot named under another token
+    # has moved since: whoever holds it now is not the child
+    # that stood there, and the fresh census must not launder
+    # it back into the family under its new token.
+    my %named = map { $_->{pid} => $_->{start_token} } @{ $snapshot || [] };
+    return ( [], 'closed' ) if $^O eq 'MSWin32';
+    require Time::HiRes;
+    my $unclosed   = 0;
+    my $unreadable = 0;
+    my @family;
+    my %seen;
+    my $quiet = 0;
+    for ( 1 .. 20 ) {
+
+        # Issue 479: no census under a pid whose worker
+        # proof was lost. The proven STOP, its confirmation
+        # and the worker still standing are all owed before
+        # the table is read - _stop_confirmed alone also
+        # answers for a worker already gone, whose number
+        # may stand reissued. A zombie worker is gone in
+        # the same way, however intact its record: the
+        # STOP is moot for an own zombie, a zombie counts
+        # as a confirmed stop and kill 0 still answers for
+        # it, yet its children reparented the moment it
+        # ended, so the chain the census would walk stands
+        # already emptied and two quiet rounds would close
+        # the family beside a live helper nobody named. A
+        # worker already ended can name nobody: unclosed,
+        # with only members an earlier proven round named.
+        return ( \@family, 'unclosed' )
+          if !$self->_signal_worker( $pid, 'STOP' )
+          || !$self->_stop_confirmed($pid)
+          || $self->_member_gone($pid);
+        my $found = $self->_worker_descendants($pid);
+        return ( \@family, 'unclosed' ) if !defined $found;
+
+        # The worker can end inside the table read itself -
+        # stopped, so only an outside KILL ends it, but
+        # that KILL empties the chain exactly the same, and
+        # its number can stand reissued, children and all,
+        # before the read returns: _member_gone passes a
+        # live replacement, and each replacement token
+        # proves who a child is, never whose it is. The
+        # whole root proof therefore runs again after the
+        # read - proven STOP, confirmation, still standing
+        # - before anybody the table named is admitted or
+        # signalled, and a root lost inside the read
+        # discards the round whole, unclosed, with only
+        # members an earlier proven round named.
+        return ( \@family, 'unclosed' )
+          if !$self->_signal_worker( $pid, 'STOP' )
+          || !$self->_stop_confirmed($pid)
+          || $self->_member_gone($pid);
+
+        # The laundering guard, with its verdict kept. A pid
+        # the snapshot named under another token has moved:
+        # whoever holds it now takes no signal, and the
+        # child that stood there ended uncontained, whatever
+        # it forked first - unclosed, never a member quietly
+        # dropped out of a family then reported closed. A
+        # fresh read with no token at all judges nobody
+        # either way: the member stands retained under the
+        # token the snapshot bound, unreadable this round,
+        # for the retry to judge by name.
+        my @new;
+        for my $member ( @{$found} ) {
+            next if $seen{ $member->{pid} }++;
+            if (   exists $named{ $member->{pid} }
+                && defined $named{ $member->{pid} }
+                && ( !defined $member->{start_token}
+                    || $member->{start_token} ne $named{ $member->{pid} } ) )
+            {
+                if ( defined $member->{start_token} ) {
+                    $unclosed = 1;
+                }
+                else {
+                    $unreadable = 1;
+                    push @family,
+                      { pid         => $member->{pid},
+                        start_token => $named{ $member->{pid} } };
+                }
+                next;
+            }
+            push @new, $member;
+        }
+        if ( !@new ) {
+            # Two quiet rounds, never one: a fork in flight
+            # when its parent stopped can land after a single
+            # quiet read, and the second round is where it is
+            # named.
+            return ( \@family,
+                $unclosed ? 'unclosed' : $unreadable ? 'retained' : 'closed' )
+              if ++$quiet >= 2;
+            Time::HiRes::sleep(0.05);
+            next;
+        }
+        $quiet = 0;
+        for my $member (@new) {
+            my $identity = $self->_member_identity($member);
+            if ( $identity eq 'unreadable' ) {
+                $unreadable = 1;
+                push @family, $member;
+                next;
+            }
+            if ( $identity eq 'gone' || $identity eq 'moved' ) {
+
+                # Ended, or ended and reissued, before its
+                # STOP: the new holder takes no signal, and
+                # the member itself died uncontained - it may
+                # have forked outside the tree first - so the
+                # family stands unclosed either way, never
+                # closed over a member dropped in silence.
+                $unclosed = 1;
+                next;
+            }
+            next if $identity ne 'stands';
+            $unclosed = 1 if !$self->_signal_member( $member, 'STOP' );
+            $unclosed = 1 if !$self->_stop_confirmed( $member->{pid} );
+            push @family, $member;
+        }
+        Time::HiRes::sleep(0.05);
+    }
+    return ( \@family, 'unclosed' );
+}
+
+# _close_named_family(\@roots, %opts)
+# Issue 479: containment for a family named before the
+# TERM, spent where the worker can name nobody now. The
+# snapshot as read was never a closed family: its members
+# ran unsupervised through the whole grace, free to fork
+# children no snapshot named, and declaring it closed
+# confirmed the teardown beside them. Each standing root
+# is therefore stopped by its token and the stop
+# confirmed, the census walks parentage from the stopped
+# roots in one table read a round, members found are
+# stopped as found, and the rounds repeat, bounded, to
+# two quiet - the fresh close's discipline, rooted at the
+# named members instead of the worker. A root gone or
+# moved before its STOP died uncontained and leaves the
+# family unclosed, its number never signalled; the clean
+# grace alone accepts an ended root, ending its own helper
+# being the cooperative worker's contract, and even there
+# a root still standing is contained in full. An
+# unreadable root is signalled by nobody and walked by
+# nobody - its chain could be a stranger's - and stands
+# retained for the retry. A stopped root lost mid-census
+# empties its chain exactly as a lost worker does:
+# unclosed, nobody further admitted under it.
+# The honest limits, named and claimed as no proof: a
+# child the worker forked unsupervised during the grace
+# and then died over stands in no snapshot and under no
+# root here; a grandchild whose root died uncontained
+# cannot be named from parentage alone; and a zombie
+# intermediate member has already reparented its children
+# away, so it judges as ended - unclosed past the bound,
+# accepted only on the clean road - while the fresh close
+# still reads a zombie helper under a live worker as gone,
+# its own children the same unnamed limit.
+# Input: runner object, the named member hashes and
+#        accept_ended for the clean grace.
+# Output: the family array reference and its state -
+#         closed, retained or unclosed.
+sub _close_named_family {
+    my ( $self, $roots, %opts ) = @_;
+    return ( [], 'closed' ) if $^O eq 'MSWin32';
+    require Time::HiRes;
+    my $unclosed   = 0;
+    my $unreadable = 0;
+    my @family;
+    my @held;
+    my %seen;
+    my $admit = sub {
+        my ( $member, $root ) = @_;
+        my $identity = $self->_member_identity($member);
+        $identity = 'gone'
+          if $identity eq 'stands' && $self->_member_gone( $member->{pid} );
+        if ( $identity eq 'unreadable' ) {
+            $unreadable = 1;
+            push @family, $member;
+            return;
+        }
+        if ( $identity ne 'stands' ) {
+            $unclosed = 1 if !( $root && $opts{accept_ended} );
+            return;
+        }
+        push @family, $member;
+        if (   $self->_signal_member( $member, 'STOP' )
+            && $self->_stop_confirmed( $member->{pid} )
+            && !$self->_member_gone( $member->{pid} ) )
+        {
+            push @held, $member;
+        }
+        else {
+            $unclosed = 1;
+        }
+        return;
+    };
+    for my $root ( @{$roots} ) {
+        next if $seen{ $root->{pid} }++;
+        $admit->( $root, 1 );
+    }
+    my $state = sub {
+        $unclosed ? 'unclosed' : $unreadable ? 'retained' : 'closed';
+    };
+    return ( \@family, $state->() ) if !@held;
+    my $quiet = 0;
+    for ( 1 .. 20 ) {
+        my @standing;
+        for my $member (@held) {
+            if ( $self->_member_identity($member) eq 'stands'
+                && !$self->_member_gone( $member->{pid} ) )
+            {
+                push @standing, $member;
+            }
+            else {
+                $unclosed = 1;
+            }
+        }
+        @held = @standing;
+        return ( \@family, 'unclosed' ) if !@held;
+        my $found = $self->_named_descendants( [ map { $_->{pid} } @held ] );
+        return ( \@family, 'unclosed' ) if !defined $found;
+
+        # A held root can end inside the table read and its
+        # number stand reissued, children and all, before
+        # the read returns: proving it before the read says
+        # nothing about the table's chain, and a replacement
+        # token proves who a child is, never whose it is.
+        # Every held root is therefore proven again after
+        # the read, by its token at a STOP send, confirmed
+        # and still standing, before anybody the table named
+        # is admitted or signalled; one root lost inside the
+        # read discards the round whole - conservative where
+        # siblings stood, because the table cannot say which
+        # chains it read before the loss - unclosed, with
+        # only members an earlier proven round named.
+        for my $member (@held) {
+            return ( \@family, 'unclosed' )
+              if !$self->_signal_member( $member, 'STOP' )
+              || !$self->_stop_confirmed( $member->{pid} )
+              || $self->_member_gone( $member->{pid} );
+        }
+        my @new = grep { !$seen{ $_->{pid} }++ } @{$found};
+        if ( !@new ) {
+            return ( \@family, $state->() ) if ++$quiet >= 2;
+            Time::HiRes::sleep(0.05);
+            next;
+        }
+        $quiet = 0;
+        $admit->( $_, 0 ) for @new;
+        Time::HiRes::sleep(0.05);
+    }
+    return ( \@family, 'unclosed' );
+}
+
+# _stop_confirmed($pid)
+# A STOP judged by the process state, never by the signal's
+# delivery alone: stopped, zombie or gone inside a short
+# bound confirms it; a member still running past the bound
+# leaves the family unclosed, because a running member can
+# still birth children no census has named.
+# Input: runner object and the member's process id.
+# Output: true when the stop stands confirmed.
+sub _stop_confirmed {
+    my ( $self, $pid ) = @_;
+    require Time::HiRes;
+    for ( 1 .. 25 ) {
+        return 1 if !process_running($pid);
+        my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+        return 1
+          if $row && ( ( $row->{state} // '' ) eq 'T'
+            || ( $row->{state} // '' ) eq 'Z' );
+        Time::HiRes::sleep(0.02);
+    }
+    return 0;
+}
+
+# _family_gone_within($family, $seconds)
+# Polls the censused family, up to the bound, until no
+# member stands running. An empty family stands gone at
+# once, so a worker with no children confirms exactly as
+# it did before the census existed.
+# Input: runner object, the family array reference and the
+#        bound in seconds.
+# Output: true when the whole family stands gone inside
+#         the bound.
+sub _family_gone_within {
+    my ( $self, $family, $seconds ) = @_;
+    require Time::HiRes;
+    my $tries = int( $seconds / 0.05 );
+    for ( 1 .. $tries ) {
+        return 1 if !grep { !$self->_member_gone($_) } @{$family};
+        Time::HiRes::sleep(0.05);
+    }
+    return ( !grep { !$self->_member_gone($_) } @{$family} ) ? 1 : 0;
+}
+
+# _member_gone($pid)
+# One family member judged ended: no longer running, or
+# standing as a zombie - a zombie helper has already ended
+# and only its record waits on a parent that may never reap
+# it, so running forever is the one thing it is not.
+# Input: runner object and the member's process id.
+# Output: true when the member stands ended.
+sub _member_gone {
+    my ( $self, $pid ) = @_;
+    return 1 if !process_running($pid);
+    my $row = eval { Developer::Dashboard::GoRoutine::process_row($pid) };
+    return ( $row && ( $row->{state} // '' ) eq 'Z' ) ? 1 : 0;
 }
 
 # _spawned_child_exited($pid)
@@ -1159,6 +2044,114 @@ __END__
 =head1 NAME
 
 Developer::Dashboard::SystemMenu::Runner - opt-in native indicator menu lifecycle
+
+=head1 SYNOPSIS
+
+  my $runner = Developer::Dashboard::SystemMenu::Runner->new(
+      config   => $config,
+      store    => $indicator_store,
+      platform => 'macos',
+  );
+  my $worker = $runner->start;
+  $runner->stop if $worker;
+
+  $runner->run_with( sub { $service->serve } );
+
+=head1 DESCRIPTION
+
+The lifecycle around the projection. C<new> requires a config hash reference, a
+store that can list indicators and a non-empty platform string, and dies naming
+whichever is wrong; a worker command may be supplied as an array reference.
+C<start> spawns the native menu in its own plain worker process, out of the
+GoRoutine engine, and returns undef having spawned nothing in two cases an
+operator should not read as failure: no visible configured indicators, and a live
+instance already standing, the menu being a singleton per machine. C<stop> shuts
+the worker down and clears the instance claim only when that claim still names
+this runner's own start exactly, since a takeover may already have replaced it
+with a successor's; it returns C<0> when no worker was standing, true on a
+confirmed shutdown, and undef when the worker's end could not be confirmed inside
+the bound, leaving the record for the next contender to judge rather than
+reporting a clean stop that did not happen. C<run_with> takes a code reference,
+runs that foreground service while the menu worker is active, and stops and joins
+the worker on a normal return or an exception alike.
+
+=head1 METHODS
+
+=head2 new
+
+  my $runner = Developer::Dashboard::SystemMenu::Runner->new(
+      config => \%config, store => $store, platform => $platform );
+
+Builds the runner that stands the configured menu in its own worker process.
+Config must be a hash reference, store must provide list_indicators, and
+platform must be a non-empty string; each refusal dies naming the argument.
+Worker_command is an optional array reference replacing the private
+system-menu helper command, which is how tests stand in for the worker.
+Returns the runner, with nothing started.
+
+=head2 start
+
+  my $pid = $runner->start;
+
+Starts the menu worker when this platform has visible configured items,
+claiming the machine-wide menu instance first: a live instance already
+standing means this start yields, spawns nothing and returns undef, as does a
+platform with no items. The claim stands as a spawning marker before the
+spawn and is completed with the worker's own identity after it, so no crash
+leaves a worker no record names. Returns the worker process id, or undef when
+nothing stands, a worker that ended inside the claim window included. A
+runner already active dies, and a marker, record, arbiter or spawn failure
+unwinds the claim and the worker before dying with the reason - as far as
+the unwind can be confirmed. Where a rollback shutdown cannot confirm the
+worker's exit, the worker pid, its items file and the claim are left standing
+rather than cleared under a worker that may still run, and the caller
+retries C<stop> to finish it. Claim cleanup is not guaranteed on one further
+path: where reopening or taking the validation arbiter fails - the worker
+not yet published and its spawning marker still standing included - the
+worker is shut down and the failure dies, but the claim is not removed, even
+where that shutdown is confirmed. A later start judges the standing marker
+by its spawner, like any other.
+
+=head2 stop
+
+  my $stopped = $runner->stop;
+
+Shuts this runner's worker down and clears the instance record only when it
+still stands exactly as this runner's start left it, pid and token or
+generation together, so a successor's record is never cleared here. Returns
+0 when no worker was started, 1 when the worker is confirmed gone, and undef
+when its end could not be confirmed inside the shutdown bound, the record
+left standing for a worker that may still be running. On POSIX, a worker that
+does not end inside its TERM grace is not killed alone: it and the processes
+standing under it are stopped and censused to quiet first, each member judged
+by its start token before any signal, and the confirmation judges that whole
+family, so a wedged helper is not left orphaned beside a shutdown reported
+gone; a family the census cannot see or close is not confirmed gone. The
+family is named before the TERM, while the worker still stands live to name
+it, and where the worker has ended by the KILL step, or leaves a named member
+standing past a clean reap, those members are contained in their turn:
+stopped by token, censused to quiet from the stopped roots, and judged whole.
+A worker already ended when the stop began, or one no census could see,
+confirms nothing on its reap alone. The honest limits stand named, not
+claimed as proof: a child the worker forks unsupervised during its TERM
+grace and then dies over stands in no snapshot, a grandchild whose root died
+uncontained cannot be named from parentage alone, and a zombie intermediate
+member has already reparented its children away. On
+Windows there is no process table by design, so no census stands and the
+worker reap confirms. Record keeping is best
+effort: stop is called on unwind paths and does not die on its account.
+
+=head2 run_with
+
+  my $result = $runner->run_with( sub { ... } );
+
+Takes a code reference for the foreground service, dying when given anything
+else, starts the menu, runs the callback in scalar context, and stops the
+worker on normal return and on exception alike. Returns the callback's scalar
+result. A service error propagates, carrying a shutdown failure with it when
+both happened; a worker this run started whose shutdown could not be
+confirmed dies rather than letting the result stand over it. A start that
+yielded to a standing instance started nothing, so its result stands.
 
 =head1 PURPOSE
 

@@ -154,12 +154,49 @@ Run the web interface with:
 
   d2 serve
 
-By default it listens on C<127.0.0.1:7890> (a wider address only when a host is explicitly configured), so you can open it in a browser at:
+By default it listens on C<127.0.0.1:7890> - with one defective exception, C<d2 serve workers N> on a stopped dashboard, which starts it on C<0.0.0.0:7890> ignoring the saved host and port, so start with C<d2 serve> - and you can open it in a browser at:
 
   http://127.0.0.1:7890/
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/rendered-page.png" alt="A saved page rendered in the browser: the share and View Source links on the left, the username, host link and live date-time on the right, then the page note, its heading and paragraph from the stash, and the line its CODE block printed." /></p>
+
+=end html
+
+A saved page as a visitor meets it: the chrome above, the note, the rendered
+body, and what its CODE block printed.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/runtime-error.png" alt="A saved page whose CODE block died: the chrome, note, heading and paragraph render as usual, and below them a red monospace runtime-error block reads checks.txt is missing: No such file or directory, with the line it died on." /></p>
+
+=end html
+
+A failure stays on the page, in the open. A CODE block that dies, what a
+block writes to STDERR, and any Template Toolkit failure - syntax, a missing include, a method or
+eval that died inside the template - in the body or a
+shared nav fragment each show as a C<runtime-error> block below the rendered
+body, never as raw source: the request still answers 200 and the chrome
+renders around it. Where a block failed the body and the output of blocks
+that ran before it stand too, as the picture shows, and a dying block stops
+the blocks after it, so one error block can be why later output is missing.
+Where the template itself failed, that body is left empty rather than shown
+half-rendered.
+
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/editor-phone.png" alt="The Editor Workspace at phone width, stacked in one column with the editing column first: the welcome card, the TITLE block and the addable HEAD section, with the rail and guidance below rather than folded away." /></p>
+
+=end html
+
+At phone width the workspace stacks in one column, editing first, nothing
+folded away.
+
 Run C<d2 serve --ssl> to enable HTTPS with a generated self-signed
-certificate under F<~/.developer-dashboard/certs/>, then open:
+certificate under the home layer's F<certs/> (F<~/.developer-dashboard/>
+where it exists or nothing does yet, F<~/.d2/> where only that name stands),
+then open:
 
   https://127.0.0.1:7890/
 
@@ -420,6 +457,14 @@ with the trailing date-time segment, and the second row keeps tmux's normal
 session and indexed window list. Ordinary tmux sessions keep the normal
 inline prompt.
 
+=begin html
+
+<p><img src="https://raw.githubusercontent.com/manif3station/developer-dashboard/master/docs/images/tmux-two-row.png" alt="A live tmux workspace session for demo-app: collector list output in the pane, and the two-row bottom status block, the d2 indicator strip with its date-time on the first row and tmux's session and window list on the second." /></p>
+
+=end html
+
+Both rows of the workspace status block in a live session: indicators above, tmux's own session and window list below.
+
 The
 workspace workflow seeds a dedicated
 C<DEVELOPER_DASHBOARD_TMUX_STATUS=1> session flag for that behaviour, and
@@ -427,9 +472,14 @@ Developer Dashboard also treats the older C<TICKET_REF> session reference as a
 fallback signal so older workspace sessions do not keep duplicating indicators in the
 inline prompt.
 
-Developer Dashboard updates tmux through session-local runtime
-commands instead of editing any user tmux config file or changing unrelated
-tmux sessions on the same server. Configured collector indicators now prefer the configured icon in both places,
+Developer Dashboard updates tmux through runtime commands instead of
+editing any user tmux config file. The status options are not
+session-local, though: the workspace sets them globally on that tmux
+server, with C<set-option -gq> for the status position, the two rows, the
+refresh interval and the row formats, so another session on the same
+server with no local overrides of its own inherits the same status block.
+That is a current limitation, named as one, not a promise that unrelated
+sessions are left alone. Configured collector indicators now prefer the configured icon in both places,
 and when a collector is renamed the old managed indicator is cleaned up
 automatically so the prompt and top-right browser strip do not show both the
 old and new names at the same time.
@@ -521,6 +571,52 @@ reports the close failure even when that watcher has no C<last_error> method.
 
 
 
+
+=head1 Asking A Coding Assistant: d2 ask
+
+  d2 ask [--claude|--codex|--copilot|--gemini|--nova] [--model M]
+         [--file PATH]... <question>
+
+C<d2 ask> runs one turn against a coding assistant and keeps a conversation
+transcript per workspace, so a follow-up question has the earlier turns as
+context without your repeating them. The workspace is the workspace reference
+where one stands, otherwise the current project root, otherwise one global
+conversation; the key is made filesystem-safe, so two references differing
+only in characters that collapse to a dash share a transcript - a known,
+narrow limit. The transcripts live owner-only under the runtime state tree. A question may also
+arrive on standard input, appended to any question on the command line.
+
+The backends are C<--claude> (the default), C<--codex>, C<--copilot>,
+C<--gemini> and C<--nova>. Claude prefers the direct Anthropic API where a
+key is available and falls back to the local C<claude> command where none is;
+Codex, Copilot and Gemini run their own installed command line tools, so each
+must be installed and signed in on the machine; Nova needs its own API key
+and says so where it is missing. A backend chosen for a workspace is
+remembered with its transcript. C<--model> or C<-m> overrides the backend's
+default model. Nothing here is bundled with Developer Dashboard and no key is
+stored by it: the keys are read from the environment or your own configuration,
+and the question, the history and any file you attach go to the backend you
+named - treat an ask as sending that material to that provider.
+
+C<--file> or C<-f> attaches a file and may be repeated: a PNG, JPEG, GIF or
+WebP is attached natively as an image where the backend takes one, and
+anything else is inlined as text. On the direct Claude API path the assistant
+is also offered two read-only tools, reading a file and searching the
+repository; there is no write or execute tool, so an ask can look and answer
+but cannot change your tree. Their project-root check is lexical, not a
+filesystem sandbox: a path spelled outside the current project root is
+refused, but a symbolic link inside the project pointing outside it is
+followed, and what it points at can be read or searched and sent to the API
+as a tool result, with no attachment named by you. Before using the direct
+API path in a tree carrying such links, treat everything reachable through
+them as material that may leave the machine.
+
+C<--new> or C<--reset> discards the workspace transcript and starts fresh,
+and C<--no-memory> answers one turn with no history and saves nothing.
+C<--docs> contacts no backend at all: it prints a curated onboarding summary
+of Developer Dashboard itself and exits, which is also what a workspace's
+first-ever ask carries once, so the assistant starts aware of the layers,
+commands and conventions rather than guessing.
 
 =head1 Why It Works As A Developer Home
 

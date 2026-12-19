@@ -5,6 +5,7 @@ use warnings;
 
 our $VERSION = '6.59';
 
+use Encode qw(encode);
 use Exporter 'import';
 use File::Basename qw(dirname);
 use File::Path qw(make_path);
@@ -19,6 +20,15 @@ use Developer::Dashboard::PathRegistry ();
 
 our @EXPORT = qw(zip unzip _cmdx _cmdp __cmdx acmdx Ajax);
 our $AJAX_CONTEXT = {};
+
+# Escaping takes bytes: decoded text is UTF-8 exactly once, a
+# byte string stands untouched. uri_escape alone dies wide on
+# Chinese and spells cafe as a lone Latin-1 byte.
+sub _escape_bytes {
+    my ($text) = @_;
+    $text = '' if !defined $text;
+    return uri_escape( utf8::is_utf8($text) ? encode( 'UTF-8', $text ) : $text );
+}
 
 # zip($text)
 # Encodes a text payload to the older token structure.
@@ -55,9 +65,9 @@ sub acmdx {
     my $code = $args{code} // '';
     my $base = $args{base_url} || '';
     my $token = zip($code) || { raw => '', url => '' };
-    my $query = sprintf '%s?token=%s&type=%s', $path, $token->{url}, uri_escape($type);
+    my $query = sprintf '%s?token=%s&type=%s', $path, $token->{url}, _escape_bytes($type);
     if ( defined $args{singleton} && $args{singleton} ne '' ) {
-        $query .= '&singleton=' . uri_escape( $args{singleton} );
+        $query .= '&singleton=' . _escape_bytes( $args{singleton} );
     }
     my $url = $base ? $base . $query : $query;
     my $app_url = $args{app};
@@ -231,10 +241,10 @@ sub _saved_ajax_url {
     if ( !$route ) {
         $query = sprintf '%s?type=%s',
           $path,
-          uri_escape( $args{type} || 'text' );
+          _escape_bytes( $args{type} || 'text' );
     }
     if ( defined $args{singleton} && $args{singleton} ne '' ) {
-        $query .= ( $query =~ /\?/ ? '&' : '?' ) . 'singleton=' . uri_escape( $args{singleton} );
+        $query .= ( $query =~ /\?/ ? '&' : '?' ) . 'singleton=' . _escape_bytes( $args{singleton} );
     }
     return {
         url => ( $args{base_url} || '' ) . $query,
@@ -264,7 +274,7 @@ sub _saved_skill_ajax_route_spec {
 sub _url_path_escape {
     my ($path) = @_;
     return '' if !defined $path || $path eq '';
-    return join '/', map { uri_escape($_) } split m{/+}, $path;
+    return join '/', map { _escape_bytes($_) } split m{/+}, $path;
 }
 
 # _saved_ajax_url_and_store(%args)
@@ -389,7 +399,48 @@ Toolkit before either storing a saved handler or encoding a transient token.
 This ordering ensures the encoded payload contains executable Perl rather than
 unrendered C<[% ... %]> directives.
 
+The three underscore names are exported by default, as compatibility helpers
+for older bookmark code, and none of them executes anything:
+
+C<__cmdx($type, $code)> ignores C<$type> and returns a shell pipeline string
+that prints the encoded code and pipes it through C<base64 -d> and C<gunzip>.
+Empty or undefined code encodes to an empty token in that same pipeline. It
+needs a shell with those two commands, and the encoding is compression and
+base64 only: no encryption and no signature, so the string is not a secret
+and proves nothing about who made it.
+
+C<_cmdx($type, $code)> returns the three values C<$type>, a switch and that
+pipeline: C<-e> when the type is exactly C<perl>, C<-c> for every other
+string. C<_cmdp($type, $code)> returns the pipeline and then C<$type>. Both
+expect a string type and leave running anything to the caller.
+
 =for comment FULL-POD-DOC START
+
+=head2 saved_ajax_file_path
+
+Takes named C<runtime_root> and C<file> values and returns the file path joined
+under that runtime's F<dashboards/ajax> tree. A missing runtime root dies, and
+the file name is validated before it is joined - relative, no parent traversal,
+a restricted character set. That is name validation only, not resolved
+filesystem containment: a symlink already inside the ajax tree can still lead
+outside it, so a caller that needs containment must assert it itself. Nothing
+is created.
+
+  my $path = Developer::Dashboard::Zipper::saved_ajax_file_path(
+      runtime_root => $runtime_root,
+      file         => 'status.pl',
+  );
+
+=head2 load_saved_ajax_code
+
+Takes the same C<runtime_root> and C<file> values and returns the stored code
+of that saved Ajax handler, or undef when the file does not exist. A file that
+exists and cannot be read dies rather than reading as absent.
+
+  my $code = Developer::Dashboard::Zipper::load_saved_ajax_code(
+      runtime_root => $runtime_root,
+      file         => 'status.pl',
+  );  # undef when no such handler is stored
 
 =head1 PURPOSE
 

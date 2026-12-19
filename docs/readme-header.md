@@ -68,7 +68,9 @@ share/       private CLI helpers and browser assets
 xlib/        the XS and C sources for the native bundle
 native/      native system menu helpers
 t/           test suite, with a coverage gate
-docs/        the README header, images and assets
+docs/        the README header, authored wiki templates (wiki/), coverage
+             denominators, with their methods (coverage/), the gate map,
+             images and assets
 app.psgi     PSGI entry point for the web stack
 install.sh   Unix and macOS bootstrap
 install.ps1  Windows bootstrap

@@ -146,7 +146,8 @@ sub install {
 # Input: one or more Git URLs, shorthand GitHub names, owner/repo shorthands,
 # or direct local checked-out repository paths.
 # Output: hash ref with batch success status, original sources, and individual
-# install results, or an error hash that includes completed results.
+# install results; a failure error hash whose results include the earlier
+# attempts and the failed one; or, with no source left, a bare error hash.
 sub install_many {
     my ( $self, @sources ) = @_;
     @sources = grep { defined && $_ ne '' } @sources;
@@ -1731,6 +1732,34 @@ sub _streaming_exit_from_status {
 # descendant does extends it.
 my $STREAMING_EXIT_GRACE_SECONDS = 5;
 
+# Issue 479: streaming groups this process itself spawned,
+# bound while the leader stands its own unreaped child and its
+# own group leader. A bare number proves no group: a foreign
+# or leaderless group, and an emptied id the kernel reissued,
+# are never signalled. The entry is deleted at teardown, so a
+# later reissue inherits nothing; the leader is held unreaped
+# through the drain, so its zombie keeps the id unreissuable
+# until the TERM, and standing members keep it after. Named
+# limits: a same-session process that deliberately joins our
+# group stands in it by its own act, and members all dying
+# and the id wrapping between probe and KILL needs a full pid
+# wrap in moments. Status stashed where teardown reaps.
+my %STREAMING_PROVEN_GROUP;
+my %STREAMING_GROUP_STATUS;
+
+# _reap_streaming($target, $pid)
+# Reaps what waitpid offers for a target, stashing the
+# leader status where teardown collects it.
+# Input: waitpid target and leader pid. Output: none.
+sub _reap_streaming {
+    my ( $target, $pid ) = @_;
+    local $?;
+    while ( ( my $reaped = waitpid( $target, 1 ) ) > 0 ) {
+        $STREAMING_GROUP_STATUS{$pid} = $? if $reaped == $pid;
+    }
+    return;
+}
+
 # _spawn_streaming_child_posix($command)
 # Spawns one streaming child off Windows in its own process
 # group, streaming its output through named pipes (issue 525).
@@ -1844,6 +1873,8 @@ sub _spawn_streaming_child_posix {
         fcntl( $handle, Fcntl::F_SETFL(), $flags & ~Fcntl::O_NONBLOCK() )
           if defined $flags;
     }
+    $STREAMING_PROVEN_GROUP{$pid} = 1
+      if getpgrp($pid) == $pid && $pid != getpgrp(0);
     return ( $pid, @handles, $dir );
 }
 
@@ -1879,37 +1910,28 @@ sub _drain_streaming_command_posix {
     my ( $self, $pid, $selector, $target_for, $timeout_ms ) = @_;
     local $?;
     my $deadline = $timeout_ms ? Time::HiRes::time() + $timeout_ms / 1000 : undef;
-    my ( $status, $exited_at, $timed_out );
+    my ( $exited_at, $timed_out );
     my $poll_exit = sub {
-        return if defined $status;
-        my $waited = waitpid( $pid, 1 );
-        if ( $waited == $pid ) {
-            $status    = $?;
-            $exited_at = Time::HiRes::time();
-        }
-        elsif ( $waited == -1 && $!{ECHILD} ) {
-            # SIGCHLD ignored: the child has ended and been
-            # auto-reaped, so no status exists to collect.
-            # Decide the call from this instant exactly as
-            # an ordinary exit is decided - grace, then the
-            # group teardown below, and never a timeout
-            # over a child that is already gone - with the
-            # exit named 255, the one honest answer for a
-            # status that cannot be read. Any other waitpid
-            # error, an interrupted call included, simply
-            # polls again on the next turn of the loop.
-            $status    = 255 << 8;
-            $exited_at = Time::HiRes::time();
-        }
+        return if defined $exited_at;
+        require Developer::Dashboard::GoRoutine;
+
+        # WNOWAIT, never a reap (issue 479): the zombie leader
+        # holds the group id unreissuable through the grace.
+        # An auto-reaped child (SIGCHLD ignored) reads exited
+        # the same way; its status is named 255 after teardown.
+        my $gone = eval {
+            Developer::Dashboard::GoRoutine::process_exited($pid) ? 1 : 0;
+        };
+        $exited_at = Time::HiRes::time() if $gone;
         return;
     };
     my $drained = eval {
         while (1) {
             $poll_exit->();
-            last if defined $status && !$selector->count;
+            last if defined $exited_at && !$selector->count;
             last if defined $exited_at
               && Time::HiRes::time() >= $exited_at + $STREAMING_EXIT_GRACE_SECONDS;
-            if ( !defined $status && defined $deadline && Time::HiRes::time() >= $deadline ) {
+            if ( !defined $exited_at && defined $deadline && Time::HiRes::time() >= $deadline ) {
                 # The deadline rechecks the child before it
                 # decides anything: a child that ended between
                 # the poll above and this instant, ECHILD ending
@@ -1918,7 +1940,7 @@ sub _drain_streaming_command_posix {
                 # is only ever reported over a child rechecked
                 # as still standing.
                 $poll_exit->();
-                if ( !defined $status ) {
+                if ( !defined $exited_at ) {
                     $timed_out = 1;
                     last;
                 }
@@ -1939,7 +1961,12 @@ sub _drain_streaming_command_posix {
     };
     my $error = $@;
     $self->_terminate_streaming_command( $pid, $pid );
+    my $status = delete $STREAMING_GROUP_STATUS{$pid};
     die $error if !$drained;
+    if ( !defined $status && !$timed_out ) {
+        my $waited = waitpid( $pid, 1 );
+        $status = $waited == $pid ? $? : ( 255 << 8 );
+    }
     return ( $timed_out ? 1 : 0, $status );
 }
 
@@ -2113,9 +2140,24 @@ sub _spawn_streaming_child {
 # CollectorRunner::_terminate_command_process discipline. A GoRoutine
 # child is terminated and collected through the GoRoutine API instead:
 # waitpid cannot see a GoRoutine child on Windows, so the kill and wait
-# below would leave it running and unreaped there.
+# below would leave it running and unreaped there. Issue 479 gates
+# every send on identity: process_exited and a bare pid prove nobody
+# - a child reaped by another waiter or a SIGCHLD disposition leaves
+# a number the kernel may reissue, and the probes then read its new
+# holder - so on POSIX only a WNOHANG waitpid answering zero, the
+# kernel still holding the child unreaped and standing, takes a
+# signal, judged again at the KILL; a number standing live and not
+# ours is named, left alone, and answered false, where the caller
+# still reports its timeout. On Windows the spawn registry entry is
+# the gate, with its named limit: the native spawn closes its handle
+# and the registry reopens the bare pid, so a number reissued inside
+# that window, or an open that failed and left the entry unpinned,
+# pins nobody - a native change to close. Descendants are not
+# censused here: a streaming command's grandchildren remain a named
+# leak on POSIX, never taken by a group or tree signal on trust.
 # Input: direct command child pid integer.
-# Output: true value after bounded TERM/KILL cleanup or a no-op skip.
+# Output: true after bounded TERM/KILL cleanup or a no-op skip, false
+#         where a live pid could not be proven this process's child.
 sub _terminate_streaming_command {
     my ( $self, $pid, $group ) = @_;
     return 1 if !defined $pid || $pid !~ /^\d+$/ || $pid < 1;
@@ -2147,12 +2189,23 @@ sub _terminate_streaming_command {
             return 'standing';
         };
         my $state = $probe->();
+        if (   !$STREAMING_PROVEN_GROUP{$group}
+            || $group != $pid
+            || $group == getpgrp(0) )
+        {
+            return 1 if $state eq 'empty';
+            warn "streaming command process group $group stands but "
+              . "could not be proven a group this process spawned, "
+              . "so it was left alone\n";
+            return 0;
+        }
+        delete $STREAMING_PROVEN_GROUP{$group};
         for my $signal ( 'TERM', 'KILL' ) {
             last if $state ne 'standing';
             kill $signal, -$group;
             my $until = Time::HiRes::time() + 2;
             while ( Time::HiRes::time() < $until ) {
-                while ( waitpid( -$group, 1 ) > 0 ) { }
+                _reap_streaming( -$group, $pid );
                 $state = $probe->();
                 last if $state ne 'standing';
                 select( undef, undef, undef, 0.02 );
@@ -2161,8 +2214,9 @@ sub _terminate_streaming_command {
         if ( $state eq 'eperm' ) {
             warn "Warning: streaming command process group $group still has a descendant standing that cannot be signalled (EPERM); teardown left it standing\n";
         }
-        waitpid( $pid, 1 );
-        return 1;
+        _reap_streaming( $pid, $pid )
+          if !exists $STREAMING_GROUP_STATUS{$pid};
+        return $state eq 'eperm' ? 0 : 1;
     }
 
     my $is_goroutine = eval {
@@ -2179,7 +2233,9 @@ sub _terminate_streaming_command {
             }
             select( undef, undef, undef, 0.01 );
         }
-        if ( !$reaped ) {
+        if ( !$reaped
+            && Developer::Dashboard::GoRoutine::is_spawn_child($pid) )
+        {
             Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' );
         }
         # Collect it here: on a timeout the read loop's reap is skipped
@@ -2191,6 +2247,18 @@ sub _terminate_streaming_command {
         return 1;
     }
 
+    my $standing = waitpid( $pid, 1 );
+    return 1 if $standing == $pid;
+    if ( $standing == -1 ) {
+        my $live = eval {
+            Developer::Dashboard::GoRoutine::process_running($pid) ? 1 : 0;
+        };
+        return 1 if !$live;
+        warn "streaming command pid $pid stands live but could not be "
+          . "proven this process's own unreaped child, so it was "
+          . "left alone\n";
+        return 0;
+    }
     kill 'TERM', $pid;
     my $reaped = 0;
     for ( 1 .. 20 ) {
@@ -2201,7 +2269,7 @@ sub _terminate_streaming_command {
         }
         select( undef, undef, undef, 0.01 );
     }
-    if ( !$reaped ) {
+    if ( !$reaped && waitpid( $pid, 1 ) == 0 ) {
         kill 'KILL', $pid;
         waitpid( $pid, 0 );
     }
@@ -3447,7 +3515,7 @@ sub _collector_details {
             command        => $job->{command},
             cwd            => $job->{cwd},
             schedule       => $job->{schedule},
-            interval       => $job->{interval},
+            interval       => !defined $job->{interval} ? undef : ( defined $job->{interval} && $job->{interval} =~ /^(?:\d+|\d*\.\d+)(?:[eE][+-]?\d+)?$/ && $job->{interval} > 0 && $job->{interval} - $job->{interval} == 0 ? $job->{interval} + 0 : 30 ),
             has_indicator  => $has_indicator,
             indicator      => $indicator,
         );
@@ -3554,6 +3622,162 @@ target skills root. Either guard failing aborts the install with an explicit
 refusal instead of removing or writing outside the skills tree.
 
 =for comment FULL-POD-DOC START
+
+=head1 METHODS
+
+=head2 install_progress_tasks
+
+Takes no argument and returns an array reference of the ordered progress task
+hashes, each an C<id> and a C<label>, one skill install reports against: fetching
+the source, preparing the layout, then each dependency manifest kind in turn.
+
+  my $tasks = $manager->install_progress_tasks;
+
+=head2 dependency_progress_tasks_for_skill_path
+
+Takes an installed skill root and returns only the dependency tasks that skill's
+manifest files on disk actually call for, in install order, so a board never
+shows a step that will not run.
+
+  my $tasks = $manager->dependency_progress_tasks_for_skill_path(
+      $skill_path );
+
+=head2 install_progress_tasks_for_sources
+
+Class method taking skill source strings in the order they will be installed,
+empty ones skipped, and returning the source-level progress tasks for a
+multi-skill install or a bare update-all run, one per source.
+
+  my $tasks =
+      Developer::Dashboard::SkillManager
+          ->install_progress_tasks_for_sources( 'example', 'other' );
+
+=head2 install_many
+
+Takes one or more skill sources - Git URLs, shorthand GitHub names, owner and
+repository shorthands, or direct local checked-out repository paths - and
+installs or reinstalls them in the order given. Returns a hash reference with
+the batch status, the sources and the individual results. That C<sources>
+field is the filtered list, not the arguments as given: undefined and empty
+sources are dropped before anything runs, so C<install_many('', 'example')>
+reports C<example> alone, in the success hash and the failure hash alike. No source
+left after empty ones are dropped returns an error hash reference carrying the
+error alone, with no results. A source that fails stops the batch and returns
+an error hash reference whose results hold the earlier completed attempts and
+the failed attempt itself, so a partial batch is never reported as nothing
+having happened.
+
+  my $result = $manager->install_many( 'example', 'other' );
+  warn $result->{error} if $result->{error};
+
+=head2 install_from_ddfiles
+
+Takes a directory, defaulting to the current one, and installs or reinstalls
+every source listed in its F<ddfile> and then its F<ddfile.local>, in that order,
+so a local entry can override a shared one. Returns a hash reference describing
+the manifest-driven operations, or an error hash reference when the directory
+carries neither file or a manifest's install fails.
+
+  my $result = $manager->install_from_ddfiles($directory);
+
+=head2 install_registered_skills
+
+Takes no argument and reinstalls or updates every source the home runtime
+F<ddfile> lists. Returns a hash reference describing the operations, or an error
+hash reference when that root registry is missing, when it lists no skills, or
+when an install fails - three different answers, because they need three
+different things from the operator.
+
+  my $result = $manager->install_registered_skills;
+
+=head2 registered_skill_sources
+
+Takes no argument and returns the installable source strings the home root
+F<ddfile> lists, comments and blank lines left out, or an empty list when there
+is no such file.
+
+  my @sources = $manager->registered_skill_sources;
+
+=head2 enable, disable, is_enabled
+
+C<enable> and C<disable> take a skill name and remove or write its disabled
+marker, disabling without uninstalling, and return a hash reference with the
+status, the enabled flag and the skill's metadata. A missing name, a skill that
+is not installed, or a marker that cannot be written or removed returns an error
+hash reference naming it. C<is_enabled> answers the boolean alone: true only for
+an installed skill carrying no disabled marker.
+
+  $manager->disable('example');
+  my $on = $manager->is_enabled('example');
+  $manager->enable('example');
+
+=head2 usage
+
+Takes a skill name and returns a hash reference of that installed skill's detailed
+usage metadata, disabled skills included, since asking what a disabled skill
+offers is how an operator decides whether to enable it. A missing name or an
+uninstalled skill returns an error hash reference.
+
+  my $usage = $manager->usage('example');
+
+=head2 new
+
+  my $manager = Developer::Dashboard::SkillManager->new(%args);
+
+Builds a skill manager. Paths is the registry to work over; without one a
+registry is built from HOME, USERPROFILE or the password entry, dying when
+no home directory can be found, with no workspace or project roots. Progress
+is an optional progress reporter, skip_tests is kept as a boolean, and
+clone_branch names the branch installs clone. Returns the manager.
+
+=head2 install
+
+  my $result = $manager->install($source);
+
+Installs one skill source - a Git address, a shorthand name or a local
+checked-out directory - into the skills root, then registers it in the home
+gitignore and, unless DEVELOPER_DASHBOARD_SKIP_SKILL_REGISTRY is set, in the
+root ddfile. Returns the install result hash reference with the registration
+details added. A missing source and every failure along the way return a
+hash reference with an error key instead of dying, the first failure being
+the one returned.
+
+=head2 uninstall
+
+  my $result = $manager->uninstall($repo_name);
+
+Removes one installed skill, disabled ones included, and unregisters its
+ddfile source. Returns a hash reference with success, the repo name, a
+message and what was unregistered. A missing name, a skill that is not
+installed, a resolved path outside every skills root - which is refused
+rather than removed - a removal that fails and a failed unregistration each
+return an error hash reference.
+
+=head2 update
+
+  my $result = $manager->update($repo_name);
+
+Pulls one installed skill's Git repository fast-forward only, then prepares
+its layout and installs its dependencies again. Returns a hash reference
+with success, the repo name, a message and the skill's metadata. A missing
+name, an uninstalled skill, a pull that fails, its STDERR carried in the
+error, and a dependency failure each return an error hash reference; a
+diverged checkout is never merged or reset here.
+
+=head2 list
+
+  my $skills = $manager->list;
+
+Takes no argument and returns an array reference of metadata hash references,
+one per installed skill, disabled skills included, in installed-root order.
+
+=head2 get_skill_path
+
+  my $dir = $manager->get_skill_path( $repo_name, %args );
+
+Takes a skill repo name and returns its installed root directory, the
+deepest layer that has it. Include_disabled true also answers for a disabled
+skill. A missing name or no such skill returns undef.
 
 =head1 PURPOSE
 
