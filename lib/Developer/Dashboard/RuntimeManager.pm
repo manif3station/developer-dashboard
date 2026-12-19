@@ -2110,13 +2110,21 @@ sub _recycled_ajax_child_standing {
 # that orphan clean. A claimant started not before the
 # worker stands; one older was never its child; a claimant
 # with no readable token, or a record with no token to
-# compare one against, is unknown. An unreadable listing
-# cannot clear the record or claim no child stands.
+# compare one against, is unknown. A listing that hung or
+# failed dies by name in the scan itself inside a stop; a
+# listing empty of every row, or no road at all, is
+# unreadable here and refuses the same way.
 # Input: record, pid. Output: reason string, or undef.
 sub _dead_ajax_child_standing {
     my ( $self, $rec, $pid ) = @_;
     my $rows = $self->_identity_rows;
-    return 'the process listing could not be read' if !defined $rows;
+    # Issue 618: a full listing exiting 0 with no row at
+    # all, not even the reader itself, answers no rows
+    # here, and so does a road that never answered. That
+    # is unreadable, never a table that answered nobody:
+    # no claimant was judged, so unknown refuses.
+    return 'the process listing could not be read, empty or unreadable'
+      if !defined $rows || !@$rows;
     my $worker = defined $rec->{startticks} ? "$rec->{startticks}"
       : defined $rec->{starttime} ? "$rec->{starttime}" : undef;
     for my $row (@$rows) {
@@ -5780,9 +5788,17 @@ sub _terminate_recorded_ajax_trees {
             my $pgid = $rec->{pgid};
             $pgid = $rec->{pid}
               if !defined $pgid || $pgid !~ /\A\d+\z/ || $pgid <= 1;
-            next if !defined $pgid || $pgid !~ /\A\d+\z/ || $pgid <= 1;
-            local $! = 0;
-            $group_standing = 1 if kill( 0, -$pgid ) || $!{EPERM};
+            # Issue 618: the field alone is not trusted. A
+            # corrupt pgid naming a truly dead third group
+            # answers nobody over the orphan's own group,
+            # so the recorded pid's own group is probed
+            # beside the field and either standing refuses.
+            my $group_standing = 0;
+            for my $group ( $pgid, $rec->{pid} ) {
+                next if !defined $group || $group !~ /\A\d+\z/ || $group <= 1;
+                local $! = 0;
+                $group_standing = 1 if kill( 0, -$group ) || $!{EPERM};
+            }
         }
         return @live || $group_standing ? 0 : 1;
     }
@@ -10520,7 +10536,7 @@ sub _listener_pids_for_port {
         return @pids if @pids;
         return $self->_listener_pids_for_port_via_proc( $port,
             defined $self->{_listener_lsof_answered}
-              && !$self->{_listener_lsof_answered} ? 1 : 0 );
+              && !$self->{_listener_lsof_answered} ? 1 : 2 );
     }
     my ( $stdout, $stderr, $exit_code ) = capture {
         _bounded_system 'ss', '-ltnp', "( sport = :$port )";
@@ -10537,12 +10553,32 @@ sub _listener_pids_for_port {
         # name it). Inside a stop that refuses, as the proc
         # inode does; the fallback roads giving nobody never
         # launder it, and a query keeps degrading.
-        if ( defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE
-            && grep { /\bLISTEN\b/ && !/pid=\d+/ } split /\n/, $stdout )
-        {
-            die "d2 stop: ss listener scan for port $port found a "
-              . "listener standing with its owner unknown, refusing "
-              . "to report the stop clean\n";
+        if ( defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE ) {
+
+            # Issue 618: re-read before refusing, as the proc
+            # inode does. A pidless listener closing under
+            # its own judgement is the ordinary stop race,
+            # and dying on the first read makes an ordinary
+            # stop fatal for a listener already gone. One
+            # standing on every read refuses exactly as
+            # before; a fresh read naming pids, or nobody,
+            # is the judgement that stands.
+            for ( 1 .. 3 ) {
+                last
+                  if !grep { /\bLISTEN\b/ && !/pid=\d+/ }
+                  split /\n/, $stdout;
+                die "d2 stop: ss listener scan for port $port found a "
+                  . "listener standing with its owner unknown, refusing "
+                  . "to report the stop clean\n"
+                  if $_ == 3;
+                _charged_sleep 0.1;
+                my ( $fresh, undef, $fresh_exit ) = capture {
+                    _bounded_system 'ss', '-ltnp', "( sport = :$port )";
+                    return $? >> 8;
+                };
+                _refuse_unknown_stop_scan( $fresh_exit, 'ss listener' );
+                $stdout = defined $fresh ? $fresh : '';
+            }
         }
         my %seen;
         @pids = grep { !$seen{$_}++ } _ss_listener_pids($stdout);
@@ -10561,7 +10597,7 @@ sub _listener_pids_for_port {
             @pids = $self->_listener_pids_for_port_via_lsof($port);
             @pids = $self->_listener_pids_for_port_via_proc( $port,
                 defined $self->{_listener_lsof_answered}
-                  && !$self->{_listener_lsof_answered} ? 1 : 0 )
+                  && !$self->{_listener_lsof_answered} ? 1 : 2 )
               if !@pids;
         }
     }
@@ -11193,40 +11229,69 @@ sub _listener_pids_for_port_via_proc {
     # listener proven standing with its owner unknown. The
     # union and query roads pass no requirement: ss already
     # answered there, and a query keeps degrading.
-    my $required = $road_required
-      && defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE;
+    my $in_stop =
+      defined $Developer::Dashboard::ProcessSupervision::STOP_DEADLINE;
+    my $required = $road_required && $road_required == 1 && $in_stop;
+
+    # Issue 618: lsof answering nobody (exit 1 silent,
+    # another user's socket exactly) never launders a proc
+    # table proving a listener. Mode 2 judges a table that
+    # stands; no table at all stays lsof's road, clean,
+    # and only the required road dies for want of one.
+    my $judge = $road_required && $in_stop;
     if ($required) {
         my @tables = grep { -r $_ } $self->_listener_socket_table_paths;
         die "d2 stop: no listener scan road answered for port $port; "
           . "who stands is unknown, refusing to report the stop clean\n"
           if !@tables;
     }
-    my %inode = map { $_ => 1 } $self->_listener_socket_inodes_for_port($port);
-    return () if !%inode;
-    if ($required) {
-        my @unattributed = grep {
-            !$self->_process_pids_for_socket_inodes( { $_ => 1 } )
-        } sort { $a <=> $b } keys %inode;
-        if (@unattributed) {
-
-            # Issue 618: re-read before refusing. A listener
-            # closing during the fd scan itself - the
-            # ordinary stop race - leaves an inode the table
-            # no longer names, and dying over it makes an
-            # ordinary stop unclean for a listener already
-            # gone. An inode still standing unattributed in
-            # the fresh table refuses exactly as before.
-            my %still = map { $_ => 1 }
-              $self->_listener_socket_inodes_for_port($port);
-            die "d2 stop: listener scan for port $port found a listening "
-              . "socket no process attributes; a listener is standing, "
-              . "its owner unknown, refusing to report the stop clean\n"
-              if grep { $still{$_} } @unattributed;
-            %inode = %still;
-            return () if !%inode;
-        }
+    if ( !$judge ) {
+        my %inode = map { $_ => 1 } $self->_listener_socket_inodes_for_port($port);
+        return () if !%inode;
+        return $self->_process_pids_for_socket_inodes( \%inode );
     }
-    return $self->_process_pids_for_socket_inodes( \%inode );
+
+    # Issue 618: the fresh table whole, never only the
+    # inode first refused. A listener replaced during the
+    # fd scan, attribution lost between scans, and a
+    # listener closing mid-scan are all one shape: the
+    # table moved, so it is judged again whole, bounded.
+    # Holders come from the judging scan itself, never a
+    # further scan nobody judged; a wait asking again
+    # reads any loss after that moment for itself.
+    for my $attempt ( 1 .. 4 ) {
+        my %inode = map { $_ => 1 } $self->_listener_socket_inodes_for_port($port);
+        return () if !%inode;
+        my ( @pids, @unattributed, %seen );
+        for my $inode ( sort { $a <=> $b } keys %inode ) {
+            my @holders =
+              $self->_process_pids_for_socket_inodes( { $inode => 1 } );
+            if (@holders) {
+                push @pids, grep { !$seen{$_}++ } @holders;
+            }
+            else {
+                push @unattributed, $inode;
+            }
+        }
+        return @pids if !@unattributed;
+        my %still = map { $_ => 1 }
+          $self->_listener_socket_inodes_for_port($port);
+        return () if !%still;
+        my $moved =
+          ( join( ',', sort { $a <=> $b } keys %still )
+              ne join( ',', sort { $a <=> $b } keys %inode ) ) ? 1 : 0;
+        if ($moved) {
+            next if $attempt < 4;
+            die "d2 stop: listener scan for port $port never stood "
+              . "still long enough to judge; who stands is unknown, "
+              . "refusing to report the stop clean\n";
+        }
+        die "d2 stop: listener scan for port $port found a listening "
+          . "socket no process attributes; a listener is standing, "
+          . "its owner unknown, refusing to report the stop clean\n"
+          if grep { $still{$_} } @unattributed;
+    }
+    return ();
 }
 
 # _listener_addrs_for_port($port)
