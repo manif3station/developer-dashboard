@@ -1360,6 +1360,11 @@ sub _read_client {
         _drop_client( $cfg, $state, $client );
         return;
     }
+    # A draining transport (issue 549) is already evicted:
+    # whatever it still sends is discarded, never routed, so
+    # no subscription can stand again behind the close frame.
+    # End of file above still drops it at once.
+    return if $client->{phase} eq 'draining';
     $client->{in} .= $chunk;
     if ( $client->{phase} eq 'handshake' ) {
         if ( index( $client->{in}, "\r\n\r\n" ) < 0 ) {
@@ -1731,6 +1736,9 @@ sub _frame_bytes {
 # Output: nothing.
 sub _queue_frame {
     my ( $client, $opcode, $payload ) = @_;
+    # Nothing is routed behind a draining eviction close
+    # (issue 549): the 4001 frame ends the stream.
+    return if ( $client->{phase} // '' ) eq 'draining';
     return if $client->{overflow};
     $client->{out} .= _frame_bytes( $opcode, $payload );
     $client->{overflow} = 1 if length $client->{out} > MAX_OUT_BUFFER;
@@ -1819,7 +1827,11 @@ sub _flush_client {
         _drop_client( $state->{cfg} || {}, $state, $client );
         return;
     }
-    return if !length $client->{out};
+    if ( !length $client->{out} ) {
+        _drop_client( $state->{cfg} || {}, $state, $client )
+          if ( $client->{phase} // '' ) eq 'draining';
+        return;
+    }
     my $written = syswrite( $client->{sock}, $client->{out} );
     if ( !defined $written || $written == 0 ) {
         my $errno = $! + 0;
@@ -1828,6 +1840,11 @@ sub _flush_client {
         return;
     }
     substr( $client->{out}, 0, $written ) = '';
+    # The drain is done the moment the close frame is out
+    # (issue 549): the transport closes behind it, so a
+    # resumed reader ends on 4001, never a plain drop.
+    _drop_client( $state->{cfg} || {}, $state, $client )
+      if ( $client->{phase} // '' ) eq 'draining' && !length $client->{out};
     return;
 }
 
@@ -1849,10 +1866,11 @@ sub _flush_pending {
 
 # _tick_liveness($cfg, $state)
 # Issue 549 first: an open connection that has received nothing
-# for liveness_seconds (45 in production) is dropped on the
-# usual drop path, so its subscriptions leave their producers,
-# empty producers take their idle stamp, and the slot returns,
-# inside the bound plus one loop tick. A protocol ping rides a
+# for liveness_seconds (45 in production) is evicted: its
+# subscriptions leave their producers, empty producers take
+# their idle stamp, and the slot returns, inside the bound plus
+# one loop tick, while the transport drains its pending bytes
+# and the 4001 close frame inside one further bound. A protocol ping rides a
 # third of the bound of received silence; a browser pongs it
 # itself, and any frame at all restamps the clock, so a healthy
 # idle page stands and a busy one is never pinged into a drop.
@@ -1878,6 +1896,16 @@ sub _tick_liveness {
     my $beat = $bound / 3;
     my $now  = Time::HiRes::time();
     for my $client ( values %{ $state->{clients} } ) {
+        if ( $client->{phase} eq 'draining' ) {
+            # The drain deadline (issue 549): a peer that never
+            # reads loses the transport inside one liveness
+            # bound of its eviction. The flush slices carry
+            # the bytes meanwhile.
+            _drop_client( $cfg, $state, $client )
+              if defined $client->{drain_deadline}
+              && $now >= $client->{drain_deadline};
+            next;
+        }
         next if $client->{phase} ne 'open';
         my $received = $client->{last_received_at};
         if ( $bound > 0 && defined $received && $now - $received >= $bound ) {
@@ -1886,12 +1914,27 @@ sub _tick_liveness {
             # page as an ordinary network drop, and its
             # replay would restart short-form commands that
             # finished during the silence. Application code
-            # 4001 with reason d2-liveness goes out before
-            # the drop, on the 1007 pattern, and the client
-            # ends those entries on that code alone.
-            _queue_frame( $client, 8, pack( 'n', 4001 ) . 'd2-liveness' );
+            # 4001 with reason d2-liveness, and the client
+            # ends those entries on that code alone. The frame
+            # drains, it is not discarded: a trickling client
+            # can stand here with a backlog pending, and one
+            # flush then a drop would lose the 4001 with the
+            # backlog and read as 1006. So the logical slot
+            # and the subscriptions are reclaimed at once (the
+            # cap counts open clients, producers take their
+            # idle stamp), nothing further is routed either
+            # way, and the transport stands draining until
+            # the close frame is out or one bound passes. The
+            # close is appended directly, past the overflow
+            # latch: the buffered stream is whole frames to
+            # the cap, and the deadline bounds the drain.
+            $client->{out} .= _frame_bytes( 8, pack( 'n', 4001 ) . 'd2-liveness' );
+            $client->{overflow}       = 0;
+            $client->{phase}          = 'draining';
+            $client->{drain_deadline} = $now + $bound;
+            $client->{in}             = '';
+            _leave_subscriptions( $state, $client );
             _flush_client( $state, $client );
-            _drop_client( $cfg, $state, $client );
             next;
         }
         if ( $beat > 0
@@ -1926,6 +1969,23 @@ sub _drop_client {
     my $fd = $client->{fd};
     return if !defined $fd || !$state->{clients}{$fd};
     delete $state->{clients}{$fd};
+    _leave_subscriptions( $state, $client );
+    close $client->{sock};
+    return;
+}
+
+# _leave_subscriptions($state, $client)
+# Removes one client from every producer it subscribed to,
+# stamping the idle clock on any producer it leaves empty, and
+# clears its subscription set. The drop path and the liveness
+# eviction share it: an evicted transport may stand draining,
+# but its subscriptions are reclaimed the moment it is evicted
+# (issue 549).
+# Input: serving state and client record.
+# Output: nothing.
+sub _leave_subscriptions {
+    my ( $state, $client ) = @_;
+    my $fd = $client->{fd};
     for my $identity ( keys %{ $client->{subs} } ) {
         my $producer = $state->{producers}{$identity};
         if ( !$producer || !$producer->{subscribers}{$fd} ) {
@@ -1942,7 +2002,6 @@ sub _drop_client {
         }
     }
     $client->{subs} = {};
-    close $client->{sock};
     return;
 }
 
