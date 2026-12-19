@@ -11513,7 +11513,7 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
     };
 
     SKIP: {
-        skip 'node is not available on this machine', 11 if !command_in_path('node');
+        skip 'node is not available on this machine', 13 if !command_in_path('node');
 
         my $decoded627 = sub {
             my ($value) = @_;
@@ -11527,8 +11527,8 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
         # be served before either saves: a stale tab is stale in
         # its script, its inputs and its loaded text alike.
         my $load627 = sub {
-            my ($id) = @_;
-            my ($edit) = $request627->( path => "/app/$id/edit" );
+            my ( $id, $path627 ) = @_;
+            my ($edit) = $request627->( path => $path627 // "/app/$id/edit" );
             my $html = $edit ? $edit->[2] : '';
             my ($page_script) = grep { /ddPlayButton/ } ( $html =~ /<script>(.*?)<\/script>/gs );
             $page_script //= '';
@@ -11548,7 +11548,7 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
             my @ids = $html =~ /\bid="([^"]+)"/g;
             return { script => $page_script, form_action => $decoded627->($form_action),
                 play_url => $decoded627->($play_url), inputs => \@inputs, page_ids => \@ids,
-                loaded => $disk627->($id) };
+                loaded => $path627 ? '' : $disk627->($id) };
         };
         my $run627 = sub {
             my ( $tab, $scenario, $extra ) = @_;
@@ -11739,6 +11739,40 @@ print $ok ? "STORED\n" : "REFUSED $why\n";
                 '627 restore: owed text restored from the back-forward cache after the disk moved on never takes the disk back by re-carry or by its delayed beacon, and the standing page is told' )
               or diag "$err; moved stood $stood; " . $summary627->( $f, 'ordrestore627' )
               . '; texts [' . join( '; ', @{ $f->{texts} || [] } ) . ']';
+        }
+
+
+        # Create-create, ruled by Ryan 19 Dec 2026: two blank
+        # editors served before either saves, the same BOOKMARK
+        # typed in both. The first creates whole; the second is a
+        # conflict, refused loud with the created text standing,
+        # never a silent overwrite of a page it never saw.
+        {
+            my $first_tab  = $load627->( 'ordcreate627', '/' );
+            my $second_tab = $load627->( 'ordcreate627', '/' );
+            my $absent = $disk627->('ordcreate627') eq '';
+            my ( $first, $ferr ) = $run627->( $first_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordcreate627', 'first-627' ) } );
+            my $stood = $holds627->( 'ordcreate627', 'first-627', 'stale-627' );
+            my ( $f, $err ) = $run627->( $second_tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordcreate627', 'stale-627' ) } );
+            my @tried = grep { $carries627->( $_, 'stale-627' ) } $carriers627->($f);
+            ok( $absent && $stood && @tried && !@{ $f->{errors} || [] }
+                  && $holds627->( 'ordcreate627', 'first-627', 'stale-627' )
+                  && $visible627->($f),
+                '627 create-create: two blank editors naming the same new BOOKMARK, the second save refused loud with the created page standing, never a silent overwrite' )
+              or diag "$ferr $err; absent $absent first stood $stood; " . $summary627->( $f, 'ordcreate627' )
+              . '; texts [' . join( '; ', @{ $f->{texts} || [] } ) . ']';
+        }
+        {
+            my $tab = $load627->( 'ordnew627', '/' );
+            my $absent = $disk627->('ordnew627') eq '';
+            my ( $f, $err ) = $run627->( $tab, 'ord627_tab_save',
+                { instruction_a => $instruction627->( 'ordnew627', 'fresh-627' ) } );
+            ok( $absent && !@{ $f->{errors} || [] } && !@{ $f->{alerts} || [] }
+                  && $holds627->( 'ordnew627', 'fresh-627', 'seed-627' ),
+                '627 control: one blank editor creating a new BOOKMARK saves whole with no alert, no false conflict on a true create' )
+              or diag "$err; absent $absent; " . $summary627->( $f, 'ordnew627' );
         }
 
         # Controls, so an ordering that refuses everything reds
@@ -13101,14 +13135,17 @@ and no field spelling.
 
 On master 3cfe43537 every race cell reds with both carriers
 answered 200 and the older or stale text on disk, the four
-controls green. Rulings still Ryan's, named and not pinned here:
+controls green. Ryan ruled 19 Dec 2026: sequence, not last to
+land; a conflict refused loud, the standing page told; and a
+page created in two tabs at once refused the same way, pinned
+beside a true-create control. Rulings still Ryan's, named and
+not pinned here:
 a carrier carrying no ordering at all, a direct post or the CLI,
 and whether it wins, is refused or is taken as current; what a
 rename's base is, the route page or the target, where the target
 already stands with its own history; the exact words and status
 of a conflict, and any merge or keep-mine road past the refusal,
-which no cell here attempts; a page created in two tabs at once,
-neither served a standing page; and ordering across a server
+which no cell here attempts; and ordering across a server
 restart, which a revision held only in memory would lose and
 these cells, one app object whole, do not stage.
 
