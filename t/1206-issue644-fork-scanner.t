@@ -181,6 +181,9 @@ my @caught_a = (
     [ 'substitution with e running a call',
         q#my $s = 'a'; $s =~ s/a/__F__()/e;# . "\n" ],
     [ 'bareword as a hash value', q~my $h = { p => __F__ };~ . "\n" ],
+    [ 'CORE string eval', q~my $p = CORE::eval "__F__()";~ . "\n" ],
+    [ 'string eval in doubled parentheses', q~my $p = eval(("__F__()"));~ . "\n" ],
+    [ 'interpolation under an equals delimiter', q~my $s = qq=${\__F__()}=;~ . "\n" ],
 );
 
 my @clean_a = (
@@ -205,6 +208,11 @@ my @clean_a = (
     [ 'block eval holding a quoted literal', q~eval { "__F__()" };~ . "\n" ],
     [ 'escaped interpolation in qx', q~my $s = qx/echo \${__F__()}/;~ . "\n" ],
     [ 'bareword as a hash key alone', q~my $h = { __F__ => 1 };~ . "\n" ],
+    [ 'q under an equals delimiter', q~my $s = q=__F__()=;~ . "\n" ],
+    [ 'match under an equals delimiter', q#my $s = 'x'; $s =~ m=__F__()=;# . "\n" ],
+    [ 'statement regex after a block', q~if (1) { } /__F__()/;~ . "\n" ],
+    [ 'label after a subroutine', q~sub s644 { 1 } __F__: print 1;~ . "\n" ],
+    [ 'first hash slice key', q~my %h; my @v = @h{__F__,other};~ . "\n" ],
 );
 # Tier A under the forced fallback on every leg, and again under
 # real PPI where PPI exists: neither engine can ship unjudged.
@@ -407,6 +415,14 @@ shape (open3, WNOHANG, kill 9) is unproven by name until a Windows
 leg runs it; children are bounded, so the worst case is a named
 timeout, never a hang. Road b itself still needs recording in
 issue 644 by Ryan: the ticket body as read on 19 Dec 2026 has no
-regex fallback in it.
+regex fallback in it. Hostile residuals: a format body and a
+shadowed constant are still read as calls by the fallback, and
+unary-plus string eval is missed. Cost is a proof risk, not a
+cell here: the fallback over the real corpus took about 14
+seconds against about 0.8 before, t/246 prints nothing until
+the scan ends, and its own POD says PPI over the whole corpus
+takes minutes, so a PPI leg may meet a no-output failsafe.
+Pre-filtering on the literal word, with both counts asserted,
+is the sound shape if a leg trips.
 
 =cut
