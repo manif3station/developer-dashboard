@@ -9176,23 +9176,9 @@ sub _listener_pids_for_port {
         if ( $fallback_when_accepting && !$self->_port_accepting_connections( $port, $host ) ) {
             return ();
         }
-        my $powershell = _powershell_command;
-        return () if !length $powershell;
-        my ( $stdout, undef, $exit_code ) = capture {
-            system(
-                $powershell,
-                '-NoLogo',
-                '-NoProfile',
-                '-Command',
-                qq{\$ErrorActionPreference = 'Stop'; Get-NetTCPConnection -LocalPort $port -State Listen | Select-Object -ExpandProperty OwningProcess},
-            );
-            return $? >> 8;
-        };
-        if ( $exit_code == 0 && defined $stdout && $stdout ne '' ) {
-            my %seen;
-            return grep { !$seen{$_}++ } map { /^\s*(\d+)\s*$/ ? ($1 + 0) : () } split /\n/, $stdout;
-        }
-        return ();
+        my $rows = $self->_powershell_listener_table( $port, 1 );
+        my %seen;
+        return grep { !$seen{$_}++ } map { $_->{pid} } @{$rows};
     }
     if ( !command_in_path('ss') ) {
         my @pids = $self->_listener_pids_for_port_via_lsof($port);
@@ -9515,6 +9501,123 @@ sub _pid_parent {
     return $fields[1] + 0;
 }
 
+
+# _powershell_listener_table($port, $fresh)
+# Issue 620 seat 6: Get-NetTCPConnection carries the local
+# address beside the owning pid, and expanding the pid alone
+# discarded it. One table read serves discovery and the
+# address judgement that follows it in the same poll: the
+# fresh read discovery makes is held briefly, so readiness
+# never pays the PowerShell price twice per poll. A single
+# listener answers ConvertTo-Json as a bare object, never
+# an array unasked, and both shapes are read. Plain pid
+# lines (an older table shape) still name the listener,
+# with no address carried.
+# Input: TCP port and a fresh-read flag.
+# Output: array reference of { pid, addr } rows.
+sub _powershell_listener_table {
+    my ( $self, $port, $fresh ) = @_;
+    local $?;
+    return [] if !$port;
+    my $held = $self->{_powershell_listener_table};
+    return $held->{rows}
+      if !$fresh && $held && $held->{port} == $port
+      && time() - $held->{at} < 5;
+    my $powershell = _powershell_command;
+    return [] if !length $powershell;
+    my ( $stdout, undef, $exit_code ) = capture {
+        system(
+            $powershell,
+            '-NoLogo',
+            '-NoProfile',
+            '-Command',
+            qq{\$ErrorActionPreference = 'Stop'; Get-NetTCPConnection -LocalPort $port -State Listen | Select-Object LocalAddress,LocalPort,State,OwningProcess | ConvertTo-Json -Compress},
+        );
+        return $? >> 8;
+    };
+    my @rows;
+    if ( $exit_code == 0 && defined $stdout && $stdout =~ /\S/ ) {
+        my $decoded = eval { json_decode($stdout) };
+        if ( ref $decoded eq 'HASH' || ref $decoded eq 'ARRAY' ) {
+            for my $row ( ref $decoded eq 'ARRAY' ? @{$decoded} : ($decoded) ) {
+                next if ref $row ne 'HASH';
+                my $pid = $row->{OwningProcess};
+                next if !defined $pid || $pid !~ /^\d+$/;
+                push @rows,
+                  { pid => $pid + 0, addr => $row->{LocalAddress} };
+            }
+        }
+        else {
+            @rows = map { /^\s*(\d+)\s*$/ ? ( { pid => $1 + 0 } ) : () }
+              split /\n/, $stdout;
+        }
+    }
+    $self->{_powershell_listener_table} =
+      { port => $port + 0, at => time(), rows => \@rows };
+    return \@rows;
+}
+
+# _parsed_ip($addr)
+# One IP address in any spelling the tables or the
+# configuration carry - dotted IPv4 with leading zeros,
+# IPv6 compressed, expanded or bracketed - as its family
+# and one normalised form, so spellings judge as the
+# address, never the string (issue 620 seat 6).
+# Input: address string or undef.
+# Output: (family, normalised) or an empty list.
+sub _parsed_ip {
+    my ($addr) = @_;
+    return if !defined $addr;
+    $addr =~ s/^\s+|\s+$//g;
+    $addr = $1 if $addr =~ /^\[(.+)\]$/;
+    $addr =~ s/%.*$// if $addr =~ /:/;
+    if ( $addr =~ /\A(\d+)\.(\d+)\.(\d+)\.(\d+)\z/ ) {
+        my @octets = map { $_ + 0 } ( $1, $2, $3, $4 );
+        return if grep { $_ > 255 } @octets;
+        return ( 4, join '.', @octets );
+    }
+    return if $addr !~ /:/;
+    if ( $addr =~ /^(.*:)(\d+\.\d+\.\d+\.\d+)$/ ) {
+        my ( $head, $tail ) = ( $1, $2 );
+        my ( undef, $v4 ) = _parsed_ip($tail);
+        return if !defined $v4;
+        my @o = split /\./, $v4;
+        $addr = $head
+          . sprintf( '%02x%02x:%02x%02x', @o );
+    }
+    return if $addr !~ /\A[0-9a-fA-F:]+\z/ || $addr =~ /:::/;
+    my @groups;
+    if ( $addr =~ /::/ ) {
+        my ( $left, $right ) = split /::/, $addr, 2;
+        return if defined $right && $right =~ /::/;
+        my @l = length $left  ? split /:/, $left  : ();
+        my @r = length $right ? split /:/, $right : ();
+        return if @l + @r > 7;
+        @groups = ( @l, (0) x ( 8 - @l - @r ), @r );
+    }
+    else {
+        @groups = split /:/, $addr;
+        return if @groups != 8;
+    }
+    return if grep { $_ !~ /\A[0-9a-fA-F]{1,4}\z/ } @groups;
+    return ( 6, join ':', map { sprintf '%04x', hex $_ } @groups );
+}
+
+# _add_listener_addr(\%addrs, $pid, $addr)
+# Holds one table address for one pid, normalised, every
+# listener of a pid kept whole - no first or last row wins.
+# Input: hash reference, pid and address string.
+# Output: none.
+sub _add_listener_addr {
+    my ( $addrs, $pid, $addr ) = @_;
+    return if !defined $pid || $pid !~ /^\d+$/;
+    my ( $family, $normal ) = _parsed_ip($addr);
+    return if !defined $family;
+    push @{ $addrs->{ $pid + 0 } }, $normal
+      if !grep { $_ eq $normal } @{ $addrs->{ $pid + 0 } || [] };
+    return;
+}
+
 # _listener_pids_for_port_via_lsof($port)
 # Resolves TCP listener process ids from lsof output on hosts that do not ship
 # the Linux ss utility, such as macOS.
@@ -9586,12 +9689,15 @@ sub _listener_pids_for_port_via_proc {
 }
 
 # _listener_addrs_for_port($port)
-# Reads the /proc TCP tables and returns, per listening
-# process, the local addresses its listeners on the port
-# are bound to: a hash reference of pid to a list of
-# address strings, IPv4 in dotted form, IPv6 as the raw
-# table hex. A pid absent from the hash has listeners
-# the tables could not attribute.
+# Returns, per listening process, the local addresses its
+# listeners on the port are bound to, from the table the
+# road already runs (issue 620 seat 6): procfs where it
+# attributes (IPv6 hex decoded, never waved through), else
+# ss or lsof with its name and type fields on POSIX, and
+# netstat else the Get-NetTCPConnection table on Windows.
+# Addresses stand normalised, every listener of a pid
+# whole. A pid absent from the hash is the narrow case the
+# table genuinely names with no address at all.
 # Input: TCP port integer.
 # Output: hash reference, possibly empty.
 sub _listener_addrs_for_port {
@@ -9615,7 +9721,6 @@ sub _listener_addrs_for_port {
         }
         close $fh;
     }
-    return {} if !%addr_of_inode;
     my %addrs;
     for my $fd_path ( $self->_process_fd_paths ) {
         next if $fd_path !~ m{/(?:proc/)?(\d+)/fd/[^/]+$};
@@ -9629,11 +9734,87 @@ sub _listener_addrs_for_port {
             $addr = join '.',
               map { hex $_ } ( $addr_hex =~ /(..)(..)(..)(..)/ )[ 3, 2, 1, 0 ];
         }
-        else {
-            $addr = lc $addr_hex;
+        elsif ( length($addr_hex) == 32 ) {
+
+            # Each 32-bit word stands little-endian as the
+            # kernel writes it.
+            my $bytes = join '',
+              map { join '', reverse( $_ =~ /(..)(..)(..)(..)/ ) }
+              ( $addr_hex =~ /(.{8})(.{8})(.{8})(.{8})/ );
+            $addr = join ':', ( $bytes =~ /(.{4})/g );
         }
-        push @{ $addrs{$pid} }, $addr
-          if !grep { $_ eq $addr } @{ $addrs{$pid} || [] };
+        _add_listener_addr( \%addrs, $pid, $addr );
+    }
+    return \%addrs if %addrs;
+    return $self->_listener_addrs_from_table($port);
+}
+
+# _listener_addrs_from_table($port)
+# Issue 620 seat 6: the address column of the enumeration
+# table where procfs attributes nothing - Windows netstat,
+# else the PowerShell table discovery just read; POSIX ss
+# where it stands, else lsof asked for pid, type and name
+# (a pid-only ask discarded the address, and lsof * takes
+# its family from the type field). A row naming a pid with
+# no address adds nothing, keeping that pid unread.
+# Input: TCP port integer. Output: hash reference.
+sub _listener_addrs_from_table {
+    my ( $self, $port ) = @_;
+    local $?;
+    my %addrs;
+    if ( is_windows() ) {
+        my ( $stdout, undef, $exit_code ) = capture {
+            system 'netstat', '-ano', '-p', 'tcp';
+            return $? >> 8;
+        };
+        if ( $exit_code == 0 && defined $stdout ) {
+            for my $line ( split /\n/, $stdout ) {
+                next
+                  if $line !~ /^\s*TCP\s+(\S+):$port\s+\S+\s+LISTENING\s+(\d+)\s*$/i;
+                _add_listener_addr( \%addrs, $2, $1 );
+            }
+        }
+        return \%addrs if %addrs;
+        _add_listener_addr( \%addrs, $_->{pid}, $_->{addr} )
+          for @{ $self->_powershell_listener_table($port) };
+        return \%addrs;
+    }
+    if ( command_in_path('ss') ) {
+        my ( $stdout, undef, $exit_code ) = capture {
+            system 'ss', '-ltnp', "( sport = :$port )";
+            return $? >> 8;
+        };
+        if ( $exit_code == 0 && defined $stdout ) {
+            for my $line ( split /\n/, $stdout ) {
+                next if $line !~ /LISTEN/;
+                my @fields = split ' ', $line;
+                my ($local) = grep { /:$port$/ } @fields;
+                next if !defined $local;
+                $local =~ s/:$port$//;
+                $local = '0.0.0.0' if $local eq '*';
+                _add_listener_addr( \%addrs, $_, $local )
+                  for ( $line =~ /pid=(\d+)/g );
+            }
+        }
+        return \%addrs if %addrs;
+    }
+    my ( $stdout, undef, $exit_code ) = capture {
+        system 'lsof', '-nP', "-iTCP:$port", '-sTCP:LISTEN', '-Fptn';
+        return $? >> 8;
+    };
+    return \%addrs if $exit_code != 0 || !defined $stdout;
+    my ( $pid, $type );
+    for my $line ( split /\n/, $stdout ) {
+        if    ( $line =~ /^p(\d+)$/ ) { $pid = $1 + 0; $type = undef }
+        elsif ( $line =~ /^t(\S+)$/ ) { $type = $1 }
+        elsif ( $line =~ /^n(.+)$/ && defined $pid ) {
+            my $name = $1;
+            $name =~ s/\s+\(LISTEN\)$//;
+            next if $name !~ s/:$port$//;
+            $name = ( $type && $type eq 'IPv6' ) ? '::' : '0.0.0.0'
+              if $name eq '*';
+            _add_listener_addr( \%addrs, $pid, $name );
+        }
     }
     return \%addrs;
 }
@@ -9655,16 +9836,17 @@ sub _listener_addrs_for_port {
 # never a weaker one (eighth CodeRabbit round, finding
 # 4916794763). Only a dotted IPv4 host compares, with
 # localhost read as 127.0.0.1 and leading zeros dropped,
-# so an IPv6 host (::1 or ::, whose table form is raw
-# proc hex), a bare wildcard word, an empty host and
+# so an IPv6 host, a bare wildcard word, an empty host
+# and
 # any other hostname - whose resolved address this read
 # never guesses, since a specific listener never equals
 # a name and would have been waved through - all keep
 # the port-only judgement (issue 479 hostile ten). The
-# address read is procfs, so where no table stands
-# (macOS) every listener is unread and contends: the
-# neighbour is spared only where its address is proven
-# another specific one, never on a guess.
+# address read carries every table since issue 620 seat 6,
+# but the neighbour is still spared only where its address
+# is proven another specific one, never on a guess. This
+# is the bind-conflict judgement; readiness takes the
+# family-strict one in _listeners_on_judged_host.
 # Input: port, host string or undef, listener pids.
 # Output: list of contending pids.
 sub _port_listeners_contending {
@@ -9687,7 +9869,7 @@ sub _port_listeners_contending {
                 || $addr eq '0.0.0.0'
                 || $addr eq '::'
                 || $addr eq '*'
-                || $addr =~ /^0+$/
+                || $addr =~ /^0+(?::0+)*$/
                 || ( $wildcard_host && $addr =~ /^\d+\.\d+\.\d+\.\d+$/ ) )
             {
                 push @contending, $pid;
@@ -9699,19 +9881,20 @@ sub _port_listeners_contending {
 }
 
 # _listeners_on_judged_host($port, $host, @pids)
-# Issue 620 seat 5: the listeners that could be the one a
-# connect to the judged host reaches. A listener whose read
-# bound addresses are only other specific addresses is not
-# that listener, however proven its pid, so it never reads
-# ready on a stranger's answer nor reaches adoption. Its
-# own address and a wildcard still are. A wildcard host is
-# judged on the loopback the probe actually asks, not as a
-# bind conflict, so a listener bound only elsewhere does
-# not pass on a loopback answer either. Where the address
-# cannot be read at all, or the host form cannot be compared
-# (IPv6 table hex, a hostname), the standing port-only
-# judgement stands: the address read is procfs, so refusing
-# the unread would refuse every macOS and Windows serve.
+# Issue 620 seats 5 and 6: the listeners that could be the
+# one a connect to the judged host reaches. Where the
+# table carries an address, readiness matches address as
+# well as port, family included: a proven listener on
+# another specific address, or the other family, never
+# reads ready on a stranger's answer nor reaches adoption.
+# Wildcards are family-strict without dual-stack evidence
+# in the table (Ryan, 19 Dec 2026): 0.0.0.0 never proves
+# ::1 and :: never proves 127.0.0.1. A wildcard host is
+# judged on its own family's loopback, the address the
+# probe actually asks; a hostname on the address the real
+# resolver gives it. Port-only stands only where the table
+# genuinely carries no address for the pid, or the host
+# resolves to nothing this read can compare.
 # Input: port, host string, listener pids.
 # Output: list of pids that could answer the judged host.
 sub _listeners_on_judged_host {
@@ -9720,7 +9903,36 @@ sub _listeners_on_judged_host {
     $host = $1 if $host =~ /^\[(.+)\]$/;
     $host = '127.0.0.1'
       if $host eq '0.0.0.0' || $host eq '*' || lc $host eq 'localhost';
-    return $self->_port_listeners_contending( $port, $host, @pids );
+    $host = '::1' if $host eq '::';
+    my ( $family, $judged ) = _parsed_ip($host);
+    if ( !defined $family ) {
+        my $packed = eval { require Socket; Socket::inet_aton($host) };
+        return @pids if !$packed;
+        ( $family, $judged ) = _parsed_ip( Socket::inet_ntoa($packed) );
+        return @pids if !defined $family;
+    }
+    my $wildcard =
+      $family == 4 ? '0.0.0.0' : join( ':', ('0000') x 8 );
+    my $addrs = $self->_listener_addrs_for_port($port);
+    my @standing;
+    for my $pid (@pids) {
+        my $bound = $addrs->{$pid};
+        if ( !$bound || !@{$bound} ) {
+            push @standing, $pid;
+            next;
+        }
+        for my $addr ( @{$bound} ) {
+            my ( $bound_family, $normal ) = _parsed_ip($addr);
+            next if !defined $bound_family;
+            if ( $bound_family == $family
+                && ( $normal eq $judged || $normal eq $wildcard ) )
+            {
+                push @standing, $pid;
+                last;
+            }
+        }
+    }
+    return @standing;
 }
 
 # _listener_socket_inodes_for_port($port)
