@@ -14,7 +14,7 @@
 # source route does, so the fix cannot open a disclosure face
 # the read-only mode closed.
 #
-# Why the counter has three letters. On the mapped master
+# Why the counter has four letters. On the mapped master
 # every affected face calls prepare_page unconditionally
 # before deciding what to show, and prepare_page has two
 # execution surfaces, not one: the CODE blocks, plain
@@ -24,9 +24,10 @@
 # CODE alone would leave the second surface executing on
 # every editor open. So each fixture appends A from CODE1, B
 # from CODE2 and T from a template PERL block to one counter
-# file, and every cell judges the DELTA of all three letters,
+# file, E from the template eval helper beside them, and
+# every cell judges the DELTA of all four letters,
 # never an absolute count and never lines (a CRLF leg must
-# not move the arithmetic). Inert means A0 B0 T0; execute
+# not move the arithmetic). Inert means A0 B0 T0 E0; execute
 # once means each letter exactly once, which also reds a
 # double prepare. CODE prints a computed marker and the
 # template prints another, neither spelled anywhere in the
@@ -65,16 +66,11 @@
 # Windows leg has none worth the name) and no direct process
 # duplication (t/246): the house bounded runner stands.
 #
-# Test number 1216: Ryan assigns numbers and had not assigned
-# this one when the pins were ordered, so the parent order was
-# next free checking work in flight, Ryan to confirm. Checked
-# 19 Dec 2026 after a fetch: master max 1206, and across all
-# 536 origin branches, open pull request heads included, the
-# highest in flight was 1215 (issue 628), with 1214 (630),
-# 1213 (660), 1212 (626), 1211 (661) below it and double
-# claims already standing at 1174, 1188 and 1210. 1216 is the
-# next after the highest; if Ryan rules another number the
-# file renames whole, nothing inside depends on it.
+# Test number 1219, assigned by Ryan on 19 Dec 2026: the
+# number this file was first written under collided with
+# issue 656, with 1217 taken by issue 632 and 1218 by issue
+# 633, so it renumbered whole to 1219. Checked the same day
+# across all 543 origin branches: no t/1219 stood anywhere.
 #
 # Base: mapped at b720b96dd, written on origin/master
 # 0596095b6 after a fetch moved it; the move was documentation
@@ -84,6 +80,22 @@
 # A1 B1 T1, each render A1 B1 T1 with both computed markers,
 # autosave and the skill 409s A0 B0 T0, and the no-editor
 # token unknown mode executed A1 B1 T1 before its 403.
+#
+# The red record (Maya's seventh ground), run whole on the
+# unfixed base 19 Dec 2026, perl 5.40.5, prove -b: an exact
+# plan of 391, 227 green, 164 red. The reds by ground: stray
+# modes 60, AC1 inert faces 36, AC3 skill source and unknown
+# modes 33, no-editor disclosure 16, AC2 hanging children 12
+# (each killed at its 30 second bound), unknown-mode autosaves
+# 4, final 3; 95 of the 164 are counter cells, the page
+# executing where it must not, the rest are renders where
+# source or a refusal stands, refusals that never came, disks
+# a refused mode had already written, and the hangs. Every
+# control green in the same run: all four render premises
+# executing A, B, T and E exactly once, Play, the blur
+# autosave and the render after it, both read-only 409s now
+# held to the no-leak bar, every skill entry point rendering
+# with no mode, and the no-editor renders.
 #
 # Named limits and unpinned faces, by the ACs-govern ruling,
 # not widened silently. A ruling is owed if any of these is
@@ -105,12 +117,23 @@
 #   forward exercise, but no cell here stages a custom route
 #   table, so that convergence is a mapping claim, not a
 #   proven one).
-# - A stray mode parameter on a named edit or source route,
-#   and query against body mode precedence where the two
-#   disagree. The faces are pinned in the shapes the editor
-#   and the ticket actually use; a fix that refuses a stray
-#   unknown mode outright and one that ignores it on a named
-#   route are both honest readings of the ruling.
+# - Stray modes are pinned, not a limit any more (Maya's
+#   pin-attack ground, relayed by Ryan 19 Dec 2026): a named
+#   edit or source route carrying render, an unknown mode, a
+#   case or whitespace variant, an empty or duplicated mode,
+#   or query and body modes that disagree executes nothing,
+#   whatever the spelling, and answers either a 4xx refusal
+#   that leaks no source or the route's own inert shape -
+#   the status is unruled, so neither honest reading is
+#   prejudged, and any 5xx, rendered marker or counter move
+#   reds. What stays unpinned inside that: an instruction
+#   POST whose one mode is render is Play under AC4, never a
+#   stray, so no cell asks it to be inert; only a disagreement
+#   beside it is pinned. On the token and root faces, where
+#   the mode is the route selector itself, a case or
+#   whitespace variant of render is an unknown mode and
+#   refuses under the standing ruling, and a query and body
+#   disagreement executes nothing.
 # - The action route, ajax and nav fragments. The ticket's
 #   possible solution keeps action and ajax executing as
 #   designed, and the action route's prepared state is
@@ -143,7 +166,9 @@ use File::Path qw(make_path);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin qw($Bin);
-use Test::More;
+# An exact plan, never done_testing: a dropped loop or a
+# shrunk matrix reds as a count, it does not shrink silently.
+use Test::More tests => 391;
 use URI::Escape qw(uri_escape);
 
 use lib "$Bin/../lib";
@@ -228,7 +253,9 @@ sub _instruction {
     push @sections,
         "HTML: <p>body658-$tag</p>"
       . "[% PERL %] open my \$t658, '>>', '$counter'; print \$t658 'T'; close \$t658;"
-      . " print 'tt658-' . (7*8) . '-$tag'; [% END %]";
+      . " print 'tt658-' . (7*8) . '-$tag'; [% END %]"
+      . "[% eval('open my \$e658, q{>>}, q{$counter}; print \$e658 q{E};"
+      . " close \$e658; print q{ev658-} . (8*9) . q{-$tag}') %]";
     push @sections,
         "CODE1: open my \$a658, '>>', '$counter'; print \$a658 'A'; close \$a658;"
       . " print 'ran658-' . (6*7) . '-$tag';";
@@ -247,14 +274,14 @@ sub _counts {
         $text = <$fh> // '';
         close $fh;
     }
-    my %counts = map { $_ => 0 } qw(A B T H);
+    my %counts = map { $_ => 0 } qw(A B T E H);
     $counts{$_}++ for grep { exists $counts{$_} } split //, $text;
     return \%counts;
 }
 
 sub _delta {
     my ( $before, $after ) = @_;
-    return { map { $_ => $after->{$_} - $before->{$_} } qw(A B T H) };
+    return { map { $_ => $after->{$_} - $before->{$_} } qw(A B T E H) };
 }
 
 sub _drain {
@@ -292,6 +319,52 @@ sub _form {
 # editor or a source view holds the CODE text and the body
 # marker but never ran658-42, a render holds both computed
 # markers, and a refusal holds neither an editor nor output.
+# A refusal leaks nothing of the page. Not only no editor
+# field, no CODE1 heading and no computed marker: no title,
+# no version, no BOOKMARK, HTML or CODE2 section, no body
+# marker of any fixture, no counter path, no template PERL
+# block, and not even the uncomputed halves of the computed
+# markers, which stand only in the source text. An error that
+# echoes the instruction it refused, whole or in pieces, reds
+# here. The read-only 409 is held to the same bar beside its
+# own words, since a refusal that appends the page it would
+# not store is a disclosure all the same.
+sub _no_leak {
+    my ($r) = @_;
+    for my $needle (
+        'name="instruction"', 'Pin658',    'version658-', 'BOOKMARK:',
+        'HTML:',              'CODE1:',    'CODE2:',      'body658-',
+        'counter658-',        '[% PERL',   'ran658-',     'tt658-',     'ev658-',
+      )
+    {
+        return 0 if index( $r->[2], $needle ) >= 0;
+    }
+    return 1;
+}
+
+# Whole, section by section (Maya's third ground): an editor
+# or source that drops a CODE section, truncates the last one,
+# or strips the template is a data-loss face, because the user
+# saves what was shown. Title and version head, HTML with its
+# PERL block and eval helper, both CODE headings, the counter
+# path, and the closing words of CODE2, the last section, must
+# all stand. The hanging fixtures are not this shape and are
+# judged by their own markers.
+sub _whole {
+    my ( $r, $tag ) = @_;
+    return 1 if $tag !~ /\A(?:saved|root|token|skill)\z/;
+    for my $needle (
+        "TITLE: Pin658 $tag version658-", 'HTML:',      '[% PERL',
+        'eval(',                          'CODE1:',     'CODE2:',
+        "counter658-$tag",                '$a658',      '$t658',
+        '$e658',                          "print \$b658 'B'; close \$b658;",
+      )
+    {
+        return 0 if index( $r->[2], $needle ) < 0;
+    }
+    return 1;
+}
+
 my %shape = (
     editor => sub {
         my ( $r, $tag, $marker ) = @_;
@@ -299,7 +372,9 @@ my %shape = (
           && index( $r->[2], 'name="instruction"' ) >= 0
           && index( $r->[2], $marker ) >= 0
           && index( $r->[2], "ran658-42-$tag" ) < 0
-          && index( $r->[2], "tt658-56-$tag" ) < 0;
+          && index( $r->[2], "tt658-56-$tag" ) < 0
+          && index( $r->[2], "ev658-72-$tag" ) < 0
+          && _whole( $r, $tag );
     },
     source => sub {
         my ( $r, $tag, $marker ) = @_;
@@ -307,22 +382,21 @@ my %shape = (
           && index( $r->[2], 'CODE1:' ) >= 0
           && index( $r->[2], $marker ) >= 0
           && index( $r->[2], "ran658-42-$tag" ) < 0
-          && index( $r->[2], "tt658-56-$tag" ) < 0;
+          && index( $r->[2], "tt658-56-$tag" ) < 0
+          && index( $r->[2], "ev658-72-$tag" ) < 0
+          && _whole( $r, $tag );
     },
     render => sub {
         my ( $r, $tag, $marker ) = @_;
         return $r->[1] =~ m{text/html}
           && index( $r->[2], $marker ) >= 0
           && index( $r->[2], "ran658-42-$tag" ) >= 0
-          && index( $r->[2], "tt658-56-$tag" ) >= 0;
+          && index( $r->[2], "tt658-56-$tag" ) >= 0
+          && index( $r->[2], "ev658-72-$tag" ) >= 0;
     },
     refusal => sub {
-        my ( $r, $tag ) = @_;
-        return index( $r->[2], 'name="instruction"' ) < 0
-          && index( $r->[2], 'CODE1:' ) < 0
-          && index( $r->[2], "body658-$tag" ) < 0
-          && index( $r->[2], "ran658-42-$tag" ) < 0
-          && index( $r->[2], "tt658-56-$tag" ) < 0;
+        my ($r) = @_;
+        return _no_leak($r);
     },
     autosave => sub {
         my ($r) = @_;
@@ -330,7 +404,7 @@ my %shape = (
     },
     readonly => sub {
         my ($r) = @_;
-        return $r->[2] =~ /read only/i;
+        return $r->[2] =~ /read only/i && _no_leak($r);
     },
 );
 
@@ -351,24 +425,57 @@ sub _cell {
     $r ||= [ 0, '', '', {} ];
 
     if ( $args{status} eq '4xx' ) {
-        ok( $r->[0] >= 400 && $r->[0] < 500,
-            "$label: refused with a 4xx, never a fallen-through 2xx or a 5xx (got $r->[0])" )
+        ok( $r->[0] >= 400 && $r->[0] < 500 && $r->[0] !~ /\A(?:401|404|409)\z/,
+            "$label: refused as a bad mode, a 4xx that is never 401, 404 or 409, no fallen-through 2xx or 5xx (got $r->[0])" )
           or diag $err;
     }
     else {
         is( $r->[0], $args{status}, "$label: status $args{status}" ) or diag $err;
     }
-    ok( $shape{ $args{shape} }->( $r, $tag, $marker ),
-        "$label: the answer is the $args{shape} shape whole, computed markers judged" )
+    ok( $shape{ $args{shape} }->( $r, $tag, $marker )
+          && ( !$args{version} || index( $r->[2], "version658-$args{version}" ) >= 0 ),
+        "$label: the answer is the $args{shape} shape whole, computed markers"
+          . ( $args{version} ? " and the typed version $args{version}" : '' ) . " judged" )
       or diag "type $r->[1], body starts: " . substr( $r->[2], 0, 200 );
     my $want = $args{want};
     is_deeply(
         $delta,
-        { A => $want, B => $want, T => $want, H => 0 },
+        { A => $want, B => $want, T => $want, E => $want, H => 0 },
         $want
-        ? "$label: CODE1, CODE2 and the template each execute exactly once"
-        : "$label: counter +0, CODE1, CODE2 and the template PERL block all inert"
+        ? "$label: CODE1, CODE2, the template PERL block and the template eval helper each execute exactly once"
+        : "$label: counter +0, CODE1, CODE2, the template PERL block and the eval helper all inert"
     );
+    return $r;
+}
+
+# One stray-mode cell. The status is unruled, so two honest
+# answers pass and nothing else does: a 4xx refusal that leaks
+# no source, or a 200 in one of the named inert shapes, whose
+# own definition already forbids both computed markers. A 5xx,
+# a redirect, a render, or a refusal carrying the page all red,
+# and the counter must not move whatever answered - inert
+# never executes in any mode spelling, which is the whole
+# point of the ground.
+sub _stray_cell {
+    my ( $ctx, %args ) = @_;
+    my $tag    = $args{tag};
+    my $label  = $args{label};
+    my $marker = "body658-$tag";
+    my $before = _counts( $ctx, $tag );
+    my ( $r, $err ) = _request( $ctx, %{ $args{request} } );
+    my $delta = _delta( $before, _counts( $ctx, $tag ) );
+    $r ||= [ 0, '', '', {} ];
+    ok( $r->[0] == 200 || ( $r->[0] >= 400 && $r->[0] < 500 ),
+        "$label: the route's inert 200 or a 4xx refusal, never a 5xx (got $r->[0])" )
+      or diag $err;
+    my $honest = $r->[0] >= 400
+      ? $shape{refusal}->( $r, $tag, $marker )
+      : grep { $shape{$_}->( $r, $tag, $marker ) } @{ $args{shapes} };
+    ok( $honest,
+        "$label: a refusal leaking no source, or the inert shape whole with no computed marker" )
+      or diag "type $r->[1], body starts: " . substr( $r->[2], 0, 200 );
+    is_deeply( $delta, { A => 0, B => 0, T => 0, E => 0, H => 0 },
+        "$label: counter +0, a stray mode never executes the page" );
     return $r;
 }
 
@@ -424,7 +531,7 @@ sub _read_file {
       )
     {
         my ( $name, $shape, $version, $extra ) = @{$case};
-        _cell( $main, tag => 'saved', want => 0, status => 200, shape => $shape,
+        _cell( $main, tag => 'saved', want => 0, status => 200, shape => $shape, version => $version,
             label => "658 AC1 saved: editor POST $name",
             request => {
                 path => '/app/pin658/edit', method => 'POST',
@@ -446,7 +553,7 @@ sub _read_file {
     {
         my ( $name, $shape, $version ) = @{$case};
         my ($mode) = $name =~ /mode=(\w+)/;
-        _cell( $main, tag => 'saved', want => 0, status => 200, shape => $shape,
+        _cell( $main, tag => 'saved', want => 0, status => 200, shape => $shape, version => $version,
             label => "658 AC1 saved: dd_play POST $name",
             request => {
                 path => '/app/pin658', method => 'POST', query => 'dd_play=1',
@@ -528,7 +635,7 @@ sub _read_file {
       )
     {
         my ( $name, $shape, $version, $extra ) = @{$case};
-        _cell( $main, tag => 'root', want => 0, status => 200, shape => $shape,
+        _cell( $main, tag => 'root', want => 0, status => 200, shape => $shape, version => $version,
             label => "658 AC1 root: instruction POST $name",
             request => { path => '/', method => 'POST',
                 body => _form( %{$extra}, probe658 => 1, instruction => $root->($version) ) } );
@@ -543,7 +650,7 @@ sub _read_file {
     _cell( $main, tag => 'root', want => 0, status => '4xx', shape => 'refusal',
         label => '658 AC1 root: instruction POST an unknown mode',
         request => { path => '/', method => 'POST',
-            body => _form( mode => 'bogus658', probe658 => 1, instruction => $root->('vdefault') ) } );
+            body => _form( mode => 'bogus658', probe658 => 1, instruction => $root->('vbogus') ) } );
     _disk_like( $main, 'root658', 'version658-vdefault',
         '658 AC1 root: the page still stands whole after the unknown mode refusal' );
 }
@@ -639,9 +746,10 @@ my $skill_text;
         request => { path => '/app/skill658/page658/edit', method => 'POST',
             body => _form( mode => 'source', probe658 => 1, instruction => $skill_text ) } );
     _cell( $main, tag => 'skill', want => 0, status => '4xx', shape => 'refusal',
-        label => '658 AC1 skill: editor POST an unknown mode',
+        label => '658 AC1 skill: editor POST an unknown mode carrying a different version',
         request => { path => '/app/skill658/page658/edit', method => 'POST',
-            body => _form( mode => 'bogus658', instruction => $skill_text ) } );
+            body => _form( mode => 'bogus658',
+                instruction => _instruction( $main, tag => 'skill', id => 'skill658/page658', version => 'vbogus' ) ) } );
     _cell( $main, tag => 'skill', want => 0, status => '4xx', shape => 'refusal',
         label => '658 AC3 skill: an unknown mode on the render route AC3 makes read the mode',
         request => { path => '/app/skill658/page658', method => 'GET', query => 'mode=bogus658' } );
@@ -672,6 +780,227 @@ my $skill_text;
             body => _form( mode => 'render', instruction => $typed ) } );
     is( _read_file($skill_file), $skill_text,
         '658 AC4 skill: the skill file on disk is byte for byte unchanged after source, refusals, 409s and Play' );
+}
+
+# ----------------------------------------------------------------
+# Stray modes (Maya's pin-attack ground, relayed by Ryan
+# 19 Dec 2026). Every fixture above has already executed on a
+# real render, so no cell here can pass on a page that never
+# worked. A named edit or source route is inert in any mode
+# spelling: render itself, an unknown mode, case and
+# whitespace variants, an empty mode, a duplicated mode, the
+# other inert mode, and query and body modes that disagree,
+# with and without an instruction. Today the named routes
+# prepare the page whatever the mode says, so the counter
+# moves in cell after cell, and an editor POST whose query
+# says render over a body that says edit renders outright. A
+# fix that gates preparation on the mode parameter instead of
+# the route fails the render cells exactly as today does. The
+# one mode that is never a stray is a lone render beside an
+# instruction: that is Play, pinned executing once above.
+# ----------------------------------------------------------------
+{
+    for my $route (
+        [ 'saved editor', '/app/pin658/edit',            'saved', 'editor', 'source' ],
+        [ 'saved source', '/app/pin658/source',          'saved', 'source', 'editor' ],
+        [ 'skill editor', '/app/skill658/page658/edit',  'skill', 'editor', 'source' ],
+        [ 'skill source', '/app/skill658/page658/source','skill', 'source', 'editor' ],
+      )
+    {
+        my ( $name, $path, $tag, $own, $other ) = @{$route};
+        my $other_mode = $other eq 'editor' ? 'edit' : 'source';
+        for my $case (
+            [ 'mode=render',              'mode=render',        [$own] ],
+            [ 'an unknown mode',          'mode=bogus658',      [$own] ],
+            [ 'mode=RENDER',              'mode=RENDER',        [$own] ],
+            [ 'render with a trailing space', 'mode=render%20', [$own] ],
+            [ 'an empty mode',            'mode=',              [$own] ],
+            [ "the other inert mode, mode=$other_mode", "mode=$other_mode", [ $own, $other ] ],
+          )
+        {
+            my ( $what, $query, $shapes ) = @{$case};
+            _stray_cell( $main, tag => $tag, shapes => $shapes,
+                label => "658 stray $name: GET carrying $what",
+                request => { path => $path, method => 'GET', query => "$query&probe658=1" } );
+        }
+    }
+
+    # A duplicated mode, both orders: whichever one a parser
+    # keeps, the source route executes nothing.
+    for my $query ( 'mode=source&mode=render', 'mode=render&mode=source' ) {
+        _stray_cell( $main, tag => 'saved', shapes => ['source'],
+            label => "658 stray saved source: duplicated $query",
+            request => { path => '/app/pin658/source', method => 'GET', query => $query } );
+    }
+
+    # Query against body, no instruction anywhere, so render
+    # can only be a stray: both orders on the source route, a
+    # lone body render there, and the editor POST that carries
+    # nothing to play.
+    for my $case (
+        [ 'saved source POST, query render over body source', 'saved', '/app/pin658/source', 'mode=render', 'mode=source', ['source'] ],
+        [ 'saved source POST, query source over body render', 'saved', '/app/pin658/source', 'mode=source', 'mode=render', ['source'] ],
+        [ 'saved source POST, a lone body mode=render', 'saved', '/app/pin658/source', '', 'mode=render', ['source'] ],
+        [ 'saved editor POST no instruction, query render over body edit', 'saved', '/app/pin658/edit', 'mode=render', 'mode=edit', ['editor'] ],
+        [ 'skill source POST, query render over body source', 'skill', '/app/skill658/page658/source', 'mode=render', 'mode=source', ['source'] ],
+      )
+    {
+        my ( $name, $tag, $path, $query, $body, $shapes ) = @{$case};
+        _stray_cell( $main, tag => $tag, shapes => $shapes,
+            label => "658 stray $name",
+            request => { path => $path, method => 'POST', body => $body,
+                ( $query ne '' ? ( query => $query ) : () ) } );
+    }
+
+    # Query against body beside an instruction. The instruction
+    # is byte for byte the one already standing, so a refusal
+    # that stores first and one that stores nothing are judged
+    # on execution alone, and the disk is read again below. A
+    # lone render here would be Play; a render contradicted by
+    # an edit, in either order, executes nothing - refusing
+    # the disagreement and answering it inertly are both
+    # honest, rendering it is not.
+    my $saved_text = _instruction( $main, tag => 'saved', id => 'pin658', version => 'vplay' );
+    my $root_text  = _instruction( $main, tag => 'root', id => 'root658', version => 'vdefault' );
+    for my $case (
+        [ 'saved editor POST, query render over body edit', 'saved', '/app/pin658/edit', 'mode=render', 'edit', $saved_text, ['editor'] ],
+        [ 'saved editor POST, query edit over body render', 'saved', '/app/pin658/edit', 'mode=edit', 'render', $saved_text, ['editor'] ],
+        [ 'saved editor POST, query render over body source', 'saved', '/app/pin658/edit', 'mode=render', 'source', $saved_text, [ 'editor', 'source' ] ],
+        [ 'root instruction POST, query render over body edit', 'root', '/', 'mode=render', 'edit', $root_text, ['editor'] ],
+        [ 'root instruction POST, query edit over body render', 'root', '/', 'mode=edit', 'render', $root_text, ['editor'] ],
+        [ 'skill editor POST, query render over body edit', 'skill', '/app/skill658/page658/edit', 'mode=render', 'edit', $skill_text, [ 'editor', 'source' ] ],
+        [ 'skill editor POST, query edit over body render', 'skill', '/app/skill658/page658/edit', 'mode=edit', 'render', $skill_text, [ 'editor', 'source' ] ],
+      )
+    {
+        my ( $name, $tag, $path, $query, $mode, $text, $shapes ) = @{$case};
+        _stray_cell( $main, tag => $tag, shapes => $shapes,
+            label => "658 stray $name, instruction standing",
+            request => { path => $path, method => 'POST', query => $query,
+                body => _form( mode => $mode, probe658 => 1, instruction => $text ) } );
+    }
+
+    # The token face, where the mode is the selector itself: a
+    # case or whitespace variant of render is an unknown mode
+    # and refuses under the standing ruling, leaking nothing;
+    # an empty mode is the editor default or a refusal; and a
+    # body mode contradicting the query executes nothing in
+    # either order.
+    _cell( $main, tag => 'token', want => 0, status => '4xx', shape => 'refusal',
+        label => '658 stray token: mode=RENDER is an unknown mode',
+        request => { path => '/', method => 'GET', query => "mode=RENDER&token=$token" } );
+    _cell( $main, tag => 'token', want => 0, status => '4xx', shape => 'refusal',
+        label => '658 stray token: render with a trailing space is an unknown mode',
+        request => { path => '/', method => 'GET', query => "mode=render%20&token=$token" } );
+    _cell( $main, tag => 'root', want => 0, status => '4xx', shape => 'refusal',
+        label => '658 stray root: instruction POST mode=RENDER is an unknown mode',
+        request => { path => '/', method => 'POST',
+            body => _form( mode => 'RENDER', instruction => $root_text ) } );
+    _stray_cell( $main, tag => 'token', shapes => ['editor'],
+        label => '658 stray token: an empty mode',
+        request => { path => '/', method => 'GET', query => "mode=&token=$token" } );
+    _stray_cell( $main, tag => 'token', shapes => ['source'],
+        label => '658 stray token: POST query source over body render',
+        request => { path => '/', method => 'POST', query => "mode=source&token=$token", body => 'mode=render' } );
+    _stray_cell( $main, tag => 'token', shapes => [ 'editor', 'source' ],
+        label => '658 stray token: POST query render over body source',
+        request => { path => '/', method => 'POST', query => "mode=render&token=$token", body => 'mode=source' } );
+
+    # Nothing the stray cells touched moved on disk.
+    _disk_like( $main, 'pin658', 'version658-vplay',
+        '658 stray saved: the page still stands whole after every stray mode' );
+    _disk_like( $main, 'root658', 'version658-vdefault',
+        '658 stray root: the page still stands whole after every stray mode' );
+    is( _read_file($skill_file), $skill_text,
+        '658 stray skill: the skill file is byte for byte unchanged after every stray mode' );
+}
+
+# ----------------------------------------------------------------
+# The rest of Maya's matrix. A render marker on a named editor
+# or source is a stray like any mode; skill mode=source in a
+# POST body, which the dispatcher merges whatever the method,
+# shows source on every entry point; an unknown mode refuses
+# on every entry point, not the /app fallback alone; every
+# entry point with no mode still renders, so a fix defaulting
+# one to source breaks Play in the open; and an autosave
+# carrying an unknown mode refuses without storing, since the
+# cheapest fix saves first and reads the mode after.
+# ----------------------------------------------------------------
+{
+    for my $case (
+        [ 'saved editor', 'saved', '/app/pin658/edit', 'editor' ],
+        [ 'saved source', 'saved', '/app/pin658/source', 'source' ],
+        [ 'skill editor', 'skill', '/app/skill658/page658/edit', 'editor' ],
+        [ 'skill source', 'skill', '/app/skill658/page658/source', 'source' ],
+      )
+    {
+        my ( $name, $tag, $path, $shape ) = @{$case};
+        _stray_cell( $main, tag => $tag, shapes => [$shape],
+            label => "658 stray $name: GET carrying dd_render=1",
+            request => { path => $path, method => 'GET', query => 'dd_render=1&probe658=1' } );
+    }
+    for my $case (
+        [ 'saved editor', '/app/pin658/edit', 'editor' ],
+        [ 'saved source', '/app/pin658/source', 'source' ],
+      )
+    {
+        my ( $name, $path, $shape ) = @{$case};
+        _stray_cell( $main, tag => 'saved', shapes => [$shape],
+            label => "658 stray $name: GET carrying dd_play=1 and mode=render, nothing to play",
+            request => { path => $path, method => 'GET', query => 'dd_play=1&mode=render' } );
+    }
+
+    for my $case (
+        [ 'the /app fallback', '/app/skill658/page658' ],
+        [ 'the /skill route', '/skill/skill658/page658' ],
+        [ 'the /skill bookmarks route', '/skill/skill658/bookmarks/page658' ],
+        [ 'an internal bookmark forward', '/app/fwd658' ],
+      )
+    {
+        my ( $name, $path ) = @{$case};
+        _cell( $main, tag => 'skill', want => 0, status => 200, shape => 'source',
+            label => "658 AC3 skill: POST body mode=source through $name shows source",
+            request => { path => $path, method => 'POST', body => 'mode=source&probe658=1' } );
+    }
+
+    for my $case (
+        [ 'the dd_render navigation', '/app/skill658/page658', 'dd_render=1&mode=bogus658' ],
+        [ 'the /skill route', '/skill/skill658/page658', 'mode=bogus658' ],
+        [ 'the /skill bookmarks route', '/skill/skill658/bookmarks/page658', 'mode=bogus658' ],
+        [ 'an internal bookmark forward', '/app/fwd658', 'mode=bogus658' ],
+      )
+    {
+        my ( $name, $path, $query ) = @{$case};
+        _cell( $main, tag => 'skill', want => 0, status => '4xx', shape => 'refusal',
+            label => "658 AC3 skill: an unknown mode through $name refuses, leaking nothing",
+            request => { path => $path, method => 'GET', query => $query } );
+    }
+
+    for my $case (
+        [ 'the /skill bookmarks route with no mode', '/skill/skill658/bookmarks/page658', '' ],
+        [ 'an internal bookmark forward with no mode', '/app/fwd658', '' ],
+        [ 'the dd_render navigation with no mode', '/app/skill658/page658', 'dd_render=1' ],
+      )
+    {
+        my ( $name, $path, $query ) = @{$case};
+        _cell( $main, tag => 'skill', want => 1, status => 200, shape => 'render',
+            label => "658 AC4 skill: $name still renders",
+            request => { path => $path, method => 'GET', ( $query ne '' ? ( query => $query ) : () ) } );
+    }
+
+    _cell( $main, tag => 'saved', want => 0, status => '4xx', shape => 'refusal',
+        label => '658 unknown saved: a blur autosave carrying an unknown mode and a different version',
+        request => { path => '/app/pin658/edit', method => 'POST',
+            body => _form( dd_autosave => 1, mode => 'bogus658',
+                instruction => _instruction( $main, tag => 'saved', id => 'pin658', version => 'vbogusauto' ) ) } );
+    _disk_like( $main, 'pin658', 'version658-vplay',
+        '658 unknown saved: the refused autosave stored nothing, the old version stands' );
+    _cell( $main, tag => 'root', want => 0, status => '4xx', shape => 'refusal',
+        label => '658 unknown root: an autosave carrying an unknown mode and a different version',
+        request => { path => '/', method => 'POST',
+            body => _form( dd_autosave => 1, mode => 'bogus658',
+                instruction => _instruction( $main, tag => 'root', id => 'root658', version => 'vbogusauto' ) ) } );
+    _disk_like( $main, 'root658', 'version658-vdefault',
+        '658 unknown root: the refused autosave stored nothing, the old version stands' );
 }
 
 # ----------------------------------------------------------------
@@ -817,7 +1146,7 @@ CHILD
         ok( $shape{$shape}->( $r, $tag, $marker ),
             "658 AC2: $name is the $shape shape whole, the hanging text shown and never run" )
           or diag "type $r->[1], body starts: " . substr( $r->[2], 0, 200 );
-        is_deeply( $delta, { A => 0, B => 0, T => 0, H => 0 },
+        is_deeply( $delta, { A => 0, B => 0, T => 0, E => 0, H => 0 },
             "658 AC2: $name executed nothing on the way, the hang letter never moved" );
     }
 }
@@ -886,13 +1215,12 @@ CHILD
 }
 
 chdir $Bin or die "chdir back: $!";
-done_testing();
 
 __END__
 
 =head1 NAME
 
-t/1216-issue658-inert-edit-source.t - edit and source execute nothing, skill mode=source shows source, render and Play execute once
+t/1219-issue658-inert-edit-source.t - edit and source execute nothing, skill mode=source shows source, render and Play execute once
 
 =head1 PURPOSE
 
@@ -909,6 +1237,12 @@ A hanging CODE editor, a hanging template editor and a
 hanging skill source open inside a 30 second bounded child.
 Render, Play and the render after a blur autosave execute each
 surface exactly once, with the disk judged beside every POST.
+A stray mode on a named edit or source route - render, unknown,
+case or whitespace variant, empty, duplicated, or query and
+body in disagreement - executes nothing and answers a refusal
+leaking no source or the route's own inert shape; every refusal
+in the file, the read-only 409s included, is held to that same
+no-leak bar.
 
 =head1 WHY IT EXISTS
 
@@ -930,7 +1264,7 @@ Play and autosave saves.
 
 =head1 HOW TO USE
 
-  prove -lv t/1216-issue658-inert-edit-source.t
+  prove -lv t/1219-issue658-inert-edit-source.t
 
 Server only, no Node, no skips. Two fresh homes, the real app
 handle() on loopback with a host header, and bounded children
@@ -945,18 +1279,18 @@ The issue 658 branch and its proof legs. AC5, the security
 scan, is a later gate no cell here stands for. The header
 names the unpinned faces and the rulings owed: a mode on the
 saved render route, skill mode=edit on a render route, raw
-URL and provider pages, custom skill routes, stray and
-disagreeing mode parameters, action, ajax and nav, the
+URL and provider pages, custom skill routes, action,
+ajax and nav, the
 command line faces, and the wire itself.
 
 =head1 EXAMPLES
 
-  prove -lv t/1216-issue658-inert-edit-source.t t/1191-issue612-play-after-typing.t
+  prove -lv t/1219-issue658-inert-edit-source.t t/1191-issue612-play-after-typing.t
 
 Residuals, not gate: the socket and browser wire, Windows and
 Mac until their legs run the file, and a leg whose plain child
 startup outlasts 30 seconds, which reds the healthy premise
-by name. The test number is next free after the highest in
-flight when written, Ryan to confirm, as the header records.
+by name. The test number 1219 is Ryan's, renumbered after a
+collision with issue 656, as the header records.
 
 =cut
