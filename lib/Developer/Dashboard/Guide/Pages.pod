@@ -207,25 +207,49 @@ unchanged, nothing about the workspace is written into the
 saved page, and a page saved from the workspace reopens with
 the same blocks it had.
 
-Saving has three triggers named in the code, and only one is the Save
-button. That is not a proven closed count of every way a browser can
-submit the form: implicit submission, Enter in a text field, is the
-browser's own behaviour, no handler here names or forbids it, and it has
-not been put to browser proof, so it is neither claimed nor excluded.
-Leaving the editor form entirely submits it in edit mode, so a
-named saved page is saved without Save being pressed; moving
-between blocks inside the form does not. Play sets the mode to
-render and submits the same form, whose action is the page's
-C</edit> address, so Play saves a saved page before rendering
-it and is not a no-save preview. A skill page is the exception
-in the other direction: posting its editor writes nothing and, in the
-default edit mode, returns the decorated editor HTML, so edits to a
-skill page in the browser are lost. Play and Save stand outside the form
-and leaving the form submits it in edit mode, so which submit a browser
-orders first when Play is clicked from inside a block is not claimed here;
-the POST itself saves a saved page before rendering. Current defect, not a
-contract: an instruction whose C<BOOKMARK> id differs from the address
-saves that other id. View Source links to
+Play after typing is a state machine, not a timer race. Leaving
+the editor form entirely schedules an autosave of a named saved
+page; moving between blocks inside the form does not. A Play or
+Save press inside that window cancels the pending timer and takes
+the edit itself, so clicking Play from inside a block does not post
+the same edit twice as a blur save and then a render. Both Play
+buttons are named "Open the rendered page", in title and aria-label.
+
+An autosave is a fetch, and only a structured server
+acknowledgement counts as saved: C<saved> exactly 1, a non-empty
+string C<id> naming the page as stored, and a C<play_url> the
+browser judges same-origin under C</app/> before believing it. A
+login page, a redirect, a stale editor page or a malformed
+destination is not a save. An explicit 4xx refusal means nothing
+was stored and the edit stands owed; a network failure, a timeout
+(the fetch is aborted at 30 seconds where the browser supports it)
+or a server error leaves the disk unknown, never assumed saved.
+Failure is shown in an alert, an expired session (401 or 407) in
+its own words with the edit still in the editor. Navigation waits
+for the acknowledgement it depends on, latest intent wins between
+a waiting Save and Play, and a navigation that has not landed in
+60 seconds unlocks with a visible notice rather than standing
+locked for ever. Play is not a no-save preview: a saved page is
+saved before it renders. Closing over an unsaved edit carries it
+where the browser allows - keepalive only within its 64KiB quota -
+and a back/forward-cache restore re-judges what stands rather than
+trusting fired flags.
+
+A skill page autosave, and its edit-mode post, are refused 409 in
+words ("Skill pages are read only, not saved"), never acknowledged
+for a page nothing was stored for; Play posts the typed instruction
+itself rather than rendering stale stored text.
+
+Known limits, not contract. There is no server revision or sequence
+yet: a hung carrier landing after a later one, or two tabs editing
+one page, can still end last-to-land wins with no conflict shown.
+Direct Play recovery is also unfinished: a refusal on that road can
+leave the editor for a plain error page, and a rename can render at
+the old address. An instruction whose C<BOOKMARK> id differs from
+the address saves that other id. Implicit submission, Enter in a
+text field, is the browser's own behaviour and is neither claimed
+nor excluded here.
+View Source links to
 C</edit>, not to C</source>; the raw C</source> address is
 reached by typing it. The provider pages, the two built-ins and any configured provider, render
 and their actions run, but C</edit> opens a blank missing-page editor only
@@ -235,7 +259,8 @@ saving that blank editor shadows the provider.
 
 There is no keyboard shortcut beyond plain Tab seeding and the
 ':---' separator expansion - no Ctrl-S - and the browser
-surface has no dialog, modal, confirm, alert or prompt.
+surface has no dialog, modal, confirm or prompt; its one alert is
+the save-failure alert above.
 Outside the browser there are two: the macOS collector detail window and
 the terminal open-file chooser.
 
