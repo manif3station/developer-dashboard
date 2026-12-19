@@ -1125,6 +1125,61 @@ for my $case (
           . ' error=' . _short($error);
     }
 
+
+    # Hugo rescan 98dcdea4, two roads past the deadline.
+    # Road 1: leader exits, descendant inherits stderr, post-exit
+    # drain must be deadline-aware; leader reaped so descendant is
+    # unproven and takes no signal (479). Status choice (200 leader
+    # output or 504) not prescribed, bounded and unsignalled is.
+    for my $case (
+        [ 'silent', 'descsilent656', 'sleep 50;' ],
+        [ 'stderr-dripping', 'descdrip656', 'for (1..50) { print STDERR qq{DRIP656\n}; sleep 1; }' ],
+      )
+    {
+        my ( $label, $name, $child ) = @{$case};
+        my $pidpath = _counter_path("${name}pid");
+        my $code = "open my \$p, '>', '$pidpath' or die \$!; print {\$p} \$\$; close \$p; $child";
+        $code =~ s/'/'\\''/g if 0;
+        _write( "$ajax/$name.pl",
+              "\$| = 1;\n"
+            . "open my \$d656, '-|', \$^X, '-e', q{$code} or die \$!;\n"
+            . "for (1..200) { last if -s '$pidpath'; select undef,undef,undef,0.1; }\n"
+            . q{print qq{LEADER656\n}; require POSIX; POSIX::_exit(0);} . "\n" );
+        ( $elapsed, $status, $body ) = $timed->( sub { _admin("/ajax/$name.pl") } );
+        my $dpid = 0;
+        if ( open my $pf, '<', $pidpath ) { local $/; $dpid = <$pf> // 0; close $pf; $dpid =~ s/\D//g; }
+        my $alive = $dpid && kill( 0, $dpid );
+        diag "656 post-exit $label descendant: answered $status elapsed=$elapsed dpid=$dpid alive=" . ( $alive ? 1 : 0 );
+        ok( $elapsed < 36 && ( $status == 200 || $status == 504 ) && _leaks($body) eq '',
+            "656 safety: a $label descendant holding the pipes after the leader exits does not pin the worker past the deadline in the post-exit drain" )
+          or diag "answered $status elapsed=$elapsed " . _short($body);
+        ok( $alive,
+            "656 safety: the $label descendant of a reaped leader is unproven and takes no signal when the drain gives up" );
+        kill 'KILL', $dpid if $dpid;
+    }
+
+    # Road 2: singleton stderr-only, client already gone. Limit
+    # shape pinned: bounded at injected scale - stderr alone not
+    # resetting idle, or a client-liveness check, both pass; a
+    # total ceiling far past the idle does not. Ryan rules which.
+    {
+        _write( "$ajax/singerr656.pl",
+            q{for (1 .. 30) { print STDERR qq{SINGERR656\n}; sleep 2; }} . "\n"
+              . $finish->('singerrfinished') );
+        my $response = $app->_legacy_ajax_response(
+            params => { file => 'singerr656.pl', type => 'text', singleton => 'SINGERR656' } );
+        my $stream = ref( $response->[2] ) eq 'HASH' ? $response->[2]{stream} : undef;
+        my $committed;
+        my ($gone) = $timed->( sub {
+            return 0 if ref($stream) ne 'CODE';
+            eval { $stream->( sub {0}, sub { $committed = $_[0]; 1 } ); 1 };
+            return 1;
+        } );
+        diag "656 singleton stderr gone client: elapsed=$gone committed=" . ( $committed // '-' );
+        ok( ref($stream) eq 'CODE' && $gone < 36 && _count('singerrfinished') == 0,
+            '656 safety: a stderr-only singleton whose client is gone is bounded at the injected idle scale, held stderr never removes every limit' );
+    }
+
   SKIP: {
         skip 'Windows Perl has no alarm, the in-process token deadline cannot be enforced on this leg; issue 546 refuses the token transport in every mode', 2
           if $windows;
