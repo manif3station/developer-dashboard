@@ -9277,6 +9277,504 @@ CHILD
         $reap_family->($q);
         close $sock;
     }
+    # Composition with issue 479 (identity-gated serve
+    # staging, merged on master while this branch stood),
+    # pinned before the recomposition so the merge is judged
+    # by tests and not by hope. Three shapes, each stated
+    # against both trees. (1) The 479 starting record
+    # (_write_web_starting_record on master) records pid,
+    # token, kind, runtime and home and none of this
+    # ticket's scope, and the foreground serve writes it as
+    # its one running record, no second write replacing it:
+    # composed unfixed, an own foreground serve is a legacy
+    # listener to its own project and the gate above refuses
+    # its own explicit and flagless read-only callers. On
+    # this branch alone the foreground serve writes no
+    # record at all, which is the same scopeless defect in
+    # its older spelling, so the foreground cells run
+    # unguarded and red here for that reason; the starting
+    # record writer itself is 479-only, so its cells are
+    # triggered by the method existing - composed code
+    # carries the method and cannot skip them, and the skip
+    # here names the pre-composition reason out loud.
+    # (2) A same-scope workers-only change over a live
+    # modern listener: this branch cleans the web files
+    # before any foreign check (the CodeRabbit architecture
+    # residue), then dies on the held port with the original
+    # listener scopeless; 479 stands its standing-record
+    # guard before the cleanup on the POSIX, Windows and
+    # foreground roads. The pin is the composed answer
+    # whichever guard speaks first: a loud refusal, the
+    # standing record and pidfile byte-identical, and
+    # nothing spawned beside the listener. (3) A dead
+    # recorded master over an unproven live listener on the
+    # recorded port, a shape no cell above stages: the
+    # unconfirmed and legacy cells all stand a live recorded
+    # pid, and the readiness cells judge a dead child at
+    # readiness, never a caller. Here this branch's
+    # discovery cleans the record away and 479's discovery
+    # holds the record but returns nothing, its standing
+    # guard passing an unproven listener, so either tree
+    # unfixed lets the CLI commit an explicit --editor
+    # marker a surviving worker could read live, then cleans
+    # the record and dies on contention. The 546 answer:
+    # explicit and flagless read-only callers are refused
+    # before any marker, cleanup or spawn, never reuse and
+    # never success JSON. A dead record with nothing on the
+    # port still starts clean, so no fix may refuse every
+    # dead record. Listeners, spawns and the process table
+    # stand at the established seams above except the CLI
+    # cell, where the socket, the preflight and the marker
+    # save are the product's own; the pids are real
+    # processes throughout, because both guards judge
+    # liveness and parentage from the real table.
+    {
+        sub Local::Issue546ForegroundServer::run { return $_[0]->{run}->() }
+        delete local $ENV{DEVELOPER_DASHBOARD_RUNTIME_ROOT};
+        local $ENV{DEVELOPER_DASHBOARD_RUNTIME_STABILITY_POLLS}    = 3;
+        local $ENV{DEVELOPER_DASHBOARD_RUNTIME_CONFIRMATION_POLLS} = 2;
+        my $comp_fresh = sub {
+            my (%opt)   = @_;
+            my $fresh   = tempdir( CLEANUP => 1 );
+            my $configs = File::Spec->catdir( $fresh, 'configs' );
+            my $proj    = File::Spec->catdir( $fresh, 'proj' );
+            make_path( $configs, File::Spec->catdir( $proj, '.git' ) );
+            _wfile( File::Spec->catfile( $configs, 'config.json' ),
+                qq|{"collectors":[{"name":"housekeeper","disable":1}]}\n|, 0644 );
+            _wfile( File::Spec->catfile( $proj, '.developer-dashboard.json' ),
+                qq|{"web":{"no_editor":false}}\n|, 0644 );
+            $ENV{HOME} = $fresh;
+            $ENV{DEVELOPER_DASHBOARD_CONFIGS} = $configs;
+            delete $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
+            chdir $proj or die "chdir $proj: $!";
+            my $ctx = $ctx_for->( $fresh, $proj );
+            $ctx->{config}->save_global_web_settings( no_editor => 1 )
+              if $opt{read_only};
+            return ( $ctx, $fresh, $configs, $proj );
+        };
+        my $comp_socket = sub {
+            my $sock = IO::Socket::INET->new(
+                LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 1,
+            ) or die "listen: $!";
+            return ( $sock, $sock->sockport );
+        };
+        my $comp_sleeper = sub {
+            return Developer::Dashboard::GoRoutine::spawn(
+                [ $^X, '-e', 'while (1) { sleep 1 }' ], {} );
+        };
+        my $comp_reap = sub {
+            for my $pid (@_) {
+                next if !$pid;
+                Developer::Dashboard::GoRoutine::terminate_process( $pid, 'KILL' );
+                _bounded_wait($pid);
+            }
+        };
+        # The three scope fields, spelled independently of
+        # the product helpers that write them, as the schema
+        # guard above spells them: the one policy file under
+        # the configs directory by name, both roots by stat
+        # identity with the directories the test made.
+        my $comp_full_scope = sub {
+            my ( $state, $configs, $proj ) = @_;
+            return 0 if ref($state) ne 'HASH';
+            my @conf  = stat $configs;
+            my @croot = defined $state->{config_root} ? stat $state->{config_root} : ();
+            my @proj_s = stat $proj;
+            my @proot = defined $state->{project_root} ? stat $state->{project_root} : ();
+            return defined $state->{config_root}
+              && defined $state->{project_root}
+              && ref( $state->{editor_policy_files} ) eq 'ARRAY'
+              && @{ $state->{editor_policy_files} } == 1
+              && $state->{editor_policy_files}[0]
+                eq File::Spec->catfile( $configs, 'config.json' )
+              && @conf && @croot && $conf[0] == $croot[0] && $conf[1] == $croot[1]
+              && @proj_s && @proot
+              && $proj_s[0] == $proot[0] && $proj_s[1] == $proot[1] ? 1 : 0;
+        };
+        my $comp_modern = sub {
+            my ( $ctx, $port, $pid ) = @_;
+            $ctx->{manager}->_write_web_state( {
+                host => '127.0.0.1', port => $port, workers => 1, ssl => 0,
+                status => 'running', pid => $pid,
+                config_root         => $ctx->{paths}->config_root,
+                project_root        => $ctx->{manager}->_project_identity,
+                editor_policy_files => $ctx->{manager}->_editor_policy_files,
+            } );
+            $ctx->{files}->write( 'web_pid', "$pid\n" );
+            return ( _bytes( $ctx->{files}->web_state ),
+                _bytes( $ctx->{files}->web_pid ) );
+        };
+        # The established seams, counted: a spawn or a
+        # teardown a refusal should never reach moves a
+        # counter here, so no cell has to infer it.
+        my $comp_seams = sub {
+            my ( $opt, $call ) = @_;
+            my $listeners = sub {
+                return ref( $opt->{listeners} ) eq 'CODE'
+                  ? $opt->{listeners}->()
+                  : @{ $opt->{listeners} || [] };
+            };
+            no warnings 'redefine';
+            local *Developer::Dashboard::RuntimeManager::is_windows = sub {
+                return defined $opt->{windows} ? $opt->{windows}
+                  : ( $^O eq 'MSWin32' ? 1 : 0 );
+            };
+            local *Developer::Dashboard::RuntimeManager::_ps_processes =
+              sub { return () };
+            local *Developer::Dashboard::RuntimeManager::_listener_pids_for_port =
+              sub { return $listeners->() };
+            local *Developer::Dashboard::RuntimeManager::_listener_addrs_for_port =
+              sub { return { map { $_ => ['127.0.0.1'] } $listeners->() } };
+            local *Developer::Dashboard::RuntimeManager::_port_accepting_connections =
+              sub { return 1 };
+            local *Developer::Dashboard::RuntimeManager::_configured_websocket_port =
+              sub { return undef };
+            local *Developer::Dashboard::RuntimeManager::_runtime_poll_interval =
+              sub { return 0.01 };
+            local *Developer::Dashboard::RuntimeManager::_background_web_command =
+              sub { return ('perl') };
+            local *Developer::Dashboard::RuntimeManager::_windows_background_web_command =
+              sub { return ('perl.exe') };
+            local *Developer::Dashboard::GoRoutine::spawn =
+              sub { $opt->{spawned}++; return $opt->{spawn_pid} };
+            local *Developer::Dashboard::RuntimeManager::_spawn_windows_background_command =
+              sub { $opt->{spawned}++; return $opt->{spawn_pid} };
+            local *Developer::Dashboard::RuntimeManager::_terminate_spawned_web_child =
+              sub { $opt->{torn_down}++; return 0 };
+            local *Developer::Dashboard::RuntimeManager::_close_inherited_fds =
+              sub { return 1 };
+            local *Developer::Dashboard::RuntimeManager::_start_websocket_companion =
+              sub { return 1 };
+            local *Developer::Dashboard::RuntimeManager::_stop_companion_before_web_end =
+              sub { return 1 };
+            return $call->();
+        };
+        my $comp_manager = sub {
+            my ( $ctx, $builder ) = @_;
+            return Developer::Dashboard::RuntimeManager->new(
+                app_builder => $builder,
+                config => $ctx->{config}, files => $ctx->{files},
+                paths => $ctx->{paths},
+                runner => Developer::Dashboard::CollectorRunner->new(
+                    collectors => Developer::Dashboard::Collector->new(
+                        paths => $ctx->{paths} ),
+                    config => $ctx->{config}, files => $ctx->{files},
+                    paths => $ctx->{paths} ),
+            );
+        };
+
+        # (1) The foreground serve, end to end at the
+        # app_builder seam t/09 establishes: the record is
+        # read while the serve serves, so a record written
+        # before the title, before the build or before the
+        # run all stand, and one written never, or written
+        # scopeless, reds. Judged by fields and by the gate
+        # itself: reuse cells alone would let a record that
+        # happens to pass today lose a field tomorrow, and
+        # fields alone would let the gate refuse its own
+        # serve over a spelling.
+        {
+            my ( $ctx, $fresh, $configs, $proj ) = $comp_fresh->( read_only => 1 );
+            my ( $sock, $port ) = $comp_socket->();
+            close $sock;
+            my $before = $ctx_for->( $fresh, $proj )->{config}
+              ->web_settings->{no_editor};
+            my $ran = 0;
+            my $during;
+            my $manager = $comp_manager->( $ctx, sub {
+                return bless { run => sub {
+                    $ran++;
+                    $during = $ctx->{manager}->web_state;
+                    return 1;
+                } }, 'Local::Issue546ForegroundServer';
+            } );
+            my $opt = { listeners => [], spawned => 0, torn_down => 0 };
+            my $got = $comp_seams->( $opt, sub {
+                return eval { $manager->start_web( foreground => 1,
+                    host => '127.0.0.1', port => $port, workers => 1, ssl => 0 ) };
+            } );
+            my $error = $@ // '';
+            ok( $before == 1 && $ran == 1 && defined $got && $error eq '',
+                'foreground composition premise: a read-only project, nothing standing, the serve itself ran' )
+              or diag "before=$before ran=$ran error=$error";
+            ok( $during && ( $during->{pid} // 0 ) == $$
+                  && ( $during->{status} // '' ) eq 'running'
+                  && $comp_full_scope->( $during, $configs, $proj ),
+                'foreground composition: the record standing while the own serve serves carries the full 546 scope, spelled independently' )
+              or diag 'during=' . ( $during
+                  ? join( ',', map { "$_=" . ( ref $during->{$_}
+                        ? join( '|', @{ $during->{$_} } ) : $during->{$_} // 'undef' ) }
+                        qw(pid status config_root project_root editor_policy_files) )
+                  : 'no record at all' );
+            # An absent record judges as the empty one: the
+            # gate refuses it unconfirmed in exactly the
+            # words a caller would meet, never a skip.
+            my $judged = $during || {};
+            for my $cell (
+                [ 'an explicit --no-editor', 1,
+                    { host => '127.0.0.1', port => $port, ssl => 0, no_editor => 1 } ],
+                [ 'an explicit --editor at the same endpoint', 1,
+                    { host => '127.0.0.1', port => $port, ssl => 0, no_editor => 0 } ],
+                [ 'a flagless read-only caller', 0, undef ],
+              )
+            {
+                my ( $name, $explicit, $request ) = @{$cell};
+                my $lived = eval {
+                    $ctx->{manager}->refuse_mismatched_config_listener(
+                        $judged, $explicit, $request );
+                    1;
+                };
+                my $refusal = $@ // '';
+                ok( $lived,
+                    "foreground composition: $name is never refused as legacy over the own foreground serve" )
+                  or diag "refusal=$refusal";
+            }
+        }
+
+        # (1, the 479 writer itself) The starting record a
+        # staging helper stands under before its running
+        # record replaces it. Triggered by the method
+        # existing, as stated above: pre-composition this
+        # branch has no such writer and the skip says so;
+        # composed code has it and the cells run, so the
+        # skip can never mask the composed defect. Both
+        # tickets' fields in one record: a composition that
+        # buys the 546 scope by dropping the 479 identity
+        # reds here too. The token itself stands unjudged,
+        # because 479 writes it best effort where no listing
+        # can be read.
+      SKIP: {
+            skip 'pre-composition: this branch has no _write_web_starting_record; the method existing triggers these cells composed',
+              3
+              if !Developer::Dashboard::RuntimeManager->can(
+                '_write_web_starting_record' );
+            my ( $ctx, $fresh, $configs, $proj ) = $comp_fresh->( read_only => 1 );
+            my ( $sock, $port ) = $comp_socket->();
+            close $sock;
+            $ctx->{manager}->_write_web_starting_record(
+                '127.0.0.1', $port, 1, 0 );
+            my $state = $ctx->{manager}->web_state || {};
+            ok( ( $state->{pid} // 0 ) == $$
+                  && ( $state->{status} // '' ) eq 'starting'
+                  && ( $state->{kind} // '' ) eq 'serve'
+                  && defined $state->{runtime} && defined $state->{home},
+                'starting record premise: the 479 identity stands, pid, starting, kind, runtime and home' )
+              or diag join( ',', map { "$_=" . ( $state->{$_} // 'undef' ) }
+                    qw(pid status kind runtime home) );
+            ok( $comp_full_scope->( $state, $configs, $proj ),
+                'starting record: the full 546 scope stands beside the 479 identity, spelled independently' )
+              or diag join( ',', map { "$_=" . ( ref $state->{$_}
+                        ? join( '|', @{ $state->{$_} } ) : $state->{$_} // 'undef' ) }
+                    qw(config_root project_root editor_policy_files) );
+            my $explicit = eval {
+                $ctx->{manager}->refuse_mismatched_config_listener(
+                    $state, 1,
+                    { host => '127.0.0.1', port => $port, ssl => 0, no_editor => 1 } );
+                1;
+            };
+            my $explicit_error = $@ // '';
+            my $flagless = eval {
+                $ctx->{manager}->refuse_mismatched_config_listener($state); 1;
+            };
+            my $flagless_error = $@ // '';
+            ok( $explicit && $flagless,
+                'starting record: neither an explicit choice nor a flagless read-only caller is refused as legacy over the own starting serve' )
+              or diag "explicit=$explicit_error flagless=$flagless_error";
+        }
+
+        # (2) The workers-only change, both background roads
+        # where the table can be read for both, as the
+        # adoption cells above choose their branches, and
+        # the foreground road beside them. The record names
+        # a real sleeper, never this test: a foreground guard
+        # rightly exempts the serve being started, so a
+        # record naming the caller would stage nothing.
+        {
+            my @branches = -r '/proc/self/stat'
+              ? ( [ 'posix', 0 ], [ 'windows', 1 ] )
+              : $^O eq 'MSWin32' ? ( [ 'windows', 1 ] ) : ( [ 'posix', 0 ] );
+            for my $branch (@branches) {
+                my ( $name, $windows ) = @{$branch};
+                my ( $ctx, $fresh, $configs, $proj ) =
+                  $comp_fresh->( read_only => 1 );
+                my ( $sock, $port ) = $comp_socket->();
+                my $standing_pid = $comp_sleeper->();
+                my $spawn_pid    = $comp_sleeper->();
+                my ( $state_bytes, $pid_bytes ) =
+                  $comp_modern->( $ctx, $port, $standing_pid );
+                my $standing = $ctx->{manager}->web_state || {};
+                my $opt = { listeners => [$standing_pid], windows => $windows,
+                    spawn_pid => $spawn_pid, spawned => 0, torn_down => 0 };
+                my $got = $comp_seams->( $opt, sub {
+                    return eval { $ctx->{manager}->start_web(
+                        host => '127.0.0.1', port => $port, workers => 2, ssl => 0 ) };
+                } );
+                my $error = $@ // '';
+                ok( $standing_pid && $spawn_pid && $standing_pid != $spawn_pid
+                      && defined $state_bytes && length $state_bytes
+                      && ( $standing->{pid} // 0 ) == $standing_pid
+                      && ( $standing->{workers} // 0 ) == 1
+                      && $comp_full_scope->( $standing, $configs, $proj ),
+                    "workers change $name premise: a live modern own-scope listener at workers 1, the request workers 2 alone" );
+                ok( !defined $got
+                      && $error =~ /already running|still standing|retained|held|stop it/i,
+                    "workers change $name: the change over the live listener refuses loudly, no pid returned" )
+                  or diag 'got=' . ( $got // 'undef' ) . " error=$error";
+                ok( ( _bytes( $ctx->{files}->web_state ) // '' ) eq $state_bytes
+                      && ( _bytes( $ctx->{files}->web_pid ) // '' ) eq $pid_bytes,
+                    "workers change $name: the standing record and pidfile stand byte-identical, never cleaned then rejected scopeless" )
+                  or diag 'state after='
+                  . ( _bytes( $ctx->{files}->web_state ) // 'gone' );
+                ok( $opt->{spawned} == 0 && $opt->{torn_down} == 0,
+                    "workers change $name: nothing is spawned beside the standing listener" )
+                  or diag "spawned=$opt->{spawned} torn_down=$opt->{torn_down}";
+                $comp_reap->( $standing_pid, $spawn_pid );
+                close $sock;
+            }
+            my ( $ctx, $fresh, $configs, $proj ) = $comp_fresh->( read_only => 1 );
+            my ( $sock, $port ) = $comp_socket->();
+            my $standing_pid = $comp_sleeper->();
+            my ( $state_bytes, $pid_bytes ) =
+              $comp_modern->( $ctx, $port, $standing_pid );
+            my $built = 0;
+            my $manager = $comp_manager->( $ctx,
+                sub { $built++; die "app_builder reached\n" } );
+            my $opt = { listeners => [$standing_pid], spawned => 0, torn_down => 0 };
+            my $got = $comp_seams->( $opt, sub {
+                return eval { $manager->start_web( foreground => 1,
+                    host => '127.0.0.1', port => $port, workers => 2, ssl => 0 ) };
+            } );
+            my $error = $@ // '';
+            ok( !defined $got && $error !~ /app_builder reached/
+                  && $error =~ /already running|still standing|retained|held|stop it/i,
+                'workers change foreground: a foreground serve over the live modern listener refuses by name' )
+              or diag 'got=' . ( $got // 'undef' ) . " error=$error";
+            ok( ( _bytes( $ctx->{files}->web_state ) // '' ) eq $state_bytes
+                  && ( _bytes( $ctx->{files}->web_pid ) // '' ) eq $pid_bytes,
+                'workers change foreground: the standing record and pidfile stand byte-identical' )
+              or diag 'state after='
+              . ( _bytes( $ctx->{files}->web_state ) // 'gone' );
+            ok( $built == 0,
+                'workers change foreground: no second serve is even built beside the listener' )
+              or diag "built=$built";
+            $comp_reap->($standing_pid);
+            close $sock;
+        }
+
+        # (3) The dead master over an unproven live listener.
+        # The explicit road is the real CLI, because the
+        # marker save is the harm and only the CLI saves it:
+        # the socket is real and held here, the recorded
+        # master a real process reaped, the record modern
+        # own scope, so nothing but the dead pid and the
+        # unproven holder can decide it. The flagless road
+        # is direct at the seams, counted. Which guard
+        # speaks, and in what words beyond naming a standing
+        # or unconfirmed listener, is not prescribed.
+        {
+            my $dead_for = sub {
+                my $dead = Developer::Dashboard::GoRoutine::spawn(
+                    [ $^X, '-e', 'exit 0' ], {} );
+                _bounded_wait($dead);
+                return $dead;
+            };
+            for my $cell (
+                [ '--editor', 1, 'a read-only caller opening the gate' ],
+                [ '--no-editor', 0, 'an editable caller closing it' ],
+              )
+            {
+                my ( $flag, $choice, $who ) = @{$cell};
+                my ( $ctx, $fresh, $configs, $proj ) =
+                  $comp_fresh->( read_only => $choice );
+                my ( $sock, $port ) = $comp_socket->();
+                my $dead = $dead_for->();
+                my ( $state_bytes, $pid_bytes ) =
+                  $comp_modern->( $ctx, $port, $dead );
+                my $before = $ctx_for->( $fresh, $proj )->{config}
+                  ->web_settings->{no_editor};
+                my ( $out, $err, $exit ) =
+                  $cli_serve->( $proj, $port, $flag );
+                $exit = defined $exit ? $exit : 0;
+                my $after = $ctx_for->( $fresh, $proj )->{config}
+                  ->web_settings->{no_editor};
+                ok( $before == $choice && $dead != $$ && defined $state_bytes,
+                    "dead master CLI $flag premise: $who, a reaped recorded master, this test holding the recorded port unproven" );
+                ok( $exit != 0 && $out !~ /"pid"\s*:/
+                      && "$out$err" =~ /already running|still standing|retained|held|unconfirmed|unproven|stop it|staging failed/i,
+                    "dead master CLI: an explicit $flag over the unproven listener dies loudly, no success JSON" )
+                  or diag "exit=$exit out=$out err=$err";
+                ok( $after == $choice,
+                    "dead master CLI $flag: no explicit choice was committed for a surviving worker to read live" )
+                  or diag "before=$before after=$after err=$err";
+                ok( ( _bytes( $ctx->{files}->web_state ) // '' ) eq $state_bytes
+                      && ( _bytes( $ctx->{files}->web_pid ) // '' ) eq $pid_bytes,
+                    "dead master CLI $flag: the record stands byte-identical, the socket never left scopeless" )
+                  or diag 'state after='
+                  . ( _bytes( $ctx->{files}->web_state ) // 'gone' );
+                close $sock;
+            }
+            {
+                my ( $ctx, $fresh, $configs, $proj ) =
+                  $comp_fresh->( read_only => 1 );
+                my ( $sock, $port ) = $comp_socket->();
+                my $dead         = $dead_for->();
+                my $standing_pid = $comp_sleeper->();
+                my $spawn_pid    = $comp_sleeper->();
+                my ( $state_bytes, $pid_bytes ) =
+                  $comp_modern->( $ctx, $port, $dead );
+                my $opt = { listeners => [$standing_pid],
+                    spawn_pid => $spawn_pid, spawned => 0, torn_down => 0 };
+                my $got = $comp_seams->( $opt, sub {
+                    return eval { $ctx->{manager}->start_web(
+                        host => '127.0.0.1', port => $port, workers => 1, ssl => 0 ) };
+                } );
+                my $error = $@ // '';
+                ok( !defined $got
+                      && $error =~ /already running|still standing|retained|held|unconfirmed|unproven|stop it|staging failed/i,
+                    'dead master flagless: a read-only caller is refused over the unproven listener, never reuse' )
+                  or diag 'got=' . ( $got // 'undef' ) . " error=$error";
+                ok( ( _bytes( $ctx->{files}->web_state ) // '' ) eq $state_bytes
+                      && ( _bytes( $ctx->{files}->web_pid ) // '' ) eq $pid_bytes,
+                    'dead master flagless: the record stands byte-identical' )
+                  or diag 'state after='
+                  . ( _bytes( $ctx->{files}->web_state ) // 'gone' );
+                ok( $opt->{spawned} == 0 && $opt->{torn_down} == 0,
+                    'dead master flagless: nothing is spawned beside the unproven listener' )
+                  or diag "spawned=$opt->{spawned} torn_down=$opt->{torn_down}";
+                $comp_reap->( $standing_pid, $spawn_pid );
+                close $sock;
+            }
+            # The guard: the same dead record with nothing on
+            # the port is the established clean start. The
+            # listener seam answers nobody until the spawn,
+            # then the spawned pid, so the shape a fix refuses
+            # above is never staged here by accident.
+            {
+                my ( $ctx, $fresh, $configs, $proj ) =
+                  $comp_fresh->( read_only => 1 );
+                my ( $sock, $port ) = $comp_socket->();
+                close $sock;
+                my $dead = $dead_for->();
+                $comp_modern->( $ctx, $port, $dead );
+                my $opt = { spawn_pid => $$, spawned => 0, torn_down => 0 };
+                $opt->{listeners} = sub { return $opt->{spawned} ? ($$) : () };
+                my $got = $comp_seams->( $opt, sub {
+                    return eval { $ctx->{manager}->start_web(
+                        host => '127.0.0.1', port => $port, workers => 1, ssl => 0 ) };
+                } );
+                my $error = $@ // '';
+                my $state = $ctx->{manager}->web_state || {};
+                ok( defined $got && $got == $$ && $opt->{spawned} == 1
+                      && ( $state->{pid} // 0 ) == $$
+                      && $comp_full_scope->( $state, $configs, $proj ),
+                    'guard: a dead record with nothing on the port still starts clean and writes the full scope' )
+                  or diag 'got=' . ( $got // 'undef' )
+                  . " spawned=$opt->{spawned} error=$error";
+            }
+        }
+        chdir $home or die "chdir $home: $!";
+    }
+
     $no_env->();
     $ENV{HOME} = $home;
     chdir $home or die "chdir $home: $!";
@@ -9329,7 +9827,7 @@ marker, a project reached through a symlink, the
 canonical home appearing beside .d2, and a symlinked
 runtime layer in the save lock; and the readiness probe
 where a 127.0.0.1 bystander must never answer for a ::1
-serve. Named residuals stand in the file header and
+serve. The issue 479 composition shapes are pinned beside them: the foreground and starting records carrying this ticket's scope beside the 479 identity, a workers-only change over a live modern listener refused with its record byte-identical, and a dead recorded master over an unproven live listener refused before any marker, cleanup or spawn, a dead record alone still starting clean. Named residuals stand in the file header and
 beside their cells: saved coded rendering, the menu
 helper, machine collectors, the CLI itself, SSL transport,
 a live Starman encoded spelling, end-to-end socket
@@ -9353,8 +9851,9 @@ never execute in read-only.
 =head1 WHEN TO USE
 
 Run when changing the no_editor gate, web route dispatch,
-ajax execution, action routing, skill routes or the
-WebSocket subscription gate.
+ajax execution, action routing, skill routes, the
+WebSocket subscription gate, or the web record, discovery
+and start guards the composition cells judge.
 
 =head1 HOW TO USE
 
