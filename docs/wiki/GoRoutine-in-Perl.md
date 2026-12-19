@@ -42,7 +42,16 @@ Two edges of that table. An unknown or misspelled option is never
 checked or refused. On its own - when no recognised trigger and no
 true `repeat` remains - the call is silently a plain `go`, and dies
 without ithreads. Beside a recognised trigger or a true `repeat`,
-the unknown option is simply ignored and the triggered form stands. And triggered callbacks belong to the main interpreter
+the unknown option is simply ignored and the triggered form stands.
+Recognised options are judged as first read: `repeat`, `after`,
+`every`, `readable`, `writable` and `pid` are each read from the
+caller's hash exactly once, at the top of the call, and
+classification, the worker refusal below, IO validation and
+registration all read that one snapshot; unknown keys are never
+read at all. A hash that changes its answers between reads - a
+tied hash, say - can therefore neither classify one way and
+register another, strand a pending record with no trigger, nor
+move a timer deadline after the verdict. And triggered callbacks belong to the main interpreter
 alone. A triggered call inside a plain `go` worker is **refused**:
 it dies catchably, naming the worker restriction, before any id,
 record or C registration - and before IO validation, so even a bad
