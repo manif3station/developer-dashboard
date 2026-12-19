@@ -6,6 +6,7 @@ use warnings;
 our $VERSION = '6.59';
 use utf8;
 
+use Config ();
 use Encode qw(decode encode FB_CROAK FB_DEFAULT LEAVE_SRC);
 use Cwd qw(abs_path);
 use Fcntl qw(:DEFAULT :mode);
@@ -101,6 +102,10 @@ sub _sync_best_effort {
 # _windows_link_count($file)
 # Number of names a Windows file holds, from the handle itself:
 # Perl's stat nlink is not that answer on every Windows build.
+# The HANDLE is pointer sized, so the prototype follows ptrsize:
+# Q on 64-bit, N on 32-bit. A hard-coded Q fails the import on
+# 32-bit Windows and the hardlink refusal goes silent; a
+# hard-coded N truncates a 64-bit handle.
 # Input: file path. Output: link count, or undef where unread.
 sub _windows_link_count {
     my ($file) = @_;
@@ -109,7 +114,8 @@ sub _windows_link_count {
         require Win32API::File;
         open my $fh, '<:raw', $file or die;
         my $handle = Win32API::File::GetOsFHandle($fh);
-        my $api = Win32::API->new( 'kernel32', 'GetFileInformationByHandle', 'QP', 'I' ) or die;
+        my $prototype = ( $Config::Config{ptrsize} || 8 ) == 4 ? 'NP' : 'QP';
+        my $api = Win32::API->new( 'kernel32', 'GetFileInformationByHandle', $prototype, 'I' ) or die;
         my $info = "\0" x 52;
         my $ok = $api->Call( $handle, $info );
         close $fh;
