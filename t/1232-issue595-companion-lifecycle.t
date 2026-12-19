@@ -95,14 +95,70 @@ require Developer::Dashboard::WebSocket;
 # pid is the judgement there; the signal cell still runs and
 # still means no recorded signal.
 #
-# Recompose seams named for the red record: 547 (where TLS
-# terminates may add a second listener to the owner census), 573
+# RECOMPOSE-547, named cell by cell (Iris pin attack fault 6,
+# 19 Dec 2026; tagging only, nothing below is weakened). 547 may
+# terminate TLS on a second listener, in the companion or in a
+# process in front of it, so the one-port, one-owner census in
+# this file is the 595 shape and not the final surface. The
+# cells tagged [RECOMPOSE-547] in their names must be recomposed
+# when 547 merges, never relaxed to at-least-one:
+#   - stop/restart: "exactly one process owns the listener"
+#     before stop, and the same cell after restart;
+#   - parent crash: "exactly one process owns the listener
+#     before the crash";
+#   - companion crash: "exactly one process owns the listener".
+# Each must then name every listener 547 adds (its port, its one
+# owning process, and which process that is meant to be) and
+# keep the parent-holds-no-copy judgement per listener. The
+# release cells beside them - setup-fail and setup-block owners
+# [], the bounded port-release cells after stop, final stop,
+# parent crash and companion crash, and the cancelled-generation
+# cell - judge the named websocket port only; 547 must extend
+# them to its second port, or a TLS listener could stand orphaned
+# while this file greens. A 547 head that reds a tagged cell by
+# design is a recompose signal, not a reason to drop the cell.
+#
+# Other recompose seams named for the red record: 573
 # (revocation transport is family F, not here), 574/479 (the stop
 # verdict set after 547 teardown), 593 (the spawn API's inherited
 # handle list is family E). Producer orphan judgement under
 # companion crash needs a live producer and stands in the fuller
 # family G round; this core file judges the companion, the port
 # and the neighbour.
+#
+# Port release is bounded, never instant (Iris fault 5): after a
+# failure, a stop or a crash the owner census [] is the deciding
+# judgement and bindability is the operating system's release
+# confirmation, polled together inside 10 seconds, because a
+# socket the kernel is still tearing down red an instant bind
+# over a correct stop (the timing-unstable bindable-after-stop
+# cell in the first red record). Neither half alone passes: a
+# bindable port with a standing owner, or no owner over a port
+# still unbindable at the bound, reds. The one deliberate shape
+# is the cancelled generation: any owner seen there fails at
+# once, because polling for release would forgive a late server
+# that served and died inside the window; only bindability over
+# a census that stays [] gets the bound. Limit, named: the census
+# is the platform's own table (/proc, lsof, netstat); where it
+# cannot be read it answers [] and bindability carries the cell,
+# so a proof leg must show its census actually judging (the
+# exactly-one cells above are that show - they cannot pass on an
+# unread census).
+#
+# RED RECORD, threaded Linux at e782b8623 plus the pin-attack
+# fixes, 19 Dec 2026, 5 subtests, 55 cells, 5 red cells, 7 named
+# skips, 29 seconds: stop/restart 5 (listener owner is the caller
+# itself), 8 (that process is not gone when stop returns) and 14
+# (the restart is the same caller again), parent crash 4 (owner
+# is the parent), companion crash 4 (owner is the caller, so its
+# 7 destructive cells skip by name). The once timing-unstable
+# bindable-after-stop cell (stop/restart 9) is bounded now, census
+# [] and bindable together inside 10 seconds, and greened in this
+# run - one run, so stability is claimed no further than that.
+# Every release cell greened; the four [RECOMPOSE-547] exactly-one
+# cells greened on today's one listener, which is the census
+# showing it can judge. Windows, macOS lsof and threadless unrun
+# at this head.
 #
 # One fixture home serves the whole file: the folder registry is
 # a process-wide singleton, so a second home in the same process
@@ -263,6 +319,41 @@ sub _owners_via_netstat {
     close $fh;
     my %seen;
     return grep { !$seen{$_}++ } @owners;
+}
+
+# Bounded port release after a failure, a stop or a crash:
+# owners [] is deciding, bindability confirms the kernel let go,
+# and both must hold in the same sample inside $seconds. Returns
+# (released, owners_arrayref_at_last_sample, elapsed). An instant
+# bind here was the timing-unstable cell of the first red record.
+sub _port_released_within {
+    my ( $port, $seconds ) = @_;
+    my @owners;
+    my ( $met, $elapsed ) = _within(
+        $seconds,
+        sub {
+            @owners = _listener_owners($port);
+            return !@owners && _bindable($port);
+        }
+    );
+    return ( $met, \@owners, $elapsed );
+}
+
+# The cancelled generation's shape, deliberately not a release
+# poll: any listener owner seen fails at once and is returned, so
+# a late server that served and died inside the window can never
+# be forgiven by waiting for it to go. Only bindability, over a
+# census that stays [] at every sample, gets the bound.
+sub _port_never_taken_within {
+    my ( $port, $seconds ) = @_;
+    my $deadline = time() + $seconds;
+    while (1) {
+        my @owners = _listener_owners($port);
+        return ( 0, \@owners ) if @owners;
+        return ( 1, \@owners ) if _bindable($port);
+        return ( 0, \@owners ) if time() >= $deadline;
+        sleep 0.1;
+    }
 }
 
 # ----------------------------------------------------------------
@@ -505,9 +596,9 @@ subtest 'ws-setup-fail: start dies loud and holds nothing' => sub {
         'setup-fail: start dies carrying the setup error, not a silent or generic failure' )
       or diag "start error: $error";
     cmp_ok( $elapsed, '<=', 10, 'setup-fail: the failed start answers inside 10 seconds' );
-    my @owners = _listener_owners($port);
-    is_deeply( \@owners, [], 'setup-fail: no process owns the websocket listener afterwards' );
-    ok( _bindable($port), 'setup-fail: the websocket port is bindable again - nothing held' );
+    my ( $released, $owners ) = _port_released_within( $port, 10 );
+    is_deeply( $owners, [], 'setup-fail: no process owns the websocket listener afterwards (census [] deciding)' );
+    ok( $released, 'setup-fail: the websocket port is bindable again within 10 seconds - nothing held' );
     _judge_neighbour('setup-fail');
 };
 
@@ -531,9 +622,9 @@ subtest 'ws-setup-block: bounded start failure, cancelled generation never serve
         'setup-block: start dies naming the setup timeout' )
       or diag "start error: $error";
     cmp_ok( $elapsed, '<=', 10, 'setup-block: the failed start answers inside 10 seconds' );
-    my @owners = _listener_owners($port);
-    is_deeply( \@owners, [], 'setup-block: no process owns the websocket listener after the failure' );
-    ok( _bindable($port), 'setup-block: the websocket port is bindable again - nothing held' );
+    my ( $released, $owners ) = _port_released_within( $port, 10 );
+    is_deeply( $owners, [], 'setup-block: no process owns the websocket listener after the failure (census [] deciding)' );
+    ok( $released, 'setup-block: the websocket port is bindable again within 10 seconds - nothing held' );
 
     # Wait past the block's expiry, seam removed: a companion
     # left running by the failed start would finish setup here
@@ -541,11 +632,11 @@ subtest 'ws-setup-block: bounded start failure, cancelled generation never serve
     unlink $seam;
     my $wait = $began + 7 - time();
     sleep $wait if $wait > 0;
-    my @late = _listener_owners($port);
-    ok( !@late && _bindable($port),
-        'setup-block: the cancelled generation never serves after its setup would have returned' )
-      or diag "late listener owners: @late";
-    kill 9, grep { $_ != $$ } @late;    # hygiene only, after the judgement
+    my ( $never_taken, $late ) = _port_never_taken_within( $port, 10 );
+    ok( $never_taken,
+        'setup-block: the cancelled generation never serves after its setup would have returned - any owner fails at once, only bindability over a census that stays [] is bounded' )
+      or diag "late listener owners: @$late";
+    kill 9, grep { $_ != $$ } @$late;    # hygiene only, after the judgement
     _judge_neighbour('setup-block');
 };
 
@@ -567,7 +658,7 @@ subtest 'stop confirmed inside 10 seconds, second stop repeats, restart is a fre
 
     my @owners = $started ? _listener_owners($port) : ();
     is( scalar @owners, 1,
-        'stop/restart: exactly one process owns the listener - the companion binds, the parent holds no copy' )
+        'stop/restart [RECOMPOSE-547]: exactly one process owns the listener - the companion binds, the parent holds no copy' )
       or diag "listener owners: @owners";
     my $companion = @owners == 1 ? $owners[0] : undef;
     ok( defined $companion && $companion != $$,
@@ -579,7 +670,10 @@ subtest 'stop confirmed inside 10 seconds, second stop repeats, restart is a fre
     cmp_ok( $stop_elapsed, '<=', 10, 'stop/restart: stop is confirmed inside 10 seconds' );
     ok( defined $companion && !_alive($companion),
         'stop/restart: the companion process is gone when stop returns - exit confirmed and reaped, no zombie' );
-    ok( _bindable($port), 'stop/restart: the websocket port is bindable again after stop' );
+    my ( $released, $standing ) = _port_released_within( $port, 10 );
+    ok( $released,
+        'stop/restart: no listener owner stands and the websocket port is bindable again within 10 seconds of stop (census [] deciding)' )
+      or diag "listener owners after stop: @$standing";
 
     my ( $again, undef, $again_error, $again_elapsed ) = _bounded( 15, sub { $server->stop } );
     ok( $again == $stopped && $again_elapsed <= 10,
@@ -592,7 +686,7 @@ subtest 'stop confirmed inside 10 seconds, second stop repeats, restart is a fre
     my ( $handshake2, $frame2 ) = $restarted ? _serve_check( $port, 20 ) : ( 0, undef );
     ok( $handshake2 && $frame2, 'stop/restart: the restarted server serves on the wire' );
     my @owners2 = $restarted ? _listener_owners($port) : ();
-    is( scalar @owners2, 1, 'stop/restart: exactly one process owns the listener after restart' )
+    is( scalar @owners2, 1, 'stop/restart [RECOMPOSE-547]: exactly one process owns the listener after restart' )
       or diag "listener owners after restart: @owners2";
     my $fresh = @owners2 == 1 ? $owners2[0] : undef;
     ok( defined $fresh && defined $companion && $fresh != $companion && $fresh != $$,
@@ -602,7 +696,10 @@ subtest 'stop confirmed inside 10 seconds, second stop repeats, restart is a fre
     my ( $final, undef, $final_error, $final_elapsed ) = _bounded( 15, sub { $server->stop } );
     ok( $final && $final_elapsed <= 10, 'stop/restart: the final stop is clean inside 10 seconds' )
       or diag "final stop error: $final_error";
-    ok( _bindable($port), 'stop/restart: the websocket port is bindable again at the end' );
+    my ( $released2, $standing2 ) = _port_released_within( $port, 10 );
+    ok( $released2,
+        'stop/restart: no listener owner stands and the websocket port is bindable again within 10 seconds at the end' )
+      or diag "listener owners at the end: @$standing2";
     _judge_neighbour('stop/restart');
 };
 
@@ -654,7 +751,7 @@ subtest 'parent killed outright: no orphan companion or held port inside 10 seco
     my ( $handshake, $frame ) = defined $reported_pid ? _serve_check( $port, 20 ) : ( 0, undef );
     ok( $handshake && $frame, 'parent crash: the server serves on the wire before the crash' );
     my @owners = defined $reported_pid ? _listener_owners($port) : ();
-    is( scalar @owners, 1, 'parent crash: exactly one process owns the listener before the crash' )
+    is( scalar @owners, 1, 'parent crash [RECOMPOSE-547]: exactly one process owns the listener before the crash' )
       or diag "listener owners: @owners";
     my $companion = @owners == 1 ? $owners[0] : undef;
     ok( defined $companion && $companion != $parent,
@@ -679,8 +776,10 @@ subtest 'parent killed outright: no orphan companion or held port inside 10 seco
         'parent crash: no orphan companion stands within 10 seconds of the parent kill' );
     $remain = 10 - ( time() - $killed_at );
     $remain = 0 if $remain < 0;
-    my ($port_free) = _within( $remain, sub { _bindable($port) } );
-    ok( $port_free, 'parent crash: the websocket port is bindable again within the same 10 seconds' );
+    my ( $port_free, $standing ) = _port_released_within( $port, $remain );
+    ok( $port_free,
+        'parent crash: no listener owner stands and the websocket port is bindable again within the same 10 seconds (census [] deciding)' )
+      or diag "listener owners inside the bound: @$standing";
     my @after = _listener_owners($port);
     is_deeply( \@after, [], 'parent crash: no process owns the websocket listener afterwards' );
     kill 9, grep { $_ != $$ } @after;    # hygiene only, after the judgement
@@ -702,7 +801,7 @@ subtest 'companion killed outright: loud, no silent restart, stop bounded' => su
     my ( $handshake, $frame ) = $started ? _serve_check( $port, 20 ) : ( 0, undef );
     ok( $handshake && $frame, 'companion crash: the server serves on the wire before the crash' );
     my @owners = $started ? _listener_owners($port) : ();
-    is( scalar @owners, 1, 'companion crash: exactly one process owns the listener' )
+    is( scalar @owners, 1, 'companion crash [RECOMPOSE-547]: exactly one process owns the listener' )
       or diag "listener owners: @owners";
     my $companion = @owners == 1 ? $owners[0] : undef;
     my $distinct = defined $companion && $companion != $$ ? 1 : 0;
@@ -776,7 +875,10 @@ subtest 'companion killed outright: loud, no silent restart, stop bounded' => su
         ok( $again == $stop_ok && $again_elapsed <= 10,
             'companion crash: a second stop repeats the first verdict without hanging (479)' )
           or diag "first stop error: $stop_error; second stop error: $again_error";
-        ok( _bindable($port), 'companion crash: the websocket port is bindable again at the end' );
+        my ( $released, $standing ) = _port_released_within( $port, 10 );
+        ok( $released,
+            'companion crash: no listener owner stands and the websocket port is bindable again within 10 seconds at the end' )
+          or diag "listener owners at the end: @$standing";
     }
     _judge_neighbour('companion crash');
 };

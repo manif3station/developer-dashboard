@@ -77,6 +77,20 @@ require Developer::Dashboard::WebSocket;
 #   are exempt; 547 (TLS) may add a second listener and must not
 #   reintroduce plain loopback trust for bridged peers; 549 frame
 #   bounds. The cells judge today's peer kinds only.
+#   RECOMPOSE-547, checked cell by cell (Iris pin attack, fault
+#   6): NO cell in this file carries the tag, because none breaks
+#   on a second listener. Every exactly-one cell here (F cell 2,
+#   G crash cell 3, the owner reads in G stop and the parent-death
+#   set) counts the processes owning ONE named configured port,
+#   and 547's wss listener stands on its own port; no cell here
+#   censuses the companion's whole TCP set. That census is
+#   t/1233's, where cells 4 and 5 carry RECOMPOSE-547 in their
+#   names. The one 547 shape that would reach this file is not a
+#   second listener but a redefinition - the configured port made
+#   TLS-only, or a bridge that presents LAN peers as loopback -
+#   and then the F set recomposes in that change, the invariant
+#   surviving whole: the kernel peer of the accepted socket
+#   decides, never a header, a parent claim or a bridge's word.
 #
 # G REST: the orphan risk is the command producer, a real child
 # process; a collector subscription is an in-loop record whose
@@ -122,23 +136,42 @@ require Developer::Dashboard::WebSocket;
 # Every wait is bounded; cleanup kills every staged pid on every
 # path. One fixture home: the folder registry is process-wide.
 #
-# RED RECORD, run at 22f6a5a2e (threaded Linux VM, 19 Dec 2026,
-# 72 seconds): 6 subtests, 66 cells, exactly 6 red, every one a
-# premise - F cell 3 (listener owner is the caller), G stop cell
-# 4, G crash cell 4, and cell 3 of each parent-death subtest
-# (owner is the staged parent). 26 cells judged green: wide-bind
-# start, one owner, loopback exemption, all five handshake trust
-# cells, stop clean inside 10 seconds over a dead stubborn
-# producer, family leader and descendant (dead-or-zombie: the
-# in-process stop KILLs the leaders and leaves them unreaped,
-# found by the first run), port bindable, producers staged in
-# every subtest. 34 named skips: the 10 non-loopback cells (this
-# VM's interface address answers through a proxy that never
-# reaches the listener, so the presentation probe now requires a
-# real accept - those cells are UNEXERCISED here and must judge
-# on a leg with a reachable LAN address, their shapes taken from
-# t/1092), 1 stop zombie, 8 companion-crash and 15 parent-death
-# dependent cells behind their premise reds.
+# RED RECORD, attack round, run 19 Dec 2026 on the threaded
+# Linux VM over e782b8623 with Iris faults 1, 5 and 6 corrected
+# (36 seconds; the opening run at 22f6a5a2e stood at 66 cells,
+# the same 6 reds, 34 skips): 6 subtests, 67 cells, exactly 6
+# red, every one a premise - F cell 3 (listener owner is the
+# caller), G stop cell 4, G crash cell 4, and cell 3 of each
+# parent-death subtest (owner is the staged parent). 26 cells
+# judged green: wide-bind start, one owner, loopback exemption,
+# all five handshake trust cells, stop clean inside 10 seconds
+# over a dead stubborn producer, family leader and descendant
+# (dead-or-zombie: the in-process stop KILLs the leaders and
+# leaves them unreaped, found by the first run), listener unowned
+# and port bindable inside its bound, producers staged in every
+# subtest. 35 named skips: the 11 non-loopback cells - the new F
+# LAN premise cell plus the 10 LAN cells - because the probe
+# listener on 0.0.0.0 never accepted a connection to this VM's
+# interface address inside 5 seconds (it answers through a proxy
+# that never reaches the listener), so the presentation is
+# UNPROVEN here and the set is UNEXERCISED, never passed, to
+# judge on a leg with a reachable LAN address, shapes from
+# t/1092; 1 stop zombie, 8 companion-crash and 15 parent-death
+# dependent cells behind their premise reds. Fault 1 as
+# corrected: that unproven presentation, or a loopback red
+# already standing, is the only LAN skip left. Where the probe
+# accepts a non-loopback peer AND this server served its loopback
+# subscription, the premise cell greens on those two facts and a
+# companion that refuses the LAN connection, drops the handshake
+# or answers no frame at all reds the 10 LAN cells one by one -
+# the refused-producer and send cells guarded on an answered
+# refusal, so silence greens nothing. That red road cannot be
+# staged on this VM and stands unexercised with the set; it is
+# not claimed as run. Fault 5: no instant bind probe remains in
+# this file - parent death, G stop and G crash all judge owners
+# empty and bindable inside a stated bound, owners deciding.
+# Fault 6: no RECOMPOSE-547 cell here, for the reason named in
+# the seams above.
 # ----------------------------------------------------------------
 
 plan tests => 6;
@@ -284,14 +317,23 @@ sub _listener_owners {
 
 # This machine's non-loopback interface address, only when a
 # listener here can actually be reached at it (t/1077 whole).
+# Returns (address, accepted peer, undef) when the presentation
+# is PROVEN, or (undef, undef, reason) when it is not. The
+# distinction is load-bearing (Iris pin attack, fault 1): an
+# unproven presentation is the only honest LAN skip, while a
+# proven one makes every later LAN silence the server's fault,
+# never the environment's.
 sub _lan_ip {
     my $s = IO::Socket::INET->new( PeerAddr => '192.0.2.1', PeerPort => 9, Proto => 'udp' );
-    return undef if !$s;
+    return ( undef, undef, 'no route names a non-loopback interface address' ) if !$s;
     my $ip = $s->sockhost;
-    return undef if !$ip || $ip eq '127.0.0.1' || $ip eq '0.0.0.0';
-    my $listener = IO::Socket::INET->new(
-        LocalAddr => '0.0.0.0', LocalPort => 0, Proto => 'tcp', Listen => 1, ReuseAddr => 1 );
-    return undef if !$listener;
+    return ( undef, undef, 'the only interface address is loopback' )
+      if !$ip || $ip =~ /\A127\./ || $ip eq '0.0.0.0';
+    my %args = ( LocalAddr => '0.0.0.0', LocalPort => 0, Proto => 'tcp', Listen => 1 );
+    $args{ReuseAddr} = 1 if !$WINDOWS;
+    my $listener = IO::Socket::INET->new(%args);
+    return ( undef, undef, "the presentation probe listener could not bind 0.0.0.0: $!" )
+      if !$listener;
     my $port = $listener->sockport;
     require Developer::Dashboard::GoRoutine;
     # A connect that merely succeeds proves nothing: this VM's own
@@ -313,7 +355,12 @@ sub _lan_ip {
       if !Developer::Dashboard::GoRoutine::process_exited($pid);
     Developer::Dashboard::GoRoutine::wait_process($pid);
     close $listener;
-    return ( defined $peer && $peer ne '127.0.0.1' ) ? $ip : undef;
+    return ( $ip, $peer, undef )
+      if defined $peer && $peer !~ /\A127\./ && $peer ne '0.0.0.0';
+    return ( undef, undef,
+        defined $peer
+        ? "the probe listener on 0.0.0.0 accepted only a loopback peer ($peer) for $ip"
+        : "the probe listener on 0.0.0.0 never accepted a connection to $ip inside 5 seconds (this VM answers its own interface address through a proxy that never reaches the listener)" );
 }
 
 # --- fixture home, commands, sessions ----------------------------
@@ -604,8 +651,10 @@ sub _parent_death_cells {
         my ($producer_gone) = _within( $remain->(), sub { defined $producer && _gone($producer) } );
         ok( $producer_gone,
             "$label: the TERM-ignoring producer is not orphaned inside the same 10 seconds - a real teardown, escalation and all, not a bare exit on EOF" );
-        my ($free) = _within( $remain->(), sub { _bindable($port) } );
-        ok( $free, "$label: the websocket port is bindable again inside the same 10 seconds" );
+        my ($free) =
+          _within( $remain->(), sub { !_listener_owners($port) && _bindable($port) } );
+        ok( $free,
+            "$label: no process owns the websocket listener and the port is bindable again inside the same 10 seconds (owners empty is the deciding fact, bindable alone never is)" );
         my @after = _listener_owners($port);
         is_deeply( \@after, [], "$label: no process owns the websocket listener afterwards" );
         close $sock if $sock;
@@ -617,7 +666,7 @@ sub _parent_death_cells {
 # === F. Auth, judged where the socket was accepted =================
 
 subtest 'F: peer gate, session and handshake trust across the boundary' => sub {
-    plan tests => 19;
+    plan tests => 20;
     my $f = _fixture();
     local $ENV{HOME} = $f->{home};
     my ( $server, $port ) = _server_on( $f, '0.0.0.0' );
@@ -636,7 +685,8 @@ subtest 'F: peer gate, session and handshake trust across the boundary' => sub {
     my ($loop) = $started ? _subscribe( $port, $loop_id ) : (undef);
     my $loop_got = _collect( $loop, 10,
         sub { grep { $_ eq 'args: loop' } _texts( $_[0], $loop_id ) } );
-    ok( ( grep { $_ eq 'args: loop' } _texts( $loop_got, $loop_id ) ),
+    my $loop_serving = ( grep { $_ eq 'args: loop' } _texts( $loop_got, $loop_id ) ) ? 1 : 0;
+    ok( $loop_serving,
         'F: a loopback peer with no session is exempt on the wide bind, as today - the peer decides, not the bind' );
     close $loop if $loop;
 
@@ -664,10 +714,27 @@ subtest 'F: peer gate, session and handshake trust across the boundary' => sub {
         close $sock if $sock;
     }
 
-    my $lan = $started ? _lan_ip() : undef;
+    # LAN premise, two proven facts and no third road (Iris pin
+    # attack, fault 1). The presentation probe above must have
+    # ACCEPTED a non-loopback peer on a 0.0.0.0 listener in this
+    # very environment, and the loopback subscription above must
+    # have been served by this very server. Only an unproven
+    # presentation (the VM proxy case) or a loopback red already
+    # standing skips the set, by name. When both facts stand,
+    # there is no skip left: a companion that refuses the LAN
+    # connection, drops the handshake or answers no frame at all
+    # reds the LAN cells below one by one - silence from a proven
+    # reachable address is the server's fault, and a broken or
+    # LAN-refusing companion can never green this leg by saying
+    # nothing.
+    my ( $lan, $lan_peer, $lan_why ) = $started ? _lan_ip() : ( undef, undef, undef );
   SKIP: {
-        skip 'no non-loopback peer can be presented in this environment, or the server never started', 10
+        skip 'the server never started or its loopback subscription was not served (the reds above stand), so no LAN silence can be laid on the LAN road', 11
+          if !$started || !$loop_serving;
+        skip "no non-loopback peer can be presented in this environment: $lan_why - the LAN cells are UNEXERCISED here, never passed, and a proof leg with a reachable LAN address must judge them", 11
           if !$lan;
+        ok( $lan && $lan_peer && $lan_peer !~ /\A127\./ && $loop_serving,
+            "F LAN premise: a probe listener on 0.0.0.0 accepted the non-loopback peer $lan_peer at $lan and this server served its loopback subscription, so any LAN refusal or silence below is a red, never a skip" );
 
         # Every LAN connection claims a loopback Host and Origin:
         # only the kernel peer may decide.
@@ -678,22 +745,26 @@ subtest 'F: peer gate, session and handshake trust across the boundary' => sub {
         );
         my $refused_id = 'ws:cmd:refused595:wsfixture.lines?secret';
         my ( $answered, $exact, $sock ) = _gate_probe( $port, $refused_id, %claims );
-        if ( !$answered ) {
-            close $sock if $sock;
-            skip 'a non-loopback peer could not be presented in this environment (no frame at all)', 10;
-        }
+        # No frame at all lands here as $answered false and reds
+        # this cell and, through the guards below, its dependents.
+        # The remaining probes still run, each on its own
+        # connection, so a LAN road that answers some kinds and
+        # swallows others is named cell by cell, not by one skip.
         ok( $exact,
-            'F: a non-loopback peer with no session is refused with the exact named refusal, loopback Host and Origin claims notwithstanding - the accepted socket decides, no header and no parent claim' );
-        is( $server->producer_count($refused_id), 0,
-            'F: no producer starts for the refused subscription' );
+            'F: a non-loopback peer with no session is refused with the exact named refusal, loopback Host and Origin claims notwithstanding - the accepted socket decides, no header and no parent claim' )
+          or diag $answered
+          ? 'the LAN connection answered, but not with the exact named refusal'
+          : "no frame at all from $lan:$port, although the probe listener accepted $lan_peer and loopback was served - a refusing or silent companion, red by name";
+        ok( $answered && ( $server->producer_count($refused_id) // -1 ) == 0,
+            'F: no producer starts for the refused subscription (judged only over an answered refusal, never green on silence)' );
 
         # Send stays gated on the refused connection.
-        Local::WebSocketProbe::ws_send_text( $sock, "send $refused_id hello" );
+        Local::WebSocketProbe::ws_send_text( $sock, "send $refused_id hello" ) if $sock;
         my $send_got = _collect( $sock, 5, sub { @{ $_[0] } >= 1 } );
-        ok( @{$send_got} && $send_got->[0][1] =~ /does not hold a subscription/,
+        ok( $exact && @{$send_got} && $send_got->[0][1] =~ /does not hold a subscription/,
             'F: send from the refused connection holds nothing to send to' )
           or diag 'send answer: ' . join( ' | ', map { $_->[1] } @{$send_got} );
-        close $sock;
+        close $sock if $sock;
 
         my ( undef, $bogus, $bogus_sock ) = _gate_probe( $port,
             'ws:cmd:bogus595:wsfixture.lines?x', %claims,
@@ -791,8 +862,9 @@ subtest 'G: stop returns clean only over a dead family' => sub {
         ok( defined $child && _gone($child),
             'G stop: the TERM-ignoring descendant is gone too - the verdict judged the family, never the leader alone (479)' );
     }
-    my ($free) = _within( 2, sub { _bindable($port) } );
-    ok( $free, 'G stop: the port is bindable again inside 2 seconds of the verdict' );
+    my ($free) = _within( 2, sub { !_listener_owners($port) && _bindable($port) } );
+    ok( $free,
+        'G stop: no process owns the listener and the port is bindable again inside 2 seconds of the verdict (owners empty decides)' );
   SKIP: {
         skip 'no companion stands apart from the caller (premise cell above is the red)', 1
           if !$distinct;
@@ -876,7 +948,9 @@ subtest 'G: companion killed outright, producers not orphaned, loud, no restart'
         ok( $again == $stop_ok && $again_elapsed <= 10,
             'G crash: a second stop repeats the first verdict without hanging (479)' )
           or diag "first: $stop_error; second: $again_error";
-        ok( _bindable($port), 'G crash: the port is bindable again at the end' );
+        my ($free) = _within( 10, sub { !_listener_owners($port) && _bindable($port) } );
+        ok( $free,
+            'G crash: no process owns the listener and the port is bindable again inside 10 seconds at the end (owners empty decides, never an instant bind probe)' );
         close $s1 if $s1;
         close $s2 if $s2;
     }
@@ -948,9 +1022,11 @@ teardown machinery changes, and recompose the named cells when 545,
     prove -Ilib -Iblib/lib -Iblib/arch t/1234-issue595-auth-producers.t
 
 One fixture home, free ports, a non-loopback peer presented through
-this machine's own interface address where one is reachable (named
-skip where not), real staged parents and producers, every wait
-bounded, cleanup on every path.
+this machine's own interface address only where a probe listener
+actually accepts one and the server served loopback (named skip
+where the presentation is unproven; where it is proven, LAN silence
+reds cell by cell and never skips), real staged parents and
+producers, every wait bounded, cleanup on every path.
 
 =head1 WHAT USES IT
 
@@ -964,7 +1040,7 @@ kernel peer refuses it.
 
 =head1 EXPECTED STATE
 
-After the companion lands: all 66 cells pass on threaded and
+After the companion lands: all 67 cells pass on threaded and
 threadless perls alike, with only the named platform skips (no
 reachable non-loopback peer, POSIX descendant and signal shapes
 on Windows). At the master the pins opened on, threaded Linux:

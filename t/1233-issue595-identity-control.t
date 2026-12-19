@@ -141,9 +141,16 @@ require Developer::Dashboard::WebSocket;
 # companion exists (the UTF-8 bytes come back re-encoded more
 # than once), so that delta-encoding cell is 549 ground and
 # pinning it here would block 595 on a bug it did not make; E3
-# judges the registry snapshot, which is this ticket's channel. Recompose seams: 547 (a wss second listener
-# would widen E1's exactly-one-TCP reading, which judges the
-# plain configured server only), 549/660/661 (frame encoding),
+# judges the registry snapshot, which is this ticket's channel.
+# Recompose seams: 547 - RECOMPOSE-547 stands in the names of
+# census cells 4 and 5 themselves, the only two cells in this
+# file a wss second listener breaks, with what each re-aims to
+# and the invariant that survives whole (no control listener, no
+# loopback control road, no held HTTP listener, no listener the
+# configuration does not name) written at the cells and in the
+# red record below; every other exactly-one cell counts one named
+# port's owners and breaks on no second listener. 549/660/661
+# (frame encoding),
 # 573 (a revocation frame), 593 (the spawn API's inherited
 # list), 630 (no port-blind trust - E1's no-control-listener is
 # its strongest form here).
@@ -163,6 +170,26 @@ require Developer::Dashboard::WebSocket;
 # in-process stop needs its bounded wait (t/1232's unstable cell),
 # and the browser envelope non-ASCII identity is already mojibake
 # on master, residual (8).
+#
+# ATTACK ROUND, 19 Dec 2026, threaded Linux VM over e782b8623
+# with Iris faults 5 and 6 corrected, 35 seconds: the same 6
+# subtests, 77 cells, exactly the same two premise reds (census
+# cell 3, wedge cell 4), 16 named skips behind them, 59 green.
+# Fault 6: census cells 4 and 5 now carry RECOMPOSE-547 in their
+# cell names and the full note at the cells - cell 4 (the one
+# listening TCP socket is the websocket port) re-aims when 547
+# merges to exactly the configured plain port plus, only when TLS
+# is configured, 547's named wss port; cell 5 (no other TCP
+# socket at idle) re-aims to no socket beyond that named listening
+# set; the invariant surviving 547 whole is no control listener
+# of any kind, no loopback control road, no held HTTP listener and
+# no listener the configuration does not name. Neither cell is
+# weakened now: both judge today's plain server at full strength,
+# behind the premise red on this master. No other cell is tagged,
+# because the rest count one named port's owners or a bound.
+# Fault 5: no instant bind probe remains - the wedge port cell
+# and the reoccupant free-port cell judge owners empty and
+# bindable inside a stated bound, owners deciding.
 #
 # SHIPPING QUESTION FOR THE PARENT, as in t/1231: real processes,
 # SIGSTOP and /proc census; cells skip by name where a platform
@@ -622,9 +649,9 @@ subtest 'reoccupant: a dead generation never signals or adopts who took its port
     ok( $started, 'reoccupant: the first generation starts' ) or diag "start error: $start_error";
     ok( $started && _serving($port), 'reoccupant: the first generation serves on the wire' );
     my ( $stopped, undef, $stop_error ) = _bounded( 15, sub { $server->stop } );
-    my ($freed) = _within( 5, sub { _bindable($port) } );
+    my ($freed) = _within( 5, sub { !_listener_owners($port) && _bindable($port) } );
     ok( $started && $stopped && $freed,
-        'reoccupant: the first generation stops and the port is free inside 5 seconds' )
+        'reoccupant: the first generation stops, no process owns the listener and the port is free inside 5 seconds (owners empty decides)' )
       or diag "stop error: $stop_error";
 
     my $squatter = _recorder( $port, 'reoccupant' );
@@ -846,10 +873,28 @@ subtest 'census: one TCP listener, no inherited sentinels, no secret in argv or 
             _skip_cells( "the fd census is judged only where /proc shows it ($^O)", 8 );
         }
         else {
+            # RECOMPOSE-547, these two cells and no others in this
+            # file (Iris pin attack, fault 6). They judge TODAY'S
+            # plain configured server at full strength and are not
+            # weakened for a ticket that has not merged. When 547
+            # merges a TLS second listener, census cells 4 and 5
+            # must be re-aimed in that same change, cell 4 to
+            # "the listening set is exactly the configured plain
+            # websocket port plus, only when TLS is configured,
+            # 547's named wss port" and cell 5 to "no TCP socket
+            # at idle beyond that named listening set". The
+            # invariant that survives 547 whole, and may never be
+            # re-aimed away: NO control listener of any kind, no
+            # loopback control road, no held HTTP listener, no
+            # listener the configuration does not name. Every
+            # other exactly-one cell in this file counts the
+            # owners of one named port, so a second listener on
+            # its own port breaks none of them; the fd bound below
+            # is a bound, not a count, and survives as it stands.
             is_deeply( \@listening, [ [ $port, '0A' ] ],
-                'census: the one listening TCP socket is the websocket port - no control listener exists to connect to' );
+                'census RECOMPOSE-547 cell 4: the one listening TCP socket is the websocket port - no control listener exists to connect to (547 re-aims this cell to the named plain plus wss set, the no-control-listener invariant surviving whole)' );
             is( scalar @tcp_held, 1,
-                'census: no other TCP socket at idle - no loopback control road, no held HTTP listener' );
+                'census RECOMPOSE-547 cell 5: no other TCP socket at idle - no loopback control road, no held HTTP listener (547 re-aims this cell to no socket beyond its named listening set, the same invariant surviving)' );
             my @channel = grep { /\Apipe:\[\d+\]\z/ || ( /\Asocket:\[(\d+)\]\z/ && !$tcp->{$1} ) } @targets;
             ok( @channel >= 1,
                 'census: an inherited pipe or socketpair end stands for the control channel' );
@@ -1103,7 +1148,9 @@ subtest 'wedge: a frozen companion blocks nobody and escalation reaches it alone
           or diag "stop took $stop_elapsed seconds, error: $stop_error";
         ok( !_alive($companion),
             'wedge: escalation ended the owned companion and it is reaped, no zombie' );
-        ok( _bindable($port), 'wedge: the websocket port is bindable again' );
+        my ($free) = _within( 10, sub { !_listener_owners($port) && _bindable($port) } );
+        ok( $free,
+            'wedge: no process owns the listener and the websocket port is bindable again inside 10 seconds of the verdict (owners empty decides, never an instant bind probe)' );
         my @after = _listener_owners($port);
         is_deeply( \@after, [], 'wedge: no process owns the websocket listener afterwards' );
         kill 9, $companion if _alive($companion);    # hygiene only, after the judgements
