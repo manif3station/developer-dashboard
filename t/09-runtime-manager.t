@@ -7719,7 +7719,12 @@ SKIP: {
         $manager->_start_web_windows_background( host => '127.0.0.1', port => 7911, workers => 1 );
         1;
     } ? '' : $@;
-    like( $error, qr/unable to start|unproven|foreign/i,
+    # Issue 546: the stranger is in the process table and outside
+    # the spawn family, so the foreign check judges it positively
+    # before the identity gate and names its pid - the POSIX
+    # staging verdict. A retryable unable-to-start timeout is not
+    # that verdict and no longer greens this cell.
+    like( $error, qr/staging failed.*held by process\(es\) 612011\b/si,
         'issue 479 F-B: Windows spawn X beside unmarked stranger listener Y fails named, never returns Y' );
     ok( !( $written && ( $written->{pid} || 0 ) == 612_011 )
           && ( $written_pid || '' ) ne "612011\n",
