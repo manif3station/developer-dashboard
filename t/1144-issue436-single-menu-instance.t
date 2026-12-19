@@ -4651,6 +4651,289 @@ K479ZOMBIE
         _write_lock('');
     }
 
+    # Issue 479, root token after the table read (19 Dec 2026):
+    # proving a root before process_table and admitting what
+    # the table names under its bare number afterwards proves
+    # nothing about the table's chain. A root that ends inside
+    # the read, is collected, and whose number is reissued
+    # children and all hands the census a replacement family;
+    # each replacement token matches itself, which proves who
+    # a child is, never whose it is. _close_named_family never
+    # re-judges a held root after _named_descendants, and
+    # _close_worker_family asks only _member_gone, which a live
+    # replacement passes. The next round does notice, so both
+    # already answer unclosed - after the replacement child and
+    # grandchild have been STOPped, admitted, and handed to
+    # _finish_teardown to KILL whatever the state reads. The
+    # contract pinned here is the signals and the admission,
+    # not the shape of the fix: re-judging the root token by a
+    # fresh row, against the table's own root row, or by a
+    # proven send again, and discarding one root's chain or
+    # the whole round, all pass; admitting or signalling a
+    # replacement fails. The seam is deterministic: real
+    # sleepers with their real tokens, the table alone scripted
+    # to chain the replacements under the root and to move the
+    # root identity from that read on, per-process rows real
+    # but for the moved root token, and validate_and_signal
+    # delivering only while the root still stands proven, as
+    # the native step does. The worker root is nobody this
+    # process can wait on, so its proof is its recorded token
+    # and never the kernel's unreaped child. The snapshot road
+    # is a guard, not a red: _shutdown_snapshot also asks only
+    # _member_gone after its read, but the TERM proof that
+    # follows refuses a moved root and the family is never
+    # spent, so that cell holds the road shut against a fix
+    # that reorders it. Not staged: a root moving in a later
+    # round beside members already held, and one root of
+    # several moving - the conservative whole-round refusal
+    # is a legitimate fix for the second, so no sibling
+    # admission is demanded here.
+    {
+        local $SIG{CHLD} = 'IGNORE';
+        require POSIX;
+        my $rt_real_row = \&Developer::Dashboard::GoRoutine::process_row;
+        my $rt_state = sub {
+            my ($pid) = @_;
+            my $row = $pid ? eval { $rt_real_row->($pid) } : undef;
+            return $row ? ( $row->{state} // '' ) : '';
+        };
+        my $rt_token = sub {
+            my ($pid) = @_;
+            my $row = $pid ? eval { $rt_real_row->($pid) } : undef;
+            return $row ? $row->{start_token} : undef;
+        };
+        my $rt_moved = sub {
+            my ($token) = @_;
+            return undef if !defined $token;
+            return $token =~ /\A[0-9]+\z/ ? $token + 1_000_000 : "$token-moved";
+        };
+        my $rt_end = sub {
+            for my $pid (@_) {
+                next if !$pid;
+                kill 'CONT', $pid;
+                terminate_process( $pid, 'KILL' ) if process_running($pid);
+            }
+            return;
+        };
+        # A root this process never spawned: a shell stands the
+        # sleeper and ends, so no waitpid can prove it and the
+        # recorded token is the whole proof, the forked serving
+        # process's exact standing.
+        my $rt_orphan = sub {
+            my $dir  = tempdir( CLEANUP => 1, DIR => '/tmp' );
+            my $file = File::Spec->catfile( $dir, 'root-pid' );
+            spawn( [ '/bin/sh', '-c', '/bin/sleep 120 & echo $! > "$1"',
+                     'rt-sh', $file ], {} );
+            _wait_for_file( $file, 10 );
+            my ($pid) = _slurp($file) =~ /([0-9]+)/;
+            return $pid;
+        };
+        my $rt_sleeper = sub { return spawn( [ '/bin/sleep', '120' ], {} ) };
+        # The one seam: the table chains whoever the rows name
+        # under the root, and from that read on the root identity
+        # stands moved where a moved token is given. Rows for
+        # everyone else, and every state, are the real ones, so
+        # a STOP is judged on the real process.
+        my $rt_seam = sub {
+            my (%a) = @_;
+            my $read = 0;
+            no warnings 'redefine';
+            local *Developer::Dashboard::GoRoutine::process_table = sub {
+                $read = 1;
+                return { table_absent => 0, rows => $a{rows} };
+            };
+            local *Developer::Dashboard::GoRoutine::process_row = sub {
+                my ($want) = @_;
+                my $real = eval { $rt_real_row->($want) };
+                return $real
+                  if !( $read && defined $a{moved} && $want == $a{root} );
+                return { pid => $want, ppid => $real ? $real->{ppid} : 1,
+                         state => $real ? $real->{state} : 'S',
+                         start_token => $a{moved} };
+            };
+            local *Developer::Dashboard::GoRoutine::validate_and_signal = sub {
+                my ( $pid, $token, $signal ) = @_;
+                return { signalled => 0 }
+                  if $read && defined $a{moved} && $pid == $a{root};
+                kill $signal, $pid;
+                return { signalled => 1 };
+            };
+            return $a{body}->();
+        };
+        my $rt_rows = sub {
+            my ( $root, $root_token, $child, $grand ) = @_;
+            return [
+                { pid => $root,  ppid => 1,      state => 'T',
+                  start_token => $root_token },
+                { pid => $child, ppid => $root,  state => 'S',
+                  start_token => $rt_token->($child) },
+                $grand
+                ? { pid => $grand, ppid => $child, state => 'S',
+                    start_token => $rt_token->($grand) }
+                : (),
+            ];
+        };
+        my $rt_admitted = sub {
+            my ( $family, @pids ) = @_;
+            my %want = map { $_ => 1 } @pids;
+            return [ grep { $want{$_} } map { $_->{pid} } @{ $family || [] } ];
+        };
+
+        # The named close: a snapshot root proven and held, then
+        # moved inside the table read, the table chaining a
+        # replacement child and grandchild under its number.
+        # The finish is the clean grace's own, worker collected,
+        # so the member KILL step is judged as the caller runs it.
+        {
+            my ( $root, $child, $grand )
+              = ( $rt_sleeper->(), $rt_sleeper->(), $rt_sleeper->() );
+            my $token = $rt_token->($root);
+            my $moved = $rt_moved->($token);
+            my $runner = _new_runner( tempdir( CLEANUP => 1, DIR => '/tmp' ) );
+            ok( $root && $child && $grand && defined $token
+                  && defined $rt_token->($child) && defined $rt_token->($grand)
+                  && $rt_state->($child) ne 'T' && $rt_state->($grand) ne 'T',
+                'issue 479: a named root and a replacement family stand running (premise)' );
+            my ( $family, $state, $finished, @stopped ) = $rt_seam->(
+                root => $root, moved => $moved,
+                rows => $rt_rows->( $root, $moved, $child, $grand ),
+                body => sub {
+                    my ( $f, $s ) = $runner->_close_named_family(
+                        [ { pid => $root, start_token => $token } ] );
+                    my @t = grep { $rt_state->($_) eq 'T' } ( $child, $grand );
+                    my $done = $runner->_finish_teardown( $root, $f, $s, 1 );
+                    return ( $f, $s, $done, @t );
+                } );
+            is( $state, 'unclosed',
+                'issue 479: a named root moved inside the table read leaves the family unclosed' );
+            is_deeply( $rt_admitted->( $family, $child, $grand ), [],
+                'issue 479: no replacement descendant is admitted under a moved named root' );
+            is_deeply( \@stopped, [],
+                'issue 479: the replacement family under a moved named root is never STOPped' );
+            ok( !$finished && process_running($child) && process_running($grand),
+                'issue 479: the finish KILLs nobody from a moved named root and confirms nothing' );
+            $rt_end->( $child, $grand, $root );
+        }
+
+        # The named control, root stable through every read: the
+        # same chain is censused, stopped and closed, so refusing
+        # every table fails here.
+        {
+            my ( $root, $child ) = ( $rt_sleeper->(), $rt_sleeper->() );
+            my $token  = $rt_token->($root);
+            my $runner = _new_runner( tempdir( CLEANUP => 1, DIR => '/tmp' ) );
+            my ( $family, $state ) = $rt_seam->(
+                root => $root, moved => undef,
+                rows => $rt_rows->( $root, $token, $child, undef ),
+                body => sub {
+                    return $runner->_close_named_family(
+                        [ { pid => $root, start_token => $token } ] );
+                } );
+            ok( defined $token
+                  && ( grep { $_->{pid} == $child } @{ $family || [] } ),
+                'issue 479: control, a stable named root still names its child' );
+            ok( ( $state // '' ) eq 'closed' && $rt_state->($child) eq 'T',
+                'issue 479: control, the stable named family closes with its child stopped' );
+            $rt_end->( $child, $root );
+        }
+
+        # The worker close: the proven STOP lands, then the worker
+        # ends inside the table read and a live replacement holds
+        # its number, children and all - _member_gone passes it.
+        # The finish runs uncollected, as the caller's does.
+        {
+            my $root = $rt_orphan->();
+            my ( $child, $grand ) = ( $rt_sleeper->(), $rt_sleeper->() );
+            my $token = $rt_token->($root);
+            my $moved = $rt_moved->($token);
+            my $runner = _new_runner( tempdir( CLEANUP => 1, DIR => '/tmp' ) );
+            $runner->{_instance_record} = [ $root, $token ];
+            ok( $root && $child && $grand && defined $token
+                  && waitpid( $root, POSIX::WNOHANG() ) == -1
+                  && $rt_state->($child) ne 'T' && $rt_state->($grand) ne 'T',
+                'issue 479: a token-proven worker nobody here can wait on stands (premise)' );
+            my ( $family, $state, $finished, @stopped ) = $rt_seam->(
+                root => $root, moved => $moved,
+                rows => $rt_rows->( $root, $moved, $child, $grand ),
+                body => sub {
+                    my ( $f, $s ) = $runner->_close_worker_family($root);
+                    my @t = grep { $rt_state->($_) eq 'T' } ( $child, $grand );
+                    my $done = $runner->_finish_teardown( $root, $f, $s, 0 );
+                    return ( $f, $s, $done, @t );
+                } );
+            is( $state, 'unclosed',
+                'issue 479: a worker moved inside the table read leaves the family unclosed' );
+            is_deeply( $rt_admitted->( $family, $child, $grand ), [],
+                'issue 479: no replacement descendant is admitted under a moved worker' );
+            is_deeply( \@stopped, [],
+                'issue 479: the replacement family under a moved worker is never STOPped' );
+            ok( !$finished && process_running($child) && process_running($grand)
+                  && process_running($root),
+                'issue 479: the finish KILLs neither replacement family nor root and confirms nothing' );
+            $rt_end->( $child, $grand, $root );
+        }
+
+        # The worker control, token stable through every read.
+        {
+            my $root  = $rt_orphan->();
+            my $child = $rt_sleeper->();
+            my $token = $rt_token->($root);
+            my $runner = _new_runner( tempdir( CLEANUP => 1, DIR => '/tmp' ) );
+            $runner->{_instance_record} = [ $root, $token ];
+            my ( $family, $state ) = $rt_seam->(
+                root => $root, moved => undef,
+                rows => $rt_rows->( $root, $token, $child, undef ),
+                body => sub { return $runner->_close_worker_family($root) } );
+            ok( defined $token
+                  && ( grep { $_->{pid} == $child } @{ $family || [] } ),
+                'issue 479: control, a stable token-proven worker still names its child' );
+            ok( ( $state // '' ) eq 'closed' && $rt_state->($child) eq 'T',
+                'issue 479: control, the stable worker family closes with its child stopped' );
+            $rt_end->( $child, $root );
+        }
+
+        # The snapshot guard: moved inside its read, the TERM proof
+        # refuses the root, so no replacement is ever handed back
+        # to be spent; stable, the snapshot names the child as
+        # always. Judged on the family alone, never on which
+        # unconfirmed shape carries it.
+        {
+            my $root  = $rt_orphan->();
+            my $child = $rt_sleeper->();
+            my $token = $rt_token->($root);
+            my $moved = $rt_moved->($token);
+            my $runner = _new_runner( tempdir( CLEANUP => 1, DIR => '/tmp' ) );
+            $runner->{_instance_record} = [ $root, $token ];
+            my $snapshot = $rt_seam->(
+                root => $root, moved => $moved,
+                rows => $rt_rows->( $root, $moved, $child, undef ),
+                body => sub { return $runner->_shutdown_snapshot($root) } );
+            ok( $root && $child && defined $token
+                  && !@{ $rt_admitted->(
+                        $snapshot ? $snapshot->{family} : [], $child ) },
+                'issue 479: a snapshot moved inside its read hands back no replacement' );
+            ok( process_running($child) && $rt_state->($child) ne 'T',
+                'issue 479: the snapshot replacement is left running, unsignalled' );
+            $rt_end->( $child, $root );
+        }
+        {
+            my $root  = $rt_orphan->();
+            my $child = $rt_sleeper->();
+            my $token = $rt_token->($root);
+            my $runner = _new_runner( tempdir( CLEANUP => 1, DIR => '/tmp' ) );
+            $runner->{_instance_record} = [ $root, $token ];
+            my $snapshot = $rt_seam->(
+                root => $root, moved => undef,
+                rows => $rt_rows->( $root, $token, $child, undef ),
+                body => sub { return $runner->_shutdown_snapshot($root) } );
+            ok( defined $token && $snapshot && $snapshot->{family}
+                  && ( grep { $_->{pid} == $child } @{ $snapshot->{family} } ),
+                'issue 479: control, a stable snapshot still names the worker child' );
+            $rt_end->( $child, $root );
+        }
+        _write_lock('');
+    }
+
     # The XS half, as source: the POSIX _stop must carry no
     # unbounded blocking wait, and must escalate to KILL when
     # its bound runs out, as the Windows stop does.

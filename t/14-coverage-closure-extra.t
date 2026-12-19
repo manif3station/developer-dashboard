@@ -310,6 +310,21 @@ PAGE
         $descendant_pid = $1 if defined $published && $published =~ /\A(\d+)\s*\z/;
     }
     ok( $descendant_pid, 'collector timeout premise: the sleeping process published its own pid before the bound' );
+
+    # Issue 479: the published number alone is never
+    # signalled. Its start token is bound at this first
+    # observation, while the process still stands, and
+    # the cleanup below kills only that exact generation
+    # revalidated at the signal: a sleeper that ended
+    # inside the poll and whose pid was recycled would
+    # otherwise lend its replacement to a bare KILL. No
+    # token, or a token no longer exact, signals nobody -
+    # the sleeper's own 60 seconds end any true leftover.
+    my $descendant_token
+        = $descendant_pid
+        && !eval { Developer::Dashboard::GoRoutine::process_exited($descendant_pid) }
+        ? eval { $runner->_loop_start_token($descendant_pid) }
+        : undef;
     my $descendant_down = 0;
     if ($descendant_pid) {
         for ( 1 .. 100 ) {
@@ -331,7 +346,11 @@ PAGE
         }
     }
     ok( $descendant_down, 'collector timeout: the published sleeping process is provably down after the teardown' );
-    _kill_child($descendant_pid) if $descendant_pid && !$descendant_down;
+    if ( $descendant_pid && !$descendant_down ) {
+        my $live_token = eval { $runner->_loop_start_token($descendant_pid) };
+        _kill_child($descendant_pid)
+          if Developer::Dashboard::CollectorRunner::_tokens_exact( $descendant_token, $live_token );
+    }
     ok( Developer::Dashboard::CollectorRunner::_cron_match( '*/5', 10 ), 'collector cron step matches divisible values' );
     ok( !Developer::Dashboard::CollectorRunner::_cron_match( '*/5', 3 ), 'collector cron step does not match unrelated values' );
     ok( !Developer::Dashboard::CollectorRunner::_cron_match( '9', 3 ), 'collector cron exact value can fail to match' );

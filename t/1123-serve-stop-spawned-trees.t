@@ -802,10 +802,20 @@ END {
 # the END cleanup signals only identities that still
 # verify: a fixture process that exited and whose pid was
 # recycled is never signalled in its replacement's place.
+# A caller holding a token captured in the same process
+# table read that proved the pid this run's passes it as
+# the second argument, and it is recorded as given, never
+# refreshed: a fresh read after the census names whoever
+# holds the number then, so a descendant that exited and
+# whose pid was recycled in the gap would be noted under
+# its replacement's generation and KILLed in END (issue
+# 479). An explicit undef is a tokenless census row and
+# notes nobody, rather than falling back to that fresh
+# read.
 sub _note_pid {
     my ($pid) = @_;
     return $pid if !$pid;
-    my $token = _start_token($pid);
+    my $token = @_ > 1 ? $_[1] : _start_token($pid);
     push @known_pairs, [ $pid, $token ] if defined $token;
     return $pid;
 }
@@ -1094,7 +1104,15 @@ sub _masters {
     return \%found;
 }
 
-sub _children_of {
+# One parent's children as pid and start-token pairs, the
+# token taken from the same /proc stat read that proved
+# the parentage (field 22, index 19 past the comm, as
+# _start_token reads it): the census and the generation
+# it proved can then never be separated by an exit and a
+# pid reuse between two reads (issue 479). A row whose
+# token does not read as digits carries undef; callers
+# that note or signal refuse it.
+sub _children_census_of {
     my ($ppid) = @_;
     my @kids;
     for my $dir ( glob('/proc/[0-9]*') ) {
@@ -1105,9 +1123,18 @@ sub _children_of {
         my $rp = rindex( $stat, ')' );
         next if $rp < 0;
         my @f = split ' ', substr( $stat, $rp + 2 );
-        push @kids, $1 if $f[1] == $ppid && $dir =~ m{/(\d+)$};
+        if ( $f[1] == $ppid && $dir =~ m{/(\d+)$} ) {
+            my $kid = $1;
+            my $token = defined $f[19] && $f[19] =~ /\A\d+\z/ ? $f[19] : undef;
+            push @kids, [ $kid, $token ];
+        }
     }
     return @kids;
+}
+
+sub _children_of {
+    my ($ppid) = @_;
+    return map { $_->[0] } _children_census_of($ppid);
 }
 
 # The pids holding a listening socket on a port, read from
@@ -1241,8 +1268,11 @@ sub _fixture_owned_token {
 sub _note_serve_descendants {
     my ($master) = @_;
     return () if !$master;
-    my @pids = sort { $a <=> $b } keys %{ _descendants_of($master) };
-    _note_pid($_) for @pids;
+    my $desc = _descendants_of($master);
+    my @pids = sort { $a <=> $b } keys %$desc;
+    # The census token itself, never a refreshed read:
+    # see _note_pid.
+    _note_pid( $_, $desc->{$_} ) for @pids;
     return @pids;
 }
 
@@ -1955,14 +1985,40 @@ sub _record_own_serve {
     return 1;
 }
 
+# A root's descendants as pid to start token, each token
+# captured in the census read that proved its parentage,
+# never a bare pid a caller re-reads a generation for
+# afterwards (issue 479: that gap noted a recycled pid
+# under its replacement's token, and END then KILLed the
+# replacement). The walk carries generations, not
+# numbers: a parent is expanded only where the token the
+# census bound for it still stands before its children
+# scan and again after it, since the scan is many table
+# reads and a parent that exited and was recycled inside
+# it would otherwise lend the replacement's children to
+# this tree. The root's token is read as the census
+# opens and held to the same before-and-after rule. A
+# tokenless row, a root already gone, and a scan whose
+# parent generation did not stand through it admit
+# nobody - a leftover is visible, a stranger killed is
+# gone. Input: root pid. Output: pid-to-token hash
+# reference.
 sub _descendants_of {
     my ($root) = @_;
+    my $root_token = $root ? _start_token($root) : undef;
+    return {} if !defined $root_token;
     my %seen;
-    my @queue = ($root);
+    my @queue = ( [ $root, $root_token ] );
     while (@queue) {
-        my $p = shift @queue;
-        for my $kid ( _children_of($p) ) {
-            next if $seen{$kid}++;
+        my ( $p, $token ) = @{ shift @queue };
+        my $before = _start_token($p);
+        next if !defined $before || $before ne $token;
+        my @kids = _children_census_of($p);
+        my $after = _start_token($p);
+        next if !defined $after || $after ne $token;
+        for my $kid (@kids) {
+            next if !defined $kid->[1] || exists $seen{ $kid->[0] };
+            $seen{ $kid->[0] } = $kid->[1];
             push @queue, $kid;
         }
     }
@@ -2916,7 +2972,7 @@ for my $sig_spec ( [ 'TERM', 'term' ], [ 'INT', 'int' ] ) {
             # then the master takes a KILL and no stop
             # path runs on the record.
             my $desc = _descendants_of($master);
-            my @desc_pairs = map { [ $_, _start_token($_), 'xgen:desc' ] } keys %$desc;
+            my @desc_pairs = map { [ $_, $desc->{$_}, 'xgen:desc' ] } keys %$desc;
             kill 'KILL', $master if _alive( $master, _start_token($master) );
             _kill_pairs( \@desc_pairs );
             _await_exit( $cli, 10 );
