@@ -1,16 +1,17 @@
 # Issue 626 pins, middle shape (Ryan, 19 Dec 2026): real handles
 # kept, Wide character warning discipline for product-run code,
 # flag-aware streamed encoding, valid UTF-8 source decoded.
-# Out whole, ruled in ~/workspace/d2/lena/626-gaps.md and named
-# here so silence is never a claim: openscalar, openenc UTF-16LE
-# and probe eof (plain Perl does no better), printfmix (sprintf
-# upgrades raw bytes before any handle), the binmode table,
+# Named here so silence is never a claim, disposition numbers
+# still owed on issue 626 by Ryan (ground 1 of the pin attack;
+# no number invented here): openscalar, openenc UTF-16LE and
+# probe eof (unprobed on real handles either way), printfmix
+# (sprintf upgrades raw bytes before any handle), the binmode table,
 # semicolon and reserved parameter names (657), the narrow UTF-8
 # layer (ruled out: it double-encodes raw bytes and kills
 # syswrite), and a full tied handle. t/1191 stands untouched; its
 # green descriptor set is the regression contract, run not copied,
 # and its 626 TODO cells are dispositioned by these cells plus the
-# exclusions above when Daniel lands. No coverage percentage gate
+# exclusions above in the tester round once Ryan numbers them; No coverage percentage gate
 # (Michael, 18 Dec 2026). No 6.59 place claimed.
 # Binary contract, narrower reading: an invalid byte must never
 # lose the valid text beside it or raise a runtime error; whether
@@ -45,6 +46,8 @@ use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::SessionStore;
 use Developer::Dashboard::Web::App;
 
+$ENV{PERL5LIB} = join( ':', "$Bin/../lib", "$Bin/../blib/lib", "$Bin/../blib/arch",
+    grep { length } ( $ENV{PERL5LIB} // '' ) );
 my $home = tempdir( CLEANUP => 1 );
 local $ENV{HOME} = $home;
 delete local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS};
@@ -93,6 +96,19 @@ my $as_text = sub {
     return eval { decode( 'UTF-8', $s, FB_CROAK ) } // $s;
 };
 my $leaks = sub { $_[0] =~ /\.pm\s+line\s+\d+/ || $_[0] =~ /\Q$home\E/ };
+my $count = sub { my ( $h, $n ) = @_; my $c = 0; $c++ while $h =~ /\Q$n\E/g; $c };
+# Exact once, and the same marker in mojibake spelling absent.
+# Marker-scoped, so editor-source echo (625) cannot couple in.
+my $once = sub {
+    my ( $hay, $want ) = @_;
+    return 0 unless $count->( $hay, $want ) == 1;
+    for my $pair ( [ $zh, "\xe4\xb8\xad\xe6\x96\x87" ], [ $cafe, "caf\xc3\xa9" ] ) {
+        next unless index( $want, $pair->[0] ) >= 0;
+        ( my $bad = $want ) =~ s/\Q$pair->[0]\E/$pair->[1]/g;
+        return 0 if index( $hay, $bad ) >= 0;
+    }
+    return 1;
+};
 my $disk_bytes = sub {
     open my $fh, '<', $_[0] or return '';
     binmode $fh; local $/; return <$fh> // '';
@@ -124,7 +140,7 @@ my $wire = sub {
     binmode $wfh;
     my $written = eval { syswrite( $wfh, $_ ) for @chunks; 1 };
     my $write_err = $@; close $wfh;
-    return ( $r->[0], $written ? $disk_bytes->($file) : '', $write_err || $stream_err );
+    return ( $r->[0], $written ? $disk_bytes->($file) : '', $write_err || $stream_err, $r->[1] // '' );
 };
 my $saved = sub {
     my ( $name, $code, $query ) = @_;
@@ -153,8 +169,8 @@ for my $case (
     [ 'emoji', 'emo626',
         q{CODE0: print 'EMO'.'626=' . "\x{1F600}" . '=END'.'626';}, "EMO626=$emo=END626" ],
     [ 'cafe in a later print than Chinese', 'later626',
-        q{CODE0: print "\x{4e2d}\x{6587} "; my $c626 = "caf\x{e9}"; utf8::upgrade($c626); print 'LATE'.'626=' . $c626 . '=END'.'626';},
-        "LATE626=$cafe=END626" ],
+        q{CODE0: print 'FIRST'.'626=' . "\x{4e2d}\x{6587}" . ' '; my $c626 = "caf\x{e9}"; utf8::upgrade($c626); print 'LATE'.'626=' . $c626 . '=END'.'626';},
+        "FIRST626=$zh LATE626=$cafe=END626" ],
     [ 'an overloaded object', 'ovl626',
         q{CODE0: { package Ov626; use overload q{""} => sub { "\x{4e2d}\x{6587}" . 'OV'.'626' }; } }
           . q{print 'OVL'.'626=', bless( {}, 'Ov626' ), '=END'.'626';},
@@ -163,7 +179,7 @@ for my $case (
 {
     my ( $label, $id, $code, $want ) = @$case;
     my ( $response, $body, $error ) = $code_page->( $id, $code );
-    ok( $response && $response->[0] == 200 && index( $body, $want ) >= 0
+    ok( $response && $response->[0] == 200 && $once->( $body, $want )
           && $body !~ /Wide character/ && $body !~ /class="runtime-error"/
           && !$leaks->($body),
         "626 code: $label exact once, no Wide line, no runtime error, no module line" )
@@ -184,6 +200,8 @@ for my $case (
     ok( $response && $response->[0] == 200
           && ( index( $body, "dashboard_ajax_singleton_cleanup('$zh')" ) >= 0
             || $body =~ /dashboard_ajax_singleton_cleanup\('(?:\\u4e2d\\u6587)'\)/i )
+          && ( () = $body =~ /%E4%B8%AD%E6%96%87/gi ) >= 2
+          && $body !~ /%25E4%25B8%25AD/i
           && $body !~ /Wide character/ && $body !~ /class="runtime-error"/ && !$leaks->($body),
         '626 code: saved Ajax cleanup name exact, no Wide runtime error or module line' )
       or diag $response ? "answered $response->[0]; wide " . ( $body =~ /Wide character/ ? 1 : 0 )
@@ -200,7 +218,7 @@ for my $case (
     my ( $label, $id, $code, $want ) = @$case;
     my ( $response, $body ) = $code_page->( $id, $code,
         $id eq 'sys626' ? q{CODE1: print 'LATER626-ok';} : () );
-    ok( $response && $response->[0] == 200 && index( $body, $want ) >= 0
+    ok( $response && $response->[0] == 200 && $once->( $body, $want )
           && ( $id ne 'sys626' || index( $body, 'LATER626-ok' ) >= 0 )
           && $body !~ /class="runtime-error"/,
         "626 code control: $label" )
@@ -209,7 +227,7 @@ for my $case (
 {
     my ( $response, $body ) = $code_page->( 'mix626',
         q{CODE0: print "MIX626=\xe4\xb8\xad\xe6\x96\x87\xff=END626";} );
-    ok( $response && $response->[0] == 200 && index( $body, "MIX626=$zh" ) >= 0
+    ok( $response && $response->[0] == 200 && $body =~ /MIX626=\Q$zh\E.{0,2}=END626/s
           && $body !~ /class="runtime-error"/,
         '626 code: an invalid byte beside valid Chinese never loses the valid text or raises an error' )
       or diag "answered " . ( $response ? $response->[0] : 'none' );
@@ -230,7 +248,10 @@ for my $case (
 {
     my ( $label, $id, $code, $want ) = @$case;
     my ( $response, $body, $error ) = $code_page->( $id, $code );
-    ok( $response && $response->[0] == 200 && index( $body, $want ) >= 0
+    ok( $response && $response->[0] == 200
+          && $body =~ /class="runtime-error">[^<]*\Q$want\E/
+          && index( $body, 'ok626' ) >= 0
+          && $body !~ /class="runtime-error">[^<]*ok626/
           && $body !~ /Wide character/ && !$leaks->($body),
         "626 code: $label exact in errors, no Wide or module line" )
       or diag $response ? "answered $response->[0]; exact " . ( index( $body, $want ) >= 0 ? 1 : 0 )
@@ -238,12 +259,12 @@ for my $case (
 }
 {
     my ( $response, $body ) = $code_page->( 'warn626',
-        q{CODE0: print "\x{4e2d}\x{6587}"; warn 'USER'.'626-warning' . chr(10);} );
-    ok( $response && $response->[0] == 200 && index( $body, 'USER626-warning' ) >= 0
+        q{CODE0: print 'W' . '626=' . "\x{4e2d}\x{6587}" . '=END626'; warn 'USER'.'626-warning' . chr(10);} );
+    ok( $response && $response->[0] == 200 && index( $body, "W626=$zh=END626" ) >= 0 && index( $body, 'USER626-warning' ) >= 0
           && $body !~ /Wide character/,
         '626 code: a genuine user warning still shows beside Chinese output, only the Wide line is disciplined' )
       or diag "answered " . ( $response ? $response->[0] : 'none' )
-      . '; user ' . ( index( $body, 'USER626-warning' ) >= 0 ? 1 : 0 )
+      . '; user ' . ( index( $body, "W626=$zh=END626" ) >= 0 && index( $body, 'USER626-warning' ) >= 0 ? 1 : 0 )
       . '; wide ' . ( $body =~ /Wide character/ ? 1 : 0 );
 }
 
@@ -271,10 +292,13 @@ for my $case (
   )
 {
     my ( $label, $run, $want ) = @$case;
-    my ( $status, $bytes, $error ) = $run->();
+    my ( $status, $bytes, $error, $ctype ) = $run->();
     my $want_bytes = defined $want ? encode( 'UTF-8', $want )
       : "RAW626=\xe4\xb8\xad\xe6\x96\x87\xff=END626";
-    ok( defined $status && $status == 200 && index( $bytes, $want_bytes ) >= 0
+    ok( defined $status && $status == 200 && ( $error // '' ) eq ''
+          && ( $ctype // '' ) =~ /charset=utf-8/i
+          && $count->( $bytes, $want_bytes ) == 1
+          && index( $bytes, encode( 'UTF-8', "\xe4\xb8\xad\xe6\x96\x87" ) ) < 0
           && $bytes !~ /Wide character/
           && ( !defined $want || defined eval { decode( 'UTF-8', $bytes, FB_CROAK ) } ),
         "626 ajax: $label, valid UTF-8 once or raw whole, no Wide line, no wide chunk death" )
@@ -297,12 +321,92 @@ for my $case (
   )
 {
     my ( $label, $run, $want ) = @$case;
-    my ( $status, $bytes, $error ) = $run->();
-    ok( defined $status && $status == 200
-          && index( $bytes, encode( 'UTF-8', $want ) ) >= 0 && $bytes !~ /Wide character/,
+    my ( $status, $bytes, $error, $ctype ) = $run->();
+    ok( defined $status && $status == 200 && ( $error // '' ) eq ''
+          && ( $ctype // '' ) =~ /charset=utf-8/i
+          && $count->( $bytes, encode( 'UTF-8', $want ) ) == 1
+          && index( $bytes, encode( 'UTF-8', "\xe4\xb8\xad\xe6\x96\x87" ) ) < 0
+          && $bytes !~ /Wide character/,
         "626 ajax: $label exact, never the literal upgraded to mojibake" )
       or diag 'answered ' . ( $status // 'none' ) . '; hex '
       . unpack( 'H*', substr( $bytes, 0, 100 ) ) . '; ' . substr( $error // '', 0, 160 );
+}
+
+# Attack round: over-filtering controls, saved controls, mixed
+# list, saved printf/cafe literal, POST parameters.
+for my $case (
+    [ 'user Wide phrase on STDOUT survives', 'own626',
+        q{CODE0: print 'Wide character is my own text 626';} ],
+    [ 'user Wide phrase on STDERR survives', 'ownerr626',
+        q{CODE0: print STDERR 'Wide character is my own text 626'; print 'ok626';} ],
+  )
+{
+    my ( $label, $id, $code ) = @$case;
+    my ( $response, $body ) = $code_page->( $id, $code );
+    ok( $response && $response->[0] == 200
+          && index( $body, 'Wide character is my own text 626' ) >= 0,
+        "626 code: $label exact, discipline never deletes user text" )
+      or diag "answered " . ( $response ? $response->[0] : 'none' );
+}
+{
+    my ( $response, $body ) = $code_page->( 'die626',
+        q{CODE0: print 'D' . '626=' . "\x{4e2d}\x{6587}" . '=END626'; die 'USERDIE626' . chr(10);} );
+    ok( $response && index( $body, "D626=$zh=END626" ) >= 0
+          && index( $body, 'USERDIE626' ) >= 0 && $body !~ /Wide character in/,
+        '626 code: a real die beside Chinese still shows its message' )
+      or diag "answered " . ( $response ? $response->[0] : 'none' )
+      . '; zh ' . ( index( $body, "D626=$zh=END626" ) >= 0 ? 1 : 0 )
+      . '; die ' . ( index( $body, 'USERDIE626' ) >= 0 ? 1 : 0 )
+      . '; wide ' . ( $body =~ /Wide character in/ ? 1 : 0 );
+}
+my $ajax_ok = sub {
+    my ( $label, $run, $want_bytes, $raw ) = @_;
+    my ( $status, $bytes, $error, $ctype ) = $run->();
+    ok( defined $status && $status == 200 && ( $error // '' ) eq ''
+          && ( $ctype // '' ) =~ /charset=utf-8/i
+          && $count->( $bytes, $want_bytes ) == 1
+          && index( $bytes, encode( 'UTF-8', "\xe4\xb8\xad\xe6\x96\x87" ) ) < 0
+          && $bytes !~ /Wide character in/
+          && ( $raw || defined eval { decode( 'UTF-8', $bytes, FB_CROAK ) } ),
+        "626 ajax: $label" )
+      or diag 'answered ' . ( $status // 'none' ) . '; ctype ' . ( $ctype // '' )
+      . '; hex ' . unpack( 'H*', substr( $bytes, 0, 120 ) ) . '; ' . substr( $error // '', 0, 160 );
+};
+$ajax_ok->( 'saved raw bytes plus ff whole, no encoding layer',
+    sub { $saved->( 'sraw626.pl', q{print "SRAW626=\xe4\xb8\xad\xe6\x96\x87\xff=END626";} ) },
+    "SRAW626=\xe4\xb8\xad\xe6\x96\x87\xff=END626", 1 );
+$ajax_ok->( 'saved plain syswrite',
+    sub { $saved->( 'ssys626.pl', q{syswrite( STDOUT, 'SSYS626-ok=END626' );} ) },
+    'SSYS626-ok=END626', 0 );
+{
+    my ( $status, $bytes, $error ) = $saved->( 'smix626.pl',
+        q{print "SMIX626=\xe4\xb8\xad\xe6\x96\x87\xff=END626";} );
+    ok( defined $status && $status == 200 && ( $error // '' ) eq ''
+          && $bytes =~ /SMIX626=\xe4\xb8\xad\xe6\x96\x87.{0,3}=END626/s,
+        '626 ajax: saved invalid byte beside valid Chinese keeps both halves' )
+      or diag 'hex ' . unpack( 'H*', substr( $bytes, 0, 120 ) );
+}
+$ajax_ok->( 'saved printf flagged',
+    sub { $saved->( 'spf626.pl', q{printf 'SPF626=%s=END626', params()->{q} // '';},
+        'q=' . uri_escape_utf8($zh) ) },
+    encode( 'UTF-8', "SPF626=$zh=END626" ), 0 );
+$ajax_ok->( 'saved cafe literal beside parameter',
+    sub { $saved->( 'slitcafe626.pl',
+        "print 'SLC626=$cafe ' . ( params()->{q} // '' ) . '=END626';",
+        'q=' . uri_escape_utf8($zh) ) },
+    encode( 'UTF-8', "SLC626=$cafe $zh=END626" ), 0 );
+$ajax_ok->( 'transient mixed flagged and raw in one print list',
+    sub { $token_req->( q{print 'MIXL626=', params()->{q} // '', " \xe4\xb8\xad\xe6\x96\x87=END626";},
+        'q=' . uri_escape_utf8($zh) ) },
+    encode( 'UTF-8', "MIXL626=$zh $zh=END626" ), 0 );
+# POST body parameters, saved face
+{
+    open my $fh, '>', "$root/ajax/post626.pl" or die $!;
+    binmode $fh; print {$fh} q{print 'POST626=' . ( params()->{q} // '' ) . '=END626';}; close $fh;
+    $ajax_ok->( 'saved POST body non-ASCII parameter',
+        sub { $wire->( path => '/ajax/post626.pl', method => 'POST',
+            body => 'q=' . uri_escape_utf8($zh) ) },
+        encode( 'UTF-8', "POST626=$zh=END626" ), 0 );
 }
 
 done_testing();
