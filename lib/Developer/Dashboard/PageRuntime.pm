@@ -717,6 +717,7 @@ sub stream_code_block {
     my $old_stderr = select STDERR;
     $| = 1;
     select $old_stderr;
+    my $run_death;
     {
         local %ENV = ( %ENV, %{$skill_env} );
         local @INC = ( $self->_code_inc_roots( $args{page} ), @INC );
@@ -733,11 +734,27 @@ sub stream_code_block {
             };
             $arm->();
         }
-        @returns = $package->__run_code($wrapped_code);
+        # Issue 656: the re-armed alarm above can fire after
+        # __run_code's own eval has caught the sentinel, when a
+        # heavy unwind or a scheduler stall takes over 0.1
+        # seconds, and then the raw sentinel would propagate
+        # outside any eval and skip the unties below. This outer
+        # eval catches that second firing; timed_out is already
+        # set by the handler, and the alarm is cancelled
+        # unconditionally before the handles are untied. Any
+        # other death still propagates, after the unties.
+        my $ran = eval {
+            @returns = $package->__run_code($wrapped_code);
+            1;
+        };
+        $run_death = $@ if !$ran;
         Time::HiRes::alarm(0) if $timed;
     }
     untie *STDOUT;
     untie *STDERR;
+    die $run_death
+      if defined $run_death
+      && !( $timed_out && $run_death eq "__DD_AJAX_DEADLINE__\n" );
 
     my @errors = $package->__errors();
     my $error = $timed_out ? '' : join '', @errors;
