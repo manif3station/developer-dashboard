@@ -556,6 +556,33 @@ sub _ppi_tokens {
 
 # ---- one judge for both engines ---------------------------------------
 
+# A bareword is a name, not the builtin it spells, where the tokens
+# around it make it one: a method, a declaration, a hash key, a
+# label, or a subscript or plain variable brace. One judge for fork
+# and eval alike, so a method named eval holds an ordinary literal
+# (whose interpolation is still judged) and never runs its body.
+sub _named_word {
+    my ( $tokens, $i ) = @_;
+    my $prev = $i > 0           ? $tokens->[ $i - 1 ] : undef;
+    my $next = $i < $#{$tokens} ? $tokens->[ $i + 1 ] : undef;
+    return 1 if $prev && $prev->{content} eq '->';
+    return 1 if $prev && $prev->{type} eq 'word'
+      && $prev->{content} =~ /\A(?:sub|package|goto|last|next|redo)\z/;
+    return 1 if $next && $next->{content} eq '=>';
+    # A label stands where a statement stands, after a block
+    # close included; a ternary colon always has its question
+    # mark before the bareword, never a statement boundary.
+    return 1 if $next && $next->{content} eq ':'
+      && ( !$prev || $prev->{content} =~ /\A[;{}]\z/ );
+    if ( $prev && $prev->{content} eq '{' && $next && $next->{content} eq '}' ) {
+        my $before = $i > 1 ? $tokens->[ $i - 2 ] : undef;
+        return 1 if $before
+          && ( $before->{type} eq 'symbol'
+            || $before->{content} =~ /\A(?:->|\]|\}|\)|\$|\@|\%|\&|\*)\z/ );
+    }
+    return 0;
+}
+
 sub _judge {
     my ( $tokens, $path, $calls, $depth ) = @_;
     return if $depth > 8;
@@ -565,7 +592,8 @@ sub _judge {
 
         # A literal string eval runs its body as code. A block eval is
         # ordinary code already, and a variable eval is a named residual.
-        if ( $t->{type} eq 'word' && $t->{content} =~ /\A(?:CORE::|::)?eval\z/ ) {
+        if ( $t->{type} eq 'word' && $t->{content} =~ /\A(?:CORE::|::)?eval\z/
+            && !_named_word( $tokens, $i ) ) {
             my $j = $i + 1;
             ++$j
               while $j <= $#{$tokens} && $tokens->[$j]{content} =~ /\A[(+]\z/;
@@ -606,24 +634,7 @@ sub _judge {
         }
         next unless $t->{type} eq 'word' && $t->{content} =~ /\A(?:CORE::|::)?fork\z/;
 
-        # The bareword is the builtin unless the tokens around it make
-        # it a name: a method, a declaration, a hash key, a label, or
-        # a subscript or plain variable brace.
-        next if $prev && $prev->{content} eq '->';
-        next if $prev && $prev->{type} eq 'word'
-          && $prev->{content} =~ /\A(?:sub|package|goto|last|next|redo)\z/;
-        next if $next && $next->{content} eq '=>';
-        # A label stands where a statement stands, after a block
-        # close included; a ternary colon always has its question
-        # mark before the bareword, never a statement boundary.
-        next if $next && $next->{content} eq ':'
-          && ( !$prev || $prev->{content} =~ /\A[;{}]\z/ );
-        if ( $prev && $prev->{content} eq '{' && $next && $next->{content} eq '}' ) {
-            my $before = $i > 1 ? $tokens->[ $i - 2 ] : undef;
-            next if $before
-              && ( $before->{type} eq 'symbol'
-                || $before->{content} =~ /\A(?:->|\]|\}|\)|\$|\@|\%|\&|\*)\z/ );
-        }
+        next if _named_word( $tokens, $i );
         push @{$calls}, "$path:$t->{line}";
     }
     return;
