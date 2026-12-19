@@ -25,12 +25,25 @@
 # cells run in BOTH environment states and expect the exact
 # R4 words in each, feeding the client the real server answer
 # of that state, whatever it becomes. How the default state
-# is made distinguishable - a structured error for the
-# dd_autosave post against the plain transient refusal for
-# other roads, or another road entirely - is Ryan's ruling to
-# make before Felix implements. No mechanism is guessed here,
-# and no status is pinned for the no-BOOKMARK answers beyond
-# a refusal, so the ruled mechanism cannot red on its shape.
+# is made distinguishable was Ryan's ruling to make, and he
+# made it 19 Dec 2026, narrowest consistent road: for the
+# dd_autosave=1 no-id post only, keep the default refusal
+# status 403 and return the structured autosave ack JSON with
+# error exactly "no BOOKMARK to save"; non-autosave transient
+# roads keep the existing plain 403 words unchanged; the
+# transient-allowed road stays as it stands (409, same JSON).
+# The client keys R4 on that exact JSON error only, never on
+# 403 or 409 alone, never on client BOOKMARK state alone. No
+# accept or refuse change. Lena's pin attack at f52c89df
+# found the first cut did not force any of that - server
+# shape unpinned, and every fault injection over a
+# BOOKMARK-carrying text, so a client-state mutant greened
+# the file whole. This round pins the server shape exact on
+# every road, autosave absent and other-valued included, and
+# runs the fault injections over a no-BOOKMARK text too:
+# 500, lost, 401, a different JSON error at 403, extra-words
+# and shortened near misses of the exact error, and the
+# exact words as plain text, none of which may draw R4.
 #
 # Harness, and its stated limit. t/1191's real bridge was
 # considered first: it is some thirteen thousand lines, its
@@ -50,9 +63,10 @@
 # timers and navigation. Labelled fault injections stand
 # apart and say so: a 500, a lost answer, a 409 carrying a
 # different JSON error (the 627 shape in kind, never claimed
-# in spelling), and a 401, each over an instruction WITH a
-# BOOKMARK, so no road - server error or client state - may
-# blame the BOOKMARK. The limit, plainly: the assembled DOM
+# in spelling), and a 401, over an instruction WITH a
+# BOOKMARK and again over one WITHOUT, so no road - server
+# error, status alone or client state - may blame the
+# BOOKMARK for a failure whose cause is not known. The limit, plainly: the assembled DOM
 # is not driven here, so "the edit is still here" is judged
 # as the standing instruction text unchanged through the
 # refusal and saved without retyping once a BOOKMARK joins
@@ -65,14 +79,20 @@
 # node is a test leg here, never a shipped dependency. The
 # guide half, CPAN-safe, is t/1222.
 #
-# Run record, master cd054387009f, before implementation:
-# 24 tests, 5 red, 19 green. The real answers: default root
-# 403, empty BOOKMARK 403, transient-allowed 409, skill 409,
-# invalid id 400, success 200 with the marker on disk. Every
-# red is the generic alert where R4 is owed (default blur,
-# allowed blur, default Save fetch, empty BOOKMARK, refused
-# then saved); skill, invalid, 500, lost, other-409, session
-# and success controls all green.
+# Run record, master cd054387009f, before implementation,
+# after Lena's attack round: 33 tests, exactly 7 red -
+# 3-4 (default and empty no-id answers still plain 403,
+# not the ruled JSON), 13-16 and 30 (the generic alert
+# where R4 is owed: default blur, allowed blur, default
+# Save fetch, empty BOOKMARK, refused then saved). Green:
+# transient-allowed 409 JSON exact, non-autosave and
+# dd_autosave=2 plain 403 word for word, skill, invalid,
+# every with- and no-BOOKMARK fault injection (500, lost,
+# 401 session, different JSON error, extra-words and
+# shortened near misses, exact words plain), and success.
+# The no-BOOKMARK controls are green today by design: they
+# exist to red the client-state, status-alone and substring
+# fix shapes, not the unfixed client.
 
 use strict;
 use warnings;
@@ -98,7 +118,7 @@ use Developer::Dashboard::PathRegistry;
 use Developer::Dashboard::SessionStore;
 use Developer::Dashboard::Web::App;
 
-plan tests => 24;
+plan tests => 33;
 
 my $R4 =
     'Save failed: this page has no BOOKMARK yet. Add a BOOKMARK '
@@ -177,18 +197,52 @@ my $empty       = "TITLE: Alert 672\n$SEP\nBOOKMARK:\n$SEP\nHTML: <p>alert-672-m
 my $with        = "TITLE: Alert 672\n$SEP\nBOOKMARK: alert672\n$SEP\nHTML: <p>alert-672-marker</p>\n";
 my $invalid     = "TITLE: Alert 672\n$SEP\nBOOKMARK: ../escaped672\n$SEP\nHTML: <p>alert-672-marker</p>\n";
 
+# The server shape, exact on every road (Ryan ruling 19 Dec
+# 2026). A plain or differently shaped answer decodes to
+# nothing here and reds by meaning, not spelling of the test.
+sub _shape {
+    my ($answer) = @_;
+    my $decoded = eval { JSON::XS->new->decode( $answer->[2] ) };
+    return [ $answer->[0], $answer->[1], $decoded ];
+}
+my $ACK = { saved => 0, error => 'no BOOKMARK to save' };
+
 my $default = _autosave( '/', $no_bookmark );
-ok( $default->[0] >= 400,
-    "premise: default install, root no BOOKMARK autosave is refused ($default->[0]), shape unpinned" );
+is_deeply( _shape($default),
+    [ 403, 'application/json; charset=utf-8', $ACK ],
+    'default install, dd_autosave=1 no id: 403 kept, structured JSON error exactly "no BOOKMARK to save"' );
 my $empty_answer = _autosave( '/', $empty );
-ok( $empty_answer->[0] >= 400,
-    "premise: default install, empty BOOKMARK autosave is refused ($empty_answer->[0])" );
+is_deeply( _shape($empty_answer),
+    [ 403, 'application/json; charset=utf-8', $ACK ],
+    'default install, empty BOOKMARK is no id: the same 403 JSON whole' );
 my $allowed = do {
     local $ENV{DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS} = 1;
     _autosave( '/', $no_bookmark );
 };
-ok( $allowed->[0] >= 400,
-    "premise: transient-allowed, root no BOOKMARK autosave is refused ($allowed->[0])" );
+is_deeply( _shape($allowed),
+    [ 409, 'application/json; charset=utf-8', $ACK ],
+    'transient-allowed road stays as it stands: 409, the same JSON error' );
+
+# Only the dd_autosave=1 post is structured. The transient
+# refusal beside it keeps its plain words word for word, with
+# the marker absent and with another value standing, so a fix
+# structuring every transient refusal, or keying on truthiness
+# rather than the exact 1, reds here.
+my $PLAIN_403 = [
+    403,
+    'text/plain; charset=utf-8',
+    "Transient token URLs are disabled. Save the page as a bookmark file or set DEVELOPER_DASHBOARD_ALLOW_TRANSIENT_URLS=1.\n",
+];
+is_deeply(
+    _request( path => '/', method => 'POST',
+        body => 'mode=edit&instruction=' . _escape($no_bookmark) ),
+    $PLAIN_403,
+    'non-autosave transient post, no id: the plain 403 unchanged, never structured' );
+is_deeply(
+    _request( path => '/', method => 'POST',
+        body => 'mode=edit&dd_autosave=2&instruction=' . _escape($no_bookmark) ),
+    $PLAIN_403,
+    'dd_autosave=2 is not the autosave post: the plain 403 unchanged' );
 
 {
     my $dir = File::Spec->catdir( $home, '.developer-dashboard',
@@ -228,7 +282,7 @@ sub _find_node {
 }
 
 my $NODE      = _find_node();
-my $node_pins = 15;
+my $node_pins = 22;
 SKIP: {
     skip 'node is not available, so the shipped alert path cannot be run', $node_pins
       unless $NODE;
@@ -382,6 +436,22 @@ JS
              [409, 'application/json; charset=utf-8',
               JSON.stringify({ saved: 0, error: 'a different refusal' })]);
   await cell('fault_401', T.with, [401, 'text/plain; charset=utf-8', 'fault injection\n']);
+  // The same failures over a text with NO BOOKMARK, where a
+  // client-state or status-alone mutant would blame it: R4
+  // keys on the exact JSON error only, so every one of these
+  // keeps the honest words. Near misses both ways - extra
+  // words around the exact error, and a shortened piece of
+  // it - and the exact words as plain text, never JSON.
+  const json403 = error => [403, 'application/json; charset=utf-8',
+                            JSON.stringify({ saved: 0, error: error })];
+  await cell('nb_500', T.no_bookmark, [500, 'text/plain; charset=utf-8', 'fault injection\n']);
+  await cell('nb_lost', T.no_bookmark, 'reject');
+  await cell('nb_401', T.no_bookmark, [401, 'text/plain; charset=utf-8', 'fault injection\n']);
+  await cell('nb_403_other', T.no_bookmark, json403('a different refusal'));
+  await cell('nb_403_extra', T.no_bookmark, json403('no BOOKMARK to save yet'));
+  await cell('nb_403_short', T.no_bookmark, json403('no BOOKMARK'));
+  await cell('nb_403_plain', T.no_bookmark,
+             [403, 'text/plain; charset=utf-8', 'no BOOKMARK to save\n']);
   // Refused, then a BOOKMARK joins the same edit and it saves
   // on the real ack, nothing retyped.
   reset(T.no_bookmark);
@@ -404,7 +474,7 @@ JS
     diag("node driver status $status: $err") if $status;
     my $got = eval { JSON::XS->new->decode($out) };
     $got = {} if ref($got) ne 'HASH';
-    is( scalar( keys %$got ), 12, 'the shipped alert path answers every cell under node' );
+    is( scalar( keys %$got ), 19, 'the shipped alert path answers every cell under node' );
     my $alerts = sub { ref( $got->{ $_[0] } ) eq 'HASH' ? $got->{ $_[0] }{alerts} : undef };
 
     is_deeply( $alerts->('default_blur'), [$R4],
@@ -427,6 +497,20 @@ JS
         'fault injection 409, a different JSON error: generic, never R4' );
     is_deeply( $alerts->('fault_401'), [$SESSION],
         'fault injection 401: the session words exactly as they stand' );
+    is_deeply( $alerts->('nb_500'), [$GENERIC],
+        'no BOOKMARK, fault injection 500: generic, client state never blames it' );
+    is_deeply( $alerts->('nb_lost'), [$GENERIC],
+        'no BOOKMARK, lost answer: generic, the cause is not known' );
+    is_deeply( $alerts->('nb_401'), [$SESSION],
+        'no BOOKMARK, 401: the session words, never R4' );
+    is_deeply( $alerts->('nb_403_other'), [$GENERIC],
+        'no BOOKMARK, 403 JSON a different error: generic, never R4 on status alone' );
+    is_deeply( $alerts->('nb_403_extra'), [$GENERIC],
+        'no BOOKMARK, extra words around the exact error: generic, exact means exact' );
+    is_deeply( $alerts->('nb_403_short'), [$GENERIC],
+        'no BOOKMARK, a shortened piece of the exact error: generic' );
+    is_deeply( $alerts->('nb_403_plain'), [$GENERIC],
+        'no BOOKMARK, the exact words as plain text: generic, R4 keys on the JSON error only' );
     is_deeply( $alerts->('then_saved'), [$R4],
         'refused then BOOKMARK added: R4 once, no further words' );
     ok( ( $got->{then_saved} || {} )->{saved}
@@ -458,8 +542,11 @@ BOOKMARK joins it.
 Issue 672: a fresh page's first autosave failed with a generic
 alert naming no cause. Parent evidence of 19 Dec 2026 showed
 the default install meets a 403 transient refusal before any
-409 JSON, so the pins judge the words in both states and leave
-the mechanism to Ryan's ruling before implementation.
+409 JSON. Ryan ruled the mechanism 19 Dec 2026: the
+dd_autosave=1 no-id post keeps 403 and answers the structured
+JSON error exactly "no BOOKMARK to save", every other transient
+road plain and unchanged, and the client keys the R4 words on
+that exact JSON error only.
 
 =head1 WHEN TO USE
 
