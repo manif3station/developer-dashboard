@@ -750,9 +750,9 @@ like( $ajax_missing_body, qr/missing token/, 'legacy ajax missing-parameter rout
     no warnings 'redefine';
     local *Developer::Dashboard::Web::App::decode_payload = sub { die "forced decode failure\n" };
     my ( $ajax_bad_token_code, $ajax_bad_token_type, $ajax_bad_token_body ) = @{ $app->handle( path => '/ajax', query => 'token=known-good-token&type=json', remote_addr => '127.0.0.1', headers => { host => '127.0.0.1' } ) };
-    is( $ajax_bad_token_code, 400, 'legacy ajax route rejects decode failures cleanly' );
+    is( $ajax_bad_token_code, 403, 'legacy ajax token refused before decode in every mode (issue 546)' );
     like( $ajax_bad_token_type, qr/text\/plain/, 'legacy ajax decode-failure route returns plain text' );
-    like( $ajax_bad_token_body, qr/forced decode failure/, 'legacy ajax decode-failure route returns the decode error text' );
+    like( $ajax_bad_token_body, qr/Transient CODE token refused/, 'legacy ajax token refusal is named and the payload is never decoded' );
 }
 
 {

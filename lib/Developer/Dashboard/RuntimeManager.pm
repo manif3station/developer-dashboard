@@ -79,6 +79,163 @@ sub new {
     }, $class;
 }
 
+# refuse_mismatched_config_listener($running)
+# Issue 546 preflight: a standing listener launched under
+# another config directory dies loudly, before any platform
+# start path can clean its state, adopt it, or record it as
+# this caller's scope, and before the CLI commits an explicit
+# editor marker the standing instance would read live. Other
+# mismatches keep the standing lifecycle.
+# Input: optional running web state already discovered.
+# Output: true value when no mismatched listener stands.
+sub _project_identity {
+    my ($self) = @_;
+    my $config = $self->{config};
+    return $config->_operator_root_key
+      if $config && $config->can('_operator_root_key');
+    return $self->{paths}->current_project_root || $self->{paths}->home;
+}
+
+sub _editor_policy_files {
+    my ($self) = @_;
+    my $config = $self->{config};
+    return $config->_operator_policy_files
+      if $config && $config->can('_operator_policy_files');
+    return [];
+}
+
+sub refuse_mismatched_config_listener {
+    my ( $self, $running, $explicit, $request ) = @_;
+    $running = $self->running_web if !defined $running;
+    if ( !$running ) {
+        # Identity-gated discovery returns nothing for a live
+        # record from another home/runtime, but its scope must
+        # still be judged before a marker is committed.
+        my $state = eval { $self->web_state } || {};
+        $running = $state
+          if $state->{pid} && $self->_pid_is_running( $state->{pid} )
+          && ( $state->{status} // '' ) =~ /\A(?:starting|running)\z/;
+    }
+    if ( !$running && ( $explicit || $self->{config}->web_settings->{no_editor} ) ) {
+        # Issue 546/479 composition: discovery returns nothing
+        # for an unproven listener over a dead recorded master,
+        # but a surviving worker could read an explicit marker
+        # live. Refuse explicit/read-only callers before marker,
+        # cleanup or spawn; a dead record alone starts clean.
+        my $state = eval { $self->web_state } || {};
+        my $port  = $state->{port};
+        if ( defined $port && $port =~ /^\d+$/ && $port > 0
+            && !( $state->{pid} && $self->_pid_is_running( $state->{pid} ) ) )
+        {
+            my @listeners = grep { $_ && $self->_pid_is_running($_) }
+              $self->_port_listeners_contending( $port, $state->{host},
+                eval { $self->_listener_pids_for_port($port) } );
+            die "Dashboard web service record retained: the recorded master is "
+              . "dead but an unproven listener still holds recorded port $port; "
+              . "stop it first\n"
+              if @listeners;
+        }
+    }
+    if ( $explicit && $running && !defined $running->{config_root} ) {
+        die "Dashboard web service is already running but its config directory "
+          . "is unconfirmed; stop it before serving with an explicit editor choice\n";
+    }
+    if ( $running && defined $running->{config_root}
+        && !_same_config_root( $running->{config_root}, $self->{paths}->config_root ) )
+    {
+        die "Dashboard web service is already running under a different config directory "
+          . "($running->{config_root}); stop it before serving under "
+          . $self->{paths}->config_root . "\n";
+    }
+    if ( $running
+        && ( !defined $running->{project_root}
+            || !_same_config_root( $running->{project_root}, $self->_project_identity ) ) )
+    {
+        die "Dashboard web service is already running for another or an "
+          . "unconfirmed project scope; stop it before serving with an "
+          . "explicit editor choice\n"
+          if $explicit;
+        # Issue 546: flaglessly too, a caller whose own full
+        # web settings are read-only (saved choice, repo
+        # value, or plain default - never the marker map
+        # alone) must not be handed another or an
+        # unconfirmed project's listener as success. An
+        # editable caller, and the listener's own project,
+        # still reuse plainly.
+        die "Dashboard web service is already running for another or an "
+          . "unconfirmed project scope; stop it before serving this "
+          . "read-only no-editor project\n"
+          if $self->{config}->web_settings->{no_editor};
+    }
+
+    # Issue 546: the config directory is not the policy
+    # source. A project-layer listener started with no
+    # environment records the layer as its config root but
+    # reads its editor marker from home, so a caller
+    # pointing the environment or overlay at that very
+    # layer matches every recorded scope yet saves its
+    # choice into a file the listener never reads. Refuse
+    # an explicit choice, and a flagless read-only caller,
+    # over a listener whose recorded policy files are not
+    # this caller's. A listener predating the record is
+    # unconfirmed in exactly the same way, and so is a
+    # record naming no file at all - an empty list, a
+    # non-list, or a list carrying anything but file
+    # names - so those refuse the same callers by name,
+    # committing nothing; stop it first, and the fresh
+    # start writes a modern record. Only an editable
+    # flagless caller, asking for no choice, still reuses
+    # any of them plainly.
+    if ($running) {
+        my $recorded = $running->{editor_policy_files};
+        my $confirmed = ref($recorded) eq 'ARRAY' && @{$recorded}
+          && !grep { !defined $_ || ref $_ || $_ eq '' } @{$recorded};
+        if ( !$confirmed ) {
+            die "Dashboard web service is already running but its operator "
+              . "policy source is unconfirmed (a legacy or malformed "
+              . "record); stop it before serving with an explicit editor "
+              . "choice or a read-only no-editor policy\n"
+              if $explicit || $self->{config}->web_settings->{no_editor};
+        }
+        else {
+            my $mine = $self->_editor_policy_files;
+            my $same = @{$mine} == @{$recorded}
+              && !grep { !_same_policy_file( $recorded->[$_], $mine->[$_] ) }
+              0 .. $#{$mine};
+            die "Dashboard web service is already running under a different "
+              . "operator policy source; stop it before serving with an "
+              . "explicit editor choice or a read-only no-editor policy\n"
+              if !$same && ( $explicit || $self->{config}->web_settings->{no_editor} );
+        }
+    }
+    # Issue 546: a confirmed own-project listener reads the
+    # editor marker live, so publishing an explicit --editor
+    # beside a different requested endpoint would reopen the
+    # standing socket even if the new bind then fails on
+    # contention. Refuse the combined opening transition
+    # while it is live, committing nothing; stop first, then
+    # serve. The endpoint is the mismatch that matters, host
+    # or port, and transport likewise: --editor --ssl over a
+    # plain listener, or the reverse, is the same combined
+    # transition. Same-endpoint same-transport choices, closing, and an already
+    # editable project stay ordinary.
+    if ( $running && $explicit && ref($request) eq 'HASH'
+        && defined $request->{no_editor} && !$request->{no_editor}
+        && ( !defined $running->{host} || !defined $running->{port}
+            || $running->{host} ne ( $request->{host} // '' )
+            || $running->{port} != ( $request->{port} // 0 )
+            || ( defined $request->{ssl}
+                && ( !defined $running->{ssl} ? $request->{ssl}
+                    : $running->{ssl} != $request->{ssl} ) ) )
+        && $self->{config}->web_settings->{no_editor} )
+    {
+        die "Dashboard web service is already running on a different "
+          . "bind endpoint; stop it before serving with an explicit "
+          . "--editor choice on another address\n";
+    }
+    return 1;
+}
+
 # _write_web_starting_record($host, $port, $workers, $ssl)
 # Issue 479, proof 1225: the staging helper titles itself
 # before it binds, and the $0 rewrite destroys the environ
@@ -104,6 +261,9 @@ sub _write_web_starting_record {
                 started_at => _now_iso8601( tz => 'utc' ),
                 status => $status, workers => $workers + 0,
                 ssl => $ssl + 0,
+                config_root => $self->{paths}->config_root,
+                project_root => $self->_project_identity,
+                editor_policy_files => $self->_editor_policy_files,
                 $self->_record_identity_fields( $$, 'serve' ),
             }
         );
@@ -152,6 +312,7 @@ sub start_web {
     my $foreground = $args{foreground} ? 1 : 0;
 
     if ($foreground) {
+        $self->refuse_mismatched_config_listener;
         # Issue 479 hostile eight: a foreground serve is a
         # start, so the standing-record guard binds it too.
         # It used to write its own record over a standing
@@ -202,6 +363,12 @@ sub start_web {
     }
 
     my $running = $self->running_web;
+    # Issue 546: the refusal stands before the reuse, here
+    # as at the CLI preflight - a direct caller whose own
+    # policy is read-only must never be returned a legacy,
+    # foreign-scope or other-policy listener merely because
+    # it satisfies the requested endpoint.
+    $self->refuse_mismatched_config_listener($running);
     return $running->{pid}
       if $running
       && $self->_running_web_satisfies_request( $running, $host, $port, $workers, $ssl );
@@ -906,7 +1073,7 @@ sub _start_web_background {
                 \@listener_pids, anchors => [$anchor], kind => 'serve' );
             @own_listeners = grep { $proven->{$_} } @listener_pids;
         }
-        if (@own_listeners && $self->_port_accepting_connections($port)) {
+        if (@own_listeners && $self->_port_accepting_connections( $port, $host )) {
             # The recorded pid is the one stop_web signals first, so it
             # must be the serve's master: every worker also holds the
             # listen socket, and an enumeration may list a worker first.
@@ -941,6 +1108,9 @@ sub _start_web_background {
                     status       => 'running',
                     workers      => $workers + 0,
                     ssl          => $ssl + 0,
+                    config_root  => $self->{paths}->config_root,
+                    project_root => $self->_project_identity,
+                    editor_policy_files => $self->_editor_policy_files,
                     %{$identity},
                 };
                 $self->{files}->write( 'web_pid', "$listener_pid\n" );
@@ -1010,8 +1180,27 @@ sub _start_web_windows_background {
         # runs at most once, for a live listener netstat cannot see
         # (build #98). The flag changes nothing when the port already
         # accepts, and nothing when netstat sees the listener.
-        my @listener_pids = $self->_listener_pids_for_port( $port, 1 );
+        my @listener_pids = $self->_port_listeners_contending(
+            $port, $host, $self->_listener_pids_for_port( $port, 1 ) );
 
+        # Issue 546, as the POSIX start: the foreign check
+        # judges the contending listeners whole, before
+        # the gate. Behind the gate it only ever saw the
+        # proven - a positively foreign holder is unproven
+        # by construction, so it was filtered away and a
+        # start beside it on the same address reported
+        # success on the spawn alone. Positive evidence
+        # of a held port fails the staging loudly; a
+        # listener the check cannot judge is the gate's.
+        if (@listener_pids) {
+            my @foreign = $self->_foreign_listener_pids( $pid, @listener_pids );
+            if (@foreign) {
+                $self->_terminate_spawned_web_child( $pid, $anchor );
+                die "Dashboard web service staging failed on $host:$port: the port is held by process(es) "
+                  . join( ', ', @foreign )
+                  . " that are not part of this serve - a previous serve's processes still hold it\n";
+            }
+        }
         # Issue 479 F-B: as the POSIX start, at the central
         # gate anchored on the spawn. Any listener the port
         # showed was minted here - spawn X beside an
@@ -1036,8 +1225,12 @@ sub _start_web_windows_background {
                 status       => 'running',
                 workers      => $workers + 0,
                 ssl          => $ssl + 0,
+                config_root  => $self->{paths}->config_root,
+
+                project_root => $self->_project_identity,
+                editor_policy_files => $self->_editor_policy_files,
             };
-            if ( $self->_port_accepting_connections($port) ) {
+            if ( $self->_port_accepting_connections( $port, $host ) ) {
 
                 # Issue 479, PR 582 review: as the POSIX
                 # start. The descendant's generation stands
@@ -1086,6 +1279,10 @@ sub _start_web_windows_background {
             status       => 'running',
             workers      => $workers + 0,
             ssl          => $ssl + 0,
+            config_root  => $self->{paths}->config_root,
+
+            project_root => $self->_project_identity,
+                editor_policy_files => $self->_editor_policy_files,
             %{$identity},
         };
         $self->{files}->write( 'web_pid', "$state->{pid}\n" );
@@ -1108,6 +1305,74 @@ sub _start_web_windows_background {
       . "\n";
 }
 
+# _same_config_root($recorded, $current)
+# One config directory under any spelling: equal strings, or
+# the same device and inode where both stand (symlink alias,
+# case and dot segments on a case-insensitive filesystem),
+# or one canonical path. A recorded directory that no longer
+# stands is a different scope from any live one.
+# Input: two directory path strings.
+# Output: boolean.
+sub _same_config_root {
+    my ( $recorded, $current ) = @_;
+    return 0 if !defined $recorded || !defined $current;
+    return 1 if $recorded eq $current;
+    my @a = stat $recorded;
+    my @b = stat $current;
+    if ( @a && @b && $a[1] && $b[1] ) {
+        return ( $a[0] == $b[0] && $a[1] == $b[1] ) ? 1 : 0;
+    }
+    my $ca = File::Spec->canonpath($recorded);
+    my $cb = File::Spec->canonpath($current);
+    return is_windows() ? ( lc($ca) eq lc($cb) ? 1 : 0 ) : ( $ca eq $cb ? 1 : 0 );
+}
+
+# _state_for_pid($state, $pid)
+# Persisted state as evidence about one live pid: the config
+# scope travels only when the state names that pid, so a
+# stopped serve's state can never brand a discovered
+# listener with a directory it never used.
+# Input: state hash reference and live pid.
+# Output: state hash reference.
+# _same_policy_file($recorded, $current)
+# One editor-policy file under any spelling of its directory:
+# the directory by identity, the name exactly. The file's own
+# device and inode never decide (issue 546): two homes whose
+# config files are hardlinked are one inode today, but the
+# explicit choice is saved by atomic replace, which breaks
+# the link, so the marker lands in the caller's home alone
+# and a listener reading its own home never sees it. A
+# symlinked directory is the same directory, and a replace
+# there is the file the listener reads.
+# Input: two file path strings.
+# Output: boolean.
+sub _same_policy_file {
+    my ( $recorded, $current ) = @_;
+    return 0 if !defined $recorded || !defined $current;
+    return 1 if $recorded eq $current;
+    # Issue 546: the volume is part of the file. Dropping
+    # it read the own policy path under an absent drive
+    # letter (or another share) as the own file, because
+    # the bare directory stands on the current drive.
+    my ( $vol_a, $dir_a, $name_a ) = File::Spec->splitpath($recorded);
+    my ( $vol_b, $dir_b, $name_b ) = File::Spec->splitpath($current);
+    $dir_a = File::Spec->catpath( $vol_a, $dir_a, '' );
+    $dir_b = File::Spec->catpath( $vol_b, $dir_b, '' );
+    return 0
+      if is_windows()
+      ? lc($name_a) ne lc($name_b)
+      : $name_a ne $name_b;
+    return _same_config_root( $dir_a, $dir_b );
+}
+
+sub _state_for_pid {
+    my ( $state, $pid ) = @_;
+    my %copy = %{ $state || {} };
+    delete @copy{qw(config_root project_root editor_policy_files)}
+      if !defined $copy{pid} || $copy{pid} != $pid;
+    return \%copy;
+}
+
 # _running_web_satisfies_request($running, $host, $port, $workers, $ssl)
 # Decides whether an already running web service satisfies a background start
 # request. The endpoint decides identity and must be known: an unknown host or
@@ -1125,6 +1390,13 @@ sub _running_web_satisfies_request {
     return 0 if $running->{port} != $port;
     return 0 if defined $running->{workers} && $running->{workers} != $workers;
     return 0 if defined $running->{ssl} && $running->{ssl} != $ssl;
+    # Issue 546: a listener launched under another config
+    # directory never reads this request's explicit editor
+    # choice, so a recorded different scope is a mismatch.
+    # A state written before the field existed stays
+    # unverifiable, like every other absent property.
+    return 0 if defined $running->{config_root}
+      && !_same_config_root( $running->{config_root}, $self->{paths}->config_root );
     return 1;
 }
 
@@ -1180,7 +1452,7 @@ sub _read_settled_web_state {
 sub _web_state_with_endpoint {
     my ( $self, $state, $pid ) = @_;
     my $running = {
-        %{$state},
+        %{ _state_for_pid( $state, $pid ) },
         pid => $pid + 0,
     };
     return $running if defined $running->{host} && defined $running->{port};
@@ -1248,7 +1520,7 @@ sub running_web {
         }
         if ( $proc->{args} =~ /^d2 web:\s+(\S+):(\d+)$/ ) {
             return {
-                %$state,
+                %{ _state_for_pid( $state, $proc->{pid} ) },
                 pid          => $proc->{pid},
                 host         => $1,
                 port         => $2 + 0,
@@ -1258,7 +1530,7 @@ sub running_web {
         }
 
         return {
-            %$state,
+            %{ _state_for_pid( $state, $proc->{pid} ) },
             pid          => $proc->{pid},
             host         => $state->{host} || '127.0.0.1',
             # Issue 479, CodeRabbit 4968508206: a scoped scan
@@ -1313,7 +1585,7 @@ sub running_web {
               : undef;
             if ( defined $listener_pid ) {
                 return {
-                    %$state,
+                    %{ _state_for_pid( $state, $listener_pid ) },
                     pid          => $listener_pid,
                     process_name => $self->_read_process_title($listener_pid) || ( $state->{process_name} || '' ),
                     status       => 'running',
@@ -2716,10 +2988,12 @@ sub stop_web {
         # established port wait stands.
         my @late_escalated_win;
         my $port_released = !$port ? 1
-          : $port_from_record ? $self->_wait_for_port_release($port)
+          : $port_from_record ? $self->_wait_for_port_release( $port, $state->{host} )
           : $self->_wait_for_windows_proven_port_release($port);
         if ( $port && !$port_released ) {
-            my @late_listeners = grep { kill 0, $_ } $self->_listener_pids_for_port($port);
+            my @late_listeners = $self->_port_listeners_contending(
+                $port, $state->{host},
+                grep { kill 0, $_ } $self->_listener_pids_for_port($port) );
             # Issue 384, third CodeRabbit round, finding
             # 4911214144: on a port the record named, the
             # listeners are the recorded serve's own, as in
@@ -2739,7 +3013,7 @@ sub stop_web {
                   grep { !$own{$_} } @late_listeners;
             }
             if ($port_from_record) {
-                $self->_wait_for_port_release($port);
+                $self->_wait_for_port_release( $port, $state->{host} );
             }
             else {
                 $self->_wait_for_windows_proven_port_release($port);
@@ -2934,10 +3208,12 @@ sub stop_web {
     $send_checked->( 'KILL', 'token-exact-unchanged', $unchanged->( 'serve', grep { $self->_pid_is_running($_) } @legacy_web_pids ) );
     $send_checked->( 'KILL', 'token-exact-unchanged', $unchanged->( 'serve', grep { $self->_pid_is_running($_) } @titled_web_pids ) );
     sleep $self->_runtime_poll_interval;
-    my $released = $self->_wait_for_port_release($port);
+    my $released = $self->_wait_for_port_release( $port, $state->{host} );
     my @late_escalated;
     if ( !$released && $port ) {
-        my @late_listeners = grep { kill 0, $_ } $self->_listener_pids_for_port($port);
+        my @late_listeners = $self->_port_listeners_contending(
+            $port, $state->{host},
+            grep { kill 0, $_ } $self->_listener_pids_for_port($port) );
         # On a port the record named, the listeners are the
         # recorded serve's own (the established discipline).
         # On a port taken from the configuration alone, the
@@ -2956,7 +3232,7 @@ sub stop_web {
             [ $pid, @listener_pids, @titled_web_pids, @ajax_worker_pids,
               @legacy_web_pids ] );
         $self->_reap_child_processes(@late_listeners);
-        $self->_wait_for_port_release($port);
+        $self->_wait_for_port_release( $port, $state->{host} );
     }
     $self->_reap_child_processes( $pid, @listener_pids, @legacy_web_pids, @ajax_worker_pids, @titled_web_pids );
 
@@ -8037,6 +8313,10 @@ sub _run_web_child {
             bound_host   => $bound_host,
             workers      => $workers + 0,
             ssl          => $ssl + 0,
+            config_root  => $self->{paths}->config_root,
+
+            project_root => $self->_project_identity,
+                editor_policy_files => $self->_editor_policy_files,
             $self->_record_identity_fields( $child_pid, 'serve' ),
         }
     );
@@ -8056,6 +8336,10 @@ sub _run_web_child {
                 updated_at => _now_iso8601( tz => "utc" ),
                 bound_host => $bound_host,
                 workers    => $workers + 0,
+                config_root => $self->{paths}->config_root,
+
+                project_root => $self->_project_identity,
+                editor_policy_files => $self->_editor_policy_files,
             }
         );
         return 1;
@@ -8071,6 +8355,10 @@ sub _run_web_child {
             updated_at => _now_iso8601( tz => "utc" ),
             bound_host => $bound_host,
             workers    => $workers + 0,
+            config_root => $self->{paths}->config_root,
+
+            project_root => $self->_project_identity,
+                editor_policy_files => $self->_editor_policy_files,
         }
     );
     return 0;
@@ -8898,7 +9186,10 @@ sub _listener_pids_from_state {
     return () if ref($state) ne 'HASH';
     my $port = $state->{port};
     return () if !defined $port || $port eq '';
-    return grep { $self->_same_pid_namespace($_) } $self->_listener_pids_for_port($port);
+    return $self->_port_listeners_contending(
+        $port, $state->{host},
+        grep { $self->_same_pid_namespace($_) }
+          $self->_listener_pids_for_port($port) );
 }
 
 # _proc_owned_by_current_user($proc)
@@ -9411,7 +9702,11 @@ sub _foreign_listener_pids {
         # feeds. The platform's own process listing carries
         # the parentage the descent walk needs; fall back to
         # it, with the same positive-evidence discipline.
-        return () if is_windows();
+        if ( is_windows() ) {
+            $rows = $self->_windows_process_tree_rows;
+            return () if !$rows;
+        }
+        else {
         local $?;
         my ( $stdout, undef, $exit_code ) = capture {
             system 'ps', '-eo', 'pid=,ppid=';
@@ -9425,6 +9720,7 @@ sub _foreign_listener_pids {
         }
         return () if !@ps_rows;
         $rows = \@ps_rows;
+        }
     }
     my %in_table = map { $_->{pid} => 1 } @{$rows};
     my %children_of;
@@ -9590,6 +9886,47 @@ sub _listener_pids_for_port_via_proc {
 sub _listener_addrs_for_port {
     my ( $self, $port ) = @_;
     return {} if !$port;
+    # Issue 546: the address source on every platform, or
+    # the contending filter judges every listener
+    # contending off Linux. Netstat carries the local
+    # address on Windows, lsof on macOS; an unreadable
+    # table still returns empty and contends, never weaker.
+    if ( is_windows() || $^O eq 'darwin' ) {
+        local $?;
+        my %addrs;
+        my $add = sub {
+            my ( $pid, $addr ) = @_;
+            $addr = '0.0.0.0' if $addr eq '*' || $addr eq '';
+            $addr =~ s/^\[//; $addr =~ s/\]$//;
+            push @{ $addrs{$pid} }, $addr
+              if !grep { $_ eq $addr } @{ $addrs{$pid} || [] };
+        };
+        if ( is_windows() ) {
+            my ( $stdout, undef, $exit_code ) = capture {
+                system 'netstat', '-ano', '-p', 'tcp';
+                return $? >> 8;
+            };
+            return {} if $exit_code != 0 || !defined $stdout;
+            for my $line ( split /\n/, $stdout ) {
+                next if $line !~ /^\s*TCP\s+(\S+):$port\s+\S+\s+LISTENING\s+(\d+)\s*$/i;
+                $add->( $2 + 0, $1 );
+            }
+        }
+        else {
+            my ( $stdout, undef, $exit_code ) = capture {
+                system 'lsof', '-nP', "-iTCP:$port", '-sTCP:LISTEN', '-Fpn';
+                return $? >> 8;
+            };
+            return {} if $exit_code != 0 || !defined $stdout;
+            my $pid;
+            for my $line ( split /\n/, $stdout ) {
+                if ( $line =~ /^p(\d+)$/ ) { $pid = $1 + 0; next }
+                next if !defined $pid || $line !~ /^n(.+):$port(?:\s|$)/;
+                $add->( $pid, $1 );
+            }
+        }
+        return \%addrs;
+    }
     my $hex_port = sprintf '%04X', $port;
     my %addr_of_inode;
     for my $file ( $self->_listener_socket_table_paths ) {
@@ -9654,8 +9991,8 @@ sub _listener_addrs_for_port {
 # never guesses, since a specific listener never equals
 # a name and would have been waved through - all keep
 # the port-only judgement (issue 479 hostile ten). The
-# address read is procfs, so where no table stands
-# (macOS) every listener is unread and contends: the
+# address read is procfs, netstat or lsof by platform;
+# where none can be read every listener contends: the
 # neighbour is spared only where its address is proven
 # another specific one, never on a guess.
 # Input: port, host string or undef, listener pids.
@@ -9762,7 +10099,7 @@ sub _process_fd_paths {
 # Input: TCP port integer.
 # Output: true when the port is no longer listening.
 sub _wait_for_port_release {
-    my ( $self, $port ) = @_;
+    my ( $self, $port, $host ) = @_;
     return 1 if !$port;
     # R290: gate the PowerShell fallback on the port accepting, as the
     # readiness waits already do. Without the flag every poll while the
@@ -9773,10 +10110,13 @@ sub _wait_for_port_release {
     # poll; a live listener netstat cannot see is still found once the
     # port accepts.
     for ( 1 .. 50 ) {
-        return 1 if !scalar $self->_listener_pids_for_port( $port, 1 );
+        return 1
+          if !scalar $self->_port_listeners_contending(
+            $port, $host, $self->_listener_pids_for_port( $port, 1 ) );
         sleep 0.1;
     }
-    return !scalar $self->_listener_pids_for_port( $port, 1 );
+    return !scalar $self->_port_listeners_contending(
+        $port, $host, $self->_listener_pids_for_port( $port, 1 ) );
 }
 
 # _restart_time_budget()
@@ -9844,7 +10184,7 @@ sub _restart_web_with_retry {
         my $pid = eval { $self->start_web( host => $host, port => $port, workers => $workers, ssl => $ssl ) };
         my $error = $@;
         if ( defined $pid ) {
-            if ( $self->_web_runtime_ready( $pid, $port ) ) {
+            if ( $self->_web_runtime_ready( $pid, $port, $host ) ) {
                 $self->_progress_emit(
                     $progress,
                     {
@@ -9917,7 +10257,7 @@ sub _progress_emit {
 # readiness is host-blind - the port answering on loopback
 # is not the configured host proven bound.
 sub _web_runtime_ready {
-    my ( $self, $pid, $port ) = @_;
+    my ( $self, $pid, $port, $host ) = @_;
     $pid = $self->_normalized_process_id($pid);
     return 0 if !defined $pid;
     return 0 if $pid !~ /^\d+$/;
@@ -9952,7 +10292,9 @@ sub _web_runtime_ready {
             # is the ~45s it was designed to be; a live listener netstat
             # cannot see is still found once the port accepts, and the
             # _port_accepting_connections check below covers the rest.
-            my @listener_pids = $self->_listener_pids_for_port( $port, 1 );
+            my @listener_pids = $self->_port_listeners_contending(
+                $port, $host || ( $running && $running->{host} ),
+                $self->_listener_pids_for_port( $port, 1 ) );
             # The POSIX branch below adopts the real listener pid once
             # Starman replaces the startup wrapper; the Windows branch
             # never did, so the adopted pid was never persisted and the
@@ -9981,7 +10323,7 @@ sub _web_runtime_ready {
             my $listening = defined $listener_pid ? 1 : 0;
             $listening = 1
               if !$listening && !@listener_pids && $matches_runtime
-              && $self->_port_accepting_connections($port);
+              && $self->_port_accepting_connections( $port, $host || ( $running && $running->{host} ) );
             if ($listening) {
                 $ready_polls++;
                 return 1 if $ready_polls >= $self->_runtime_confirmation_polls;
@@ -10012,7 +10354,10 @@ sub _web_runtime_ready {
         $listener_port = $port if $port;
         $listener_port = $running->{port} if !$listener_port && $running && $running->{port};
         if ($listener_port) {
-            my @listener_pids = grep { $self->_same_pid_namespace($_) } $self->_listener_pids_for_port($listener_port);
+            my @listener_pids = $self->_port_listeners_contending(
+                $listener_port, $host || ( $running && $running->{host} ),
+                grep { $self->_same_pid_namespace($_) }
+                  $self->_listener_pids_for_port($listener_port) );
             if (@listener_pids) {
 
                 # Issue 479 F-A: as the Windows branch - only
@@ -10033,7 +10378,7 @@ sub _web_runtime_ready {
                 }
             }
             else {
-                $listening = 1 if $matches_runtime && $self->_port_accepting_connections($listener_port);
+                $listening = 1 if $matches_runtime && $self->_port_accepting_connections( $listener_port, $host || ( $running && $running->{host} ) );
             }
         }
         if ($listening) {
@@ -10153,6 +10498,18 @@ sub _adopt_web_listener_pid {
       : { %{ $self->web_state || {} } };
     return if ( $state->{pid} || 0 ) == $listener_pid;
 
+    # Issue 546: scope is evidence about the serve that
+    # recorded it, never a brand for whoever holds the port
+    # now. A listener positively foreign to the recorded
+    # pid's family is adopted scopeless, exactly as
+    # _state_for_pid refuses a stopped serve's scope at read
+    # time, so an explicit or read-only caller meets it as
+    # the unconfirmed listener it is. Positive evidence
+    # alone: the spawned family, and a listener the table
+    # cannot judge, keep the established adoption.
+    delete @{$state}{qw(config_root project_root editor_policy_files)}
+      if ( $state->{pid} || 0 )
+      && $self->_foreign_listener_pids( $state->{pid}, $listener_pid );
     $state->{pid} = $listener_pid + 0;
     # Issue 479 F4: the token moves with the pid. Keeping
     # the wrapper's start token beside the listener's pid
@@ -10319,10 +10676,20 @@ sub _runtime_poll_interval {
 # Input: TCP port integer.
 # Output: boolean true when a local TCP connection succeeds.
 sub _port_accepting_connections {
-    my ( $self, $port ) = @_;
+    my ( $self, $port, $host ) = @_;
     return 0 if !defined $port || $port !~ /^\d+$/ || $port < 1;
+    $host = '127.0.0.1' if !defined $host || $host eq '' || $host eq '0.0.0.0';
+    $host = '::1' if $host eq '::';
+    if ( $host =~ /:/ ) {
+        return 0 if !eval { require IO::Socket::IP; 1 };
+        my $socket = IO::Socket::IP->new(
+            PeerHost => $host, PeerPort => $port, Proto => 'tcp', Timeout => 1 );
+        return 0 if !$socket;
+        close $socket;
+        return 1;
+    }
     my $socket = IO::Socket::INET->new(
-        PeerAddr => '127.0.0.1',
+        PeerAddr => $host,
         PeerPort => $port,
         Proto    => 'tcp',
         Timeout  => 1,

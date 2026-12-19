@@ -104,16 +104,28 @@ sub _authorize_skill_dashboard_routes {
     die 'Missing Dancer2 request context' if !ref($dancer_context) || !$dancer_context->can('request');
 
     my $request = $dancer_context->request;
-    my $method = lc( $request->method // '' );
-    return if !grep {
-        $_->method eq $method && $_->match($request)
-    } @{$routes};
+    my $selected = $request->can('route') ? $request->route : undef;
+    if ( ref $selected ) {
+        return if !grep { refaddr($_) == refaddr($selected) } @{$routes};
+    }
+    else {
+        my $method = lc( $request->method // '' );
+        return if !grep {
+            ( $_->method eq $method || ( $method eq 'head' && $_->method eq 'get' ) )
+              && $_->match($request)
+        } @{$routes};
+    }
 
     my $backend = _current_backend();
     my $web_app = $backend->{app};
     die 'Backend app does not implement authorize_request for skill routes'
       if !$web_app->can('authorize_request');
     my $refusal = $web_app->authorize_request( %{ _request_args() } );
+    # Issue 546: a skill route is arbitrary Perl on any
+    # method, so read-only refuses every skill-registered
+    # route, live.
+    $refusal = $web_app->read_only_refusal
+      if !defined $refusal && $web_app->can('read_only_refusal');
     return if !defined $refusal;
 
     my ( $status_code, $content_type, $body, $headers ) = @{$refusal};

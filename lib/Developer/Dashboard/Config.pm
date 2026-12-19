@@ -6,7 +6,9 @@ use warnings;
 our $VERSION = '6.59';
 
 use File::Spec;
+use Cwd qw(abs_path getcwd);
 use File::Path qw(make_path);
+use Fcntl qw(:flock);
 use JSON::XS ();
 use Developer::Dashboard::JSON qw(json_decode json_encode json_normalize_booleans);
 
@@ -106,8 +108,62 @@ sub load_global {
         $merged->{indicators} = $self->_merge_named_hash_array( [], $merged->{indicators}, 'name' )
           if ref( $merged->{indicators} ) eq 'ARRAY';
     }
+    my $choice = $self->_operator_editor_choice;
+    if ( $choice->{no_editor_explicit} ) {
+        $merged->{web} = {} if ref( $merged->{web} ) ne 'HASH';
+        $merged->{web}{no_editor} = $choice->{no_editor} ? 1 : 0;
+    }
     return $merged;
 }
+
+# _global_save_lock()
+# The shared lock every whole-file global config update
+# holds from its load to its rename (issue 546): without
+# it, a save that loaded before an explicit editor choice
+# committed renames its older file over the marker. The
+# guard releases at scope exit; a nested hold in this
+# process is the same hold.
+# Input: none.
+# Output: guard object.
+my %_global_save_locks;
+
+sub _global_save_lock {
+    my ( $self, $target ) = @_;
+    my $file = File::Spec->canonpath( File::Spec->rel2abs( $target || $self->_global_config_file ) ) . '.lock';
+    {
+        my ( $dir, $name ) = _dir_and_name($file);
+        my $real = -d $dir ? abs_path($dir) : undef;
+        $file = File::Spec->catfile( $real, $name ) if $real;
+    }
+    return $_global_save_locks{$file} if $_global_save_locks{$file};
+    for my $held ( keys %_global_save_locks ) {
+        next if !$_global_save_locks{$held};
+        my ( $hd, $hn ) = _dir_and_name($held);
+        my ( $fd, $fn ) = _dir_and_name($file);
+        return $_global_save_locks{$held}
+          if $hn eq $fn && _same_root_dir( $hd, $fd );
+    }
+    open my $fh, '>>', $file or die "Unable to open config save lock $file: $!\n";
+    flock( $fh, LOCK_EX ) or die "Unable to lock config save lock $file: $!\n";
+    my $guard = bless { fh => $fh, file => $file },
+      'Developer::Dashboard::Config::SaveLock';
+    $_global_save_locks{$file} = $guard;
+    require Scalar::Util;
+    Scalar::Util::weaken( $_global_save_locks{$file} );
+    return $guard;
+}
+
+package Developer::Dashboard::Config::SaveLock;
+
+sub DESTROY {
+    my ($self) = @_;
+    delete $_global_save_locks{ $self->{file} };
+    flock( $self->{fh}, Fcntl::LOCK_UN() );
+    close $self->{fh};
+    return;
+}
+
+package Developer::Dashboard::Config;
 
 # save_global($config)
 # Saves the user-global dashboard configuration file.
@@ -145,6 +201,7 @@ sub _write_json_atomic {
 sub save_global_defaults {
     my ( $self, $defaults ) = @_;
     $defaults ||= {};
+    my $save_lock = $self->_global_save_lock;
     my $current = $self->_load_writable_global;
     my $merged = $self->_merge_hashes( $defaults, $current );
     return $self->save_global($merged);
@@ -155,10 +212,64 @@ sub save_global_defaults {
 # missing and leaving any existing file untouched.
 # Input: none.
 # Output: writable configuration file path string.
+# _lookup_blocked($file)
+# Issue 546: errno alone cannot tell absence from a blocked
+# lookup. Windows spells a path under a regular file ENOENT
+# (path not found), where POSIX says ENOTDIR, so a saved
+# --no-editor hidden behind a file where its directory
+# belongs read absent there. The ancestors can always tell:
+# walk up from the parent, and the first one that stands
+# decides - a directory means the file is genuinely absent
+# below it, anything else (a regular file, a link to one, a
+# dangling link) blocks the lookup. An ancestor that cannot
+# even be inspected for any reason but ENOENT blocks it too.
+# Input: file path whose own lstat already failed.
+# Output: true when an ancestor blocks the lookup.
+sub _lookup_blocked {
+    my ( $self, $file ) = @_;
+    my ( $volume, $dirs ) = File::Spec->splitpath($file);
+    my @dirs = File::Spec->splitdir($dirs);
+    pop @dirs while @dirs && $dirs[-1] eq '';
+    while (@dirs) {
+        my $dir = File::Spec->catpath( $volume, File::Spec->catdir(@dirs), '' );
+        return -d $dir ? 0 : 1 if lstat $dir;
+        return 1 if !$!{ENOENT};
+        pop @dirs;
+    }
+    return 0;
+}
+
+# Issue 546: absence, for a config a writer may replace, is
+# ENOENT with no ancestor blocking the lookup. A standing
+# path that is no regular file - a
+# dangling symlink, a FIFO, a directory - fails the editor
+# policy closed at read, so renaming a fresh editable file
+# over it would silently open every root it was closing; a
+# lookup that cannot even reach the path may be hiding the
+# same. Both refuse loudly, naming the file. A symlink to a
+# regular file is that file, loaded before any replace.
+# Output: true when a regular file stands, false when absent.
+sub _standing_regular_config {
+    my ( $self, $file ) = @_;
+    if ( !lstat $file ) {
+        my $enoent = $!{ENOENT};
+        my $error  = "$!";
+        return 0 if $enoent && !$self->_lookup_blocked($file);
+        die "Unable to inspect config $file: $error\n";
+    }
+    die "Refusing to replace $file: it stands but is not a "
+      . "regular file, and may be a read-only editor policy "
+      . "nobody repaired\n"
+      if !-f $file;
+    return 1;
+}
+
 sub ensure_global_file {
     my ($self) = @_;
     my $file = $self->_global_config_file;
-    return $file if -e $file;
+    return $file if $self->_standing_regular_config($file);
+    my $save_lock = $self->_global_save_lock;
+    return $file if $self->_standing_regular_config($file);
     return $self->save_global( {} );
 }
 
@@ -195,8 +306,225 @@ sub merged {
     my $global = $self->load_global(%args);
     my $repo   = $self->load_repo;
 
-    return $global if ref($repo) eq 'HASH' && !%{$repo};
-    return $self->_merge_hashes( $global, $repo );
+    my $merged = ( ref($repo) eq 'HASH' && !%{$repo} )
+      ? $global
+      : $self->_merge_hashes( $global, $repo );
+    # Issue 546: an explicit operator editor choice stands
+    # above every layer. Its provenance is read from the
+    # global config files themselves, so no repo or skill
+    # layer can cancel or spoof it; with no explicit choice
+    # the merged view stands exactly as before.
+    my $web = $self->_operator_editor_choice;
+    if ( $web->{no_editor_explicit} ) {
+        $merged->{web} = {} if ref( $merged->{web} ) ne 'HASH';
+        $merged->{web}{no_editor}          = $web->{no_editor} ? 1 : 0;
+        $merged->{web}{no_editor_explicit} = 1;
+    }
+    elsif ( ref( $merged->{web} ) eq 'HASH' ) {
+        delete $merged->{web}{no_editor_explicit};
+    }
+    return $merged;
+}
+
+# _operator_editor_choice()
+# The explicit operator editor choice, read without creating
+# anything: the global config files are walked deepest layer
+# first and the first file carrying the provenance marker
+# wins, so a project layer created after the choice was
+# saved at home cannot lose it, and a choice saved while a
+# layer is active stands in that layer and wins. An absent
+# or uncreatable config path is simply no marker there.
+# Input: none.
+# Output: web hash reference, empty when no choice stands.
+sub _operator_config_file {
+    my ($self) = @_;
+    # Issue 546: provenance is the operator's alone - the
+    # environment or overlay config root when set, else the
+    # home layer. Never a project layer a cloned repo ships.
+    if ( $ENV{DEVELOPER_DASHBOARD_CONFIGS} || ( defined $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} && $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} ne '' ) ) {
+        return File::Spec->catfile( $self->{paths}->config_root, 'config.json' );
+    }
+    return File::Spec->catfile(
+        $self->{paths}->home_runtime_path, 'config', 'config.json' );
+}
+
+sub _operator_root_key {
+    my ($self) = @_;
+    my $root = $self->{repo_root}
+      || eval { $self->{paths}->current_project_root }
+      || getcwd();
+    my $abs = File::Spec->canonpath( File::Spec->rel2abs($root) );
+    return ( -d $abs && abs_path($abs) ) || $abs;
+}
+
+# _dir_and_name($file)
+# Issue 546: a file's directory, volume carried, and its
+# name. File::Spec splitpath hands the volume back apart,
+# and a bare directory on Windows stands on the current
+# drive, so dropping it read another drive's (or share's)
+# config as this one - in the save lock, the operator
+# directory made before a save, and the same-file test.
+# Input: file path string.
+# Output: directory path and file name.
+sub _dir_and_name {
+    my ($file) = @_;
+    my ( $volume, $dir, $name ) = File::Spec->splitpath($file);
+    return ( File::Spec->catpath( $volume, $dir, '' ), $name );
+}
+
+sub _same_root_dir {
+    my ( $a, $b ) = @_;
+    return 1 if $a eq $b;
+    require Developer::Dashboard::PathIdentity;
+    my $ia = Developer::Dashboard::PathIdentity::_path_identity( $a, empty_fallback => 1 );
+    my $ib = Developer::Dashboard::PathIdentity::_path_identity( $b, empty_fallback => 1 );
+    return $ia ne '' && $ia eq $ib ? 1 : 0;
+}
+
+sub _operator_config_files {
+    my ($self) = @_;
+    my $primary = $self->_operator_config_file;
+    return ($primary)
+      if $ENV{DEVELOPER_DASHBOARD_CONFIGS} || ( defined $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} && $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} ne '' );
+    # The alias and canonical home names are one operator:
+    # a choice saved under .d2 must survive
+    # .developer-dashboard appearing, and the reverse.
+    my @files;
+    for my $name ( '.developer-dashboard', '.d2' ) {
+        push @files, File::Spec->catfile(
+            $self->{paths}->home, $name, 'config', 'config.json' );
+    }
+    return ( $primary, grep { $_ ne $primary } @files );
+}
+
+# The files this caller's editor policy is read from, in a
+# fixed order (issue 546): the one environment or overlay
+# file, else both home spellings. A listener records these
+# so a caller whose marker would land in a file the
+# listener never reads can be refused by name.
+sub _operator_policy_files {
+    my ($self) = @_;
+    if ( defined $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY}
+        && $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY} ne '' )
+    {
+        # An overlay stands over the ordinary chain, never
+        # replaces it: the marker is the overlay file's,
+        # but a plain editor value underneath - home, or
+        # the replacement root where one is named - is
+        # read too. One directory named as overlay and as
+        # replacement therefore records different sources,
+        # because the two callers do not read one policy.
+        my $under = $ENV{DEVELOPER_DASHBOARD_CONFIGS}
+          ? File::Spec->catfile(
+              File::Spec->rel2abs( $self->{paths}->_expand_home( $ENV{DEVELOPER_DASHBOARD_CONFIGS} ) ),
+              'config.json' )
+          : File::Spec->catfile(
+              $self->{paths}->home_runtime_path, 'config', 'config.json' );
+        return [ $self->_operator_config_file, $under ];
+    }
+    return [ $self->_operator_config_file ]
+      if $ENV{DEVELOPER_DASHBOARD_CONFIGS};
+    return [
+        map { File::Spec->catfile( $self->{paths}->home, $_, 'config', 'config.json' ) }
+          ( '.developer-dashboard', '.d2' )
+    ];
+}
+
+# A float editor marker (0.0, 1e-400, -0.0) fails closed at
+# read, but the JSON encoder re-spells it as the integer 0,
+# so any whole-file save that merely carries it would mint
+# an explicit --editor nobody wrote - for another root as
+# readily as this one. Close every float marker to the
+# integer 1 it already answers as, before any re-encode;
+# booleans, integers, strings and containers re-encode to
+# shapes the read still judges the same way.
+sub _close_float_editor_markers {
+    my ( $self, $cfg ) = @_;
+    return $cfg if ref($cfg) ne 'HASH' || ref( $cfg->{web} ) ne 'HASH'
+      || ref( $cfg->{web}{no_editor_explicit} ) ne 'HASH';
+    require B;
+    for my $entry ( values %{ $cfg->{web}{no_editor_explicit} } ) {
+        next if ref($entry) ne 'HASH' || !defined $entry->{no_editor}
+          || ref( $entry->{no_editor} ) || JSON::XS::is_bool( $entry->{no_editor} );
+        $entry->{no_editor} = 1
+          if B::svref_2object( \$entry->{no_editor} )->FLAGS & B::SVf_NOK();
+    }
+    return $cfg;
+}
+
+sub _operator_editor_choice {
+    my ($self) = @_;
+    my $key = $self->_operator_root_key;
+    # Issue 546: an operator choice that cannot be read
+    # fails closed, never silently editable. Absence is
+    # no choice; a standing file whose web, marker or
+    # this root's entry is unreadable may be a saved
+    # --no-editor, so it answers read-only, exactly as
+    # the socket gate judges an unreadable policy. An
+    # unreadable entry for another root is that root's
+    # problem alone: the choice stays confined.
+    my $closed = { no_editor => 1, no_editor_explicit => 1 };
+    for my $file ( $self->_operator_config_files ) {
+        # Only a genuinely absent path is no choice: a
+        # directory, dangling symlink or FIFO standing at
+        # the operator path may be the saved --no-editor
+        # nobody repaired, and stat decides before any
+        # open could hang on it.
+        if ( !lstat $file ) {
+            # Only ENOENT with no blocking ancestor is
+            # absence: EACCES on a parent, ENOTDIR under a
+            # regular file, or the ENOENT Windows spells
+            # that same lookup may be hiding the saved
+            # --no-editor behind a lookup that cannot
+            # reach it.
+            next if $!{ENOENT} && !$self->_lookup_blocked($file);
+            return $closed;
+        }
+        return $closed if !-f $file;
+        open my $fh, '<:raw', $file or return $closed;
+        local $/;
+        my $config = eval { json_decode(<$fh>) };
+        close $fh;
+        return $closed if ref($config) ne 'HASH';
+        next if !exists $config->{web};
+        return $closed if ref( $config->{web} ) ne 'HASH';
+        my $web = $config->{web};
+        next if !exists $web->{no_editor_explicit};
+        return $closed if ref( $web->{no_editor_explicit} ) ne 'HASH';
+        my $by_root = $web->{no_editor_explicit};
+        my $entry_key = exists $by_root->{$key} ? $key : undef;
+        if ( !defined $entry_key ) {
+            ($entry_key) = grep { _same_root_dir( $_, $key ) } keys %{$by_root};
+        }
+        next if !defined $entry_key;
+        my $choice = $by_root->{$entry_key};
+        return $closed
+          if ref($choice) ne 'HASH'
+          || !exists $choice->{no_editor}
+          || !defined $choice->{no_editor};
+        # Only a JSON boolean or the integers 0 and 1 are a
+        # choice; an empty string, a word, 2, a container or
+        # any float (1e-400 rounds to zero in the decoder,
+        # but the operator never wrote 0) is unreadable and
+        # stays closed, never an --editor. Integers alone
+        # carry IOK without NOK.
+        my $value = $choice->{no_editor};
+        if ( JSON::XS::is_bool($value) ) {
+            $value = $value ? 1 : 0;
+        }
+        else {
+            require B;
+            my $flags = ref($value) ? 0 : B::svref_2object( \$value )->FLAGS;
+            return $closed
+              if ref($value)
+              || !( $flags & B::SVf_IOK() )
+              || ( $flags & B::SVf_NOK() )
+              || ( $value != 0 && $value != 1 );
+            $value = $value + 0;
+        }
+        return { no_editor => $value, no_editor_explicit => 1 };
+    }
+    return {};
 }
 
 # _merge_hashes($left, $right)
@@ -787,6 +1115,7 @@ sub _save_skill_alias {
     }
     else {
         my $global_fallback_key = 'skills';    # Q-181: owner-confirmed top-level key for the global-config walk-up-exhausted fallback (DD-1004)
+        my $save_lock = $self->_global_save_lock;
         my $cfg = $self->_load_writable_global;
         $cfg->{$global_fallback_key} = {} if ref( $cfg->{$global_fallback_key} ) ne 'HASH';
         my $target = $cfg->{$global_fallback_key};
@@ -851,6 +1180,7 @@ sub _remove_skill_alias {
     }
     else {
         my $global_fallback_key = 'skills';    # Q-181: owner-confirmed top-level key for the global-config walk-up-exhausted fallback (DD-1004)
+        my $save_lock = $self->_global_save_lock;
         my $cfg = $self->_load_writable_global;
         my $target = ref( $cfg->{$global_fallback_key} ) eq 'HASH' ? $cfg->{$global_fallback_key} : {};
         my $reachable = 1;
@@ -1022,6 +1352,20 @@ sub ssl_warn_days {
     return $days + 0;
 }
 
+# _refuse_corrupt_web($cfg)
+# Issue 546: a standing non-object web fails closed on
+# read, so an unrelated save to that same file must not
+# replace it with a fresh object and silently open the
+# project. Absent web stays ordinary.
+sub _refuse_corrupt_web {
+    my ( $self, $cfg ) = @_;
+    die "Unreadable config " . $self->_global_config_file
+      . ": web is not an object\n"
+      if ref($cfg) eq 'HASH' && exists $cfg->{web}
+      && ref( $cfg->{web} ) ne 'HASH';
+    return;
+}
+
 # save_global_web_workers($workers)
 # Persists the default Starman worker count in the writable runtime config.
 # Input: positive integer worker count.
@@ -1031,7 +1375,9 @@ sub save_global_web_workers {
     die 'Missing worker count' if !defined $workers || $workers eq '';
     die 'Worker count must be a positive integer' if $workers !~ /^\d+$/ || $workers < 1;
 
+    my $save_lock = $self->_global_save_lock;
     my $cfg = $self->_load_writable_global;
+    $self->_refuse_corrupt_web($cfg);
     $cfg->{web} = {} if ref( $cfg->{web} ) ne 'HASH';
     $cfg->{web}{workers} = $workers + 0;
     $self->save_global($cfg);
@@ -1120,14 +1466,119 @@ sub save_global_web_settings {
     }
 
     # Load current config and update with new values
+    my $save_lock = $self->_global_save_lock;
     my $cfg = $self->_load_writable_global;
+    $self->_refuse_corrupt_web($cfg) if !defined $args{no_editor};
     $cfg->{web} = {} if ref( $cfg->{web} ) ne 'HASH';
 
     for my $key ( keys %{$result} ) {
+        # Issue 546: no_editor never rides the layered
+        # write - a failed operator save must leave the
+        # standing policy exactly as it was.
+        next if $key eq 'no_editor';
         $cfg->{web}{$key} = $result->{$key};
     }
-
+    # Issue 546: the explicit choice is never the layered
+    # file's to hold; other settings stay layered.
+    if ( !defined $args{no_editor} ) {
+        $self->save_global($cfg);
+        return $result;
+    }
+    # Issue 546: an explicit save commits whole or not at
+    # all. The operator lock is taken, and its config
+    # loaded and prepared, before anything is written, so
+    # a garbled file or a blocked lock refuses the save
+    # with the layered bind untouched; if the operator
+    # write still fails after the layered one, the layered
+    # file is put back byte for byte. Where both are one
+    # file the marker rides the single atomic write.
+    my $choice_name = $args{no_editor} ? '--no-editor' : '--editor';
+    my ( $op_file, $op_lock, $op );
+    my $prepared = eval {
+        $op_file = $self->_operator_config_file;
+        my ($dir) = _dir_and_name($op_file);
+        make_path($dir) if !-d $dir;
+        $op_lock = $self->_global_save_lock($op_file);
+        $op = {};
+        if ( $self->_standing_regular_config($op_file) ) {
+            # A garbled or non-object operator config is
+            # never treated as empty and replaced: the
+            # save dies naming the file, byte-identical.
+            $op = eval { $self->_close_float_editor_markers( $self->_load_json_hash_file($op_file) ) };
+            die "Unreadable operator config $op_file: $@" if !$op;
+            die "Unreadable operator config $op_file: web is not an object\n"
+              if exists $op->{web} && ref( $op->{web} ) ne 'HASH';
+            # A corrupt shared marker map is keeping other
+            # roots read-only; replacing it here would open
+            # them silently, so refuse until repaired.
+            die "Unreadable operator config $op_file: "
+              . "web.no_editor_explicit is not an object\n"
+              if ref( $op->{web} ) eq 'HASH'
+              && exists $op->{web}{no_editor_explicit}
+              && ref( $op->{web}{no_editor_explicit} ) ne 'HASH';
+        }
+        1;
+    };
+    die "Unable to persist the explicit $choice_name choice: $@" if !$prepared;
+    my $stamp = sub {
+        my ($target) = @_;
+        $target->{web} = {} if ref( $target->{web} ) ne 'HASH';
+        $target->{web}{no_editor_explicit} = {}
+          if ref( $target->{web}{no_editor_explicit} ) ne 'HASH';
+        my $root_key = $self->_operator_root_key;
+        delete $target->{web}{no_editor_explicit}{$_}
+          for grep { _same_root_dir( $_, $root_key ) }
+          keys %{ $target->{web}{no_editor_explicit} };
+        $target->{web}{no_editor_explicit}{$root_key} =
+          { no_editor => $args{no_editor} ? 1 : 0 };
+        return $target;
+    };
+    my $layered_file = $self->_global_config_file;
+    my ( $op_dir, $op_name )   = _dir_and_name($op_file);
+    my ( $lay_dir, $lay_name ) = _dir_and_name($layered_file);
+    if ( $op_name eq $lay_name && _same_root_dir( $op_dir, $lay_dir ) ) {
+        $self->save_global( $stamp->($cfg) );
+        return $result;
+    }
+    my $standing;
+    if ( -f $layered_file ) {
+        open my $fh, '<:raw', $layered_file
+          or die "Unable to read $layered_file: $!";
+        local $/;
+        $standing = <$fh> // '';
+        close $fh;
+    }
+    # Cheap ordering, not a transaction (full atomicity is
+    # its own ticket): closing writes the policy first, so
+    # an interruption never leaves the new bind editable;
+    # opening writes the bind first, so it never leaves
+    # the old bind editable.
+    if ( $args{no_editor} ) {
+        my $saved = eval {
+            $self->_write_json_atomic( $op_file, json_encode( $stamp->($op) ) );
+            1;
+        };
+        die "Unable to persist the explicit $choice_name choice: $@" if !$saved;
+        my $layered = eval { $self->save_global($cfg); 1 };
+        die "Read-only no-editor took effect, but the layered bind "
+          . "settings did not save: $@" if !$layered;
+        return $result;
+    }
     $self->save_global($cfg);
+    my $saved = eval {
+        $self->_write_json_atomic( $op_file, json_encode( $stamp->($op) ) );
+        1;
+    };
+    if ( !$saved ) {
+        my $error = $@;
+        if ( defined $standing ) {
+            $self->_write_json_atomic( $layered_file, $standing );
+        }
+        else {
+            unlink $layered_file;
+        }
+        die "Unable to persist the explicit $choice_name choice: $error";
+    }
 
     return $result;
 }
@@ -1166,6 +1617,7 @@ sub save_global_path_alias {
     die 'Missing path alias name' if !defined $name || $name eq '';
     die 'Missing path alias target' if !defined $path || $path eq '';
 
+    my $save_lock = $self->_global_save_lock;
     my $cfg = $self->_load_writable_global;
     $cfg->{path_aliases} = {} if ref( $cfg->{path_aliases} ) ne 'HASH';
     my $stored_path = $self->_normalize_home_path($path);
@@ -1190,6 +1642,7 @@ sub remove_global_path_alias {
     my ( $self, $name ) = @_;
     die 'Missing path alias name' if !defined $name || $name eq '';
 
+    my $save_lock = $self->_global_save_lock;
     my $cfg = $self->_load_writable_global;
     $cfg->{path_aliases} = {} if ref( $cfg->{path_aliases} ) ne 'HASH';
     my $removed = delete $cfg->{path_aliases}{$name} ? 1 : 0;
@@ -1213,6 +1666,7 @@ sub save_global_file_alias {
     die 'Missing file alias name' if !defined $name || $name eq '';
     die 'Missing file alias target' if !defined $path || $path eq '';
 
+    my $save_lock = $self->_global_save_lock;
     my $cfg = $self->_load_writable_global;
     $cfg->{file_aliases} = {} if ref( $cfg->{file_aliases} ) ne 'HASH';
     my $stored_path = $self->_normalize_home_path($path);
@@ -1237,6 +1691,7 @@ sub remove_global_file_alias {
     my ( $self, $name ) = @_;
     die 'Missing file alias name' if !defined $name || $name eq '';
 
+    my $save_lock = $self->_global_save_lock;
     my $cfg = $self->_load_writable_global;
     $cfg->{file_aliases} = {} if ref( $cfg->{file_aliases} ) ne 'HASH';
     my $removed = delete $cfg->{file_aliases}{$name} ? 1 : 0;
@@ -1511,10 +1966,13 @@ sub _global_api_files {
 sub _load_writable_global {
     my ($self) = @_;
     my $file = $self->_global_config_file;
-    return {} if !-f $file;
-    open my $fh, '<:raw', $file or die "Unable to read $file: $!";
-    local $/;
-    return json_decode(<$fh>);
+    return {} if !$self->_standing_regular_config($file);
+    # Issue 546: a standing non-object config (JSON null
+    # included) may be a read-only choice nobody repaired;
+    # every read-modify-write through here refuses it loud
+    # rather than autovivifying a fresh, editable hash.
+    # Only a genuinely absent file starts empty.
+    return $self->_close_float_editor_markers( $self->_load_json_hash_file($file) );
 }
 
 # _load_writable_api_registry()

@@ -383,7 +383,7 @@ sub logs_root {
 sub dashboards_root {
     my ($self) = @_;
     if ( my $dir = $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} ) {
-        return $self->_ensure_dir( $self->_expand_home($dir) );
+        return $self->_ensure_dir( File::Spec->rel2abs( $self->_expand_home($dir) ) );
     }
     return $self->_ensure_dir( File::Spec->catdir( $self->runtime_root, 'dashboards' ) );
 }
@@ -395,7 +395,7 @@ sub dashboards_root {
 sub dashboards_roots {
     my ($self) = @_;
     if ( my $dir = $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} ) {
-        return ( $self->_ensure_dir( $self->_expand_home($dir) ) );
+        return ( $self->_ensure_dir( File::Spec->rel2abs( $self->_expand_home($dir) ) ) );
     }
     return map { File::Spec->catdir( $_, 'dashboards' ) } $self->runtime_roots;
 }
@@ -407,7 +407,7 @@ sub dashboards_roots {
 sub dashboards_layers {
     my ($self) = @_;
     if ( my $dir = $ENV{DEVELOPER_DASHBOARD_BOOKMARKS} ) {
-        return ( $self->_ensure_dir( $self->_expand_home($dir) ) );
+        return ( $self->_ensure_dir( File::Spec->rel2abs( $self->_expand_home($dir) ) ) );
     }
     return map { File::Spec->catdir( $_, 'dashboards' ) } $self->runtime_layers;
 }
@@ -1261,7 +1261,7 @@ sub config_root {
     my $overlay = $self->_config_overlay_root;
     return $overlay if defined $overlay;
     if ( my $dir = $ENV{DEVELOPER_DASHBOARD_CONFIGS} ) {
-        return $self->_ensure_dir( $self->_expand_home($dir) );
+        return $self->_ensure_dir( File::Spec->rel2abs( $self->_expand_home($dir) ) );
     }
     return $self->_ensure_dir( File::Spec->catdir( $self->runtime_root, 'config' ) );
 }
@@ -1276,7 +1276,7 @@ sub config_roots {
     my ( $self, %args ) = @_;
     my @roots;
     if ( my $dir = $ENV{DEVELOPER_DASHBOARD_CONFIGS} ) {
-        @roots = ( $self->_ensure_dir( $self->_expand_home($dir) ) );
+        @roots = ( $self->_ensure_dir( File::Spec->rel2abs( $self->_expand_home($dir) ) ) );
     }
     else {
         my @runtime_roots = ref( $args{runtime_roots} ) eq 'ARRAY'
@@ -1298,7 +1298,7 @@ sub config_layers {
     my ($self) = @_;
     my @layers;
     if ( my $dir = $ENV{DEVELOPER_DASHBOARD_CONFIGS} ) {
-        @layers = ( $self->_ensure_dir( $self->_expand_home($dir) ) );
+        @layers = ( $self->_ensure_dir( File::Spec->rel2abs( $self->_expand_home($dir) ) ) );
     }
     else {
         @layers = map { File::Spec->catdir( $_, 'config' ) } $self->runtime_layers;
@@ -1317,7 +1317,7 @@ sub _config_overlay_root {
     my ($self) = @_;
     my $dir = $ENV{DEVELOPER_DASHBOARD_CONFIG_OVERLAY};
     return if !defined $dir || $dir eq '';
-    $dir = $self->_expand_home($dir);
+    $dir = File::Spec->rel2abs( $self->_expand_home($dir) );
     die "Config overlay must not be a symbolic link: $dir" if -l $dir;
     $self->_ensure_state_dir($dir);
     my @stat = $self->_config_overlay_stat($dir);
@@ -1973,10 +1973,40 @@ sub secure_dir_permissions {
     my @parts = grep { $_ ne '' } File::Spec->splitdir($suffix);
     # A canonical identity match can also come from a path reached through a
     # symlink. Never let its lexical relative form escape the selected root.
-    die "Runtime directory is not a lexical descendant of its layer: $dir"
-      if File::Spec->file_name_is_absolute($suffix);
-    die "Runtime directory is not a lexical descendant of its layer: $dir"
-      if grep { $_ eq '..' } @parts;
+    if ( File::Spec->file_name_is_absolute($suffix) || grep { $_ eq '..' } @parts ) {
+        # Issue 546: one directory in a symlinked spelling
+        # is still that layer - judge the resolved paths.
+        require Cwd;
+        my $real_dir   = -d $dir        ? Cwd::abs_path($dir)        : undef;
+        my $real_layer = -d $layer_root ? Cwd::abs_path($layer_root) : undef;
+        die "Runtime directory is not a lexical descendant of its layer: $dir"
+          if !$real_dir || !$real_layer;
+        $suffix = File::Spec->abs2rel( $real_dir, $real_layer );
+        @parts = grep { $_ ne '' && $_ ne '.' } File::Spec->splitdir($suffix);
+        if ( File::Spec->file_name_is_absolute($suffix) || grep { $_ eq '..' } @parts ) {
+            # abs_path resolves no link on Windows: walk the
+            # directory's own parents by stat identity.
+            my $layer_id = $self->_path_identity($layer_root);
+            my $walk = $dir;
+            my @chain;
+            my $found = 0;
+            for ( 1 .. 64 ) {
+                if ( $layer_id ne '' && $self->_path_identity($walk) eq $layer_id )
+                { $found = 1; last }
+                my ( $v, $d, $f ) = File::Spec->splitpath( $walk, 1 );
+                my @dirs = grep { $_ ne '' } File::Spec->splitdir($d);
+                last if !@dirs;
+                unshift @chain, pop @dirs;
+                $walk = File::Spec->catpath( $v, File::Spec->catdir(@dirs), '' );
+                $walk = $v if $walk eq '';
+            }
+            die "Runtime directory is not a lexical descendant of its layer: $dir"
+              if !$found;
+            @parts = @chain;
+            $path  = $walk;
+        }
+        else { $path = $real_layer }
+    }
     for my $part (@parts) {
         $path = File::Spec->catdir( $path, $part );
         next if !-d $path;

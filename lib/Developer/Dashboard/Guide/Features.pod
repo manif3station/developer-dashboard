@@ -217,7 +217,9 @@ the generated certificate locally.
 Run C<d2 serve --no-editor> or C<d2 serve --no-endit> to keep
 the browser in read-only mode. That hides the Share, Play, and View Source
 links, blocks bookmark editor and source routes with C<403>, blocks
-bookmark-save POST requests even if someone tries to hit them directly, and
+bookmark-save POST requests even if someone tries to hit them directly,
+refuses user-triggered actions, ajax execution and WebSocket command
+subscriptions and transient page tokens by name (configured page rendering and the built-in C<d2.ws.status> subscription are unchanged), and
 persists the mode so later C<d2 restart> runs stay read-only until you
 switch it back with C<d2 serve --editor>.
 

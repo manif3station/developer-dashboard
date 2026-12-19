@@ -791,7 +791,7 @@ Start the local app:
 
 Open the root path with no bookmark path to get the free-form bookmark editor directly. The browser now splits bookmark sections into separate editor blocks instead of making you manage one long source textarea by hand, but it still saves the same on-disk bookmark file format behind the scenes.
 
-If you start the web service with C<d2 serve --no-editor> or C<d2 serve --no-endit>, the browser stays read-only instead and direct editor/source routes are blocked.
+If you start the web service with C<d2 serve --no-editor> or C<d2 serve --no-endit>, the browser stays read-only instead: direct editor/source routes are blocked, and user-triggered actions, ajax execution and WebSocket command subscriptions and transient page tokens are refused by name (configured page rendering and the built-in C<d2.ws.status> subscription are unchanged).
 
 If you start it with C<d2 serve --no-indicators> or C<d2 serve --no-indicator>, the right-top browser chrome is cleared while normal page rendering still works.
 

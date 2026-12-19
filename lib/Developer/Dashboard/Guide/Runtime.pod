@@ -154,7 +154,9 @@ page used to describe it as current.
 C<d2 serve --no-editor> and C<d2 serve --no-endit> keep the
 browser in read-only mode by hiding Share, Play, and View Source chrome,
 denying C</app/E<lt>idE<gt>/edit>, C</app/E<lt>idE<gt>/source>, and
-bookmark-save POST routes with C<403>, and persisting that read-only flag for
+bookmark-save POST routes with C<403>, refusing user-triggered actions,
+ajax execution, WebSocket command subscriptions and transient page tokens
+by name (configured page rendering and the built-in C<d2.ws.status> subscription are unchanged), and persisting that read-only flag for
 later C<d2 restart> runs until C<d2 serve --editor> turns it back
 off
 

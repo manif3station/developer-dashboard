@@ -1384,6 +1384,7 @@ elsif ( $cmd eq 'serve' ) {
     my $workers = $settings->{workers};
     my $ssl = $settings->{ssl};
     my $editor_enabled = $settings->{no_editor} ? 0 : 1;
+    my $editor_explicit = 0;
     my $indicators_enabled = $settings->{no_indicators} ? 0 : 1;
     my $foreground = 0;
     GetOptionsFromArray(
@@ -1392,18 +1393,21 @@ elsif ( $cmd eq 'serve' ) {
         'port=i'        => \$port,
         'workers=i'     => \$workers,
         'ssl!'          => \$ssl,
-        'editor!'       => \$editor_enabled,
-        'endit!'        => \$editor_enabled,
+        'editor!'       => sub { $editor_enabled = $_[1]; $editor_explicit = 1 },
+        'endit!'        => sub { $editor_enabled = $_[1]; $editor_explicit = 1 },
         'indicator!'    => \$indicators_enabled,
         'indicators!'   => \$indicators_enabled,
         'foreground!'   => \$foreground,
     );
+    $runtime->refuse_mismatched_config_listener( undef, $editor_explicit,
+        { host => $host, port => $port, ssl => $ssl ? 1 : 0,
+          ( $editor_explicit ? ( no_editor => $editor_enabled ? 0 : 1 ) : () ) } );
     $config->save_global_web_settings(
         host          => $host,
         port          => $port,
         workers       => $workers,
         ssl           => $ssl,
-        no_editor     => $editor_enabled ? 0 : 1,
+        ( $editor_explicit ? ( no_editor => $editor_enabled ? 0 : 1 ) : () ),
         no_indicators => $indicators_enabled ? 0 : 1,
     );
     my $result = $runtime->serve_all(

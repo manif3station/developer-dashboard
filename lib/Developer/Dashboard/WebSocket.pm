@@ -156,6 +156,7 @@ sub start {
         $wg_added = 1;
         my $cfg = {
             paths        => $self->{paths},
+            repo_root    => scalar $self->{paths}->current_project_root,
             host         => $host,
             wide_open    => $host eq '0.0.0.0' ? 1 : 0,
             windows      => is_windows() ? 1 : 0,
@@ -410,6 +411,25 @@ sub _envelope_form {
     return $producer->{identity};
 }
 
+# _no_editor_now($cfg)
+# The read-only policy as it stands now, read from the web
+# settings per command subscription or send: a mode flip
+# under a running, reused companion takes effect at once,
+# where the startup value would stay stale for the life of
+# the process. An unreadable policy fails closed.
+# Input: configuration.
+# Output: boolean.
+sub _no_editor_now {
+    my ($cfg) = @_;
+    my $settings = eval {
+        my $config = Developer::Dashboard::Config->for_paths( $cfg->{paths} );
+        $config->{repo_root} = $cfg->{repo_root} if $cfg->{repo_root};
+        $config->web_settings;
+    };
+    return 1 if ref($settings) ne 'HASH';
+    return $settings->{no_editor} ? 1 : 0;
+}
+
 # _send_refusal($state, $client, $identity, $message)
 # Queues one named send refusal to the sending connection and
 # flushes it, enveloped under the identity it answers (item 87)
@@ -521,6 +541,11 @@ sub _handle_send {
     my $producer = $resolved;
     if ( $producer->{kind} ne 'cmd' || $producer->{internal_status} ) {
         _send_refusal( $state, $client, $form, "Send refused: '$form' takes no input" );
+        return;
+    }
+    if ( _no_editor_now($cfg) ) {
+        _send_refusal( $state, $client, $form,
+            'Send refused: dashboard serve is running in read-only no-editor mode' );
         return;
     }
     if ( !$producer->{pid} || $producer->{terminating_at} ) {
@@ -1863,6 +1888,19 @@ sub _route_subscription {
             $attempted =~ s/\?.*\z//s;
             _queue_subscription_refusal( $client, $attempted, $refusal );
         }
+        _flush_client( $state, $client );
+        return;
+    }
+    # Issue 546: read-only no-editor refuses every command
+    # subscription and attach by name; collector streams and
+    # the built-in status command are reads and stay.
+    if ( ( $parsed->{kind} eq 'attach'
+            || ( $parsed->{kind} eq 'cmd'
+                && $parsed->{command} ne 'd2.ws.status' ) )
+        && _no_editor_now($cfg) )
+    {
+        _queue_subscription_refusal( $client, $raw,
+            'Subscription refused: dashboard serve is running in read-only no-editor mode' );
         _flush_client( $state, $client );
         return;
     }
