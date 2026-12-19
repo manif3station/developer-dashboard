@@ -2563,13 +2563,51 @@ sub _stop_watcher {
     kill 'TERM', $watch->{monitor} if $monitor_proven->();
     my $pid;
     my ($own_worker) = _watch_state_read( $watch->{worker} ) =~ /\A([0-9]+)/;
+    # Hugo L1 (551): a bare pid never clears the instance
+    # record. A successor whose worker or spawner received
+    # the recycled pid leaves a record pid-equal with a
+    # token of its own, and unlinking it drops the singleton
+    # claim and admits a duplicate menu. The clear stands
+    # under the takeover arbiter and only on identity: the
+    # completed record must carry the noted worker's pid
+    # and token exactly, a spawning marker this run's
+    # watcher's. A tokenless or moved note clears nothing,
+    # and what is not proven own is left for the next
+    # contender to judge - an own dead record never latches
+    # it. Only the none-token platform, where no token can
+    # exist, keeps the pid match alone.
     my $clear_record = sub {
-        my ($worker) = @_;
-        my ( $record, undef, $spawning ) = $self->_read_instance_record( $self->_instance_lock_path );
-        return if !$record;
-        unlink $self->_instance_lock_path
-          if ( !$spawning && $worker && $record == $worker )
-          || ( $spawning && grep { $_ && $record == $_ } $watch->{pid}, $pid );
+        my ($note) = @_;
+        my ( $worker, $worker_token ) =
+          defined $note ? $note =~ /\A([0-9]+)(?: ([^\s]+))?/ : ();
+        my ($watcher_token) = _watch_state_read( $watch->{watcher} ) =~ /\A[0-9]+ ([^\s]+)/;
+        my $same = sub {
+            my ( $record_pid, $record_token, $own_pid, $own_token ) = @_;
+            return 0 if !$own_pid || $record_pid != $own_pid;
+            return 1 if $self->_token_mode eq 'none';
+            return defined $own_token && defined $record_token && $record_token eq $own_token;
+        };
+        eval {
+            open my $arbiter_fh, '>>', $self->_instance_arbiter_path or die "arbiter: $!";
+            # Bounded, never a hang: the no-verdict road
+            # stands exactly where a held arbiter blocked
+            # the watcher, and this stop must still clear a
+            # record proven its own by token rather than
+            # block behind the same holder for ever.
+            my $until = Time::HiRes::time() + 2;
+            Time::HiRes::sleep(0.05)
+              while !flock( $arbiter_fh, LOCK_EX | LOCK_NB )
+              && Time::HiRes::time() < $until;
+            my ( $record, $record_token, $spawning ) =
+              $self->_read_instance_record( $self->_instance_lock_path );
+            unlink $self->_instance_lock_path
+              if $record
+              && ( $spawning
+                ? $same->( $record, $record_token, $watch->{pid}, $watch->{pid_token} )
+                  || $same->( $record, $record_token, $pid, $watcher_token )
+                : $same->( $record, $record_token, $worker, $worker_token ) );
+            close $arbiter_fh;
+        };
     };
     $pid = _noted_pid( $watch->{watcher} );
     # Identity decides, never the raw note (issue 551): a
@@ -2587,7 +2625,7 @@ sub _stop_watcher {
         my $note4 = _watch_state_read( $watch->{worker} );
         $orphan_refused = !( $self->_end_own_orphan( $watch->{worker} ) // 1 );
         if ( !$orphan_refused && defined $note4 && $note4 =~ /\A([0-9]+)/ ) {
-            $clear_record->($1);
+            $clear_record->($note4);
         }
     }
     my $identity_still = sub {
@@ -2619,7 +2657,7 @@ sub _stop_watcher {
                 my $note2 = _watch_state_read( $watch->{worker} );
                 $orphan_refused = !( $self->_end_own_orphan( $watch->{worker} ) // 1 );
                 if ( !$orphan_refused && defined $note2 && $note2 =~ /\A([0-9]+)/ ) {
-                    $clear_record->($1);
+                    $clear_record->($note2);
                 }
                 my $final = _watch_state_read( $watch->{shutdown} );
                 $verdict = $orphan_refused ? 2 : ( defined $final && $final =~ /\A([0-9]+)/ ) ? $1 + 0 : 0; last;
@@ -2631,7 +2669,7 @@ sub _stop_watcher {
             my $note3 = _watch_state_read( $watch->{worker} );
             $orphan_refused = !( $self->_end_own_orphan( $watch->{worker} ) // 1 );
             if ( !$orphan_refused && defined $note3 && $note3 =~ /\A([0-9]+)/ ) {
-                $clear_record->($1);
+                $clear_record->($note3);
             }
         }
         $self->_bounded_reap($pid);
@@ -2694,16 +2732,14 @@ sub _stop_watcher {
     }
     # Refusal retains note and state for retry, never success.
     return 0 if $orphan_refused || $standing_refused;
+    my $final_note = _watch_state_read( $watch->{worker} );
     unlink $watch->{state}, $watch->{verdict}, $watch->{worker},
       $watch->{watcher}, $watch->{stopping_file}, $watch->{shutdown},
       $watch->{worker} . '.family', $watch->{worker} . '.items';
     unlink $self->{items_file} if $self->{items_file};
     unlink $1 if _watch_state_read( $watch->{verdict} ) =~ /started\t[0-9]+\t([^\n]+)/;
     rmdir $watch->{dir};
-    if ($own_worker) {
-        my ($rec) = $self->_read_instance_record( $self->_instance_lock_path );
-        unlink $self->_instance_lock_path if $rec && $rec == $own_worker;
-    }
+    $clear_record->($final_note) if $own_worker;
     return 0 if $pid && ( !defined $verdict || $verdict != 0 );
     $self->{menu_pid}   = undef;
     $self->{items_file} = undef;
