@@ -47,6 +47,57 @@
 # is judged the same way, by the warning and the flag the page
 # sets, not by stub acceptance.
 
+# Maya pin attack corrections, 19 Dec 2026 (her eight faults):
+# wire bytes only, whole and uncapped, exact method and the
+# exact same-origin route served, acceptance only as the real
+# saved ack, a held fetch never accepted, end markers and full
+# runs at 40KiB and 80KiB; the timeout judged as a settle (a
+# second 40KiB after the bound, alert words read for leaks, a
+# newer edit between timeout and late landing); decay at
+# 119,999 and 120,000, two holds of different ages beside a
+# live flight, frozen autosave flight and frozen no-Abort
+# flight cells; events bubble through document to window,
+# held press exact (one submit, nothing beside it), Save
+# beside Play, carrier premises asserted, beacon throw
+# keepalive checked; the large close whole on the wire; the
+# driver, bridge, vm and timer advance all bounded, a hang a
+# red cell; t/1221 excluded in MANIFEST.SKIP and dist.ini with
+# its t/15 sample, as t/1191 stands. Preview is unreachable:
+# no editor-preview-button is served in the real page (the
+# script only looks for one), so that cell skips by name and
+# wakes if one is ever served. Coined terms rescue-masking and
+# bridge origin stripping are dropped, not pinned; blur and
+# focusout beyond the ruled mouseup and window blur are not
+# pinned either.
+#
+# Rulings still owed, not guessed here: what counts as
+# handover when a closing fetch handed over later rejects (no
+# cell stages it); the proof legs with Node present and
+# DD_REQUIRE_NODE set for zero skips; the ticket scope
+# residuals against this file; Windows Open3 unproven - the
+# driver shape is t/1191's, run here on Linux only.
+#
+# Red record at the corrected pins, product head 0822665ccbad,
+# 44 cells, 1 named skip (preview unreachable), 18 red, two
+# whole runs identical: 8 no-Abort race timer absent, no alert
+# at 30s; 9 no second 40KiB fetch after the bound, the flight
+# never settled; 10 same text never retries; 11 newer edit
+# after the bound never posts; 12 no timeout alert ever stood
+# and the newer edit only left when the hung fetch landed; 13 loaded text dropped as saved,
+# disk never unknown; 19 and 20 beacon hold undecayed at
+# 120,000, close warned and no keepalive; 22 and 23 the frozen
+# closing carrier the same; 25 the first of two holds undecayed
+# beside the live flight; 29 frozen no-Abort flight never
+# settles, share stranded; 30 Play mouseup clears nothing; 31
+# Save mouseup the same; 33 window blur clears nothing; 37
+# sendBeacon throw escapes pagehide, no fetch; 39 a carrier
+# recorded though nothing was handed over; 44 that throw in the
+# page script. Every other cell green, controls included: the
+# abort settle, the 409, the synchronous throw, both flight
+# releases, both 119,999 holds, the zero-everything guard, the
+# frozen flight held and settled, the held press exact,
+# pointercancel, both carrier premises, the large close whole.
+
 use strict;
 use warnings;
 
@@ -122,10 +173,15 @@ sub _run_driver {
         LocalAddr => '127.0.0.1', LocalPort => 0, Listen => 16, ReuseAddr => 1,
     ) or die "bridge listen: $!";
     my $port = $listen->sockport;
+    require IO::Select;
     my $serve_one = sub {
         my ($client) = @_;
+        # Bounded reads (Maya pin attack, 19 Dec 2026): a stuck
+        # bridge client reds the driver cell, never hangs the leg.
+        my $readable = IO::Select->new($client);
         my $head = '';
         while ( $head !~ /\r\n\r\n/ ) {
+            last if !$readable->can_read(5);
             my $got = sysread( $client, my $chunk, 8192 );
             last if !$got;
             $head .= $chunk;
@@ -134,6 +190,7 @@ sub _run_driver {
         $body //= '';
         my ($length) = ( $headers // '' ) =~ /content-length:\s*(\d+)/i;
         while ( length($body) < ( $length // 0 ) ) {
+            last if !$readable->can_read(5);
             my $got = sysread( $client, my $chunk, 65536 );
             last if !$got;
             $body .= $chunk;
@@ -192,7 +249,6 @@ sub _run_driver {
     open my $out_fh, '>', $out_path or die "write $out_path: $!";
     open my $err_fh, '>', $err_path or die "write $err_path: $!";
     require IPC::Open3;
-    require IO::Select;
     require POSIX;
     my $pid = IPC::Open3::open3( my $node_in, '>&' . fileno($out_fh), '>&' . fileno($err_fh),
         $NODE, $write->( 'driver.js', $driver_text ), $write->( 'editor.js', $script_text ),
@@ -200,6 +256,12 @@ sub _run_driver {
     close $node_in;
     my $select = IO::Select->new($listen);
     my $exit;
+    # The whole driver is bounded: a page script that hangs a
+    # handler, a bridge that never answers or a timer that spins
+    # past the advance guard is killed and reported as a red
+    # driver cell with the reason, never a hung proof leg.
+    my $deadline = time() + 90;
+    my $timed_out = 0;
     while (1) {
         if ( $select->can_read(0.05) ) {
             my $client = $listen->accept;
@@ -207,6 +269,13 @@ sub _run_driver {
         }
         my $done = waitpid( $pid, POSIX::WNOHANG() );
         if ( $done == $pid || $done == -1 ) { $exit = $?; last }
+        if ( time() >= $deadline ) {
+            $timed_out = 1;
+            kill 'KILL', $pid;
+            waitpid( $pid, 0 );
+            $exit = -1;
+            last;
+        }
     }
     close $listen;
     close $out_fh;
@@ -219,7 +288,10 @@ sub _run_driver {
         close $fh;
         return $content // '';
     };
-    return ( $slurp->($out_path), $slurp->($err_path), $exit );
+    return ( $slurp->($out_path),
+        ( $timed_out ? 'driver bound: node killed at 90 seconds, a hang is a red cell. ' : '' )
+          . $slurp->($err_path),
+        $exit );
 }
 
 my $sep = ':' . ( '-' x 80 ) . ':';
@@ -237,6 +309,7 @@ my ($form_action) = ( $form_attrs // '' ) =~ /\baction="([^"]*)"/;
 my ($play_attrs)  = $html =~ /<button([^>]*\bid="play-button"[^>]*)>Play<\/button>/;
 my ($play_url)    = ( $play_attrs // '' ) =~ /data-play-url="([^"]*)"/;
 $play_url //= '';
+my $has_preview = $html =~ /id="editor-preview-button"/ ? 1 : 0;
 my @inputs;
 while ( ( $form_html // '' ) =~ /<input([^>]*)>/g ) {
     my $attrs = $1;
@@ -280,6 +353,7 @@ async function scenario(name) {
           catch (e) { reject(e); }
         });
       });
+      req.setTimeout(10000, () => req.destroy(new Error('bridge bound: no answer in 10s')));
       req.on('error', reject);
       req.end(ask);
     });
@@ -307,7 +381,14 @@ async function scenario(name) {
   }
   async function advance(ms) {
     const end = now + ms;
+    let firings = 0;
     for (;;) {
+      // Spin guard: a 1ms interval under a ten minute advance
+      // would fire 600,000 times and hang the leg. 20,000
+      // firings in one advance is past any honest bound timer
+      // (a one second interval fires 600); past it the guard
+      // records an error, so the no-throw cell reds in words.
+      if (++firings > 20000) { out.errors.push('timer spin guard: over 20000 firings in one advance'); break; }
       let next = null;
       for (const [id, t] of timers) if (t.due <= end && (!next || t.due < next.t.due)) next = { id, t };
       if (!next) break;
@@ -354,9 +435,21 @@ async function scenario(name) {
   }
   function dispatch(el, type, ev) {
     ev = Object.assign({ type, target: el, currentTarget: el,
-      preventDefault() { this.defaultPrevented = true; }, stopPropagation() {} }, ev || {});
-    for (const fn of (el.listeners[type] || []).slice()) {
-      try { fn.call(el, ev); } catch (e) { out.errors.push(type + ': ' + e); } }
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() { this._stopped = true; } }, ev || {});
+    // Bubbling, as a browser does it: the target, then document,
+    // then window, unless stopped. A correct document mouseup
+    // must pass exactly as a window one does - the first cut
+    // dispatched to one node only and would have false-redded it.
+    const chain = [el];
+    if (typeof document !== 'undefined' && el !== document && el !== window) chain.push(document);
+    if (typeof window !== 'undefined' && el !== window) chain.push(window);
+    for (const node of chain) {
+      if (ev._stopped) break;
+      ev.currentTarget = node;
+      for (const fn of ((node.listeners || {})[type] || []).slice()) {
+        try { fn.call(node, ev); } catch (e) { out.errors.push(type + ': ' + e); } }
+    }
     return ev;
   }
 
@@ -374,8 +467,10 @@ async function scenario(name) {
   const play = new El('play-button');
   if (PLAY_URL) { play.dataset.playUrl = PLAY_URL; play.attrs['data-play-url'] = PLAY_URL; }
   const save = new El('editor-save-button');
+  const preview = spec.has_preview ? new El('editor-preview-button') : null;
   const byId = { 'instruction-form': form, 'instruction-source': source, 'instruction-mode': mode,
     'instruction-blocks': blocks, 'play-button': play, 'editor-save-button': save };
+  if (preview) byId['editor-preview-button'] = preview;
   mode.name = 'mode'; source.name = 'instruction';
   for (const input of (spec.inputs || [])) {
     const el = new El(input.id || '');
@@ -394,9 +489,15 @@ async function scenario(name) {
       || (nm === 'mode' ? mode : nm === 'instruction' ? source : null);
     return null;
   };
-  const capped = v => typeof v === 'string' && v.length > 2000 ? v.slice(0, 2000) : v;
-  form.submit = () => out.submits.push({ n: ++carrierSeq, action: String(form.action),
-    mode: mode.value, instruction: capped(source.value) });
+  form.submit = () => {
+    // The wire a browser would send, fields encoded whole -
+    // never the DOM instruction judged in its place.
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(formFields())) params.append(k, String(v));
+    const body = params.toString();
+    out.submits.push({ n: ++carrierSeq, url: String(form.action), method: 'POST',
+      body, bytes: Buffer.byteLength(body, 'utf8'), at: now });
+  };
   form.requestSubmit = () => { const ev = dispatch(form, 'submit', {}); if (!ev.defaultPrevented) form.submit(); };
   const document = { activeElement: null, body: new El('body'), listeners: {},
     visibilityState: 'visible', hidden: false,
@@ -454,9 +555,13 @@ async function scenario(name) {
     const wire = wireEncode(opts && opts.body);
     const bytes = Buffer.byteLength(wire.body, 'utf8');
     const planned = fetchQueue.length ? fetchQueue.shift() : 'ok';
+    // Wire bytes whole, no cap and no DOM copy: a truncated
+    // 40KiB body must be visible to the end marker and the
+    // byte count. A held fetch is handed over, never accepted:
+    // acceptance is the real saved ack, judged in Perl.
     const record = { n: ++carrierSeq, url: String(url), method: (opts && opts.method) || 'GET',
-      body: capped(wire.body), bytes, keepalive: !!(opts && opts.keepalive),
-      accepted: 1, outcome: planned, at: now, instruction: capped(source.value) };
+      body: wire.body, bytes, keepalive: !!(opts && opts.keepalive),
+      accepted: 0, outcome: planned, at: now };
     out.fetches.push(record);
     if (planned === 'sync_throw') { record.accepted = 0; throw new TypeError('fetch threw where it stood'); }
     if (record.keepalive && keepaliveInFlight + bytes > 65536) {
@@ -493,7 +598,11 @@ async function scenario(name) {
         }
         bridgeRequest(record.method, url, wire.body, wire.contentType).then(a => {
           record.answerStatus = a.status;
-          record.accepted = a.status >= 200 && a.status < 300 ? 1 : 0;
+          record.redirected = a.redirected ? 1 : 0;
+          let ack = null; try { ack = JSON.parse(a.body); } catch (e) {}
+          record.ack = ack && typeof ack === 'object'
+            ? { saved: ack.saved, id: ack.id, play_url: ack.play_url } : null;
+          record.accepted = a.status === 200 && !a.redirected && ack && ack.saved === 1 ? 1 : 0;
           resolve({ ok: a.status >= 200 && a.status < 300, status: a.status,
             url: a.url, redirected: !!a.redirected,
             headers: { get: () => a.contentType || null },
@@ -515,8 +624,8 @@ async function scenario(name) {
     const wire = wireEncode(data);
     const bytes = Buffer.byteLength(wire.body, 'utf8');
     const accepted = beaconPlan !== 'false' && keepaliveInFlight + bytes <= 65536 ? 1 : 0;
-    const record = { n: ++carrierSeq, url: String(url), body: capped(wire.body), bytes,
-      accepted, at: now, instruction: capped(source.value) };
+    const record = { n: ++carrierSeq, url: String(url), method: 'POST', body: wire.body, bytes,
+      accepted, at: now };
     out.beacons.push(record);
     if (accepted) {
       keepaliveInFlight += bytes;
@@ -524,7 +633,11 @@ async function scenario(name) {
       // browser share is freed once it is sent - what stands
       // past that is the page's own accounting, the thing judged.
       bridgeRequest('POST', url, wire.body, wire.contentType).then(a => {
-        record.answerStatus = a.status; keepaliveInFlight -= bytes;
+        record.answerStatus = a.status;
+        let ack = null; try { ack = JSON.parse(a.body); } catch (e) {}
+        record.ack = ack && typeof ack === 'object'
+          ? { saved: ack.saved, id: ack.id, play_url: ack.play_url } : null;
+        keepaliveInFlight -= bytes;
       }, () => { keepaliveInFlight -= bytes; });
     }
     return !!accepted;
@@ -548,7 +661,7 @@ async function scenario(name) {
     window.AbortController = AbortControllerStub; }
   window.window = window;
   vm.createContext(ctx);
-  vm.runInContext(script, ctx);
+  vm.runInContext(script, ctx, { timeout: 5000 });
 
   function typeText(value) {
     document.activeElement = editor;
@@ -562,10 +675,11 @@ async function scenario(name) {
     dispatch(editor, 'blur', { relatedTarget: document.body });
     await advance(ms == null ? 1000 : ms);
   }
-  function pressIntent(events) {
-    for (const type of events) dispatch(play, type, {});
-    document.activeElement = play;
-    dispatch(form, 'focusout', { relatedTarget: play, target: editor });
+  function pressIntent(events, button) {
+    button = button || play;
+    for (const type of events) dispatch(button, type, { button: 0, pointerId: 1 });
+    document.activeElement = button;
+    dispatch(form, 'focusout', { relatedTarget: button, target: editor });
   }
   function beforeUnload() {
     const ev = dispatch(window, 'beforeunload', {});
@@ -576,56 +690,75 @@ async function scenario(name) {
       submits: out.submits.length, alerts: out.alerts.length,
       navigations: out.navigations.length, errors: out.errors.length };
   }
-  const A40 = 'TITLE: Pin631 first-631 ' + 'x'.repeat(40000);
-  const B40 = 'TITLE: Pin631 newer-631 ' + 'y'.repeat(40000);
+  // Start and end markers with the run between them, so a body
+  // truncated anywhere fails on the wire, never greens on a
+  // marker that stood at the front.
+  const big = (marker, ch, n) => 'TITLE: Pin631 ' + marker + '-start '
+    + ch.repeat(n) + ' ' + marker + '-end';
+  const A40 = big('first-631', 'x', 40000);
+  const B40 = big('newer-631', 'y', 40000);
 
-  if (name === 'timeout_abort_30s' || name === 'timeout_no_abort_30s'
-      || name === 'timeout_no_abort_unknown') {
-    // A hung save. The fetch posts at the 300ms blur deferral;
-    // the bound is judged one millisecond before it and on it,
-    // virtual time whole, no real waiting anywhere.
+  if (name === 'timeout_abort_30s' || name === 'timeout_no_abort_30s') {
+    // 40KiB hung, then 40KiB after the bound: an alert-only
+    // timer that never settles the flight leaves the promise
+    // standing and the share held, so no second fetch, or no
+    // keepalive on it, can follow - settle is judged, not the
+    // alert. Tiny texts leaked the share invisibly; these cannot.
     fetchQueue = ['hold'];
-    typeText('TITLE: Pin631 hung-631');
+    typeText(A40);
     await blur(300);
     snap('posted');
     await advance(29999);
     snap('justBefore');
     await advance(1);
     snap('onBound');
+    typeText(B40);
+    await blur(1000);
+  }
+  else if (name === 'timeout_no_abort_retry' || name === 'timeout_no_abort_unknown'
+      || name === 'timeout_no_abort_late') {
+    fetchQueue = ['hold'];
+    typeText(big('hung-631', 'x', 10000));
+    await blur(300);
+    snap('posted');
+    await advance(30000);
+    snap('onBound');
     if (name === 'timeout_no_abort_unknown') {
-      // Disk unknown, never refused: the loaded text typed back
-      // exact is a real edit again, where a known disk would
-      // drop it as already saved.
       typeText(LOADED);
       await blur(1000);
-    } else if (name === 'timeout_no_abort_30s') {
-      // The same text blurred again retries - a refused text is
-      // suppressed on a passive blur (the 409 control), a lost
-      // answer never is. Then the hung fetch lands late, whole,
-      // and must neither alert again nor navigate.
+    } else if (name === 'timeout_no_abort_retry') {
       await blur(1000);
-      snap('retried');
+    } else {
+      // A newer edit between the timeout and the late landing,
+      // so the two texts can be told apart: the newer edit acks,
+      // then the hung fetch lands whole and late. Believed, it
+      // would put the saved text back and the close would carry
+      // the newer edit again; ignored, that close is silent.
+      typeText(big('after-631', 'y', 10000));
+      await blur(1000);
+      snap('newerAcked');
       while (held.length) held.shift()();
       await settle(); await advance(1000);
+      snap('lateLanded');
+      dispatch(window, 'pagehide', { persisted: false });
+      await settle(); await advance(500);
     }
   }
   else if (name === 'refused_control') {
     fetchQueue = ['409'];
-    typeText('TITLE: Pin631 refused-631');
+    typeText(big('refused-631', 'x', 0));
     await blur(1000);
     snap('refused');
     await blur(1000);
   }
   else if (name === 'sync_throw_autosave') {
     fetchQueue = ['sync_throw'];
-    typeText('TITLE: Pin631 throw-631');
+    typeText(big('throw-631', 'x', 0));
     await blur(1000);
     snap('thrown');
     await blur(1000);
   }
   else if (name === 'flight_release_success' || name === 'flight_release_failure') {
-    // 40KiB settled, then 40KiB again: inside the quota alone,
-    // past it beside a share never released.
     if (name === 'flight_release_failure') fetchQueue = ['500'];
     typeText(A40);
     await blur(1000);
@@ -634,7 +767,11 @@ async function scenario(name) {
     await blur(1000);
   }
   else if (name.startsWith('beacon_decay_') || name.startsWith('frozen_decay_')) {
-    const wait = name.endsWith('_119') ? 119000 : 121000;
+    // The boundary itself, 119,999 against 120,000 from the
+    // carrier: a hold stamped at the carrier or at the restore
+    // stands at the same moment here, and a decay by timer, by
+    // stamp comparison or by pruning on read is judged alike.
+    const wait = name.endsWith('_119999') ? 119999 : 120000;
     if (name.startsWith('beacon_')) {
       typeText(A40);
       dispatch(window, 'pagehide', { persisted: true });
@@ -642,13 +779,8 @@ async function scenario(name) {
     } else {
       // The frozen closing carrier: beacon refused, the closing
       // fetch held with no timeout and no settle handler on it,
-      // the page frozen and restored over it. An autosave flight
-      // frozen the same way is no such hold - its thirty second
-      // abort settles it and the settle releases the share, the
-      // flight cells above - so the hold that can stand for the
-      // page life, and the one decay is owed for, is this one.
-      // Carrier and freeze stand at the one moment, so a hold
-      // stamped at either is judged at the same boundary.
+      // the page frozen and restored over it - the one hold that
+      // can stand for the page life, and the one decay is owed for.
       beaconPlan = 'false';
       fetchQueue = ['hold'];
       typeText(A40);
@@ -662,24 +794,87 @@ async function scenario(name) {
     out.closeProbe = beforeUnload();
     await settle();
     snap('probed');
-    // Where the close was not warned, the same edit blurred
-    // must ask keepalive: the page believes the quota free.
     if (!out.closeProbe.warned) await blur(1000);
   }
-  else if (name === 'intent_mouseup') {
-    // A mouse with no pointer events: mousedown notes the
-    // intent today, and no mouseup anywhere clears it.
-    typeText('TITLE: Pin631 mouse-631');
-    pressIntent(['mousedown']);
-    await advance(1000);
-    snap('heldPress');
-    dispatch(window, 'mouseup', {});
-    await advance(3000);
+  else if (name === 'decay_two_holds_flight') {
+    // Two beacon holds of different ages beside a live flight,
+    // the shapes a scalar or a zero-everything decay cannot
+    // pass. 15KiB at 0, 15KiB at 60s; at 120s the first has
+    // decayed and the second stands. A 15KiB flight then stands
+    // live: held 30KiB whole. A 25KiB close fits (a scalar
+    // refreshed by the second hold still counts 45KiB and
+    // warns); a 40KiB close does not (a decay that zeroed every
+    // hold counts the flight alone and stays silent).
+    typeText(big('holdone-631', 'x', 15000));
+    dispatch(window, 'pagehide', { persisted: true });
+    await settle();
+    dispatch(window, 'pageshow', { persisted: true });
+    await advance(60000);
+    typeText(big('holdtwo-631', 'y', 15000));
+    dispatch(window, 'pagehide', { persisted: true });
+    await settle();
+    dispatch(window, 'pageshow', { persisted: true });
+    await advance(60000);
+    snap('aged');
+    fetchQueue = ['hold'];
+    typeText(big('flight-631', 'z', 15000));
+    await blur(300);
+    snap('flying');
+    typeText(big('fits-631', 'q', 25000));
+    out.fitsProbe = beforeUnload();
+    await settle();
+    typeText(big('over-631', 'w', 40000));
+    out.overProbe = beforeUnload();
+    await settle();
+  }
+  else if (name === 'frozen_flight_held' || name === 'frozen_flight_settled'
+      || name === 'frozen_no_abort_flight') {
+    // The cell the header leaned on: a 40KiB autosave flight
+    // frozen through a restore. Its thirty second bound - abort,
+    // or the race timer with no AbortController - settles it and
+    // the settle releases the share, generation discarded or
+    // not; a refactor releasing only for the standing generation
+    // strands the share for the page life and reds here.
+    fetchQueue = ['hold', 'hold'];
+    typeText(A40);
+    await blur(300);
+    snap('posted');
+    dispatch(window, 'pagehide', { persisted: true });
+    await settle();
+    dispatch(window, 'pageshow', { persisted: true });
+    snap('restored');
+    if (name === 'frozen_flight_held') {
+      await advance(29999);
+      typeText(B40);
+      out.closeProbe = beforeUnload();
+      await settle();
+    } else {
+      await advance(30000);
+      snap('settled');
+      typeText(B40);
+      out.closeProbe = beforeUnload();
+      await settle();
+      if (!out.closeProbe.warned) { fetchQueue = []; await blur(1000); }
+    }
+  }
+  else if (name === 'intent_mouseup' || name === 'intent_mouseup_save'
+      || name === 'intent_mouseup_preview') {
+    // A mouse with no pointer events, released off the button:
+    // the mouseup lands on the body and bubbles through document
+    // to window, so either honest home for the handler passes.
+    const button = name === 'intent_mouseup_save' ? save
+      : name === 'intent_mouseup_preview' ? preview : play;
+    if (button) {
+      typeText(big('mouse-631', 'x', 0));
+      pressIntent(['mousedown'], button);
+      await advance(1000);
+      snap('heldPress');
+      dispatch(document.body, 'mouseup', { button: 0 });
+      await advance(3000);
+    }
   }
   else if (name === 'intent_window_blur') {
-    // Alt-tab mid-press: no pointerup, no cancel, the window
-    // itself loses focus.
-    typeText('TITLE: Pin631 blur-631');
+    typeText(big('blur-631', 'x', 0));
     pressIntent(['pointerdown', 'mousedown']);
     await advance(1000);
     snap('heldPress');
@@ -688,18 +883,19 @@ async function scenario(name) {
   }
   else if (name === 'intent_held_press') {
     // Events only, no watchdog: ten virtual minutes held, no
-    // autosave under the press, and the click that finally
-    // lands is still the one render of the typed text.
-    typeText('TITLE: Pin631 held-631');
+    // autosave under the press, and the click that finally lands
+    // is exactly one render submit, no fetch beside it.
+    typeText(big('held-631', 'x', 0));
     pressIntent(['pointerdown', 'mousedown']);
     await advance(600000);
     snap('heldPress');
-    dispatch(window, 'pointerup', {});
+    dispatch(document.body, 'pointerup', { button: 0, pointerId: 1 });
+    dispatch(document.body, 'mouseup', { button: 0 });
     dispatch(play, 'click', {});
-    await settle(); await advance(1000);
+    await settle(); await advance(2000);
   }
   else if (name === 'intent_pointercancel_control') {
-    typeText('TITLE: Pin631 cancel-631');
+    typeText(big('cancel-631', 'x', 0));
     pressIntent(['pointerdown', 'mousedown']);
     await advance(1000);
     dispatch(window, 'pointercancel', {});
@@ -707,19 +903,16 @@ async function scenario(name) {
   }
   else if (name === 'beacon_throw_fetch') {
     beaconPlan = 'throw';
-    typeText('TITLE: Pin631 beacon-throw-631');
+    typeText(big('beacon-throw-631', 'x', 20000));
     dispatch(window, 'pagehide', { persisted: false });
     await settle(); await advance(1000);
   }
   else if (name === 'carrier_not_handed' || name === 'carrier_handed_control') {
-    // Recorded only when handed over, judged by the restore: a
-    // recorded carrier of another text makes the disk unknown,
-    // so the loaded text typed back exact is owed a carrier
-    // again; no handover, no doubt, and that same close is
-    // silent. The pair is the pin - either half alone could
-    // pass on a page that doubts everything or nothing.
+    // Recorded only when handed over, judged by the restore, as
+    // a pair: either half alone could pass on a page that doubts
+    // everything or nothing. Both premises are asserted in Perl.
     if (name === 'carrier_not_handed') { beaconPlan = 'false'; fetchQueue = ['sync_throw']; }
-    typeText('TITLE: Pin631 closing-631');
+    typeText(big('closing-631', 'x', 0));
     dispatch(window, 'pagehide', { persisted: true });
     await settle();
     snap('closed');
@@ -729,13 +922,13 @@ async function scenario(name) {
     await settle(); await advance(1000);
   }
   else if (name === 'large_close_warning') {
-    // Past the quota whole: warned in words, the save started
-    // as an ordinary fetch while the page stands, and no
-    // closing carrier claimed for a close the user confirms.
-    // Behaviour only, ruled: no invented exact string; Tim's
-    // Pages.pod carries the contract substance.
+    // Past the quota whole: warned in words, the save started as
+    // an ordinary fetch while the page stands, its 80,000 byte
+    // run and end marker on the wire at the exact route - an
+    // empty fetch beside warning words reds - and no closing
+    // carrier claimed. Behaviour only, ruled: no invented string.
     fetchQueue = ['hold'];
-    typeText('TITLE: Pin631 large-631 ' + 'x'.repeat(80000));
+    typeText(big('large-631', 'x', 80000));
     out.closeProbe = beforeUnload();
     await settle();
     snap('warned');
@@ -746,11 +939,15 @@ async function scenario(name) {
 }
 
 (async () => {
-  const names = ['timeout_abort_30s', 'timeout_no_abort_30s', 'timeout_no_abort_unknown',
+  const names = ['timeout_abort_30s', 'timeout_no_abort_30s',
+    'timeout_no_abort_retry', 'timeout_no_abort_late', 'timeout_no_abort_unknown',
     'refused_control', 'sync_throw_autosave',
     'flight_release_success', 'flight_release_failure',
-    'beacon_decay_119', 'beacon_decay_121', 'frozen_decay_119', 'frozen_decay_121',
-    'intent_mouseup', 'intent_window_blur', 'intent_held_press',
+    'beacon_decay_119999', 'beacon_decay_120000',
+    'frozen_decay_119999', 'frozen_decay_120000', 'decay_two_holds_flight',
+    'frozen_flight_held', 'frozen_flight_settled', 'frozen_no_abort_flight',
+    'intent_mouseup', 'intent_mouseup_save', 'intent_mouseup_preview',
+    'intent_window_blur', 'intent_held_press',
     'intent_pointercancel_control', 'beacon_throw_fetch',
     'carrier_not_handed', 'carrier_handed_control', 'large_close_warning'];
   const facts = {};
@@ -760,142 +957,285 @@ async function scenario(name) {
 JS
 
 SKIP: {
-    skip 'node is not available on this machine', 30 if !$NODE;
-    skip 'the editor script was not served', 30 if !defined $script;
+    skip 'node is not available on this machine', 42 if !$NODE;
+    skip 'the editor script was not served', 42 if !defined $script;
 
     my ( $out, $err, $exit ) = _run_driver( $driver, $wiring, {
-        play_url => $play_url, form_action => $form_action // '', inputs => \@inputs } );
+        play_url => $play_url, form_action => $form_action // '', inputs => \@inputs,
+        has_preview => $has_preview } );
     my $f = $exit == 0 ? eval { JSON::PP->new->decode($out) } : undef;
     ok( $f, 'driver: the real served editor script ran every scenario in the vm' )
       or diag "node exit $exit: $err";
     SKIP: {
-        skip 'the driver produced no facts', 29 if !$f;
-        my $carries = sub { my ( $r, $m ) = @_;
-            return ( $r->{instruction} // '' ) =~ /\Q$m\E/ || ( $r->{body} // '' ) =~ /\Q$m\E/ };
+        skip 'the driver produced no facts', 41 if !$f;
+        # Wire judges only (Maya, 19 Dec 2026): exact method and
+        # the exact same-origin editor route the page was served,
+        # the whole body - start marker, the full run, end marker,
+        # byte count agreeing - and acceptance only as the real
+        # saved ack naming this page. The DOM instruction is not
+        # recorded at all, a held fetch is never accepted, and a
+        # cross-origin or wrong-route carrier reds on the route.
+        my $route = $form_action // '';
+        my $whole = sub {
+            my ( $r, $marker, $ch, $n ) = @_;
+            return 0 if !$r;
+            my $body = $r->{body} // '';
+            return $body =~ /\Q$marker\E-start/
+              && $body =~ /\Q$marker\E-end/
+              && ( !$n || $body =~ /\Q$ch\E{$n}/ )
+              && ( $r->{bytes} // -1 ) == length($body);
+        };
+        my $editor_post = sub {
+            my ($r) = @_;
+            return $r && ( $r->{method} // '' ) eq 'POST' && ( $r->{url} // '' ) eq $route;
+        };
+        my $acked = sub {
+            my ($r) = @_;
+            return $r && ( $r->{answerStatus} // 0 ) == 200 && !( $r->{redirected} // 0 )
+              && $r->{ack} && ( $r->{ack}{saved} // 0 ) == 1
+              && ( $r->{ack}{id} // '' ) eq 'pin631'
+              && ( $r->{ack}{play_url} // '' ) =~ m{\A/app/} && ( $r->{ack}{play_url} // '' ) =~ /pin631/;
+        };
+        # Failure words are read, not counted: they must name the
+        # save and leak no route, page id, token or typed text.
+        my $clean_alert = sub {
+            my ($words) = @_;
+            return defined $words && $words =~ /save|edit/i
+              && $words !~ m{/app/|pin631|token|https?://|-631}i;
+        };
+        my $brief = sub {
+            my ($facts) = @_;
+            my $copy = JSON::PP->new->decode( JSON::PP->new->encode($facts) );
+            for my $list (qw(fetches beacons submits)) {
+                for my $r ( @{ $copy->{$list} // [] } ) {
+                    $r->{body} = substr( $r->{body} // '', 0, 140 ) . '...[' . length( $r->{body} // '' ) . ' chars]';
+                }
+            }
+            return JSON::PP->new->encode($copy);
+        };
 
         my $t = $f->{timeout_abort_30s};
-        ok( $t->{snaps}{posted}{fetches} == 1 && $t->{snaps}{justBefore}{alerts} == 0,
-            '631 timeout control: a hung save stands unalerted one millisecond before thirty seconds' )
-          or diag( JSON::PP->new->encode($t) );
-        ok( $t->{snaps}{onBound}{alerts} == 1,
-            '631 timeout: the hung save is given up and told on the thirty second bound, AbortController standing' )
-          or diag( JSON::PP->new->encode($t) );
+        ok( $t->{snaps}{posted}{fetches} == 1 && $t->{snaps}{justBefore}{alerts} == 0
+              && $editor_post->( $t->{fetches}[0] ) && $whole->( $t->{fetches}[0], 'first-631', 'x', 40000 )
+              && $t->{fetches}[0]{keepalive},
+            '631 timeout control: a 40KiB hung save stands whole at the exact editor route, unalerted one millisecond before thirty seconds' )
+          or diag( $brief->($t) );
+        ok( $t->{snaps}{onBound}{alerts} == 1 && $clean_alert->( $t->{alerts}[0] ),
+            '631 timeout: told on the thirty second bound in words that name the save and leak no route, id or text, AbortController standing' )
+          or diag( $brief->($t) );
+        ok( @{ $t->{fetches} } == 2 && $t->{fetches}[1]{keepalive}
+              && $editor_post->( $t->{fetches}[1] ) && $whole->( $t->{fetches}[1], 'newer-631', 'y', 40000 )
+              && $acked->( $t->{fetches}[1] ),
+            '631 timeout is a settle, not an alert: after the bound a second 40KiB edit posts with keepalive and acks, so the flight and its share both ended' )
+          or diag( $brief->($t) );
 
         my $n = $f->{timeout_no_abort_30s};
-        ok( $n->{snaps}{posted}{fetches} == 1 && $n->{snaps}{justBefore}{alerts} == 0,
-            '631 no AbortController: the hung save still stands one millisecond before the bound' )
-          or diag( JSON::PP->new->encode($n) );
-        ok( $n->{snaps}{onBound}{alerts} == 1,
-            '631 no AbortController: a race timer gives the hung save up at thirty seconds and tells the user, never a flight hung for the page life' )
-          or diag( JSON::PP->new->encode($n) );
-        ok( $n->{snaps}{retried}{fetches} == 2
-              && ( grep { $_->{accepted} } @{ $n->{fetches} } ),
-            '631 no AbortController: the timed out text blurred again retries and lands - a lost answer, never a refusal' )
-          or diag( JSON::PP->new->encode($n) );
-        ok( @{ $n->{alerts} } == 1 && !@{ $n->{navigations} },
-            '631 no AbortController: the hung fetch landing late alerts nothing again and navigates nowhere' )
-          or diag( JSON::PP->new->encode($n) );
+        ok( $n->{snaps}{posted}{fetches} == 1 && $n->{snaps}{justBefore}{alerts} == 0
+              && !$n->{fetches}[0]{accepted},
+            '631 no AbortController: the hung 40KiB save still stands, never accepted, one millisecond before the bound' )
+          or diag( $brief->($n) );
+        ok( $n->{snaps}{onBound}{alerts} == 1 && $clean_alert->( $n->{alerts}[0] ),
+            '631 no AbortController: a race timer gives the hung save up at thirty seconds and tells the user in clean words, never a flight hung for the page life' )
+          or diag( $brief->($n) );
+        # Keepalive asked is the page accounting judged: the stub,
+        # like a browser, still holds the unaborted hung fetch in
+        # its own quota, so its refusal of the second 40KiB is not
+        # the page's fault and acceptance is not asked here.
+        ok( @{ $n->{fetches} } == 2 && $n->{fetches}[1]{keepalive}
+              && $editor_post->( $n->{fetches}[1] ) && $whole->( $n->{fetches}[1], 'newer-631', 'y', 40000 ),
+            '631 no AbortController settle: after the bound a second 40KiB edit posts whole and asks keepalive, so the race ended the flight and released the share - an alert-only timer reds' )
+          or diag( $brief->($n) );
+
+        my $rt = $f->{timeout_no_abort_retry};
+        ok( $rt->{snaps}{onBound}{alerts} == 1 && @{ $rt->{fetches} } == 2
+              && $whole->( $rt->{fetches}[1], 'hung-631', 'x', 10000 )
+              && $editor_post->( $rt->{fetches}[1] ) && $acked->( $rt->{fetches}[1] ),
+            '631 no AbortController: the same timed out text blurred again retries whole and acks - a lost answer, never a refusal' )
+          or diag( $brief->($rt) );
+
+        my $la = $f->{timeout_no_abort_late};
+        ok( $la->{snaps}{newerAcked}{fetches} == 2
+              && $whole->( $la->{fetches}[1], 'after-631', 'y', 10000 )
+              && $acked->( $la->{fetches}[1] ),
+            '631 late landing, first half: the newer edit typed between the timeout and the landing acked whole, a different text from the hung one' )
+          or diag( $brief->($la) );
+        ok( @{ $la->{alerts} } == 1 && !@{ $la->{navigations} }
+              && @{ $la->{fetches} } == 2 && !@{ $la->{beacons} } && !@{ $la->{submits} },
+            '631 late landing: the hung fetch landing after that ack alerts nothing, navigates nowhere and is not believed - the close on the newer text is silent, no re-carry' )
+          or diag( $brief->($la) );
 
         my $u = $f->{timeout_no_abort_unknown};
-        ok( $u->{snaps}{onBound}{alerts} == 1 && @{ $u->{fetches} } == 2,
-            '631 no AbortController: past the bound the disk stands unknown, so the loaded text typed back exact saves again instead of dropping as already saved' )
-          or diag( JSON::PP->new->encode($u) );
+        ok( $u->{snaps}{onBound}{alerts} == 1 && @{ $u->{fetches} } == 2
+              && $editor_post->( $u->{fetches}[1] ) && $acked->( $u->{fetches}[1] ),
+            '631 no AbortController: past the bound the disk stands unknown, so the loaded text typed back exact saves and acks again instead of dropping as already saved' )
+          or diag( $brief->($u) );
 
         my $r = $f->{refused_control};
-        ok( $r->{snaps}{refused}{alerts} == 1 && @{ $r->{fetches} } == 1,
-            '631 control: an explicit 409 refusal is told once and the same text on a passive blur is suppressed - the distinction the lost-answer cells judge against' )
-          or diag( JSON::PP->new->encode($r) );
+        ok( $r->{snaps}{refused}{alerts} == 1 && $clean_alert->( $r->{alerts}[0] )
+              && @{ $r->{fetches} } == 1,
+            '631 control: an explicit 409 refusal is told once in clean words and the same text on a passive blur is suppressed - the distinction the lost-answer cells judge against' )
+          or diag( $brief->($r) );
 
         my $s = $f->{sync_throw_autosave};
-        ok( $s->{snaps}{thrown}{alerts} == 1 && !@{ $s->{errors} }
-              && @{ $s->{fetches} } == 2 && $s->{fetches}[1]{accepted},
-            '631 synchronous throw: a fetch throwing where it stands is caught, told, and the edit retries whole on the next blur' )
-          or diag( JSON::PP->new->encode($s) );
+        ok( $s->{snaps}{thrown}{alerts} == 1 && $clean_alert->( $s->{alerts}[0] )
+              && !@{ $s->{errors} } && @{ $s->{fetches} } == 2
+              && $whole->( $s->{fetches}[1], 'throw-631', 'x', 0 ) && $acked->( $s->{fetches}[1] ),
+            '631 synchronous throw: a fetch throwing where it stands is caught, told, and the edit retries whole and acks on the next blur' )
+          or diag( $brief->($s) );
 
         for my $cell ( [ flight_release_success => 'acked' ], [ flight_release_failure => 'failed' ] ) {
             my $c = $f->{ $cell->[0] };
             ok( $c->{snaps}{settled}{fetches} == 1 && @{ $c->{fetches} } == 2
-                  && $c->{fetches}[1]{keepalive} && $c->{fetches}[1]{accepted},
-                "631 flight hold: a 40KiB flight $cell->[1] releases its share on settle, so the next 40KiB edit still asks keepalive and lands" )
-              or diag( JSON::PP->new->encode($c) );
+                  && $c->{fetches}[1]{keepalive} && $editor_post->( $c->{fetches}[1] )
+                  && $whole->( $c->{fetches}[1], 'newer-631', 'y', 40000 )
+                  && $acked->( $c->{fetches}[1] ),
+                "631 flight hold: a 40KiB flight $cell->[1] releases its share on settle, so the next 40KiB edit still asks keepalive and acks whole" )
+              or diag( $brief->($c) );
         }
 
         for my $kind (qw(beacon frozen)) {
-            my $before = $f->{"${kind}_decay_119"};
-            my $after  = $f->{"${kind}_decay_121"};
-            ok( $before->{closeProbe}{warned},
-                "631 $kind hold: 119 seconds on, the held 40KiB share still stands and a 40KiB close beside it is warned, never dropped" )
-              or diag( JSON::PP->new->encode($before) );
+            my $before = $f->{"${kind}_decay_119999"};
+            my $after  = $f->{"${kind}_decay_120000"};
+            my $premise = $kind eq 'beacon'
+              ? ( @{ $before->{beacons} } == 1 && $before->{beacons}[0]{accepted}
+                  && $editor_post->( $before->{beacons}[0] )
+                  && $whole->( $before->{beacons}[0], 'first-631', 'x', 40000 ) )
+              : ( @{ $before->{beacons} } == 1 && !$before->{beacons}[0]{accepted}
+                  && $before->{fetches}[0]{keepalive} && !$before->{fetches}[0]{accepted}
+                  && $whole->( $before->{fetches}[0], 'first-631', 'x', 40000 ) );
+            ok( $premise && $before->{closeProbe}{warned},
+                "631 $kind hold: the 40KiB carrier really stood, and 119,999 milliseconds on its share still stands - a 40KiB close beside it is warned, never dropped" )
+              or diag( $brief->($before) );
             ok( !$after->{closeProbe}{warned},
-                "631 $kind hold: 121 seconds on the share has decayed, so the same close is not warned over a carrier long since gone" )
-              or diag( JSON::PP->new->encode($after) );
-            my @later = grep { $carries->( $_, 'newer-631' ) } @{ $after->{fetches} };
-            ok( @later && $later[-1]{keepalive},
-                "631 $kind hold: past the decay the newer edit asks keepalive again, the page accounting free and not only the warning gone" )
-              or diag( JSON::PP->new->encode($after) );
+                "631 $kind hold: at 120,000 milliseconds the share has decayed, so the same close is not warned over a carrier long since gone" )
+              or diag( $brief->($after) );
+            my @later = grep { $whole->( $_, 'newer-631', 'y', 40000 ) } @{ $after->{fetches} };
+            ok( @later && $later[-1]{keepalive} && $editor_post->( $later[-1] ),
+                "631 $kind hold: past the decay the newer 40KiB edit posts whole at the exact route and asks keepalive again, the accounting free and not only the warning gone" )
+              or diag( $brief->($after) );
         }
 
-        my $m = $f->{intent_mouseup};
-        ok( $m->{snaps}{heldPress}{fetches} == 0
-              && ( grep { $carries->( $_, 'mouse-631' ) && $_->{accepted} } @{ $m->{fetches} } ),
-            '631 intent: mousedown with no pointer events, released off the button, autosaves the deferred edit - mouseup clears the intent' )
-          or diag( JSON::PP->new->encode($m) );
+        my $dh = $f->{decay_two_holds_flight};
+        ok( @{ $dh->{beacons} } == 2 && $dh->{beacons}[0]{accepted} && $dh->{beacons}[1]{accepted}
+              && $dh->{snaps}{flying}{fetches} == 1 && $dh->{fetches}[0]{keepalive}
+              && !$dh->{fetches}[0]{accepted}
+              && $whole->( $dh->{fetches}[0], 'flight-631', 'z', 15000 ),
+            '631 decay premise: two beacon holds of different ages really stood and a 15KiB flight stands live and unaccepted beside them' )
+          or diag( $brief->($dh) );
+        ok( !$dh->{fitsProbe}{warned},
+            '631 decay is per hold: at 120 seconds the first hold has decayed though the second stands, so a 25KiB close beside the live flight fits - a scalar refreshed by the second hold reds' )
+          or diag( $brief->($dh) );
+        ok( $dh->{overProbe}{warned},
+            '631 decay is per hold: the second hold and the live flight still count, so a 40KiB close is warned - a decay that zeroed everything reds' )
+          or diag( $brief->($dh) );
+
+        my $fh = $f->{frozen_flight_held};
+        ok( $fh->{snaps}{posted}{fetches} == 1 && $fh->{fetches}[0]{keepalive}
+              && !$fh->{fetches}[0]{accepted} && $fh->{closeProbe}{warned},
+            '631 frozen autosave flight: one millisecond before its thirty second bound the restored page still counts the 40KiB share and warns a 40KiB close' )
+          or diag( $brief->($fh) );
+        my $fs = $f->{frozen_flight_settled};
+        ok( !$fs->{closeProbe}{warned} && @{ $fs->{fetches} } == 2
+              && $fs->{fetches}[1]{keepalive} && $whole->( $fs->{fetches}[1], 'newer-631', 'y', 40000 )
+              && $acked->( $fs->{fetches}[1] ),
+            '631 frozen autosave flight: its abort settles it across the restore and the settle releases the share, so the next 40KiB asks keepalive and acks - no stranded share, no decay owed' )
+          or diag( $brief->($fs) );
+        my $fn = $f->{frozen_no_abort_flight};
+        ok( !$fn->{closeProbe}{warned} && @{ $fn->{fetches} } == 2
+              && $fn->{fetches}[1]{keepalive} && $editor_post->( $fn->{fetches}[1] )
+              && $whole->( $fn->{fetches}[1], 'newer-631', 'y', 40000 ),
+            '631 frozen no AbortController flight: the race timer settles it across the restore and releases the share, judged by the warning and the keepalive asked, the stub still holding the unaborted fetch' )
+          or diag( $brief->($fn) );
+
+        for my $cell ( [ intent_mouseup => 'Play' ], [ intent_mouseup_save => 'Save' ] ) {
+            my $m = $f->{ $cell->[0] };
+            ok( $m->{snaps}{heldPress}{fetches} == 0 && @{ $m->{fetches} } == 1
+                  && $editor_post->( $m->{fetches}[0] )
+                  && $whole->( $m->{fetches}[0], 'mouse-631', 'x', 0 )
+                  && $acked->( $m->{fetches}[0] ),
+                "631 intent: mousedown on $cell->[1] with no pointer events, mouseup off the button bubbling through document, autosaves the deferred edit whole exactly once" )
+              or diag( $brief->($m) );
+        }
+        SKIP: {
+            skip 'no editor-preview-button is served, so preview intent is unreachable in the real page', 1
+              if !$has_preview;
+            my $m = $f->{intent_mouseup_preview};
+            ok( @{ $m->{fetches} } == 1 && $acked->( $m->{fetches}[0] ),
+                '631 intent: preview beside Play releases the deferred autosave on mouseup too' )
+              or diag( $brief->($m) );
+        }
 
         my $b = $f->{intent_window_blur};
-        ok( $b->{snaps}{heldPress}{fetches} == 0
-              && ( grep { $carries->( $_, 'blur-631' ) && $_->{accepted} } @{ $b->{fetches} } ),
-            '631 intent: the window losing focus mid-press, no pointerup ever arriving, autosaves the deferred edit' )
-          or diag( JSON::PP->new->encode($b) );
+        ok( $b->{snaps}{heldPress}{fetches} == 0 && @{ $b->{fetches} } == 1
+              && $editor_post->( $b->{fetches}[0] ) && $whole->( $b->{fetches}[0], 'blur-631', 'x', 0 )
+              && $acked->( $b->{fetches}[0] ),
+            '631 intent: the window losing focus mid-press, no pointerup ever arriving, autosaves the deferred edit whole exactly once' )
+          or diag( $brief->($b) );
 
         my $h = $f->{intent_held_press};
         ok( $h->{snaps}{heldPress}{fetches} == 0 && $h->{snaps}{heldPress}{submits} == 0
               && $h->{snaps}{heldPress}{alerts} == 0,
             '631 intent, no watchdog: a press held ten virtual minutes autosaves nothing under itself and says nothing' )
-          or diag( JSON::PP->new->encode($h) );
-        ok( ( grep { ( $_->{mode} // '' ) eq 'render' && $carries->( $_, 'held-631' ) } @{ $h->{submits} } )
-              || ( @{ $h->{navigations} }
-                && grep { $carries->( $_, 'held-631' ) } @{ $h->{fetches} } ),
-            '631 intent: the click ending that held press is still the one render of the typed text' )
-          or diag( JSON::PP->new->encode($h) );
+          or diag( $brief->($h) );
+        my $play_post = $play_url . ( $play_url =~ /\?/ ? '&' : '?' ) . 'dd_play=1';
+        ok( @{ $h->{submits} } == 1 && !@{ $h->{fetches} } && !@{ $h->{beacons} }
+              && $h->{submits}[0]{method} eq 'POST' && $h->{submits}[0]{url} eq $play_post
+              && $h->{submits}[0]{body} =~ /(?:\A|&)mode=render(?:&|\z)/
+              && $whole->( $h->{submits}[0], 'held-631', 'x', 0 ),
+            '631 intent exact: the click ending that held press is one render submit of the typed text to the exact Play route, no fetch, beacon or second submit beside it' )
+          or diag( $brief->($h) );
 
         my $c = $f->{intent_pointercancel_control};
-        ok( ( grep { $carries->( $_, 'cancel-631' ) && $_->{accepted} } @{ $c->{fetches} } ),
-            '631 control: pointercancel still releases the deferred autosave, the standing event beside the two new ones' )
-          or diag( JSON::PP->new->encode($c) );
+        ok( @{ $c->{fetches} } == 1 && $whole->( $c->{fetches}[0], 'cancel-631', 'x', 0 )
+              && $acked->( $c->{fetches}[0] ),
+            '631 control: pointercancel still releases the deferred autosave whole, the standing event beside the two new ones' )
+          or diag( $brief->($c) );
 
         my $bt = $f->{beacon_throw_fetch};
-        ok( !@{ $bt->{errors} }
-              && ( grep { $carries->( $_, 'beacon-throw-631' ) && $_->{accepted} } @{ $bt->{fetches} } ),
-            '631 closing carrier: sendBeacon throwing where it stands falls through to a fetch that carries the edit whole, nothing thrown out of pagehide' )
-          or diag( JSON::PP->new->encode($bt) );
+        ok( !@{ $bt->{errors} } && @{ $bt->{fetches} } == 1 && $bt->{fetches}[0]{keepalive}
+              && $editor_post->( $bt->{fetches}[0] )
+              && $whole->( $bt->{fetches}[0], 'beacon-throw-631', 'x', 20000 )
+              && $acked->( $bt->{fetches}[0] ),
+            '631 closing carrier: sendBeacon throwing falls through to a keepalive fetch carrying the edit whole at the exact route, nothing thrown out of pagehide' )
+          or diag( $brief->($bt) );
 
         my $nh = $f->{carrier_not_handed};
         ok( $nh->{snaps}{closed}{fetches} == 1 && $nh->{snaps}{closed}{beacons} == 1
               && !$nh->{beacons}[0]{accepted}
-              && $nh->{fetches}[0]{outcome} eq 'sync_throw',
+              && $nh->{fetches}[0]{outcome} eq 'sync_throw' && !$nh->{fetches}[0]{accepted},
             '631 closing carrier premise: the beacon really was refused and the closing fetch really threw, so no handover stood to record' )
-          or diag( JSON::PP->new->encode($nh) );
+          or diag( $brief->($nh) );
         ok( @{ $nh->{fetches} } == $nh->{snaps}{closed}{fetches}
               && @{ $nh->{beacons} } == $nh->{snaps}{closed}{beacons},
-            '631 closing carrier: a beacon refused and a fetch throwing handed nothing over, so nothing stands recorded - the restored page closing on the loaded text exact is silent, no doubt invented' )
-          or diag( JSON::PP->new->encode($nh) );
+            '631 closing carrier: nothing handed over, so nothing stands recorded - the restored page closing on the loaded text exact is silent, no doubt invented' )
+          or diag( $brief->($nh) );
 
         my $hc = $f->{carrier_handed_control};
+        ok( $hc->{snaps}{closed}{beacons} == 1 && $hc->{beacons}[0]{accepted}
+              && $editor_post->( $hc->{beacons}[0] )
+              && $whole->( $hc->{beacons}[0], 'closing-631', 'x', 0 )
+              && $acked->( $hc->{beacons}[0] ),
+            '631 control premise: the beacon really was handed over whole at the exact route and the real app acked it' )
+          or diag( $brief->($hc) );
         ok( @{ $hc->{fetches} } + @{ $hc->{beacons} }
               > $hc->{snaps}{closed}{fetches} + $hc->{snaps}{closed}{beacons},
             '631 control: a beacon handed over does stand recorded, so the restored page doubts the disk and the loaded text typed back is carried again' )
-          or diag( JSON::PP->new->encode($hc) );
+          or diag( $brief->($hc) );
 
         my $l = $f->{large_close_warning};
-        ok( $l->{closeProbe}{warned} && $l->{closeProbe}{words} ne '',
-            '631 large close: an edit past the quota whole warns the close in words, never a silent drop' )
-          or diag( JSON::PP->new->encode($l) );
-        ok( @{ $l->{fetches} } == 1 && !$l->{fetches}[0]{keepalive} && !@{ $l->{beacons} },
-            '631 large close: the save starts as an ordinary fetch while the page stands and no closing carrier is claimed for it - warning and contract, no rescue promise in behaviour' )
-          or diag( JSON::PP->new->encode($l) );
+        ok( $l->{closeProbe}{warned} && $l->{closeProbe}{words} ne ''
+              && $l->{closeProbe}{words} !~ m{/app/|pin631|token}i,
+            '631 large close: an edit past the quota whole warns the close in words that leak nothing, never a silent drop' )
+          or diag( $brief->($l) );
+        ok( @{ $l->{fetches} } == 1 && !$l->{fetches}[0]{keepalive} && !@{ $l->{beacons} }
+              && $editor_post->( $l->{fetches}[0] )
+              && $whole->( $l->{fetches}[0], 'large-631', 'x', 80000 )
+              && $l->{fetches}[0]{bytes} > 65536 && !$l->{fetches}[0]{accepted},
+            '631 large close: the save starts as an ordinary fetch carrying all 80,000 bytes and the end marker at the exact route, no closing carrier claimed - an empty fetch reds' )
+          or diag( $brief->($l) );
 
         my @errors = map { @{ $f->{$_}{errors} } } keys %$f;
-        is( scalar @errors, 0, '631: no scenario throws in the page script' )
+        is( scalar @errors, 0, '631: no scenario throws in the page script, and no timer spins past the advance guard' )
           or diag join "\n", @errors;
     }
 }
@@ -916,10 +1256,12 @@ never a refusal and the disk unknown past it; keepalive holds
 timestamped, flight shares released on settle, beacon and
 only the frozen closing carrier decayed after 120 seconds
 (a frozen autosave flight settles on its 30 second abort),
-judged at 119 and 121;
+judged at 119,999 and 120,000 milliseconds, per hold beside a
+live flight, the frozen flight cells beside them;
 action intent cleared by mouseup and window blur, events only,
 a press held ten virtual minutes autosaving nothing under
-itself; a sendBeacon throw falling through to fetch; a closing
+itself and ending in exactly one render submit; a sendBeacon
+throw falling through to a keepalive fetch; a closing
 carrier recorded only when handed over, judged as a pair
 through a cache restore; a synchronous fetch throw caught and
 told; and a large close warned with no carrier claimed.
@@ -934,7 +1276,11 @@ browser aborting a non-keepalive fetch on a confirmed close,
 and real back-forward cache fetch behaviour, are machine
 limits no vm stub stands honestly; the cells judge the page's
 own accounting and carriers, never the stub agreeing with
-itself.
+itself. Preview intent is unreachable while no
+editor-preview-button is served, and that cell skips by name.
+Rulings owed, not guessed: handover when a closing fetch
+later rejects, the Node and DD_REQUIRE_NODE proof legs, the
+ticket scope residuals, and Windows Open3, unproven here.
 
 =head1 WHY IT EXISTS
 
