@@ -411,9 +411,16 @@ local name on another port passes here, and an absent or empty Host
 passes the Host check.
 Origin wins over Referer where both stand, so a foreign Referer beside a
 same-site Origin refuses nothing; Referer is read only where no Origin
-stands. The
-cookie is captured at the handshake and checked per subscription, not
-re-checked for send or unsubscribe. Current as-built limit, flagged for
+stands. The cookie is captured at the handshake. It is checked at
+every gated subscription from a non-exempt peer, which binds the
+connection to that login; a session-bound connection is then rechecked
+about once a second by the sweep and again synchronously before every
+send, so input after a revocation never reaches the command and the
+connection ends when the login no longer stands. Unsubscribe alone is
+never rechecked: leaving creates nothing and stays possible on an
+expired session, though the sweep may close a session-bound connection
+first. A loopback-exempt or ungated connection is never swept. Current
+as-built limit, flagged for
 ruling: collector kinds are session-gated only on an exact `0.0.0.0` bind, so
 a specific non-loopback bind leaves them ungated, while the command kind
 and, separately named in the gate, the attach kind are gated on every

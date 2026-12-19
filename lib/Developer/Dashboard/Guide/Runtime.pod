@@ -839,7 +839,14 @@ judgements read; the raw C<_dashboard-core> serve line is already a shape
 every matcher accepts. A title a serving process takes later is a
 separate seat: where the runtime manager builds the web server, that
 process runs as C<d2 web: host:port>. The dedicated helper bodies set no
-title of their own.
+title of their own. For every other shared-core command the title is the
+whole remaining command line, not the command name alone:
+C<developer-dashboard>, the command and every argument still standing,
+joined with spaces. Current as-built limit, flagged for ruling and not a
+promise: a secret passed as an argument to a shared-core command
+therefore stands in that process title while the core runs, so
+C<d2 auth add-user E<lt>usernameE<gt> E<lt>passwordE<gt>> carries the
+password in the process listing.
 
 When C<d2> re-execs a Perl-backed helper or hook, it also forces the
 same active dashboard F<lib/> root into that child Perl process. That keeps
