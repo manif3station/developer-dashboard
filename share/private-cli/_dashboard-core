@@ -2782,7 +2782,17 @@ C<dd_cdr>, C<which_dir>, prompt wiring, and tab-completion handlers (including
 completion for the real C<d2> command) across bash, zsh, POSIX sh, and
 PowerShell. While it is running, it rewrites
 its process title to the public-facing C<developer-dashboard ...> form so
-process listings do not leak the staged helper path. Startup loads the
+process listings do not leak the staged helper path, with two exemptions:
+C<serve> and C<restart> keep their exec command line and environment at
+that entry, because assigning the title would destroy the runtime-root
+marker the launcher set and the stop judgements read. For every other
+command the title is the whole remaining command line, not the command
+name alone: C<developer-dashboard>, the command and every argument still
+standing, joined with spaces. Current as-built limit, flagged for ruling
+and not a promise: a secret passed as an argument therefore stands in
+that process title while the core runs, so C<d2 auth add-user
+E<lt>usernameE<gt> E<lt>passwordE<gt>> carries the password in the
+process listing. Startup loads the
 merged config for its file and path aliases, for every command but
 C<housekeeper> and the exact bulk revoke: the housekeeper needs
 neither alias set and loads the config
@@ -2812,7 +2822,7 @@ _dashboard-core - contains the shared private built-in command runtime that the 
 
 =head1 PURPOSE
 
-This private runtime, staged where managed, shipped where not, or loud naming the helper where no shipped asset stands, an unmanaged staged file never its own asset, owns the heavier built-in command implementations after C<bin/d2> has already done hook execution and helper dispatch. It is also where the generated shell bootstrap snippets come from, including C<cdr>, C<which_dir>, and prompt wiring across bash, zsh, POSIX sh, and PowerShell. Detached internal foreground helpers such as the web listener and collector watchdog also re-enter through this file when the runtime needs a background-managed process without bloating the public entrypoint. While it runs, it normalizes the live process title to C<developer-dashboard ...> so operators see the public command name in C<ps> output instead of the staged helper path under F<~/.developer-dashboard/cli/dd/>.
+This private runtime, staged where managed, shipped where not, or loud naming the helper where no shipped asset stands, an unmanaged staged file never its own asset, owns the heavier built-in command implementations after C<bin/d2> has already done hook execution and helper dispatch. It is also where the generated shell bootstrap snippets come from, including C<cdr>, C<which_dir>, and prompt wiring across bash, zsh, POSIX sh, and PowerShell. Detached internal foreground helpers such as the web listener and collector watchdog also re-enter through this file when the runtime needs a background-managed process without bloating the public entrypoint. While it runs, it normalizes the live process title to C<developer-dashboard ...> so operators see the public command name in C<ps> output instead of the staged helper path under F<~/.developer-dashboard/cli/dd/>, with two exemptions: C<serve> and C<restart> keep their exec command line and environment at that entry. For every other command the title is the whole remaining command line, not the command name alone: C<developer-dashboard>, the command and every argument still standing, joined with spaces. Current as-built limit, flagged for ruling and not a promise: a secret passed as an argument therefore stands in that process title while the core runs, so C<d2 auth add-user E<lt>usernameE<gt> E<lt>passwordE<gt>> carries the password in the process listing.
 
 =head1 WHY IT EXISTS
 

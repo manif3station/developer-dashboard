@@ -188,7 +188,10 @@ takes an optional backend and may return undef, and `Auth` needs the
 file registry too. `WriteSequence`, the standing write counter the
 collector and indicator stores share, belongs here; an earlier table
 omitted it from every layer and put several other modules in two.
-The enumerated list is the exhaustive one. Every account
+The enumerated list at the end of this page is a dated snapshot,
+not a live exhaustive inventory: it is true at its verified commit
+only, and the source has moved since, as the caveat beside that block
+states. Every account
 writer in a chain is normally serialised by one home-end
 `.accounts.lock`, readers never, bulk revoke falling back per copy
 where that lock cannot be taken and an add, rotation or removal
