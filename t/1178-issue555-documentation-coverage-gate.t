@@ -6681,22 +6681,25 @@ exclusion fails too, so the lists cannot rot into an allowlist.
 
 =head1 EXPECTED STATE
 
-Not green on the base this branch stands on, and this POD does not
-claim it: at 19 Dec 2026 the honest reds are the CLI actions
-"collector logs", named in Help prose alone once an action needed
-command context, "log all", whose documentation row lands in
-another change and clears on composition with it, and "logs all",
-"logs web" and "logs collector", held once the logs word carried
-its scopes as log does and named in no command context yet, and
-Developer::Dashboard::GoRoutine::import, found by the glob scan in
-the self-attack round and undocumented by name until Tim names it.
-Counts on this base: subs 658, commands 47, actions 73, options
-90, configuration 110, environment 121, routes 15, exports 140
-and images 41, every floor at least its count and none exact, a
+Green on the composition measured at 19 Dec 2026, 160 of 160, the
+documentation having landed first as the merge-last shape intends:
+the reds an earlier base carried - "collector logs", "log all",
+"logs all", "logs web", "logs collector" and
+Developer::Dashboard::GoRoutine::import, and then the six
+configuration keys and two environment names documented as
+internal - are cleared by words on master, with no exclusion added
+and no floor weakened to get green. Counts at that measurement:
+modules 91, wiki pages 18, subs 660, commands 47, actions 73,
+options 90, configuration 116, environment 123, routes 15, exports
+142 and images 41, each count standing at its floor. A floor is an
+at-least assertion, never an exact count: growth passes and is
+diagnosed stale so the floor is raised in that change, the
 diagnostic-only stale line being the conscious decay the header
-names. D2_FONT_DIR stays excluded and stale-checked, Ryan's ruling
-owed. A red face lists its gaps by name for Ryan to route, never a
-silent allowlist. Scanner probes in the file keep each selector
-honest, and the cell count is held too.
+names. Those numbers are that day's measurement, not a promise
+about a later tree; the run itself is the judge. D2_FONT_DIR and
+CPAN_AUDIT_FRESH_DAYS stay excluded and stale-checked, Ryan's ruling
+on publishing maintainer inputs owed. A red face lists its gaps by
+name for Ryan to route, never a silent allowlist. Scanner probes in
+the file keep each selector honest, and the cell count is held too.
 
 =cut
