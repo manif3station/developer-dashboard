@@ -118,7 +118,12 @@ sub get {
         local $/;
         my $content = scalar <$fh>;
         close $fh;
-        return json_decode($content);
+        my $record = json_decode($content);
+        # Issue 573: the address read from governs, never the id
+        # written inside the record - from_cookie names what the
+        # record's own word deleted.
+        $record->{session_id} = _safe_session_id($session_id) if ref($record) eq 'HASH';
+        return $record;
     }
     return;
 }
@@ -301,6 +306,10 @@ sub list_records {
             die "A session record in $root is corrupt or unreadable: the session listing would be incomplete\n"
               if $@ || ref($record) ne 'HASH';
             next if _iso8601_to_epoch( $record->{expires_at}, on_error => 'zero' ) <= time;
+            # Issue 573: the filename governs the listing too, so the
+            # prefix an operator reads is the record standing there,
+            # never another session the record names inside itself.
+            ( $record->{session_id} = $entry ) =~ s/\.json\z//;
             push @records, $record;
         }
         closedir $dh;
@@ -360,8 +369,9 @@ sub delete_unreadable_presented {
         # unbound or expired - is ended.
         # Live is from_cookie's own judgement, the same boundary: an
         # expiry it calls dead is dead here, a malformed one epoch 0,
-        # and a shape-valid but out-of-range one - which the timestamp
-        # parser croaks over - dead likewise, never a death out of the
+        # and a shape-valid but out-of-range one dead likewise - the
+        # parser's fail-closed nought covers it since issue 573, and
+        # the eval stands so no parser death can ever leave the
         # logout fallback over a record it exists to end.
         my $expiry = eval { _iso8601_to_epoch( $record->{expires_at}, on_error => 'zero' ) };
         $expiry = 0 if $@ || !defined $expiry;
@@ -383,8 +393,17 @@ sub from_cookie {
     return if !defined $cookie || $cookie eq '';
     # Issue 573: a corrupt session record fails closed as an invalid
     # session, never an exception out of the request.
-    my $session = eval { $self->get( _cookie_session_id($cookie) ) };
+    my $presented = _cookie_session_id($cookie);
+    my $session = eval { $self->get($presented) };
     return if $@ || ref($session) ne 'HASH';
+    # Issue 573: the presented id governs, never the id written
+    # inside the record. A record naming another session deleted
+    # that victim in the expiry cleanup, and logged out clean
+    # beside itself still live with the victim gone - the record's
+    # own word over the address it was read from. The id it carries
+    # from here is the presented address, set in get, so every seat
+    # downstream - cleanup, logout, the session check - ends or
+    # judges the record that was actually read.
     # DD-764: no truthiness guard on expires_at - _iso8601_to_epoch already
     # returns 0 for undef/''/'0'/malformed input, which compares as long
     # expired. A missing expiry must fail CLOSED the same way a malformed
@@ -658,7 +677,9 @@ corrupt or unjudgeable record or a standing root it cannot open or read,
 an absent root quiet; the listing itself never prints a whole session id
 or an epoch. Judging a session against its account is
 Auth's C<session_stands>, called by the surfaces that admit a session, not
-by this store.
+by this store. The address a record was read from governs its id
+everywhere, never the id written inside it (issue 573), and an expiry
+naming no real moment is dead at every seat, never an unhandled death.
 
 =for comment FULL-POD-DOC START
 
