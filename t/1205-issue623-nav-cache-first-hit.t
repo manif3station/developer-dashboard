@@ -205,6 +205,239 @@ SKIP: {
         $fp, 'ownership: a gid change drops the cached fragment' );
 }
 
+# Child type is not a child name. Dropping ctime from the
+# directory fingerprint left it holding the parent stat fields
+# and the sorted child names only, so foo.tt the file becoming
+# foo.tt the directory, with the parent mtime restored exactly,
+# moved nothing the fingerprint holds (nlink is not in it, and
+# ctime was the field just dropped). The cached inventory kept
+# serving the obsolete foo.tt path, _page_location refused a
+# directory, and the load raised not found instead of
+# discovering foo.tt/nested.tt, for as long as nothing else
+# changed. CodeRabbit found it on PR 645 and it was verified
+# true. Judged here through the real road a request takes,
+# _skill_nav_pages_for_layers: inventory, route ids, then the
+# load of every route. No symlink cell: a fresh scan follows
+# symlinks and containment is another seat, so these pins do
+# not entrench that behaviour either way.
+#
+# The parent mtime is staged at a whole second two hours back
+# before priming and restored to that same second after the
+# swap, so exact restoration does not depend on high-resolution
+# utime. Where a directory mtime cannot be set or restored
+# exactly, or the retained stat fields move for a filesystem
+# reason of their own (a directory size that grows and does
+# not shrink), the cell skips by name: the regression cannot be
+# staged there, and a skip is never a pass.
+{
+    package Local::I623CountScans;
+    our @ISA = ('Developer::Dashboard::SkillDispatcher');
+    sub _relative_files {
+        my ($self) = @_;
+        $self->{_i623_scans}++;
+        return $self->SUPER::_relative_files(@_[ 1 .. $#_ ]);
+    }
+}
+
+my $ct_when = time() - 7200;
+my $ct_seq  = 0;
+
+sub _ct_fixture {
+    my $skill = 'i623ct' . ++$ct_seq;
+    my $root  = File::Spec->catdir( $home, $skill );
+    my $nav   = File::Spec->catdir( $root, 'dashboards', 'nav' );
+    mkdir $root or die $!;
+    mkdir File::Spec->catdir( $root, 'dashboards' ) or die $!;
+    mkdir $nav or die $!;
+    return ( $skill, $root, $nav );
+}
+
+sub _ct_write {
+    my ( $path, $text ) = @_;
+    open my $fh, '>', $path or die "$path: $!";
+    print {$fh} $text or die "$path: $!";
+    close $fh or die "$path: $!";
+}
+
+# Exactly the parent fields the directory fingerprint retains:
+# device, inode, mode, uid, gid, size and mtime.
+sub _ct_retained {
+    my ($dir) = @_;
+    my @stat = Time::HiRes::stat($dir);
+    return @stat ? join( q{,}, @stat[ 0, 1, 2, 4, 5, 7, 9 ] ) : undef;
+}
+
+sub _ct_names {
+    my ($dir) = @_;
+    opendir my $dh, $dir or die "$dir: $!";
+    my @names = sort grep { $_ ne '.' && $_ ne '..' } readdir $dh;
+    closedir $dh;
+    return join q{,}, @names;
+}
+
+sub _ct_set_mtime {
+    my ($dir) = @_;
+    return 0 if !utime( $ct_when, $ct_when, $dir );
+    my @stat = Time::HiRes::stat($dir);
+    return @stat && $stat[9] == $ct_when ? 1 : 0;
+}
+
+sub _ct_load {
+    my ( $disp, $skill, $root ) = @_;
+    my $pages = eval { $disp->_skill_nav_pages_for_layers( $skill, [$root], 1 ) };
+    my $error = $@;
+    return ( $pages || [], defined $error ? "$error" : q{} );
+}
+
+sub _ct_routes {
+    my ($pages) = @_;
+    return join q{,}, map { $_->{meta}{skill_route_id} } @{$pages};
+}
+
+# File becomes directory, parent mtime restored exactly: the
+# refreshed inventory discovers the nested fragment and the
+# load succeeds. The unchanged control first fences the other
+# direction: a fix that invalidates the inventory every time
+# rescans there and reds, however it names the child type.
+SKIP: {
+    my ( $skill, $root, $nav ) = _ct_fixture();
+    my $foo = File::Spec->catfile( $nav, 'foo.tt' );
+    _ct_write( $foo, "I623 foo the file\n" );
+    my $staged = _ct_set_mtime($nav);
+    my $disp = Local::I623CountScans->new( paths => $paths );
+    my ( $primed, $prime_error ) = _ct_load( $disp, $skill, $root );
+    my $scans_after_prime = $disp->{_i623_scans} || 0;
+    my ( $again, undef ) = _ct_load( $disp, $skill, $root );
+    my $scans_unchanged = $disp->{_i623_scans} || 0;
+    my $before_fields = _ct_retained($nav);
+    my $before_names  = _ct_names($nav);
+    unlink $foo or die "$foo: $!";
+    mkdir $foo or die "$foo: $!";
+    _ct_write( File::Spec->catfile( $foo, 'nested.tt' ), "I623 nested fragment\n" );
+    my $restored     = _ct_set_mtime($nav);
+    my $after_fields = _ct_retained($nav);
+    my $after_names  = _ct_names($nav);
+    skip 'a directory mtime cannot be set and restored exactly on this filesystem', 12
+      if !$staged || !$restored;
+    skip 'the retained parent stat fields move on this filesystem whatever the mtime', 12
+      if !defined $before_fields || $after_fields ne $before_fields;
+    my ( $pages, $error )  = _ct_load( $disp, $skill, $root );
+    my ( $second, undef )  = _ct_load( $disp, $skill, $root );
+    is( _ct_routes($primed), 'nav/foo.tt',
+        'child type premise: the inventory is primed with foo.tt the file' );
+    is( $primed->[0] ? $primed->[0]{meta}{raw_instruction} : undef,
+        "I623 foo the file\n", 'child type premise: the primed page is the file content' );
+    is( _ct_routes($again), 'nav/foo.tt',
+        'child type control: an unchanged directory still serves its routes' );
+    is( $scans_unchanged, $scans_after_prime,
+        'child type control: an unchanged directory hits the inventory, no rescan' );
+    ok( $scans_after_prime > 0,
+        'child type control premise: priming really scanned, so no rescan is a hit' );
+    is( $after_fields, $before_fields,
+        'child type premise: every retained parent stat field stands after the swap' );
+    is( $after_names, $before_names,
+        'child type premise: the child names stand too, only the type moved' );
+    ok( -d $foo && -f File::Spec->catfile( $foo, 'nested.tt' ),
+        'child type premise: foo.tt is now a directory holding nested.tt' );
+    is( $error, q{},
+        'child type: the load after the swap does not raise the obsolete not found' );
+    is( _ct_routes($pages), 'nav/foo.tt/nested.tt',
+        'child type: the refreshed inventory discovers foo.tt/nested.tt' );
+    is( $pages->[0] ? $pages->[0]{meta}{raw_instruction} : undef,
+        "I623 nested fragment\n", 'child type: the nested fragment is the page served' );
+    is( _ct_routes($second), 'nav/foo.tt/nested.tt',
+        'child type: the next load still serves the nested fragment' );
+}
+
+# The same swap into an empty directory: the obsolete route
+# goes, quietly. A fix that only retries a failed load and a
+# fix that names the type both owe this.
+SKIP: {
+    my ( $skill, $root, $nav ) = _ct_fixture();
+    my $foo = File::Spec->catfile( $nav, 'foo.tt' );
+    _ct_write( $foo, "I623 foo the file\n" );
+    my $staged = _ct_set_mtime($nav);
+    my $disp = Local::I623CountScans->new( paths => $paths );
+    my ( $primed, undef ) = _ct_load( $disp, $skill, $root );
+    my $before_fields = _ct_retained($nav);
+    unlink $foo or die "$foo: $!";
+    mkdir $foo or die "$foo: $!";
+    my $restored     = _ct_set_mtime($nav);
+    my $after_fields = _ct_retained($nav);
+    skip 'a directory mtime cannot be set and restored exactly on this filesystem', 4
+      if !$staged || !$restored;
+    skip 'the retained parent stat fields move on this filesystem whatever the mtime', 4
+      if !defined $before_fields || $after_fields ne $before_fields;
+    my ( $pages, $error ) = _ct_load( $disp, $skill, $root );
+    is( _ct_routes($primed), 'nav/foo.tt',
+        'child type empty premise: primed with foo.tt the file' );
+    is( $after_fields, $before_fields,
+        'child type empty premise: the retained parent fields stand' );
+    is( $error, q{}, 'child type empty: an empty directory raises nothing' );
+    ok( $error eq q{} && _ct_routes($pages) eq q{},
+        'child type empty: the obsolete route is gone, not served' );
+}
+
+# Ordinary swap, mtime left where the swap put it: the road
+# itself works today, so the reds above are the restored
+# mtime and nothing else.
+SKIP: {
+    my ( $skill, $root, $nav ) = _ct_fixture();
+    my $foo = File::Spec->catfile( $nav, 'foo.tt' );
+    _ct_write( $foo, "I623 foo the file\n" );
+    my $staged = _ct_set_mtime($nav);
+    my $disp = Local::I623CountScans->new( paths => $paths );
+    my ( $primed, undef ) = _ct_load( $disp, $skill, $root );
+    unlink $foo or die "$foo: $!";
+    mkdir $foo or die "$foo: $!";
+    _ct_write( File::Spec->catfile( $foo, 'nested.tt' ), "I623 nested fragment\n" );
+    my @stat = Time::HiRes::stat($nav);
+    skip 'a directory mtime cannot be set exactly on this filesystem', 4 if !$staged;
+    my ( $pages, $error ) = _ct_load( $disp, $skill, $root );
+    is( _ct_routes($primed), 'nav/foo.tt',
+        'child type ordinary premise: primed with foo.tt the file' );
+    ok( @stat && $stat[9] != $ct_when,
+        'child type ordinary premise: the swap really moved the parent mtime' );
+    is( $error, q{}, 'child type ordinary: the load raises nothing' );
+    is( _ct_routes($pages), 'nav/foo.tt/nested.tt',
+        'child type ordinary: a swap that moves the mtime is discovered' );
+}
+
+# Directory becomes file, parent mtime restored: the twin.
+# The cached tree names foo.tt as a directory of its own, so
+# this direction has a second witness and must stay green
+# whatever the fix does to the parent fingerprint.
+SKIP: {
+    my ( $skill, $root, $nav ) = _ct_fixture();
+    my $foo = File::Spec->catdir( $nav, 'foo.tt' );
+    mkdir $foo or die "$foo: $!";
+    _ct_write( File::Spec->catfile( $foo, 'nested.tt' ), "I623 nested fragment\n" );
+    my $staged = _ct_set_mtime($nav);
+    my $disp = Local::I623CountScans->new( paths => $paths );
+    my ( $primed, undef ) = _ct_load( $disp, $skill, $root );
+    my $before_fields = _ct_retained($nav);
+    unlink File::Spec->catfile( $foo, 'nested.tt' ) or die $!;
+    rmdir $foo or die "$foo: $!";
+    _ct_write( $foo, "I623 foo the file again\n" );
+    my $restored     = _ct_set_mtime($nav);
+    my $after_fields = _ct_retained($nav);
+    skip 'a directory mtime cannot be set and restored exactly on this filesystem', 5
+      if !$staged || !$restored;
+    skip 'the retained parent stat fields move on this filesystem whatever the mtime', 5
+      if !defined $before_fields || $after_fields ne $before_fields;
+    my ( $pages, $error ) = _ct_load( $disp, $skill, $root );
+    is( _ct_routes($primed), 'nav/foo.tt/nested.tt',
+        'child type twin premise: primed with foo.tt the directory' );
+    is( $after_fields, $before_fields,
+        'child type twin premise: the retained parent fields stand' );
+    is( $error, q{}, 'child type twin: the load raises nothing' );
+    is( _ct_routes($pages), 'nav/foo.tt',
+        'child type twin: the file that replaced the directory is discovered' );
+    is( $pages->[0] ? $pages->[0]{meta}{raw_instruction} : undef,
+        "I623 foo the file again\n", 'child type twin: its content is the page served' );
+}
+
+
 done_testing();
 
 __END__
@@ -215,7 +448,8 @@ t/1205-issue623-nav-cache-first-hit.t - literal nav cache first hit
 
 =head1 PURPOSE
 
-Pin issue 623: the load right after a ctime-moving prime hits.
+Pin issue 623: the load right after a ctime-moving prime hits, and a
+child that changes type under a restored parent mtime is rediscovered.
 
 =head1 WHY IT EXISTS
 
