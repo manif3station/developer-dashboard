@@ -1021,9 +1021,31 @@ my $result = eval {
         # are staged, at the same seams collectorworkers
         # uses; the tree verdict is answered, one proven
         # descendant per root, nothing refused.
+        # Pid-aware (Ruth attack, 67d9d210): a pid-blind
+        # seam let the workers' own charged waits eat the
+        # clock and the death, so deleting the descendant
+        # wait whole greened every cell. A worker runs
+        # through the gate, then is gone once its taskkill
+        # has answered - taskkill returning is the root
+        # dead - so neither charged worker wait spends a
+        # poll and the descendant loop is the only wait
+        # left standing. Descendants alone follow
+        # FAKE618_DIES, and only descendant looks are
+        # witnessed, so deletion refuses over a descendant
+        # standing at entry in the dies cell, check-once
+        # shows one look crossing, and the crossing premise
+        # is the target loop itself.
+        my %taskkilled618;
+        my %descendant618 = ( 618002 => 1, 618004 => 1 );
         *Developer::Dashboard::CollectorRunner::is_windows = sub { 1 };
-        *Developer::Dashboard::CollectorRunner::_pid_is_running =
-          sub { _poll618(); _standing618() ? 1 : 0 };
+        *Developer::Dashboard::CollectorRunner::_pid_is_running = sub {
+            my ( undef, $pid ) = @_;
+            if ( $descendant618{$pid} ) {
+                _poll618();
+                return _standing618() ? 1 : 0;
+            }
+            return $taskkilled618{$pid} ? 0 : 1;
+        };
         *Developer::Dashboard::CollectorRunner::_signal_proven = sub { 1 };
         *Developer::Dashboard::CollectorRunner::_loop_start_token =
           sub { { ticks => 123 } };
@@ -1033,6 +1055,7 @@ my $result = eval {
         *Developer::Dashboard::CollectorRunner::_worker_pid_is_verified = sub { 1 };
         *Developer::Dashboard::CollectorRunner::_taskkill_verified_worker =
           sub { my ( undef, $pid ) = @_;
+                $taskkilled618{$pid} = 1;
                 { root_refused => 0, refused => [], proven => [ $pid + 1 ] } };
         my $v = $cr->_terminate_loop_workers(
             { 618001 => 1, 618003 => 1 },
@@ -3895,8 +3918,14 @@ for my $case (
 # crossing a live deadline, and dies mid-wait, so a fix
 # that drops the wait, checks the clock once at entry, or
 # sleeps whole and refuses each reds somewhere. Two
-# workers standing make the bare shape about 4 seconds
-# spent and about 5.5 crossing, many times the slack.
+# workers, each dead at its taskkill with its descendant
+# standing alone (pid-aware seam, Ruth attack 67d9d210),
+# make the bare shape about 4 seconds spent and crossing
+# alike - 2 seconds a worker with no charged wait before
+# it - many times the slack. Deleting the descendant wait
+# refuses at entry in the dies cell, where the descendant
+# still stands; the poll witness counts descendant looks
+# only.
 {
     my $r = _run( 'wintreewait', FAKE618_MODE => 'ok', FAKE618_DEADLINE => -1 );
     _prompt( $r, 'wintreewait' );
@@ -3914,7 +3943,7 @@ for my $case (
       or diag _evidence($d);
     my ($looks) = _poll_witness($d);
     ok( $looks >= 3,
-        "wintreewait dies mid-wait premise: the seam was really looked at ($looks looks)" )
+        "wintreewait dies mid-wait premise: the descendant was really looked at ($looks descendant looks)" )
       or diag _evidence($d);
 }
 
