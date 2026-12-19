@@ -262,9 +262,18 @@ sub _judge_pair {
         return () if !defined $line;
         my @items;
         while ( $line =~ /\G\s*(?:,\s*|and\s+)?(?:"([^"]*)"|([^,"]+?)(?=\s*(?:,|and\s+")|\z))/gc ) {
-            my $item = defined $1 ? $1 : $2;
-            $item =~ s/\A\s+|\s+\z//g;
-            push @items, $item if length $item;
+            if ( defined $1 ) {
+                # Quoted items verbatim, empty included
+                # (Faye 694 attack): trimming or dropping
+                # let a padded or extra empty item read
+                # as the spec.
+                push @items, $1;
+            }
+            else {
+                my $item = $2;
+                $item =~ s/\A\s+|\s+\z//g;
+                push @items, $item if length $item;
+            }
             last if pos($line) >= length $line;
         }
         return @items;
@@ -285,6 +294,10 @@ sub _judge_pair {
             '694 control: an extra item does not read as the spec' );
         ok( !$same->( $parse_items->('TITLE, BOOKMARK, NOTE, STASH, HTML CODE1 and "CODE2, then CODE3 upward"') ),
             '694 control: merged items do not read as the spec' );
+        ok( !$same->( $parse_items->('TITLE, "", BOOKMARK, NOTE, STASH, HTML, CODE1 and "CODE2, then CODE3 upward"') ),
+            '694 control: an extra empty quoted item does not read as the spec' );
+        ok( !$same->( $parse_items->('TITLE, BOOKMARK, NOTE, STASH, HTML, CODE1 and " CODE2, then CODE3 upward "') ),
+            '694 control: a space-padded quoted final item does not read as the spec' );
     }
     is_deeply( \@md_items, $g[5]{items},
         'guidance Tab sequence: the two spec forms agree' );
